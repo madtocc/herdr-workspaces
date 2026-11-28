@@ -307,16 +307,49 @@ guide tells agents to use it instead of asking you to paste a token into the cha
   secrets to its check or shell script with `secret_env:` (never to an agent's own
   process: an agent uses them by name).
 
-### Settings: Features, Agents, Accounts, Automations, Files, Secrets and Experimental
+### Browser
+
+A headless browser for agents, apart from yours: `herdr-ws-browser open <url>`
+starts one ([Lightpanda](https://github.com/lightpanda-io/browser): JavaScript and
+the DOM, no rendering), and `snapshot` hands back the page as a few lines, each
+control with a ref the agent clicks or fills:
+
+```
+Sign in · http://localhost:3000/login
+# Sign in
+[form "Login"]
+  @e1 [textbox email] "Email" value="" (required)
+  @e2 [textbox password] "Password" value=""
+  @e3 [button] "Sign in"
+```
+
+Then `click @e3`, `fill @e1 'me@example.com'`, `type`, `press Enter`, `text`
+(plain, markdown or HTML), `eval`, `wait`, `console` (its messages, errors and
+failed requests), `cookies` and `close`. Each session starts empty (no cookies,
+no storage, nothing of your own browser) and keeps nothing; `--profile workspace`
+keeps its cookies and localStorage for that workspace only, in
+`~/.herdr/workspaces/<id>/browser/`, one session at a time. `-H` headers go only
+to the site you open, not to the others its page loads from. Each Herdr terminal
+has its own session, so an agent needs no name, and a session ends on `close`,
+after 15 minutes unused, or when its agent is gone. Don't hand it real passwords
+(`fill` and `-H` show in `ps`): use a test account or a profile. Run `herdr-ws-browser engine install` once to download
+Lightpanda (macOS and Linux; on Windows, inside WSL2), or press Install in
+Settings > Browser. From then on the launcher (`herdr-ws-agent`) tells each new
+agent about it, after your guide, while Browser is on in Settings > Features;
+Settings > Browser also lists the running sessions and every workspace's saved
+profile, with Close and Reset.
+
+### Settings: Features, Agents, Accounts, Automations, Files, Secrets, Browser and Experimental
 
 ![Settings on its Agents section](previews/settings.png)
 
-The sidebar's Settings opens Herdr's own Settings window with seven sections of
+The sidebar's Settings opens Herdr's own Settings window with eight sections of
 ours at the end, after Privacy:
 
 - **Features**: a switch for each of the package's add-ons (Board, Notes,
   Worktrees, History, Automations, Secrets, the status bar's plan usage, the agent
-  rows' numbers and the tab bar's notifications bell), all on to start with and one setting for every workspace. Off
+  rows' numbers, the tab bar's notifications bell and telling agents about the
+  headless browser), all on to start with and one setting for every workspace. Off
   hides it everywhere and stops its background work (no automation runs, no
   pull request is followed, no usage is asked); nothing is deleted, so on brings
   it back as it was. Each row says what it adds, and while off what's gone and
@@ -347,6 +380,11 @@ ours at the end, after Privacy:
   with what it's doing now), the tier and expiry a new secret starts with, and
   Show secret use in the bell: whether uses, and tries that were refused, leave
   an entry there (off, Protected only, always).
+- **Browser**: Lightpanda, the headless browser's engine (Install, or Uninstall
+  after asking in its row; one on your `PATH` is yours and only shown), whether new
+  agents are told about it, the running sessions (Close; Close all, after asking) and every
+  workspace's saved profile with its cookie count (Reset, after asking; not while
+  a session uses it). Nothing here is in `~/.herdr/settings.jsonc`.
 - **Experimental**: features that lean on things other programs don't promise to
   keep the same, each off until you turn it on and saying why it's experimental
   (the first: wiping Antigravity conversations from the Agents list's menu).
@@ -359,7 +397,7 @@ plain window; to have Cmd+, open this one (the installer asks once, or binds it
 with `--settings-key`), set `"cmd-,"` in the `global`
 section of your `~/.config/herdr-app/keys.json` to `"mod.open:ws-settings"`
 (or to `ws-switcher.settings/features`, `ws-switcher.settings/agents`, `ws-switcher.settings/accounts`,
-`ws-switcher.settings/automations`, `ws-switcher.settings/files`, `ws-switcher.settings/vault` or `ws-switcher.settings/experimental` to open it on a section; `ws-switcher.settings/extras` opens Agents). Herdr then
+`ws-switcher.settings/automations`, `ws-switcher.settings/files`, `ws-switcher.settings/vault`, `ws-switcher.settings/browser` or `ws-switcher.settings/experimental` to open it on a section; `ws-switcher.settings/extras` opens Agents). Herdr then
 leaves that file to you: new default shortcuts in its updates are added by hand.
 
 ### And when you're away
@@ -398,6 +436,7 @@ What Linux and Windows use in macOS's place:
 | Copy | `pbcopy` | `wl-copy` (`wl-clipboard`) or `xclip` | PowerShell's `Set-Clipboard` |
 | Move to trash | `trash` | `gio trash`, else `~/.herdr/trash` | the Recycle Bin |
 | Clicking a path in a terminal | Cmd-click | Ctrl-click | Ctrl-click |
+| Agents' headless browser | Lightpanda | Lightpanda | Lightpanda inside WSL2 (no Windows build) |
 
 ## Install
 
@@ -452,8 +491,9 @@ says how), or by hand:
    apps and lets agents add them, and `herdr-ws-notify --off` / `--on` (or
    Settings > Features > Desktop notifications) is the switch for the desktop notifications (on macOS, `brew install terminal-notifier`
    makes a click on one go to Herdr). `herdr-ws-secret` is how agents use your
-   secrets, and `herdr-ws-account` keeps each agent's accounts (Settings > Accounts;
-   both need Node 20 or newer):
+   secrets, `herdr-ws-account` keeps each agent's accounts (Settings > Accounts),
+   and `herdr-ws-browser` is their headless browser (all three need Node 20 or
+   newer; the browser also `herdr-ws-browser engine install` once):
    ```sh
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-agent ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-run ~/.local/bin/
@@ -461,6 +501,7 @@ says how), or by hand:
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-notify ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-secret ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-account ~/.local/bin/
+   ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-browser ~/.local/bin/
    ```
    ```json
    { "programs": { "claude": { "run": ["herdr-ws-agent", "claude"] },
@@ -517,7 +558,8 @@ In place of steps 2 and 3:
    `Path` (Start, "Edit environment variables for your account", Path, New).
    Each command has a `.cmd` file there that runs it with Git's `sh`, so
    `herdr-ws-run`, `herdr-ws-secret` and the others work from PowerShell, and
-   `programs.json` is the same as in step 2. Quit and open Herdr again, so
+   `programs.json` is the same as in step 2. `herdr-ws-browser` is the
+   exception: Lightpanda has no Windows build, so it works inside WSL2. Quit and open Herdr again, so
    herdr-core gets the new `Path`.
 3. To bring agents back after a restart, this line in
    `%APPDATA%\herdr-core\config.toml` makes herdr-core start terminals through
@@ -760,6 +802,23 @@ Antigravity's sign-in or to read its start banner; the code you paste goes only 
 that terminal. Answering agy's trust question for an account's folder adds that
 folder to agy's trusted folders. Remove moves an account's folder to
 `~/.herdr/trash/`. These CLIs reach their own providers with that account's login.
+`herdr-ws-browser` keeps `~/.herdr/browser/` (`0700`): `bin/lightpanda`, which
+`engine install` downloads from Lightpanda's GitHub releases (checked against
+GitHub's sha256; `engine uninstall` removes it), and `sessions/`, each live
+session's `<name>.json` (its page, profile, pids and the names of any `-H`
+headers, never a value), its two `0600` sockets and a log, all removed when it
+ends (the log stays an hour after a crash). A profile in use has a `<name>.lock`
+beside it. Each session runs `node` and its own `lightpanda serve` (telemetry off,
+on a Unix socket only you can open), stopped by its pid. A workspace profile is
+`~/.herdr/workspaces/<id>/browser/<name>.json` (`0600`): the cookies and
+localStorage it kept, until `herdr-ws-browser profile reset <name>`. A session
+goes to the URLs an agent opens and whatever those pages load, as any browser
+does, with nothing of yours unless it has a profile. Settings > Browser runs
+`herdr-ws-browser` (`engine status`, `list --all` and `profile list --all`, which
+reads every workspace's `browser/` folder, every 10 seconds while it's shown;
+`engine install|uninstall`, `close` and `profile reset` when you press them). The
+launcher looks for Lightpanda (`HERDR_BROWSER_BIN`, `~/.herdr/browser/bin/`,
+`PATH`) and, when `~/.herdr/settings.jsonc` names `"browser"`, reads it with `node`.
 Besides that, four things use the network: GitHub automations (`gh api` with your login, every
 2 minutes per watched repo), cards with a `pr:` or `branch:` line (`gh pr view`
 with your login, every minute per open pull request), the board's GitHub view

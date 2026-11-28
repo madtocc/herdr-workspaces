@@ -185,14 +185,18 @@ if ($Uninstall) {
     if (-not (Test-Path (Join-Path $herdrHome "mods\ws-switcher"))) { Fail "Workspaces isn't installed in $herdrHome" }
     Write-Host "Taking Workspaces out of $herdrHome"
     if ($DryRun) {
-        Step "would: stop the background runner and Start at login,"
+        Step "would: stop the background runner and Start at login, close the browser sessions,"
         Step "       move layouts\workspaces.json and mods\ws-* to $backup,"
         Step "       take the commands off your Path, the launcher's lines out of programs.json and the shell line out of config.toml,"
         Step "       and give Herdr's Settings key back to Herdr's Settings in keys.json"
         return
     }
     # While its commands are still there: stop what runs in the background.
-    if ((FindSh) -and (NodeOk)) { $null = Run "cmd.exe" "/d /s /c `"`"$bins\herdr-ws-runner.cmd`" --off`"" 60 }
+    if ((FindSh) -and (NodeOk)) {
+        $null = Run "cmd.exe" "/d /s /c `"`"$bins\herdr-ws-runner.cmd`" --off`"" 60
+        # Browser sessions only run under WSL2 (Lightpanda has no Windows build); this closes any that a Windows shell started.
+        $null = Run "cmd.exe" "/d /s /c `"`"$bins\herdr-ws-browser.cmd`" close --all --everywhere`"" 60
+    }
     if (AppRunning) { $null = Run (HerdrApp) 'do layout.switch "{\"name\":\"main\"}"' }
 
     New-Item -ItemType Directory -Force (Join-Path $backup "mods"), (Join-Path $backup "layouts") | Out-Null

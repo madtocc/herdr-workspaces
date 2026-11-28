@@ -1,4 +1,4 @@
-// The Workspaces package's own sections of ws-settings (Features, Agents, Accounts, Automations, Files, Vault and Experimental), drawn inside
+// The Workspaces package's own sections of ws-settings (Features, Agents, Accounts, Automations, Files, Vault, Browser and Experimental), drawn inside
 // the Settings window that ws-switcher/settingsbuild.js builds from Herdr's (main.js here).
 // These are plain functions on that window's view, so they don't depend on Herdr's own methods;
 // their state lives on the view as `view.wsx`.
@@ -32,6 +32,12 @@
 //   buttons, which run `herdr-ws-secret broker install|restart|uninstall --json`; Uninstall asks
 //   in the row first), then DEFAULTS FOR NEW SECRETS and VISIBILITY: "vault" in
 //   ~/.herdr/settings.jsonc (settingsfacts.js VAULT_SETTINGS: default-tier, default-ttl, notify).
+// - Browser: HEADLESS ENGINE, Lightpanda's row (browserfacts.js: its state from
+//   `herdr-ws-browser engine status --json`, and Install / Uninstall, which run `engine install|
+//   uninstall --json`; Uninstall asks in the row first), then RUNNING SESSIONS (`list --all
+//   --json`, Close, Close all) and SAVED WORKSPACE PROFILES (`profile list --all --json`, Reset,
+//   which asks first). All three are read every 10 s while the page is shown and the window is
+//   visible. Native Windows has no Lightpanda: the row says WSL2 and nothing is read.
 // - Experimental: the experiments in ~/.herdr/settings.jsonc (settingsfacts.js), each off until
 //   turned on, with what it does and why it's experimental.
 // A switch or choice on Features, Files, Automations, Vault or Experimental rewrites only its value in the file
@@ -44,6 +50,7 @@ import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { SETTINGS_FILE, EXPERIMENTS, FEATURES, FILES_SETTINGS, EDITOR_CATALOG, LINUX_APPS_SH, parseLinuxApps, AUTOMATIONS_SETTINGS, VAULT_SETTINGS, parseSettings, withExperiment, withFeature, withFileSetting, withAutomationSetting, withVaultSetting, experimentOn, featureOn, fileSetting, automationSetting, vaultSetting, appChoices, appLabel, automationCount, automationsLine, platformWords } from "./settingsfacts.js";
 import { BROKER_OPS, STATUS_ARGS, parseBrokerStatus, actionError, brokerView, pressBroker } from "./brokerfacts.js";
+import { ENGINE_STATUS_ARGS, ENGINE_INSTALL_ARGS, ENGINE_UNINSTALL_ARGS, SESSIONS_ARGS, PROFILES_ARGS, CLOSE_ARGS, CLOSE_ALL_ARGS, RESET_PROFILE_ARGS, INTRO as BROWSER_INTRO, NO_SESSIONS, NO_PROFILES, BUSY as BROWSER_BUSY, parseEngineStatus, parseSessions, parseProfiles, browserActionError, browserEngineView, pressBrowser, keepConfirm, sessionsMoved, sessionRow, profileRow, sessionsHeading } from "./browserfacts.js";
 import { HIDDEN, hiddenFile, parseHidden, saveHidden, shownAgents, countLine, notInstalledLine } from "./hidefacts.js";
 import { DESK_TITLE, DESK_ABOUT, parseDeskStatus, deskLine } from "./deskfacts.js";
 import { resumeLine, COPY } from "./resumefacts.js";
@@ -58,6 +65,7 @@ export const PACKAGE_SECTIONS = [
   { id: "automations", title: "Automations", icon: "mods/ws-settings/automations.svg" },
   { id: "files", title: "Files", icon: "mods/ws-settings/files.svg" },
   { id: "vault", title: "Secrets", icon: "mods/ws-settings/vault.svg" },
+  { id: "browser", title: "Browser", icon: "mods/ws-settings/browser.svg" },
   { id: "experimental", title: "Experimental", icon: "mods/ws-settings/experimental.svg" },
 ];
 
@@ -145,6 +153,7 @@ export function packageInit(view, cx) {
     quietTo: InputState.new({ value: "", placeholder: "08:00" }),
     quietCustom: false,
     broker: newBroker(),
+    browser: newBrowser(),
     desk: null, // Desktop notifications: herdr-ws-notify --status's answer (deskfacts parseDeskStatus)
     deskBusy: true, // until that answer comes (and while --on / --off run): the switch is greyed
     deskAt: 0,
@@ -166,6 +175,7 @@ export function packageInit(view, cx) {
     }
     if (view.section === "files" && (await findApps(view.wsx))) cx.notify();
     if (view.section === "vault" && (await readBroker(view.wsx))) cx.notify();
+    if (view.section === "browser" && (await readBrowser(view.wsx))) cx.notify();
     if (view.section === "features" && (await readDesk(view.wsx))) cx.notify();
   });
   refresh(cx);
@@ -175,9 +185,12 @@ export function packageInit(view, cx) {
   let shownSection = view.section;
   cx.timer.every(250, (cx) => {
     if (view.section === shownSection) return;
+    // Leaving Browser takes back a question it asked (Uninstall, a profile's Reset).
+    if (shownSection === "browser" && view.wsx.browser) view.wsx.browser.confirm = null;
     shownSection = view.section;
     if (view.section === "features") cx.spawn(async (cx) => { if (await readDesk(view.wsx)) cx.notify(); });
     if (view.section === "accounts") accountsShown(view, cx);
+    if (view.section === "browser") cx.spawn(async (cx) => { if (await readBrowser(view.wsx, false, true)) cx.notify(); });
   });
   cx.spawn(async (cx) => {
     view.wsx.known = await knownAgents().catch(() => view.wsx.known);
@@ -433,6 +446,88 @@ function brokerAct(x, op, cx) {
       await readBroker(x, true);
     } finally {
       b.busy = null;
+      cx.notify();
+    }
+  });
+}
+
+// Settings > Browser's state on the view: Lightpanda's last status answer and why it couldn't be
+// read, the sessions and profiles (and why they couldn't be read), the op running ({ op, key }),
+// the last op's failure ({ op, key, text }), the question asked ({ op, key, at }: pressBrowser),
+// when it was read, the read on its way (a promise), and when a read last moved the sessions' rows.
+const newBrowser = () => ({ status: null, readError: null, sessions: [], profiles: [], sessionsError: null, profilesError: null, busy: null, failed: null, confirm: null, at: 0, reading: null, listChangedAt: 0 });
+const browserWindows = () => window()?.platform === "windows";
+
+// engine status, list --all and profile list --all, at once, when the last read is 10 s old (or
+// force; soon: the page was just opened, so a read 1 s old is enough), never during an action (its
+// own read follows it) nor while the window can't be seen. On native Windows there's nothing to ask.
+// A forced read (after an action) waits for one already on its way, which may have started before
+// the action, and then reads again, as readDesk does. A read that moves the sessions' rows notes
+// when (pressBrowser ignores a Close within 500 ms), and a question whose target is gone goes.
+async function readBrowser(x, force = false, soon = false) {
+  const b = x.browser ?? (x.browser = newBrowser());
+  if (browserWindows()) return false;
+  if (b.reading) {
+    if (!force) return false;
+    await b.reading.catch(() => null);
+  }
+  if (!force && (b.busy || window()?.visible === false || Date.now() - b.at < (soon ? 1000 : 10000))) return false;
+  const reading = (async () => {
+    const run = (args) => exec(bin("herdr-ws-browser"), args, { timeout: 20000 }).catch((e) => ({ code: 1, stdout: "", stderr: errMsg(e) }));
+    const [st, ss, ps] = await Promise.all([run(ENGINE_STATUS_ARGS), run(SESSIONS_ARGS), run(PROFILES_ARGS)]);
+    const { status, error } = parseEngineStatus(st);
+    if (status) b.status = status;
+    b.readError = error;
+    const sessions = parseSessions(ss), profiles = parseProfiles(ps);
+    if (sessions.sessions) {
+      if (sessionsMoved(b.sessions, sessions.sessions)) b.listChangedAt = Date.now();
+      b.sessions = sessions.sessions;
+    }
+    b.sessionsError = sessions.error;
+    if (profiles.profiles) b.profiles = profiles.profiles;
+    b.profilesError = profiles.error;
+    b.confirm = keepConfirm(b.confirm, { status: b.status, sessions: b.sessions, profiles: b.profiles });
+    b.at = Date.now();
+  })();
+  b.reading = reading;
+  try {
+    await reading;
+    return true;
+  } finally {
+    if (b.reading === reading) b.reading = null;
+  }
+}
+
+// One of the page's buttons. target: { key, id?, ws?, name? } (the session or profile pressed).
+// "confirm-uninstall", "confirm-reset" and "cancel" only ask or stop asking; Uninstall and Reset
+// run only on the question's own second press, 500 ms or more after it (pressBrowser). The others
+// run herdr-ws-browser (an install downloads about 90 MB, so it may take minutes), then read
+// everything again. A failure's first line stays under its row until the next action.
+function browserAct(x, op, target, cx) {
+  const b = x.browser ?? (x.browser = newBrowser());
+  if (b.busy) return;
+  const key = target?.key ?? null;
+  const press = pressBrowser(b, op, Date.now(), key);
+  b.confirm = press.confirm;
+  cx.notify();
+  if (!press.run) return;
+  const args = press.run === "install" ? ENGINE_INSTALL_ARGS
+    : press.run === "uninstall" ? ENGINE_UNINSTALL_ARGS
+    : press.run === "close" ? CLOSE_ARGS(target.id, target.ws)
+    : press.run === "close-all" ? CLOSE_ALL_ARGS
+    : RESET_PROFILE_ARGS(target.name, target.ws);
+  b.busy = { op: press.run, key };
+  b.failed = null;
+  cx.notify();
+  cx.spawn(async (cx) => {
+    try {
+      const r = await exec(bin("herdr-ws-browser"), args, { timeout: press.run === "install" ? 300000 : 30000 }).catch((e) => ({ code: 1, stdout: "", stderr: errMsg(e) }));
+      const text = browserActionError(r);
+      b.failed = text ? { op: press.run, key, text } : null;
+      await readBrowser(x, true);
+    } finally {
+      b.busy = null;
+      b.confirm = null;
       cx.notify();
     }
   });
@@ -866,7 +961,7 @@ function featuresPage(t, x) {
       .child(heading(t, g.name))
       .children(g.list.flatMap((f) => {
         const on = featureOn(x.settings, f.key);
-        const extra = broken ? "" : f.key === "automations" ? automationsLine(autos, on) : on ? "" : f.off;
+        const extra = broken ? "" : f.key === "automations" ? automationsLine(autos, on) : on ? (f.key === "browser" ? "Manage engine, sessions and profiles in Settings > Browser." : "") : f.off;
         const r = row(t, `wsx-f-${f.key}`, f.title, f.what, extra,
           toggle(t, `wsx-f-${f.key}-switch`, on, (_e, cx) => setSetting(x, withFeature, featureOn, f.key, cx), Boolean(broken) || x.busy),
           false, !on);
@@ -1017,9 +1112,129 @@ function vaultPage(t, x, view) {
     .child(choiceRow("notify"));
 }
 
-// The page: the window's body shows it for our section ids ("features", "agents", "accounts", "automations", "files", "vault" and "experimental").
+// A small button of a list row (Close, Close all, Reset, Cancel), drawn as Copy the shell line:
+// plain (muted words) or danger (red words). Greyed and not clickable when it can't be pressed.
+function smallButton(t, id, label, kind, enabled, onClick, tip = "") {
+  return h_flex().id(id).h(24).px(9).flex_none().items_center().rounded(6).border_1()
+    .border_color(kind === "danger" ? t.border : t.input).bg(t.raised)
+    .text_size(11.5).text_color(kind === "danger" ? t.blocked : t.muted)
+    .when(Boolean(tip), (el) => el.tooltip(tip))
+    .when(!enabled, (el) => el.opacity(0.45))
+    .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
+    .child(label);
+}
+
+// A quiet chip beside a row's title (a session's profile, a profile's name).
+function pill(t, child) {
+  return h_flex().flex_none().h(20).px(7).gap(5).items_center().rounded(10).bg(t.raised).text_size(11.5).text_color(t.muted).child(child);
+}
+
+// A workspace's dot in its mark color (none when it isn't known).
+const wsDot = (t, color) => div().flex_none().w(8).h(8).rounded(4).bg(color ?? t.dim);
+
+// Browser: Lightpanda's row (browserfacts.js browserEngineView), then the running sessions and the
+// saved workspace profiles across every workspace. Nothing here lives in the settings file, so a
+// broken file changes nothing on this page; Browser off in Features only stops telling agents.
+function browserPage(t, x, view) {
+  const off_ = !featureOn(x.settings, "browser");
+  const b = x.browser ?? (x.browser = newBrowser());
+  const win = browserWindows();
+  const engineOp = b.busy && (b.busy.op === "install" || b.busy.op === "uninstall") ? b.busy.op : b.busy ? "other" : null;
+  const engineFail = b.failed && (b.failed.op === "install" || b.failed.op === "uninstall") ? b.failed.text : null;
+  const v = browserEngineView(b.status, { featureOn: !off_, guideOn: x.guide?.on !== false, sessions: b.sessions.length, platform: window()?.platform ?? "macos", busy: engineOp, error: engineFail, readError: b.readError, confirm: b.confirm?.op === "uninstall", home: home() });
+  const tone = (c) => (c.tone === "ok" ? t.done : c.tone === "warn" ? t.working : t.muted);
+  const chip = (c) => div().flex_none().h(20).px(7).rounded(10).flex().items_center().text_size(11.5)
+    .bg(c.tone === "dim" ? t.raised : tone(c) + "24").text_color(tone(c)).child(c.label);
+  const errLine = (text) => div().text_size(12).line_height("17px").text_color(t.blocked).child(text);
+  const asking = Boolean(b.confirm) && !b.busy;
+  const engineRow = h_flex().id("wsx-b-engine").w_full().gap(16).py(12).items_center().border_b(1).border_color(t.border)
+    .when(asking && b.confirm.op === "uninstall", (el) => el.on_mouse_down_out((_e, cx) => browserAct(x, "cancel", null, cx)))
+    .child(v_flex().flex_1().min_w(0).gap(3)
+      .child(h_flex().gap(8).items_center()
+        .child(div().text_size(14).text_color(t.foreground).child("Lightpanda"))
+        .when(Boolean(v.chip), (el) => el.child(chip(v.chip))))
+      .when(Boolean(v.about), (el) => el.child(div().text_size(12.5).line_height("18px").text_color(t.dim).child(v.about)))
+      // Each fact unbroken; the line wraps between them (a path never breaks in its middle).
+      .when(v.factParts.length > 0, (el) => el.child(h_flex().flex_wrap().gap_x(5).text_size(12).line_height("17px").text_color(t.muted)
+        .children(v.factParts.map((part, i) => div().whitespace_nowrap().child(i < v.factParts.length - 1 ? `${part} ·` : part)))))
+      .when(Boolean(v.note), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.working).child(v.note)))
+      .when(Boolean(v.error), (el) => el.child(errLine(v.error))))
+    .when(v.buttons.length > 0, (el) => el.child(h_flex().flex_none().gap(8).items_center()
+      .children(v.buttons.map((btn) => actButton(t, `wsx-b-engine-${btn.op}`, btn.label, btn.kind, btn.enabled, (_e, cx) => browserAct(x, btn.op, null, cx))))));
+
+  const page = v_flex().w_full()
+    .child(div().pb(4).text_size(18).font_semibold().text_color(t.foreground).child("Browser"))
+    .child(div().pb(off_ ? 6 : 14).text_size(12.5).line_height("18px").text_color(t.dim).child(BROWSER_INTRO))
+    .when(off_, (el) => el.child(offLine(t, view, "Browser")))
+    .child(heading(t, "Headless engine"))
+    .child(engineRow);
+  if (win) return page;
+
+  const defs = shared("workspaces.defs") ?? [];
+  const now = Date.now();
+  const failedHere = (op, key) => (b.failed && b.failed.op === op && b.failed.key === key ? b.failed.text : null);
+  const head = sessionsHeading(b.sessions, { confirm: b.confirm, busy: b.busy });
+  const sessionRows = b.sessions.map((s) => {
+    const r = sessionRow(s, defs, now);
+    const closing = b.busy?.op === "close" && b.busy.key === r.key;
+    const fail = failedHere("close", r.key);
+    return h_flex().id(`wsx-b-s-${r.key}`).w_full().gap(16).py(12).items_center().border_b(1).border_color(t.border)
+      .child(v_flex().flex_1().min_w(0).gap(3)
+        .child(h_flex().flex_wrap().gap(8).items_center()
+          .child(div().text_size(13).font_family("JetBrains Mono").text_color(t.foreground).child(r.id))
+          .when(Boolean(r.ws), (el) => el.child(pill(t, h_flex().gap(5).items_center().child(wsDot(t, r.ws.color)).child(div().text_size(11).child(r.ws.name)))))
+          .child(pill(t, r.profile)))
+        .when(Boolean(r.url), (el) => el.child(div().truncate().text_size(12.5).line_height("18px").text_color(t.dim).child(r.url)))
+        .when(r.facts.length > 0, (el) => el.child(div().text_size(12).line_height("17px").text_color(t.muted).child(r.facts.join(" · "))))
+        .when(Boolean(fail), (el) => el.child(errLine(fail))))
+      .child(smallButton(t, `wsx-b-s-${r.key}-close`, closing ? BROWSER_BUSY.close : "Close", "plain", !b.busy,
+        (_e, cx) => browserAct(x, "close", { key: r.key, id: r.id, ws: r.workspace }, cx)));
+  });
+  const closeAllFail = failedHere("close-all", null);
+  const profileRows = b.profiles.map((p) => {
+    const r = profileRow(p, defs, { now, confirm: b.confirm, busy: b.busy });
+    const fail = failedHere("reset", r.key);
+    const target = { key: r.key, ws: r.workspace, name: r.name };
+    return h_flex().id(`wsx-b-p-${r.key}`).w_full().gap(16).py(12).items_center().border_b(1).border_color(t.border)
+      .when(Boolean(r.note), (el) => el.on_mouse_down_out((_e, cx) => browserAct(x, "cancel", null, cx)))
+      .child(v_flex().flex_1().min_w(0).gap(3)
+        .child(h_flex().gap(8).items_center()
+          .child(wsDot(t, r.ws.color))
+          .child(div().text_size(14).text_color(t.foreground).child(r.ws.name))
+          .child(pill(t, r.name)))
+        .child(div().text_size(12).line_height("17px").text_color(t.muted).child(r.facts.join(" · ")))
+        .when(Boolean(r.note), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.working).child(r.note)))
+        .when(Boolean(fail), (el) => el.child(errLine(fail))))
+      .child(h_flex().flex_none().gap(8).items_center()
+        .children(r.buttons.map((btn) => smallButton(t, `wsx-b-p-${r.key}-${btn.op}`, btn.label, btn.kind, btn.enabled,
+          (_e, cx) => browserAct(x, btn.op, target, cx), btn.tip ?? ""))));
+  });
+  const empty = (text) => div().py(10).pb(12).text_size(12.5).line_height("18px").text_color(t.dim).border_b(1).border_color(t.border).child(text);
+  return page
+    .child(div().h(16))
+    .child(v_flex().id("wsx-b-sessions-head").w_full()
+      // Close all asks first: Cancel and a red "Close N sessions" at its place, what it ends below.
+      .when(Boolean(head.note), (el) => el.on_mouse_down_out((_e, cx) => browserAct(x, "cancel", null, cx)))
+      .child(h_flex().w_full().items_center().justify_between().gap(10)
+        .child(heading(t, head.title))
+        .when(head.buttons.length > 0, (el) => el.child(h_flex().pb(4).gap(8).items_center()
+          .children(head.buttons.map((btn) => smallButton(t, `wsx-b-close-all-${btn.op}`, btn.label, btn.kind, btn.enabled,
+            (_e, cx) => browserAct(x, btn.op, null, cx)))))))
+      .when(Boolean(head.note), (el) => el.child(div().pb(8).text_size(12).line_height("17px").text_color(t.working).child(head.note))))
+    .when(Boolean(b.sessionsError), (el) => el.child(div().pb(6).child(errLine(b.sessionsError))))
+    .when(Boolean(closeAllFail), (el) => el.child(div().pb(6).child(errLine(closeAllFail))))
+    .when(!sessionRows.length && !b.sessionsError, (el) => el.child(empty(NO_SESSIONS)))
+    .children(sessionRows)
+    .child(div().h(16))
+    .child(heading(t, "Saved workspace profiles"))
+    .when(Boolean(b.profilesError), (el) => el.child(div().pb(6).child(errLine(b.profilesError))))
+    .when(!profileRows.length && !b.profilesError, (el) => el.child(empty(NO_PROFILES)))
+    .children(profileRows);
+}
+
+// The page: the window's body shows it for our section ids ("features", "agents", "accounts", "automations", "files", "vault", "browser" and "experimental").
 export function packagePage(view) {
   const t = theme();
-  const x = view.wsx ?? (view.wsx = { text: null, settings: parseSettings(null), resume: null, guide: null, known: [], hidden: [], busy: false, gen: 0, hiding: 0, loading: null, apps: null, appsLoading: false, quietFrom: null, quietTo: null, broker: newBroker() });
-  return view.section === "features" ? featuresPage(t, x) : view.section === "automations" ? automationsPage(t, x, view) : view.section === "files" ? filesPage(t, x, view) : view.section === "vault" ? vaultPage(t, x, view) : view.section === "experimental" ? experimentalPage(t, x) : view.section === "accounts" ? accountsPage(t, view) : agentsPage(t, x);
+  const x = view.wsx ?? (view.wsx = { text: null, settings: parseSettings(null), resume: null, guide: null, known: [], hidden: [], busy: false, gen: 0, hiding: 0, loading: null, apps: null, appsLoading: false, quietFrom: null, quietTo: null, broker: newBroker(), browser: newBrowser() });
+  return view.section === "features" ? featuresPage(t, x) : view.section === "automations" ? automationsPage(t, x, view) : view.section === "files" ? filesPage(t, x, view) : view.section === "vault" ? vaultPage(t, x, view) : view.section === "browser" ? browserPage(t, x, view) : view.section === "experimental" ? experimentalPage(t, x) : view.section === "accounts" ? accountsPage(t, view) : agentsPage(t, x);
 }
