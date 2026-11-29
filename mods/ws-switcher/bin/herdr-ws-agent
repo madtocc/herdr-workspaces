@@ -1,8 +1,8 @@
 #!/bin/sh
 # Start an agent with its Herdr workspace's instructions.
 #
-#   herdr-ws-agent [--account ID] [--instructions FILE]... [--task TEXT] <agent> [args...]
-#   herdr-ws-agent [--account ID] --preset NAME [task...]   start a preset here (as Herdr's UI does)
+#   herdr-ws-agent [--account ID] [--remote off|NAME] [--instructions FILE]... [--task TEXT] <agent> [args...]
+#   herdr-ws-agent [--account ID] [--remote off|NAME] --preset NAME [task...]   start a preset here (as Herdr's UI does)
 #   herdr-ws-agent --presets                   list the presets this folder's workspace offers
 #   herdr-ws-agent --guide on|off|status       give agents the global guide, or not
 #
@@ -10,6 +10,7 @@
 #   --account ID          start Claude, Codex or Antigravity on that account (herdr-ws-account list)
 #   --instructions FILE   add a preset's instructions after the workspace's (repeatable)
 #   --task TEXT           the agent's first message
+#   --remote off|NAME     Claude: Remote Control off, or on as a session called NAME (automation runs)
 #   HERDR_WS_AGENT_DRY=1  print the command, one word per line, instead of running it
 #
 # Finds the workspace whose root or folders hold the current folder (a herdr
@@ -120,11 +121,11 @@
 #
 # HERDR_WS_AGENT_DRY=1 prints the command, one word per line, instead of running it.
 
-usage="usage: herdr-ws-agent [--account ID] [--instructions FILE]... [--task TEXT] <agent> [args...]
-       herdr-ws-agent [--account ID] --preset NAME [task...]
+usage="usage: herdr-ws-agent [--account ID] [--remote off|NAME] [--instructions FILE]... [--task TEXT] <agent> [args...]
+       herdr-ws-agent [--account ID] [--remote off|NAME] --preset NAME [task...]
        herdr-ws-agent --presets
        herdr-ws-agent --guide on|off|status"
-presets= mode= pname= agent= task= account=
+presets= mode= pname= agent= task= account= remote=
 # The global guide's switch: off is "off" in ~/.herdr/guide/switch; anything else is on.
 guide=$HOME/.herdr/AGENTS.md
 switch=$HOME/.herdr/guide/switch
@@ -140,9 +141,10 @@ if [ "${1:-}" = --guide ]; then
   else echo "On: Claude, Codex, Antigravity and Pi get $guide ($(wc -c < "$guide" | tr -d ' ') bytes), except presets with guide: off."; fi
   exit 0
 fi
-while [ "${1:-}" = --account ]; do
+while [ "${1:-}" = --account ] || [ "${1:-}" = --remote ]; do
   [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
-  account=$2; shift 2
+  if [ "$1" = --remote ]; then remote=$2; else account=$2; fi
+  shift 2
 done
 case "${1:-}" in
   -h | --help)
@@ -153,12 +155,18 @@ case "${1:-}" in
   --preset) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; mode=preset; pname=$2; shift 2 ;;
 esac
 if [ -z "$mode" ]; then
-  while [ "${1:-}" = --instructions ] || [ "${1:-}" = --task ] || [ "${1:-}" = --account ]; do
+  while [ "${1:-}" = --instructions ] || [ "${1:-}" = --task ] || [ "${1:-}" = --account ] || [ "${1:-}" = --remote ]; do
     [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
-    if [ "$1" = --task ]; then task=$2; elif [ "$1" = --account ]; then account=$2; else presets="$presets$2
+    if [ "$1" = --task ]; then task=$2; elif [ "$1" = --account ]; then account=$2; elif [ "$1" = --remote ]; then remote=$2; else presets="$presets$2
 "; fi
     shift 2
   done
+  # (A preset start hands --remote on to the start it makes, which checks it here.)
+  case "$remote" in
+    '' | off) ;;
+    [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*)
+      echo "herdr-ws-agent: --remote takes off or a name of letters, digits, dots, dashes and underscores, not \"$remote\"" >&2; exit 2 ;;
+  esac
   # Windows: Herdr's screens write the task's line breaks as U+2028 (cmd, which starts this
   # through its .cmd, can't take a line break in an argument); back to line breaks here.
   case $(uname -s) in
@@ -398,6 +406,7 @@ if [ "$mode" = preset ]; then
   case "${1##*/}" in
     claude|codex|agy|pi)
       [ -n "$account" ] && set -- --account "$account" "$@"
+      [ -n "$remote" ] && set -- --remote "$remote" "$@"
       [ -n "$task" ] && exec "$0" --task "$task" --instructions "$file" "$@"
       exec "$0" --instructions "$file" "$@"
       ;;
@@ -691,34 +700,43 @@ if [ "$name" = pi ] && [ -n "${HC_TERMINAL_ID:-}" ] && [ -n "${HC_TERMINAL_SOCKE
   done
   [ -n "$piext" ] && [ -f "$piext" ] && set -- "$@" -e "$piext"
 fi
-# Remote Control: a helper (hc says its terminal has a parent) or an automation run (the
-# runner labels it herdr.unattended=1) starts Claude with remoteControlAtStartup off, in
-# the same inline --settings, whatever your settings say. With it on, every interactive
-# Claude registers a Remote Control session as it starts, and one that's stopped rather
-# than quit (hc kill, a run's tab closing) is never archived, so each helper and run left
-# an untitled session in the Claude app's list. Claude takes --settings' false over your
-# own true; the command's own --remote-control still turns it on, and so does a
-# remoteControlAtStartup the command's settings set themselves. If hc can't say, nothing
-# changes.
-rcoff=
-if [ "$name" = claude ] && [ -z "$oneshot" ] && [ -n "${HC_TERMINAL_ID:-}" ] && [ -n "${HC_TERMINAL_SOCKET:-}" ] && { [ -z "$ownset" ] || [ -n "$inline" ]; } && command -v hc >/dev/null 2>&1; then
-  rcoff=1
+# Remote Control. With Claude's remoteControlAtStartup on, every interactive Claude registers
+# a Remote Control session as it starts, and one that's stopped rather than quit (hc kill, a
+# run's tab closing) is never archived, so each helper and automation run left an untitled
+# session in the Claude app's list. So Claude starts with "remoteControlAtStartup": false, in
+# the same inline --settings, whatever your settings say (Claude takes --settings' false over
+# your own true):
+# - with --remote off, which every automation run gets;
+# - in an hc helper's terminal (hc get says it has a parent); if hc can't say, nothing changes.
+# --remote NAME (an automation with remote_control: true) starts it with --remote-control NAME
+# instead, so the run shows in the Claude app under its automation's name. The command's own
+# --remote-control wins over both, and so do its own settings when they're a file or name
+# remoteControlAtStartup.
+rcoff= rcname=
+if [ "$name" = claude ] && [ -z "$oneshot" ]; then
+  ownrc=
   for w in "$@"; do
-    case "$w" in --remote-control | --remote-control=*) rcoff= ;; esac
+    case "$w" in --remote-control | --remote-control=*) ownrc=1 ;; esac
   done
-  case "$own" in *'"remoteControlAtStartup"'*) rcoff= ;; esac
-  if [ -n "$rcoff" ]; then
-    # hc get --json: this terminal, without the fields that are null; its only object
-    # inside is "labels", read on its own so a label called parent can't count.
-    me=$(hc get "$HC_TERMINAL_ID" --json </dev/null 2>/dev/null | tr -d '\n') || me=
-    labels=$(printf '%s' "$me" | sed -n 's/.*"labels":{\([^}]*\)}.*/\1/p')
-    rest=$(printf '%s' "$me" | sed 's/"labels":{[^}]*}/"labels":{}/')
-    case "$rest" in
-      *[,{]'"parent":"'[A-Za-z0-9]*) ;;
-      *) case "$labels" in *'"herdr.unattended":"1"'*) ;; *) rcoff= ;; esac ;;
+  if [ -z "$ownrc" ]; then
+    case "$remote" in
+      off) rcoff=1 ;;
+      ?*) rcname=$remote ;;
+      *)
+        if [ -n "${HC_TERMINAL_ID:-}" ] && [ -n "${HC_TERMINAL_SOCKET:-}" ] && command -v hc >/dev/null 2>&1; then
+          # hc get --json: this terminal, without the fields that are null; its only object
+          # inside is "labels", emptied so a label called parent can't count.
+          me=$(hc get "$HC_TERMINAL_ID" --json </dev/null 2>/dev/null | tr -d '\n' | sed 's/"labels":{[^}]*}/"labels":{}/') || me=
+          case "$me" in *[,{]'"parent":"'[A-Za-z0-9]*) rcoff=1 ;; esac
+        fi ;;
     esac
   fi
+  if [ -n "$rcoff" ]; then
+    { [ -z "$ownset" ] || [ -n "$inline" ]; } || rcoff=
+    case "$own" in *'"remoteControlAtStartup"'*) rcoff= ;; esac
+  fi
 fi
+[ -n "$rcname" ] && set -- "$@" --remote-control "$rcname"
 # Inline settings JSON with the hooks and the folders added. The folders go first
 # in its own top-level "permissions", or in a new one.
 withextras() {

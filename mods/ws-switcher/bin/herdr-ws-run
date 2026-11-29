@@ -40,7 +40,7 @@ esac
 templates=$hcdir/templates
 tab=$(printf '\t')
 usage="usage: herdr-ws-run <workspace> <automation> [text... | -]
-       herdr-ws-run --add (--at TIME | --when LINE) [--name NAME] [--agent NAME] [--model M] [--effort E] [--folder DIR] [--check CMD] [--card] [--keep] [--workspace ID | --global] prompt... | -
+       herdr-ws-run --add (--at TIME | --when LINE) [--name NAME] [--agent NAME] [--model M] [--effort E] [--folder DIR] [--check CMD] [--card] [--keep] [--remote-control] [--workspace ID | --global] prompt... | -
        herdr-ws-run --add (--at TIME | --when LINE) --shell [bash|zsh|sh] [--terminal] [--name NAME] [--folder DIR] [--check CMD] [--keep] [--workspace ID | --global] script... | -
          (either: [--timeout DUR] [--notify problems|results|all|none] [--missed run|skip|always] [--dedupe changed|always] [--secret-env VAR=name]...)
        herdr-ws-run --off <automation> [--workspace ID | --global]
@@ -153,6 +153,11 @@ Have an agent do something later, from a folder in the workspace:
                   the agent is done, and History lists the run. Give it when
                   the agent asks the person questions or the run is a
                   conversation: ending a turn with a question looks finished
+  --remote-control  (Claude) show each run in the Claude app and on claude.ai,
+                  as a Remote Control session named after the automation, so
+                  the person can watch or answer it from their phone. Without
+                  it Remote Control is off for its runs. A shown run stays in
+                  that list after its tab closes, until it's archived there.
   --shell [SH]    no agent: the prompt is a script, run with bash (or zsh,
                   sh) in the folder, unseen; what it prints goes to History.
                   Use it when a plain command does the whole job. The run's
@@ -383,7 +388,7 @@ fi
 if [ "${1:-}" = --add ] || [ "${1:-}" = --off ] || [ "${1:-}" = --on ]; then
   mode=${1#--}
   shift
-  at= when= name= agent= model= effort= folder= card= keep= wsid= desc= auto= check= glob=
+  at= when= name= agent= model= effort= folder= card= keep= remote= wsid= desc= auto= check= glob=
   shell= terminal= timeout= notify= missed= dedupe= secrets=
   while [ $# -gt 0 ]; do
     case $1 in
@@ -410,6 +415,7 @@ if [ "${1:-}" = --add ] || [ "${1:-}" = --off ] || [ "${1:-}" = --on ]; then
       --terminal) terminal=1; shift ;;
       --card) card=1; shift ;;
       --keep) keep=1; shift ;;
+      --remote-control) remote=1; shift ;;
       --global) glob=1; shift ;;
       --) shift; break ;;
       -) break ;;
@@ -508,6 +514,7 @@ $usage" ;;
     case $shell in bash|zsh|sh) ;; *) die "--shell is bash, zsh or sh, not \"$shell\"" ;; esac
     [ -z "$agent$model$effort" ] || die "a --shell automation runs its script without an agent: leave out --agent, --model and --effort"
     [ -z "$card" ] || die "a --shell automation has no agent to give a card to: leave out --card"
+    [ -z "$remote" ] || die "a --shell automation has no agent to show in the Claude app: leave out --remote-control"
   else
     [ -z "$terminal" ] || die "--terminal is for a --shell automation (a script shown in a tab)"
     [ -z "$secrets" ] || [ -n "$check" ] || die "--secret-env reaches a --check or a --shell script, never the agent itself: give a --check, or let the prompt name the secret for herdr-ws-secret http or run"
@@ -618,6 +625,7 @@ $usage" ;;
     esac
     [ -z "$card" ] || echo "card: true"
     [ -z "$keep" ] || echo "keep: true"
+    [ -z "$remote" ] || echo "remote_control: true"
     echo ---
     printf '%s\n' "$prompt"
   } > "$tmp"

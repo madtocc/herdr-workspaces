@@ -17,6 +17,9 @@
 //   card: true                  each run also adds a card to the board
 //   keep: true                  its runs' tabs stay open when the agent finishes (the
 //                               newest three); without it a finished run's tab closes
+//   remote_control: true        (Claude) each run shows in the Claude app as a Remote Control
+//                               session named after the automation; without it Remote
+//                               Control is off for its runs (the launcher's --remote)
 //   enabled: false              off: only Run now and herdr-ws-run start it
 //   off: client-a, client-b     (a global one) the workspaces it's off in
 //   run: shell                  no agent: the body is a script, run in the folder (shell: bash,
@@ -115,7 +118,7 @@ import * as fs from "fs/promises";
 import { parseWhen, describe, due, nextAt, shortTime } from "./when.js";
 import { withKnobs } from "./knobs.js";
 import { runCheck, runShellScript, checkEnv, SCRIPT_MAX, secretArgv, toolFailure, secretProblem } from "./check.js";
-import { closeStep, helpersOf, lookingAt, providerOf, isTimedOut, countActive, terminalOf } from "./runfacts.js";
+import { closeStep, helpersOf, lookingAt, providerOf, isTimedOut, countActive, terminalOf, withRemote } from "./runfacts.js";
 import {
   splitFront, fieldValue, withFrontFields, normCheck, normScript, optionError, effectiveTimeout, effectiveNotify, shouldNotify, formatDuration,
   shellOf, findChainCycle, pruneRuns,
@@ -347,7 +350,7 @@ export function parseAutomation(name, file, text, scope = "workspace") {
     name, file, scope, description: get("description") ?? "", when, trigger, summary: describe(trigger),
     agent: get("agent") || null, model: get("model") || null, effort: get("effort") || null,
     folder: get("folder") || null, check: normCheck(get("check")) || null,
-    card: yes(get("card")), keep: yes(get("keep")), enabled: !no(get("enabled")),
+    card: yes(get("card")), keep: yes(get("keep")), remote: yes(get("remote_control")), enabled: !no(get("enabled")),
     ...(scope === "global" ? { off: (get("off") ?? "").split(",").map((w) => w.trim()).filter(Boolean) } : {}),
     run: mode, shell: mode === "shell" ? low("shell") ?? "bash" : null, terminal: mode === "shell" && yes(get("terminal")),
     timeout: get("timeout")?.trim() || null, notify: low("notify"), missed: low("missed") ?? "run", dedupe: low("dedupe") ?? "changed",
@@ -1493,6 +1496,8 @@ export class Runner {
       if (!preset && expects) first = withOutcome(first);
       const reports = Boolean(task) && (Boolean(preset) || expects);
       argv = withKnobs(argv, a.model, a.effort);
+      // Remote Control: off for a run, unless the automation shows its runs in the Claude app.
+      argv = withRemote(argv, a.remote ? a.name : "off");
       // Its secrets went to its check only: the agent's tab is started as it always is. Their names stay
       // on the run, so its report is redacted before it's kept.
       const secret = this.secretFor(ws, a);
