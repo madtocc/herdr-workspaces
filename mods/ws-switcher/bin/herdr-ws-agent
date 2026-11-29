@@ -691,12 +691,41 @@ if [ "$name" = pi ] && [ -n "${HC_TERMINAL_ID:-}" ] && [ -n "${HC_TERMINAL_SOCKE
   done
   [ -n "$piext" ] && [ -f "$piext" ] && set -- "$@" -e "$piext"
 fi
+# Remote Control: a helper (hc says its terminal has a parent) or an automation run (the
+# runner labels it herdr.unattended=1) starts Claude with remoteControlAtStartup off, in
+# the same inline --settings, whatever your settings say. With it on, every interactive
+# Claude registers a Remote Control session as it starts, and one that's stopped rather
+# than quit (hc kill, a run's tab closing) is never archived, so each helper and run left
+# an untitled session in the Claude app's list. Claude takes --settings' false over your
+# own true; the command's own --remote-control still turns it on, and so does a
+# remoteControlAtStartup the command's settings set themselves. If hc can't say, nothing
+# changes.
+rcoff=
+if [ "$name" = claude ] && [ -z "$oneshot" ] && [ -n "${HC_TERMINAL_ID:-}" ] && [ -n "${HC_TERMINAL_SOCKET:-}" ] && { [ -z "$ownset" ] || [ -n "$inline" ]; } && command -v hc >/dev/null 2>&1; then
+  rcoff=1
+  for w in "$@"; do
+    case "$w" in --remote-control | --remote-control=*) rcoff= ;; esac
+  done
+  case "$own" in *'"remoteControlAtStartup"'*) rcoff= ;; esac
+  if [ -n "$rcoff" ]; then
+    # hc get --json: this terminal, without the fields that are null; its only object
+    # inside is "labels", read on its own so a label called parent can't count.
+    me=$(hc get "$HC_TERMINAL_ID" --json </dev/null 2>/dev/null | tr -d '\n') || me=
+    labels=$(printf '%s' "$me" | sed -n 's/.*"labels":{\([^}]*\)}.*/\1/p')
+    rest=$(printf '%s' "$me" | sed 's/"labels":{[^}]*}/"labels":{}/')
+    case "$rest" in
+      *[,{]'"parent":"'[A-Za-z0-9]*) ;;
+      *) case "$labels" in *'"herdr.unattended":"1"'*) ;; *) rcoff= ;; esac ;;
+    esac
+  fi
+fi
 # Inline settings JSON with the hooks and the folders added. The folders go first
 # in its own top-level "permissions", or in a new one.
 withextras() {
   s=$1 add=
   [ -n "$hooks" ] && add="\"hooks\":$hooks"
   [ -n "$sline" ] && add=${add:+$add,}"\"statusLine\":$sline"
+  [ -n "$rcoff" ] && add=${add:+$add,}"\"remoteControlAtStartup\":false"
   if [ -n "$dirs" ]; then
     list="\"additionalDirectories\":[$dirs]"
     if p=$(printf '%s' "$s" | HERDR_WS_ADD=$list awk '
@@ -732,7 +761,7 @@ withextras() {
   esac
 }
 new=
-if [ -n "$hooks$dirs$sline" ]; then
+if [ -n "$hooks$dirs$sline$rcoff" ]; then
   base=$own
   [ -n "$ownset" ] || base='{}'
   new=$(withextras "$base")
