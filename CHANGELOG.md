@@ -7,6 +7,9 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+### Fixed
+- **Helpers and automation runs no longer fill the Claude app with sessions.** With Claude Code's Remote Control on at startup, every hc helper and every automation run registered a Remote Control session, and since they're stopped rather than quit, each stayed in the Claude app's list as an untitled `<hostname>-<two words>` session. The launcher now starts Claude with Remote Control off in a helper's terminal (one with a parent) and in an automation run (the runner labels it `herdr.unattended=1`); agents you start keep your setting, and `--remote-control` still turns it on. Sessions already in the list stay until you archive them in the app. Existing installs: copy `mods/ws-switcher/bin/herdr-ws-agent` and `mods/ws-switcher/runner/main.js`.
+
 ## [0.36.0] - 2026-11-28
 
 ### New
