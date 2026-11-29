@@ -414,6 +414,10 @@ irm https://madtocc.github.io/herdr-workspaces/install.ps1 | iex
   keys to it). Herdr writes that file when it first starts, so when the script
   installs Herdr too, the next run asks. On Windows it also offers Git for
   Windows and Node through winget.
+- **It installs a release, never work in progress.** The script at that
+  address is published from the newest release, and installs that same
+  version. For another one, add `--version` (`… | sh -s -- --version 0.35.0`;
+  PowerShell: `-Version`).
 - **Run it again to update.** A file you changed is kept in
   `~/.herdr/install/backup/` before the new one takes its place. Your
   workspaces, tasks, presets and automations are never touched.

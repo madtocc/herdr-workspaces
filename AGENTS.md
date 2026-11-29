@@ -18,7 +18,7 @@ touching a mod or the layout.
 3. Add a line under `## [Unreleased]` in `CHANGELOG.md` for anything a person would notice, in Herdr's format: `### New` or `### Fixed`, then `- **Headline.** detail`. Say what an existing install must do by hand (copy a new mod folder, link a new script). A new mod also changes the README's count of folders to copy.
 4. Redraw the picture when the look it shows changes (below).
 5. Run `scripts/sync-from-home.sh`. A new mod first needs adding to the list in that script, and a file copied between mods to its checks.
-6. Keep the installers (`install.sh`, and `install.ps1` for Windows) doing what the README's Install by hand says. They copy every `mods/ws-*` folder, so a new mod needs nothing there. A new command in `ws-switcher/bin` is added to `commands` in `install.sh` (on Windows the whole folder is on `Path`), and a new step of Install by hand to both scripts.
+6. Keep the installers (`install.sh`, and `install.ps1` for Windows) doing what the README's Install by hand says. Keep each one's `release=''` (`$Release = ""`) line as it is: the publish workflow writes the release's number there. They copy every `mods/ws-*` folder, so a new mod needs nothing there. A new command in `ws-switcher/bin` is added to `commands` in `install.sh` (on Windows the whole folder is on `Path`), and a new step of Install by hand to both scripts.
 7. Check the package for personal paths and names (`/Users/`, `/home/`, real workspace or client names, emails) before committing.
 8. Commit, push and release only when the person asks.
 
@@ -92,5 +92,6 @@ A mod can't import from another mod's folder, so some things are copied. Change 
 `CHANGELOG.md` is what people read to update; `VERSION` (copied into `mods/ws-switcher/VERSION`) says which version a copy is. The middle number is for anything new, the last for fixes only.
 
 - `scripts/release.sh <version>` turns `## [Unreleased]` into that version, writes `VERSION`, commits and tags. `--publish` pushes and makes the GitHub release from those notes; people watching the repo's releases are notified.
+- **Publishing the release also publishes the installers.** `.github/workflows/pages.yml` runs when a release is published: it checks out that tag and puts its `install.sh` and `install.ps1` at the short address, with the release's number written into each one's `release` line, so the one-line install gets that version. A change to the installers on main reaches nobody until it's released. Check the workflow's run in Actions after a release; to publish again (or an older tag), run it by hand there with the tag.
 - After a release, copy `VERSION` to the live `~/.config/herdr-app/mods/ws-switcher/VERSION`. `release.sh` only writes this repo's copies, and the sync goes the other way (it takes this repo's `VERSION`), so the live copy says which version is installed only if you set it.
 - A release is one coherent thing. When unrelated work is pending (another feature half-done), release the finished part alone and leave the rest under Unreleased.

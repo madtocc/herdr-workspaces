@@ -7,6 +7,9 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+### Fixed
+- **The one-line install comes from a release, not from main.** The installers at the short address were published whenever they changed on main, so an unreleased change to them reached everyone at once, and they then looked up the latest release on their own. They're now published when a release is, from its tag, with that release's number written in: the one-line install gets the installer and the package of the same version (`--version` still picks another). Nothing to do by hand.
+
 ### New
 - **Show an automation's runs in the Claude app.** An automation that starts Claude has a Remote Control choice under Details, Off by default. On, each run shows in the Claude app and on claude.ai under the automation's name, so you can watch or answer it from your phone (`remote_control: true` in its file, or `herdr-ws-run --add --remote-control`). A shown run stays in that list after its tab closes, until you archive it there. Existing installs: copy `mods/ws-automations/main.js` and `mods/ws-switcher` (`automations.js`, `runfacts.js`, `bin/herdr-ws-agent`, `bin/herdr-ws-run`).
 

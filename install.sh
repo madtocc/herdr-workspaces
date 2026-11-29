@@ -29,13 +29,19 @@
 #   --presets, --no-presets   the example presets, without asking
 #   --settings-key, --no-settings-key   Cmd+, opens the package's Settings, without asking
 #   --no-switch      leave the shown layout as it is
-#   --version X.Y.Z  that release instead of the latest
+#   --version X.Y.Z  that release instead of the latest (the copy at the short address
+#                    installs the release it was published with)
 #   --from DIR       install the copy in DIR (a clone or an unpacked release)
 #   --dry-run        say what would change and change nothing
 #   --uninstall      take it out again (your ~/.herdr stays)
 set -eu
 
 main() {
+  # The release this copy installs when no --version is given. Empty here; the copy at
+  # https://madtocc.github.io/herdr-workspaces/install.sh is published from a release's
+  # tag with that release's number written in (.github/workflows/pages.yml), so the
+  # one-line install gets the installer and the package of the same version.
+  release=''
   repo=${HERDR_WS_REPO:-madtocc/herdr-workspaces}
   releases=${HERDR_RELEASES_URL:-https://releases.herdr.dev}
   config=${XDG_CONFIG_HOME:-$HOME/.config}
@@ -65,7 +71,7 @@ main() {
       --uninstall) uninstall=1 ;;
       --help | -h)
         if [ -f "$0" ] && grep -q '^# Installs or updates Workspaces' "$0"; then sed -n '2,/^set -eu/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'
-        else echo "See the top of https://github.com/$repo/blob/main/install.sh"; fi
+        else ref=main; [ -z "$release" ] || ref=v$release; echo "See the top of https://github.com/$repo/blob/$ref/install.sh"; fi
         exit 0 ;;
       *) fail "unknown option $1 (see --help)" ;;
     esac
@@ -163,6 +169,7 @@ find_package() {
   else
     have curl || fail "curl is needed to download the package"
     have tar || fail "tar is needed to unpack the package"
+    [ -n "$version" ] || version=$release
     if [ -z "$version" ]; then
       latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") ||
         fail "couldn't reach github.com/$repo"
