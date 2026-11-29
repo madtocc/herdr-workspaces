@@ -7,8 +7,11 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+### New
+- **Show an automation's runs in the Claude app.** An automation that starts Claude has a Remote Control choice under Details, Off by default. On, each run shows in the Claude app and on claude.ai under the automation's name, so you can watch or answer it from your phone (`remote_control: true` in its file, or `herdr-ws-run --add --remote-control`). A shown run stays in that list after its tab closes, until you archive it there. Existing installs: copy `mods/ws-automations/main.js` and `mods/ws-switcher` (`automations.js`, `runfacts.js`, `bin/herdr-ws-agent`, `bin/herdr-ws-run`).
+
 ### Fixed
-- **Helpers and automation runs no longer fill the Claude app with sessions.** With Claude Code's Remote Control on at startup, every hc helper and every automation run registered a Remote Control session, and since they're stopped rather than quit, each stayed in the Claude app's list as an untitled `<hostname>-<two words>` session. The launcher now starts Claude with Remote Control off in a helper's terminal (one with a parent) and in an automation run (the runner labels it `herdr.unattended=1`); agents you start keep your setting, and `--remote-control` still turns it on. Sessions already in the list stay until you archive them in the app. Existing installs: copy `mods/ws-switcher/bin/herdr-ws-agent` and `mods/ws-switcher/runner/main.js`.
+- **Helpers and automation runs no longer fill the Claude app with sessions.** With Claude Code's Remote Control on at startup, every hc helper and every automation run registered a Remote Control session, and since they're stopped rather than quit, each stayed in the Claude app's list as an untitled `<hostname>-<two words>` session. The launcher now starts Claude with Remote Control off in a helper's terminal (one with a parent) and in every automation run, whether the background runner or the app starts it; agents you start keep your setting, and `--remote-control` still turns it on. Sessions already in the list stay until you archive them in the app. Existing installs: copy `mods/ws-switcher/bin/herdr-ws-agent` and `mods/ws-switcher/automations.js`.
 
 ## [0.36.0] - 2026-11-28
 

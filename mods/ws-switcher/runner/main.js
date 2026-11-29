@@ -83,8 +83,6 @@ async function readFeatures() {
 
 // A run's tab: a terminal labelled into the workspace's Automations space. bare: argv as it is (a
 // shell automation's script, which says how it ended and ends), not an agent in your shell.
-// herdr.unattended=1: herdr-ws-agent starts Claude there with Remote Control off, so a
-// run doesn't leave a session in the Claude app's list once its tab closes.
 async function open(ws, name, folder, argv, task, { bare = false } = {}) {
   ({ argv, task } = withTask(argv, task));
   const cmd = [...argv, ...(task?.trim() ? [task.trim()] : [])];
@@ -96,7 +94,7 @@ async function open(ws, name, folder, argv, task, { bare = false } = {}) {
   runner.save();
   const tab = `tb${hex(32)}`;
   const r = await exec("hc", ["run", "--json", "--bg", "--keep", "--no-parent", "--cwd", folder,
-    "--label", `herdr.space=${space}`, "--label", `herdr.tab=${tab}`, "--label", "herdr.seen=0", "--label", "herdr.unattended=1", "--", ...(bare ? cmd : agentArgv(cmd))], { timeout: 60000 });
+    "--label", `herdr.space=${space}`, "--label", `herdr.tab=${tab}`, "--label", "herdr.seen=0", "--", ...(bare ? cmd : agentArgv(cmd))], { timeout: 60000 });
   let out = null;
   try { out = JSON.parse(r.stdout); } catch {}
   const terminal = out?.address ?? out?.terminal?.address ?? out?.terminal ?? null;

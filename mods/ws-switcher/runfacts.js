@@ -114,3 +114,15 @@ export function shellStateOf(run) {
   if (run.outcome === "failed" || run.status === "failed") return "failed";
   return "done";
 }
+
+// An agent run's command with the launcher's --remote: "off" (Claude starts with Remote Control
+// off, so the run doesn't stay in the Claude app's list once its tab closes) or, for an automation
+// with remote_control: true, its name (Claude starts with --remote-control <name>). Only where the
+// command goes through herdr-ws-agent (after `env` and VAR=x, as withTask finds it); any other
+// command is left as it is.
+export function withRemote(argv, value) {
+  let i = argv[0] === "env" ? 1 : 0;
+  while (argv[i] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[i])) i++;
+  if (!value || String(argv[i] ?? "").split(/[\\/]/).pop() !== "herdr-ws-agent") return argv;
+  return [...argv.slice(0, i + 1), "--remote", String(value), ...argv.slice(i + 1)];
+}

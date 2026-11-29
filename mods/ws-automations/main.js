@@ -309,7 +309,7 @@ export default class Automations extends View {
     this.sel = null;  // { scope: "workspace" | "global", name, isNew }
     this.snap = null; // what was loaded: { text, file, name, description, when, agent, model, effort, folder, check, card, enabled, off, offHere, body }
     // enabled: as its file says. offHere (a global one): off in this workspace, by its file's `off:` line.
-    this.choice = { agent: "", model: "", effort: "", folder: "", card: false, keep: false, enabled: true, offHere: false, ...SHELL_DEFAULTS };
+    this.choice = { agent: "", model: "", effort: "", folder: "", card: false, keep: false, remote: false, enabled: true, offHere: false, ...SHELL_DEFAULTS };
     this.details = false; // the fields shown, not just the summary
     this.manual = false;  // a new one being filled in by hand, before any draft
     this.drafting = null; // the selection a draft is for, while Claude works
@@ -378,7 +378,7 @@ export default class Automations extends View {
         this.starters.push({
           name: n.slice(0, -3), description: field(entries, "description") ?? "", when, summary: describe(trigger),
           agent: field(entries, "agent") ?? "", model: field(entries, "model") ?? "", effort: field(entries, "effort") ?? "",
-          check: normCheck(field(entries, "check")), card: yes(field(entries, "card")), keep: yes(field(entries, "keep")), body: body.trim(),
+          check: normCheck(field(entries, "check")), card: yes(field(entries, "card")), keep: yes(field(entries, "keep")), remote: yes(field(entries, "remote_control")), body: body.trim(),
           ...snapOf(entries),
         });
       }
@@ -429,7 +429,7 @@ export default class Automations extends View {
     return ((this.sel?.isNew || this.renaming) && this.nameIn.value().trim() !== s.name)
       || this.descIn.value() !== s.description || this.whenIn.value() !== s.when || this.bodyIn.value().trim() !== s.body
       || normCheck(this.checkIn.value()) !== s.check
-      || c.agent !== s.agent || c.model !== s.model || c.effort !== s.effort || c.folder !== s.folder || c.card !== s.card || c.keep !== s.keep || c.enabled !== s.enabled
+      || c.agent !== s.agent || c.model !== s.model || c.effort !== s.effort || c.folder !== s.folder || c.card !== s.card || c.keep !== s.keep || c.remote !== (s.remote ?? false) || c.enabled !== s.enabled
       || c.offHere !== (s.offHere ?? false)
       || Object.keys(SHELL_DEFAULTS).some((k) => c[k] !== (s[k] ?? SHELL_DEFAULTS[k]));
   }
@@ -557,7 +557,7 @@ export default class Automations extends View {
       this.bodyIn.set_value(snap.body);
       if (discarded) this.slidAt = Date.now();
       else this.freshForm(); // opened: at its top (Discard keeps the place)
-      this.choice = { agent: snap.agent, model: snap.model, effort: snap.effort, folder: snap.folder, card: snap.card, keep: snap.keep ?? false, enabled: snap.enabled, offHere: snap.offHere ?? false,
+      this.choice = { agent: snap.agent, model: snap.model, effort: snap.effort, folder: snap.folder, card: snap.card, keep: snap.keep ?? false, remote: snap.remote ?? false, enabled: snap.enabled, offHere: snap.offHere ?? false,
         ...Object.fromEntries(Object.keys(SHELL_DEFAULTS).map((k) => [k, snap[k] ?? SHELL_DEFAULTS[k]])) };
       cx.notify();
     };
@@ -573,7 +573,7 @@ export default class Automations extends View {
         text, file, name: sel.name, description: field(entries, "description") ?? "", when: field(entries, "when") ?? "",
         agent: field(entries, "agent") ?? "", model: field(entries, "model") ?? "", effort: field(entries, "effort") ?? "", folder: field(entries, "folder") ?? "",
         check: normCheck(field(entries, "check")),
-        card: yes(field(entries, "card")), keep: yes(field(entries, "keep")), enabled: !no(field(entries, "enabled")),
+        card: yes(field(entries, "card")), keep: yes(field(entries, "keep")), remote: yes(field(entries, "remote_control")), enabled: !no(field(entries, "enabled")),
         ...snapOf(entries),
         body: body.trim(),
       }, cx);
@@ -585,7 +585,7 @@ export default class Automations extends View {
     let n = 1;
     while (names.has(`automation-${n}`)) n++;
     this.pick({ scope: this.none() ? "global" : "workspace", name: "", isNew: true }, {
-      name: `automation-${n}`, description: "", when: "weekdays 09:00", agent: "", model: "", effort: "", folder: "", check: "", card: false, keep: false, enabled: true, body: "",
+      name: `automation-${n}`, description: "", when: "weekdays 09:00", agent: "", model: "", effort: "", folder: "", check: "", card: false, keep: false, remote: false, enabled: true, body: "",
     }, cx);
     this.askIn.focus();
   }
@@ -597,7 +597,7 @@ export default class Automations extends View {
     const known = !s.agent || presetsFor(def.id).some((p) => p.name === s.agent) || installedAgents().some((a) => a.key === s.agent);
     this.pick({ scope: this.none() ? "global" : "workspace", name: "", isNew: true, starter: s.name }, {
       name: s.name, description: s.description, when: s.when, agent: known ? s.agent : "", model: known ? s.model : "", effort: known ? s.effort : "",
-      folder: "", check: s.check, card: s.card, keep: s.keep ?? false, enabled: true, body: s.body,
+      folder: "", check: s.check, card: s.card, keep: s.keep ?? false, remote: s.remote ?? false, enabled: true, body: s.body,
       ...Object.fromEntries(Object.keys(SHELL_DEFAULTS).map((k) => [k, s[k] ?? SHELL_DEFAULTS[k]])),
     }, cx);
     // Unsaved changes elsewhere asked for a second click first.
@@ -807,13 +807,15 @@ export default class Automations extends View {
     if (c.timeout && parseDuration(c.timeout) === null) return showDetails(`"${c.timeout}" isn't a length of time: 30s, 2m, 1h or none.`);
     // A global one's `off:` line: the other workspaces as they were, and this one as chosen.
     const off = global ? [...(this.snap.off ?? []).filter((w) => w !== def.id), ...(c.offHere ? [def.id] : [])] : [];
-    // A script has no agent, model, effort or card: those lines go.
+    // A script has no agent, model, effort or card: those lines go. Remote Control is Claude's only:
+    // its line goes too when the agent isn't Claude.
+    const remoteOn = !shell && c.remote && programOf(commandOf(def, c.agent).argv) === "claude";
     // A duplicate starts from its original's text (`base`), so lines this screen doesn't edit (secret_env) come along.
     const text = automationText(sel.isNew ? (this.snap?.base ?? null) : this.snap.text, {
       description: this.descIn.value(), when, run: shell ? "shell" : null, shell: shell ? c.shell : null, terminal: shell && c.terminal ? true : null,
       agent: shell ? null : c.agent, model: shell ? null : c.model, effort: shell ? null : c.effort, folder: c.folder,
       check, dedupe: c.dedupe, timeout: c.timeout, notify: c.notify, missed: c.missed,
-      card: !shell && c.card ? true : null, keep: c.keep ? true : null, enabled: c.enabled ? null : false, ...(global ? { off: off.join(", ") } : {}),
+      card: !shell && c.card ? true : null, keep: c.keep ? true : null, remote_control: remoteOn ? true : null, enabled: c.enabled ? null : false, ...(global ? { off: off.join(", ") } : {}),
     }, body);
     // How many secrets it hands over, read before a rename takes the old record out of the list.
     const before = this.lookup(sel);
@@ -862,7 +864,7 @@ export default class Automations extends View {
         const record = {
           name, file, scope, description: oneLine(this.descIn.value()), when, trigger, summary: describe(trigger),
           agent: shell ? null : c.agent || null, model: shell ? null : c.model || null, effort: shell ? null : c.effort || null, folder: c.folder || null, check: check || null,
-          card: !shell && c.card, keep: c.keep, enabled: c.enabled,
+          card: !shell && c.card, keep: c.keep, remote: remoteOn, enabled: c.enabled,
           run: c.run, shell: shell ? c.shell : null, terminal: shell && c.terminal, timeout: c.timeout || null, notify: c.notify || null, missed: c.missed || "run", dedupe: c.dedupe || "changed",
           body: normScript(body), error: null, next: null, warning: null, ...flags,
         };
@@ -1224,7 +1226,7 @@ export default class Automations extends View {
     for (let i = 2; taken.has(name); i++) name = `${s.name}-copy-${i}`;
     this.pick({ scope: sel.scope, name: "", isNew: true }, {
       name, description: s.description, when: s.when, agent: s.agent, model: s.model, effort: s.effort, folder: s.folder,
-      check: s.check, card: s.card, keep: s.keep ?? false, enabled: s.enabled, body: s.body, off: s.off ?? [], offHere: s.offHere ?? false, base: s.text,
+      check: s.check, card: s.card, keep: s.keep ?? false, remote: s.remote ?? false, enabled: s.enabled, body: s.body, off: s.off ?? [], offHere: s.offHere ?? false, base: s.text,
       // What was allowed of the original: a copy doesn't allow what the original still waits for.
       source: carrySource(this.lookup(sel), s, normScript),
       ...Object.fromEntries(Object.keys(SHELL_DEFAULTS).map((k) => [k, s[k] ?? SHELL_DEFAULTS[k]])),
@@ -1239,7 +1241,7 @@ export default class Automations extends View {
     if (!s || !this.sel || this.sel.scope !== "global") return;
     this.pick({ scope: "workspace", name: "", isNew: true }, {
       name: s.name, description: s.description, when: s.when, agent: s.agent, model: s.model, effort: s.effort, folder: s.folder,
-      check: s.check, card: s.card, keep: s.keep ?? false, enabled: true, body: s.body,
+      check: s.check, card: s.card, keep: s.keep ?? false, remote: s.remote ?? false, enabled: true, body: s.body,
       ...Object.fromEntries(Object.keys(SHELL_DEFAULTS).map((k) => [k, s[k] ?? SHELL_DEFAULTS[k]])),
       // As Duplicate: this workspace's copy doesn't allow what the global one still waits for.
       source: carrySource(this.lookup(this.sel), s, normScript),
@@ -1672,7 +1674,7 @@ export default class Automations extends View {
     const notifyLabel = NOTIFY_WORDS[c.notify || (shell ? "problems" : "results")];
     const runsText = shell
       ? `Runs a ${c.shell || "bash"} script in ${where} (${c.terminal ? (c.keep ? "in a tab, kept open" : "in a tab") : "background"}${timeoutLabel ? `, ${timeoutLabel} timeout` : ""}) · ${notifyLabel}.`
-      : `Starts ${who}${knobText ? ` ${knobText}` : ""} in ${where}${timeoutLabel ? ` · ${timeoutLabel} timeout` : ""} · ${notifyLabel}${c.card ? " · with a board card" : ""}.`;
+      : `Starts ${who}${knobText ? ` ${knobText}` : ""} in ${where}${timeoutLabel ? ` · ${timeoutLabel} timeout` : ""} · ${notifyLabel}${c.card ? " · with a board card" : ""}${c.remote && program === "claude" ? " · shown in the Claude app" : ""}.`;
     const noKnobs = !shell && ((!knobs && (c.model || c.effort)) || (Boolean(knobs) && !knobs.effort && c.effort));
     // Waiting to be allowed: the saved check or script, as it's still shown here.
     // What the strip names, and Allow allows (allowParts): a waiting part shown as the record has it. It's up
@@ -1961,7 +1963,15 @@ export default class Automations extends View {
         .child(label_("When it finishes"))
         .child(chips(pick("a-keep-no", "Close the tab", !c.keep, () => { c.keep = false; }), pick("a-keep-yes", "Keep it open", c.keep, () => { c.keep = true; })))
         .when(c.keep, (el) => el.child(div().pt(6).text_size(11.5).text_color(t.dim).child("Its newest three runs stay open. Right for one that asks you questions: an agent that ends its turn with a question looks finished.")))
-        .when(!c.keep, (el) => el.child(div().pt(6).text_size(11.5).text_color(t.dim).child(c.card ? "With a board card, each run's tab stays open: when the card gets a pull request, its agent hears about checks and reviews there." : "The tab closes a few seconds after the agent is done, unless it's waiting on you, its helpers are still at work or you're looking at it. History lists the run, with Resume."))));
+        .when(!c.keep, (el) => el.child(div().pt(6).text_size(11.5).text_color(t.dim).child(c.card ? "With a board card, each run's tab stays open: when the card gets a pull request, its agent hears about checks and reviews there." : "The tab closes a few seconds after the agent is done, unless it's waiting on you, its helpers are still at work or you're looking at it. History lists the run, with Resume.")))
+        // Remote Control (Claude only): off by default, so a run doesn't stay in the Claude app's
+        // list; On starts each run with --remote-control <its name> (the launcher's --remote).
+        .when(program === "claude", (el) => el
+          .child(label_("Remote Control"))
+          .child(chips(pick("a-rc-off", "Off", !c.remote, () => { c.remote = false; }), pick("a-rc-on", "On", c.remote, () => { c.remote = true; })))
+          .child(div().pt(6).text_size(11.5).text_color(t.dim).child(c.remote
+            ? `Each run shows in the Claude app and on claude.ai as "${(sel.isNew ? this.nameIn.value().trim() : sel.name) || "this automation"}", where you can watch it and answer it. It stays in that list after its tab closes, until you archive it there.`
+            : "Runs don't show in the Claude app."))));
 
     // A global one: the other workspaces it's off in; whether this workspace's own replaces it;
     // and for a workspace's own, the global one of the same name it replaces.
