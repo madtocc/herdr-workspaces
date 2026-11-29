@@ -23,7 +23,7 @@
 # Your workspaces, tasks, presets and automations (%USERPROFILE%\.herdr) are never touched.
 #
 # Options: -Yes (don't ask: everything is added but the Settings key, which stays Herdr's), -NoHerdr, -NoTools (no winget),
-# -Resume / -NoResume, -Presets / -NoPresets, -SettingsKey / -NoSettingsKey, -NoSwitch, -Version X.Y.Z,
+# -Resume / -NoResume, -Presets / -NoPresets, -SettingsKey / -NoSettingsKey, -NoSwitch, -Version X.Y.Z (the copy at the short address installs the release it was published with),
 # -From <folder> (a clone or an unpacked release), -DryRun, -Uninstall.
 param(
     [switch]$Yes, [switch]$NoHerdr, [switch]$NoTools, [switch]$Resume, [switch]$NoResume,
@@ -39,6 +39,10 @@ $ProgressPreference = "SilentlyContinue"
 # throw, not exit: under `irm | iex`, exit would close the person's window.
 function Fail($why) { throw "herdr-workspaces: $why" }
 
+# The release this copy installs when no -Version is given. Empty here; the copy at
+# https://madtocc.github.io/herdr-workspaces/install.ps1 is published from a release's tag
+# with that release's number written in (.github/workflows/pages.yml).
+$Release = ""
 $repo = if ($env:HERDR_WS_REPO) { $env:HERDR_WS_REPO } else { "madtocc/herdr-workspaces" }
 $releases = if ($env:HERDR_RELEASES_URL) { $env:HERDR_RELEASES_URL.TrimEnd("/") } else { "https://releases.herdr.dev" }
 $defaultHome = Join-Path $env:USERPROFILE ".config\herdr-app"
@@ -310,6 +314,7 @@ if ($From) {
     $src = (Resolve-Path $From).Path.TrimEnd("\")
 } else {
     if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue) -or -not (Test-Path $tar)) { Fail "needs curl.exe and tar.exe (Windows 10 1803 or newer)" }
+    if (-not $Version) { $Version = $Release }
     if (-not $Version) {
         $latest = curl.exe -fsSLI -o NUL -w "%{url_effective}" "https://github.com/$repo/releases/latest"
         if ($LASTEXITCODE) { Fail "couldn't reach github.com/$repo" }

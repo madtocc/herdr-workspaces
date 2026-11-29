@@ -1,14 +1,24 @@
 # Publishes the two installers at https://madtocc.github.io/herdr-workspaces/,
 # so the install line in the README is short. Only install.sh, install.ps1 and
-# a page that sends a browser on to the repo are published there, each time one
-# of the installers changes on main.
+# a page that sends a browser on to the repo are published there.
+#
+# They're published from a release, never from main: when a release is published
+# (scripts/release.sh --publish, or gh release create), this checks out its tag and
+# writes its number into each installer's release line, so the one-line install
+# gets the installer and the package of the same version, and a change on main
+# reaches nobody until it's released. By hand (Actions > Publish the installers >
+# Run workflow) it publishes the tag you name, else the latest release.
 name: Publish the installers
 
 on:
-  push:
-    branches: [main]
-    paths: [install.sh, install.ps1, .github/workflows/pages.yml]
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, like v0.37.0 (empty: the latest release)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -26,11 +36,36 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v7
-      - name: Put the site together
+      - name: Find the release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
+          tag=$TAG
+          [ -n "$tag" ] || tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          if ! printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::\"$tag\" isn't a release tag like v0.37.0"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+      - name: Put the site together
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          v=${TAG#v}
           mkdir _site
-          cp install.sh install.ps1 _site/
+          # Only the value between the quotes changes (install.ps1 is checked out with CRLF).
+          sed "s/^  release=''/  release='$v'/" install.sh > _site/install.sh
+          sed "s/^\$Release = \"\"/\$Release = \"$v\"/" install.ps1 > _site/install.ps1
+          if grep -q "^  release='$v'" _site/install.sh && grep -q "^\$Release = \"$v\"" _site/install.ps1; then
+            echo "Installers of $TAG, pinned to $v."
+          else
+            echo "::warning::$TAG's installers have no release line, so they're published as they are and install the latest release."
+          fi
           cat > _site/index.html <<'HTML'
           <!doctype html>
           <meta charset="utf-8">
