@@ -504,6 +504,68 @@ pireads() {
   done
   return 1
 }
+# True when Codex will start with a read-only sandbox, as it decides: what the command
+# says first (--dangerously-bypass-approvals-and-sandbox and --approve-for-me aren't
+# read-only; then --sandbox, -s; then -c sandbox_mode=), else the config's sandbox_mode:
+# the profile's (--profile, -p, -c profile= or the config's profile: <name>.config.toml
+# in $CODEX_HOME, or its [profiles.<name>] table), the nearest .codex/config.toml from
+# this folder up to its repo's root, then $CODEX_HOME/config.toml. $CODEX_HOME is the
+# account's, if it sets one. Not set anywhere: false (Codex picks by the folder's trust).
+codexro() {
+  cxflag= cxover= cxprof= cxprev=
+  for w in "$@"; do
+    case "$cxprev" in
+      -s | --sandbox) cxflag=$w ;;
+      -c | --config)
+        case "$w" in
+          sandbox_mode=*) cxover=${w#sandbox_mode=} ;;
+          profile=*) cxprof=${w#profile=} ;;
+        esac ;;
+      -p | --profile) cxprof=$w ;;
+    esac
+    case "$w" in
+      --) break ;;
+      --dangerously-bypass-approvals-and-sandbox | --yolo | --approve-for-me) return 1 ;;
+      --sandbox=*) cxflag=${w#--sandbox=} ;;
+      --config=sandbox_mode=*) cxover=${w#--config=sandbox_mode=} ;;
+      --config=profile=*) cxprof=${w#--config=profile=} ;;
+      --profile=*) cxprof=${w#--profile=} ;;
+    esac
+    cxprev=$w
+  done
+  cxmode=${cxflag:-$(tomlbare "$cxover")}
+  if [ -z "$cxmode" ]; then
+    cxchome=${CODEX_HOME:-$HOME/.codex}
+    case "$acctenv" in
+      *"unset CODEX_HOME"*) cxchome=$HOME/.codex ;;
+      *"set CODEX_HOME "*) cxchome=$(printf '%s\n' "$acctenv" | sed -n 's/^set CODEX_HOME //p' | sed -n 1p) ;;
+    esac
+    cxprof=$(tomlbare "$cxprof")
+    [ -n "$cxprof" ] || cxprof=$(tomlkey "$cxchome/config.toml" profile)
+    [ -n "$cxprof" ] && cxmode=$(tomlkey "$cxchome/$cxprof.config.toml" sandbox_mode)
+    [ -n "$cxprof" ] && [ -z "$cxmode" ] && cxmode=$(tomlkey "$cxchome/config.toml" sandbox_mode "profiles.$cxprof")
+    # A project's own: from this folder up to its repo's root, never your home's.
+    cxat=$cwd
+    while [ -z "$cxmode" ] && [ -n "$cxat" ] && [ "$cxat" != "$HOME" ]; do
+      cxmode=$(tomlkey "$cxat/.codex/config.toml" sandbox_mode)
+      [ -e "$cxat/.git" ] && break
+      cxat=${cxat%/*}
+    done
+    [ -n "$cxmode" ] || cxmode=$(tomlkey "$cxchome/config.toml" sandbox_mode)
+  fi
+  [ "$cxmode" = read-only ]
+}
+# A TOML value without its quotes and spaces.
+tomlbare() { printf '%s' "$1" | tr -d "\"' \t"; }
+# The value of key $2 in TOML file $1: at its top level, or in table $3.
+tomlkey() {
+  [ -f "$1" ] || return 0
+  awk -v key="$2" -v want="${3:-}" '
+    /^[[:space:]]*\[/ { t = $0; sub(/^[[:space:]]*\[+[[:space:]]*/, "", t); sub(/[[:space:]]*\].*$/, "", t); gsub(/"/, "", t); tbl = t; next }
+    tbl == want && $0 ~ "^[[:space:]]*\"?" key "\"?[[:space:]]*=" {
+      v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]*#.*$/, "", v); gsub(/["\047[:space:]]/, "", v); print v; exit
+    }' "$1"
+}
 pinc= piappend=
 if [ "$name" = pi ]; then
   for w in "$@"; do
@@ -648,8 +710,10 @@ The folder $rules only holds these instructions: never run a command in it or ke
       set -- "$@" -c "developer_instructions=\"$toml\""
     fi
   fi
-  # The folders found above, as --add-dir (Pi has none: its text names them).
-  if [ -n "$ws" ] && [ "$name" != pi ]; then
+  # The folders found above, as --add-dir (Pi has none: its text names them). Codex
+  # in a read-only sandbox reads every folder already and asks before each write; it
+  # refuses every --add-dir then and says so at its start, so it gets none.
+  if [ -n "$ws" ] && [ "$name" != pi ] && ! { [ "$name" = codex ] && codexro "$@"; }; then
     while IFS= read -r path; do
       [ -n "$path" ] && set -- "$@" --add-dir "$path"
     done <<EOF
