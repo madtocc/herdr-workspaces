@@ -54,6 +54,10 @@
 // says what it's doing while it runs (BUSY_WORDS); a right-click's menu that waits for a read
 // opens where the press was (pressAt()); the ⋯, Sort and + drop their tooltip once clicked
 // (quietTip()); Hand off's Agent row says why it has none (menufacts.js agentsCheckLine()).
+// Also (drag and drop, 2026-11-27): in the expanded list a row (an agent's or a helper's) pressed and
+// moved 6 px is dragged onto a pane or the tab bar (pressRow(), dragMove(), dragUp(); shared
+// "workspaces.drag", ws-tabs' drag overlay drops it: dragfacts.js); its pin, ⋯ and folds stop the press,
+// its click is skipped for that press, and it dims while dragged.
 // Also (options round, 2026-11-27): folds are kept across restarts (listfacts.js keptFolds(),
 // pruneFolds()); a folded tree whose helper waits shows the "!" after its count (fold()); with
 // no Node a dim line under the header says what needs it (noNode); Wipe for Claude and Pi shows
@@ -84,7 +88,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup, ScrollHandle } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, knownAgents, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, hc, appHome, home, notify, checking, readTextFile, writeTextFile, nextCommand } from "herdr";
+import { agents, terminals, panes, focused, spaces, knownAgents, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, hc, appHome, home, notify, checking, readTextFile, writeTextFile, nextCommand, settings } from "herdr";
 import { exec } from "./posix.js";
 import { tokens, wipeLine } from "./statfacts.js";
 import { keptFolds, restoreCommand, lookStuck, wipeUndo, restoreKey, restoreOutcome, historyAt } from "./listfacts.js";
@@ -92,6 +96,7 @@ import { kindOf as menuKind, menuItems, menuHeight, closeAsks, helpersLine, fork
 import { ACCOUNT_KINDS, currentAccount, switchOffered, switchKnown, accountRows, accountsHeight, switchArgv, accountMark, switchAsk, sideAt } from "./acctfacts.js";
 import { KNOBS, knobsIn, configModels, listable, keptModels, listModels, SHORT_LIST, typeahead, markSegments } from "./knobs.js";
 import { SETTINGS_FILE, parseSettings, experimentOn, featureOn } from "./settingsfacts.js";
+import { DRAG, farEnough, toPoint } from "./dragfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -866,7 +871,7 @@ export default class Agents extends View {
       .text_color(t.dim)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_mouse_down("left", (e) => { this.moreBounds = e.bounds ?? null; this.morePress = pressAt(e); })
+      .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.moreBounds = e.bounds ?? null; this.morePress = pressAt(e); })
       .on_click((_e, cx) => {
         cx.stop_propagation();
         this.tipOff = id;
@@ -1759,6 +1764,48 @@ export default class Agents extends View {
     run("terminal.peek", { terminal: addr });
   }
 
+  // Drag an agent (expanded list only): a left press on its row, then 6 px with the button held, starts
+  // a drag (shared "workspaces.drag", kind "agent") and ws-tabs' drag overlay, which drops it beside a
+  // pane or as a tab (dragfacts.js; a helper with no pane gets one, one with a pane moves). The row's
+  // click doesn't run for that press, and the row dims while it's dragged.
+  pressRow(e, what) {
+    if (narrow()) return;
+    this.suppressClickUntil = 0;
+    this.dragPress = { x: e.position.x, y: e.position.y, what };
+  }
+  dragMove(e) {
+    const press = this.dragPress;
+    if (!press) return;
+    // No button held: the release was outside the window. Nothing is suppressed, and a drag that
+    // started is over (cleared here when the overlay missed it).
+    if (e.pressed_button !== "left") {
+      this.dragPress = null;
+      this.suppressClickUntil = 0;
+      if (press.dragging && shared(DRAG)?.id === press.dragging) setShared(DRAG, null);
+      return;
+    }
+    if (press.dragging || !farEnough(press, e.position, settings().zoom || 1, "agent")) return;
+    const pane = panes().find((p) => p.terminal === press.what.terminal);
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    press.dragging = id;
+    setShared(DRAG, { id, kind: "agent", terminal: press.what.terminal, paneId: pane?.pane ?? null, tabId: pane?.tab ?? null,
+      machine: press.what.terminal.includes("/") ? press.what.terminal.split("/")[0] : null,
+      label: press.what.label, icon: press.what.icon, tint: press.what.tint, pos: toPoint(e.position, settings().zoom || 1), at: Date.now() });
+    openOverlay({ mod: "ws-tabs", kind: "window", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 }, props: { dragOverlay: id } });
+  }
+  dragUp(cx) {
+    const press = this.dragPress;
+    this.dragPress = null;
+    if (!press?.dragging) return;
+    // The release after a drag isn't a click on the row; the overlay cleared the drag (if it missed the
+    // release, it's cleared here a moment later).
+    this.suppressClickUntil = Date.now() + 250;
+    cx.timer.after(150, () => { if (shared(DRAG)?.id === press.dragging) setShared(DRAG, null); });
+  }
+  // While a drag is under way, and for 250 ms after its release, a click on a row is that drag's.
+  clickSuppressed() { return Boolean(this.dragPress?.dragging) || Date.now() < (this.suppressClickUntil ?? 0); }
+  dragging(addr) { return shared(DRAG)?.kind === "agent" && shared(DRAG)?.terminal === addr; }
+
   // A click on a sub-agent: to its pane, or without one it gets a tab in its
   // parent's space (no peek first). Cmd-click (Ctrl elsewhere) peeks instead.
   open(k, root, e) {
@@ -1818,6 +1865,7 @@ export default class Agents extends View {
       .text_color(open ? t.dim : (t[top] ?? t.dim))
       .cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()) // never the start of a row's drag
       .on_click((_e, cx) => {
         cx.stop_propagation();
         this.toggleFold(addr, cx);
@@ -1897,7 +1945,9 @@ export default class Agents extends View {
         else if (this.hovered === k.address) { this.hovered = null; this.tipOff = null; } // its ⋯ goes, and its tooltip's back next time
         cx.notify();
       })
-      .on_click((e) => this.open(k, root, e))
+      .when(this.dragging(k.address), (el) => el.opacity(0.45))
+      .on_mouse_down("left", (e) => this.pressRow(e, { terminal: k.address, label: subName, icon: k.program?.icon ?? null, tint: k.program?.tint ?? true }))
+      .on_click((e) => { if (!this.clickSuppressed()) this.open(k, root, e); })
       .on_mouse_down("right", (e, cx) => {
         cx.stop_propagation();
         this.tipOff = `sub-${k.address}`; // the row's tooltips go while its menu is up, back once the pointer leaves the row
@@ -1906,7 +1956,7 @@ export default class Agents extends View {
       })
       .children(s.lines.map((l) => this.treeLine(t, l, stat ? 38 : 26, stat ? 23 : 17)))
       .when(Boolean(pic), el => el.child(div().id(`sub-fold-${k.address}`).mr(6)
-        .when(kids.length > 0, (el) => el.on_click((_e, cx) => { cx.stop_propagation(); this.toggleFold(k.address, cx); }))
+        .when(kids.length > 0, (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => { cx.stop_propagation(); this.toggleFold(k.address, cx); }))
         .child(pic)))
       .child(stat
         ? this.measured(v_flex().id(`sub-col-${k.address}`).flex_1().min_w(0).mr(6).gap(1), k.address)
@@ -2058,6 +2108,7 @@ export default class Agents extends View {
         .cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .when(!quiet, (el) => el.tooltip(isPinned ? "Unpin" : "Pin to top"))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation()) // never the start of a row's drag
         .on_click((_e, cx) => {
           cx.stop_propagation();
           run("terminal.pin", { terminal: a.address, pinned: !isPinned });
@@ -2091,10 +2142,12 @@ export default class Agents extends View {
           else if (this.hovered === a.address) { this.hovered = null; this.tipOff = null; } // its ⋯ goes, and its tooltip's back next time
           cx.notify();
         })
-        .on_click(() => { showTabs(); run("pane.focus", { pane: a.pane }); })
+        .when(this.dragging(a.address), (el) => el.opacity(0.45))
+        .on_mouse_down("left", (e) => this.pressRow(e, { terminal: a.address, label: full && more ? `${name} · ${more}` : String(name || a.address), icon: a.program?.icon ?? null, tint: a.program?.tint ?? true }))
+        .on_click(() => { if (this.clickSuppressed()) return; showTabs(); run("pane.focus", { pane: a.pane }); })
         .on_mouse_down("right", (e, cx) => { cx.stop_propagation(); this.tipOff = `ag-${a.address}`; cx.notify(); this.menuAt(cx, a, full && more ? `${name} · ${more}` : name, a.status, true, null, pressAt(e)); })
         .when(Boolean(pic), el => el.child(div().id(`agent-fold-${a.address}`)
-          .when(subs.length > 0, el => el.on_click((_e, cx) => {
+          .when(subs.length > 0, el => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => {
             cx.stop_propagation();
             this.toggleFold(a.address, cx);
           })).child(pic)))
@@ -2211,7 +2264,9 @@ export default class Agents extends View {
           ? `No agents in ${ws.name}. Agents in other workspaces show in theirs.`
           : "No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.")),
       )
-      .child(v_flex().id("ag-list").flex_1().min_h(0).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").children(rows))
+      .child(v_flex().id("ag-list").flex_1().min_h(0).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").children(rows)
+        // A row pressed and moved 6 px: dragged onto a pane or the tab bar (pressRow(), dragMove()).
+        .when(!collapsed, (el) => el.on_window_mouse_move((e) => this.dragMove(e)).on_window_mouse_up("left", (_e, cx) => this.dragUp(cx))))
       .when(collapsed, (el) =>
         el.child(
           h_flex()

@@ -53,6 +53,17 @@ images (Source | Preview | Split), searches the folder, and opens a file in the
 app you pick (Open in … ▾, remembered per extension). Cmd-click a path in a
 terminal or an agent's output and it opens in Files beside that terminal.
 
+### Tabs and panes
+
+A pane's Split right and Split down open a small picker under the button: a
+plain Terminal (Enter), a view, an agent or preset, or another tab of the space
+moved in as a pane (⌥-click still splits a shell at once). Drag a tab or a view
+pill along the tab bar to reorder it; drag a tab, a pill, a pane's header or an
+agent from the sidebar onto a pane to put it on that side (a pane onto another of
+its tab's middle swaps them), or a pane onto the tab bar to give it a tab of its
+own. A running terminal keeps running through the move. Pop out, beside Zoom on a
+split pane, does the same for one click.
+
 ### Notifications
 
 ![The bell's list open under it](previews/notifications.png)
@@ -434,7 +445,7 @@ that copy.
 Or ask your agent to add this layout (Herdr's own guide, `~/.config/herdr-app/AGENTS.md`,
 says how), or by hand:
 
-1. Copy `layouts/workspaces.json` to `~/.config/herdr-app/layouts/` and the nineteen
+1. Copy `layouts/workspaces.json` to `~/.config/herdr-app/layouts/` and the twenty
    folders in `mods/` to `~/.config/herdr-app/mods/` (rename them if a name is taken).
 2. For agent instructions from the + menu, put the launcher on your `PATH` and
    point Herdr's `~/.config/herdr-app/programs.json` at it. `herdr-ws-run` starts automations from other
@@ -600,9 +611,11 @@ move that folder to the Trash), and runs `ps` and `lsof` to see whether
 Antigravity runs or has it open; the Agents list runs `ps` once per Antigravity
 agent's process to tell which conversation it holds. The board's Worktree runs
 `git worktree add` on a new `task/…` branch; otherwise your repos aren't
-touched. It runs `sh` (editor, Trash, symlinked folders), `herdr-app do` (the
-board's and automations' new tabs, and `pane.split` for a view opened beside
-the terminals) and, through the launcher, Start and
+touched. It runs `sh` (editor, Trash, symlinked folders, and once to read your
+`$SHELL`, which an agent started from a pane's split picker runs in), `herdr-app do` (the
+board's and automations' new tabs, `pane.split` for a view or preset opened beside
+the terminals, and `terminal.park` and `terminal.keep` to move a running terminal
+dragged to another pane or tab) and, through the launcher, Start and
 automations, your agents. Changes (`ws-changes`, a copy of Herdr's own) runs `git` reads (status, diff,
 branch, `worktree list`) in the repo of the terminal it follows (or nested repos found up to three
 levels under a non-git space folder with `sh`, or PowerShell on Windows), counts new files' lines
@@ -761,7 +774,7 @@ automation as it stands.
 Built for Herdr 0.1.14; `ws-spaces`, `ws-agents`, `ws-tabs`, `ws-new-menu` and
 `ws-chrome` are copies of that version's `spaces`, `agents`, `tabs`, `new-menu`
 and `workspace-chrome`. `ws-toast` and `ws-status` are copies of 0.1.16's `toast`
-and `workspace-status`.
+and `workspace-status`, and `ws-pane` of 0.1.18's `pane`.
 
 ## Updating
 
@@ -773,7 +786,7 @@ repo on GitHub for releases (Watch → Custom → Releases).
 - **You used the installer:** run the same line again (see Install). It
   replaces what changed and adds what's new.
 - **You copied the files as they are:** copy `layouts/workspaces.json` and the
-  nineteen folders in `mods/` again, and do what the new versions' notes say
+  twenty folders in `mods/` again, and do what the new versions' notes say
   (a new script to link, say). Your workspaces, tasks, presets and automations
   live elsewhere and aren't touched.
 - **You or your agent changed them:** tell your agent "apply what's in this
@@ -783,7 +796,7 @@ repo on GitHub for releases (Watch → Custom → Releases).
 ## License
 
 Apache License 2.0. `ws-spaces`, `ws-agents`, `ws-tabs`, `ws-new-menu`,
-`ws-chrome`, `ws-toast` and `ws-status` are modified copies of Herdr's own mods, also Apache 2.0; see `NOTICE`.
+`ws-chrome`, `ws-toast`, `ws-status` and `ws-pane` are modified copies of Herdr's own mods, also Apache 2.0; see `NOTICE`.
 
 ## Working on it
 
