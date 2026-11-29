@@ -105,6 +105,19 @@
 //    one lit row with ↑ ↓ Enter → ← and the pointer rule (where Files already has the keyboard);
 //    Rename takes a path and moves the entry (nameProblem, RENAME makes the folder); "System default"
 //    for the system's opener.
+// 17. Find in the open file (text, code, Markdown, SVG): ⌘F / Ctrl+F or the header's magnifier opens a
+//    36px strip under the header (findBar(): the box, "3 / 12 · Ln 48", ↑ ↓, ×). Smart case as Search,
+//    at most 5,000 matches (filesfacts findInText, pickMatch, stepMatch, seedFindQuery, formatCount).
+//    Typing and Enter / Shift+Enter (↓ / ↑) move the editor to the match with the keyboard kept in the
+//    box, and so do the ↑ ↓ buttons; ⌘G (F3, Shift+F3 back) and Esc give it to the editor, which then
+//    lights the match. ⌘⇧G is left out of the tooltips: RECIPE's Views keys bind it to Changes, and a
+//    global binding runs before a mod's on_key_down. Markdown's Preview and Split paint every match (highlight_range), the lit one stronger.
+//    Edits and reloads count again quietly; another text file keeps the strip and its query.
+// 18. ⌘F goes by where the keyboard is (filesfacts findTarget, keysAt: the tree or the file was pressed
+//    last): on a folder row, or a file row that isn't the open file, it opens Search limited to that
+//    folder, a chip in the box ("ws-files/ ×", scopeLabel) that × takes back to everything; in Search's
+//    box it selects the query. "No matches in ws-files/" offers Search everywhere. A folder's
+//    right-click menu has Search in folder (filesfacts menuRows). Paths stay relative to the root.
 // mod.clone itself rewrote the icon paths from mods/files/ to mods/ws-files/.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popup, ScrollHandle, h_resizable, resizable_panel } from "gpui-base";
@@ -117,8 +130,9 @@ import {
   DISPLAY_LIMIT, API_LIMIT, IMAGE_LIMIT, EDITOR_CATALOG, SYSTEM_APP, extOf, fileKind, previewKind, languageOf, indentStyle, linkScheme, stepRow, discardStep, keptFile, afterTrash, typeName, formatSize,
   canEdit, resolveRelativeLink, splitDirBase, relFromRoot, dirName, baseName, offsetForLine, filterEntries, parseSearchOutput,
   mergeApps, pickDefaultApp, rememberApp, parsePrefs, launchCommand, targetFor, svgSize, fitImage, sameFile,
-  menuRows, menuLabel, nameProblem, stemEnd, copyName, movedPath, isUnder,
+  menuRows, menuLabel, findTarget, scopeLabel, nameProblem, stemEnd, copyName, movedPath, isUnder,
   nativePath, treeStep, LIST_ALL_SH, LIST_CAP, parseListing, findNames, foundLine, draftKey, textHash, draftOffer, draftTitle, draftFits,
+  formatCount, findInText, pickMatch, stepMatch, seedFindQuery,
 } from "./filesfacts.js";
 import { SETTINGS_FILE, FILES_KEYS, FILES_DEFAULTS, parseSettings, fileSetting, LINUX_APPS_SH, parseLinuxApps, platformWords } from "./settingsfacts.js";
 // Windows' Open with list and launcher (see the file).
@@ -138,6 +152,7 @@ const HELD = globalThis[Symbol.for("workspaces.files.drafts.v1")] ??= new Map();
 const HELD_FRESH = 3000;
 const HELD_LOOK = 300; // ms to tell a live holder (renews every 120ms) from a gone one
 const FOUND_MAX = 200;
+const MD_HL_MAX = 500; // matches painted in a Markdown preview (the lit one always)
 const CALM = 500; // ms a strip's buttons ignore presses after they came up under the pointer
 // The tree's write steps (the right-click menu), run with sh on the folder's machine. None writes
 // over anything: exit 3 means the name is taken there.
@@ -254,7 +269,23 @@ export default class Files extends View {
     this.finder = InputState.new({ placeholder: "Search in files…" });
     this.finder.on("change", (_e, cx) => { this.searchAt = Date.now(); cx.notify(); });
     this.finder.on("submit", (_e, cx) => { this.searchAt = 0; this.runSearch(cx); });
+    this.finder.on("focus", (_e, cx) => { this.finderFocused = true; cx?.notify(); });
+    this.finder.on("blur", (_e, cx) => { this.finderFocused = false; cx?.notify(); });
     this.search = { query: "", results: [], count: 0, truncated: false, busy: false, error: null };
+    // The folder Search is limited to (relative, "" the whole folder): ⌘F on a tree row, a folder's
+    // Search in folder. keysAt: what was clicked last, the tree or the file ("tree" | "file"), since
+    // both give the view itself the keyboard and ⌘F goes by which (findTarget()).
+    this.searchIn = ""; this.keysAt = "file";
+    // Find in the open file (findBar()): the box keeps its text across files and closes.
+    // findQuiet: a set_value of our own, which mustn't count as typing.
+    this.findInput = InputState.new({ placeholder: "Find in file…" });
+    this.findInput.on("change", (_e, cx) => { if (this.findQuiet || !this.findOpen) return; this.syncFind({ scroll: true }); cx.notify(); });
+    // Enter / Shift+Enter step with the keyboard kept in the box (an editable file gets no newline);
+    // not an Enter the right-click menu took (the filter box's rule).
+    this.findInput.on("submit", (e, cx) => { this.disarm(cx); const d = Date.now() - (this.menuEnterAt ?? 0); if (this.menu || (d >= 0 && d < 300)) return; this.stepFind(e?.shift ? -1 : 1, cx); });
+    this.findInput.on("focus", (_e, cx) => { this.findFocused = true; cx?.notify(); });
+    this.findInput.on("blur", (_e, cx) => { this.findFocused = false; cx?.notify(); });
+    this.findOpen = false; this.findAnchor = 0;
     // The right-click menu ({ rowId, path, name, dir, where, x, y, left }) and the tree's edit row
     // ({ mode: "file" | "folder" | "rename", dir, path, isDir, tried, error, busy }).
     this.menu = null; this.menuSub = false; this.menuSubIn = false; this.menuApps = null;
@@ -469,6 +500,8 @@ export default class Files extends View {
     // Once the edit row is drawn (a rename in a folder still being listed waits for it).
     if (this.edit?.focusAgain && this.edit.drawn) { this.edit.focusAgain = false; this.nameInput.focus(); }
     if (this.editedAt && now - this.editedAt >= 250) { this.editedAt = 0; this.livePreview(cx); }
+    // Find's matches, a moment after typing in the file stops (edited()).
+    if (this.findEditAt && now - this.findEditAt >= 150) { this.findEditAt = 0; if (this.findOpen) { this.syncFind(); cx.notify(); } }
     // The recovery copy, a moment after an unsaved edit (not while an older one is offered).
     if (this.draftDue && now - this.draftDue >= DRAFT_AFTER) { this.draftDue = 0; if (this.dirty && !this.recovery) this.writeDraft(); }
     if (this.heldKey && HELD.get(this.heldKey)?.id === this.id) HELD.get(this.heldKey).at = now;
@@ -554,7 +587,7 @@ export default class Files extends View {
       this.pending = new Set(); this.marks = {}; this.ignored = new Set(); this.branch = null; this.git = false;
       this.show(null); this.unwatch(); this.error = null; this.limited = false;
       this.closeMenu(); this.edit = null; // they were about the folder it showed
-      this.search = { query: "", results: [], count: 0, truncated: false, busy: false, error: null };
+      this.search = { query: "", results: [], count: 0, truncated: false, busy: false, error: null }; this.searchIn = "";
       this.loading = false;
       if (saved?.file) this.show(saved.file, cx);
       else if (kept) this.show(kept, cx);
@@ -700,7 +733,9 @@ export default class Files extends View {
       const off = offsetForLine(this.code.value(), w.line, w.col ?? 1);
       this.code.set_selected_range({ start: off, end: off });
     }
-    this.code.focus();
+    // The editor only while it's drawn: in Preview a focused, undrawn editor leaves the keyboard nowhere
+    // (⌘F then went to Herdr's terminal search).
+    if (this.editorMounted()) this.code.focus(); else this.handle.focus();
     cx.notify();
   }
 
@@ -720,11 +755,16 @@ export default class Files extends View {
     this.mdText = ""; this.img = null; this.withOpen = false; this.apps = null; this.pendingSwitch = null; this.editedAt = 0;
     this.recovery = null; this.draftDue = 0; this.offerWait = false; this.letGoDraft();
     this.codeFocused = false; // a released editor sends no blur: a swap mustn't take the keyboard back
+    this.findOpen = false; this.findMatches = []; this.findIdx = -1; this.findCapped = false; this.findText = null; this.findQuery = null; this.findFrom = null; this.findEditAt = 0;
   }
 
   // Opens a file (path under the root), or none. A file with unsaved edits asks first (pick()).
   show(path, cx, opts = {}) {
     if (path) this.railUp = false; // a file shown (a target, a Cmd-click, a link) lowers the narrow tree
+    // The find strip stays for the next file, when that one opens as text (its query runs there).
+    const keepFind = Boolean(path && this.findOpen), findHadKeys = Boolean(this.findFocused);
+    // No file next: the box is about to go, so Files takes the keyboard now rather than leave it with nothing drawn.
+    if (findHadKeys && !path) this.handle.focus();
     const old = this.img;
     this.resetFile();
     if (old) this.dropAsset(old);
@@ -782,6 +822,11 @@ export default class Files extends View {
         const code = this.makeCode(this.truncated ? text + `\n… (truncated at ${formatSize(DISPLAY_LIMIT)})` : text, editable);
         if (!mine()) { code.release(); return; }
         this.code = code;
+        // A line asked for (Search, a Cmd-click) places the cursor itself; the matches are counted all the same.
+        if (keepFind) {
+          this.findOpen = true; this.findAnchor = 0; this.syncFind({ scroll: !opts.line });
+          if (findHadKeys) this.findInput.focus(); // the box was gone for the loading frame: it takes the keyboard again
+        }
         if (editable && !on) this.offerDraft(abs, text, mine, cx);
         this.mdText = text; this.mdSeq++;
         if (kind === "svg" && !on && (size ?? 0) <= IMAGE_LIMIT) {
@@ -798,7 +843,11 @@ export default class Files extends View {
         }
       } catch (e) { if (mine()) this.fileError = String(e?.message ?? e); }
       finally {
-        if (mine()) { this.loadingFile = false; if (!on && ext) this.discoverApps(ext, abs, cx); }
+        if (mine()) {
+          this.loadingFile = false; if (!on && ext) this.discoverApps(ext, abs, cx);
+          // The strip had the keyboard and this file has none (binary, an image, gone): Files takes it.
+          if (keepFind && findHadKeys && !this.findOpen && this.findFocused) this.handle.focus();
+        }
         cx.notify();
       }
     });
@@ -839,6 +888,7 @@ export default class Files extends View {
     if (dirty !== this.dirty) this.dirty = dirty;
     if (this.saveError) this.saveError = null;
     this.editedAt = Date.now();
+    if (this.findOpen) this.findEditAt = Date.now(); // counted again 150 ms after the last key (fast()), the cursor left where the typing is
     cx.notify();
   }
 
@@ -927,7 +977,7 @@ export default class Files extends View {
       if (this.fileGone) this.fileGone = false;
       if (this.snapshot === null) {
         // Read-only (another machine): follow the disk.
-        if (text !== this.code.value()) { this.code.set_value(text); this.mdText = text; this.mdSeq++; this.fileSize = utf8Bytes(text); cx.notify(); }
+        if (text !== this.code.value()) { this.code.set_value(text); this.mdText = text; this.mdSeq++; this.fileSize = utf8Bytes(text); if (this.findOpen) this.syncFind(); cx.notify(); }
         return;
       }
       if (text === this.snapshot) return;
@@ -935,6 +985,7 @@ export default class Files extends View {
         this.snapshot = text; this.code.set_value(text); this.mdText = text; this.mdSeq++; this.fileSize = utf8Bytes(text);
         if (this.recovery) this.recovery.changed = this.recovery.base !== textHash(text);
         if (this.fk === "svg") this.livePreview(cx);
+        if (this.findOpen) this.syncFind();
         cx.notify();
       } else if (!this.conflict) { this.conflict = true; this.answeredAt = Date.now(); cx.notify(); } // its answers wait 500 ms (calm())
     });
@@ -977,11 +1028,12 @@ export default class Files extends View {
     this.pendingSwitch = null;
     if (!this.code || this.snapshot === null) return;
     this.dropDraft();
-    if (this.fileGone) { this.dirty = false; this.code.set_value(this.snapshot); this.conflict = false; this.saveError = null; cx.notify(); return; }
+    if (this.fileGone) { this.dirty = false; this.code.set_value(this.snapshot); this.conflict = false; this.saveError = null; if (this.findOpen) this.syncFind(); cx.notify(); return; }
     this.code.set_value(this.snapshot);
     this.dirty = false; this.conflict = false; this.saveError = null;
     this.mdText = this.snapshot; this.mdSeq++;
     if (this.fk === "svg") this.livePreview(cx);
+    if (this.findOpen) this.syncFind();
     cx.notify();
   }
 
@@ -996,6 +1048,7 @@ export default class Files extends View {
       this.mdText = text; this.mdSeq++; this.fileSize = utf8Bytes(text);
       this.dropDraft();
       if (this.fk === "svg") this.livePreview(cx);
+      if (this.findOpen) this.syncFind();
       cx.notify();
     });
   }
@@ -1135,6 +1188,7 @@ export default class Files extends View {
     this.swapCode(rec.text, true);
     this.edited(cx);
     this.livePreview(cx);
+    if (this.findOpen) { this.findEditAt = 0; this.syncFind(); } // at once: a press, not typing
     cx.notify();
   }
 
@@ -1146,6 +1200,7 @@ export default class Files extends View {
     this.recovery = null; this.answeredAt = Date.now();
     this.swapCode(this.code.value(), true);
     if (this.dirty) this.draftDue = Date.now();
+    if (this.findOpen) this.syncFind();
     cx.notify();
   }
 
@@ -1199,7 +1254,7 @@ export default class Files extends View {
     if (!r) return;
     this.filter.set_value(""); this.flatSel = 0; this.rail = "files";
     this.expandTo(r.path, cx, r.dir);
-    this.cursor = r.path; this.reveal = r.path;
+    this.cursor = r.path; this.reveal = r.path; this.keysAt = "tree";
     this.handle.focus();
     if (!r.dir) this.pick(r.path, cx);
     cx.notify();
@@ -1228,6 +1283,173 @@ export default class Files extends View {
     this.mode = mode;
     this.keep(`mode.${pk}`, mode, this.fcfg.markdown);
     if (mode !== "source") this.livePreview(cx);
+    // Back to Source or Split: the editor goes to the lit match.
+    if (this.findOpen && mode !== "preview") { const m = this.findMatches[this.findIdx]; if (m) this.selectMatch(m); }
+    cx.notify();
+  }
+
+  // Find in the open file ------------------------------------------------
+  // The strip under the header (findBar()). Its matches are counted from the editor's text (findText,
+  // findQuery: what they were counted from); findAnchor is the offset the lit match is picked from, so
+  // typing "r", "re", "ref" stays on the same place instead of moving on with each letter.
+
+  // The editor is drawn (Source, or Split's left side): only then can it take the keyboard.
+  editorMounted() {
+    if (!this.code || (this.narrowNow && this.railUp && !this.pendingSwitch)) return false;
+    if (!this.file || !previewKind(this.file) || this.truncated) return true;
+    return (this.narrowNow && this.mode === "split" ? "preview" : this.mode ?? "preview") !== "preview";
+  }
+
+  // The editor's selection on a match: it scrolls there, with or without the keyboard.
+  selectMatch(m) {
+    try { this.code?.set_selected_range({ start: m.start, end: m.end }); } catch { /* the editor went */ }
+  }
+
+  // Counted again from the editor's text and the box (scroll: put the editor on the lit match; never
+  // while the person types in the file, so the cursor stays where they are).
+  syncFind({ scroll = false } = {}) {
+    if (!this.findOpen || !this.code) { this.findMatches = []; this.findIdx = -1; this.findCapped = false; this.findText = null; this.findQuery = null; this.findFrom = null; return; }
+    // findFrom: the editor's whole value (what stepFind() compares); findText: what is searched. A cut
+    // file's editor ends with "… (truncated at …)", which isn't the file's: only its own text is searched.
+    const full = this.code.value(), q = this.findInput.value();
+    const text = this.truncated ? full.slice(0, this.mdText.length) : full;
+    const { matches, capped } = findInText(text, q);
+    this.findMatches = matches; this.findCapped = capped; this.findText = text; this.findQuery = q; this.findFrom = full;
+    this.findIdx = pickMatch(matches, this.findAnchor ?? 0);
+    if (scroll && this.findIdx >= 0) this.selectMatch(matches[this.findIdx]);
+  }
+
+  // The next (1) or previous (-1) match, wrapping. focusEditor: ⌘G / F3, after which the editor holds the
+  // keyboard and paints the match as its selection. Enter in the box and the ↑ ↓ buttons keep it in the box,
+  // so a key after them never types over the match in an editable file.
+  stepFind(dir, cx, { focusEditor = false } = {}) {
+    if (!this.findOpen || !this.code) return;
+    if (this.findFrom !== this.code.value() || this.findQuery !== this.findInput.value()) this.syncFind();
+    const n = this.findMatches.length;
+    if (!n) { cx.notify(); return; }
+    this.findIdx = stepMatch(this.findIdx, n, dir);
+    const m = this.findMatches[this.findIdx];
+    this.findAnchor = m.start;
+    this.selectMatch(m);
+    if (focusEditor && this.editorMounted()) this.code.focus();
+    cx.notify();
+  }
+
+  // ⌘G with the strip closed and a query kept: it opens again and goes to the match after the cursor
+  // (Shift: before it), as an editor's Find next does.
+  reopenFind(dir, cx) {
+    let sel = null;
+    try { sel = this.code.selected_range(); } catch { /* the start */ }
+    this.findOpen = true; this.findAnchor = sel?.start ?? 0;
+    this.syncFind();
+    const m = this.findMatches[this.findIdx];
+    // On the match the cursor is at (or after it, going back) a step moves on; else the one picked is the next.
+    if (m && (dir < 0 || m.start === (sel?.start ?? -1))) { this.stepFind(dir, cx, { focusEditor: true }); return; }
+    if (m) { this.findAnchor = m.start; this.selectMatch(m); if (this.editorMounted()) this.code.focus(); }
+    cx.notify();
+  }
+
+  // ⌘F, the header's magnifier: the strip opens with the editor's one-line selection as its query (else
+  // the last one), the box takes the keyboard with its text selected (typing replaces it, Enter steps).
+  // Open already: the keyboard goes back to the box.
+  openFind(cx) {
+    if (this.state() !== "text" || !this.code || (this.narrowNow && this.railUp)) return;
+    if (!this.findOpen) {
+      let sel = null;
+      try { sel = this.code.selected_range(); } catch { /* the start */ }
+      const was = this.findInput.value(), seed = seedFindQuery(this.code.value(), sel, was);
+      if (seed !== was) { this.findQuiet = true; try { this.findInput.set_value(seed); } finally { this.findQuiet = false; } }
+      this.findOpen = true; this.findAnchor = sel?.start ?? 0;
+      this.syncFind({ scroll: true });
+    }
+    this.findInput.focus();
+    const len = this.findInput.value().length;
+    if (len) this.findInput.set_selected_range({ start: 0, end: len });
+    cx.notify();
+  }
+
+  // Esc, ×, the magnifier again: the strip goes, its query stays for the next ⌘F or ⌘G. The keyboard
+  // goes to the editor (its selection is the last match) or, in Preview, to Files.
+  closeFind(cx, { focusEditor = true } = {}) {
+    if (!this.findOpen) return;
+    this.findOpen = false; this.findMatches = []; this.findIdx = -1; this.findCapped = false; this.findText = null; this.findQuery = null; this.findFrom = null; this.findEditAt = 0;
+    if (focusEditor) { if (this.editorMounted()) this.code.focus(); else this.handle.focus(); }
+    cx.notify();
+  }
+
+  // A key in the find box: Esc closes the right-click menu first, else the strip; ↓ ↑ step as Enter and
+  // Shift+Enter do (not while the menu has its own arrows).
+  findKey(e, cx) {
+    const m = e.modifiers ?? {};
+    if (e.key === "escape") {
+      cx.stop_propagation();
+      if (this.discardArmed) { this.disarm(cx); return; }
+      if (this.menu) { this.closeMenu(); cx.notify(); return; }
+      if (this.withOpen) { this.withOpen = false; cx.notify(); return; } // the Open in list first, as keyDown() and dialogClose()
+      this.closeFind(cx);
+      return;
+    }
+    if ((e.key === "down" || e.key === "up") && !this.menu && !m.platform && !m.control && !m.alt && !m.shift) {
+      cx.stop_propagation();
+      this.disarm(cx);
+      this.stepFind(e.key === "down" ? 1 : -1, cx);
+    }
+  }
+
+  // The Markdown preview's matches: the editor's, while the preview shows the same text; in the 250 ms
+  // after an edit (mdText trails the editor) counted from mdText itself, so nothing paints shifted.
+  mdMatches() {
+    const q = this.findInput.value();
+    if (this.findText === this.mdText && this.findQuery === q) return { matches: this.findMatches, idx: this.findIdx };
+    const memo = this.mdFindMemo;
+    if (memo && memo.text === this.mdText && memo.q === q && memo.anchor === this.findAnchor) return memo.res;
+    const { matches } = findInText(this.mdText, q);
+    const res = { matches, idx: pickMatch(matches, this.findAnchor ?? 0) };
+    this.mdFindMemo = { text: this.mdText, q, anchor: this.findAnchor, res };
+    return res;
+  }
+
+  // The find strip: the box (magnifier, query, ×), "3 / 12 · Ln 48" or "No matches", ↑ ↓, and Close.
+  findBar(t, narrow) {
+    const mac = window()?.platform === "macos", q = this.findInput.value();
+    const ms = this.findMatches, n = ms.length, cur = ms[this.findIdx] ?? null, plus = this.findCapped ? "+" : "";
+    const step = (id, icon, tip, dir) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.muted).tooltip(tip)
+      .when(n > 0, (s) => s.cursor_pointer().hover((x) => x.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { this.stepFind(dir, cx); this.findInput.focus(); }))
+      .when(n === 0, (s) => s.opacity(0.35))
+      .child(svg(`mods/ws-files/${icon}.svg`).size(14));
+    const count = !q ? null
+      : !n ? div().flex_none().whitespace_nowrap().text_size(11.5).text_color(t.blocked).child("No matches")
+      : h_flex().flex_none().whitespace_nowrap().gap(narrow ? 3 : 4).text_size(11.5)
+        .child(div().text_color(t.muted).child(narrow ? `${formatCount(this.findIdx + 1)}/${formatCount(n)}${plus}` : `${formatCount(this.findIdx + 1)} / ${formatCount(n)}${plus}`))
+        .when(Boolean(cur), (s) => s.child(div().text_color(t.dim).child(narrow ? `L${formatCount(cur.line)}` : `· Ln ${formatCount(cur.line)}`)));
+    return h_flex().id("ws-files-find").h(36).flex_none().items_center().border_b(1).border_color(t.border).bg(t.chrome)
+      .when(!narrow, (s) => s.pl(12).pr(8).gap(6)).when(narrow, (s) => s.pl(8).pr(6).gap(4))
+      .child(h_flex().id("ws-files-find-box").h(26).px(8).gap(6).items_center().rounded(6).border_1().border_color(this.findFocused ? t.accent : t.input).bg(t.background).cursor_text()
+        .flex_1().min_w(80).when(!narrow, (s) => s.max_w(300))
+        .on_key_down((e, cx) => this.findKey(e, cx))
+        // In the dialog Esc comes as overlay.close: the same order as the dialog's own (dialogClose()).
+        .when(Boolean(props()?.file), (el) => el.on_action("overlay.close", (_e, cx) => { cx.stop_propagation(); this.dialogClose(cx); }))
+        .when(!narrow, (s) => s.child(svg("mods/ws-files/search.svg").size(12).flex_none().text_color(t.dim)))
+        .child(div().flex_1().min_w(0).child(Input.new(this.findInput).text_size(12.5)))
+        .when(Boolean(q), (s) => s.child(div().id("ws-files-find-clear").flex_none().size(20).mr(-4).flex().items_center().justify_center().cursor_pointer().text_color(t.dim).hover((x) => x.text_color(t.foreground))
+          .on_click((_e, cx) => { this.findInput.set_value(""); this.syncFind(); this.findInput.focus(); cx.notify(); }).child(svg("mods/ws-files/x.svg").size(12)))))
+      .when(Boolean(count), (s) => s.child(count))
+      .child(step("ws-files-find-prev", "chevron-up", `Previous match (${mac ? "⇧Enter · ⇧F3" : "Shift+Enter · Shift+F3"})`, -1))
+      .child(step("ws-files-find-next", "chevron-down", `Next match (${mac ? "Enter · ⌘G" : "Enter · F3"})`, 1))
+      .when(!narrow, (s) => s.child(div().flex_1()))
+      .child(this.iconButton(t, "ws-files-find-close", "x", "Close (Esc)", (cx) => this.closeFind(cx)));
+  }
+
+  // The Search tab, limited to that folder ("" the whole folder), with the keyboard in its box; a query
+  // already there runs again in it, at once.
+  searchFolder(dir, cx) {
+    const was = this.searchIn;
+    this.searchIn = dir ?? ""; this.rail = "search"; this.searchAt = 0;
+    if (this.narrowNow && this.file) this.railUp = true;
+    this.finder.focus();
+    const len = this.finder.value().length;
+    if (len) this.finder.set_selected_range({ start: 0, end: len });
+    if (this.finder.value().trim() && (was !== this.searchIn || !this.search.results.length)) this.runSearch(cx);
     cx.notify();
   }
 
@@ -1242,7 +1464,8 @@ export default class Files extends View {
   // are cut at 300 columns and the whole output at 201 lines in the shell, so a short query in a big
   // repo (or a minified bundle) can't fill memory.
   runSearch(cx) {
-    const query = this.finder.value().trim(), root = this.root, on = this.on, context = this.context;
+    const query = this.finder.value().trim(), root = this.root, on = this.on, context = this.context, scope = this.searchIn;
+    const where = scope ? `${root}/${scope}` : root;
     if (!query || !root) { this.searchAgain = false; this.search = { query, results: [], count: 0, truncated: false, busy: false, error: null }; cx.notify(); return; }
     if (this.searching) { this.searchAgain = true; return; }
     this.searching = true; this.searchAgain = false;
@@ -1253,14 +1476,15 @@ export default class Files extends View {
       let r;
       try {
         if (!on && window()?.platform === "windows") {
-          r = await exec("rg", ["--vimgrep", "--max-count", "50", "--max-filesize", "1M", "--max-columns", "300", "--max-columns-preview", "--color", "never", "--fixed-strings", "--smart-case", "--", query, root], { timeout: 20000 }).catch((e) => ({ code: 2, stderr: String(e), stdout: "" }));
+          r = await exec("rg", ["--vimgrep", "--max-count", "50", "--max-filesize", "1M", "--max-columns", "300", "--max-columns-preview", "--color", "never", "--fixed-strings", "--smart-case", "--", query, where], { timeout: 20000 }).catch((e) => ({ code: 2, stderr: String(e), stdout: "" }));
           r = { ...r, stdout: String(r.stdout ?? "").split("\n").slice(0, 201).join("\n") };
         } else {
           const script = 'if command -v rg >/dev/null 2>&1; then rg --vimgrep --max-count 50 --max-filesize 1M --max-columns 300 --max-columns-preview --color never --fixed-strings --smart-case -- "$1" "$2"; else grep -rnIF $3 --exclude-dir=.git --exclude-dir=node_modules -- "$1" "$2"; fi | head -n 201 | cut -c1-600';
-          r = await exec("sh", ["-c", script, "search", query, root, ci], { on, timeout: 20000 }).catch((e) => ({ code: 2, stderr: String(e), stdout: "" }));
+          r = await exec("sh", ["-c", script, "search", query, where, ci], { on, timeout: 20000 }).catch((e) => ({ code: 2, stderr: String(e), stdout: "" }));
         }
       } finally { this.searching = false; }
-      if (this.context === context && this.finder.value().trim() === query) {
+      // Paths stay relative to the root with a folder chip too, so a result reads the same either way.
+      if (this.context === context && this.finder.value().trim() === query && this.searchIn === scope) {
         const parsed = parseSearchOutput(r.stdout, root, 200);
         this.search = { query, ...parsed, busy: false, error: !parsed.count && String(r.stderr ?? "").trim() ? String(r.stderr).trim().split("\n")[0] : null };
       }
@@ -1374,6 +1598,7 @@ export default class Files extends View {
   // Narrow (beside a terminal), ←: the tree comes up over the open file, which keeps its place, cursor
   // and draft; picking a file (it again, or another, which asks first over a draft) lowers it.
   raiseTree(cx) {
+    if (this.findFocused) this.handle.focus(); // the strip goes under the tree: its box mustn't keep the keyboard
     this.railUp = true;
     if (this.file) { this.expandTo(this.file, cx); this.reveal = this.file; }
     cx.notify();
@@ -1405,6 +1630,7 @@ export default class Files extends View {
     if (this.discardArmed) { this.disarm(cx); return; } // Discard's question first
     if (this.menu || this.edit) { const ed = this.edit; this.closeMenu(); this.edit = null; if (ed) this.editKeyBack(ed); cx.notify(); return; }
     if (this.withOpen) { this.withOpen = false; cx.notify(); return; }
+    if (this.findOpen) { this.closeFind(cx); return; }
     if (this.pendingSwitch?.closeDialog) { this.settleSwitch("discard", cx); return; }
     if (this.pendingSwitch) { this.pendingSwitch = null; cx.notify(); return; }
     this.closeDialog(cx);
@@ -1448,6 +1674,27 @@ export default class Files extends View {
       this.setMode(this.mode === "source" ? "preview" : "source", cx);
       return;
     }
+    // Find: ⌘F / Ctrl+F goes by where the keyboard is (filesfacts findTarget): on the file, the strip
+    // (or the keyboard back to its box); on a tree row, Search limited to that folder; in Search's box,
+    // its query selected. ⌘G and F3 (Shift for back, where ⌘⇧G isn't bound to a view) step, opening
+    // the strip again on the last query.
+    const findable = this.state() === "text" && Boolean(this.code) && !(this.narrowNow && this.railUp);
+    if (cmd && !m.shift && !m.alt && e.key === "f") {
+      cx.stop_propagation();
+      const row = this.treeHasKeys() && this.keysAt === "tree" ? this.treeRows().find((r) => r.path === this.cursor) : null;
+      const to = findTarget({ tree: Boolean(row), cursor: row ? { path: row.path, dir: row.dir } : null, file: this.file, findable,
+        inSearch: this.finderFocused && this.rail === "search" });
+      if (to.act === "find") this.openFind(cx);
+      else if (to.act === "select") { const len = this.finder.value().length; if (len) this.finder.set_selected_range({ start: 0, end: len }); cx.notify(); }
+      else this.searchFolder(to.in, cx);
+      return;
+    }
+    if (((cmd && !m.alt && e.key === "g") || (!cmd && !m.alt && e.key === "f3")) && findable && (this.findOpen || this.findInput.value())) {
+      cx.stop_propagation();
+      if (!this.findOpen) this.reopenFind(m.shift ? -1 : 1, cx);
+      else this.stepFind(m.shift ? -1 : 1, cx, { focusEditor: true });
+      return;
+    }
     if (this.menu && ["up", "down", "left", "right", "enter"].includes(e.key) && this.menuKey(e, cx)) return;
     if (["up", "down", "left", "right", "enter"].includes(e.key) && !cmd && !m.shift && !m.alt && this.treeHasKeys()) {
       cx.stop_propagation();
@@ -1462,6 +1709,7 @@ export default class Files extends View {
     // (dialogClose()), never here.
     if (e.key === "escape") {
       if (this.withOpen) { this.withOpen = false; cx.stop_propagation(); cx.notify(); }
+      else if (this.findOpen && this.state() === "text" && Boolean(this.code) && !(this.narrowNow && this.railUp)) { cx.stop_propagation(); this.closeFind(cx); } // only a strip in sight
       else if (this.pendingSwitch) { this.pendingSwitch = null; cx.stop_propagation(); cx.notify(); }
       return;
     }
@@ -1520,6 +1768,7 @@ export default class Files extends View {
     const abs = m.path ? `${this.root}/${m.path}` : this.root, here = m.dir ? m.path : dirName(m.path);
     switch (id) {
       case "new-file": case "new-folder": this.startNew(id === "new-file" ? "file" : "folder", here, cx); break;
+      case "search": this.searchFolder(here, cx); break;
       case "reveal": this.openWith({ id: "reveal" }, cx, false, { abs, ext: "", dir: m.dir }); break;
       case "terminal": {
         const space = this.place().space;
@@ -1686,7 +1935,7 @@ export default class Files extends View {
     const m = this.menu;
     if (!m || m.rowId !== rowId) return el;
     const platform = window()?.platform ?? "macos";
-    const rows = menuRows({ where: m.where, remote: Boolean(this.on), writes: this.writes(), platform });
+    const rows = menuRows({ where: m.where, remote: Boolean(this.on), writes: this.writes(), platform, dir: m.dir });
     let top = 5, subTop = 5;
     const keyed = this.menuItems(m, platform);
     const items = rows.map((id, i) => {
@@ -1709,6 +1958,7 @@ export default class Files extends View {
         .on_click((_e, cx) => { if (why) return; if (sub) { this.menuSub = !this.menuSub; cx.notify(); return; } this.menuAct(id, cx); })
         .child(div().flex_1().min_w(0).truncate().child(menuLabel(id, platform)))
         .when(Boolean(why), (s) => s.child(div().flex_none().text_size(11).child(why)))
+        .when(id === "search", (s) => s.child(div().flex_none().text_size(11).text_color(t.dim).child(platform === "macos" ? "⌘F" : "Ctrl+F")))
         .when(sub, (s) => s.child(svg("mods/ws-files/chevron-right.svg").size(12).flex_none().text_color(t.dim)));
     });
     const box = (id, w) => v_flex().id(id).w(w).p(5).rounded(8).shadow_md().border_1().border_color(t.border).bg(t.popover).text_size(12.5).text_color(t.foreground);
@@ -1746,7 +1996,7 @@ export default class Files extends View {
 
   // The rows the keys can light: no line, no row waiting on a save (Rename's "Save first").
   menuItems(m, platform = window()?.platform ?? "macos") {
-    return menuRows({ where: m.where, remote: Boolean(this.on), writes: this.writes(), platform })
+    return menuRows({ where: m.where, remote: Boolean(this.on), writes: this.writes(), platform, dir: m.dir })
       .filter((id) => id !== null && !(id === "rename" && this.blocksRename(m.path)));
   }
 
@@ -1968,7 +2218,9 @@ export default class Files extends View {
       .text_color(this.rail === key ? t.foreground : t.muted).when(this.rail === key, (s) => s.bg(t.selected)).hover((s) => s.text_color(t.foreground))
       .on_click((_e, cx) => { this.rail = key; if (key === "search") this.finder.focus(); cx.notify(); })
       .child(svg(`mods/ws-files/${icon}.svg`).size(13)).child(label);
+    // A press anywhere here puts ⌘F on the tree's cursor (keysAt; a row's click sets the cursor itself).
     return v_flex().size_full().min_h(0).bg(t.chrome).when(!narrow, (s) => s.border_r(1).border_color(t.border))
+      .on_mouse_down("left", () => { this.keysAt = "tree"; })
       .child(h_flex().h(38).flex_none().px(8).gap(4).items_center().border_b(1).border_color(t.border)
         .child(tab("files", "folder", "Files")).child(tab("search", "search", "Search"))
         .when(Boolean(props()?.file) && narrow, (s) => s.child(div().flex_1()).child(this.iconButton(t, "ws-files-x-rail", "x", "Close", (cx) => this.closeDialog(cx)))))
@@ -2012,7 +2264,7 @@ export default class Files extends View {
   treeKey(key, cx) {
     const rows = this.treeRows(), has = (p) => p != null && rows.some((r) => r.path === p);
     const { cursor, act } = treeStep(rows, has(this.cursor) ? this.cursor : has(this.file) ? this.file : null, key);
-    this.cursor = cursor; this.reveal = cursor;
+    this.cursor = cursor; this.reveal = cursor; this.keysAt = "tree";
     if (act === "open" && !this.folders.has(cursor)) this.expand(cursor, cx);
     else if (act === "close" && this.folders.has(cursor)) this.toggle(cursor, cx);
     else if (act === "pick") this.pick(cursor, cx);
@@ -2034,7 +2286,7 @@ export default class Files extends View {
       this.treeScroll.scroll_to_item(this.flatSel);
       cx.notify();
     }
-    else if (e.key === "down" && rows.length) { cx.stop_propagation(); this.cursor = rows[0].path; this.reveal = this.cursor; this.handle.focus(); cx.notify(); }
+    else if (e.key === "down" && rows.length) { cx.stop_propagation(); this.cursor = rows[0].path; this.reveal = this.cursor; this.keysAt = "tree"; this.handle.focus(); cx.notify(); }
   }
 
   treeView(t) {
@@ -2121,15 +2373,16 @@ export default class Files extends View {
     const abs = `${this.root}/${r.path}`, mark = r.dir ? null : this.marks[abs], open = this.file === r.path;
     const dim = this.showIgnored && this.hidden(r.path, { name: r.name }, true);
     const id = `file-${r.path}`, menu = this.menu?.rowId === id;
-    // The keyboard's cursor (treeKey) has the hover's look while the tree has the keys.
-    const cur = !open && this.cursor === r.path && this.treeHasKeys();
+    // The keyboard's cursor (treeKey) has the hover's look while the tree has the keys and was the last
+    // thing pressed (not the file beside it): where ⌘F would search.
+    const cur = !open && this.cursor === r.path && this.treeHasKeys() && this.keysAt === "tree";
     return this.withMenu(h_flex().id(id).h(26).flex_none().pl(6 + r.depth * 14).pr(8).gap(6).items_center().rounded(6).cursor_pointer().text_size(12.5)
       .when(open, (s) => s.bg(t.selected)).when(cur, (s) => s.bg(t.hover)).hover((s) => s.bg(t.hover))
       .when(menu, (s) => s.border_1().border_color(t.accent))
       .when(dim, (s) => s.text_color(t.dim))
       .drag_paths([abs], { on: this.on ?? null })
       .on_mouse_down("right", (e, cx) => this.openMenu(e, id, r, "tree", cx))
-      .on_click((_e, cx) => { this.cursor = r.path; this.handle.focus(); if (r.dir) this.toggle(r.path, cx); else this.pick(r.path, cx); })
+      .on_click((_e, cx) => { this.cursor = r.path; this.keysAt = "tree"; this.handle.focus(); if (r.dir) this.toggle(r.path, cx); else this.pick(r.path, cx); })
       .child(r.dir ? svg(`mods/ws-files/chevron-${r.open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
       .child(svg(`mods/ws-files/${iconOf(r.name, r.dir)}.svg`).size(14).flex_none().text_color(t.muted))
       .child(div().id(`${id}-name`).flex_1().min_w(0).truncate().child(r.name).when(this.menu?.rowId !== id, (x) => x.tooltip(r.path)))
@@ -2138,7 +2391,7 @@ export default class Files extends View {
   }
 
   searchView(t) {
-    const s = this.search, q = s.query;
+    const s = this.search, q = s.query, scope = this.searchIn, inName = scope ? ` in ${scopeLabel(scope)}` : "";
     const hl = (text, id) => {
       const lower = text.toLowerCase(), at = q ? lower.indexOf(q.toLowerCase()) : -1;
       if (at < 0) return div().flex_1().min_w(0).truncate().child(text);
@@ -2159,6 +2412,12 @@ export default class Files extends View {
           // In the dialog Esc comes as overlay.close: with a query in the box, it empties the box first.
           .when(Boolean(props()?.file && this.finder.value()), (el) => el.on_action("overlay.close", (_e, cx) => { cx.stop_propagation(); this.clearSearch(); cx.notify(); }))
           .child(svg("mods/ws-files/search.svg").size(12).flex_none().text_color(t.dim))
+          // The folder it's limited to: its last name, the whole path in the tooltip, × back to everything.
+          .when(Boolean(scope), (x) => x.child(h_flex().id("ws-files-scope").flex_none().max_w(140).h(20).ml(-3).pl(6).pr(2).gap(3).items_center().rounded(4)
+            .bg(t.selected).text_color(t.foreground).text_size(11.5).font_family(font.font_family).tooltip(`Searching in ${scope}/`)
+            .child(div().min_w(0).truncate().child(scopeLabel(scope)))
+            .child(div().id("ws-files-scope-x").flex_none().size(16).rounded(3).flex().items_center().justify_center().cursor_pointer().text_color(t.muted).hover((y) => y.text_color(t.foreground).bg(t.hover))
+              .on_click((_e, cx) => { this.searchFolder("", cx); }).child(svg("mods/ws-files/x.svg").size(10)))))
           .child(div().flex_1().min_w(0).child(Input.new(this.finder).text_size(12.5)))
           .when(s.count > 0, (x) => x.child(div().flex_none().text_size(11).text_color(t.dim).child(`${s.count}${s.truncated ? "+" : ""}`)))
           // The same × as the filter box's.
@@ -2188,9 +2447,12 @@ export default class Files extends View {
             .child(hl(m.text.trim(), `ws-files-hl-${gi}-${mi}`))
             .when(this.menu?.rowId !== `ws-files-hit-${gi}-${mi}`, (x) => x.tooltip(m.text.trim())), `ws-files-hit-${gi}-${mi}`, t)),
         ]))
-        .when(s.truncated && s.results.length > 0, (x) => x.child(div().px(6).pt(8).text_size(11).text_color(t.dim).child(`Only the first ${s.count} matches are shown: narrow the search`)))
-        .when(!s.results.length, (x) => x.child(div().p(8).text_size(12).text_color(t.dim)
-          .child(s.busy ? "Searching…" : s.error ? s.error : q ? "No matches" : "Search the contents of this folder"))));
+        .when(s.truncated && s.results.length > 0, (x) => x.child(div().px(6).pt(8).text_size(11).text_color(t.dim).child(`Only the first ${s.count} matches${inName} are shown: narrow the search`)))
+        // No matches in a folder: the next step is the same query everywhere.
+        .when(!s.results.length, (x) => x.child(h_flex().flex_wrap().gap_x(4).p(8).text_size(12).text_color(t.dim)
+          .child(s.busy ? "Searching…" : s.error ? s.error : q ? `No matches${inName}` : scope ? `Search the contents of ${scope}/` : "Search the contents of this folder")
+          .when(Boolean(scope && q && !s.busy && !s.error), (y) => y.child(div().id("ws-files-search-all").cursor_pointer().text_color(t.accent).hover((z) => z.underline())
+            .on_click((_e, cx) => this.searchFolder("", cx)).child("Search everywhere"))))));
   }
 
   // The viewer's state: which screen it shows.
@@ -2222,7 +2484,12 @@ export default class Files extends View {
     const calmly = (fn) => (cx) => { if (!this.calm()) fn(cx); };
     const copy = this.iconButton(t, "ws-files-copy", copied ? "check" : "copy", copied ? "Copied" : `Copy path`, calmly((cx) => this.copyPath(cx)));
     const save = window()?.platform === "macos" ? "⌘S" : "Ctrl+S";
-    const actions = [];
+    // Find in file: text only, not while a strip asks; narrow over a draft it gives Discard and Save the room (⌘F stays).
+    const find = !this.pendingSwitch && st === "text" && Boolean(this.code) && !(narrow && (this.dirty || failed))
+      ? this.iconButton(t, "ws-files-find-btn", "search", `Find in file (${window()?.platform === "macos" ? "⌘F" : "Ctrl+F"})`,
+        calmly((cx) => (this.findOpen ? this.closeFind(cx) : this.openFind(cx))), { on: this.findOpen })
+      : null;
+    const actions = find ? [find] : [];
     if (this.pendingSwitch && this.discardArmed) this.discardArmed = 0; // a strip that asks takes Discard's question back
     if (this.pendingSwitch) { /* the strip under the bar holds the answers */ }
     else if (st === "gone" || st === "binary" || st === "error") actions.push(copy);
@@ -2331,11 +2598,18 @@ export default class Files extends View {
   }
 
   mdPreview(t, wide) {
+    let md = TextView.markdown(`ws-files-md-${this.mdSeq}`, this.mdText).selectable(true).scrollable(false)
+      .on_link_click((url, cx) => this.linkClicked(url, cx));
+    // Find: every match in a light tint (the first MD_HL_MAX), the lit one stronger, painted last.
+    if (this.findOpen && this.fk === "markdown" && this.findInput.value()) {
+      const { matches, idx } = this.mdMatches(), len = this.mdText.length, cur = matches[idx];
+      const fits = (m) => m && m.end <= len;
+      for (const m of matches.slice(0, MD_HL_MAX)) if (fits(m)) md = md.highlight_range(m.start, m.end, fade(t.accent, 0.24));
+      if (fits(cur)) md = md.highlight_range(cur.start, cur.end, fade(t.working, 0.48));
+    }
     return v_flex().id("ws-files-md").flex_1().min_h(0).size_full().overflow_y_scrollbar()
       .child(h_flex().w_full().justify_center()
-        .child(div().w_full().when(wide, (s) => s.max_w(720)).px(24).py(18).text_size(14)
-          .child(TextView.markdown(`ws-files-md-${this.mdSeq}`, this.mdText).selectable(true).scrollable(false)
-            .on_link_click((url, cx) => this.linkClicked(url, cx)))));
+        .child(div().w_full().when(wide, (s) => s.max_w(720)).px(24).py(18).text_size(14).child(md)));
   }
 
   // An image fitted to the room it has (its own size when known, never larger).
@@ -2385,8 +2659,11 @@ export default class Files extends View {
 
   viewer(t, narrow, room) {
     const st = this.state();
+    // A press anywhere here puts ⌘F back on the file (keysAt).
     return v_flex().size_full().min_h(0).min_w(0).bg(t.background)
+      .on_mouse_down("left", () => { this.keysAt = "file"; })
       .child(this.header(t, st, narrow))
+      .when(this.findOpen && st === "text" && Boolean(this.code), (s) => s.child(this.findBar(t, narrow)))
       .children(this.file ? this.banners(t, narrow) : [])
       .child(this.viewerBody(t, st, narrow, room));
   }

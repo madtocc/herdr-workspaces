@@ -559,9 +559,11 @@ export function targetFor(target, me, now, done) {
 // isn't renamed, duplicated or trashed from here); remote: on
 // another machine (no Open in, no Reveal: they start apps here); writes: the shell steps can run
 // (not on Windows); blocked: the open file has unsaved edits under this path (Rename waits).
-export function menuRows({ where = "tree", remote = false, writes = true, platform = "macos" } = {}) {
+export function menuRows({ where = "tree", remote = false, writes = true, platform = "macos", dir = false } = {}) {
   const groups = [];
   if (where !== "search" && writes) groups.push(["new-file", "new-folder"]);
+  // A folder's row, or the folder itself: Search limited to it (as ⌘F on its row).
+  if (where === "root" || (where === "tree" && dir)) groups.push(["search"]);
   const outside = [];
   if (!remote) outside.push("open-in", "reveal");
   outside.push("terminal");
@@ -576,11 +578,33 @@ export function menuRows({ where = "tree", remote = false, writes = true, platfo
 // What a menu row says.
 export function menuLabel(id, platform = "macos") {
   return {
-    "new-file": "New file…", "new-folder": "New folder…", "open-in": "Open in",
+    "new-file": "New file…", "new-folder": "New folder…", search: "Search in folder", "open-in": "Open in",
     reveal: platform === "macos" ? "Reveal in Finder" : platform === "windows" ? "Show in Explorer" : "Show in folder",
     terminal: "New terminal here", "copy-path": "Copy path", "copy-rel": "Copy relative path",
     rename: "Rename…", duplicate: "Duplicate", trash: platform === "macos" ? "Move to Trash…" : platform === "windows" ? "Move to Recycle Bin…" : "Move to trash…",
   }[id] ?? id;
+}
+
+// What ⌘F / Ctrl+F does in Files, by where the keyboard is. tree: the tree has it (its row was the
+// last thing clicked, or ↑ ↓ moved there); cursor: that row ({ path, dir }) or null; file: the open
+// file; findable: it can show the find strip; inSearch: Search's box has it. Returns { act: "find" }
+// (the strip), { act: "select" } (Search's query, to type over) or { act: "search", in } (the Search
+// tab limited to that folder, "" the whole folder): a folder row's own folder, a file row's folder
+// unless it's the open file, which finds in it.
+export function findTarget({ tree = false, cursor = null, file = null, findable = false, inSearch = false } = {}) {
+  if (inSearch) return { act: "select" };
+  if (tree && cursor?.path) {
+    if (cursor.dir) return { act: "search", in: cursor.path };
+    if (cursor.path !== file || !findable) return { act: "search", in: dirName(cursor.path) };
+  }
+  if (findable) return { act: "find" };
+  return { act: "search", in: "" };
+}
+
+// The Search box's chip for the folder it's limited to: its last name and a "/" ("" none).
+export function scopeLabel(dir) {
+  const p = String(dir ?? "").replace(/[\\/]+$/, "");
+  return p ? `${baseName(p)}/` : "";
 }
 
 // Whether two names are the same entry on this machine: macOS (and Windows) folders don't
@@ -839,4 +863,90 @@ export function discardStep(armedAt, now) {
   if (!armedAt) return "arm";
   const d = now - armedAt;
   return d >= 0 && d < ASK_WAIT ? "wait" : "discard";
+}
+
+// Find in file ---------------------------------------------------------------------
+// The open file's find strip (⌘F / Ctrl+F): its matches, which one is lit, and the count.
+
+// At most this many matches are kept (one letter in a 400 KB file): the count says "5,000+".
+export const FIND_MAX = 5000;
+
+// A count with thousands marked, as the strip shows it ("1,240").
+export const formatCount = (n) => grouped(Number.isFinite(Number(n)) ? Math.trunc(Number(n)) : 0);
+
+// Every match of `query` in `text`, not overlapping, as { start, end, line, col } (UTF-16 offsets
+// into `text`, so EditorState.set_selected_range and TextView's highlight_range take them; line and
+// col 1-based, col in UTF-16 units from the line's start). Smart case, as Files' Search: a query
+// without capitals ignores case, one with any matches it exactly. capped: there were more than `max`.
+export function findInText(text, query, max = FIND_MAX) {
+  const s = String(text ?? ""), q = String(query ?? "");
+  const out = { matches: [], capped: false };
+  if (!q || !s) return out;
+  const ci = q === q.toLowerCase();
+  let hay = s, needle = q, from = null, to = null;
+  if (ci) {
+    hay = s.toLowerCase(); needle = q.toLowerCase();
+    // A letter whose lower case is longer ("İ" is "i̇", two units) moves every offset after it:
+    // the lowered text is built a letter at a time, with where each of its units came from.
+    if (hay.length !== s.length) {
+      const parts = [], f = [], tt = [];
+      for (let i = 0; i < s.length;) {
+        const c = s.codePointAt(i), w = c > 0xffff ? 2 : 1, low = String.fromCodePoint(c).toLowerCase();
+        parts.push(low);
+        for (let k = 0; k < low.length; k++) { f.push(i); tt.push(i + w); }
+        i += w;
+      }
+      hay = parts.join(""); from = f; to = tt;
+    }
+  }
+  // nl: the next line break not yet counted, so the lines are counted once over the whole text.
+  let line = 1, lineStart = 0, nl = s.indexOf("\n"), pos = 0, last = 0;
+  for (;;) {
+    const at = hay.indexOf(needle, pos);
+    if (at < 0) break;
+    pos = at + needle.length;
+    const start = from ? from[at] : at, end = to ? to[pos - 1] : pos;
+    if (start < last) continue; // half of a lowered letter the last match already took
+    if (out.matches.length === max) { out.capped = true; break; }
+    while (nl >= 0 && nl < start) { line++; lineStart = nl + 1; nl = s.indexOf("\n", lineStart); }
+    out.matches.push({ start, end, line, col: start - lineStart + 1 });
+    last = end;
+  }
+  return out;
+}
+
+// The match to light from `anchor` (an offset): the first that starts there or after it, else the
+// first (it wraps). -1 when there are none.
+export function pickMatch(matches, anchor) {
+  const n = Array.isArray(matches) ? matches.length : 0;
+  if (!n) return -1;
+  const a = Number.isFinite(Number(anchor)) ? Number(anchor) : 0;
+  let lo = 0, hi = n;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (matches[mid].start < a) lo = mid + 1; else hi = mid; }
+  return lo < n ? lo : 0;
+}
+
+// The lit match after a step (dir 1 next, -1 previous), wrapping; from none, the first or the last.
+// -1 when there are none.
+export function stepMatch(index, count, dir) {
+  const n = Number(count);
+  if (!Number.isInteger(n) || n <= 0) return -1;
+  const d = Number(dir) < 0 ? -1 : 1;
+  if (!Number.isInteger(index) || index < 0 || index >= n) return d > 0 ? 0 : n - 1;
+  return (index + d + n) % n;
+}
+
+// What the find box starts with when it opens: the editor's selection when it is one line of at
+// most 200 characters, else what the box had (`fallback`). A selection that is the box's query but
+// for case (the last match, "Foo" for "foo") keeps the query, so smart case doesn't turn exact.
+export const FIND_SEED_MAX = 200;
+export function seedFindQuery(text, range, fallback = "") {
+  const s = String(text ?? ""), keep = String(fallback ?? "");
+  const a = Number(range?.start), b = Number(range?.end);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return keep;
+  const lo = Math.max(0, Math.min(a, b)), hi = Math.min(s.length, Math.max(a, b));
+  if (hi <= lo) return keep;
+  const sel = s.slice(lo, hi);
+  if (sel.length > FIND_SEED_MAX || /[\r\n]/.test(sel)) return keep;
+  return keep && sel.toLowerCase() === keep.toLowerCase() ? keep : sel;
 }
