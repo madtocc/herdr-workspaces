@@ -57,7 +57,10 @@
 //                        pill's right-click) asks this block to open a view in the shown space and workspace (openView();
 //                        a short list, each id done once: beside.js drainAsks, ws-tabs' views.js pushAsk):
 //                        full size (toggle: back to the terminals when it's the one shown) or beside (move: its pill
-//                        closes; it does too when it's the one shown)
+//                        closes; it does too when it's the one shown). A drop or a pane header's split picker also
+//                        says where: targetPane with edge ("left" | "right" | "top" | "bottom") or direction, targetTab,
+//                        closePane (a view pane dragged there closes once the new one is open); popout: full size, and
+//                        closePane closes (a view pane's Pop out)
 //   workspaces.follow    tab id -> pane id: the terminal Changes and Files opened as panes in that tab follow
 //                        (ws-changes and ws-files write it)
 //   workspaces.files.open    [{ id, path, isDir, line?, col?, on?, space?, tab?, placement, at }]: a file or folder to
@@ -71,6 +74,19 @@
 //   workspaces.beside.panes  pane id -> { ws, screen }: the views this block opened as panes (nothing else tells them
 //                        from a pane split in by hand; beside.js). Closed when the view's add-on is turned off;
 //                        an entry goes once its pane has been gone a while (followBeside())
+//   Drag and drop (ws-tabs' dragfacts.js; a copy in ws-pane and ws-agents):
+//   workspaces.drag      { id, kind: "tab" | "pill" | "pane" | "agent", label, icon, tint, tabId?, paneId?, terminal?,
+//                        key?, spaceId?, pos, at } or null (pos: the pointer when it started, layout px): a drag under way, set once by the mod it started in (the tab bar,
+//                        a pane's header, the Agents list); ws-tabs' drag overlay draws it and clears it on release
+//   workspaces.pane.bounds  pane id -> { tab, x, y, w, h }: where each pane's header is (layout px), written by ws-pane
+//                        only when one moved by more than half a pixel; the overlay rebuilds the panes' boxes from it
+//   workspaces.pane.menu    { overlay, which: "<pane>:<right|down>", at } or { overlay: null, which, closedAt }: a pane
+//                        header's split picker is open, so its button's click closes it and its tooltip stays off
+//   workspaces.move      [{ id, terminal, place: "beside" | "tab", pane?, edge?, index?, space?, name?, at }]: live
+//                        terminals to move (the overlay's drops, a pane's Pop out, the picker's Move tab here); ws-tabs'
+//                        main copy does each once, in order (terminal.park, then terminal.keep)
+//   workspaces.launch    { workspace, name, task, split?: { pane, direction }, at }: ws-presets' Start asks this block to
+//                        start a preset (split: beside that pane, from a pane header's split picker)
 //   workspaces.order     { order, folded, scratchFolded }: the menu's order and folded groups (arrange.js, ~/.herdr/workspaces/.order.json)
 //   workspaces.arrange   { order?, folded?, scratchFolded?, groups?: { id: group or null }, at }: the menu asks this block to
 //                        save a drag, a fold or a workspace's group (applyArrange())
@@ -143,7 +159,8 @@ import { arrange, move as moveRow, groupOf, groupName, renamed, withGroup, order
 import { buildSettings, hash, SOURCE as SETTINGS_SOURCE, TARGET as SETTINGS_TARGET } from "./settingsbuild.js";
 import { SETTINGS_FILE, parseSettings, automationSetting, fileSetting } from "./settingsfacts.js";
 import { folderOpeners } from "./openwith.js";
-import { openIn, splitAt, follow as followLedger, wantsClose, trusted, drainAsks } from "./beside.js";
+import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trusted, drainAsks } from "./beside.js";
+import { splitArgv } from "./splitfacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
 import { NotifLog } from "./notiflog.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
@@ -217,13 +234,35 @@ function indexText(defs) {
 }
 
 
+// The person's shell here ($SHELL), read once when this block starts: a preset started into a split
+// runs in it (splitfacts.js), as Herdr's tab.new runs an agent.
+let userShell = null;
+
 // Starts a preset as a tab named after it in the shown space (its focused
 // terminal's folder), else as a new space in the workspace's root. `prompt`:
-// the task for its first message, if any.
-function startPreset(preset, active, prompt = "") {
+// the task for its first message, if any. split ({ pane, direction }, from a pane header's split
+// picker): beside that pane instead, in a pane named after the preset (pane.split runs argv as it is,
+// so it goes through the person's shell: splitfacts.js splitArgv). A pane that's gone: a tab as usual.
+function startPreset(preset, active, prompt = "", split = null, cx = null) {
   const shown = spaces().find((s) => s.active);
   const launch = presetLaunch(preset, prompt);
   const { argv, task } = withTask(launch.argv, launch.task);
+  const target = split && cx ? panes().find((p) => p.pane === split.pane) : null;
+  if (target) {
+    const space = spaces().find((s) => (s.tabs ?? []).some((c) => c.id === target.tab));
+    const words = splitArgv(argv, task, { platform: window()?.platform ?? "macos", machine: space?.machine ?? null, shell: userShell });
+    cx.spawn(async () => {
+      try {
+        const r = await exec("herdr-app", ["do", "pane.split", JSON.stringify({ direction: split.direction === "down" ? "down" : "right", pane: target.pane, argv: words })]);
+        const pane = JSON.parse(r.stdout || "{}").pane;
+        if (!pane) throw new Error(String(r.stderr ?? "").trim() || "Herdr made no pane");
+        run("pane.rename", { pane, name: preset.name });
+      } catch (e) {
+        notify({ title: `Couldn't start ${preset.name}`, body: String(e?.message ?? e), level: "error" });
+      }
+    });
+    return;
+  }
   if (shown) run("tab.new", { space: shown.id, name: preset.name, argv, ...(task ? { task } : {}) });
   else run("space.new", { ...(active?.root ? { folder: active.root } : {}), tab: preset.name, argv, ...(task ? { task } : {}) });
 }
@@ -514,6 +553,10 @@ export default class Workspaces extends View {
     // The bell's log (notiflog.js): read once, then kept from the timers below.
     this.notif = new NotifLog((target, cx) => this.openNotification(target, cx));
     if (!checking()) cx.spawn(async (cx) => { await this.notif.load(); this.notif.tick(); cx.notify(); });
+    // The person's shell, for a preset started into a split (startPreset()).
+    if (!checking() && window()?.platform !== "windows") cx.spawn(async () => {
+      try { const r = await exec("sh", ["-c", 'printf %s "$SHELL"']); if (r.code === 0 && r.stdout.trim().startsWith("/")) userShell = r.stdout.trim(); } catch { /* Herdr's default */ }
+    });
     try { this.adopted = new Set(JSON.parse(localStorage.getItem("adopted") ?? "[]")); } catch { this.adopted = new Set(); }
     this.reload(cx);
     cx.spawn(async (cx) => {
@@ -1408,7 +1451,7 @@ export default class Workspaces extends View {
     if (launchAsk?.at !== this.launchAsked) {
       this.launchAsked = launchAsk?.at;
       const preset = launchAsk && Date.now() - launchAsk.at < 15000 && presetsFor(launchAsk.workspace).find((x) => x.name === launchAsk.name);
-      if (preset) startPreset(preset, (shared("workspaces.defs") ?? []).find((d) => d.id === launchAsk.workspace), launchAsk.task ?? "");
+      if (preset) startPreset(preset, (shared("workspaces.defs") ?? []).find((d) => d.id === launchAsk.workspace), launchAsk.task ?? "", launchAsk.split ?? null, cx);
     }
     const runAsk = shared("workspaces.automation.run") ?? null;
     if (runAsk?.at !== this.runAsked) {
@@ -1583,7 +1626,21 @@ export default class Workspaces extends View {
       return;
     }
     const shown = Boolean(scr) && scr.screen === key && (v.space ? scr.space === space.id : (scr.ws ?? null) === active);
-    if (ask.beside) return this.openBeside({ key, ws: active, space, move: Boolean(ask.move) || shown }, cx);
+    // A drop or the split picker says where: that pane, that edge or direction, that tab; a view pane
+    // dragged there closes once its new pane is open (closePane).
+    const place = { targetPane: ask.targetPane ?? null, edge: ask.edge ?? null, direction: ask.direction ?? null, targetTab: ask.targetTab ?? null, closePane: ask.closePane ?? null };
+    if (ask.beside) return this.openBeside({ key, ws: active, space, move: Boolean(ask.move) || shown, ...place }, cx);
+    // A view pane's Pop out (or a drop on the tab bar): full size, with its pill, and its pane closes.
+    if (ask.popout) {
+      // An older layout has no block for a space's view: it stays a pane.
+      if (v.space && !find(layout(), "screens-body")?.children?.some((c) => c.id === `screen-${key}`)) return;
+      if (ask.closePane) this.closeViewPane(ask.closePane, space);
+      if (!v.space) return key === "history" ? this.openHistory(active, cx) : this.openScreen(active, key, cx);
+      const pins = shared("workspaces.screens.space") ?? {};
+      if (!(pins[space.id] ?? []).includes(key)) setShared("workspaces.screens.space", { ...pins, [space.id]: [...(pins[space.id] ?? []), key] });
+      setShared("workspaces.screen", { ws: active, space: space.id, screen: key, at: Date.now() });
+      return;
+    }
     if (ask.toggle && shown) { setShared("workspaces.screen", null); return; }
     if (!v.space) return key === "history" ? this.openHistory(active, cx) : this.openScreen(active, key, cx);
     // A space's view: an older layout has no block for it, so it opens beside.
@@ -1599,17 +1656,24 @@ export default class Workspaces extends View {
   // there. Only in a space of this computer's (a mod pane can't join a tab on another machine) that has
   // a tab. One split per tab at a time: an ask while one is under way waits for it (nextBeside()), so
   // the second view stacks under the first. Returns true when a pane is focused, split or waiting.
-  openBeside({ key, ws, space, move = false }, cx) {
+  // A drop or the split picker says where (beside.js besideTarget): targetPane split right or down by
+  // edge ("left" and "top" then swap the new pane to that side) or direction; targetTab is selected first
+  // (a pill dropped on a tab); closePane, a view pane dragged here, closes once the new pane is open.
+  openBeside({ key, ws, space, move = false, targetPane = null, edge = null, direction = null, targetTab = null, closePane = null }, cx) {
     const s = screenOf(key);
     // A key can still ask on another machine's space (the menu has no split icons there): say why not.
     if (s && space?.machine) notify({ title: `${s.name} can't open beside a terminal on another machine`, body: "Open it full size from Views instead.", level: "info" });
     if (!s || !space || space.machine || !(space.tabs ?? []).length || shared("workspaces.covered")) return;
-    const tab = space.tabs.find((c) => c.active) ?? space.tabs[0];
+    const asked = targetTab ? space.tabs.find((c) => c.id === targetTab) : null;
+    const tab = asked ?? space.tabs.find((c) => c.active) ?? space.tabs[0];
+    if (asked && !asked.active) run("tab.select", { id: asked.id });
     this.besideBusy ??= new Set();
     this.besideWaiting ??= [];
-    if (this.besideBusy.has(tab.id)) { this.besideWaiting.push({ key, ws, space: space.id, tab: tab.id, move, at: Date.now() }); return true; }
+    if (this.besideBusy.has(tab.id)) { this.besideWaiting.push({ key, ws, space: space.id, tab: tab.id, move, targetPane, edge, direction, closePane, at: Date.now() }); return true; }
     const ledger = shared(LEDGER) ?? {}, ps = panes();
-    const open = openIn(ledger, ps, tab.id, s.space ? undefined : ws ?? null, key);
+    const found = openIn(ledger, ps, tab.id, s.space ? undefined : ws ?? null, key);
+    // The pane being dragged doesn't count as the one already open: it's the one that moves.
+    const open = found && found.pane !== closePane ? found : null;
     if (open) {
       if (move) this.unpinView(key, ws, space);
       if (shared("workspaces.screen")) setShared("workspaces.screen", null);
@@ -1618,7 +1682,7 @@ export default class Workspaces extends View {
       run("pane.focus", { pane: open.pane });
       return true;
     }
-    const at = splitAt(ledger, ps, tab.id);
+    const at = besideTarget(ledger, ps, tab.id, { targetPane, edge, direction });
     if (!at) return;
     if (shared("workspaces.screen")) setShared("workspaces.screen", null);
     this.besideBusy.add(tab.id);
@@ -1635,8 +1699,11 @@ export default class Workspaces extends View {
         if (!pane) throw new Error(String(r.stderr ?? "").trim() || "Herdr made no pane");
         setShared(LEDGER, { ...(shared(LEDGER) ?? {}), [pane]: { ws: ws ?? null, screen: key } });
         run("pane.rename", { pane, name: s.name });
+        if (at.swap) run("pane.swap", { pane, target: at.pane });
         // Moved: the pill closes now the pane is there (a failed split leaves the pill).
         if (move) this.unpinView(key, ws, space);
+        // A view pane dragged here: its old pane closes now the new one is open.
+        if (closePane) this.closeViewPane(closePane, space);
       } catch (e) {
         notify({ title: `Couldn't open ${s.name} beside the terminals`, body: String(e?.message ?? e), level: "error" });
       }
@@ -1656,8 +1723,20 @@ export default class Workspaces extends View {
       if (this.besideBusy?.has(w.tab)) { this.besideWaiting.push(w); continue; }
       const space = shared("workspaces.covered") ? null : spaces().find((p) => p.active && p.id === w.space);
       if (!space || (space.tabs ?? []).find((c) => c.active)?.id !== w.tab) continue;
-      this.openBeside({ key: w.key, ws: w.ws, space, move: w.move }, cx);
+      this.openBeside({ key: w.key, ws: w.ws, space, move: w.move, targetPane: w.targetPane, edge: w.edge, direction: w.direction, closePane: w.closePane }, cx);
     }
+  }
+
+  // A view's pane closed after it moved (a drag, a Pop out): out of the ledger at once. Never a space's
+  // last pane (pane.close refuses it anyway; a drop never asks for that).
+  closeViewPane(pane, space) {
+    const ledger = shared(LEDGER) ?? {};
+    if (ledger[pane]) { const next = { ...ledger }; delete next[pane]; setShared(LEDGER, next); }
+    const p = panes().find((x) => x.pane === pane);
+    if (!p) return;
+    const sp = spaces().find((x) => (x.tabs ?? []).some((c) => c.id === p.tab)) ?? space;
+    if (sp && sp.tabs.length === 1 && panes().filter((x) => x.tab === p.tab).length === 1) return;
+    run("pane.close", { pane });
   }
 
   // A view's pill closed (its view moved into a pane).

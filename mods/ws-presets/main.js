@@ -18,10 +18,12 @@
 //
 // The same mod is the Start dialog, props { start: <preset name>, workspace }:
 // the preset, where it will run, and a task for its first message (optional).
+// From a pane header's split picker (ws-pane) it also gets split: { pane, direction }; Start passes
+// it on (shared "workspaces.launch"), and the switcher starts the preset beside that pane.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, Popup, ScrollHandle } from "gpui-base";
-import { theme, shared, setShared, props, openOverlay, closeOverlay, home, readTextFile, writeTextFile, notify, spaces, focused, window, knownAgents } from "herdr";
+import { theme, shared, setShared, props, openOverlay, closeOverlay, home, readTextFile, writeTextFile, notify, spaces, panes, focused, window, knownAgents } from "herdr";
 import { exec } from "./posix.js";
 import { KNOBS, words, joinWords, programOf, flagValue, configValue, withFlag, withEffort, swapProgram, configModels, listable, keptModels, listModels, shownModels, SHORT_LIST, typeahead, markSegments } from "./knobs.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
@@ -423,7 +425,9 @@ export default class Presets extends View {
 
   // The Start dialog's button: the switcher's sidebar copy starts it, with the task.
   launch() {
-    setShared("workspaces.launch", { workspace: this.workspace, name: props().start, task: this.taskIn.value().trim(), at: Date.now() });
+    const split = props().split;
+    setShared("workspaces.launch", { workspace: this.workspace, name: props().start, task: this.taskIn.value().trim(),
+      ...(split?.pane ? { split: { pane: split.pane, direction: split.direction === "down" ? "down" : "right" } } : {}), at: Date.now() });
     closeOverlay(props().overlay);
   }
 
@@ -431,7 +435,10 @@ export default class Presets extends View {
     const name = props().start;
     const preset = presetsFor(this.workspace).find((x) => x.name === name);
     const shown = spaces().find((s) => s.active);
-    const where = shown ? `A new tab in “${shown.name}”, in ${tilde(focused()?.cwd || shown.folder || "~")}` : "A new space in the workspace's root";
+    const split = props().split;
+    const beside = split?.pane ? panes().find((p) => p.pane === split.pane) : null;
+    const where = beside ? `A new pane ${split.direction === "down" ? "below" : "right of"} “${beside.name || beside.program?.name || beside.title || "this pane"}”, in ${tilde(beside.cwd || shown?.folder || "~")}`
+      : shown ? `A new tab in “${shown.name}”, in ${tilde(focused()?.cwd || shown.folder || "~")}` : "A new space in the workspace's root";
     const launcher = shared("workspaces.launcher") === true;
     const system = launcher && ["claude", "codex", "agy", "pi"].includes(programIn(preset?.command));
     const button = (id, text, primary, action) => h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1()

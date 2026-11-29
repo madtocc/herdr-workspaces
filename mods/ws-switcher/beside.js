@@ -31,6 +31,19 @@ export function splitAt(ledger, panes, tab) {
   return { pane: (here.find((p) => p.focused) ?? here[0]).pane, direction: "right", zoomed };
 }
 
+// Where a view asked for at a place goes (a drop on a pane's edge, the split picker): split that
+// pane right (edge "right" or "left") or down ("bottom" or "top"); left and top then swap the new pane
+// with it (swap), so it lands on that side. direction ("right" | "down") stands for edge when there's
+// none. A target pane that isn't in the tab, or none given, falls back to splitAt(). Also { zoomed }.
+export function besideTarget(ledger, panes, tab, { targetPane = null, edge = null, direction = null } = {}) {
+  const here = (panes ?? []).filter((p) => p.tab === tab);
+  const target = targetPane ? here.find((p) => p.pane === targetPane) : null;
+  if (!target) { const at = splitAt(ledger, panes, tab); return at && { ...at, swap: false }; }
+  const side = edge ?? (direction === "down" ? "bottom" : "right");
+  const zoomed = here.find((p) => p.zoomed)?.pane ?? null;
+  return { pane: target.pane, direction: side === "top" || side === "bottom" ? "down" : "right", swap: side === "left" || side === "top", zoomed };
+}
+
 // Whether shared "workspaces.settings" would close one of the ledger's listed panes: that
 // view's add-on off. Then the file itself is read first (trusted()).
 export function wantsClose(ledger, panes, settings) {

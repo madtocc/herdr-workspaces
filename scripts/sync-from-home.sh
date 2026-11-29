@@ -109,10 +109,30 @@ cmp -s "$src/mods/ws-switcher/notif.js" "$src/mods/ws-notifications/notif.js" ||
   exit 1
 }
 
+# Drag and drop: the tab bar's overlay, a pane's header and the Agents list start and judge drags by the same rules.
+for mod in ws-pane ws-agents; do
+  cmp -s "$src/mods/ws-tabs/dragfacts.js" "$src/mods/$mod/dragfacts.js" || {
+    echo "mods/ws-tabs/dragfacts.js and mods/$mod/dragfacts.js differ: make them the same first" >&2
+    exit 1
+  }
+done
+
+# The split picker and a preset started into a split wrap an agent's command the same way.
+cmp -s "$src/mods/ws-pane/splitfacts.js" "$src/mods/ws-switcher/splitfacts.js" || {
+  echo "mods/ws-pane/splitfacts.js and mods/ws-switcher/splitfacts.js differ: make them the same first" >&2
+  exit 1
+}
+
+# The split picker offers the agents the + menu shows.
+cmp -s "$src/mods/ws-new-menu/hidefacts.js" "$src/mods/ws-pane/hidefacts.js" || {
+  echo "mods/ws-new-menu/hidefacts.js and mods/ws-pane/hidefacts.js differ: make them the same first" >&2
+  exit 1
+}
+
 mkdir -p "$dst/layouts"
 cp "$src/layouts/workspaces.json" "$dst/layouts/workspaces.json"
 
-for mod in ws-switcher ws-spaces ws-agents ws-board ws-worktrees ws-history ws-notes ws-presets ws-chrome ws-automations ws-tabs ws-new-menu ws-toast ws-status ws-settings ws-changes ws-files ws-notifications ws-vault; do
+for mod in ws-switcher ws-spaces ws-agents ws-board ws-worktrees ws-history ws-notes ws-presets ws-chrome ws-automations ws-tabs ws-pane ws-new-menu ws-toast ws-status ws-settings ws-changes ws-files ws-notifications ws-vault; do
   rm -rf "$dst/mods/$mod"
   mkdir -p "$dst/mods/$mod"
   (cd "$src/mods/$mod" && find . -type f ! -name jsconfig.json ! -name gpui-kit.d.ts ! -name '.*' ! -name '*.error') |

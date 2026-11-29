@@ -11,6 +11,11 @@ mods/ws-toast and mods/ws-status are modified copies of the `toast` and
 `workspace-status` mods shipped with Herdr (herdr-app 0.1.16), under the same
 license. Their changes are described at the top of each file.
 
+mods/ws-pane is a modified copy of the `pane` mod shipped with Herdr (herdr-app
+0.1.18), under the same license. Its changes are described at the top of its
+main.js; its popout.svg and move-in.svg are Lucide icons (ISC License,
+https://lucide.dev).
+
 mods/ws-settings/main.js is generated from Herdr's bundled `frame-settings`
 mod (its Settings window; shipped built from herdr-app 0.1.16) with small
 patches made by mods/ws-switcher/settingsbuild.js, under the same license. Its

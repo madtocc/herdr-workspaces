@@ -39,19 +39,39 @@
 //   Herdr named follows its agent's live title, else is its program's name (`cleanTitle()`,
 //   `tabLabel()`: Herdr's `clean()` and `label()`), and the shown tab is scrolled into view (its index
 //   counts the pills and the divider before the tabs; not while a view is shown full size);
-// - a tab's cut name has a tooltip with the whole name;
+// - a tab's cut name has a tooltip with the whole name; its name and icon come from its agent, else its
+//   first terminal (not a view's pane), else its first pane;
 // - the Views menu and a pill's menu mark themselves open and closed (shared "workspaces.tabs.menu"), as
 //   the bell's list and the + menu do: a click on Views, +, or the bell while its own menu is open closes
 //   it (and the click that just closed it doesn't open it again), and the button's tooltip isn't drawn
 //   over its own open menu;
 // - the New scratch space dialog it opens (the + in an empty Scratch, "ws-tabs.scratch-new") is modal
 //   (`modal: true`): a click beside it doesn't close it.
+// - drag and drop (dragfacts.js has the rules): a tab or a view pill pressed and moved 4 px is dragged
+//   (shared "workspaces.drag", set once) and this mod's drag overlay opens (props.dragOverlay: a frameless
+//   window over the whole app, kind "window"), which a pane's header (ws-pane) and an agent's row
+//   (ws-agents) open too. Over the tab bar a 2 px line shows where a tab, a pane (a new tab there) or an
+//   agent lands, or where a pill goes among its own pills; a pill over a tab lights that tab (it opens
+//   beside it there). Over the shown tab's panes, the pane's half where it would split lights (the
+//   middle half swaps a pane with another of its tab); the panes' boxes come from their headers' (shared
+//   "workspaces.pane.bounds"), the bar's own pills and tabs from where they were last drawn (this
+//   module's GEO, shared by its copies: no shared state per pointer move). A ghost by the pointer names
+//   what's dragged and what the drop does, in red when it can't. The overlay closes on release (and
+//   drops), on a move with no button held, and on any press. A tab's single press still selects it,
+//   and a double press renames it;
+// - the move runner: the main copy of this bar takes a live terminal's move (shared "workspaces.move",
+//   queued by the overlay, the pane header's Pop out and the split picker's Move tab here), one at a
+//   time: the terminal is taken out of its pane (terminal.park), then given one beside the drop's pane
+//   (terminal.keep right or down, then pane.swap for left and top) or a tab (terminal.keep, tab.move),
+//   with its pane's or tab's name. A move that would close a space, cross machines or find its pane
+//   gone is refused with a toast before anything is parked.
 // With an older layout (its own bar over the screens, props.screens, and the Back row, props.back),
 // that copy draws the same bar over a screen, and the Back row nothing.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, closeOverlay, theme, window, shared, setShared, props, layout, settings, keys, checking, nextCommand, notify } from "herdr";
+import { spaces, panes, terminals, focused, exec, run, openOverlay, closeOverlay, theme, window, shared, setShared, props, layout, settings, keys, checking, nextCommand, notify } from "herdr";
+import { DRAG, MOVE, BOUNDS, GAP, toBox, toPoint, farEnough, workBody, paneRects, paneAt, dropZone, zoneBox, stripSlot, itemAt, movePill, verdict, drainMoves, splitOf, swapsAfter, machineOf, lastOfSpace, paneName, ghostAt, ghostWidth } from "./dragfacts.js";
 import { askBlocker, VIEWS, ALL, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, pillKeys, pillTip, buttonWidth, bellWidth, tight, narrowWindow } from "./views.js";
 
 // Whether an add-on is on in Settings > Features (nothing known yet counts as on).
@@ -91,8 +111,9 @@ function tabLabel(tab, lead) {
   return (tab.name === prog || !tab.named) && telling ? live : base;
 }
 
-// The pane a tab's name and icon come from: its agent's, else its first.
-const leadOf = (c) => panes().find(p => p.tab === c.id && p.program?.agent) ?? panes().find(p => p.tab === c.id);
+// The pane a tab's name and icon come from: its agent's, else its first terminal (a view dragged to the
+// tab's first place doesn't name it), else its first.
+const leadOf = (c) => panes().find(p => p.tab === c.id && p.program?.agent) ?? panes().find(p => p.tab === c.id && p.terminal) ?? panes().find(p => p.tab === c.id);
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -156,13 +177,42 @@ const ALIVE = "workspaces.switcher.alive";
 // beside, and its pill closes. One whose add-on is off, or that the switcher isn't running to do,
 // says so in a toast instead of waiting unseen.
 // Asks go on a short list (views.js pushAsk), so two close together are both done.
+// A drop's ask also says where (extra: targetPane, edge or direction, targetTab, closePane, popout).
 let asked = 0;
-const ask = (key, { beside = false, toggle = false, move = false } = {}) => {
+const ask = (key, { beside = false, toggle = false, move = false, ...extra } = {}) => {
   const now = Date.now();
   const blocked = askBlocker(key, { on: featureOn, alive: shared(ALIVE), now });
   if (blocked) { tell(blocked); return; }
-  setShared("workspaces.view", pushAsk(shared("workspaces.view"), { key, beside, toggle, move }, now, `${now}-${++asked}-${Math.random().toString(36).slice(2, 7)}`));
+  setShared("workspaces.view", pushAsk(shared("workspaces.view"), { key, beside, toggle, move, ...extra }, now, `${now}-${++asked}-${Math.random().toString(36).slice(2, 7)}`));
 };
+
+// Where the bar's things were last drawn (layout px), for the drag overlay: the bar, its scrolling strip,
+// each tab and pill. Module code is shared by this mod's copies, so the bar's copy writes and the
+// overlay's reads, with no shared state written per pointer move.
+const GEO = { bar: null, strip: null, tabs: new Map(), pills: new Map() };
+// The moves this mod's copies have taken (shared "workspaces.move"), so two copies never both run one.
+let movesSeen = null;
+const LEDGER_KEY = "workspaces.beside.panes";
+// A color with this alpha ("2e"), whatever alpha it had.
+const alpha = (c, a) => (typeof c === "string" && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(c) ? c.slice(0, 7) + a : c);
+// A unique id for a drag.
+const dragId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+// The overlay that draws a drag and drops it: a frameless window over the whole app.
+const openDragOverlay = (id) => openOverlay({ mod: "ws-tabs", kind: "window", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 }, props: { dragOverlay: id } });
+// Waits in a task (a timer of its own).
+const pause = (cx, ms) => new Promise((resolve) => cx.timer.after(ms, () => resolve()));
+async function waitFor(cx, test, ms) {
+  const end = Date.now() + ms;
+  for (;;) { const v = test(); if (v || Date.now() >= end) return v; await pause(cx, 40); }
+}
+// An app command through herdr-app, which answers (run() answers nothing in a mod).
+async function doCommand(name, args) {
+  const r = await exec("herdr-app", ["do", name, JSON.stringify(args)]);
+  let out = {};
+  try { out = JSON.parse(r.stdout || "{}"); } catch { /* not JSON */ }
+  if (r.code !== 0 || out?.error) throw new Error(out?.error || String(r.stderr ?? "").trim() || `${name} failed`);
+  return out;
+}
 
 // The panes of the view kind open in this tab (the switcher's ledger, shared "workspaces.beside.panes").
 function panesIn(tab, ws) {
@@ -183,6 +233,15 @@ function corner(bounds) {
 export default class Tabs extends View {
   init(_props, cx) {
     const p = props() ?? {};
+    // The drag overlay: follows the pointer until the release; closes itself once its drag is over.
+    if (p.dragOverlay) {
+      // Where the pointer was when the drag started, so the ghost shows on the first frame.
+      const d = shared(DRAG);
+      this.pos = d?.id === p.dragOverlay ? d.pos ?? null : null;
+      this.win = null; this.done = false;
+      if (!checking()) cx.timer.every(400, () => { if (shared(DRAG)?.id !== p.dragOverlay) this.finish(); });
+      return;
+    }
     // The Views menu and a pill's right-click menu (popups) take the keyboard: arrows, Enter, Esc.
     if (p.viewsMenu || p.pillMenu) {
       this.handle = cx.focus_handle(); this.handle.focus(); this.sel = null;
@@ -195,7 +254,7 @@ export default class Tabs extends View {
       return;
     }
     if (p.back) return; // an older layout's Back row: hidden, nothing to do
-    this.pressed = null;
+    this.press = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     // An "open" mark older than this copy is from before a crash or a restart: no list is open.
@@ -260,6 +319,10 @@ export default class Tabs extends View {
       }
     });
     if (p.screens) return;
+    // Live terminals' moves: taken here, one at a time (runMoves()).
+    movesSeen ??= drainMoves(shared(MOVE), [], Date.now()).seen;
+    this.moveQueue = [];
+    cx.timer.every(100, (cx) => this.takeMoves(cx));
     // The side panel and Expand are gone: what they left (the panel's memory per space, and any
     // hidden terminals) is undone now and then, so nothing can hide the terminals again.
     localStorage.removeItem("panels");
@@ -270,9 +333,263 @@ export default class Tabs extends View {
 
   async close() {
     const p = props() ?? {};
+    if (p.dragOverlay) { if (shared(DRAG)?.id === p.dragOverlay) setShared(DRAG, null); return; }
     if (!p.viewsMenu && !p.pillMenu) return;
     const o = shared(TABS_MENU);
     if (!o || o.overlay === (p.overlay ?? null)) setShared(TABS_MENU, { ...(o ?? {}), overlay: null, closedAt: Date.now() });
+  }
+
+  // ---- the move runner (this bar's main copy)
+
+  // New moves in shared "workspaces.move": each once, in order, one at a time.
+  takeMoves(cx) {
+    const q = shared(MOVE);
+    const last = Array.isArray(q) && q.length ? q[q.length - 1]?.id : null;
+    if (last !== this.moveLast) {
+      this.moveLast = last;
+      const r = drainMoves(q, movesSeen, Date.now());
+      movesSeen = r.seen;
+      this.moveQueue.push(...r.run);
+    }
+    if (this.moving || !this.moveQueue.length) return;
+    this.moving = true;
+    cx.spawn(async (cx) => {
+      while (this.moveQueue.length) await this.runMove(this.moveQueue.shift(), cx);
+      this.moving = false;
+    });
+  }
+
+  // A live terminal's move: checked first (it's running, the pane it was dropped on is there, the same
+  // machine, no space closes), then out of its pane (terminal.park) and into its new place
+  // (terminal.keep), with its old name. A failure after the park says the terminal still runs.
+  async runMove(m, cx) {
+    const label = paneName(panes().find((p) => p.terminal === m.terminal)) || m.terminal;
+    let parked = false;
+    try {
+      const live = () => terminals().some((x) => x.address === m.terminal);
+      if (!live()) throw new Error("It isn't running any more.");
+      const world = { panes: panes(), spaces: spaces(), ledger: shared(LEDGER_KEY) ?? {} };
+      const src = world.panes.find((p) => p.terminal === m.terminal) ?? null;
+      const target = m.place === "beside" ? world.panes.find((p) => p.pane === m.pane) ?? null : null;
+      if (m.place === "beside" && !target) throw new Error("The pane it was dropped on is gone.");
+      if (target && src?.pane === target.pane) return;
+      const dest = target ? world.spaces.find((s) => (s.tabs ?? []).some((c) => c.id === target.tab))
+        : world.spaces.find((s) => s.id === m.space) ?? world.spaces.find((s) => s.active);
+      if (!dest) throw new Error("Its space is gone.");
+      if (machineOf(m.terminal) !== (dest.machine ?? null)) throw new Error("A terminal's pane stays on its own machine.");
+      if (src && lastOfSpace(world, src.pane) && !(target && target.tab === src.tab)) throw new Error("It's its space's last pane: moving it would close the space.");
+      // Already its own tab in that space: nothing to do. From another space, it moves.
+      const srcSpace = src ? world.spaces.find((s) => (s.tabs ?? []).some((c) => c.id === src.tab)) : null;
+      if (m.place === "tab" && src && srcSpace?.id === dest.id && world.panes.filter((p) => p.tab === src.tab).length === 1) return;
+      // Its name to keep: the pane's, or the tab's it was alone in; never a bare address Herdr named it by.
+      const kept = m.name || src?.name || null;
+      const name = kept && kept !== m.terminal && kept !== m.terminal.split("/").pop() ? kept : null;
+      if (src) {
+        await doCommand("terminal.park", { terminal: m.terminal });
+        const gone = await waitFor(cx, () => !panes().some((p) => p.terminal === m.terminal), 3000);
+        if (!gone) throw new Error("Herdr didn't take it out of its pane.");
+        parked = true;
+        if (!live()) throw new Error("It stopped when it left its pane.");
+      }
+      parked = true;
+      if (shared("workspaces.screen")) setShared("workspaces.screen", null);
+      if (!spaces().find((s) => s.id === dest.id)?.active) {
+        run("space.select", { id: dest.id });
+        await waitFor(cx, () => spaces().find((s) => s.id === dest.id)?.active, 600);
+      }
+      if (target) {
+        run("tab.select", { id: target.tab });
+        const zoomed = panes().find((p) => p.tab === target.tab && p.zoomed);
+        if (zoomed) run("pane.zoom", { pane: zoomed.pane }); // on the zoomed pane, it unzooms
+        run("pane.focus", { pane: target.pane });
+        await waitFor(cx, () => focused()?.pane === target.pane, 600);
+        await doCommand("terminal.keep", { terminal: m.terminal, place: splitOf(m.edge) });
+        const fresh = await waitFor(cx, () => panes().find((p) => p.terminal === m.terminal), 3000);
+        if (!fresh) throw new Error("It didn't get its new pane.");
+        if (swapsAfter(m.edge)) run("pane.swap", { pane: fresh.pane, target: target.pane });
+        if (name) run("pane.rename", { pane: fresh.pane, name });
+      } else {
+        await doCommand("terminal.keep", { terminal: m.terminal, place: "tab" });
+        const fresh = await waitFor(cx, () => panes().find((p) => p.terminal === m.terminal), 3000);
+        if (!fresh) throw new Error("It didn't get its new tab.");
+        if (m.index > 0) run("tab.move", { id: fresh.tab, index: m.index });
+        // Herdr names the new tab after the terminal's name, else its bare address ("t3"): that one goes
+        // back to unnamed, so the bar shows its program.
+        const made = spaces().flatMap((s) => s.tabs ?? []).find((c) => c.id === fresh.tab);
+        if (name) run("tab.rename", { id: fresh.tab, name });
+        else if (made && (made.name === m.terminal || made.name === m.terminal.split("/").pop())) run("tab.rename", { id: fresh.tab, name: "" });
+      }
+    } catch (e) {
+      const still = parked && terminals().some((x) => x.address === m.terminal) && !panes().some((p) => p.terminal === m.terminal);
+      notify({ title: `Couldn't move ${label}`, body: `${e?.message ?? e}${still ? " It's still running: find it in the Agents list." : ""}`, level: "error" });
+    }
+  }
+
+  // ---- drags started in this bar
+
+  // A tab or pill pressed, then moved far enough: a drag (shared "workspaces.drag", set once) and the overlay.
+  pressMove(e, zoom) {
+    const box = toBox(e.bounds, zoom);
+    if (box) GEO.bar = box;
+    const press = this.press;
+    if (!press) return;
+    if (e.pressed_button !== "left") { this.press = null; return; }
+    if (press.dragging || !farEnough(press, e.position, zoom, press.kind)) return;
+    const id = dragId();
+    press.dragging = id;
+    setShared(DRAG, { id, ...press.payload, pos: toPoint(e.position, zoom), at: Date.now() });
+    openDragOverlay(id);
+  }
+
+  // The release after a press here: a drag was dropped by the overlay (which clears it; if it never saw
+  // the release, it's cleared here a moment later). A click selects in the tab's own mouse up.
+  pressUp(cx) {
+    const press = this.press;
+    this.press = null;
+    if (!press?.dragging) return;
+    this.droppedAt = Date.now();
+    cx.timer.after(150, () => { if (shared(DRAG)?.id === press.dragging) setShared(DRAG, null); });
+  }
+
+  // ---- the drag overlay (props.dragOverlay)
+
+  // Closes the overlay, clearing its drag.
+  finish() {
+    if (this.done) return;
+    this.done = true;
+    if (shared(DRAG)?.id === props()?.dragOverlay) setShared(DRAG, null);
+    closeOverlay(props().overlay);
+  }
+
+  // What's under the pointer now, and what dropping there would do.
+  aim(drag) {
+    const pos = this.pos;
+    const out = { target: null, v: null, rect: null, slotX: null, into: null };
+    if (!pos || !drag) return out;
+    const root = layout();
+    const covered = Boolean(shared("workspaces.covered"));
+    const all = spaces(), ps = panes();
+    const space = covered ? null : all.find((s) => s.active) ?? null;
+    const tab = (space?.tabs ?? []).find((c) => c.active) ?? null;
+    const world = { panes: ps, spaces: all, ledger: shared(LEDGER_KEY) ?? {} };
+    const ws = shared("workspaces.active") ?? null;
+    const labels = (space?.tabs ?? []).map((c) => ({ id: c.id, label: tabLabel(c, leadOf(c)) }));
+    const pills = Object.fromEntries(Object.keys(VIEWS).map((k) => [k, VIEWS[k].name]));
+    const bar = GEO.bar;
+    // A box is drawn only while it's inside the bar's scrolling strip (scrolled out of view: not).
+    const seen = (b) => b && (!GEO.strip || (b.x + b.w > GEO.strip.x + 2 && b.x < GEO.strip.x + GEO.strip.w - 2));
+    if (bar && pos.y >= bar.y && pos.y < bar.y + bar.h && pos.x >= bar.x) {
+      const tabItems = (space?.tabs ?? []).map((c) => ({ id: c.id, ...GEO.tabs.get(c.id) })).filter((it) => seen(GEO.tabs.get(it.id)));
+      if (drag.kind === "pill") {
+        const spaceView = isView(drag.key) && VIEWS[drag.key].space;
+        const scope = pillsHere(root, ws, space).filter((k) => isView(k) && Boolean(VIEWS[k].space) === spaceView);
+        const pillItems = scope.map((k) => ({ id: k, ...GEO.pills.get(k) })).filter((it) => seen(GEO.pills.get(it.id)));
+        const over = itemAt(tabItems, pos.x);
+        if (over) { out.target = { kind: "into", tab: over.id }; out.into = GEO.tabs.get(over.id); }
+        else if (pillItems.length && pos.x >= pillItems[0].x - 24 && pos.x <= pillItems[pillItems.length - 1].x + pillItems[pillItems.length - 1].w + 24) {
+          const s = stripSlot(pillItems, pos.x);
+          out.target = { kind: "pillslot", before: s.before, after: s.after };
+          out.slotX = s.barX;
+        }
+      } else if (space && tabItems.length) {
+        const s = stripSlot(tabItems, pos.x);
+        // The slot in the space's whole list (tabs scrolled out of view included).
+        const order = space.tabs.map((c) => c.id);
+        const slot = s.before ? order.indexOf(s.before) : order.indexOf(s.after) + 1;
+        out.target = { kind: "slot", slot, before: s.before, after: s.after };
+        out.slotX = s.barX;
+      }
+    } else if (tab && !shared("workspaces.screen") && find(root, "center")?.active !== "screens") {
+      const here = ps.filter((p) => p.tab === tab.id);
+      const zoomed = here.find((p) => p.zoomed);
+      const shownPanes = zoomed ? [zoomed] : here;
+      const boxes = shared(BOUNDS) ?? {};
+      const headers = shownPanes.filter((p) => boxes[p.pane]?.tab === tab.id).map((p) => ({ pane: p.pane, ...boxes[p.pane] }));
+      const status = find(root, "status");
+      const win = this.win ?? { w: bar ? bar.x + bar.w : 1280, h: 800 };
+      const body = workBody({ bar, win, status: status && !status.hidden ? status.size?.px ?? 28 : 0 });
+      const rects = paneRects(headers, body, GAP, shownPanes.length === 1 ? shownPanes[0].pane : null);
+      const r = paneAt(rects, pos.x, pos.y);
+      if (r) {
+        const src = drag.paneId ? ps.find((p) => p.pane === drag.paneId) : null;
+        const allowCenter = drag.kind === "pane" && src?.tab === tab.id;
+        out.target = { kind: "zone", pane: r.pane, zone: dropZone(r, pos.x, pos.y, allowCenter) };
+        out.rect = zoneBox(r, out.target.zone);
+      }
+    }
+    out.v = verdict(drag, out.target, world, { tabs: labels, pills, canBeside: canBeside(space, covered) });
+    return out;
+  }
+
+  // The release: what the drop says, done now (a run, a shared ask), then the overlay closes.
+  drop(drag) {
+    const { v } = this.aim(drag);
+    const act = v?.ok ? v.act : null;
+    this.finish();
+    if (!act) return;
+    const { ws, space } = here();
+    if (act.do === "tab.move") run("tab.move", { id: act.id, index: act.index });
+    else if (act.do === "pane.swap") run("pane.swap", { pane: act.pane, target: act.target });
+    else if (act.do === "pill.move") {
+      if (isView(act.key) && VIEWS[act.key].space) {
+        if (!space) return;
+        const all = shared("workspaces.screens.space") ?? {}, next = movePill(all[space.id], act.key, act.before);
+        if (next) setShared("workspaces.screens.space", { ...all, [space.id]: next });
+      } else {
+        const all = shared("workspaces.screens") ?? {}, at = ws ?? ALL, next = movePill(all[at], act.key, act.before);
+        if (next) setShared("workspaces.screens", { ...all, [at]: next });
+      }
+    }
+    else if (act.do === "pill.into") ask(act.key, { beside: true, move: true, targetTab: act.tab });
+    else if (act.do === "pill.at") ask(act.key, { beside: true, move: true, targetPane: act.pane, edge: act.edge });
+    else if (act.do === "view.at") ask(act.key, { beside: true, targetPane: act.pane, edge: act.edge, closePane: act.closePane });
+    else if (act.do === "view.full") ask(act.key, { popout: true, closePane: act.closePane });
+    else if (act.do === "move") {
+      const now = Date.now();
+      const { do: _do, ...move } = act;
+      setShared(MOVE, [...(Array.isArray(shared(MOVE)) ? shared(MOVE) : []).filter((m) => now - (m?.at ?? 0) < 15000), { ...move, id: dragId(), at: now }].slice(-32));
+    }
+  }
+
+  dragOverlay(t) {
+    const id = props().dragOverlay;
+    const drag = shared(DRAG);
+    const zoom = settings().zoom || 1;
+    const live = drag?.id === id;
+    const { v, rect, slotX, into } = live ? this.aim(drag) : { v: null };
+    const bar = GEO.bar;
+    const pos = this.pos;
+    const words = v?.words ?? "";
+    const refused = Boolean(v?.refused);
+    const win = this.win ?? { w: 4000, h: 4000 };
+    const g = pos ? ghostAt(pos.x, pos.y, { w: ghostWidth(drag?.label, words), h: 28 }, win) : null;
+    const pic = drag?.icon ? (drag.tint ? svg(drag.icon).size(14).flex_none().text_color(t.muted) : image(drag.icon).size(14).flex_none()) : null;
+    return div().id("drag-overlay").size_full().relative()
+      .on_size_change((size, cx) => { this.win = { w: size.width / zoom, h: size.height / zoom }; cx.notify(); })
+      // A move with no button held: the release happened outside the window (or was missed): cancel.
+      .on_window_mouse_move((e, cx) => {
+        if (e.pressed_button !== "left") { this.finish(); return; }
+        this.pos = toPoint(e.position, settings().zoom || 1);
+        cx.notify();
+      })
+      .on_window_mouse_up("left", (e) => {
+        this.pos = toPoint(e.position, settings().zoom || 1) ?? this.pos;
+        if (shared(DRAG)?.id === id) this.drop(shared(DRAG)); else this.finish();
+      })
+      // Any press on the overlay itself (none should come while the button is held): cancel.
+      .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.finish(); })
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.finish(); })
+      .when(Boolean(live && v?.ok && rect), (el) => el.child(div().absolute().left(rect.x).top(rect.y).w(rect.w).h(rect.h)
+        .bg(alpha(t.accent, "2e")).border(2).border_color(t.accent).rounded(10)))
+      .when(Boolean(live && v?.ok && into), (el) => el.child(div().absolute().left(into.x).top(into.y).w(into.w).h(into.h)
+        .bg(alpha(t.accent, "2e")).border(1).border_color(t.accent).rounded(7)))
+      .when(Boolean(live && v?.ok && slotX != null && bar), (el) => el.child(div().absolute().left(slotX - 1).top(bar.y + (bar.h - 26) / 2).w(2).h(26)
+        .rounded(1).bg(t.accent)))
+      .when(Boolean(live && g), (el) => el.child(h_flex().absolute().left(g.x).top(g.y).h(28).px(10).gap(7).items_center().rounded(7)
+        .bg(t.popover).border(1).border_color(refused ? t.blocked : v?.ok ? t.accent : t.border).shadow_md().text_size(12.5).whitespace_nowrap()
+        .when(Boolean(pic), (el) => el.child(pic))
+        .child(div().flex_none().font_medium().text_color(t.foreground).child(drag.label ?? ""))
+        .when(Boolean(words), (el) => el.child(div().flex_none().text_size(11.5).text_color(refused ? t.blocked : t.muted).child(`· ${words}`)))));
   }
 
   // Herdr 0.1.18's wheel(): one tab per wheel notch. A touchpad or smooth-scrolling mouse sends many
@@ -448,6 +765,7 @@ export default class Tabs extends View {
   render() {
     const t = theme();
     const p = props() ?? {};
+    if (p.dragOverlay) return this.dragOverlay(t);
     if (p.viewsMenu) return this.viewsMenu(t);
     if (p.pillMenu) return this.pillMenu(t);
     if (p.back) return div().size_full().bg(t.chrome);
@@ -463,6 +781,8 @@ export default class Tabs extends View {
     const leave = () => { if (shared("workspaces.screen")) setShared("workspaces.screen", null); };
     const stop = (_e, cx) => cx.stop_propagation();
     const zoom = settings().zoom || 1;
+    // A drag on now (any mod's): its tab or pill dims, and pills' tooltips stay off.
+    const drag = shared(DRAG) ?? null;
     const sidebar = find(root, "sidebar"), w = window();
     const barWidth = (this.width ?? 0) / zoom;
     const narrow = narrowWindow(barWidth + (sidebar && !sidebar.hidden ? sidebar.size?.px ?? 0 : 0));
@@ -484,16 +804,26 @@ export default class Tabs extends View {
       const program = lead?.program;
       const name = tabLabel(c, lead);
       const on = c.active && !over;
+      const dragged = drag?.kind === "tab" && drag.tabId === c.id;
       return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
         // A rename or status dot on this or an earlier tab can push the shown one out.
         .when(revealAt >= 0 && i <= activeTab, el => el.on_size_change(reveal))
         .border(1).border_color(on ? t.border : t.chrome).bg(on ? t.raised : t.chrome).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover))
-        .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = i; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
+        .when(dragged, el => el.opacity(0.45))
+        // Where it's drawn, for the drag overlay (GEO: no shared state per pointer move).
+        .on_window_mouse_move((e) => { const b = toBox(e.bounds, zoom); if (b) GEO.tabs.set(c.id, b); })
+        // A press: a double press renames; else it may become a drag (pressMove()), and its release
+        // here without one selects the tab.
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          if (e.click_count === 2) { this.press = null; run("tab.rename", { id: c.id }); return; }
+          this.press = { kind: "tab", x: e.position.x, y: e.position.y, payload: { kind: "tab", tabId: c.id, spaceId: space?.id ?? null, label: name, icon: program?.icon ?? null, tint: program?.tint ?? true } };
+        })
         .on_mouse_up("left", () => {
-          const from = this.pressed; this.pressed = null;
-          if (from !== null && from !== i) run("tab.move", { id: shown[from].id, index: space.tabs.findIndex(x => x.id === c.id) + 1 });
-          else { leave(); run("tab.select", { id: c.id }); }
+          if (this.press?.dragging || Date.now() - (this.droppedAt ?? 0) < 300) return;
+          this.press = null;
+          leave(); run("tab.select", { id: c.id });
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14)))
@@ -538,12 +868,22 @@ export default class Tabs extends View {
     const pin = (key) => {
       const v = VIEWS[key], on = key === shownKey, iconOnly = small && !on;
       const owner = v.space ? space?.name : def?.name ?? "All spaces";
+      const dragged = drag?.kind === "pill" && drag.key === key;
       return h_flex().id(`screen-${key}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
         .border(1).border_color(on ? t.border : t.chrome).bg(on ? t.raised : t.chrome).text_color(on ? t.foreground : t.muted)
         .hover(el => el.bg(t.hover))
-        .when(!menuUp(`pill:${key}`), el => el.tooltip(pillTip(key, owner)))
-        .on_mouse_down("left", stop)
-        .on_click(() => { if (!on) setShared("workspaces.screen", { ws, ...(v.space ? { space: space?.id } : {}), screen: key, at: Date.now() }); })
+        .when(!menuUp(`pill:${key}`) && !drag, el => el.tooltip(pillTip(key, owner)))
+        .when(dragged, el => el.opacity(0.45))
+        .on_window_mouse_move((e) => { const b = toBox(e.bounds, zoom); if (b) GEO.pills.set(key, b); })
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          this.press = { kind: "pill", x: e.position.x, y: e.position.y, payload: { kind: "pill", key, spaceId: space?.id ?? null, label: v.name, icon: v.icon, tint: true } };
+        })
+        .on_click(() => {
+          if (this.press?.dragging || Date.now() - (this.droppedAt ?? 0) < 300) return;
+          this.press = null;
+          if (!on) setShared("workspaces.screen", { ws, ...(v.space ? { space: space?.id } : {}), screen: key, at: Date.now() });
+        })
         .on_mouse_down("right", (_e, cx) => {
           cx.stop_propagation();
           openOverlay({ mod: "ws-tabs", kind: "popup", width: 230, height: 10 + 24 + 31 * (canBeside(space, covered) ? 2 : 1), props: { pillMenu: { key } } });
@@ -564,12 +904,14 @@ export default class Tabs extends View {
       : () => { if (!toggledShut(NEW_MENU, shared(NEW_MENU), this.startedAt ?? 0)) openOverlay({ mod: "ws-new-menu", kind: "popup", width: 250, height: 0.85 }); };
     return h_flex().id("tab-bar").on_size_change((size, cx) => { if (size.width !== this.width) { this.width = size.width; cx.notify(); } })
       .size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
-      .on_mouse_up("left", () => { this.pressed = null; })
+      .on_window_mouse_move((e) => this.pressMove(e, zoom))
+      .on_window_mouse_up("left", (_e, cx) => this.pressUp(cx))
       .on_scroll_wheel(e => { if (!covered) this.wheel(e); })
       // The pills and tabs scroll when they don't fit; +, Beside and Views stay at the end (+ where
       // Herdr's own bar has it, so it's never scrolled away).
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
         .on_size_change(reveal)
+        .on_window_mouse_move((e) => { const b = toBox(e.bounds, zoom); if (b) GEO.strip = b; })
         .children(pinned.map(pin))
         .when(pinned.length > 0 && shown.length > 0, el => el.child(div().w(1).h(16).mx(4).flex_none().bg(t.border)))
         .children(shown.map(item)))
