@@ -1,7 +1,7 @@
 // GENERATED: don't edit. ws-settings is Herdr's Settings window (its bundled mod frame-settings,
 // frame/settings/main.js) with the Workspaces package's Features, Agents and Experimental sections (extras.js).
 // Written by the ws-switcher mod (settingsbuild.js) from Herdr 0.1.18's file, source 06934205.
-// Patches: icons by full path, Features, Agents and Experimental after Herdr's sections with a line between, a section asked through shared state, their pages, their init.
+// Patches: icons by full path, Features, Agents and Experimental after Herdr's sections with a line between, a section asked through shared state, their pages, their init, a list of sections that scrolls.
 import { packagePage, packageInit, askedSection, PACKAGE_SECTIONS } from "./extras.js";
 // App-owned settings mod. Writes changes immediately; no Save step.
 
@@ -958,7 +958,7 @@ export default class Settings extends View {
         cx.stop_propagation();
         cx.notify();
       })
-      .child(nav.h_full().child(div().flex_1()).child(this.button(t, "st-feedback", "Send feedback", () => { closeOverlay(props()?.overlay); run("app.feedback"); })))
+      .child(div().id("st-nav").flex_none().w(190).h_full().min_h(0).overflow_y_scrollbar().child(nav.min_h_full().child(div().flex_1()).child(this.button(t, "st-feedback", "Send feedback", () => { closeOverlay(props()?.overlay); run("app.feedback"); }))))
       .child(
         // A bar that always shows: the pages are taller than the dialog and
         // people should see that they scroll.
