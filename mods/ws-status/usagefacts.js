@@ -532,3 +532,41 @@ export function agentName(tab, a) {
   const telling = live && live !== a?.address && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== a?.program?.key;
   return telling ? live : prog || null;
 }
+
+// The account each plan's agent starts on: its default in ~/.herdr/accounts.json (Settings >
+// Accounts, herdr-ws-account default), "main" (your own sign-in) when it names none or can't be read.
+export function defaultAccounts(text, keys = ["claude", "agy", "codex"]) {
+  let o = null;
+  try { o = JSON.parse(text); } catch { /* none yet */ }
+  return Object.fromEntries(keys.map((k) => [k, typeof o?.[k]?.default === "string" && o[k].default ? o[k].default : "main"]));
+}
+
+// herdr-ws-account env's lines ("unset NAME", "set NAME VALUE") as env(1)'s arguments.
+export function envArgs(text) {
+  const args = [];
+  for (const line of String(text ?? "").split("\n")) {
+    const u = line.match(/^unset (\S+)$/);
+    if (u) { args.push("-u", u[1]); continue; }
+    const s = line.match(/^set (\S+) (.*)$/);
+    if (s) args.push(`${s[1]}=${s[2]}`);
+  }
+  return args;
+}
+
+// What an account is called, as Settings > Accounts says it: the name it was given, else its
+// email (the accounts cache), else "this account".
+export function accountLabel(accountsText, cacheText, agent, id) {
+  let o = null, c = null;
+  try { o = JSON.parse(accountsText); } catch { /* none */ }
+  try { c = JSON.parse(cacheText); } catch { /* none */ }
+  const a = (Array.isArray(o?.[agent]?.accounts) ? o[agent].accounts : []).find((x) => x?.id === id);
+  return (typeof a?.name === "string" && a.name.trim()) || c?.[`${agent}:${id}`]?.email || "this account";
+}
+
+// A plan between accounts (data: { rows: null, account, label, reading } or { …, failed }):
+// what its bar part's tooltip and the panel's last line say.
+export function pendingText(name, data) {
+  if (data?.failed === "signedout") return { tip: `${name}: ${data.label} isn't signed in. Settings > Accounts`, line: `Couldn't read ${data.label}'s usage: it isn't signed in.` };
+  if (data?.failed) return { tip: `${name}: couldn't read ${data.label}'s usage`, line: `Couldn't read ${data.label}'s usage.` };
+  return { tip: `${name}: reading ${data?.label ?? "this account"}'s usage…`, line: `Reading ${data?.label ?? "this account"}'s usage…` };
+}
