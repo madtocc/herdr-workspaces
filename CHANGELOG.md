@@ -7,6 +7,13 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+### Fixed
+- **Find in a Markdown preview scrolls to the match.** ⌘F in Files tinted the matches in Preview but left the page where it was, so a match further down stayed out of sight. Typing, Enter, ↑ ↓ and ⌘G now bring the lit match into view in Preview and in Split's preview, as the editor already did.
+- **⌘F with the cursor in the file.** In Files, ⌘F did nothing once you had clicked into the editor: Herdr's editor kept the key for a search of its own that a mod can't show. It opens the find strip now.
+
+### Changed
+- **Find shows the match in the editor.** In Source and Split, Enter, ↑ ↓ and the strip's buttons now give the editor the keyboard, so the match shows selected, with a few lines around it instead of on the last visible line. Enter and Shift+Enter keep stepping from there. A letter typed after that replaces the selected match, as with any selection.
+
 ## [0.37.0] - 2026-11-29
 
 ### New

@@ -108,10 +108,13 @@
 // 17. Find in the open file (text, code, Markdown, SVG): ⌘F / Ctrl+F or the header's magnifier opens a
 //    36px strip under the header (findBar(): the box, "3 / 12 · Ln 48", ↑ ↓, ×). Smart case as Search,
 //    at most 5,000 matches (filesfacts findInText, pickMatch, stepMatch, seedFindQuery, formatCount).
-//    Typing and Enter / Shift+Enter (↓ / ↑) move the editor to the match with the keyboard kept in the
-//    box, and so do the ↑ ↓ buttons; ⌘G (F3, Shift+F3 back) and Esc give it to the editor, which then
-//    lights the match. ⌘⇧G is left out of the tooltips: RECIPE's Views keys bind it to Changes, and a
-//    global binding runs before a mod's on_key_down. Markdown's Preview and Split paint every match (highlight_range), the lit one stronger.
+//    Typing moves the editor to the match with the keyboard kept in the box; Enter / Shift+Enter
+//    (↓ / ↑), the ↑ ↓ buttons, ⌘G (F3, Shift+F3 back) and Esc give it to the editor, which then lights
+//    the match (findGo(); in Preview alone the keyboard stays in the box). The editor's own ⌘F and
+//    Enter are bound over while that matters (init(), findByKeys()). ⌘⇧G is left out of the tooltips: RECIPE's Views keys bind it to Changes, and a
+//    global binding runs before a mod's on_key_down. Markdown's Preview and Split paint every match (highlight_range), the lit one stronger,
+//    and scroll to it (mdPreview(): an unseen copy of the text above it gives its height, a marker there
+//    is what ScrollHandle.scroll_to_item shows; filesfacts mdCut).
 //    Edits and reloads count again quietly; another text file keeps the strip and its query.
 // 18. ⌘F goes by where the keyboard is (filesfacts findTarget, keysAt: the tree or the file was pressed
 //    last): on a folder row, or a file row that isn't the open file, it opens Search limited to that
@@ -132,7 +135,7 @@ import {
   mergeApps, pickDefaultApp, rememberApp, parsePrefs, launchCommand, targetFor, svgSize, fitImage, sameFile,
   menuRows, menuLabel, findTarget, scopeLabel, nameProblem, stemEnd, copyName, movedPath, isUnder,
   nativePath, treeStep, LIST_ALL_SH, LIST_CAP, parseListing, findNames, foundLine, draftKey, textHash, draftOffer, draftTitle, draftFits,
-  formatCount, findInText, pickMatch, stepMatch, seedFindQuery,
+  formatCount, findInText, pickMatch, stepMatch, seedFindQuery, mdCut,
 } from "./filesfacts.js";
 import { SETTINGS_FILE, FILES_KEYS, FILES_DEFAULTS, parseSettings, fileSetting, LINUX_APPS_SH, parseLinuxApps, platformWords } from "./settingsfacts.js";
 // Windows' Open with list and launcher (see the file).
@@ -153,6 +156,11 @@ const HELD_FRESH = 3000;
 const HELD_LOOK = 300; // ms to tell a live holder (renews every 120ms) from a gone one
 const FOUND_MAX = 200;
 const MD_HL_MAX = 500; // matches painted in a Markdown preview (the lit one always)
+// The Markdown preview's scroll to the lit match (mdPreview()): its padding, the band brought into
+// view (from MD_ABOVE px above the match's block, MD_BAND tall), and how long a new measure still
+// scrolls (a long file is laid out a moment after it is drawn).
+const FIND_AROUND = 4; // lines kept in sight over and under a match in the editor
+const MD_PAD = 18, MD_ABOVE = 60, MD_BAND = 240, MD_SETTLE = 600;
 const CALM = 500; // ms a strip's buttons ignore presses after they came up under the pointer
 // The tree's write steps (the right-click menu), run with sh on the folder's machine. None writes
 // over anything: exit 3 means the name is taken there.
@@ -253,12 +261,15 @@ async function sizeOf(path, on) {
 
 export default class Files extends View {
   init(_props, cx) {
+    if (!globalThis.__wsFilesFindKeys2) try { globalThis.__wsFilesFindKeys2 = true; cx.bind_keys([{ keystroke: window()?.platform === "macos" ? "cmd-f" : "ctrl-f", action: "ws-files.find", context: "WsFiles > Input" },
+      { keystroke: "enter", action: "ws-files.find-next", context: "WsFilesFind > Input" }, { keystroke: "shift-enter", action: "ws-files.find-prev", context: "WsFilesFind > Input" }]); } catch (e) { console.warn(`ws-files: ⌘F in the editor stays Herdr's (${e?.message ?? e})`); }
     // The Trash dialog (the right-click menu's Move to Trash…): a copy of its own, nothing else.
     if (props()?.trash) { this.trashInit(cx); return; }
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {}; this.ignored = new Set();
     this.handle = cx.focus_handle();
     this.treeScroll = ScrollHandle.new();
+    this.mdScroll = ScrollHandle.new();
     this.shown = false;
     this.rail = "files";
     this.filter = InputState.new({ placeholder: "Filter files…" });
@@ -279,10 +290,10 @@ export default class Files extends View {
     // Find in the open file (findBar()): the box keeps its text across files and closes.
     // findQuiet: a set_value of our own, which mustn't count as typing.
     this.findInput = InputState.new({ placeholder: "Find in file…" });
-    this.findInput.on("change", (_e, cx) => { if (this.findQuiet || !this.findOpen) return; this.syncFind({ scroll: true }); cx.notify(); });
+    this.findInput.on("change", (_e, cx) => { if (this.findQuiet || !this.findOpen) return; this.findLit = false; this.syncFind({ scroll: true }); cx.notify(); });
     // Enter / Shift+Enter step with the keyboard kept in the box (an editable file gets no newline);
     // not an Enter the right-click menu took (the filter box's rule).
-    this.findInput.on("submit", (e, cx) => { this.disarm(cx); const d = Date.now() - (this.menuEnterAt ?? 0); if (this.menu || (d >= 0 && d < 300)) return; this.stepFind(e?.shift ? -1 : 1, cx); });
+    this.findInput.on("submit", (e, cx) => { this.disarm(cx); const d = Date.now() - (this.menuEnterAt ?? 0); if (this.menu || (d >= 0 && d < 300)) return; this.findGo(e?.shift ? -1 : 1, cx); });
     this.findInput.on("focus", (_e, cx) => { this.findFocused = true; cx?.notify(); });
     this.findInput.on("blur", (_e, cx) => { this.findFocused = false; cx?.notify(); });
     this.findOpen = false; this.findAnchor = 0;
@@ -502,6 +513,8 @@ export default class Files extends View {
     if (this.editedAt && now - this.editedAt >= 250) { this.editedAt = 0; this.livePreview(cx); }
     // Find's matches, a moment after typing in the file stops (edited()).
     if (this.findEditAt && now - this.findEditAt >= 150) { this.findEditAt = 0; if (this.findOpen) { this.syncFind(); cx.notify(); } }
+    // The preview's scroll to a match is over: its unseen copy and marker go (mdPreview()).
+    if (this.mdWant?.done && !(now - this.mdWant.at >= 0 && now - this.mdWant.at < MD_SETTLE)) { this.mdWant = null; cx.notify(); }
     // The recovery copy, a moment after an unsaved edit (not while an older one is offered).
     if (this.draftDue && now - this.draftDue >= DRAFT_AFTER) { this.draftDue = 0; if (this.dirty && !this.recovery) this.writeDraft(); }
     if (this.heldKey && HELD.get(this.heldKey)?.id === this.id) HELD.get(this.heldKey).at = now;
@@ -756,6 +769,7 @@ export default class Files extends View {
     this.recovery = null; this.draftDue = 0; this.offerWait = false; this.letGoDraft();
     this.codeFocused = false; // a released editor sends no blur: a swap mustn't take the keyboard back
     this.findOpen = false; this.findMatches = []; this.findIdx = -1; this.findCapped = false; this.findText = null; this.findQuery = null; this.findFrom = null; this.findEditAt = 0;
+    this.mdWant = null; this.mdProbe = null; this.mdColH = 0;
   }
 
   // Opens a file (path under the root), or none. A file with unsaved edits asks first (pick()).
@@ -1285,6 +1299,8 @@ export default class Files extends View {
     if (mode !== "source") this.livePreview(cx);
     // Back to Source or Split: the editor goes to the lit match.
     if (this.findOpen && mode !== "preview") { const m = this.findMatches[this.findIdx]; if (m) this.selectMatch(m); }
+    // To Preview: it scrolls to the lit match (mdPreview()).
+    if (this.findOpen && mode === "preview" && this.findMatches[this.findIdx]) this.mdWant = { at: Date.now(), done: false };
     cx.notify();
   }
 
@@ -1300,9 +1316,23 @@ export default class Files extends View {
     return (this.narrowNow && this.mode === "split" ? "preview" : this.mode ?? "preview") !== "preview";
   }
 
-  // The editor's selection on a match: it scrolls there, with or without the keyboard.
+  // The editor's selection on a match: it scrolls there, with or without the keyboard. A Markdown
+  // preview has no selection to set: it is owed a scroll, which mdPreview() does.
   selectMatch(m) {
-    try { this.code?.set_selected_range({ start: m.start, end: m.end }); } catch { /* the editor went */ }
+    try {
+      // The editor scrolls no further than it must, which leaves a match on the last line in sight:
+      // the cursor goes a few lines under it and a few over it first, so it lands with text around it.
+      const text = this.code?.value() ?? "";
+      let lo = m.start, hi = m.end;
+      for (let i = 0; i < FIND_AROUND; i++) {
+        const d = text.indexOf("\n", hi); if (d >= 0) hi = d + 1;
+        const u = lo > 0 ? text.lastIndexOf("\n", lo - 2) : -1; lo = u >= 0 ? u + 1 : 0;
+      }
+      this.code?.set_selected_range({ start: hi, end: hi });
+      this.code?.set_selected_range({ start: lo, end: lo });
+      this.code?.set_selected_range({ start: m.start, end: m.end });
+    } catch { /* the editor went */ }
+    this.mdWant = this.fk === "markdown" ? { at: Date.now(), done: false } : null;
   }
 
   // Counted again from the editor's text and the box (scroll: put the editor on the lit match; never
@@ -1335,6 +1365,22 @@ export default class Files extends View {
     cx.notify();
   }
 
+  // Enter, Shift+Enter and ↑ ↓ in the box, and the ↑ ↓ buttons. Where the editor shows (Source,
+  // Split) they give it the keyboard: Herdr's editor paints a selection only while it holds it, and
+  // that selection is the one mark a mod can put on a match there. The first press after typing
+  // lights the match the typing went to, the next ones step. Enter and Shift+Enter keep stepping
+  // from the editor (init()'s bindings under "WsFilesFind > Input", editorEl()); a letter typed there
+  // replaces the lit match as it does any selection. Preview alone keeps the keyboard in the box.
+  findGo(dir, cx) {
+    if (!this.findOpen || !this.code) return;
+    if (!this.editorMounted()) { this.stepFind(dir, cx); return; }
+    if (this.findFrom !== this.code.value() || this.findQuery !== this.findInput.value()) this.syncFind();
+    const m = this.findMatches[this.findIdx];
+    if (m && !this.findLit) { this.findLit = true; this.findAnchor = m.start; this.selectMatch(m); this.code.focus(); cx.notify(); return; }
+    this.findLit = true;
+    this.stepFind(dir, cx, { focusEditor: true });
+  }
+
   // ⌘G with the strip closed and a query kept: it opens again and goes to the match after the cursor
   // (Shift: before it), as an editor's Find next does.
   reopenFind(dir, cx) {
@@ -1362,6 +1408,7 @@ export default class Files extends View {
       this.findOpen = true; this.findAnchor = sel?.start ?? 0;
       this.syncFind({ scroll: true });
     }
+    this.findLit = false;
     this.findInput.focus();
     const len = this.findInput.value().length;
     if (len) this.findInput.set_selected_range({ start: 0, end: len });
@@ -1373,6 +1420,7 @@ export default class Files extends View {
   closeFind(cx, { focusEditor = true } = {}) {
     if (!this.findOpen) return;
     this.findOpen = false; this.findMatches = []; this.findIdx = -1; this.findCapped = false; this.findText = null; this.findQuery = null; this.findFrom = null; this.findEditAt = 0;
+    this.mdWant = null;
     if (focusEditor) { if (this.editorMounted()) this.code.focus(); else this.handle.focus(); }
     cx.notify();
   }
@@ -1392,7 +1440,7 @@ export default class Files extends View {
     if ((e.key === "down" || e.key === "up") && !this.menu && !m.platform && !m.control && !m.alt && !m.shift) {
       cx.stop_propagation();
       this.disarm(cx);
-      this.stepFind(e.key === "down" ? 1 : -1, cx);
+      this.findGo(e.key === "down" ? 1 : -1, cx);
     }
   }
 
@@ -1414,7 +1462,7 @@ export default class Files extends View {
     const mac = window()?.platform === "macos", q = this.findInput.value();
     const ms = this.findMatches, n = ms.length, cur = ms[this.findIdx] ?? null, plus = this.findCapped ? "+" : "";
     const step = (id, icon, tip, dir) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.muted).tooltip(tip)
-      .when(n > 0, (s) => s.cursor_pointer().hover((x) => x.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { this.stepFind(dir, cx); this.findInput.focus(); }))
+      .when(n > 0, (s) => s.cursor_pointer().hover((x) => x.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { this.findGo(dir, cx); if (!this.editorMounted()) this.findInput.focus(); }))
       .when(n === 0, (s) => s.opacity(0.35))
       .child(svg(`mods/ws-files/${icon}.svg`).size(14));
     const count = !q ? null
@@ -1660,6 +1708,20 @@ export default class Files extends View {
     this.pick(rel, cx);
   }
 
+  // ⌘F / Ctrl+F. It comes as a key (keyDown()) or, with the cursor in the editor, as our action
+  // "ws-files.find": Herdr's editor binds the chord to a search of its own that draws nothing in a
+  // mod, so init() binds it again for an editor inside Files ("WsFiles > Input"), and a later
+  // binding goes first.
+  findByKeys(cx) {
+    const findable = this.state() === "text" && Boolean(this.code) && !(this.narrowNow && this.railUp);
+    const row = this.treeHasKeys() && this.keysAt === "tree" ? this.treeRows().find((r) => r.path === this.cursor) : null;
+    const to = findTarget({ tree: Boolean(row), cursor: row ? { path: row.path, dir: row.dir } : null, file: this.file, findable,
+      inSearch: this.finderFocused && this.rail === "search" });
+    if (to.act === "find") this.openFind(cx);
+    else if (to.act === "select") { const len = this.finder.value().length; if (len) this.finder.set_selected_range({ start: 0, end: len }); cx.notify(); }
+    else this.searchFolder(to.in, cx);
+  }
+
   keyDown(e, cx) {
     const m = e.modifiers ?? {}, cmd = m.platform || m.control;
     // Any key takes Discard's question back; Esc does only that.
@@ -1681,12 +1743,7 @@ export default class Files extends View {
     const findable = this.state() === "text" && Boolean(this.code) && !(this.narrowNow && this.railUp);
     if (cmd && !m.shift && !m.alt && e.key === "f") {
       cx.stop_propagation();
-      const row = this.treeHasKeys() && this.keysAt === "tree" ? this.treeRows().find((r) => r.path === this.cursor) : null;
-      const to = findTarget({ tree: Boolean(row), cursor: row ? { path: row.path, dir: row.dir } : null, file: this.file, findable,
-        inSearch: this.finderFocused && this.rail === "search" });
-      if (to.act === "find") this.openFind(cx);
-      else if (to.act === "select") { const len = this.finder.value().length; if (len) this.finder.set_selected_range({ start: 0, end: len }); cx.notify(); }
-      else this.searchFolder(to.in, cx);
+      this.findByKeys(cx);
       return;
     }
     if (((cmd && !m.alt && e.key === "g") || (!cmd && !m.alt && e.key === "f3")) && findable && (this.findOpen || this.findInput.value())) {
@@ -2594,22 +2651,69 @@ export default class Files extends View {
 
   editorEl() {
     const font = settings();
-    return Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0).size_full();
+    // The key context is there only while the strip is: Enter then steps instead of breaking the line.
+    return v_flex().flex_1().min_h(0).size_full().when(Boolean(this.findOpen), (s) => s.key_context("WsFilesFind"))
+      .child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0).size_full());
+  }
+
+  // The lit match's cut (filesfacts mdCut), kept while the text and the match stay.
+  mdCutAt(start) {
+    const memo = this.mdCutMemo;
+    if (memo && memo.seq === this.mdSeq && memo.start === start) return memo.cut;
+    const cut = mdCut(this.mdText, start);
+    this.mdCutMemo = { seq: this.mdSeq, start, cut };
+    return cut;
   }
 
   mdPreview(t, wide) {
     let md = TextView.markdown(`ws-files-md-${this.mdSeq}`, this.mdText).selectable(true).scrollable(false)
       .on_link_click((url, cx) => this.linkClicked(url, cx));
     // Find: every match in a light tint (the first MD_HL_MAX), the lit one stronger, painted last.
+    let cur = null;
     if (this.findOpen && this.fk === "markdown" && this.findInput.value()) {
-      const { matches, idx } = this.mdMatches(), len = this.mdText.length, cur = matches[idx];
+      const { matches, idx } = this.mdMatches(), len = this.mdText.length;
       const fits = (m) => m && m.end <= len;
       for (const m of matches.slice(0, MD_HL_MAX)) if (fits(m)) md = md.highlight_range(m.start, m.end, fade(t.accent, 0.24));
-      if (fits(cur)) md = md.highlight_range(cur.start, cur.end, fade(t.working, 0.48));
+      if (fits(matches[idx])) { cur = matches[idx]; md = md.highlight_range(cur.start, cur.end, fade(t.working, 0.48)); }
     }
-    return v_flex().id("ws-files-md").flex_1().min_h(0).size_full().overflow_y_scrollbar()
+    // The scroll to the lit match, while one is owed (selectMatch()). Herdr scrolls an area to one of
+    // its children, not to a place in a text, so the text above the match's block is laid out once
+    // more, unseen and under the real one (it takes no clicks), for its height: that is how far down
+    // the block starts. An empty child of the area (the marker, its second) is put there and
+    // scroll_to_item(1) brings it into view. The height comes a frame later, and again when a long
+    // file's layout is ready: within MD_SETTLE of the ask each new one scrolls again.
+    const want = cur ? this.mdWant : null, zoom = settings().zoom || 1;
+    let probe = null, mark = null;
+    if (want) {
+      const cut = this.mdCutAt(cur.start), key = `${this.mdSeq}-${cut}`;
+      if (cut > 0) {
+        probe = div().absolute().top(MD_PAD).left(24).right(24).opacity(0)
+          .child(div().id(`ws-files-md-probe-${key}`).w_full()
+            .on_size_change((size, cx) => {
+              const h = size.height / zoom;
+              if (this.mdProbe?.key === key && Math.abs(this.mdProbe.h - h) < 0.5) return;
+              this.mdProbe = { key, h };
+              cx.notify();
+            })
+            .child(TextView.markdown(`ws-files-md-probe-${key}`, this.mdText.slice(0, cut)).scrollable(false)));
+      }
+      const h = cut === 0 ? 0 : this.mdProbe?.key === key ? this.mdProbe.h : null;
+      const age = Date.now() - want.at;
+      if (h !== null && (!want.done || (age >= 0 && age < MD_SETTLE))) {
+        // Never past the text's end, or the area would grow by the marker while it is there.
+        const top = Math.max(0, MD_PAD + h - MD_ABOVE), room = this.mdColH > 0 ? this.mdColH - top : MD_BAND;
+        mark = div().absolute().top(top).left(0).w(1).h(Math.max(1, Math.min(MD_BAND, room)));
+        this.mdScroll.scroll_to_item(1);
+        want.done = true;
+      }
+    }
+    return v_flex().id("ws-files-md").flex_1().min_h(0).size_full().overflow_y_scrollbar().track_scroll(this.mdScroll)
       .child(h_flex().w_full().justify_center()
-        .child(div().w_full().when(wide, (s) => s.max_w(720)).px(24).py(18).text_size(14).child(md)));
+        .child(div().id("ws-files-md-col").relative().w_full().when(wide, (s) => s.max_w(720)).px(24).py(MD_PAD).text_size(14)
+          .on_size_change((size) => { this.mdColH = size.height / zoom; })
+          .when(Boolean(probe), (s) => s.child(probe))
+          .child(md)))
+      .when(Boolean(mark), (s) => s.child(mark));
   }
 
   // An image fitted to the room it has (its own size when known, never larger).
@@ -2695,6 +2799,9 @@ export default class Files extends View {
         cx.notify();
       })
       .on_key_down((e, cx) => this.keyDown(e, cx))
+      .key_context("WsFiles").on_action("ws-files.find", (_e, cx) => { cx.stop_propagation(); this.findByKeys(cx); })
+      .on_action("ws-files.find-next", (_e, cx) => { cx.stop_propagation(); this.findGo(1, cx); })
+      .on_action("ws-files.find-prev", (_e, cx) => { cx.stop_propagation(); this.findGo(-1, cx); })
       // As a dialog: Esc and Cmd/Ctrl+W come as Herdr's actions (dialogClose()); a pane or the
       // full-size view leaves them to Herdr (Cmd+W there closes the tab).
       .when(Boolean(p.file), (el) => {

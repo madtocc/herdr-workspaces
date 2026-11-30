@@ -950,3 +950,28 @@ export function seedFindQuery(text, range, fallback = "") {
   if (sel.length > FIND_SEED_MAX || /[\r\n]/.test(sel)) return keep;
   return keep && sel.toLowerCase() === keep.toLowerCase() ? keep : sel;
 }
+
+// Where a Markdown preview's text is cut to learn how far down a match sits (main.js mdPreview()
+// lays the text before the cut out unseen and takes its height). Inside a fenced code block it is
+// the start of the match's line (the fence stays open, so the height reaches that very line); else
+// the start of the block the match is in, the first line after the last blank one. 0: at the top.
+export function mdCut(text, offset) {
+  const s = String(text ?? ""), n = Number(offset);
+  const at = Math.max(0, Math.min(s.length, Number.isFinite(n) ? n : 0));
+  let pos = 0, block = 0, blank = true, fence = null;
+  for (;;) {
+    const nl = s.indexOf("\n", pos), end = nl < 0 ? s.length : nl, line = s.slice(pos, end), inFence = Boolean(fence);
+    if (fence) {
+      const m = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
+      if (m && m[1][0] === fence.ch && m[1].length >= fence.n) fence = null;
+    } else if (/^\s*$/.test(line)) blank = true;
+    else {
+      if (blank) block = pos;
+      blank = false;
+      const m = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+      if (m) fence = { ch: m[1][0], n: m[1].length };
+    }
+    if (at <= end || nl < 0) return inFence ? pos : block;
+    pos = end + 1;
+  }
+}
