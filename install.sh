@@ -51,7 +51,7 @@ main() {
   state=$HOME/.herdr/install
   stamp=$(date +%Y%m%d-%H%M%S)
   backup=$state/backup/$stamp
-  commands="herdr-ws-agent herdr-ws-run herdr-ws-runner herdr-ws-notify herdr-ws-secret herdr-ws-account herdr-ws-resume"
+  commands="herdr-ws-agent herdr-ws-run herdr-ws-runner herdr-ws-notify herdr-ws-secret herdr-ws-account herdr-ws-resume herdr-ws-browser"
 
   yes=0 herdr=ask resume=ask presets=ask settingskey=ask switch=1 version='' from='' dry=0 uninstall=0
   while [ $# -gt 0 ]; do
@@ -546,7 +546,7 @@ uninstall() {
   say "Taking Workspaces out of $home"
   bins=$home/mods/ws-switcher/bin
   if [ "$dry" = 1 ]; then
-    step "would: stop the background runner and Start at login, uninstall the Protected broker,"
+    step "would: stop the background runner and Start at login, uninstall the Protected broker, close the browser sessions,"
     step "       move layouts/workspaces.json and mods/ws-* to $backup,"
     step "       remove the herdr-ws-* links, the launcher's lines in programs.json and the shell line in config.toml,"
     step "       and give Herdr's Settings key back to Herdr's Settings in keys.json"
@@ -556,6 +556,7 @@ uninstall() {
   if have node; then
     "$bins/herdr-ws-runner" --off >/dev/null 2>&1 || true
     if [ "$(uname -s)" = Darwin ]; then "$bins/herdr-ws-secret" broker uninstall >/dev/null 2>&1 || true; fi
+    "$bins/herdr-ws-browser" close --all --everywhere >/dev/null 2>&1 || true
   fi
   if app_running; then "$(app)" "do" layout.switch '{"name":"main"}' >/dev/null 2>&1 || true; fi
 

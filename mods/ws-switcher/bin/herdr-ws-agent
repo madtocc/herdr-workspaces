@@ -54,7 +54,8 @@
 # The instructions are the workspace's AGENTS.md (or its "instructions" file)
 # without HTML comments; an empty one adds nothing. Inside a workspace a last
 # line says how to leave work for later (herdr-ws-run --add), when that's on PATH.
-# Any other agent, or a folder outside every workspace, runs unchanged. The workspaces come from the index
+# Any other agent runs unchanged, and so does one outside every workspace with no guide
+# and no browser section to give (below). The workspaces come from the index
 # the ws-switcher mod keeps in ~/.herdr/workspaces/.index while Herdr runs.
 #
 # ~/.herdr/AGENTS.md, when it's there, is the global guide: what every agent
@@ -66,6 +67,12 @@
 # agent, --guide on puts it back, --guide status says which. A preset with
 # guide: off in its front matter goes without it. Without it, agents get what they
 # would with no guide, the herdr-ws-run line included.
+#
+# With the guide, they also get the ws-switcher mod's browser/guide.md (how to use
+# herdr-ws-browser, a headless browser of their own) right after it, while Lightpanda
+# is installed (HERDR_BROWSER_BIN, herdr-ws-browser engine install's copy, or on PATH)
+# and Browser isn't off in Settings > Features ("features": { "browser": false } in
+# ~/.herdr/settings.jsonc). A guide that already mentions herdr-ws-browser gets no copy.
 #
 # A workspace can also hold a BRIEF.md beside its AGENTS.md: where its work stands
 # right now (what happened lately, what's open), kept by whatever knows: an
@@ -287,7 +294,11 @@ cwd=$(pwd -P)
 # herdr-ws-resume, which brings agents back after a restart: beside this script
 # (following its symlink), else on PATH.
 self=$0
-[ -L "$self" ] && link=$(readlink "$self") && case "$link" in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+hops=0
+while [ -L "$self" ] && [ "$hops" -lt 16 ] && link=$(readlink "$self"); do
+  case "$link" in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+  hops=$((hops + 1))
+done
 resume=$(dirname "$self")/herdr-ws-resume
 [ -x "$resume" ] || resume=$(command -v herdr-ws-resume 2>/dev/null) || resume=
 # Started under another agent (hc run from its terminal): herdr-ws-resume --parent notes
@@ -566,6 +577,29 @@ tomlkey() {
       v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]*#.*$/, "", v); gsub(/["\047[:space:]]/, "", v); print v; exit
     }' "$1"
 }
+
+# How to use herdr-ws-browser, for agents that get the guide: browser/guide.md beside bin/.
+browserguide=$(dirname "$self")/../browser/guide.md
+# Whether agents are told about it: Lightpanda is there as herdr-ws-browser finds it
+# (HERDR_BROWSER_BIN when set, else engine install's copy, else on PATH), with Node to run
+# herdr-ws-browser, and Browser isn't off in ~/.herdr/settings.jsonc. The file is only
+# parsed (by Settings' own settingsfacts.js, imported by its file URL so a relative or odd
+# path still works) when it names "browser"; one that isn't valid JSONC, or no answer at all
+# (settingsfacts.js missing), leaves it on, as Settings does.
+browser_on() {
+  command -v node >/dev/null 2>&1 || return 1
+  if [ -n "${HERDR_BROWSER_BIN:-}" ]; then [ -x "$HERDR_BROWSER_BIN" ] || return 1
+  else [ -x "${HERDR_BROWSER_DIR:-$HOME/.herdr/browser}/bin/lightpanda" ] || command -v lightpanda >/dev/null 2>&1 || return 1; fi
+  settings=$HOME/.herdr/settings.jsonc
+  [ -r "$settings" ] && grep -q '"browser"' "$settings" 2>/dev/null || return 0
+  said=$(node -e 'const fs = require("fs"), path = require("path"), { pathToFileURL } = require("url");
+import(pathToFileURL(path.resolve(process.argv[1])).href).then((m) => {
+  let t = null;
+  try { t = fs.readFileSync(process.argv[2], "utf8"); } catch {}
+  process.stdout.write(m.featureOn(m.parseSettings(t), "browser") ? "on" : "off");
+}).catch(() => {});' "$(dirname "$self")/../settingsfacts.js" "$settings" 2>/dev/null)
+  [ "$said" != off ]
+}
 pinc= piappend=
 if [ "$name" = pi ]; then
   for w in "$@"; do
@@ -595,6 +629,15 @@ EOF
     if pireads "$guide"; then :
     elif [ "$(wc -c < "$guide")" -le 16384 ]; then text=$(told "$guide")
     else text="How to work in Herdr (automations, hc helpers, the board) is in $guide. Read it before using any of them."; fi
+  fi
+  # herdr-ws-browser, right after the guide: only while it can run and Browser is on, and not
+  # when the guide (read by Pi itself or not) already says how to use it.
+  if [ -z "$noguide" ] && [ -r "$browserguide" ] && browser_on &&
+    ! { [ -n "$guided" ] && told "$guide" | grep -q herdr-ws-browser; }; then
+    more=$(told "$browserguide")
+    [ -n "$more" ] && text=${text:+$text
+
+}$more
   fi
   [ -n "$ws" ] && [ -r "$instructions" ] && ! pireads "$instructions" && more=$(told "$instructions") && [ -n "$more" ] && text=${text:+$text
 
