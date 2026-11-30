@@ -7,6 +7,8 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-11-29
+
 ### New
 - **A split picker on each pane.** A pane's Split right and Split down open a picker under the button: a Terminal (lit first, so Enter splits a shell), the views that can open beside (tagged "pill" or "open" when they're already in the tab bar or this tab), the agents the + menu offers and the workspace's presets, and the space's other one-terminal tabs ("Move tab here"). ↑ ↓, Enter and 1 to 9 work; ⌥-click (Alt-click) on the button still splits a shell at once. An agent started here runs in your login shell, as a new tab's does. On another machine's space it offers a shell and agents, and says views and presets open full size there.
 - **Drag tabs, view pills, panes and agents.** Drag a tab or a view pill along the tab bar to reorder it (a 2 px line shows where it lands); drag a one-pane tab, a view pill, a pane by its header or an agent from the Agents list onto a pane, and the half it would take lights up; a pane over another of its tab's middle swaps them; a pane dropped on the tab bar becomes its own tab there; a pill dropped on a tab opens beside it. A ghost by the pointer says what the drop does, in red when it can't ("Already its own tab", "Different machine", "Single-pane tabs only", "Last pane of its space"). A running terminal keeps running through the move.
