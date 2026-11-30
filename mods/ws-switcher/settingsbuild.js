@@ -93,7 +93,27 @@ function patch(source) {
   };
 }
 `;
+  s = scrollNav(s);
   return { ok: true, text: `import { packagePage, packageInit, askedSection, PACKAGE_SECTIONS } from "${EXTRAS}";\n${s}` };
+}
+
+// 6. The list of sections scrolls when it's taller than the window: with ours added it no longer
+// fits 0.1.18's 620px. Herdr's own list scrolls in its files after 0.1.18 (an "st-nav" scroll
+// area around it), and then this has nothing to do. In 0.1.18 the list goes in on one line,
+// `.child(nav.h_full()…)`: wrapped there the way Herdr's newer file does it. The scroll area
+// needs the list's width (`.w(n)` where nav is made), or it takes the whole row and the page
+// beside it gets none. Not found: the list doesn't scroll, but the window is still Herdr's
+// (no fallback for this one).
+const NAV = ".child(nav.h_full()";
+export function scrollNav(s) {
+  if (s.includes('"st-nav"')) return s;
+  const made = s.match(/const nav = v_flex\(\)([^;]*?)\.children\(/);
+  const width = made?.[1].match(/^\s*\.w\((\d+)\)\s*$/m)?.[1];
+  const lines = s.split("\n");
+  const at = lines.findIndex((l) => l.includes(NAV));
+  if (!width || at < 0 || count(s, NAV) !== 1 || count(lines[at], "(") !== count(lines[at], ")")) return s;
+  lines[at] = `${lines[at].replace(NAV, `.child(div().id("st-nav").flex_none().w(${width}).h_full().min_h(0).overflow_y_scrollbar().child(nav.min_h_full()`).replace(/\s*$/, "")})`;
+  return lines.join("\n");
 }
 
 // The window when Herdr's can't be followed: our sections with a left list, and a way to Herdr's own Settings.
@@ -151,6 +171,6 @@ export function buildSettings(source, meta = {}) {
   }
   const from = `source ${hash(source)}`;
   const r = patch(source);
-  if (r.ok) return { ok: true, why: null, text: header(meta, from, "Patches: icons by full path, Features, Agents and Experimental after Herdr's sections with a line between, a section asked through shared state, their pages, their init.") + r.text };
+  if (r.ok) return { ok: true, why: null, text: header(meta, from, "Patches: icons by full path, Features, Agents and Experimental after Herdr's sections with a line between, a section asked through shared state, their pages, their init, a list of sections that scrolls.") + r.text };
   return { ok: false, why: r.why, text: header(meta, from, `Fallback: ${r.why}.`) + fallback() };
 }
