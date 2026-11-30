@@ -492,8 +492,9 @@ says how), or by hand:
    Settings > Features > Desktop notifications) is the switch for the desktop notifications (on macOS, `brew install terminal-notifier`
    makes a click on one go to Herdr). `herdr-ws-secret` is how agents use your
    secrets, `herdr-ws-account` keeps each agent's accounts (Settings > Accounts),
-   and `herdr-ws-browser` is their headless browser (all three need Node 20 or
-   newer; the browser also `herdr-ws-browser engine install` once):
+   `herdr-ws-skills` shares skills between agents (Settings > Skills) and
+   `herdr-ws-browser` is their headless browser (all four need Node 20 or newer;
+   the browser also `herdr-ws-browser engine install` once):
    ```sh
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-agent ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-run ~/.local/bin/
@@ -501,6 +502,7 @@ says how), or by hand:
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-notify ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-secret ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-account ~/.local/bin/
+   ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-skills ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-browser ~/.local/bin/
    ```
    ```json
@@ -802,6 +804,28 @@ Antigravity's sign-in or to read its start banner; the code you paste goes only 
 that terminal. Answering agy's trust question for an account's folder adds that
 folder to agy's trusted folders. Remove moves an account's folder to
 `~/.herdr/trash/`. These CLIs reach their own providers with that account's login.
+Skills (Settings > Skills, `herdr-ws-skills`) reads the agents' skill folders
+(`~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`, `~/.pi/agent/skills`,
+`~/.gemini/config/skills`, `~/.grok/skills`, `~/.config/opencode/skills`), their
+plugins' and built-in skills, the `npx skills` lock file (`~/.agents/.skill-lock.json`),
+`~/.herdr/agent-menu.json`, the settings each agent turns a skill off in (Claude's
+`~/.claude/settings.json`, Codex's `~/.codex/config.toml`, Pi's
+`~/.pi/agent/settings.json`, Antigravity's `~/.gemini/config/skills.json`, Grok's
+`~/.grok/config.toml`, OpenCode's `~/.config/opencode/opencode.json`) and, for its
+repo view, the shown workspace's repos' `.claude/skills`, `.agents/skills`,
+`.pi/skills` and `.codex/skills`. It runs no agent: whether one is installed is
+whether its program is on the PATH. When you share, fix or add a skill it makes
+links in `~/.agents/skills` and `~/.claude/skills` (or in the repo), moves a skill
+folder out of `~/.codex/skills` into `~/.agents/skills` (and rewrites the
+`[[skills.config]] path` lines that named it in Codex's config), moves a skill's
+`backups/` to `~/.herdr/skill-backups/`, and moves a duplicate copy to
+`~/.herdr/trash` (on to the Trash with your next change; it never deletes a
+folder, only links). Removing a skill does the same with its own folder,
+leaves a folder in a skills repo alone, and takes the skill's entry out of the
+`npx skills` lock file. It keeps `~/.herdr/skills.json`
+(skills marked Claude only), `~/.herdr/skills-undo.json` (what Undo puts back) and
+`~/.herdr/skills.lock` while it writes.
+
 `herdr-ws-browser` keeps `~/.herdr/browser/` (`0700`): `bin/lightpanda`, which
 `engine install` downloads from Lightpanda's GitHub releases (checked against
 GitHub's sha256; `engine uninstall` removes it), and `sessions/`, each live
