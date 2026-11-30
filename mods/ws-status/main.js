@@ -35,8 +35,21 @@
 // and shared "workspaces.settings", and the bar shows only what's on (usagefacts.js barPlans()).
 // Defaults: every Claude limit; the first pool of Antigravity and of Codex. The bar's last shown
 // part can't be turned off; with everything hidden by hand, a quiet "Plan usage" stays in the bar.
+// Also (accounts, 2026-11-30): each plan is asked on its agent's default account (~/.herdr/
+// accounts.json, Settings > Accounts): another account's ask runs with the variables
+// herdr-ws-account env gives (which also unlocks an Antigravity account's keychain), and an
+// Antigravity account the accounts cache says is signed out isn't asked. The file is watched
+// (followAccounts()): when a default changes, that plan's old numbers go and it's asked again
+// at once; an ask still running for the old account is thrown away. The status-line and
+// session-log stand-ins are only read while the default is your own sign-in (main).
+// Also (usage while reading, 2026-11-30, option A picked): between accounts a plan keeps its
+// place: in the bar its icon with grey micro-bars and a grey percent that pulse (natively, .loop),
+// in the panel grey rows in the old layout and "Reading Test's usage…"; when the new account can't
+// be read, a dimmed icon and a dash, and the panel says why with a way to Settings > Accounts.
+// Its shared entry is then { rows: null, account, label, reading, ghost } or { …, failed }
+// (usagefacts.js pendingText()).
 //
-// Shared: workspaces.usage   { <plan>: { rows, at, from, tried } }: what the bar's copy
+// Shared: workspaces.usage   { <plan>: { rows, at, from, tried, account } }: what the bar's copy
 //                            read, for the panel (rows: usagefacts.js)
 //         workspaces.usage.ask { at }: the panel's Refresh asks the bar's copy to read again
 // Numbers the last ask couldn't refresh (staleOf(): tried more than a minute after at; away:
@@ -45,10 +58,10 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { spaces, agents, theme, run, window, keys, home, shared, setShared, props, openOverlay, checking, readTextFile, writeTextFile, notify, settings } from "herdr";
+import { spaces, agents, theme, run, window, keys, home, appHome, shared, setShared, props, openOverlay, closeOverlay, checking, readTextFile, writeTextFile, notify, settings } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
-import { claudeReportRows, agyReportRows, codexReportRows, codexRolloutRows, claudeStatusRows, barPlans, canTurnOff, customizeRows, planOn, unitOn, usageUnits, panelBlocks, barText, subBarText, hoverLines, resetsText, agoText, staleOf, followFeature, firstWaiting, isWarm } from "./usagefacts.js";
+import { claudeReportRows, agyReportRows, codexReportRows, codexRolloutRows, claudeStatusRows, barPlans, canTurnOff, customizeRows, planOn, unitOn, usageUnits, panelBlocks, barText, subBarText, hoverLines, resetsText, agoText, staleOf, followFeature, firstWaiting, isWarm, defaultAccounts, envArgs, accountLabel, pendingText } from "./usagefacts.js";
 import { SETTINGS_FILE, parseSettings, featureOn, withUsageSetting } from "./settingsfacts.js";
 
 // The plans the bar shows, in its order: how to ask each agent for its usage without
@@ -106,27 +119,50 @@ const CODEX_ASK = [
   "rm -rf \"$d\"; exit $rc",
 ].join("\n");
 const SCRIPTS = { codex: CODEX_ASK };
-const run1 = (bin, args, opts, script) => exec("sh", ["-c", SCRIPTS[script] ?? NO_BROWSER, "sh", bin, ...args], opts).catch(() => null);
+// `env` (env(1)'s arguments: an account's variables) goes before it, when there are any.
+const run1 = (bin, args, opts, script, env = []) => {
+  const sh = ["sh", "-c", SCRIPTS[script] ?? NO_BROWSER, "sh", bin, ...args];
+  return (env.length ? exec("env", [...env, ...sh], opts) : exec(sh[0], sh.slice(1), opts)).catch(() => null);
+};
+
+// The accounts: which one each agent starts on, its variables (herdr-ws-account, in ws-switcher),
+// and the cache where Settings > Accounts keeps who each one is.
+const ACCOUNTS_FILE = () => `${home()}/.herdr/accounts.json`;
+const ACCOUNTS_CACHE = () => `${home()}/.herdr/cache/accounts.json`;
+const ACCOUNT_BIN = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-account`;
+// The variables an agent's CLI runs with on an account: none for main, env(1)'s arguments
+// otherwise, null when herdr-ws-account couldn't give them (then the plan isn't asked: asking
+// on your own sign-in would show the wrong account's numbers).
+async function accountEnv(agent, id) {
+  if (id === "main") return [];
+  const r = await exec(ACCOUNT_BIN(), ["env", agent, id], { timeout: 30000, cwd: home() }).catch(() => null);
+  return r?.code === 0 ? envArgs(r.stdout) : null;
+}
+// Whether the accounts cache says this account is signed out (an Antigravity run there would only
+// make folders and open nothing).
+async function cachedSignedOut(agent, id) {
+  try { return JSON.parse(await fs.readFile(ACCOUNTS_CACHE(), "utf8"))?.[`${agent}:${id}`]?.signedIn === false; } catch { return false; }
+}
 
 // Runs an agent's program: on the app's PATH, else where your shell finds it (taking
 // only the path from the shell's output, so whatever else it prints can't get in).
 const bins = new Map();
-async function ask(name, args, script) {
+async function ask(name, args, script, env = []) {
   const opts = { timeout: 60000, cwd: home() };
   const missing = (r) => !r || r.code === 127;
   const known = bins.get(name);
   if (known) {
-    const r = await run1(known, args, opts, script);
+    const r = await run1(known, args, opts, script, env);
     if (!missing(r)) return r;
     bins.delete(name);
   }
-  const direct = await run1(name, args, opts, script);
+  const direct = await run1(name, args, opts, script, env);
   if (!missing(direct)) return direct;
   for (const flags of ["-lc", "-lic"]) {
     const found = await exec("sh", ["-c", 'exec "${SHELL:-/bin/sh}" "$1" "command -v $2"', "sh", flags, name], { timeout: 15000 }).catch(() => null);
     const bin = String(found?.stdout ?? "").split("\n").map((l) => l.trim()).filter((l) => l.startsWith("/")).pop();
     if (!bin) continue;
-    const r = await run1(bin, args, opts, script);
+    const r = await run1(bin, args, opts, script, env);
     if (!missing(r)) { bins.set(name, bin); return r; }
   }
   return { code: 127, stdout: "", stderr: `${name} not found` };
@@ -181,6 +217,8 @@ export default class WorkspaceStatus extends View {
     this.data = { ...(shared("workspaces.usage") ?? {}) };
     this.asked = shared("workspaces.usage.ask")?.at ?? 0;
     this.away = {}; // plan -> when its agent last said it isn't signed in
+    this.accounts = null; // plan -> the account it's asked on (null until accounts.json is read)
+    this.accountsSeen = undefined; // accounts.json's text when last read
     // Plan usage on or off (null until the settings file is read), and the shared switch last seen.
     this.usageOn = null;
     this.heard = undefined;
@@ -191,15 +229,17 @@ export default class WorkspaceStatus extends View {
       this.usageOn = featureOn(parsed, "usage");
       this.ownPrefs = parsed.usage;
       cx.notify();
+      await this.followAccounts();
       await this.readStatusLines();
       await this.readCodexRollout();
       await this.readUsage();
     });
     cx.timer.every(USAGE_EVERY, (cx) => cx.spawn(async () => this.readUsage()));
     cx.timer.every(STATUS_EVERY, (cx) => cx.spawn(async () => { await this.readStatusLines(); await this.readCodexRollout(); }));
-    // The panel's Refresh.
+    // The panel's Refresh, and a default account changed in Settings > Accounts.
     cx.timer.every(1000, (cx) => {
       this.followUsage(cx);
+      if (this.accounts) cx.spawn(async () => this.followAccounts());
       const at = shared("workspaces.usage.ask")?.at ?? 0;
       if (at > this.asked) { this.asked = at; cx.spawn(async () => this.readUsage(true)); }
     });
@@ -217,6 +257,41 @@ export default class WorkspaceStatus extends View {
     if (next) cx.spawn(async () => { await this.readStatusLines(); await this.readCodexRollout(); await this.readUsage(); });
   }
 
+  // ~/.herdr/accounts.json read again when it changed: a plan whose default account isn't the one
+  // its numbers are from loses them and is asked again at once (on the first read: numbers another
+  // copy published for a different account).
+  async followAccounts() {
+    if (this.accountsBusy) return;
+    this.accountsBusy = true;
+    try {
+      // Herdr's fs has no stat: the file (a few hundred bytes) is read and compared as text.
+      const text = await fs.readFile(ACCOUNTS_FILE(), "utf8").catch(() => null);
+      if (this.accounts && text === this.accountsSeen) return;
+      this.accountsSeen = text;
+      const now = defaultAccounts(text, PLANS.map((p) => p.key));
+      const first = !this.accounts;
+      const moved = PLANS.map((p) => p.key).filter((k) => (first ? (this.data[k]?.account ?? "main") : this.accounts[k]) !== now[k]);
+      this.accounts = now;
+      if (!moved.length) return;
+      const cache = await fs.readFile(ACCOUNTS_CACHE(), "utf8").catch(() => null);
+      for (const k of moved) {
+        delete this.away[k];
+        // The old layout's labels, for the panel's grey rows.
+        const ghost = (this.data[k]?.rows ?? this.data[k]?.ghost ?? []).map((r) => ({ label: r.label }));
+        this.publish(k, this.usageOn === true ? { rows: null, account: now[k], label: accountLabel(text, cache, k, now[k]), reading: Date.now(), ghost } : null);
+      }
+      if (!first) await this.readUsage(true, moved);
+    } finally {
+      this.accountsBusy = false;
+    }
+  }
+
+  // A plan between accounts whose new account couldn't be read: "signedout" or "error".
+  failed(key, why) {
+    const { reading, ...was } = this.data[key] ?? {};
+    this.publish(key, { ...was, rows: null, failed: why, tried: Date.now() });
+  }
+
   publish(key, value) {
     if (JSON.stringify(value) === JSON.stringify(this.data[key] ?? null)) return;
     this.data[key] = value;
@@ -225,29 +300,58 @@ export default class WorkspaceStatus extends View {
 
   // Every plan's rows from its agent's /usage, all at once. A failed ask keeps the last
   // rows; no such agent, or no plan (an API key), shows nothing for it.
-  async readUsage(refresh = false) {
-    if (this.usageBusy || this.usageOn !== true) return;
+  // Each on its agent's default account (followAccounts()); `only` limits it to those plans. Asked
+  // while another read is running, it runs once that one is done. An answer for an account that
+  // is no longer the default is dropped.
+  async readUsage(refresh = false, only = null) {
+    if (this.usageOn !== true) return;
+    if (this.usageBusy) {
+      const keys = only ?? PLANS.map((p) => p.key);
+      this.queued = { refresh: refresh || Boolean(this.queued?.refresh), only: [...new Set([...(this.queued?.only ?? []), ...keys])] };
+      return;
+    }
     this.usageBusy = true;
     try {
       await Promise.all(PLANS.map(async (p) => {
+        if (only && !only.includes(p.key)) return;
         if (!refresh && Date.now() - (this.away[p.key] ?? 0) < SIGNED_OUT_WAIT) return;
-        const r = await ask(p.bin, p.args, p.script);
+        const account = this.accounts?.[p.key] ?? "main";
+        const current = () => (this.accounts?.[p.key] ?? "main") === account;
+        if (p.key === "agy" && account !== "main" && await cachedSignedOut(p.key, account)) {
+          this.away[p.key] = Date.now();
+          if (current()) this.failed(p.key, "signedout");
+          return;
+        }
+        // Asked again after it couldn't be read: back to reading.
+        if (this.data[p.key]?.failed && !this.data[p.key]?.rows?.length) {
+          const { failed, ...was } = this.data[p.key];
+          this.publish(p.key, { ...was, reading: Date.now() });
+        }
+        const env = await accountEnv(p.key, account);
+        if (!current()) return;
+        if (!env) { this.failed(p.key, "error"); return; }
+        const r = await ask(p.bin, p.args, p.script, env);
+        if (!current()) return;
         if (signedOut(r)) this.away[p.key] = Date.now();
         else delete this.away[p.key];
         const rows = r.code === 0 ? p.parse(r.stdout) : null;
         const now = Date.now();
-        if (rows?.length) this.publish(p.key, { rows, at: now, from: "usage", tried: now });
-        else if (this.data[p.key]) this.publish(p.key, { ...this.data[p.key], tried: now, away: signedOut(r) });
+        if (rows?.length) this.publish(p.key, { rows, at: now, from: "usage", tried: now, account });
+        else if (this.data[p.key]?.rows?.length) this.publish(p.key, { ...this.data[p.key], tried: now, away: signedOut(r) });
+        else if (this.data[p.key]) this.failed(p.key, signedOut(r) ? "signedout" : "error");
       }));
     } finally {
       this.usageBusy = false;
     }
+    const next = this.queued;
+    this.queued = null;
+    if (next) await this.readUsage(next.refresh, next.only);
   }
 
   // Until Claude's /usage has answered (or when it can't): the 5-hour window and the
   // week from the newest Claude status line.
   async readStatusLines() {
-    if (this.usageOn !== true || this.data.claude?.from === "usage") return;
+    if (this.usageOn !== true || this.data.claude?.from === "usage" || (this.accounts?.claude ?? "main") !== "main") return;
     const saved = [];
     for (const core of await fs.readdir(statusDir()).catch(() => [])) {
       const dir = `${statusDir()}/${core}`;
@@ -257,16 +361,16 @@ export default class WorkspaceStatus extends View {
       }
     }
     const got = claudeStatusRows(saved);
-    if (got && this.data.claude?.from !== "usage") this.publish("claude", { rows: got.rows, at: got.at, from: "status", tried: this.data.claude?.tried ?? 0 });
+    if (got && this.data.claude?.from !== "usage" && (this.accounts?.claude ?? "main") === "main") this.publish("claude", { rows: got.rows, at: got.at, from: "status", tried: this.data.claude?.tried ?? 0, account: "main" });
   }
 
   // Until Codex's app-server has answered (or when it can't): the newest Codex session's
   // logged rate limits.
   async readCodexRollout() {
-    if (this.usageOn !== true || this.data.codex?.from === "usage") return;
+    if (this.usageOn !== true || this.data.codex?.from === "usage" || (this.accounts?.codex ?? "main") !== "main") return;
     const r = await exec("sh", ["-c", CODEX_ROLLOUT], { timeout: 15000, cwd: home() }).catch(() => null);
     const got = r?.code === 0 ? codexRolloutRows(r.stdout) : null;
-    if (got && this.data.codex?.from !== "usage") this.publish("codex", { rows: got.rows, at: got.at, from: "rollout", tried: this.data.codex?.tried ?? 0 });
+    if (got && this.data.codex?.from !== "usage" && (this.accounts?.codex ?? "main") === "main") this.publish("codex", { rows: got.rows, at: got.at, from: "rollout", tried: this.data.codex?.tried ?? 0, account: "main" });
   }
 
   // The palette key as actually bound, not a hardcoded one; without a
@@ -286,13 +390,23 @@ export default class WorkspaceStatus extends View {
     return PLANS.filter((p) => u[p.key]?.rows?.length).map((p) => ({ ...p, data: u[p.key] }));
   }
 
+  // The plans between accounts (being read, or couldn't be), that Customize leaves on.
+  pending(prefs) {
+    const u = shared("workspaces.usage") ?? {};
+    return PLANS.filter((p) => !u[p.key]?.rows?.length && (u[p.key]?.reading || u[p.key]?.failed) && planOn(prefs, p.key))
+      .map((p) => ({ ...p, data: u[p.key], pending: true }));
+  }
+
   // In the bar: each shown plan's icon (barPlans(): what Customize leaves on), 14px twin
   // micro-bars (overall on top, hottest shown sub-limit/pool underneath), its governing percent,
   // and an inline "· Fable 97%" callout whenever a shown sub-limit/secondary pool is warm
   // (>= 70%). Hover lists every limit of the shown plans; click opens the panel. With every plan
   // hidden (the file says so; Customize won't), a quiet "Plan usage" stays as the way in.
-  usage(t, plans) {
+  usage(t, shown, pending = []) {
+    const order = (p) => PLANS.findIndex((x) => x.key === p.key);
+    const plans = [...shown, ...pending].sort((a, b) => order(a) - order(b));
     const detail = plans.length ? plans.flatMap((p) => {
+      if (p.pending) return [pendingText(p.name, p.data).tip];
       const old = staleOf(p.data);
       return [...hoverLines(p.name, p.data.rows), ...(old ? [`${p.name}: from ${old.ago}, ${old.why}`] : [])];
     }).join("\n") : "Every plan is hidden from the status bar: click to choose what it shows";
@@ -312,6 +426,7 @@ export default class WorkspaceStatus extends View {
       })
       .when(!plans.length, (el) => el.child(div().text_color(t.dim).child("Plan usage")))
       .children(plans.map((p) => {
+        if (p.pending) return this.pendingBar(t, p);
         const { main, bars, hotSubs, hotNames } = p.summary;
         const old = staleOf(p.data);
         const hot = hotSubs[0] ?? null;
@@ -328,6 +443,20 @@ export default class WorkspaceStatus extends View {
       }));
   }
 
+  // A plan between accounts in the bar: its icon, then (reading) two grey micro-bars and a grey
+  // percent that pulse, or (couldn't read) the icon dimmed, empty micro-bars and a dash.
+  pendingBar(t, p) {
+    const failed = Boolean(p.data.failed);
+    const pulse = (el) => (failed ? el : el.loop("opacity", { from: 0.4, to: 1, period: 1200 }));
+    const track = () => div().w(14).h(3).flex_none().rounded(1.5).bg(failed ? t.border : t.raised);
+    return h_flex().gap(5).items_center()
+      .child(image(p.icon).w(12).h(12).flex_none().when(failed, (el) => el.opacity(0.5)))
+      .child(pulse(v_flex().gap(2).justify_center().child(track()).child(track())))
+      .child(failed
+        ? div().text_color(t.dim).child("–")
+        : pulse(div().w(22).h(8).flex_none().rounded(4).bg(t.raised)));
+  }
+
   // The panel: per plan, each limit with when it resets and a meter, and where the
   // numbers came from; Refresh at the top asks every plan again, and Customize (Done to go
   // back) turns the list into switches for what the status bar shows.
@@ -339,8 +468,11 @@ export default class WorkspaceStatus extends View {
     }
     const plans = this.plans();
     const prefs = usagePrefs(this.ownPrefs);
+    const pending = this.pending({});
+    const order = (p) => PLANS.findIndex((x) => x.key === p.key);
+    const all = [...plans, ...pending].sort((a, b) => order(a) - order(b));
     const asked = shared("workspaces.usage.ask")?.at ?? 0;
-    const reading = plans.some((p) => asked > (p.data.tried ?? 0)) && Date.now() - asked < 90000;
+    const reading = (plans.some((p) => asked > (p.data.tried ?? 0)) && Date.now() - asked < 90000) || pending.some((p) => p.data.reading);
     const customizing = Boolean(this.customizing) && plans.length > 0;
     // A quiet 22 px box, so it's more than its letters to hit.
     const headButton = (id, text, onClick) => div().id(id).h(22).px(6).flex().items_center().rounded(5).text_size(11).text_color(t.dim).cursor_pointer()
@@ -351,15 +483,15 @@ export default class WorkspaceStatus extends View {
       .child(h_flex().items_center()
         .child(div().flex_1().text_color(t.muted).child("Plan usage limits"))
         // -6 keeps the last word where it was.
-        .when(plans.length > 0, (el) => el.child(h_flex().items_center().gap(2).mr(-6)
-          .child(headButton("usage-customize", customizing ? "Done" : "Customize", (_e, cx) => { this.customizing = !customizing; cx.notify(); }))
+        .when(all.length > 0, (el) => el.child(h_flex().items_center().gap(2).mr(-6)
+          .when(plans.length > 0, (b) => b.child(headButton("usage-customize", customizing ? "Done" : "Customize", (_e, cx) => { this.customizing = !customizing; cx.notify(); })))
           .child(headButton("usage-refresh", reading ? "Reading…" : "Refresh", () => setShared("workspaces.usage.ask", { at: Date.now() }))))))
-      .when(!plans.length, (el) => el.child(div().text_color(t.dim).child("No plan usage yet")))
+      .when(!all.length, (el) => el.child(div().text_color(t.dim).child("No plan usage yet")))
       // Below the header, at most the room above the bar less the header and the popup's edges, scrolling.
-      .when(plans.length > 0, (el) => el.child(v_flex().id("usage-list").gap(12)
+      .when(all.length > 0, (el) => el.child(v_flex().id("usage-list").gap(12)
         .when(this.room() > 0, (l) => l.max_h(this.room()).overflow_y_scrollbar())
         .when(customizing, (l) => l.child(this.customize(t, plans, prefs)))
-        .when(!customizing, (l) => l.children(plans.map((p, i) => this.planBlock(t, p, i, prefs, plans))))));
+        .when(!customizing, (l) => l.children(all.map((p, i) => (p.pending ? this.pendingBlock(t, p, i) : this.planBlock(t, p, i, prefs, plans)))))));
   }
 
   // The list's most height in the panel: the room above the bar (props' room, from the click), less
@@ -372,6 +504,40 @@ export default class WorkspaceStatus extends View {
   // One plan in the panel: its name (and, while the bar leaves it out, a dim "Not in the status
   // bar"), its limits, and where the numbers came from. A plan whose only pool has its own name
   // (Codex) doesn't repeat it as the pool's title; the pool's note (Codex's plan) goes by the name.
+  // A plan between accounts in the panel: reading, grey rows in the old layout's labels (two to a
+  // line) and "Reading Test's usage…"; couldn't read, why, and a way to Settings > Accounts.
+  pendingBlock(t, p, i) {
+    const failed = Boolean(p.data.failed);
+    const pulse = (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 });
+    const labels = (p.data.ghost?.length ? p.data.ghost.map((g) => String(g.label ?? "").split(" · ")[0]) : ["5-hour", "Week"])
+      .filter((l, j, a) => a.indexOf(l) === j).slice(0, 2);
+    const cell = (label) => v_flex().flex_1().gap(5)
+      .child(h_flex().items_center().child(div().flex_1().text_size(11.5).text_color(t.muted).child(label)).child(pulse(div().w(22).h(9).rounded(4).bg(t.raised))))
+      .child(pulse(div().h(4).rounded(2).bg(t.raised)))
+      .child(pulse(div().w(84).h(7).rounded(3.5).bg(t.raised)));
+    return v_flex().gap(10)
+      .when(i > 0, (el) => el.pt(12).border_t(1).border_color(t.border))
+      .child(h_flex().items_center().gap(8)
+        .child(image(p.icon).w(13).h(13).flex_none().when(failed, (el) => el.opacity(0.5)))
+        .child(div().font_medium().child(p.name)))
+      .when(!failed, (el) => el.child(h_flex().gap(16).children(labels.map(cell))))
+      .child(div().text_size(failed ? 12 : 10.5).text_color(failed ? t.muted : t.dim).child(pendingText(p.name, p.data).line))
+      .when(failed, (el) => el.child(h_flex().child(div().id(`usage-fix-${p.key}`).h(22).px(8).flex().items_center().rounded(5)
+        .bg(t.hover).text_size(11.5).cursor_pointer().hover((s) => s.text_color(t.foreground))
+        .on_click((_e, cx) => this.openAccounts(cx))
+        .child("Open Settings > Accounts"))));
+  }
+
+  // Settings on Accounts (ws-settings): the section through shared state, as ws-switcher's openSettings() does,
+  // and this panel closed.
+  openAccounts(cx) {
+    const at = Date.now();
+    setShared("workspaces.settings.section", { id: "accounts", at });
+    if (props()?.overlay) closeOverlay(props().overlay);
+    run("mod.open", { name: "ws-settings" });
+    cx?.timer?.after(400, () => { if (shared("workspaces.settings.section")?.at === at) run("mod.open", { name: "ws-settings" }); });
+  }
+
   planBlock(t, p, i, prefs, plans) {
     const blocks = panelBlocks(p.data.rows, p.key, prefs);
     const lone = blocks.length === 1 && blocks[0].kind === "pool" && blocks[0].group === p.name;
@@ -527,7 +693,9 @@ export default class WorkspaceStatus extends View {
     const needs = list.filter(a => a.status === "blocked").length;
     const tabs = needs ? new Map(spaces().flatMap(s => s.tabs ?? []).map(tb => [tb.id, tb])) : null;
     const wait = needs ? firstWaiting(list, a => tabs.get(a.tab), shared("workspaces.assigned") ?? {}, shared("workspaces.defs") ?? []) : null;
-    const bar = barPlans(followFeature(this.usageOn, this.heard, usageShared()) ? this.plans() : [], usagePrefs(this.ownPrefs));
+    const usageNow = followFeature(this.usageOn, this.heard, usageShared());
+    const bar = barPlans(usageNow ? this.plans() : [], usagePrefs(this.ownPrefs));
+    const pending = usageNow ? this.pending(usagePrefs(this.ownPrefs)) : [];
     const label = (icon, text) => h_flex().gap(6).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
     return h_flex().size_full().px(14).gap(16).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
       .child(label(space?.machine ? "server" : "monitor", space?.machine ?? "This computer"))
@@ -546,7 +714,7 @@ export default class WorkspaceStatus extends View {
             }))
           .child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))))
       .child(div().flex_1())
-      .when(bar.shown.length > 0 || bar.hidden, el => el.child(this.usage(t, bar.shown)))
+      .when(bar.shown.length > 0 || bar.hidden || pending.length > 0, el => el.child(this.usage(t, bar.shown, pending)))
       .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(this.hint(t)));
   }
 }

@@ -689,7 +689,10 @@ Antigravity can't open a sign-in page) and `codex app-server` (stdin JSON-RPC `i
 10 minutes: each agent's own usage report, which it asks Anthropic, Google or OpenAI for with your
 sign-in; the package never reads a sign-in itself. Until those answer, the status bar reads the
 limits from Claude's status line files in `~/.herdr/agents/` and the end of the newest Codex
-session log in `~/.codex/sessions/` (or `$CODEX_HOME`). Clicking Customize in the usage panel
+session log in `~/.codex/sessions/` (or `$CODEX_HOME`). Each plan is asked on its agent's default
+account: it reads `~/.herdr/accounts.json` every second and `~/.herdr/cache/accounts.json`, and for an
+account other than your own sign-in runs `herdr-ws-account env` first and the ask under the variables it
+prints. Clicking Customize in the usage panel
 writes your `"usage"` switches into `~/.herdr/settings.jsonc`. Notes writes each note to `~/.herdr/workspaces/<id>/notes/` as you
 type (a new note's file is renamed while its first line is being written) and a task file from
 Move to the board; that and Delete move the note to the Trash. On its first run it makes

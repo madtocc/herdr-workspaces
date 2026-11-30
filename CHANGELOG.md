@@ -10,6 +10,7 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 ### Fixed
 - **Find in a Markdown preview scrolls to the match.** ⌘F in Files tinted the matches in Preview but left the page where it was, so a match further down stayed out of sight. Typing, Enter, ↑ ↓ and ⌘G now bring the lit match into view in Preview and in Split's preview, as the editor already did.
 - **⌘F with the cursor in the file.** In Files, ⌘F did nothing once you had clicked into the editor: Herdr's editor kept the key for a search of its own that a mod can't show. It opens the find strip now.
+- **The status bar's usage follows the default account.** Each plan's usage is now asked on its agent's default account in Settings > Accounts, not always on your own sign-in, and changing the default asks again at once: the plan pulses grey where its numbers go until the new account's arrive, the panel shows "Reading Test's usage…", and an account that can't be read shows a dash, with Open Settings > Accounts in the panel. Existing installs: copy `mods/ws-status` (`main.js`, `usagefacts.js`).
 
 ### Changed
 - **Find shows the match in the editor.** In Source and Split, Enter, ↑ ↓ and the strip's buttons now give the editor the keyboard, so the match shows selected, with a few lines around it instead of on the last visible line. Enter and Shift+Enter keep stepping from there. A letter typed after that replaces the selected match, as with any selection.
