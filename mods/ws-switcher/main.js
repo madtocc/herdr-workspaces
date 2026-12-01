@@ -37,6 +37,7 @@
 //   workspaces.agents.restores  { [backup folder name]: { state: running | done | failed, why, again, title, at } }: a wipe's
 //                        Put it back, as ws-agents ran it (`ws-agents.restore/…`), kept by its trash folder's key for the toast and the bell
 //   workspaces.agents.alive  { at }: ws-agents' list copies are there to take a Put it back press (refreshed every 5 s)
+//   workspaces.agents.undrawn  [address]: the shown workspace's agents ws-agents draws no row for now (a folded group or parent), so the tab bar keeps their tabs with Hide agent tabs (written when it changes)
 //   workspaces.folder.open  { path, at }: the switcher menu's "Edit … settings" asks this sidebar copy to open a workspace's folder
 //   workspaces.board.start  { owner, file, worktree, over, at }: ws-board's Start with… dialog asks the board
 //                        copy that opened it (owner) to start a card with another agent, folder or first message

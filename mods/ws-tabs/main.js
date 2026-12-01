@@ -65,13 +65,23 @@
 //   (terminal.keep right or down, then pane.swap for left and top) or a tab (terminal.keep, tab.move),
 //   with its pane's or tab's name. A move that would close a space, cross machines or find its pane
 //   gone is refused with a toast before anything is parked.
+// - Hide agent tabs (Settings > Agents, Tab bar: "tabs" in ~/.herdr/settings.jsonc, through shared
+//   "workspaces.settings"; tabfacts.js has the rules): a tab whose panes include an agent with a row in
+//   the Agents list isn't drawn (barTabs()), on unless "tabs" is "all". While such a tab is shown no tab
+//   is lit (its Agents row is), the shown-tab scroll and the drop lines count only the tabs drawn (a
+//   drop on an empty strip makes a tab at the end; a tab dropped beside itself past a hidden one stays),
+//   the wheel over the bar steps through the tabs drawn (stepTab()), and the tab keys still go through
+//   every tab. An agent a folded group or parent leaves without a row (shared
+//   "workspaces.agents.undrawn", ws-agents') keeps its tab. With the sidebar or the Agents list hidden,
+//   every tab is drawn.
 // With an older layout (its own bar over the screens, props.screens, and the Back row, props.back),
 // that copy draws the same bar over a screen, and the Back row nothing.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, terminals, focused, exec, run, openOverlay, closeOverlay, theme, window, shared, setShared, props, layout, settings, keys, checking, nextCommand, notify } from "herdr";
+import { spaces, panes, terminals, agents, focused, exec, run, openOverlay, closeOverlay, theme, window, shared, setShared, props, layout, settings, keys, checking, nextCommand, notify } from "herdr";
 import { DRAG, MOVE, BOUNDS, GAP, toBox, toPoint, farEnough, workBody, paneRects, paneAt, dropZone, zoneBox, stripSlot, itemAt, movePill, verdict, drainMoves, splitOf, swapsAfter, machineOf, lastOfSpace, paneName, ghostAt, ghostWidth } from "./dragfacts.js";
+import { tabsMode, agentsListShown, hiddenTabs } from "./tabfacts.js";
 import { askBlocker, VIEWS, ALL, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, pillKeys, pillTip, buttonWidth, bellWidth, tight, narrowWindow } from "./views.js";
 
 // Whether an add-on is on in Settings > Features (nothing known yet counts as on).
@@ -110,6 +120,15 @@ function tabLabel(tab, lead) {
   const telling = live && live !== lead.terminal && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program.key;
   return (tab.name === prog || !tab.named) && telling ? live : base;
 }
+
+// The tabs the bar draws in a space: with Hide agent tabs (Settings > Agents, "tabs") and the Agents
+// list in sight, a tab with an agent that has a row there is left out (tabfacts.js; ws-agents says which
+// agents a fold leaves without one); else every tab. The tab keys (tab.next, tab.prev) still go through
+// every tab; the wheel over the bar only through the ones drawn (wheel()).
+const barTabs = (space, root = layout()) => {
+  const hidden = hiddenTabs(agents(), { mode: tabsMode(shared("workspaces.settings")), listShown: agentsListShown(root), undrawn: shared("workspaces.agents.undrawn") });
+  return (space?.tabs ?? []).filter((c) => !hidden.has(c.id));
+};
 
 // The pane a tab's name and icon come from: its agent's, else its first terminal (a view dragged to the
 // tab's first place doesn't name it), else its first.
@@ -479,7 +498,8 @@ export default class Tabs extends View {
     // A box is drawn only while it's inside the bar's scrolling strip (scrolled out of view: not).
     const seen = (b) => b && (!GEO.strip || (b.x + b.w > GEO.strip.x + 2 && b.x < GEO.strip.x + GEO.strip.w - 2));
     if (bar && pos.y >= bar.y && pos.y < bar.y + bar.h && pos.x >= bar.x) {
-      const tabItems = (space?.tabs ?? []).map((c) => ({ id: c.id, ...GEO.tabs.get(c.id) })).filter((it) => seen(GEO.tabs.get(it.id)));
+      // Only the tabs drawn now: a tab the bar leaves out keeps the box it had when it was last drawn.
+      const tabItems = barTabs(space, root).map((c) => ({ id: c.id, ...GEO.tabs.get(c.id) })).filter((it) => seen(GEO.tabs.get(it.id)));
       if (drag.kind === "pill") {
         const spaceView = isView(drag.key) && VIEWS[drag.key].space;
         const scope = pillsHere(root, ws, space).filter((k) => isView(k) && Boolean(VIEWS[k].space) === spaceView);
@@ -491,11 +511,19 @@ export default class Tabs extends View {
           out.target = { kind: "pillslot", before: s.before, after: s.after };
           out.slotX = s.barX;
         }
+      } else if (space && !tabItems.length && (space.tabs ?? []).length && (!GEO.strip || pos.x < GEO.strip.x + GEO.strip.w)) {
+        // No tab drawn here (every one an agent's, with Hide agent tabs) or none with a box yet: a drop on
+        // the strip makes a tab at the end, its line after the last pill drawn now or at the strip's start.
+        const lastPill = pillsHere(root, ws, space).map((k) => GEO.pills.get(k)).filter((b) => seen(b)).sort((a, b) => a.x - b.x).at(-1);
+        out.target = { kind: "slot", slot: space.tabs.length, before: null, after: null };
+        out.slotX = lastPill ? lastPill.x + lastPill.w + 6 : (GEO.strip?.x ?? bar.x) + 4;
       } else if (space && tabItems.length) {
         const s = stripSlot(tabItems, pos.x);
         // The slot in the space's whole list (tabs scrolled out of view included).
         const order = space.tabs.map((c) => c.id);
-        const slot = s.before ? order.indexOf(s.before) : order.indexOf(s.after) + 1;
+        let slot = s.before ? order.indexOf(s.before) : order.indexOf(s.after) + 1;
+        // A tab dropped right beside itself among the tabs drawn stays (a hidden tab between doesn't count).
+        if (drag.kind === "tab" && (s.before === drag.tabId || s.after === drag.tabId)) slot = order.indexOf(drag.tabId);
         out.target = { kind: "slot", slot, before: s.before, after: s.after };
         out.slotX = s.barX;
       }
@@ -597,7 +625,7 @@ export default class Tabs extends View {
   // longer swipe keeps going a tab per 60 px, at most one every 100 ms so each shows.
   wheel(e) {
     if (e.delta_lines) {
-      if (e.delta_lines.y) run(e.delta_lines.y > 0 ? "tab.prev" : "tab.next");
+      if (e.delta_lines.y) this.stepTab(e.delta_lines.y > 0 ? -1 : 1);
       return;
     }
     const s = this.swipe, now = Date.now();
@@ -610,7 +638,22 @@ export default class Tabs extends View {
     s.acc -= Math.sign(s.acc) * need;
     s.steps++;
     s.last = now;
-    run(e.delta.y > 0 ? "tab.prev" : "tab.next");
+    this.stepTab(e.delta.y > 0 ? -1 : 1);
+  }
+
+  // One tab back (-1) or on (1) among the tabs the bar draws, wrapping: Herdr's tab.prev / tab.next
+  // while it draws every tab. With Hide agent tabs it skips the agents' tabs (their rows reach them),
+  // from wherever the shown tab is; none drawn, nothing happens.
+  stepTab(dir) {
+    const { space } = here();
+    const all = space?.tabs ?? [], drawn = new Set(barTabs(space).map((c) => c.id));
+    if (drawn.size === all.length) { run(dir < 0 ? "tab.prev" : "tab.next"); return; }
+    // Settled tabs (a finished automation run's) are skipped, as Herdr's own stepping does, unless
+    // every tab drawn is settled.
+    const at = all.findIndex((c) => c.active);
+    const order = Array.from({ length: all.length }, (_, k) => all[(((at < 0 ? 0 : at) + dir * (k + 1)) % all.length + all.length) % all.length]);
+    const c = order.find((x) => drawn.has(x.id) && !x.settled) ?? order.find((x) => drawn.has(x.id));
+    if (c && !c.active) run("tab.select", { id: c.id });
   }
 
   undoPanel() {
@@ -775,8 +818,9 @@ export default class Tabs extends View {
     const single = !find(root, "screens-tabs");
     const over = p.screens ? true : single && find(root, "center")?.active === "screens";
     const { ws, def, covered, space, tab, scr } = here();
-    // While the workspace has no space of its own, Herdr still shows another's: not its tabs.
-    const shown = space?.tabs ?? [];
+    // While the workspace has no space of its own, Herdr still shows another's: not its tabs. With Hide
+    // agent tabs, an agent's tab isn't drawn: while it's the one shown, no tab is lit (its Agents row is).
+    const shown = barTabs(space, root);
     const pinned = pillsHere(root, ws, space);
     const leave = () => { if (shared("workspaces.screen")) setShared("workspaces.screen", null); };
     const stop = (_e, cx) => cx.stop_propagation();

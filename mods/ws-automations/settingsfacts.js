@@ -8,6 +8,7 @@
 // quiet hours for desktop sounds, which agent drafts one from words),
 // and Vault's defaults (Settings > Vault, the "vault" block: a new secret's tier and expiry, and
 // when a secret's use shows in the bell),
+// and which tabs the tab bar shows (Settings > Agents, Tab bar: the top-level "tabs"),
 // and which plans and limits the status bar's Plan usage shows (the "usage" block, written by the
 // Plan usage limits panel's Customize in ws-status: only what someone turned on or off).
 // Copied in ws-settings (the screen), ws-agents (which reads it into shared "workspaces.settings"
@@ -305,6 +306,28 @@ const vaultLines = (v, value) => [
   `    "${v.key}": ${JSON.stringify(value)}`,
 ].join("\n");
 
+// The tab bar's agent tabs (Settings > Agents, Tab bar): the top-level "tabs", "all" (every tab) or
+// "no-agents" (a tab with an agent that has a row in the Agents list is left out while the list is in
+// sight: ws-tabs/tabfacts.js). A missing value, or one that isn't one of these, is "no-agents".
+export const TABS_SETTING = {
+  key: "tabs", title: "Tab bar", default: "no-agents",
+  values: [{ value: "all", label: "Every tab" }, { value: "no-agents", label: "Hide agent tabs" }],
+  what: "The bar keeps shells, servers and agents that haven't reported status yet. With the sidebar hidden it shows every tab.",
+  comment: "which tabs the tab bar shows, \"no-agents\" (an agent's tab is left out: its row in the sidebar's Agents list shows it) or \"all\". With the sidebar hidden it shows every tab.",
+};
+
+// A "tabs" value as the file means it, or undefined when it isn't one of its values.
+const tabsValue = (v) => (TABS_SETTING.values.some((x) => x.value === v) ? v : undefined);
+
+// The tab bar's setting, for parseSettings()' result or shared "workspaces.settings" (nothing known
+// yet, or a value that isn't one of its values, is the default).
+export const tabsSetting = (settings) => tabsValue(settings?.tabs) ?? TABS_SETTING.default;
+
+const tabsLines = (value) => [
+  ...wrap(`${TABS_SETTING.title}: ${TABS_SETTING.comment}`, "  // "),
+  `  "tabs": ${JSON.stringify(value)}`,
+].join("\n");
+
 // The comment above "files" in the file.
 // What the status bar's Plan usage shows (the "usage" block): "<plan>" (claude, agy, codex) false
 // leaves a whole plan out of the bar, "<plan>/<part>" turns one of its limits or pools on or off
@@ -361,8 +384,8 @@ const fileLines = (f, value) => [
 // The file as first written: every setting with what it does above it. values: the
 // experiments' (off unless true); features: the add-ons' (on unless false); files: Files'
 // defaults (each the default unless given); automations: how automations run (the same);
-// vault: Vault's defaults (the same).
-export function starter(values = {}, features = {}, files = {}, automations = {}, vault = {}) {
+// vault: Vault's defaults (the same); tabs: the tab bar's (the default unless given).
+export function starter(values = {}, features = {}, files = {}, automations = {}, vault = {}, tabs = undefined) {
   const lines = EXPERIMENTS.map((e) => [
     ...wrap(`${e.title}: ${lowerFirst(e.what)}`, "    // "),
     ...wrap(`Experimental because ${lowerFirst(e.why)}`, "    // "),
@@ -379,10 +402,13 @@ export function starter(values = {}, features = {}, files = {}, automations = {}
   const autoKeys = AUTOMATIONS_SETTINGS.map((a) => automationLines(a, av[a.key]));
   const vv = readVault(vault);
   const vaultKeys = VAULT_SETTINGS.map((v) => vaultLines(v, vv[v.key]));
+  const tv = tabsValue(tabs) ?? TABS_SETTING.default;
   return `// Workspaces settings: the package's own (Herdr's are in ~/.config/herdr-app/settings.json).
-// Settings > Features, Settings > Files, Settings > Automations, Settings > Vault and Settings >
-// Experimental (the sidebar footer's Settings) change them; you can edit them here too.
+// Settings > Features, Settings > Agents, Settings > Files, Settings > Automations, Settings > Vault
+// and Settings > Experimental (the sidebar footer's Settings) change them; you can edit them here too.
 {
+${tabsLines(tv)},
+
 ${FEATURES_NOTE.join("\n")}
   "features": {
 ${feats.join(",\n")}
@@ -475,7 +501,8 @@ function stripJsonc(text) {
 
 // The settings: { experimental: { <key>: true|false }, features: { <key>: true|false },
 // files: { <key>: value }, automations: { <key>: value }, vault: { <key>: value },
-// usage: { <plan or plan/part>: true|false } (only the keys the file gives) } with every
+// usage: { <plan or plan/part>: true|false } (only the keys the file gives), tabs: "all" |
+// "no-agents" } with every
 // experiment present (off unless the file says true), every feature present (on unless the file
 // says false) and every Files, automations and Vault setting present (its default unless the file
 // gives one of its values),
@@ -484,14 +511,14 @@ function stripJsonc(text) {
 export function parseSettings(text) {
   const experimental = Object.fromEntries(EXPERIMENTS.map((e) => [e.key, false]));
   const features = Object.fromEntries(FEATURE_KEYS.map((k) => [k, true]));
-  if (text == null || !String(text).trim()) return { experimental, features, files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {} };
+  if (text == null || !String(text).trim()) return { experimental, features, files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default };
   try {
     const raw = JSON.parse(stripJsonc(String(text)));
     for (const e of EXPERIMENTS) experimental[e.key] = raw?.experimental?.[e.key] === true;
     for (const k of FEATURE_KEYS) features[k] = raw?.features?.[k] !== false;
-    return { experimental, features, files: readFiles(raw?.files), automations: readAutomations(raw?.automations), vault: readVault(raw?.vault), usage: readUsagePrefs(raw?.usage) };
+    return { experimental, features, files: readFiles(raw?.files), automations: readAutomations(raw?.automations), vault: readVault(raw?.vault), usage: readUsagePrefs(raw?.usage), tabs: tabsValue(raw?.tabs) ?? TABS_SETTING.default };
   } catch (err) {
-    return { experimental, features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, error: String(err?.message ?? err) };
+    return { experimental, features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default, error: String(err?.message ?? err) };
   }
 }
 
@@ -581,6 +608,7 @@ export function withFeature(text, key, on) {
   if (AUTOMATIONS_KEYS.some((k) => now.automations[k] !== was.automations[k])) return null;
   if (VAULT_KEYS.some((k) => now.vault[k] !== was.vault[k])) return null;
   if (!sameUsage(now, was)) return null;
+  if (now.tabs !== was.tabs) return null;
   return next;
 }
 
@@ -624,6 +652,46 @@ function directKey(b, open, close, key) {
   return null;
 }
 
+// The file's text with the tab bar's setting changed ("tabs", Settings > Agents), its comments kept, the
+// same way as withFileSetting(): only that value changes; a file without the key gets it (with its
+// comment) at the top; no file gets the starter. Null when the value isn't one of its values, or the
+// text can't be changed safely (not JSONC, not an object, the key's value isn't a plain value, or the
+// edit wouldn't read back as asked with everything else as it was: a "tabs" that's there twice).
+export function withTabsSetting(text, value) {
+  value = tabsValue(value);
+  if (value === undefined) return null;
+  const next = editTabsSetting(text, value);
+  if (next == null) return null;
+  const was = parseSettings(text), now = parseSettings(next);
+  if (now.error || now.tabs !== value) return null;
+  if (FEATURE_KEYS.some((k) => now.features[k] !== was.features[k])) return null;
+  if (EXPERIMENTS.some((e) => now.experimental[e.key] !== was.experimental[e.key])) return null;
+  if (FILES_KEYS.some((k) => now.files[k] !== was.files[k])) return null;
+  if (AUTOMATIONS_KEYS.some((k) => now.automations[k] !== was.automations[k])) return null;
+  if (VAULT_KEYS.some((k) => now.vault[k] !== was.vault[k])) return null;
+  if (!sameUsage(now, was)) return null;
+  return next;
+}
+
+// withTabsSetting()'s edit, before it's read back.
+function editTabsSetting(text, value) {
+  if (text == null || !String(text).trim()) return starter({}, {}, {}, {}, {}, value);
+  const s = String(text);
+  if (parseSettings(s).error) return null;
+  const b = blankComments(s);
+  const root = b.search(/\S/);
+  const close = b.search(/\}\s*$/);
+  if (root < 0 || b[root] !== "{" || close <= root) return null;
+  const has = directKey(b, root, close, "tabs");
+  if (has) {
+    if (has[2] === "{" || has[2] === "[") return null;
+    const at = root + 1 + has.index;
+    return s.slice(0, at) + has[1] + JSON.stringify(value) + s.slice(at + has[0].length);
+  }
+  const empty = /^\s*\}/.test(b.slice(root + 1));
+  return `${s.slice(0, root + 1)}\n${tabsLines(value)}${empty ? "\n" : ",\n"}${s.slice(root + 1)}`;
+}
+
 // The file's text with one Files setting changed, its comments kept. Only that value changes.
 // A file without the key gets it (with its comment) at the top of "files"; one without "files"
 // gets the whole block (every key with its comment, the others at their defaults) at the top;
@@ -645,6 +713,7 @@ export function withFileSetting(text, key, value) {
   if (AUTOMATIONS_KEYS.some((k) => now.automations[k] !== was.automations[k])) return null;
   if (VAULT_KEYS.some((k) => now.vault[k] !== was.vault[k])) return null;
   if (!sameUsage(now, was)) return null;
+  if (now.tabs !== was.tabs) return null;
   return next;
 }
 
@@ -694,6 +763,7 @@ export function withAutomationSetting(text, key, value) {
   if (EXPERIMENTS.some((e) => now.experimental[e.key] !== was.experimental[e.key])) return null;
   if (VAULT_KEYS.some((k) => now.vault[k] !== was.vault[k])) return null;
   if (!sameUsage(now, was)) return null;
+  if (now.tabs !== was.tabs) return null;
   return next;
 }
 
@@ -740,6 +810,7 @@ export function withVaultSetting(text, key, value) {
   if (now.error || now.vault[key] !== value) return null;
   if (VAULT_KEYS.some((k) => k !== key && now.vault[k] !== was.vault[k])) return null;
   if (!sameUsage(now, was)) return null;
+  if (now.tabs !== was.tabs) return null;
   if (AUTOMATIONS_KEYS.some((k) => now.automations[k] !== was.automations[k])) return null;
   if (FILES_KEYS.some((k) => now.files[k] !== was.files[k])) return null;
   if (FEATURE_KEYS.some((k) => now.features[k] !== was.features[k])) return null;
@@ -790,6 +861,7 @@ export function withUsageSetting(text, key, on) {
   if (now.error || now.usage[key] !== on) return null;
   const rest = (u) => JSON.stringify(Object.entries(u).filter(([k]) => k !== key).sort());
   if (rest(now.usage) !== rest(was.usage)) return null;
+  if (now.tabs !== was.tabs) return null;
   if (VAULT_KEYS.some((k) => now.vault[k] !== was.vault[k])) return null;
   if (AUTOMATIONS_KEYS.some((k) => now.automations[k] !== was.automations[k])) return null;
   if (FILES_KEYS.some((k) => now.files[k] !== was.files[k])) return null;

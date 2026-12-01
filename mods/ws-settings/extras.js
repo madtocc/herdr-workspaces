@@ -9,6 +9,8 @@
 //   (the mods follow shared "workspaces.settings"); nothing is deleted. Automations shows how
 //   many there are, from shared "workspaces.automations" (the switcher's runner publishes it).
 // - Agents: every switch the package has for agents, in one place:
+//   - Tab bar, first: Every tab / Hide agent tabs, "tabs" in ~/.herdr/settings.jsonc
+//     (settingsfacts.js TABS_SETTING; ws-tabs follows shared "workspaces.settings").
 //   - STARTING AGENTS: Herdr guide for every agent (herdr-ws-agent --guide on/off, Edit / Write
 //     one for ~/.herdr/AGENTS.md, which opens it in the Files view: shared "workspaces.files.open",
 //     the window closing first) and Bring agents back after a restart (herdr-ws-resume --on/--off).
@@ -50,7 +52,7 @@ import { v_flex, h_flex, Popup, InputState, Input } from "gpui-base";
 import { theme, shared, setShared, home, appHome, readTextFile, writeTextFile, notify, checking, knownAgents, props, closeOverlay, window } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
-import { SETTINGS_FILE, EXPERIMENTS, FEATURES, FILES_SETTINGS, EDITOR_CATALOG, LINUX_APPS_SH, parseLinuxApps, AUTOMATIONS_SETTINGS, VAULT_SETTINGS, parseSettings, withExperiment, withFeature, withFileSetting, withAutomationSetting, withVaultSetting, experimentOn, featureOn, fileSetting, automationSetting, vaultSetting, appChoices, appLabel, automationCount, automationsLine, platformWords } from "./settingsfacts.js";
+import { SETTINGS_FILE, EXPERIMENTS, FEATURES, FILES_SETTINGS, EDITOR_CATALOG, LINUX_APPS_SH, parseLinuxApps, AUTOMATIONS_SETTINGS, VAULT_SETTINGS, TABS_SETTING, parseSettings, withExperiment, withTabsSetting, tabsSetting, withFeature, withFileSetting, withAutomationSetting, withVaultSetting, experimentOn, featureOn, fileSetting, automationSetting, vaultSetting, appChoices, appLabel, automationCount, automationsLine, platformWords } from "./settingsfacts.js";
 import { BROKER_OPS, STATUS_ARGS, parseBrokerStatus, actionError, brokerView, pressBroker } from "./brokerfacts.js";
 import { ENGINE_STATUS_ARGS, ENGINE_INSTALL_ARGS, ENGINE_UNINSTALL_ARGS, SESSIONS_ARGS, PROFILES_ARGS, CLOSE_ARGS, CLOSE_ALL_ARGS, RESET_PROFILE_ARGS, INTRO as BROWSER_INTRO, NO_SESSIONS, NO_PROFILES, BUSY as BROWSER_BUSY, parseEngineStatus, parseSessions, parseProfiles, browserActionError, browserEngineView, pressBrowser, keepConfirm, sessionsMoved, sessionRow, profileRow, sessionsHeading } from "./browserfacts.js";
 import { HIDDEN, hiddenFile, parseHidden, saveHidden, shownAgents, countLine, notInstalledLine } from "./hidefacts.js";
@@ -277,6 +279,36 @@ function setSetting(x, edit, isOn, key, cx) {
       x.text = next;
       x.settings = parseSettings(next);
       setShared("workspaces.settings", x.settings);
+    } catch (e) {
+      notify({ title: "Couldn't change it", body: errMsg(e), level: "error" });
+    }
+    x.gen += 1;
+    x.busy = false;
+    cx.notify();
+  });
+}
+
+// The tab bar's setting chosen (Settings > Agents): only its value changes in the file
+// (withTabsSetting, comments kept), and shared "workspaces.settings" gets the whole parse, so the
+// tab bar follows at once.
+function setTabsSetting(x, value, cx) {
+  if (x.busy || x.settings.error) return;
+  x.busy = true;
+  x.gen = (x.gen ?? 0) + 1;
+  cx.spawn(async (cx) => {
+    try {
+      const old = await readTextFile(file()).catch(() => null);
+      const was = parseSettings(old);
+      const next = was.error || tabsSetting(was) !== value ? withTabsSetting(old, value) : old;
+      if (next == null) {
+        throw new Error(was.error
+          ? `${tilde(file())} isn't valid JSONC; fix it in the file first`
+          : `${tilde(file())} isn't in a shape this can change safely (a "tabs" value that isn't a plain value, or written twice); change it in the file`);
+      }
+      if (next !== old) await writeTextFile(file(), next, old ?? undefined);
+      x.text = next;
+      x.settings = parseSettings(next);
+      if (JSON.stringify(x.settings) !== JSON.stringify(shared("workspaces.settings") ?? null)) setShared("workspaces.settings", x.settings);
     } catch (e) {
       notify({ title: "Couldn't change it", body: errMsg(e), level: "error" });
     }
@@ -786,7 +818,11 @@ function agentsPage(t, x) {
   return v_flex().w_full()
     .child(div().pb(4).text_size(18).font_semibold().text_color(t.foreground).child("Agents"))
     .child(div().pb(14).text_size(12.5).line_height("18px").text_color(t.dim)
-      .child("What agents started through the launcher get, and which agents the + menu lists."))
+      .child("What agents started through the launcher get, which agents the + menu lists, and where their tabs show."))
+    // The tab bar's agent tabs: one choice, first, as the picked design has it.
+    .child(row(t, "wsx-s-tabs", TABS_SETTING.title, TABS_SETTING.what, null,
+      segmented(t, "wsx-s-tabs-seg", TABS_SETTING.values, tabsSetting(x.settings), (v, cx) => setTabsSetting(x, v, cx), Boolean(x.settings?.error))))
+    .child(div().h(22))
     .child(heading(t, "Starting agents"))
     .child(row(t, "wsx-s-guide", "Herdr guide for every agent",
       "Agents started through the launcher get ~/.herdr/AGENTS.md, how to use automations, helpers and the board, before the workspace's own instructions.",

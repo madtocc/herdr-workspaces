@@ -35,6 +35,11 @@
 // process's (stats.js: fresh); agywipe.js checks it before the agent is closed, then
 // wipes the conversation's tree (out of Antigravity's lists, checked, then its files to
 // the Trash), and agyPending() finishes a wipe left for when no Antigravity runs.
+// Also (Hide agent tabs, 2026-12-01): while the tab bar leaves out the shown tab (an agent's, tabfacts.js)
+// and no agent has the keyboard (a shell beside it has), that tab's agents' rows light (render(): this.lit),
+// and a sub-agent's row in the tree lights while its pane has the keyboard. The agents a folded group or
+// parent leaves without a row go to shared "workspaces.agents.undrawn" (a 250 ms timer, when it changes),
+// so the bar keeps their tabs.
 // Also (UX fixes, 2026-11-26): Close session and Wipe on an agent with live helpers ask
 // first and say how many end with it (menuFacts() helpers, menufacts.js helpersLine());
 // Send a message, Hand off and Wipe open modal (a click beside them doesn't close them),
@@ -97,6 +102,7 @@ import { ACCOUNT_KINDS, currentAccount, switchOffered, switchKnown, accountRows,
 import { KNOBS, knobsIn, configModels, listable, keptModels, listModels, SHORT_LIST, typeahead, markSegments } from "./knobs.js";
 import { SETTINGS_FILE, parseSettings, experimentOn, featureOn } from "./settingsfacts.js";
 import { DRAG, farEnough, toPoint } from "./dragfacts.js";
+import { tabsMode, agentsListShown, hiddenTabs, litAgents } from "./tabfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -348,6 +354,7 @@ function failure(r) {
 // bell's fallback. Such a toast stays 10 minutes, or until it's closed or pressed.
 const UNDO_TIMEOUT = 600000;
 const RESTORES = "workspaces.agents.restores"; // { [backup folder name]: { state: running | done | failed, why, again, title, at } }
+const UNDRAWN = "workspaces.agents.undrawn"; // [address], the shown workspace's agents with no row drawn (a folded group or parent): their tabs stay in the bar
 const ALIVE = "workspaces.agents.alive"; // { at }, every 5 s from the list copies: whether ws-agents.restore/… can run
 // Switch account's asks, for the list copy that runs them (doSwitch()): { [id]: { f, to, label, state: asked | running, at } }.
 const SWITCHES = "workspaces.agents.switches";
@@ -416,6 +423,12 @@ export default class Agents extends View {
     // Put it back: whether the command can run (ws-toast and the bell read it first), and the command.
     setShared(ALIVE, { at: Date.now() });
     cx.timer.every(5000, () => setShared(ALIVE, { at: Date.now() }));
+    // Hide agent tabs: the agents with no row drawn now (render(): this.undrawn), for the tab bar, only
+    // when it changed (never written from render()).
+    cx.timer.every(250, () => {
+      const now = JSON.stringify(this.undrawn ?? []);
+      if (now !== JSON.stringify(shared(UNDRAWN) ?? [])) setShared(UNDRAWN, this.undrawn ?? []);
+    });
     cx.spawn(async (cx) => {
       for (;;) {
         const c = String((await nextCommand().catch(() => null)) ?? "");
@@ -1932,7 +1945,7 @@ export default class Agents extends View {
     const k = s.t;
     const st = kidStatus(k, this.listed);
     const pic = icon(k.program, 14, t.foreground);
-    const on = k.address === shown;
+    const on = k.address === shown || Boolean(this.lit?.has(k.address));
     // Its numbers (as a top row's, statLine) on a second line, when there are any.
     const stat = numbersOn() ? this.stats[k.address] : null;
     const subName = k.name || k.template || k.program?.name || k.address;
@@ -2029,6 +2042,7 @@ export default class Agents extends View {
     const ws = workspace();
     const everywhere = list.length;
     list = list.filter((a) => inWorkspace(a, ws));
+    const inWs = list;
     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
     // it, it gets no row of its own, unless it's pinned.
     const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
@@ -2075,6 +2089,8 @@ export default class Agents extends View {
       if (detail.get(a.address) == null && seen[`${a.space_name}\u0000`] > 1) detail.set(a.address, label(a));
     }
 
+    // Lit: the focused agent's row, or one this.lit adds (Hide agent tabs, set below before any row is built).
+    const lit = (a) => Boolean(a.focused) || Boolean(this.lit?.has(a.address));
     const row = (a, i, subs = []) => {
       const pic = icon(a.program, 16, t.foreground);
       const more = detail.get(a.address);
@@ -2092,18 +2108,18 @@ export default class Agents extends View {
           .flex_none()
           .items_center()
           .gap(4)
-          .when(Boolean(a.focused), (el) => el.bg(t.selected))
+          .when(lit(a), (el) => el.bg(t.selected))
           .hover((s) => s.bg(t.hover))
           .on_click(() => { showTabs(); run("pane.focus", { pane: a.pane }); })
           // Its tooltip goes while its own menu is open (quietTip()), until the pointer leaves the row.
           .on_mouse_down("right", (e, cx) => { cx.stop_propagation(); this.tipOff = `ag-${a.address}`; cx.notify(); this.menuAt(cx, a, label(a) || a.space_name, a.status, true, null, pressAt(e)); })
-          .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
+          .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(lit(a) ? t.foreground : t.muted).child(String(i + 1)))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true))),
           // The rail's number says nothing about which agent it is: hover names it.
           `ag-${a.address}`, more ? `${a.space_name} · ${more}` : a.space_name || label(a) || a.address);
       }
       const when = this.since(a);
-      const idle = a.status === "idle" && !a.focused;
+      const idle = a.status === "idle" && !lit(a);
       const isPinned = a.pinned;
       // Its tooltips stay off while the row's own right-click menu is up (tipOff: the row's id).
       const quiet = this.tipOff === `ag-${a.address}`;
@@ -2145,7 +2161,7 @@ export default class Agents extends View {
         .rounded(8)
         .items_center()
         .gap(9)
-        .when(a.focused, (el) => el.bg(t.selected))
+        .when(lit(a), (el) => el.bg(t.selected))
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
         .on_hover((on, cx) => {
@@ -2211,6 +2227,25 @@ export default class Agents extends View {
           .when(!byPriority && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true)))
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)));
     };
+    // Hide agent tabs (tabfacts.js): which of the workspace's agents get no row now (a folded group or
+    // parent hides it), so the tab bar keeps their tabs (shared "workspaces.agents.undrawn", published by
+    // a timer when it changes, never from here). Then, while the shown tab is one the bar leaves out and
+    // a shell beside its agent has the keyboard, that tab's agents' rows light (this.lit; a helper's row
+    // in the tree too), so something always says where you are. With every tab in the bar, rows light
+    // as they always have.
+    const drawn = new Set();
+    for (const g of collapsed ? [{ id: null, members: list }] : groups) {
+      if (g.id && this.folded.has(g.id)) continue;
+      for (const a of g.members) {
+        drawn.add(a.address);
+        if (collapsed || this.folded.has(a.address)) continue;
+        for (const s of this.tree(all, a.address)) if (!s.up.some((u) => this.folded.has(u))) drawn.add(s.t.address);
+      }
+    }
+    this.undrawn = inWs.map((a) => a.address).filter((x) => !drawn.has(x)).sort();
+    const space = shared("workspaces.covered") ? null : spaces().find((s) => s.active);
+    const hiddenTab = hiddenTabs([...this.agentsBy.values()], { mode: tabsMode(shared("workspaces.settings")), listShown: agentsListShown(layout()), undrawn: this.undrawn });
+    this.lit = hiddenTab.size ? litAgents([...this.agentsBy.values()], (space?.tabs ?? []).find((c) => c.active)?.id ?? null, hiddenTab) : new Set();
     const rows = collapsed
       ? list.flatMap(withKids)
       : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))]);
