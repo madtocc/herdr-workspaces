@@ -186,7 +186,12 @@ const screenOf = (key) => (typeof key === "string" && Object.hasOwn(SCREENS, key
 const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 // The spaces list's avatar colors, so a workspace mark matches.
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
-const URGENT = { blocked: 2, done: 1 };
+const URGENT = { blocked: 3, done: 2, working: 1 };
+// A row's status mark: a filled dot for what wants a look (blocked, done), a hollow ring in the
+// working color for an agent that's busy (nothing to do yet), nothing when all are idle.
+const statusMark = (status, t) => !status ? div()
+  : status === "working" ? div().size(7).flex_none().rounded_full().border_1().border_color(t.working)
+  : div().size(6).flex_none().rounded_full().bg(t[status]);
 const SWITCHER_MENU = "workspaces.switcher.menu";
 // Where a press was, in window points (the menu's props.pointer), or null.
 const pressAt = (e) => {
@@ -2159,7 +2164,7 @@ export default class Workspaces extends View {
           .tooltip(`${r.shut ? "Click to open" : "Click to fold"}${r.def ? "; right-click for more" : ""}`)
           .child(svg(`mods/workspace-chrome/chevron-${r.shut ? "right" : "down"}.svg`).size(10).flex_none().text_color(t.dim))
           .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_medium().text_color(t.muted).child(r.def?.name ?? "Scratch"))
-          .child(hint(status ? div().size(6).rounded_full().bg(t[status]) : div(), r.shut && r.open.length ? String(r.open.length) : ""))
+          .child(hint(statusMark(status, t), r.shut && r.open.length ? String(r.open.length) : ""))
           .child(plus),
           r, () => this.foldScratch(), (cx) => { if (r.def) { this.wsMenu = r.def.id; this.handle.focus(); cx.notify(); } }));
         continue;
@@ -2175,7 +2180,7 @@ export default class Workspaces extends View {
           .text_color(t.foreground).tooltip(tilde(placeOf(s, ps)))
           .child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10).font_bold().text_color("#ffffff").child([...s.name][0]?.toUpperCase() ?? "?"))
           .child(div().flex_1().min_w(0).truncate().child(s.name))
-          .child(hint(status ? div().size(6).rounded_full().bg(t[status]) : div(), check(Boolean(active?.scratch && s.active)), digit(10))),
+          .child(hint(statusMark(status, t), check(Boolean(active?.scratch && s.active)), digit(10))),
           r, () => { closeOverlay(props().overlay); if (shared("workspaces.screen")) setShared("workspaces.screen", null); run("space.select", { id: s.id }); }, () => {}));
         continue;
       }
@@ -2227,7 +2232,7 @@ export default class Workspaces extends View {
           .tooltip(`${r.shut ? `Click to open (${spacesCount(mine.length)})` : "Click to fold"}. Drag to move the group; right-click to rename or ungroup it.`)
           .child(svg(`mods/workspace-chrome/chevron-${r.shut ? "right" : "down"}.svg`).size(10).flex_none().text_color(t.dim))
           .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_medium().text_color(t.muted).child(r.name))
-          .child(hint(status ? div().size(6).rounded_full().bg(t[status]) : div(), r.shut ? String(mine.length) : "", div().w(13), digit(10))),
+          .child(hint(statusMark(status, t), r.shut ? String(mine.length) : "", div().w(13), digit(10))),
           r, () => this.fold(r.name),
           (cx) => { this.renaming = r.name; this.renameIn.set_value(r.name); this.renameIn.set_selected_range({ start: 0, end: r.name.length }); this.renameIn.focus(); cx.notify(); }));
         continue;
@@ -2242,7 +2247,7 @@ export default class Workspaces extends View {
         .child(mark(d, defs, t, 18)).child(div().flex_1().min_w(0).truncate().child(d.name))
         // A workspace.jsonc that doesn't read: "config error" in red where its count is (the tooltip says why).
         .child(d.error ? hint(div().text_color(t.blocked).child("config error"), check(active?.id === d.id), digit(digits.push(d.id) - 1))
-          : hint(status ? div().size(6).rounded_full().bg(t[status]) : div(), String(mine.length), check(active?.id === d.id), digit(digits.push(d.id) - 1))),
+          : hint(statusMark(status, t), String(mine.length), check(active?.id === d.id), digit(digits.push(d.id) - 1))),
         r, () => { closeOverlay(props().overlay); choose(d.id); },
         (cx) => { this.wsMenu = d.id; this.handle.focus(); cx.notify(); }));
     }
