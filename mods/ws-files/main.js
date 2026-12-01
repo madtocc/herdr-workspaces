@@ -121,6 +121,11 @@
 //    folder, a chip in the box ("ws-files/ ×", scopeLabel) that × takes back to everything; in Search's
 //    box it selects the query. "No matches in ws-files/" offers Search everywhere. A folder's
 //    right-click menu has Search in folder (filesfacts menuRows). Paths stay relative to the root.
+// 19. Open file (ws-open, Cmd+O): each file a person opens (the tree, Search, a link, a target) goes first
+//    in shared "workspaces.files.recent" (filesfacts rememberRecent: 20 per folder shown, 200 in all),
+//    which Open file lists while its box is empty. A target may name a `root`: a file outside the folder
+//    Files follows then pins Files to that folder (Open file's: the repo it found the file in), with the
+//    tree open down to the file, instead of to the file's own folder.
 // mod.clone itself rewrote the icon paths from mods/files/ to mods/ws-files/.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popup, ScrollHandle, h_resizable, resizable_panel } from "gpui-base";
@@ -135,7 +140,7 @@ import {
   mergeApps, pickDefaultApp, rememberApp, parsePrefs, launchCommand, targetFor, svgSize, fitImage, sameFile,
   menuRows, menuLabel, findTarget, scopeLabel, nameProblem, stemEnd, copyName, movedPath, isUnder,
   nativePath, treeStep, LIST_ALL_SH, LIST_CAP, parseListing, findNames, foundLine, draftKey, textHash, draftOffer, draftTitle, draftFits,
-  formatCount, findInText, pickMatch, stepMatch, seedFindQuery, mdCut,
+  formatCount, findInText, pickMatch, stepMatch, seedFindQuery, mdCut, rememberRecent,
 } from "./filesfacts.js";
 import { SETTINGS_FILE, FILES_KEYS, FILES_DEFAULTS, parseSettings, fileSetting, LINUX_APPS_SH, parseLinuxApps, platformWords } from "./settingsfacts.js";
 // Windows' Open with list and launcher (see the file).
@@ -501,7 +506,7 @@ export default class Files extends View {
       if (targetFor(target, me, now, this.targetsDone)) {
         this.targetsDone.add(target.id);
         setShared("workspaces.files.target", { ...target, taken: now });
-        this.wanted = { path: target.path, isDir: Boolean(target.isDir), line: target.line ?? null, col: target.col ?? null, on: target.on ?? null };
+        this.wanted = { path: target.path, isDir: Boolean(target.isDir), line: target.line ?? null, col: target.col ?? null, on: target.on ?? null, root: typeof target.root === "string" ? target.root : null };
         if (this.seen()) this.applyWanted(cx);
         if (p.screen || p.beside) this.handle.focus();
       }
@@ -700,7 +705,7 @@ export default class Files extends View {
     const w = this.wanted;
     if (!w || !this.seen()) return;
     this.wanted = null;
-    if (sameFile({ root: this.root, file: this.file, on: this.on }, w)) { this.jumpTo(w, cx); return; }
+    if (sameFile({ root: this.root, file: this.file, on: this.on }, w)) { this.jumpTo(w, cx); this.noteOpened(this.file); return; }
     if (this.dirty) { this.pendingSwitch = { target: w }; cx.notify(); return; }
     this.openTarget(w, cx);
   }
@@ -725,13 +730,20 @@ export default class Files extends View {
       return;
     }
     if (rel === null) {
-      this.pin = { root: dirName(w.path), on };
+      // Pinned to the folder the ask names (Open file's: the repo it found the file in), the tree open
+      // down to the file; else to the file's own folder.
+      const under = w.root && (w.root !== w.path) ? relFromRoot(w.root, w.path) : null;
+      this.pin = { root: under ? w.root : dirName(w.path), on };
       this.refresh(cx);
-      this.show(baseName(w.path), cx, { line: w.line, col: w.col });
+      const inPin = under || baseName(w.path);
+      if (under) { this.expandTo(under, cx); this.reveal = under; this.rail = "files"; }
+      this.show(inPin, cx, { line: w.line, col: w.col });
+      this.noteOpened(inPin);
     } else {
       this.expandTo(rel, cx);
       this.reveal = rel;
       this.show(rel, cx, { line: w.line, col: w.col });
+      this.noteOpened(rel);
     }
     cx.notify();
   }
@@ -873,7 +885,16 @@ export default class Files extends View {
     if (path === this.file && (this.code || this.loadingFile)) { this.jumpTo(opts, cx); return; }
     if (this.dirty) { this.pendingSwitch = { path, opts }; cx.notify(); return; }
     this.show(path, cx, opts);
+    this.noteOpened(path);
     cx.notify();
+  }
+
+  // A file opened by a person (the tree, Search, a link, a target): first in shared
+  // "workspaces.files.recent", the files Open file (ws-open) lists while its box is empty.
+  noteOpened(path) {
+    if (!path || !this.root) return;
+    const entry = { path: `${this.root}/${path}`, on: this.on ?? null, root: this.root };
+    setShared("workspaces.files.recent", rememberRecent(shared("workspaces.files.recent"), entry, Date.now()));
   }
 
   // The unsaved-switch strip's answers.
@@ -888,7 +909,7 @@ export default class Files extends View {
     if (sw.unpin) { this.pin = null; this.refresh(cx); }
     else if (sw.target) this.openTarget(sw.target, cx);
     else if (sw.close) this.show(null);
-    else this.show(sw.path, cx, sw.opts ?? {});
+    else { this.show(sw.path, cx, sw.opts ?? {}); this.noteOpened(sw.path); }
     cx.notify();
   }
 

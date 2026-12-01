@@ -97,9 +97,17 @@ cmp -s "$src/mods/ws-changes/follow.js" "$src/mods/ws-files/follow.js" || {
   exit 1
 }
 
-# Changes and Files share one git status per repo, and its brake.
-cmp -s "$src/mods/ws-changes/gitscan.js" "$src/mods/ws-files/gitscan.js" || {
-  echo "mods/ws-changes/gitscan.js and mods/ws-files/gitscan.js differ: make them the same first" >&2
+# Changes, Files and Open file share one git status per repo, and its brake.
+for mod in ws-files ws-open; do
+  cmp -s "$src/mods/ws-changes/gitscan.js" "$src/mods/$mod/gitscan.js" || {
+    echo "mods/ws-changes/gitscan.js and mods/$mod/gitscan.js differ: make them the same first" >&2
+    exit 1
+  }
+done
+
+# Open file lists, matches and opens files by Files' rules (the matcher lives in filesfacts.js).
+cmp -s "$src/mods/ws-files/filesfacts.js" "$src/mods/ws-open/filesfacts.js" || {
+  echo "mods/ws-files/filesfacts.js and mods/ws-open/filesfacts.js differ: make them the same first" >&2
   exit 1
 }
 
@@ -138,7 +146,7 @@ cmp -s "$src/mods/ws-new-menu/hidefacts.js" "$src/mods/ws-pane/hidefacts.js" || 
 mkdir -p "$dst/layouts"
 cp "$src/layouts/workspaces.json" "$dst/layouts/workspaces.json"
 
-for mod in ws-switcher ws-spaces ws-agents ws-board ws-worktrees ws-history ws-notes ws-presets ws-chrome ws-automations ws-tabs ws-pane ws-new-menu ws-toast ws-status ws-settings ws-changes ws-files ws-notifications ws-vault; do
+for mod in ws-switcher ws-spaces ws-agents ws-board ws-worktrees ws-history ws-notes ws-presets ws-chrome ws-automations ws-tabs ws-pane ws-new-menu ws-toast ws-status ws-settings ws-changes ws-files ws-open ws-notifications ws-vault; do
   rm -rf "$dst/mods/$mod"
   mkdir -p "$dst/mods/$mod"
   (cd "$src/mods/$mod" && find . -type f ! -name jsconfig.json ! -name gpui-kit.d.ts ! -name '.*' ! -name '*.error') |

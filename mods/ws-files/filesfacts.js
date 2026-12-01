@@ -975,3 +975,183 @@ export function mdCut(text, offset) {
     pos = end + 1;
   }
 }
+
+// Open a file (ws-open, Cmd+P) --------------------------------------------------------
+// ws-open has a byte copy of this file. The fuzzy match is here so Files' own filter can use it later.
+
+// Where a letter starts a word: the path's start, or after / - _ . or a space, or a capital after a
+// small letter (camelCase).
+// By character codes: it runs for every letter of every listed file.
+function wordStart(path, i) {
+  if (i === 0) return true;
+  const a = path.charCodeAt(i - 1);
+  if (a === 47 || a === 45 || a === 95 || a === 46 || a === 32) return true; // / - _ . space
+  if (a < 97 || a > 122) return false;
+  const b = path.charCodeAt(i);
+  return b >= 65 && b <= 90;
+}
+
+// A score for letters found at `hits` (indexes into path, ascending): each letter counts, more at a
+// word's start and right after the letter before; a gap costs a little. A letter in the file's name
+// counts more when the name starts there or it follows the letter before: letters strewn along a long
+// name ("worktree-setup-for-main.sh" for "wsfmain") don't beat a folder and a name typed in order.
+function scoreHits(path, hits, nameAt) {
+  let s = 0;
+  for (let k = 0; k < hits.length; k++) {
+    const i = hits[k], next = k > 0 && i === hits[k - 1] + 1;
+    s += 16;
+    if (i >= nameAt && (i === nameAt || next)) s += 12;
+    if (wordStart(path, i)) s += 10;
+    // A jump to the next word ("ws-f…" to "main") is how people type a path, so it costs nothing.
+    if (next) s += 14; else if (k > 0 && !wordStart(path, i)) s -= Math.min(6, i - hits[k - 1] - 1);
+  }
+  if (hits.find((i) => i >= nameAt) === nameAt) s += 12; // the name starts with the first letter found in it
+  return s;
+}
+
+// Every letter of the query in path, in order, any case, spaces left out: { score, hits } or null when
+// it isn't there. low: path in lowercase (a list keeps it, so it's done once).
+export function fuzzyScore(path, query, low = String(path ?? "").toLowerCase()) {
+  return scoreLow(String(path ?? ""), low, normQuery(query));
+}
+const normQuery = (query) => String(query ?? "").toLowerCase().replace(/\s+/g, "");
+
+// The best of two ways of placing q's letters in low: from the end backwards (as many as can go in
+// the name), and fzf's: the first place the whole query fits, tightened backwards from its end.
+function scoreLow(p, low, q) {
+  if (!q) return { score: 0, hits: [] };
+  if (q.length > low.length) return null;
+  const n = q.length;
+  // From the end; also says whether q is there at all.
+  const back = new Array(n);
+  for (let i = low.length - 1, k = n - 1; k >= 0; i--) {
+    if (i < 0) return null;
+    if (low.charCodeAt(i) === q.charCodeAt(k)) back[k--] = i;
+  }
+  const nameAt = p.lastIndexOf("/") + 1;
+  // fzf's: forward to where the query first fits, then backwards from there.
+  let end = -1;
+  for (let i = 0, k = 0; i < low.length; i++) if (low.charCodeAt(i) === q.charCodeAt(k) && ++k === n) { end = i; break; }
+  const fwd = new Array(n);
+  for (let i = end, k = n - 1; k >= 0; i--) if (low.charCodeAt(i) === q.charCodeAt(k)) fwd[k--] = i;
+  const b = scoreHits(p, back, nameAt), f = scoreHits(p, fwd, nameAt);
+  const best = f > b ? { score: f, hits: fwd } : { score: b, hits: back };
+  // A whole name typed (with or without its extension), or a pasted path (or its tail).
+  best.score += wholeBonus(low, q, nameAt);
+  return best;
+}
+
+// scoreLow's score in two passes and no arrays (rankPaths runs it on every listed file; scoreLow, for
+// the matched letters, only on the best few): the same two placements, each scored from its last letter
+// back with the same sums as scoreHits. null when q isn't there.
+function quickScore(p, low, q, nameAt) {
+  const n = q.length, L = low.length;
+  if (n > L) return null;
+  const back = placedFrom(p, low, q, nameAt, L - 1);
+  if (back === null) return null;
+  let end = -1;
+  for (let i = 0, k = 0; i < L; i++) if (low.charCodeAt(i) === q.charCodeAt(k) && ++k === n) { end = i; break; }
+  const fwd = end === L - 1 ? back : placedFrom(p, low, q, nameAt, end);
+  return Math.max(back, fwd) + wholeBonus(low, q, nameAt);
+}
+// The score of q's letters placed greedily from index `from` backwards, or null when they don't fit.
+function placedFrom(p, low, q, nameAt, from) {
+  let s = 0, after = -1, k = q.length - 1, firstInName = -1;
+  for (let i = from; k >= 0; i--) {
+    if (i < 0) return null;
+    if (low.charCodeAt(i) !== q.charCodeAt(k)) continue;
+    s += 16;
+    if (i === nameAt) s += 12;
+    if (wordStart(p, i)) s += 10;
+    if (i >= nameAt) firstInName = i;
+    if (after >= 0) {
+      if (after === i + 1) { s += 14; if (after > nameAt) s += 12; }
+      else if (!wordStart(p, after)) s -= Math.min(6, after - i - 1);
+    }
+    after = i; k--;
+  }
+  if (firstInName === nameAt) s += 12;
+  return s;
+}
+function wholeBonus(low, q, nameAt) {
+  const n = q.length;
+  let b = 0;
+  if (q === low) b += 200;
+  else if (n < low.length && low.charCodeAt(low.length - n - 1) === 47 && q.includes("/") && low.endsWith(q)) b += 120;
+  if (low.length - nameAt === n && low.endsWith(q)) b += 60;
+  else if (low.lastIndexOf(".") === nameAt + n && low.startsWith(q, nameAt)) b += 40;
+  return b;
+}
+
+// The best `limit` of items ({ path, low?, nameAt?, first? }) for query, each with { score, hits }: the score,
+// then one from the first root (first: true, the focused terminal's), then the shorter name, then the
+// shorter path, then by path.
+// total: how many matched; matched: those items, to narrow from when the query only grows.
+// Every item gets the quick score; the best few (a margin over `limit`) are scored in full and sorted.
+export function rankPaths(items, query, limit = 50) {
+  const q = normQuery(query), matched = [], keep = Math.max(limit, 1) * 3;
+  let best = [], floor = -Infinity;
+  for (const it of items ?? []) {
+    const low = it.low ?? it.path.toLowerCase();
+    const s = q ? quickScore(it.path, low, q, it.nameAt ?? it.path.lastIndexOf("/") + 1) : 0;
+    if (s === null) continue;
+    matched.push(it);
+    if (s < floor) continue; // under the worst kept at the last trim: it can't make the cut
+    best.push({ it, s });
+    if (best.length >= keep * 2) { best.sort(byQuick); best.length = keep; floor = best[keep - 1].s; }
+  }
+  const full = best.map(({ it }) => {
+    const m = scoreLow(it.path, it.low ?? it.path.toLowerCase(), q);
+    return { it, score: m.score, hits: m.hits };
+  }).sort(byRank);
+  return { rows: full.slice(0, limit).map((h) => ({ ...h.it, score: h.score, hits: h.hits })), total: matched.length, matched };
+}
+// Ties at the cut go the way byRank would take them.
+function byQuick(a, b) { return b.s - a.s || pathOrder(a.it, b.it); }
+function byRank(a, b) { return b.score - a.score || pathOrder(a.it, b.it); }
+// After the score: the first root's, then the shorter name, then the shorter path, then by path.
+export function pathOrder(a, b) {
+  return Number(Boolean(b.first)) - Number(Boolean(a.first))
+    || nameLen(a) - nameLen(b) || a.path.length - b.path.length || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+const nameLen = (it) => it.path.length - (it.nameAt ?? it.path.lastIndexOf("/") + 1);
+
+// What was typed: the words to match and a line (and column) after a colon: "main.js:264",
+// "mods/x/main.js:264:5". A colon with no number after it is part of the name.
+export function parseOpenQuery(text) {
+  const raw = String(text ?? "").trim();
+  const m = /^(.*?):(\d+)(?::(\d+))?:?$/.exec(raw);
+  if (!m || !m[1]) return { query: raw, line: null, col: null };
+  const line = Number(m[2]) || null;
+  return { query: m[1], line, col: line && m[3] ? Number(m[3]) || null : null };
+}
+
+// Text cut into runs { text, on } where `on` marks the letters at hits (indexes from `from`).
+export function hitRuns(text, hits, from = 0) {
+  const s = String(text ?? ""), set = new Set((hits ?? []).map((i) => i - from)), out = [];
+  for (let i = 0; i < s.length; i++) {
+    const on = set.has(i);
+    if (out.length && out[out.length - 1].on === on) out[out.length - 1].text += s[i];
+    else out.push({ text: s[i], on });
+  }
+  return out;
+}
+
+// The files opened lately (shared "workspaces.files.recent"): [{ path, on, root, at }], newest first, a
+// file once. Files adds one each time it opens a file; RECENT_PER_ROOT kept per folder it showed, RECENT_KEEP in all.
+export const RECENT_PER_ROOT = 20;
+export const RECENT_KEEP = 200;
+export function rememberRecent(list, entry, now) {
+  if (!entry?.path) return Array.isArray(list) ? list : [];
+  const on = entry.on ?? null, root = entry.root ?? null;
+  const rest = (Array.isArray(list) ? list : []).filter((e) => e && typeof e.path === "string" && !(e.path === entry.path && (e.on ?? null) === on));
+  const out = [{ path: entry.path, on, root, at: now }], per = new Map([[JSON.stringify([on, root]), 1]]);
+  for (const e of rest) {
+    const k = JSON.stringify([e.on ?? null, e.root ?? null]), n = per.get(k) ?? 0;
+    if (n >= RECENT_PER_ROOT) continue;
+    per.set(k, n + 1);
+    out.push(e);
+    if (out.length >= RECENT_KEEP) break;
+  }
+  return out;
+}

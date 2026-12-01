@@ -64,13 +64,16 @@
 //                        closePane closes (a view pane's Pop out)
 //   workspaces.follow    tab id -> pane id: the terminal Changes and Files opened as panes in that tab follow
 //                        (ws-changes and ws-files write it)
-//   workspaces.files.open    [{ id, path, isDir, line?, col?, on?, space?, tab?, placement, at }]: a file or folder to
+//   workspaces.files.open    [{ id, path, isDir, line?, col?, on?, space?, tab?, placement, root?, at }]: a file or folder to
 //                        open in Files (ws-files' link.js on a Cmd-click in a terminal, Changes' Open in Files,
-//                        Settings' Herdr guide; a list like workspaces.view, each id done once: openFiles()).
+//                        Settings' Herdr guide, Open file (ws-open, Cmd+O); a list like workspaces.view, each id done
+//                        once: openFiles()). root: the folder to show it in when it isn't under the one Files follows.
 //                        Beside the terminal in its tab (that tab's Files pane if it has one), full size on
 //                        another machine's space, in a dialog when there's no space to open it in
-//   workspaces.files.target  { id, scope: "screen" | "tab" | "pane", space?, tab?, pane?, path, isDir, line, col, on, at }:
+//   workspaces.files.target  { id, scope: "screen" | "tab" | "pane", space?, tab?, pane?, path, isDir, line, col, on, root, at }:
 //                        which Files copy opens it (ws-files takes it, marking it taken); one at a time
+//   workspaces.files.recent  [{ path, on, root, at }], newest first: the files Files opened lately (20 per folder it
+//                        showed, 200 in all; filesfacts.js rememberRecent), which Open file lists while its box is empty
 //   workspaces.files.prefs   { byExt, last }: Files' Open with… memory (~/.herdr/files-prefs.json), so every copy follows a pick
 //   workspaces.beside.panes  pane id -> { ws, screen }: the views this block opened as panes (nothing else tells them
 //                        from a pane split in by hand; beside.js). Closed when the view's add-on is turned off;
@@ -1587,7 +1590,7 @@ export default class Workspaces extends View {
   openFiles(ask, cx) {
     const all = spaces(), covered = Boolean(shared("workspaces.covered"));
     const space = (ask.space ? all.find((s) => s.id === ask.space) : null) ?? (covered ? null : all.find((s) => s.active) ?? null);
-    const at = Date.now(), asked = { id: ask.id, path: ask.path, isDir: Boolean(ask.isDir), line: ask.line ?? null, col: ask.col ?? null, at };
+    const at = Date.now(), asked = { id: ask.id, path: ask.path, isDir: Boolean(ask.isDir), line: ask.line ?? null, col: ask.col ?? null, root: typeof ask.root === "string" ? ask.root : null, at };
     if (!space) {
       if (ask.isDir) { notify({ title: "Files belongs to a space", body: "Start a space with + first.", level: "info" }); return; }
       openOverlay({ mod: "ws-files", kind: "dialog", modal: true, width: 960, height: 680, props: { file: ask.path, line: ask.line ?? null } });
