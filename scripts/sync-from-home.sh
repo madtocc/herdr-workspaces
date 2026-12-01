@@ -117,6 +117,12 @@ for mod in ws-pane ws-agents; do
   }
 done
 
+# Hide agent tabs: the tab bar and the Agents list tell which tabs are left out by the same rules.
+cmp -s "$src/mods/ws-tabs/tabfacts.js" "$src/mods/ws-agents/tabfacts.js" || {
+  echo "mods/ws-tabs/tabfacts.js and mods/ws-agents/tabfacts.js differ: make them the same first" >&2
+  exit 1
+}
+
 # The split picker and a preset started into a split wrap an agent's command the same way.
 cmp -s "$src/mods/ws-pane/splitfacts.js" "$src/mods/ws-switcher/splitfacts.js" || {
   echo "mods/ws-pane/splitfacts.js and mods/ws-switcher/splitfacts.js differ: make them the same first" >&2
