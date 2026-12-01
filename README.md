@@ -64,6 +64,12 @@ its tab's middle swaps them), or a pane onto the tab bar to give it a tab of its
 own. A running terminal keeps running through the move. Pop out, beside Zoom on a
 split pane, does the same for one click.
 
+The tab bar leaves out agents' tabs, since the sidebar's Agents list already has
+a row for each: it keeps shells, servers and agents that haven't reported a status
+yet, and while an agent's tab is shown its row is lit instead of a tab. With the
+sidebar hidden every tab comes back. Settings > Agents > Tab bar turns it off
+(Every tab).
+
 ### Notifications
 
 ![The bell's list open under it](previews/notifications.png)
@@ -354,7 +360,9 @@ ours at the end, after Privacy:
   pull request is followed, no usage is asked); nothing is deleted, so on brings
   it back as it was. Each row says what it adds, and while off what's gone and
   what stays.
-- **Agents**: every switch the package has for agents, in one place: **Starting
+- **Agents**: every switch the package has for agents, in one place: **Tab bar**
+  (Every tab, or Hide agent tabs, the default: the bar leaves out tabs whose agent
+  has a row in the Agents list), **Starting
   agents** (the Herdr guide for every agent, with Edit / Write one, and bringing
   Claude and Antigravity agents back after a restart), **In the + menu** (which
   installed agents the tab bar's + menu lists; the menu's "Choose agents…" opens
@@ -636,7 +644,7 @@ conversation's transcript and the folders Claude keeps for it under
 `~/.claude/`. That menu also types into an agent with `hc send` (Send a message,
 Compact), presses Esc there with `hc keys` (Interrupt) and puts a terminal or
 conversation id on the clipboard (`pbcopy`, `wl-copy` or `xclip`). Settings > Features,
-Settings > Automations, Settings > Files and Settings > Experimental write `~/.herdr/settings.jsonc` (the Files
+Settings > Agents (its Tab bar row), Settings > Automations, Settings > Files and Settings > Experimental write `~/.herdr/settings.jsonc` (the Files
 section asks the system which apps open a text file, with `command -v` and `osascript` (on Linux,
 `xdg-mime` and the `.desktop` files that list its type), about
 a sample file it writes once under `~/.config/herdr-app/data/ws-settings/`); the switcher, the background

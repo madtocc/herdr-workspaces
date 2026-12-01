@@ -57,13 +57,12 @@
   <g transform="translate(19 716) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></g><text x="44" y="728" fill="#a5a8ae" font-size="13">Secrets</text>
   <g transform="translate(19 744) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /> <circle cx="12" cy="12" r="3" /></g><text x="44" y="756" fill="#a5a8ae" font-size="13">Settings</text>
   <g transform="translate(19 772) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /> <path d="M12 5v14" /></g><text x="44" y="784" fill="#a5a8ae" font-size="13">Add machine</text>
-  <!-- tab bar: the workspace's Board pinned as a pill before the space's tab; + and Views at the right end -->
+  <!-- tab bar: the workspace's Board pinned as a pill before the space's shell tab; + and Views at the right end -->
   <g transform="translate(312 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/><path d="M5.5 7h1.5"/><path d="M11.5 7h1.5"/><path d="M11.5 11h1.5"/><path d="M17.5 7h1"/></g>
   <text x="333" y="29" fill="#a5a8ae" font-size="13">Board</text>
   <rect x="390.1" y="16" width="1" height="16" fill="#2f3137"/>
-  <rect x="399.1" y="8" width="166" height="32" rx="8" fill="#26272c"/>
-  <rect x="410.1" y="17" width="14" height="14" rx="4" fill="#d97757"/>
-  <text x="431.1" y="29" fill="#e8e9eb" font-size="13">Fix login redirect</text>
+  <!-- Hide agent tabs: the agent's tab (Fix login redirect) isn't drawn and no tab is lit; its Agents row is -->
+  <text x="429.1" y="29" fill="#a5a8ae" font-size="13">zsh</text>
   <g transform="translate(1112 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /> <path d="M12 5v14" /></g>
   <rect x="1135.5" y="10.5" width="77" height="27" rx="7" fill="#34363c" stroke="#3a3d44"/>
   <g transform="translate(1145 17) scale(0.5833)" fill="none" stroke="#e8e9eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></g>

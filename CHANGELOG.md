@@ -7,6 +7,9 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+### New
+- **The tab bar leaves out agents' tabs.** The sidebar's Agents list already has a row for each agent, so the tab bar no longer repeats them: it keeps shells, servers, agents that haven't reported a status yet and agents whose row is folded away, and a tab with an agent and a shell counts as the agent's. While an agent's tab is shown no tab is lit; its Agents row is (with a shell beside it holding the keyboard too). The tab keys still go through every tab (the wheel over the bar only through the ones it shows), and with the sidebar or the Agents list hidden every tab comes back. **It's on by default, for existing installs too**: to keep every tab, pick Every tab in Settings > Agents > Tab bar (or write `"tabs": "all"` in `~/.herdr/settings.jsonc`). Existing installs: copy `mods/ws-tabs` (`main.js`, the new `tabfacts.js`), `mods/ws-agents` (`main.js`, the new `tabfacts.js`), `mods/ws-settings/extras.js`, and `settingsfacts.js` into each of `ws-settings`, `ws-agents`, `ws-switcher`, `ws-status`, `ws-files`, `ws-automations` and `ws-vault`.
+
 ### Fixed
 - **Hand off shows its Effort chips.** With many presets the row of Effort chips was squeezed to nothing under its label; the dialog is a little taller and its top part scrolls instead.
 - **A Close × on every dialog of ours.** Hand off, Send a message and Wipe from the Agents menu, History's Wipe dialogs, a preset's Start dialog and the switcher's dialogs (Rename, New space, Delete…) had a written "Esc" in the corner; they now have the Close × the board and Presets have. With something typed, the first click asks "Click × again to close and drop what you typed."
