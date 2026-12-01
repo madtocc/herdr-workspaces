@@ -30,10 +30,12 @@
 // And its lighter git check: ref-only reads (rev-parse, symbolic-ref, rev-list) in place of a full
 // `git status`, six places at a time (AT_ONCE, both()), and a place or repo no space shows any more is
 // forgotten and its folder watch cancelled.
+// And for the footer's fold (ws-chrome): its own height in layout px (on_size_change divided by the
+// zoom), shared as "sidebar.spaces.px", so a fold can keep the line under Spaces where it is.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, hc, theme, shared, setShared, watchFolder, window, layout, home } from "herdr";
+import { spaces, machines, panes, run, openOverlay, hc, theme, shared, setShared, watchFolder, window, layout, home, settings } from "herdr";
 import { exec } from "./posix.js";
 import { repoName, spaceAvatar, sameAsName } from "./names.js";
 
@@ -641,6 +643,12 @@ export default class Spaces extends View {
       if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
     }
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
+      // Its own height, for the footer's fold (ws-chrome) to keep the line under Spaces put. In
+      // the layout's px: on_size_change gives window px, so it's divided by the zoom.
+      .on_size_change((size) => {
+        const px = size.height / (Number(settings()?.zoom) || 1);
+        if (Math.abs((shared("sidebar.spaces.px") ?? 0) - px) >= 0.5) setShared("sidebar.spaces.px", px);
+      })
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())
         .when(!collapsed, el => el.child("Spaces"))

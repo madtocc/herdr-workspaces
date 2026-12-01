@@ -3,5 +3,13 @@
   "cloned_from": {
     "name": "workspace-chrome",
     "version": "0.1.14"
-  }
+  },
+  "palette": [
+    {
+      "title": "Fold or unfold the sidebar footer",
+      "command": "ws-chrome.fold",
+      "group": "Workspaces",
+      "words": "footer settings automations presets secrets collapse expand icons"
+    }
+  ]
 }
