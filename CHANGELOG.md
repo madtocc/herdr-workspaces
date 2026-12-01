@@ -7,6 +7,10 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+### Fixed
+- **Hand off shows its Effort chips.** With many presets the row of Effort chips was squeezed to nothing under its label; the dialog is a little taller and its top part scrolls instead.
+- **A Close × on every dialog of ours.** Hand off, Send a message and Wipe from the Agents menu, History's Wipe dialogs, a preset's Start dialog and the switcher's dialogs (Rename, New space, Delete…) had a written "Esc" in the corner; they now have the Close × the board and Presets have. With something typed, the first click asks "Click × again to close and drop what you typed."
+
 ## [0.38.0] - 2026-11-30
 
 ### New

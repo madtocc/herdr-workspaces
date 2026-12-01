@@ -446,11 +446,12 @@ export default class Presets extends View {
       .text_size(12.5).font_medium().cursor_pointer().hover((s) => s.opacity(0.88)).on_click(action).child(text);
     // Esc, and Cmd/Ctrl+W, reach a dialog as Herdr's actions, never as keys: claim them here.
     // A task typed is lost on close: the first says so, the second closes.
-    const onClose = (_e, cx) => {
-      cx.stop_propagation();
-      if (this.taskIn.value().trim() && !this.escAsked) { this.escAsked = true; cx.notify(); return; }
+    // The Close × asks the same way (how: "esc" or "x", for the line that asks).
+    const leave = (cx, how) => {
+      if (this.taskIn.value().trim() && !this.escAsked) { this.escAsked = how; cx.notify(); return; }
       closeOverlay(props().overlay);
     };
+    const onClose = (_e, cx) => { cx.stop_propagation(); leave(cx, "esc"); };
     const shell = v_flex().id("start").track_focus(this.handle).size_full().min_h(0).p(18).gap(10).bg(t.popover).text_size(13).text_color(t.foreground)
       .on_action("overlay.close", onClose)
       .on_action("tab.close", onClose)
@@ -475,7 +476,7 @@ export default class Presets extends View {
         .child(glyph)
         .child(div().text_size(15).font_semibold().child(`Start ${name}`))
         .child(div().flex_1())
-        .child(div().text_size(11).text_color(t.dim).child("Esc")))
+        .child(this.closeX(t, "start-x", (cx) => leave(cx, "x"))))
       .when(Boolean(preset.description), (el) => el.child(div().text_size(12.5).text_color(t.muted).child(preset.description)))
       .child(div().text_size(11.5).text_color(t.dim).font_family("JetBrains Mono").child(preset.command))
       .child(div().text_size(11.5).text_color(t.dim).child(where))
@@ -484,7 +485,7 @@ export default class Presets extends View {
         : "Task: sent after its instructions, in the same first message."))
       .child(div().flex_1().min_h(80).child(Textarea.new(this.taskIn).size_full().p(10).rounded(8).border_1().border_color(t.accent)
         .bg(t.background).text_size(12.5).text_color(t.foreground)))
-      .when(Boolean(this.escAsked), (el) => el.child(div().text_size(11.5).text_color(t.working).child("Press Esc again to close and drop what you typed.")))
+      .when(Boolean(this.escAsked), (el) => el.child(div().text_size(11.5).text_color(t.working).child(this.escAsked === "x" ? "Click × again to close and drop what you typed." : "Press Esc again to close and drop what you typed.")))
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().text_size(11).text_color(t.dim).child(`${modKey()}Enter starts it`))
         .child(button("start-cancel", "Cancel", false, () => closeOverlay(props().overlay)))

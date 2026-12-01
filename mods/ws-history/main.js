@@ -1681,7 +1681,7 @@ export default class History extends View {
       .on_key_down((e, cx) => this.wipeKey(e, cx))
       .child(h_flex().flex_none().items_center()
         .child(div().id("hist-wipe-title").flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).tooltip(f.row.title).child(`Wipe “${f.row.title}”?`))
-        .child(div().text_size(11).text_color(t.dim).child("Esc")))
+        .child(this.closeX(t, "hist-wipe-close")))
       // What it says scrolls when it's more than the dialog holds; the buttons stay.
       .child(v_flex().id("hist-wipe-text").flex_1().min_h(0).overflow_y_scrollbar()
         .child(div().pt(12).text_color(t.muted).child(`Moves this conversation to the ${trashName()} (${what}), so History won't list it and it can't be resumed.${c?.ok && c.close ? openWords(c.close, liveTerms().find((x) => x.address === c.close)?.status ?? null) : ""}`))
@@ -1721,7 +1721,7 @@ export default class History extends View {
       .on_key_down((e, cx) => this.wipeKey(e, cx))
       .child(h_flex().flex_none().items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(`Wipe ${plural(f.rows.length, "conversation")}?`))
-        .child(div().text_size(11).text_color(t.dim).child("Esc")))
+        .child(this.closeX(t, "hist-wipe-many-close")))
       .child(v_flex().id("hist-wipe-many-text").flex_1().min_h(0).overflow_y_scrollbar()
         .child(div().pt(12).text_color(t.muted).child(`Moves them to the ${trashName()}, so History won't list them and they can't be resumed.${f.helpers ? " Helpers they started stay in History, on their own." : ""}`))
         .child(v_flex().pt(10).gap(4).text_size(12)
@@ -1786,6 +1786,15 @@ export default class History extends View {
   }
   // Esc, Cmd/Ctrl+W and Cancel: close the Wipe dialog, but not while it wipes: it mustn't
   // stop half way.
+  // The Wipe dialogs' Close ×, where their header said "Esc": closes as Esc does (wipeClose()).
+  closeX(t, id) {
+    return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+      .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Close")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); this.wipeClose(); })
+      .child(svg("mods/workspace-chrome/x.svg").size(14));
+  }
+
   wipeClose() {
     if (!this.busy) closeOverlay(props().overlay);
   }

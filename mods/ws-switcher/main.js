@@ -1302,10 +1302,11 @@ export default class Workspaces extends View {
     // These dialogs are modal (a click beside them doesn't close them). While one is deleting, creating
     // or saving, nothing closes it: its task ends with it. Esc with something typed asks once first.
     const close = () => { if (!this.busy) closeOverlay(p.overlay); };
-    const escape = (cx) => {
+    // how: "esc" or the Close × ("x"), for the line that asks.
+    const escape = (cx, how = "esc") => {
       if (this.busy) return;
       // Only where the frame draws the ask line: in "This workspace is gone." nothing is left to lose.
-      if (this.typed() && !this.escAsked && (d || p.dialog === "new-space")) { this.escAsked = true; cx.notify(); return; }
+      if (this.typed() && !this.escAsked && (d || p.dialog === "new-space")) { this.escAsked = how; cx.notify(); return; }
       close();
     };
     // danger: a delete's button, in the danger fill (`blocked`), as Files' Move to Trash has it.
@@ -1315,10 +1316,15 @@ export default class Workspaces extends View {
       .when(this.busy, (el) => el.opacity(0.45)).hover((s) => s.opacity(0.88)).on_click(action).child(label);
     const title = (text) => h_flex().items_center()
       .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(text))
-      .child(div().text_size(11).text_color(t.dim).child("Esc"));
+      // The Close ×, where it said "Esc". Its press doesn't reach the frame's reset of a first ask.
+      .child(div().id("ws-dialog-close").size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+        .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Close")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); escape(cx, "x"); })
+        .child(svg("mods/workspace-chrome/x.svg").size(14)));
     // The error line, which also says what a first Esc did (in `working`, as Secrets says it).
     const error = () => this.escAsked
-      ? div().pt(8).text_size(11.5).text_color(t.working).child("Press Esc again to close and drop what you typed.")
+      ? div().pt(8).text_size(11.5).text_color(t.working).child(this.escAsked === "x" ? "Click × again to close and drop what you typed." : "Press Esc again to close and drop what you typed.")
       : div().pt(8).text_size(11.5).text_color(t.blocked).child(this.error ?? "");
     // Esc, and Cmd/Ctrl+W, reach a dialog as Herdr's actions (overlay.close, tab.close, pane.close), never
     // as keys: claimed here, so the first asks when something typed would be lost and a busy dialog stays.

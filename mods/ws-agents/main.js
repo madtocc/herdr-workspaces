@@ -932,7 +932,7 @@ export default class Agents extends View {
       }
       case "handoff":
         done();
-        return openOverlay({ mod: "ws-agents", kind: "dialog", modal: true, width: 580, height: 610, props: { handoff: f } });
+        return openOverlay({ mod: "ws-agents", kind: "dialog", modal: true, width: 580, height: 660, props: { handoff: f } });
       case "accounts": {
         // Its submenu, beside the item (the press's place), else where the menu was opened.
         const rows = accountRows(f, f.accounts);
@@ -1095,14 +1095,25 @@ export default class Agents extends View {
   // Esc on a dialog with something typed or changed (`unsaved`): the first press says
   // so (escLine()), the second closes; typing or clicking anything else resets it.
   // While a wipe runs (`locked`) it does nothing: closing then would leave it half done.
-  escClose(cx, unsaved, locked = false) {
+  // how: "esc" or "x" (the Close ×), for the line that asks.
+  escClose(cx, unsaved, locked = false, how = "esc") {
     if (locked) return;
-    if (unsaved && !this.escAsked) { this.escAsked = true; cx.notify(); return; }
+    if (unsaved && !this.escAsked) { this.escAsked = how; cx.notify(); return; }
     closeOverlay(props().overlay);
   }
 
   escLine(t) {
-    return div().pt(8).text_size(11.5).text_color(t.working).child("Press Esc again to close and drop what you typed.");
+    return div().pt(8).text_size(11.5).text_color(t.working).child(this.escAsked === "x" ? "Click × again to close and drop what you typed." : "Press Esc again to close and drop what you typed.");
+  }
+
+  // The dialogs' Close ×, where their header said "Esc" (as the board's and presets' dialogs).
+  // Its press doesn't reach the root's reset of a first ask, so a second click closes.
+  closeX(t, id, action) {
+    return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+      .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Close")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); })
+      .child(svg("mods/workspace-chrome/x.svg").size(14));
   }
 
   // The dialogs' frame, title, buttons and error line, as the switcher's dialogs look.
@@ -1124,7 +1135,7 @@ export default class Agents extends View {
       })
       .child(h_flex().items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(title))
-        .child(div().text_size(11).text_color(t.dim).child("Esc")));
+        .child(this.closeX(t, `${id}-close`, (cx) => this.escClose(cx, o.unsaved?.(), o.locked?.(), "x"))));
   }
 
   // dead: drawn dimmed and does nothing (Cancel while a wipe runs).
@@ -1303,7 +1314,7 @@ export default class Agents extends View {
     const spaceObj = spaces().find((s) => s.id === (f.space || activeSpace?.id));
     const folder = f.cwd || spaceObj?.folder || null;
     const modKey = window()?.platform === "macos" ? "⌘" : "Ctrl+";
-    const section = (text) => div().pt(10).pb(5).text_size(11.5).text_color(t.dim).child(text);
+    const section = (text) => div().flex_none().pt(10).pb(5).text_size(11.5).text_color(t.dim).child(text);
     const glyph = (a) => (a?.icon ? (a.tint ? svg(a.icon).text_color(t.foreground) : image(a.icon)).size(13).flex_none()
       : svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().text_color(t.muted));
     const iconFor = (c) => glyph(c.kind === "agent"
@@ -1354,11 +1365,11 @@ export default class Agents extends View {
       })
       .child(h_flex().gap(10).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().child(`Hand off ${f.name}`))
-        .child(div().text_size(11).text_color(t.dim).child("Esc")))
+        .child(this.closeX(t, "agent-handoff-close", (cx) => this.escClose(cx, unsaved(), false, "x"))))
       // Everything above Task keeps its height while it fits and scrolls once the Task box
       // would go under 140, so many agents or presets never squeeze it or push the buttons out.
       .child(v_flex().id("ho-top").flex_shrink_1().min_h(0).overflow_y_scrollbar()
-      .child(v_flex().mt(10).p(10).gap(3).rounded(8).bg(t.background).border_1().border_color(t.border).text_size(11.5)
+      .child(v_flex().flex_none().mt(10).p(10).gap(3).rounded(8).bg(t.background).border_1().border_color(t.border).text_size(11.5)
         .child(h_flex().gap(8).items_center()
           .child(div().text_color(t.foreground).truncate().child(`Reference: ${refMeta}`))
           .child(div().flex_1())
@@ -1366,25 +1377,25 @@ export default class Agents extends View {
         .when(Boolean(f.file), (el) => el.child(div().text_color(t.muted).truncate().child(`Transcript: ${tilde(f.file)}`)))
         .when(Boolean(folder), (el) => el.child(div().text_color(t.dim).truncate().child(`Folder: ${tilde(folder)}`))))
       .child(section("Agent"))
-      .when(agentChoices.length > 0, (el) => el.child(h_flex().gap(6).flex_wrap().children(agentChoices.map(chip))))
+      .when(agentChoices.length > 0, (el) => el.child(h_flex().flex_none().gap(6).flex_wrap().children(agentChoices.map(chip))))
       .when(agentChoices.length === 0, (el) => el.child(div().id("handoff-agents-again").text_size(12).text_color(t.dim).cursor_pointer()
         .hover((s) => s.text_color(t.foreground)).tooltip("Click to look again")
         .on_click((_e, cx) => this.hoLookAgain(f, cx)).child(agentsCheckLine(this.hoCheck))))
       .when(presetChoices.length > 0, (el) => el
         .child(section("Presets"))
-        .child(h_flex().gap(6).flex_wrap().children(presetChoices.map(chip))))
+        .child(h_flex().flex_none().gap(6).flex_wrap().children(presetChoices.map(chip))))
       .when(Boolean(knobs), (el) => el
         .child(section("Model"))
-        .when(models.length > SHORT_LIST, (el) => el.child(h_flex().gap(6).items_center()
+        .when(models.length > SHORT_LIST, (el) => el.child(h_flex().flex_none().gap(6).items_center()
           .child(knobChip("ho-model-default", "Default", !this.hoModel, () => { this.hoModel = null; }))
           .child(this.hoModelFind(t, f, models, this.hoModel, providerName))))
-        .when(models.length <= SHORT_LIST, (el) => el.child(h_flex().gap(6).flex_wrap().items_center()
+        .when(models.length <= SHORT_LIST, (el) => el.child(h_flex().flex_none().gap(6).flex_wrap().items_center()
           .child(knobChip("ho-model-default", program === "codex" && this.codexModels[0] ? `Default (${this.codexModels[0]})` : "Default", !this.hoModel, () => { this.hoModel = null; this.hoModelIn.set_value(""); }))
           .children(models.map((m) => knobChip(`ho-model-${m}`, m, this.hoModel === m, () => { this.hoModel = m; this.hoModelIn.set_value(""); })))
           .child(div().w(175).child(Input.new(this.hoModelIn).h(26).px(8).rounded(13).border_1().border_color(this.hoFocusedIn === this.hoModelIn ? t.accent : t.input).bg(t.background).text_size(11.5).text_color(t.foreground)))))
         .when(Boolean(knobs.effort), (el) => el
           .child(section("Effort"))
-          .child(h_flex().gap(6).flex_wrap()
+          .child(h_flex().flex_none().gap(6).flex_wrap()
             .child(knobChip("ho-effort-default", "Default", !this.hoEffort, () => { this.hoEffort = null; }))
             .children((knobs.effort?.levels ?? []).map((l) => knobChip(`ho-effort-${l}`, l, this.hoEffort === l, () => { this.hoEffort = l; })))))))
       .child(section(pick?.kind === "preset"
