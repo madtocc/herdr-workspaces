@@ -10,12 +10,23 @@
 // fitFooter()), so none leaves a hole; with every row shown, the file's height. The file
 // (layouts/<shared "layout">.json) is read at start, when the layout changes and every 30 s.
 // The three screens open as modal dialogs (`modal: true`): a click beside one doesn't close it.
+// The footer folds into one strip of icons (names on hover) and back: open, a "Setup"
+// header like the Spaces and Agents ones sits over the rows with a chevron at its right end
+// that folds it (the header is HEAD px on top of the layout file's height), and folded, a
+// chevron at the strip's end unfolds it. Folded or open is kept in localStorage ("footer.folded"), so it holds across
+// restarts and workspaces. A block's height can't be animated, so the rows fade out, the
+// block is resized (fitFooter(), to FOLDED px), and the strip fades in; unfolding the same
+// way round. In the narrow rail, or with a footer the layout file doesn't size in px, the
+// footer doesn't fold (the rail's rows are already icons). The command palette folds and
+// unfolds it too ("Fold or unfold the sidebar footer", mod.json; `ws-chrome.fold` for keys.json).
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, run, props, window, shared, setShared, updates, layout, openOverlay, appHome, checking } from "herdr";
+import { theme, run, props, window, shared, setShared, updates, layout, openOverlay, appHome, checking, nextCommand } from "herdr";
 import * as fs from "fs/promises";
-import { ROWS, FOOTER, footerRows, footerPx, footerWant } from "./footer.js";
+import { ROWS, FOOTER, footerRows, footerPx, footerWant, keepDivider } from "./footer.js";
+
+const FADE = 120; // ms, the rows fading out before a fold and in after it
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -46,6 +57,14 @@ export default class WorkspaceChrome extends View {
     if (!props()?.footer || checking()) return;
     localStorage.removeItem("footer"); // an earlier version's guess at the footer's height
     this.fileFooter = null; // the footer's px in the layout file (null: leave the block alone)
+    this.folded = localStorage.getItem("footer.folded") === "1";
+    this.alpha = 1; // the rows' opacity: 0 while a fold fades them out
+    // The palette's "Fold or unfold the sidebar footer" (mod.json) sends `ws-chrome.fold`.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        if ((await nextCommand()) === "fold" && !narrow() && this.fileFooter) this.toggleFold(cx);
+      }
+    });
     this.readFooter(cx);
     cx.timer.every(2000, (cx) => {
       if ((shared("layout") ?? null) !== this.footerFor || Date.now() - this.footerAt > 30000) this.readFooter(cx);
@@ -70,13 +89,47 @@ export default class WorkspaceChrome extends View {
   // The footer block at the file's height less the room of `hidden` rows (footer.js). A
   // size set this way is a click (layouts/.state), not a change to the layout file. Until
   // our own resize lands it isn't asked for again.
-  fitFooter(hidden) {
+  fitFooter(hidden, folded, header) {
     const now = find(layout(), FOOTER)?.size?.px;
-    const want = footerWant(this.fileFooter, hidden);
+    const want = footerWant(this.fileFooter, hidden, folded, header);
     if (!now || !want || now === want) return;
     if (this.sizing?.px === want && Date.now() < this.sizing.until) return;
     this.sizing = { px: want, until: Date.now() + 1000 };
     run("layout.resize", { id: FOOTER, px: want });
+  }
+  // Fade the rows out, fold or unfold (the next render resizes the block), fade back in.
+  toggleFold(cx) {
+    if (this.folding) return;
+    this.folding = true;
+    this.alpha = 0;
+    cx.notify();
+    cx.timer.after(FADE, (cx) => {
+      const before = find(layout(), FOOTER)?.size?.px;
+      this.folded = !this.folded;
+      this.holdDivider(before, this.wantNow());
+      localStorage.setItem("footer.folded", this.folded ? "1" : "0");
+      cx.notify();
+      // A beat for the resize to land, so the new rows don't fade in clipped.
+      cx.timer.after(40, (cx) => { this.alpha = 1; this.folding = false; cx.notify(); });
+    });
+  }
+  // The footer's px for what's shown now (what fitFooter() will ask for).
+  wantNow() {
+    const hidden = ROWS.length - footerRows(featureOn).length;
+    return footerWant(this.fileFooter, hidden, this.folded, !this.folded);
+  }
+
+  // Keep the line between Spaces and Agents where it is across a fold (keepDivider(), from
+  // Spaces' height as ws-spaces shares it). The footer is resized in the same tick as Agents'
+  // weight, so no frame shows the lists split the old way at the new height.
+  holdDivider(before, after) {
+    if (!before || !after || before === after) return;
+    const sp = find(layout(), "spaces")?.size?.weight, ag = find(layout(), "agents")?.size?.weight;
+    const weight = keepDivider(shared("sidebar.spaces.px"), before - after, sp, ag);
+    if (!weight) return;
+    this.sizing = { px: after, until: Date.now() + 1000 };
+    run("layout.resize", { id: FOOTER, px: after });
+    run("layout.resize", { id: "agents", weight });
   }
   button(id, label, action) {
     const t = theme();
@@ -87,25 +140,45 @@ export default class WorkspaceChrome extends View {
     const t = theme();
     const collapsed = narrow();
     if (props()?.footer) {
-      const row = (id, icon, label, dim, action) => h_flex().id(id).h(28).px(8).gap(9).items_center().rounded(8)
-        .when(collapsed, el => el.relative().w(32).px(0).justify_center().tooltip(label))
-        .text_color(dim ? t.dim : t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
-        .on_click(action).child(svg(icon.includes("/") ? icon : `mods/ws-chrome/${icon}.svg`).size(14))
-        .when(!collapsed, el => el.child(label));
-      const ready = div().size(6).rounded_full().bg(t.accent);
       const shown = footerRows(featureOn);
-      this.fitFooter(ROWS.length - shown.length);
-      return v_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(8).pt(4).pb(8).text_size(13)
+      const workspace = () => shared("workspaces.active") ?? null;
+      const items = [
+        shown.includes("automations") && { id: "automations", icon: "mods/ws-automations/automations.svg", label: "Automations",
+          action: () => openOverlay({ mod: "ws-automations", kind: "dialog", modal: true, width: 940, height: 680, props: { workspace: workspace() } }) },
+        { id: "presets", icon: "presets", label: "Agent presets",
+          action: () => openOverlay({ mod: "ws-presets", kind: "dialog", modal: true, width: 900, height: 640, props: { workspace: workspace() } }) },
+        shown.includes("vault") && { id: "vault", icon: "vault", label: "Secrets",
+          action: () => openOverlay({ mod: "ws-vault", kind: "dialog", modal: true, width: 940, height: 680, props: { workspace: workspace() } }) },
+        { id: "settings", icon: "settings", label: "Settings", dot: Boolean(updates().app.ready), action: () => run("mod.open", { name: "ws-settings" }) },
+        { id: "machine", icon: "plus", label: "Add machine", dim: true, action: () => run("mod.open", { name: "machine-add" }) },
+      ].filter(Boolean);
+      const canFold = !collapsed && Boolean(this.fileFooter);
+      const folded = canFold && this.folded;
+      this.fitFooter(ROWS.length - shown.length, folded, canFold && !folded);
+      const icon = (path) => svg(path.includes("/") ? path : `mods/ws-chrome/${path}.svg`).size(14);
+      const ready = div().size(6).rounded_full().bg(t.accent);
+      const chevron = (id, path, label) => div().id(id).size(22).flex_none().flex().items_center().justify_center().rounded(6)
+        .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(label)
+        .on_click((_e, cx) => this.toggleFold(cx)).child(svg(`mods/ws-chrome/${path}.svg`).size(12));
+      const row = (it) => h_flex().id(it.id).h(28).px(8).gap(9).items_center().rounded(8)
+        .when(collapsed, el => el.relative().w(32).px(0).justify_center().tooltip(it.label))
+        .text_color(it.dim ? t.dim : t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
+        .on_click(it.action).child(icon(it.icon))
+        .when(!collapsed, el => el.child(it.label))
+        .when(Boolean(it.dot), el => el.child(collapsed ? ready.absolute().top(5).right(6) : ready));
+      const tile = (it) => div().id(it.id).relative().w(30).h(28).flex_none().flex().items_center().justify_center().rounded(7)
+        .text_color(it.dim ? t.dim : t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
+        .tooltip(it.label).on_click(it.action).child(icon(it.icon))
+        .when(Boolean(it.dot), el => el.child(ready.absolute().top(5).right(6)));
+      const body = folded
+        ? h_flex().h(28).gap(2).items_center().children(items.map(tile)).child(div().flex_1()).child(chevron("unfold", "chevron-up", "Show names"))
+        : v_flex()
+          .when(canFold, el => el.child(h_flex().h(26).pl(8).pr(3).items_center().text_size(11.5).font_medium().text_color(t.dim)
+            .child(div().flex_1().child("Setup")).child(chevron("fold", "chevron-down", "Fold to icons"))))
+          .children(items.map(row));
+      return v_flex().relative().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(8).pt(4).pb(8).text_size(13)
         .when(collapsed, el => el.px(0).items_center())
-        .when(shown.includes("automations"), el => el.child(row("automations", "mods/ws-automations/automations.svg", "Automations", false, () => openOverlay({
-          mod: "ws-automations", kind: "dialog", modal: true, width: 940, height: 680, props: { workspace: shared("workspaces.active") ?? null } }))))
-        .child(row("presets", "presets", "Agent presets", false, () => openOverlay({
-          mod: "ws-presets", kind: "dialog", modal: true, width: 900, height: 640, props: { workspace: shared("workspaces.active") ?? null } })))
-        .when(shown.includes("vault"), el => el.child(row("vault", "vault", "Secrets", false, () => openOverlay({
-          mod: "ws-vault", kind: "dialog", modal: true, width: 940, height: 680, props: { workspace: shared("workspaces.active") ?? null } }))))
-        .child(row("settings", "settings", "Settings", false, () => run("mod.open", { name: "ws-settings" }))
-          .when(Boolean(updates().app.ready), el => el.child(collapsed ? ready.absolute().top(5).right(6) : ready)))
-        .child(row("machine", "plus", "Add machine", true, () => run("mod.open", { name: "machine-add" })));
+        .child(body.opacity(this.alpha).transition("opacity", { duration: FADE, easing: "ease-out" }));
     }
     return h_flex().size_full().bg(t.chrome).pl(collapsed ? 6 : 14).pr(10).gap(4).items_center().text_size(13.5)
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(76))

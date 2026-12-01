@@ -19,6 +19,12 @@ export const ROWS = [
 ];
 export const ROW = 28; // a row's height, px (main.js draws them at this)
 export const FOOTER = "sidebar-footer"; // the footer's block id in the layout
+// Folded, the rows are one strip of icons: the strip's row plus the footer's padding
+// (4 above, 8 below) and its top border.
+export const FOLDED = ROW + 13;
+// Open, a "Setup" header (its fold chevron at the right end) sits over the rows. The
+// layout file's px is for the rows alone; the header's height is asked for on top of it.
+export const HEAD = 26;
 
 // The rows shown, by id, for `on(key)`: whether that add-on is on.
 export const footerRows = (on) => ROWS.filter((r) => !r.feature || on(r.feature)).map((r) => r.id);
@@ -42,4 +48,22 @@ export function footerPx(text) {
 }
 
 // The px to ask for with `hidden` rows left out, from the file's px (null: leave it alone).
-export const footerWant = (filePx, hidden) => (filePx ? Math.max(ROW, filePx - ROW * Math.max(0, hidden)) : null);
+// Folded, the strip's height whatever is hidden: a hidden row's icon is left out of it.
+// `header`: the open footer shows the Setup header (not in the rail), HEAD px more.
+export const footerWant = (filePx, hidden, folded = false, header = false) =>
+  (!filePx ? null : folded ? FOLDED : Math.max(ROW, filePx - ROW * Math.max(0, hidden)) + (header ? HEAD : 0));
+
+// Spaces and Agents share the lists' room by weight, so the room a fold frees (or takes)
+// would be split between them and the line between them would move. To keep it put, Spaces
+// keeps its px and Agents takes the whole change. From Spaces' px as drawn (`spacesPx`, which
+// ws-spaces shares), the change (`delta`, + when the footer shrinks) and the two weights:
+// Agents' new weight, Spaces' left as it is (one resize, so no frame between two). Null when
+// it can't be worked out; Agents never goes under `min`.
+export function keepDivider(spacesPx, delta, spaces, agents, min = 90) {
+  if (!(spacesPx > 0) || !(spaces > 0) || !(agents > 0) || !Number.isFinite(delta)) return null;
+  const lists = (spacesPx * (spaces + agents)) / spaces;
+  const after = lists + delta;
+  const keep = Math.min(spacesPx, after - min);
+  if (!(keep > 0)) return null;
+  return Math.round(((spaces * (after - keep)) / keep) * 1e6) / 1e6;
+}
