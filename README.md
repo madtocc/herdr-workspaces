@@ -352,11 +352,11 @@ agent about it, after your guide, while Browser is on in Settings > Features;
 Settings > Browser also lists the running sessions and every workspace's saved
 profile, with Close and Reset.
 
-### Settings: Features, Agents, Accounts, Automations, Files, Secrets, Browser and Experimental
+### Settings: Features, Agents, App icon, Skills, Accounts, Automations, Files, Secrets, Browser and Experimental
 
 ![Settings on its Agents section](previews/settings.png)
 
-The sidebar's Settings opens Herdr's own Settings window with eight sections of
+The sidebar's Settings opens Herdr's own Settings window with ten sections of
 ours at the end, after Privacy:
 
 - **Features**: a switch for each of the package's add-ons (Board, Notes,
@@ -374,6 +374,16 @@ ours at the end, after Privacy:
   Claude and Antigravity agents back after a restart), **In the + menu** (which
   installed agents the tab bar's + menu lists; the menu's "Choose agents…" opens
   this page).
+- **App icon**: how Herdr looks in the sidebar's top row and on the app itself
+  (Finder and the Dock on macOS, launchers on Linux): Herdr's own, one of six
+  colours made on your computer from the installed Herdr's icon (Night, Blue,
+  Orange, Green, Violet, Red), or a picture of yours, fitted into the same rounded
+  tile so it sits with your other apps. A click changes it; **Put back the
+  original** undoes it. The Dock shows it from the next time Herdr starts, and
+  after a Herdr update it's put back when Herdr starts. On Windows only the
+  sidebar changes. No copy of Herdr's logo comes with the package.
+- **Skills**: which agents can use each skill, and sharing one with all of them
+  (see the changelog's 0.38.0).
 - **Accounts**: more than one sign-in for Claude, Codex and Antigravity (a work
   and a personal account, say). Each agent's accounts in one list with their plan,
   how much of the most-used limit is gone and when it resets; Add account signs a
@@ -411,7 +421,7 @@ file whenever Herdr updates it. The macOS menu's Settings… still opens Herdr's
 plain window; to have Cmd+, open this one (the installer asks once, or binds it
 with `--settings-key`), set `"cmd-,"` in the `global`
 section of your `~/.config/herdr-app/keys.json` to `"mod.open:ws-settings"`
-(or to `ws-switcher.settings/features`, `ws-switcher.settings/agents`, `ws-switcher.settings/accounts`,
+(or to `ws-switcher.settings/features`, `ws-switcher.settings/agents`, `ws-switcher.settings/appicon`, `ws-switcher.settings/accounts`,
 `ws-switcher.settings/automations`, `ws-switcher.settings/files`, `ws-switcher.settings/vault`, `ws-switcher.settings/browser` or `ws-switcher.settings/experimental` to open it on a section; `ws-switcher.settings/extras` opens Agents). Herdr then
 leaves that file to you: new default shortcuts in its updates are added by hand.
 
@@ -452,6 +462,7 @@ What Linux and Windows use in macOS's place:
 | Move to trash | `trash` | `gio trash`, else `~/.herdr/trash` | the Recycle Bin |
 | Clicking a path in a terminal | Cmd-click | Ctrl-click | Ctrl-click |
 | Agents' headless browser | Lightpanda | Lightpanda | Lightpanda inside WSL2 (no Windows build) |
+| App icon outside the app | a custom icon on `Herdr.app` (Finder, the Dock) | the `Icon=` line of `herdr-app.desktop` (launchers); colours need ImageMagick | none: the sidebar only |
 
 ## Install
 
@@ -507,8 +518,9 @@ says how), or by hand:
    Settings > Features > Desktop notifications) is the switch for the desktop notifications (on macOS, `brew install terminal-notifier`
    makes a click on one go to Herdr). `herdr-ws-secret` is how agents use your
    secrets, `herdr-ws-account` keeps each agent's accounts (Settings > Accounts),
-   `herdr-ws-skills` shares skills between agents (Settings > Skills) and
-   `herdr-ws-browser` is their headless browser (all four need Node 20 or newer;
+   `herdr-ws-skills` shares skills between agents (Settings > Skills),
+   `herdr-ws-icon` changes Herdr's icon (Settings > App icon) and
+   `herdr-ws-browser` is their headless browser (all but `herdr-ws-icon` need Node 20 or newer;
    the browser also `herdr-ws-browser engine install` once):
    ```sh
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-agent ~/.local/bin/
@@ -518,6 +530,7 @@ says how), or by hand:
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-secret ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-account ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-skills ~/.local/bin/
+   ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-icon ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-browser ~/.local/bin/
    ```
    ```json
@@ -824,6 +837,14 @@ Antigravity's sign-in or to read its start banner; the code you paste goes only 
 that terminal. Answering agy's trust question for an account's folder adds that
 folder to agy's trusted folders. Remove moves an account's folder to
 `~/.herdr/trash/`. These CLIs reach their own providers with that account's login.
+App icon (Settings > App icon, `herdr-ws-icon`) reads the installed Herdr's own icon
+(`Herdr.icns` in the app, or `herdr-app.svg` on Linux) to make its colours, keeps
+your pick in `~/.herdr/app-icon/` and its pictures under `~/.config/herdr-app/data/`
+(`ws-chrome/app-icon-*.png`, `ws-settings/app-icon-tiles/`). On macOS it gives the
+`Herdr.app` it runs from a custom icon (Finder's `Icon\r` file and Finder info, as
+Get Info's paste does; `codesign --verify` still passes, only `--deep --strict`
+objects), and puts it back after an update; on Linux it rewrites the `Icon=` line of
+`~/.local/share/applications/herdr-app.desktop`. Put back the original undoes both.
 Skills (Settings > Skills, `herdr-ws-skills`) reads the agents' skill folders
 (`~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`, `~/.pi/agent/skills`,
 `~/.gemini/config/skills`, `~/.grok/skills`, `~/.config/opencode/skills`), their

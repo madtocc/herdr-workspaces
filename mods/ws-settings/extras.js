@@ -60,12 +60,14 @@ import { DESK_TITLE, DESK_ABOUT, parseDeskStatus, deskLine } from "./deskfacts.j
 import { resumeLine, COPY } from "./resumefacts.js";
 import { accountsInit, accountsShown, accountsPage } from "./accounts.js";
 import { skillsInit, skillsShown, skillsPage } from "./skills.js";
+import { appIconInit, appIconShown, appIconPage } from "./appicon.js";
 import { USAGE_AGE } from "./accountfacts.js";
 
 // Our sections in the window's list, after Herdr's.
 export const PACKAGE_SECTIONS = [
   { id: "features", title: "Features", icon: "mods/ws-settings/features.svg" },
   { id: "agents", title: "Agents", icon: "mods/ws-settings/extras.svg" },
+  { id: "appicon", title: "App icon", icon: "mods/ws-settings/appicon.svg" },
   { id: "skills", title: "Skills", icon: "mods/ws-settings/skills.svg" },
   { id: "accounts", title: "Accounts", icon: "mods/ws-settings/accounts.svg" },
   { id: "automations", title: "Automations", icon: "mods/ws-settings/automations.svg" },
@@ -170,7 +172,10 @@ export function packageInit(view, cx) {
   }
   accountsInit(view, cx);
   skillsInit(view, cx);
+  appIconInit(view);
   if (checking()) return;
+  // App icon (appicon.js): what's picked and the tiles' pictures, read each time it's shown.
+  if (view.section === "appicon") appIconShown(view, cx);
   // Skills (skills.js): its list read each time it's shown (in the background; it's quick).
   if (view.section === "skills") skillsShown(view, cx);
   // Accounts (accounts.js): read when shown, and its usage again every USAGE_AGE while it stays shown.
@@ -200,6 +205,7 @@ export function packageInit(view, cx) {
     if (view.section === "features") cx.spawn(async (cx) => { if (await readDesk(view.wsx)) cx.notify(); });
     if (view.section === "accounts") accountsShown(view, cx);
     if (view.section === "skills") skillsShown(view, cx);
+    if (view.section === "appicon") appIconShown(view, cx);
     if (view.section === "browser") cx.spawn(async (cx) => { if (await readBrowser(view.wsx, false, true)) cx.notify(); });
   });
   cx.spawn(async (cx) => {
@@ -1276,9 +1282,9 @@ function browserPage(t, x, view) {
     .children(profileRows);
 }
 
-// The page: the window's body shows it for our section ids ("features", "agents", "skills", "accounts", "automations", "files", "vault", "browser" and "experimental").
+// The page: the window's body shows it for our section ids ("features", "agents", "appicon", "skills", "accounts", "automations", "files", "vault", "browser" and "experimental").
 export function packagePage(view) {
   const t = theme();
   const x = view.wsx ?? (view.wsx = { text: null, settings: parseSettings(null), resume: null, guide: null, known: [], hidden: [], busy: false, gen: 0, hiding: 0, loading: null, apps: null, appsLoading: false, quietFrom: null, quietTo: null, broker: newBroker(), browser: newBrowser() });
-  return view.section === "features" ? featuresPage(t, x) : view.section === "automations" ? automationsPage(t, x, view) : view.section === "files" ? filesPage(t, x, view) : view.section === "vault" ? vaultPage(t, x, view) : view.section === "browser" ? browserPage(t, x, view) : view.section === "experimental" ? experimentalPage(t, x) : view.section === "accounts" ? accountsPage(t, view) : view.section === "skills" ? skillsPage(t, view) : agentsPage(t, x);
+  return view.section === "features" ? featuresPage(t, x) : view.section === "automations" ? automationsPage(t, x, view) : view.section === "files" ? filesPage(t, x, view) : view.section === "vault" ? vaultPage(t, x, view) : view.section === "browser" ? browserPage(t, x, view) : view.section === "experimental" ? experimentalPage(t, x) : view.section === "accounts" ? accountsPage(t, view) : view.section === "skills" ? skillsPage(t, view) : view.section === "appicon" ? appIconPage(t, view) : agentsPage(t, x);
 }

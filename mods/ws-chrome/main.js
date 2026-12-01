@@ -2,8 +2,8 @@
 // "Automations", "Agent presets" and "Vault" rows above Settings. They open the ws-automations,
 // ws-presets and ws-vault screens for the shown workspace. (History was a row here; it opens from
 // the tab bar's Views menu now, ws-tabs.) Settings opens our copy of Herdr's Settings window (ws-settings,
-// with the package's own sections) instead of app.settings. The brand row still
-// uses Herdr's own workspace-chrome.
+// with the package's own sections) instead of app.settings. The brand row is this mod too
+// (below).
 // Automations and Vault are each left out while its add-on is off in Settings > Features
 // (shared "workspaces.settings"), and the footer's block (`sidebar-footer`) is then asked
 // to be the height the layout file gives it less 28 px a hidden row (footer.js,
@@ -19,10 +19,16 @@
 // way round. In the narrow rail, or with a footer the layout file doesn't size in px, the
 // footer doesn't fold (the rail's rows are already icons). The command palette folds and
 // unfolds it too ("Fold or unfold the sidebar footer", mod.json; `ws-chrome.fold` for keys.json).
+// Without the footer prop it draws the brand row (the layout's `brand` block since Settings > App
+// icon; Herdr's own workspace-chrome drew it before): as Herdr's, but its logo is the one picked in Settings >
+// App icon. ws-switcher's herdr-ws-icon makes it under the app home (data/ws-chrome/app-icon-<n>.png)
+// and records it in ~/.herdr/app-icon/state; a change made in Settings sets shared
+// "workspaces.appicon" { sidebar, pick, at }, drawn at once. The state file is read at start and
+// every 10 s (a change whose window closed before it answered); nothing picked: Herdr's own logo.
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, run, props, window, shared, setShared, updates, layout, openOverlay, appHome, checking, nextCommand } from "herdr";
+import { theme, run, props, window, shared, setShared, updates, layout, openOverlay, appHome, home, checking, nextCommand } from "herdr";
 import * as fs from "fs/promises";
 import { ROWS, FOOTER, footerRows, footerPx, footerWant, keepDivider } from "./footer.js";
 
@@ -49,12 +55,23 @@ function toggleSidebar() {
   run("layout.resize", { id: "sidebar", px: narrow() ? (shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
 }
 
+// The brand row's logo: Herdr's own, or the picture Settings > App icon made (only a path of the
+// shape herdr-ws-icon writes, under the app home's data folder).
+const HERDR_LOGO = "frame/welcome/herdr.png";
+const PICKED_LOGO = /^data\/ws-chrome\/app-icon-\d+\.(png|jpe?g)$/;
+const pickedLogo = (p) => (typeof p === "string" && PICKED_LOGO.test(p) ? p : null);
+async function readPickedLogo() {
+  const text = await fs.readFile(`${home()}/.herdr/app-icon/state`, "utf8").catch(() => "");
+  return pickedLogo(String(text).match(/^sidebar=(.*)$/m)?.[1]?.trim());
+}
+
 // Whether an add-on is on in Settings > Features (nothing known yet counts as on).
 const featureOn = (key) => shared("workspaces.settings")?.features?.[key] !== false;
 
 export default class WorkspaceChrome extends View {
   init(_props, cx) {
-    if (!props()?.footer || checking()) return;
+    if (checking()) return;
+    if (!props()?.footer) return this.initBrand(cx);
     localStorage.removeItem("footer"); // an earlier version's guess at the footer's height
     this.fileFooter = null; // the footer's px in the layout file (null: leave the block alone)
     this.folded = localStorage.getItem("footer.folded") === "1";
@@ -69,6 +86,25 @@ export default class WorkspaceChrome extends View {
     cx.timer.every(2000, (cx) => {
       if ((shared("layout") ?? null) !== this.footerFor || Date.now() - this.footerAt > 30000) this.readFooter(cx);
     });
+  }
+
+  // The brand row: the picked logo from the state file now and every 10 s (shared
+  // "workspaces.appicon", set by Settings, wins when it is newer than the last read).
+  initBrand(cx) {
+    this.logo = null; // the state file's logo (null: Herdr's own)
+    this.logoAt = 0; // when it was read
+    const read = (cx) => cx.spawn(async (cx) => {
+      const logo = await readPickedLogo();
+      this.logoAt = Date.now();
+      if (logo !== this.logo) { this.logo = logo; cx.notify(); }
+    });
+    read(cx);
+    cx.timer.every(10000, read);
+  }
+  brandLogo() {
+    const a = shared("workspaces.appicon");
+    if (a && typeof a.at === "number" && a.at > (this.logoAt ?? 0)) return pickedLogo(a.sidebar) ?? HERDR_LOGO;
+    return this.logo ?? HERDR_LOGO;
   }
 
   // The footer's px as the shown layout's file has it (Herdr's layout() has the size
@@ -182,7 +218,7 @@ export default class WorkspaceChrome extends View {
     }
     return h_flex().size_full().bg(t.chrome).pl(collapsed ? 6 : 14).pr(10).gap(4).items_center().text_size(13.5)
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(76))
-      .when(!collapsed, el => el.child(h_flex().flex_1().gap(8).items_center().child(image("frame/welcome/herdr.png").size(20).rounded(5)).child(div().font_semibold().text_color(t.foreground).child("Herdr"))))
+      .when(!collapsed, el => el.child(h_flex().flex_1().gap(8).items_center().child(image(this.brandLogo()).size(20).rounded(5)).child(div().font_semibold().text_color(t.foreground).child("Herdr"))))
       .when(!collapsed, el => el.child(this.button("search", svg("mods/ws-chrome/search.svg").size(15), () => run("mod.open", { name: "picker" }))))
       // On the macOS rail the traffic lights fill the row; the agents list's » unfolds it.
       .when(!(collapsed && window()?.platform === "macos"), el => el.child(this.button("sidebar-toggle", svg("mods/ws-chrome/sidebar.svg").size(15), toggleSidebar)));
