@@ -1,0 +1,416 @@
+#!/bin/sh
+# Herdr's icon: in the sidebar (ws-chrome's logo) and on the app itself (Finder and the Dock on
+# macOS, launchers on Linux). Settings > App icon runs it; the switcher runs `reapply` when it
+# starts, since a Herdr update replaces Herdr.app (and with it the custom icon).
+#
+#   herdr-ws-icon status               what's picked and what this machine can change (JSON)
+#   herdr-ws-icon tiles                the pictures for Settings' tiles, made here (JSON)
+#   herdr-ws-icon set <colour>         night, blue, orange, green, violet or red
+#   herdr-ws-icon set --file <image>   your own picture, fitted into Herdr's rounded tile
+#   herdr-ws-icon reset                Herdr's own icon again
+#   herdr-ws-icon reapply              put the pick back where it's gone (after an update)
+#
+# Options: --app <Herdr.app or Herdr's folder> (default: the Herdr that started this command; run
+# from a terminal on macOS, nothing outside the sidebar is changed without it; on Linux the
+# launcher entry is the user's own and is changed either way), --app-home <dir> (default
+# $HERDR_APP_HOME, else ~/.config/herdr-app).
+# On Linux, GNOME keeps a running Herdr's old icon until Herdr starts again, so the old pictures
+# are kept until then (`reapply`, run when the switcher starts, removes them).
+#
+# The colours are made from the installed Herdr's own icon on this machine (Core Image on macOS,
+# ImageMagick on Linux); no copy of Herdr's logo ships with the package.
+# Every command prints one JSON object. Exit codes: 0 done, 1 failed (the JSON's "problem" says
+# why), 2 wrong use, 3 the file isn't a picture.
+set -eu
+
+COLOURS="night blue orange green violet red"
+# A colour's two tones: what the icon's dark parts become, then its light parts.
+tones() {
+  case $1 in
+    night) echo "e9e6de 15171c" ;;
+    blue) echo "2f5fc4 f3f0e8" ;;
+    orange) echo "c45a26 f3f0e8" ;;
+    green) echo "237a47 f3f0e8" ;;
+    violet) echo "6a4bc4 f3f0e8" ;;
+    red) echo "b8373a f3f0e8" ;;
+    *) return 1 ;;
+  esac
+}
+label_of() {
+  case $1 in herdr) echo Herdr ;; night) echo Night ;; blue) echo Blue ;; orange) echo Orange ;; green) echo Green ;; violet) echo Violet ;; red) echo Red ;; esac
+}
+
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+cmd=${1:-}; [ -n "$cmd" ] || usage; shift
+app=""; file=""; colour=""
+app_home=${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}
+while [ $# -gt 0 ]; do
+  case $1 in
+    --app) app=${2:?--app needs a path}; shift 2 ;;
+    --app-home) app_home=${2:?--app-home needs a path}; shift 2 ;;
+    --file) file=${2:?--file needs a path}; shift 2 ;;
+    -h|--help) usage ;;
+    -*) usage ;;
+    *) colour=$1; shift ;;
+  esac
+done
+
+state_dir="$HOME/.herdr/app-icon"
+state="$state_dir/state"
+side_dir="$app_home/data/ws-chrome"
+tile_dir="$app_home/data/ws-settings/app-icon-tiles"
+CR=$(printf '\r')
+
+case $(uname -s) in
+  Darwin) platform=macos ;;
+  Linux) platform=linux ;;
+  MINGW*|MSYS*|CYGWIN*) platform=windows ;;
+  *) platform=other ;;
+esac
+
+im=""
+if command -v magick >/dev/null 2>&1; then im=magick; elif command -v convert >/dev/null 2>&1; then im=convert; fi
+
+# JSON string: quotes and backslashes escaped, control characters dropped.
+js() { printf '"%s"' "$(printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
+# One value of the state file (key=value lines).
+get() { [ -f "$state" ] && sed -n "s/^$1=//p" "$state" | head -n 1 || true; }
+stamp() { echo "$(date +%s)$$"; } # seconds and this run's pid: a new name for every pick
+
+fail() { printf '{"ok":false,"problem":%s}\n' "$(js "$1")"; exit "${2:-1}"; }
+
+# --- Which Herdr: the one that started this command (its exec runs us directly), or --app. ---
+find_app() {
+  if [ -z "$app" ]; then
+    case $platform in
+      macos) p=$(ps -o comm= -p "$PPID" 2>/dev/null || true)
+        case $p in */Contents/MacOS/*) app=${p%/Contents/MacOS/*} ;; esac ;;
+      linux) p=$(readlink "/proc/$PPID/exe" 2>/dev/null || true)
+        case $p in */herdr-app) app=$(dirname "$p") ;; esac ;;
+    esac
+  fi
+  app=${app%/}
+  # Only a real Herdr: a bundle whose Info.plist names dev.herdr.app, or a folder with herdr-app.
+  case $platform in
+    macos) [ -n "$app" ] && [ -f "$app/Contents/Info.plist" ] && grep -q 'dev\.herdr\.app' "$app/Contents/Info.plist" 2>/dev/null || app="" ;;
+    linux) [ -n "$app" ] && [ -x "$app/herdr-app" ] || app="" ;;
+    *) app="" ;;
+  esac
+}
+desktop_file() { echo "${XDG_DATA_HOME:-$HOME/.local/share}/applications/herdr-app.desktop"; }
+
+# Where the outside icon goes, and whether it can be changed: ok, readonly, none or unsupported.
+outside() {
+  case $platform in
+    macos) if [ -z "$app" ]; then echo none; elif [ -w "$app" ]; then echo ok; else echo readonly; fi ;;
+    linux) d=$(desktop_file); if [ ! -f "$d" ]; then echo none; elif [ -w "$d" ]; then echo ok; else echo readonly; fi ;;
+    *) echo unsupported ;;
+  esac
+}
+where() {
+  case $platform in macos) printf '%s' "$app" ;; linux) [ -f "$(desktop_file)" ] && desktop_file || true ;; esac
+}
+# Whether colours can be made here.
+can_tint() {
+  case $platform in
+    macos) [ -n "$(icns)" ] && echo true || echo false ;;
+    linux) [ -n "$im" ] && [ -n "$(linux_src)" ] && echo true || echo false ;;
+    *) echo false ;;
+  esac
+}
+icns() {
+  [ -n "$app" ] || return 0
+  n=$(plutil -extract CFBundleIconFile raw -o - "$app/Contents/Info.plist" 2>/dev/null || true)
+  [ -n "$n" ] || n=Herdr
+  case $n in *.icns) ;; *) n="$n.icns" ;; esac
+  [ -f "$app/Contents/Resources/$n" ] && echo "$app/Contents/Resources/$n" || true
+}
+linux_src() {
+  # The SVG beside Herdr's program, else the one Herdr's installer put in the icon theme.
+  [ -n "$app" ] && [ -f "$app/herdr-app.svg" ] && { echo "$app/herdr-app.svg"; return 0; }
+  f="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/herdr-app.svg"
+  [ -f "$f" ] && echo "$f" || true
+}
+
+# --- Pictures ---
+# The installed icon as a PNG of $2 px (macOS: the bundle's .icns; Linux: its SVG).
+source_png() {
+  case $platform in
+    macos) sips -s format png -Z "$2" "$(icns)" --out "$1" >/dev/null 2>&1 ;;
+    linux) $im -background none -density 384 "$(linux_src)" -resize "${2}x$2" "$1" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
+}
+# tint <source png> then <out> <dark> <light>, as many times as wanted.
+tint() {
+  src=$1; shift
+  case $platform in
+    macos) osascript -l JavaScript - "$src" "$@" >/dev/null <<'EOF'
+ObjC.import("AppKit"); ObjC.import("CoreImage");
+function col(h) { var n = parseInt(h, 16); return $.CIColor.colorWithRedGreenBlue(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255); }
+function run(a) {
+  var src = $.CIImage.imageWithContentsOfURL($.NSURL.fileURLWithPath(a[0]));
+  if (src.isNil()) throw new Error("no source");
+  // The icon's two tones stretched to black and white and clamped there: CIFalseColor blends
+  // between its two colours by brightness, and goes past them outside 0..1.
+  var c = $.CIFilter.filterWithName("CIColorControls");
+  c.setValueForKey(src, "inputImage"); c.setValueForKey($(1.8), "inputContrast"); c.setValueForKey($(0.12), "inputBrightness"); c.setValueForKey($(0), "inputSaturation");
+  var k = $.CIFilter.filterWithName("CIColorClamp");
+  k.setValueForKey(c.valueForKey("outputImage"), "inputImage");
+  for (var i = 1; i + 2 < a.length; i += 3) {
+    var f = $.CIFilter.filterWithName("CIFalseColor");
+    f.setValueForKey(k.valueForKey("outputImage"), "inputImage");
+    f.setValueForKey(col(a[i + 1]), "inputColor0"); f.setValueForKey(col(a[i + 2]), "inputColor1");
+    var rep = $.NSBitmapImageRep.alloc.initWithCIImage(f.valueForKey("outputImage"));
+    if (!rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({})).writeToFileAtomically(a[i], true)) throw new Error("can't write " + a[i]);
+  }
+  return "ok";
+}
+EOF
+    ;;
+    linux) while [ $# -ge 3 ]; do
+        $im "$src" -channel RGB -colorspace gray -level 20%,80% +level-colors "#$2,#$3" +channel "$1" 2>/dev/null || return 1
+        shift 3
+      done ;;
+    *) return 1 ;;
+  esac
+}
+# fit <image> <out png>: a picture fitted into Herdr's rounded tile (824 of 1024 px, as macOS's
+# own app icons), so it sits with the other apps; one with see-through corners is already shaped
+# like an icon and is only scaled. Exit 3: not a picture.
+fit() {
+  case $platform in
+    macos) r=$(osascript -l JavaScript - "$1" "$2" 2>/dev/null <<'EOF'
+ObjC.import("AppKit");
+// The box (left, top, right, bottom, in pixels of an n px copy, top down) of what is not see-through.
+function bounds(img, n) {
+  var rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(null, n, n, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0);
+  var ctx = $.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep);
+  $.NSGraphicsContext.saveGraphicsState; $.NSGraphicsContext.setCurrentContext(ctx);
+  img.drawInRectFromRectOperationFraction($.NSMakeRect(0, 0, n, n), $.NSZeroRect, $.NSCompositingOperationSourceOver, 1);
+  $.NSGraphicsContext.restoreGraphicsState;
+  var x0 = n, y0 = n, x1 = -1, y1 = -1;
+  for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) {
+    if (rep.colorAtXY(x, y).alphaComponent > 0.1) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  }
+  return x1 < 0 ? [0, 0, n, n] : [x0, y0, x1 + 1, y1 + 1];
+}
+function run(a) {
+  var img = $.NSImage.alloc.initWithContentsOfFile(a[0]);
+  if (img.isNil() || !img.isValid) return "not-image";
+  var probe = $.NSBitmapImageRep.imageRepWithData(img.TIFFRepresentation);
+  if (probe.isNil()) return "not-image";
+  var w = probe.pixelsWide, h = probe.pixelsHigh;
+  if (w < 1 || h < 1) return "not-image";
+  var clear = function (x, y) { var c = probe.colorAtXY(x, y); return !c.isNil() && c.alphaComponent < 0.1; };
+  var shaped = probe.hasAlpha && clear(0, 0) && clear(w - 1, 0) && clear(0, h - 1) && clear(w - 1, h - 1);
+  var out = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(null, 1024, 1024, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0);
+  // JXA calls no setter on assignment: the context is set with its method.
+  var ctx = $.NSGraphicsContext.graphicsContextWithBitmapImageRep(out);
+  $.NSGraphicsContext.saveGraphicsState;
+  $.NSGraphicsContext.setCurrentContext(ctx);
+  ctx.setImageInterpolation($.NSImageInterpolationHigh);
+  var r, from = $.NSZeroRect;
+  if (shaped) {
+    // Already shaped like an icon: its see-through margins (found on a 64 px copy) are cut off
+    // and the rest fitted into the same 824 px square, so it is as big as the other apps.
+    var N = 64, box = bounds(img, N), W = img.size.width, H = img.size.height;
+    from = $.NSMakeRect(box[0] / N * W, (1 - box[3] / N) * H, (box[2] - box[0]) / N * W, (box[3] - box[1]) / N * H);
+    var cw = from.size.width, ch = from.size.height, s = Math.min(824 / cw, 824 / ch);
+    r = $.NSMakeRect(100 + (824 - cw * s) / 2, 100 + (824 - ch * s) / 2, cw * s, ch * s);
+  } else {
+    $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius($.NSMakeRect(100, 100, 824, 824), 185, 185).addClip;
+    var s = Math.max(824 / w, 824 / h);
+    r = $.NSMakeRect(100 + (824 - w * s) / 2, 100 + (824 - h * s) / 2, w * s, h * s);
+  }
+  img.drawInRectFromRectOperationFraction(r, from, $.NSCompositingOperationSourceOver, 1);
+  $.NSGraphicsContext.restoreGraphicsState;
+  return out.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({})).writeToFileAtomically(a[1], true) ? "ok" : "fail";
+}
+EOF
+) || r=fail
+      case $r in ok) return 0 ;; not-image) return 3 ;; *) return 1 ;; esac ;;
+    linux)
+      if [ -z "$im" ]; then
+        # Without ImageMagick a PNG is used as it is; anything else can't be read here.
+        case $(head -c 8 "$1" | od -An -tx1 | tr -d ' \n') in
+          89504e470d0a1a0a) cp "$1" "$2"; return 0 ;;
+          ffd8ff*|47494638*|52494646*) return 1 ;; # JPEG, GIF, WebP: pictures, but they need ImageMagick
+          *) return 3 ;;
+        esac
+      fi
+      # Shaped like an icon when all four corners are see-through, as on macOS. -alpha set first:
+      # on a picture with no alpha channel ImageMagick 7 reads .a as the pixel's brightness.
+      a=$($im "$1[0]" -alpha set -format '%[fx:max(max(p{0,0}.a,p{w-1,0}.a),max(p{0,h-1}.a,p{w-1,h-1}.a)) < 0.1]' info: 2>/dev/null) || return 3
+      case $a in 1) $im "$1[0]" -background none -trim +repage -resize 824x824 -gravity center -extent 1024x1024 "$2" 2>/dev/null || return 1 ;;
+        *) $im "$1[0]" -resize '824x824^' -gravity center -extent 824x824 \( -size 824x824 xc:none -fill white -draw 'roundrectangle 0,0 823,823 185,185' \) -alpha set -compose DstIn -composite -background none -compose over -gravity center -extent 1024x1024 "$2" 2>/dev/null || return 1 ;;
+      esac ;;
+    *) cp "$1" "$2" ;;
+  esac
+}
+# small <png> <out> <px>: a smaller copy (the sidebar's logo, a tile).
+small() {
+  case $platform in
+    macos) sips -Z "$3" "$1" --out "$2" >/dev/null 2>&1 ;;
+    *) if [ -n "$im" ]; then $im "$1" -resize "${3}x$3" "$2" 2>/dev/null; else cp "$1" "$2"; fi ;;
+  esac
+}
+
+# --- The outside icon ---
+mac_icon() { # <image or empty for Herdr's own> on $app
+  osascript -l JavaScript - "$1" "$app" 2>/dev/null <<'EOF'
+ObjC.import("AppKit");
+function run(a) {
+  var img = a[0] ? $.NSImage.alloc.initWithContentsOfFile(a[0]) : $();
+  if (a[0] && img.isNil()) return "false";
+  return String($.NSWorkspace.sharedWorkspace.setIconForFileOptions(img, a[1], 0));
+}
+EOF
+}
+mac_applied() { [ -e "$app/Icon$CR" ]; }
+desktop_icon() { sed -n 's/^Icon=//p' "$(desktop_file)" | head -n 1; }
+desktop_set() { # <Icon= value>
+  d=$(desktop_file); tmp="$d.herdr-ws-icon"
+  sed "s|^Icon=.*|Icon=$1|" "$d" >"$tmp" && mv "$tmp" "$d" || return 1
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(dirname "$d")" >/dev/null 2>&1 || true
+  command -v dbus-send >/dev/null 2>&1 && dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 >/dev/null 2>&1 || true
+}
+# Puts $1 (a 1024 px PNG) on the app. Prints nothing; 1 when it couldn't.
+apply_outside() {
+  [ "$(outside)" = ok ] || return 1
+  case $platform in
+    macos) [ "$(mac_icon "$1")" = true ] ;;
+    linux)
+      # What the launcher had before, to put back on reset (Herdr's installer writes herdr-app).
+      was=$(get desktop_was); [ -n "$was" ] || was=$(desktop_icon)
+      case $was in "$state_dir"/*) was=herdr-app ;; esac
+      desktop_was=$was
+      desktop_set "$1" ;;
+  esac
+}
+applied() {
+  case $platform in
+    macos) [ -n "$app" ] && mac_applied && echo true || echo false ;;
+    linux) i=$(get icon); [ -f "$(desktop_file)" ] && [ -n "$i" ] && [ "$(desktop_icon)" = "$state_dir/$i" ] && echo true || echo false ;;
+    *) echo false ;;
+  esac
+}
+
+# --- State ---
+write_state() { # pick label icon sidebar
+  mkdir -p "$state_dir"
+  printf 'pick=%s\nlabel=%s\nicon=%s\nsidebar=%s\ndesktop_was=%s\nat=%s\n' "$1" "$2" "$3" "$4" "${desktop_was:-}" "$(stamp)" >"$state.new" && mv "$state.new" "$state"
+}
+# Leaves only $2 among the files named $3 in folder $1.
+tidy() {
+  [ -d "$1" ] || return 0
+  find "$1" -maxdepth 1 -type f -name "$3" ! -name "$2" -exec rm -f {} + 2>/dev/null || true
+}
+
+print_status() { # [problem]
+  pick=$(get pick); [ -n "$pick" ] || pick=herdr
+  side=$(get sidebar)
+  [ -n "$side" ] && [ ! -f "$app_home/$side" ] && side=""
+  printf '{"ok":%s,"platform":"%s","pick":%s,"label":%s,"sidebar":%s,"outside":"%s","where":%s,"applied":%s,"tints":%s' \
+    "$([ -n "${1:-}" ] && echo false || echo true)" "$platform" "$(js "$pick")" "$(js "$(get label)")" \
+    "$([ -n "$side" ] && js "$side" || echo null)" "$(outside)" "$(js "$(where)")" "$(applied)" "$(can_tint)"
+  [ -n "${1:-}" ] && printf ',"problem":%s' "$(js "$1")"
+  printf '}\n'
+}
+
+# Makes the pick's icon (icon-<stamp>.png, 1024 px) and the sidebar's copy, puts it on the app,
+# and records it. $1 pick, $2 label, $3 the 1024 px PNG made for it.
+finish() {
+  s=$(stamp)
+  mkdir -p "$state_dir" "$side_dir"
+  mv "$3" "$state_dir/icon-$s.png"
+  small "$state_dir/icon-$s.png" "$side_dir/app-icon-$s.png" 128 || fail "Couldn't make the sidebar's picture."
+  problem=""
+  desktop_was=$(get desktop_was)
+  case $(outside) in
+    ok) apply_outside "$state_dir/icon-$s.png" || problem="outside" ;;
+  esac
+  write_state "$1" "$2" "icon-$s.png" "data/ws-chrome/app-icon-$s.png"
+  [ "$platform" = linux ] || tidy "$state_dir" "icon-$s.png" 'icon-*.png'
+  tidy "$side_dir" "app-icon-$s.png" 'app-icon-*.png'
+  if [ -n "$problem" ]; then print_status "Couldn't change $(where)." ; exit 1; fi
+  print_status
+}
+
+find_app
+case $cmd in
+  status) print_status ;;
+  tiles)
+    [ "$(can_tint)" = true ] || { printf '{"ok":true,"tiles":null}\n'; exit 0; }
+    # One folder per version of the installed icon (its file's time), made once.
+    src=$( [ "$platform" = macos ] && icns || linux_src )
+    v=$(date -r "$src" +%s 2>/dev/null || stat -c %Y "$src" 2>/dev/null || echo 0)
+    dir="$tile_dir/$v"
+    if [ ! -f "$dir/red.png" ]; then
+      mkdir -p "$dir"
+      source_png "$dir/herdr.png" 256 || fail "Couldn't read Herdr's own icon."
+      set --
+      for c in $COLOURS; do t=$(tones "$c"); set -- "$@" "$dir/$c.png" ${t% *} ${t#* }; done
+      tint "$dir/herdr.png" "$@" || fail "Couldn't make the colours."
+      find "$tile_dir" -mindepth 1 -maxdepth 1 -type d ! -name "$v" -exec rm -rf {} + 2>/dev/null || true
+    fi
+    rel=data/ws-settings/app-icon-tiles/$v
+    printf '{"ok":true,"tiles":{"herdr":"%s/herdr.png"' "$rel"
+    for c in $COLOURS; do printf ',"%s":"%s/%s.png"' "$c" "$rel" "$c"; done
+    printf '}}\n' ;;
+  set)
+    work=$(mktemp -d "${TMPDIR:-/tmp}/herdr-ws-icon.XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    if [ -n "$file" ]; then
+      [ -f "$file" ] || fail "There's no file at $file." 3
+      rc=0; fit "$file" "$work/icon.png" || rc=$?
+      [ "$rc" = 3 ] && fail "$(basename "$file") isn't a picture that can be read here." 3
+      [ "$rc" = 0 ] || fail "Couldn't fit $(basename "$file") into the tile."
+      finish own "$(basename "$file" | cut -c 1-80)" "$work/icon.png"
+    else
+      t=$(tones "$colour") || usage
+      [ "$(can_tint)" = true ] || fail "Colours can't be made here."
+      source_png "$work/src.png" 1024 || fail "Couldn't read Herdr's own icon."
+      tint "$work/src.png" "$work/icon.png" ${t% *} ${t#* } || fail "Couldn't make the colour."
+      finish "$colour" "$(label_of "$colour")" "$work/icon.png"
+    fi ;;
+  reset)
+    problem=""
+    case $platform in
+      macos) if [ -n "$app" ] && mac_applied; then
+          if [ "$(outside)" = ok ]; then [ "$(mac_icon "")" = true ] || problem="Couldn't change $app back: macOS refused."
+          else problem="$app can't be changed by you, so it keeps the custom icon."; fi
+        fi ;;
+      linux) i=$(get icon); was=$(get desktop_was); [ -n "$was" ] || was=herdr-app
+        if [ -f "$(desktop_file)" ] && [ -n "$i" ] && [ "$(desktop_icon)" = "$state_dir/$i" ]; then
+          desktop_set "$was" || problem="Couldn't change $(desktop_file) back."
+        fi ;;
+    esac
+    if [ -z "$problem" ]; then
+      [ -f "$state" ] && rm -f "$state"
+      [ "$platform" = linux ] || tidy "$state_dir" none 'icon-*.png'
+      tidy "$side_dir" none 'app-icon-*.png'
+      print_status
+    else print_status "$problem"; exit 1; fi ;;
+  reapply)
+    pick=$(get pick); i=$(get icon)
+    # Herdr has just started: the pictures an earlier pick left for GNOME can go.
+    [ "$platform" = linux ] && tidy "$state_dir" "${i:-none}" 'icon-*.png'
+    if [ -z "$pick" ] || [ -z "$i" ] || [ ! -f "$state_dir/$i" ]; then print_status; exit 0; fi
+    # The sidebar's copy (the app home may have been reset), then the app's icon.
+    side=$(get sidebar)
+    if [ -z "$side" ] || [ ! -f "$app_home/$side" ]; then
+      s=$(stamp); mkdir -p "$side_dir"
+      small "$state_dir/$i" "$side_dir/app-icon-$s.png" 128 && side="data/ws-chrome/app-icon-$s.png"
+      desktop_was=$(get desktop_was)
+      write_state "$pick" "$(get label)" "$i" "$side"
+    fi
+    if [ "$(outside)" = ok ] && [ "$(applied)" = false ]; then
+      desktop_was=$(get desktop_was)
+      apply_outside "$state_dir/$i" || { print_status "Couldn't put the icon back on $(where)."; exit 1; }
+      write_state "$pick" "$(get label)" "$i" "$side"
+    fi
+    print_status ;;
+  *) usage ;;
+esac

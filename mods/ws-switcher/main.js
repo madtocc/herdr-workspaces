@@ -142,6 +142,9 @@
 //   workspaces.settings.section  { id, at } or null: the section our Settings window (ws-settings) opens on,
 //                        for a moment after "ws-switcher.settings/<section>" asks (mod.open passes no props); the
 //                        window clears it as it opens
+//   workspaces.appicon     { sidebar, pick, at }: Settings > App icon just changed the icon (herdr-ws-icon);
+//                        the sidebar's logo (ws-chrome) draws `sidebar` (data/ws-chrome/app-icon-<n>.png,
+//                        null: Herdr's own) at once, before its next read of ~/.herdr/app-icon/state
 // This block writes ws-settings' main.js: Herdr's Settings window with Features, Agents and Experimental
 // sections (settingsbuild.js), rebuilt when Herdr's own file changes (settingsCopy()).
 //
@@ -580,6 +583,9 @@ export default class Workspaces extends View {
     // Herdr rewrites its Settings window at every start: our copy follows (and every few minutes).
     this.settingsCopy(cx);
     cx.timer.every(180000, (cx) => this.settingsCopy(cx));
+    // Settings > App icon: a Herdr update replaces Herdr.app, and with it the custom icon, then
+    // restarts; mods start fresh, so the pick is put back once, a few seconds in.
+    if (!checking()) cx.timer.after(5000, (cx) => this.appIconAgain(cx));
     cx.spawn(async (cx) => {
       for (;;) {
         let paths;
@@ -737,6 +743,19 @@ export default class Workspaces extends View {
         await this.gh?.load();
       }
       cx.notify();
+    });
+  }
+
+  // herdr-ws-icon reapply: the icon picked in Settings > App icon back on the Herdr.app this
+  // Herdr runs from (Herdr's exec starts it directly, so it finds the app by its parent) and
+  // the sidebar's copy back under the app home. Nothing picked, or still on: it changes nothing.
+  // The sidebar's logo (ws-chrome) reads the state file itself.
+  appIconAgain(cx) {
+    cx.spawn(async () => {
+      const bin = `${appHome()}/mods/ws-switcher/bin/herdr-ws-icon`, args = ["reapply", "--app-home", appHome()];
+      const r = await (window()?.platform === "windows" ? exec(bin, args, { timeout: 60000 }) : exec("env", [`HOME=${home()}`, bin, ...args], { timeout: 60000 }))
+        .catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+      if (r.code !== 0) console.log(`ws-switcher: herdr-ws-icon reapply: ${String(r.stdout || r.stderr).trim().slice(0, 300)}`);
     });
   }
 

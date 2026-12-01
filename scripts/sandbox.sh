@@ -17,6 +17,8 @@
 # be told apart from one that's working. gh isn't signed in either: test GitHub
 # against a throwaway workspace in the real setup.
 # HERDR_WS_SANDBOX picks another folder than /tmp/herdr-ws-sandbox.
+# HERDR_WS_SANDBOX_APP runs another Herdr.app (macOS), such as a copy made to
+# try the app icon setting on: it changes the bundle Herdr runs from.
 set -eu
 
 root=${HERDR_WS_SANDBOX:-/tmp/herdr-ws-sandbox}
@@ -71,7 +73,7 @@ case ${1:-} in
   up)
     sync; demo
     if running; then echo "sandbox: its window is open already"; exit 0; fi
-    real=$(readlink "$bin" 2>/dev/null || echo "$bin"); app=${real%/Contents/MacOS/*}
+    real=$(readlink "$bin" 2>/dev/null || echo "$bin"); app=${HERDR_WS_SANDBOX_APP:-${real%/Contents/MacOS/*}}
     if [ "$(uname)" = Darwin ] && [ -d "$app" ] && [ "$app" != "$real" ]; then
       # -g: it doesn't come to the front. -n: beside the Herdr that's already open.
       open -g -n -a "$app" --env "HOME=$HOME" --env "HC_SESSION=$HC_SESSION" --env "HERDR_APP_HOME=$HERDR_APP_HOME" --env HERDR_APP_NO_SOUND=1 --env "PATH=$PATH"
