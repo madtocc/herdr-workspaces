@@ -1,0 +1,14 @@
+{
+  "place": "none",
+  "title": "Open file",
+  "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 640, "height": 0.8 },
+  "palette": [
+    {
+      "title": "Open file…",
+      "command": "mod.open",
+      "args": { "name": "ws-open" },
+      "group": "Workspaces",
+      "words": "file find quick open go to file fuzzy"
+    }
+  ]
+}

@@ -53,6 +53,13 @@ images (Source | Preview | Split), searches the folder, and opens a file in the
 app you pick (Open in … ▾, remembered per extension). Cmd-click a path in a
 terminal or an agent's output and it opens in Files beside that terminal.
 
+Open file (Cmd+O once you bind it, or "Open file…" in the command palette) finds
+a file by a few of its letters in every repo of the space, like Zed's and VS
+Code's: `wsfmain` finds `mods/ws-files/main.js`, `routes.ts:120` opens at line
+120, and with the box empty it lists the files you opened lately. Enter opens it
+in Files, full size, with the tree open down to it. Go to… keeps Cmd+P; the
+RECIPE's Open file section has the line for `keys.json`.
+
 ### Tabs and panes
 
 A pane's Split right and Split down open a small picker under the button: a
@@ -492,7 +499,7 @@ that copy.
 Or ask your agent to add this layout (Herdr's own guide, `~/.config/herdr-app/AGENTS.md`,
 says how), or by hand:
 
-1. Copy `layouts/workspaces.json` to `~/.config/herdr-app/layouts/` and the twenty
+1. Copy `layouts/workspaces.json` to `~/.config/herdr-app/layouts/` and the twenty-one
    folders in `mods/` to `~/.config/herdr-app/mods/` (rename them if a name is taken).
 2. For agent instructions from the + menu, put the launcher on your `PATH` and
    point Herdr's `~/.config/herdr-app/programs.json` at it. `herdr-ws-run` starts automations from other
@@ -699,7 +706,12 @@ duplicates files and folders with `mkdir`, `mv` and `cp` (never over an existing
 folder's files with `find`, copies paths to the clipboard and opens a terminal tab there. It and its Cmd-click handler
 read their defaults from `~/.herdr/settings.jsonc`. A Cmd-click
 on a path in a terminal is checked with `sh` (on that terminal's machine) before
-Files takes it. The Worktrees tab reads git in the workspace's repos and
+Files takes it. Open file (`ws-open`) runs `sh` with `git rev-parse` in each of the
+space's terminal folders (on the space's machine), lists the names there as Files'
+filter does (`git ls-files`, else `find`), reads `git status` through Files' shared
+run, and reads the list of files Files opened lately, which Files keeps in Herdr's
+shared state (`workspaces.files.recent`, `~/.config/herdr-app/shared.json`: up to
+200 paths). The Worktrees tab reads git in the workspace's repos and
 their worktrees (`worktree list`, `for-each-ref`, `status`) and each repo's pull
 requests with `gh pr list`, when it opens, on Refresh, and every 5 minutes while
 it's shown full size in a window you can see. Removing a worktree there (after a confirmation)
@@ -880,7 +892,7 @@ repo on GitHub for releases (Watch → Custom → Releases).
 - **You used the installer:** run the same line again (see Install). It
   replaces what changed and adds what's new.
 - **You copied the files as they are:** copy `layouts/workspaces.json` and the
-  twenty folders in `mods/` again, and do what the new versions' notes say
+  twenty-one folders in `mods/` again, and do what the new versions' notes say
   (a new script to link, say). Your workspaces, tasks, presets and automations
   live elsewhere and aren't touched.
 - **You or your agent changed them:** tell your agent "apply what's in this
