@@ -13,7 +13,7 @@ touching a mod or the layout.
 
 ## Each change
 
-1. Edit the live files. Run `herdr-app check ~/.config/herdr-app/mods/<mod>` for each changed mod; `herdr-app status` must show no errors. Try it in the sandbox (below).
+1. Edit the live files. Run `herdr-app check ~/.config/herdr-app/mods/<mod>` for each changed mod; `herdr-app status` must show no errors. Try it in the sandbox (below), and check it looks like the screens beside it (Looks the same everywhere).
 2. Update `RECIPE.md` in the same change: always How it behaves, Watch out and Done when; What you see when the look changes; Built from when the pieces change. Update the README's "What it touches" when a mod reads, writes or runs something new, or reaches the network.
 3. Add a line under `## [Unreleased]` in `CHANGELOG.md` for anything a person would notice, in Herdr's format: `### New` or `### Fixed`, then `- **Headline.** detail`. Say what an existing install must do by hand (copy a new mod folder, link a new script). A new mod also changes the README's count of folders to copy.
 4. Redraw the picture when the look it shows changes (below).
@@ -33,6 +33,22 @@ touching a mod or the layout.
 - **Demo names**: workspaces Acme (blue `#5b8def`), Globex (orange `#e3814f`), Initech (green `#3fae6a`); spaces and folders `api`, `web`, `docs`, `infra`, `design-system`; paths under `~/work/acme/`. Reuse them in any new picture so they agree.
 - **Each screen has its own drawing** beside its mod, rendered into `previews/` by the same script: `mods/ws-board/preview.svg` (the task board, `previews/board.png`), `mods/ws-board/preview-github.svg` (its GitHub view, `previews/github.png`), `mods/ws-worktrees/preview.svg` (`previews/worktrees.png`), `mods/ws-history/preview.svg` (`previews/history.png`), `mods/ws-notes/preview.svg` (`previews/notes.png`), `mods/ws-automations/preview.svg` (`previews/automations.png`), `mods/ws-agents/preview.svg` (the Agents list's right-click menu, `previews/agent-menu.png`) `mods/ws-settings/preview.svg` (the Settings window on Agents, `previews/settings.png`) `mods/ws-tabs/preview.svg` (the Views menu open, with Changes beside an agent, `previews/views.png`), `mods/ws-notifications/preview.svg` (the bell's list open, `previews/notifications.png`) and `mods/ws-vault/preview.svg` (Secrets open on a Protected secret, `previews/vault.png`). They share the first drawing's sidebar, tab bar (+ and Views at its right end), colors and demo data (cards ACM-1 to ACM-8, GitHub items #200 to #211, pull requests #12, #27 and #31), so a card shown in one agrees with the others. Redraw one when its screen's look changes, and check it against RECIPE's What you see.
 - **A new screen** worth showing gets a drawing beside its mod, a line in the lists in `render-preview.sh` and `release.sh`, and a section with its picture in the README's "What you get".
+
+## Looks the same everywhere
+
+Someone moving between the board, Presets, History and the Agents menu should meet one way of doing each thing. A control changed in one screen and not the others is how the Agents menu's dialogs kept a written "Esc" hint after every other dialog had a Close ×.
+
+- **Copy before you draw.** Before drawing a control (a dialog's header, a Close ×, a chip, a button, a section label, an ask line, a toast), find where the package already draws one and copy its look, behaviour and words. Draw a new kind only when none fits, and say why in the recipe.
+- **Change a pattern everywhere or nowhere.** When a change alters how a shared control looks or behaves, find every place that draws it (`grep -rn` over `mods/`) and change them all in the same change, or name the ones left out, and why, in its CHANGELOG line. Herdr's own shipped mods (`prompt`, `confirm`, `help`, `picker`) are left as Herdr draws them.
+- **The patterns as they are now:**
+  - **A dialog's header**: the title (15px semibold), then the Close × at its right (`closeX()`: 26px, 6px corners, `x.svg` at 14px in `muted`, a `hover` fill, tooltip "Close"). Never a written "Esc": Esc works anyway.
+  - **Asking before dropping what was typed**: "Press Esc again to close and drop what you typed." or "Click × again to close and drop what you typed.", in `working` (Shared across mods > Keys).
+  - **Section labels** inside a dialog: 11.5px `dim`, `pt(10).pb(5)`.
+  - **Choices in a row are chips**: 26px tall, 13px corners, 12px text; when on, an `accent` border on `selected`, else an `input` border on `background`. A "Default" chip comes first where leaving it unset is a choice.
+  - **A dialog's footer**: its key hint on the left (11px `dim`), then Cancel, then the main button (`solid`) at the right; a button that deletes is filled `blocked`.
+  - **Rows inside a scroll area get `flex_none()`.** Otherwise the last ones shrink to nothing instead of the area scrolling (Hand off's Effort chips did).
+- **Look at it beside its neighbour.** In the sandbox, take a shot of the new or changed screen and of one that already has the same control (`sandbox.sh app shot`), and compare them before calling it done.
+- **A quick check**: `grep -rn 'child("Esc")' mods/ws-*` finds nothing.
 
 ## Shared across mods
 
