@@ -234,9 +234,9 @@ export function withGroup(text, group) {
 }
 
 // The words for a menu row's number and dot: "2 spaces · an agent needs you". status: the most
-// urgent of its spaces ("blocked", "done", or null), as the dot shows it.
+// urgent of its spaces ("blocked", "done", "working", or null), as the dot or ring shows it.
 export const spacesCount = (n) => (n === 0 ? "no spaces" : n === 1 ? "1 space" : `${n} spaces`);
-const STATUS_WORDS = { blocked: "an agent needs you", done: "an agent is done" };
+const STATUS_WORDS = { blocked: "an agent needs you", done: "an agent is done", working: "an agent is working" };
 export function workspaceTip(where, n, status) {
   return [where, spacesCount(n), STATUS_WORDS[status], "drag to reorder, right-click for more"].filter(Boolean).join(" · ");
 }
