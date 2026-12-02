@@ -1338,9 +1338,15 @@ function specFiles(w, repos) {
     // A spec in main's checkout that git doesn't track yet isn't merged: it was written there, not pulled.
     const slugsHere = listDir(base);
     const tracked = slugsHere.length ? new Set((gitOk(top, ["ls-files", "--", F.REPO_SPECS], 4000) ?? "").split("\n").filter(Boolean)) : new Set();
+    // The tracked ones with an uncommitted change: git vouches only for a committed text (an accepted
+    // spec's origin, specOriginOf). null: git couldn't say, so none is vouched for.
+    const st = slugsHere.length ? gitOk(top, ["status", "--porcelain", "--", F.REPO_SPECS], 4000) : "";
+    const changed = st == null ? null : F.porcelainPaths(st);
     for (const slug of slugsHere) {
-      const known = tracked.has(`${F.REPO_SPECS}/${slug}/${F.SPEC_FILE}`);
-      const e = add(base, slug, { home: repo.name, repo: repo.name, checkout: "main", checkoutPath: top, branch: null, worktree: null, merged: known, ...(known ? {} : { untracked: true }) });
+      const rel = `${F.REPO_SPECS}/${slug}/${F.SPEC_FILE}`;
+      const known = tracked.has(rel);
+      const clean = known && changed !== null && !changed.has(rel);
+      const e = add(base, slug, { home: repo.name, repo: repo.name, checkout: "main", checkoutPath: top, branch: null, worktree: null, merged: known, ...(known ? {} : { untracked: true }), ...(clean ? { committed: true } : {}) });
       if (e) mains.set(slug, e);
     }
     let dflt;
@@ -1482,7 +1488,7 @@ function collectSpecs(w, opts = {}) {
       wasAcceptedAt: p.status === "proposed" ? st.was_accepted_at ?? null : null,
       ...(p.error ? { error: p.error } : {}),
     };
-    sp.origin = F.specOriginOf({ status: sp.status, accepted_by: sp.accepted_by, proposed_by: sp.proposed_by }, st);
+    sp.origin = F.specOriginOf({ status: sp.status, accepted_by: sp.accepted_by, proposed_by: sp.proposed_by }, st, { committed: e.checkout === "main" && e.committed === true });
     if (e.alsoIn) sp.alsoIn = e.alsoIn;
     sp.seen = Boolean(state[e.id]);
     sp.group = F.specGroupOf(sp);

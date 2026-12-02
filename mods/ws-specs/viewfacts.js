@@ -864,7 +864,10 @@ export function specActions(s, show, ctx = {}) {
     const body = merged ? "Pull main to give it to every agent." : open ? "Agents get it once the pull request merges."
       : tree ? `Agents on main and on other branches don't see it until a pull request brings it in, with the decisions it proposes.`
       : "Its worktree is gone, so a pull request can't be opened from here; Worktrees can make it again.";
-    strips.push({ key: "pr", tone: "accent", title, body, buttons: !merged && !open && tree ? [B("open-pr", "Open a pull request…", { solid: true })] : [] });
+    // A spec written by hand into main's checkout and never committed has no branch or worktree to make
+    // again: it says what to do instead, with no button.
+    if (s.untracked) strips.push({ key: "pr", tone: "accent", title: "In main's checkout, not committed", body: "Commit it on a spec/ branch to open its pull request. Until then only this checkout has it.", buttons: [] });
+    else strips.push({ key: "pr", tone: "accent", title, body, buttons: !merged && !open && tree ? [B("open-pr", "Open a pull request…", { solid: true })] : [] });
     head.push(openFile);
     if (noCard(s)) head.push(B("cards", `Create ${plural(noCard(s), "slice card")}`));
   } else if (g === "building" || g === "done") {

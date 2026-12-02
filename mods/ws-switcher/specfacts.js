@@ -1561,9 +1561,30 @@ export const changedAfterAccept = (status, entry, text) =>
 // Who accepted a spec. For specs Herdr's own record decides, never the file: accepted with Herdr's
 // accept recorded in .specs.json (accepted_ts, cleared by a later propose) is "herdr"; accepted any
 // other way, accepted_by filled in or not, is "outside". Not accepted: as for decisions.
-export function specOriginOf(sp, entry) {
-  if (sp.status === "accepted") return entry?.accepted_ts ? "herdr" : "outside";
+// An accepted spec is Herdr's when this machine recorded the Accept (.specs.json's accepted_ts). Without
+// that record, git vouches where it can: a text committed in main's checkout with no uncommitted change
+// (accepted on another machine, or before .specs.json was lost, then merged) takes the file's word, as a
+// decision does (originOf). An uncommitted copy, a worktree's copy and a spec in the workspace's folder
+// need Herdr's own record: without it they are accepted outside Herdr.
+// where: { committed } (the copy is main's, tracked and unchanged).
+export function specOriginOf(sp, entry, where = {}) {
+  if (sp.status === "accepted") {
+    if (entry?.accepted_ts) return "herdr";
+    if (where?.committed === true) return originOf(sp, entry?.origin === "outside" ? {} : entry);
+    return "outside";
+  }
   return originOf(sp, entry);
+}
+// The paths `git status --porcelain` names (a rename's both sides, quotes taken off). The status letters
+// are read by pattern: an output trimmed by the caller has lost the first line's leading space.
+export function porcelainPaths(text) {
+  const out = new Set();
+  const unq = (p) => (/^".*"$/.test(p) ? p.slice(1, -1).replace(/\\(["\\])/g, "$1") : p);
+  for (const line of String(text ?? "").split("\n")) {
+    const m = /^[ MADRCUT?!]{1,2} (.+)$/.exec(line);
+    if (m) for (const p of m[1].split(" -> ")) out.add(unq(p.trim()));
+  }
+  return out;
 }
 
 // The .specs.json entry after this look (null: no change): its status, and origin "outside" for a
