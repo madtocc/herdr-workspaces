@@ -74,6 +74,10 @@
 //   every tab. An agent a folded group or parent leaves without a row (shared
 //   "workspaces.agents.undrawn", ws-agents') keeps its tab. With the sidebar or the Agents list hidden,
 //   every tab is drawn.
+// - an Antigravity tab nobody named shows its conversation's title (Antigravity sets no terminal title,
+//   so the tab read "Antigravity"): ws-agents publishes the titles (shared "workspaces.agents.titles",
+//   { address: title }) and tabLabel() takes its lead agent's (tabfacts.js withConversation(): a name the
+//   person gave the tab wins, then a live title that says something); the tab's tooltip has it whole.
 // With an older layout (its own bar over the screens, props.screens, and the Back row, props.back),
 // that copy draws the same bar over a screen, and the Back row nothing.
 
@@ -81,7 +85,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, terminals, agents, focused, exec, run, openOverlay, closeOverlay, theme, window, shared, setShared, props, layout, settings, keys, checking, nextCommand, notify } from "herdr";
 import { DRAG, MOVE, BOUNDS, GAP, toBox, toPoint, farEnough, workBody, paneRects, paneAt, dropZone, zoneBox, stripSlot, itemAt, movePill, verdict, drainMoves, splitOf, swapsAfter, machineOf, lastOfSpace, paneName, ghostAt, ghostWidth } from "./dragfacts.js";
-import { tabsMode, agentsListShown, hiddenTabs } from "./tabfacts.js";
+import { tabsMode, agentsListShown, hiddenTabs, isAgyAgent, isGenericAgyTitle, withConversation } from "./tabfacts.js";
 import { askBlocker, VIEWS, ALL, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, pillKeys, pillTip, buttonWidth, bellWidth, tight, narrowWindow } from "./views.js";
 
 // Whether an add-on is on in Settings > Features (nothing known yet counts as on).
@@ -109,16 +113,21 @@ function toggledShut(key, o, since) {
 const cleanTitle = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 
 // Herdr 0.1.18's `label()`: a tab Herdr named (unnamed, or after its program) follows its agent's
-// live title, as the agents list does; a name the person gave stays.
-function tabLabel(tab, lead) {
+// live title, as the agents list does; a name the person gave stays. An Antigravity agent's
+// conversation title (`convs`, ws-agents' shared "workspaces.agents.titles") stands in for the live
+// title it doesn't set.
+function tabLabel(tab, lead, convs = shared("workspaces.agents.titles")) {
   const prog = lead?.program?.name;
   const base = tab.named ? tab.name : prog ?? "Terminal";
   if (!lead?.program?.agent) return base;
+  // Only while it's Antigravity that runs there (another agent may have followed it in the terminal).
+  const conv = isAgyAgent(lead) && typeof convs?.[lead.terminal] === "string" ? convs[lead.terminal] : null;
   const live = cleanTitle(lead.title);
   // cleanTitle() would strip a path's leading ~ or /: test the title with only its status glyph gone.
   const path = /^[~/]|^[A-Za-z]:\\/.test((lead.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-  const telling = live && live !== lead.terminal && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program.key;
-  return (tab.name === prog || !tab.named) && telling ? live : base;
+  const telling = live && live !== lead.terminal && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program.key
+    && !(conv && isGenericAgyTitle(live));
+  return withConversation((tab.name === prog || !tab.named) && telling ? live : base, { named: tab.named, name: tab.name, prog, telling, conv });
 }
 
 // The tabs the bar draws in a space: with Hide agent tabs (Settings > Agents, "tabs") and the Agents
@@ -492,7 +501,8 @@ export default class Tabs extends View {
     const tab = (space?.tabs ?? []).find((c) => c.active) ?? null;
     const world = { panes: ps, spaces: all, ledger: shared(LEDGER_KEY) ?? {} };
     const ws = shared("workspaces.active") ?? null;
-    const labels = (space?.tabs ?? []).map((c) => ({ id: c.id, label: tabLabel(c, leadOf(c)) }));
+    const agyTitles = shared("workspaces.agents.titles");
+    const labels = (space?.tabs ?? []).map((c) => ({ id: c.id, label: tabLabel(c, leadOf(c), agyTitles) }));
     const pills = Object.fromEntries(Object.keys(VIEWS).map((k) => [k, VIEWS[k].name]));
     const bar = GEO.bar;
     // A box is drawn only while it's inside the bar's scrolling strip (scrolled out of view: not).
@@ -843,10 +853,12 @@ export default class Tabs extends View {
       if (revealAt >= 0) this.scroll.scroll_to_item(revealAt);
     }
     const reveal = (_size, cx) => { if (this.revealAt >= 0) { this.scroll.scroll_to_item(this.revealAt); cx.notify(); } };
+    // The Antigravity conversation titles, read once for every tab (tabLabel()).
+    const agyTitles = shared("workspaces.agents.titles");
     const item = (c, i) => {
       const lead = leadOf(c);
       const program = lead?.program;
-      const name = tabLabel(c, lead);
+      const name = tabLabel(c, lead, agyTitles);
       const on = c.active && !over;
       const dragged = drag?.kind === "tab" && drag.tabId === c.id;
       return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
@@ -907,7 +919,7 @@ export default class Tabs extends View {
       : 10;
     const small = tight(
       pinned.map((k) => ({ name: VIEWS[k].name, shown: k === shownKey })),
-      shown.map((c) => ({ name: tabLabel(c, leadOf(c)), shown: c.active && !over, mark: Boolean(c.status && c.status !== "idle") })),
+      shown.map((c) => ({ name: tabLabel(c, leadOf(c), agyTitles), shown: c.active && !over, mark: Boolean(c.status && c.status !== "idle") })),
       barWidth - lightsPadding - 10 - right);
     const pin = (key) => {
       const v = VIEWS[key], on = key === shownKey, iconOnly = small && !on;

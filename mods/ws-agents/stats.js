@@ -3,7 +3,7 @@
 //
 //   node stats.js [--t <address>=<agent>[:<pid>]]...
 //
-// prints { agents: { <address>: facts }, notes: [...] } (statfacts.js says what the
+// prints { agents: { <address>: facts }, notes: [...], titles: { <address>: title } } (statfacts.js says what the
 // facts are). <agent> is claude, pi or
 // agy, <pid> the terminal's foreground program (hc get).
 //
@@ -12,7 +12,9 @@
 // Antigravity: its transcript, through the conversation the launcher's restart hook
 // noted for the terminal (~/.herdr/resume/<core>/<terminal>.session); `fresh` when the
 // note is provably the running process's (statfacts.js agyOwns(), from a ps line kept
-// per process: procLine()).
+// per process: procLine()). And its title (annotations/<id>.pbtxt, else the first thing
+// asked: statfacts.js agyTitle()), in `title` and in { titles: { <address>: title } },
+// which has one before the first reply too (a row and tab named from the first prompt on).
 //
 // Each one's conversation too (session and its transcript `file`),
 // and for Claude its folder (`cwd`) and the launcher's note of how it was started
@@ -27,7 +29,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { claudeScan, claudeStatus, claudeFacts, piFacts, agyScan, agyFacts, agyOwns } from "./statfacts.js";
+import { claudeScan, claudeStatus, claudeFacts, piFacts, agyScan, agyFacts, agyOwns, agyTitle, agyDirs } from "./statfacts.js";
 
 const HOME = process.env.HOME || "";
 const CORE = process.env.HC_SESSION || "default";
@@ -96,7 +98,8 @@ function scanned(file, scan = claudeScan) {
   let size;
   try { size = fs.statSync(file).size; } catch { return null; }
   let c = cache.files[file];
-  if (!c || size < c.off) c = { off: 0, n: 0, last: null, reply: null };
+  // An Antigravity transcript read before its first prompt was kept (`first`) is read again once.
+  if (!c || size < c.off || (scan === agyScan && c.first === undefined)) c = { off: 0, n: 0, last: null, reply: null, first: null };
   if (size > c.off) {
     const fd = fs.openSync(file, "r");
     try {
@@ -131,6 +134,8 @@ function procLine(pid) {
 }
 
 const agents = {};
+const titles = {};
+const readText = (file) => { try { return fs.readFileSync(file, "utf8"); } catch { return null; } };
 for (const w of wanted) {
   if (w.app === "pi") {
     // Kept by this Pi, not one that ran in this terminal before it.
@@ -148,10 +153,25 @@ for (const w of wanted) {
       const note = path.join(NOTES, `${w.address}.session`);
       const [id, noted] = fs.readFileSync(note, "utf8").split("\n");
       if (!/^[A-Za-z0-9-]+$/.test(id ?? "")) continue;
-      const file = noted && noted.startsWith(AGY + path.sep) && !noted.includes("/../") ? noted : path.join(AGY, "brain", id, ".system_generated", "logs", "transcript.jsonl");
+      let file = noted && noted.startsWith(AGY + path.sep) && !noted.includes("/../") ? noted : path.join(AGY, "brain", id, ".system_generated", "logs", "transcript.jsonl");
+      // The home's folder, then an account's the note names (one that keeps its own brain/).
+      const dirs = agyDirs(noted, HOME, id);
+      if (!fs.existsSync(file)) {
+        const other = dirs.slice(1).map((d) => path.join(d, "brain", id, ".system_generated", "logs", "transcript.jsonl")).find((f) => fs.existsSync(f));
+        if (other) file = other;
+      }
       const scan = scanned(file, agyScan);
-      // The menu's Wipe goes only by a note that's provably the running Antigravity's (fresh).
-      if (scan?.reply || scan?.n) agents[w.address] = { ...agyFacts(scan), session: id, file, fresh: agyOwns(procLine(w.pid), fs.statSync(note).mtimeMs, id) };
+      let annotation = null;
+      for (const d of dirs) if ((annotation = readText(path.join(d, "annotations", `${id}.pbtxt`))) != null) break;
+      // Its own try: whatever a title's text holds, the numbers still come.
+      let title = null;
+      try { title = agyTitle(annotation, scan?.first); } catch { title = null; }
+      if (title) titles[w.address] = title;
+      // The menu's Wipe goes only by a note that's provably the running Antigravity's (fresh),
+      // and only for a conversation in the home's own folder (agywipe.js takes no other): one
+      // only in an account's own brain/ has numbers and a title but no file for the menu.
+      const home = file.startsWith(AGY + path.sep);
+      if (scan?.reply || scan?.n) agents[w.address] = { ...agyFacts(scan), title, session: id, file: home ? file : null, fresh: home && agyOwns(procLine(w.pid), fs.statSync(note).mtimeMs, id) };
     } catch { /* not noted yet: its first prompt notes it */ }
     continue;
   }
@@ -191,4 +211,4 @@ try {
   fs.renameSync(tmp, CACHE);
 } catch (e) { notes.push(`cache: ${String(e?.message ?? e)}`); }
 
-process.stdout.write(JSON.stringify({ agents, notes }));
+process.stdout.write(JSON.stringify({ agents, notes, titles }));

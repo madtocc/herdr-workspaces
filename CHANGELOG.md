@@ -7,6 +7,9 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+### New
+- **Antigravity rows and tabs show what the conversation is about.** Antigravity sets no terminal title, so its Agents row and its tab read just "Antigravity". Now they show the title Antigravity gives the conversation, and until it has one the first thing you asked, on one line, cut short with the whole of it on hover, like a Claude Code row shows its title. A tab you renamed keeps your name, and a title Antigravity sets one day of its own wins too. It works for an agent on another account (Settings > Accounts) as well, and with Agent numbers off. Existing installs: copy `mods/ws-agents` (`main.js`, `stats.js`, `statfacts.js`, `tabfacts.js`) and `mods/ws-tabs` (`main.js`, `tabfacts.js`).
+
 ### Fixed
 - **A card's notes get room.** The task dialog is wider, with Title and Notes on the left and Status, Folder, Priority and Agent on the right, so the notes show about twenty lines however many folders or agents the workspace has (before, they could shrink to a single line). Existing installs: copy `mods/ws-board/main.js`.
 
