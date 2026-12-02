@@ -84,6 +84,12 @@ cmp -s "$src/mods/ws-vault/copy.svg" "$src/mods/ws-settings/copy.svg" || {
   echo "mods/ws-vault/copy.svg and mods/ws-settings/copy.svg differ: make them the same first" >&2
   exit 1
 }
+for icon in eye.svg eye-off.svg; do
+  cmp -s "$src/mods/ws-files/$icon" "$src/mods/ws-vault/$icon" || {
+    echo "mods/ws-files/$icon and mods/ws-vault/$icon differ: make them the same first" >&2
+    exit 1
+  }
+done
 
 # History's Wipe moves the same files to the Trash as the Agents list's (wipeTargets()) and draws its menu the same size.
 cmp -s "$src/mods/ws-agents/menufacts.js" "$src/mods/ws-history/menufacts.js" || {

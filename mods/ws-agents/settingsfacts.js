@@ -36,8 +36,8 @@ export const EXPERIMENTS = [
 // notes, worktrees, history: their screens and every way in. automations: none of them run.
 // usage: the status bar's plan usage and its timed asks. numbers: model, context and
 // compactions on Agents rows and in History. notifications: the tab bar's bell, its list and its log.
-// vault: the sidebar's Vault row, and automations that name secrets (secret_env) don't run; no secret
-// is deleted and herdr-ws-secret still works from a terminal. browser: herdr-ws-agent stops telling
+// vault: the sidebar's Vault row, automations that name secrets (secret_env) don't run, and new agents
+// aren't told which secrets there are; no secret is deleted and herdr-ws-secret still works from a terminal. browser: herdr-ws-agent stops telling
 // new agents about herdr-ws-browser; Lightpanda and saved profiles stay, and the command still works.
 export const FEATURE_KEYS = ["board", "notes", "worktrees", "history", "automations", "usage", "numbers", "notifications", "vault", "browser"];
 
@@ -71,7 +71,7 @@ export const FEATURES = [
     off: "Off: the bell is gone and nothing new is kept. What it kept stays in ~/.herdr/notifications.json." },
   { key: "vault", group: "Screens", title: "Secrets",
     what: "Write-only secrets agents use by name for HTTP calls and commands, from the sidebar's Secrets screen, without ever seeing the values.",
-    off: "Off: Secrets is gone from the sidebar, and automations that name secrets (secret_env) don't run. No secret is deleted, and herdr-ws-secret still works from a terminal." },
+    off: "Off: Secrets is gone from the sidebar, automations that name secrets (secret_env) don't run, and new agents aren't told which secrets there are. No secret is deleted, and herdr-ws-secret still works from a terminal." },
   { key: "browser", group: "Tools", title: "Browser",
     what: "Isolated headless browser (herdr-ws-browser) for agents. When on and Lightpanda is installed, new agents are told about it automatically.",
     off: "Off: new agents aren't told about herdr-ws-browser. Lightpanda and saved profiles stay on disk, and herdr-ws-browser still works from a terminal." },

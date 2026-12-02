@@ -325,6 +325,11 @@ guide tells agents to use it instead of asking you to paste a token into the cha
   last used. Uses can show as quiet entries in the bell, and an automation can hand
   secrets to its check or shell script with `secret_env:` (never to an agent's own
   process: an agent uses them by name).
+- Agents started in a workspace are told which secrets they can use: each one's
+  name, note, hosts, commands and expiry (never the value), so write the note for
+  them. The screen shows the line they get as you edit it, and says under the value
+  box what to store: just the token for `Cookie: session={{secret:name}}`, the whole
+  value for `Cookie: {{secret:name}}`.
 
 ### Browser
 
@@ -840,6 +845,9 @@ Protected broker runs `/usr/bin/swiftc` and `codesign`, writes
 `~/Library/LaunchAgents/dev.herdr.ws-vaultd.plist` and loads it with `launchctl`;
 Uninstall unloads it and removes the plist. `herdr-ws-secret run` makes a `0700`
 folder under `$TMPDIR` for `--file` secrets and removes it when the command ends.
+The launcher reads `meta.json` and `~/.herdr/settings.jsonc` when it starts an agent
+in a workspace, to list that workspace's secrets by name, note and rules in its
+instructions (never a value, and no key or Keychain item).
 Settings > Secrets writes the `vault` block of `~/.herdr/settings.jsonc`.
 `herdr-ws-secret http` sends a request to the URL an agent (or you) gives it, with a
 secret only to the hosts that secret allows; nothing else in Secrets uses the network.
