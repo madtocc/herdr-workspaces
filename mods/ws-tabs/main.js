@@ -18,7 +18,8 @@
 //   "ws-tabs.view/<view>" shows it full size, and goes back to the terminals when it's the one shown;
 //   "ws-tabs.beside/<view>" opens it beside (views.js: viewCommand, besideCommand); "ws-tabs.views"
 //   opens the Views menu, and closes it when it's open; "ws-tabs.switcher" opens the switcher's menu,
-//   "ws-tabs.scratch-new" the New scratch space dialog, "ws-tabs.settings/<section>" our Settings on that
+//   "ws-tabs.scratch-new" the New scratch space dialog, "ws-tabs.add-rule" the switcher's Add rule dialog for
+//   the shown workspace, "ws-tabs.settings/<section>" our Settings on that
 //   section (these and the views are the command palette's entries, mod.json). A view whose add-on is
 //   off, or anything the switcher does while it isn't running (shared "workspaces.switcher.alive" older
 //   than 15 s: a sidebar hidden since Herdr started), answers with a toast instead (views.js askBlocker);
@@ -305,6 +306,13 @@ export default class Tabs extends View {
           else if (text === "switcher") this.openSwitcher();
           else openOverlay({ mod: "ws-switcher", kind: "dialog", modal: true, width: 460, height: 260,
             props: { dialog: "new-space", id: (shared("workspaces.defs") ?? []).find((d) => d.scratch && !d.error)?.id ?? null, scratch: true } });
+          continue;
+        }
+        // The palette's Add workspace rule…: the switcher's Add rule dialog for the shown workspace (All
+        // workspaces only, outside one). The dialog writes the file itself, so it opens with the sidebar hidden too.
+        if (text === "add-rule") {
+          if (!once(text)) continue;
+          openOverlay({ mod: "ws-switcher", kind: "dialog", modal: true, width: 460, height: 420, props: { dialog: "rule", id: shared("workspaces.active") ?? null } });
           continue;
         }
         // A Settings section ("settings/features"): our Settings window on it, the way the + menu's

@@ -26,7 +26,9 @@ bar's bell (below), not on the switcher.
   folder carrying that name, tidied away when you're done unless you keep it.
 - **Instructions**: a workspace's `AGENTS.md` goes to the agents you start
   there (Claude Code, Codex, Antigravity and Pi). A `BRIEF.md` beside it, where the work stands today, goes with it, and
-  `~/.herdr/AGENTS.md` is a guide for the agents of every workspace.
+  `~/.herdr/AGENTS.md` is a guide for the agents of every workspace. The switcher
+  menu opens a workspace's `AGENTS.md` and `BRIEF.md` in Files, and its Add rule…
+  writes one rule into either `AGENTS.md` without opening anything.
 - **Agent numbers**: a Claude Code, Pi or Antigravity agent's row in the Agents
   list also shows its model, how full its context is and how many times it was
   compacted (hover for the effort, tokens, last compaction and cost), and the
@@ -628,7 +630,10 @@ automations (`issue-to-pr`, `main-is-red`) tell their agent to make git worktree
 `gh` login; two have a check that runs `git log` and `gh` in the workspace's
 folders, and `morning-review`'s also runs `git fetch` in each repo. It writes `~/.herdr/workspaces/.index`, a new
 workspace's files when you make one, its `workspace.jsonc` when you rename it
-or change its group, `~/.herdr/workspaces/.order.json` when you drag or fold in
+or change its group, its `AGENTS.md` or `BRIEF.md` when you open one that isn't
+there yet from the switcher menu (a starter comment), its `AGENTS.md` or
+`~/.herdr/AGENTS.md` when you add a rule (one list item; the guide is first made from
+its starter when there is none), `~/.herdr/workspaces/.order.json` when you drag or fold in
 the switcher menu, `~/.herdr/agent-menu.json` (the agents you hide from the +
 menu) when you hide one or bring it back,
 task files in `~/.herdr/workspaces/<id>/tasks/` and automation files in

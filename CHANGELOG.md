@@ -7,6 +7,9 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+### New
+- **A workspace's instructions, brief and rules from the switcher.** The switcher menu and a workspace's right-click menu have Instructions and Brief, which open its `AGENTS.md` and `BRIEF.md` in Files beside the terminal (a missing one is made first, with a comment saying what it's for, and opens ready to write), and Add rule…, a small dialog that adds one rule to the workspace's `AGENTS.md` or to the Herdr guide every workspace gets (`~/.herdr/AGENTS.md`), under a "Rules" heading when the file has one. Also in the command palette as Add workspace rule…. Existing installs: copy `mods/ws-switcher/` (new `rulesfacts.js`) and `mods/ws-tabs/main.js` and `mods/ws-tabs/mod.json`.
+
 ### Fixed
 - **A card's notes get room.** The task dialog is wider, with Title and Notes on the left and Status, Folder, Priority and Agent on the right, so the notes show about twenty lines however many folders or agents the workspace has (before, they could shrink to a single line). Existing installs: copy `mods/ws-board/main.js`.
 
