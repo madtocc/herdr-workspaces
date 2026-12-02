@@ -310,7 +310,7 @@ export function shortDir(dir, status) {
 }
 
 // The status line under the view: "Acme · 3 repos · 5 decisions in force · You accept decisions".
-export function statusLine(status, list = []) {
+export function statusLine(status, list = [], specs = 0) {
   if (!status) return "";
   const name = status.name ?? status.workspace ?? "";
   const repos = status.repos ?? [];
@@ -327,6 +327,7 @@ export function statusLine(status, list = []) {
     parts.push(`${n} decision${n === 1 ? "" : "s"} in force${noneCover && !paths ? ", none covers files yet" : ""}`);
     if (paths) parts.push(`paths waiting for ${paths}`);
   }
+  if (specs > 0) parts.push(`${specs} spec${specs === 1 ? "" : "s"}`);
   if (status.configError) parts.push("the decisions block has a mistake");
   parts.push(status.accept === "agent" ? "Agents may accept new decisions" : "You accept decisions");
   return parts.join(" · ");
@@ -556,3 +557,526 @@ export function sendBackError(error, a) {
 
 // Leave it uncovered asks first: the armed button's words.
 export const dropWords = (n) => `Drop ${n} path${n === 1 ? "" : "s"}`;
+
+// ---------------------------------------------------------------------------------------------
+// The Specs tab (Build 2): a workspace's specs from `herdr-ws-spec spec list|show --json`, and the
+// Docs tab from `herdr-ws-spec docs --json` (BRIEF "The CLI's spec commands"). Words and order only.
+
+// The tabs inside the view (Maps comes with Build 3).
+export const TABS = [{ key: "decisions", title: "Decisions" }, { key: "specs", title: "Specs" }, { key: "docs", title: "Docs" }];
+
+// The Specs list's groups, in the order they're drawn (a Spec's group, as the CLI gives it).
+export const SPEC_GROUPS = [
+  { key: "unreadable", title: "Can't be read" },
+  { key: "waiting", title: "Waiting for you" },
+  { key: "shaping", title: "Being shaped" },
+  { key: "branch", title: "Not merged yet" },
+  { key: "building", title: "Building" },
+  { key: "done", title: "Done" },
+  { key: "declined", title: "Declined" },
+];
+// The Docs list's groups.
+export const DOC_GROUPS = [
+  { key: "gone", title: "A quote is gone" },
+  { key: "quoted", title: "Quoted by a spec" },
+  { key: "unquoted", title: "Not quoted yet" },
+];
+
+const arr = (v) => (Array.isArray(v) ? v : []);
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// A spec's row key: its id, or its file for one that can't be read.
+export const specKey = (s) => (s.group === "unreadable" || !s.id ? `file:${s.file}` : s.id);
+// The list from spec list's JSON: its specs, plus its unreadable files as rows of their own.
+export function specsOf(list) {
+  const ss = Array.isArray(list?.specs) ? list.specs : [];
+  const files = new Set(ss.map((s) => s.file));
+  const bad = (Array.isArray(list?.unreadable) ? list.unreadable : []).filter((u) => !files.has(u.file))
+    .map((u) => ({ id: null, title: specFolderName(u.file), group: "unreadable", file: u.file, home: u.home ?? null, repo: u.repo ?? null, why: u.why ?? null }));
+  return [...bad, ...ss.map((s) => (s.group === "unreadable" ? { ...s, title: s.title || specFolderName(s.file) } : s))];
+}
+// "gift-refunds/spec.md" names its folder: "gift-refunds".
+const specFolderName = (f) => { const p = String(f ?? "").split(/[\\/]/); return p[p.length - 1] === "spec.md" && p.length > 1 ? p[p.length - 2] : p[p.length - 1]; };
+
+// How many questions wait: list gives a count, show the array.
+export const openCount = (open) => (Array.isArray(open) ? open.length : Number.isFinite(Number(open)) ? Number(open) : 0);
+// The agent's short name ("claude"), from the Spec's agent or its proposer.
+export const specAgent = (s) => s?.agent?.name ? (who(s.agent.name)?.name ?? s.agent.name) : whoName(s?.proposed_by) ?? "the agent";
+// Slices without a card: what Create N slice cards makes.
+export const noCard = (s) => Math.max(0, Number(s?.slices?.total ?? 0) - Number(s?.slices?.withCard ?? 0));
+const gone = (s) => Number(s?.quotes?.gone ?? 0);
+
+// The answers given to the waiting agent about the spec as it is now (since it was last proposed),
+// oldest first. told: show's told.
+export const SPEC_TOLD = ["spec-accept", "spec-decline", "spec-changes"];
+export function specToldNow(s, told) {
+  const since = Date.parse(s?.proposed_at ?? "") || 0;
+  return [...(told ?? [])].filter((x) => SPEC_TOLD.includes(x.what) && (Date.parse(x.at) || 0) >= since)
+    .sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
+}
+// The told line's words: { lead, asks: [the person's sentences], tail }.
+export function toldWords(told, agent, status) {
+  if (!told?.length) return null;
+  const first = told[0], last = told[told.length - 1];
+  const st = toldState(last);
+  const verb = { "spec-accept": "You accepted it", "spec-decline": "You declined it", "spec-changes": "You asked for changes", changes: "You asked for changes", reopen: "You reopened it", against: "You sent the change back" }[last.what] ?? "You answered";
+  const lead = st === "told" ? `${verb} at ${clock(first.at)}; ${agent} was told at ${clock(last.told_at)}.`
+    : st === "noted" ? `${verb} at ${clock(first.at)}; ${agent} had ended, so it went on ${last.card}.`
+    : st === "nobody" ? `${verb} at ${clock(first.at)}. Nobody was told: ${last.nobody}.`
+    : `${verb} at ${clock(first.at)}; it reaches ${agent} once it's free.`;
+  const changes = last.what === "spec-changes" || last.what === "changes";
+  const tail = changes && status === "proposed" ? (st === "told" ? `It stays Proposed. When ${agent} proposes it again, it is yours to decide again.` : "It stays Proposed.") : "";
+  return { lead, asks: told.filter((x) => (x.what === "spec-changes" || x.what === "changes") && x.said).map((x) => x.said), tail };
+}
+
+// "Merged", "In review" (the switcher's PR watch words) to "PR #31 merged".
+const prPart = (pr) => (pr?.number != null ? `PR #${pr.number}${pr.words ? ` ${String(pr.words).charAt(0).toLowerCase()}${String(pr.words).slice(1)}` : ""}` : null);
+// A card's status as the board's columns say it.
+export function statusWords(status) {
+  const s = String(status ?? "").trim();
+  const known = { todo: "To do", "to-do": "To do", doing: "Doing", "in-progress": "In progress", review: "Review", done: "Done", blocked: "Blocked", backlog: "Backlog" };
+  return known[s.toLowerCase()] ?? (s ? cap(s.replace(/[-_]/g, " ")) : "");
+}
+
+// A spec's row: { line, meta, tone }. ctx: { now, told (id -> specToldNow), pr (id -> {number, state}) }.
+export function specRow(s, ctx = {}) {
+  const now = ctx.now ?? Date.now();
+  const line = s.repo ?? s.home ?? "";
+  const agent = specAgent(s);
+  const sl = s.slices ?? {};
+  const slicesWords = Number(sl.total) ? `${sl.merged ?? 0} of ${plural(Number(sl.total), "slice")} merged` : "no slices";
+  switch (s.group) {
+    case "unreadable": return { line, meta: s.why ?? "Can't be read", tone: "work" };
+    case "waiting": {
+      const told = ctx.told?.[s.id] ?? [];
+      const last = told[told.length - 1];
+      if (last?.what === "spec-changes") {
+        const st = toldState(last), to = last.to ?? agent;
+        return { line, meta: st === "told" ? `Changes asked · ${to} told ${clock(last.told_at)}` : st === "noted" ? `Changes asked · note on ${last.card}` : st === "nobody" ? "Changes asked · nobody told" : `Changes asked · waiting for ${to}`, tone: "work" };
+      }
+      if (gone(s)) return { line, meta: `${plural(gone(s), "quote")} gone · proposed by ${agent}`, tone: "work" };
+      if (s.wasAcceptedAt) return { line, meta: `Changed after you accepted it on ${when(s.wasAcceptedAt, now)}`, tone: "work" };
+      const on = s.branch ? ` on ${s.branch}` : "";
+      const from = who(s.proposed_by);
+      return { line, meta: from?.you ? `Proposed by you${on}` : from ? `Proposed by ${from.name}${on}` : `Proposed${on}`, tone: "work" };
+    }
+    case "shaping": {
+      const n = openCount(s.open);
+      if (s.agent && s.agent.there === false) return { line, meta: `${agent} has ended`, tone: "work" };
+      return { line, meta: n ? `${agent} is asking you · ${plural(n, "question")}` : `Being shaped by ${agent}`, tone: "work" };
+    }
+    case "branch": {
+      const pr = ctx.pr?.[s.id] ?? null;
+      const tail = pr?.state === "OPEN" ? ` · PR #${pr.number} open` : pr?.state === "MERGED" ? ` · PR #${pr.number} merged` : pr?.state === "CLOSED" ? ` · PR #${pr.number} closed, not merged` : " · no pull request yet";
+      return { line, meta: `${s.status === "accepted" ? "Accepted" : cap(s.status ?? "")} on ${s.branch ?? "a branch"}${tail}`, tone: gone(s) ? "work" : "ok" };
+    }
+    case "building": {
+      const parts = [];
+      if (gone(s)) parts.push(`${plural(gone(s), "quote")} gone`);
+      if (s.changedAfterAccept) parts.push("changed since you accepted it");
+      const differs = Number(s.criteria?.differs ?? 0);
+      if (differs) parts.push(`${plural(differs, "criterion", "criteria")} differ${differs === 1 ? "s" : ""}`);
+      parts.push(slicesWords);
+      if (noCard(s) && !gone(s)) parts.push(`${noCard(s)} without a card`);
+      return { line, meta: parts.join(" · "), tone: "work" };
+    }
+    case "done": return { line, meta: gone(s) ? `${plural(gone(s), "quote")} gone · ${slicesWords}` : slicesWords, tone: gone(s) ? "work" : "ok" };
+    case "declined": return { line, meta: `Declined${s.accepted_at ? ` · ${when(s.accepted_at, now)}` : ""}`, tone: "idle" };
+    default: return { line, meta: cap(s.status ?? ""), tone: "idle" };
+  }
+}
+
+// Items grouped as drawn: [{ key, title, total, rows, more }]. groups: SPEC_GROUPS or DOC_GROUPS;
+// groupOf(item) its group's key; keyOf(item); text(item) what the filter looks in.
+export function groupItems(items, groups, { groupOf, key, text, q = "", open = new Set(), sel = null }) {
+  const words = String(q).toLowerCase().split(/\s+/).filter(Boolean);
+  const hit = (x) => !words.length || words.every((w) => String(text(x)).toLowerCase().includes(w));
+  const out = [];
+  for (const g of groups) {
+    const all = items.filter((x) => groupOf(x) === g.key && hit(x));
+    if (!all.length) continue;
+    const cut = !words.length && !open.has(g.key) && all.length > LONG;
+    let rows = cut ? all.slice(0, FIRST) : all;
+    const s = sel ? all.find((x) => key(x) === sel) : null;
+    if (cut && s && !rows.includes(s)) rows = [...rows, s];
+    out.push({ key: g.key, title: g.title, total: all.length, rows, more: cut ? all.length - rows.length : 0 });
+  }
+  return out;
+}
+export const specGroupsOf = (specs, o = {}) => groupItems(specs, SPEC_GROUPS, {
+  groupOf: (s) => s.group, key: specKey, text: (s) => { const r = specRow(s, o.ctx ?? {}); return `${s.title ?? ""} ${s.id ?? ""} ${r.line} ${r.meta}`; }, ...o,
+});
+// The first row of the first group (or the one picked before, if it's still there).
+export function firstOf(items, groups, groupOf, key, before) {
+  if (before && items.some((x) => key(x) === before)) return before;
+  for (const g of groups) { const x = items.find((i) => groupOf(i) === g.key); if (x) return key(x); }
+  return null;
+}
+
+// The spec's head line: "acme/gift-subscriptions · Accepted by you 28 Nov · 1 of 4 slices merged · in Acme's own folder".
+export function specSub(s, ctx = {}) {
+  const now = ctx.now ?? Date.now();
+  const agent = specAgent(s);
+  const parts = [s.id ?? specFolderName(s.file)];
+  const sl = s.slices ?? {};
+  const where = s.checkout === "workspace" ? `in ${ctx.name ?? "the workspace"}'s own folder` : s.repo ? `in ${s.repo}` : "";
+  const accepted = s.origin === "before" ? "Accepted before Herdr" : s.origin === "outside" ? "Accepted outside Herdr"
+    : `Accepted by ${whoName(s.accepted_by) ?? "you"}${s.accepted_at ? ` ${when(s.accepted_at, now)}` : ""}`;
+  switch (s.group) {
+    case "unreadable": parts.push("Can't be read"); break;
+    case "waiting":
+      parts.push(`Proposed by ${agent}${s.branch ? ` on ${s.branch}` : ""}`);
+      if (s.proposed_at) parts.push(ago(s.proposed_at, now));
+      if (s.wasAcceptedAt) parts.push(`changed after you accepted it on ${when(s.wasAcceptedAt, now)}`);
+      break;
+    case "shaping":
+      parts.push(`Being shaped by ${agent}${s.branch ? ` on ${s.branch}` : ""}`);
+      if (s.proposed_at) parts.push(`started ${/^today /.test(when(s.proposed_at, now)) ? clock(s.proposed_at) : when(s.proposed_at, now)}`);
+      break;
+    case "branch":
+      parts.push(`${accepted} on ${s.branch ?? "its branch"}`);
+      if (s.proposed_by) parts.push(`proposed by ${agent}`);
+      break;
+    case "building": case "done":
+      parts.push(accepted);
+      if (Number(sl.total)) parts.push(`${sl.merged ?? 0} of ${plural(Number(sl.total), "slice")} merged`);
+      if (where) parts.push(where);
+      break;
+    case "declined": parts.push(`Declined${s.accepted_at ? ` ${when(s.accepted_at, now)}` : ""}`); break;
+    default: if (s.status) parts.push(cap(s.status));
+  }
+  return parts.join(" · ");
+}
+
+// A quote's state: "found", "gone", "unchecked" (not a text file) or "missing" (the document isn't there).
+export function quoteState(q) {
+  if (q?.found === true) return "found";
+  if (/isn.?t there|missing|not there/i.test(String(q?.why ?? ""))) return "missing";
+  if (q?.found === false && !/can.?t check|not a text/i.test(String(q?.why ?? ""))) return "gone";
+  return "unchecked";
+}
+// A quote's line under it: "Found in checkout-prd.md", "No longer in checkout-prd.md", …
+export function quoteWords(q) {
+  const doc = q?.doc ?? "the document";
+  switch (quoteState(q)) {
+    case "found": return `Found in ${doc}`;
+    case "unchecked": return `Can't check: ${doc} isn't a text file`;
+    case "missing": return `${doc} isn't there`;
+    default: return `No longer in ${doc}`;
+  }
+}
+// The gone quotes of a shown spec: [{ criterion, doc, text, file, quote }].
+export function goneQuotes(show) {
+  const out = [];
+  for (const c of arr(show?.criteria)) for (const q of c.quotes ?? []) {
+    const st = quoteState(q);
+    if (st === "gone" || st === "missing") out.push({ criterion: c.n, doc: q.doc, text: q.text, file: q.file ?? null, state: st, quote: q });
+  }
+  return out;
+}
+
+// The yellow strip of state 8: { title, body, doc, file } or null. changedAt: the document's
+// modified time (docs' changed_at), when known.
+export function goneStrip(show, { changedAt = null, now = Date.now() } = {}) {
+  const g = goneQuotes(show);
+  if (!g.length) return null;
+  const docs = [...new Set(g.map((x) => x.doc))];
+  const missing = g.every((x) => x.state === "missing");
+  const crits = [...new Set(g.map((x) => x.criterion))];
+  const all = arr(show?.criteria).flatMap((c) => c.quotes ?? []);
+  const others = all.length - g.length;
+  const title = missing
+    ? (docs.length === 1 ? `${docs[0]} isn't there` : `${listWords(docs)} aren't there`)
+    : g.length === 1 ? `A line this spec quotes is no longer in ${docs[0]}` : `${g.length} lines this spec quotes are no longer in ${listWords(docs)}`;
+  const changed = changedAt && !missing ? `The document changed ${when(changedAt, now).replace(/^today /, "today at ")}. ` : "";
+  const rests = `${crits.length === 1 ? `Criterion ${crits[0]} rests` : `Criteria ${listWords(crits.map(String))} rest`} on ${g.length === 1 ? "it" : "them"}`;
+  const rest = others > 0 ? `; the spec's other ${others === 1 ? "quote is" : `${others} quotes are`} still there.` : ".";
+  return { title, body: `${changed}${rests}${rest}`, doc: docs[0], file: g.find((x) => x.file)?.file ?? null, gone: g };
+}
+
+// Which strips and buttons a spec shows, and which one is filled (at most one): { strips: [{ key,
+// tone, title, body, buttons }], head: [button] }. A button: { act, text, solid, quiet, off, tip, arg }.
+// show: spec show's JSON; ctx: { name, agentThere (bool|null), changedAt, pr, made, now }.
+export function specActions(s, show, ctx = {}) {
+  const strips = [], head = [];
+  const agent = specAgent(s);
+  const B = (act, text, o = {}) => ({ act, text, solid: false, quiet: false, off: false, tip: null, ...o });
+  const openFile = B("open-file", "Open file", { quiet: true });
+  const g = s.group;
+  const told = specToldNow(s, show?.told);
+  const last = told[told.length - 1];
+  const revising = g === "waiting" && last?.what === "spec-changes";
+  const gs = g === "unreadable" ? null : goneStrip(show, { changedAt: ctx.changedAt, now: ctx.now });
+  const gStrip = gs && ["waiting", "branch", "building", "done"].includes(g)
+    ? { key: "gone", tone: "working", title: gs.title, body: gs.body, buttons: [B("open-doc", "Open document", { arg: gs.file }), B("recheck", "Recheck with an agent", { solid: true, tip: "Starts the spec preset to bring the spec in line with the document" })] }
+    : null;
+
+  if (g === "unreadable") {
+    strips.push({ key: "bad", tone: "working", title: "This file can't be read as a spec", body: `${s.why ?? "It doesn't parse"}. Specs skips it and agents aren't pointed at it until it's fixed; every other spec still works.`, buttons: [B("open-file", "Open file", { solid: true })] });
+  } else if (g === "shaping") {
+    const n = openCount(show?.open ?? s.open);
+    const nums = (Array.isArray(show?.open) ? show.open : []).map((q) => q.n).filter((x) => x != null).slice(0, 2);
+    const example = nums.length ? nums.map((x, i) => `${x}=${"AB"[i]}`).join(", ") : "1=A";
+    if (ctx.agentThere === false || !s.agent) {
+      strips.push({ key: "ended", tone: "accent", title: s.agent ? `${agent} has ended` : "No agent is shaping it now",
+        body: `The spec stays Being shaped${n ? `, with ${plural(n, "question")} open` : ""}. Carry on with an agent… starts the spec preset, told to read the spec and carry on from its Open questions.`,
+        buttons: [B("carry-on", "Carry on with an agent…", { solid: true })] });
+    } else {
+      strips.push({ key: "asking", tone: "accent",
+        title: n ? `${agent} is asking you ${plural(n, "question")} in its terminal` : `${agent} is shaping this spec in its terminal`,
+        body: n ? `Answer there, by number, for example ${example}, or in your own words. ${agent} writes each answer into this spec as soon as it has it.`
+          : `It asks you its questions there and writes each answer into this spec.`,
+        buttons: [B("go-to", `Go to ${agent}`, { solid: true })] });
+    }
+    head.push(openFile);
+  } else if (g === "waiting") {
+    const waitIds = (s.proposes ?? []).filter(Boolean);
+    const declined = (s.decisions ?? []).filter((d) => d.status === "declined").map((d) => d.id);
+    if (gStrip) strips.push(gStrip);
+    if (waitIds.length) {
+      strips.push({ key: "decisions", tone: "accent", title: `Accept or decline ${listWords(waitIds)} first: the slices build on ${waitIds.length === 1 ? "it" : "them"}`,
+        body: `Accept spec waits until the decision${waitIds.length === 1 ? "" : "s"} this spec proposes ${waitIds.length === 1 ? "is" : "are"} settled.`,
+        buttons: [B("open-decision", `Open ${waitIds[0]}`, { solid: true, arg: waitIds[0] })] });
+    } else if (declined.length) {
+      strips.push({ key: "declined", tone: "working", title: `This spec builds on ${listWords(declined)}, which ${declined.length === 1 ? "isn't" : "aren't"} in force`,
+        body: `Ask ${agent} for changes, so it revises the spec without ${declined.length === 1 ? "it" : "them"}.`, buttons: [B("ask", "Ask for changes", { solid: true })] });
+    }
+    head.push(B("decline", "Decline", { quiet: true }));
+    if (!declined.length || waitIds.length) head.push(B("ask", "Ask for changes", { tip: `Keeps it Proposed; ${agent} is told what to change` }));
+    head.push(B("accept", "Accept spec", waitIds.length ? { off: true, tip: `Accept or decline ${listWords(waitIds)} first` } : { solid: !revising }));
+  } else if (g === "branch") {
+    if (gStrip) strips.push(gStrip);
+    const pr = ctx.pr ?? null;
+    const open = pr?.state === "OPEN", merged = pr?.state === "MERGED";
+    const tree = Boolean(s.worktree ?? specWorktree(s));
+    const title = merged ? `PR #${pr.number} merged` : open ? `Accepted on its branch, PR #${pr.number} open` : pr?.state === "CLOSED" ? `PR #${pr.number} closed, not merged` : "Accepted on its branch, not merged";
+    const body = merged ? "Pull main to give it to every agent." : open ? "Agents get it once the pull request merges."
+      : tree ? `Agents on main and on other branches don't see it until a pull request brings it in, with the decisions it proposes.`
+      : "Its worktree is gone, so a pull request can't be opened from here; Worktrees can make it again.";
+    strips.push({ key: "pr", tone: "accent", title, body, buttons: !merged && !open && tree ? [B("open-pr", "Open a pull request…", { solid: true })] : [] });
+    head.push(openFile);
+    if (noCard(s)) head.push(B("cards", `Create ${plural(noCard(s), "slice card")}`));
+  } else if (g === "building" || g === "done") {
+    if (gStrip) strips.push(gStrip);
+    if (s.changedAfterAccept) strips.push({ key: "changed", tone: "working", title: "Changed since you accepted it",
+      body: `The file changed${s.changed_at ? ` ${when(s.changed_at, ctx.now ?? Date.now())}` : ""} without being proposed again, so what you accepted isn't what it says now. Ask for changes to have it proposed again, or open the file to look.`,
+      buttons: [B("ask", "Ask for changes", { solid: true })] });
+    head.push(openFile);
+    if (noCard(s)) head.push(B("cards", `Create ${plural(noCard(s), "slice card")}`, { solid: true }));
+  } else {
+    head.push(openFile);
+  }
+  // One filled button: the first strip's, else the head's.
+  let lit = false;
+  for (const st of strips) for (const b of st.buttons) { if (b.solid && !lit) lit = true; else b.solid = false; }
+  for (const b of head) { if (b.solid && !lit) lit = true; else b.solid = false; }
+  return { strips, head, revising };
+}
+// A repo spec on a branch: its worktree, from its file (…/docs/specs/<slug>/spec.md).
+export function specWorktree(s) {
+  if (s?.checkout !== "worktree") return null;
+  const m = /^(.*)\/docs\/specs\/[^/]+\/spec\.md$/.exec(String(s.file ?? ""));
+  return m ? m[1] : null;
+}
+
+// The three columns. Documents: [{ name, words, warn }].
+export function docBoxes(s, show) {
+  const names = [...new Set([...(s?.documents ?? []), ...arr(show?.criteria).flatMap((c) => (c.quotes ?? []).map((q) => q.doc))].filter(Boolean))];
+  return names.map((name) => {
+    const qs = arr(show?.criteria).flatMap((c) => c.quotes ?? []).filter((q) => q.doc === name);
+    const st = qs.map(quoteState);
+    const n = qs.length, found = st.filter((x) => x === "found").length, goneN = st.filter((x) => x === "gone" || x === "missing").length;
+    if (!n) return { name, words: "no quotes yet", warn: false };
+    if (st.every((x) => x === "missing")) return { name, words: "isn't there", warn: true };
+    if (goneN) return { name, words: `${goneN} of ${plural(n, "quote")} gone`, warn: true };
+    if (st.some((x) => x === "unchecked")) return { name, words: "Can't check: not a text file", warn: false };
+    return { name, words: `${plural(found, "quote")} found`, warn: false };
+  });
+}
+// Decisions: [{ id, title, note, warn }].
+export function decisionBoxes(s) {
+  const proposes = new Set(s?.proposes ?? []);
+  return (s?.decisions ?? []).map((d) => {
+    const own = d.own === true || proposes.has(d.id);
+    const st = d.status ?? "";
+    const note = own ? (st === "accepted" ? "proposed by this spec, accepted" : st === "proposed" ? "proposed by this spec, waiting for you" : `proposed by this spec, ${st}`)
+      : st === "accepted" || st === "deferred" ? (s.group === "waiting" ? "builds on it" : "")
+      : d.missing || !st ? "isn't there" : `${st}, not in force`;
+    return { id: d.id, title: d.title ?? d.id, note, warn: own ? st === "proposed" || st === "declined" || !st : st !== "accepted" && st !== "deferred" };
+  });
+}
+// Slices: [{ id, title, parts: [{ text, warn }], border: "ok" | "work" | "dashed" | "plain" }].
+export function sliceBoxes(show) {
+  return arr(show?.slices).map((sl) => {
+    const pr = sl.pr ?? null;
+    const merged = sl.merged === true || /^merged$/i.test(String(pr?.words ?? "")) || (!pr && /^done$/i.test(String(sl.cardStatus ?? "")));
+    const parts = [];
+    if (sl.repo) parts.push({ text: sl.repo });
+    if (sl.card) parts.push({ text: sl.card });
+    if (pr) parts.push({ text: prPart(pr), warn: /fail|closed/i.test(String(pr.words ?? "")) });
+    else if (sl.card && sl.cardStatus) parts.push({ text: statusWords(sl.cardStatus) });
+    if ((sl.after ?? []).length && !merged) parts.push({ text: `after ${listWords(sl.after)}` });
+    if (!sl.card) parts.push({ text: sl.repoWhy ? `can't get a card: ${sl.repoWhy}` : "no card yet", warn: Boolean(sl.repoWhy) });
+    for (const [n, v] of Object.entries(sl.answers ?? {})) parts.push({ text: `AC${n} ${v === "unchecked" ? "not checked" : v}`, warn: v === "differs" || v === "partly" });
+    const border = merged ? "ok" : pr && !/closed/i.test(String(pr.words ?? "")) ? "work" : !sl.card ? "dashed" : "plain";
+    return { id: sl.id, title: `${sl.id} ${sl.what ?? ""}`.trim(), parts, border };
+  });
+}
+// Acceptance criteria: [{ n, text, quotes: [{ text, words, state }], tag, right, warn }].
+export function criterionRows(s, show) {
+  const slices = arr(show?.slices);
+  return arr(show?.criteria).map((c) => {
+    const answers = [...(c.answers ?? [])].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+    const a = answers[0] ?? null;
+    const sl = slices.find((x) => (x.criteria ?? []).map(Number).includes(Number(c.n))) ?? null;
+    let right;
+    if (!sl) right = "in no slice";
+    else if (s?.group === "waiting" || s?.group === "shaping") right = sl.id;
+    else if (a) right = `${sl.id}${a.pr != null ? ` · PR #${a.pr}` : sl.card ? ` · ${sl.card}` : ""}`;
+    else if (!sl.card) right = `${sl.id} · no card yet`;
+    else if (sl.pr) right = `${sl.id} · not reviewed yet`;
+    else right = `${sl.id} · ${sl.card}`;
+    const tag = a ? { met: "Met", partly: "Partly", differs: "Differs", unchecked: "Not checked" }[a.verdict] ?? null : null;
+    return { n: c.n, text: c.text ?? "", quotes: (c.quotes ?? []).map((q) => ({ text: q.text, words: quoteWords(q), state: quoteState(q) })),
+      tag, tagTone: a?.verdict === "met" ? "ok" : a?.verdict === "differs" || a?.verdict === "partly" ? "warn" : "idle", said: a?.said ?? null, right, warn: !sl };
+  });
+}
+// The criteria section's right words: "4 · 1 met in review", "3".
+export function criteriaRight(s, show) {
+  const rows = criterionRows(s, show);
+  const met = rows.filter((r) => r.tag === "Met").length, differs = rows.filter((r) => r.tag === "Differs").length;
+  return [String(rows.length), met ? `${met} met in review` : "", differs ? `${differs} differ${differs === 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ");
+}
+
+// Clarifications as settled rows: [{ q, question, answer }] from lines like "- Q1: Does …? → The card (A)."
+export function settledRows(show) {
+  const out = [];
+  for (const block of arr(show?.clarifications)) for (const raw of block.lines ?? []) {
+    const line = String(raw).replace(/^\s*[-*+]\s*/, "").trim();
+    if (!line) continue;
+    const m = /^\*{0,2}(Q\d+)\*{0,2}[.:)]?\s*(.*)$/.exec(line);
+    const rest = m ? m[2] : line;
+    const [question, ...ans] = rest.split(/\s*(?:→|->)\s*/);
+    out.push({ q: m ? m[1] : null, question: plain(question), answer: ans.length ? plain(ans.join(" → ")) : null, date: block.date ?? null });
+  }
+  return out;
+}
+// "6 questions in 2 rounds · none open".
+export function shapedRight(show) {
+  const n = settledRows(show).length, rounds = (arr(show?.clarifications)).length, open = openCount(show?.open);
+  return [`${plural(n, "question")} in ${plural(rounds, "round")}`, open ? `${open} open` : "none open"].join(" · ");
+}
+// The round waiting: [{ n, text, recommended }].
+export const openRows = (show) => (Array.isArray(show?.open) ? show.open : []).map((q) => ({ n: q.n, text: plain(q.text ?? ""), recommended: q.recommended ? plain(q.recommended) : null }));
+
+// A section of the spec's text by its heading ("Outcome", "Problem"): its paragraphs.
+export function specSection(text, title) {
+  const p = textParts(text).find((x) => String(x.title ?? "").toLowerCase() === String(title).toLowerCase());
+  return (p?.paras ?? []).filter((x) => !/^<.*>$/.test(String(x.text).trim()));
+}
+
+// The box after Create N slice cards (state 30): { lead, body } or null. r: spec cards' JSON plus at.
+export function madeWords(r, { name = "the workspace", column = "", spec = null } = {}) {
+  if (!r) return null;
+  const made = r.made ?? [], skipped = r.skipped ?? [];
+  const lead = made.length ? `Made ${listWords(made.map((m) => m.card))} at ${clock(r.at)}.` : "No card was made.";
+  const where = made.length
+    ? `${made.length === 1 ? "It is" : "They are"}${column ? ` in ${column}` : ""} on ${name}'s board, each with its slice's criteria${r.wroteBack ? ", and the spec's Slices table has their ids" : spec?.merged === true && spec?.repo ? "; the spec has merged, so Specs joins them to their slices by the cards' spec: and slice:" : ""}. Start them from the board.`
+    : skipped.length ? "" : "Every slice already has a card.";
+  const skip = skipped.map((x) => `${x.slice} was skipped: ${x.why}.`).join(" ");
+  return { lead, body: [where, skip].filter(Boolean).join(" ") };
+}
+
+// The CLI's arguments for a press on a spec (the file it shows).
+export function specActionArgs(what, s) {
+  const at = s?.file ? ["--at", s.file] : [];
+  switch (what) {
+    case "accept": return ["spec", "accept", s.id, "--me", ...at];
+    case "decline": return ["spec", "decline", s.id, "--me", ...at];
+    case "cards": return ["spec", "cards", s.id, ...at];
+    default: return null;
+  }
+}
+// A refused spec answer in words (spec accept's waiting, cards' not accepted).
+export function specError(json, fallback) {
+  if (json?.error === "waiting") {
+    const ids = json.ids ?? [];
+    return `Accept or decline ${listWords(ids)} first: the slices build on ${ids.length === 1 ? "it" : "them"}.`;
+  }
+  if (json?.error === "not accepted") return "Accept the spec first: slice cards come from an accepted spec.";
+  if (json?.error === "refused") return "herdr-ws-spec refused it: only you answer a spec, from here.";
+  return fallback;
+}
+
+// What the spec's strips and buttons depend on (the 500 ms guard after a late change).
+export function specSig(s, show, ctx = {}) {
+  if (!s) return "";
+  const last = specToldNow(s, show?.told).pop();
+  return JSON.stringify([s.id ?? s.file, s.group, s.status, s.proposes ?? [], goneQuotes(show).length, noCard(s), openCount(show?.open ?? s.open),
+    last ? `${last.what}|${toldState(last)}` : null, ctx.agentThere ?? null, ctx.pr?.state ?? null, Boolean(show)]);
+}
+
+// The pull request dialog's props for a spec accepted on its own branch (as prProps for a decision).
+export function specPrProps(s, show, workspace, now = Date.now()) {
+  const outcome = specSection(show?.text ?? "", "Outcome").find((p) => p.kind === "p")?.text ?? "";
+  const slices = arr(show?.slices).map((sl) => `- ${sl.id} ${sl.what ?? ""}${sl.repo ? ` (${sl.repo})` : ""}`.trimEnd());
+  const own = (s.decisions ?? []).filter((d) => d.own === true || (s.proposes ?? []).includes(d.id)).map((d) => `${d.id} ${d.title ?? ""}`.trim());
+  const from = who(s.proposed_by), by = who(s.accepted_by);
+  const people = [from ? `Proposed by ${from.name}` : "", by ? `accepted by ${by.name}${s.accepted_at ? (/^today/.test(when(s.accepted_at, now)) ? " today" : ` on ${when(s.accepted_at, now)}`) : ""}` : ""].filter(Boolean).join(", ");
+  const body = ["Records a spec accepted in Herdr.", plain(outcome), slices.length ? `Slices:\n${slices.join("\n")}` : "", own.length ? `Decisions it proposes: ${own.join("; ")}.` : "", people ? `${people}.` : ""].filter(Boolean).join("\n\n");
+  const base = s.base ?? "main";
+  return { dialog: "pr", root: s.worktree ?? specWorktree(s), on: null, branch: s.branch, base, baseRef: s.baseRef ?? `origin/${base}`, ahead: s.ahead ?? 0, dirty: s.dirty ?? 0,
+    workspace, repo: s.repo, title: `Spec ${s.id}: ${s.title}`, body };
+}
+
+// --- Docs ---
+
+export const docKey = (d) => d.file ?? `${d.home ?? ""}:${d.name}`;
+const quotedOf = (d) => (Array.isArray(d?.quotedBy) ? d.quotedBy : []);
+const num = (v) => (Array.isArray(v) ? v.length : Number(v) || 0);
+export const docGroup = (d) => (d.missing || quotedOf(d).some((q) => num(q.gone) > 0) ? "gone" : quotedOf(d).length ? "quoted" : "unquoted");
+// A document's row: { line, meta, tone }.
+export function docRow(d, now = Date.now()) {
+  const q = quotedOf(d);
+  const titles = q.map((x) => x.title ?? x.spec);
+  const n = q.reduce((a, x) => a + num(x.quotes), 0), g = q.reduce((a, x) => a + num(x.gone), 0);
+  const notText = d.isText === false;
+  const line = d.home ?? "";
+  if (g) return { line, meta: `${plural(g, "quote")} gone · ${listWords(titles)}`, tone: "work" };
+  if (d.missing) return { line, meta: `${d.why ?? "isn't there"} · quoted by ${listWords(titles)}`, tone: "work" };
+  if (q.length) return { line, meta: `${listWords(titles)} · ${notText ? "can't check: not a text file" : `${plural(n, "quote")} found`}`, tone: notText ? "idle" : "ok" };
+  return { line, meta: `${d.added_at ?? d.changed_at ? `added ${when(d.added_at ?? d.changed_at, now)}` : "not quoted yet"}${notText ? " · not a text file" : ""}`, tone: "idle" };
+}
+export const docGroupsOf = (docs, o = {}) => groupItems(docs, DOC_GROUPS, {
+  groupOf: docGroup, key: docKey, text: (d) => { const r = docRow(d); return `${d.name} ${r.line} ${r.meta}`; }, ...o,
+});
+// The document's head line, { mono, rest }: "docs/checkout-prd.md" then "in Acme's own folder · changed 26 Nov".
+export function docSub(d, { name = "the workspace", docsDir = null, workspace = null, now = Date.now() } = {}) {
+  const folder = String(docsDir ?? "").replace(/\/+$/, "").split("/").pop() || "docs";
+  const [path, where] = d.where === "repo" ? [String(d.name).replace(/^[^:]+:/, ""), `in ${d.home}`]
+    : d.where === "spec" ? [d.name, "beside its spec"]
+    : !d.home || d.home === workspace || d.where === "docs" ? [`${folder}/${d.name}`, `in ${name}'s own folder`] : [d.name, `in ${d.home}`];
+  return { mono: path, rest: [where, d.changed_at ? `changed ${when(d.changed_at, now)}` : ""].filter(Boolean).join(" · ") };
+}
+// A quoting spec's section right words: "2 quotes, both found", "proposed · 1 quote, found", "1 of 2 gone".
+export function quotedRight(q, status = null) {
+  const n = num(q.quotes), g = num(q.gone);
+  const st = status && status !== "accepted" ? `${status} · ` : "";
+  if (!n) return `${st}no quotes`;
+  if (g) return `${st}${g} of ${plural(n, "quote")} gone`;
+  return `${st}${plural(n, "quote")}, ${n === 1 ? "found" : n === 2 ? "both found" : "all found"}`;
+}
+// The quotes of one document: from docs' quotedBy entry when it lists them, else from a shown spec.
+// [{ text, words, state, criterion }].
+const quoteLine = (st, n) => `${st === "found" ? "Found" : st === "unchecked" ? "Can't check" : st === "missing" ? "Isn't there" : "No longer in it"} · criterion ${n}`;
+export function quotedQuotes(q) {
+  return (Array.isArray(q?.quotes) ? q.quotes : []).map((x) => { const st = quoteState(x); return { text: x.text, criterion: x.criterion, state: st, words: quoteLine(st, x.criterion) }; });
+}
+export function docQuotes(show, name) {
+  const out = [];
+  for (const c of arr(show?.criteria)) for (const q of c.quotes ?? []) if (q.doc === name) {
+    const st = quoteState(q);
+    out.push({ text: q.text, criterion: c.n, state: st, words: quoteLine(st, c.n) });
+  }
+  return out;
+}

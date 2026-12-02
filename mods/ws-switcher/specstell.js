@@ -1,5 +1,6 @@
 // Specs: telling the waiting agent what the person answered (Accept decision, Decline, Ask for
-// changes, Reopen on a decision an agent proposed or accepted). herdr-ws-spec appends each answer
+// changes, Reopen on a decision an agent proposed or accepted; Accept spec, Decline and Ask for changes
+// on a spec an agent shaped, Build 2, with their own three messages). herdr-ws-spec appends each answer
 // to the workspace's ~/.herdr/workspaces/<id>/decisions/told.jsonl as pending; this tick delivers
 // it the way the pull request watcher does (prs.js deliver()) and appends one outcome per answer to
 // told-done.jsonl beside it, a file only this tick writes (the CLI's appends to told.jsonl then never

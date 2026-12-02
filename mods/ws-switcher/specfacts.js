@@ -109,7 +109,17 @@ export function readBlock(cfg, at = {}) {
       dir = resolveDir(dirRaw, at);
     } else errors.push('"dir" isn\'t a folder');
   }
-  return { on: true, accept, keep, folders, dir, dirRaw, ...(errors.length ? { configError: errors.join("; ") } : {}) };
+  // Build 2: the workspace's specs and documents folders, "specs" and "docs" beside the decisions
+  // folder unless the block names them (relative to the root, or any path).
+  const beside = dir.replace(/\/+[^/]*$/, "") || "/";
+  const extra = {};
+  for (const k of ["specs", "docs"]) {
+    extra[`${k}Dir`] = `${beside === "/" ? "" : beside}/${k}`;
+    if (b[k] === undefined) continue;
+    if (typeof b[k] === "string" && b[k].trim()) extra[`${k}Dir`] = resolveDir(b[k].trim(), at);
+    else errors.push(`"${k}" isn't a folder`);
+  }
+  return { on: true, accept, keep, folders, dir, dirRaw, ...extra, ...(errors.length ? { configError: errors.join("; ") } : {}) };
 }
 
 // "dir": ~ or absolute as written, else under the workspace's root.
@@ -833,17 +843,70 @@ export function checkLine(skills = {}) {
   return skills.decision ? CHECK_LINE.replace(PROPOSE_RULE, decisionSkillLine(skills.decision)) : CHECK_LINE;
 }
 
+// With the spec skill there: new features are shaped first, fixes aren't, and a card says which.
+// file: the installed SKILL.md's path, for agents that don't list skills.
+export function specLine(file) {
+  return `To shape a new feature, use the \`spec\` skill (\`${file}\`) before planning: it asks the person the real choices, writes one spec and stops for approval. A fix, a refactor or a routine change needs no spec. A card with \`spec:\` is already shaped: build its slice. A card with \`shape: skip\` is built as written.`;
+}
+
+// The workspace's Specify project (a top-level "specify" key beside "decisions" in workspace.jsonc):
+// { project, name, secret } or null. project is required; name shows it (the id when missing);
+// secret names a Herdr secret holding the token (never the token itself).
+export function readSpecify(cfg) {
+  const s = cfg && typeof cfg === "object" ? cfg.specify : null;
+  if (!s || typeof s !== "object" || Array.isArray(s)) return null;
+  const str = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  const project = str(s.project);
+  if (!project) return null;
+  return { project, name: str(s.name) ?? project, secret: str(s.secret) };
+}
+
+// Whether the secret a "specify" block names can be used here: Secrets not off in Settings >
+// Features ("features": { "vault": false }) and an entry of that name in the vault's meta.json,
+// this workspace's or every workspace's, not expired. Only the metadata file is read, never a value.
+export function secretThere({ settingsText = null, metaText = null, name, ws = null, now = Date.now() } = {}) {
+  if (!name) return false;
+  if (settingsText != null && String(settingsText).trim()) {
+    try { if (parseJsonc(settingsText)?.features?.vault === false) return false; } catch {}
+  }
+  let meta;
+  try { meta = JSON.parse(String(metaText ?? "")); } catch { return false; }
+  if (!meta || meta.v !== 1 || !Array.isArray(meta.entries)) return false;
+  return meta.entries.some((e) => e && e.name === name && (e.scope === "global" || (ws && e.scope === `ws:${ws}`))
+    && !(typeof e.expiresAt === "number" && e.expiresAt <= now));
+}
+
+// What an agent is told of the linked Specify project: both ways to read it, the secret by name
+// (secretOk: it is in Secrets), else that a token is missing. Read only; Herdr keeps no copy.
+export function specifyLine(sp, { secretOk = false } = {}) {
+  if (!sp?.project) return "";
+  const head = `This workspace's spec lives in Specify, project ${sp.name ?? sp.project} (${sp.project}). Read the parts your work touches with the Specify MCP server's \`get_spec_text\` if you have it; otherwise with Specify's CLI, if installed: `;
+  const cli = sp.secret && secretOk
+    ? `\`herdr-ws-secret run --env SPECIFY_TOKEN=${sp.secret} -- ba pull ${sp.project} -o graph.json\`, then \`ba spec graph.json\`.`
+    : `\`ba pull ${sp.project} -o graph.json\`, then \`ba spec graph.json\`; it needs a token in SPECIFY_TOKEN; ask the person to add one in Herdr's Secrets.`;
+  return `${head}${cli} Read only: don't push, upload or comment unless the person asks. Herdr keeps no copy.`;
+}
+
 // decisions: as this checkout sees them. In force first, then deferred, then waiting; no paths.
-// opts.skills: { decision, spec }, each the installed SKILL.md's path or null. The spec skill's
-// line comes with the spec skill (Build 2, step 3); until then `spec` is only carried.
-export function agentBlock(decisions, { skills = {} } = {}) {
+// opts.skills: { decision, spec }, each the installed SKILL.md's path or null; opts.specify:
+// readSpecify's answer, opts.secretOk whether its secret is there. In order: the decisions and the
+// check line (only when there are decisions: nothing to check otherwise), the spec line, the
+// Specify line. A workspace with no decisions yet still gets the last two: it is where features
+// get shaped.
+export function agentBlock(decisions, { skills = {}, specify = null, secretOk = false } = {}) {
   const rank = { accepted: 0, deferred: 1, proposed: 2 };
-  const list = decisions.filter((d) => !d.error && d.id && d.status in rank)
+  const list = (decisions ?? []).filter((d) => !d.error && d.id && d.status in rank)
     .sort((a, b) => rank[a.status] - rank[b.status] || a.id.localeCompare(b.id, undefined, { numeric: true }));
-  if (!list.length) return "";
-  const lines = list.slice(0, BLOCK_MAX).map((d) => `- ${d.id} ${shortTitle(d.title)}${d.status === "deferred" ? " (deferred)" : d.status === "proposed" ? " (proposed)" : ""}`);
-  if (list.length > BLOCK_MAX) lines.push(`- and ${list.length - BLOCK_MAX} more: herdr-ws-spec list`);
-  return [`This workspace's architectural decisions (\`herdr-ws-spec show <id>\` reads one):`, ...lines, "", checkLine(skills)].join("\n");
+  const parts = [];
+  if (list.length) {
+    const lines = list.slice(0, BLOCK_MAX).map((d) => `- ${d.id} ${shortTitle(d.title)}${d.status === "deferred" ? " (deferred)" : d.status === "proposed" ? " (proposed)" : ""}`);
+    if (list.length > BLOCK_MAX) lines.push(`- and ${list.length - BLOCK_MAX} more: herdr-ws-spec list`);
+    parts.push([`This workspace's architectural decisions (\`herdr-ws-spec show <id>\` reads one):`, ...lines, "", checkLine(skills)].join("\n"));
+  }
+  if (skills.spec) parts.push(specLine(skills.spec));
+  const sl = specifyLine(specify, { secretOk });
+  if (sl) parts.push(sl);
+  return parts.join("\n\n");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -910,4 +973,526 @@ export function cardField(text, key) {
   if (!fm) return null;
   const v = parseFront(fm.head)[key];
   return v == null ? null : Array.isArray(v) ? v : String(v);
+}
+
+// =============================================================================================
+// Specs (Build 2): a spec file, its quotes, its slices and their cards. herdr-ws-spec's `spec` and
+// `docs` commands read and write by these; the CLI hands them file text and its own lookups.
+//
+// A spec is one file, <slug>/spec.md: in a repo's docs/specs (on a spec/<slug> branch until it
+// merges), or in the workspace's specs folder. Its id is its home and its slug, as a decision's:
+// acme/gift-subscriptions, api/gift-refunds. Herdr reads its front matter, its criteria with their
+// quotes, the Slices table, Open questions and Clarifications; the rest is shown as written.
+
+export const SPEC_STATUSES = ["shaping", "proposed", "accepted", "declined"];
+export const SPEC_FILE = "spec.md";
+export const REPO_SPECS = "docs/specs";
+export const SLICE_COLUMNS = ["Slice", "What it delivers", "Repo", "Depends on", "Criteria", "Card"];
+// The list's groups, in its order.
+export const SPEC_GROUPS = ["unreadable", "waiting", "shaping", "branch", "building", "done", "declined"];
+// The headings a new spec gets, in order (the spec skill's references/spec-template.md).
+export const SPEC_HEADINGS = ["Problem", "Outcome", "Scope", "Decisions", "Acceptance criteria", "Failure cases to check", "Slices", "Clarifications", "Open questions"];
+
+// ---------------------------------------------------------------------------------------------
+// The quote rule: Specify's (core's normalizeText and quoteInText). Both texts in Unicode NFC, CRLF
+// (and a lone CR) to LF, every run of whitespace to one space, trimmed; found when the document's
+// text holds the quote. Case counts. An empty quote is never found (Specify would say yes).
+
+export function normalizeText(text) {
+  return String(text ?? "").normalize("NFC").replace(/\r\n?/g, "\n").replace(/\s+/g, " ").trim();
+}
+export function quoteFound(doc, quote) {
+  const q = normalizeText(quote);
+  return q !== "" && normalizeText(doc).includes(q);
+}
+
+// Can a document's quotes be checked? Not a PDF, a Word or other office file, an image; nor any
+// file whose text holds a NUL byte (the CLI also refuses bytes that aren't UTF-8).
+export const BINARY_EXT = /\.(pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|pages|key|numbers|png|jpe?g|gif|webp|zip)$/i;
+export function readsAsText(name, text) {
+  if (BINARY_EXT.test(String(name ?? ""))) return false;
+  return text != null && !String(text).includes("\u0000");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Slugs
+
+// From a title: lowercase, hyphens, at most five words.
+export function specSlug(title) {
+  const words = String(title ?? "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean).slice(0, 5);
+  return words.join("-").slice(0, 60).replace(/-+$/, "") || "spec";
+}
+export const SAFE_SLUG = /^[a-z0-9][a-z0-9-]{0,79}$/;
+// The slug, or slug-2, slug-3… when taken. taken: a Set of slugs.
+export function freeSlug(slug, taken) {
+  if (!taken.has(slug)) return slug;
+  for (let i = 2; ; i++) if (!taken.has(`${slug}-${i}`)) return `${slug}-${i}`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reading a spec file
+
+// The body's ## sections (outside code fences): [{ name, start, lines }], start the heading's index.
+export function specSections(body) {
+  const lines = String(body ?? "").split(/\r?\n/);
+  const out = [];
+  let cur = null, fence = false;
+  lines.forEach((l, i) => {
+    if (/^\s*(```|~~~)/.test(l)) fence = !fence;
+    const m = !fence && /^##\s+(.+?)\s*#*\s*$/.exec(l);
+    if (m) { cur = { name: m[1].trim(), start: i, lines: [] }; out.push(cur); return; }
+    if (cur) cur.lines.push(l);
+  });
+  return out;
+}
+const sectionOf = (secs, name) => secs.find((s) => s.name.toLowerCase() === name.toLowerCase()) ?? null;
+
+// A quote line: > [doc:<name>] "<text>" (straight or curly quotes around the text).
+export const QUOTE_LINE = /^\s*>\s*\[doc:\s*([^\]]+?)\s*\]\s*["“](.*)["”]\s*$/;
+
+// "1. Text (P0)" lines, each with the quote lines under it; an indented line goes on with the text.
+export function parseCriteria(lines) {
+  const out = [];
+  let cur = null;
+  for (const l of lines ?? []) {
+    const m = /^\s{0,3}(\d+)[.)]\s+(.*)$/.exec(l);
+    if (m) { cur = { n: Number(m[1]), text: m[2].trim(), priority: null, quotes: [] }; out.push(cur); continue; }
+    if (!cur || !l.trim()) continue;
+    const q = QUOTE_LINE.exec(l);
+    if (q) { cur.quotes.push({ doc: q[1].trim(), text: q[2] }); continue; }
+    if (/^\s+\S/.test(l) && !/^\s*>/.test(l)) cur.text += ` ${l.trim()}`;
+  }
+  for (const c of out) {
+    const p = /\s*\((P\d)\)\s*$/i.exec(c.text);
+    if (p) { c.priority = p[1].toUpperCase(); c.text = c.text.slice(0, p.index).trim(); }
+  }
+  return out;
+}
+
+// A table row's cells, without the outer pipes.
+export function tableCells(row) {
+  let r = String(row ?? "").trim();
+  if (r.startsWith("|")) r = r.slice(1);
+  if (r.endsWith("|") && !r.endsWith("\\|")) r = r.slice(0, -1);
+  return r.split(/(?<!\\)\|/).map((c) => c.trim());
+}
+const NONE_CELL = /^(none\.?|-|—|–|n\/a)$/i;
+const plainCell = (c) => String(c ?? "").replace(/`/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim();
+// "1, 3", "AC1 AC3", "1-3" (a range): the numbers.
+export function cellNumbers(cell) {
+  const s = plainCell(cell);
+  if (NONE_CELL.test(s)) return [];
+  const out = [];
+  for (const part of s.replace(/\s*[-–]\s*/g, "-").split(/[,;\s]+/)) {
+    const r = /^(?:AC)?(\d+)\s*[-–]\s*(?:AC)?(\d+)$/i.exec(part.trim());
+    if (r && Number(r[2]) >= Number(r[1]) && Number(r[2]) - Number(r[1]) < 100) { for (let n = Number(r[1]); n <= Number(r[2]); n++) out.push(n); continue; }
+    const m = /^(?:AC)?(\d+)$/i.exec(part.trim());
+    if (m) out.push(Number(m[1]));
+  }
+  return [...new Set(out)];
+}
+const cellWords = (cell) => plainCell(cell).split(/[,;\s]+/).map((x) => x.trim()).filter((x) => x && !NONE_CELL.test(x));
+
+// The Slices section's table: { slices, error }. No table: no slices (a spec being shaped may have none).
+export function parseSlices(lines) {
+  const ls = lines ?? [];
+  const at = ls.findIndex((l) => /^\s*\|/.test(l));
+  if (at < 0) return { slices: [], error: null };
+  const head = tableCells(ls[at]).map((c) => plainCell(c).toLowerCase());
+  const col = {};
+  for (const c of SLICE_COLUMNS) {
+    const i = head.indexOf(c.toLowerCase());
+    if (i < 0) return { slices: [], error: `The Slices table has no "${c}" column` };
+    col[c] = i;
+  }
+  const slices = [];
+  for (let i = at + 1; i < ls.length && /^\s*\|/.test(ls[i]); i++) {
+    const cells = tableCells(ls[i]);
+    if (cells.every((c) => /^:?-*:?$/.test(c))) continue;
+    const id = plainCell(cells[col.Slice]).toUpperCase();
+    if (!id) return { slices, error: "A row of the Slices table has no slice id" };
+    slices.push({
+      id, what: plainCell(cells[col["What it delivers"]]), repo: plainCell(cells[col.Repo]) || null,
+      after: cellWords(cells[col["Depends on"]]).map((x) => x.toUpperCase()),
+      criteria: cellNumbers(cells[col.Criteria]), card: cellWords(cells[col.Card])[0] ?? null,
+    });
+  }
+  const seen = new Set();
+  for (const s of slices) {
+    if (seen.has(s.id)) return { slices, error: `Slice ${s.id} is in the Slices table twice` };
+    seen.add(s.id);
+  }
+  for (const s of slices) for (const a of s.after) {
+    if (!seen.has(a)) return { slices, error: `${s.id} depends on ${a}, which isn't a slice` };
+  }
+  return { slices, error: null };
+}
+
+// Open questions: "- Q5: <question> (Recommended: A, <why>)", with option lines indented under it.
+export function parseOpen(lines) {
+  const out = [];
+  let cur = null;
+  for (const l of lines ?? []) {
+    const m = /^\s{0,3}[-*]\s+(?:\*\*)?Q(\d+)(?:\*\*)?\s*[:.)]\s*(.*)$/i.exec(l);
+    if (m) {
+      let text = m[2].trim(), recommended = null;
+      const r = /\(?\s*Recommended:\s*([^)]*?)\s*\)?\s*$/i.exec(text);
+      if (r) { recommended = r[1].trim() || null; text = text.slice(0, r.index).trim(); }
+      cur = { n: Number(m[1]), text, recommended, options: [] };
+      out.push(cur);
+      continue;
+    }
+    if (cur && /^\s{2,}\S/.test(l)) {
+      const o = l.trim().replace(/^[-*]\s+/, "");
+      const r = /^Recommended:\s*(.*)$/i.exec(o);
+      if (r && !cur.recommended) cur.recommended = r[1].trim();
+      else cur.options.push(o);
+    } else if (l.trim()) cur = null;
+  }
+  return out;
+}
+
+// Clarifications: "### <date>" headings, each with its answer lines.
+export function parseClarifications(lines) {
+  const out = [];
+  let cur = null;
+  for (const l of lines ?? []) {
+    const h = /^###\s+(.+?)\s*$/.exec(l);
+    if (h) { cur = { date: h[1], lines: [] }; out.push(cur); continue; }
+    if (!cur) continue;
+    const b = /^\s{0,3}[-*]\s+(.*)$/.exec(l);
+    if (b) cur.lines.push(b[1].trim());
+    else if (/^\s{2,}\S/.test(l) && cur.lines.length) cur.lines[cur.lines.length - 1] += ` ${l.trim()}`;
+  }
+  return out;
+}
+
+// Full ids in a line ("api/ADR-0003 Keep rate limiting…, acme/ADR-0009 …").
+export const idsIn = (text) => [...String(text ?? "").matchAll(/\b([A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z]*-?\d+)\b/g)].map((m) => m[1]);
+
+function frontList(v) {
+  return (Array.isArray(v) ? v : v ? String(v).split(/[\s,]+/) : []).map((x) => String(x).trim()).filter(Boolean);
+}
+
+// A spec file, read. { title, status, statusText, proposed_by, …, decisions, documents, criteria,
+// slices, open, clarifications, buildsOnIds, proposesIds (null: no "Proposes:" line), error, errorKind }.
+export function parseSpec(text) {
+  const s = String(text ?? "");
+  const fm = splitFront(s);
+  const front = fm ? parseFront(fm.head) : {};
+  const body = fm ? fm.body : s;
+  const out = {
+    title: "", status: null, statusText: "", proposed_by: null, proposed_at: null, accepted_by: null, accepted_at: null,
+    decisions: [], documents: [], criteria: [], slices: [], open: [], clarifications: [], headings: [],
+    buildsOnIds: [], proposesIds: null, error: null, errorKind: null,
+  };
+  const tl = titleLineOf(body);
+  out.title = (front.title ? String(front.title) : "") || (tl ? tl.replace(/^#\s*/, "").trim() : "");
+  if (!fm) {
+    out.error = /^---[ \t]*\r?\n/.test(s) ? "The front matter that opens on line 1 never closes (no second --- line)" : "It has no front matter (title and status between --- lines)";
+    out.errorKind = "front";
+  }
+  const raw = front.status != null ? String(front.status).trim() : "";
+  out.statusText = raw;
+  const word = (/^[A-Za-z]+/.exec(raw) || [""])[0].toLowerCase();
+  if (SPEC_STATUSES.includes(word)) out.status = word;
+  else if (fm) { out.error = raw ? `Its status "${raw}" isn't one Herdr knows (shaping, proposed, accepted, declined)` : "It has no status"; out.errorKind = "status"; }
+  for (const k of ["proposed_by", "proposed_at", "accepted_by", "accepted_at"]) out[k] = front[k] != null && front[k] !== "" ? String(front[k]) : null;
+  out.decisions = frontList(front.decisions);
+  out.documents = frontList(front.documents);
+  const secs = specSections(body);
+  out.headings = secs.map((x) => x.name);
+  out.criteria = parseCriteria(sectionOf(secs, "Acceptance criteria")?.lines);
+  const sl = parseSlices(sectionOf(secs, "Slices")?.lines);
+  out.slices = sl.slices;
+  if (sl.error && !out.error) { out.error = sl.error; out.errorKind = "slice"; }
+  out.open = parseOpen(sectionOf(secs, "Open questions")?.lines);
+  out.clarifications = parseClarifications(sectionOf(secs, "Clarifications")?.lines);
+  for (const l of sectionOf(secs, "Decisions")?.lines ?? []) {
+    const m = /^\s*(?:[-*]\s+)?(?:\*\*|__)?(builds on|proposes)(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(.*)$/i.exec(l);
+    if (!m) continue;
+    if (/^builds/i.test(m[1])) out.buildsOnIds.push(...idsIn(m[2]));
+    else out.proposesIds = [...(out.proposesIds ?? []), ...idsIn(m[2])];
+  }
+  return out;
+}
+
+// Which of a spec's decisions it builds on and which it proposes itself: those on its "Proposes:"
+// line; with no such line, those of its decisions still proposed. Ids as written, once each.
+export function specRoles(spec, statusOf = () => null) {
+  const seen = new Map();
+  for (const id of [...spec.decisions, ...spec.buildsOnIds, ...(spec.proposesIds ?? [])]) if (!seen.has(id.toLowerCase())) seen.set(id.toLowerCase(), id);
+  const all = [...seen.values()];
+  const own = spec.proposesIds
+    ? new Set(spec.proposesIds.map((x) => x.toLowerCase()))
+    : new Set(all.filter((id) => statusOf(id)?.status === "proposed").map((x) => x.toLowerCase()));
+  return { all, proposes: all.filter((id) => own.has(id.toLowerCase())), buildsOn: all.filter((id) => !own.has(id.toLowerCase())) };
+}
+
+// ---------------------------------------------------------------------------------------------
+// What `spec check` and `spec propose` find
+
+export const PLACEHOLDER = /<TBD>|\bTODO\b|\?\?\?/;
+
+// Placeholders left in the body: [{ where, text }], where the section's name.
+export function placeholders(body) {
+  const out = [];
+  let where = "the title", fence = false;
+  for (const l of String(body ?? "").split(/\r?\n/)) {
+    if (/^\s*(```|~~~)/.test(l)) fence = !fence;
+    const h = !fence && /^##\s+(.+?)\s*$/.exec(l);
+    if (h) where = h[1];
+    const m = PLACEHOLDER.exec(l);
+    if (m) out.push({ where, text: m[0] });
+  }
+  return out;
+}
+
+// A cycle in Depends on: the ids round it (S2 → S3 → S2), or null.
+export function sliceCycle(slices) {
+  const by = new Map(slices.map((s) => [s.id, s]));
+  const state = new Map();
+  const stack = [];
+  const visit = (id) => {
+    state.set(id, 1); stack.push(id);
+    for (const a of by.get(id)?.after ?? []) {
+      if (!by.has(a)) continue;
+      if (state.get(a) === 1) return [...stack.slice(stack.indexOf(a)), a];
+      if (!state.get(a)) { const c = visit(a); if (c) return c; }
+    }
+    state.set(id, 2); stack.pop();
+    return null;
+  };
+  for (const s of slices) if (!state.get(s.id)) { const c = visit(s.id); if (c) return c; }
+  return null;
+}
+
+const shortQuote = (t, max = 60) => { const s = normalizeText(t); return s.length > max ? `${s.slice(0, max - 1)}…` : s; };
+
+// The problems that keep a spec from being proposed: [{ kind, where, why }]. spec: parseSpec's, its
+// quotes resolved by the CLI ({ found: true|false|null, why }, null: can't be checked); body: its
+// body; ctx: { repos: names the workspace's folders have, repoWhy(name) → why its slice can't be
+// built there or null, decision(id) → { id, title, status, error } | null }.
+export function specProblems(spec, body, ctx = {}) {
+  const P = [];
+  const add = (kind, where, why) => P.push({ kind, where, why });
+  if (spec.error) { add(spec.errorKind === "slice" ? "slice" : "unreadable", "the file", spec.error); return P; }
+  for (const c of spec.criteria) for (const q of c.quotes) {
+    // A document that isn't there says so; one that is, the quote it no longer holds.
+    if (q.found === false) add("quote", `AC${c.n}`, q.why && !/^No longer in /.test(q.why) ? `"${shortQuote(q.text)}": ${q.why}` : `"${shortQuote(q.text)}" is no longer in ${q.doc}`);
+  }
+  const inSlices = new Map();
+  for (const s of spec.slices) for (const n of s.criteria) inSlices.set(n, [...(inSlices.get(n) ?? []), s.id]);
+  const numbers = new Set(spec.criteria.map((c) => c.n));
+  for (const c of spec.criteria) {
+    const in_ = inSlices.get(c.n) ?? [];
+    if (!in_.length) add("unsliced", `AC${c.n}`, `Criterion ${c.n} is in no slice`);
+    else if (in_.length > 1) add("twice", `AC${c.n}`, `Criterion ${c.n} is in ${in_.length} slices (${in_.join(", ")}); give it to one`);
+  }
+  const repos = new Set(ctx.repos ?? []);
+  for (const s of spec.slices) {
+    for (const n of s.criteria) if (!numbers.has(n)) add("slice", s.id, `${s.id} lists criterion ${n}, which isn't one of the spec's`);
+    if (!s.repo) add("slice", s.id, `${s.id} names no repo`);
+    else if (!repos.has(s.repo)) add("slice", s.id, `${s.id}'s repo ${s.repo} isn't one of the workspace's folders`);
+  }
+  const cyc = sliceCycle(spec.slices);
+  if (cyc) add("cycle", cyc[0], `Depends on goes round: ${cyc.join(" → ")}`);
+  for (const p of placeholders(body)) add("placeholder", p.where, `"${p.text}" is left in ${p.where}`);
+  const roles = specRoles(spec, ctx.decision ?? (() => null));
+  for (const id of roles.all) {
+    const d = ctx.decision?.(id) ?? null;
+    const mine = roles.proposes.some((x) => x.toLowerCase() === id.toLowerCase());
+    if (!d) add("decision", id, `${id} isn't a decision in this workspace`);
+    else if (d.error) add("decision", id, `${id} can't be read: ${d.error}`);
+    else if (mine && ["proposed", "accepted"].includes(d.status)) continue;
+    else if (d.status !== "accepted") add("decision", id, `It ${mine ? "proposes" : "builds on"} ${id}, which is ${d.status}, not in force`);
+  }
+  return P;
+}
+
+// The list's group. sp: { error, status, merged, slices: { total, merged } }.
+export function specGroupOf(sp) {
+  if (sp.error) return "unreadable";
+  if (sp.status === "declined") return "declined";
+  if (sp.status === "shaping") return "shaping";
+  if (sp.status === "proposed") return "waiting";
+  if (!sp.merged) return "branch";
+  if (sp.slices?.total && sp.slices.merged >= sp.slices.total) return "done";
+  return "building";
+}
+
+// ---------------------------------------------------------------------------------------------
+// Writing a spec
+
+// A new spec: the template's front matter and every heading, status shaping.
+export function specSkeleton({ title, by, documents = [], repo = null }) {
+  const t = String(title ?? "").trim();
+  return [
+    "---",
+    `title: ${JSON.stringify(t)}`,
+    "status: shaping              # shaping | proposed | accepted | declined. Only Herdr sets accepted and declined.",
+    `proposed_by: ${yamlQuote(by ?? "agent")}`,
+    "accepted_by:                 # written by Herdr when the person accepts",
+    "accepted_at:                 # written by Herdr: the date",
+    "decisions: []                # full ids it builds on and the ones it proposes",
+    `documents: [${documents.join(", ")}]`,
+    "---",
+    "",
+    `# ${t}`,
+    "",
+    "## Problem", "", "<TBD>", "",
+    "## Outcome", "", "<TBD>", "",
+    "## Scope", "", "- In: <TBD>", "- Out: None.", "- Later: None.", "",
+    "## Decisions", "", "- Builds on: None.", "- Proposes: None.", "- Settled here: None.", "",
+    "## Acceptance criteria", "", "1. <TBD> (P0)", "",
+    "## Failure cases to check", "", "None.", "",
+    "## Slices", "",
+    "| Slice | What it delivers | Repo | Depends on | Criteria | Card |",
+    "|---|---|---|---|---|---|",
+    `| S1 | <TBD> | ${repo ?? "<TBD>"} | | 1 | |`, "",
+    "## Clarifications", "", "None.", "",
+    "## Open questions", "", "None.", "",
+  ].join("\n");
+}
+
+// The value part of a front matter line, and its comment (" # …" outside quotes), apart.
+function valueAndComment(rest) {
+  let q = null;
+  for (let i = 0; i < rest.length; i++) {
+    const c = rest[i];
+    if (q) { if (c === q) q = null; continue; }
+    if (c === '"' || c === "'") { q = c; continue; }
+    if (c === "#" && (i === 0 || /\s/.test(rest[i - 1]))) {
+      let j = i;
+      while (j > 0 && /\s/.test(rest[j - 1])) j--;
+      return { value: rest.slice(0, j), comment: rest.slice(j) };
+    }
+  }
+  return { value: rest, comment: "" };
+}
+
+// The text with these front matter keys set (null empties a key's value), each line's comment kept,
+// a missing key added after `status`; the body byte for byte. Null without front matter.
+export function withSpecFront(text, fields) {
+  const s = String(text ?? "");
+  const fm = splitFront(s);
+  if (!fm) return null;
+  const nl = /\r\n/.test(fm.head) ? "\r\n" : "\n";
+  const lines = fm.head.split(/\r?\n/);
+  for (const [k, v] of Object.entries(fields)) {
+    const val = v == null || v === "" ? "" : yamlQuote(v);
+    const i = lines.findIndex((l) => new RegExp(`^${k}\\s*:`).test(l));
+    if (i >= 0) {
+      const { comment } = valueAndComment(lines[i].slice(lines[i].indexOf(":") + 1));
+      lines[i] = `${k}:${val ? ` ${val}` : ""}${comment}`;
+    } else if (val) {
+      const j = lines.findIndex((l) => /^status\s*:/.test(l));
+      lines.splice(j >= 0 ? j + 1 : lines.length, 0, `${k}: ${val}`);
+    }
+  }
+  const closeAt = s.lastIndexOf("---", fm.end - 1);
+  return `---${nl}${lines.join(nl)}${nl}${s.slice(closeAt)}`;
+}
+
+// The Slices table with card ids written into Card cells that are empty: cards { S3: "ACM-21" }.
+// Never over a cell that names a card. { text, wrote: [slice ids] }.
+export function withSliceCards(text, cards) {
+  const s = String(text ?? "");
+  const lines = s.split("\n");
+  const wrote = [];
+  let inSlices = false, header = null, fence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const cr = raw.endsWith("\r") ? "\r" : "";
+    const l = cr ? raw.slice(0, -1) : raw;
+    if (/^\s*(```|~~~)/.test(l)) fence = !fence;
+    if (!fence && /^##\s+/.test(l)) { inSlices = /^##\s+slices\s*#*\s*$/i.test(l.trim()); header = null; continue; }
+    if (!inSlices || !/^\s*\|/.test(l)) { if (header && l.trim()) inSlices = false; continue; }
+    const cells = tableCells(l);
+    if (!header) { header = cells.map((c) => plainCell(c).toLowerCase()); continue; }
+    if (cells.every((c) => /^:?-*:?$/.test(c))) continue;
+    const si = header.indexOf("slice"), ci = header.indexOf("card");
+    if (si < 0 || ci < 0) break;
+    const id = plainCell(cells[si]).toUpperCase();
+    const card = cards[id];
+    if (!card || cellWords(cells[ci]).length) continue;
+    // The row's own pipes kept: only the Card cell's text changes.
+    const parts = l.split(/(?<!\\)\|/);
+    const lead = /^\s*\|/.test(l) ? 1 : 0;
+    if (parts.length <= lead + ci) continue;
+    parts[lead + ci] = ` ${card} `;
+    lines[i] = parts.join("|") + cr;
+    wrote.push(id);
+  }
+  return { text: lines.join("\n"), wrote };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Slice cards on the board
+
+export const BOARD_COLUMNS = ["backlog", "todo", "doing", "review", "done"];
+// The board's settings as ws-board reads them (boardOf): its columns and its id prefix.
+export function boardFacts(cfg, wsId) {
+  const b = cfg?.board && typeof cfg.board === "object" ? cfg.board : {};
+  const columns = (Array.isArray(b.columns) && b.columns.length ? b.columns : BOARD_COLUMNS).map((c) => String(c).toLowerCase());
+  const prefix = String(b.prefix || String(wsId ?? "").replace(/[^A-Za-z0-9]/g, "").slice(0, 3) || "T").toUpperCase();
+  return { columns, prefix };
+}
+// The next free card id, ws-board's nextId: one more than the highest PREFIX-n.md in tasks/.
+export function nextCardId(names, prefix) {
+  const re = new RegExp(`^${String(prefix).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-(\\d+)\\.md$`, "i");
+  let n = 0;
+  for (const name of names ?? []) { const m = re.exec(name); if (m) n = Math.max(n, Number(m[1])); }
+  return `${prefix}-${n + 1}`;
+}
+
+// A slice's card file, whole. criteria: [{ n, text }]; deps: [{ id, card }].
+export function sliceCardText({ id, specId, specTitle, slice, status, folder, adrs = [], criteria = [], deps = [] }) {
+  const head = ["---", `id: ${id}`, `title: ${JSON.stringify(`${specTitle} · ${slice.id} ${slice.what}`.trim())}`, `status: ${status}`];
+  if (folder) head.push(`folder: ${yamlQuote(folder)}`);
+  head.push(`spec: ${specId}`, `slice: ${slice.id}`);
+  if (adrs.length) head.push(`adrs: [${adrs.join(", ")}]`);
+  head.push("---");
+  const body = [`Slice ${slice.id} of the spec ${specTitle}: ${slice.what}.`.replace(/\.\.$/, "."), ""];
+  if (criteria.length === 1) body.push(`Criteria: ${criteria[0].n}. ${criteria[0].text}`);
+  else if (criteria.length) body.push("Criteria:", ...criteria.map((c) => `${c.n}. ${c.text}`));
+  if (deps.length) body.push(`Depends on: ${deps.map((d) => `${d.id} (${d.card ?? "no card yet"})`).join(", ")}.`);
+  return `${head.join("\n")}\n${body.join("\n")}\n`;
+}
+
+// A card's pull request in the words a slice row shows, from the switcher's PR watch
+// (~/.herdr/runner/prs.json, items[<card file>].f, prfacts.js' facts), or null.
+export function prWords(f) {
+  if (!f || typeof f !== "object") return null;
+  if (f.state === "merged") return "Merged";
+  if (f.state === "closed") return "Closed, not merged";
+  if (f.checks?.failed?.length) return "Checks failing";
+  if (f.checks?.pending?.length) return "Checks running";
+  if (f.draft) return "Draft";
+  return "In review";
+}
+
+// ---------------------------------------------------------------------------------------------
+// Criteria in reviews: reviews.jsonl's lines with a spec and a criterion (they have no id, so the
+// decision readers skip them). The latest per (spec, criterion, pull request, else branch) counts.
+
+export const isCriterionReview = (r) => Boolean(r && r.spec && r.criterion != null && !r.id);
+export const SPEC_VERDICTS = ["met", "partly", "differs", "unchecked"];
+export const specReviewKey = (r) => `${r.spec}|${r.criterion}|${r.pr != null ? `pr:${r.pr}` : `branch:${r.branch ?? ""}`}`;
+// A spec's answers that count, latest first: [{ criterion, verdict, said, pr, card, by, at }].
+export function specAnswers(reviews, specId) {
+  const m = new Map();
+  for (const r of reviews ?? []) if (isCriterionReview(r) && String(r.spec).toLowerCase() === String(specId).toLowerCase()) m.set(specReviewKey(r), r);
+  return [...m.values()].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+}
+// Per criterion number, its newest answer's verdict: { "3": "differs" }.
+export function answerVerdicts(answers, criteria = null) {
+  const out = {};
+  for (const r of answers) {
+    const n = String(Number(r.criterion));
+    if (criteria && !criteria.includes(Number(n))) continue;
+    if (!(n in out)) out[n] = r.verdict;
+  }
+  return out;
 }

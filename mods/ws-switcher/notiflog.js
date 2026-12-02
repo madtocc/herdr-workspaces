@@ -24,17 +24,34 @@
 // takes both away. Specs off in Settings > Features or for the workspace: no dot, and its entries are hidden
 // (kept as they were, read or dismissed, for when it's on again). A reviews.jsonl that can't be read keeps
 // what it last said. Notifications off: the dot only.
+// A spec criterion's answer there (Build 2) whose latest for its spec, criterion and pull request is differs
+// is an Update in the warn colour (its click shows Specs on that spec: workspaces.specs.open { workspace,
+// spec }), never part of the red dot; a later met, partly or unchecked takes it away.
+// Specs' quotes (Build 2): every QUOTE_LOOK_MS each Specs-on workspace's watched files (the documents its
+// proposed and accepted specs quote, and those specs' files) are read and compared with the last time;
+// when one changed, when the Specs view changed something (workspaces.specs.changed) or every FULL_MS, the
+// specs are read again through herdr-ws-spec (spec list, spec show). A quote newly gone is one Update in
+// the warn colour, no red dot ("A line Gift subscriptions quotes is no longer in checkout-prd.md"); the
+// log remembers it (`quotes`) until it's found again. Shared workspaces.specs.quotes says how many are gone
+// per workspace. tellfacts.js has the rules. A read that fails keeps what the last one said.
 // Notifications off in Settings > Features: nothing is logged or written, and the count is 0.
 // The first time (no file yet), what's in the list then counts as read: the bell starts caught up.
 
-import { home, readTextFile, writeTextFile, shared, setShared, agents, terminals, spaces, checking } from "herdr";
+import { home, readTextFile, writeTextFile, shared, setShared, agents, terminals, spaces, checking, appHome } from "herdr";
+import { exec } from "./posix.js";
 import {
   NOTIF_FILE, ACT_KEY, PUSH_KEY, STORE_KEY, BADGE_KEY, emptyStore, parseStore, pruneStore, mergeStore, markRead, markAllRead,
   dismissItem, clearRead, appendEvent, forgetEpisodes, classifyToast, buildItems, badgeOf, hasMultiWs, panelHeight, drainQueue,
   newUsage, usageEvent, appendUsage, markRestored, RESTORES_KEY,
 } from "./notif.js";
 import { parseUsage, usageNote } from "./vaultfacts.js";
-import { REVIEWS_MS, ALERT_KEY, OPEN_KEY, parseLines, againstOf, alertOf, sameAlert, syncSpecsEvents } from "./tellfacts.js";
+import {
+  REVIEWS_MS, ALERT_KEY, OPEN_KEY, CHANGED_KEY, parseLines, againstOf, differsOf, alertOf, sameAlert, syncSpecsEvents,
+  QUOTE_LOOK_MS, FULL_MS, QUOTES_KEY, fingerprint, watchedSpecs, goneQuotesOf, watchFilesOf, syncQuoteEvents, quotesShared,
+} from "./tellfacts.js";
+
+// A workspace whose specs couldn't be read (herdr-ws-spec failed) is asked again after this long.
+export const QUOTE_FAIL_MS = 3 * 60e3;
 
 // A toast waits this long for the switcher (a hidden sidebar unloads it) before it's dropped.
 export const PUSH_TTL = 10 * 60e3;
@@ -74,6 +91,88 @@ export class NotifLog {
     this.reviewsText = undefined;
     this.reviewsBusy = false;
     this.reviewsLast = {};  // workspace -> its reviews.jsonl as last read (a failed read keeps it)
+    this.quotesAt = 0;      // when the quote watch last looked
+    this.quotesBusy = false;
+    this.quotesChanged = shared(CHANGED_KEY)?.at ?? null; // workspaces.specs.changed as last seen
+    this.quoteWs = {};      // workspace -> { files: { path: fingerprint | null }, fullAt, gone: [gone quote] }
+    this.specTitles = {};   // workspace -> { spec id: title }, from the last spec list (a differs entry's words)
+    this.quoteFail = {};    // workspace -> when its last full read failed
+  }
+
+  // herdr-ws-spec's JSON answer, or null when it couldn't run or didn't answer in JSON.
+  async specJson(args) {
+    try {
+      const r = await exec(`${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`, [...args, "--json"], { timeout: 30000 });
+      if (r?.code !== 0 && r?.code !== 1) return null;
+      return JSON.parse(String(r.stdout ?? ""));
+    } catch { return null; }
+  }
+
+  // A workspace's specs read in full: the quotes gone in its proposed and accepted specs, and the files to
+  // watch. null when the CLI couldn't say (the last read's answer stands).
+  async readSpecs(ws) {
+    const list = await this.specJson(["spec", "list", "--workspace", ws]);
+    if (!list || typeof list !== "object") return null;
+    if (list.on === false || !Array.isArray(list.specs)) return list.on === false ? { gone: [], files: {}, titles: {} } : null;
+    const titles = {};
+    for (const sp of list.specs) if (sp && typeof sp.id === "string") titles[sp.id] = typeof sp.title === "string" ? sp.title : "";
+    const gone = [], paths = new Set();
+    for (const sp of watchedSpecs(list)) {
+      const show = await this.specJson(["spec", "show", sp.id, ...(typeof sp.file === "string" && sp.file ? ["--at", sp.file] : []), "--workspace", ws]);
+      if (!show || typeof show !== "object" || show.ok === false) return null;
+      gone.push(...goneQuotesOf({ ...show, status: show.status ?? sp.status, id: show.id ?? sp.id, title: show.title ?? sp.title }));
+      for (const f of watchFilesOf({ ...show, file: show.file ?? sp.file })) paths.add(f);
+    }
+    const files = {};
+    for (const f of paths) files[f] = await this.fileMark(f);
+    return { gone, files, titles };
+  }
+
+  // What a watched file holds now, as a fingerprint (null: it can't be read, or isn't there).
+  async fileMark(f) {
+    const t = await readTextFile(f).catch(() => null);
+    return t == null ? null : `${t.length}:${fingerprint(t)}`;
+  }
+
+  // The quote watch (every QUOTE_LOOK_MS, and at once when the Specs view says it changed something).
+  quotes(now = Date.now()) {
+    if (!this.loaded || this.quotesBusy || checking()) return;
+    const ch = shared(CHANGED_KEY) ?? null;
+    const asked = (ch?.at ?? null) !== this.quotesChanged;
+    if (!asked && now - this.quotesAt < QUOTE_LOOK_MS) return;
+    this.quotesChanged = ch?.at ?? null;
+    this.quotesAt = now;
+    this.quotesBusy = true;
+    (async () => {
+      try {
+        const defs = specsOn() ? (shared("workspaces.defs") ?? []).filter((d) => d && !d.error && d.specs === true && typeof d.id === "string") : [];
+        const goneByWs = {};
+        for (const d of defs) {
+          const st = this.quoteWs[d.id] ?? null;
+          const failed = this.quoteFail[d.id] ?? 0;
+          let due = (!st && Date.now() - failed >= QUOTE_FAIL_MS) || (st && Date.now() - st.fullAt >= FULL_MS) || (asked && (!ch?.workspace || ch.workspace === d.id));
+          if (!due && st) for (const [f, mark] of Object.entries(st.files)) if ((await this.fileMark(f)) !== mark) { due = true; break; }
+          if (due) {
+            const r = await this.readSpecs(d.id);
+            if (r) { this.quoteWs[d.id] = { files: r.files, fullAt: Date.now(), gone: r.gone }; this.specTitles[d.id] = r.titles; delete this.quoteFail[d.id]; }
+            else {
+              // The CLI couldn't say: what the last read said stands, and it's asked again in a few minutes.
+              this.quoteFail[d.id] = Date.now();
+              if (st) st.fullAt = Date.now() - FULL_MS + QUOTE_FAIL_MS;
+            }
+          }
+          if (this.quoteWs[d.id]) goneByWs[d.id] = this.quoteWs[d.id].gone;
+        }
+        for (const ws of Object.keys(this.quoteWs)) if (!defs.some((d) => d.id === ws)) delete this.quoteWs[ws];
+        const q = quotesShared(goneByWs, Date.now());
+        const old = shared(QUOTES_KEY) ?? null;
+        const strip = (o) => JSON.stringify(Object.fromEntries(Object.entries(o ?? {}).map(([k, v]) => [k, v?.gone])));
+        if (old == null || strip(q) !== strip(old)) setShared(QUOTES_KEY, q);
+        const s = on() ? syncQuoteEvents(this.store, goneByWs, Date.now()) : this.store;
+        if (s !== this.store) { this.store = s; this.save(); this.publish(); }
+      } catch (e) { console.log(`ws-switcher: couldn't look at Specs' quotes: ${e?.message ?? e}`); }
+      finally { this.quotesBusy = false; }
+    })();
   }
 
   // Each Specs-on workspace's reviews: the bell's Goes against entries and the red dot (every REVIEWS_MS).
@@ -92,15 +191,19 @@ export class NotifLog {
         }
         const key = JSON.stringify(texts);
         const t = Date.now();
-        const byWs = {};
-        for (const [ws, text] of Object.entries(texts)) byWs[ws] = againstOf(parseLines(text));
+        const byWs = {}, bell = {};
+        for (const [ws, text] of Object.entries(texts)) {
+          const lines = parseLines(text);
+          byWs[ws] = againstOf(lines);
+          bell[ws] = [...byWs[ws], ...differsOf(lines)]; // a criterion's differs: the bell only, never the dot
+        }
         if (key !== this.reviewsText || !shared(ALERT_KEY)) {
           this.reviewsText = key;
           const alert = alertOf(byWs, t);
           if (!sameAlert(alert, shared(ALERT_KEY))) setShared(ALERT_KEY, alert);
         }
         // Run every look, not only on a change: an entry the 7 days took out of the log stays out.
-        const s = on() ? syncSpecsEvents(this.store, byWs, t) : this.store;
+        const s = on() ? syncSpecsEvents(this.store, bell, t, this.specTitles) : this.store;
         if (s !== this.store) { this.store = s; this.save(); this.publish(); }
       } catch (e) { console.log(`ws-switcher: couldn't read Specs' reviews: ${e?.message ?? e}`); }
       finally { this.reviewsBusy = false; }
@@ -178,8 +281,10 @@ export class NotifLog {
       if (a.action === "open") {
         if (a.group === "updates" && typeof a.item === "string") s = markRead(s, a.item, now);
         // A Goes against: Specs opens on that decision (the view takes the key).
+        // A differs or a quote gone: on that spec (Build 2 CONTRACT, { workspace, spec, at }).
         const sp = a.target?.specs;
-        if (sp && typeof sp.workspace === "string" && typeof sp.id === "string") setShared(OPEN_KEY, { workspace: sp.workspace, id: sp.id, at: now });
+        if (sp && typeof sp.workspace === "string" && typeof sp.spec === "string") setShared(OPEN_KEY, { workspace: sp.workspace, spec: sp.spec, at: now });
+        else if (sp && typeof sp.workspace === "string" && typeof sp.id === "string") setShared(OPEN_KEY, { workspace: sp.workspace, id: sp.id, at: now });
         try { this.open(a.target ?? null, cx); } catch (e) { console.log(`ws-switcher: couldn't open a notification: ${e?.message ?? e}`); }
       } else if (a.action === "markRead" && typeof a.item === "string") s = markRead(s, a.item, now);
       else if (a.action === "markAllRead") s = markAllRead(s, ids, now);
@@ -201,6 +306,7 @@ export class NotifLog {
     const now = Date.now();
     this.usage(now);
     this.reviews(now);
+    this.quotes(now);
     const off = !on();
     // What a read or dismissed row was about is over (an agent working again, a run's question
     // answered, a pull request fixed, a waiting agent's tab changed since): its next time is news.

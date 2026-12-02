@@ -113,9 +113,14 @@
 //                        decision and pull request (notiflog.js from decisions/reviews.jsonl; tellfacts.js alertOf);
 //                        the tab bar's Specs pill and the view's Decisions tab draw the red dot from it
 //   workspaces.specs.changed  { workspace, at }: the Specs view answered something (Accept, Decline, Ask for changes,
-//                        Reopen), so the tell tick (specstell.js) reads decisions/told.jsonl at once
+//                        Reopen, on a decision or a spec), so the tell tick (specstell.js) reads decisions/told.jsonl
+//                        at once, and the quote watch (notiflog.js) reads that workspace's specs again
 //   workspaces.specs.open     { workspace, id, at }: show Specs on that decision (the bell's Goes against entry sets it
-//                        before ws-switcher.show/specs/<workspace>; the view selects it and takes it)
+//                        before ws-switcher.show/specs/<workspace>; the view selects it and takes it); or { workspace,
+//                        spec, at }: on that spec, on the Specs tab (the bell's differs and quote gone entries)
+//   workspaces.specs.quotes   { [workspace]: { gone, at } }: how many quotes are gone in each workspace's proposed and
+//                        accepted specs, by the quote watch (notiflog.js; tellfacts.js quotesShared); a workspace with
+//                        none isn't in it. Informational: the Docs and Specs tabs may draw a dot from it
 //   workspaces.specs.record   { [workspace]: repo name }: the Where chip last used in Record a decision (ws-specs
 //                        dialogs.js), lit first the next time in a workspace that keeps decisions in its repos
 //

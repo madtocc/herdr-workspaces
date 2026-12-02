@@ -7,6 +7,11 @@
 // - "ask": Ask <agent> for changes (state 21): one sentence for the agent that proposed it, through
 //   herdr-ws-spec ask; the proposal stays Proposed.
 // - "picker": the Agent picker alone, as a popup beside the starting steps' buttons (states 6, 19).
+// - "start-spec": Start a spec (state 9): the describe-it box, then Where (as Record), Branch
+//   (spec/<slug>; none out of the repos), Documents (chips, + Add listing the documents folder, with
+//   Add files… copying picked files into it) and Agent (the picker under "spec", the spec preset's own
+//   as Default). No who-accepts row: the person always accepts a spec.
+// - "ask-spec": Ask <agent> for changes on a spec (state 21's dialog), through herdr-ws-spec spec ask.
 // The Agent picker is the Open a pull request dialog's (ws-changes prdialog.js genPicker()) without
 // its Auto chip and PR rules rows: each pick saved at once under "decision" in ~/.herdr/settings.jsonc
 // (prdrafter.js withPrSetting, copied). Starting the decision preset is launch.js; the rules and the
@@ -21,11 +26,13 @@ import { exec } from "./posix.js";
 import * as K from "./knobs.js";
 import { withPrSetting, parsePrSetting, okModel } from "./prdrafter.js";
 import { PICK_ORDER, PICK_NAMES, pickKey, presetOwn, effectivePick, pickSummary, defaultModelLabel, defaultEffortLabel, pickNote, nextPick,
-  decisionBranch, freeBranch, branchProblem, whereChips, whereStart, OUT_LABEL, recordNote, noBranchLine, keepsOutLine, branchNote, agentName, askDelivery } from "./pickfacts.js";
-import { PICK_KEY, readPick, decisionPreset, specStatus, spec, startRecord, repoInfo } from "./launch.js";
+  decisionBranch, freeBranch, branchProblem, whereChips, whereStart, OUT_LABEL, recordNote, noBranchLine, keepsOutLine, branchNote, agentName, askDelivery,
+  PICKERS, specBranch, startSpecNote, specNoBranchLine, docChoices } from "./pickfacts.js";
+import { readPick, presetNamed, specStatus, spec, startRecord, repoInfo, startSpec, addDocuments, listDocs, docsDirOf } from "./launch.js";
 
 // Each dialog's size, for openOverlay.
-export const DIALOG_SIZE = { record: { width: 540, height: 460 }, replace: { width: 540, height: 540 }, ask: { width: 520, height: 290 }, picker: { width: 400, height: 330 } };
+export const DIALOG_SIZE = { record: { width: 540, height: 460 }, replace: { width: 540, height: 540 }, ask: { width: 520, height: 290 }, picker: { width: 400, height: 330 },
+  "start-spec": { width: 560, height: 540 }, "ask-spec": { width: 520, height: 290 } };
 
 // The view's ways in. decision: herdr-ws-spec's Decision (id, title, home, repo, file, …). text:
 // what the box starts with (a sentence the person wrote before, such as one nobody was told).
@@ -35,6 +42,15 @@ export const openReplace = ({ workspace, decision, status = null, text = "" }) =
   openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, ...DIALOG_SIZE.replace, props: { dialog: "replace", workspace, decision, status, text } });
 export const openAsk = ({ workspace, decision }) =>
   openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, ...DIALOG_SIZE.ask, props: { dialog: "ask", workspace, decision } });
+// Specs (Build 2). spec: herdr-ws-spec's Spec (id, title, file, proposed_by, card, …).
+// documents: names in the documents folder to start with picked (a document's own Start a spec).
+export const openStartSpec = ({ workspace, status = null, text = "", documents = [] }) =>
+  openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, ...DIALOG_SIZE["start-spec"], props: { dialog: "start-spec", workspace, status, text, documents } });
+export const openAskSpec = ({ workspace, spec }) =>
+  openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, ...DIALOG_SIZE["ask-spec"], props: { dialog: "ask-spec", workspace, spec } });
+// Add documents…: no dialog of its own, the system's file picker at once (launch.js addDocuments).
+export const openAddDocs = ({ workspace, status = null }) => addDocuments({ workspace, status });
+export const openSpecAsk = openAskSpec; // the name API.md first gave
 
 // The board's words for Esc and × with something typed (ws-board's ASK_AGAIN).
 const ASK_AGAIN = { esc: "Press Esc again to close and drop what you typed.", x: "Click × again to close and drop what you typed." };
@@ -95,8 +111,10 @@ const box = (t, el) => el.rounded(9).border_1().border_color(t.input).bg(t.backg
 // The decision preset's agent, model and effort, and the pick under "decision", with the chips that
 // change it. Used inside Record and Replace (a Popup over the Agent row) and alone as a popup.
 export class AgentPicker {
-  constructor(workspace, cx, { onClose = null } = {}) {
+  // key: "decision" (Record, Replace, the starting steps) or "spec" (Start a spec, Recheck, Carry on).
+  constructor(workspace, cx, { onClose = null, key = "decision" } = {}) {
     this.workspace = workspace;
+    this.kind = PICKERS[key] ?? PICKERS.decision;
     this.pick = { agent: null, model: null, effort: null };
     this.own = null; // the preset's { agent, model, effort }
     this.open = false;
@@ -115,7 +133,7 @@ export class AgentPicker {
     this.modelIn.on("submit", (_e, cx) => this.typedModel(cx));
     if (checking()) return;
     cx.timer.after(1, (cx) => cx.spawn(async (cx) => {
-      const [{ pick }, preset] = await Promise.all([readPick(), decisionPreset(workspace).catch(() => null)]);
+      const [{ pick }, preset] = await Promise.all([readPick(this.kind.key), presetNamed(this.kind.preset, workspace).catch(() => null)]);
       this.pick = { agent: pick.agent ?? null, model: pick.model ?? null, effort: pick.effort ?? null };
       if (preset?.command) {
         let argv = K.words(preset.command);
@@ -171,7 +189,7 @@ export class AgentPicker {
       .filter((m) => m !== e.ownModel || m === current);
   }
 
-  // A pick: shown at once, saved under "decision" in ~/.herdr/settings.jsonc, each write only over the
+  // A pick: shown at once, saved under "decision" ("spec") in ~/.herdr/settings.jsonc, each write only over the
   // text it read (a few tries when the file changed meanwhile), the newest last.
   choose(change, cx) {
     this.pick = nextPick(this.pick, this.own, change);
@@ -189,11 +207,11 @@ export class AgentPicker {
           const want = { ...this.pick };
           for (let i = 0; ; i++) {
             const old = await readTextFile(file).catch(() => null);
-            const out = withPrSetting(old, want, PICK_KEY);
+            const out = withPrSetting(old, want, this.kind.key);
             if (out == null) {
-              this.error = parsePrSetting(old, PICK_KEY).error
+              this.error = parsePrSetting(old, this.kind.key).error
                 ? "~/.herdr/settings.jsonc isn't valid JSONC, so the pick holds for now only. Fix the file to keep it."
-                : "~/.herdr/settings.jsonc has a \"decision\" this can't change safely, so the pick holds for now only. Change it in the file.";
+                : `~/.herdr/settings.jsonc has a "${this.kind.key}" this can't change safely, so the pick holds for now only. Change it in the file.`;
               break;
             }
             if (out === old) break;
@@ -275,19 +293,22 @@ export class AgentPicker {
             .children(levels.map((l) => chip(t, `${idp}-effort-${l}`, l, this.pick.effort === l, (cx) => this.choose({ effort: l }, cx)))))))
       .when(Boolean(this.error), (el) => el.child(div().pt(8).text_size(11.5).text_color(t.blocked).child(this.error)))
       .child(div().h(1).flex_none().mt(12).mb(8).bg(t.border))
-      .child(div().text_size(11.5).text_color(t.dim).child(pickNote(this.own)));
+      .child(div().text_size(11.5).text_color(t.dim).child(pickNote(this.own, this.kind.label, this.kind.keptFor)));
     return el;
   }
 }
 
 // What the starting steps' trigger shows, for a view that draws its own.
-export async function pickerSummary(workspace) {
-  const [{ pick }, preset] = await Promise.all([readPick(), decisionPreset(workspace).catch(() => null)]);
+export async function pickerSummary(workspace, key = "decision") {
+  const kind = PICKERS[key] ?? PICKERS.decision;
+  const [{ pick }, preset] = await Promise.all([readPick(kind.key), presetNamed(kind.preset, workspace).catch(() => null)]);
   let argv = preset?.command ? K.words(preset.command) : [];
   while (argv[0] === "env" || /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0] ?? "")) argv = argv.slice(1);
   if (/herdr-ws-agent$/.test(argv[0] ?? "")) argv = argv.slice(1);
   return pickSummary(pick, argv.length ? presetOwn(argv, K) : null);
 }
+
+export const specPickerSummary = (workspace) => pickerSummary(workspace, "spec");
 
 // --- Record a decision, and Replace ---
 
@@ -483,12 +504,283 @@ class RecordDialog {
   }
 }
 
+// --- Start a spec (state 9) ---
+
+class StartSpecDialog {
+  constructor(p, cx) {
+    this.p = p;
+    this.handle = cx.focus_handle();
+    this.textIn = TextareaState.new({ rows: 3, placeholder: "The feature, in a sentence or two: who it's for and what changes for them." });
+    this.branchIn = InputState.new({ value: "spec/new" });
+    if (typeof p.text === "string" && p.text.trim()) { this.textIn.set_value(p.text); this.started = p.text; }
+    this.branchTyped = false;
+    this.setting = false;
+    this.status = p.status ?? null;
+    this.where = null;
+    this.repos = {};
+    this.docs = Array.isArray(p.documents) ? p.documents.filter((n) => typeof n === "string" && n) : []; // the documents picked, as names in the documents folder
+    this.folderDocs = null;  // the documents folder's files, once read
+    this.docsOpen = false;   // + Add's list
+    this.docsShut = 0;       // when a press outside closed it (the + Add click right after doesn't open it again)
+    this.adding = false;     // Add files… running
+    this.busy = null;
+    this.error = null;
+    this.escAsked = false;
+    this.details = true;
+    this.boxFocused = null;
+    this.picker = new AgentPicker(p.workspace, cx, { onClose: () => this.textIn.focus(), key: "spec" });
+    for (const b of [this.textIn, this.branchIn]) {
+      b.on("focus", () => { this.boxFocused = b; });
+      b.on("blur", () => { if (this.boxFocused === b) this.boxFocused = null; });
+    }
+    this.textIn.on("change", (_e, cx) => { this.unask(); this.error = null; this.autoBranch(); cx.notify(); });
+    this.branchIn.on("change", (_e, cx) => { if (!this.setting) { this.branchTyped = true; this.unask(); this.error = null; } cx.notify(); });
+    this.textIn.on("submit", (e, cx) => { if (!e?.secondary) return; dropEnterBreak(this.textIn); this.start(cx); });
+    this.branchIn.on("submit", (_e, cx) => this.start(cx));
+    this.handle.focus();
+    this.textIn.focus();
+    cx.timer.after(400, () => { if (!this.boxFocused) this.textIn.focus(); });
+    if (checking()) return;
+    cx.timer.after(1, (cx) => cx.spawn(async (cx) => {
+      try { this.status ??= await specStatus(p.workspace); }
+      catch (e) { this.error = `Couldn't read the workspace: ${message(e)}`; cx.notify(); return; }
+      const last = shared("workspaces.specs.record")?.[p.workspace] ?? null;
+      this.where = whereStart({ repos: this.status.repos, keep: this.status.keep, last });
+      cx.notify();
+      this.readDocs(cx);
+      if (this.where !== "out") await this.readRepo(this.where, cx);
+    }));
+  }
+
+  wsName() { return this.status?.name || this.p.workspace; }
+  unask() { this.escAsked = false; }
+
+  readDocs(cx) {
+    cx.spawn(async (cx) => { this.folderDocs = await listDocs(docsDirOf(this.status ?? {})).catch(() => []); cx.notify(); });
+  }
+
+  async readRepo(name, cx) {
+    if (this.repos[name]) { this.autoBranch(); cx.notify(); return; }
+    const repo = (this.status?.repos ?? []).find((r) => r.name === name);
+    if (!repo?.path) { this.repos[name] = { error: `${name} can't be read.` }; cx.notify(); return; }
+    try {
+      const info = await repoInfo(repo.path);
+      this.repos[name] = { start: info.start, taken: info.taken };
+      if (!info.start) this.repos[name].error = `${name} has no branch to start from: make a first commit there.`;
+    } catch (e) { this.repos[name] = { error: message(e) }; }
+    this.autoBranch();
+    cx.notify();
+  }
+
+  autoBranch() {
+    if (this.branchTyped) return;
+    const next = freeBranch(specBranch(this.textIn.value()), this.repos[this.where]?.taken ?? new Set());
+    if (next === this.branchIn.value()) return;
+    this.setting = true;
+    this.branchIn.set_value(next);
+    this.setting = false;
+  }
+
+  pickWhere(name, cx) {
+    if (this.busy || this.where === name) return;
+    this.where = name;
+    this.error = null; this.unask();
+    cx.notify();
+    if (name !== "out") cx.spawn(async (cx) => this.readRepo(name, cx));
+  }
+
+  toggleDocs(cx) {
+    if (this.docsOpen) { this.docsOpen = false; cx.notify(); return; }
+    this.picker.close(cx);
+    this.docsOpen = true;
+    this.unask();
+    cx.notify();
+    this.readDocs(cx); // a file put there since the dialog opened shows too
+  }
+
+  addDoc(name, cx) {
+    if (!this.docs.includes(name)) this.docs = [...this.docs, name];
+    this.docsOpen = false;
+    cx.notify();
+  }
+
+  // Add files…: the system's file picker; what it copies into the documents folder is picked here.
+  addFiles(cx) {
+    if (this.adding || !this.status) return;
+    this.docsOpen = false;
+    this.adding = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await addDocuments({ workspace: this.p.workspace, status: this.status });
+        if (r) {
+          for (const n of [...r.copied.map((c) => c.name), ...r.same]) if (!this.docs.includes(n)) this.docs = [...this.docs, n];
+          this.folderDocs = await listDocs(r.folder).catch(() => this.folderDocs);
+        }
+      } catch (e) { this.error = `Couldn't add the files: ${message(e)}`; }
+      finally { this.adding = false; cx.notify(); }
+    });
+  }
+
+  changed() {
+    const given = Array.isArray(this.p.documents) ? this.p.documents : [];
+    return (Boolean(this.textIn.value().trim()) && this.textIn.value() !== (this.started ?? "")) || this.branchTyped
+      || this.docs.length !== given.length || this.docs.some((n) => !given.includes(n));
+  }
+
+  guardedClose(cx, via) {
+    if (this.busy) return;
+    if (this.changed() && !this.escAsked) { this.escAsked = via; cx.notify(); return; }
+    closeOverlay(this.p.overlay);
+  }
+
+  start(cx) {
+    if (this.busy || !this.status || !this.where) return;
+    if (this.picker.open) { this.picker.close(cx); return; }
+    if (this.docsOpen) { this.docsOpen = false; cx.notify(); return; }
+    const text = this.textIn.value().trim();
+    this.unask();
+    if (!text) { this.error = "Say what the feature is first."; cx.notify(); return; }
+    const out = this.where === "out";
+    const typed = this.branchIn.value().trim();
+    if (!out) {
+      const problem = branchProblem(typed, "spec/") ?? this.repos[this.where]?.error ?? null;
+      if (problem) { this.error = problem; cx.notify(); return; }
+    }
+    this.busy = out ? "start" : "tree";
+    this.error = null;
+    cx.notify();
+    const ws = this.p.workspace, where = this.where;
+    cx.spawn(async (cx) => {
+      try {
+        await startSpec({ workspace: ws, text, where, branch: typed, documents: this.docs, pick: this.picker.pick, status: this.status });
+        if (!out) setShared("workspaces.specs.record", { ...(shared("workspaces.specs.record") ?? {}), [ws]: where });
+        this.busy = null;
+        closeOverlay(this.p.overlay);
+      } catch (e) {
+        this.error = message(e);
+      } finally {
+        this.busy = null;
+        cx.notify();
+      }
+    });
+  }
+
+  // A picked document: its name and a × that takes it off.
+  docChip(t, name) {
+    return h_flex().id(`ss-doc-${name}`).h(26).pl(10).pr(4).gap(4).flex_none().items_center().rounded(13).border_1()
+      .border_color(t.accent).bg(t.selected).text_size(12).text_color(t.foreground)
+      .child(div().max_w(220).truncate().child(name))
+      .child(div().id(`ss-doc-x-${name}`).size(18).flex().items_center().justify_center().rounded(9).cursor_pointer()
+        .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Take it off")
+        .on_click((_e, cx) => { this.docs = this.docs.filter((n) => n !== name); this.unask(); cx.notify(); })
+        .child(svg("mods/workspace-chrome/x.svg").size(11)));
+  }
+
+  // + Add, with the documents folder's files in a Popup opening upward.
+  docsAdd(t) {
+    const trigger = h_flex().id("ss-docs-add").h(26).px(10).flex_none().items_center().rounded(13).border_1()
+      .border_color(this.docsOpen ? t.accent : t.input).bg(t.background).text_size(12).text_color(this.adding ? t.dim : t.foreground)
+      .cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .when(!this.docsOpen, (el) => el.tooltip("Pick a document from the documents folder, or add files to it"))
+      .on_mouse_down("left", () => { const d = Date.now() - this.docsShut; this.docsSkip = this.docsShut > 0 && d >= 0 && d < 300; })
+      .on_click((_e, cx) => { if (this.docsSkip) { this.docsSkip = false; return; } if (!this.adding) this.toggleDocs(cx); })
+      .child(this.adding ? "Adding…" : "+ Add");
+    const choices = docChoices(this.folderDocs ?? [], this.docs);
+    const row = (id, label, action, dim = false) => div().id(id).flex_none().h(28).px(10).flex().items_center().rounded(6).cursor_pointer()
+      .text_size(12.5).text_color(dim ? t.muted : t.foreground).hover((s) => s.bg(t.hover)).on_click((_e, cx) => action(cx))
+      .child(div().min_w(0).truncate().child(label));
+    const panel = v_flex().id("ss-docs-panel").w(300).max_h(260).mb(4).p(6).rounded(8).shadow_md().border_1().border_color(t.border).bg(t.popover)
+      .on_mouse_down_out((_e, cx) => { this.docsOpen = false; this.docsShut = Date.now(); cx.notify(); })
+      .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+      .child(v_flex().id("ss-docs-list").flex_1().min_h(0).overflow_y_scrollbar()
+        .when(this.folderDocs === null, (el) => el.child(div().px(10).py(6).text_size(12).text_color(t.dim).child("Reading the documents folder…")))
+        .when(this.folderDocs !== null && !choices.length, (el) => el.child(div().px(10).py(6).text_size(12).text_color(t.dim)
+          .child(this.folderDocs?.length ? "Every document there is picked." : "No documents in the folder yet.")))
+        .children(choices.map((n) => row(`ss-docs-${n}`, n, (cx) => this.addDoc(n, cx)))))
+      .child(div().h(1).flex_none().my(4).bg(t.border))
+      .child(row("ss-docs-files", "Add files…", (cx) => this.addFiles(cx), true));
+    return Popup.new("ss-docs-popup", trigger).anchor("bottom_left").when(this.docsOpen, (el) => el.content(panel));
+  }
+
+  render(cx) {
+    const t = theme(), mac = window()?.platform === "macos";
+    const out = this.where === "out", wsName = this.wsName(), st = this.status;
+    const label = (text) => div().w(140).flex_none().text_size(12.5).text_color(t.muted).child(text);
+    const row = (id, name, value) => h_flex().id(id).flex_none().min_h(40).py(4).items_center().child(label(name)).child(div().flex_1().min_w(0).child(value));
+    const main = "Start spec";
+    const labels = [main, "Making the branch…", "Starting…"];
+    const busyLabel = this.busy === "tree" ? "Making the branch…" : this.busy === "start" ? "Starting…" : main;
+    const repoState = this.repos[this.where] ?? null;
+    const typed = this.branchIn.value().trim();
+    const takenTyped = !out && this.branchTyped && Boolean(repoState?.taken?.has(typed));
+    const used = takenTyped ? freeBranch(typed, repoState.taken) : typed;
+
+    const whereValue = v_flex().gap(6)
+      .child(h_flex().gap(6).flex_wrap().items_center()
+        .children(whereChips(st?.repos).map((n) => chip(t, `ss-where-${n}`, n === "out" ? OUT_LABEL : n, this.where === n, (cx) => this.pickWhere(n, cx),
+          n === "out" ? `${wsName}'s own folder, outside git` : null))))
+      .when(st?.keep === "out", (el) => el.child(div().text_size(11.5).text_color(t.dim).child(`${wsName} keeps decisions and specs out of its repos`)));
+    const branchValue = out
+      ? div().text_size(12.5).text_color(t.foreground).child(specNoBranchLine(wsName))
+      : v_flex().gap(6)
+        .child(div().w(300).child(box(t, Input.new(this.branchIn).h(30).px(10).text_size(12).font_family(MONO))))
+        .child(div().text_size(11.5).text_color(t.dim)
+          .child(repoState?.error ? repoState.error : branchNote({ base: repoState?.start?.name ?? "", taken: takenTyped, typed, used })));
+    const docsValue = h_flex().gap(6).flex_wrap().items_center()
+      .children(this.docs.map((n) => this.docChip(t, n)))
+      .child(this.docsAdd(t));
+    const agentValue = h_flex().gap(8).items_center().child(this.picker.popup(t, "ss-pick"))
+      .when(!this.picker.open, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(PICKERS.spec.runs)));
+
+    const onClose = (_e, cx) => {
+      cx.stop_propagation();
+      if (this.picker.open) { this.picker.close(cx); return; }
+      if (this.docsOpen) { this.docsOpen = false; cx.notify(); return; }
+      this.guardedClose(cx, "esc");
+    };
+    return v_flex().id("ss-dialog").track_focus(this.handle).size_full().min_h(0).p(18).bg(t.popover).text_size(13).text_color(t.foreground)
+      .on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose)
+      .on_mouse_down("left", (_e, cx) => {
+        if (this.escAsked) { this.unask(); cx.notify(); }
+        cx.timer.after(30, () => { if (!this.boxFocused && !this.picker.modelFocused && !this.handle.is_focused()) this.handle.focus(); });
+      })
+      .on_key_down((e, cx) => {
+        if (this.escAsked) { this.unask(); cx.notify(); }
+        if (e.key === "enter" && !e.is_held && (e.modifiers?.platform || e.modifiers?.control)) { this.start(cx); cx.stop_propagation(); }
+      })
+      .child(h_flex().gap(10).items_center()
+        .child(div().flex_1().text_size(15).font_semibold().child("Start a spec"))
+        .child(closeX(t, "ss-close", (cx) => this.guardedClose(cx, "x"))))
+      .child(div().mt(12).h(76).flex_none().child(box(t, Textarea.new(this.textIn).size_full().p(8).text_size(12.5))))
+      .child(div().pt(10).flex_none().text_size(12).text_color(t.muted).child(startSpecNote({ where: this.where ?? (st?.keep === "out" ? "out" : ""), wsName })))
+      .child(h_flex().id("ss-details").mt(12).flex_none().h(26).gap(6).items_center().cursor_pointer()
+        .on_click((_e, cx) => { this.details = !this.details; this.picker.close(cx); this.docsOpen = false; cx.notify(); })
+        .child(svg(`mods/workspace-chrome/chevron-${this.details ? "down" : "right"}.svg`).size(13).text_color(t.muted))
+        .child(div().text_size(12.5).font_medium().child("Details"))
+        .when(!this.details, (el) => el.child(div().text_size(11.5).text_color(t.dim).truncate()
+          .child([out ? OUT_LABEL : this.where, out ? "no branch" : typed, this.docs.length ? `${this.docs.length} document${this.docs.length === 1 ? "" : "s"}` : "", this.picker.summary()].filter(Boolean).join(" · ")))))
+      .when(this.details, (el) => el
+        .child(row("ss-where", "Where", st ? whereValue : div().text_size(12).text_color(t.dim).child("Reading the workspace…")))
+        .child(row("ss-branch", "Branch", branchValue))
+        .child(row("ss-docs", "Documents", docsValue))
+        .child(row("ss-agent", "Agent", agentValue)))
+      .child(div().flex_1())
+      .when(Boolean(this.error || this.escAsked), (el) => el.child(div().pt(8).text_size(11.5).text_color(this.escAsked ? t.working : t.blocked).child(this.escAsked ? ASK_AGAIN[this.escAsked] : this.error)))
+      .child(h_flex().pt(14).gap(8).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`${mac ? "⌘" : "Ctrl+"}↵ starts it`))
+        .child(button(t, "ss-cancel", "Cancel", false, !this.busy, (cx) => this.guardedClose(cx, "x")))
+        .child(button(t, "ss-start", busyLabel, true, !this.busy && Boolean(st && this.where), (cx) => this.start(cx), labels)));
+  }
+}
+
 // --- Ask for changes ---
 
 class AskDialog {
   constructor(p, cx) {
     this.p = p;
-    this.d = p.decision ?? {};
+    this.isSpec = p.dialog === "ask-spec";
+    this.d = (this.isSpec ? p.spec : p.decision) ?? {};
     this.to = agentName(this.d.proposed_by) || "the agent";
     this.handle = cx.focus_handle();
     this.textIn = TextareaState.new({ rows: 3, placeholder: `What should ${this.to} change? One sentence is enough.` });
@@ -518,12 +810,13 @@ class AskDialog {
     const ws = this.p.workspace;
     cx.spawn(async (cx) => {
       try {
-        await spec(["ask", this.d.id, "--said", said, ...(this.d.file ? ["--at", this.d.file] : []), "--workspace", ws]);
+        await spec([...(this.isSpec ? ["spec"] : []), "ask", this.d.id, "--said", said, ...(this.isSpec ? ["--me"] : []), ...(this.d.file ? ["--at", this.d.file] : []), "--workspace", ws]);
         setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
         this.busy = false;
         closeOverlay(this.p.overlay);
       } catch (e) {
-        this.error = message(e);
+        // herdr-ws-spec spec ask's "nobody": no agent shaped it that Herdr knows of.
+        this.error = message(e) === "nobody" ? `Nobody to tell: Herdr doesn't know which agent shaped ${this.d.id ?? "it"}. Open the file and change it, or start an agent on it.` : message(e);
       } finally {
         this.busy = false;
         cx.notify();
@@ -549,7 +842,7 @@ class AskDialog {
         .child(div().flex_none().font_family(MONO).child(this.d.id ?? ""))
         .child(div().min_w(0).truncate().child(`${this.d.title ?? ""} stays Proposed.`)))
       .child(div().mt(10).h(76).flex_none().child(box(t, Textarea.new(this.textIn).size_full().p(8).text_size(12.5))))
-      .child(div().pt(10).flex_none().text_size(12).text_color(t.muted).child(askDelivery({ to: this.to, card: this.d.card ?? null })))
+      .child(div().pt(10).flex_none().text_size(12).text_color(t.muted).child(askDelivery({ to: this.to, card: this.d.card ?? null, kind: this.isSpec ? "spec" : "decision" })))
       .child(div().flex_1())
       .when(Boolean(this.error || this.escAsked), (el) => el.child(div().pt(8).text_size(11.5).text_color(this.escAsked ? t.working : t.blocked).child(this.escAsked ? ASK_AGAIN[this.escAsked] : this.error)))
       .child(h_flex().pt(14).gap(8).items_center()
@@ -578,7 +871,7 @@ class PickerPopup {
   }
 }
 
-const KINDS = { record: RecordDialog, replace: RecordDialog, ask: AskDialog, picker: PickerPopup };
+const KINDS = { record: RecordDialog, replace: RecordDialog, ask: AskDialog, picker: PickerPopup, "start-spec": StartSpecDialog, "ask-spec": AskDialog };
 
 // From the view's init: makes the dialog its props ask for.
 export function initDialog(view, p, cx) {

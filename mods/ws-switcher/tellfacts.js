@@ -1,17 +1,21 @@
-// Specs' answers to a waiting agent, and its reviews' Goes against: the rules. No imports, so
-// `node` can test it. specstell.js (the tick that tells the agent) and notiflog.js (the bell
-// and the red dot) use it.
+// Specs' answers to a waiting agent, its reviews' Goes against and differs, and its quotes gone:
+// the rules. No imports, so `node` can test it. specstell.js (the tick that tells the agent) and
+// notiflog.js (the bell, the red dot and the quote watch) use it.
 //
 // ~/.herdr/workspaces/<id>/decisions/told.jsonl (CONTRACT): herdr-ws-spec appends a pending
 // answer when the person answers through it ({ key, id, what, said, to, terminal, tab, card,
-// proposed_at, at }); the tick appends one outcome per key: { key, told_at }, { key, noted_at,
-// card } or { key, nobody, at }. A key without an outcome is pending.
-// ~/.herdr/workspaces/<id>/decisions/reviews.jsonl: { id, verdict, said, pr, branch, card, by,
-// terminal, at }. The latest per (id, pr) counts; with no pr, per (id, branch).
+// proposed_at, at }; a spec's answer also has spec, its id being the spec's); the tick appends one
+// outcome per key: { key, told_at }, { key, noted_at, card } or { key, nobody, at }. A key without
+// an outcome is pending.
+// ~/.herdr/workspaces/<id>/decisions/reviews.jsonl: a decision's answer { id, verdict, said, pr,
+// branch, card, by, terminal, at } (follows | against), or a spec criterion's { spec, criterion,
+// verdict, … } (met | partly | differs | unchecked). The latest per (id, pr) or (spec, criterion,
+// pr) counts; with no pr, per branch instead.
 
 // accept, decline, changes (Ask for changes) and reopen answer a proposal; against is Send back: a review
-// said the agent's change Goes against a decision (CONTRACT Changes, "Send back").
-export const WHATS = ["accept", "decline", "changes", "reopen", "against"];
+// said the agent's change Goes against a decision (CONTRACT Changes, "Send back"). spec-accept,
+// spec-decline and spec-changes are the same three answers on a spec (Build 2 CONTRACT, Told lines).
+export const WHATS = ["accept", "decline", "changes", "reopen", "against", "spec-accept", "spec-decline", "spec-changes"];
 export const RESEND_MS = 15e3;      // a message hc couldn't put in is tried again after this
 export const SETTLE_MS = 5e3;       // after a send, the agent's next message waits at least this long
 export const LOOK_MS = 2000;        // how often told.jsonl is read (and at once on workspaces.specs.changed)
@@ -47,8 +51,10 @@ const isOutcome = (o) => "told_at" in o || "noted_at" in o || "nobody" in o;
 export function foldTold(lines) {
   const outcomes = new Map(), seen = new Set(), pending = [];
   for (const o of lines ?? []) if (obj(o) && typeof o.key === "string" && isOutcome(o) && !outcomes.has(o.key)) outcomes.set(o.key, o);
-  for (const o of lines ?? []) {
-    if (!obj(o) || typeof o.key !== "string" || isOutcome(o) || seen.has(o.key)) continue;
+  for (const raw of lines ?? []) {
+    if (!obj(raw) || typeof raw.key !== "string" || isOutcome(raw) || seen.has(raw.key)) continue;
+    // A spec's answer names the spec in `id` too (CONTRACT); one that gives only `spec` is read the same.
+    const o = !str(raw.id) && str(raw.spec) ? { ...raw, id: raw.spec } : raw;
     if (!str(o.id) || !WHATS.includes(o.what)) continue;
     seen.add(o.key);
     if (!outcomes.has(o.key)) pending.push(o);
@@ -76,6 +82,10 @@ export function messageOf(e, title = "") {
     case "decline": return `${name} was declined in Herdr. Don't build on it; plan without it or ask what to do instead.`;
     case "changes": return `Changes asked for ${name}: "${oneLine(e.said)}". Revise that file; it stays proposed. Stop when it's done.`;
     case "reopen": return `${name} was reopened in Herdr. It's proposed again, not in force; don't build more on it until it's accepted.`;
+    // A spec's: the brief's three (Build 2, Statuses and who approves).
+    case "spec-accept": return `Spec ${name} was accepted in Herdr. You're done: the person creates its slice cards in Specs.`;
+    case "spec-decline": return `Spec ${name} was declined in Herdr. Don't build on it; stop.`;
+    case "spec-changes": return `Changes asked for spec ${name}: "${oneLine(e.said)}". Revise that file, run herdr-ws-spec spec propose ${oneLine(e.id)}, and stop.`;
     case "against": {
       const pr = oneLine(e.pr).replace(/^#/, "");
       const where = /^\d+$/.test(pr) ? `PR #${pr}` : oneLine(e.branch) || "Your change";
@@ -237,26 +247,203 @@ export function reviewEvent(ws, r) {
   };
 }
 
-// The log with the bell's Specs events brought in line with the answers now: a Goes against that's
-// new gets its entry (not one already there, dismissed or older than EXPIRE_MS), and an entry whose
-// answer is no longer the latest Goes against (a later Follows) leaves. byWs: { [ws]: [review] } for
-// the workspaces whose reviews were read; the entries of any other workspace (Specs off there or in
-// Settings > Features, its file unread) are left as they are, read or not (notif.js hides them while
-// it's off), so switching Specs off and on brings nothing back unread. Returns the store, the same
-// one when nothing changed.
-export function syncSpecsEvents(store, byWs, now) {
+// The bell's Specs entries that come from reviews.jsonl: a decision's Goes against (no `what`, as
+// Build 1 logged them, or "against") and a criterion's differs ("differs"). A quote's ("quote") is
+// syncQuoteEvents'.
+const isReviewEvent = (e) => e?.kind === "specs" && (e.what == null || e.what === "against" || e.what === "differs");
+
+// The log with the bell's Specs events brought in line with the answers now: a Goes against, or a
+// criterion's differs, that's new gets its entry (not one already there, dismissed or older than
+// EXPIRE_MS), and an entry whose answer is no longer the latest (a later Follows, or met) leaves.
+// byWs: { [ws]: [review] } for the workspaces whose reviews were read (againstOf's, then differsOf's
+// with `criterion`); the entries of any other workspace (Specs off there or in Settings > Features,
+// its file unread) are left as they are, read or not (notif.js hides them while it's off), so
+// switching Specs off and on brings nothing back unread. titles: { [ws]: { [spec id]: title } }, for a
+// differs entry's words. Returns the store, the same one when nothing changed.
+export function syncSpecsEvents(store, byWs, now, titles = {}) {
   const want = new Map();
   for (const [ws, list] of Object.entries(byWs ?? {})) for (const r of list ?? []) {
     if (now - r.atMs >= EXPIRE_MS) continue;
-    const ev = reviewEvent(ws, r);
+    const ev = r.criterion != null ? differsEvent(ws, r, titles?.[ws]?.[oneLine(r.spec)] ?? "") : reviewEvent(ws, r);
     want.set(ev.id, ev);
   }
   const events = store?.events ?? [];
   const dismissed = store?.dismissed ?? {};
   const looked = new Set(Object.keys(byWs ?? {}));
-  const kept = events.filter((e) => e?.kind !== "specs" || want.has(e.id) || !looked.has(e.ws));
+  // A differs logged before the spec's title was known (its id in the words) takes the title once it is.
+  let retitled = false;
+  const kept = events.filter((e) => !isReviewEvent(e) || want.has(e.id) || !looked.has(e.ws))
+    .map((e) => { const w = e.what === "differs" ? want.get(e.id) : null; if (!w || w.title === e.title) return e; retitled = true; return { ...e, title: w.title }; });
   const have = new Set(kept.map((e) => e.id));
   const added = [...want.values()].filter((e) => !have.has(e.id) && !Object.hasOwn(dismissed, e.id)).map((e) => ({ ...e, seenAt: now }));
-  if (kept.length === events.length && !added.length) return store;
+  if (kept.length === events.length && !added.length && !retitled) return store;
   return { ...store, events: [...added, ...kept].sort((a, b) => b.at - a.at) };
+}
+
+// --- a spec's criteria in reviews (Build 2, Criteria in reviews) ---
+
+export const CRITERION_VERDICTS = ["met", "partly", "differs", "unchecked"];
+
+// The key a criterion's answer counts under: its spec, its number and pull request, or with no pr its branch.
+export function criterionKey(r) {
+  const pr = r?.pr == null || r.pr === "" ? null : String(r.pr).replace(/^#/, "");
+  return `${oneLine(r?.spec)}#${oneLine(r?.criterion)}|${pr ? `pr:${pr}` : `branch:${oneLine(r?.branch)}`}`;
+}
+
+// reviews.jsonl's criterion lines: each key's latest answer (by its time; on a tie, the later line).
+// A decision's lines (no spec) are left out, as latestReviews leaves these out (they have no id).
+export function latestCriteria(lines) {
+  const m = new Map();
+  for (const r of lines ?? []) {
+    if (!obj(r) || !oneLine(r.spec) || !CRITERION_VERDICTS.includes(r.verdict)) continue;
+    const n = typeof r.criterion === "number" ? r.criterion : /^\d+$/.test(oneLine(r.criterion)) ? Number(oneLine(r.criterion)) : null;
+    if (n == null) continue;
+    const at = time(r.at);
+    if (at == null) continue;
+    const k = criterionKey({ ...r, criterion: n });
+    const old = m.get(k);
+    if (!old || at >= old.atMs) m.set(k, { ...r, criterion: n, atMs: at, key: k });
+  }
+  return m;
+}
+
+// The differs answers still the latest for their spec, criterion and pull request, newest first.
+export const differsOf = (lines) => [...latestCriteria(lines).values()].filter((r) => r.verdict === "differs").sort((a, b) => b.atMs - a.atMs);
+
+// A differs as the bell's event: an Update in the warn colour (never the red dot: that stays for a
+// decision gone against), whose click shows Specs on that spec (workspaces.specs.open { workspace, spec }).
+// "Pull request #38: Gift subscriptions AC3 differs". title: the spec's title when known, else its id.
+export function differsEvent(ws, r, title = "") {
+  const key = `specc:${ws}:${r.key ?? criterionKey(r)}`;
+  const pr = r.pr != null && r.pr !== "" ? String(r.pr).replace(/^#/, "") : "";
+  const where = pr ? `Pull request #${oneLine(pr)}` : oneLine(r.branch) || "A change";
+  return {
+    id: `ev:${key}@${r.atMs}`, dedupeKey: key, at: r.atMs, kind: "specs", what: "differs", tone: "warn",
+    title: clip(`${where}: ${oneLine(title) || oneLine(r.spec)} AC${r.criterion} differs`, 200),
+    detail: clip([oneLine(r.said), oneLine(r.by) ? `· ${oneLine(r.by)}` : ""].filter(Boolean).join(" "), 300),
+    ws, place: "Specs",
+    target: PLAIN.test(ws) ? { kind: "action", name: `ws-switcher.show/specs/${ws}`, specs: { workspace: ws, spec: oneLine(r.spec) } } : null,
+  };
+}
+
+// --- a quote gone (Build 2, A quote, found or gone) ---
+// The switcher's sidebar copy (notiflog.js) looks at each Specs-on workspace every QUOTE_LOOK_MS: it reads
+// the files the last full read named (the documents its proposed and accepted specs quote, and those
+// specs' own files) and compares each with what it was. When one changed, when the Specs view changed
+// something (workspaces.specs.changed) or every FULL_MS, it reads the specs again through herdr-ws-spec
+// (spec list, then spec show for each proposed or accepted spec that quotes something). A quote newly
+// gone is one bell Update; it stays one entry until the quote is found again (or its spec is no longer
+// proposed or accepted), when the entry leaves; gone again later, it is news again.
+
+export const QUOTE_LOOK_MS = 30e3;      // the files are looked at this often (so a change shows within a minute)
+export const FULL_MS = 10 * 60e3;       // the specs are read again at least this often (a new spec, a status changed)
+export const QUOTES_KEY = "workspaces.specs.quotes";
+export const QUOTES_KEEP = 300;         // gone quotes the log remembers
+export const WATCHED = ["proposed", "accepted"];
+
+// A short fingerprint of a text (FNV-1a, 32 bits, hex): what a file held, or a quote's words in a key.
+export function fingerprint(text) {
+  let h = 0x811c9dc5;
+  const t = str(text);
+  for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(16).padStart(8, "0");
+}
+
+// Is this quote gone (not found, and not "Can't check": a PDF's quote is neither found nor gone)?
+export function quoteGone(q) {
+  if (!obj(q) || q.found !== false) return false;
+  if (q.unchecked === true || q.checked === false) return false;
+  return !/^\s*can'?t check/i.test(str(q.why));
+}
+
+// The quotes gone in one spec, from `herdr-ws-spec spec show <id> --json`: [{ spec, title, status,
+// n, doc, text, why, missing }]. A spec that isn't proposed or accepted has none (it isn't watched).
+export function goneQuotesOf(show) {
+  const s = obj(show);
+  if (!s || !WATCHED.includes(s.status)) return [];
+  const out = [];
+  for (const c of Array.isArray(s.criteria) ? s.criteria : []) {
+    if (!obj(c)) continue;
+    for (const q of Array.isArray(c.quotes) ? c.quotes : []) {
+      if (!quoteGone(q)) continue;
+      out.push({
+        spec: oneLine(s.id), title: oneLine(s.title), status: s.status, n: c.n ?? null, doc: oneLine(q.doc), text: oneLine(q.text),
+        why: oneLine(q.why), missing: /isn'?t there|not there|missing/i.test(str(q.why)),
+      });
+    }
+  }
+  return out;
+}
+
+// The files a spec's watch reads: its own file and each quoted document's, from spec show.
+export function watchFilesOf(show) {
+  const s = obj(show);
+  const out = new Set();
+  if (!s) return [];
+  if (str(s.file)) out.add(str(s.file));
+  for (const c of Array.isArray(s.criteria) ? s.criteria : []) for (const q of Array.isArray(obj(c)?.quotes) ? c.quotes : []) if (str(obj(q)?.file)) out.add(str(q.file));
+  return [...out];
+}
+
+// The specs spec list gave that the watch reads in full: proposed or accepted, readable, and quoting
+// something (a list without quote counts is read in full too).
+export const watchedSpecs = (list) => (Array.isArray(obj(list)?.specs) ? list.specs : [])
+  .filter((s) => obj(s) && str(s.id) && WATCHED.includes(s.status) && s.group !== "unreadable" && (obj(s.quotes) ? (s.quotes.total ?? 1) > 0 : true));
+
+// The key a gone quote is remembered under: its workspace, spec, criterion, document and words.
+export const quoteKey = (ws, q) => `specq:${ws}:${oneLine(q.spec)}:${q.n ?? ""}:${oneLine(q.doc)}:${fingerprint(oneLine(q.text))}`;
+
+// A gone quote as the bell's event: an Update in the warn colour, no red dot. Its click shows Specs on
+// that spec. "A line Gift subscriptions quotes is no longer in checkout-prd.md".
+export function quoteEvent(ws, q, at) {
+  const key = quoteKey(ws, q);
+  const name = oneLine(q.title) || oneLine(q.spec);
+  const title = q.missing ? `${oneLine(q.doc)} isn't there; ${name} quotes it` : `A line ${name} quotes is no longer in ${oneLine(q.doc)}`;
+  return {
+    id: `ev:${key}@${at}`, dedupeKey: key, at, kind: "specs", what: "quote", tone: "warn",
+    title: clip(title, 200), detail: clip(`${q.n != null ? `AC${q.n}: ` : ""}"${oneLine(q.text)}"`, 300),
+    ws, place: "Specs",
+    target: PLAIN.test(ws) ? { kind: "action", name: `ws-switcher.show/specs/${ws}`, specs: { workspace: ws, spec: oneLine(q.spec) } } : null,
+  };
+}
+
+// The log with its quote entries brought in line with what is gone now. goneByWs: { [ws]: [gone quote] }
+// for the workspaces whose specs were read (a workspace not in it, Specs off there or its read failed,
+// is left as it is). The log remembers each gone quote's first time in `quotes` ({ key: at }), so a
+// restart, a read entry or a dismissed one never comes back as news; a quote found again (or whose
+// spec left proposed and accepted) is forgotten and its entry leaves. notify: false keeps the
+// memory and takes entries out but adds none (the bell's Notifications off). Returns the store, the
+// same one when nothing changed.
+export function syncQuoteEvents(store, goneByWs, now, notify = true) {
+  const quotes = { ...(obj(store?.quotes) ?? {}) };
+  let events = store?.events ?? [];
+  let dismissed = store?.dismissed ?? {};
+  let changed = false;
+  const drop = new Set();
+  for (const [ws, list] of Object.entries(goneByWs ?? {})) {
+    const now_ = new Map((list ?? []).map((q) => [quoteKey(ws, q), q]));
+    for (const k of Object.keys(quotes)) if (k.startsWith(`specq:${ws}:`) && !now_.has(k)) { delete quotes[k]; drop.add(k); changed = true; }
+    for (const [k, q] of now_) {
+      if (Object.hasOwn(quotes, k)) continue;
+      quotes[k] = now;
+      changed = true;
+      if (notify && !events.some((e) => e?.dedupeKey === k)) events = [{ ...quoteEvent(ws, q, now), seenAt: now }, ...events];
+    }
+  }
+  if (drop.size) {
+    events = events.filter((e) => !(e?.kind === "specs" && e.what === "quote" && drop.has(e.dedupeKey)));
+    if ([...drop].some((k) => Object.hasOwn(dismissed, k))) { dismissed = { ...dismissed }; for (const k of drop) delete dismissed[k]; }
+  }
+  if (!changed) return store;
+  const keys = Object.keys(quotes);
+  if (keys.length > QUOTES_KEEP) for (const k of keys.sort((a, b) => quotes[a] - quotes[b]).slice(0, keys.length - QUOTES_KEEP)) delete quotes[k];
+  return { ...store, events: events.slice().sort((a, b) => b.at - a.at), dismissed, quotes };
+}
+
+// workspaces.specs.quotes: { [ws]: { gone, at } } for each workspace with a quote gone in a proposed or
+// accepted spec (informational: the Docs and Specs tabs' dots may use it).
+export function quotesShared(goneByWs, now) {
+  const out = {};
+  for (const [ws, list] of Object.entries(goneByWs ?? {})) if (list?.length) out[ws] = { gone: list.length, at: now };
+  return out;
 }

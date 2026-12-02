@@ -44,11 +44,17 @@ export function pickSummary(pick, own) {
 export const defaultModelLabel = (pick, own) => { const e = effectivePick({ agent: pick?.agent ?? null }, own); return e.ownModel ? `Default (${e.ownModel})` : "Default"; };
 export const defaultEffortLabel = (pick, own) => { const e = effectivePick({ agent: pick?.agent ?? null }, own); return e.ownEffort ? `Default (${e.ownEffort})` : "Default"; };
 
-// The line under the picker's chips.
-export function pickNote(own, label = "The decision preset") {
+// The line under the picker's chips. keptFor: what else the pick is kept for.
+export function pickNote(own, label = "The decision preset", keptFor = "Record, Replace and the starting steps") {
   const s = own?.agent ? pickSummary(null, own) : null;
-  return `${s ? `${label}'s own is ${s}. ` : ""}A pick here is kept for Record, Replace and the starting steps.`;
+  return `${s ? `${label}'s own is ${s}. ` : ""}A pick here is kept for ${keptFor}.`;
 }
+
+// The two pickers: the key in ~/.herdr/settings.jsonc, the preset each starts, and its words.
+export const PICKERS = {
+  decision: { key: "decision", preset: "decision", label: "The decision preset", keptFor: "Record, Replace and the starting steps", runs: "runs the decision preset" },
+  spec: { key: "spec", preset: "spec", label: "The spec preset", keptFor: "Start a spec, Recheck and Carry on", runs: "runs the spec preset · kept for Start a spec" },
+};
 
 // The pick after a press: an agent leaves the model and effort to its default; a model or an
 // effort keeps the agent shown (the preset's when none was picked).
@@ -143,12 +149,18 @@ export function freeBranch(name, taken) {
   return `${name}-${Date.now()}`;
 }
 
-// What's wrong with a typed branch name, in words, or null. It stays under decision/, where
-// herdr-ws-spec commits the agent's file (git check-ref-format's rules otherwise).
-export function branchProblem(name) {
+// The branch Start a spec starts with: spec/<slug>, spec/new while nothing's typed.
+export const specBranch = (text) => `spec/${slugText(text) || "new"}`;
+// Recheck's branch for a spec whose slug is `slug` (taken names get -2 … from freeBranch()).
+export const recheckBranch = (slug) => `spec/${String(slug ?? "").replace(/^.*\//, "") || "spec"}-recheck`;
+
+// What's wrong with a typed branch name, in words, or null. It stays under decision/ (spec/ for
+// Start a spec), where herdr-ws-spec commits the agent's file (git check-ref-format's rules otherwise).
+export function branchProblem(name, prefix = "decision/") {
   const n = String(name ?? "").trim();
-  if (!n) return "Give the branch a name, like decision/gift-code-expiry.";
-  if (!n.startsWith("decision/") || n.length <= "decision/".length) return "Keep it under decision/, where herdr-ws-spec commits the decision.";
+  const spec = prefix === "spec/";
+  if (!n) return spec ? "Give the branch a name, like spec/gift-refunds." : "Give the branch a name, like decision/gift-code-expiry.";
+  if (!n.startsWith(prefix) || n.length <= prefix.length) return spec ? "Keep it under spec/, where herdr-ws-spec commits the spec." : "Keep it under decision/, where herdr-ws-spec commits the decision.";
   if (n.length > 120 || /\s|\.\.|[~^:?*[\\\x00-\x1f\x7f]|@\{|\/\/|\/$|\.$|\.lock$|\/\.|^-/.test(n) || n.split("/").some((p) => p.startsWith(".") || p.endsWith(".lock") || !p))
     return `“${n.slice(0, 60)}” can't be a branch name: letters, digits, - _ . and / only.`;
   return null;
@@ -247,11 +259,54 @@ export function agentName(by) {
   const w = String(by ?? "").trim().split(/\s+/)[0] ?? "";
   return w && w !== "you" ? w : "";
 }
-export function askDelivery({ to, card }) {
+export function askDelivery({ to, card, kind = "decision" }) {
   const who = to || "the agent";
   return card
     ? `Typed into ${who}'s prompt on ${card} once it's free, as Send a message does. If ${who} has ended by then, it goes on the card under Notes.`
-    : `Typed into ${who}'s prompt once it's free, as Send a message does. If ${who} has ended by then, nobody is told, and the decision says so.`;
+    : `Typed into ${who}'s prompt once it's free, as Send a message does. If ${who} has ended by then, nobody is told, and the ${kind === "spec" ? "spec" : "decision"} says so.`;
+}
+
+// --- Start a spec ---
+
+// The line under Start a spec's box.
+export function startSpecNote({ where, wsName }) {
+  return where === "out"
+    ? `An agent reads the decisions in force, the documents and the code first, asks you what is still open in its own terminal, then writes one spec with its criteria and slices in ${wsName}'s own folder. Nothing is in force until you accept it.`
+    : "An agent reads the decisions in force, the documents and the code first, asks you what is still open in its own terminal, then writes one spec with its criteria and slices on a branch of its own. Nothing is in force until you accept it.";
+}
+export const specNoBranchLine = (wsName) => `None: ${wsName}'s own folder isn't in git, so the spec is written there with no commit.`;
+
+// A name for a document copied into the documents folder: its own, else with -2, -3 … before the
+// extension, the first not in `taken` (names already in the folder, any case on a caseless disk).
+export function freeDocName(name, taken) {
+  const lower = new Set([...(taken ?? [])].map((n) => String(n).toLowerCase()));
+  const has = (n) => lower.has(n.toLowerCase());
+  const n = String(name ?? "").trim() || "document";
+  if (!has(n)) return n;
+  const dot = n.lastIndexOf(".");
+  const [stem, ext] = dot > 0 ? [n.slice(0, dot), n.slice(dot)] : [n, ""];
+  for (let i = 2; i < 1000; i++) if (!has(`${stem}-${i}${ext}`)) return `${stem}-${i}${ext}`;
+  return `${stem}-${Date.now()}${ext}`;
+}
+
+// A document name that may go into --documents: a path relative to the documents folder, no
+// commas (the list's separator), no "..", nothing hidden.
+export const okDocName = (n) => typeof n === "string" && n.length > 0 && n.length <= 200 && !/[,\n\r\x00]/.test(n)
+  && !n.startsWith("/") && !n.split("/").some((p) => !p || p === ".." || p === "." || p.startsWith("."));
+
+// + Add's rows: the folder's documents not picked yet, in name order.
+export const docChoices = (all, picked) => [...new Set(all ?? [])].filter((n) => okDocName(n) && !(picked ?? []).includes(n)).sort((a, b) => a.localeCompare(b));
+
+// Add documents…'s toast: { title, body, level } for what the copy did.
+export function addedToast({ wsName, folder, copied = [], same = [], failed = [] }) {
+  const names = (xs) => xs.slice(0, 3).join(", ") + (xs.length > 3 ? ` and ${xs.length - 3} more` : "");
+  const n = copied.length;
+  const parts = [];
+  if (n) parts.push(`${names(copied)}, in ${folder}. Copied, so a later edit to the original doesn't change what a spec quotes.`);
+  if (same.length) parts.push(`${names(same)} ${same.length === 1 ? "was" : "were"} there already.`);
+  if (failed.length) parts.push(`Couldn't copy ${names(failed.map((f) => f.name))}: ${failed[0].why}`);
+  const title = n ? `Added ${n === 1 ? "a document" : `${n} documents`} to ${wsName}` : failed.length ? "Couldn't add the documents" : "Nothing new to add";
+  return { title, body: parts.join(" "), level: failed.length && !n ? "error" : failed.length ? "warning" : "success" };
 }
 
 // --- What the agent is told ---
@@ -327,3 +382,67 @@ export function coversTask({ workspace, wsName, trees = [], out = false }) {
 // The worktree folder for a branch, as the board names one (ws-board slug()): / and other
 // characters as -.
 export const treeSlug = (branch) => String(branch).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+
+// --- What the spec agent is told ---
+
+const quoted = (text) => String(text).trim().split("\n").map((l) => `> ${l}`).join("\n");
+// A quote as one line the agent is told, at most `max` characters.
+const oneLine = (s, max = 300) => cutTitle(s, max);
+
+// Where a spec agent works. where: { kind: "repo", repo, path, branch, base, fresh, file } (a
+// worktree; fresh: a branch made for this) or { kind: "out", dir, root, file }.
+function specWhere(where, wsName) {
+  if (where.kind === "repo") return where.fresh
+    ? `Where: the repo ${where.repo}. You are in a worktree of it made for this, ${where.path}, on the new branch ${where.branch} from ${where.base}. herdr-ws-spec commits the spec on that branch; main's checkout doesn't change, and main gets the spec through a pull request after the person accepts it.`
+    : `Where: the repo ${where.repo}, in the worktree of the spec's own branch ${where.branch}, ${where.path}${where.file ? `; the spec is ${where.file} there` : ""}. herdr-ws-spec commits on that branch; main's checkout doesn't change.`;
+  return `Where: out of the repos, in ${wsName}'s own specs folder${where.dir ? ` (${where.dir})` : ""}, which isn't in git: no branch and no commit.${where.file ? ` The spec is ${where.file}.` : ""}`;
+}
+
+// Start a spec. documents: names in the documents folder (docsDir). where.kind "repo": a fresh
+// spec/<slug> worktree (slug: the branch's tail, so the folder and the branch agree); inRepoFlag:
+// the workspace keeps specs out, so spec new needs --in-repo there.
+export function specTask({ workspace, wsName, text, documents = [], docsDir = "", where, inRepoFlag = false }) {
+  const docs = (documents ?? []).filter(okDocName);
+  const repo = where.kind === "repo";
+  const slug = repo ? String(where.branch ?? "").replace(/^spec\//, "") : "";
+  const flags = [`--workspace ${workspace}`, repo ? (inRepoFlag ? "--in-repo" : "") : "--workspace-level",
+    slug ? `--slug ${slug}` : "", docs.length ? `--documents ${q(docs.join(","))}` : ""].filter(Boolean).join(" ");
+  return [
+    `Shape this feature into a spec with the spec skill, for ${wsName}. What the person wants, in their words:\n\n${quoted(text)}`,
+    docs.length ? `Documents: ${docs.join(", ")}${docsDir ? ` (in ${docsDir})` : ""}. Quote them word for word where a criterion rests on them.` : "",
+    specWhere(where, wsName),
+    `Start it with \`herdr-ws-spec spec new ${q("<title>")} ${flags}\`${repo ? ` (in ${where.repo}, on ${where.branch})` : ` (in ${wsName}'s own folder)`}. Ask me the real choices here, in this terminal. When it's written, run \`herdr-ws-spec spec propose <id> --workspace ${workspace}\` and stop: I accept it in Specs.`,
+  ].filter(Boolean).join("\n\n");
+}
+
+// Recheck with an agent (state 8). spec: { id, title }; gone: [{ criterion, text, doc, missing }]
+// (missing: the document isn't there at all).
+export function recheckTask({ workspace, wsName, spec, gone = [], where }) {
+  if (!okId(spec?.id)) throw new Error(`“${String(spec?.id ?? "").slice(0, 60)}” isn't an id herdr-ws-spec can take.`);
+  const lines = (gone ?? []).filter((g) => g && g.text).map((g) => {
+    const under = g.criterion != null ? `the quote under criterion ${g.criterion}` : "a quote";
+    return g.missing
+      ? `${under}, "${oneLine(g.text)}", is from ${g.doc}, which isn't there any more.`
+      : `${under}, "${oneLine(g.text)}", is no longer in ${g.doc}.`;
+  });
+  const first = lines.length === 1
+    ? `In the spec ${spec.id} ${cutTitle(spec.title)}, ${lines[0]}`
+    : `In the spec ${spec.id} ${cutTitle(spec.title)}, these quotes are no longer found:\n${list(lines.length ? lines : ["(Specs named none: run herdr-ws-spec spec check to see them.)"])}`;
+  return [
+    first,
+    "Read what the document says now. Update the quote, or the criterion if what it asks for changed, and say which in Clarifications.",
+    specWhere(where, wsName),
+    `Run \`herdr-ws-spec spec propose ${spec.id} --workspace ${workspace}\` and stop. The spec waits for the person again; its cards stay.`,
+  ].join("\n\n");
+}
+
+// Carry on with an agent… (state 32 with its agent ended): read the spec, go on from Open questions.
+export function carryOnTask({ workspace, wsName, spec, where }) {
+  if (!okId(spec?.id)) throw new Error(`“${String(spec?.id ?? "").slice(0, 60)}” isn't an id herdr-ws-spec can take.`);
+  return [
+    `Carry on shaping the spec ${spec.id} ${cutTitle(spec.title)} for ${wsName} with the spec skill. The agent that started it ended in the middle of the interview.`,
+    `Read it first: \`herdr-ws-spec spec show ${spec.id} --workspace ${workspace}\`. What is under Clarifications is settled. Its Open questions are what was still waiting: ask me those that are still open here, in this terminal, as the skill says, and never settle one to its recommendation. Write each answer into the spec at once.`,
+    specWhere(where, wsName),
+    `When it's written, run \`herdr-ws-spec spec propose ${spec.id} --workspace ${workspace}\` and stop: I accept it in Specs.`,
+  ].join("\n\n");
+}

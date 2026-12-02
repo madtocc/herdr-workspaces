@@ -1,6 +1,8 @@
-// Specs: a workspace's architectural decisions, and (later builds) its specs and maps. Build 1
-// has one tab, Decisions: which decisions are in force, which wait for you, and did any change go
-// against one. The list is on the left, grouped by what needs you (viewfacts.js GROUPS); the
+// Specs: a workspace's architectural decisions, its specs and the documents they quote (Maps comes
+// with Build 3). Three tabs: Decisions (which are in force, which wait for you, did any change go
+// against one), Specs (where a shaped feature stands: what the agent asks while it shapes it, what
+// waits for you, its slices and criteria once accepted, a quote gone) and Docs (the documents
+// folder and who quotes what). The list is on the left, grouped by what needs you (viewfacts.js GROUPS); the
 // selected decision is on the right: its strip when something is wrong or left to do (one filled
 // button, there), its head with the plain buttons, its text, what it covers, Checked in reviews,
 // Not reviewed yet, Built on it. A status line under both says the workspace, its repos, how many
@@ -39,10 +41,17 @@ import { theme, settings, shared, setShared, props, home, appHome, watchFolder, 
 import { exec } from "./posix.js";
 import { renderDialog, initDialog, openRecord, openReplace, openAsk, AgentPicker } from "./dialogs.js";
 import { startFind, startCovers } from "./launch.js";
+// The Specs and Docs tabs' dialogs and launches (Start a spec, Ask for changes on a spec, Add
+// documents…, Recheck, Carry on), by name: a copy without one says so instead of failing to load.
+import * as dialogs from "./dialogs.js";
+import * as launch from "./launch.js";
 import {
   groupsOf, decisionsOf, keyOf, rowOf, firstPick, startScreen, subLine, coversTitle, textParts, plain, latestReviews, reviewCount, against,
   toldNow, toldState, who, whoName, when, clock, ago, statusLine, whereRows, alreadyLine, keepLine, onArgs, startLine, countWords, total, listWords,
   ownBranch, byLatest, filePlace, prProps, switcherAway, AWAY, detailSig, branchStrip, prWords, sendBackError, dropWords, branchPr, prNumber, besideRows, besideMeta, tooSoon, actionArgs, cliError, againstStrip, shortDir,
+  TABS, SPEC_GROUPS, DOC_GROUPS, specKey, specsOf, specRow, specGroupsOf, firstOf, specSub, specActions, specAgent, specToldNow, toldWords, goneQuotes, docBoxes, decisionBoxes, sliceBoxes,
+  criterionRows, criteriaRight, settledRows, shapedRight, openRows, specSection, madeWords, specActionArgs, specError, specSig, specPrProps, specWorktree, statusWords, noCard,
+  docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes,
 } from "./viewfacts.js";
 
 const bin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
@@ -114,8 +123,10 @@ export default class Specs extends View {
         try { paths = await watchFolder(this.follow ? workspacesDir() : `${workspacesDir()}/${this.workspace}`); }
         catch { return; } // the layout's screen reads again every LIST_EVERY anyway; the others have Refresh
         const dir = `${workspacesDir()}/${this.workspace}`;
-        const own = this.status?.dir && String(this.status.dir).startsWith(home() + "/") ? String(this.status.dir).replace(/\/+$/, "") : null;
-        const ours = (p) => String(p).startsWith(`${dir}/decisions/`) || p === `${dir}/decisions` || p === `${dir}/workspace.jsonc` || (own && (p === own || String(p).startsWith(own + "/")));
+        const under = (d) => (d && String(d).startsWith(home() + "/") ? String(d).replace(/\/+$/, "") : null);
+        // The workspace's own decisions, specs and documents folders (Specs and Docs read them too).
+        const owns = [this.status?.dir, this.status?.specsDir, this.status?.docsDir].map(under).filter(Boolean);
+        const ours = (p) => String(p).startsWith(`${dir}/decisions/`) || p === `${dir}/decisions` || p === `${dir}/workspace.jsonc` || owns.some((o) => p === o || String(p).startsWith(o + "/"));
         if (!this.workspace || !Array.isArray(paths) || !paths.some(ours)) continue;
         this.dirtyAt = Date.now();
       }
@@ -154,6 +165,18 @@ export default class Specs extends View {
     this.sig = "";           // detailSig of the selected decision as last drawn
     this.check = null;       // the beside pane's check answer
     this.besideSel = null;
+    this.tab = this.tab ?? "decisions"; // the tab shown: "decisions" | "specs" | "docs" (kept across workspaces)
+    this.specs = [];         // specsOf(spec list)
+    this.specError = null;   // spec list couldn't be read: its words, in the list
+    this.specSel = null;     // the selected spec's key (specKey)
+    this.specPicked = false;
+    this.specShows = {};     // spec key -> spec show's answer
+    this.docs = null;        // docs' documents
+    this.docInfo = null;     // docs' answer (its folder)
+    this.docError = null;
+    this.docSel = null;      // the selected document's key (docKey)
+    this.docPicked = false;
+    this.made = {};          // spec id -> spec cards' answer and when (the box of state 30)
     this.gen = (this.gen ?? 0) + 1;
     this.query?.set_value("");
   }
@@ -178,14 +201,15 @@ export default class Specs extends View {
     if (open?.workspace === this.workspace && open.at !== this.openAt && Date.now() - open.at < 15000) {
       this.openAt = open.at;
       setShared("workspaces.specs.open", null);
-      if (open.id) this.select(open.id, cx);
+      if (open.spec) { this.setTab("specs", cx, false); this.specSel = String(open.spec); this.specPicked = true; }
+      else if (open.id) { this.setTab("decisions", cx, false); this.select(open.id, cx); }
       this.load(cx, { scan: true });
     }
     // A pull request opened from here (or anywhere) for a decision's own branch: its row says so.
     const pr = shared("workspaces.pr.opened") ?? null;
     if (pr?.at && pr.at !== this.prSeen) {
       this.prSeen = pr.at;
-      const d = this.decisions.find((x) => x.branch && x.branch === pr.branch);
+      const d = this.decisions.find((x) => x.branch && x.branch === pr.branch) ?? this.specs.find((x) => x.id && x.branch && x.branch === pr.branch);
       const n = prNumber(pr.url);
       if (d && n) { this.prs[d.id] = { number: n, state: "OPEN", url: pr.url, readAt: Date.now() }; this.noteChange(); cx.notify(); }
     }
@@ -235,10 +259,72 @@ export default class Specs extends View {
       if (this.listOnly) this.sel = null;
       else if (!this.picked || !this.decisions.some((d) => keyOf(d) === this.sel)) this.sel = firstPick(this.decisions, this.picked ? this.sel : null, this.screen);
       cx.notify();
-      await this.fetchShow(cx, gen);
-      await this.fetchExtra(cx, gen);
+      // The specs every time (the status line counts them); the rest for the tab shown.
+      await this.loadSpecs(cx, gen);
+      if (gen !== this.gen) return;
+      if (this.tab === "specs") await this.fetchSpecShow(cx, gen);
+      else if (this.tab === "docs") { await this.loadDocs(cx, gen); await this.fetchDocShows(cx, gen); }
+      else { await this.fetchShow(cx, gen); await this.fetchExtra(cx, gen); }
       if (scan) this.scan(cx);
     });
+  }
+
+  // spec list: the Specs tab's rows.
+  async loadSpecs(cx, gen) {
+    const r = await cli(this.workspace, ["spec", "list"]);
+    if (gen !== this.gen) return;
+    if (!Array.isArray(r.json?.specs)) { this.specError = r.error ?? "herdr-ws-spec gave no answer"; this.specs = []; cx.notify(); return; }
+    this.specError = null;
+    const sig = (xs) => JSON.stringify(xs.map((x) => [specKey(x), x.group, x.status, x.proposes ?? [], x.quotes?.gone ?? 0]));
+    const before = sig(this.specs);
+    this.specs = specsOf(r.json);
+    if (sig(this.specs) !== before) this.changedAt = Date.now();
+    if (this.listOnly && this.tab === "specs") this.specSel = null;
+    else if (!this.specPicked || !this.specs.some((x) => specKey(x) === this.specSel)) this.specSel = firstOf(this.specs, SPEC_GROUPS, (x) => x.group, specKey, this.specPicked ? this.specSel : null);
+    cx.notify();
+  }
+
+  selectedSpec() { return this.specs.find((x) => specKey(x) === this.specSel) ?? null; }
+
+  // spec show for the selected spec; docs too when a quote is gone (the strip says when its document changed).
+  async fetchSpecShow(cx, gen) {
+    const s = this.selectedSpec();
+    if (!s || s.group === "unreadable" || !s.id) return;
+    const r = await cli(this.workspace, ["spec", "show", s.id, ...(s.file ? ["--at", s.file] : [])]);
+    if (gen !== this.gen) return;
+    if (r.json) this.specShows[specKey(s)] = r.json;
+    if (goneQuotes(r.json).length) await this.loadDocs(cx, gen);
+    if (s.group === "branch" && s.branch) await this.fetchPr({ id: s.id, branch: s.branch, worktree: s.worktree ?? specWorktree(s), repo: s.repo });
+    this.noteChange();
+    cx.notify();
+  }
+
+  // docs: the Docs tab's rows.
+  async loadDocs(cx, gen) {
+    const r = await cli(this.workspace, ["docs"]);
+    if (gen !== this.gen) return;
+    if (!Array.isArray(r.json?.documents)) { this.docError = r.error ?? "herdr-ws-spec gave no answer"; this.docs = []; cx.notify(); return; }
+    this.docError = null;
+    this.docInfo = r.json;
+    this.docs = r.json.documents;
+    if (this.listOnly && this.tab === "docs") this.docSel = null;
+    else if (!this.docPicked || !this.docs.some((x) => docKey(x) === this.docSel)) this.docSel = firstOf(this.docs, DOC_GROUPS, docGroup, docKey, this.docPicked ? this.docSel : null);
+    cx.notify();
+  }
+
+  selectedDoc() { return (this.docs ?? []).find((x) => docKey(x) === this.docSel) ?? null; }
+
+  // The selected document's quoting specs, shown (their quotes, criteria and cards).
+  async fetchDocShows(cx, gen) {
+    const d = this.selectedDoc();
+    for (const q of (d?.quotedBy ?? []).slice(0, 8)) {
+      const s = this.specs.find((x) => x.id === q.spec);
+      if (!s) continue;
+      const r = await cli(this.workspace, ["spec", "show", s.id, ...(s.file ? ["--at", s.file] : [])]);
+      if (gen !== this.gen) return;
+      if (r.json) this.specShows[specKey(s)] = r.json;
+    }
+    cx.notify();
   }
 
   // show <id> for the selected decision (its reviews, told, text, built on it).
@@ -313,9 +399,15 @@ export default class Specs extends View {
   // The selected decision's strip and buttons changed (an answer arrived after the click that
   // selected it): the buttons now under the pointer wait half a second (guarded()).
   noteChange() {
-    const d = this.selected();
-    const s = d ? this.shows[keyOf(d)] ?? (d.id ? this.extra[d.id] : null) : null;
-    const sig = detailSig(d, s, d?.id ? this.prs[d.id] : null);
+    let sig;
+    if (this.tab === "specs") {
+      const sp = this.selectedSpec();
+      sig = `s:${specSig(sp, sp ? this.specShows[specKey(sp)] : null, { agentThere: this.agentThere(sp), pr: sp?.id ? this.prs[sp.id] : null })}`;
+    } else {
+      const d = this.selected();
+      const s = d ? this.shows[keyOf(d)] ?? (d.id ? this.extra[d.id] : null) : null;
+      sig = detailSig(d, s, d?.id ? this.prs[d.id] : null);
+    }
     if (sig !== this.sig) { this.sig = sig; this.changedAt = Date.now(); }
   }
 
@@ -332,6 +424,7 @@ export default class Specs extends View {
   refresh(cx) {
     if (this.beside) { this.besideKey = null; this.shows = {}; this.besideTick(cx); return; }
     this.shows = {};
+    this.specShows = {};
     this.extra = {};
     for (const k of Object.keys(this.prs)) this.prs[k].readAt = 0;
     this.load(cx, { scan: true });
@@ -479,6 +572,161 @@ export default class Specs extends View {
     openOverlay({ mod: "ws-changes", kind: "dialog", width: 640, height: 620, modal: true, props: prProps(d, text, this.workspace) });
   }
 
+  // --- the Specs and Docs tabs ---
+
+  // A tab picked (or asked for by the bell): its rows are read at once. load: false when the caller loads.
+  setTab(tab, cx, load = true) {
+    if (this.tab === tab) return;
+    this.tab = tab;
+    this.query.set_value("");
+    this.notice = null;
+    this.error = null;
+    this.armed = null;
+    this.listOnly = false;
+    this.changedAt = Date.now();
+    if (load) this.load(cx);
+    cx.notify();
+  }
+
+  selectSpec(key, cx) {
+    if (this.specSel === key) return;
+    this.specSel = key;
+    this.specPicked = true;
+    this.listOnly = false;
+    this.notice = null;
+    this.error = null;
+    this.changedAt = Date.now();
+    const gen = this.gen;
+    cx.spawn(async (cx) => { await this.fetchSpecShow(cx, gen); });
+    cx.notify();
+  }
+
+  selectDoc(key, cx) {
+    if (this.docSel === key) return;
+    this.docSel = key;
+    this.docPicked = true;
+    this.listOnly = false;
+    this.notice = null;
+    this.error = null;
+    const gen = this.gen;
+    cx.spawn(async (cx) => { await this.fetchDocShows(cx, gen); });
+    cx.notify();
+  }
+
+  // Is the spec's shaping agent still there? Its terminal among Herdr's (true/false), else what the
+  // CLI said, else not known (null).
+  agentThere(s) {
+    const a = s?.agent;
+    if (!a) return null;
+    if (a.terminal) return terminals().some((x) => x.address === a.terminal);
+    return typeof a.there === "boolean" ? a.there : null;
+  }
+
+  // A dialogs.js or launch.js function this copy doesn't have yet: said in place.
+  missing(what, cx) { this.error = `${what} isn't in this copy of Specs yet.`; cx?.notify(); }
+
+  // A press on one of a spec's buttons (viewfacts specActions' act).
+  specPress(b, s, cx) {
+    const ws = this.workspace;
+    switch (b.act) {
+      case "open-file": return this.openFile(s.file, cx);
+      case "open-doc": return b.arg ? this.openFile(b.arg, cx) : this.setTab("docs", cx);
+      case "open-decision": { this.setTab("decisions", cx); this.picked = true; this.select(b.arg, cx); return; }
+      case "ask": return typeof dialogs.openAskSpec === "function" ? dialogs.openAskSpec({ workspace: ws, spec: s }) : this.missing("Ask for changes on a spec", cx);
+      case "accept": case "decline": case "cards": return this.specAct(b.act, s, cx);
+      case "recheck": return this.specLaunch("recheck", s, cx);
+      case "carry-on": return this.specLaunch("carry-on", s, cx);
+      case "go-to": return this.goTo(s, cx);
+      case "open-pr": {
+        const show = this.specShows[specKey(s)] ?? null;
+        openOverlay({ mod: "ws-changes", kind: "dialog", width: 640, height: 620, modal: true, props: specPrProps(s, show, ws) });
+        return;
+      }
+      default: return;
+    }
+  }
+
+  // Accept spec, Decline, Create N slice cards: through herdr-ws-spec, then everything read again.
+  specAct(what, s, cx) {
+    const a = specActionArgs(what, s);
+    if (!a) return;
+    this.busy = what;
+    this.error = null;
+    cx.notify();
+    const ws = this.workspace;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await cli(ws, a);
+        if (r.error || r.json?.ok === false) { this.error = specError(r.json, r.error ?? "herdr-ws-spec refused it."); return; }
+        if (what === "cards") this.made[s.id] = { ...(r.json ?? {}), at: Date.now() };
+        setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
+      } finally {
+        this.busy = null;
+        this.changedAt = Date.now();
+        this.load(cx);
+        cx.notify();
+      }
+    });
+  }
+
+  // Recheck with an agent (state 8) and Carry on with an agent… (an ended shaping agent): the spec
+  // preset, started with the "spec" pick (launch.js reads it).
+  specLaunch(kind, s, cx) {
+    const fn = kind === "recheck" ? launch.startRecheck : launch.startCarryOn;
+    if (typeof fn !== "function") return this.missing(kind === "recheck" ? "Recheck with an agent" : "Carry on with an agent…", cx);
+    if (this.busy) return;
+    this.busy = kind;
+    this.error = null;
+    cx.notify();
+    const ws = this.workspace, status = this.status;
+    const g = goneQuotes(this.specShows[specKey(s)] ?? null);
+    cx.spawn(async (cx) => {
+      try {
+        if (kind === "recheck") {
+          await fn({ workspace: ws, spec: s, criterion: g[0]?.criterion ?? null, quote: g[0]?.quote ?? null, gone: g.map((x) => ({ criterion: x.criterion, text: x.text, doc: x.doc })), status });
+          notify({ title: `Rechecking ${s.title}`, body: `An agent reads ${g[0]?.doc ?? "the document"} again and brings the spec in line. It comes back to Waiting for you.`, level: "success" });
+        } else {
+          await fn({ workspace: ws, spec: s, status });
+          notify({ title: `Carrying on with ${s.title}`, body: "An agent reads the spec and asks you its open questions in its terminal.", level: "success" });
+        }
+        setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
+      } catch (e) {
+        this.error = `Couldn't start the agent: ${message(e)}`;
+      } finally { this.busy = null; this.changedAt = Date.now(); this.load(cx); cx.notify(); }
+    });
+  }
+
+  // Go to claude (state 32): the shaping agent's terminal, shown (the terminals take the place of a
+  // screen shown full size, as the bell does).
+  goTo(s, cx) {
+    const term = s.agent?.terminal;
+    if (!term) return;
+    if (this.follow && shared("workspaces.screen")) setShared("workspaces.screen", null);
+    run("agent.focus", { terminal: String(term) });
+    cx.notify();
+  }
+
+  // + New on the Specs tab: Start a spec (dialogs.js, state 9).
+  startSpec(cx) {
+    if (typeof dialogs.openStartSpec !== "function") return this.missing("Start a spec", cx);
+    dialogs.openStartSpec({ workspace: this.workspace, status: this.status });
+  }
+
+  // + Add on the Docs tab: Add documents… (dialogs.js: the system's file picker, the files copied into
+  // the documents folder, a toast), then the list read again.
+  addDocs(cx) {
+    if (typeof dialogs.openAddDocs !== "function") return this.missing("Add documents…", cx);
+    if (this.busy) return;
+    this.busy = "add-docs";
+    cx.notify();
+    const ws = this.workspace, status = this.status;
+    cx.spawn(async (cx) => {
+      try { await dialogs.openAddDocs({ workspace: ws, status }); }
+      catch (e) { this.error = `Couldn't add the documents: ${message(e)}`; }
+      finally { this.busy = null; this.load(cx); cx.notify(); }
+    });
+  }
+
   // --- drawing ---
 
   render(cx) {
@@ -508,14 +756,17 @@ export default class Specs extends View {
       .on_mouse_down("left", (_e, cx) => this.disarm(cx))
       .on_key_down((e, cx) => { if (!this.armed) return; this.disarm(cx); if (e.key === "escape") cx.stop_propagation(); })
       .child(h_flex().flex_1().min_h(0).items_stretch()
-        .when(!narrow || !this.sel, (el) => el.child(this.listPane(t, narrow)))
-        .when(!narrow || Boolean(this.sel), (el) => el.child(this.detailPane(t, def, narrow))))
+        .when(!narrow || !this.tabSel(), (el) => el.child(this.listPane(t, narrow)))
+        .when(!narrow || Boolean(this.tabSel()), (el) => el.child(this.detailPane(t, def, narrow))))
       .child(this.statusBar(t));
   }
 
+  // The shown tab's selected key (narrow shows the list while it's null).
+  tabSel() { return this.tab === "specs" ? this.specSel : this.tab === "docs" ? this.docSel : this.sel; }
+
   statusBar(t) {
     return h_flex().h(26).flex_none().px(12).gap(8).items_center().border_t(1).border_color(t.border).bg(t.chrome).text_size(11.5).text_color(t.dim)
-      .child(div().flex_1().min_w(0).truncate().child(statusLine(this.status, this.decisions)))
+      .child(div().flex_1().min_w(0).truncate().child(statusLine(this.status, this.decisions, this.specs.filter((x) => x.group !== "unreadable").length)))
       .when(Boolean(this.scanning), (el) => el.child(div().flex_none().child("Looking at the worktrees…")));
   }
 
@@ -534,37 +785,80 @@ export default class Specs extends View {
     return el;
   }
 
-  // The list: Filter and + New, the Decisions tab, the groups.
+  // The list: Filter and + New (per tab), the tabs, the groups.
   listPane(t, narrow) {
     const alert = shared("workspaces.specs.alert")?.[this.workspace] ?? null;
-    const ctx = this.rowCtx();
-    const groups = groupsOf(this.decisions, { q: this.query.value(), open: this.opened, sel: this.sel, ctx });
+    const q = this.query.value();
     const rows = [];
-    for (const g of groups) {
-      rows.push(h_flex().h(30).flex_none().px(8).pt(8).items_center().text_size(11.5).text_color(t.dim)
-        .child(div().flex_1().child(g.title)).child(div().flex_none().child(String(g.total))));
-      for (const d of g.rows) rows.push(this.row(t, d, ctx));
-      if (g.more) rows.push(div().id(`specs-more-${g.key}`).flex_none().px(8).py(4).text_size(11.5).text_color(t.dim).cursor_pointer()
-        .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => { this.opened.add(g.key); cx.notify(); }).child(`${g.more} more`));
+    const groupHead = (g) => h_flex().h(30).flex_none().px(8).pt(8).items_center().text_size(11.5).text_color(t.dim)
+      .child(div().flex_1().child(g.title)).child(div().flex_none().child(String(g.total)));
+    const more = (g, set) => div().id(`specs-more-${this.tab}-${g.key}`).flex_none().px(8).py(4).text_size(11.5).text_color(t.dim).cursor_pointer()
+      .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => { set.add(g.key); cx.notify(); }).child(`${g.more} more`);
+    let empty = null;
+    if (this.tab === "specs") {
+      const ctx = this.specRowCtx();
+      this.openedSpecs ??= new Set();
+      const groups = specGroupsOf(this.specs, { q, open: this.openedSpecs, sel: this.specSel, ctx });
+      for (const g of groups) {
+        rows.push(groupHead(g));
+        for (const x of g.rows) { const k = specKey(x); rows.push(this.rowEl(t, `specs-srow-${k}`, x.title || k, specRow(x, ctx), k === this.specSel, (cx) => this.selectSpec(k, cx))); }
+        if (g.more) rows.push(more(g, this.openedSpecs));
+      }
+      if (!groups.length) empty = this.specError ? `Specs can't be read: ${this.specError}` : q.trim() ? "No specs like that." : "No specs yet";
+    } else if (this.tab === "docs") {
+      this.openedDocs ??= new Set();
+      const groups = docGroupsOf(this.docs ?? [], { q, open: this.openedDocs, sel: this.docSel });
+      for (const g of groups) {
+        rows.push(groupHead(g));
+        for (const x of g.rows) { const k = docKey(x); rows.push(this.rowEl(t, `specs-drow-${k}`, x.name, docRow(x), k === this.docSel, (cx) => this.selectDoc(k, cx))); }
+        if (g.more) rows.push(more(g, this.openedDocs));
+      }
+      if (!groups.length) empty = this.docError ? `The documents can't be read: ${this.docError}` : this.docs === null ? "Reading…" : q.trim() ? "No documents like that." : "No documents yet";
+    } else {
+      const ctx = this.rowCtx();
+      const groups = groupsOf(this.decisions, { q, open: this.opened, sel: this.sel, ctx });
+      for (const g of groups) {
+        rows.push(groupHead(g));
+        for (const d of g.rows) rows.push(this.row(t, d, ctx));
+        if (g.more) rows.push(more(g, this.opened));
+      }
+      if (!groups.length) empty = q.trim() ? "No decisions like that." : "No decisions yet";
     }
-    if (!groups.length) rows.push(div().px(8).py(10).text_size(12).text_color(t.dim)
-      .child(this.query.value().trim() ? "No decisions like that." : "No decisions yet"));
+    if (empty) rows.push(div().px(8).py(10).text_size(12).text_color(t.dim).child(empty));
     const search = h_flex().id("specs-filter").flex_1().min_w(0).h(28).px(9).gap(7).items_center().rounded(7).border_1().border_color(t.input).bg(t.background)
       .on_key_down((e, cx) => { if (e.key === "escape" && this.query.value()) { this.query.set_value(""); cx.stop_propagation(); cx.notify(); } })
       .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
       .child(Input.new(this.query).flex_1().min_w(0).text_size(12).text_color(t.foreground));
+    // + New is the tab's own: Record a decision, Start a spec, Add documents (copies files in).
+    const add = this.tab === "specs"
+      ? this.button(t, "specs-new", "+ New", (cx) => this.startSpec(cx), { tip: "Start a spec: describe a feature, an agent shapes it with you" })
+      : this.tab === "docs"
+        ? this.button(t, "specs-new", this.busy === "add-docs" ? "+ Add…" : "+ Add", (cx) => this.addDocs(cx), { tip: "Add documents: copies the files you pick into the documents folder" })
+        : this.button(t, "specs-new", "+ New", (cx) => this.openDialog("record"), { tip: "Record a decision: describe it, an agent writes it as Proposed" });
+    const tab = (k, title) => {
+      const on = this.tab === k;
+      return h_flex().id(`specs-tab-${k}`).h(26).px(10).gap(6).items_center().rounded(7).text_size(12.5).cursor_pointer()
+        .when(on, (el) => el.bg(t.raised).border_1().border_color(t.border).font_medium())
+        .when(!on, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
+        .on_click((_e, cx) => this.setTab(k, cx))
+        .child(title)
+        .when(k === "decisions" && Number(alert?.against) > 0, (el) => el.child(div().size(6).rounded(3).bg(t.blocked)));
+    };
     return v_flex().flex_none().min_h(0).border_r(1).border_color(t.border).bg(t.canvas)
       .when(!narrow, (el) => el.w(290)).when(narrow, (el) => el.flex_1())
       .child(h_flex().flex_none().px(10).pt(10).pb(6).gap(8).items_center()
         .child(search)
         .when(!this.follow, (el) => el.child(this.refreshButton(t)))
-        .child(this.button(t, "specs-new", "+ New", (cx) => this.openDialog("record"), { tip: "Record a decision: describe it, an agent writes it as Proposed" })))
-      .child(h_flex().flex_none().px(10).pb(4).gap(4).items_center()
-        // Build 1 has one tab; Specs, Docs and Maps come with later builds.
-        .child(h_flex().id("specs-tab-decisions").h(26).px(10).gap(6).items_center().rounded(7).bg(t.raised).border_1().border_color(t.border)
-          .text_size(12.5).font_medium().child("Decisions")
-          .when(Number(alert?.against) > 0, (el) => el.child(div().size(6).rounded(3).bg(t.blocked)))))
-      .child(v_flex().id("specs-list").flex_1().min_h(0).overflow_y_scrollbar().px(6).pb(10).gap(1).children(rows));
+        .child(add))
+      .child(h_flex().flex_none().px(10).pb(4).gap(4).items_center().children(TABS.map((x) => tab(x.key, x.title))))
+      .child(v_flex().id(`specs-list-${this.tab}`).flex_1().min_h(0).overflow_y_scrollbar().px(6).pb(10).gap(1).children(rows));
+  }
+
+  // The Specs rows' context: what each waiting spec's agent was told, the pull requests of spec branches.
+  specRowCtx() {
+    const told = {};
+    for (const x of this.specs) { const sh = x.id ? this.specShows[specKey(x)] : null; if (sh?.told) told[x.id] = specToldNow(x, sh.told); }
+    return { now: Date.now(), told, pr: this.prs };
   }
 
   // Refresh, for a tab, pane or beside copy: they don't read on a timer (they can't tell whether
@@ -597,15 +891,19 @@ export default class Specs extends View {
   }
 
   row(t, d, ctx) {
-    const key = keyOf(d), on = key === this.sel;
-    const r = rowOf(d, ctx);
+    const key = keyOf(d);
+    return this.rowEl(t, `specs-row-${key}`, d.title || key, rowOf(d, ctx), key === this.sel, (cx) => this.select(key, cx));
+  }
+
+  // A list row: a dot, the title, then the id or home in mono and one fact.
+  rowEl(t, id, title, r, on, pick) {
     const dot = { ok: green(t), work: t.working, err: t.blocked, idle: t.idle }[r.tone] ?? t.idle;
-    return v_flex().id(`specs-row-${key}`).flex_none().px(9).py(7).gap(2).rounded(7).cursor_pointer()
+    return v_flex().id(id).flex_none().px(9).py(7).gap(2).rounded(7).cursor_pointer()
       .when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)))
-      .on_click((_e, cx) => this.select(key, cx))
+      .on_click((_e, cx) => pick(cx))
       .child(h_flex().gap(7).items_center()
         .child(div().size(7).flex_none().rounded(4).bg(dot))
-        .child(div().flex_1().min_w(0).truncate().font_medium().child(d.title || key)))
+        .child(div().flex_1().min_w(0).truncate().font_medium().child(title)))
       .child(h_flex().pl(14).gap(5).min_w(0).text_size(11.5).text_color(t.dim)
         .child(div().flex_none().font_family(mono()).text_size(11).child(r.line))
         .child(div().flex_none().child("·"))
@@ -657,6 +955,20 @@ export default class Specs extends View {
     for (const h of this.list?.herdrJsonError ?? []) body.push(this.strip(t, "working", `specs-hj-${h.file}`, `${tilde(h.file)} can't be read`,
       `${h.why}. No paths from it are used, and nothing writes to it until it's fixed.`, [this.button(t, `specs-hj-open-${h.file}`, "Open file", (cx) => this.openFile(h.file, cx))]));
     if (this.notice) body.push(div().flex_none().mb(10).text_size(12).text_color(t.muted).child(this.notice));
+    const back = (label) => div().id("specs-back").flex_none().mb(10).text_size(12).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => { if (this.tab === "specs") this.specSel = null; else if (this.tab === "docs") this.docSel = null; else this.sel = null; this.picked = this.specPicked = this.docPicked = true; this.listOnly = true; cx.notify(); }).child(label);
+    if (this.tab === "specs") {
+      const sp = this.selectedSpec();
+      if (narrow && sp) body.push(back("← Specs"));
+      body.push(...(sp ? this.specDetail(t, def, sp) : [this.specsEmpty(t, def)]));
+      return v_flex().id(`specs-detail-s-${this.specSel ?? "none"}`).flex_1().min_w(0).min_h(0).overflow_y_scrollbar().px(22).py(18).children(body);
+    }
+    if (this.tab === "docs") {
+      const doc = this.selectedDoc();
+      if (narrow && doc) body.push(back("← Docs"));
+      body.push(...(doc ? this.docDetail(t, def, doc) : [this.docsEmpty(t, def)]));
+      return v_flex().id(`specs-detail-d-${this.docSel ?? "none"}`).flex_1().min_w(0).min_h(0).overflow_y_scrollbar().px(22).py(18).children(body);
+    }
     const d = this.selected();
     if (narrow && d) body.push(div().id("specs-back").flex_none().mb(10).text_size(12).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
       .on_click((_e, cx) => { this.sel = null; this.picked = true; this.listOnly = true; this.armed = null; cx.notify(); }).child("← Decisions"));
@@ -676,9 +988,11 @@ export default class Specs extends View {
       .child(v_flex().min_w(0).gap(4).when(titleW > 0, (el) => el.w(titleW)).when(!titleW, (el) => el.flex_1())
         .child(div().text_size(17).font_semibold().child(title))
         // The id in mono, then the rest in words ("api/ADR-0003 · In force since 20 Nov · accepted by you").
+        // sub may be { mono, rest } instead: a path, then words that run on from it.
         .child(h_flex().gap(5).items_start().text_size(12).text_color(t.muted)
-          .child(div().flex_none().font_family(mono()).child(String(sub).split(" · ")[0]))
-          .when(String(sub).includes(" · "), (el) => el.child(div().flex_1().min_w(0).child(`· ${String(sub).split(" · ").slice(1).join(" · ")}`)))))
+          .child(div().flex_none().font_family(mono()).child(typeof sub === "object" ? sub.mono : String(sub).split(" · ")[0]))
+          .when(typeof sub === "object" ? Boolean(sub.rest) : String(sub).includes(" · "), (el) => el.child(div().flex_1().min_w(0)
+            .child(typeof sub === "object" ? sub.rest : `· ${String(sub).split(" · ").slice(1).join(" · ")}`)))))
       .child(h_flex().flex_none().gap(8).children(buttons));
   }
 
@@ -923,6 +1237,189 @@ export default class Specs extends View {
       ]));
     }
     return out;
+  }
+
+  // --- a spec (states 7, 8, 29, 30, 32) ---
+
+  specDetail(t, def, s) {
+    const key = specKey(s);
+    const show = this.specShows[key] ?? null;
+    const agent = specAgent(s);
+    const there = this.agentThere(s);
+    const gone = goneQuotes(show);
+    const doc = gone.length ? (this.docs ?? []).find((x) => x.name === gone[0].doc) : null;
+    const ctx = { name: def.name, agentThere: there, changedAt: doc?.changed_at ?? null, pr: s.id ? this.prs[s.id] ?? null : null, now: Date.now() };
+    const { strips, head } = specActions(s, show, ctx);
+    const GUARDED = new Set(["accept", "decline", "cards", "recheck", "carry-on", "go-to", "open-pr", "open-decision"]);
+    const btn = (b) => {
+      const fn = (cx) => this.specPress(b, s, cx);
+      return this.button(t, `specs-s-${b.act}-${key}`, this.busy === b.act ? `${b.text.replace(/…$/, "")}…` : b.text, GUARDED.has(b.act) ? this.guarded(fn) : fn,
+        { solid: b.solid, quiet: b.quiet, off: b.off, tip: b.act === "open-file" ? tilde(s.file) : b.act === "open-doc" ? tilde(b.arg) : b.tip });
+    };
+    const out = [];
+    for (const st of strips) out.push(this.strip(t, st.tone, `specs-s-strip-${st.key}`, st.title, st.body, st.buttons.map(btn)), div().h(14));
+    out.push(this.head(t, s.title || key, specSub(s, ctx), head.map(btn)));
+    if (s.group === "unreadable") { out.push(div().pt(12).child(this.quiet(t, "Every other spec is read as usual."))); return out; }
+    if (!show) { out.push(div().pt(14).child(this.quiet(t, "Reading…"))); return out; }
+
+    // What was answered and where it went (the told line), and the cards just made (state 30).
+    const tw = toldWords(specToldNow(s, show.told), specToldNow(s, show.told).pop()?.to ?? agent, s.status);
+    if (tw) out.push(this.toldBox(t, tw.lead, tw.asks, tw.tail));
+    const made = this.made[s.id];
+    if (made) {
+      const card = (show.slices ?? []).find((x) => x.card && (made.made ?? []).some((m) => m.card === x.card));
+      const w = madeWords(made, { name: def.name, column: statusWords(card?.cardStatus), spec: s });
+      if (w) out.push(this.toldBox(t, w.lead, [], w.body));
+    }
+
+    if (s.group === "shaping") return [...out, ...this.shapingBody(t, s, show, agent)];
+
+    // The Outcome, in one paragraph or two.
+    const outcome = specSection(show.text, "Outcome");
+    if (outcome.length) out.push(v_flex().flex_none().pt(14).gap(8).children(outcome.slice(0, 3).map((p) => this.para(t, p, false))));
+
+    // The three columns: documents, decisions, slices.
+    const colW = this.dw > 0 ? Math.floor((this.dw - 24) / 3) : 0;
+    const col = (title, boxes, none) => v_flex().flex_none().gap(6).when(colW > 0, (el) => el.w(colW)).when(!colW, (el) => el.flex_1().min_w(0))
+      .child(div().text_size(11.5).text_color(t.dim).child(title))
+      .children(boxes.length ? boxes : [this.quiet(t, none)]);
+    const box = (id, title, line, { border = t.border, dashed = false, mono: m = false } = {}) => v_flex().id(id).flex_none().px(10).py(7).gap(2).rounded(7).border_1().border_color(border).bg(t.background)
+      .when(dashed, (el) => el.border_dashed())
+      .child(div().text_size(12.5).font_medium().child(title))
+      .when(Boolean(line), (el) => el.child(line));
+    const docs = docBoxes(s, show).map((d) => box(`specs-sd-${key}-${d.name}`, d.name, div().text_size(11.5).text_color(d.warn ? t.working : t.muted).child(d.words)));
+    // The id in mono, what it is to this spec under it (a box is narrow: one line each).
+    const decs = decisionBoxes(s).map((d) => box(`specs-sdec-${key}-${d.id}`, d.title,
+      v_flex().gap(1).text_size(11.5).text_color(d.warn ? t.working : t.muted).child(div().font_family(mono()).text_size(11).child(d.id)).when(Boolean(d.note), (el) => el.child(div().child(d.note)))));
+    // One line of facts, wrapping as words do; in the warn colour when one of them is a warning.
+    const slices = sliceBoxes(show).map((x) => box(`specs-ssl-${key}-${x.id}`, x.title,
+      div().text_size(11.5).line_height("16px").text_color(x.parts.some((p) => p.warn) ? t.working : t.muted).child(x.parts.map((p) => p.text).join(" · ")),
+      { border: x.border === "ok" ? alpha(green(t), "aa") : x.border === "work" ? alpha(t.working, "aa") : t.border, dashed: x.border === "dashed" }));
+    out.push(h_flex().flex_none().pt(16).gap(12).items_start()
+      .child(col("Documents", docs, "No documents"))
+      .child(col(s.group === "waiting" ? "Decisions" : "Decisions it builds on", decs, "None"))
+      .child(col("Slices", slices, "No slices yet")));
+
+    // Acceptance criteria, each with its quotes and, at its right, its slice and the review's answer.
+    const crit = criterionRows(s, show);
+    if (crit.length) out.push(this.section(t, "Acceptance criteria", criteriaRight(s, show), crit.map((c) => h_flex().flex_none().gap(10).items_start()
+      .when(this.dw > 0, (el) => el.w(this.dw))
+      .child(div().w(18).flex_none().text_right().text_size(12.5).text_color(t.dim).child(String(c.n)))
+      .child(v_flex().flex_1().min_w(0).gap(6)
+        .child(div().text_size(13).line_height("19px").child(c.text))
+        .children(c.quotes.map((q) => this.quoteBlock(t, q.text, q.words, q.state))))
+      .child(h_flex().flex_none().gap(6).items_center()
+        .when(Boolean(c.tag), (el) => el.child(div().flex_none().px(6).py(1).rounded(5).border_1().text_size(11.5)
+          .border_color(alpha(c.tagTone === "ok" ? green(t) : c.tagTone === "warn" ? t.working : t.dim, "88")).text_color(c.tagTone === "ok" ? green(t) : c.tagTone === "warn" ? t.working : t.dim)
+          .when(Boolean(c.said), (x) => x.tooltip(c.said)).child(c.tag)))
+        .child(div().text_size(11.5).text_color(c.warn ? t.working : t.dim).child(c.right))))));
+
+    // While it waits: what was settled with you, and who waits on it (state 29).
+    if (s.group === "waiting") {
+      const settled = settledRows(show);
+      if (settled.length) out.push(this.section(t, "Shaped with you", shapedRight(show), [
+        ...settled.slice(-2).map((r) => this.settledRow(t, r)),
+        ...(settled.length > 2 ? [this.quiet(t, `and ${settled.length - 2} more in the spec's Clarifications`)] : []),
+      ]));
+      const n = noCard(s);
+      const after = n ? ` Once you accept it, Create ${n} slice card${n === 1 ? "" : "s"} puts the slices on the board.` : "";
+      out.push(this.section(t, "Waiting on it", null, [
+        this.fact(t, "Agent", there === false ? `${agent} has ended` : `${agent}, in its terminal${s.repo ? ` on ${s.repo}` : ""}${s.branch ? ` · ${s.branch}` : ""}`),
+        this.quiet(t, there === false
+          ? `${agent} has ended, so your answer goes on the card that names this spec, if there is one.${after}`
+          : `Whatever you press here, ${agent} is told in its prompt.${after}`),
+      ]));
+    }
+    return out;
+  }
+
+  // State 32: the round waiting, what's settled, what the spec says so far. Read only.
+  shapingBody(t, s, show, agent) {
+    const out = [];
+    const open = openRows(show);
+    const settled = settledRows(show);
+    const rounds = (show.clarifications ?? []).length;
+    out.push(this.section(t, "Waiting for your answer", open.length ? `round ${rounds + 1}` : null, open.length
+      ? open.map((q) => v_flex().flex_none().gap(3).pb(4)
+        .child(div().text_size(13).font_semibold().line_height("19px").child(`${q.n != null ? `${q.n}. ` : ""}${q.text}`))
+        .when(Boolean(q.recommended), (el) => el.child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(`Recommended: ${q.recommended}`))))
+      : [this.quiet(t, `No question is waiting now; ${agent} is reading or writing.`)]));
+    if (settled.length) out.push(this.section(t, "Settled so far", when(settled[settled.length - 1].date) || null, settled.map((r) => this.settledRow(t, r))));
+    const outcome = specSection(show.text, "Outcome"), problem = specSection(show.text, "Problem");
+    const so = outcome.length ? ["Outcome", outcome] : problem.length ? ["Problem", problem] : null;
+    if (so) out.push(this.section(t, "So far in the spec", so[0], so[1].slice(0, 3).map((p) => this.para(t, p, false))));
+    out.push(div().pt(14).child(this.quiet(t, `Read from the spec's Open questions and Clarifications. Answers go in ${agent}'s terminal, not here.`)));
+    return out;
+  }
+
+  settledRow(t, r) {
+    return h_flex().flex_none().gap(6).items_start().text_size(12.5).line_height("18px")
+      .when(Boolean(r.q), (el) => el.child(div().flex_none().font_semibold().child(r.q)))
+      .child(div().flex_1().min_w(0).child(r.answer ? `${r.question} → ${r.answer}` : r.question));
+  }
+
+  // A quote under a criterion: a bar at its left (yellow when it's gone), the words under it.
+  quoteBlock(t, text, words, state) {
+    const warn = state === "gone" || state === "missing";
+    return v_flex().flex_none().px(12).py(7).gap(3).rounded(6).bg(t.surface).border_l(2).border_color(warn ? t.working : t.accent)
+      .child(div().text_size(12.5).line_height("18px").child(`“${text ?? ""}”`))
+      .child(div().text_size(11.5).text_color(warn ? t.working : t.dim).child(words));
+  }
+
+  // The told line's box (and the cards-made box): a bold first sentence, the person's words, the rest muted.
+  toldBox(t, lead, asks = [], tail = "") {
+    return v_flex().flex_none().mt(12).px(12).py(9).rounded(8).bg(t.surface).border_1().border_color(t.border).gap(4).text_size(12.5).line_height("18px")
+      .child(div().font_semibold().child(lead))
+      .children(asks.map((x) => div().text_color(t.foreground).child(`“${x}”`)))
+      .when(Boolean(tail), (el) => el.child(div().text_color(t.muted).child(tail)));
+  }
+
+  // No specs yet.
+  specsEmpty(t, def) {
+    if (this.specs.length) return this.quiet(t, "Choose a spec on the left.");
+    return v_flex().flex_none().max_w(640).gap(12).pt(16)
+      .child(div().text_size(17).font_semibold().child(`No specs in ${def.name} yet`))
+      .child(div().text_size(13).line_height("20px").child("A spec shapes a new feature before it's built. An agent reads the decisions, the documents and the code, asks you the real choices in its terminal, and writes one spec with acceptance criteria and slices."))
+      .child(div().text_size(13).line_height("20px").text_color(t.muted).child("Nothing is built from it until you accept it; then each slice becomes a card on the board."))
+      .when(Boolean(this.specError), (el) => el.child(this.quiet(t, `herdr-ws-spec answered: ${this.specError}`)))
+      .child(h_flex().child(this.button(t, "specs-start-spec", "Start a spec…", (cx) => this.startSpec(cx), { solid: true })));
+  }
+
+  // --- a document (state 10) ---
+
+  docDetail(t, def, d) {
+    const out = [];
+    out.push(this.head(t, d.name, docSub(d, { name: def.name, docsDir: this.docInfo?.folder ?? this.status?.docsDir, workspace: this.workspace }),
+      [this.button(t, `specs-doc-open-${docKey(d)}`, "Open document", (cx) => this.openFile(d.file, cx), { tip: tilde(d.file) })]));
+    if (d.missing) out.push(div().pt(10).child(this.quiet(t, `${d.why ?? "It isn't there"}. Its quotes are gone; a renamed file is listed under its new name, under Not quoted yet.`)));
+    if (d.isText === false) out.push(div().pt(10).child(this.quiet(t, "It isn't a text file, so its quotes can't be checked. Put a text copy (.md or .txt) beside it and quote that.")));
+    const cards = [];
+    for (const q of d.quotedBy ?? []) {
+      const sp = this.specs.find((x) => x.id === q.spec);
+      const show = sp ? this.specShows[specKey(sp)] : null;
+      const quotes = Array.isArray(q.quotes) ? quotedQuotes(q) : docQuotes(show, d.name);
+      out.push(this.section(t, `Quoted by ${q.title ?? sp?.title ?? q.spec}`, quotedRight(q, sp?.status ?? null),
+        quotes.length ? quotes.map((x) => this.quoteBlock(t, x.text, x.words, x.state)) : [this.quiet(t, show ? "No quote of it in the spec now." : "Reading…")]));
+      const made = Array.isArray(d.cards) ? d.cards.filter((c) => c.spec === q.spec).map((c) => c.id) : (show?.slices ?? []).map((x) => x.card).filter(Boolean);
+      made.sort((a, b) => String(a).localeCompare(String(b), undefined, { numeric: true }));
+      if (made.length) cards.push(this.fact(t, made.length === 1 ? "Card" : "Cards", `${listWords(made)}, through ${q.title ?? sp?.title ?? q.spec}`));
+    }
+    if (!(d.quotedBy ?? []).length) out.push(this.section(t, "Quoted by", null, [this.quiet(t, "No spec quotes it yet. Pick it under Documents in Start a spec.")]));
+    if (cards.length) out.push(this.section(t, "Built on it", null, cards));
+    out.push(div().pt(14).child(this.quiet(t, "The file is read as it is. Each quote is checked against its text whenever a spec is read, and again within a minute of the file changing.")));
+    return out;
+  }
+
+  // No documents yet.
+  docsEmpty(t, def) {
+    if ((this.docs ?? []).length) return this.quiet(t, "Choose a document on the left.");
+    const folder = tilde(this.docInfo?.folder ?? this.status?.docsDir ?? "");
+    return v_flex().flex_none().max_w(640).gap(12).pt(16)
+      .child(div().text_size(17).font_semibold().child(`No documents in ${def.name} yet`))
+      .child(div().text_size(13).line_height("20px").child("Documents are what a spec rests on: a PRD, a brief, notes from a call. A spec quotes them word for word under its criteria, and Specs says when a quoted line is no longer there."))
+      .child(div().text_size(13).line_height("20px").text_color(t.muted).child(`Add documents… copies the files you pick into ${folder || `${def.name}'s documents folder`}, so a later edit to the original doesn't change what a spec rests on.`))
+      .when(Boolean(this.docError), (el) => el.child(this.quiet(t, `herdr-ws-spec answered: ${this.docError}`)))
+      .child(h_flex().child(this.button(t, "specs-add-docs", this.busy === "add-docs" ? "Adding…" : "Add documents…", (cx) => this.addDocs(cx), { solid: true })));
   }
 
   fact(t, label, value) {

@@ -236,10 +236,10 @@ each new pull request against the decisions.
 - **Agents are shown them.** Every agent started in the workspace gets the
   decisions in force, one line each, and is told to run `herdr-ws-spec check
   <files>` before planning; a card's `adrs:` reach its first message.
-- **A skill for every agent**: the `decision` skill (installed with the
-  package into `~/.agents/skills`, linked for Claude) says when a choice
-  deserves a decision, how to propose or replace one, and to stop for your
-  answer. Agents are pointed at it only in a workspace with Specs on.
+- **Skills for every agent**: the `decision` and `spec` skills (installed with
+  the package into `~/.agents/skills`, linked for Claude), so an agent mid-work
+  checks and proposes decisions, and one starting a new feature shapes it into a
+  spec first. Agents are pointed at them only in a workspace with Specs on.
 - **Reviews answer per decision**: the `reviewer` preset (and the automation)
   records Follows or Goes against with a sentence. A Goes against puts a red dot
   on the Specs pill and an entry in the bell, and **Send back to codex** hands
@@ -256,6 +256,19 @@ each new pull request against the decisions.
   decisions that say nothing about files, **Work out what each covers**
   proposes paths for each, which you accept one by one or all at once.
 - Beside a terminal it lists the decisions covering what that agent is changing.
+- **Specs, the tab**: a feature shaped before it's built. **+ New** (Start a
+  spec) starts the `spec` preset, which asks you the real choices in its own
+  terminal, each with a recommendation, and writes one spec: problem, outcome,
+  scope, numbered acceptance criteria resting on quotes from your documents, and
+  slices. Specs shows what it's asking (Go to claude), then the spec waiting for
+  you (Accept spec, Decline, Ask for changes; the agent is told). Accepted,
+  **Create N slice cards** puts each slice on the board with its criteria, and
+  the spec shows each slice's card, pull request and the review's answer per
+  criterion. A quoted line that's no longer in its document is a bell Update and
+  **Recheck with an agent**.
+- **Docs, the tab**: the documents specs quote (**+ Add** copies files into the
+  workspace's documents folder), which spec quotes what, and whether each quote
+  is still there.
 
 ### Automations
 
@@ -646,10 +659,10 @@ says how), or by hand:
      helpers and the board): open Settings > Agents and pick **Write one**
      beside "Herdr guide for every agent", which writes the starter to
      `~/.herdr/AGENTS.md` and opens it. The switch beside it turns it off.
-   - the agent skills (Specs' `decision`): copy each folder in `examples/skills/`
-     to `~/.agents/skills/`, where Codex, Pi, Antigravity, OpenCode and Grok read
-     them, then give Claude a link to each with `herdr-ws-skills share decision`
-     (or `ln -s ~/.agents/skills/decision ~/.claude/skills/`). Settings > Skills
+   - the agent skills (Specs' `decision` and `spec`): copy each folder in
+     `examples/skills/` to `~/.agents/skills/`, where Codex, Pi, Antigravity,
+     OpenCode and Grok read them, then give Claude a link to each with
+     `herdr-ws-skills share decision spec` (or `ln -s` each into `~/.claude/skills/`). Settings > Skills
      then lists it for every agent. They only apply in a workspace where Specs is on.
 
 ### On Windows
@@ -1014,6 +1027,25 @@ start the `decision` preset there; the Agent picker writes `"decision"` in
 `told-done.jsonl` beside it, types an answer into the waiting agent with `hc send` (or
 adds a dated line under `## Notes` on its card when it has ended), and puts a
 review's Goes against in the bell.
+
+For specs (the same switches): `herdr-ws-spec` reads `docs/specs/*/spec.md` in each
+repo's checkouts and the workspace's specs and documents folders (`specs` and `docs`
+beside its decisions folder unless the block says), and writes spec files (`spec new`,
+`propose`, your accept and decline, card ids in the Slices table), card files in the
+workspace's `tasks/` (`spec cards`), `decisions/.specs.json`, `told.jsonl` and
+`reviews.jsonl` in the workspace's folder, with `add`/`commit` only on a `spec/…`
+branch; it reads `~/.herdr/runner/prs.json` for the slices' pull requests.
+`agent-block` also reads `~/.agents/skills/spec/SKILL.md` or
+`~/.claude/skills/spec/SKILL.md`, the `specify` key in `workspace.jsonc`, and the
+vault's `meta.json` (names only, never a value) to know whether the Specify secret is
+there. The Specs screen runs `herdr-ws-spec spec …` and `docs`; Start a spec, Recheck
+and Carry on make a git worktree (`spec/<slug>`, `spec/<slug>-recheck`) or a tab at the
+root and start the `spec` preset (the Agent picker writes `"spec"` in
+`~/.herdr/settings.jsonc`); Add documents… opens the system file picker and copies
+the picked files into the documents folder. The switcher runs `herdr-ws-spec spec list`
+and `spec show` when a quoted document changes, at least every 10 minutes, in each
+workspace with Specs on, and remembers gone quotes in `~/.herdr/notifications.json`.
+The board reads `herdr-ws-spec status` and `spec show` for a card's Specs lines.
 
 `herdr-ws-browser` keeps `~/.herdr/browser/` (`0700`): `bin/lightpanda`, which
 `engine install` downloads from Lightpanda's GitHub releases (checked against

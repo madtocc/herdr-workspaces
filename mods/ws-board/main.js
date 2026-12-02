@@ -38,6 +38,10 @@
 // Take makes a card here from any item, with `github:` (its link) and `github_item:`
 // (the board item's id); the switcher then keeps that card current (ghboard.js) and
 // publishes its status as shared "workspaces.github". ghfacts.js has the rules.
+//
+// Specs (Build 2, shapefacts.js): a card's `shape: first|skip` and a slice card's `spec:` and
+// `slice:` add their lines to the first message where Specs is on for the workspace, and the task
+// dialog's Before building row writes `shape:` where the package's spec skill is installed too.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
@@ -46,6 +50,7 @@ import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { setUp } from "./treescripts.js";
 import { programOf, startChoices, firstPick, overOf, whoStarts, firstMessage, columnWidth, WIDE_COLUMN, agentChips, folderChips } from "./startfacts.js";
+import { normShape, SHAPE_CHIPS, shapeNote, specGate, skillOk, readSpecShow, specLines, sliceRow } from "./shapefacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 import {
@@ -200,9 +205,21 @@ async function loadTasks(id) {
       github: field(head, "github"),
       github_item: field(head, "github_item"),
       adrs: adrsOf(head),
+      spec: field(head, "spec"),
+      slice: field(head, "slice"),
+      shape: normShape(field(head, "shape")),
       body: body.trim(),
     });
   }
+  // Specs' lines for brief(): whether Specs is on here, and each slice card's spec. Not waited for,
+  // as the titles below (start() asks again).
+  specsGate(id).then(async (g) => {
+    for (const t of tasks) t.specsOn = g.on;
+    if (!g.on) return;
+    const ids = [...new Set(tasks.map((t) => t.spec).filter(Boolean))];
+    const infos = Object.fromEntries(await Promise.all(ids.map(async (s) => [s, await specInfo(id, s)])));
+    for (const t of tasks) if (t.spec) t.specInfo = infos[t.spec];
+  }, () => {});
   // The decisions cards name (adrs:), with their titles, for brief(). Not waited for: the cards draw
   // at once and the titles land on them when herdr-ws-spec answers (start() asks again anyway).
   const named = [...new Set(tasks.flatMap((t) => t.adrs))];
@@ -417,12 +434,44 @@ async function adrTitles(workspace, ids) {
   return out;
 }
 
-// The agent's first message: the task, then the decisions it builds on, then how to report back.
+const specBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
+
+// Whether Specs is on for a workspace and the package's spec skill is installed (shapefacts.js
+// specGate), from herdr-ws-spec status; the skill's files are read when status doesn't name it.
+// Kept 20 seconds per workspace; `fresh` asks again.
+const gates = {};
+async function specsGate(workspace, fresh = false) {
+  const kept = gates[workspace];
+  const d = Date.now() - (kept?.at ?? 0);
+  if (!fresh && kept && d >= 0 && d < 20000) return kept.gate;
+  const r = await exec(specBin(), ["status", "--workspace", workspace, "--json"], { timeout: 10000 }).catch(() => null);
+  let st = null;
+  try { st = r?.code === 0 ? JSON.parse(String(r.stdout)) : null; } catch {}
+  let files = false;
+  if (st?.on && !(st.skills && typeof st.skills === "object")) {
+    for (const f of [`${home()}/.agents/skills/spec/SKILL.md`, `${home()}/.claude/skills/spec/SKILL.md`]) {
+      if (skillOk(await readTextFile(f).catch(() => null))) { files = true; break; }
+    }
+  }
+  const gate = specGate(st, files);
+  gates[workspace] = { gate, at: Date.now() };
+  return gate;
+}
+
+// A slice card's spec, read with herdr-ws-spec spec show (shapefacts.js readSpecShow).
+async function specInfo(workspace, id) {
+  const r = await exec(specBin(), ["spec", "show", id, "--workspace", workspace, "--json"], { timeout: 15000 }).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+  return readSpecShow(r ?? {});
+}
+
+// The agent's first message: the task, then what Specs adds (its slice and criteria, or its
+// shape:), then the decisions it builds on, then how to report back.
 function brief(task, b) {
   const adrs = task.adrs ?? [];
   return [
     `${task.id}: ${task.title}`,
     task.body,
+    ...specLines({ on: task.specsOn === true, spec: task.spec, slice: task.slice, shape: task.shape, info: task.specInfo, home: home() }),
     adrs.length ? [
       `This task builds on these decisions. Read each with \`herdr-ws-spec show <id>\` before you plan, and follow them:`,
       ...adrs.map((id) => `- ${id}${task.adrTitles?.[id] ? ` ${task.adrTitles[id]}` : ""}`),
@@ -642,6 +691,11 @@ export default class Board extends View {
         const folder = who.folder, name = who.name;
         // The titles of its decisions as they are now (a card loaded earlier may predate a rename).
         if (!over && task.adrs?.length) task.adrTitles = { ...task.adrTitles, ...await adrTitles(def.id, task.adrs) };
+        // Specs' lines as they are now: on or off here, and the slice card's spec read again.
+        if (!over) {
+          task.specsOn = (await specsGate(def.id, true)).on;
+          if (task.specsOn && task.spec) task.specInfo = await specInfo(def.id, task.spec);
+        }
         const text = over ? firstMessage(over.text, task) : brief(task, b);
         const preset = who.preset ? presetsFor(def.id).find((x) => x.name === name) : null;
         let argv, first;
@@ -1567,7 +1621,14 @@ export default class Board extends View {
       folder: task?.folder ?? "",
       priority: task?.priority ?? "",
       agent: task?.agent ?? "",
+      shape: normShape(task?.shape),
     };
+    // Before building (Specs): shown once herdr-ws-spec says Specs is on here and the skill is in.
+    this.shapeRow = false;
+    if (!checking()) cx.spawn(async (cx) => {
+      const g = await specsGate(p.workspace, true).catch(() => null);
+      if (g?.row) { this.shapeRow = true; cx.notify(); }
+    });
     this.titleInput = InputState.new({ value: task?.title ?? "", placeholder: "What needs doing" });
     this.bodyInput = TextareaState.new({ value: task?.body ?? "", rows: 9, placeholder: "Details, acceptance criteria, links. Agents get this as the task." });
     this.formAt = { ...this.form };
@@ -1671,6 +1732,7 @@ export default class Board extends View {
           if ((this.form.folder || null) !== (old.folder || null)) fields.folder = this.form.folder;
           if ((this.form.priority || null) !== (old.priority || null)) fields.priority = this.form.priority;
           if ((this.form.agent || null) !== (old.agent || null)) fields.agent = this.form.agent;
+          if ((this.form.shape || "") !== normShape(old.shape)) fields.shape = this.form.shape;
           const bodyChanged = body.trim() !== old.body;
           for (let i = 0; ; i++) {
             const text = await readTextFile(old.file);
@@ -1683,7 +1745,7 @@ export default class Board extends View {
           for (let i = 0; ; i++) {
             id = await nextId(def.id, b.prefix);
             const text = withFields("---\n---\n", {
-              id, title, status: this.form.status, folder: this.form.folder, priority: this.form.priority, agent: this.form.agent, created: today(),
+              id, title, status: this.form.status, folder: this.form.folder, priority: this.form.priority, agent: this.form.agent, shape: this.form.shape, created: today(),
             }, body);
             try { await writeTextFile(`${tasksDir(def.id)}/${id}.md`, text, null); break; }
             catch (e) { if (i >= 2) throw e; } // the ID was just taken: the next one
@@ -1819,7 +1881,15 @@ export default class Board extends View {
           .map(([value, name]) => chip(`pr-${value || "none"}`, name, this.form.priority === value, () => { this.form.priority = value; }))))
           .child(section(`Agent: who Start runs (default: ${b.agent})`))
           .child(h_flex().flex_none().gap(6).flex_wrap().children(agentChips(presetsFor(def.id), this.tdAgents ?? [], p.task?.agent ?? "")
-          .map(([value, name]) => chip(`ag-${value || "default"}`, name, this.form.agent === value, () => { this.form.agent = value; }))))))
+          .map(([value, name]) => chip(`ag-${value || "default"}`, name, this.form.agent === value, () => { this.form.agent = value; }))))
+          // Before building (Specs): a slice card names its slice; any other card picks its shape:.
+          .when(this.shapeRow && Boolean(task?.spec), (el) => el
+            .child(section("Before building"))
+            .child(div().flex_none().text_size(12).text_color(t.foreground).child(sliceRow({ spec: task.spec, slice: task.slice, title: task.specInfo?.title }))))
+          .when(this.shapeRow && !task?.spec, (el) => el
+            .child(section("Before building"))
+            .child(h_flex().flex_none().gap(6).flex_wrap().children(SHAPE_CHIPS.map(([value, name]) => chip(`sh-${value || "agent"}`, name, this.form.shape === value, () => { this.form.shape = value; }))))
+            .child(div().flex_none().pt(8).text_size(11.5).text_color(t.muted).child(shapeNote(this.form.shape))))))
       .when(Boolean(this.error || this.escAsked), (el) => el.child(div().pt(8).text_size(11.5).text_color(this.escAsked ? t.working : t.blocked).child(this.escAsked ? ASK_AGAIN[this.escAsked] : this.error)))
       .when(armed, (el) => el.child(h_flex().pt(14).gap(8).items_center().children(question())))
       .when(!armed, (el) => el.child(h_flex().pt(14).gap(8).items_center()

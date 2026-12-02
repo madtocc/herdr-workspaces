@@ -11,15 +11,23 @@
 // decisions/covers, reused when it's there) and start one agent in the workspace's root, told which
 // folder each repo's writes go to. Out of the repos: no worktree, no branch; the agent starts in
 // the workspace's root. Main's checkout never changes. The rules and the words are in pickfacts.js.
+//
+// Specs (Build 2) start the spec preset the same way, with the pick under "spec": Start a spec
+// (a fresh spec/<slug> worktree in a repo, or a tab at the root out of the repos), Recheck with an
+// agent (spec/<slug>-recheck from the default branch, or the spec's own unmerged branch, or the
+// root) and Carry on with an agent… (where the spec is). Add documents… copies picked files into
+// the workspace's documents folder.
 
-import { shared, setShared, readTextFile, home, appHome, window, knownAgents, spaces } from "herdr";
+import { shared, setShared, readTextFile, home, appHome, window, knownAgents, spaces, pickFiles, notify } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import * as K from "./knobs.js";
 import { parsePrSetting } from "./prdrafter.js";
-import { parsePreset, usableRepo, stepBranchPlan, okId, launchPlan, herdrKey, takenBranches, defaultBranch, freeBranch, branchProblem, recordTask, findTask, coversTask, treeSlug } from "./pickfacts.js";
+import { parsePreset, usableRepo, stepBranchPlan, okId, launchPlan, herdrKey, takenBranches, defaultBranch, freeBranch, branchProblem, recordTask, findTask, coversTask, treeSlug,
+  specTask, recheckTask, carryOnTask, recheckBranch, freeDocName, okDocName, addedToast } from "./pickfacts.js";
 
 export const PICK_KEY = "decision";
+export const SPEC_KEY = "spec";
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const base = (p) => String(p ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
 const tilde = (p) => (p && p.startsWith(home() + "/") ? `~${p.slice(home().length)}` : p);
@@ -38,24 +46,27 @@ export async function spec(args, opts = {}) {
 // The workspace as Specs sees it: its name, root, keep, dir and repos (herdr-ws-spec status).
 export const specStatus = (workspace) => spec(["status", "--workspace", workspace]);
 
-// The pick kept under "decision" in ~/.herdr/settings.jsonc.
-export async function readPick() {
+// The pick kept under "decision" (or `key`, "spec") in ~/.herdr/settings.jsonc.
+export async function readPick(key = PICK_KEY) {
   const text = await readTextFile(`${home()}/.herdr/settings.jsonc`).catch(() => null);
-  return { text, pick: parsePrSetting(text, PICK_KEY) };
+  return { text, pick: parsePrSetting(text, key) };
 }
 
-// The decision preset: the workspace's or the global one named "decision", else this mod's copy.
-export async function decisionPreset(workspace) {
+// A preset by name ("decision", "spec"): the workspace's or the global one of that name, else this
+// mod's copy (<name>.md beside this file).
+export async function presetNamed(name, workspace) {
   const p = shared("workspaces.presets") ?? {};
   const own = (workspace && p.workspaces?.[workspace]) || [];
-  const hit = [...own, ...(p.global ?? [])].find((x) => x && x.name === "decision" && !x.error);
+  const hit = [...own, ...(p.global ?? [])].find((x) => x && x.name === name && !x.error);
   if (hit) return hit;
-  const file = `${appHome()}/mods/ws-specs/decision.md`;
+  const file = `${appHome()}/mods/ws-specs/${name}.md`;
   const text = await readTextFile(file).catch(() => null);
-  const preset = text == null ? null : parsePreset("decision", file, text);
-  if (!preset || preset.error) throw new Error("No decision preset: install examples/presets/decision.md, or copy the ws-specs mod again.");
+  const preset = text == null ? null : parsePreset(name, file, text);
+  if (!preset || preset.error) throw new Error(`No ${name} preset: install examples/presets/${name}.md, or copy the ws-specs mod again.`);
   return preset;
 }
+export const decisionPreset = (workspace) => presetNamed("decision", workspace);
+export const specPreset = (workspace) => presetNamed("spec", workspace);
 
 // Runs an app command and returns what it made ({ space, tab, terminal }), as the board does.
 async function herdr(command, args) {
@@ -197,15 +208,15 @@ function spaceAt(workspace, folder) {
 // Starts the decision preset with the pick: { terminal, tab, space }. inTree: a new space in that
 // worktree (as the board's Worktree starts a card); else a new tab in the workspace's space for
 // `folder`, or a new space there.
-async function runPreset({ workspace, folder, name, task, pick, inTree = false }) {
-  const preset = await decisionPreset(workspace);
+async function runPreset({ workspace, folder, name, task, pick, inTree = false, presetName = "decision" }) {
+  const preset = await presetNamed(presetName, workspace);
   let run = null;
   if (pick?.agent) {
     const known = await knownAgents().catch(() => []);
     run = (known ?? []).find((a) => a.key === herdrKey(pick.agent))?.run ?? null;
   }
   const plan = launchPlan({ preset, pick, run, launcher: shared("workspaces.launcher") === true, task, windows: window()?.platform === "windows" }, K);
-  if (!plan) throw new Error(`The decision preset (${tilde(preset.file)}) has no command.`);
+  if (!plan) throw new Error(`The ${presetName} preset (${tilde(preset.file)}) has no command.`);
   const extra = plan.task ? { task: plan.task } : {};
   const space = inTree ? null : spaceAt(workspace, folder);
   const made = space
@@ -290,3 +301,177 @@ async function startStep(step, { workspace, pick = null, status = null }) {
 // Find the decisions already made (state 6) and Work out what each covers (state 19).
 export const startFind = (o) => startStep("found", o);
 export const startCovers = (o) => startStep("covers", o);
+
+// --- Specs ---
+
+// The worktree of an existing branch (a spec's own spec/<slug>, not merged yet): the one already
+// on it, else one added for the local branch, else a local branch from origin's. Never a new name:
+// the spec is on that branch. { path, branch, base, repo, made, newBranch, sha, folder }.
+export async function openTree(folder, branch) {
+  const info = await repoInfo(folder);
+  const there = await treeOn(folder, branch);
+  const out = (path, made, newBranch, at) => ({ path, branch, base: info.start?.name ?? "", repo: info.name, made, newBranch, sha: at, folder });
+  if (there) return out(there, false, false, null);
+  const local = Boolean(await sha(folder, `refs/heads/${branch}`));
+  const remote = !local && Boolean(await sha(folder, `refs/remotes/origin/${branch}`));
+  if (!local && !remote) throw new Error(`${branch} isn't in ${info.name} any more.`);
+  const path = `${await worktreeRoot()}/${info.name}/${treeSlug(branch)}`;
+  if (await fs.exists(path).catch(() => false)) throw new Error(`${tilde(path)} is already there and isn't ${branch}'s worktree.`);
+  const r = await git(folder, local ? ["worktree", "add", path, branch] : ["worktree", "add", "--no-track", "-b", branch, path, `origin/${branch}`], 600000);
+  if (r.code !== 0) throw new Error(String(r.stderr ?? "").trim() || "git worktree add failed");
+  return out(path, true, !local, await sha(folder, `refs/heads/${branch}`));
+}
+
+const specPick = async (pick) => pick ?? (await readPick(SPEC_KEY)).pick;
+// The documents folder: status's docsDir, else docs beside the decisions folder.
+export const docsDirOf = (st) => st.docsDir || (st.dir ? `${String(st.dir).replace(/[\\/]+$/, "").replace(/[\\/][^\\/]*$/, "")}/docs` : "");
+const tabName = (s) => String(s ?? "spec").replace(/^spec\//, "").slice(0, 40) || "spec";
+
+// Start a spec (state 9). where: a repo's name or "out"; branch: spec/<slug> (a repo); documents:
+// names in the documents folder. Returns { branch, path, terminal, tab, space }.
+export async function startSpec({ workspace, text, where, branch = "", documents = [], pick = null, status = null }) {
+  wsCheck(workspace);
+  if (!String(text ?? "").trim()) throw new Error("Say what the feature is first.");
+  const st = status ?? await specStatus(workspace);
+  const wsName = st.name || workspace;
+  const docs = (documents ?? []).filter(okDocName);
+  pick = await specPick(pick);
+  if (where === "out") {
+    if (!st.root) throw new Error(`${wsName} has no root folder to start the agent in.`);
+    const task = specTask({ workspace, wsName, text, documents: docs, docsDir: tilde(docsDirOf(st)), where: { kind: "out", dir: tilde(st.specsDir ?? "") } });
+    const made = await runPreset({ workspace, folder: st.root, name: "Start spec", task, pick, presetName: "spec" });
+    return { branch: null, path: st.root, ...made };
+  }
+  const repo = repoOf(st, where);
+  if (!repo) throw new Error(`${where} isn't one of ${wsName}'s repos Specs can read.`);
+  const problem = branchProblem(branch, "spec/");
+  if (problem) throw new Error(problem);
+  const wt = await makeTree(repo.path, branch.trim(), { fresh: true });
+  try {
+    const task = specTask({ workspace, wsName, text, documents: docs, docsDir: tilde(docsDirOf(st)), inRepoFlag: st.keep === "out",
+      where: { kind: "repo", repo: repo.name, path: tilde(wt.path), branch: wt.branch, base: wt.base, fresh: true } });
+    const made = await runPreset({ workspace, folder: wt.path, name: tabName(wt.branch), task, pick, inTree: true, presetName: "spec" });
+    return { branch: wt.branch, path: wt.path, ...made };
+  } catch (e) {
+    await undoTree(wt).catch(() => {});
+    throw e;
+  }
+}
+
+// Where a spec agent works on an existing spec: a repo spec on its own unmerged branch, in that
+// branch's worktree; a merged repo spec (Recheck only), a fresh spec/<slug>-recheck from the default
+// branch; one in the workspace's folder, the root. { tree, where, folder, inTree }.
+async function specPlace(st, spec, { recheck = false } = {}) {
+  const wsName = st.name || "";
+  const slug = spec.slug || String(spec.id).split("/").pop();
+  if (!spec.repo) {
+    if (!st.root) throw new Error(`${wsName} has no root folder to start the agent in.`);
+    return { tree: null, folder: st.root, inTree: false, where: { kind: "out", dir: tilde(st.specsDir ?? ""), file: tilde(spec.file ?? "") } };
+  }
+  const repo = repoOf(st, spec.repo);
+  if (!repo) throw new Error(`${spec.repo} isn't one of ${wsName}'s repos Specs can read.`);
+  const rel = `docs/specs/${slug}/spec.md`;
+  if (spec.branch && spec.merged === false) {
+    const wt = await openTree(repo.path, spec.branch);
+    return { tree: wt, folder: wt.path, inTree: true, where: { kind: "repo", repo: repo.name, path: tilde(wt.path), branch: wt.branch, base: wt.base, fresh: false, file: rel } };
+  }
+  if (!recheck) throw new Error(`${spec.id} is merged; carry on from a branch of its own with Recheck, or ask for changes.`);
+  const wt = await makeTree(repo.path, recheckBranch(slug), { fresh: true });
+  return { tree: wt, folder: wt.path, inTree: true, where: { kind: "repo", repo: repo.name, path: tilde(wt.path), branch: wt.branch, base: wt.base, fresh: true, file: rel } };
+}
+
+// Recheck with an agent (state 8). quote: the Quote that's gone ({ doc, text, file, why } or its
+// text), under `criterion`; gone: several, [{ criterion, text, doc, missing }], instead.
+export async function startRecheck({ workspace, spec, criterion = null, quote = null, gone = null, pick = null, status = null }) {
+  wsCheck(workspace);
+  if (!spec || !okId(spec.id)) throw new Error("No spec to recheck.");
+  const st = status ?? await specStatus(workspace);
+  const list = Array.isArray(gone) && gone.length ? gone
+    : quote ? [{ criterion, text: typeof quote === "string" ? quote : quote.text, doc: (typeof quote === "object" && quote.doc) || "its document",
+      missing: typeof quote === "object" && (quote.file === null && /isn't there|not there|missing/i.test(String(quote.why ?? ""))) }] : [];
+  pick = await specPick(pick);
+  const place = await specPlace(st, spec, { recheck: true });
+  try {
+    const task = recheckTask({ workspace, wsName: st.name || workspace, spec, gone: list, where: place.where });
+    const made = await runPreset({ workspace, folder: place.folder, name: `Recheck ${tabName(spec.slug || String(spec.id).split("/").pop())}`.slice(0, 40), task, pick, inTree: place.inTree, presetName: "spec" });
+    return { branch: place.tree?.branch ?? null, path: place.folder, ...made };
+  } catch (e) {
+    await undoTree(place.tree).catch(() => {});
+    throw e;
+  }
+}
+
+// Carry on with an agent… (a spec being shaped whose agent ended).
+export async function startCarryOn({ workspace, spec, pick = null, status = null }) {
+  wsCheck(workspace);
+  if (!spec || !okId(spec.id)) throw new Error("No spec to carry on with.");
+  const st = status ?? await specStatus(workspace);
+  pick = await specPick(pick);
+  const place = await specPlace(st, spec);
+  try {
+    const task = carryOnTask({ workspace, wsName: st.name || workspace, spec, where: place.where });
+    const made = await runPreset({ workspace, folder: place.folder, name: tabName(spec.slug || String(spec.id).split("/").pop()), task, pick, inTree: place.inTree, presetName: "spec" });
+    return { branch: place.tree?.branch ?? null, path: place.folder, ...made };
+  } catch (e) {
+    await undoTree(place.tree).catch(() => {});
+    throw e;
+  }
+}
+
+// The documents folder's files, as names relative to it (subfolders three deep, nothing hidden).
+export async function listDocs(folder) {
+  const out = [];
+  const walk = async (dir, rel, depth) => {
+    let ents = [];
+    try { ents = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      if (!e?.name || e.name.startsWith(".")) continue;
+      const name = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory?.()) { if (depth < 3) await walk(`${dir}/${e.name}`, name, depth + 1); }
+      else out.push(name);
+    }
+  };
+  if (folder) await walk(folder, "", 1);
+  return out.sort((a, b) => a.localeCompare(b));
+}
+
+const sameBytes = (a, b) => a && b && a.length === b.length && a.every((x, i) => x === b[i]);
+
+// Add documents…: the system's file picker (several files), each picked file copied into the
+// workspace's documents folder (made when missing). A file already there with the same bytes is
+// left as it is; a different one of that name gets -2, -3 … Toasts what it did. Null on cancel.
+// Returns { folder, copied: [{ name, file }], same: [name], failed: [{ name, why }] }.
+export async function addDocuments({ workspace, status = null, quiet = false }) {
+  wsCheck(workspace);
+  const st = status ?? await specStatus(workspace);
+  const folder = docsDirOf(st);
+  if (!folder) throw new Error(`${st.name || workspace} has no documents folder.`);
+  const picked = await pickFiles({ prompt: "Add", multiple: true });
+  if (!picked || !picked.length) return null;
+  const res = { folder, copied: [], same: [], failed: [] };
+  try { await fs.mkdir(folder, { recursive: true }); } catch {}
+  let taken = (await fs.readdir(folder).catch(() => [])).map(String);
+  for (const src of picked) {
+    const name = base(src);
+    try {
+      const bytes = await fs.readFile(src).catch(() => null);
+      if (taken.some((n) => n.toLowerCase() === name.toLowerCase())) {
+        const there = await fs.readFile(`${folder}/${name}`).catch(() => null);
+        if (bytes && sameBytes(bytes, there)) { res.same.push(name); continue; }
+      }
+      const to = freeDocName(name, taken);
+      const dest = `${folder}/${to}`;
+      if (bytes) await fs.writeFile(dest, bytes);
+      else {
+        // Outside home a mod can't read it: the system's cp, never over a file that's there.
+        const r = await exec("cp", ["-n", "--", src, dest], { timeout: 60000 });
+        if (r.code !== 0 || !(await fs.exists(dest).catch(() => false))) throw new Error(String(r.stderr ?? "").trim() || "cp failed");
+      }
+      taken.push(to);
+      res.copied.push({ name: to, file: dest });
+    } catch (e) { res.failed.push({ name, why: message(e) }); }
+  }
+  if (!quiet) notify(addedToast({ wsName: st.name || workspace, folder: tilde(folder), copied: res.copied.map((c) => c.name), same: res.same, failed: res.failed }));
+  setShared("workspaces.specs.changed", { workspace, at: Date.now() });
+  return res;
+}
