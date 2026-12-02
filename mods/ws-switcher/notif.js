@@ -13,7 +13,9 @@
 //     `notify` level allows: a shell run only with results or all, none of any with none), a card's pull
 //     request ready to merge, merged or closed, and a few things only the system says (a machine
 //     needs a login, the background runner didn't start, Settings fell back), every error toast,
-//     whole, and every toast that carries an undo (an Antigravity wipe's Put it back: undoOf), with its
+//     whole, a review that says a change Goes against a decision (Specs; in the blocked colour, while
+//     it's still the latest answer for that decision and pull request: ws-switcher's tellfacts.js and
+//     notiflog.js put it in the log and take it out), and every toast that carries an undo (an Antigravity wipe's Put it back: undoOf), with its
 //     button until the thing is put back, then "Put back “…”" (store.restored). A run that needs a look (failed, timed out, its check failed or isn't allowed, missed,
 //     didn't start, or "no outcome": asked for its Outcome line and ended without one) is drawn in
 //     the blocked colour wherever it is.
@@ -611,6 +613,7 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
     if (ev.target?.kind === "agent" && !liveTerms.has(String(ev.target.terminal))) gone = { gone: true, goneNote: "Agent ended" };
     if (ev.target?.kind === "action" && ev.target.args?.name === "ws-automations" && !on("automations")) continue;
     if (ev.kind === "vault" && !on("vault")) continue;
+    if (ev.kind === "specs" && (!on("specs") || defOf(ev.ws)?.specs !== true)) continue; // Specs off, or off in its workspace
     if (ev.kind === "undo" && ev.undo?.key) {
       const u = ev.undo, entry = obj(restores)[u.key];
       const doneAt = own(obj(s.restored), u.key) ? s.restored[u.key] : obj(entry).state === "done" ? entry.at ?? now : null;

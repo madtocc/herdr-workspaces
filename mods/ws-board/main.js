@@ -199,9 +199,14 @@ async function loadTasks(id) {
       pr: field(head, "pr"),
       github: field(head, "github"),
       github_item: field(head, "github_item"),
+      adrs: adrsOf(head),
       body: body.trim(),
     });
   }
+  // The decisions cards name (adrs:), with their titles, for brief(). Not waited for: the cards draw
+  // at once and the titles land on them when herdr-ws-spec answers (start() asks again anyway).
+  const named = [...new Set(tasks.flatMap((t) => t.adrs))];
+  if (named.length) adrTitles(id, named).then((titles) => { for (const t of tasks) t.adrTitles = { ...titles, ...t.adrTitles }; }, () => {});
   // A card started with Worktree: whether that worktree is still there (Start runs in it then).
   for (const t of tasks) t.treeThere = Boolean(t.worktree) && await fs.exists(expand(t.worktree)).catch(() => false);
   const num = (t) => Number(/(\d+)$/.exec(t.id)?.[1] ?? Infinity);
@@ -395,11 +400,33 @@ async function makeWorktree(folder, task) {
   return { path, branch, repo, name };
 }
 
-// The agent's first message: the task, then how to report back.
+// A card's decisions: `adrs: [api/ADR-0005, acme/ADR-0001]` (or one id, or ids apart by commas).
+function adrsOf(head) {
+  const raw = field(head, "adrs");
+  if (!raw) return [];
+  return raw.replace(/^\[|\]$/g, "").split(/[\s,]+/).map((x) => x.replace(/^["']|["']$/g, "")).filter(Boolean);
+}
+
+// Each decision's title, through herdr-ws-spec (Specs: Decisions): { "api/ADR-0005": "Title" }.
+// Empty when Specs is off, the command isn't there or it fails; brief() then names the ids alone.
+async function adrTitles(workspace, ids) {
+  if (!ids?.length) return {};
+  const r = await exec(`${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`, ["titles", ...ids, "--workspace", workspace], { timeout: 10000 }).catch(() => null);
+  const out = {};
+  if (r?.code === 0) for (const l of String(r.stdout).split("\n")) { const [id, title] = l.split("\t"); if (id && title) out[id] = title; }
+  return out;
+}
+
+// The agent's first message: the task, then the decisions it builds on, then how to report back.
 function brief(task, b) {
+  const adrs = task.adrs ?? [];
   return [
     `${task.id}: ${task.title}`,
     task.body,
+    adrs.length ? [
+      `This task builds on these decisions. Read each with \`herdr-ws-spec show <id>\` before you plan, and follow them:`,
+      ...adrs.map((id) => `- ${id}${task.adrTitles?.[id] ? ` ${task.adrTitles[id]}` : ""}`),
+    ].join("\n") : "",
     "---",
     `This task is tracked in ${tilde(task.file)}; its status is now "${b.start}". When you've finished, change its "status:" line to "${b.finish}" and, if anything is left open, add it under a "## Notes" heading at the end. Leave the other lines between the --- markers as they are.`,
     `If you open a pull request for it, add a line "pr: <its URL>" between the --- markers. Herdr then follows it and tells you here when a check fails, a review arrives or it conflicts, so end your turn instead of waiting on its checks.`,
@@ -486,8 +513,12 @@ export default class Board extends View {
   startWithAsked(cx) {
     const ask = shared(START_WITH) ?? null;
     if (!ask || ask.at === this.startAsked) return;
+    // Specs' Start <card> (ws-specs, owner "screen"): the layout's board of that workspace takes it
+    // once its cards are read (Specs shows that board as it asks).
+    const screen = ask.owner === "screen";
+    if (screen && (!this.follow || !this.loaded || this.workspace !== ask.ws)) return;
     this.startAsked = ask.at;
-    if (ask.owner !== this.copyId || Date.now() - ask.at > 15000) return;
+    if ((screen ? false : ask.owner !== this.copyId) || Date.now() - ask.at > 15000) return;
     const task = this.tasks.find((x) => x.file === ask.file);
     if (!task) return notify({ title: "Couldn't start that card", body: "Its file is gone.", level: "error" });
     this.start(task, Boolean(ask.worktree), cx, ask.over ?? null);
@@ -609,6 +640,8 @@ export default class Board extends View {
         const own = tree && await fs.exists(tree).catch(() => false) ? tree : folderPath(def, task.folder);
         const who = whoStarts(over, task.agent || b.agent, own);
         const folder = who.folder, name = who.name;
+        // The titles of its decisions as they are now (a card loaded earlier may predate a rename).
+        if (!over && task.adrs?.length) task.adrTitles = { ...task.adrTitles, ...await adrTitles(def.id, task.adrs) };
         const text = over ? firstMessage(over.text, task) : brief(task, b);
         const preset = who.preset ? presetsFor(def.id).find((x) => x.name === name) : null;
         let argv, first;

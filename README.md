@@ -49,7 +49,7 @@ bar's bell (below), not on the switcher.
 ![The Views menu, with Changes open beside an agent](previews/views.png)
 
 The tab bar's Views button opens the space's Changes and Files and the
-workspace's Board, Notes, Worktrees and History, each full size in place of the
+workspace's Board, Notes, Worktrees, History and Specs, each full size in place of the
 terminals (a pill before the tabs brings it back) or beside them as a pane.
 Changes and Files follow the terminal you were using. Files edits text, code,
 Markdown and SVG in place (Save, never on its own), previews Markdown, SVG and
@@ -216,6 +216,42 @@ tab bar of each of the workspace's spaces.
 - **Search**, newest edited first, and Delete moves a note to the Trash.
 - An agent can add one too ("note this for later"), and a note an agent or an
   editor changes shows as it is now, unless you're typing in it.
+
+### Specs
+
+![The Specs screen](previews/specs.png)
+
+**Specs** in the tab bar's Views keeps a workspace's architectural decisions
+(one database, a generated client: choices that rule out an alternative someone
+would reasonably pick later) where its agents are pointed at them. It's off
+until you turn it on for a workspace: Views lists it as "Off for Acme", and
+opening it offers **Turn on for Acme**, which adds a `decisions` block to the
+workspace's `workspace.jsonc` and, ticked by default, an automation that reviews
+each new pull request against the decisions.
+
+- **Decision files are read as they are**: `docs/adr/*.md` in each repo (another
+  folder per repo if you say so), and the workspace's own folder, with or
+  without front matter, ids kept as written (`api/ADR-0003` carries its repo).
+  A file that can't be read is listed with why; the rest still work.
+- **Agents are shown them.** Every agent started in the workspace gets the
+  decisions in force, one line each, and is told to run `herdr-ws-spec check
+  <files>` before planning; a card's `adrs:` reach its first message.
+- **Reviews answer per decision**: the `reviewer` preset (and the automation)
+  records Follows or Goes against with a sentence. A Goes against puts a red dot
+  on the Specs pill and an entry in the bell, and **Send back to codex** hands
+  the change back to the agent that made it.
+- **Proposals wait for you**: Accept, Decline or Ask for changes, and the agent
+  that proposed it is told in its prompt (or on its card if it has ended).
+  Where agents may accept, what they accepted stays on top until you press Keep it.
+- **Record a decision…** or **Replace…**: describe it, and the `decision`
+  preset writes it as Proposed on a branch of its own (`decision/<slug>`), or in
+  the workspace's own folder for a workspace that keeps decisions out of its
+  repos. Accepted on its branch, **Open a pull request…** brings it to main.
+- **First open**: with no decisions yet, **Find the decisions already made**
+  starts an agent that proposes the ones the code already follows; with
+  decisions that say nothing about files, **Work out what each covers**
+  proposes paths for each, which you accept one by one or all at once.
+- Beside a terminal it lists the decisions covering what that agent is changing.
 
 ### Automations
 
@@ -389,7 +425,7 @@ The sidebar's Settings opens Herdr's own Settings window with ten sections of
 ours at the end, after Privacy:
 
 - **Features**: a switch for each of the package's add-ons (Board, Notes,
-  Worktrees, History, Automations, Secrets, the status bar's plan usage, the agent
+  Worktrees, History, Specs, Automations, Secrets, the status bar's plan usage, the agent
   rows' numbers, the tab bar's notifications bell and telling agents about the
   headless browser), all on to start with and one setting for every workspace. Off
   hides it everywhere and stops its background work (no automation runs, no
@@ -539,7 +575,7 @@ that copy.
 Or ask your agent to add this layout (Herdr's own guide, `~/.config/herdr-app/AGENTS.md`,
 says how), or by hand:
 
-1. Copy `layouts/workspaces.json` to `~/.config/herdr-app/layouts/` and the twenty-one
+1. Copy `layouts/workspaces.json` to `~/.config/herdr-app/layouts/` and the twenty-two
    folders in `mods/` to `~/.config/herdr-app/mods/` (rename them if a name is taken).
 2. For agent instructions from the + menu, put the launcher on your `PATH` and
    point Herdr's `~/.config/herdr-app/programs.json` at it. `herdr-ws-run` starts automations from other
@@ -548,7 +584,8 @@ says how), or by hand:
    makes a click on one go to Herdr). `herdr-ws-secret` is how agents use your
    secrets, `herdr-ws-account` keeps each agent's accounts (Settings > Accounts),
    `herdr-ws-skills` shares skills between agents (Settings > Skills),
-   `herdr-ws-icon` changes Herdr's icon (Settings > App icon) and
+   `herdr-ws-icon` changes Herdr's icon (Settings > App icon),
+   `herdr-ws-spec` lists, checks and records a workspace's decisions (Specs) and
    `herdr-ws-browser` is their headless browser (all but `herdr-ws-icon` need Node 20 or newer;
    the browser also `herdr-ws-browser engine install` once):
    ```sh
@@ -561,6 +598,7 @@ says how), or by hand:
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-skills ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-icon ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-browser ~/.local/bin/
+   ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-spec ~/.local/bin/
    ```
    ```json
    { "programs": { "claude": { "run": ["herdr-ws-agent", "claude"] },
@@ -927,6 +965,39 @@ leaves a folder in a skills repo alone, and takes the skill's entry out of the
 (skills marked Claude only), `~/.herdr/skills-undo.json` (what Undo puts back) and
 `~/.herdr/skills.lock` while it writes.
 
+Specs, only in a workspace whose `workspace.jsonc` has a `decisions` block (and
+while Settings > Features has Specs on): `herdr-ws-spec` reads the decision files
+in each repo's decisions folder (`docs/adr` unless `decisions.folders` says) and in
+the workspace's own folder, and runs git (`rev-parse`, `worktree list`, `diff`,
+`status`, `log`, and `add`/`commit` only in a checkout on a `decision/…` or
+`decisions/…` branch), `gh pr diff` for `check --pr` and `gh pr view` for `review
+--pr` (the pull request's branch). It writes a decision file
+for `herdr-ws-spec new` (an agent's proposal), and otherwise only for Accept, Decline
+and Reopen (the status, and who and when; accepting a replacement also marks the one
+it retires as replaced), `.herdr.json`
+beside the decisions (paths and who accepted), `workspace.jsonc` for Turn on (only
+the `decisions` block added) and `automations/decisions-review.md` when its box is
+ticked, and while `new` takes the next number a lock file beside the decisions
+(`.ADR-0008.lock`, gone once the file is written); its own state is
+`~/.herdr/workspaces/<id>/decisions/` (`reviews.jsonl`, `.seen.json`, and
+`told.jsonl`, the answers it appends for a waiting agent). It reaches the network only through `gh`. The Specs
+screen counts the decision files in each repo's default folder once while Specs is
+off there (the off screen), runs `herdr-ws-spec` for everything else (`check
+--terminal` for the pane beside a terminal) and `gh pr list --head` for a decision's
+own branch. Only the full-size screen reads by itself, while it's the one shown and
+its window visible: the list every 30 seconds and a scan of the repos' worktrees once
+a minute. A Specs tab, pane or beside pane reads when it opens, after your presses,
+when the workspace's `decisions/` folder changes, and on Refresh. `herdr-ws-agent` runs `herdr-ws-spec agent-block` at each
+start, and the board `herdr-ws-spec titles` for cards that name `adrs:`. Record a
+decision and the starting steps make git worktrees (`decision/<slug>`,
+`decisions/found`, `decisions/covers`) where Herdr's worktree menu puts them and
+start the `decision` preset there; the Agent picker writes `"decision"` in
+`~/.herdr/settings.jsonc`. The switcher reads `reviews.jsonl` and `told.jsonl`
+(which only `herdr-ws-spec` writes), appends what became of each answer to
+`told-done.jsonl` beside it, types an answer into the waiting agent with `hc send` (or
+adds a dated line under `## Notes` on its card when it has ended), and puts a
+review's Goes against in the bell.
+
 `herdr-ws-browser` keeps `~/.herdr/browser/` (`0700`): `bin/lightpanda`, which
 `engine install` downloads from Lightpanda's GitHub releases (checked against
 GitHub's sha256; `engine uninstall` removes it), and `sessions/`, each live
@@ -973,7 +1044,7 @@ repo on GitHub for releases (Watch → Custom → Releases).
 - **You used the installer:** run the same line again (see Install). It
   replaces what changed and adds what's new.
 - **You copied the files as they are:** copy `layouts/workspaces.json` and the
-  twenty-one folders in `mods/` again, and do what the new versions' notes say
+  twenty-two folders in `mods/` again, and do what the new versions' notes say
   (a new script to link, say). Your workspaces, tasks, presets and automations
   live elsewhere and aren't touched.
 - **You or your agent changed them:** tell your agent "apply what's in this

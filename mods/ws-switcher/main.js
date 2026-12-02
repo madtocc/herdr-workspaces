@@ -107,6 +107,18 @@
 //                        and, when saved, reads its rules again
 //   workspaces.github    task file -> its GitHub board item's status (ghboard.js), drawn by ws-board
 //
+// Specs (ws-specs, herdr-ws-spec; only in a workspace with a `decisions` block, and Settings > Features' Specs on):
+//   workspaces.specs.alert    { [workspace]: { against, ids, items: [{ id, pr, branch, said, by, at }] }, at }: each
+//                        workspace's review answers that Go against a decision and are still the latest for their
+//                        decision and pull request (notiflog.js from decisions/reviews.jsonl; tellfacts.js alertOf);
+//                        the tab bar's Specs pill and the view's Decisions tab draw the red dot from it
+//   workspaces.specs.changed  { workspace, at }: the Specs view answered something (Accept, Decline, Ask for changes,
+//                        Reopen), so the tell tick (specstell.js) reads decisions/told.jsonl at once
+//   workspaces.specs.open     { workspace, id, at }: show Specs on that decision (the bell's Goes against entry sets it
+//                        before ws-switcher.show/specs/<workspace>; the view selects it and takes it)
+//   workspaces.specs.record   { [workspace]: repo name }: the Where chip last used in Record a decision (ws-specs
+//                        dialogs.js), lit first the next time in a workspace that keeps decisions in its repos
+//
 // The tab bar's bell (ws-notifications' list; notiflog.js keeps its log in ~/.herdr/notifications.json):
 //   workspaces.notifications.store  { read, dismissed, events, live }: the log as this block keeps it, and
 //                        when each live item was first listed (notif.js has the rules; the list reads it)
@@ -188,18 +200,20 @@ import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trus
 import { splitArgv } from "./splitfacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
 import { NotifLog } from "./notiflog.js";
+import { SpecsTell } from "./specstell.js";
 import { ANSWERS_KEY, allowVerdict, screenLines, sameScreen, putAnswer, hcWhy, isMenuScreen, claimReply, MENU_NOTE, PLAIN_NAME, SCREEN_MAX, REPLY_MAX, TEXT_MAX } from "./notif.js";
 import { rulePath, wsFilePath, appendRule, ruleText, instructionsStarter, briefStarter, editLine, filesAsk, pushFilesAsk, fileRows, ruleTargets, ruleWhere, ruleToast, fileCommand } from "./rulesfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
 const SETTLE = 1500; // ms a new space's first terminal takes to report its folder
-// The views: a workspace's (Board, Worktrees, History, Notes) and a space's (Changes, Files: space).
+// The views: a workspace's (Board, Worktrees, History, Notes, Specs) and a space's (Changes, Files: space).
 // The layout holds each once, as the block `screen-<key>` in the `screens` column of `center`.
-// (ws-tabs' views.js has the same six for the tab bar and its menu.)
+// (ws-tabs' views.js has the same seven for the tab bar and its menu.)
 const SCREENS = {
   board: { mod: "ws-board", name: "Board" }, worktrees: { mod: "ws-worktrees", name: "Worktrees" },
   history: { mod: "ws-history", name: "History" }, notes: { mod: "ws-notes", name: "Notes" },
+  specs: { mod: "ws-specs", name: "Specs" }, // also off per workspace: it then opens on the screen that turns it on
   changes: { mod: "ws-changes", name: "Changes", space: true }, files: { mod: "ws-files", name: "Files", space: true },
 };
 // The pills of All spaces (History, with no workspace chosen) in "workspaces.screens" (views.js: ALL).
@@ -579,6 +593,7 @@ export default class Workspaces extends View {
     this.runner = new Runner(this.hooks);
     this.prs = new PrWatcher();
     this.gh = new GhWatcher();
+    this.tell = new SpecsTell(); // Specs' answers to a waiting agent (specstell.js), ticked like prs.js
     this.scratch = new Scratch({
       home, exec, spaces, panes, run, notify, shared, setShared, readTextFile, writeTextFile, wsDir: dir, platform: () => window()?.platform,
       trash: async (path) => (await exec("sh", ["-c", TRASH, "sh", path, `${home()}/.herdr/scratch/.trash`, `${base(path)}-${Date.now()}`])).stdout.trim(),
@@ -668,7 +683,7 @@ export default class Workspaces extends View {
       setShared("workspaces.switcher.alive", { at: Date.now() });
       cx.timer.every(5000, () => setShared("workspaces.switcher.alive", { at: Date.now() }));
     }
-    cx.timer.every(500, (cx) => { this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } } this.scratch.tick(cx); if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
+    cx.timer.every(500, (cx) => { this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } this.scratch.tick(cx); if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
   }
 
   async close() {
@@ -1210,7 +1225,8 @@ export default class Workspaces extends View {
       else run("space.new", ws?.root ? { folder: ws.root } : {});
     };
     const bar = !find(layout(), "screens-tabs"); // one tab bar over everything, with + and Views
-    const views = ["board", "notes", "worktrees", "history"].filter((k) => featureOn(k) && !(k === "worktrees" && ws?.scratch)).map((k) => SCREENS[k].name);
+    // Specs only where the workspace has turned it on (its decisions block).
+    const views = ["board", "notes", "worktrees", "history", "specs"].filter((k) => featureOn(k) && !(k === "worktrees" && ws?.scratch) && !(k === "specs" && ws?.specs !== true)).map((k) => SCREENS[k].name);
     const list = views.length <= 1 ? views[0] ?? "" : `${views.slice(0, -1).join(", ")} and ${views[views.length - 1]}`;
     return v_flex().size_full().items_center().justify_center().gap(4).px(24).text_size(12.8).text_color(t.muted)
       .when(Boolean(ws), (el) => el.child(div().font_medium().text_size(14).text_color(t.foreground).child(`${ws.name} has no spaces yet`))

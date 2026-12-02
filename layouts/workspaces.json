@@ -213,6 +213,16 @@
                       }
                     },
                     {
+                      "id": "screen-specs",
+                      "type": "block",
+                      "content": {
+                        "mod": "ws-specs",
+                        "props": {
+                          "screen": true
+                        }
+                      }
+                    },
+                    {
                       "id": "screen-changes",
                       "type": "block",
                       "content": {

@@ -91,6 +91,19 @@ function jsoncToJson(text) {
   return out.replace(/,(\s*[}\]])/g, "$1");
 }
 
+// The Title and Description the Open a pull request dialog starts with: the opener's own (props
+// `title` and `body`, which Specs passes for a decision accepted on its branch) where given as text
+// that isn't blank, else the commits' prefill (prcreatefacts.js prefill()). Changes and Worktrees
+// give neither, so for them it is the prefill as before. cc: where the repo (or the workspace) uses
+// Conventional Commits ({ on, ok: title -> whether it has a type }), a given title without a type
+// gets "docs: " in front: what Specs opens it for is a decision, a document.
+export function startFields(given, fill, cc = null) {
+  const own = (v) => typeof v === "string" && v.trim() !== "";
+  let title = own(given?.title) ? given.title.trim() : null;
+  if (title && cc?.on && typeof cc.ok === "function" && !cc.ok(title)) title = `docs: ${title}`;
+  return { title: title ?? fill?.title ?? "", body: own(given?.body) ? given.body : fill?.body ?? "" };
+}
+
 // --- The picker beside Generate: "pr" in ~/.herdr/settings.jsonc ---
 
 // The agents the picker offers: "auto" and the four CLIs.
@@ -108,16 +121,24 @@ export const PR_EFFORTS = {
 export const okModel = (m) => typeof m === "string" && m.length <= 120 && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/.test(m);
 export const okEffort = (cli, e) => typeof e === "string" && (PR_EFFORTS[cli] ?? []).includes(e);
 
-// The file's "pr": { agent, model, effort }, each null when unset or not one this takes (a model or
-// effort only with a named agent, an effort only one of that agent's). error: the file isn't JSONC.
-export function parsePrSetting(text) {
+// The keys a picker keeps its pick under, each { agent, model, effort }: "pr" (Generate in the Open a
+// pull request dialog, which also takes "auto"), "decision" (Specs' Record, Replace and the starting
+// steps) and "spec" (Start a spec). The agents each takes: a preset always has an agent of its own,
+// so "decision" and "spec" have no "auto".
+export const PICK_KEYS = ["pr", "decision", "spec"];
+export const agentsFor = (key) => (key === "pr" ? PR_AGENTS : PR_DRAFTER_ORDER);
+
+// The file's "pr" (or another of PICK_KEYS): { agent, model, effort }, each null when unset or not one
+// this takes (a model or effort only with a named agent, an effort only one of that agent's). error:
+// the file isn't JSONC.
+export function parsePrSetting(text, key = "pr") {
   const none = { agent: null, model: null, effort: null };
   if (text == null || !String(text).trim()) return none;
   let raw;
   try { raw = JSON.parse(jsoncToJson(String(text).replace(/^\uFEFF/, ""))); } catch (e) { return { ...none, error: String(e?.message ?? e) }; }
-  const pr = raw && typeof raw === "object" && raw.pr && typeof raw.pr === "object" && !Array.isArray(raw.pr) ? raw.pr : null;
+  const pr = raw && typeof raw === "object" && raw[key] && typeof raw[key] === "object" && !Array.isArray(raw[key]) ? raw[key] : null;
   if (!pr) return none;
-  const agent = typeof pr.agent === "string" && PR_AGENTS.includes(pr.agent) ? pr.agent : null;
+  const agent = typeof pr.agent === "string" && agentsFor(key).includes(pr.agent) ? pr.agent : null;
   const named = agent && agent !== "auto";
   return { agent, model: named && okModel(pr.model) ? pr.model : null, effort: named && okEffort(agent, pr.effort) ? pr.effort : null };
 }
@@ -143,6 +164,19 @@ const PR_NOTE = [
   "  // \"codex\", \"agy\", \"pi\"), and with which model and effort (null: the agent's default).",
   "  // The picker beside Generate writes it.",
 ];
+// The comment above each key's block when withPrSetting() adds it.
+const PICK_NOTES = {
+  pr: PR_NOTE,
+  decision: [
+    "  // Specs' Record a decision, Replace and starting steps: which agent runs the decision preset",
+    "  // (\"claude\", \"codex\", \"agy\", \"pi\"), and with which model and effort (null: the preset's own).",
+    "  // The Agent picker in those dialogs writes it.",
+  ],
+  spec: [
+    "  // Specs' Start a spec: which agent runs the spec preset (\"claude\", \"codex\", \"agy\", \"pi\"),",
+    "  // and with which model and effort (null: the preset's own). The Agent picker there writes it.",
+  ],
+};
 
 // The text's comments blanked out (each character a space, line ends kept), so a match is at the
 // same place in the text and never inside a comment (ws-settings' settingsfacts.js, copied).
@@ -214,46 +248,48 @@ function directKey(b, open, close, key) {
 }
 const parsed = (text) => { try { return JSON.parse(jsoncToJson(String(text).replace(/^\uFEFF/, ""))); } catch { return undefined; } };
 
-// The file's text with "pr" set to next ({ agent, model, effort }; null: the agent's default, written
-// as null), its comments and every other key kept. Only those values change; a "pr" without one of
+// The file's text with "pr" (or `key`, another of PICK_KEYS) set to next ({ agent, model, effort };
+// null: the agent's default, written as null), its comments and every other key kept. Only those values change; a "pr" without one of
 // them gets it at its top; a file without "pr" gets the block (with a comment saying what it is) at
 // its top; no file gets a file of its own. Null when it can't be changed safely: not JSONC, not an
 // object, "pr" or one of its values isn't a plain value, a value this doesn't take, or the edit
 // wouldn't read back as asked with everything else as it was (a key that's there twice).
-export function withPrSetting(text, next) {
+export function withPrSetting(text, next, key = "pr") {
+  if (!PICK_KEYS.includes(key)) return null;
   const want = { agent: next?.agent ?? null, model: next?.model ?? null, effort: next?.effort ?? null };
-  if (want.agent !== null && !PR_AGENTS.includes(want.agent)) return null;
+  if (want.agent !== null && !agentsFor(key).includes(want.agent)) return null;
   const named = want.agent && want.agent !== "auto";
   if (want.model !== null && !(named && okModel(want.model))) return null;
   if (want.effort !== null && !(named && okEffort(want.agent, want.effort))) return null;
-  const out = editPr(text, want);
+  const out = editPr(text, want, key);
   if (out == null) return null;
   const was = text == null || !String(text).trim() ? {} : parsed(text), now = parsed(out);
   if (!was || typeof was !== "object" || !now || typeof now !== "object" || Array.isArray(now)) return null;
-  const got = parsePrSetting(out);
+  const got = parsePrSetting(out, key);
   if (got.agent !== want.agent || got.model !== want.model || got.effort !== want.effort) return null;
-  const { pr: _a, ...restWas } = was, { pr: _b, ...restNow } = now;
+  const { [key]: _a, ...restWas } = was, { [key]: _b, ...restNow } = now;
   if (JSON.stringify(restWas) !== JSON.stringify(restNow)) return null;
-  // Keys of "pr" this doesn't write stay as they were.
-  const others = (o) => Object.fromEntries(Object.entries(o?.pr && typeof o.pr === "object" ? o.pr : {}).filter(([k]) => !["agent", "model", "effort"].includes(k)));
+  // Keys of the block this doesn't write stay as they were.
+  const others = (o) => Object.fromEntries(Object.entries(o?.[key] && typeof o[key] === "object" ? o[key] : {}).filter(([k]) => !["agent", "model", "effort"].includes(k)));
   if (JSON.stringify(others(was)) !== JSON.stringify(others(now))) return null;
   return out;
 }
 
 // withPrSetting()'s edit, before it's read back.
-function editPr(text, want) {
+function editPr(text, want, key = "pr") {
   const lines = (indent) => ["agent", "model", "effort"].map((k) => `${indent}"${k}": ${JSON.stringify(want[k])}`);
-  if (text == null || !String(text).trim()) return `{\n${PR_NOTE.join("\n")}\n  "pr": {\n${lines("    ").join(",\n")}\n  }\n}\n`;
+  const note = (PICK_NOTES[key] ?? []).join("\n");
+  if (text == null || !String(text).trim()) return `{\n${note}\n  "${key}": {\n${lines("    ").join(",\n")}\n  }\n}\n`;
   const s = String(text);
   if (parsed(s) === undefined) return null;
   const b = blankComments(s);
   const root = b.search(/\S/);
   if (root < 0 || b[root] !== "{") return null;
-  const block = topBlock(b, "pr");
+  const block = topBlock(b, key);
   if (block === "other") return null;
   if (!block) {
     const empty = /^\s*\}/.test(b.slice(root + 1));
-    return `${s.slice(0, root + 1)}\n${PR_NOTE.join("\n")}\n  "pr": {\n${lines("    ").join(",\n")}\n  }${empty ? "\n" : ",\n"}${s.slice(root + 1)}`;
+    return `${s.slice(0, root + 1)}\n${note}\n  "${key}": {\n${lines("    ").join(",\n")}\n  }${empty ? "\n" : ",\n"}${s.slice(root + 1)}`;
   }
   // Set each key that's there, from the last to the first so the places found stay right; add the
   // missing ones at the block's top.

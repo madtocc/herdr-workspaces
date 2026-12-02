@@ -1,0 +1,1296 @@
+#!/usr/bin/env node
+// herdr-ws-spec: a workspace's architectural decisions (Specs: Decisions), for agents, the Specs
+// view and the review automation. It reads decision files and git; it never calls a model.
+//
+//   herdr-ws-spec list | show <id> | status [--count] | scan
+//   herdr-ws-spec check <path>... | check --diff [BASE] | check --pr N
+//   herdr-ws-spec new <title> [--covers GLOB]... [--replaces ID] [--workspace-level | --in-repo] [--why TEXT]
+//   herdr-ws-spec covers <id> <glob>... --why "<one sentence>"
+//   herdr-ws-spec covers --accept <id> [--me] | covers --accept-all [--me] | covers --drop <id> <glob>
+//   herdr-ws-spec accept|decline|reopen <id> [--me] | seen <id> | ask <id> --said "…"
+//   herdr-ws-spec review <id> follows|against --said "<one sentence>" [--pr N]
+//   herdr-ws-spec send-back <id> --pr N
+//   herdr-ws-spec on [--keep in|out] [--review | --no-review]
+//   herdr-ws-spec agent-block | titles <id>...
+//
+// Every command takes --workspace ID (else the workspace of the current folder) and --json.
+// The rules (reading files, ids, statuses, globs, rewrites) are in ../specfacts.js.
+
+import * as F from "../specfacts.js";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { spawnSync } from "node:child_process";
+
+const HOME = os.homedir();
+const WS_ROOT = `${HOME}/.herdr/workspaces`;
+const now = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+const REFUSE = "Leave it proposed; the person accepts it in Specs.";
+const MAX_TREES = 20;
+
+// ---------------------------------------------------------------------------------------------
+// Arguments
+
+const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal"]);
+function parseArgs(argv) {
+  const pos = [], flags = { covers: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--") { pos.push(...argv.slice(i + 1)); break; }
+    const m = /^--([a-z-]+)(?:=(.*))?$/.exec(a);
+    if (!m) { pos.push(a); continue; }
+    const k = m[1];
+    // --accept and --drop take an id only in `covers`; --diff an optional base.
+    if (VALUE_FLAGS.has(k)) {
+      const v = m[2] ?? argv[++i];
+      if (v === undefined) fail(`--${k} needs a value`);
+      if (k === "covers") flags.covers.push(v); else flags[k] = v;
+    } else if (k === "diff") {
+      flags.diff = true;
+      if (m[2] !== undefined) flags.diffBase = m[2];
+      else if (argv[i + 1] && !argv[i + 1].startsWith("--")) flags.diffBase = argv[++i];
+    } else flags[k] = m[2] ?? true;
+  }
+  return { pos, flags };
+}
+
+let JSON_OUT = false;
+function out(json, text) {
+  if (JSON_OUT) process.stdout.write(JSON.stringify(json) + "\n");
+  else if (text != null && text !== "") process.stdout.write(String(text).replace(/\n?$/, "\n"));
+}
+function fail(msg, code = 1, json = null) {
+  if (JSON_OUT) process.stdout.write(JSON.stringify(json ?? { ok: false, error: msg }) + "\n");
+  else process.stderr.write(`herdr-ws-spec: ${msg}\n`);
+  process.exit(code);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Files and git
+
+const read = (p) => { try { return fs.readFileSync(p, "utf8"); } catch { return null; } };
+const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+const expand = (p) => {
+  const s = String(p ?? "").trim();
+  if (!s) return "";
+  const full = s === "~" ? HOME : s.startsWith("~/") ? HOME + s.slice(1) : s;
+  return full.length > 1 ? full.replace(/\/+$/, "") : full;
+};
+const under = (p, d) => Boolean(p && d) && (p === d || p.startsWith(d === "/" ? d : d + "/"));
+// Write through a temporary file, so a reader never sees half a file.
+// A symlink is written through to its target, and a file keeps its mode.
+function writeFile(p, text) {
+  let at = p;
+  try { if (fs.lstatSync(p).isSymbolicLink()) at = fs.realpathSync(p); } catch {}
+  fs.mkdirSync(path.dirname(at), { recursive: true });
+  let mode = null;
+  try { mode = fs.statSync(at).mode & 0o7777; } catch {}
+  const tmp = `${at}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text);
+  if (mode !== null) { try { fs.chmodSync(tmp, mode); } catch {} }
+  fs.renameSync(tmp, at);
+}
+function appendLine(p, obj) {
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.appendFileSync(p, JSON.stringify(obj) + "\n");
+}
+
+function git(cwd, args, timeout = 8000) {
+  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"] });
+  return { code: r.status ?? 1, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim() };
+}
+const gitOk = (cwd, args, t) => { const r = git(cwd, args, t); return r.code === 0 ? r.out : null; };
+
+// A folder's repo: its common git dir (shared by every worktree) and its checkout's top.
+const gitCache = new Map();
+function repoAt(dir) {
+  if (gitCache.has(dir)) return gitCache.get(dir);
+  let ans = null;
+  if (isDir(dir)) {
+    const r = git(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"], 4000);
+    if (r.code === 0) {
+      const [common, top] = r.out.split("\n");
+      if (common) ans = { common: real(common.replace(/\/+$/, "")), top: top ? real(top) : null };
+    }
+  }
+  gitCache.set(dir, ans);
+  return ans;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The workspace
+
+function loadWorkspace(id) {
+  const dir = `${WS_ROOT}/${id}`;
+  const text = read(`${dir}/workspace.jsonc`);
+  if (text == null) return null;
+  let cfg;
+  try { cfg = F.parseJsonc(text); } catch (e) { return { id, dir, file: `${dir}/workspace.jsonc`, text, parseError: String(e.message ?? e), name: id, root: "", folders: [], block: { on: false } }; }
+  const root = expand(cfg.root);
+  const folders = (Array.isArray(cfg.folders) ? cfg.folders : []).map((f) => {
+    const e = expand(f);
+    return e.startsWith("/") || /^[A-Za-z]:[\\/]/.test(e) ? e : `${root}/${e}`;
+  });
+  const block = F.readBlock(cfg, { id, wsDir: dir, root, home: HOME });
+  return { id, dir, file: `${dir}/workspace.jsonc`, text, cfg, name: String(cfg.name || id), root, folders, block };
+}
+
+// The workspace of a folder, as herdr-ws-agent finds it: the switcher's index (the most specific
+// root or listed folder holding it; on a tie a root wins), a Herdr worktree by its repo's name;
+// failing those, the workspaces' own files, then a git worktree anywhere by its repo.
+function workspaceOf(cwd) {
+  const here = real(cwd);
+  let best = -1, ws = null, rooted = false;
+  const consider = (id, p, isRoot) => {
+    const rp = real(p);
+    if (!under(here, rp)) return;
+    if (rp.length > best || (rp.length === best && isRoot && !rooted)) { ws = id; best = rp.length; rooted = isRoot; }
+  };
+  const index = read(`${WS_ROOT}/.index`);
+  const repos = [];
+  if (index) {
+    for (const line of index.split("\n")) {
+      const [kind, id, p, flag] = line.split("\t");
+      if (kind === "dir" && p) consider(id, p, flag === "root");
+      if (kind === "repo" && p) repos.push([id, p]);
+    }
+  } else {
+    for (const id of listDir(WS_ROOT)) {
+      const w = loadWorkspace(id);
+      if (!w || w.parseError) continue;
+      if (w.root) consider(id, w.root, true);
+      for (const f of w.folders) consider(id, f, false);
+    }
+  }
+  if (ws) return ws;
+  const trees = real(`${HOME}/.herdr/worktrees`);
+  if (under(here, trees)) {
+    const repo = here.slice(trees.length + 1).split("/")[0];
+    const hit = repos.find(([, name]) => name === repo);
+    if (hit) return hit[0];
+  }
+  const r = repoAt(here);
+  if (r) {
+    for (const id of listDir(WS_ROOT)) {
+      const w = loadWorkspace(id);
+      if (!w || w.parseError) continue;
+      for (const f of w.folders) { const fr = repoAt(f); if (fr && fr.common === r.common) return id; }
+    }
+  }
+  return null;
+}
+
+function listDir(p) {
+  try { return fs.readdirSync(p, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith(".")).map((d) => d.name).sort(); }
+  catch { return []; }
+}
+function listFiles(p) {
+  try { return fs.readdirSync(p, { withFileTypes: true }).filter((d) => d.isFile()).map((d) => d.name).sort(); }
+  catch { return null; }
+}
+
+// Specs is on here? { on, why }: why "master" (Settings > Features) or "workspace" (no block).
+function specsOn(w) {
+  if (!F.masterOn(read(`${HOME}/.herdr/settings.jsonc`))) return { on: false, why: "master" };
+  if (!w || !w.block?.on) return { on: false, why: "workspace" };
+  return { on: true };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Repos, checkouts and worktrees
+
+// The workspace's repos: each listed folder, by its name; the root too when it's a repo itself and
+// no folder is.
+function reposOf(w) {
+  const list = [];
+  const seen = new Set();
+  const paths = w.folders.length ? w.folders : (w.root ? [w.root] : []);
+  for (const p of paths) {
+    const name = F.repoName(p);
+    if (!name) continue;
+    // Decisions name their repo by its folder's name, so a second folder of that name can't be told apart.
+    if (seen.has(name)) { const first = list.find((r) => r.name === name); list.push({ name, path: p, real: p, folder: F.repoFolder(w.block, name), ok: false, duplicate: true, why: `has the same name as ${first?.path ?? name}, so its decisions can't be told apart; rename one of the folders`, common: null, top: null }); continue; }
+    seen.add(name);
+    const there = isDir(p);
+    const g = there ? repoAt(p) : null;
+    list.push({ name, path: p, real: there ? real(p) : p, folder: F.repoFolder(w.block, name), ok: Boolean(g), why: !there ? "isn't there" : !g ? "isn't a git repository" : null, common: g?.common ?? null, top: g?.top ?? null });
+  }
+  return list;
+}
+
+// A repo's worktrees other than its main checkout: [{ path, branch }], at most MAX_TREES.
+function worktreesOf(repo) {
+  const r = git(repo.path, ["worktree", "list", "--porcelain"], 5000);
+  if (r.code !== 0) return [];
+  const list = [];
+  let cur = null;
+  for (const line of r.out.split("\n").concat("")) {
+    if (line.startsWith("worktree ")) cur = { path: line.slice(9), branch: null, bare: false, prunable: false };
+    else if (cur && line.startsWith("branch ")) cur.branch = line.slice(7).replace(/^refs\/heads\//, "");
+    else if (cur && line === "bare") cur.bare = true;
+    else if (cur && line.startsWith("prunable")) cur.prunable = true;
+    else if (line === "" && cur) { list.push(cur); cur = null; }
+  }
+  const main = real(repo.top ?? repo.path);
+  return list.filter((t) => !t.bare && !t.prunable && real(t.path) !== main && isDir(t.path)).slice(0, MAX_TREES);
+}
+
+// The default branch: { base: "main", baseRef: "origin/main" }, or a local main/master, or null.
+function defaultBranch(cwd) {
+  const o = gitOk(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], 3000);
+  if (o) return { base: o.replace(/^origin\//, ""), baseRef: o };
+  for (const b of ["main", "master"]) {
+    if (git(cwd, ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${b}`], 3000).code === 0) return { base: b, baseRef: `origin/${b}` };
+  }
+  for (const b of ["main", "master"]) {
+    if (git(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${b}`], 3000).code === 0) return { base: b, baseRef: b };
+  }
+  return null;
+}
+
+// Files a checkout changes against its merge base with the default branch, uncommitted ones and new
+// untracked ones included. base: a ref to compare with instead.
+function changedFiles(cwd, base = null) {
+  let ref = base;
+  if (!ref) { const d = defaultBranch(cwd); ref = d?.baseRef ?? null; }
+  const files = new Set();
+  if (ref) {
+    const mb = gitOk(cwd, ["merge-base", "HEAD", ref], 5000);
+    if (mb) { const o = gitOk(cwd, ["diff", "--name-only", mb], 8000); if (o) o.split("\n").forEach((f) => f && files.add(f)); }
+    else if (base) fail(`can't find the merge base with ${base}`);
+  } else {
+    const o = gitOk(cwd, ["diff", "--name-only", "HEAD"], 8000);
+    if (o) o.split("\n").forEach((f) => f && files.add(f));
+  }
+  const u = gitOk(cwd, ["ls-files", "--others", "--exclude-standard"], 8000);
+  if (u) u.split("\n").forEach((f) => f && files.add(f));
+  return [...files];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reading decisions
+
+// One decisions folder: its files read, its template and its .herdr.json.
+function readFolder(dir) {
+  const names = listFiles(dir);
+  if (names === null) return { exists: false, dir, files: [], template: null, herdr: { decisions: {} } };
+  const files = [], template = names.find(F.isTemplateFile) ?? null;
+  for (const n of names) if (F.isDecisionFile(n)) files.push({ name: n, text: read(`${dir}/${n}`) ?? "" });
+  const herdrText = read(`${dir}/.herdr.json`);
+  return { exists: true, dir, files, names, template: template ? { name: template, text: read(`${dir}/${template}`) ?? "" } : null, herdr: F.parseHerdrJson(herdrText), herdrFile: `${dir}/.herdr.json` };
+}
+
+// Herdr's own state for the workspace, whatever "dir" says.
+const stateDir = (w) => `${w.dir}/decisions`;
+const readSeen = (w) => { try { return JSON.parse(read(`${stateDir(w)}/.seen.json`) ?? "{}") ?? {}; } catch { return {}; } };
+const readReviews = (w) => F.parseJsonl(read(`${stateDir(w)}/reviews.jsonl`));
+const readTold = (w) => F.parseJsonl(read(`${stateDir(w)}/told.jsonl`));
+// Outcomes of told lines: only the tell tick appends here (specstell.js).
+const readToldDone = (w) => F.parseJsonl(read(`${stateDir(w)}/told-done.jsonl`));
+
+// The decisions of one folder as Decisions. at: { home, repo, checkout, checkoutKey, branch, worktree,
+// merged }. wsHerdr: the workspace folder's .herdr.json decisions (by full id for repo decisions).
+function decisionsIn(folder, at, wsHerdr) {
+  const out = [];
+  const idsByName = new Map();
+  const parsed = folder.files.map((f) => {
+    const p = F.parseDecision(f.name, f.text);
+    if (p.localId) idsByName.set(f.name, p.localId);
+    return { f, p };
+  });
+  for (const { f, p } of parsed) {
+    const id = p.localId ? `${at.home}/${p.localId}` : `${at.home}/${f.name}`;
+    const own = folder.herdr.decisions[p.localId] ?? null;
+    const fromWs = at.repo ? wsHerdr?.[id] ?? null : null;
+    const entry = F.mergeEntries(own, fromWs);
+    const hc = F.coversOf(entry);
+    const fileCovers = p.covers.length ? p.covers : null;
+    let replacedBy = null, replacedByMissing = false;
+    if (p.replacedBy) {
+      const local = p.replacedBy.file ? idsByName.get(path.basename(p.replacedBy.file)) : null;
+      if (p.replacedBy.file && !local) replacedByMissing = true;
+      const raw = local ?? p.replacedBy.text;
+      replacedBy = raw.includes("/") ? raw : `${at.home}/${raw}`;
+    }
+    const d = {
+      id, localId: p.localId, home: at.home, repo: at.repo, title: p.title, status: p.status, statusWord: p.statusWord,
+      statusText: p.statusText, file: `${folder.dir}/${f.name}`, checkout: at.checkout, checkoutKey: at.checkoutKey,
+      checkoutPath: at.checkoutPath ?? null, branch: at.branch ?? null, worktree: at.worktree ?? null, merged: at.merged,
+      front: p.front,
+      proposed_by: p.proposed_by ?? entry?.proposed_by ?? null, proposed_at: p.proposed_at ?? entry?.proposed_at ?? null,
+      accepted_by: p.accepted_by ?? entry?.accepted_by ?? null, accepted_at: p.accepted_at ?? entry?.accepted_at ?? null,
+      covers: fileCovers ?? hc.accepted, coversFrom: fileCovers ? "file" : hc.accepted.length ? "herdr" : null,
+      proposedCovers: fileCovers ? [] : hc.proposed,
+      replaces: p.replaces ? (p.replaces.includes("/") ? p.replaces : `${at.home}/${p.replaces}`) : entry?.replaces ? (String(entry.replaces).includes("/") ? entry.replaces : `${at.home}/${entry.replaces}`) : null,
+      replaced_by: replacedBy, replacedByMissing, card: p.card ?? entry?.card ?? null,
+      herdrCovers: Boolean(entry?.covers?.length),
+      ...(p.error ? { error: p.error } : {}),
+    };
+    out.push(d);
+  }
+  return out;
+}
+
+// Everything the workspace holds. opts.trees: also each repo's worktrees (list, show, scan);
+// opts.cwdCheckout: { repo, top } to read that repo from the checkout the current folder is in.
+function collect(w, opts = {}) {
+  const repos = reposOf(w);
+  const wsFolder = readFolder(w.block.dir);
+  const wsHerdr = wsFolder.herdr.error ? {} : wsFolder.herdr.decisions;
+  const herdrJsonError = [];
+  if (wsFolder.herdr.error) herdrJsonError.push({ file: wsFolder.herdrFile, why: wsFolder.herdr.error });
+  const all = [];
+  all.push(...decisionsIn(wsFolder, { home: w.id, repo: null, checkout: "workspace", checkoutKey: "ws", merged: true }, wsHerdr));
+  // Each folder's template (_TEMPLATE.md): not a decision; new ones follow it.
+  const templates = wsFolder.template ? [{ home: w.id, file: wsFolder.template.name, path: `${wsFolder.dir}/${wsFolder.template.name}` }] : [];
+  for (const repo of repos) {
+    repo.found = 0; repo.unreadable = 0; repo.onBranches = 0;
+    if (!repo.ok) continue;
+    const mainTop = repo.top ?? repo.path;
+    const useTree = opts.cwdCheckout && opts.cwdCheckout.repo === repo.name && real(opts.cwdCheckout.top) !== real(mainTop) ? opts.cwdCheckout : null;
+    const top = useTree ? useTree.top : mainTop;
+    const branch = useTree ? gitOk(top, ["rev-parse", "--abbrev-ref", "HEAD"], 3000) : null;
+    const folder = readFolder(`${top}/${repo.folder}`);
+    if (folder.herdr.error) herdrJsonError.push({ file: folder.herdrFile, why: folder.herdr.error });
+    repo.folderExists = folder.exists;
+    if (folder.template) templates.push({ home: repo.name, file: folder.template.name, path: `${folder.dir}/${folder.template.name}` });
+    const mains = decisionsIn(folder, {
+      home: repo.name, repo: repo.name, checkout: useTree ? "worktree" : "main", checkoutKey: `${repo.name}:${top}`,
+      checkoutPath: top, branch: useTree ? branch : null, worktree: useTree ? top : null, merged: true,
+    }, wsHerdr);
+    all.push(...mains);
+    if (!opts.trees) continue;
+    // A decision only on a branch, or with another status there: listed with its branch.
+    const mainById = new Map(mains.filter((d) => d.localId).map((d) => [d.localId.toLowerCase(), d]));
+    const mainText = new Map(folder.files.map((f) => [f.name, f.text]));
+    const dflt = defaultBranch(repo.path);
+    for (const t of worktreesOf(repo)) {
+      const tf = readFolder(`${t.path}/${repo.folder}`);
+      let changed = { ...tf, files: tf.files.filter((f) => mainText.get(f.name) !== f.text) };
+      if (!changed.files.length) continue;
+      // Only what the branch itself changed: a worktree cut before main moved on holds old copies.
+      const touched = touchedIn(t.path, repo.folder, dflt);
+      changed = { ...changed, files: changed.files.filter((f) => touched.has(f.name)) };
+      if (!changed.files.length) continue;
+      if (tf.herdr.error) changed.herdr = { decisions: {} };
+      let extra = null;
+      for (const d of decisionsIn(changed, {
+        home: repo.name, repo: repo.name, checkout: "worktree", checkoutKey: `${repo.name}:${t.path}`, checkoutPath: t.path,
+        branch: t.branch, worktree: t.path, merged: false,
+      }, wsHerdr)) {
+        const m = d.localId ? mainById.get(d.localId.toLowerCase()) : null;
+        if (m && m.status === d.status && !d.error) continue;
+        if (m && d.status === "replaced") continue;
+        // A proposal answered on its branch: the branch's answer stands for it.
+        if (m && m.status === "proposed" && d.status !== "proposed") m.shadowed = true;
+        extra ??= branchFacts(t.path, dflt);
+        Object.assign(d, extra);
+        all.push(d);
+        repo.onBranches++;
+      }
+    }
+  }
+  const decisions = all.filter((d) => !d.shadowed);
+  F.markDuplicates(decisions);
+  for (const repo of repos) {
+    const own = decisions.filter((d) => d.repo === repo.name && d.merged);
+    repo.found = own.filter((d) => !d.error).length;
+    repo.unreadable = own.filter((d) => d.error).length;
+  }
+  // Where each is drawn, and who saw it.
+  const seen = readSeen(w);
+  const anyHerdrCovers = decisions.some((d) => d.herdrCovers);
+  for (const d of decisions) {
+    const e = seen[d.id];
+    d.proposed_tab = e?.proposed_tab ?? null;
+    d.origin = F.originOf(d, e);
+    d.seen = Boolean(e);
+    d.kept = Boolean(e?.kept);
+    d.group = F.groupOf(d, { anyHerdrCovers });
+  }
+  return { w, repos, wsFolder, decisions, herdrJsonError, seen, templates };
+}
+
+// The files of a decisions folder a branch changed: against its merge base with the default branch,
+// uncommitted and untracked ones too. Names in the folder.
+function touchedIn(tree, folder, dflt) {
+  const names = new Set();
+  const add = (out) => { for (const f of String(out ?? "").split("\n")) if (f) names.add(path.posix.basename(f)); };
+  const mb = dflt ? gitOk(tree, ["merge-base", "HEAD", dflt.baseRef], 4000) : null;
+  add(gitOk(tree, ["diff", "--name-only", mb ?? "HEAD", "--", folder], 5000));
+  add(gitOk(tree, ["ls-files", "--others", "--exclude-standard", "--", folder], 5000));
+  return names;
+}
+
+// What the pull request dialog needs for a decision's branch.
+function branchFacts(tree, dflt) {
+  const facts = { base: dflt?.base ?? null, baseRef: dflt?.baseRef ?? null, ahead: null, dirty: null };
+  if (dflt) { const a = gitOk(tree, ["rev-list", "--count", `${dflt.baseRef}..HEAD`], 4000); facts.ahead = a == null ? null : Number(a); }
+  const s = git(tree, ["status", "--porcelain"], 5000);
+  facts.dirty = s.code === 0 ? s.out.split("\n").filter(Boolean).length : null;
+  return facts;
+}
+
+// .seen.json brought up to date with what this look found (only Herdr's own state changes).
+function noteSeen(w, c) {
+  const at = now();
+  let changed = false;
+  const seen = { ...c.seen };
+  for (const d of c.decisions) {
+    if (d.error || !d.merged) continue;
+    const next = F.nextSeen(d, seen[d.id], at);
+    if (next) { seen[d.id] = next; changed = true; }
+  }
+  if (changed) { try { writeFile(`${stateDir(w)}/.seen.json`, JSON.stringify(seen, null, 2) + "\n"); } catch {} }
+}
+
+// The Decision as JSON shows it.
+function shape(d) {
+  const { front, checkoutKey, checkoutPath, shadowed, herdrCovers, statusWord, ...rest } = d;
+  return rest;
+}
+
+// A decision read from its file wherever it is (a worktree's copy the list folds into main's).
+function fromFile(w, c, file) {
+  const dir = path.dirname(file);
+  const wsDir = real(w.block.dir);
+  let at, folder;
+  if (real(dir) === wsDir) at = { home: w.id, repo: null, checkout: "workspace", checkoutKey: "ws", merged: true };
+  else {
+    const g = repoAt(dir);
+    const repo = g && c.repos.find((r) => r.ok && r.common === g.common);
+    if (!repo || real(`${g.top}/${repo.folder}`) !== real(dir)) return null;
+    const isMain = real(g.top) === real(repo.top ?? repo.path);
+    const branch = gitOk(g.top, ["rev-parse", "--abbrev-ref", "HEAD"], 3000);
+    at = { home: repo.name, repo: repo.name, checkout: isMain ? "main" : "worktree", checkoutKey: `${repo.name}:${g.top}`, checkoutPath: g.top,
+      branch: isMain ? null : branch, worktree: isMain ? null : g.top, merged: isMain };
+  }
+  folder = readFolder(dir);
+  folder.files = folder.files.filter((f) => real(`${dir}/${f.name}`) === real(file));
+  const d = decisionsIn(folder, at, c.wsFolder.herdr.error ? {} : c.wsFolder.herdr.decisions)[0] ?? null;
+  if (d) { const e = c.seen[d.id]; d.origin = F.originOf(d, e); d.seen = Boolean(e); d.kept = Boolean(e?.kept); d.group = F.groupOf(d, {}); }
+  return d;
+}
+
+// One decision by id: a full id (api/ADR-0003), or a local id when only one has it. at: a file.
+function resolve(c, id, at = null, cwdTop = null) {
+  // A file alone (show --at <file>): the one read from it, an unreadable one included.
+  if (!id && at) {
+    const want = real(path.resolve(at));
+    const hit = c.decisions.filter((d) => real(d.file) === want);
+    if (hit.length) return hit[0];
+    const d = c.w ? fromFile(c.w, c, want) : null;
+    if (d) return d;
+    fail(`no decision file ${at} in this workspace`);
+  }
+  if (!id) fail("which decision? Give its id (api/ADR-0003)");
+  let list = c.decisions.filter((d) => d.id.toLowerCase() === String(id).toLowerCase());
+  if (!list.length && !String(id).includes("/")) list = c.decisions.filter((d) => d.localId && d.localId.toLowerCase() === String(id).toLowerCase());
+  if (at) {
+    const want = real(path.resolve(at));
+    list = list.filter((d) => real(d.file) === want);
+    if (!list.length) { const d = c.w ? fromFile(c.w, c, want) : null; if (d && (d.id.toLowerCase() === String(id).toLowerCase() || d.localId?.toLowerCase() === String(id).toLowerCase())) list = [d]; }
+    if (!list.length) fail(`no decision ${id} in ${at}`);
+  }
+  if (list.length > 1 && cwdTop) {
+    const here = list.filter((d) => d.checkoutPath && real(d.checkoutPath) === real(cwdTop));
+    if (here.length === 1) list = here;
+  }
+  if (list.length > 1) {
+    const mains = list.filter((d) => d.merged);
+    if (mains.length === 1 && !at) list = mains;
+  }
+  if (!list.length) fail(`no decision ${id} in this workspace (herdr-ws-spec list shows them)`);
+  if (list.length > 1) fail(`${id} is in more than one file; pick one with --at:\n${list.map((d) => `  ${d.file}`).join("\n")}`);
+  return list[0];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Who runs it, and the card it runs for
+
+const hcCache = new Map();
+function hcGet(t) {
+  if (hcCache.has(t)) return hcCache.get(t);
+  let j = null;
+  const r = spawnSync("hc", ["get", t, "--json"], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
+  if (r.status === 0) { try { j = JSON.parse(r.stdout); } catch {} }
+  hcCache.set(t, j);
+  return j;
+}
+
+// { by: "claude t2a" | "you" | "agent", program, terminal, tab }
+function whoRuns(me) {
+  if (me) return { by: "you", program: null, terminal: null, tab: null };
+  const t = process.env.HC_TERMINAL_ID || null;
+  if (t) {
+    const g = hcGet(t);
+    const prog = F.programOf(g?.status?.app) ?? F.programOf(path.basename(g?.foreground?.argv?.[0] ?? "")) ?? "agent";
+    return { by: `${prog} ${t}`, program: prog, terminal: t, tab: g?.labels?.["herdr.tab"] ?? null };
+  }
+  // No Herdr terminal: the program that ran it, when it's an agent.
+  const r = spawnSync("ps", ["-o", "comm=", "-p", String(process.ppid)], { encoding: "utf8", timeout: 2000 });
+  const p = F.programOf(path.basename(String(r.stdout ?? "").trim()));
+  const known = ["claude", "codex", "agy", "pi"].includes(p) ? p : "agent";
+  return { by: known, program: known, terminal: null, tab: null };
+}
+
+// The workspace's cards: { id, title, file, status, terminal, tab, branch, worktree, adrs }.
+function cards(w) {
+  const dir = `${w.dir}/tasks`;
+  const out = [];
+  for (const n of listFiles(dir) ?? []) {
+    if (!n.endsWith(".md") || n.startsWith(".")) continue;
+    const text = read(`${dir}/${n}`) ?? "";
+    const f = (k) => F.cardField(text, k);
+    const fm = F.splitFront(text);
+    const first = (fm ? fm.body : text).split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
+    out.push({ id: f("id") || n.replace(/\.md$/, ""), title: f("title") || first || n.replace(/\.md$/, ""), file: `${dir}/${n}`, status: f("status"),
+      terminal: f("terminal"), tab: f("tab"), branch: f("branch"), worktree: f("worktree"), pr: f("pr"), adrs: F.cardAdrs(text) });
+  }
+  return out;
+}
+// A card's pr: (a URL or a number) as its number.
+const prNumber = (v) => { const m = /(?:\/pull\/|^#?)(\d+)\s*$/.exec(String(v ?? "").trim()); return m ? m[1] : null; };
+const cardOfTerminal = (w, t) => (t ? cards(w).find((c) => c.terminal === t) ?? null : null);
+
+// ---------------------------------------------------------------------------------------------
+// Writing: .herdr.json, commits on a decision's own branch
+
+// The .herdr.json an entry for d is kept in, and its key: the decision's folder (by local id), or,
+// for a repo decision where the workspace keeps decisions out, the workspace's folder by full id.
+function herdrHome(w, d, { covers = false } = {}) {
+  if (covers && d.repo && w.block.keep === "out") return { file: `${w.block.dir}/.herdr.json`, key: d.id };
+  return { file: `${path.dirname(d.file)}/.herdr.json`, key: d.localId };
+}
+function editHerdr(file, key, fn) {
+  const text = read(file);
+  const h = F.parseHerdrJson(text);
+  if (h.error) fail(`${file} doesn't parse (${h.error}); fix it first. Nothing was written.`);
+  const next = fn(h.decisions[key] ?? null);
+  const all = { ...h.decisions };
+  if (next == null) delete all[key]; else all[key] = next;
+  writeFile(file, F.herdrJsonText(all));
+  return file;
+}
+
+// A commit of these files when the checkout is on a decision's own branch (decision/… or decisions/…).
+function commitIfBranch(checkout, files, verb, d) {
+  if (!checkout) return false;
+  const branch = gitOk(checkout, ["rev-parse", "--abbrev-ref", "HEAD"], 3000);
+  if (!F.decisionBranch(branch)) return false;
+  const subjects = (gitOk(checkout, ["log", "-n", "20", "--format=%s"], 4000) ?? "").split("\n");
+  const msg = F.commitMessage(verb, d, F.looksConventional(subjects));
+  // Only files in this checkout (the workspace folder's .herdr.json isn't in any repo).
+  const rel = files.filter(Boolean).map((f) => path.relative(real(checkout), real(f))).filter((r) => r && !r.startsWith("..") && !path.isAbsolute(r));
+  if (!rel.length) return false;
+  if (git(checkout, ["add", "--", ...rel], 15000).code !== 0) return false;
+  return git(checkout, ["commit", "-q", "-m", msg, "--", ...rel], 30000).code === 0;
+}
+// The checkout a file is in (its top), or null outside git.
+const checkoutOf = (file) => repoAt(path.dirname(file))?.top ?? null;
+
+// ---------------------------------------------------------------------------------------------
+// Commands
+
+const AGENTS = ["claude", "codex", "agy", "pi"];
+const STATUS_WORD = { accepted: "in force", proposed: "proposed", deferred: "deferred", declined: "declined", replaced: "replaced" };
+function noteOf(d) {
+  const bits = [];
+  if (d.error) return `can't be read: ${d.error}`;
+  if (!d.merged && d.branch) bits.push(`${d.status} on ${d.branch}, not merged`);
+  if (d.group === "agent") bits.push(d.origin === "outside" ? "accepted outside Herdr, not seen by you" : `accepted by ${d.accepted_by}, not seen by you`);
+  else if (d.status === "accepted" && d.merged) bits.push(d.origin === "herdr" ? `accepted by ${d.accepted_by}` : d.origin === "outside" ? "accepted outside Herdr" : "accepted before Herdr");
+  if (d.status === "proposed" && !d.proposed_by) bits.push("proposed before Herdr");
+  if (d.status === "proposed" && d.proposed_by) bits.push(`proposed by ${d.proposed_by}`);
+  if (d.replaced_by) bits.push(`replaced by ${d.replaced_by}${d.replacedByMissing ? " (its file is missing)" : ""}`);
+  if (d.proposedCovers?.length) bits.push(`${d.proposedCovers.length} path${d.proposedCovers.length > 1 ? "s" : ""} proposed`);
+  else if (["accepted", "deferred", "proposed"].includes(d.status) && !d.covers.length) bits.push("covers nothing yet");
+  return bits.join("; ");
+}
+
+function cmdList(w, c) {
+  const json = {
+    on: true, workspace: w.id, accept: w.block.accept, keep: w.block.keep,
+    decisions: c.decisions.map(shape),
+    ...(c.templates.length ? { template: c.templates[0].file, templates: c.templates } : {}),
+    unreadable: c.decisions.filter((d) => d.error).map((d) => ({ file: d.file, repo: d.repo, home: d.home, why: d.error })),
+    ...(c.herdrJsonError.length ? { herdrJsonError: c.herdrJsonError } : {}),
+    ...(w.block.configError ? { configError: w.block.configError } : {}),
+  };
+  const rank = Object.fromEntries(F.GROUPS.map((g, i) => [g, i]));
+  const lines = [...c.decisions].sort((a, b) => rank[a.group] - rank[b.group] || a.id.localeCompare(b.id, undefined, { numeric: true }))
+    .map((d) => `${d.id}  ${d.error ? "can't be read" : STATUS_WORD[d.status]}  ${d.title}${noteOf(d) ? `  (${noteOf(d)})` : ""}`);
+  if (!lines.length) lines.push(`No decisions in ${w.name} yet.`);
+  for (const e of c.herdrJsonError) lines.push(`${e.file} doesn't parse (${e.why}): none of it is used.`);
+  out(json, lines.join("\n"));
+}
+
+function reviewsOf(w, id) {
+  return readReviews(w).filter((r) => r.id === id).reverse();
+}
+function toldOf(w, id) {
+  return F.foldTold(readTold(w), readToldDone(w)).filter((t) => t.id === id)
+    .map(({ key, what, said, to, at, told_at, noted_at, card, nobody, pr, branch }) => ({ key, what, said: said ?? null, to: to ?? null, at, ...(told_at ? { told_at } : {}), ...(noted_at ? { noted_at } : {}), ...(card ? { card } : {}), ...(nobody ? { nobody } : {}), ...(pr != null ? { pr } : {}), ...(branch ? { branch } : {}) }));
+}
+
+function cmdShow(w, c, id, flags) {
+  const d = resolve(c, id, flags.at);
+  const text = read(d.file) ?? "";
+  const built = cards(w).filter((k) => k.adrs.some((a) => a.toLowerCase() === d.id.toLowerCase()))
+    .map((k) => ({ id: k.id, title: k.title, file: k.file, cardFile: k.file, status: k.status }));
+  const notReviewed = (flags["no-scan"] ? [] : scanFor(w, c, d.id)).map(({ branch, worktree, files, card }) => ({ branch, worktree, files, ...(card ? { card } : {}) }));
+  const reviews = reviewsOf(w, d.id);
+  const cs = cards(w);
+  const told = toldOf(w, d.id).map((t) => (t.card ? { ...t, cardFile: cs.find((k) => k.id === t.card)?.file ?? null } : t));
+  const json = { ...shape(d), reviews, builtOn: { cards: built }, told, notReviewed, text: F.bodyText(text), lines: text.split("\n").slice(0, 12) };
+  const L = [`${d.id}: ${d.title}`, `Status: ${d.error ? `can't be read (${d.error})` : d.statusText || d.status}${noteOf(d) && !d.error ? ` (${noteOf(d)})` : ""}`, `File: ${d.file}`];
+  if (d.covers.length) L.push(`Covers: ${d.covers.join(", ")}`);
+  if (d.proposedCovers.length) L.push(`Paths proposed: ${d.proposedCovers.map((p) => p.glob).join(", ")}`);
+  if (d.replaces) L.push(`Replaces: ${d.replaces}`);
+  if (built.length) L.push(`Built on it: ${built.map((k) => `${k.id} ${k.title}`).join("; ")}`);
+  for (const r of reviews) L.push(`Review: ${r.verdict === "against" ? "goes against" : "follows"}${r.pr != null ? ` (PR #${r.pr})` : r.branch ? ` (${r.branch})` : ""}: ${r.said ?? ""}`);
+  for (const n of notReviewed) L.push(`Not reviewed yet: ${n.branch}`);
+  L.push("", d.error ? text.split("\n").slice(0, 12).join("\n") : F.bodyText(text));
+  out(json, L.join("\n"));
+}
+
+// ---- status, on
+
+// An automation already reviewing pull requests against the decisions: switched on, and its own text
+// runs herdr-ws-spec check, or it runs on a pull request (when: github … pr …) with a preset that does.
+function reviewedBy(w) {
+  const dir = `${w.dir}/automations`;
+  for (const n of listFiles(dir) ?? []) {
+    if (!n.endsWith(".md")) continue;
+    const text = read(`${dir}/${n}`) ?? "";
+    const fm = F.splitFront(text);
+    const front = fm ? F.parseFront(fm.head) : {};
+    if (/^(false|no|off|0)$/i.test(String(front.enabled ?? ""))) continue;
+    if (F.runsSpecCheck(text)) return n.replace(/\.md$/, "");
+    if (!/^github\b.*\bpr\b/i.test(String(front.when ?? ""))) continue;
+    const agent = F.automationAgent(text);
+    if (agent && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(agent)) {
+      const preset = read(`${w.dir}/agents/${agent}.md`) ?? read(`${process.env.XDG_CONFIG_HOME || `${HOME}/.config`}/herdr-core/templates/${agent}.md`);
+      if (F.runsSpecCheck(preset)) return n.replace(/\.md$/, "");
+    }
+  }
+  return null;
+}
+
+function cmdStatus(w, flags) {
+  const s = specsOn(w);
+  const master = F.masterOn(read(`${HOME}/.herdr/settings.jsonc`));
+  const b = w.block.on ? w.block : F.readBlock({ decisions: {} }, { id: w.id, wsDir: w.dir, root: w.root, home: HOME });
+  const json = {
+    on: s.on, ...(s.on ? {} : { why: s.why }), master, workspace: w.id, name: w.name, root: w.root,
+    accept: b.accept, keep: b.keep, dir: b.dir, dirExists: isDir(b.dir), dirSet: Boolean(b.dirRaw),
+    ...(w.parseError ? { configError: `workspace.jsonc doesn't parse: ${w.parseError}` } : w.block.configError ? { configError: w.block.configError } : {}),
+    repos: [], counts: { inForce: 0, waiting: 0, deferred: 0, replaced: 0, unreadable: 0 },
+  };
+  const reviewer = reviewedBy(w);
+  if (reviewer) json.reviewedBy = reviewer;
+  if (s.on) {
+    const c = collect(w, { trees: true });
+    // A repo without its decisions folder yet is fine: the first decision makes it.
+    json.repos = c.repos.map((r) => ({ name: r.name, path: r.path, folder: r.folder, ok: r.ok, folderExists: Boolean(r.ok && r.folderExists), ...(r.why ? { why: r.why } : {}), found: r.found ?? 0, unreadable: r.unreadable ?? 0, onBranches: r.onBranches ?? 0 }));
+    for (const d of c.decisions) {
+      if (d.error) json.counts.unreadable++;
+      else if (d.status === "accepted" && d.merged) json.counts.inForce++;
+      else if (d.status === "proposed") json.counts.waiting++;
+      else if (d.status === "deferred") json.counts.deferred++;
+      else if (d.status === "replaced") json.counts.replaced++;
+    }
+    if (c.herdrJsonError.length) json.herdrJsonError = c.herdrJsonError;
+  } else {
+    json.repos = reposOf({ ...w, block: b }).map((r) => ({ name: r.name, path: r.path, folder: r.folder, ok: r.ok, folderExists: r.ok && isDir(`${r.path}/${r.folder}`), ...(r.why ? { why: r.why } : {}), found: 0, unreadable: 0, onBranches: 0 }));
+  }
+  if (flags.count) {
+    // The off screen's count: decision files in each repo's default folder, read once.
+    json.defaultCounts = reposOf({ ...w, block: b }).filter((r) => r.ok).map((r) => ({
+      repo: r.name, folder: r.folder, files: (listFiles(`${r.path}/${r.folder}`) ?? []).filter(F.isDecisionFile).length,
+    }));
+  }
+  const L = [`Specs is ${s.on ? "on" : "off"} for ${w.name}${s.on ? "" : s.why === "master" ? " (turned off in Settings > Features)" : " (no \"decisions\" block in its workspace.jsonc)"}.`];
+  if (json.configError) L.push(`Its "decisions" block has a mistake: ${json.configError}`);
+  if (s.on) {
+    L.push(`Accepted by: ${b.accept}. New decisions are kept ${b.keep === "out" ? `out of the repos, in ${b.dir}` : "in the repos, on a branch of their own"}.`);
+    L.push(`Out of the repos: ${b.dir}${json.dirExists ? "" : " (not there yet)"}`);
+    for (const r of json.repos) L.push(`${r.name}: ${r.ok ? `${r.folder}${r.folderExists ? "" : " (not there yet)"}, ${r.found} found${r.unreadable ? `, ${r.unreadable} can't be read` : ""}${r.onBranches ? `, ${r.onBranches} on branches` : ""}` : r.why}`);
+    L.push(`${json.counts.inForce} in force, ${json.counts.waiting} waiting, ${json.counts.deferred} deferred, ${json.counts.replaced} replaced${json.counts.unreadable ? `, ${json.counts.unreadable} can't be read` : ""}.`);
+  }
+  for (const d of json.defaultCounts ?? []) L.push(`${d.files} decision file${d.files === 1 ? " is" : "s are"} already in ${d.repo}'s ${d.folder}`);
+  if (reviewer) L.push(`Pull requests are reviewed against decisions by the automation ${reviewer}.`);
+  out(json, L.join("\n"));
+}
+
+function cmdOn(w, flags) {
+  if (w.parseError) fail(`${w.file} doesn't parse (${w.parseError}); nothing was written.`, 3, { ok: false, error: "jsonc", file: w.file });
+  const keep = flags.keep === "out" ? "out" : "in";
+  if (flags.keep && !["in", "out"].includes(flags.keep)) fail('--keep is "in" or "out"');
+  const r = F.withDecisionsBlock(w.text, { keep });
+  if (r.error) fail(`${w.file} ${r.error}; nothing was written.`, 3, { ok: false, error: "jsonc", file: w.file });
+  let wroteBlock = false;
+  if (!r.already) {
+    // Only over the text that was read: a file changed meanwhile is read again, not overwritten.
+    if (read(w.file) !== w.text) fail(`${w.file} changed while it was read; try again.`, 3, { ok: false, error: "changed", file: w.file });
+    writeFile(w.file, r.text);
+    wroteBlock = true;
+  }
+  let wroteAutomation = false;
+  const reviewer = reviewedBy(w);
+  const auto = `${w.dir}/automations/decisions-review.md`;
+  if (flags.review && !flags["no-review"] && !reviewer && read(auto) === null && !fs.existsSync(auto)) {
+    writeFile(auto, F.REVIEW_AUTOMATION);
+    wroteAutomation = true;
+  }
+  const json = { ok: true, wroteBlock, wroteAutomation, ...(reviewer ? { reviewedBy: reviewer } : {}) };
+  const L = [wroteBlock ? `Specs is on for ${w.name}${keep === "out" ? ", keeping new decisions out of the repos" : ""}.` : `Specs was already on for ${w.name}; workspace.jsonc wasn't changed.`];
+  if (wroteAutomation) L.push(`Added the automation decisions-review (${auto}). Allow its check in Automations before it runs.`);
+  else if (flags.review && reviewer) L.push(`Pull requests are already reviewed against decisions by the automation ${reviewer}; no second review was added.`);
+  out(json, L.join("\n"));
+}
+
+// ---- check, scan
+
+// The decisions a check prints: in force (as this checkout sees them), proposed and deferred.
+const LIVE = new Set(["accepted", "proposed", "deferred"]);
+const checkable = (d) => !d.error && LIVE.has(d.status) && d.covers.length;
+
+// A path given to check: its repo and its path in that repo, or null outside the workspace's repos.
+function locate(p, cwd, repos) {
+  let s = String(p).replace(/\\/g, "/");
+  if (/^[A-Za-z]:\//.test(s) && process.platform !== "win32") return null;
+  const abs = path.resolve(cwd, s);
+  // The deepest folder that's there, real (macOS's /tmp is /private/tmp), then the rest as given.
+  let dir = abs, rest = "";
+  while (!isDir(dir) && dir !== path.dirname(dir)) { rest = path.join(path.basename(dir), rest); dir = path.dirname(dir); }
+  const g = repoAt(dir);
+  if (!g || !g.top) return null;
+  const repo = repos.find((r) => r.ok && r.common === g.common);
+  if (!repo) return null;
+  const full = path.join(real(dir), rest);
+  const rel = path.relative(g.top, full).split(path.sep).join("/");
+  if (rel.startsWith("..")) return null;
+  return { repo: repo.name, top: g.top, rel };
+}
+
+// The card of the terminal check runs for: --terminal T (the view's pane), else this one's.
+function cardFacts(w, all, terminal) {
+  const card = cardOfTerminal(w, terminal || process.env.HC_TERMINAL_ID || null);
+  if (!card || !card.adrs.length) return card ? { id: card.id, title: card.title, decisions: [] } : null;
+  const ds = card.adrs.map((a) => all.find((d) => d.id.toLowerCase() === a.toLowerCase() && !d.error)).filter(Boolean);
+  return { id: card.id, title: card.title, decisions: ds.map((d) => ({ id: d.id, title: d.title, status: d.status, group: d.group, file: d.file })) };
+}
+
+// Match files (grouped by checkout) to decisions. files: [{ repo, top, rel }].
+function matchFiles(w, files) {
+  const byTop = new Map();
+  for (const f of files) byTop.set(f.top, [...(byTop.get(f.top) ?? []), f]);
+  const hits = new Map();
+  let all = [];
+  if (!byTop.size) all = collect(w).decisions;
+  for (const [top, fs_] of byTop) {
+    const c = collect(w, { cwdCheckout: { repo: fs_[0].repo, top } });
+    all = c.decisions;
+    for (const d of c.decisions) {
+      if (!checkable(d)) continue;
+      // A repo decision counts from this checkout only for its own repo; others from their main.
+      for (const f of fs_) if (F.covers(d, f.repo, f.rel)) {
+        const k = `${d.id}|${d.file}`;
+        if (!hits.has(k)) hits.set(k, { d, matched: [] });
+        if (!hits.get(k).matched.includes(f.rel)) hits.get(k).matched.push(f.rel);
+      }
+    }
+  }
+  // One per id.
+  const byId = new Map();
+  for (const h of hits.values()) if (!byId.has(h.d.id)) byId.set(h.d.id, h);
+  return { hits: [...byId.values()].sort((a, b) => a.d.id.localeCompare(b.d.id, undefined, { numeric: true })), all };
+}
+
+function printCheck(w, hits, card, quiet) {
+  const json = {
+    on: true,
+    decisions: hits.map(({ d, matched }) => ({ id: d.id, title: d.title, status: d.status, group: d.group, file: d.file, covers: d.covers, matched })),
+    card,
+  };
+  const L = hits.map(({ d, matched }) => `${d.id} ${d.title} (${STATUS_WORD[d.status]}): ${matched.slice(0, 5).join(", ")}${matched.length > 5 ? `, and ${matched.length - 5} more` : ""}`);
+  const cardDs = (card?.decisions ?? []).filter((x) => !hits.some((h) => h.d.id === x.id));
+  if (cardDs.length) L.push(`Named on your card ${card.id}: ${cardDs.map((x) => `${x.id} ${x.title} (${STATUS_WORD[x.status]})`).join("; ")}`);
+  if (L.length && !quiet) L.push("Read each with herdr-ws-spec show <id> before you plan. A decision in force wins.");
+  out(json, L.join("\n"));
+}
+
+function cmdCheck(w, pos, flags) {
+  const cwd = process.cwd();
+  const repos = reposOf(w);
+  let files = [];
+  if (flags.pr !== undefined) {
+    if (!/^\d+$/.test(String(flags.pr))) { process.stderr.write("herdr-ws-spec: check --pr takes a pull request's number\n"); process.exit(1); }
+    const g = repoAt(cwd);
+    if (!g) process.exit(0);
+    const r = spawnSync("gh", ["pr", "diff", String(flags.pr), "--name-only"], { cwd, encoding: "utf8", timeout: 30000 });
+    if (r.status !== 0) { process.stderr.write(`herdr-ws-spec: gh pr diff ${flags.pr} failed: ${(r.stderr || r.error?.message || "").trim()}\n`); process.exit(1); }
+    const repo = repos.find((x) => x.ok && x.common === g.common);
+    if (!repo) process.exit(0);
+    files = r.stdout.split("\n").filter(Boolean).map((rel) => ({ repo: repo.name, top: g.top, rel }));
+    const { hits } = matchFiles(w, files);
+    if (!hits.length) process.exit(0);
+    printCheck(w, hits, null, true);
+    return;
+  }
+  if (flags.diff) {
+    const g = repoAt(cwd);
+    const repo = g && repos.find((x) => x.ok && x.common === g.common);
+    if (repo) files = changedFiles(g.top, flags.diffBase ?? null).map((rel) => ({ repo: repo.name, top: g.top, rel }));
+  } else {
+    if (!pos.length) fail("check what? Give paths, --diff [BASE] or --pr N");
+    for (const p of pos) { const f = locate(p, cwd, repos); if (f) files.push(f); }
+  }
+  const { hits, all } = matchFiles(w, files);
+  const t = flags.terminal && flags.terminal !== true && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(flags.terminal)) ? String(flags.terminal) : null;
+  printCheck(w, hits, cardFacts(w, all, t), false);
+}
+
+// Worktrees whose changes touch a decision's covers and have no review of it on that branch.
+function scanAll(w, c) {
+  const reviews = readReviews(w);
+  const reviewed = new Set(reviews.map((r) => `${r.id}|${r.branch ?? ""}`));
+  const reviewedPr = new Set(reviews.filter((r) => r.pr != null).map((r) => `${r.id}|pr:${r.pr}`));
+  const cs = cards(w);
+  const live = c.decisions.filter((d) => checkable(d) && d.merged);
+  const out_ = [];
+  for (const repo of c.repos) {
+    if (!repo.ok) continue;
+    for (const t of worktreesOf(repo)) {
+      if (!t.branch) continue;
+      const files = changedFiles(t.path);
+      if (!files.length) continue;
+      for (const d of live) {
+        const m = files.filter((f) => F.covers(d, repo.name, f));
+        if (!m.length || reviewed.has(`${d.id}|${t.branch}`)) continue;
+        const card = cs.find((k) => k.branch === t.branch || (k.worktree && real(expand(k.worktree)) === real(t.path)));
+        // Reviewed through its pull request (the card's pr:), whatever branch the review recorded.
+        if (card && prNumber(card.pr) && reviewedPr.has(`${d.id}|pr:${prNumber(card.pr)}`)) continue;
+        out_.push({ id: d.id, branch: t.branch, worktree: t.path, repo: repo.name, files: m, ...(card ? { card: card.id } : {}) });
+      }
+    }
+  }
+  return out_;
+}
+const scanFor = (w, c, id) => scanAll(w, c).filter((x) => x.id === id);
+
+function cmdScan(w, c) {
+  const list = scanAll(w, c);
+  out({ notReviewed: list }, list.map((x) => `${x.id}: not reviewed yet on ${x.branch} (${x.files.slice(0, 3).join(", ")})`).join("\n"));
+}
+
+// ---- new, covers
+
+function cmdNew(w, c, pos, flags) {
+  const title = pos.join(" ").trim();
+  if (!title) fail('new needs a title: herdr-ws-spec new "Keep rate limiting in Postgres"');
+  const wsLevel = Boolean(flags["workspace-level"]) || (w.block.keep === "out" && !flags["in-repo"]);
+  const who = whoRuns(flags.me);
+  const card = cardOfTerminal(w, who.terminal);
+  const at = now();
+  let dir, home, repo = null, checkout = null, mainDir = null;
+  if (wsLevel) { dir = w.block.dir; home = w.id; }
+  else {
+    const g = repoAt(process.cwd());
+    const r = g && c.repos.find((x) => x.ok && x.common === g.common);
+    if (!r) fail(`run it in one of ${w.name}'s repos, or pass --workspace-level to write it in the workspace's own folder`);
+    dir = `${g.top}/${r.folder}`; home = r.name; repo = r.name; checkout = g.top; mainDir = `${r.top ?? r.path}/${r.folder}`;
+  }
+  let replaces = flags.replaces ? String(flags.replaces) : null;
+  if (replaces) {
+    const old = c.decisions.find((d) => d.id.toLowerCase() === replaces.toLowerCase() || (!replaces.includes("/") && d.home === home && d.localId?.toLowerCase() === replaces.toLowerCase()));
+    if (!old) fail(`no decision ${replaces} to replace`);
+    if (old.home !== home) fail(old.repo
+      ? `${old.id} is ${old.repo}'s, so its replacement is written in ${old.repo}: run it in ${old.repo}'s folder${wsLevel ? " with --in-repo" : ""}`
+      : `${old.id} is the workspace's, so its replacement is written in the workspace's own folder: pass --workspace-level`);
+    replaces = old.localId;
+  }
+  fs.mkdirSync(dir, { recursive: true });
+  // The next number, claimed with a lock file per number, so two agents writing at once take two.
+  let localId, fileId, lock = null;
+  const taken = [];
+  for (let tries = 0; tries < 50 && !lock; tries++) {
+    const folder = readFolder(dir);
+    const main = mainDir && real(mainDir) !== real(dir) ? readFolder(mainDir) : null;
+    const ids = [...folder.files, ...(main?.files ?? [])].map((f) => F.parseDecision(f.name, f.text).localId).filter(Boolean);
+    ({ id: localId, fileId } = F.nextId([...ids, ...taken], [...(folder.names ?? []), ...(main?.names ?? [])]));
+    const lockFile = `${dir}/.${localId}.lock`;
+    try {
+      const fd = fs.openSync(lockFile, "wx");
+      fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }) + "\n");
+      fs.closeSync(fd);
+      lock = lockFile;
+    } catch {
+      // A lock over a minute old was left by a new that never finished: taken back, and the number tried again.
+      let age = 0;
+      try { age = Date.now() - fs.statSync(lockFile).mtimeMs; } catch { continue; }
+      if (age > 60000) { fs.rmSync(lockFile, { force: true }); continue; }
+      taken.push(localId);
+      continue;
+    }
+    // Written meanwhile by one that held the lock and let it go: the next one.
+    const again = readFolder(dir).files.map((f) => F.parseDecision(f.name, f.text).localId);
+    if (again.includes(localId)) { fs.rmSync(lock, { force: true }); lock = null; taken.push(localId); }
+  }
+  if (!lock) fail(`couldn't claim a number in ${dir}`);
+  const fullId = `${home}/${localId}`;
+  const file = `${dir}/${fileId}-${F.slugOf(title)}.md`;
+  const folder = readFolder(dir);
+  const main = mainDir && real(mainDir) !== real(dir) ? readFolder(mainDir) : null;
+  const template = folder.template ?? main?.template ?? null;
+  const written = [file];
+  try {
+    if (template) {
+      writeFile(file, F.fromTemplate(template.text, { id: localId, title, at, replaces }));
+      const hf = `${dir}/.herdr.json`;
+      editHerdr(hf, localId, (e) => ({ ...(e ?? {}), proposed_by: who.by, proposed_at: at, ...(card ? { card: card.id } : {}), ...(replaces ? { replaces } : {}),
+        ...(flags.covers.length ? { covers: flags.covers.map((g) => ({ glob: g, state: "accepted", by: who.by, at })) } : {}) }));
+      written.push(hf);
+    } else {
+      writeFile(file, F.newFileText({ id: localId, title, by: who.by, at, covers: flags.covers, replaces, card: card?.id ?? null, why: flags.why ?? null }));
+    }
+  } finally { fs.rmSync(lock, { force: true }); }
+  // Herdr's own state: seen as proposed (a hand edit to accepted then reads as outside Herdr), and
+  // the proposer's tab, which is this machine's and never goes in a repo.
+  setSeen(w, fullId, { status: "proposed", first_at: at, ...(who.tab ? { proposed_tab: who.tab } : {}) });
+  const branch = checkout ? gitOk(checkout, ["rev-parse", "--abbrev-ref", "HEAD"], 3000) : null;
+  const committed = commitIfBranch(checkout, written, "Propose", { id: fullId, title });
+  out({ id: fullId, file, ...(branch && checkout ? { branch } : {}), committed }, fullId);
+}
+
+function mayAccept(w, who, d, what) {
+  if (who.by === "you") return;
+  if (d?.replaces) fail(`${d.id} replaces ${d.replaces}, so it waits for the person. ${REFUSE}`, 2, { ok: false, error: "refused", why: "replaces" });
+  if (w.block.accept === "you") fail(REFUSE, 2, { ok: false, error: "refused", why: "you", what });
+}
+
+function cmdCovers(w, c, pos, flags) {
+  const who = whoRuns(flags.me);
+  const at = now();
+  if (flags["accept-all"] || flags.accept !== undefined) {
+    const list = flags["accept-all"] ? c.decisions.filter((d) => !d.error && d.proposedCovers.length) : [resolve(c, flags.accept === true ? pos[0] : flags.accept, flags.at)];
+    if (!list.length) { out({ ok: true, accepted: [] }, "No paths are waiting."); return; }
+    mayAccept(w, who, null, "covers");
+    const done = [];
+    for (const d of list) {
+      if (!d.proposedCovers.length) continue;
+      // Wherever its proposals are kept: its folder's .herdr.json and the workspace's by full id.
+      const homes = [herdrHome(w, d), herdrHome(w, d, { covers: true })].filter((h, i, a) => a.findIndex((x) => x.file === h.file && x.key === h.key) === i);
+      const files = [];
+      for (const h of homes) {
+        const e = F.parseHerdrJson(read(h.file)).decisions[h.key];
+        if (!e?.covers?.some((x) => x.state !== "accepted")) continue;
+        files.push(editHerdr(h.file, h.key, (x) => F.acceptCovers(x, { by: who.by, at })));
+      }
+      const committed = commitIfBranch(checkoutOf(d.file), files, "Accept paths for", d);
+      done.push({ id: d.id, globs: d.proposedCovers.map((p) => p.glob), committed });
+    }
+    out({ ok: true, accepted: done }, done.map((x) => `Accepted ${x.globs.length} path${x.globs.length > 1 ? "s" : ""} for ${x.id}.`).join("\n"));
+    return;
+  }
+  if (flags.drop !== undefined) {
+    const id = flags.drop === true ? pos[0] : flags.drop;
+    const glob = flags.drop === true ? pos[1] : pos[0];
+    if (!glob) fail("covers --drop <id> <glob>");
+    const d = resolve(c, id, flags.at);
+    let dropped = 0;
+    const files = [];
+    for (const h of [herdrHome(w, d), herdrHome(w, d, { covers: true })]) {
+      const e = F.parseHerdrJson(read(h.file)).decisions[h.key];
+      if (!e?.covers?.some((x) => x.glob === glob)) continue;
+      files.push(editHerdr(h.file, h.key, (x) => { const r = F.dropCover(x, glob); dropped += r.dropped; return r.entry; }));
+    }
+    if (!dropped) fail(`${d.id} has no path ${glob} in Herdr's file`);
+    const committed = commitIfBranch(checkoutOf(d.file), files, "Drop a path from", d);
+    out({ ok: true, id: d.id, dropped: glob, committed }, `Dropped ${glob} from ${d.id}.`);
+    return;
+  }
+  const [id, ...globs] = pos;
+  if (!id || !globs.length) fail('covers <id> <glob>... --why "<one sentence>"');
+  if (!flags.why) fail('say why in one sentence: --why "…"');
+  const d = resolve(c, id, flags.at);
+  if (d.error) fail(`${d.id} can't be read: ${d.error}`);
+  if (d.status === "replaced") fail(`${d.id} is replaced; propose paths for what replaced it`);
+  const named = d.repo ? globs.map((g) => { const s = F.splitGlob(g); return s.repo === d.repo ? s.glob : g; }) : globs;
+  if (!d.repo && named.some((g) => !F.splitGlob(g).repo)) fail(`${d.id} is the workspace's: name the repo in each path (api:src/x/**)`);
+  const h = herdrHome(w, d, { covers: true });
+  const file = editHerdr(h.file, h.key, (e) => F.proposeCovers(e, named, { why: flags.why, by: who.by, at }));
+  const committed = commitIfBranch(checkoutOf(h.file), [file], "Propose paths for", d);
+  out({ ok: true, id: d.id, proposed: named, file, committed }, `Proposed ${named.length} path${named.length > 1 ? "s" : ""} for ${d.id}${d.coversFrom === "file" ? " (its file names its own covers, which win)" : ""}.`);
+}
+
+// ---- accept, decline, reopen, seen, ask, review, send-back
+
+function toldLine(w, what, d, extra) {
+  // To the millisecond: a key is one answer, and two asks can come within a second.
+  const at = new Date().toISOString();
+  const line = { key: `${d.id}|${what}|${at}`, id: d.id, title: d.title, what, said: extra.said ?? null, to: extra.to, terminal: extra.terminal,
+    tab: extra.tab ?? null, card: extra.card ?? null, proposed_at: extra.proposed_at ?? null, ...(extra.pr != null ? { pr: extra.pr } : {}), ...(extra.branch ? { branch: extra.branch } : {}), at };
+  appendLine(`${stateDir(w)}/told.jsonl`, line);
+  return { key: line.key };
+}
+// The agent waiting on a decision: its proposer (or, for reopen, the agent that accepted it).
+// For reopen, the accept's own time and tab, kept in .seen.json (a file's accepted_at is a date only,
+// which would make an agent started that day look newer than its answer).
+function waiting(d, what, seenEntry = null) {
+  const by = what === "reopen" ? d.accepted_by : d.proposed_by;
+  if (!F.isAgent(by)) return null;
+  const s = F.splitBy(by);
+  if (!s.terminal) return null;
+  if (what === "reopen") return { to: s.program, terminal: s.terminal, tab: seenEntry?.accepted_tab ?? null, card: d.card, proposed_at: seenEntry?.accepted_ts ?? d.accepted_at };
+  return { to: s.program, terminal: s.terminal, tab: d.proposed_tab, card: d.card, proposed_at: d.proposed_at };
+}
+
+function setSeen(w, id, entry) {
+  const seen = readSeen(w);
+  if (entry == null) delete seen[id]; else seen[id] = { ...(seen[id] ?? {}), ...entry };
+  writeFile(`${stateDir(w)}/.seen.json`, JSON.stringify(seen, null, 2) + "\n");
+}
+
+function cmdStatusChange(w, c, verb, id, flags) {
+  const d = resolve(c, id, flags.at, repoAt(process.cwd())?.top ?? null);
+  if (d.error) fail(`${d.id} can't be read: ${d.error}`);
+  const who = whoRuns(flags.me);
+  const at = now();
+  const want = { accept: "accepted", decline: "declined", reopen: "proposed" }[verb];
+  if (verb === "accept") {
+    if (!["proposed", "deferred"].includes(d.status)) fail(`${d.id} is ${STATUS_WORD[d.status]}, not proposed`);
+    mayAccept(w, who, d, "accept");
+  }
+  // Taking a decision out of force, or a proposal off the table, is the person's alone, in both modes.
+  if ((verb === "decline" || verb === "reopen") && who.by !== "you") {
+    fail(`Only the person ${verb === "decline" ? "declines" : "reopens"} a decision, in Specs. To change one, propose a replacement with herdr-ws-spec new and stop.`, 2, { ok: false, error: "refused", why: "person" });
+  }
+  if (verb === "decline" && !["proposed", "deferred"].includes(d.status)) fail(`${d.id} is ${STATUS_WORD[d.status]}, not proposed`);
+  if (verb === "reopen" && !["accepted", "declined", "deferred"].includes(d.status)) fail(`${d.id} is ${STATUS_WORD[d.status]} already`);
+  const text = read(d.file);
+  const next = F.rewriteStatus(text, want, { by: who.by, at });
+  if (next == null) fail(`${d.file} has no status line to change`);
+  const files = [d.file];
+  let old = null, oldNext = null;
+  if (verb === "accept" && d.replaces && d.replaces.toLowerCase().startsWith(`${d.home.toLowerCase()}/`)) {
+    // The old one as the new one's own folder has it (on a decision's branch, that branch's copy,
+    // never main's), so one commit carries both.
+    const local = d.replaces.slice(d.replaces.lastIndexOf("/") + 1).toLowerCase();
+    const dir = path.dirname(d.file);
+    const hit = readFolder(dir).files.find((f) => F.parseDecision(f.name, f.text).localId?.toLowerCase() === local);
+    if (hit) {
+      const was = F.parseDecision(hit.name, hit.text);
+      if (was.status !== "replaced") {
+        oldNext = F.rewriteStatus(hit.text, "replaced", { at, replacedBy: { id: d.localId, file: path.basename(d.file) } });
+        if (oldNext != null) old = { id: d.replaces, file: `${dir}/${hit.name}`, prior: F.statusLineOf(hit.text) };
+      }
+    }
+  }
+  // Reopened or declined, a replacement gives the old one back: in force again, in the same commit.
+  const seenBefore = readSeen(w)[d.id] ?? null;
+  let restored = null;
+  if ((verb === "reopen" || verb === "decline") && d.replaces && d.replaces.toLowerCase().startsWith(`${d.home.toLowerCase()}/`)) {
+    const local = d.replaces.slice(d.replaces.lastIndexOf("/") + 1).toLowerCase();
+    const dir = path.dirname(d.file);
+    const hit = readFolder(dir).files.find((f) => F.parseDecision(f.name, f.text).localId?.toLowerCase() === local);
+    const prior = seenBefore?.replaced_prior?.file === hit?.name ? seenBefore.replaced_prior.line : null;
+    const back = hit ? F.restoreReplaced(hit.text, d.localId, prior) : null;
+    if (back != null) { old = { id: d.replaces, file: `${dir}/${hit.name}` }; oldNext = back; restored = true; }
+  }
+  writeFile(d.file, next);
+  if (old && oldNext) { writeFile(old.file, oldNext); files.push(old.file); }
+  // Who accepted a file with no front matter is kept beside it.
+  if (!d.front && (verb === "accept" || verb === "reopen" || d.accepted_by)) {
+    const h = herdrHome(w, d);
+    if (!F.parseHerdrJson(read(h.file)).error) {
+      files.push(editHerdr(h.file, h.key, (e) => {
+        const x = { ...(e ?? {}) };
+        if (verb === "accept") { x.accepted_by = who.by; x.accepted_at = at.slice(0, 10); }
+        else { delete x.accepted_by; delete x.accepted_at; }
+        return x;
+      }));
+    }
+  }
+  // The old one's status line as it was, to put it back on a reopen or decline.
+  const prior = old?.prior != null ? { replaced_prior: { file: path.basename(old.file), line: old.prior } } : {};
+  if (verb === "accept") setSeen(w, d.id, who.by === "you" ? { status: "accepted", seen_at: at, kept: true, origin: "herdr", ...prior } : { status: "accepted", kept: false, origin: "herdr", accepted_ts: new Date().toISOString(), accepted_tab: who.tab ?? undefined, ...prior });
+  else setSeen(w, d.id, { status: want, kept: false, origin: undefined });
+  // Seen as replaced only where it is: a branch's copy leaves main's as it was.
+  if (old && d.merged) setSeen(w, old.id, { status: restored ? "accepted" : "replaced" });
+  let told = null;
+  if (who.by === "you") {
+    const wt = waiting(d, verb, seenBefore);
+    if (wt) told = toldLine(w, verb, d, wt);
+  }
+  const verbWord = { accept: "Accept", decline: "Decline", reopen: "Reopen" }[verb];
+  const committed = commitIfBranch(checkoutOf(d.file), files, verbWord, d);
+  out({ ok: true, id: d.id, file: d.file, status: want, committed, ...(told ? { told } : {}) },
+    `${d.id} is ${STATUS_WORD[want] === "proposed" ? "proposed again" : STATUS_WORD[want]}${old ? `; ${old.id} is ${restored ? "in force again" : "replaced"}` : ""}${committed ? " (committed on its branch)" : ""}.`);
+}
+
+function cmdSeen(w, c, id, flags) {
+  const d = resolve(c, id, flags.at);
+  setSeen(w, d.id, { status: d.status, seen_at: now(), kept: true });
+  out({ ok: true, id: d.id, file: d.file, status: d.status, committed: false }, `Kept ${d.id}.`);
+}
+
+function cmdAsk(w, c, id, flags) {
+  const d = resolve(c, id, flags.at);
+  if (!flags.said || flags.said === true) fail('ask needs your sentence: --said "…"');
+  if (d.status !== "proposed") fail(`${d.id} is ${STATUS_WORD[d.status]}; ask for changes on a proposal`);
+  const wt = waiting(d, "changes");
+  if (!wt) fail(`nobody to ask: ${d.id} wasn't proposed by an agent with a terminal`, 1, { ok: false, id: d.id, error: "nobody" });
+  const told = toldLine(w, "changes", d, { ...wt, said: String(flags.said) });
+  out({ ok: true, id: d.id, file: d.file, status: d.status, committed: false, told }, `Asked ${wt.to} for changes to ${d.id}.`);
+}
+
+function cmdReview(w, c, pos, flags) {
+  const [id, verdict] = pos;
+  if (!["follows", "against"].includes(verdict)) fail('review <id> follows|against --said "<one sentence>" [--pr N]');
+  if (!flags.said || flags.said === true) fail('say why in one sentence: --said "…"');
+  const d = resolve(c, id, flags.at);
+  const who = whoRuns(false);
+  if (flags.pr !== undefined && !/^\d+$/.test(String(flags.pr))) fail("--pr takes a pull request's number");
+  const pr = flags.pr !== undefined ? Number(flags.pr) : null;
+  // The change's branch: the pull request's own (the review automation runs in the main checkout),
+  // else this checkout's unless it's the default branch.
+  let branch = null;
+  if (pr != null) {
+    const r = spawnSync("gh", ["pr", "view", String(pr), "--json", "headRefName"], { cwd: process.cwd(), encoding: "utf8", timeout: 20000 });
+    try { branch = r.status === 0 ? JSON.parse(r.stdout).headRefName || null : null; } catch {}
+  }
+  if (!branch) {
+    const here = gitOk(process.cwd(), ["rev-parse", "--abbrev-ref", "HEAD"], 3000);
+    const dflt = here ? defaultBranch(process.cwd()) : null;
+    if (here && here !== "HEAD" && here !== dflt?.base) branch = here;
+  }
+  // The change's card: the one whose pr: is this pull request, else the one on its branch. Not the
+  // reviewer's own card.
+  const cs = cards(w);
+  const card = (pr != null ? cs.find((k) => prNumber(k.pr) === String(pr)) : null) ?? (branch ? cs.find((k) => k.branch === branch) : null) ?? null;
+  const line = { id: d.id, verdict, said: String(flags.said), pr, branch, card: card?.id ?? null, by: who.program, terminal: who.terminal, at: now() };
+  appendLine(`${stateDir(w)}/reviews.jsonl`, line);
+  out({ ok: true, ...line }, `Recorded: ${d.id} ${verdict === "against" ? "goes against" : "follows"}.`);
+}
+
+// Send back (state 3): the latest Goes against for (id, pr) told to the agent that made the change.
+function cmdSendBack(w, c, id, flags) {
+  const d = resolve(c, id, flags.at);
+  if (flags.pr === undefined || flags.pr === true) fail("send-back <id> --pr N");
+  const pr = /^\d+$/.test(String(flags.pr)) ? Number(flags.pr) : String(flags.pr);
+  const latest = F.latestReviews(readReviews(w)).find((r) => r.id === d.id && String(r.pr) === String(pr));
+  if (!latest || latest.verdict !== "against") fail(`no Goes against for ${d.id} on PR #${pr} that still counts`, 1, { ok: false, why: "no review", to: null });
+  const cs = cards(w);
+  let card = latest.card ? cs.find((k) => k.id === latest.card) : null;
+  card ??= cs.find((k) => prNumber(k.pr) === String(pr)) ?? null;
+  card ??= latest.branch ? cs.find((k) => k.branch === latest.branch) : null;
+  let terminal = card?.terminal ?? null, tab = card?.tab ?? null, to = null;
+  if (!terminal && latest.branch) {
+    // The agent in the worktree of the review's branch, not the reviewer.
+    let tree = null;
+    for (const r of c.repos) if (r.ok) for (const t of worktreesOf(r)) if (t.branch === latest.branch) tree = t.path;
+    if (tree) {
+      const r = spawnSync("hc", ["ls", "--json"], { encoding: "utf8", timeout: 3000 });
+      let list = [];
+      try { list = JSON.parse(r.stdout).terminals ?? []; } catch {}
+      // An agent (one of the four, with a status as Herdr's agents have), never a shell or the reviewer.
+      const hit = list.find((t) => t.state === "live" && t.status && t.address !== latest.terminal && AGENTS.includes(F.programOf(t.agent)) && under(real(t.cwd ?? ""), real(tree)));
+      if (hit) { terminal = hit.address; to = F.programOf(hit.agent); }
+    }
+  }
+  if (!terminal && !card) fail(`nobody to send it back to: no card names PR #${pr}'s change and no agent is in its worktree`, 1, { ok: false, why: "no agent or card", to: null });
+  if (terminal && !to) to = F.programOf(hcGet(terminal)?.status?.app) ?? "agent";
+  const told = toldLine(w, "against", d, { said: latest.said, to, terminal, tab, card: card?.id ?? null, proposed_at: null, pr, branch: latest.branch ?? null });
+  out({ ok: true, told, to }, `Sent ${d.id}'s Goes against on PR #${pr} back to ${to ?? card.id}.`);
+}
+
+// ---- agent-block, titles
+
+function cmdAgentBlock(w) {
+  const g = repoAt(process.cwd());
+  const repos = reposOf(w);
+  const repo = g && repos.find((r) => r.ok && r.common === g.common);
+  const c = collect(w, repo ? { cwdCheckout: { repo: repo.name, top: g.top } } : {});
+  const text = F.agentBlock(c.decisions);
+  if (text) process.stdout.write(text + "\n");
+}
+
+// Main checkouts first (no git per worktree); the worktrees only for ids not found there.
+function cmdTitles(w, ids) {
+  const lines = [];
+  const find = (c, id) => c.decisions.find((x) => !x.error && x.id.toLowerCase() === String(id).toLowerCase() && x.merged) ?? c.decisions.find((x) => !x.error && x.id.toLowerCase() === String(id).toLowerCase());
+  const mains = collect(w);
+  let trees = null;
+  for (const id of ids) {
+    let d = find(mains, id);
+    if (!d) { trees ??= collect(w, { trees: true }); d = find(trees, id); }
+    if (d) lines.push(`${id}\t${F.shortTitle(d.title)}`);
+  }
+  if (lines.length) process.stdout.write(lines.join("\n") + "\n");
+}
+
+// ---------------------------------------------------------------------------------------------
+
+const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decisions).
+
+  list                         every decision, its status and who accepted it
+  show <id>                    one decision, its reviews and what is built on it
+  check <path>...              the decisions whose covers match these files (and your card's)
+  check --diff [BASE]          the same for what this branch changes against BASE (default: the merge base)
+  check --pr N                 the same for pull request N (prints nothing when none or Specs is off)
+  new <title> [--covers GLOB]... [--replaces ID] [--workspace-level | --in-repo]
+                               propose a decision (the next number, as Proposed)
+  covers <id> <glob>... --why "…"   propose what a decision covers
+  covers --accept <id> | --accept-all | --drop <id> <glob>
+  accept|decline|reopen <id>   (accept from an agent is refused where the person accepts)
+  review <id> follows|against --said "…" [--pr N]
+  status [--count]             whether Specs is on here, and where decisions are read from
+  on [--keep in|out] [--review]  turn Specs on for this workspace
+
+Every command takes --workspace ID and --json. Agents: never pass --me.`;
+
+function main() {
+  const argv = process.argv.slice(2);
+  const { pos, flags } = parseArgs(argv);
+  JSON_OUT = Boolean(flags.json);
+  const cmd = pos.shift();
+  if (!cmd || cmd === "help" || flags.help) { process.stdout.write(HELP + "\n"); return; }
+  const silent = cmd === "agent-block" || cmd === "titles" || (cmd === "check" && flags.pr !== undefined);
+  const id = flags.workspace && flags.workspace !== true ? String(flags.workspace) : workspaceOf(process.cwd());
+  if (!id || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) { if (silent) process.exit(0); fail("this folder isn't in a Herdr workspace; pass --workspace ID"); }
+  const w = loadWorkspace(id);
+  if (!w) { if (silent) process.exit(0); fail(`no workspace ${id}`); }
+  if (cmd === "status") return cmdStatus(w, flags);
+  if (cmd === "on") return cmdOn(w, flags);
+  const s = specsOn(w);
+  if (!s.on) {
+    if (silent) process.exit(0);
+    out({ on: false, why: s.why }, s.why === "master" ? "Specs is off (Settings > Features)." : `Specs is off for ${w.name}: its workspace.jsonc has no "decisions" block.`);
+    return;
+  }
+  if (cmd === "agent-block") return cmdAgentBlock(w);
+  if (cmd === "check") return cmdCheck(w, pos, flags);
+  if (cmd === "titles") return cmdTitles(w, pos);
+  // Everything but a new decision looks in the worktrees too: a proposal on its own branch is answered there.
+  const c = collect(w, { trees: cmd !== "new" });
+  if (cmd === "list") { noteSeen(w, c); return cmdList(w, c); }
+  if (cmd === "show") return cmdShow(w, c, pos[0], flags);
+  if (cmd === "scan") return cmdScan(w, c);
+  if (cmd === "new") return cmdNew(w, c, pos, flags);
+  if (cmd === "covers") return cmdCovers(w, c, pos, flags);
+  if (cmd === "accept" || cmd === "decline" || cmd === "reopen") return cmdStatusChange(w, c, cmd, pos[0], flags);
+  if (cmd === "seen") return cmdSeen(w, c, pos[0], flags);
+  if (cmd === "ask") return cmdAsk(w, c, pos[0], flags);
+  if (cmd === "review") return cmdReview(w, c, pos, flags);
+  if (cmd === "send-back") return cmdSendBack(w, c, pos[0], flags);
+  fail(`no command ${cmd} (herdr-ws-spec help lists them)`);
+}
+
+try { main(); }
+catch (e) {
+  if (process.argv.includes("agent-block") || process.argv.includes("titles")) process.exit(0);
+  fail(String(e?.message ?? e));
+}

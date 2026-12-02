@@ -1,0 +1,597 @@
+// dialogs.js: Specs' dialogs, drawn by the ws-specs view when it's opened with props.dialog:
+// - "record": Record a decision (states 14, 24, 25): a describe-it box, then under Details Where (the
+//   workspace's repos and Out of the repos; which starts lit follows "keep"), Branch (decision/<slug>
+//   from the text, editable, -2 when taken; none out of the repos) and Agent (the picker).
+// - "replace": the same over a decision in force (state 15): it names what it retires, and Where is
+//   fixed to that decision's home.
+// - "ask": Ask <agent> for changes (state 21): one sentence for the agent that proposed it, through
+//   herdr-ws-spec ask; the proposal stays Proposed.
+// - "picker": the Agent picker alone, as a popup beside the starting steps' buttons (states 6, 19).
+// The Agent picker is the Open a pull request dialog's (ws-changes prdialog.js genPicker()) without
+// its Auto chip and PR rules rows: each pick saved at once under "decision" in ~/.herdr/settings.jsonc
+// (prdrafter.js withPrSetting, copied). Starting the decision preset is launch.js; the rules and the
+// words are pickfacts.js.
+//
+// The view calls initDialog() from its init and renderDialog() from its render.
+
+import { div, svg } from "gpui-kit";
+import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, Popup } from "gpui-base";
+import { theme, closeOverlay, openOverlay, setShared, shared, readTextFile, writeTextFile, home, window, checking, knownAgents } from "herdr";
+import { exec } from "./posix.js";
+import * as K from "./knobs.js";
+import { withPrSetting, parsePrSetting, okModel } from "./prdrafter.js";
+import { PICK_ORDER, PICK_NAMES, pickKey, presetOwn, effectivePick, pickSummary, defaultModelLabel, defaultEffortLabel, pickNote, nextPick,
+  decisionBranch, freeBranch, branchProblem, whereChips, whereStart, OUT_LABEL, recordNote, noBranchLine, keepsOutLine, branchNote, agentName, askDelivery } from "./pickfacts.js";
+import { PICK_KEY, readPick, decisionPreset, specStatus, spec, startRecord, repoInfo } from "./launch.js";
+
+// Each dialog's size, for openOverlay.
+export const DIALOG_SIZE = { record: { width: 540, height: 460 }, replace: { width: 540, height: 540 }, ask: { width: 520, height: 290 }, picker: { width: 400, height: 330 } };
+
+// The view's ways in. decision: herdr-ws-spec's Decision (id, title, home, repo, file, …). text:
+// what the box starts with (a sentence the person wrote before, such as one nobody was told).
+export const openRecord = ({ workspace, status = null, text = "" }) =>
+  openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, ...DIALOG_SIZE.record, props: { dialog: "record", workspace, status, text } });
+export const openReplace = ({ workspace, decision, status = null, text = "" }) =>
+  openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, ...DIALOG_SIZE.replace, props: { dialog: "replace", workspace, decision, status, text } });
+export const openAsk = ({ workspace, decision }) =>
+  openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, ...DIALOG_SIZE.ask, props: { dialog: "ask", workspace, decision } });
+
+// The board's words for Esc and × with something typed (ws-board's ASK_AGAIN).
+const ASK_AGAIN = { esc: "Press Esc again to close and drop what you typed.", x: "Click × again to close and drop what you typed." };
+const message = (e) => String(e?.message ?? e);
+const MODEL_CHIPS = 8;
+const MONO = "JetBrains Mono"; // ids and branch names, as the Agents list draws its hc line
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// "20 Nov" (with the year when it isn't this one) from an ISO date, "" when it isn't one.
+const shortDate = (iso) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso ?? ""));
+  if (!m) return "";
+  const year = Number(m[1]) !== new Date().getFullYear() ? ` ${m[1]}` : "";
+  return `${Number(m[3])} ${MONTHS[Number(m[2]) - 1] ?? ""}${year}`;
+};
+
+// A multi-line box takes ⌘/Ctrl+Enter itself: it puts a line break at the cursor, then says "submit"
+// with `secondary` (ws-board's dropEnterBreak). This takes that break back out.
+function dropEnterBreak(state) {
+  const at = state.selected_range()?.start ?? -1, text = state.value();
+  if (at > 0 && text[at - 1] === "\n") {
+    state.set_value(text.slice(0, at - 1) + text.slice(at));
+    state.set_selected_range({ start: at - 1, end: at - 1 });
+  }
+}
+
+// --- Shared pieces, as the package draws them (prdialog.js, ws-board's task dialog) ---
+
+function closeX(t, id, action) {
+  return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+    .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Close")
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_click((_e, cx) => action(cx))
+    .child(svg("mods/workspace-chrome/x.svg").size(14));
+}
+
+// A footer button; `widths`: every label it can show, laid out unseen so it keeps the widest.
+function button(t, id, text, primary, on, action, widths = []) {
+  return h_flex().id(id).h(32).px(14).flex_none().items_center().justify_center().rounded(8).border_1()
+    .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
+    .text_size(12.5).font_medium().when(!on, (el) => el.opacity(0.5)).when(on, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)))
+    .on_click((_e, cx) => { if (on) action(cx); })
+    .child(v_flex().items_center().child(div().child(text))
+      .children(widths.filter((w) => w !== text).map((w) => div().h(0).overflow_hidden().invisible().child(w))));
+}
+
+function chip(t, id, label, on, action, tip = null) {
+  return div().id(id).h(26).px(10).flex_none().flex().items_center().rounded(13).border_1()
+    .border_color(on ? t.accent : t.input).bg(on ? t.selected : t.background).text_size(12)
+    .text_color(on ? t.foreground : t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
+    .when(Boolean(tip), (el) => el.tooltip(tip))
+    .on_click((_e, cx) => action(cx)).child(label);
+}
+
+const box = (t, el) => el.rounded(9).border_1().border_color(t.input).bg(t.background).text_color(t.foreground);
+
+// --- The Agent picker ---
+
+// The decision preset's agent, model and effort, and the pick under "decision", with the chips that
+// change it. Used inside Record and Replace (a Popup over the Agent row) and alone as a popup.
+export class AgentPicker {
+  constructor(workspace, cx, { onClose = null } = {}) {
+    this.workspace = workspace;
+    this.pick = { agent: null, model: null, effort: null };
+    this.own = null; // the preset's { agent, model, effort }
+    this.open = false;
+    this.shut = 0; // when a press outside closed it: the trigger's click right after doesn't open it again
+    this.error = null;
+    this.agents = null; // the installed ones, as pick keys
+    this.listed = {};
+    this.looked = new Set();
+    this.codexModels = [];
+    this.onClose = onClose;
+    this.modelFocused = false;
+    this.modelIn = InputState.new({ placeholder: "Other model…" });
+    this.modelIn.on("focus", (_e, cx) => { this.modelFocused = true; cx.notify(); });
+    this.modelIn.on("blur", (_e, cx) => { this.modelFocused = false; cx.notify(); });
+    this.modelIn.on("change", (_e, cx) => { this.error = null; cx.notify(); });
+    this.modelIn.on("submit", (_e, cx) => this.typedModel(cx));
+    if (checking()) return;
+    cx.timer.after(1, (cx) => cx.spawn(async (cx) => {
+      const [{ pick }, preset] = await Promise.all([readPick(), decisionPreset(workspace).catch(() => null)]);
+      this.pick = { agent: pick.agent ?? null, model: pick.model ?? null, effort: pick.effort ?? null };
+      if (preset?.command) {
+        let argv = K.words(preset.command);
+        while (argv[0] === "env" || /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0] ?? "")) argv = argv.slice(1);
+        if (K.programOf(argv) && /herdr-ws-agent$/.test(argv[0] ?? "")) argv = argv.slice(1);
+        this.own = presetOwn(argv, K);
+      }
+      cx.notify();
+      const all = await knownAgents().catch(() => null);
+      if (Array.isArray(all) && all.length) this.agents = all.filter((a) => a?.installed && Array.isArray(a.run)).map((a) => pickKey(a.key)).filter((k) => PICK_ORDER.includes(k));
+      this.codexModels = K.configModels(await readTextFile(`${home()}/.codex/config.toml`).catch(() => null));
+      const io = { exec, readTextFile, writeTextFile, home };
+      for (const cli of PICK_ORDER.filter((c) => K.KNOBS[c]?.list)) this.listed[cli] = (await K.keptModels(io, cli).catch(() => null))?.models ?? [];
+      cx.notify();
+    }));
+  }
+
+  summary() { return pickSummary(this.pick, this.own); }
+  shown() { return effectivePick(this.pick, this.own); }
+
+  toggle(cx) {
+    if (this.open) { this.close(cx); return; }
+    this.open = true;
+    this.error = null;
+    const a = this.shown().agent;
+    if (a) this.lookModels(a, cx);
+    cx.notify();
+  }
+
+  // Every way it closes: the trigger again, a press outside, Esc, Record's Esc. The model box gives the
+  // keyboard back to where it came from (only while it still has it).
+  close(cx) {
+    if (!this.open) return;
+    this.open = false;
+    this.modelIn.set_value("");
+    if (this.modelFocused) { this.modelFocused = false; this.onClose?.(); }
+    cx?.notify();
+  }
+
+  lookModels(cli, cx) {
+    if (!K.KNOBS[cli]?.list || this.looked.has(cli)) return;
+    this.looked.add(cli);
+    const io = { exec, readTextFile, writeTextFile, home };
+    cx.spawn(async (cx) => { this.listed[cli] = await K.listModels(io, cli).catch(() => this.listed[cli] ?? []); cx.notify(); });
+  }
+
+  modelsFor(cli, current) {
+    const k = K.KNOBS[cli];
+    if (!k) return [];
+    const e = effectivePick({ agent: cli }, this.own);
+    // The preset's own model is the Default chip, not a chip of its own.
+    return [...new Set([...k.models, ...(cli === "codex" ? this.codexModels : []), ...(this.listed[cli] ?? []), ...(current ? [current] : [])])]
+      .filter((m) => m !== e.ownModel || m === current);
+  }
+
+  // A pick: shown at once, saved under "decision" in ~/.herdr/settings.jsonc, each write only over the
+  // text it read (a few tries when the file changed meanwhile), the newest last.
+  choose(change, cx) {
+    this.pick = nextPick(this.pick, this.own, change);
+    this.error = null;
+    this.saveWanted = true;
+    if ("agent" in change && change.agent) this.lookModels(change.agent, cx);
+    cx.notify();
+    if (this.saving) return;
+    this.saving = true;
+    cx.spawn(async (cx) => {
+      const file = `${home()}/.herdr/settings.jsonc`;
+      try {
+        while (this.saveWanted) {
+          this.saveWanted = false;
+          const want = { ...this.pick };
+          for (let i = 0; ; i++) {
+            const old = await readTextFile(file).catch(() => null);
+            const out = withPrSetting(old, want, PICK_KEY);
+            if (out == null) {
+              this.error = parsePrSetting(old, PICK_KEY).error
+                ? "~/.herdr/settings.jsonc isn't valid JSONC, so the pick holds for now only. Fix the file to keep it."
+                : "~/.herdr/settings.jsonc has a \"decision\" this can't change safely, so the pick holds for now only. Change it in the file.";
+              break;
+            }
+            if (out === old) break;
+            try { await writeTextFile(file, out, old); break; }
+            catch (e) { if (i >= 2) { this.error = `Couldn't save the pick: ${message(e)}`; break; } }
+          }
+        }
+      } finally {
+        this.saving = false;
+        cx.notify();
+      }
+    });
+  }
+
+  typedPick() {
+    const typed = this.modelIn.value().trim(), cli = this.shown().agent;
+    if (!typed || !cli) return null;
+    const models = this.modelsFor(cli, this.pick.model), low = typed.toLowerCase();
+    return models.find((m) => m === typed) ?? models.find((m) => m.toLowerCase().includes(low)) ?? typed;
+  }
+
+  typedModel(cx) {
+    const pick = this.typedPick();
+    if (!pick) return;
+    if (!okModel(pick)) { this.error = `“${pick.slice(0, 40)}” isn't a model name: letters, digits and . _ : / @ + - only.`; cx.notify(); return; }
+    this.choose({ model: pick }, cx);
+    this.modelIn.set_value("");
+  }
+
+  // The button showing the pick ("Claude · opus · high ▾"); a press opens the chips over it.
+  trigger(t, idp) {
+    return h_flex().id(`${idp}-trigger`).h(28).px(10).gap(6).flex_none().items_center().rounded(7).border_1()
+      .border_color(this.open ? t.accent : t.input).bg(t.raised).text_size(12).text_color(t.foreground)
+      .cursor_pointer().hover((s) => s.bg(t.hover))
+      .when(!this.open, (el) => el.tooltip("Which agent writes it, with which model and effort"))
+      .on_mouse_down("left", () => { const d = Date.now() - this.shut; this.skip = this.shut > 0 && d >= 0 && d < 300; })
+      .on_click((_e, cx) => { if (this.skip) { this.skip = false; return; } this.toggle(cx); })
+      .child(div().child(this.summary()))
+      .child(svg("mods/workspace-chrome/chevron-down.svg").size(12).text_color(t.muted));
+  }
+
+  // The trigger with its chips in a Popup opening upward (the Agent row is the dialog's last).
+  popup(t, idp) {
+    return Popup.new(`${idp}-popup`, this.trigger(t, idp)).anchor("bottom_left")
+      .when(this.open, (el) => el.content(this.panel(t, idp, true)));
+  }
+
+  // Agent, Model and Effort, then what Default means. floating: drawn in a Popup (closes on a press
+  // outside it); else it fills a popup overlay of its own.
+  panel(t, idp, floating = false) {
+    const section = (text) => div().flex_none().pt(10).pb(5).text_size(11.5).text_color(t.dim).child(text);
+    const e = this.shown();
+    const agents = PICK_ORDER.filter((k) => !this.agents || this.agents.includes(k) || k === e.agent);
+    const models = e.agent ? this.modelsFor(e.agent, this.pick.model) : [];
+    const typed = this.modelIn.value();
+    const { shown, more } = K.shownModels(models, typed, this.pick.model, MODEL_CHIPS);
+    const levels = e.agent ? K.KNOBS[e.agent]?.effort?.levels ?? [] : [];
+    const el = v_flex().id(`${idp}-panel`).p(12).pt(4).text_size(12.5).text_color(t.foreground)
+      .when(floating, (el) => el.w(360).mb(4).rounded(8).shadow_md().border_1().border_color(t.border).bg(t.popover)
+        .on_mouse_down_out((_e, cx) => { this.close(cx); this.shut = Date.now(); }))
+      .when(!floating, (el) => el.size_full().bg(t.popover))
+      .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+      .child(section("Agent"))
+      .child(h_flex().flex_none().gap(6).flex_wrap()
+        .children(agents.map((k) => chip(t, `${idp}-agent-${k}`, PICK_NAMES[k], e.agent === k, (cx) => this.choose({ agent: k }, cx)))))
+      .when(Boolean(e.agent), (el) => el
+        .child(section("Model"))
+        .child(h_flex().flex_none().gap(6).flex_wrap().items_center()
+          .child(chip(t, `${idp}-model-default`, defaultModelLabel(this.pick, this.own), !this.pick.model, (cx) => this.choose({ model: null }, cx)))
+          .children(shown.map((m) => chip(t, `${idp}-model-${m}`, m, this.pick.model === m, (cx) => { this.modelIn.set_value(""); this.choose({ model: m }, cx); })))
+          .child(div().w(models.length > MODEL_CHIPS ? 200 : 130).child(Input.new(this.modelIn).h(26).px(8).rounded(13).border_1()
+            .border_color(this.modelFocused ? t.accent : t.input).bg(t.background).text_size(11.5).text_color(t.foreground))))
+        .when(more > 0 || Boolean(typed.trim()), (el) => el.child(div().pt(5).text_size(11).text_color(t.dim).truncate()
+          .child(typed.trim() ? `Enter picks “${this.typedPick() ?? typed.trim()}”${more ? `; ${more} more match` : ""}` : `${more} more from ${PICK_NAMES[e.agent]}: type part of a name`)))
+        .when(levels.length > 0, (el) => el
+          .child(section("Effort"))
+          .child(h_flex().flex_none().gap(6).flex_wrap()
+            .child(chip(t, `${idp}-effort-default`, defaultEffortLabel(this.pick, this.own), !this.pick.effort, (cx) => this.choose({ effort: null }, cx)))
+            .children(levels.map((l) => chip(t, `${idp}-effort-${l}`, l, this.pick.effort === l, (cx) => this.choose({ effort: l }, cx)))))))
+      .when(Boolean(this.error), (el) => el.child(div().pt(8).text_size(11.5).text_color(t.blocked).child(this.error)))
+      .child(div().h(1).flex_none().mt(12).mb(8).bg(t.border))
+      .child(div().text_size(11.5).text_color(t.dim).child(pickNote(this.own)));
+    return el;
+  }
+}
+
+// What the starting steps' trigger shows, for a view that draws its own.
+export async function pickerSummary(workspace) {
+  const [{ pick }, preset] = await Promise.all([readPick(), decisionPreset(workspace).catch(() => null)]);
+  let argv = preset?.command ? K.words(preset.command) : [];
+  while (argv[0] === "env" || /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0] ?? "")) argv = argv.slice(1);
+  if (/herdr-ws-agent$/.test(argv[0] ?? "")) argv = argv.slice(1);
+  return pickSummary(pick, argv.length ? presetOwn(argv, K) : null);
+}
+
+// --- Record a decision, and Replace ---
+
+class RecordDialog {
+  constructor(p, cx) {
+    this.p = p;
+    this.replace = p.dialog === "replace" ? p.decision ?? null : null;
+    this.handle = cx.focus_handle();
+    this.textIn = TextareaState.new({ rows: 3, placeholder: this.replace ? "What should replace it, and why." : "What was decided, and why. A sentence or two is enough." });
+    this.branchIn = InputState.new({ value: "decision/new" });
+    if (typeof p.text === "string" && p.text.trim()) { this.textIn.set_value(p.text); this.started = p.text; }
+    this.branchTyped = false; // the person changed the name: the text no longer names it
+    this.setting = false;
+    this.status = p.status ?? null;
+    this.where = null; // a repo's name, or "out"
+    this.repos = {}; // name -> { start, taken } once read, or { error }
+    this.busy = null; // "tree" | "start" while it starts
+    this.error = null;
+    this.escAsked = false;
+    this.details = true;
+    this.boxFocused = null;
+    this.picker = new AgentPicker(p.workspace, cx, { onClose: () => this.textIn.focus() });
+    for (const b of [this.textIn, this.branchIn]) {
+      b.on("focus", () => { this.boxFocused = b; });
+      b.on("blur", () => { if (this.boxFocused === b) this.boxFocused = null; });
+    }
+    this.textIn.on("change", (_e, cx) => { this.unask(); this.error = null; this.autoBranch(); cx.notify(); });
+    this.branchIn.on("change", (_e, cx) => { if (!this.setting) { this.branchTyped = true; this.unask(); this.error = null; } cx.notify(); });
+    this.textIn.on("submit", (e, cx) => { if (!e?.secondary) return; dropEnterBreak(this.textIn); this.start(cx); });
+    this.branchIn.on("submit", (_e, cx) => this.start(cx));
+    this.handle.focus();
+    this.textIn.focus();
+    cx.timer.after(400, () => { if (!this.boxFocused) this.textIn.focus(); });
+    if (checking()) return;
+    cx.timer.after(1, (cx) => cx.spawn(async (cx) => {
+      try { this.status ??= await specStatus(p.workspace); }
+      catch (e) { this.error = `Couldn't read the workspace: ${message(e)}`; cx.notify(); return; }
+      const last = shared("workspaces.specs.record")?.[p.workspace] ?? null;
+      this.where = this.replace ? (this.replace.repo ?? "out") : whereStart({ repos: this.status.repos, keep: this.status.keep, last });
+      cx.notify();
+      if (this.where !== "out") await this.readRepo(this.where, cx);
+    }));
+  }
+
+  wsName() { return this.status?.name || this.p.workspace; }
+
+  unask() { this.escAsked = false; }
+
+  // The repo's default branch and taken names, once per repo; the branch's name again.
+  async readRepo(name, cx) {
+    if (this.repos[name]) { this.autoBranch(); cx.notify(); return; }
+    const repo = (this.status?.repos ?? []).find((r) => r.name === name);
+    if (!repo?.path) { this.repos[name] = { error: `${name} can't be read.` }; cx.notify(); return; }
+    try {
+      const info = await repoInfo(repo.path);
+      this.repos[name] = { start: info.start, taken: info.taken };
+      if (!info.start) this.repos[name].error = `${name} has no branch to start from: make a first commit there.`;
+    } catch (e) { this.repos[name] = { error: message(e) }; }
+    this.autoBranch();
+    cx.notify();
+  }
+
+  // The name from the text, free here and on origin, until the person types their own.
+  autoBranch() {
+    if (this.branchTyped) return;
+    const taken = this.repos[this.where]?.taken ?? new Set();
+    const next = freeBranch(decisionBranch(this.textIn.value()), taken);
+    if (next === this.branchIn.value()) return;
+    this.setting = true;
+    this.branchIn.set_value(next);
+    this.setting = false;
+  }
+
+  pickWhere(name, cx) {
+    if (this.busy || this.replace || this.where === name) return;
+    this.where = name;
+    this.error = null; this.unask();
+    cx.notify();
+    if (name !== "out") cx.spawn(async (cx) => this.readRepo(name, cx));
+  }
+
+  // Something typed that closing would drop (a text it was opened with doesn't count).
+  changed() { return (Boolean(this.textIn.value().trim()) && this.textIn.value() !== (this.started ?? "")) || this.branchTyped; }
+
+  guardedClose(cx, via) {
+    if (this.busy) return;
+    if (this.changed() && !this.escAsked) { this.escAsked = via; cx.notify(); return; }
+    closeOverlay(this.p.overlay);
+  }
+
+  start(cx) {
+    if (this.busy || !this.status || !this.where) return;
+    if (this.picker.open) { this.picker.close(cx); return; }
+    const text = this.textIn.value().trim();
+    this.unask();
+    if (!text) { this.error = this.replace ? "Say what should replace it first." : "Say what was decided first."; cx.notify(); return; }
+    const out = this.where === "out";
+    const typed = this.branchIn.value().trim();
+    if (!out) {
+      const problem = branchProblem(typed) ?? this.repos[this.where]?.error ?? null;
+      if (problem) { this.error = problem; cx.notify(); return; }
+    }
+    this.busy = out ? "start" : "tree";
+    this.error = null;
+    cx.notify();
+    const ws = this.p.workspace, where = this.where;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await startRecord({ workspace: ws, text, where, branch: typed, pick: this.picker.pick, status: this.status,
+          replaces: this.replace ? { id: this.replace.id, title: this.replace.title } : null });
+        if (!out && !this.replace) setShared("workspaces.specs.record", { ...(shared("workspaces.specs.record") ?? {}), [ws]: where });
+        if (r.branch && r.branch !== typed) { this.setting = true; this.branchIn.set_value(r.branch); this.setting = false; }
+        this.busy = null;
+        closeOverlay(this.p.overlay);
+      } catch (e) {
+        this.error = message(e);
+      } finally {
+        this.busy = null;
+        cx.notify();
+      }
+    });
+  }
+
+  render(cx) {
+    const t = theme(), mac = window()?.platform === "macos";
+    const rep = this.replace, out = this.where === "out", wsName = this.wsName();
+    const st = this.status;
+    const label = (text) => div().w(140).flex_none().text_size(12.5).text_color(t.muted).child(text);
+    const row = (id, name, value) => h_flex().id(id).flex_none().min_h(40).py(4).items_center().child(label(name)).child(div().flex_1().min_w(0).child(value));
+    const main = rep ? "Propose replacement" : "Record decision";
+    const labels = [main, "Making the branch…", "Starting…"];
+    const busyLabel = this.busy === "tree" ? "Making the branch…" : this.busy === "start" ? "Starting…" : main;
+    const repoState = this.repos[this.where] ?? null;
+    const typed = this.branchIn.value().trim();
+    const takenTyped = !out && this.branchTyped && Boolean(repoState?.taken?.has(typed));
+    const used = takenTyped ? freeBranch(typed, repoState.taken) : typed;
+
+    // Where: the repos and Out of the repos; fixed to the retired decision's home for Replace.
+    const whereValue = rep
+      ? h_flex().gap(8).items_center().child(chip(t, "rec-where-fixed", out ? OUT_LABEL : this.where ?? "…", true, () => {}))
+        .child(div().text_size(11.5).text_color(t.dim).child(out ? "where the decision it replaces is kept" : "the repo of the decision it replaces"))
+      : v_flex().gap(6)
+        .child(h_flex().gap(6).flex_wrap().items_center()
+          .children(whereChips(st?.repos).map((n) => chip(t, `rec-where-${n}`, n === "out" ? OUT_LABEL : n, this.where === n, (cx) => this.pickWhere(n, cx),
+            n === "out" ? `${wsName}'s own folder, outside git` : null))))
+        .when(st?.keep === "out", (el) => el.child(div().text_size(11.5).text_color(t.dim).child(keepsOutLine(wsName))));
+    // Branch: a box with its name and where it goes; out of the repos, why there is none.
+    const branchValue = out
+      ? div().text_size(12.5).text_color(t.foreground).child(noBranchLine(wsName))
+      : v_flex().gap(6)
+        .child(div().w(300).child(box(t, Input.new(this.branchIn).h(30).px(10).text_size(12).font_family(MONO))))
+        .child(div().text_size(11.5).text_color(t.dim)
+          .child(repoState?.error ? repoState.error : branchNote({ base: repoState?.start?.name ?? "", taken: takenTyped, typed, used })));
+    const agentValue = h_flex().gap(8).items_center().child(this.picker.popup(t, "rec-pick"))
+      .when(!this.picker.open, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("runs the decision preset")));
+
+    const onClose = (_e, cx) => { cx.stop_propagation(); if (this.picker.open) { this.picker.close(cx); return; } this.guardedClose(cx, "esc"); };
+    return v_flex().id("rec-dialog").track_focus(this.handle).size_full().min_h(0).p(18).bg(t.popover).text_size(13).text_color(t.foreground)
+      .on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose)
+      .on_mouse_down("left", (_e, cx) => {
+        if (this.escAsked) { this.unask(); cx.notify(); }
+        cx.timer.after(30, () => { if (!this.boxFocused && !this.picker.modelFocused && !this.handle.is_focused()) this.handle.focus(); });
+      })
+      .on_key_down((e, cx) => {
+        if (this.escAsked) { this.unask(); cx.notify(); }
+        if (e.key === "enter" && !e.is_held && (e.modifiers?.platform || e.modifiers?.control)) { this.start(cx); cx.stop_propagation(); }
+      })
+      .child(h_flex().gap(10).items_center()
+        .child(div().flex_1().text_size(15).font_semibold().child(rep ? "Replace a decision" : "Record a decision"))
+        .child(closeX(t, "rec-close", (cx) => this.guardedClose(cx, "x"))))
+      .when(Boolean(rep), (el) => el.child(v_flex().id("rec-retires").mt(12).flex_none().px(12).py(9).rounded(8).border_1().border_color(t.accent).bg(t.selected)
+        .child(h_flex().gap(6).text_size(12.5).font_semibold().child(div().flex_none().child("Retires")).child(div().flex_none().font_family(MONO).child(rep.id)).child(div().min_w(0).truncate().child(rep.title ?? "")))
+        .child(div().pt(3).text_size(12).text_color(t.muted)
+          .child(`${shortDate(rep.accepted_at) ? `In force since ${shortDate(rep.accepted_at)}. ` : ""}It stays in force until you accept the replacement.`))))
+      .child(div().mt(12).h(76).flex_none().child(box(t, Textarea.new(this.textIn).size_full().p(8).text_size(12.5))))
+      .child(div().pt(10).flex_none().text_size(12).text_color(t.muted).child(recordNote({ where: this.where ?? (st?.keep === "out" ? "out" : ""), wsName, replaces: rep?.id ?? null })))
+      .child(h_flex().id("rec-details").mt(12).flex_none().h(26).gap(6).items_center().cursor_pointer()
+        .on_click((_e, cx) => { this.details = !this.details; this.picker.close(cx); cx.notify(); })
+        .child(svg(`mods/workspace-chrome/chevron-${this.details ? "down" : "right"}.svg`).size(13).text_color(t.muted))
+        .child(div().text_size(12.5).font_medium().child("Details"))
+        .when(!this.details, (el) => el.child(div().text_size(11.5).text_color(t.dim).truncate()
+          .child([out ? OUT_LABEL : this.where, out ? "no branch" : typed, this.picker.summary()].filter(Boolean).join(" · ")))))
+      .when(this.details, (el) => el
+        .child(row("rec-where", "Where", st ? whereValue : div().text_size(12).text_color(t.dim).child("Reading the workspace…")))
+        .child(row("rec-branch", "Branch", branchValue))
+        .child(row("rec-agent", "Agent", agentValue)))
+      .child(div().flex_1())
+      .when(Boolean(this.error || this.escAsked), (el) => el.child(div().pt(8).text_size(11.5).text_color(this.escAsked ? t.working : t.blocked).child(this.escAsked ? ASK_AGAIN[this.escAsked] : this.error)))
+      .child(h_flex().pt(14).gap(8).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`${mac ? "⌘" : "Ctrl+"}↵ starts it`))
+        .child(button(t, "rec-cancel", "Cancel", false, !this.busy, (cx) => this.guardedClose(cx, "x")))
+        .child(button(t, "rec-start", busyLabel, true, !this.busy && Boolean(st && this.where), (cx) => this.start(cx), labels)));
+  }
+}
+
+// --- Ask for changes ---
+
+class AskDialog {
+  constructor(p, cx) {
+    this.p = p;
+    this.d = p.decision ?? {};
+    this.to = agentName(this.d.proposed_by) || "the agent";
+    this.handle = cx.focus_handle();
+    this.textIn = TextareaState.new({ rows: 3, placeholder: `What should ${this.to} change? One sentence is enough.` });
+    this.busy = false;
+    this.error = null;
+    this.escAsked = false;
+    this.textIn.on("change", (_e, cx) => { this.escAsked = false; this.error = null; cx.notify(); });
+    this.textIn.on("submit", (e, cx) => { if (!e?.secondary) return; dropEnterBreak(this.textIn); this.send(cx); });
+    this.handle.focus();
+    this.textIn.focus();
+    cx.timer.after(400, () => this.textIn.focus());
+  }
+
+  guardedClose(cx, via) {
+    if (this.busy) return;
+    if (this.textIn.value().trim() && !this.escAsked) { this.escAsked = via; cx.notify(); return; }
+    closeOverlay(this.p.overlay);
+  }
+
+  send(cx) {
+    if (this.busy) return;
+    const said = this.textIn.value().trim();
+    this.escAsked = false;
+    if (!said) { this.error = `Say what ${this.to} should change first.`; cx.notify(); return; }
+    this.busy = true; this.error = null;
+    cx.notify();
+    const ws = this.p.workspace;
+    cx.spawn(async (cx) => {
+      try {
+        await spec(["ask", this.d.id, "--said", said, ...(this.d.file ? ["--at", this.d.file] : []), "--workspace", ws]);
+        setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
+        this.busy = false;
+        closeOverlay(this.p.overlay);
+      } catch (e) {
+        this.error = message(e);
+      } finally {
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  render(cx) {
+    const t = theme(), mac = window()?.platform === "macos";
+    const main = `Send to ${this.to}`;
+    const onClose = (_e, cx) => { cx.stop_propagation(); this.guardedClose(cx, "esc"); };
+    return v_flex().id("ask-dialog").track_focus(this.handle).size_full().min_h(0).p(18).bg(t.popover).text_size(13).text_color(t.foreground)
+      .on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose)
+      .on_mouse_down("left", (_e, cx) => { if (this.escAsked) { this.escAsked = false; cx.notify(); } })
+      .on_key_down((e, cx) => {
+        if (this.escAsked) { this.escAsked = false; cx.notify(); }
+        if (e.key === "enter" && !e.is_held && (e.modifiers?.platform || e.modifiers?.control)) { this.send(cx); cx.stop_propagation(); }
+      })
+      .child(h_flex().gap(10).items_center()
+        .child(div().flex_1().text_size(15).font_semibold().child(`Ask ${this.to} for changes`))
+        .child(closeX(t, "ask-close", (cx) => this.guardedClose(cx, "x"))))
+      .child(h_flex().pt(8).gap(6).flex_none().text_size(12.5)
+        .child(div().flex_none().font_family(MONO).child(this.d.id ?? ""))
+        .child(div().min_w(0).truncate().child(`${this.d.title ?? ""} stays Proposed.`)))
+      .child(div().mt(10).h(76).flex_none().child(box(t, Textarea.new(this.textIn).size_full().p(8).text_size(12.5))))
+      .child(div().pt(10).flex_none().text_size(12).text_color(t.muted).child(askDelivery({ to: this.to, card: this.d.card ?? null })))
+      .child(div().flex_1())
+      .when(Boolean(this.error || this.escAsked), (el) => el.child(div().pt(8).text_size(11.5).text_color(this.escAsked ? t.working : t.blocked).child(this.escAsked ? ASK_AGAIN[this.escAsked] : this.error)))
+      .child(h_flex().pt(14).gap(8).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`${mac ? "⌘" : "Ctrl+"}↵ sends`))
+        .child(button(t, "ask-cancel", "Cancel", false, !this.busy, (cx) => this.guardedClose(cx, "x")))
+        .child(button(t, "ask-send", this.busy ? "Sending…" : main, true, !this.busy, (cx) => this.send(cx), [main, "Sending…"])));
+  }
+}
+
+// --- The picker alone (a popup beside the starting steps' buttons) ---
+
+class PickerPopup {
+  constructor(p, cx) {
+    this.p = p;
+    this.handle = cx.focus_handle();
+    this.picker = new AgentPicker(p.workspace, cx, { onClose: () => this.handle.focus() });
+    this.picker.open = true;
+    this.handle.focus();
+  }
+  render(_cx) {
+    const t = theme();
+    const onClose = (_e, cx) => { cx.stop_propagation(); closeOverlay(this.p.overlay); };
+    return v_flex().id("pick-popup").track_focus(this.handle).size_full().min_h(0).bg(t.popover)
+      .on_action("overlay.close", onClose)
+      .child(this.picker.panel(t, "pp", false));
+  }
+}
+
+const KINDS = { record: RecordDialog, replace: RecordDialog, ask: AskDialog, picker: PickerPopup };
+
+// From the view's init: makes the dialog its props ask for.
+export function initDialog(view, p, cx) {
+  const Kind = KINDS[p?.dialog];
+  view.dlg = Kind ? new Kind(p, cx) : null;
+}
+
+// From the view's render.
+export function renderDialog(view, p, cx) {
+  if (!view.dlg) {
+    const t = theme();
+    return v_flex().size_full().p(18).bg(t.popover).text_size(12.5).text_color(t.dim)
+      .child(KINDS[p?.dialog] ? "Opening…" : `There's no ${String(p?.dialog ?? "")} dialog.`);
+  }
+  return view.dlg.render(cx);
+}

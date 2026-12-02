@@ -33,13 +33,15 @@ export const EXPERIMENTS = [
 // unless the file says false (a missing key, a missing file and a file that isn't JSONC are on).
 // Off hides the add-on everywhere and stops its background work; nothing is deleted.
 // board: the Board tab and button, pull request follow-through, GitHub board item status.
-// notes, worktrees, history: their screens and every way in. automations: none of them run.
+// notes, worktrees, history: their screens and every way in. specs: the Specs view and every way in,
+// herdr-ws-spec answers that it's off, new agents get no decisions block, and nothing is scanned,
+// told or rung on the bell (each workspace's "decisions" block stays). automations: none of them run.
 // usage: the status bar's plan usage and its timed asks. numbers: model, context and
 // compactions on Agents rows and in History. notifications: the tab bar's bell, its list and its log.
 // vault: the sidebar's Vault row, automations that name secrets (secret_env) don't run, and new agents
 // aren't told which secrets there are; no secret is deleted and herdr-ws-secret still works from a terminal. browser: herdr-ws-agent stops telling
 // new agents about herdr-ws-browser; Lightpanda and saved profiles stay, and the command still works.
-export const FEATURE_KEYS = ["board", "notes", "worktrees", "history", "automations", "usage", "numbers", "notifications", "vault", "browser"];
+export const FEATURE_KEYS = ["board", "notes", "worktrees", "history", "specs", "automations", "usage", "numbers", "notifications", "vault", "browser"];
 
 // What Settings > Features shows for each add-on, in FEATURE_KEYS' order: its group, title, what
 // it adds, and the line shown only while it's off (Automations' off line and its count while
@@ -57,6 +59,9 @@ export const FEATURES = [
   { key: "history", group: "Screens", title: "History",
     what: "Every agent's past conversations and automation runs, with Resume.",
     off: "Off: History is gone from the Views menu. Agents keep their own history." },
+  { key: "specs", group: "Screens", title: "Specs",
+    what: "A workspace's architectural decisions in a Specs view: agents are shown the ones that cover their work, and reviews check changes against them. Turned on per workspace from the view.",
+    off: "Off in every workspace: Specs is gone from the Views menu, agents aren't given decisions and nothing is scanned or reviewed. Decision files and each workspace's decisions block stay as they are." },
   { key: "automations", group: "Screens", title: "Automations",
     what: "Agents that run on a schedule or when something happens, such as a card moving or a pull request opening.",
     off: null },

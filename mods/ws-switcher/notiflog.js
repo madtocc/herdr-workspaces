@@ -16,6 +16,14 @@
 // sound. How far it has read is kept in the log (`usage`), so a restart doesn't replay; the first read
 // takes nothing, and none older than a day. Vault or Notifications off: nothing is logged (reading goes on,
 // so turning one on again doesn't bring back what came meanwhile).
+// Specs' reviews: every few seconds each Specs-on workspace's decisions/reviews.jsonl (herdr-ws-spec review
+// appends a line per answer; tellfacts.js has the rules). A Goes against that is still the latest answer for
+// its decision and pull request is an Update in the blocked colour (its click shows Specs on that decision:
+// workspaces.specs.open, then ws-switcher.show/specs/<workspace>) and part of shared workspaces.specs.alert
+// (the Specs pill's and the Decisions tab's red dot); a later Follows for the same decision and pull request
+// takes both away. Specs off in Settings > Features or for the workspace: no dot, and its entries are hidden
+// (kept as they were, read or dismissed, for when it's on again). A reviews.jsonl that can't be read keeps
+// what it last said. Notifications off: the dot only.
 // Notifications off in Settings > Features: nothing is logged or written, and the count is 0.
 // The first time (no file yet), what's in the list then counts as read: the bell starts caught up.
 
@@ -26,12 +34,14 @@ import {
   newUsage, usageEvent, appendUsage, markRestored, RESTORES_KEY,
 } from "./notif.js";
 import { parseUsage, usageNote } from "./vaultfacts.js";
+import { REVIEWS_MS, ALERT_KEY, OPEN_KEY, parseLines, againstOf, alertOf, sameAlert, syncSpecsEvents } from "./tellfacts.js";
 
 // A toast waits this long for the switcher (a hidden sidebar unloads it) before it's dropped.
 export const PUSH_TTL = 10 * 60e3;
 
 const on = () => shared("workspaces.settings")?.features?.notifications !== false;
 const vaultOn = () => shared("workspaces.settings")?.features?.vault !== false;
+const specsOn = () => shared("workspaces.settings")?.features?.specs !== false;
 // Settings > Vault's notify: off, protected (the default) or always.
 const usageLevel = () => shared("workspaces.settings")?.vault?.notify ?? "protected";
 export const USAGE_EVERY = 3000; // how often usage.jsonl is looked at
@@ -60,6 +70,41 @@ export class NotifLog {
     this.usageAt = 0;       // when usage.jsonl was last looked at, and its text then
     this.usageText = undefined;
     this.usageBusy = false;
+    this.reviewsAt = 0;     // when the workspaces' reviews.jsonl were last looked at, and their text then
+    this.reviewsText = undefined;
+    this.reviewsBusy = false;
+    this.reviewsLast = {};  // workspace -> its reviews.jsonl as last read (a failed read keeps it)
+  }
+
+  // Each Specs-on workspace's reviews: the bell's Goes against entries and the red dot (every REVIEWS_MS).
+  reviews(now = Date.now()) {
+    if (!this.loaded || this.reviewsBusy || checking() || now - this.reviewsAt < REVIEWS_MS) return;
+    this.reviewsAt = now;
+    this.reviewsBusy = true;
+    (async () => {
+      try {
+        const defs = specsOn() ? (shared("workspaces.defs") ?? []).filter((d) => d && !d.error && d.specs === true) : [];
+        const texts = {};
+        for (const d of defs) {
+          const text = await readTextFile(`${d.dir}/decisions/reviews.jsonl`).catch(() => null);
+          if (text != null) this.reviewsLast[d.id] = text;
+          texts[d.id] = this.reviewsLast[d.id] ?? "";
+        }
+        const key = JSON.stringify(texts);
+        const t = Date.now();
+        const byWs = {};
+        for (const [ws, text] of Object.entries(texts)) byWs[ws] = againstOf(parseLines(text));
+        if (key !== this.reviewsText || !shared(ALERT_KEY)) {
+          this.reviewsText = key;
+          const alert = alertOf(byWs, t);
+          if (!sameAlert(alert, shared(ALERT_KEY))) setShared(ALERT_KEY, alert);
+        }
+        // Run every look, not only on a change: an entry the 7 days took out of the log stays out.
+        const s = on() ? syncSpecsEvents(this.store, byWs, t) : this.store;
+        if (s !== this.store) { this.store = s; this.save(); this.publish(); }
+      } catch (e) { console.log(`ws-switcher: couldn't read Specs' reviews: ${e?.message ?? e}`); }
+      finally { this.reviewsBusy = false; }
+    })();
   }
 
   usageFile() { return `${home()}/.herdr/vault/usage.jsonl`; }
@@ -132,6 +177,9 @@ export class NotifLog {
       const ids = Array.isArray(a.items) ? a.items.filter((x) => typeof x === "string") : [];
       if (a.action === "open") {
         if (a.group === "updates" && typeof a.item === "string") s = markRead(s, a.item, now);
+        // A Goes against: Specs opens on that decision (the view takes the key).
+        const sp = a.target?.specs;
+        if (sp && typeof sp.workspace === "string" && typeof sp.id === "string") setShared(OPEN_KEY, { workspace: sp.workspace, id: sp.id, at: now });
         try { this.open(a.target ?? null, cx); } catch (e) { console.log(`ws-switcher: couldn't open a notification: ${e?.message ?? e}`); }
       } else if (a.action === "markRead" && typeof a.item === "string") s = markRead(s, a.item, now);
       else if (a.action === "markAllRead") s = markAllRead(s, ids, now);
@@ -152,6 +200,7 @@ export class NotifLog {
     if (!this.loaded) return;
     const now = Date.now();
     this.usage(now);
+    this.reviews(now);
     const off = !on();
     // What a read or dismissed row was about is over (an agent working again, a run's question
     // answered, a pull request fixed, a waiting agent's tab changed since): its next time is news.

@@ -82,6 +82,12 @@
 # left out). A preset's agent has a job of its own, so it's only told where the
 # file is. No BRIEF.md, or an empty one, adds nothing.
 #
+# Inside a workspace where Specs is on (a "decisions" block in its workspace.jsonc, and Settings >
+# Features' specs not off), Claude, Codex, Antigravity and Pi also get its architectural decisions:
+# each one in force, deferred or proposed, by id and title, as the checkout they start in has them
+# (at most 40), and the line telling them to run herdr-ws-spec check before planning. It comes from
+# herdr-ws-spec agent-block, beside this script, which prints nothing when there's nothing to give.
+#
 # Inside a workspace, Claude, Codex, Antigravity and Pi are also told which secrets they can
 # use by name (Available secrets): the workspace's and every workspace's that haven't expired,
 # each with its scope, note, hosts, commands and expiry, from the vault's meta.json (never a
@@ -586,6 +592,8 @@ tomlkey() {
 
 # How to use herdr-ws-browser, for agents that get the guide: browser/guide.md beside bin/.
 browserguide=$(dirname "$self")/../browser/guide.md
+# herdr-ws-spec, beside this script: the workspace's decisions block (Specs: Decisions).
+specbin=$(dirname "$self")/herdr-ws-spec
 # Whether agents are told about it: Lightpanda is there as herdr-ws-browser finds it
 # (HERDR_BROWSER_BIN when set, else engine install's copy, else on PATH), with Node to run
 # herdr-ws-browser, and Browser isn't off in ~/.herdr/settings.jsonc. The file is only
@@ -673,6 +681,15 @@ $more"
   done <<EOF
 $presets
 EOF
+  # The workspace's architectural decisions, when Specs is on for it and it has some: ids and
+  # titles as this folder's checkout has them, and the line telling the agent to check before
+  # planning. herdr-ws-spec prints nothing when Specs is off and never fails; nor does a start here.
+  if [ -n "$ws" ] && [ -x "$specbin" ] && command -v node >/dev/null 2>&1; then
+    more=$("$specbin" agent-block --workspace "$ws" </dev/null 2>/dev/null) || more=
+    [ -n "$more" ] && text=${text:+$text
+
+}$more
+  fi
   # Where the workspace's work stands: its BRIEF.md, whole for an agent with no
   # preset, a pointer for a preset's agent (and for a brief too long to hand over).
   brief=$wsdir/BRIEF.md

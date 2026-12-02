@@ -169,9 +169,18 @@ function here() {
 const isShown = (scr, key, ws, space) => Boolean(scr) && scr.screen === key
   && (isView(key) && VIEWS[key].space ? scr.space === space?.id : (scr.ws ?? null) === (ws ?? null));
 
-// The view's pills here: the workspace's (All spaces: History's), then this space's.
+// Whether Specs is on for a workspace: its workspace.jsonc has a "decisions" block (defs.js `specs`).
+const specsHere = (ws) => (shared("workspaces.defs") ?? []).find((d) => d.id === ws)?.specs === true;
+// The red dot on the Specs pill: a review's Goes against that is still the latest for its pull request
+// (shared "workspaces.specs.alert", set by the switcher's tick).
+const specsAlert = (ws) => Number(shared("workspaces.specs.alert")?.[ws]?.against) > 0;
+
+// The view's pills here: the workspace's (All spaces: History's), then this space's. Specs where it's
+// off for the workspace has a pill only while it's the one shown (the screen that turns it on).
 function pillsHere(root, ws, space) {
-  const usable = (k) => featureOn(k) && Boolean(find(root, `screen-${k}`));
+  const scr = shared("workspaces.screen") ?? null;
+  const usable = (k) => featureOn(k) && Boolean(find(root, `screen-${k}`))
+    && (k !== "specs" || specsHere(ws) || isShown(scr, k, ws, space));
   return pillKeys((shared("workspaces.screens") ?? {})[ws ?? ALL], space ? (shared("workspaces.screens.space") ?? {})[space.id] : [], usable);
 }
 
@@ -211,6 +220,9 @@ const ALIVE = "workspaces.switcher.alive";
 let asked = 0;
 const ask = (key, { beside = false, toggle = false, move = false, ...extra } = {}) => {
   const now = Date.now();
+  // Specs off for the shown workspace opens full size, on the screen that turns it on (a pane beside
+  // a terminal would only say it's off), as its Views row does.
+  if (key === "specs" && beside && !specsHere(shared("workspaces.active") ?? null)) { beside = false; move = false; toggle = true; }
   const blocked = askBlocker(key, { on: featureOn, alive: shared(ALIVE), now });
   if (blocked) { tell(blocked); return; }
   setShared("workspaces.view", pushAsk(shared("workspaces.view"), { key, beside, toggle, move, ...extra }, now, `${now}-${++asked}-${Math.random().toString(36).slice(2, 7)}`));
@@ -702,7 +714,7 @@ export default class Tabs extends View {
       // A popup's `at` is in the window's points; the layout's px are those over the zoom.
       at = { x: Math.max(0, (left + barWidth - 10 - (w?.buttons ? 3 * 29 : 0) - MENU_WIDTH) * zoom), y: ((find(root, "tabs")?.size?.px ?? 42) - 4) * zoom };
     }
-    const m = menu({ ws: def ? { id: def.id, name: def.name, scratch: Boolean(def.scratch) } : null, space, covered,
+    const m = menu({ ws: def ? { id: def.id, name: def.name, scratch: Boolean(def.scratch), specs: def.specs === true } : null, space, covered,
       on: (k) => featureOn(k) && (Boolean(find(root, `screen-${k}`)) || VIEWS[k].space), panels: shared("workspace.panels") });
     openOverlay({ mod: "ws-tabs", kind: "popup", width: MENU_WIDTH, height: menuHeight(m), at, props: { viewsMenu: true } });
   }
@@ -748,7 +760,7 @@ export default class Tabs extends View {
     const platform = window()?.platform;
     const tabName = backName(tab, panes());
     const m = menu({
-      ws: def ? { id: def.id, name: def.name, scratch: Boolean(def.scratch) } : null, space, covered,
+      ws: def ? { id: def.id, name: def.name, scratch: Boolean(def.scratch), specs: def.specs === true } : null, space, covered,
       on: (k) => featureOn(k) && (Boolean(find(root, `screen-${k}`)) || VIEWS[k].space),
       panels: shared("workspace.panels"),
       pills: pillsHere(root, ws, space), panes: panesIn(tab, ws),
@@ -763,13 +775,14 @@ export default class Tabs extends View {
     const row = (r) => h_flex().id(`view-${r.key}`).h(32).pl(9).pr(6).gap(9).flex_none().items_center().rounded(7)
       .bg(this.sel === r.key ? t.hover : t.popover).hover((s) => s.bg(t.hover)).text_color(t.foreground)
       .on_hover((on, cx) => { if (on && this.sel !== r.key) { this.sel = r.key; cx.notify(); } })
-      .on_click((e) => go(r.key, Boolean(e.modifiers?.alt)))
+      .on_click((e) => go(r.key, Boolean(e.modifiers?.alt) && !r.off))
       .child(svg(r.icon).size(14).flex_none().text_color(t.muted))
-      .child(div().flex_none().child(r.name))
+      .child(div().flex_none().when(r.off, (el) => el.text_color(t.muted)).child(r.name))
       .when(r.dot, (el) => el.child(div().id(`view-dot-${r.key}`).size(6).flex_none().rounded(3).bg(t.accent).tooltip("Open: it has a pill in the tab bar")))
       .child(div().flex_1())
       .child(div().flex_none().text_size(11).text_color(t.dim).child(r.keys))
-      .when(m.split, (el) => el.child(h_flex().id(`view-split-${r.key}`).w(26).h(24).flex_none().items_center().justify_center().rounded(6)
+      .when(m.split && r.off, (el) => el.child(div().w(26).flex_none()))
+      .when(m.split && !r.off, (el) => el.child(h_flex().id(`view-split-${r.key}`).w(26).h(24).flex_none().items_center().justify_center().rounded(6)
         .bg(r.pane ? t.selected : t.popover).text_color(r.pane ? t.foreground : t.muted)
         .hover((s) => s.bg(t.raised).text_color(t.foreground).border(1).border_color(t.accent))
         .tooltip(r.pane ? `Beside ${tabName} already: show it` : `Open beside ${tabName}`)
@@ -792,7 +805,7 @@ export default class Tabs extends View {
       // Herdr's Esc comes as overlay.close, never as a key here, and closes the menu.
       .on_key_down((e, cx) => {
         if (e.key === "down" || e.key === "up") { this.sel = moveSel(rows, this.sel, e.key === "down" ? 1 : -1); cx.stop_propagation(); cx.notify(); return; }
-        if (e.key === "enter") { cx.stop_propagation(); go(this.sel ?? null, Boolean(e.modifiers?.alt)); }
+        if (e.key === "enter") { cx.stop_propagation(); go(this.sel ?? null, Boolean(e.modifiers?.alt) && !rows.find((r) => r.key === this.sel)?.off); }
       })
       .children(items);
   }
@@ -957,6 +970,7 @@ export default class Tabs extends View {
         })
         .child(svg(v.icon).size(14).flex_none().text_color(on ? t.foreground : t.muted))
         .when(!iconOnly, el => el.child(v.name))
+        .when(key === "specs" && specsAlert(ws), el => el.child(div().id("screen-specs-dot").size(6).flex_none().rounded(3).bg(t.blocked)))
         .when(on, el => el.child(div().id(`screen-close-${key}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => {
           cx.stop_propagation();
           unpin(key, ws, space);

@@ -1,6 +1,7 @@
 // @ts-nocheck
 // The background runner: the workspaces' automations (../automations.js) and
-// board cards' pull requests (../prs.js) and GitHub board items (../ghboard.js), run by Node instead of by Herdr's window,
+// board cards' pull requests (../prs.js), GitHub board items (../ghboard.js) and Specs' answers to a waiting
+// agent (../specstell.js), run by Node instead of by Herdr's window,
 // so they keep going while Herdr is closed. bin/herdr-ws-runner starts it as a
 // terminal herdr-core holds (`hc ls` shows it, `hc read herdr-ws-runner` is its log).
 //
@@ -38,6 +39,7 @@ import { Runner, globalDir } from "../automations.js";
 import { terminalOf } from "../runfacts.js";
 import { PrWatcher } from "../prs.js";
 import { GhWatcher } from "../ghboard.js";
+import { SpecsTell } from "../specstell.js";
 import { dir, loadDefs, templatesDir, loadPresetDir, presetsFor, presetLaunch, withTask, notesOnly } from "../defs.js";
 import { SETTINGS_FILE, parseSettings, automationSetting } from "../settingsfacts.js";
 import { Features, flips, FOLLOWED } from "../featuregate.js";
@@ -174,7 +176,7 @@ async function alone() {
   try { process.kill(a.pid, 0); return false; } catch { return true; }
 }
 
-let prs = null, gh = null;
+let prs = null, gh = null, tell = null;
 async function main() {
   await nfs.mkdir(runnerDir(), { recursive: true });
   await nfs.mkdir(`${dir()}/.inbox`, { recursive: true });
@@ -191,6 +193,7 @@ async function main() {
   });
   prs = new PrWatcher();
   gh = new GhWatcher();
+  tell = new SpecsTell();
   dirty = true;
   // Beside the watches, a look at the automation and workspace files once a minute (poll.js): a watch can
   // miss a save. Every reload goes through it, so it knows what the last one read.
@@ -234,7 +237,7 @@ async function main() {
     if (busy) return;
     busy = true;
     try { await refresh(); } catch {} // herdr-core is away: the schedules still tick
-    try { runner.tick(cx); if (features.on("board")) { prs.tick(cx); gh.tick(cx); } } catch (e) { log("tick failed:", said(e)); }
+    try { runner.tick(cx); if (features.on("board")) { prs.tick(cx); gh.tick(cx); } if (features.on("specs")) tell.tick(cx); } catch (e) { log("tick failed:", said(e)); }
     busy = false;
     if (dirty || noted) beat().catch(() => {});
   }, 500);
