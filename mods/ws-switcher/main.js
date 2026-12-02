@@ -97,6 +97,11 @@
 //                        save a drag, a fold or a workspace's group (applyArrange())
 //
 //   workspaces.prs       task file -> its pull request's one status (prs.js), drawn by ws-board
+//   workspaces.pr.opened { at, root, on, branch, url }: ws-changes' Open a pull request dialog just opened one (or found
+//                        it open); Changes and Worktrees read again, so Push & PR… and Open PR… go
+//   workspaces.pr.rules  { path, saved, owner, at }: ws-changes' PR rules editor (opened over the Open a pull request
+//                        dialog) closed, saved or not; the dialog under it takes the keyboard back (owner: its mark)
+//                        and, when saved, reads its rules again
 //   workspaces.github    task file -> its GitHub board item's status (ghboard.js), drawn by ws-board
 //
 // The tab bar's bell (ws-notifications' list; notiflog.js keeps its log in ~/.herdr/notifications.json):
@@ -105,7 +110,16 @@
 //   workspaces.notifications.badge  { count, tone, needs, unread, height }: the bell's count (ws-tabs) and its
 //                        list's height
 //   workspaces.notifications.act    [{ id, action, item?, items?, target?, group?, at }]: the list asks this block
-//                        to open an item's thing (openNotification()), dismiss, mark all read or clear read
+//                        to open an item's thing (openNotification()), dismiss, mark all read or clear read; and
+//                        from a row opened in place: allow { workspace, name, part: "check" | "script", text } (the
+//                        text the row showed: allowed only when the file on disk still says exactly that, bellAllow())
+//                        or reply { address, text, screen } (typed into a waiting agent with hc send, only while its
+//                        whole screen is still the one the row showed and isn't a menu, bellReply()). Any mod can post
+//                        a reply ask, and it types with --force: no new privilege (mods are trusted and can run hc
+//                        themselves), but the checks in bellReply() are what stand between a press and the agent
+//   workspaces.notifications.answers  { [ask id]: { kind: "allow" | "reply", state: "done" | "failed", why, screen?, at } }:
+//                        how this block's allow or reply went, for the row that asked (notif.js askState); a reply
+//                        refused because the screen changed carries the new lines
 //   workspaces.notifications.push   [{ id, title, body, level, action, at }]: every toast ws-toast showed, for the
 //                        log (notif.js classifyToast keeps the few worth it)
 //   workspaces.notifications.open   { overlay, at } or { overlay: null, closedAt }: the list is open (ws-notifications
@@ -155,10 +169,10 @@
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { spaces, panes, machines, run, theme, shared, setShared, props, openOverlay, closeOverlay, home, appHome, layout, watchFolder, readTextFile, writeTextFile, pickFolder, notify, window, nextCommand, focused, updates, checking } from "herdr";
+import { spaces, panes, machines, run, theme, shared, setShared, props, openOverlay, closeOverlay, home, appHome, layout, watchFolder, readTextFile, writeTextFile, pickFolder, notify, window, nextCommand, focused, updates, checking, hc } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
-import { Runner, runnerDir, globalDir } from "./automations.js";
+import { Runner, runnerDir, globalDir, parseAutomation } from "./automations.js";
 import { PrWatcher } from "./prs.js";
 import { GhWatcher } from "./ghboard.js";
 import { Scratch, isScratch, scratchDef, scratchLabel, scratchWhen, scratchDeleteButton, scratchRoot, keepPending, commandFailTitle } from "./scratch.js";
@@ -171,6 +185,7 @@ import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trus
 import { splitArgv } from "./splitfacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
 import { NotifLog } from "./notiflog.js";
+import { ANSWERS_KEY, allowVerdict, screenLines, sameScreen, putAnswer, hcWhy, isMenuScreen, claimReply, MENU_NOTE, PLAIN_NAME, SCREEN_MAX, REPLY_MAX, TEXT_MAX } from "./notif.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -564,7 +579,7 @@ export default class Workspaces extends View {
     // owner: the background runner runs them, not this copy.
     this.bg = { known: false, owner: false, rev: null, tries: 0, tried: 0, failed: false };
     // The bell's log (notiflog.js): read once, then kept from the timers below.
-    this.notif = new NotifLog((target, cx) => this.openNotification(target, cx));
+    this.notif = new NotifLog((target, cx) => this.openNotification(target, cx), (ask, cx) => this.bellAct(ask, cx));
     if (!checking()) cx.spawn(async (cx) => { await this.notif.load(); this.notif.tick(); cx.notify(); });
     // The person's shell, for a preset started into a split (startPreset()).
     if (!checking() && window()?.platform !== "windows") cx.spawn(async () => {
@@ -699,6 +714,69 @@ export default class Workspaces extends View {
         if (name) run(name, target.args ?? {});
         return;
       }
+    }
+  }
+
+  // An Allow or a Reply from a row of the bell's list opened in place (notiflog.js passes them on). Each is
+  // answered by its ask's id in ANSWERS_KEY; a refusal also says so as a toast while the list is closed.
+  bellAct(ask, cx) {
+    const id = String(ask?.id ?? "");
+    if (!id) return;
+    const answer = (entry) => {
+      setShared(ANSWERS_KEY, putAnswer(shared(ANSWERS_KEY), id, entry, Date.now()));
+      if (entry.state === "failed" && !shared("workspaces.notifications.open")?.overlay) {
+        notify({ title: entry.kind === "allow" ? `Didn't allow ${String(ask.name ?? "it")}'s ${ask.part === "script" ? "script" : "check"}` : "Didn't send your reply", body: entry.why, level: "warning" });
+      }
+    };
+    cx.spawn(async () => {
+      try {
+        if (ask.action === "allow") answer({ kind: "allow", ...(await this.bellAllow(ask)) });
+        else if (ask.action === "reply") answer({ kind: "reply", ...(await this.bellReply(ask)) });
+      } catch (e) { answer({ kind: ask.action, state: "failed", why: String(e?.message ?? e) }); }
+    });
+  }
+
+  // Allow from the bell: the automation's file is read again here, and only when its check (or script) is
+  // still exactly the text the row showed does it go to the runner, the way the Automations screen's Allow
+  // does (shared workspaces.automation.allow, which requests() and the runner take from there).
+  async bellAllow(ask) {
+    const plain = (v) => PLAIN_NAME.test(String(v ?? ""));
+    const global = ask.workspace === "*";
+    if ((!global && !plain(ask.workspace)) || !plain(ask.name) || typeof ask.text !== "string" || ask.text.length > TEXT_MAX) return { state: "failed", why: "That can't be allowed from here." };
+    const def = global ? null : (shared("workspaces.defs") ?? []).find((d) => d.id === ask.workspace && !d.error);
+    if (!global && !def?.dir) return { state: "failed", why: "Its workspace isn't there any more." };
+    const file = global ? `${globalDir()}/${ask.name}.md` : `${def.dir}/automations/${ask.name}.md`;
+    const text = await readTextFile(file).catch(() => null);
+    const disk = text == null ? null : parseAutomation(ask.name, file, text, global ? "global" : "workspace");
+    const v = allowVerdict({ part: ask.part, text: ask.text }, disk);
+    if (!v.ok) return { state: "failed", why: v.why };
+    setShared("workspaces.automation.allow", { workspace: global ? "*" : def.id, name: ask.name, [ask.part]: ask.text, at: Date.now() });
+    return { state: "done", why: null };
+  }
+
+  // Reply from the bell: its whole screen is read again (hc read --lines 0: the screen alone), and only while it
+  // is still the screen the row showed, and isn't a menu, is the text typed in (hc send --force: a waiting agent
+  // is blocked, and hc only types into one when told to, once its screen has been read). A menu takes hc's Enter
+  // as a pick of its lit option ("Yes") whatever was pasted, so it's refused (notif.js isMenuScreen). One reply
+  // in flight per agent: hc send can wait up to a minute for a person's draft, and a second press meanwhile
+  // would type twice. "--" first, so a reply that starts with "-" isn't an option.
+  async bellReply(ask) {
+    const address = String(ask.address ?? "").trim();
+    const text = String(ask.text ?? "").trim();
+    if (!address || address.startsWith("-") || !text || text.length > REPLY_MAX || !Array.isArray(ask.screen) || ask.screen.length > SCREEN_MAX) return { state: "failed", why: "That can't be sent from here." };
+    this.replying ??= new Set();
+    if (!claimReply(this.replying, address)) return { state: "failed", why: "Still sending the last reply." };
+    try {
+      const read = await hc(["read", "--lines", "0", "--", address]);
+      if (read.code !== 0) return { state: "failed", why: `Couldn't read its screen: ${hcWhy(read)}` };
+      const screen = screenLines(read.stdout);
+      if (isMenuScreen(screen)) return { state: "failed", why: MENU_NOTE, screen };
+      if (!sameScreen(screen, ask.screen)) return { state: "failed", why: "Its screen changed since you read it. Read it again, then send.", screen };
+      const sent = await hc(["send", "--force", "--", address, text]);
+      if (sent.code !== 0) return { state: "failed", why: `Couldn't send it: ${hcWhy(sent)}` };
+      return { state: "done", why: null };
+    } finally {
+      this.replying.delete(address);
     }
   }
 

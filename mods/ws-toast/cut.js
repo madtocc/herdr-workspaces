@@ -41,3 +41,11 @@ export function undoState(entry, pressedAt, now) {
   if (fresh && e.state === "failed") return e.again ? { state: "note", why: why ?? "Press it again." } : { state: "said", why: why ?? "It can't be put back." };
   return { state: "ready", why: null };
 }
+
+// A toast's link (notify({ link }): a pull request Changes or Worktrees just opened), drawn as its body's
+// line beside Open on GitHub and Copy link; a click on the rest of the toast opens it too. Only an https
+// address with nothing a shell or a terminal would read differently, else null (the toast is plain).
+export function linkOf(link) {
+  const s = String(link ?? "");
+  return s.length <= 2048 && /^https:\/\/[^\s"'`<>\\\x00-\x1f\x7f]+$/.test(s) ? s : null;
+}

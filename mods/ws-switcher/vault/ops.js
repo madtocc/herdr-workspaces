@@ -9,7 +9,7 @@ import { readMeta, writeMeta, readMetaSoft, readEnc, writeEnc, seal, open, maste
 import { request as brokerRequest, brokerStatus } from "./broker.js";
 import {
   validName, scopeKey, entryKey, ttlMs, TTL_CHOICES, parseHosts, parseCommands, validateEntry,
-  usageLabel, expiryLabel, makeRedactor, filterEntries, validScope, resolveEntry,
+  usageLabel, expiryLabel, makeRedactor, filterEntries, validScope, resolveEntry, oneLine,
 } from "../vaultfacts.js";
 
 // ---- settings (Settings > Vault): a new secret's tier and expiry ----
@@ -473,8 +473,13 @@ export function listText({ who, up, entries, others }) {
     expiryLabel(e, now) || "never",
   ]);
   const head = ["NAME", "SCOPE", "TIER", "USE", "EXPIRES"];
+  // What each one is for (the person's note), last so a long one never pushes the others; on one line.
+  if (entries.some((e) => oneLine(e.note))) {
+    head.push("NOTE");
+    entries.forEach((e, i) => rows[i].push(oneLine(e.note)));
+  }
   const w = head.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i].length)));
-  const line = (r) => r.map((c, i) => (i === r.length - 1 ? c : c.padEnd(w[i]))).join("  ");
+  const line = (r) => r.map((c, i) => (i === r.length - 1 ? c : c.padEnd(w[i]))).join("  ").trimEnd();
   let out = [line(head), ...rows.map(line)].join("\n") + "\n";
   out += "\nUse one: herdr-ws-secret http <url> -H 'Authorization: Bearer {{secret:NAME}}'   or   herdr-ws-secret run --env VAR=NAME -- <command>\n";
   if (!up) out += "Protected secrets need the broker: turn it on in Settings > Secrets, or run herdr-ws-secret broker install.\n";
