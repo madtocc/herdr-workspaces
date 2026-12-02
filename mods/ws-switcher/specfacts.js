@@ -812,17 +812,38 @@ export function markDuplicates(decisions) {
 // What a launched agent is told (herdr-ws-agent puts it with the workspace's instructions).
 
 export const BLOCK_MAX = 40;
-export const CHECK_LINE = "Before planning a change, run `herdr-ws-spec check <the files>`. A decision in force wins. To change one, propose a replacement with `herdr-ws-spec new` and stop; don't edit an accepted decision. Propose a new decision only when the choice rules out an alternative someone would reasonably pick later. Never pass `--me`.";
+export const PROPOSE_RULE = "Propose a new decision only when the choice rules out an alternative someone would reasonably pick later.";
+export const CHECK_LINE = `Before planning a change, run \`herdr-ws-spec check <the files>\`. A decision in force wins. To change one, propose a replacement with \`herdr-ws-spec new\` and stop; don't edit an accepted decision. ${PROPOSE_RULE} Never pass \`--me\`.`;
+
+// The skills the package ships (examples/skills), as the launcher finds them installed: a SKILL.md
+// whose front matter names it and that speaks of herdr-ws-spec, so a person's own skill of the same
+// name is never named in its place. text: the file's text, or null.
+export function skillOk(name, text) {
+  const fm = splitFront(text);
+  if (!fm) return false;
+  return parseFront(fm.head).name === name && /herdr-ws-spec/.test(fm.body);
+}
+
+// With the decision skill there, the sentence on when to propose points at it (by name, and by
+// file for an agent that doesn't list skills); without it, the rule itself stays.
+export function decisionSkillLine(file) {
+  return `Before proposing a new decision, read the \`decision\` skill (${file}): when a choice deserves one, and how to propose it.`;
+}
+export function checkLine(skills = {}) {
+  return skills.decision ? CHECK_LINE.replace(PROPOSE_RULE, decisionSkillLine(skills.decision)) : CHECK_LINE;
+}
 
 // decisions: as this checkout sees them. In force first, then deferred, then waiting; no paths.
-export function agentBlock(decisions) {
+// opts.skills: { decision, spec }, each the installed SKILL.md's path or null. The spec skill's
+// line comes with the spec skill (Build 2, step 3); until then `spec` is only carried.
+export function agentBlock(decisions, { skills = {} } = {}) {
   const rank = { accepted: 0, deferred: 1, proposed: 2 };
   const list = decisions.filter((d) => !d.error && d.id && d.status in rank)
     .sort((a, b) => rank[a.status] - rank[b.status] || a.id.localeCompare(b.id, undefined, { numeric: true }));
   if (!list.length) return "";
   const lines = list.slice(0, BLOCK_MAX).map((d) => `- ${d.id} ${shortTitle(d.title)}${d.status === "deferred" ? " (deferred)" : d.status === "proposed" ? " (proposed)" : ""}`);
   if (list.length > BLOCK_MAX) lines.push(`- and ${list.length - BLOCK_MAX} more: herdr-ws-spec list`);
-  return [`This workspace's architectural decisions (\`herdr-ws-spec show <id>\` reads one):`, ...lines, "", CHECK_LINE].join("\n");
+  return [`This workspace's architectural decisions (\`herdr-ws-spec show <id>\` reads one):`, ...lines, "", checkLine(skills)].join("\n");
 }
 
 // ---------------------------------------------------------------------------------------------

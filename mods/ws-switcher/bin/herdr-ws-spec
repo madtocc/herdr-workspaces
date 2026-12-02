@@ -1214,8 +1214,16 @@ function cmdAgentBlock(w) {
   const repos = reposOf(w);
   const repo = g && repos.find((r) => r.ok && r.common === g.common);
   const c = collect(w, repo ? { cwdCheckout: { repo: repo.name, top: g.top } } : {});
-  const text = F.agentBlock(c.decisions);
+  const text = F.agentBlock(c.decisions, { skills: installedSkills() });
   if (text) process.stdout.write(text + "\n");
+}
+
+// The package's skills where the installer puts them (~/.agents/skills, linked from
+// ~/.claude/skills), or the person's own Claude folder: each one's SKILL.md path, or null.
+function installedSkills() {
+  const found = (name) => [`${HOME}/.agents/skills/${name}/SKILL.md`, `${HOME}/.claude/skills/${name}/SKILL.md`]
+    .find((f) => { try { return F.skillOk(name, fs.readFileSync(f, "utf8")); } catch { return false; } }) ?? null;
+  return { decision: found("decision"), spec: found("spec") };
 }
 
 // Main checkouts first (no git per worktree); the worktrees only for ids not found there.

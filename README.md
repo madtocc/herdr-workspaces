@@ -236,6 +236,10 @@ each new pull request against the decisions.
 - **Agents are shown them.** Every agent started in the workspace gets the
   decisions in force, one line each, and is told to run `herdr-ws-spec check
   <files>` before planning; a card's `adrs:` reach its first message.
+- **A skill for every agent**: the `decision` skill (installed with the
+  package into `~/.agents/skills`, linked for Claude) says when a choice
+  deserves a decision, how to propose or replace one, and to stop for your
+  answer. Agents are pointed at it only in a workspace with Specs on.
 - **Reviews answer per decision**: the `reviewer` preset (and the automation)
   records Follows or Goes against with a sentence. A Goes against puts a red dot
   on the Specs pill and an entry in the bell, and **Send back to codex** hands
@@ -548,8 +552,9 @@ irm https://madtocc.github.io/herdr-workspaces/install.ps1 | iex
   Intel Macs: install Herdr there yourself, then run the line.)
 - **Then the steps below, done for you:** the layout and mods copied, the
   commands on your `PATH`, the agents you have added to `programs.json`, and
-  Herdr opening on the layout. It asks before three things: the line that brings
-  agents back after a restart, the example presets and, once, whether Herdr's
+  Herdr opening on the layout. It asks before four things: the line that brings
+  agents back after a restart, the example presets, the agent skills (copied
+  to `~/.agents/skills`, linked for Claude from `~/.claude/skills`) and, once, whether Herdr's
   Settings key (Cmd+, on macOS, Ctrl+, elsewhere) opens the package's Settings,
   which makes `keys.json` yours (Herdr's updates no longer add their new default
   keys to it). Herdr writes that file when it first starts, so when the script
@@ -641,6 +646,11 @@ says how), or by hand:
      helpers and the board): open Settings > Agents and pick **Write one**
      beside "Herdr guide for every agent", which writes the starter to
      `~/.herdr/AGENTS.md` and opens it. The switch beside it turns it off.
+   - the agent skills (Specs' `decision`): copy each folder in `examples/skills/`
+     to `~/.agents/skills/`, where Codex, Pi, Antigravity, OpenCode and Grok read
+     them, then give Claude a link to each with `herdr-ws-skills share decision`
+     (or `ln -s ~/.agents/skills/decision ~/.claude/skills/`). Settings > Skills
+     then lists it for every agent. They only apply in a workspace where Specs is on.
 
 ### On Windows
 
@@ -680,10 +690,16 @@ An agent's own `hc run … herdr-ws-agent …` needs its task on one line there
 **What the installer touches:** Herdr's folder (the layout, the `ws-*` mods,
 `programs.json`, and `shared.json` only when Herdr has never run), links in
 `~/.local/bin` (Windows: your user `Path`), herdr-core's `config.toml` and
-`templates` when you say yes, Herdr's `keys.json` when you say yes to the
+`templates` when you say yes, the agent skills when you say yes (each
+`examples/skills/<name>` copied to `~/.agents/skills/<name>` and linked from
+`~/.claude/skills/<name>`, with `herdr-ws-skills share`, where Claude is set up;
+an update replaces only a copy it left untouched, an edited one gets the new
+files beside it as `.ws-new`; the uninstall takes out the untouched ones and
+their links), Herdr's `keys.json` when you say yes to the
 Settings key (a copy goes to the backup first; the uninstall gives the key
 back), and `~/.herdr/install/` (the list of files it put in place, the ones it
-replaced or took out, and `settings-key-asked` once it has asked). It reaches github.com for
+replaced or took out, `skills.sha256` for the skills it copied, and
+`settings-key-asked` once it has asked). It reaches github.com for
 the package and, when Herdr is missing, releases.herdr.dev.
 
 **What it touches:** it reads `~/.herdr/workspaces` and the folders of
@@ -988,7 +1004,8 @@ own branch. Only the full-size screen reads by itself, while it's the one shown 
 its window visible: the list every 30 seconds and a scan of the repos' worktrees once
 a minute. A Specs tab, pane or beside pane reads when it opens, after your presses,
 when the workspace's `decisions/` folder changes, and on Refresh. `herdr-ws-agent` runs `herdr-ws-spec agent-block` at each
-start, and the board `herdr-ws-spec titles` for cards that name `adrs:`. Record a
+start (it reads `~/.agents/skills/decision/SKILL.md` or
+`~/.claude/skills/decision/SKILL.md` to know whether to name the skill), and the board `herdr-ws-spec titles` for cards that name `adrs:`. Record a
 decision and the starting steps make git worktrees (`decision/<slug>`,
 `decisions/found`, `decisions/covers`) where Herdr's worktree menu puts them and
 start the `decision` preset there; the Agent picker writes `"decision"` in
