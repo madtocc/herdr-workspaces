@@ -35,8 +35,8 @@ cmp -s "$src/mods/ws-new-menu/hidefacts.js" "$src/mods/ws-settings/hidefacts.js"
   exit 1
 }
 
-# The Presets screen and the Agents list's Hand off dialog offer each agent's models and efforts from the same table.
-for mod in ws-presets ws-agents; do
+# The Presets screen, the Agents list's Hand off dialog and the pull request dialog's Generate picker offer each agent's models and efforts from the same table.
+for mod in ws-presets ws-agents ws-changes; do
   cmp -s "$src/mods/ws-switcher/knobs.js" "$src/mods/$mod/knobs.js" || {
     echo "mods/ws-switcher/knobs.js and mods/$mod/knobs.js differ: make them the same first" >&2
     exit 1
@@ -88,6 +88,12 @@ cmp -s "$src/mods/ws-vault/copy.svg" "$src/mods/ws-settings/copy.svg" || {
 # History's Wipe moves the same files to the Trash as the Agents list's (wipeTargets()) and draws its menu the same size.
 cmp -s "$src/mods/ws-agents/menufacts.js" "$src/mods/ws-history/menufacts.js" || {
   echo "mods/ws-agents/menufacts.js and mods/ws-history/menufacts.js differ: make them the same first" >&2
+  exit 1
+}
+
+# Push & PR (Changes) and Open PR (Worktrees) show by the same rule.
+cmp -s "$src/mods/ws-changes/prcreatefacts.js" "$src/mods/ws-worktrees/prcreatefacts.js" || {
+  echo "mods/ws-changes/prcreatefacts.js and mods/ws-worktrees/prcreatefacts.js differ: make them the same first" >&2
   exit 1
 }
 
