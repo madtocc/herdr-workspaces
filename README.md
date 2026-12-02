@@ -158,6 +158,12 @@ workspace: a pill in the tab bar of each of its spaces.
 - **Scripts per repo**: a line to run in a new worktree (install, copy `.env`)
   and one to run before a worktree is removed. Only a line you saved or allowed
   runs.
+- **Open PR…** on a row with commits and no pull request (and **Push & PR…**
+  beside Commit in Changes) pushes the branch and opens its pull request with
+  `gh`, the title and description taken from its commits (or written by an
+  agent with **Generate**, whose ▾ picks the agent, model and effort, following
+  your `PR.md` rules and the repo's pull request template; previewed as
+  Markdown), with a nudge toward Conventional Commits where the repo uses them.
 
 ### History
 
@@ -733,7 +739,21 @@ shared state (`workspaces.files.recent`, `~/.config/herdr-app/shared.json`: up t
 their worktrees (`worktree list`, `for-each-ref`, `status`) and each repo's pull
 requests with `gh pr list`, when it opens, on Refresh, and every 5 minutes while
 it's shown full size in a window you can see. Removing a worktree there (after a confirmation)
-deletes its folder with `git worktree remove`; the branch stays. History reads the
+deletes its folder with `git worktree remove`; the branch stays. On a branch with commits its
+base lacks, Changes reads `origin`'s default branch and the count (`git remote`, `symbolic-ref`,
+`rev-list`) and asks `gh pr list --head` with your login whether it has a pull request: when the
+branch or its last commit changes, on Refresh, after one is opened and at most every 10 minutes,
+never while Herdr's window is behind. Push & PR… and Worktrees' Open PR… read the branch's commits
+and the base's last 20 subjects (`git log`) and the workspace's `workspace.jsonc`; Create PR runs
+`git push --set-upstream origin <branch>` and `gh pr create`, then adds a `pr:` line to the
+workspace's card for that checkout (its `branch:` and `worktree:`), if it names none. Its Generate runs
+`git diff --stat` and `git diff` there and sends the commits and diff (up to 24,000 characters), your
+`~/.herdr/PR.md` and the workspace's `PR.md` and the repo's pull request template (`.github/PULL_REQUEST_TEMPLATE.md`
+and GitHub's other places) to the agent picked beside it, else Settings > Automations' Drafter (claude, codex, agy
+or pi, with its own login and the model and effort picked), writing codex's answer shape to a temp file it deletes
+after. A pick there is written as `"pr"` into `~/.herdr/settings.jsonc`; showing Codex, Pi or Antigravity there
+asks it for its models (`codex debug models`, `pi --list-models`, `agy models`, kept a day in `~/.herdr/cache/`);
+Save in its PR rules editor writes `PR.md` (a new one starts with a comment). History reads the
 conversations your agents keep on this computer (`~/.claude/projects`, `~/.codex/state_*.sqlite`,
 `~/.pi/agent/sessions`, `~/.grok/sessions`, `~/.local/share/opencode/opencode.db`,
 `~/.gemini/antigravity-cli`): titles, the

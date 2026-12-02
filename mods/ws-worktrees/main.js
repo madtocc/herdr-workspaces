@@ -22,8 +22,11 @@
 // The same mod is its dialog: props { dialog: "remove", workspace, trees, picked }
 // (picked: chosen by hand, so it may close spaces and lose uncommitted changes,
 // which the dialog says first).
+// Open PR… on a row with commits and no pull request opens Changes' Open a pull request dialog
+// (ws-changes with props { dialog: "pr", … }; prcreatefacts.js canOpenPr, copied from there).
 // Shared state: workspaces.worktrees.changed, a time, set after a removal so
-// the tab reads again.
+// the tab reads again; workspaces.pr.opened ({ at, … }, set by that dialog), the same after a pull
+// request was opened.
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
@@ -32,6 +35,7 @@ import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { parseList, parseRefs, parsePrs, kindOf, labelOf, finished, ago, inside, unsaved, dotTip, removeLabel, removeReserve, readAgo, readAgain, opensLink, repoInfo, repoName, lockedReason } from "./facts.js";
 import { loadScripts, saveScripts, allowScripts, runScript, markSetUp } from "./treescripts.js";
+import { canOpenPr, baseName as prBase } from "./prcreatefacts.js";
 
 const io = { home, readTextFile, writeTextFile, exec };
 const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
@@ -43,9 +47,11 @@ const defOf = (id) => (shared("workspaces.defs") ?? []).find((d) => d.id === id)
 const tilde = (p) => (p === home() ? "~" : p.startsWith(home() + "/") ? "~" + p.slice(home().length) : p);
 const base = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
 const message = (e) => String(e?.message ?? e);
-// A pull request's page, in the system's browser (only a GitHub link).
+// A pull request's page, in the system's browser (only a GitHub link), by the platform's opener: on
+// Debian and Ubuntu `open` is openvt, so "is there an open" picked the wrong program there.
 const openLink = (url) => {
-  if (opensLink(url)) exec("sh", ["-c", 'command -v open >/dev/null 2>&1 && exec open "$1"; command -v explorer.exe >/dev/null 2>&1 && exec explorer.exe "$1"; exec xdg-open "$1"', "sh", url]).catch(() => {});
+  const p = window()?.platform;
+  if (opensLink(url)) exec(p === "macos" ? "open" : p === "windows" ? "explorer.exe" : "xdg-open", [url]).catch(() => {});
 };
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -152,6 +158,7 @@ export default class Worktrees extends View {
     this.showing = !this.follow;
     this.reset();
     this.changed = shared("workspaces.worktrees.changed") ?? null;
+    this.opened = shared("workspaces.pr.opened")?.at ?? null;
     if (checking()) return;
     this.load(cx);
     // The dialog says when it removed something, and the screen's workspace may have
@@ -170,13 +177,17 @@ export default class Worktrees extends View {
       if (back) this.handle.focus();
       const ws = this.follow ? shared("workspaces.active") ?? null : this.workspace;
       const changed = shared("workspaces.worktrees.changed") ?? null;
+      // A pull request opened from here or from Changes: read again, so its row says so.
+      const opened = shared("workspaces.pr.opened")?.at ?? null;
+      const prDone = opened !== this.opened;
+      this.opened = opened;
       if (ws !== this.workspace) {
         // Another workspace is shown: its worktrees from here. A read under way is dropped (turn).
         this.workspace = ws; this.changed = changed; this.turn++;
         this.reset();
         this.load(cx);
         cx.notify();
-      } else if (changed !== this.changed || readAgain({ back, reading: this.reading, readAt: this.readAt, now: Date.now(), away: STALE, seen: this.follow && window()?.visible !== false })) { this.changed = changed; this.load(cx); }
+      } else if (prDone || changed !== this.changed || readAgain({ back, reading: this.reading, readAt: this.readAt, now: Date.now(), away: STALE, seen: this.follow && window()?.visible !== false })) { this.changed = changed; this.load(cx); }
       // "Read 4m ago" moves on by itself.
       const said = readAgo(this.readAt, Date.now());
       if (said !== this.said) { this.said = said; cx.notify(); }
@@ -309,6 +320,15 @@ export default class Worktrees extends View {
   open(tree, on) {
     if (on.spaces[0]) run("space.select", { id: on.spaces[0].id });
     else run("space.new", { folder: tree.path });
+  }
+
+  // Open PR…: Changes' Open a pull request dialog for this worktree's branch (prdialog.js there).
+  openPr(tree, repo) {
+    openOverlay({
+      mod: "ws-changes", kind: "dialog", width: 640, height: 620, modal: true,
+      props: { dialog: "pr", root: tree.path, on: null, branch: tree.branch, base: prBase(repo.base), baseRef: repo.base, ahead: tree.ahead,
+        dirty: tree.dirty ?? 0, workspace: this.workspace, repo: repo.name },
+    });
   }
 
   // `picked`: the ticked rows, whatever state they're in (else: the finished ones).
@@ -563,6 +583,9 @@ export default class Worktrees extends View {
       .when(Boolean(setup?.line && setup.allowed && !x.setUp), (el) => el.child(busy
         ? div().w(52).flex_none().text_size(11.5).text_color(t.dim).child("Setting up…")
         : act(`su-${x.path}`, "Set up", (cx) => this.setUp(x, r, cx), `Run: ${setup.line}`)))
+      // Commits with no pull request, once GitHub has answered for the repo (r.prs a Map).
+      .when(kind === "work" && canOpenPr({ branch: x.branch, base: r.base, ahead: x.ahead, pr: x.pr, head: x.head, known: typeof r.prs?.get === "function" }),
+        (el) => el.child(act(`pr-${x.path}`, "Open PR…", () => this.openPr(x, r), `Push ${x.branch} and open a pull request into ${prBase(r.base) || "its base"}`)))
       .child(act(`op-${x.path}`, on?.spaces.length ? "Go to" : "Open", () => this.open(x, on ?? { spaces: [] }), on?.spaces.length ? "Show its space" : "Open it as a space"))
       .child(act(`rm-${x.path}`, "Remove…", () => this.remove([x], new Map([[x.path, on]])), "Delete the folder; the branch stays", true));
   }

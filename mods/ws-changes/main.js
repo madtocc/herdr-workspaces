@@ -58,9 +58,23 @@
 //    reads again only once the last status allows, the repos and counts on the poll (10s, longer
 //    after a slow status), nothing while the window is behind; with only new files, no HEAD or
 //    numstat runs.
+// 10. Push & PR… (prdialog.js, prcreatefacts.js, copied in ws-worktrees): beside Commit, on a branch with
+//    commits its origin's default branch lacks and no pull request on GitHub (or only one merged or
+//    closed before the branch moved on), a quiet button opens the Open a pull request dialog, which is
+//    this mod with props { dialog: "pr", … } (Worktrees' Open PR… opens it too). The branch, base and
+//    count are read with each load of the checkout (git, cheap); gh is asked only when the branch or
+//    its HEAD changed, on Refresh, after a pull request was opened (shared "workspaces.pr.opened") or
+//    once 10 minutes old, and only while the view is read at all (in sight, window in front).
+//    The dialog's Generate (prdrafter.js) has an agent's CLI write the title and description from the
+//    branch's commits and diff, with Undo; its ▾ picks the agent, model and effort (knobs.js, copied
+//    from ws-switcher; saved as "pr" in ~/.herdr/settings.jsonc, else Settings > Automations' Drafter)
+//    and edits the PR rules (~/.herdr/PR.md, the workspace's PR.md) in a dialog of its own over it,
+//    this mod with props { dialog: "pr-rules", … } (prrulesdialog.js); Generate follows those
+//    and the repo's pull request template. Write | Preview shows the description, and the rules
+//    in their editor, as Markdown (TextView, through mdpreview.js). close() (new here) has the dialog delete codex's schema file if one is left.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, Popup, h_resizable, resizable_panel, ScrollHandle } from "gpui-base";
-import { spaces, panes, focused, readTextFile, watchFolder, theme, settings, props, shared, setShared, checking, machines, home, window } from "herdr";
+import { spaces, panes, focused, readTextFile, watchFolder, theme, settings, props, shared, setShared, checking, machines, home, window, openOverlay } from "herdr";
 import { exec } from "./posix.js";
 import { locate, toRemember, placeKey } from "./follow.js";
 import { repoStatus, dueNow, statusRequest, settleRequest } from "./gitscan.js";
@@ -71,6 +85,9 @@ import {
   buildGroups, pickInitial, filterGroups, firstMatch, stopWords, NEW_LINES_SH, NEW_LINES_MAX, newLinesArgs, parseNewLines, nextFile, parseGitlinks,
   rowMenuItems, discardPlan, discardAsk,
 } from "./repos.js";
+import { PrDialog, workspaceOf } from "./prdialog.js";
+import { PrRulesDialog } from "./prrulesdialog.js";
+import { canOpenPr, baseName as prBaseName, newestPr } from "./prcreatefacts.js";
 
 const NARROW = 640, RAIL = 248, SLOW = 6;
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie):
@@ -97,6 +114,9 @@ const DIFF_LINES = 1500;
 const SCAN = { exec, active: () => window()?.active !== false };
 // 2340 → "2,340" (the mods' JavaScript has no grouping in toLocaleString).
 const grouped = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+// Push & PR…: GitHub's answer for a branch is used again for 10 minutes while its HEAD stays; a failed
+// one is asked again after 2.
+const PR_TTL = 600000, PR_RETRY = 120000;
 
 // Keep room for spacing marks and give wide glyphs at least two columns.
 function displayColumns(text) {
@@ -138,6 +158,10 @@ function windowsScanArgs(cwd, maxDepth) {
 
 export default class Changes extends View {
   init(_props, cx) {
+    // The Open a pull request dialog (Push & PR… here, Open PR… in Worktrees): nothing else of Changes.
+    if (props()?.dialog === "pr") { this.prd = new PrDialog(cx); return; }
+    // Its PR rules editor, opened over it by the picker beside Generate (prrulesdialog.js).
+    if (props()?.dialog === "pr-rules") { this.prr = new PrRulesDialog(cx); return; }
     this.files = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.message = ""; this.handle = cx.focus_handle();
     this.size = null; this.railW = RAIL; this.listScroll = ScrollHandle.new();
     this.groups = []; this.flat = []; this.selectedPath = null; this.followedRoot = null; this.branch = null;
@@ -169,6 +193,7 @@ export default class Changes extends View {
       if (c) this.selectCheckout(c.path, cx);
     });
     this.shown = false;
+    this.prBases = new Map(); this.prState = null; this.prOpenedAt = shared("workspaces.pr.opened")?.at ?? null;
     if (!checking()) {
       this.refresh(cx);
       cx.timer.every(500, (cx) => this.refreshIfDue(cx));
@@ -182,6 +207,11 @@ export default class Changes extends View {
   // given, and after a restart Herdr hands them back in another order).
   // Render notes it (this.held) and the timer writes it down: never set shared state while rendering.
   // Full size, the space it was opened in (shared "workspaces.screen".space) when that's said.
+  // The PR dialog's leftovers (codex's schema file) go however it closed (prdialog.js cleanup()).
+  async close() {
+    if (this.prd) await this.prd.cleanup();
+  }
+
   place() {
     const p = props() ?? {}, held = this.held, all = panes();
     const last = { ...(shared("workspaces.follow") ?? {}), ...(held ? { [held.tab]: held.pane } : {}) };
@@ -221,6 +251,9 @@ export default class Changes extends View {
     const back = !this.shown;
     this.shown = true;
     if (back && props()?.screen) this.handle.focus();
+    // A pull request was just opened (prdialog.js): GitHub is asked again, so Push & PR… goes.
+    const opened = shared("workspaces.pr.opened")?.at ?? null;
+    if (opened !== this.prOpenedAt) { this.prOpenedAt = opened; this.prForce = true; if (!back) { this.refresh(cx, { force: true }); return; } }
     if (back || this.key() !== this.context?.key) this.refresh(cx);
   }
 
@@ -387,6 +420,7 @@ export default class Changes extends View {
   // a fresh status.
   refresh(cx, { force = false, due = false } = {}) {
     if (!this.seen()) return; // hidden: no git, no watch
+    if (force) this.prForce = true; // Refresh asks GitHub again too
     const loc = this.place(), { cwd, on } = loc, next = placeKey(loc);
     const visitChanged = next !== this.context?.key;
     if (visitChanged) {
@@ -582,6 +616,7 @@ export default class Changes extends View {
       this.hasHead = head.code === 0; this.files = files; this.limited = entries.length > 1000; this.error = null;
       if (this.rowMenu && !files.some((f) => f.path === this.rowMenu.path)) this.rowMenu = null; // its file left the list
       this.watch(root, cx);
+      cx.spawn(async (cx) => this.prLook(root, on, context, cx));
       if (this.open && !files.some((f) => f.path === this.open)) { this.open = null; this.setLines([]); }
       // The first file's diff shows until you pick another.
       if (!this.open && !this.closed && files.length) this.open = files[0].path;
@@ -815,6 +850,84 @@ export default class Changes extends View {
       try { await this.load(path, context, seq); }
       catch (e) { if (this.current(context) && this.loadSeq === seq && this.open === path) this.note = `Cannot preview this diff (too large or unreadable): ${e}`; }
       cx.notify();
+    });
+    cx.notify();
+  }
+
+  // Push & PR…'s facts for the checkout shown (prcreatefacts.js canOpenPr): its branch and HEAD, origin's
+  // default branch (once per checkout, again on Refresh), how many commits it lacks (again when HEAD
+  // moves) and GitHub's newest pull request for the branch: asked only when the branch or HEAD changed,
+  // on Refresh or after one was opened (prForce), or once PR_TTL old; never while the window is behind.
+  async prLook(root, on, context, cx) {
+    // One at a time; the newest ask waits (the checkout shown may have changed meanwhile).
+    if (this.prBusy) { this.prAgain = { root, on, context }; return; }
+    this.prBusy = true;
+    // Taken now, and given back when this look's answer is thrown away (another checkout by then).
+    const force = Boolean(this.prForce);
+    this.prForce = false;
+    let used = false;
+    try {
+      const git = (args) => exec("git", [...READ, ...args], { cwd: root, on }).catch(() => ({ code: 1, stdout: "" }));
+      const rev = await git(["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]);
+      if (!this.current(context) || this.root !== root) return;
+      const [head = null, branch = null] = rev.code === 0 ? rev.stdout.trim().split(/\r?\n/) : [];
+      const where = `${on ?? ""}|${root}`;
+      let b = this.prBases.get(where);
+      if (!b || force) {
+        const origin = await git(["remote", "get-url", "origin"]);
+        let ref = null;
+        if (origin.code === 0) {
+          const sym = await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+          ref = sym.code === 0 ? sym.stdout.trim() || null : null;
+          if (!ref) for (const n of ["main", "master"]) if ((await git(["rev-parse", "--verify", "-q", `refs/remotes/origin/${n}`])).code === 0) { ref = `origin/${n}`; break; }
+        }
+        b = { ref };
+        this.prBases.set(where, b);
+      }
+      const state = { root, on: on ?? null, branch, head, base: b.ref ? prBaseName(b.ref) : null, baseRef: b.ref, ahead: 0, pr: null, known: false, at: 0 };
+      if (b.ref && head && branch && branch !== "HEAD" && state.base !== branch) {
+        const last = this.prState;
+        const same = Boolean(last && last.root === root && last.on === state.on && last.branch === branch && last.head === head && last.baseRef === b.ref);
+        if (same) state.ahead = last.ahead;
+        else {
+          const count = await git(["rev-list", "--count", `${b.ref}..HEAD`]);
+          state.ahead = count.code === 0 ? Number(count.stdout.trim()) || 0 : 0;
+        }
+        if (state.ahead > 0) {
+          const age = same ? Date.now() - last.at : Infinity;
+          if (same && !force && age >= 0 && age < (last.known ? PR_TTL : PR_RETRY)) Object.assign(state, { pr: last.pr, known: last.known, at: last.at });
+          else if (window()?.active !== false) {
+            const r = await exec("gh", ["pr", "list", `--head=${branch}`, "--state", "all", "--limit", "5", "--json", "number,url,state,headRefOid,isCrossRepository"], { cwd: root, on, timeout: 30000 }).catch(() => null);
+            state.at = Date.now();
+            if (r?.code === 0) { state.pr = newestPr(r.stdout); state.known = true; }
+          } else if (same) Object.assign(state, { pr: last.pr, known: last.known, at: last.at });
+        }
+      }
+      if (this.current(context) && this.root === root) { this.prState = state; used = true; cx.notify(); }
+    } finally {
+      this.prBusy = false;
+      if (force && !used) this.prForce = true;
+      const next = this.prAgain;
+      this.prAgain = null;
+      if (next && this.current(next.context) && this.root === next.root) cx.spawn(async (cx) => this.prLook(next.root, next.on, next.context, cx));
+    }
+  }
+
+  // Push & PR… shows for the checkout shown, once its facts are its own.
+  prReady() {
+    const s = this.prState;
+    return Boolean(s && this.root && s.root === this.root && s.on === (this.on ?? null) && canOpenPr(s));
+  }
+
+  // The Open a pull request dialog (prdialog.js): this mod as a dialog, kept until closed (modal).
+  openPrDialog(cx) {
+    if (!this.prReady() || this.busy) return;
+    const s = this.prState, entry = this.flat.find((c) => c.path === s.root);
+    this.prTipGone = true;
+    openOverlay({
+      mod: "ws-changes", kind: "dialog", width: 640, height: 620, modal: true,
+      props: { dialog: "pr", root: s.root, on: s.on, branch: s.branch, base: s.base, baseRef: s.baseRef, ahead: s.ahead,
+        dirty: this.files.length, workspace: workspaceOf(s.root), repo: entry?.repoName ?? baseName(s.root) },
     });
     cx.notify();
   }
@@ -1150,10 +1263,18 @@ export default class Changes extends View {
         .when(Boolean(this.note), (el) => el.child(div().px(10).pb(8).text_size(11).text_color(this.noteTone === "wait" ? t.blocked : this.noteTone === "quiet" ? t.muted : t.ansi1).child(this.note)))
         .child(h_flex().flex_none().p(10).gap(8).border_t(1).border_color(t.border)
           .child(div().id("commit-message").flex_1().min_w(0).h(32).px(10).flex().items_center().rounded(8).border_1().border_color(this.typing ? t.accent : t.border).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(12).text_color(t.foreground)))
+          // A tooltip is off once pressed (it would sit over the dialog it opened), back when the pointer leaves.
+          .when(this.prReady(), (el) => el.child(div().id("push-pr").h(32).px(12).flex().flex_none().items_center().rounded(8).border_1().border_color(t.input)
+            .text_size(12).text_color(t.muted).when(!this.busy, (b) => b.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))).when(Boolean(this.busy), (b) => b.opacity(0.5))
+            .on_hover((on, cx) => { if (!on && this.prTipGone) { this.prTipGone = false; cx.notify(); } })
+            .when(!this.prTipGone, (b) => b.tooltip(`Push ${this.prState.branch} and open a pull request into ${this.prState.base} (${this.prState.ahead} commit${this.prState.ahead === 1 ? "" : "s"})`))
+            .on_click((_e, cx) => this.openPrDialog(cx)).child("Push & PR…")))
           .child(div().id("commit").h(32).px(14).flex().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12).when(enabled, (el) => el.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : this.commitLabel()))));
   }
 
   render(cx) {
+    if (this.prd) return this.prd.render(cx);
+    if (this.prr) return this.prr.render(cx);
     const loc = this.place(); // a focus change is remembered at once
     const p = props() ?? {};
     const t = theme(), cfg = settings(), size = cfg.font_size;
