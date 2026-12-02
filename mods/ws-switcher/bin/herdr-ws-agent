@@ -82,6 +82,12 @@
 # left out). A preset's agent has a job of its own, so it's only told where the
 # file is. No BRIEF.md, or an empty one, adds nothing.
 #
+# Inside a workspace, Claude, Codex, Antigravity and Pi are also told which secrets they can
+# use by name (Available secrets): the workspace's and every workspace's that haven't expired,
+# each with its scope, note, hosts, commands and expiry, from the vault's meta.json (never a
+# value: it holds none), by the ws-switcher mod's vault/catalog.js. Nothing while Secrets is off
+# in Settings > Features ("features": { "vault": false }), with no secrets, or without Node.
+#
 # --instructions FILE adds a preset's instructions after the workspace's (its
 # body: front matter between --- lines and HTML comments left out), in or out of
 # a workspace, under a line naming the preset (the file's name without .md), so
@@ -600,6 +606,16 @@ import(pathToFileURL(path.resolve(process.argv[1])).href).then((m) => {
 }).catch(() => {});' "$(dirname "$self")/../settingsfacts.js" "$settings" 2>/dev/null)
   [ "$said" != off ]
 }
+# The secrets an agent in workspace $1 can use, by name (the Available secrets section): the
+# ws-switcher mod's vault/catalog.js reads the vault's meta.json (metadata, never a value) and
+# settings.jsonc, and prints nothing when Secrets is off or there's nothing to tell. Not even
+# Node is started without a meta.json; any failure says nothing.
+secrets_known() {
+  [ -n "$1" ] && [ -s "${HERDR_VAULT_DIR:-$HOME/.herdr/vault}/meta.json" ] && command -v node >/dev/null 2>&1 || return 0
+  catalog=$(dirname "$self")/../vault/catalog.js
+  [ -r "$catalog" ] || return 0
+  node "$catalog" "$1" </dev/null 2>/dev/null || :
+}
 pinc= piappend=
 if [ "$name" = pi ]; then
   for w in "$@"; do
@@ -683,6 +699,13 @@ EOF
     text=${text:+$text
 
 }$later
+  fi
+  # The workspace's secrets and every workspace's, by name, note, hosts, commands and expiry.
+  if [ -n "$ws" ]; then
+    more=$(secrets_known "$ws")
+    [ -n "$more" ] && text=${text:+$text
+
+}$more
   fi
   # The whole workspace is the agent's to read and edit, and its folders that live elsewhere.
   if [ -n "$ws" ]; then

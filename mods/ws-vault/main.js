@@ -10,7 +10,8 @@
 // before anything else, then `herdr-ws-secret ingest <file>`, which unlinks it first thing; it's
 // removed here too whatever happens. The value is in that file and nowhere else: not in an
 // argument, shared state, localStorage or a log, and the masked field is emptied as soon as Save
-// sends it. Nothing here can read a value back: there's no command that prints one.
+// sends it. Nothing here can read a value back: there's no command that prints one. The eye in the
+// Value box shows what's being typed, only until anything moves away from it (hideValue).
 //
 // The rules (which state shows, what a row says, what Save sends, whether macOS will ask) are
 // vaultview.js; the secret's own rules are vaultfacts.js (a copy of ws-switcher's); the defaults
@@ -23,7 +24,7 @@ import { theme, shared, setShared, props, closeOverlay, home, appHome, readTextF
 import { exec } from "./posix.js";
 import { parseMeta, exampleFor, lastUsedLabel, expiryDetail, TTL_CHOICES } from "./vaultfacts.js";
 import { vaultSetting, featureOn } from "./settingsfacts.js";
-import { VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_WORDS, LINE_BREAK_CMD, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, scopeName, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks } from "./vaultview.js";
+import { VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_WORDS, LINE_BREAK_CMD, VALUE_FORMAT_HINT, NOTE_SUB, agentPreview, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, valueEye, scopeName, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks } from "./vaultview.js";
 
 const vaultDir = () => `${home()}/${VAULT_DIR}`;
 const secretBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-secret`;
@@ -90,6 +91,7 @@ export default class Vault extends View {
     this.nameIn = InputState.new({ value: "", placeholder: "develop-admin-cookie" });
     this.valueIn = InputState.new({ value: "", placeholder: "Paste the value" });
     this.valueIn.set_masked(true);
+    this.valueShown = false; // the Value box's eye: shown only until anything moves away from the typed value (hideValue)
     this.hostsIn = InputState.new({ value: "", placeholder: "develop.example.com, *.staging.example.com" });
     this.cmdsIn = InputState.new({ value: "", placeholder: "psql, stripe, gh" });
     this.noteIn = InputState.new({ value: "", placeholder: "e.g. Admin session cookie for develop switch rollout" });
@@ -206,6 +208,28 @@ export default class Vault extends View {
 
   valueLen() { return this.valueIn.value().length; }
 
+  // The value masked again (the eye off): on every way out of typing it (a pick, New secret, Replace
+  // value or its Cancel, Save, Discard, closing). Never kept: not in shared state, storage or a log.
+  hideValue() {
+    this.valueShown = false;
+    this.valueIn.set_masked(true);
+  }
+
+  // The value field emptied, and masked again.
+  clearValue() {
+    this.valueIn.set_value("");
+    this.hideValue();
+  }
+
+  // The eye: shows or hides what's typed, and gives the keyboard back to the box. Nothing while saving.
+  toggleValue(cx) {
+    if (this.busy) return;
+    this.valueShown = !this.valueShown;
+    this.valueIn.set_masked(valueEye(this.valueShown).masked);
+    this.valueIn.focus();
+    cx.notify();
+  }
+
   dirty() { return isDirty(this.fv(), this.entry(), this.valueLen()); }
 
   // Something typed or changed that closing would drop (vaultview's touched()).
@@ -268,7 +292,7 @@ export default class Vault extends View {
     this.hostsIn.set_value(form.hosts);
     this.cmdsIn.set_value(form.commands);
     this.noteIn.set_value(form.note);
-    this.valueIn.set_value("");
+    this.clearValue();
     this.shown = false;
     this.confirming = false;
     this.discardAsked = null;
@@ -336,7 +360,7 @@ export default class Vault extends View {
 
   problems() {
     const f = this.fv();
-    return f ? formProblems(f, { entries: this.entries, entry: this.entry(), valueLen: this.valueLen() }) : [];
+    return f ? formProblems(f, { entries: this.entries, entry: this.entry(), valueLen: this.valueLen(), value: this.valueIn.value() }) : [];
   }
 
   // One step through the handoff: the file (0600 before the value is in it is impossible with
@@ -390,7 +414,7 @@ export default class Vault extends View {
     if (!steps.length) return;
     const asks = saveAsks(f, e).asks;
     let value = steps.some((x) => x.withValue) ? this.valueIn.value() : null;
-    this.valueIn.set_value(""); // sent: the field keeps nothing (Extend is never offered while a value is typed)
+    this.clearValue(); // sent: the field keeps nothing (Extend is never offered while a value is typed)
     this.busy = "save";
     this.waiting = asks;
     this.said = null;
@@ -509,7 +533,7 @@ export default class Vault extends View {
       cx.notify();
       return;
     }
-    this.valueIn.set_value("");
+    this.clearValue();
     closeOverlay(props()?.overlay);
     setShared("workspaces.settings.section", { id: section, at: Date.now() });
     run("mod.open", { name: "ws-settings" });
@@ -517,7 +541,7 @@ export default class Vault extends View {
 
   // Esc's close: the value field emptied, then the dialog gone.
   dismiss() {
-    this.valueIn.set_value("");
+    this.clearValue();
     closeOverlay(props()?.overlay);
   }
 
@@ -525,7 +549,7 @@ export default class Vault extends View {
   // nothing typed outlives it.
   async close(_cx) {
     this.gone = true; // a failed save's value isn't put back into the box after this
-    this.valueIn.set_value("");
+    this.clearValue();
     // A save in flight: its handoff file may still hold the value, and the task writing it is
     // about to be cancelled. An exec started here still goes out.
     const inbox = this.inbox;
@@ -825,13 +849,27 @@ export default class Vault extends View {
 
     // The value: masked while typed; an existing one only as bullets and Saved.
     const typing = f.isNew || f.replacing;
+    // While typed: the box with its eye inside at the right (the search box's way of holding a
+    // button), styled as the Close ×. A saved value has no eye: it can't be read back.
+    const eye = valueEye(this.valueShown);
+    const valueBox = h_flex().flex_1().min_w(0).h(34).pl(10).pr(4).gap(4).items_center().rounded(8).border_1()
+      .border_color(this.focusedIn === this.valueIn ? t.accent : fieldError("value") ? t.blocked : t.input).bg(t.background)
+      .child(div().flex_1().min_w(0).child(Input.new(this.valueIn).w_full().h(32).text_size(12).text_color(t.foreground)
+        .font_family("JetBrains Mono").tab_index(3)))
+      .child(div().id("v-value-eye").size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.muted)
+        .when(!this.busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(eye.tip)
+          .on_click((_e, cx) => this.toggleValue(cx)))
+        .when(Boolean(this.busy), (el) => el.opacity(0.42))
+        .child(svg(ICON(eye.icon)).size(14)));
     const valueRow = typing
       ? v_flex()
         .child(h_flex().gap(8).items_center()
-          .child(div().flex_1().min_w(0).child(box(this.valueIn, "value", 3)))
-          .when(!f.isNew, (el) => el.child(this.button(t, "v-replace-cancel", "Cancel", "plain", (_e, cx) => { this.valueIn.set_value(""); set({ replacing: false }); cx.notify(); }, !this.busy))))
+          .child(valueBox)
+          .when(!f.isNew, (el) => el.child(this.button(t, "v-replace-cancel", "Cancel", "plain", (_e, cx) => { this.clearValue(); set({ replacing: false }); cx.notify(); }, !this.busy))))
         .when(!f.isNew, (el) => el.child(div().pt(5).text_size(11.5).line_height("16px").text_color(t.dim)
           .child(`Replacing updates the value in place for every agent and automation using ${f.name}.${e?.tier === "protected" ? " Automations you allowed will be asked about again." : ""}`)))
+        // What to store: {{secret:name}} becomes exactly the value.
+        .child(div().id("v-value-format").pt(5).text_size(11.5).line_height("16px").text_color(t.dim).child(VALUE_FORMAT_HINT))
         // A one-line box drops a paste's line breaks, and the dots wouldn't show it.
         // The command in one piece: the line wraps before it, never inside it.
         .child(h_flex().pt(5).flex_wrap().gap_x(4).text_size(11.5).line_height("16px").text_color(t.dim)
@@ -840,7 +878,7 @@ export default class Vault extends View {
         .child(h_flex().flex_1().min_w(0).h(34).px(10).gap(8).items_center().rounded(8).border_1().border_color(t.border).bg(t.surface)
           .child(div().flex_1().text_size(13).text_color(t.muted).child("•••••••••••••"))
           .child(div().text_size(11.5).text_color(expired ? t.blocked : t.done).child(expired ? "Expired" : "Saved")))
-        .when(!expired, (el) => el.child(this.button(t, "v-replace", "Replace value", "plain", (_e, cx) => { set({ replacing: true }); this.valueIn.focus(); cx.notify(); }, !this.busy)));
+        .when(!expired, (el) => el.child(this.button(t, "v-replace", "Replace value", "plain", (_e, cx) => { this.hideValue(); set({ replacing: true }); this.valueIn.focus(); cx.notify(); }, !this.busy)));
 
     const usage = f.mode === "http+cli" ? "http+cli" : "http";
     const shellChip = namesShell(f);
@@ -849,6 +887,8 @@ export default class Vault extends View {
     const copied = Date.now() - this.copiedAt < 1500;
     const used = e ? lastUsedLabel(e, now) : "";
     const allowed = e ? allowedAutomations(e) : "";
+    // The line agents starting in a workspace it reaches get about it (herdr-ws-agent), as typed now.
+    const seen = agentPreview(f, e, now);
     const ext = expired ? extendTtl(e, vaultSetting(shared("workspaces.settings"), "default-ttl")) : null;
 
     // Blocked by the broker: the reason at the tier picker, with the way to Settings > Secrets.
@@ -867,11 +907,11 @@ export default class Vault extends View {
       .when(expired, (el) => el.child(notice("err", `This secret ${expiryDetail(e, now).replace(/^Expired/, "expired")}`,
         "Agents calling herdr-ws-secret are refused until you replace the value, or pick how long it lasts under Expires and Save.",
         f.replacing ? null : v_flex().gap(6).items_stretch()
-          .child(this.button(t, "v-expired-replace", "Replace value", "primary", (_e, cx) => { set({ replacing: true }); this.valueIn.focus(); cx.notify(); }, !this.busy))
+          .child(this.button(t, "v-expired-replace", "Replace value", "primary", (_e, cx) => { this.hideValue(); set({ replacing: true }); this.valueIn.focus(); cx.notify(); }, !this.busy))
           // Extend: its own length again from now, saved at once; only the expiry (extend()).
           .child(this.button(t, "v-expired-extend", `Extend ${TTL_LABEL[ext]}`, "plain", (_e, cx) => this.extend(ext, cx), !this.busy)))))
       .when(f.isNew, (el) => el.child(label("Name", "Lowercase letters, digits, . _ - · what agents pass to herdr-ws-secret")).child(box(this.nameIn, "name", 2)).child(errorLine("name")))
-      .child(label("Value", valueSub(f, valueLen)))
+      .child(label("Value", valueSub(f, valueLen, this.valueShown)))
       .child(valueRow)
       .child(errorLine("value"))
       .child(label("Protection tier", f.isNew ? "Default from Settings > Secrets" : "Switching migrates without revealing"))
@@ -903,7 +943,12 @@ export default class Vault extends View {
         .children(TTL_CHOICES.map((c) => chip(`v-ttl-${c}`, TTL_LABEL[c], ttlOn === c, () => set({ ttlPick: c }), !this.busy))))
       .child(errorLine("ttl"))
       // The note, new or existing (Save sends a changed one); shown only here, not again below.
-      .child(label("Note", "Optional")).child(box(this.noteIn, "note", 6, false)).child(errorLine("note"))
+      .child(label("Note", NOTE_SUB)).child(box(this.noteIn, "note", 6, false)).child(errorLine("note"))
+      // Read-only, in the look of a saved value's box: never the value, only what's listed here.
+      .child(label(seen.title, "Never the value"))
+      .child(div().id("v-agents-see").px(10).py(8).rounded(8).border_1().border_color(t.border).bg(t.surface)
+        .text_size(11.5).line_height("17px").when(Boolean(seen.line), (el) => el.font_family("JetBrains Mono"))
+        .text_color(seen.line ? t.muted : t.dim).child(seen.line || seen.words))
       .when(Boolean(ex), (el) => el.child(v_flex().mt(14).px(12).py(10).gap(6).rounded(8).bg(t.surface).border_1().border_color(t.border)
         .child(h_flex().items_center().justify_between()
           .child(div().text_size(11.5).text_color(t.dim).child("How agents use it"))
@@ -946,7 +991,7 @@ export default class Vault extends View {
         .child(div().flex_1().min_w(0).text_size(11.5).line_height("15px").text_color(t.blocked).child(DELETE_LINE))
       : h_flex().flex_none().px(20).pt(10).pb(14).gap(8).items_center().border_t(1).border_color(t.border)
         .child(f.isNew
-          ? this.button(t, "v-cancel", "Cancel", "plain", (_e, cx) => { this.valueIn.set_value(""); this.pending = null; this.pickFirst(); this.said = null; cx.notify(); }, !this.busy)
+          ? this.button(t, "v-cancel", "Cancel", "plain", (_e, cx) => { this.clearValue(); this.pending = null; this.pickFirst(); this.said = null; cx.notify(); }, !this.busy)
           : this.button(t, "v-delete", "Delete", "danger", (_e, cx) => this.remove(cx), !this.busy))
         .child(div().id("v-foot-note").flex_1().min_w(0).truncate().text_size(11.5).text_color(note.color).tooltip(note.text).child(note.text))
         // Discard while an existing secret has unsaved changes (Files' Discard and Save pair).

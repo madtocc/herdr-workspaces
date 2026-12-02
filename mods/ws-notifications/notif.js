@@ -406,7 +406,9 @@ function cardOf(file, e) {
 // workspaces.automations, prs: workspaces.prs), the log (store, with `live`: id -> when first seen) and
 // features (Settings > Features; a missing key is on). Each item:
 //   { id, group: "needs"|"updates", tone, title, detail, ws, wsName, wsColor, place, at, unread, pinned,
-//     gone, goneNote, fallbackLabel, target }
+//     gone, goneNote, fallbackLabel, target, allow?, reply? }
+// allow (a check or a script nobody allowed): { ws, name, part, text, shell, folder } (allowOf); reply (an
+// agent waiting on you): { address, name } (replyOf). The list opens either in place on its row.
 // target: { kind: "agent", terminal } | { kind: "tab", tab } | { kind: "history", ws, runId }
 //   | { kind: "board", ws, taskId } | { kind: "automation", ws, name } | { kind: "vault", ws } | { kind: "action", name, args }
 //   | null. goneNote: what's no longer there ("Tab closed"); with a fallbackLabel a click does that
@@ -456,7 +458,7 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
         if (r.stuck || ag?.status === "blocked") {
           add({ id: `run:${r.id}:needs`, group: "needs", tone: "blocked", title: `${r.name} needs you`, ...base,
             detail: r.stuck && ag?.status !== "blocked" ? "Its agent is asking something before it starts" : "Its agent is waiting for you",
-            at: tabs.get(r.tab)?.changed_at ?? r.at ?? now, target: go });
+            at: tabs.get(r.tab)?.changed_at ?? r.at ?? now, target: go, reply: replyOf(r.terminal, ag?.program?.name ?? r.name) });
         } else if (ag?.status === "done" && !(r.reports && !a?.keep && !r.card)) {
           // A run that keeps its tab (keep, or a card's): the runner reads its outcome line when its first
           // turn ends (turnOutcome at turnDone; "none": it ended without one, it asked you something,
@@ -523,8 +525,10 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
         const script = a.scriptAllowed === false;
         // Each wait is a row of its own, so a closed one comes back at the next: one workspace's by its
         // run id, an every-workspace one's by its entry's minute (as a miss's).
+        // allow: what the row's Allow would allow, as the runner's record has it now (allowOf).
         add({ id: global ? `run:*/${r.name}:waiting:${Math.floor((r.at ?? 0) / 60e3)}` : `run:${r.id}`, group: "needs", tone: "blocked", title: script ? `Allow ${r.name}'s script?` : `Allow ${r.name}'s check?`,
-          detail: script ? "Added outside Herdr · waiting for approval" : `${r.cmd ?? a.check ?? ""} · waiting for approval`, ...every, at: r.at ?? now, target: everyGo });
+          detail: script ? "Added outside Herdr · waiting for approval" : `${a.check ?? r.cmd ?? ""} · waiting for approval`, ...every, at: r.at ?? now, target: everyGo,
+          allow: allowOf(a, { ws: r.ws, def: defOf(r.ws), global, script }) });
         continue;
       }
       if (now - (r.at ?? 0) >= EXPIRE_MS) continue;
@@ -553,7 +557,7 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
       id, group: blocked ? "needs" : "updates", tone: blocked ? "blocked" : "done",
       title: `${name} ${blocked ? "needs you" : "finished"}`, detail: telling(ag.title, ag.program),
       ...wsInfo(assigned?.[ag.space]), place: [sp?.name ?? ag.space_name, tabName].filter(Boolean).join(" · "),
-      at: tab?.changed_at ?? seen(id), target: { kind: "agent", terminal: ag.address },
+      at: tab?.changed_at ?? seen(id), target: { kind: "agent", terminal: ag.address }, reply: blocked ? replyOf(ag.address, name) : null,
     });
   }
   // Sub-agents without a pane (not in agents()): waiting on you, or stopped with an error.
@@ -569,6 +573,7 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
       id, group: "needs", tone: "blocked", title: k.status === "error" ? `${who} stopped with an error` : `${who} needs you`,
       detail: ra ? `A helper of ${ra.program?.name ?? "an agent"}` : "A helper agent", ...wsInfo(ra ? assigned?.[ra.space] : null),
       place: ra?.space_name ?? "", at: seen(id), target: { kind: "agent", terminal: String(k.address) },
+      reply: k.status === "blocked" ? replyOf(k.address, who) : null,
     });
   }
 
@@ -665,9 +670,11 @@ export function summaryOf(items) {
 // The heights the list draws at (main.js uses these), so the popup is as tall as what it shows.
 // head: the title row with its padding; summary and scope: the lines under it; a row with a detail
 // line (row) or without (rowShort); foot: the key hints and Clear read; empty: the caught-up note.
-// undoRow: a row with an undo's button on its place line (20px, where the line is 16).
+// undoRow: a row with an undo's button on its place line (20px, where the line is 16); a row with a Show or
+// Reply button there is 4px taller too. open: the row opened in place ("allow" or "reply"; panelHeight).
 export const SIZES = { width: 392, max: 556, head: 43, summary: 20, scope: 30, listPad: 12, section: 28, row: 72, rowShort: 53, undoRow: 76, foot: 35, empty: 196, frame: 2 };
-export const rowHeight = (it) => (it.undo ? SIZES.undoRow : it.detail || it.goneNote ? SIZES.row : SIZES.rowShort);
+export const rowHeight = (it, open = null, peek = null) => (it.undo ? SIZES.undoRow : (it.detail || it.goneNote ? SIZES.row : SIZES.rowShort) + (it.allow || it.reply ? 4 : 0))
+  + (open === "allow" && it.allow ? allowPanelHeight(it.allow) : open === "reply" && it.reply ? replyPanelHeight(peek) : 0);
 export const headHeight = ({ summary = false, multiWs = false } = {}) => SIZES.head + (summary ? SIZES.summary : 0) + (multiWs ? SIZES.scope : 0);
 // The popup's height for these items: header, sections and rows, footer; at most SIZES.max.
 export function panelHeight(items, { multiWs = false } = {}) {
@@ -749,4 +756,162 @@ export function outcomeOf(screen) {
     return { outcome: m[1].toLowerCase(), summary: said ? said.slice(0, 140) : null };
   }
   return { outcome: null, summary: null };
+}
+
+// --- acting from the list: Allow a check or a script, Reply to an agent waiting on you ---
+//
+// Both are asks for the switcher's sidebar copy (the list is a popup: its tasks end when it closes), on
+// ACT_KEY: { action: "allow", item, workspace, name, part, text } and { action: "reply", item, address, text,
+// screen }. It answers each by its id in ANSWERS_KEY ({ [id]: { kind, state: "done" | "failed", why, screen?,
+// at } }), which the row draws (askState).
+export const ANSWERS_KEY = "workspaces.notifications.answers";
+export const ANSWERS_KEEP_MS = 120e3; // an answer nobody reads goes after this
+export const ALLOW_WAIT_MS = 15000;   // an Allow with no answer by then failed (the switcher went)
+export const REPLY_WAIT_MS = 75000;   // a Reply: hc send waits for a person's draft (up to 60 s since their last key), and the read before it
+export const PEEK_ROWS = 12;          // the rows of its screen a Reply's box shows at once (it scrolls for the rest)
+export const PEEK_COLS = 48;          // about how many characters a row of that box holds before it wraps
+export const SCREEN_MAX = 200;        // the most lines of a screen kept (hc read --lines 0 gives the screen alone)
+export const PEEK_EVERY = 2000;       // how often an open Reply reads its screen again
+export const TEXT_MAX = 20000;        // the longest check or script the list allows (longer: Open, and allow it there)
+export const REPLY_MAX = 4000;        // the longest reply
+
+// What a waiting row's Allow allows: the part that waits (the script first, as the title says), its text as
+// the runner's record has it, the shell a script runs in, and the folder it runs in. null when there's nothing
+// to show (no text, or too long to read here). def: the run's workspace; global: allowed once for every one.
+// A name the switcher's Allow takes (bellAllow): a file name it can build a path from, nothing else.
+export const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+export function allowOf(a, { ws = null, def = null, global = false, script = false } = {}) {
+  if (!a || typeof a.name !== "string" || !PLAIN_NAME.test(a.name) || (!global && !PLAIN_NAME.test(String(ws ?? "")))) return null;
+  const text = script ? a.body : a.check;
+  if (typeof text !== "string" || !text || text.length > TEXT_MAX) return null;
+  return { ws: global ? "*" : ws, name: a.name, part: script ? "script" : "check", text, shell: script ? a.shell ?? "bash" : null, folder: allowFolder(def, a, global) };
+}
+
+// Where it runs, in words: the automation's folder (under the workspace's root unless it's a full path), else
+// the root; a GitHub one without a folder, the repo's; a global one, each workspace's.
+export function allowFolder(def, a, global = false) {
+  const f = String(a?.folder ?? "").trim();
+  const full = f.startsWith("/") || f.startsWith("~");
+  if (!f && a?.trigger?.kind === "github") return "The folder of the repo it watches";
+  if (global) return !f ? "Each workspace's root folder" : full ? f : `${f}, in each workspace`;
+  if (!f) return def?.root ?? "";
+  return full || !def?.root ? f : `${String(def.root).replace(/\/+$/, "")}/${f}`;
+}
+
+// A waiting agent's Reply: its terminal, and the name the row calls it by. null without one.
+export function replyOf(address, name) {
+  const a = String(address ?? "").trim();
+  return a && !a.startsWith("-") ? { address: a, name: String(name || "the agent") } : null;
+}
+
+// The switcher's check before it allows: the automation's file as it reads now (disk: parseAutomation's record,
+// null when it's gone or unreadable) must hold exactly the text the row showed (ask: { part, text }). Both come
+// from parseAutomation, so equal means the same text runs. { ok, why }.
+export function allowVerdict(ask, disk) {
+  const part = ask?.part === "script" ? "script" : ask?.part === "check" ? "check" : null;
+  if (!part || typeof ask.text !== "string" || !ask.text) return { ok: false, why: "That can't be allowed from here." };
+  if (!disk) return { ok: false, why: "Its file isn't there any more." };
+  if (part === "check") {
+    if (!disk.check) return { ok: false, why: "Its check was taken out of its file." };
+    if (disk.check !== ask.text) return { ok: false, why: "Its check changed on disk: read it again." };
+    return { ok: true, why: null };
+  }
+  if (disk.run !== "shell" || !disk.body) return { ok: false, why: "It isn't a shell script any more." };
+  if (disk.body !== ask.text) return { ok: false, why: "Its script changed on disk: read it again." };
+  return { ok: true, why: null };
+}
+
+// A terminal's screen as `hc read --lines 0` prints it (the screen alone, no history above it), as the Reply
+// shows it and the switcher compares it, whole, before it sends (sameScreen): no colours or control
+// characters, no spaces at the ends of lines, no blank lines at either end, at most n lines (the last), each
+// at most 240 characters.
+const ANSI_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g;
+export function screenLines(text, n = SCREEN_MAX) {
+  const rows = String(text ?? "").replace(ANSI_RE, "").replace(/\r\n?/g, "\n").split("\n")
+    .map((l) => l.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").replace(/\s+$/, ""));
+  while (rows.length && !rows[rows.length - 1]) rows.pop();
+  while (rows.length && !rows[0]) rows.shift();
+  return rows.slice(-n).map((l) => (l.length > 240 ? `${l.slice(0, 239)}…` : l));
+}
+export const sameScreen = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((l, i) => l === b[i]);
+
+// A screen that shows an interactive menu (a permission question, a choice, a trust question): what hc send
+// types is a paste and then Enter, and a menu takes the Enter as a pick of its lit option, often "Yes",
+// whatever was typed. So the Reply never sends into one, here and in the switcher after its fresh read.
+// Signs: a selector mark (❯ ▸ › ► ➤, or > before a number) on an option row, two or more numbered option
+// rows, a cursor row (❯ ▸ ► ➤ › > → before text) with an indented option right above or below it (not a box's
+// border or an empty prompt: Antigravity's "> Yes, I trust this folder" over "  No, exit"), radio rows (○ ◉ with
+// another), or a menu's own words. A false alarm only means the person answers in the agent itself.
+export const MENU_NOTE = "This is a menu prompt — open the agent to answer it";
+const MENU_WORDS = /do you want to (?:proceed|continue|make this edit|create|allow)|enter to (?:confirm|select|submit)|esc to (?:cancel|go back|exit)|yes, allow|allow once|allow always|always allow|yes, and don't ask|don't ask again|(?:↑|↓|up|down|arrow keys?)\s*(?:\/|and|or)?\s*(?:↑|↓|down|up)?\s*to (?:navigate|select|move)|press enter to (?:confirm|continue|select)|do you trust (?:the|this)|yes, i trust|trust this folder|select an option/i;
+const OPTION_ROW = /^[\s│|]*(?:[❯▸›►➤>*]\s*)?(?:\[\s?[x ]?\s?\]\s*)?\d{1,2}[.)]\s+\S/;
+const CURSOR_ROW = /^[\s│|]*[❯▸►➤]\s+\S|^[\s│|]*[›>]\s*\d{1,2}[.)]\s+\S/;
+// A cursor on an unnumbered option, and an option beside it: indented text, not a border, a prompt or a bullet.
+const SELECT_ROW = /^[\s│|]*[❯▸►➤›>→]\s+\S/;
+const SIBLING_ROW = /^[│|]?\s+(?:[○◯◉●]\s+)?[^\s─━═╭╮╰╯┌┐└┘│|❯▸►➤›>→⏺]/;
+const RADIO_ROW = /^[\s│|]*[●○◉◯]\s+\S/;
+const RADIO_OFF = /^[\s│|]*[○◉◯]\s+\S/;
+export function isMenuScreen(lines) {
+  const rows = (Array.isArray(lines) ? lines : []).map((l) => String(l ?? ""));
+  if (rows.some((l) => MENU_WORDS.test(l))) return true;
+  const options = rows.filter((l) => OPTION_ROW.test(l)).length;
+  if (options >= 2) return true;
+  if (options >= 1 && rows.some((l) => CURSOR_ROW.test(l))) return true;
+  if (rows.some((l, i) => SELECT_ROW.test(l) && [rows[i - 1], rows[i + 1]].some((x) => x != null && SIBLING_ROW.test(x)))) return true;
+  // Radio rows: two or more with one not chosen (Claude's own "●" message bullets alone aren't a menu).
+  return rows.filter((l) => RADIO_ROW.test(l)).length >= 2 && rows.some((l) => RADIO_OFF.test(l));
+}
+
+// One reply in flight per agent (the switcher's bellReply): true when this one may go (and it's now marked),
+// false while another is still being sent. done() takes the mark off.
+export function claimReply(set, address) {
+  if (!set || !address || set.has(address)) return false;
+  set.add(address);
+  return true;
+}
+
+// A press that comes less than ms after `at` (a button slid under the pointer, or what it acts on just
+// changed): it doesn't count. A clock set back never freezes the screen (d < 0 counts).
+export const tooSoon = (at, now, ms = 500) => { const d = now - (at ?? -Infinity); return d >= 0 && d < ms; };
+
+// What a pressed Allow or Send shows, from its answer (null: none yet) and when it was pressed:
+//   "busy"    no answer yet, within wait ("Allowing…", "Sending…")
+//   "done"    it worked
+//   "failed"  why (the switcher's words, or nothing back in time)
+export function askState(answer, pressedAt, now, wait) {
+  const e = answer && typeof answer === "object" ? answer : null;
+  if (e?.state === "done") return { state: "done", why: null };
+  if (e?.state === "failed") return { state: "failed", why: String(e.why || "It didn't work.") };
+  if (pressedAt != null && now - pressedAt < wait) return { state: "busy", why: null };
+  return { state: "failed", why: "Nothing came back. Show the sidebar, then try again." };
+}
+
+// The answers with this one added, those older than ANSWERS_KEEP_MS gone, at most 20.
+export function putAnswer(answers, id, entry, now) {
+  const kept = Object.entries(obj(answers)).filter(([, v]) => v && now - (v.at ?? 0) < ANSWERS_KEEP_MS).sort((x, y) => (y[1].at ?? 0) - (x[1].at ?? 0)).slice(0, 19);
+  return { ...Object.fromEntries(kept), [id]: { ...entry, at: now } };
+}
+
+// How many rows a text takes in the command box, its lines wrapped at `cols` characters.
+export function codeLines(text, cols = 44) {
+  return String(text ?? "").split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / cols)), 0);
+}
+
+// The panels' heights, so the popup is as tall as what it draws. Allow: the command box (CODE_LINE a row, at
+// most CODE_ROWS rows shown; it scrolls beyond), the folder line, the buttons. Reply: the screen's lines,
+// wrapped at PEEK_COLS (PEEK_LINE a row, at most PEEK_ROWS shown; it scrolls beyond; one while it reads), the
+// box with Send, the line under it.
+export const CODE_LINE = 16, CODE_ROWS = 9, PEEK_LINE = 15;
+export const codeBoxHeight = (text) => Math.min(CODE_ROWS, codeLines(text)) * CODE_LINE + 16;
+export const allowPanelHeight = (allow) => 8 + codeBoxHeight(allow?.text) + 6 + 18 + 8 + 26;
+export const peekBoxHeight = (peek) => Math.max(1, Math.min(PEEK_ROWS, peek?.lines?.length ? codeLines(peek.lines.join("\n"), PEEK_COLS) : 0)) * PEEK_LINE + 12;
+export const replyPanelHeight = (peek) => 8 + peekBoxHeight(peek) + 8 + 28 + 6 + 16;
+
+// What hc said went wrong, in its words: a JSON error's message, else the first line it printed, without its
+// "error:" word. At most 200 characters.
+export function hcWhy(r) {
+  const out = String(r?.stdout ?? "").trim(), err = String(r?.stderr ?? "").trim();
+  try { const j = JSON.parse(err || out); const m = j?.error?.message ?? j?.error ?? j?.message; if (m) return String(m).slice(0, 200); } catch { /* plain words */ }
+  const line = (err || out).split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  return (line.replace(/^error:\s*/i, "") || `hc ended with exit ${r?.code ?? "?"}`).slice(0, 200);
 }

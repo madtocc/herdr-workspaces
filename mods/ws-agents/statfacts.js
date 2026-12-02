@@ -9,7 +9,8 @@
 //                ~/.claude/sessions/<pid>.json for a Claude started without the launcher.
 //   Antigravity  its transcript (~/.gemini/antigravity-cli/brain/<id>/.system_generated/
 //                logs/transcript.jsonl), found through the launcher's restart note
-//                (~/.herdr/resume/<core>/<terminal>.session), read on as Claude's is.
+//                (~/.herdr/resume/<core>/<terminal>.session), read on as Claude's is; its
+//                title from annotations/<id>.pbtxt, else its first prompt (agyTitle()).
 //   Pi           what the launcher's extension (ws-switcher/pi/herdr-stats.ts) keeps in
 //                the same place, from Pi's own numbers (getContextUsage(), its entries).
 
@@ -159,12 +160,17 @@ export function agyModel(id) {
 // An Antigravity transcript's new lines, as claudeScan() reads Claude's: its replies
 // (PLANNER_RESPONSE: the model, and what was sent, cached or not) and its
 // checkpoints (CHECKPOINT: the earlier conversation cut and summed up, its compaction).
+// Also the first thing asked (`first`, agyPrompt()), for the conversation's title until
+// Antigravity names it (agyTitle()).
 export function agyScan(text, state = {}) {
-  const out = { n: state.n ?? 0, last: state.last ?? null, reply: state.reply ?? null };
+  const out = { n: state.n ?? 0, last: state.last ?? null, reply: state.reply ?? null, first: state.first ?? null };
   for (const line of String(text).split("\n")) {
-    if (!line.includes('"CHECKPOINT"') && !line.includes('"PLANNER_RESPONSE"')) continue;
+    const asked = !out.first && line.includes('"USER_INPUT"');
+    if (!asked && !line.includes('"CHECKPOINT"') && !line.includes('"PLANNER_RESPONSE"')) continue;
     let o; try { o = JSON.parse(line); } catch { continue; }
-    if (o.type === "CHECKPOINT") {
+    if (o.type === "USER_INPUT") {
+      if (asked && o.source === "USER_EXPLICIT") out.first = agyPrompt(o.content);
+    } else if (o.type === "CHECKPOINT") {
       out.n += 1;
       out.last = { trigger: "auto", pre: out.reply?.used ?? null, post: null, at: time(o.created_at) };
     } else if (o.type === "PLANNER_RESPONSE" && o.model) {
@@ -222,4 +228,118 @@ export function wipeLine(s) {
   if (model) parts.push(`${model}${s.effort ? `, ${s.effort} ${s.app === "pi" ? "thinking" : "effort"}` : ""}`);
   if (s.used != null) parts.push(`Context: ${tokens(s.used)}${s.size ? ` of ${tokens(s.size)} tokens` : " tokens"}`);
   return parts.join(" · ");
+}
+
+
+// --- Antigravity conversation titles (the Agents rows and the tab bar) ---
+// Antigravity names a conversation you talk to a moment after its first prompt, in
+// annotations/<id>.pbtxt (protobuf text: `title:"Fix The Login Page"`; the same title its
+// conversation_summaries table holds, without needing sqlite). Until then, and for one it
+// never names, the first thing asked stands in. stats.js prints them as `titles`
+// ({ address: title }); main.js publishes them (shared "workspaces.agents.titles") and the
+// rows and tabs show them (tabfacts.js withConversation()).
+
+// The string after `title:` in a .pbtxt, its escapes undone (\" \\ \n, and \NNN or \xNN bytes,
+// which make UTF-8 together). Null when there's none, or when it isn't text.
+export function pbtxtTitle(text) {
+  try { return pbtxtString(text); } catch { return null; }
+}
+function pbtxtString(text) {
+  const m = /(?:^|[\s{,;])title\s*:\s*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)')/.exec(String(text ?? ""));
+  if (!m) return null;
+  const raw = m[1] ?? m[2] ?? "";
+  const SIMPLE = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", f: "\f", v: "\v" };
+  // Built as percent-encoded UTF-8, so escaped bytes and plain characters decode together.
+  let enc = "";
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    // A character outside the BMP (an emoji written raw) is two code units: taken whole.
+    if (c !== "\\") { const cp = raw.codePointAt(i); enc += encodeURIComponent(String.fromCodePoint(cp)); if (cp > 0xffff) i++; continue; }
+    const e = raw[++i] ?? "";
+    let o, x, u;
+    if ((o = /^[0-7]{1,3}/.exec(raw.slice(i)))) { enc += `%${(parseInt(o[0], 8) & 255).toString(16).padStart(2, "0")}`; i += o[0].length - 1; }
+    else if (e === "x" && (x = /^[0-9a-fA-F]{1,2}/.exec(raw.slice(i + 1)))) { enc += `%${x[0].padStart(2, "0")}`; i += x[0].length; }
+    else if ((e === "u" || e === "U") && (u = (e === "u" ? /^[0-9a-fA-F]{4}/ : /^[0-9a-fA-F]{8}/).exec(raw.slice(i + 1)))) {
+      try { enc += encodeURIComponent(String.fromCodePoint(parseInt(u[0], 16))); } catch { /* not a character */ }
+      i += u[0].length;
+    } else enc += encodeURIComponent(SIMPLE[e] ?? e);
+  }
+  try { return decodeURIComponent(enc); } catch { return null; }
+}
+
+// What was asked, out of an Antigravity prompt's content: the text inside <USER_REQUEST>
+// (what follows it is Antigravity's own: the time, open files). Without one, the content less
+// Antigravity's <UPPER_CASE>…</UPPER_CASE> blocks. Null for what hc types in (a report,
+// <hc …>), and for nothing.
+export function agyPrompt(content) {
+  const s = String(content ?? "");
+  const m = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(s);
+  const text = (m ? m[1] : s.replace(/<([A-Z][A-Z0-9_]*)>[\s\S]*?<\/\1>/g, " ")).trim();
+  if (!text || /^<hc[\s>]/.test(text)) return null;
+  return titleLine(text) || null;
+}
+
+// Tags a title never shows: Antigravity's own (<USER_REQUEST>, </ADDITIONAL_METADATA>) and
+// HTML's common ones, bare or with name="value" attributes. Anything else in angle brackets is
+// left as it was written ("a<b and c>d", "the <Button> layout").
+const HTML_TAGS = "a|abbr|b|blockquote|br|button|code|dd|del|details|div|dl|dt|em|form|h[1-6]|hr|i|img|input|kbd|label|li|ol|p|pre|s|section|small|span|strong|sub|summary|sup|table|tbody|td|th|thead|tr|u|ul";
+const TAGS = new RegExp(`<\\/?[A-Z][A-Z0-9_]*>|<\\/?(?:${HTML_TAGS})(?:\\s+[\\w:-]+=(?:"[^"<>]*"|'[^'<>]*'|[^\\s"'<>]+))*\\s*\\/?>`, "g");
+
+// One line for a title: tags and markdown marks out (headings, bullets, **bold**, `code`),
+// whitespace folded, cut at a word to `max` characters (code points: an emoji isn't split)
+// with an ellipsis. "" when nothing's left.
+export function titleLine(text, max = 120) {
+  const s = String(text ?? "")
+    .replace(TAGS, " ")
+    .replace(/^\s*(?:#{1,6}|[-*+>]|\d+[.)])\s+/gm, "")
+    .replace(/\*\*(\S(?:[^*]*?\S)?)\*\*/g, "$1")
+    .replace(/`([^`\n]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  const chars = Array.from(s);
+  if (chars.length <= max) return s;
+  const cut = chars.slice(0, max - 1).join("");
+  const at = cut.lastIndexOf(" ");
+  return `${(at > cut.length * 0.6 ? cut.slice(0, at) : cut).replace(/[\s,.;:!?-]+$/, "")}…`;
+}
+
+// A conversation's title: Antigravity's (its annotation file's text), else the first thing
+// asked (agyScan()'s `first`). Null when neither says anything.
+export function agyTitle(annotation, first) {
+  return titleLine(pbtxtTitle(annotation)) || titleLine(first) || null;
+}
+
+// The antigravity-cli folders a terminal's conversation may be in, from the launcher's note
+// (its second line, the transcript Antigravity named): the home's own first, then the
+// account's (~/.herdr/accounts/agy/<n>/home/.gemini/antigravity-cli) when the note is
+// under one. An account shares brain/, annotations/ and the database with the home by link
+// (ws-switcher/accounts/facts.js AGYCLI_SHARED); one made before a folder was shared has
+// its own. Anything else in the note is ignored.
+export function agyDirs(noted, home, id) {
+  const main = `${home}/.gemini/antigravity-cli`;
+  const out = [main];
+  const n = String(noted ?? "");
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m = new RegExp(`^(${esc(home)}/\\.herdr/accounts/agy/[A-Za-z0-9_-][A-Za-z0-9._-]*/home/\\.gemini/antigravity-cli)/brain/${esc(String(id ?? ""))}/`).exec(n);
+  if (id && m && !n.includes("/../") && m[1] !== main) out.push(m[1]);
+  return out;
+}
+
+// The shared titles after a read: all of them after a read of every agent (`addresses`
+// null), else the others kept and these agents' replaced.
+export function mergeTitles(prev, next, addresses = null) {
+  const clean = (o) => Object.fromEntries(Object.entries(o && typeof o === "object" ? o : {}).filter(([k, v]) => k && typeof v === "string" && v));
+  if (!addresses) return clean(next);
+  const out = clean(prev);
+  for (const a of addresses) delete out[a];
+  return { ...out, ...clean(next) };
+}
+
+// Whether two titles maps say the same (so the shared key is only written on a change:
+// every write redraws every mod).
+export function sameTitles(a, b) {
+  const x = a && typeof a === "object" ? a : {};
+  const y = b && typeof b === "object" ? b : {};
+  const kx = Object.keys(x);
+  return kx.length === Object.keys(y).length && kx.every((k) => Object.prototype.hasOwnProperty.call(y, k) && x[k] === y[k]);
 }
