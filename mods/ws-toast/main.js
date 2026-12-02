@@ -21,6 +21,10 @@
 //   none), or done, which closes the toast. With ws-agents away ("workspaces.agents.alive" missing or
 //   older than 15 s) the press says "Show the sidebar to do this." A click on the rest of it does
 //   nothing. The undo goes to the bell with the rest.
+// - A notification with `link` (an https address: a pull request ws-changes' Open a pull request dialog
+//   just opened) shows its body's line beside Open on GitHub (solid) and Copy link (as wide as "Copied"
+//   from the start); a click on the rest of it opens the link too (cut.js linkOf). The platform's opener
+//   opens it (open, explorer.exe, xdg-open), as Worktrees opens a pull request's tag.
 //
 // How notifications look. Anything can post one with notify({ title, body,
 // level, icon, action }); replace this mod to restyle them all. Click to
@@ -28,9 +32,9 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, closeOverlay, run, theme, appHome, checking, shared, setShared } from "herdr";
+import { props, closeOverlay, run, theme, appHome, checking, shared, setShared, window } from "herdr";
 import { exec } from "./posix.js";
-import { twoLines, commandOf, undoState, PRESS_WAIT_MS } from "./cut.js";
+import { twoLines, commandOf, undoState, linkOf, PRESS_WAIT_MS } from "./cut.js";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 
@@ -54,6 +58,13 @@ const agentsHere = () => Date.now() - Number(shared("workspaces.agents.alive")?.
 
 // The script lives with the switcher: a mod can't import another mod's code, but it can run its script.
 const DESKTOP = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-notify`;
+
+// A link in the system's browser (as ws-worktrees' openLink), chosen by the platform: on Debian and
+// Ubuntu `open` is openvt, so "is there an open" would pick the wrong program there.
+const openLink = (url) => {
+  const p = window()?.platform;
+  exec(p === "macos" ? "open" : p === "windows" ? "explorer.exe" : "xdg-open", [url]).catch(() => {});
+};
 
 export default class Toast extends View {
   // Once per notification: the desktop's copy. The script does nothing while
@@ -100,6 +111,14 @@ export default class Toast extends View {
     if (ust?.state === "done" && !this.closed) { this.closed = true; closeOverlay(p.overlay); }
     const unote = undo && this.away && !agentsHere() ? "Show the sidebar to do this." : ust?.why ?? null;
     const whole = [p.title ?? "", String(p.body ?? "").replace(/\s+/g, " ").trim()].filter(Boolean).join("\n");
+    // A link (a pull request just opened): Open on GitHub and Copy link beside the body's line.
+    const link = !undo && !command ? linkOf(p.link) : null;
+    const small = (id, text, solid, action) => h_flex().id(id).h(20).px(8).flex_none().rounded(4).items_center().justify_center()
+      .text_size(11.5).font_medium().cursor_pointer().hover((x) => x.opacity(0.88))
+      .when(solid, (b) => b.bg(t.solid).text_color(t.solid_foreground)).when(!solid, (b) => b.min_w(70).bg(t.raised).text_color(t.foreground))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); })
+      .child(text);
     return h_flex()
       .id("toast")
       .relative()
@@ -114,7 +133,8 @@ export default class Toast extends View {
       // A toast with an undo does nothing on a click: only Put it back and × act.
       .on_click(() => {
         if (undo) return;
-        if (p.action?.name) run(p.action.name, p.action.args ?? {});
+        if (link) openLink(link);
+        else if (p.action?.name) run(p.action.name, p.action.args ?? {});
         closeOverlay(p.overlay);
       })
       .child(p.icon ? image(p.icon).w(18).h(18).flex_none() : div().size(8).rounded(4).flex_none().bg(t[DOT[p.level] ?? "accent"]))
@@ -125,7 +145,11 @@ export default class Toast extends View {
           .overflow_hidden()
           .when(!login && Boolean(whole), (el) => el.tooltip(whole))
           .child(div().truncate().font_semibold().text_size(13).text_color(t.foreground).child(login ? `${login} needs a login: run` : p.title ?? ""))
-          .when(!command && !undo && Boolean(p.body), (el) => el.child(div().max_h(32).overflow_hidden().line_height("16px").text_size(12).text_color(t.muted).child(twoLines(p.body))))
+          .when(Boolean(link), (el) => el.child(h_flex().mt(2).gap(6).items_center()
+            .child(div().flex_1().min_w(0).truncate().line_height("16px").text_size(12).text_color(t.muted).child(String(p.body ?? "")))
+            .child(small("toast-link-open", "Open on GitHub", true, () => { openLink(link); closeOverlay(p.overlay); }))
+            .child(small("toast-link-copy", this.copied ? "Copied" : "Copy link", false, (cx) => { cx.write_to_clipboard(link); this.copied = true; cx.notify(); }))))
+          .when(!command && !undo && !link && Boolean(p.body), (el) => el.child(div().max_h(32).overflow_hidden().line_height("16px").text_size(12).text_color(t.muted).child(twoLines(p.body))))
           .when(Boolean(undo), (el) => el.child(h_flex().mt(2).gap(8).items_center()
             .child(div().flex_1().min_w(0).truncate().line_height("16px").text_size(12).text_color(unote ? t.foreground : t.muted).child(unote ?? String(p.body ?? "")))
             .when(ust.state !== "said", (el) => el.child(h_flex().id("toast-undo").h(20).min_w(90).px(8).flex_none().rounded(4).items_center().justify_center()
