@@ -32,6 +32,8 @@ bar's bell (below), not on the switcher.
   compacted (hover for the effort, tokens, last compaction and cost), and the
   status bar shows how much of your Claude and Antigravity plans you've used, as
   each one's own `/usage` gives it, with every limit and when it resets a click away.
+  An Antigravity row, and its tab, is named after its conversation (the title Antigravity
+  gives it, else the first thing you asked), as a Claude Code one is by its live title.
 - **Agent menu**: right-click an agent in the Agents list (or click the ⋯ on a
   hovered row) to peek at it, send it a message without going there, interrupt
   or compact it, fork its conversation into a new tab, rename its tab or pin it, copy
@@ -791,7 +793,12 @@ the file the launcher's Pi extension writes there, and Antigravity's transcript;
 restart note says which. It reads only the newest reply's model and token counts, the
 compactions and the cost, keeps where it stopped in each transcript in
 `~/.herdr/cache/agentstats.json`, asks `hc get` which program each agent's terminal runs, and
-removes its files of terminals gone two days. For the plan usage in the status bar it runs
+removes its files of terminals gone two days. For an Antigravity agent it also reads the title
+Antigravity gave the conversation (`~/.gemini/antigravity-cli/annotations/<id>.pbtxt`, or the
+account's folder under `~/.herdr/accounts/agy/` when it keeps its own) and the first thing asked in
+its transcript, to name its row and tab, and keeps that first prompt (up to 120 characters) with
+where it stopped in `~/.herdr/cache/agentstats.json`; that one still runs with Agent numbers off,
+for the Antigravity agents alone. For the plan usage in the status bar it runs
 `claude -p /usage` (no session kept, hooks and MCP servers off), `agy -p /usage` (no
 conversation kept, its log to `/dev/null`, and a do-nothing `open` first on its PATH so a signed-out
 Antigravity can't open a sign-in page) and `codex app-server` (stdin JSON-RPC `initialize` and
