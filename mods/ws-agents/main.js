@@ -81,6 +81,14 @@
 // workspaces.agents.alive every 5 s so the button knows the command can run.
 // Esc, and Cmd/Ctrl+W, reach these dialogs as Herdr's actions (overlay.close, tab.close,
 // pane.close), never as keys: dialogFrame() and handoffDialog() claim them on the root.
+// Also (second opinion, 2026-12-02): Hand off's chips at its top pick New tab (as it was) or Second
+// opinion (report back): the picked agent or preset starts as a read-only helper under this agent
+// (hc run --parent <its address>, nested under its row), reviews its recent work and sends its opinion
+// back with hc send (menufacts.js secondOpinionLaunch(); doSecondOpinion()). Pre-fill only goes away there.
+// Also (provider override, 2026-12-02): with a preset picked, in either mode, a Provider row runs it on
+// another installed agent (this.hoProvider: that agent choice's id; null is Default, the preset's own
+// command). Model and Effort follow that agent; the preset's instructions go along (menufacts.js
+// providerChoices(), presetWords()).
 // Also (accounts, 2026-11-27): Switch account ▸ on the menu of a Claude, Codex or Antigravity row
 // whose agent has more than one account (herdr-ws-account list --cached and the launcher's
 // ~/.herdr/accounts/on notes, read by accounts.js every 30 s while an accounts file exists:
@@ -97,7 +105,7 @@ import { agents, terminals, panes, focused, spaces, knownAgents, run, theme, sha
 import { exec } from "./posix.js";
 import { tokens, wipeLine } from "./statfacts.js";
 import { keptFolds, restoreCommand, lookStuck, wipeUndo, restoreKey, restoreOutcome, historyAt } from "./listfacts.js";
-import { kindOf as menuKind, menuItems, menuHeight, closeAsks, helpersLine, forkArgv, wipeTargets, agyDir, handoffChoices, firstHandoffPick, handoffLaunch, commandProgram, choiceArgv, moreAt, agentsCheckLine } from "./menufacts.js";
+import { kindOf as menuKind, menuItems, menuHeight, closeAsks, helpersLine, forkArgv, wipeTargets, agyDir, handoffChoices, handoffLaunch, commandProgram, choiceArgv, providerChoices, choiceLabel, moreAt, agentsCheckLine, HANDOFF_MODES, handoffMode, modePick, secondOpinionLaunch, startedAddress } from "./menufacts.js";
 import { ACCOUNT_KINDS, currentAccount, switchOffered, switchKnown, accountRows, accountsHeight, switchArgv, accountMark, switchAsk, sideAt } from "./acctfacts.js";
 import { KNOBS, knobsIn, configModels, listable, keptModels, listModels, SHORT_LIST, typeahead, markSegments } from "./knobs.js";
 import { SETTINGS_FILE, parseSettings, experimentOn, featureOn } from "./settingsfacts.js";
@@ -218,6 +226,8 @@ const numbersOn = () => featureOn(shared("workspaces.settings"), "numbers");
 // Node, as History finds it: the app's PATH, else where the person's shell finds it
 // (found with `node --version`, so a script itself never runs twice to find it).
 let nodeBin = null;
+// The person's shell ($SHELL), looked up once: a second opinion's helper starts in it, as a tab's agent does.
+let userShell = null, shellAsked = false;
 async function findNode() {
   if (nodeBin) return nodeBin;
   const works = async (bin) => (await exec(bin, ["--version"], { timeout: 15000 }).catch(() => null))?.code === 0;
@@ -737,6 +747,7 @@ export default class Agents extends View {
       // Installed agents: the + menu's last list at once, then refreshed in the background.
       this.hoAgents = shared("new-menu.agents")?.[""] ?? [];
       this.hoChosen = false;
+      this.hoProvider = null;
       this.hoFocusedIn = null;
       this.hoModel = null;
       this.hoEffort = null;
@@ -764,7 +775,9 @@ export default class Agents extends View {
           cx.notify();
         });
       }
-      this.hoPick = firstHandoffPick(this.hoChoices(p.handoff), p.handoff.kind);
+      // New tab or Second opinion (report back): the chips at the dialog's top.
+      this.hoMode = handoffMode(null);
+      this.hoPick = modePick(this.hoMode, this.hoChoices(p.handoff), p.handoff.kind);
       this.syncHoKnobs(p.handoff);
       // From this dialog's own timer, as the Wipe dialog's lookup (the agent menu closes as it opens it).
       this.hoLooking = true;
@@ -785,15 +798,21 @@ export default class Agents extends View {
           });
         }
       });
-      this.hoText = TextareaState.new({
-        value: "",
-        rows: 5,
-        placeholder: "What should it do? Leave empty to inspect and wait.",
-      });
-      this.hoText.on("change", (_e, cx) => { this.error = null; this.escAsked = false; cx.notify(); });
-      // ⌘Enter (Ctrl+Enter) in the box starts it: the box keeps that key, so it's read here.
-      // ⇧⌘Enter isn't the box's, so it still reaches the dialog's on_key_down.
-      this.hoText.on("submit", (e, cx) => { if (!e?.secondary) return; dropEnterBreak(this.hoText); this.doHandoff(cx, Boolean(e.shift)); });
+      // A box for each mode, since a box's placeholder is set when it's made; switching modes
+      // carries what was typed over (setHoMode()). this.hoText is the shown one.
+      const taskBox = (placeholder) => {
+        const box = TextareaState.new({ value: "", rows: 5, placeholder });
+        box.on("change", (_e, cx) => { this.error = null; this.escAsked = false; cx.notify(); });
+        // ⌘Enter (Ctrl+Enter) in the box starts it: the box keeps that key, so it's read here.
+        // ⇧⌘Enter isn't the box's, so it still reaches the dialog's on_key_down.
+        box.on("submit", (e, cx) => { if (!e?.secondary) return; dropEnterBreak(box); this.doHandoff(cx, Boolean(e.shift)); });
+        return box;
+      };
+      this.hoTexts = {
+        "new-tab": taskBox("What should it do? Leave empty to inspect and wait."),
+        "second-opinion": taskBox("What should it double-check? Leave empty for a review of its recent work."),
+      };
+      this.hoText = this.hoTexts[this.hoMode];
       this.hoText.focus();
       cx.timer.after(350, () => this.hoText.focus());
       return;
@@ -1209,10 +1228,18 @@ export default class Agents extends View {
     return handoffChoices(presetsFor(this.hoWorkspace(f)), this.hoAgents ?? [], shared("new-menu.hidden") ?? []);
   }
 
-  // Resets Model/Effort to whatever the newly picked agent or preset's own command sets.
+  // The Provider chip picked for a preset (an agent choice), or null: Default, or no preset picked.
+  hoProviderOf(choices, pick) {
+    if (!this.hoProvider || pick?.kind !== "preset") return null;
+    return providerChoices(choices, pick).find((c) => c.id === this.hoProvider) ?? null;
+  }
+
+  // Resets Model/Effort to whatever the newly picked agent or preset's own command sets (or the
+  // agent a preset runs on instead: hoProvider).
   syncHoKnobs(f) {
-    const pick = this.hoChoices(f).find((c) => c.id === this.hoPick) ?? null;
-    const k = knobsIn(choiceArgv(pick));
+    const choices = this.hoChoices(f);
+    const pick = choices.find((c) => c.id === this.hoPick) ?? null;
+    const k = knobsIn(choiceArgv(pick, this.hoProviderOf(choices, pick)));
     this.hoModel = k.model ?? null;
     this.hoEffort = k.effort ?? null;
     this.hoKnobEdited = false;
@@ -1220,14 +1247,36 @@ export default class Agents extends View {
     this.hoFindSet("");
   }
 
+  // The mode chips: what was typed moves to the mode's own box, and an agent the person
+  // didn't pick by hand follows the mode's first pick (modePick(): another model for a second opinion),
+  // unless they set Model or Effort for the one picked: re-picking would drop that.
+  setHoMode(f, mode) {
+    const next = handoffMode(mode);
+    if (next === this.hoMode) return;
+    const typed = this.hoText.value();
+    this.hoMode = next;
+    this.hoText = this.hoTexts[next];
+    this.hoText.set_value(typed);
+    this.hoText.set_selected_range({ start: typed.length, end: typed.length });
+    this.hoText.focus();
+    if (!this.hoChosen && !this.hoKnobEdited) {
+      const pick = modePick(next, this.hoChoices(f), f.kind);
+      if (pick !== this.hoPick) { this.hoPick = pick; this.hoProvider = null; this.syncHoKnobs(f); }
+    }
+    this.error = null;
+    this.escAsked = false;
+  }
+
   hoModelState(f) {
-    const pick = this.hoChoices(f).find((c) => c.id === this.hoPick) ?? null;
-    const program = pick ? commandProgram(choiceArgv(pick)) : "";
+    const choices = this.hoChoices(f);
+    const pick = choices.find((c) => c.id === this.hoPick) ?? null;
+    const provider = this.hoProviderOf(choices, pick);
+    const program = pick ? commandProgram(choiceArgv(pick, provider)) : "";
     const knobs = KNOBS[program] ?? null;
     const models = knobs
       ? [...new Set([...knobs.models, ...(program === "codex" ? this.codexModels : []), ...(this.listed[program] ?? []), ...(this.hoModel ? [this.hoModel] : [])])]
       : [];
-    return { pick, program, knobs, models };
+    return { pick, provider, program, knobs, models };
   }
 
   hoFindSet(text) {
@@ -1321,7 +1370,10 @@ export default class Agents extends View {
     const choices = this.hoChoices(f);
     const agentChoices = choices.filter((c) => c.kind === "agent");
     const presetChoices = choices.filter((c) => c.kind === "preset");
-    const { pick, program, knobs, models } = this.hoModelState(f);
+    const { pick, provider, program, knobs, models } = this.hoModelState(f);
+    // A preset's Provider row: Default (its own command's agent), then the other installed agents.
+    const providers = pick?.kind === "preset" ? providerChoices(choices, pick) : [];
+    const ownProgram = pick?.kind === "preset" ? commandProgram(pick.command) : "";
     const allAgents = this.hoAgents ?? [];
     const activeSpace = spaces().find((s) => s.active);
     const spaceObj = spaces().find((s) => s.id === (f.space || activeSpace?.id));
@@ -1343,6 +1395,7 @@ export default class Agents extends View {
           if (this.hoPick !== c.id) {
             this.hoPick = c.id;
             this.hoChosen = true;
+            this.hoProvider = null;
             this.syncHoKnobs(f);
           }
           this.error = null;
@@ -1354,16 +1407,44 @@ export default class Agents extends View {
       .border_color(on ? t.accent : t.input).bg(on ? t.selected : t.background).text_size(12)
       .text_color(on ? t.foreground : t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
       .on_click((_e, cx) => { action(); this.hoKnobEdited = true; cx.notify(); }).child(label);
+    // The Provider chips (the Agent chips' look): picking one also counts as a pick by hand, so a mode
+    // switch keeps it, and Model and Effort start again from that agent's own.
+    const providerChip = (id, label, on, icon, value, tip) => h_flex().id(id).h(26).px(10).gap(6).flex_none().items_center().rounded(13).border_1()
+      .border_color(on ? t.accent : t.input).bg(on ? t.selected : t.background).text_size(12)
+      .text_color(on ? t.foreground : t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .when(Boolean(tip), (el) => el.tooltip(tip))
+      .on_click((_e, cx) => {
+        if (this.busy) return;
+        if (this.hoProvider !== value) {
+          this.hoProvider = value;
+          this.hoChosen = true;
+          this.syncHoKnobs(f);
+        }
+        this.error = null;
+        cx.notify();
+      })
+      .child(icon).child(label);
+    const ownName = allAgents.find((a) => a.key === ownProgram)?.name ?? ownProgram;
     const providerName = allAgents.find((a) => a.key === program)?.name ?? program;
     const refMeta = [f.program || f.kind, `terminal ${f.address}`].filter(Boolean).join(" · ");
     // Anything typed or picked is lost on close: Esc asks once (escClose()). With the model
     // box's list open, Esc closes the list first (empty) and the dialog stays.
-    const unsaved = () => this.hoText.value().trim() !== "" || this.hoChosen || this.hoKnobEdited || this.hoModelIn.value().trim() !== "";
+    const unsaved = () => this.hoText.value().trim() !== "" || this.hoChosen || this.hoProvider !== null || this.hoKnobEdited || this.hoMode !== "new-tab" || this.hoModelIn.value().trim() !== "";
+    const second = this.hoMode === "second-opinion";
+    // The mode chips (Hand off's Agent chips' look): New tab, or Second opinion (report back).
+    const modeChip = (m) => {
+      const on = this.hoMode === m.id;
+      return div().id(`ho-mode-${m.id}`).h(26).px(10).flex().flex_none().items_center().rounded(13).border_1()
+        .border_color(on ? t.accent : t.input).bg(on ? t.selected : t.background).text_size(12)
+        .text_color(on ? t.foreground : t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
+        .on_click((_e, cx) => { if (!this.busy) this.setHoMode(f, m.id); cx.notify(); })
+        .child(m.label);
+    };
     // Esc, and Cmd/Ctrl+W, reach a dialog as Herdr's actions, never as keys: claim them here.
     const onClose = (_e, cx) => {
       cx.stop_propagation();
       if (this.hoFocusedIn === this.hoFindIn) { this.hoFocusedIn = null; this.hoFindSet(""); this.hoFindIn.blur(); this.handle.focus(); cx.notify(); return; }
-      this.escClose(cx, unsaved());
+      this.escClose(cx, unsaved(), this.busy);
     };
     return v_flex().id("agent-handoff").track_focus(this.handle).size_full().min_h(0).p(18).bg(t.popover).text_size(13).text_color(t.foreground)
       .on_action("overlay.close", onClose)
@@ -1378,7 +1459,8 @@ export default class Agents extends View {
       })
       .child(h_flex().gap(10).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().child(`Hand off ${f.name}`))
-        .child(this.closeX(t, "agent-handoff-close", (cx) => this.escClose(cx, unsaved(), false, "x"))))
+        .child(this.closeX(t, "agent-handoff-close", (cx) => this.escClose(cx, unsaved(), this.busy, "x"))))
+      .child(h_flex().flex_none().mt(10).gap(6).flex_wrap().children(HANDOFF_MODES.map(modeChip)))
       // Everything above Task keeps its height while it fits and scrolls once the Task box
       // would go under 140, so many agents or presets never squeeze it or push the buttons out.
       .child(v_flex().id("ho-top").flex_shrink_1().min_h(0).overflow_y_scrollbar()
@@ -1388,7 +1470,9 @@ export default class Agents extends View {
           .child(div().flex_1())
           .child(div().flex_none().text_color(t.dim).font_family("JetBrains Mono").child(`hc read ${f.address}`)))
         .when(Boolean(f.file), (el) => el.child(div().text_color(t.muted).truncate().child(`Transcript: ${tilde(f.file)}`)))
-        .when(Boolean(folder), (el) => el.child(div().text_color(t.dim).truncate().child(`Folder: ${tilde(folder)}`))))
+        .when(Boolean(folder), (el) => el.child(div().text_color(t.dim).truncate().child(`Folder: ${tilde(folder)}`)))
+        // What the mode does, in a line: where the helper runs and how its opinion comes back.
+        .when(second, (el) => el.child(div().text_color(t.muted).child(`Starts read-only under ${f.name}, reviews its work and sends its opinion back to it (hc send ${f.address}).`))))
       .child(section("Agent"))
       .when(agentChoices.length > 0, (el) => el.child(h_flex().flex_none().gap(6).flex_wrap().children(agentChoices.map(chip))))
       .when(agentChoices.length === 0, (el) => el.child(div().id("handoff-agents-again").text_size(12).text_color(t.dim).cursor_pointer()
@@ -1397,6 +1481,13 @@ export default class Agents extends View {
       .when(presetChoices.length > 0, (el) => el
         .child(section("Presets"))
         .child(h_flex().flex_none().gap(6).flex_wrap().children(presetChoices.map(chip))))
+      .when(providers.length > 0, (el) => el
+        .child(section("Provider"))
+        .child(h_flex().flex_none().gap(6).flex_wrap()
+          .child(providerChip("ho-provider-default", ownName ? `Default (${ownName})` : "Default", !provider,
+            glyph(allAgents.find((a) => a.key === ownProgram)), null, pick?.command ?? ""))
+          .children(providers.map((c) => providerChip(`ho-provider-${c.key}`, c.name, provider?.id === c.id, iconFor(c), c.id,
+            `Run ${pick.name}'s instructions on ${c.name} (${c.tip})`)))))
       .when(Boolean(knobs), (el) => el
         .child(section("Model"))
         .when(models.length > SHORT_LIST, (el) => el.child(h_flex().flex_none().gap(6).items_center()
@@ -1411,25 +1502,35 @@ export default class Agents extends View {
           .child(h_flex().flex_none().gap(6).flex_wrap()
             .child(knobChip("ho-effort-default", "Default", !this.hoEffort, () => { this.hoEffort = null; }))
             .children((knobs.effort?.levels ?? []).map((l) => knobChip(`ho-effort-${l}`, l, this.hoEffort === l, () => { this.hoEffort = l; })))))))
-      .child(section(pick?.kind === "preset"
-        ? "Task (sent with reference; preset instructions included)"
-        : "Task (sent with reference)"))
+      .child(section(second
+        ? (pick?.kind === "preset" ? "Focus (optional; sent with the reference, read-only rules and preset instructions)" : "Focus (optional; sent with the reference and read-only rules)")
+        : pick?.kind === "preset"
+          ? "Task (sent with reference; preset instructions included)"
+          : "Task (sent with reference)"))
       .child(div().flex_1().min_h(140).child(Textarea.new(this.hoText).size_full().p(10).rounded(8).border_1().border_color(t.accent)
         .bg(t.background).text_size(12.5).text_color(t.foreground)))
       .when(Boolean(this.error), (el) => el.child(div().pt(8).text_size(11.5).text_color(t.blocked).child(this.error)))
       .when(Boolean(this.escAsked), (el) => el.child(this.escLine(t)))
       .child(h_flex().pt(12).gap(8).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`${modKey}Enter sends · ⇧${modKey}Enter pre-fills`))
-        .child(this.button(t, "agent-handoff-cancel", "Cancel", null, close))
-        .child(this.button(t, "agent-handoff-prefill", "Pre-fill only", null, (_e, cx) => this.doHandoff(cx, true))
-          .tooltip(`Start the agent and paste this into its prompt without sending (⇧${modKey}Enter)`))
-        .child(this.button(t, "agent-handoff-go", "Start", "primary", (_e, cx) => this.doHandoff(cx, false))
-          .tooltip(`Start the agent and send right away (${modKey}Enter)`)));
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(second ? `${modKey}Enter starts` : `${modKey}Enter sends · ⇧${modKey}Enter pre-fills`))
+        .child(this.button(t, "agent-handoff-cancel", "Cancel", null, close, this.busy))
+        // A helper that reports back has no prompt of yours to fill: no Pre-fill only there.
+        .when(!second, (el) => el.child(this.button(t, "agent-handoff-prefill", "Pre-fill only", null, (_e, cx) => this.doHandoff(cx, true))
+          .tooltip(`Start the agent and paste this into its prompt without sending (⇧${modKey}Enter)`)))
+        .when(!second, (el) => el.child(this.button(t, "agent-handoff-go", "Start", "primary", (_e, cx) => this.doHandoff(cx, false))
+          .tooltip(`Start the agent and send right away (${modKey}Enter)`)))
+        // Its label changes while it starts: it keeps the wider one's width, so Cancel stays put.
+        .when(second, (el) => el.child(this.button(t, "agent-handoff-go", v_flex().items_center()
+          .child(div().child(this.busy ? "Starting…" : "Start second opinion"))
+          .child(div().h(0).overflow_hidden().invisible().child(this.busy ? "Start second opinion" : "Starting…")), "primary", (_e, cx) => this.doHandoff(cx, false))
+          .tooltip(`Start it under ${f.name}; it reports back there (${modKey}Enter)`))));
   }
 
   doHandoff(cx, prefill = false) {
     const p = props();
     const f = p.handoff;
+    if (this.busy) return;
+    if (this.hoMode === "second-opinion") return this.doSecondOpinion(cx);
     const choices = this.hoChoices(f);
     const choice = choices.find((c) => c.id === this.hoPick) ?? null;
     if (!choice) {
@@ -1441,15 +1542,16 @@ export default class Agents extends View {
     const activeSpace = spaces().find((s) => s.active);
     const targetSpace = f.space || activeSpace?.id || null;
     const folder = f.cwd || spaces().find((s) => s.id === targetSpace)?.folder || null;
-    const program = commandProgram(choiceArgv(choice));
+    const provider = this.hoProviderOf(choices, choice);
+    const program = commandProgram(choiceArgv(choice, provider));
     const knobs = KNOBS[program] ?? null;
     const typedModel = this.hoModelIn?.value().trim() || "";
     const override = knobs && (this.hoKnobEdited || Boolean(typedModel))
       ? { knobs, model: typedModel || this.hoModel || "", effort: this.hoEffort || "" }
       : {};
-    const launch = handoffLaunch(choice, f, this.hoText.value(), shared("workspaces.launcher") === true, { space: targetSpace, folder, prefill, platform: window()?.platform, ...override });
+    const launch = handoffLaunch(choice, f, this.hoText.value(), shared("workspaces.launcher") === true, { space: targetSpace, folder, prefill, platform: window()?.platform, ...override, ...(provider ? { provider } : {}) });
     if (!launch) {
-      this.error = `Couldn't build a launch command for ${choice.name}.`;
+      this.error = `Couldn't build a launch command for ${choiceLabel(choice, provider)}.`;
       cx.notify();
       return;
     }
@@ -1461,6 +1563,77 @@ export default class Agents extends View {
       setShared(PREFILL_KEY, { id: Date.now() + Math.random(), space: targetSpace, name: tabArgs.name, before, text: prefillText, at: Date.now() });
     }
     closeOverlay(p.overlay);
+  }
+
+  // Second opinion: the picked agent or preset as a helper under this agent (menufacts.js
+  // secondOpinionLaunch(): hc run --bg --keep --parent <address>), in its folder and the person's
+  // shell. The dialog stays, saying Starting…, until hc answers: closed with a toast when it started,
+  // its error line when it didn't. Esc, × and Cancel wait meanwhile, for 20 seconds at most: then
+  // the dialog lets go and says so, and a late start still gets its toast.
+  doSecondOpinion(cx) {
+    const p = props();
+    const f = p.handoff;
+    const choices = this.hoChoices(f);
+    const choice = choices.find((c) => c.id === this.hoPick) ?? null;
+    if (!choice) {
+      if (!choices.length) this.hoLookAgain(f, cx);
+      this.error = choices.length ? "Pick an agent or preset first." : agentsCheckLine(this.hoCheck, true);
+      cx.notify();
+      return;
+    }
+    const activeSpace = spaces().find((s) => s.active);
+    const folder = f.cwd || spaces().find((s) => s.id === (f.space || activeSpace?.id))?.folder || null;
+    const provider = this.hoProviderOf(choices, choice);
+    const program = commandProgram(choiceArgv(choice, provider));
+    const knobs = KNOBS[program] ?? null;
+    const typedModel = this.hoModelIn?.value().trim() || "";
+    const override = knobs && (this.hoKnobEdited || Boolean(typedModel))
+      ? { knobs, model: typedModel || this.hoModel || "", effort: this.hoEffort || "" }
+      : {};
+    this.busy = true;
+    this.error = null;
+    this.escAsked = false;
+    // Each press numbers its ask; the 20-second timer ends a wait still going, and an answer after it
+    // (a late ask) only toasts.
+    const ask = (this.soAsk = (this.soAsk ?? 0) + 1);
+    cx.timer.after(20000, (cx) => {
+      if (ask !== this.soAsk || !this.busy) return;
+      this.soAsk++;
+      this.busy = false;
+      this.error = `hc didn't answer in 20 seconds. It may still start: look under ${f.name} in the Agents list before you try again.`;
+      cx.notify();
+    });
+    cx.notify();
+    cx.spawn(async (cx) => {
+      if (!shellAsked && window()?.platform !== "windows") {
+        shellAsked = true;
+        try { const r = await exec("sh", ["-c", 'printf %s "$SHELL"']); if (r.code === 0 && r.stdout.trim().startsWith("/")) userShell = r.stdout.trim(); } catch { /* the default */ }
+      }
+      const taken = terminals().filter((x) => x.state === "live").map((x) => x.name).filter(Boolean);
+      const launch = secondOpinionLaunch(choice, f, this.hoText.value(), shared("workspaces.launcher") === true,
+        { folder, platform: window()?.platform, shell: userShell, taken, ...override, ...(provider ? { provider } : {}) });
+      if (ask !== this.soAsk) return;
+      if (!launch) {
+        this.busy = false;
+        this.error = `Couldn't build a launch command for ${choiceLabel(choice, provider)}.`;
+        cx.notify();
+        return;
+      }
+      const r = await hc(launch.args).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
+      const late = ask !== this.soAsk;
+      if (late && r?.code !== 0) return;
+      if (r?.code !== 0) {
+        this.busy = false;
+        this.error = `Couldn't start it: ${failure(r)}`;
+        cx.notify();
+        return;
+      }
+      const addr = startedAddress(r.stdout);
+      notify({ title: `Second opinion started under ${f.name}`, level: "success",
+        body: `${choiceLabel(choice, provider)} reviews its work and sends its opinion back to it.`,
+        ...(addr ? { action: { name: "terminal.peek", args: { terminal: addr } } } : {}) });
+      if (!late) closeOverlay(p.overlay);
+    });
   }
 
   // A Pre-fill that didn't paste: the task goes to the clipboard, so it's never lost, and a
@@ -1602,7 +1775,8 @@ export default class Agents extends View {
       if (known) {
         this.hoAgents = known;
         if (!this.hoChosen) {
-          this.hoPick = firstHandoffPick(this.hoChoices(f), f.kind);
+          this.hoPick = modePick(this.hoMode, this.hoChoices(f), f.kind);
+          this.hoProvider = null;
           this.syncHoKnobs(f);
         }
       }

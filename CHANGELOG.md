@@ -7,6 +7,11 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+### New
+- **Hand off… asks for a second opinion.** Two chips at the top of Hand off: New tab (as before) and Second opinion (report back). Pick any agent, model and effort (an installed agent of another kind than the one you're on is picked first) and say what to double-check, or leave it empty for a review of its recent work: it starts as a helper under that agent, in its folder, nested under it in the Agents list, told to only read, and sends its opinion straight back to the agent with `hc send`. Copy the new `ws-agents` and `ws-history` folders (`menufacts.js` changed in both).
+- **Run a preset on another agent.** With a preset picked in Hand off (New tab or Second opinion), a Provider row offers Default (the preset's own command) or any other installed agent: Antigravity, Pi, Codex… run the preset's instructions with their own Model and Effort, without the preset's Claude-only flags. A second opinion's helper is named after it (`2nd-opinion-agy`).
+- **A second-opinion preset.** `examples/presets/second-opinion.md`: Claude with the reviewer's guard (no Edit tool, auto mode), which reads another agent's work, challenges it, and reports back in a few lines. Hand off's Second opinion picks it when no agent of another kind is installed. Copy it to `~/.config/herdr-core/templates/` to have it (the installers add it with the other Claude presets).
+
 ### Fixed
 - **A card's notes get room.** The task dialog is wider, with Title and Notes on the left and Status, Folder, Priority and Agent on the right, so the notes show about twenty lines however many folders or agents the workspace has (before, they could shrink to a single line). Existing installs: copy `mods/ws-board/main.js`.
 

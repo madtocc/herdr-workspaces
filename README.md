@@ -258,7 +258,7 @@ workspace, managed in the Agent presets screen (open it from the sidebar
 footer), and they start from the tab bar's + menu, a card's Start or an
 automation.
 
-`examples/presets/` has ten to start from. Five are the usual roles: an
+`examples/presets/` has eleven to start from. Five are the usual roles: an
 implementer, a reviewer, a watcher that can't push or write to GitHub (for
 automations that only look), an orchestrator that splits a task across helper
 agents with herdr-core's `hc`, and a foreman for when Claude's safety check
@@ -284,6 +284,15 @@ own, where you can't watch it or type to it:
 
 None of them changes code. With the starter guide (see Install), Claude and
 Codex start one of these where they'd use their own subagent.
+
+The eleventh, **second-opinion**, reads another agent's work without editing
+(Claude with the reviewer's guard) and sends it a short opinion with `hc send`.
+Hand off… in an agent's right-click menu starts it, or any agent you pick with
+its model and effort (another kind than the one you're on comes first, for a
+second model's view), as **Second opinion (report back)**: a helper under that
+agent, in its folder, that only reads and reports back to it. With a preset
+picked, its **Provider** row runs the preset's instructions on another installed
+agent (Antigravity, Pi, Codex) with that agent's own model and effort.
 
 ### Secrets
 
@@ -622,7 +631,10 @@ the package and, when Herdr is missing, releases.herdr.dev.
 **What it touches:** it reads `~/.herdr/workspaces` and the folders of
 each workspace's root. The `foreman` preset writes its plan under
 `~/.herdr/scratch/` and starts `hand` terminals with `hc run`; those helpers
-edit the folders they are given, by their own tasks. Two of the ready-made
+edit the folders they are given, by their own tasks. Hand off's Second opinion
+starts the agent or preset you pick with `hc run` as a helper of the agent you
+right-clicked, in its folder; it's told to only read, and it types its opinion
+into that agent with `hc send`. Two of the ready-made
 automations (`issue-to-pr`, `main-is-red`) tell their agent to make git worktrees under
 `~/.herdr/worktrees/` and to push branches and open pull requests with your
 `gh` login; two have a check that runs `git log` and `gh` in the workspace's
