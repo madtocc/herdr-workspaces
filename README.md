@@ -706,8 +706,8 @@ An agent's own `hc run … herdr-ws-agent …` needs its task on one line there
 `templates` when you say yes, the agent skills when you say yes (each
 `examples/skills/<name>` copied to `~/.agents/skills/<name>` and linked from
 `~/.claude/skills/<name>`, with `herdr-ws-skills share`, where Claude is set up;
-an update replaces only a copy it left untouched, an edited one gets the new
-files beside it as `.ws-new`; the uninstall takes out the untouched ones and
+an update replaces only a copy it left untouched, an edited one stays, and each
+new version of it is offered once as `.ws-new` files beside it; the uninstall takes out the untouched ones and
 their links), Herdr's `keys.json` when you say yes to the
 Settings key (a copy goes to the backup first; the uninstall gives the key
 back), and `~/.herdr/install/` (the list of files it put in place, the ones it
@@ -1042,7 +1042,10 @@ there. The Specs screen runs `herdr-ws-spec spec …` and `docs`; Start a spec, 
 and Carry on make a git worktree (`spec/<slug>`, `spec/<slug>-recheck`) or a tab at the
 root and start the `spec` preset (the Agent picker writes `"spec"` in
 `~/.herdr/settings.jsonc`); Add documents… opens the system file picker and copies
-the picked files into the documents folder. The switcher runs `herdr-ws-spec spec list`
+the picked files into the documents folder with `mkdir -p` and `cp -n` (PowerShell's
+`New-Item` and `Copy-Item` on Windows). `herdr-ws-spec spec new` in a repo checkout
+that isn't on a `spec/` branch makes `spec/<slug>` in a new worktree (where the
+worktree menu puts them) and writes the spec there. The switcher runs `herdr-ws-spec spec list`
 and `spec show` when a quoted document changes, at least every 10 minutes, in each
 workspace with Specs on, and remembers gone quotes in `~/.herdr/notifications.json`.
 The board reads `herdr-ws-spec status` and `spec show` for a card's Specs lines.

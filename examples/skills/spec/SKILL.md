@@ -36,7 +36,10 @@ Facts are looked up, never asked. Before the first question, read:
 
 Run `herdr-ws-spec spec new "<title>" [--documents <name>,<name>]`. It writes the spec's file with status `shaping`, in the
 place the workspace keeps specs (in a repo on a branch of its own, or in the workspace's own folder), and prints its id and
-path. Everything you learn goes into that one file from now on. Its shape is in `references/spec-template.md`; keep its
+path. In a repo, run it where you are: on a `spec/` branch it writes there; anywhere else (the main checkout, a card's
+worktree) it makes the branch `spec/<slug>` in a new worktree and prints that folder. Edit the file there and run the
+later `herdr-ws-spec` commands from there, so the spec and its decisions are committed on that branch, never on main.
+Everything you learn goes into that one file from now on. Its shape is in `references/spec-template.md`; keep its
 headings.
 
 Fill in what you already know from step 1: the Problem as you understand it, the decisions it builds on, the documents.

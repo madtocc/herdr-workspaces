@@ -640,6 +640,10 @@ export function statusWords(status) {
 
 // A spec's row: { line, meta, tone }. ctx: { now, told (id -> specToldNow), pr (id -> {number, state}) }.
 export function specRow(s, ctx = {}) {
+  const r = specRow0(s, ctx);
+  return s?.untracked && s.group !== "unreadable" ? { ...r, meta: `${r.meta} · not committed` } : r;
+}
+function specRow0(s, ctx = {}) {
   const now = ctx.now ?? Date.now();
   const line = s.repo ?? s.home ?? "";
   const agent = specAgent(s);
@@ -745,8 +749,15 @@ export function specSub(s, ctx = {}) {
     case "declined": parts.push(`Declined${s.accepted_at ? ` ${when(s.accepted_at, now)}` : ""}`); break;
     default: if (s.status) parts.push(cap(s.status));
   }
+  if (s.untracked) parts.push("in main's checkout, not committed");
+  const also = alsoNames(s);
+  if (also.length) parts.push(`also on ${listWords(also)}`);
   return parts.join(" · ");
 }
+// The other worktrees holding the same new spec (spec list's alsoIn): their branches, else their folders' names.
+export const alsoNames = (s) => (Array.isArray(s?.alsoIn) ? s.alsoIn : [])
+  .map((x) => (typeof x === "string" ? x : x?.branch ?? (x?.worktree ? String(x.worktree).split(/[\\/]/).pop() : null) ?? x?.file ?? null))
+  .filter(Boolean);
 
 // A quote's state: "found", "gone", "unchecked" (not a text file) or "missing" (the document isn't there).
 export function quoteState(q) {
@@ -993,7 +1004,7 @@ export function specActionArgs(what, s) {
   switch (what) {
     case "accept": return ["spec", "accept", s.id, "--me", ...at];
     case "decline": return ["spec", "decline", s.id, "--me", ...at];
-    case "cards": return ["spec", "cards", s.id, ...at];
+    case "cards": return ["spec", "cards", s.id, "--me", ...at];
     default: return null;
   }
 }

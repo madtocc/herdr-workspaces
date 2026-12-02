@@ -24,7 +24,7 @@ import * as fs from "fs/promises";
 import * as K from "./knobs.js";
 import { parsePrSetting } from "./prdrafter.js";
 import { parsePreset, usableRepo, stepBranchPlan, okId, launchPlan, herdrKey, takenBranches, defaultBranch, freeBranch, branchProblem, recordTask, findTask, coversTask, treeSlug,
-  specTask, recheckTask, carryOnTask, recheckBranch, freeDocName, okDocName, addedToast } from "./pickfacts.js";
+  specTask, recheckTask, carryOnTask, recheckBranch, freeDocName, okDocName, addedToast, mkdirCommand, copyCommand } from "./pickfacts.js";
 
 export const PICK_KEY = "decision";
 export const SPEC_KEY = "spec";
@@ -375,6 +375,9 @@ async function specPlace(st, spec, { recheck = false } = {}) {
     const wt = await openTree(repo.path, spec.branch);
     return { tree: wt, folder: wt.path, inTree: true, where: { kind: "repo", repo: repo.name, path: tilde(wt.path), branch: wt.branch, base: wt.base, fresh: false, file: rel } };
   }
+  // Only in main's checkout, never committed (a hand-written file): no branch has it, so no worktree would.
+  if (spec.untracked === true || (spec.merged === false && !spec.branch))
+    throw new Error(`${spec.id} isn't committed: commit it on a spec/ branch, then try again.`);
   if (!recheck) throw new Error(`${spec.id} is merged; carry on from a branch of its own with Recheck, or ask for changes.`);
   const wt = await makeTree(repo.path, recheckBranch(slug), { fresh: true });
   return { tree: wt, folder: wt.path, inTree: true, where: { kind: "repo", repo: repo.name, path: tilde(wt.path), branch: wt.branch, base: wt.base, fresh: true, file: rel } };
@@ -438,35 +441,36 @@ export async function listDocs(folder) {
 const sameBytes = (a, b) => a && b && a.length === b.length && a.every((x, i) => x === b[i]);
 
 // Add documents…: the system's file picker (several files), each picked file copied into the
-// workspace's documents folder (made when missing). A file already there with the same bytes is
-// left as it is; a different one of that name gets -2, -3 … Toasts what it did. Null on cancel.
+// workspace's documents folder. The folder is made and the files copied by the system's own commands
+// (mkdirCommand, copyCommand): a mod's fs only reads under home and writes under its app folder, so
+// it is used here for reading alone. A file already there with the same bytes is left as it is; a
+// different one of that name gets -2, -3 … Toasts what it did. Null on cancel. `files`: the paths,
+// instead of asking the picker (a test driver).
 // Returns { folder, copied: [{ name, file }], same: [name], failed: [{ name, why }] }.
-export async function addDocuments({ workspace, status = null, quiet = false }) {
+export async function addDocuments({ workspace, status = null, quiet = false, files = null }) {
   wsCheck(workspace);
   const st = status ?? await specStatus(workspace);
   const folder = docsDirOf(st);
   if (!folder) throw new Error(`${st.name || workspace} has no documents folder.`);
-  const picked = await pickFiles({ prompt: "Add", multiple: true });
+  const picked = Array.isArray(files) ? files : await pickFiles({ prompt: "Add", multiple: true });
   if (!picked || !picked.length) return null;
+  const windows = window()?.platform === "windows";
+  const run = async ([cmd, args]) => exec(cmd, args, { timeout: 60000 }).catch((e) => ({ code: 1, stdout: "", stderr: message(e) }));
+  const made = await run(mkdirCommand(folder, windows));
+  if (made.code !== 0) throw new Error(`Couldn't make ${tilde(folder)}: ${String(made.stderr ?? "").trim() || `exit ${made.code}`}`);
   const res = { folder, copied: [], same: [], failed: [] };
-  try { await fs.mkdir(folder, { recursive: true }); } catch {}
-  let taken = (await fs.readdir(folder).catch(() => [])).map(String);
+  const taken = (await fs.readdir(folder).catch(() => [])).map(String);
   for (const src of picked) {
     const name = base(src);
     try {
-      const bytes = await fs.readFile(src).catch(() => null);
       if (taken.some((n) => n.toLowerCase() === name.toLowerCase())) {
-        const there = await fs.readFile(`${folder}/${name}`).catch(() => null);
-        if (bytes && sameBytes(bytes, there)) { res.same.push(name); continue; }
+        const [mine, there] = await Promise.all([fs.readFile(src).catch(() => null), fs.readFile(`${folder}/${name}`).catch(() => null)]);
+        if (sameBytes(mine, there)) { res.same.push(name); continue; }
       }
       const to = freeDocName(name, taken);
       const dest = `${folder}/${to}`;
-      if (bytes) await fs.writeFile(dest, bytes);
-      else {
-        // Outside home a mod can't read it: the system's cp, never over a file that's there.
-        const r = await exec("cp", ["-n", "--", src, dest], { timeout: 60000 });
-        if (r.code !== 0 || !(await fs.exists(dest).catch(() => false))) throw new Error(String(r.stderr ?? "").trim() || "cp failed");
-      }
+      const r = await run(copyCommand(src, dest, windows));
+      if (r.code !== 0 || !(await fs.exists(dest).catch(() => false))) throw new Error(String(r.stderr ?? "").trim() || (r.code === 0 ? "the copy isn't there" : `exit ${r.code}`));
       taken.push(to);
       res.copied.push({ name: to, file: dest });
     } catch (e) { res.failed.push({ name, why: message(e) }); }

@@ -594,18 +594,22 @@ if ((Test-Path $skillSrc) -and -not $NoSkills) {
                 $skillSums.Add("$($p.sum) $($p.name)"); $ours += $p
             } elseif ($p.action -eq "same") { $skillSums.Add("$($p.sum) $($p.name)"); $ours += $p }
             elseif ($p.action -eq "changed") {
-                # Yours now: each file of the new version that differs goes beside it as .ws-new.
-                $root = (Resolve-Path $p.from).Path.TrimEnd("\")
-                foreach ($f in Get-ChildItem $root -Recurse -File -Force | Where-Object { $_.Name -ne ".DS_Store" -and $_.Name -notlike "._*" }) {
-                    $rel = $f.FullName.Substring($root.Length + 1)
-                    $there = Join-Path $p.at $rel
-                    if (-not (Test-Path $there) -or (Sha $there) -ne (Sha $f.FullName)) {
-                        New-Item -ItemType Directory -Force (Split-Path $there) | Out-Null
-                        Copy-Item $f.FullName "$there.ws-new"
+                # Yours now. Only when the package's version isn't the one offered last time (the
+                # manifest's), each file of it that differs goes beside yours as .ws-new, once: the
+                # manifest then remembers this version, so the next run with it offers nothing again.
+                if ($p.sum -ne $p.last) {
+                    $root = (Resolve-Path $p.from).Path.TrimEnd("\")
+                    foreach ($f in Get-ChildItem $root -Recurse -File -Force | Where-Object { $_.Name -ne ".DS_Store" -and $_.Name -notlike "._*" }) {
+                        $rel = $f.FullName.Substring($root.Length + 1)
+                        $there = Join-Path $p.at $rel
+                        if (-not (Test-Path $there) -or (Sha $there) -ne (Sha $f.FullName)) {
+                            New-Item -ItemType Directory -Force (Split-Path $there) | Out-Null
+                            Copy-Item $f.FullName "$there.ws-new"
+                        }
                     }
+                    Note "$($p.at) has changes of yours, so it was left as it is. The package's new version of each file that differs is beside it as .ws-new"
                 }
-                Note "$($p.at) has changes of yours, so it was left as it is. The package's new version of each file that differs is beside it as .ws-new"
-                $skillSums.Add("$($p.last) $($p.name)"); $ours += $p
+                $skillSums.Add("$($p.sum) $($p.name)"); $ours += $p
             } elseif ($p.action -eq "gone") { $skillSums.Add("$($p.last) $($p.name)") }
             elseif ($p.action -eq "theirs") { Note "$($p.at) is already there and isn't the package's skill: left as it is. Agents are pointed at a skill only when it's the package's" }
         }

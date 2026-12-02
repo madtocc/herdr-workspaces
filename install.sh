@@ -517,15 +517,19 @@ add_skills() {
         echo "$sum $name" >> "$tmp/skills.sums"; ours="$ours $name" ;;
       same) echo "$sum $name" >> "$tmp/skills.sums"; ours="$ours $name" ;;
       changed)
-        # Yours now: each file of the new version that differs goes beside it as .ws-new.
-        (cd "$src/examples/skills/$name" && find . -type f ! -name .DS_Store ! -name '._*') | while IFS= read -r f; do
-          if ! cmp -s "$src/examples/skills/$name/$f" "$at/$f"; then
-            mkdir -p "$(dirname "$at/$f")"
-            cp "$src/examples/skills/$name/$f" "$at/$f.ws-new"
-          fi
-        done
-        note "$at has changes of yours, so it was left as it is. The package's new version of each file that differs is beside it as .ws-new"
-        echo "$last $name" >> "$tmp/skills.sums"; ours="$ours $name" ;;
+        # Yours now. Only when the package's version isn't the one offered last time (the
+        # manifest's), each file of it that differs goes beside yours as .ws-new, once: the
+        # manifest then remembers this version, so the next run with it offers nothing again.
+        if [ "$sum" != "$last" ]; then
+          (cd "$src/examples/skills/$name" && find . -type f ! -name .DS_Store ! -name '._*') | while IFS= read -r f; do
+            if ! cmp -s "$src/examples/skills/$name/$f" "$at/$f"; then
+              mkdir -p "$(dirname "$at/$f")"
+              cp "$src/examples/skills/$name/$f" "$at/$f.ws-new"
+            fi
+          done
+          note "$at has changes of yours, so it was left as it is. The package's new version of each file that differs is beside it as .ws-new"
+        fi
+        echo "$sum $name" >> "$tmp/skills.sums"; ours="$ours $name" ;;
       gone) echo "$last $name" >> "$tmp/skills.sums" ;;
       theirs) note "$at is already there and isn't the package's skill: left as it is. Agents are pointed at a skill only when it's the package's" ;;
     esac

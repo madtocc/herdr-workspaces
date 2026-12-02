@@ -341,6 +341,20 @@ export const QUOTES_KEY = "workspaces.specs.quotes";
 export const QUOTES_KEEP = 300;         // gone quotes the log remembers
 export const WATCHED = ["proposed", "accepted"];
 
+// Is a path under home (where a mod's readTextFile reads)? Compared as paths, not prefixes of names.
+export const underHome = (f, home) => {
+  const h = String(home ?? "").replace(/[\\/]+$/, "");
+  const p = String(f ?? "");
+  return Boolean(h) && (p === h || p.startsWith(`${h}/`) || p.startsWith(`${h}\\`));
+};
+// A watched file's mark from `cksum < file` (exec's { code, stdout }): "ck:<crc>:<size>", or null when it
+// couldn't be read (no file, no cksum, a failure).
+export function cksumMark(r) {
+  if (!r || r.code !== 0) return null;
+  const m = /^\s*(\d+)\s+(\d+)/.exec(String(r.stdout ?? ""));
+  return m ? `ck:${m[1]}:${m[2]}` : null;
+}
+
 // A short fingerprint of a text (FNV-1a, 32 bits, hex): what a file held, or a quote's words in a key.
 export function fingerprint(text) {
   let h = 0x811c9dc5;

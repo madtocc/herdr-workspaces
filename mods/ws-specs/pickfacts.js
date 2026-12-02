@@ -294,6 +294,21 @@ export function freeDocName(name, taken) {
 export const okDocName = (n) => typeof n === "string" && n.length > 0 && n.length <= 200 && !/[,\n\r\x00]/.test(n)
   && !n.startsWith("/") && !n.split("/").some((p) => !p || p === ".." || p === "." || p.startsWith("."));
 
+// The commands that make the documents folder and copy one file into it, as [program, args]: the
+// system's own (a mod's fs may only write under its app folder). POSIX: mkdir -p, then cp -n (never
+// over a file that's there; the caller checks the copy landed). Windows: PowerShell's New-Item and
+// Copy-Item, each path in single quotes with ' doubled.
+const psq = (s) => `'${String(s).replace(/'/g, "''")}'`;
+const PS = (script) => ["powershell", ["-NoProfile", "-NonInteractive", "-Command", script]];
+export function mkdirCommand(folder, windows = false) {
+  return windows ? PS(`New-Item -ItemType Directory -Force -Path ${psq(folder)} | Out-Null`) : ["mkdir", ["-p", "--", folder]];
+}
+export function copyCommand(src, dest, windows = false) {
+  return windows
+    ? PS(`if (Test-Path -LiteralPath ${psq(dest)}) { exit 3 }; Copy-Item -LiteralPath ${psq(src)} -Destination ${psq(dest)} -ErrorAction Stop`)
+    : ["cp", ["-n", "--", src, dest]];
+}
+
 // + Add's rows: the folder's documents not picked yet, in name order.
 export const docChoices = (all, picked) => [...new Set(all ?? [])].filter((n) => okDocName(n) && !(picked ?? []).includes(n)).sort((a, b) => a.localeCompare(b));
 
@@ -404,9 +419,12 @@ function specWhere(where, wsName) {
 export function specTask({ workspace, wsName, text, documents = [], docsDir = "", where, inRepoFlag = false }) {
   const docs = (documents ?? []).filter(okDocName);
   const repo = where.kind === "repo";
-  const slug = repo ? String(where.branch ?? "").replace(/^spec\//, "") : "";
+  // The branch's tail as --slug, only when it's one herdr-ws-spec takes (lowercase words and hyphens);
+  // otherwise the slug comes from the title.
+  const tail = repo ? String(where.branch ?? "").replace(/^spec\//, "") : "";
+  const slug = /^[a-z0-9]+(-[a-z0-9]+)*$/.test(tail) && tail.length <= 60 ? tail : "";
   const flags = [`--workspace ${workspace}`, repo ? (inRepoFlag ? "--in-repo" : "") : "--workspace-level",
-    slug ? `--slug ${slug}` : "", docs.length ? `--documents ${q(docs.join(","))}` : ""].filter(Boolean).join(" ");
+    slug ? `--slug ${q(slug)}` : "", docs.length ? `--documents ${q(docs.join(","))}` : ""].filter(Boolean).join(" ");
   return [
     `Shape this feature into a spec with the spec skill, for ${wsName}. What the person wants, in their words:\n\n${quoted(text)}`,
     docs.length ? `Documents: ${docs.join(", ")}${docsDir ? ` (in ${docsDir})` : ""}. Quote them word for word where a criterion rests on them.` : "",

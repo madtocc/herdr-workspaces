@@ -47,7 +47,7 @@ import {
 import { parseUsage, usageNote } from "./vaultfacts.js";
 import {
   REVIEWS_MS, ALERT_KEY, OPEN_KEY, CHANGED_KEY, parseLines, againstOf, differsOf, alertOf, sameAlert, syncSpecsEvents,
-  QUOTE_LOOK_MS, FULL_MS, QUOTES_KEY, fingerprint, watchedSpecs, goneQuotesOf, watchFilesOf, syncQuoteEvents, quotesShared,
+  QUOTE_LOOK_MS, FULL_MS, QUOTES_KEY, fingerprint, underHome, cksumMark, watchedSpecs, goneQuotesOf, watchFilesOf, syncQuoteEvents, quotesShared,
 } from "./tellfacts.js";
 
 // A workspace whose specs couldn't be read (herdr-ws-spec failed) is asked again after this long.
@@ -128,10 +128,16 @@ export class NotifLog {
     return { gone, files, titles };
   }
 
-  // What a watched file holds now, as a fingerprint (null: it can't be read, or isn't there).
+  // What a watched file holds now, as a fingerprint (null: it can't be read, or isn't there). A mod's
+  // readTextFile only reads under home: a quoted repo file elsewhere gets cksum's answer instead
+  // (through sh, so Git's sh does it on Windows), or its gone quote would wait for the 10-minute read.
   async fileMark(f) {
-    const t = await readTextFile(f).catch(() => null);
-    return t == null ? null : `${t.length}:${fingerprint(t)}`;
+    if (underHome(f, home())) {
+      const t = await readTextFile(f).catch(() => null);
+      return t == null ? null : `${t.length}:${fingerprint(t)}`;
+    }
+    const r = await exec("sh", ["-c", 'cksum < "$1" 2>/dev/null', "sh", String(f)], { timeout: 10000 }).catch(() => null);
+    return cksumMark(r);
   }
 
   // The quote watch (every QUOTE_LOOK_MS, and at once when the Specs view says it changed something).
@@ -168,7 +174,9 @@ export class NotifLog {
         const old = shared(QUOTES_KEY) ?? null;
         const strip = (o) => JSON.stringify(Object.fromEntries(Object.entries(o ?? {}).map(([k, v]) => [k, v?.gone])));
         if (old == null || strip(q) !== strip(old)) setShared(QUOTES_KEY, q);
-        const s = on() ? syncQuoteEvents(this.store, goneByWs, Date.now()) : this.store;
+        // With the bell off the gone quotes are still recorded, silently, so turning it on later
+        // doesn't announce the ones that went meanwhile as new.
+        const s = syncQuoteEvents(this.store, goneByWs, Date.now(), on());
         if (s !== this.store) { this.store = s; this.save(); this.publish(); }
       } catch (e) { console.log(`ws-switcher: couldn't look at Specs' quotes: ${e?.message ?? e}`); }
       finally { this.quotesBusy = false; }

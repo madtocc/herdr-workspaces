@@ -1,13 +1,15 @@
 ---
 name: decision
-description: Check, propose or replace an architectural decision with herdr-ws-spec. Use only in a workspace whose instructions list its architectural decisions; elsewhere it does not apply.
+description: Check, propose or replace an architectural decision with herdr-ws-spec. Use only in a workspace whose instructions list its decisions or mention the spec skill, or when the spec skill or your task sends you here.
 ---
 
 # Decisions
 
 A workspace with Specs on keeps its architectural decisions as files: in its repos (`docs/adr/` by default) or in the
 workspace's own folder. Your instructions list them, one line each, with the line "Before planning a change, run
-`herdr-ws-spec check <the files>`". If they don't, this skill does not apply: stop reading it.
+`herdr-ws-spec check <the files>`". A workspace with Specs on and no decision yet lists none, but its instructions mention
+the `spec` skill. This skill applies when your instructions do either, or when the `spec` skill or your task sent you here
+(shaping a spec, recording a decision). Otherwise it does not apply: stop reading it.
 
 You may be any agent: one building a card, one shaping a spec, one asked to write decisions. The rules are the same.
 

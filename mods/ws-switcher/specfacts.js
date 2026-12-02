@@ -913,6 +913,10 @@ export function agentBlock(decisions, { skills = {}, specify = null, secretOk = 
 // Commits on a decision's own branch
 
 export const decisionBranch = (b) => /^decisions?\//.test(String(b ?? ""));
+// A spec's own branch: spec/<slug> (Start a spec), spec/<slug>-recheck (Recheck).
+export const specBranch = (b) => /^spec\/./.test(String(b ?? ""));
+// A worktree's folder name for a branch (ws-specs/pickfacts.js treeSlug, the same rule).
+export const treeSlug = (branch) => String(branch).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
 
 export function isConventional(subject) {
   return /^[a-z]+(\([^)]*\))?!?: \S/.test(String(subject ?? ""));
@@ -1168,8 +1172,9 @@ export function parseClarifications(lines) {
   return out;
 }
 
-// Full ids in a line ("api/ADR-0003 Keep rate limiting…, acme/ADR-0009 …").
-export const idsIn = (text) => [...String(text ?? "").matchAll(/\b([A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z]*-?\d+)\b/g)].map((m) => m[1]);
+// Full ids in a line ("api/ADR-0003 Keep rate limiting…, acme/ADR-0009 …"): a home, then a local
+// id as decisions have them (ADR-0003, or a bare number), never part of a path (docs/v2, src/2024/x).
+export const idsIn = (text) => [...String(text ?? "").matchAll(/(?<![\w./-])([A-Za-z0-9][A-Za-z0-9._-]*\/(?:[A-Za-z]+-\d+|\d+))(?![\w/-]|\.\w)/g)].map((m) => m[1]);
 
 function frontList(v) {
   return (Array.isArray(v) ? v : v ? String(v).split(/[\s,]+/) : []).map((x) => String(x).trim()).filter(Boolean);
@@ -1235,13 +1240,15 @@ export function specRoles(spec, statusOf = () => null) {
 
 export const PLACEHOLDER = /<TBD>|\bTODO\b|\?\?\?/;
 
-// Placeholders left in the body: [{ where, text }], where the section's name.
+// Placeholders left in the body: [{ where, text }], where the section's name. Quote lines (a
+// document's words, copied) and code fences are left alone: a feature about a "TODO list" can be proposed.
 export function placeholders(body) {
   const out = [];
   let where = "the title", fence = false;
   for (const l of String(body ?? "").split(/\r?\n/)) {
-    if (/^\s*(```|~~~)/.test(l)) fence = !fence;
-    const h = !fence && /^##\s+(.+?)\s*$/.exec(l);
+    if (/^\s*(```|~~~)/.test(l)) { fence = !fence; continue; }
+    if (fence || /^\s*>/.test(l)) continue;
+    const h = /^##\s+(.+?)\s*$/.exec(l);
     if (h) where = h[1];
     const m = PLACEHOLDER.exec(l);
     if (m) out.push({ where, text: m[0] });
@@ -1396,8 +1403,10 @@ export function withSpecFront(text, fields) {
 }
 
 // The Slices table with card ids written into Card cells that are empty: cards { S3: "ACM-21" }.
-// Never over a cell that names a card. { text, wrote: [slice ids] }.
-export function withSliceCards(text, cards) {
+// Never over a cell that names a card, except a stale one: stale { S4: "ACM-21" } lets S4's cell be
+// replaced while it says exactly ACM-21 (a card that's gone, or whose id was taken by another card).
+// { text, wrote: [slice ids] }.
+export function withSliceCards(text, cards, stale = {}) {
   const s = String(text ?? "");
   const lines = s.split("\n");
   const wrote = [];
@@ -1416,7 +1425,9 @@ export function withSliceCards(text, cards) {
     if (si < 0 || ci < 0) break;
     const id = plainCell(cells[si]).toUpperCase();
     const card = cards[id];
-    if (!card || cellWords(cells[ci]).length) continue;
+    const has = cellWords(cells[ci]);
+    if (!card || card === has[0]) continue;
+    if (has.length && !(has.length === 1 && stale[id] && has[0].toLowerCase() === String(stale[id]).toLowerCase())) continue;
     // The row's own pipes kept: only the Card cell's text changes.
     const parts = l.split(/(?<!\\)\|/);
     const lead = /^\s*\|/.test(l) ? 1 : 0;
@@ -1495,4 +1506,97 @@ export function answerVerdicts(answers, criteria = null) {
     if (!(n in out)) out[n] = r.verdict;
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the person accepted, and who accepted it
+
+// The front matter keys Herdr itself writes (status changes, accept, propose).
+const HERDR_FRONT_KEYS = /^(status|proposed_by|proposed_at|accepted_by|accepted_at)\s*:/;
+
+// A spec's text as it was accepted: the front matter without Herdr's keys, the body with the
+// Slices table's Card cells emptied (spec cards writes them), line ends and trailing spaces evened.
+// So Herdr's own writes, a squash merge or a rebase leave it the same; an edit to what it says doesn't.
+export function acceptedText(text) {
+  const s = String(text ?? "").replace(/\r\n?/g, "\n");
+  const fm = splitFront(s);
+  const head = fm ? fm.head.split("\n").filter((l) => !HERDR_FRONT_KEYS.test(l)).join("\n") : "";
+  const body = fm ? fm.body : s;
+  const lines = body.split("\n");
+  let inSlices = false, header = null, fence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^\s*(```|~~~)/.test(l)) fence = !fence;
+    if (!fence && /^##\s+/.test(l)) { inSlices = /^##\s+slices\s*#*\s*$/i.test(l.trim()); header = null; continue; }
+    if (!inSlices || !/^\s*\|/.test(l)) { if (header && l.trim()) inSlices = false; continue; }
+    const cells = tableCells(l);
+    if (!header) { header = cells.map((c) => plainCell(c).toLowerCase()); continue; }
+    const ci = header.indexOf("card");
+    if (ci < 0 || cells.every((c) => /^:?-*:?$/.test(c))) continue;
+    lines[i] = cells.map((c, j) => (j === ci ? "" : c.trim())).join("|");
+  }
+  const tidy = (t) => t.split("\n").map((l) => l.replace(/[ \t]+$/, "")).join("\n").trim();
+  return `${tidy(head)}\n---\n${tidy(lines.join("\n"))}`;
+}
+
+// A short fingerprint of acceptedText (53-bit, as hex): what .specs.json keeps at Accept.
+export function specFingerprint(text) {
+  const str = acceptedText(text);
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
+}
+
+// Changed since the person accepted it: the fingerprint kept at Accept differs from the file's now.
+// No fingerprint kept (nothing to compare with): false.
+export const changedAfterAccept = (status, entry, text) =>
+  status === "accepted" && Boolean(entry?.accepted_sum) && specFingerprint(text) !== entry.accepted_sum;
+
+// Who accepted a spec. For specs Herdr's own record decides, never the file: accepted with Herdr's
+// accept recorded in .specs.json (accepted_ts, cleared by a later propose) is "herdr"; accepted any
+// other way, accepted_by filled in or not, is "outside". Not accepted: as for decisions.
+export function specOriginOf(sp, entry) {
+  if (sp.status === "accepted") return entry?.accepted_ts ? "herdr" : "outside";
+  return originOf(sp, entry);
+}
+
+// The .specs.json entry after this look (null: no change): its status, and origin "outside" for a
+// spec accepted outside Herdr.
+export function nextSpecSeen(sp, entry, at) {
+  const want = { ...(entry ?? {}), status: sp.status };
+  if (sp.status === "accepted" && sp.origin === "outside") want.origin = "outside";
+  if (!entry) want.first_at = at;
+  if (entry && entry.status === want.status && (entry.origin ?? null) === (want.origin ?? null)) return null;
+  return want;
+}
+
+// Several worktrees hold one new spec (a branch made from an unmerged spec/ branch carries it too):
+// the copy listed is the one on spec/<slug>, else on another spec/ branch, else the one changed last.
+// copies: [{ branch, at (ms) }]. The index picked.
+export function pickSpecCopy(slug, copies) {
+  const rank = (c) => (c.branch === `spec/${slug}` ? 0 : specBranch(c.branch) ? 1 : 2);
+  let best = 0;
+  copies.forEach((c, i) => {
+    const b = copies[best];
+    if (rank(c) < rank(b) || (rank(c) === rank(b) && (Number(c.at) || 0) > (Number(b.at) || 0))) best = i;
+  });
+  return best;
+}
+
+// May a Slices table's Card cell join its slice to this card? card: { id, spec, slice } from tasks/.
+// Not when the card is another spec's, or this spec's for another slice; not when spec cards made
+// that id for this slice and the card no longer says so (deleted, and the board gave the id to a
+// new card). made: .specs.json's { S4: "ACM-21" }. A card the person named by hand still joins.
+export function tableCardOk(card, specId, sliceId, made = {}) {
+  if (!card) return false;
+  const spec = String(card.spec ?? "").trim().toLowerCase();
+  if (spec) return spec === String(specId).toLowerCase() && (!card.slice || String(card.slice).toUpperCase() === String(sliceId).toUpperCase());
+  const ours = made?.[sliceId];
+  return !(ours && String(ours).toLowerCase() === String(card.id).toLowerCase());
 }
