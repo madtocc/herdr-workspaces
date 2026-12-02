@@ -207,10 +207,43 @@ export function commandProgram(command) {
   return tail(argv[i] ?? "");
 }
 
-// Raw argv of a handoff choice (agent or preset), for inspecting its default model/effort.
-export function choiceArgv(choice) {
+// Raw argv of a handoff choice (agent or preset), for inspecting its default model/effort. A preset
+// run on another agent (Hand off's Provider chips: `provider`, an agent choice) is that agent's run.
+export function choiceArgv(choice, provider = null) {
   if (!choice) return [];
+  if (choice.kind === "preset" && provider?.kind === "agent" && provider.run?.length) return [...provider.run];
   return choice.kind === "agent" ? [...(choice.run ?? [])] : commandWords(choice.command ?? "");
+}
+
+// Hand off's Provider chips for a picked preset: the agents it can run on instead of its own
+// command's program (Default). That program's own agent isn't offered again (it is Default);
+// a preset whose program isn't an installed agent is offered every one.
+const sameKind = (a, b) => (KINDS[a] ?? a) === (KINDS[b] ?? b);
+export function providerChoices(choices, preset) {
+  if (preset?.kind !== "preset") return [];
+  const own = commandProgram(preset.command ?? "");
+  return (choices ?? []).filter((c) => c.kind === "agent" && Array.isArray(c.run) && c.run.length
+    && !sameKind(commandProgram(c.run), own) && !sameKind(c.key, own));
+}
+
+// What a toast or tab calls a choice: a preset run on another agent names that agent too.
+export const choiceLabel = (choice, provider = null) =>
+  choice?.kind === "preset" && provider?.kind === "agent" ? `${choice.name} (${provider.name || provider.key})` : (choice?.name ?? "");
+
+// A preset's command as { assigns, words }: past `env`, its VAR=x and the launcher. With a
+// provider, the words are that agent's run instead (and its own VAR=x): the preset's program, its
+// flags (Claude's --disallowedTools, --permission-mode) and its VAR=x don't go to another agent,
+// which may refuse them. The preset's instructions stay with the caller.
+function presetWords(choice, provider) {
+  const split = (ws) => {
+    let words = ws[0] === "env" ? ws.slice(1) : [...ws];
+    const assigns = [];
+    while (words[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) assigns.push(words.shift());
+    if (tail(words[0] ?? "") === "herdr-ws-agent") words = words.slice(1);
+    return { assigns, words };
+  };
+  if (provider?.kind === "agent" && provider.run?.length) return split(provider.run.map(String));
+  return split(commandWords(choice.command));
 }
 
 // Replaces or clears a CLI flag (`--model x`, `--model=x`, `-m x`) in `ws`.
@@ -349,6 +382,7 @@ function withTaskArgv(argv, task, platform) {
 // `fallback.platform`: window().platform (Windows writes the task's line breaks as U+2028).
 // Optional `fallback.model`, `fallback.effort`, and `fallback.knobs` (from knobs.js KNOBS)
 // override or clear the model/effort flags on the agent or preset command.
+// Optional `fallback.provider` (an agent choice) runs a preset on that agent (presetWords()).
 // Returns null when the choice has no runnable command.
 export function handoffLaunch(choice, source, task, launcher = false, fallback = {}) {
   if (!choice) return null;
@@ -364,11 +398,7 @@ export function handoffLaunch(choice, source, task, launcher = false, fallback =
     if (prefill) { argv = base; prefillText = prompt; }
     else ({ argv, task: outTask } = withTaskArgv(base, prompt, fallback.platform));
   } else if (choice.kind === "preset") {
-    let words = commandWords(choice.command);
-    if (words[0] === "env") words = words.slice(1);
-    const assigns = [];
-    while (words[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) assigns.push(words.shift());
-    if (tail(words[0] ?? "") === "herdr-ws-agent") words = words.slice(1);
+    const { assigns, words } = presetWords(choice, fallback.provider);
     if (!words.length) return null;
     const agent = tail(words[0]);
     const system = Boolean(launcher) && (agent === "claude" || agent === "codex" || agent === "agy" || agent === "pi")
@@ -393,6 +423,172 @@ export function handoffLaunch(choice, source, task, launcher = false, fallback =
     ...(outTask ? { task: outTask } : {}),
     ...(prefillText !== null ? { prefill: prefillText } : {}),
   };
+}
+
+// Hand off's two modes, the chips at its top: "new-tab" (a new agent in a tab of its own, as it
+// always was) and "second-opinion" (a read-only helper under the source agent that reviews its
+// work and sends its opinion back to it with hc send). Anything else is new-tab.
+export const HANDOFF_MODES = [
+  { id: "new-tab", label: "New tab" },
+  { id: "second-opinion", label: "Second opinion (report back)" },
+];
+export const handoffMode = (m) => (m === "second-opinion" ? "second-opinion" : "new-tab");
+
+// The preset a second opinion picks first when the workspace offers it (examples/presets).
+export const SECOND_OPINION_PRESET = "second-opinion";
+
+// The first pick for a mode. New tab: the source's own kind (firstHandoffPick). Second opinion:
+// the first installed agent of another kind than the source's (another model is the point),
+// else the second-opinion preset when there is one, else the first choice.
+export function modePick(mode, choices, sourceKind) {
+  if (handoffMode(mode) !== "second-opinion") return firstHandoffPick(choices, sourceKind);
+  if (!choices?.length) return null;
+  const other = choices.find((c) => c.kind === "agent" && (kindOf(null, c.key) ?? c.key) !== sourceKind);
+  if (other) return other.id;
+  const preset = choices.find((c) => c.kind === "preset" && c.name === SECOND_OPINION_PRESET);
+  return (preset ?? choices[0]).id;
+}
+
+// A helper's hc name (1-32 of a-z 0-9 - _): `2nd-opinion-<program>`, made safe, with -2, -3 … when
+// a live terminal has it already (`taken`: their names).
+export function helperName(base, taken = []) {
+  const safe = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/-+/g, "-").replace(/^[-_]+|[-_]+$/g, "");
+  const root = safe(`2nd-opinion-${safe(base) || "agent"}`).slice(0, 28).replace(/[-_]+$/, "") || "2nd-opinion";
+  const used = new Set((taken ?? []).map(String));
+  if (!used.has(root)) return root;
+  for (let i = 2; i < 1000; i++) if (!used.has(`${root}-${i}`)) return `${root}-${i}`;
+  return `${root}-${Date.now() % 1000}`;
+}
+
+// The second opinion's first message: who to review (its literal address, never
+// $HC_TERMINAL_ID, which is the helper's own), where to look, what the person asked, that it
+// changes nothing, and the hc send line that reports back.
+export function secondOpinionPrompt(source, task) {
+  const addr = String(source?.address ?? "");
+  const who = [source?.program || source?.kind, addr ? `terminal ${addr}` : ""].filter(Boolean).join(", ");
+  const lines = [
+    `You're giving a second opinion on another agent's work in Herdr. You only read: don't edit, create or delete files, don't commit, push or open pull requests, don't start other agents, and run nothing that changes anything (no installs, migrations, formatters or destructive commands). Reading files, git's read commands (status, diff, log, show) and \`hc read\` are fine.`,
+    "",
+    "The agent to review:",
+    `- Agent: ${source?.name || addr || "unknown"}${who ? ` (${who})` : ""}`,
+  ];
+  if (addr) lines.push(`- Its recent context: run \`hc read ${addr}\` (add \`--lines 400\` for more)`);
+  if (source?.file) lines.push(`- Transcript: ${source.file} (JSONL; read or grep only what you need, it can be large)`);
+  if (source?.cwd) lines.push(`- Working folder: ${source.cwd}`);
+  const focus = String(task ?? "").trim();
+  lines.push("", focus
+    ? `What to double-check:\n${focus}`
+    : "What to double-check: its recent work. Find what it changed or decided and why, and check that against the code.");
+  lines.push("", "Challenge its assumptions. Look for real bugs, missed cases, wrong conclusions and risky next steps, and say what you'd do differently. Skip style nits and praise; say plainly when you found nothing.");
+  if (addr) {
+    lines.push("", `When you're done, send your opinion straight back to it, once, in a few short lines (write longer findings to a new file under /tmp and put its path in the message):`,
+      `hc send ${addr} '<your second opinion>'`,
+      "Then stop: don't wait for an answer.");
+  }
+  return lines.join("\n");
+}
+
+// The task as the agent's own first message, where the command doesn't go through the
+// launcher: as herdr-ws-agent does it (Antigravity after -i, Pi after --, the rest last).
+function withTaskWords(words, task) {
+  let i = words[0] === "env" ? 1 : 0;
+  while (words[i] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++;
+  const agent = tail(words[i] ?? "");
+  if (agent === "agy") return [...words, "-i", task];
+  if (agent === "pi") {
+    const t = task.startsWith("@") ? ` ${task}` : task;
+    return words.slice(i + 1).includes("--") ? [...words, t] : [...words, "--", t];
+  }
+  return [...words, task];
+}
+
+// Adds the launcher's flags right after herdr-ws-agent (past `env` and VAR=x), putting the
+// launcher in front of the agent when the command doesn't go through it yet.
+function withLauncherFlags(words, flags) {
+  let i = words[0] === "env" ? 1 : 0;
+  while (words[i] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++;
+  if (tail(words[i] ?? "") === "herdr-ws-agent") return [...words.slice(0, i + 1), ...flags, ...words.slice(i + 1)];
+  return [...words.slice(0, i), "herdr-ws-agent", ...flags, ...words.slice(i)];
+}
+
+// hc run starts argv as given, with the core's environment; a tab's agent starts in the person's
+// shell (tab.new). So the helper goes through that shell too, as splitfacts.js wrapAgentArgv
+// does it, but without the shell that stays after it: a helper that ends, ends.
+const PS_QUOTES = ["'", "‘", "’", "‚", "‛"];
+const psQuote = (w) => `'${[...String(w)].map((c) => (PS_QUOTES.includes(c) ? c + c : c)).join("")}'`;
+export function helperShellArgv(cmd, { platform = "macos", shell = null } = {}) {
+  const words = (cmd ?? []).map(String);
+  if (!words.length) return words;
+  if (platform === "windows") return ["powershell.exe", "-NoLogo", "-Command", `& ${words.map(psQuote).join(" ")}`];
+  const sh = shell || (platform === "macos" ? "/bin/zsh" : "/bin/sh");
+  const name = String(sh).split("/").pop();
+  const login = platform === "macos";
+  if (!["sh", "bash", "zsh", "dash", "ksh", "fish"].includes(name)) return ["/bin/sh", "-c", 'exec "$@"', "sh", ...words];
+  const script = name === "fish" ? "command $argv[2..]" : 'exec "$@"';
+  return [sh, login ? "-lic" : "-ic", script, sh, ...words];
+}
+
+// What starts a second opinion: `hc` arguments for a helper under the source agent, in its
+// folder, that reviews and reports back. Like handoffLaunch() for the command (the choice's
+// agent or preset, the Model and Effort chips through fallback.knobs/model/effort), then:
+// - through the launcher when there is one (`launcher`), with --remote off (Claude's Remote
+//   Control stays off, as an automation run's) and the prompt as --task; a preset's
+//   instructions go with --instructions. Without it, they go in front of the prompt;
+// - `hc run --bg --keep --name <helperName> --parent <source> --cwd <folder> -- <in the shell>`:
+//   --parent makes it the source's sub-agent (nested under it in the Agents list, and it ends
+//   with it), since a mod runs hc from no terminal of its own.
+// fallback: { folder, platform, shell, taken (live terminals' names), knobs, model, effort, provider }.
+// provider (an agent choice, for a preset): the preset's instructions run on that agent (presetWords()),
+// and the helper's name says which.
+// On Windows the whole message (a preset's instructions too) goes on one line: its line breaks as
+// U+2028 through the launcher, which turns them back (as withTaskArgv()), and as spaces straight to
+// the agent, since cmd (an npm .cmd shim) stops reading at a line break.
+// Returns { args, name, cwd, command, prompt }, or null when there's no command or no source.
+export function secondOpinionLaunch(choice, source, task, launcher = false, fallback = {}) {
+  if (!choice || !source?.address) return null;
+  const provider = choice.kind === "preset" && fallback.provider?.kind === "agent" && fallback.provider.run?.length ? fallback.provider : null;
+  const folder = source.cwd || fallback.folder || null;
+  const prompt = secondOpinionPrompt({ ...source, cwd: folder }, task);
+  const oneLine = (text, sep) => (fallback.platform === "windows" ? String(text).replace(/\r\n?|\n/g, sep) : text);
+  const viaLauncher = (text) => oneLine(text, "\u2028");
+  const straight = (text) => oneLine(text, " ");
+  let words, program;
+  if (choice.kind === "agent") {
+    words = Array.isArray(choice.run) ? [...choice.run] : [];
+    if (!words.length) return null;
+    words = applyKnobs(words, fallback);
+    program = commandProgram(words) || choice.key;
+    words = launcher ? withLauncherFlags(words, ["--remote", "off", "--task", viaLauncher(prompt)]) : withTaskWords(words, straight(prompt));
+  } else if (choice.kind === "preset") {
+    const split = presetWords(choice, provider);
+    const assigns = split.assigns;
+    words = split.words;
+    if (!words.length) return null;
+    program = tail(words[0]);
+    // The chips' model and effort before the task goes last (Pi's comes after --).
+    words = applyKnobs(words, fallback);
+    const system = Boolean(launcher) && ["claude", "codex", "agy", "pi"].includes(program) && Boolean(choice.body) && Boolean(choice.file);
+    const told = choice.body && !system
+      ? `You are the "${choice.name}" agent, started from the Herdr agent preset of that name (${choice.file}). Its instructions:\n\n${choice.body}\n\n`
+      : "";
+    if (launcher) words = ["herdr-ws-agent", "--remote", "off", ...(system ? ["--instructions", choice.file] : []), "--task", viaLauncher(`${told}${prompt}`), ...words];
+    else words = withTaskWords(words, straight(`${told}${prompt}`));
+    if (assigns.length) words = ["env", ...assigns, ...words];
+  } else {
+    return null;
+  }
+  // A preset run on another agent says so: 2nd-opinion-agy, 2nd-opinion-reviewer-pi.
+  const name = helperName(choice.kind !== "preset" ? program
+    : provider ? (choice.name === SECOND_OPINION_PRESET ? program : `${choice.name}-${program}`)
+      : choice.name.replace(/^second-opinion$/, program), fallback.taken);
+  const args = ["run", "--bg", "--keep", "--name", name, "--parent", String(source.address),
+    ...(folder ? ["--cwd", folder] : []), "--", ...helperShellArgv(words, fallback)];
+  return { args, name, cwd: folder, command: words, prompt };
+}
+
+// The address `hc run --bg` printed (JSON from a pipe: { address }), or null.
+export function startedAddress(stdout) {
+  try { return JSON.parse(String(stdout ?? "").trim().split("\n").pop())?.address ?? null; } catch { return null; }
 }
 
 // Hand off's Agent row with no agent to offer, in the + menu's words: the check failed, found
