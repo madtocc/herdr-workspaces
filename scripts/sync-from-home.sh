@@ -57,11 +57,13 @@ cmp -s "$src/mods/ws-changes/prdrafter.js" "$src/mods/ws-specs/prdrafter.js" || 
   exit 1
 }
 
-# Specs starts its own copy of the decision preset when none named decision is installed.
-cmp -s "$src/mods/ws-specs/decision.md" "$dst/examples/presets/decision.md" || {
-  echo "mods/ws-specs/decision.md and examples/presets/decision.md differ: make them the same first" >&2
-  exit 1
-}
+# Specs starts its own copy of the decision and spec presets when none of that name is installed.
+for p in decision spec; do
+  cmp -s "$src/mods/ws-specs/$p.md" "$dst/examples/presets/$p.md" || {
+    echo "mods/ws-specs/$p.md and examples/presets/$p.md differ: make them the same first" >&2
+    exit 1
+  }
+done
 
 # Every mod that runs commands reaches Windows' tools (Git's sh) the same way.
 for f in "$src"/mods/ws-*/posix.js; do
