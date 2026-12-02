@@ -7,6 +7,8 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-01
+
 ### New
 - **Settings > App icon: pick Herdr's icon.** A new section changes how Herdr looks in the sidebar's top row and on the app itself, Finder and the Dock on macOS (launchers on Linux): Herdr's own, one of six colours (Night, Blue, Orange, Green, Violet, Red) made on your computer from the installed Herdr's icon, or a picture of yours, fitted into the same rounded tile as the other apps. A click changes it; **Put back the original** undoes it. The Dock shows a new icon from the next time Herdr starts; after a Herdr update, which brings a fresh Herdr.app, the icon is put back when Herdr starts. On Windows only the sidebar changes. `herdr-ws-icon` does the same from a terminal. The sidebar's top row is now drawn by `ws-chrome` (it was Herdr's `workspace-chrome`). Existing installs: copy `layouts/workspaces.json`, `mods/ws-chrome/main.js`, `mods/ws-settings` (`extras.js`, the new `appicon.js`, `iconfacts.js`, `appicon.svg`, `plus.svg`) and `mods/ws-switcher` (`main.js`, the new `bin/herdr-ws-icon` and `bin/herdr-ws-icon.cmd`), and link `herdr-ws-icon` beside `herdr-ws-skills` (`ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-icon ~/.local/bin/`; the installer does it).
 - **The switcher menu shows where agents are working.** A workspace whose agents are busy gets a hollow amber ring where the dot goes, so you can tell it from one with nothing running. Needs you (red dot) and done (blue dot) still win over it, and a folded group shows the ring when a workspace inside it has agents working. Existing installs: copy `mods/ws-switcher/main.js` and `arrange.js`.
