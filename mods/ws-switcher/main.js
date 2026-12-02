@@ -40,6 +40,9 @@
 //   workspaces.agents.undrawn  [address]: the shown workspace's agents ws-agents draws no row for now (a folded group or parent), so the tab bar keeps their tabs with Hide agent tabs (written when it changes)
 //   workspaces.agents.titles  { [address]: title }: this computer's Antigravity agents' conversation titles (ws-agents' stats.js: Antigravity's own title, else the first thing asked), for their rows and tabs while nobody named the tab (written when they change)
 //   workspaces.folder.open  { path, at }: the switcher menu's "Edit … settings" asks this sidebar copy to open a workspace's folder
+//   workspaces.wsfile.open  { ws, which: "instructions" | "brief", at }: the switcher menu's Instructions and Brief rows ask
+//                        this sidebar copy to open that workspace's AGENTS.md or BRIEF.md in Files (made first when
+//                        missing: rulesfacts.js, openWsFile())
 //   workspaces.board.start  { owner, file, worktree, over, at }: ws-board's Start with… dialog asks the board
 //                        copy that opened it (owner) to start a card with another agent, folder or first message
 //   workspaces.board.added  { ws, id, at }: ws-board's task dialog added that card; the board empties a search that would hide it
@@ -168,7 +171,7 @@
 // name), or when it's made while that workspace is shown.
 
 import { View, div, svg } from "gpui-kit";
-import { h_flex, v_flex, InputState, Input, ScrollHandle } from "gpui-base";
+import { h_flex, v_flex, InputState, Input, ScrollHandle, TextareaState, Textarea } from "gpui-base";
 import { spaces, panes, machines, run, theme, shared, setShared, props, openOverlay, closeOverlay, home, appHome, layout, watchFolder, readTextFile, writeTextFile, pickFolder, notify, window, nextCommand, focused, updates, checking, hc } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
@@ -186,6 +189,7 @@ import { splitArgv } from "./splitfacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
 import { NotifLog } from "./notiflog.js";
 import { ANSWERS_KEY, allowVerdict, screenLines, sameScreen, putAnswer, hcWhy, isMenuScreen, claimReply, MENU_NOTE, PLAIN_NAME, SCREEN_MAX, REPLY_MAX, TEXT_MAX } from "./notif.js";
+import { rulePath, wsFilePath, appendRule, ruleText, instructionsStarter, briefStarter, editLine, filesAsk, pushFilesAsk, fileRows, ruleTargets, ruleWhere, ruleToast, fileCommand } from "./rulesfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -301,6 +305,21 @@ const folderTip = (path) => `${tilde(path)}: its settings (workspace.jsonc) and 
 // The menu's "Edit … settings" row: the sidebar copy opens the folder (the menu closes as the row runs, and
 // a popup's tasks end with it, so the steps below couldn't wait there).
 const askOpenFolder = (path) => setShared("workspaces.folder.open", { path, at: Date.now() });
+
+// Add rule…: its dialog (a copy of this mod), for that workspace (null: only All workspaces). It writes
+// the file itself, so it needs no sidebar copy. ws-tabs opens the same dialog for the palette's
+// Add workspace rule…, at the same size.
+const askRule = (id) => openOverlay({ mod: "ws-switcher", kind: "dialog", modal: true, width: 460, height: 420, props: { dialog: "rule", id: id ?? null } });
+
+// A box of several lines takes ⌘/Ctrl+Enter itself: it puts a line break at the cursor, then says
+// "submit" with `secondary`. This takes that break back out (as ws-board's task dialog does).
+function dropEnterBreak(state) {
+  const at = state.selected_range()?.start ?? -1, text = state.value();
+  if (at > 0 && text[at - 1] === "\n") {
+    state.set_value(text.slice(0, at - 1) + text.slice(at));
+    state.set_selected_range({ start: at - 1, end: at - 1 });
+  }
+}
 
 // Opens a folder with Settings > Files' Default external app, else the first installed editor of
 // EDITORS, else the system's opener (openwith.js). The setting is read from the file at each open:
@@ -458,10 +477,8 @@ function openSettings(section, cx) {
   run("mod.open", { name: "ws-settings" });
 }
 
-const instructionsText = (name) => `<!-- What every agent (Claude, Codex, Antigravity, Pi) started in the ${name} workspace is told,
-     on top of each repo's own CLAUDE.md / AGENTS.md. Write below this comment;
-     the comment itself is not sent. Applies to agents started after you save. -->
-`;
+// A new workspace's AGENTS.md: the comment rulesfacts.js keeps (the menu's Instructions writes it too).
+const instructionsText = instructionsStarter;
 
 export default class Workspaces extends View {
   init(_props, cx) {
@@ -490,6 +507,14 @@ export default class Workspaces extends View {
       this.renameIn = InputState.new({ value: "" });
       this.newGroupIn.on("submit", (_e, cx) => this.groupTyped(this.newGroupIn.value(), cx));
       this.renameIn.on("submit", (_e, cx) => this.groupTyped(this.renameIn.value(), cx));
+      // Which workspaces have a BRIEF.md, for the Brief rows' words (unknown until looked: named as there).
+      this.briefs = {};
+      cx.spawn(async (cx) => {
+        const defs = (shared("workspaces.defs") ?? []).filter((d) => !d.error && d.dir);
+        const there = await Promise.all(defs.map((d) => fs.exists(`${d.dir}/BRIEF.md`).catch(() => null)));
+        defs.forEach((d, i) => { this.briefs[d.id] = there[i]; });
+        cx.notify();
+      });
       return;
     }
     if (props()?.dialog) {
@@ -497,6 +522,7 @@ export default class Workspaces extends View {
       // In a dialog that deletes, a press this soon after it opened doesn't count (a second Enter from the menu): fresh().
       this.openedAt = Date.now();
       if (props().dialog === "new-space") this.initNewSpace(cx);
+      if (props().dialog === "rule") this.initRule(cx);
       if (props().dialog === "rename") {
         this.text = (shared("workspaces.defs") ?? []).find((d) => d.id === props().id)?.name ?? "";
         this.typedFrom = this.text; // what Esc compares with: a changed name asks once before it goes
@@ -533,6 +559,7 @@ export default class Workspaces extends View {
     this.allowAsked = shared("workspaces.automation.allow")?.at;
     this.cancelAsked = shared("workspaces.automation.cancel")?.at;
     this.folderAsked = shared("workspaces.folder.open")?.at;
+    this.wsFileAsked = shared("workspaces.wsfile.open")?.at;
     this.setAsked = shared("workspaces.runner.set")?.at;
     this.arrangeAsked = shared("workspaces.arrange")?.at;
     // A space the runner makes for its runs joins that workspace at once.
@@ -569,6 +596,8 @@ export default class Workspaces extends View {
     // "ws-switcher.settings/<section>" opens it on that section (features, agents, experimental, look, machines, …; extras is an alias for agents).
     // "ws-switcher.show/board/<workspace>/<card>" also opens that card (a pull request's toast).
     // "ws-switcher.history-at/<app>/<id>[/<workspace>]" opens History at a conversation (a put-back wipe).
+    // "ws-switcher.instructions/<workspace>", "ws-switcher.brief/<workspace>" and "ws-switcher.guide" open that
+    // file in Files, made first when missing (Add rule's toast: openWsFile()).
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -652,6 +681,8 @@ export default class Workspaces extends View {
   // "settings…", a view's key. The bell's items with such an action come here too (openNotification()).
   async command(c, cx) {
     try {
+      // "instructions/<id>", "brief/<id>", "guide": read once (only a known workspace's id counts).
+      const file = fileCommand(c, (shared("workspaces.defs") ?? []).map((d) => d.id));
       if (c === "scratch-new") askScratch();
       else if (c.startsWith("scratch-new/")) await this.scratch.create(c.slice("scratch-new/".length));
       else if (screenOf(c) && !screenOf(c).space) this.toggleScreen(c, cx);
@@ -661,6 +692,7 @@ export default class Workspaces extends View {
       else if (c.startsWith("show/")) this.showScreen(c, cx);
       else if (c.startsWith("history-at/")) this.historyAt(c, cx);
       else if (c === "settings" || c.startsWith("settings/")) openSettings(c.slice("settings/".length), cx);
+      else if (file) this.openWsFile(file.which, file.id, cx);
     } catch (e) { notify({ title: commandFailTitle(c, (k) => screenOf(k)?.name ?? null), body: String(e?.message ?? e), level: "error" }); }
   }
 
@@ -1394,12 +1426,92 @@ export default class Workspaces extends View {
         .child(button("ws-new-create", "Create", true, (_e, cx) => this.newSpace(cx))));
   }
 
+  // Add rule…: one box for the rule (⌘/Ctrl+Enter saves; a plain Enter is a line break), and where it goes:
+  // the workspace's instructions (the default when the dialog is for one) or the Herdr guide.
+  initRule(cx) {
+    const def = (shared("workspaces.defs") ?? []).find((d) => d.id === props().id) ?? null;
+    this.ruleTarget = ruleTargets(def)[0].key;
+    this.ruleIn = TextareaState.new({ value: "", rows: 4, placeholder: "e.g. Keep dialogs aligned with Herdr's × close button" });
+    this.ruleIn.on("change", (_e, cx) => { this.error = null; this.escAsked = false; cx.notify(); });
+    this.ruleIn.on("submit", (e, cx) => { if (!e?.secondary) return; dropEnterBreak(this.ruleIn); this.saveRule(cx); });
+    this.ruleIn.focus();
+    cx.timer.after(600, () => this.ruleIn.focus());
+  }
+
+  ruleDialog(t, ws, { frame, title, button, error, close }) {
+    const mac = window()?.platform === "macos";
+    const targets = ruleTargets(ws);
+    // Its workspace went while it was open: only All workspaces is left.
+    const target = targets.some((x) => x.key === this.ruleTarget) ? this.ruleTarget : "global";
+    const blank = !ruleText(this.ruleIn?.value());
+    const section = (text) => div().flex_none().pt(10).pb(5).text_size(11.5).text_color(t.dim).child(text);
+    // The package's chips (as the board's task dialog has them): 26 tall, 13 corners, 12px text.
+    const chip = (x) => div().id(`ws-rule-to-${x.key}`).h(26).px(10).flex().flex_none().items_center().rounded(13).border_1()
+      .border_color(target === x.key ? t.accent : t.input).bg(target === x.key ? t.selected : t.background).text_size(12)
+      .text_color(target === x.key ? t.foreground : t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => { if (this.busy) return; this.ruleTarget = x.key; this.escAsked = false; this.ruleIn.focus(); cx.notify(); }).child(x.label);
+    // Enter on the dialog itself (the box doesn't have the keys): only ⌘/Ctrl+Enter saves.
+    return frame("ws-rule", (cx, e) => { if (e?.modifiers?.platform || e?.modifiers?.control) this.saveRule(cx); })
+      .child(title("Add rule"))
+      .child(section("Rule"))
+      .child(div().flex_none().h(96).child(Textarea.new(this.ruleIn).size_full().p(8).rounded(9).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+      .child(section("Add to"))
+      .child(h_flex().flex_none().gap(6).flex_wrap().children(targets.map(chip)))
+      .child(div().flex_none().pt(6).text_size(11.5).text_color(t.dim).child(ruleWhere(target, ws, home(), tilde)))
+      .when(Boolean(this.error || this.escAsked), (el) => el.child(error()))
+      .child(div().flex_1().min_h(0))
+      .child(h_flex().pt(18).gap(8).items_center()
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(`${mac ? "⌘" : "Ctrl+"}Enter saves`))
+        .child(div().flex_1())
+        .child(button("ws-rule-cancel", "Cancel", false, close))
+        .child(button("ws-rule-save", this.busy ? "Saving…" : "Save", true, (_e, cx) => this.saveRule(cx), false, blank && !this.busy)));
+  }
+
+  // Save: the rule goes into the chosen file as a list item (rulesfacts.js appendRule: under a "Rules"
+  // heading when there is one, else at the end), written only over the text just read (writeTextFile's
+  // expected), so an edit saved meanwhile (Files, an agent) is read again once instead of lost. A file
+  // that isn't there is made: the instructions with the comment a new workspace gets, the guide from
+  // the starter, as Settings > Agents' Edit makes it (agents then keep what the starter tells them).
+  saveRule(cx) {
+    if (this.busy) return;
+    const rule = ruleText(this.ruleIn?.value());
+    if (!rule) return;
+    const p = props();
+    const def = (shared("workspaces.defs") ?? []).find((d) => d.id === p.id && !d.error) ?? null;
+    const target = this.ruleTarget === "workspace" && rulePath("workspace", def, home()) ? "workspace" : "global";
+    const path = rulePath(target, def, home());
+    this.busy = true; this.error = null; this.escAsked = false;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        for (let tries = 0; ; tries++) {
+          const old = await readTextFile(path).catch(() => null);
+          const start = typeof old === "string" ? old : target === "global"
+            ? (await readTextFile(`${appHome()}/mods/ws-switcher/guide.md`).catch(() => null)) ?? ""
+            : instructionsStarter(def.name);
+          try { await writeTextFile(path, appendRule(start, rule), typeof old === "string" ? old : null); break; }
+          catch (e) { if (tries >= 1) throw e; }
+        }
+        // With the sidebar's copy away, Herdr refuses the command that would open it: the toast has no click then.
+        const toast = ruleToast(target, def, path, tilde, switcherAway());
+        notify({ title: toast.title, body: toast.body, level: toast.level, ...(toast.command ? { action: { name: toast.command, args: {} } } : {}) });
+        this.busy = false;
+        closeOverlay(p.overlay);
+      } catch (e) {
+        this.busy = false;
+        this.error = `Couldn't write ${tilde(path)}: ${String(e?.message ?? e)}`;
+        cx.notify();
+      }
+    });
+  }
+
   // What the dialog holds that Esc would drop: Rename's changed name, New space's typed name or changed
   // folder. Delete holds nothing.
   typed() {
     const p = props();
     if (p.dialog === "rename") return (this.text ?? "").trim() !== (this.typedFrom ?? "").trim();
     if (p.dialog === "new-space") return Boolean(this.nameIn?.value().trim()) || (this.folderIn?.value() ?? "") !== (this.typedFrom ?? "");
+    if (p.dialog === "rule") return Boolean(this.ruleIn?.value().trim());
     return false;
   }
 
@@ -1413,14 +1525,15 @@ export default class Workspaces extends View {
     const escape = (cx, how = "esc") => {
       if (this.busy) return;
       // Only where the frame draws the ask line: in "This workspace is gone." nothing is left to lose.
-      if (this.typed() && !this.escAsked && (d || p.dialog === "new-space")) { this.escAsked = how; cx.notify(); return; }
+      if (this.typed() && !this.escAsked && (d || p.dialog === "new-space" || p.dialog === "rule")) { this.escAsked = how; cx.notify(); return; }
       close();
     };
     // danger: a delete's button, in the danger fill (`blocked`), as Files' Move to Trash has it.
-    const button = (id, label, primary, action, danger = false) => h_flex().id(id).h(32).px(danger ? 13 : 14).items_center().rounded(8)
+    // off: a button with nothing to do yet (Add rule's Save while the box is blank): dimmed, no hover.
+    const button = (id, label, primary, action, danger = false, off = false) => h_flex().id(id).h(32).px(danger ? 13 : 14).items_center().rounded(8)
       .border_1().border_color(danger ? t.blocked : primary ? t.solid : t.input).bg(danger ? t.blocked : primary ? t.solid : t.raised)
       .text_color(danger || primary ? t.solid_foreground : t.foreground).text_size(12.5).font_medium().cursor_pointer()
-      .when(this.busy, (el) => el.opacity(0.45)).hover((s) => s.opacity(0.88)).on_click(action).child(label);
+      .when(this.busy || off, (el) => el.opacity(0.45)).when(!off, (el) => el.hover((s) => s.opacity(0.88))).on_click(action).child(label);
     const title = (text) => h_flex().items_center()
       .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(text))
       // The Close ×, where it said "Esc". Its press doesn't reach the frame's reset of a first ask.
@@ -1446,11 +1559,12 @@ export default class Workspaces extends View {
       // Enter only: Herdr's Esc comes as overlay.close (above), never as a key here.
       .on_key_down((e, cx) => {
         // A held Enter's repeats never answer it; in a dialog that deletes (guarded), nor one within 500 ms of its opening.
-        if (e.key === "enter" && enter) { if (!e.is_held && (!guarded || this.fresh())) enter(cx); }
+        if (e.key === "enter" && enter) { if (!e.is_held && (!guarded || this.fresh())) enter(cx, e); }
         else return;
         cx.stop_propagation();
       });
     if (p.dialog === "new-space") return this.newSpaceDialog(t, d ?? null, { frame, title, button, error, close });
+    if (p.dialog === "rule") return this.ruleDialog(t, d && !d.error ? d : null, { frame, title, button, error, close });
     // A scratch folder's Move to Trash… (its right-click in the menu): it asks first, as a delete does.
     if (p.dialog === "scratch-trash") {
       const folder = String(p.folder ?? "");
@@ -1589,6 +1703,13 @@ export default class Workspaces extends View {
       const d = Date.now() - (folderAsk?.at ?? 0);
       if (typeof folderAsk?.path === "string" && folderAsk.path && d >= 0 && d < 15000) cx.spawn(async () => { await openFolder(folderAsk.path); });
     }
+    // The menu's Instructions and Brief: that workspace's file in Files, made first when missing.
+    const wsFileAsk = shared("workspaces.wsfile.open") ?? null;
+    if (wsFileAsk?.at !== this.wsFileAsked) {
+      this.wsFileAsked = wsFileAsk?.at;
+      const d = Date.now() - (wsFileAsk?.at ?? 0);
+      if ((wsFileAsk?.which === "instructions" || wsFileAsk?.which === "brief") && d >= 0 && d < 15000) this.openWsFile(wsFileAsk.which, String(wsFileAsk.ws ?? ""), cx);
+    }
     // A queued run's Cancel (the Automations screen): this copy's runner takes it out of its queue,
     // or the background one gets a file.
     const cancelAsk = shared("workspaces.automation.cancel") ?? null;
@@ -1683,6 +1804,34 @@ export default class Workspaces extends View {
       }
     }
     if (this.besideWaiting?.length) this.nextBeside(cx);
+  }
+
+  // A workspace's instructions or brief, or the Herdr guide (which: "instructions" | "brief" | "guide"),
+  // in Files: an ask in shared "workspaces.files.open", which this copy drains (openFiles()), beside the
+  // shown terminal and in the workspace's folder, so its tree shows AGENTS.md, BRIEF.md and
+  // workspace.jsonc. One that isn't there yet is made first (create-only), so Files opens it ready to
+  // edit: the instructions and the brief with a comment saying what they're for, the guide from the
+  // starter (as Settings > Agents' Edit does). From the menu's rows (shared "workspaces.wsfile.open")
+  // and the commands "ws-switcher.instructions/<id>", "brief/<id>" and "guide" (Add rule's toast).
+  openWsFile(which, id, cx) {
+    const def = which === "guide" ? null : (shared("workspaces.defs") ?? []).find((d) => d.id === id) ?? null;
+    const path = wsFilePath(which, def, home());
+    if (!path) return;
+    cx.spawn(async () => {
+      if (!(await fs.exists(path).catch(() => true))) {
+        const text = which === "guide" ? (await readTextFile(`${appHome()}/mods/ws-switcher/guide.md`).catch(() => null)) ?? "# Working in Herdr\n"
+          : which === "brief" ? briefStarter(def.name) : instructionsStarter(def.name);
+        try { await writeTextFile(path, text, null); }
+        catch (e) {
+          // Made meanwhile (another copy, an agent): it opens as it is.
+          if (!(await fs.exists(path).catch(() => false))) { notify({ title: `Couldn't make ${tilde(path)}`, body: String(e?.message ?? e), level: "error" }); return; }
+        }
+      }
+      // A file with only its comment opens in Source below it, ready to write.
+      const line = editLine(await readTextFile(path).catch(() => "x"));
+      const now = Date.now();
+      setShared("workspaces.files.open", pushFilesAsk(shared("workspaces.files.open"), filesAsk(path, def?.dir ?? null, now, `${now}-switcher-${Math.random().toString(36).slice(2, 8)}`, line), now));
+    });
   }
 
   // A file or folder asked for in Files (shared "workspaces.files.open"), published for the copy that
@@ -2132,6 +2281,17 @@ export default class Workspaces extends View {
     const editRow = (id, label, path, tip) => switcherAway()
       ? row(id, icon("file-text"), label, hint("Show the sidebar to do this"), () => {}, { dim: true, keep: true, tip: `${label}\n${tip}` })
       : row(id, icon("file-text"), label, div(), () => askOpenFolder(path), { tip });
+    // A workspace's Instructions and Brief open in Files: the sidebar copy makes a missing one first, so while it
+    // isn't running they say so (dim), as Edit does. Add rule… opens its dialog, which writes the file itself.
+    const fileRowsOf = (d, pre) => {
+      const f = fileRows(d, this.briefs?.[d.id] ?? null, tilde);
+      if (!f) return [];
+      const open = (which, r) => switcherAway()
+        ? row(`${pre}-${which}`, icon("file-text"), r.label, hint("Show the sidebar to do this"), () => {}, { dim: true, keep: true, tip: r.tip })
+        : row(`${pre}-${which}`, icon("file-text"), r.label, hint(r.hint), () => setShared("workspaces.wsfile.open", { ws: d.id, which, at: Date.now() }), { tip: r.tip });
+      return [open("instructions", f.instructions), open("brief", f.brief),
+        row(`${pre}-rule`, icon("plus"), f.rule.label, div(), () => askRule(d.id), { tip: f.rule.tip })];
+    };
     const askFor = (dialog, height, id) => openOverlay({ mod: "ws-switcher", kind: "dialog", modal: true, width: 420, height, props: { dialog, id } });
     const trashIcon = () => svg("mods/workspace-chrome/archive.svg").size(14).flex_none().text_color(t.blocked);
 
@@ -2187,6 +2347,7 @@ export default class Workspaces extends View {
       return frame([...back(), head(owner.name),
         row("ws-m-rename", icon("square-pen"), `Rename ${owner.name}…`, div(), () => askFor("rename", 236, owner.id)),
         editRow("ws-m-files", `Edit ${owner.name}'s settings`, owner.dir, folderTip(owner.dir)),
+        ...fileRowsOf(owner, "ws-m"),
         ...(owner.scratch || owner.error ? [] : [row("ws-m-group", icon("layers"), now ? `Change ${owner.name}'s group…` : `Put ${owner.name} in a group…`, hint(now ?? "", "›"),
           (cx) => { this.grouping = owner.id; this.newGroupIn.set_value(""); this.newGroupIn.focus(); cx.notify(); },
           { keep: true, tip: "Workspaces in the same group sit together in this list, under a header that folds" })]),
@@ -2360,6 +2521,7 @@ export default class Workspaces extends View {
     const target = active?.dir ?? dir();
     items.push(editRow("ws-edit", active ? `Edit ${active.name}'s settings` : "Open the workspaces folder", target, active ? folderTip(target) : tilde(target)));
     if (active) {
+      items.push(...fileRowsOf(active, "ws"));
       const ask = (dialog, height) => askFor(dialog, height, active.id);
       items.push(row("ws-rename", icon("square-pen"), `Rename ${active.name}…`, div(), () => ask("rename", 236)));
       if (!active.scratch && !active.error) {
