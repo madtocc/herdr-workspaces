@@ -26,12 +26,16 @@ bar's bell (below), not on the switcher.
   folder carrying that name, tidied away when you're done unless you keep it.
 - **Instructions**: a workspace's `AGENTS.md` goes to the agents you start
   there (Claude Code, Codex, Antigravity and Pi). A `BRIEF.md` beside it, where the work stands today, goes with it, and
-  `~/.herdr/AGENTS.md` is a guide for the agents of every workspace.
+  `~/.herdr/AGENTS.md` is a guide for the agents of every workspace. The switcher
+  menu opens a workspace's `AGENTS.md` and `BRIEF.md` in Files, and its Add rule…
+  writes one rule into either `AGENTS.md` without opening anything.
 - **Agent numbers**: a Claude Code, Pi or Antigravity agent's row in the Agents
   list also shows its model, how full its context is and how many times it was
   compacted (hover for the effort, tokens, last compaction and cost), and the
   status bar shows how much of your Claude and Antigravity plans you've used, as
   each one's own `/usage` gives it, with every limit and when it resets a click away.
+  An Antigravity row, and its tab, is named after its conversation (the title Antigravity
+  gives it, else the first thing you asked), as a Claude Code one is by its live title.
 - **Agent menu**: right-click an agent in the Agents list (or click the ⋯ on a
   hovered row) to peek at it, send it a message without going there, interrupt
   or compact it, fork its conversation into a new tab, rename its tab or pin it, copy
@@ -96,6 +100,11 @@ needs you and blue for unread updates only.
   start). Every error a toast showed is kept there too, with its whole text.
   A run that failed, ended without its outcome line, didn't start or was
   missed is red.
+- **Allow or reply without leaving it**: a check or a script nobody allowed opens
+  in place with the exact text it would run and the folder it runs in, and Allow
+  allows that text (only if the file still says exactly that). A waiting agent's
+  Reply shows its screen and a box: Enter types your answer in, as if you were
+  there. A permission question or other menu is answered in the agent itself.
 - **One click goes there**: the agent, the run's tab or the run in History, the
   card on its board, the automation. An update is read once clicked; Mark all
   read and Clear read tidy the rest, and updates go after 7 days. A row's ×
@@ -158,6 +167,12 @@ workspace: a pill in the tab bar of each of its spaces.
 - **Scripts per repo**: a line to run in a new worktree (install, copy `.env`)
   and one to run before a worktree is removed. Only a line you saved or allowed
   runs.
+- **Open PR…** on a row with commits and no pull request (and **Push & PR…**
+  beside Commit in Changes) pushes the branch and opens its pull request with
+  `gh`, the title and description taken from its commits (or written by an
+  agent with **Generate**, whose ▾ picks the agent, model and effort, following
+  your `PR.md` rules and the repo's pull request template; previewed as
+  Markdown), with a nudge toward Conventional Commits where the repo uses them.
 
 ### History
 
@@ -328,6 +343,11 @@ guide tells agents to use it instead of asking you to paste a token into the cha
   last used. Uses can show as quiet entries in the bell, and an automation can hand
   secrets to its check or shell script with `secret_env:` (never to an agent's own
   process: an agent uses them by name).
+- Agents started in a workspace are told which secrets they can use: each one's
+  name, note, hosts, commands and expiry (never the value), so write the note for
+  them. The screen shows the line they get as you edit it, and says under the value
+  box what to store: just the token for `Cookie: session={{secret:name}}`, the whole
+  value for `Cookie: {{secret:name}}`.
 
 ### Browser
 
@@ -640,7 +660,10 @@ automations (`issue-to-pr`, `main-is-red`) tell their agent to make git worktree
 `gh` login; two have a check that runs `git log` and `gh` in the workspace's
 folders, and `morning-review`'s also runs `git fetch` in each repo. It writes `~/.herdr/workspaces/.index`, a new
 workspace's files when you make one, its `workspace.jsonc` when you rename it
-or change its group, `~/.herdr/workspaces/.order.json` when you drag or fold in
+or change its group, its `AGENTS.md` or `BRIEF.md` when you open one that isn't
+there yet from the switcher menu (a starter comment), its `AGENTS.md` or
+`~/.herdr/AGENTS.md` when you add a rule (one list item; the guide is first made from
+its starter when there is none), `~/.herdr/workspaces/.order.json` when you drag or fold in
 the switcher menu, `~/.herdr/agent-menu.json` (the agents you hide from the +
 menu) when you hide one or bring it back,
 task files in `~/.herdr/workspaces/<id>/tasks/` and automation files in
@@ -669,7 +692,10 @@ and reads the launcher's note of which conversation that terminal held
 (`~/.herdr/resume/<core>/<terminal>.session`), for History's Resume, and, for an agent
 asked to end with an outcome line, its screen with `hc read` (the line and the one before it
 go into the run's record, for the bell). The bell keeps its log, what you read or dismissed
-and the news only a notification said, in `~/.herdr/notifications.json`. Deleting a workspace, a task or an
+and the news only a notification said, in `~/.herdr/notifications.json`. Its Allow reads the
+automation's file again before it allows; its Reply reads the agent's screen with `hc read`
+while it's open and types your answer in with `hc send --force` (after reading the screen
+again: nothing is typed if it changed or shows a menu). Deleting a workspace, a task or an
 automation (after a confirmation) moves it to the Trash, and so does wiping an
 agent from the Agents list's right-click menu: that Claude Code or Pi
 conversation's transcript and the folders Claude keeps for it under
@@ -740,7 +766,21 @@ shared state (`workspaces.files.recent`, `~/.config/herdr-app/shared.json`: up t
 their worktrees (`worktree list`, `for-each-ref`, `status`) and each repo's pull
 requests with `gh pr list`, when it opens, on Refresh, and every 5 minutes while
 it's shown full size in a window you can see. Removing a worktree there (after a confirmation)
-deletes its folder with `git worktree remove`; the branch stays. History reads the
+deletes its folder with `git worktree remove`; the branch stays. On a branch with commits its
+base lacks, Changes reads `origin`'s default branch and the count (`git remote`, `symbolic-ref`,
+`rev-list`) and asks `gh pr list --head` with your login whether it has a pull request: when the
+branch or its last commit changes, on Refresh, after one is opened and at most every 10 minutes,
+never while Herdr's window is behind. Push & PR… and Worktrees' Open PR… read the branch's commits
+and the base's last 20 subjects (`git log`) and the workspace's `workspace.jsonc`; Create PR runs
+`git push --set-upstream origin <branch>` and `gh pr create`, then adds a `pr:` line to the
+workspace's card for that checkout (its `branch:` and `worktree:`), if it names none. Its Generate runs
+`git diff --stat` and `git diff` there and sends the commits and diff (up to 24,000 characters), your
+`~/.herdr/PR.md` and the workspace's `PR.md` and the repo's pull request template (`.github/PULL_REQUEST_TEMPLATE.md`
+and GitHub's other places) to the agent picked beside it, else Settings > Automations' Drafter (claude, codex, agy
+or pi, with its own login and the model and effort picked), writing codex's answer shape to a temp file it deletes
+after. A pick there is written as `"pr"` into `~/.herdr/settings.jsonc`; showing Codex, Pi or Antigravity there
+asks it for its models (`codex debug models`, `pi --list-models`, `agy models`, kept a day in `~/.herdr/cache/`);
+Save in its PR rules editor writes `PR.md` (a new one starts with a comment). History reads the
 conversations your agents keep on this computer (`~/.claude/projects`, `~/.codex/state_*.sqlite`,
 `~/.pi/agent/sessions`, `~/.grok/sessions`, `~/.local/share/opencode/opencode.db`,
 `~/.gemini/antigravity-cli`): titles, the
@@ -770,7 +810,12 @@ the file the launcher's Pi extension writes there, and Antigravity's transcript;
 restart note says which. It reads only the newest reply's model and token counts, the
 compactions and the cost, keeps where it stopped in each transcript in
 `~/.herdr/cache/agentstats.json`, asks `hc get` which program each agent's terminal runs, and
-removes its files of terminals gone two days. For the plan usage in the status bar it runs
+removes its files of terminals gone two days. For an Antigravity agent it also reads the title
+Antigravity gave the conversation (`~/.gemini/antigravity-cli/annotations/<id>.pbtxt`, or the
+account's folder under `~/.herdr/accounts/agy/` when it keeps its own) and the first thing asked in
+its transcript, to name its row and tab, and keeps that first prompt (up to 120 characters) with
+where it stopped in `~/.herdr/cache/agentstats.json`; that one still runs with Agent numbers off,
+for the Antigravity agents alone. For the plan usage in the status bar it runs
 `claude -p /usage` (no session kept, hooks and MCP servers off), `agy -p /usage` (no
 conversation kept, its log to `/dev/null`, and a do-nothing `open` first on its PATH so a signed-out
 Antigravity can't open a sign-in page) and `codex app-server` (stdin JSON-RPC `initialize` and
@@ -832,6 +877,9 @@ Protected broker runs `/usr/bin/swiftc` and `codesign`, writes
 `~/Library/LaunchAgents/dev.herdr.ws-vaultd.plist` and loads it with `launchctl`;
 Uninstall unloads it and removes the plist. `herdr-ws-secret run` makes a `0700`
 folder under `$TMPDIR` for `--file` secrets and removes it when the command ends.
+The launcher reads `meta.json` and `~/.herdr/settings.jsonc` when it starts an agent
+in a workspace, to list that workspace's secrets by name, note and rules in its
+instructions (never a value, and no key or Keychain item).
 Settings > Secrets writes the `vault` block of `~/.herdr/settings.jsonc`.
 `herdr-ws-secret http` sends a request to the URL an agent (or you) gives it, with a
 secret only to the hosts that secret allows; nothing else in Secrets uses the network.

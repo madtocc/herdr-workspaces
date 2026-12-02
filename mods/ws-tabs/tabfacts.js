@@ -1,7 +1,8 @@
 // The tab bar's "tabs" setting (Settings > Agents, Tab bar: "tabs" in ~/.herdr/settings.jsonc, through
 // shared "workspaces.settings") and which tabs the bar leaves out, as rules with no imports so node
 // can test them. Copied in ws-tabs (the bar) and ws-agents (which lights the rows of the tab shown when
-// the bar leaves it out); change them together.
+// the bar leaves it out), with which name an Antigravity row or tab shows (its conversation's title);
+// change them together.
 
 // "all": the bar shows every tab. "no-agents": it leaves out a tab whose panes include an agent that
 // has a row in the Agents list. Missing, or anything else, is "no-agents" (on by default, for people
@@ -45,4 +46,27 @@ export function litAgents(agents, shownTab, hidden) {
   const focused = list.filter((a) => a?.focused);
   if (focused.length || !shownTab || !hidden?.has(shownTab)) return new Set(focused.map((a) => a.address));
   return new Set(list.filter((a) => a?.tab === shownTab).map((a) => a.address));
+}
+
+// --- An Antigravity conversation's title on its row and tab ---
+// Antigravity sets no terminal title of its own (Herdr names its tab and row "Antigravity"), so
+// ws-agents publishes each one's conversation title (shared "workspaces.agents.titles": { address:
+// title }, read by its stats.js), and the Agents rows and the tab bar show it.
+
+// A live title that says no more than "this is Antigravity": none, its name or command, with or
+// without "CLI" and a version.
+export const isGenericAgyTitle = (live) => !String(live ?? "").trim() || /^(?:google\s+)?(?:antigravity|agy)(?:[\s-]+cli)?(?:\s+v?\d[\w.+-]*)?$/i.test(String(live).trim());
+
+// Whether a pane, agent or terminal is Antigravity's, by what it reports (OSC 7501 app), its kind
+// in terminals() or its program: a title kept for a terminal now running another agent isn't used.
+export const isAgyAgent = (x) => [x?.app, x?.agent, x?.program?.key].some((k) => k === "agy" || k === "antigravity");
+
+// The label once its conversation's title is known (`conv`): a name the person gave the tab wins
+// (named, and not after its program), then a live title that says something (`telling`), then the
+// conversation's title; else the label as it was.
+export function withConversation(label, { named, name, prog, telling, conv }) {
+  const c = typeof conv === "string" ? conv.trim() : "";
+  if (!c || telling) return label;
+  if (named && name !== prog) return label;
+  return c;
 }

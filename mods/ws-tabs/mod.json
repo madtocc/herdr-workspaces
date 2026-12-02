@@ -55,6 +55,12 @@
       "words": "view files browse"
     },
     {
+      "title": "Add workspace rule…",
+      "command": "ws-tabs.add-rule",
+      "group": "Workspaces",
+      "words": "rule instructions agents.md guide brief"
+    },
+    {
       "title": "Views…",
       "command": "ws-tabs.views",
       "group": "Workspaces",

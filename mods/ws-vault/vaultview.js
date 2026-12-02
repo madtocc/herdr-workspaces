@@ -4,7 +4,7 @@
 // whether macOS will ask, and how the CLI's answer reads. No host calls, so `node --test`
 // runs it; its one import is vaultfacts.js (pure too, copied from ws-switcher).
 
-import { validName, scopeKey, scopeWorkspace, ttlMs, isExpired, parseHosts, parseCommands, isShellName, validateEntry, isWidening, expiryLabel, filterEntries, TTL_CHOICES } from "./vaultfacts.js";
+import { validName, scopeKey, scopeWorkspace, ttlMs, isExpired, parseHosts, parseCommands, isShellName, validateEntry, isWidening, expiryLabel, filterEntries, catalogLine, TTL_CHOICES } from "./vaultfacts.js";
 
 export const VAULT_DIR = ".herdr/vault"; // under home; the CLI's HERDR_VAULT_DIR (for tests) isn't seen by a mod
 
@@ -22,6 +22,12 @@ export const LINE_BREAK_CMD = "herdr-ws-secret put <name> --value-stdin < file";
 export const LINE_BREAK_WORDS = "Line breaks are dropped here. For a key file or anything with line breaks:";
 export const LINE_BREAK_HINT = `${LINE_BREAK_WORDS} ${LINE_BREAK_CMD}`;
 export const META = "meta.json";
+// Under the Value box while one is typed: {{secret:name}} becomes exactly what's stored, so the
+// value is only the part that goes where the placeholder stands.
+export const VALUE_FORMAT_HINT = "{{secret:name}} becomes exactly this value: just the token for Cookie: session={{secret:name}}, the whole header value for -H 'Cookie: {{secret:name}}'.";
+// Beside "Note": what it's for, and who reads it.
+export const NOTE_SUB = "Optional · what it's for · agents see it, never the value";
+export const NOTE_HOLDS_VALUE = "The note holds the value: agents see the note, so take the value out of it";
 const HOUR = 3600 * 1000;
 
 // ---- the broker, as `herdr-ws-secret broker status --json` says ----
@@ -195,7 +201,8 @@ export const namesShell = (form) => form.tier === "protected" && form.mode === "
 // the entry's own rules (validateEntry), a name taken in that scope, a missing value, a move to
 // Protected the migrate would refuse (tierBlocks: Save isn't offered). The broker being off is
 // blocked(), not a problem here.
-export function formProblems(form, { entries = [], entry = null, valueLen = 0, now = Date.now() } = {}) {
+// value: the value typed in the box (only to compare with the note; it goes nowhere from here).
+export function formProblems(form, { entries = [], entry = null, valueLen = 0, value = "", now = Date.now() } = {}) {
   const out = [];
   const add = (field, message) => { if (!out.some((p) => p.field === field)) out.push({ field, message }); };
   if (form.isNew) {
@@ -208,6 +215,12 @@ export function formProblems(form, { entries = [], entry = null, valueLen = 0, n
   }
   if ((form.isNew || form.replacing) && valueLen === 0) add("value", form.isNew ? "Type or paste the value" : "Type or paste the new value, or Cancel");
   for (const m of parseHosts(form.hosts).errors) add("hosts", m);
+  // The note goes into every agent's instructions: a value pasted into it (8 characters or more, so a
+  // short one doesn't match words by chance) is refused before it reaches them.
+  if (form.isNew || form.replacing) {
+    const v = String(value || "").trim();
+    if (v.length >= 8 && String(form.note || "").includes(v)) add("note", NOTE_HOLDS_VALUE);
+  }
   // Commands typed while HTTP only aren't kept, so only then do their typos count.
   if (form.mode === "http+cli") for (const m of parseCommands(form.commands).errors) add("commands", m);
   // A move to Protected goes first (saveSteps: migrate, then the rest), and the CLI's migrate checks
@@ -535,9 +548,15 @@ export function unreadable(metaError) {
 
 // The line beside "Value": while a value is typed, its length (the dots can't show an empty or
 // wrong paste); else what happens to it.
-export function valueSub(form, valueLen = 0) {
-  if ((form.isNew || form.replacing) && valueLen > 0) return `Masked · ${valueLen} character${valueLen === 1 ? "" : "s"}`;
+export function valueSub(form, valueLen = 0, shown = false) {
+  if ((form.isNew || form.replacing) && valueLen > 0) return `${shown ? "Shown" : "Masked"} · ${valueLen} character${valueLen === 1 ? "" : "s"}`;
   return form.isNew ? "Masked · cannot be viewed after saving" : "Write-only · never shown after save";
+}
+
+// The eye inside the Value box while a value is typed (a new secret, Replace value): masked, it
+// offers to show; shown, to hide. Never drawn on a saved value, which can't be read back.
+export function valueEye(shown) {
+  return shown ? { icon: "eye-off", tip: "Hide value", masked: false } : { icon: "eye", tip: "Show value", masked: true };
 }
 
 // ↑ ↓ in the list: the row key after (step 1) or before (-1) the open one among the listed rows,
@@ -548,4 +567,22 @@ export function moveKey(groups, sel, step) {
   const at = keys.indexOf(sel);
   if (at < 0) return keys[0];
   return keys[Math.max(0, Math.min(keys.length - 1, at + step))];
+}
+
+// ---- what agents see ----
+
+// The box under the Note: the line herdr-ws-agent gives an agent starting in a workspace this
+// secret reaches (vaultfacts.js catalogLine, the same function), from the form as it is now:
+// the typed name (<name> until there's one), the note, the hosts, the commands (with CLI use),
+// the expiry the picked chip gives from now, else the one it has. Expired, agents aren't told
+// about it: line is null and words say so. title names who sees it.
+export function agentPreview(form, e, now = Date.now()) {
+  const title = form.scope === "global" ? "What agents in every workspace see" : "What agents in this workspace see";
+  const f = formEntry(form, now);
+  const expiresAt = form.ttlPick ? f.expiresAt : e && typeof e.expiresAt === "number" ? e.expiresAt : null;
+  if (typeof expiresAt === "number" && now >= expiresAt) {
+    return { title, line: null, words: "Nothing while it's expired: agents are only told about secrets they can use." };
+  }
+  const name = form.isNew ? (String(form.name || "").trim() || "<name>") : form.name;
+  return { title, line: catalogLine({ ...f, name, expiresAt }), words: null };
 }

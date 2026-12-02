@@ -5,7 +5,9 @@
 // It takes:
 //   workspaces.notifications.act   [{ id, action, item?, items?, target?, group?, at }]: the list
 //                                  (ws-notifications) asks: open (go there; an update is read),
-//                                  dismiss, markAllRead, clearRead
+//                                  dismiss, markAllRead, clearRead; and allow and reply, which the
+//                                  sidebar copy does (main.js bellAllow(), bellReply()) and answers in
+//                                  workspaces.notifications.answers
 //   workspaces.notifications.push  [{ id, title, body, level, action, at }]: every toast ws-toast showed
 // and the background runner's notes (record(), from main.js notes(), before many become one toast).
 // Vault's usage notes: every few seconds what's new in ~/.herdr/vault/usage.jsonl (the CLI and the broker
@@ -35,9 +37,11 @@ const usageLevel = () => shared("workspaces.settings")?.vault?.notify ?? "protec
 export const USAGE_EVERY = 3000; // how often usage.jsonl is looked at
 
 export class NotifLog {
-  // open(target, cx): goes to an item's thing (main.js openNotification()).
-  constructor(open) {
+  // open(target, cx): goes to an item's thing (main.js openNotification()); act(ask, cx): an Allow or a
+  // Reply from the list (main.js bellAct()).
+  constructor(open, act = null) {
     this.open = open;
+    this.act = act;
     this.store = emptyStore();
     this.text = undefined;  // the file as last read or written (null: not there)
     this.loaded = false;
@@ -133,6 +137,9 @@ export class NotifLog {
       else if (a.action === "markAllRead") s = markAllRead(s, ids, now);
       else if (a.action === "dismiss" && typeof a.item === "string") s = dismissItem(s, a.item, now);
       else if (a.action === "clearRead") s = clearRead(s, ids, now);
+      else if ((a.action === "allow" || a.action === "reply") && this.act) {
+        try { this.act(a, cx); } catch (e) { console.log(`ws-switcher: couldn't do the bell's ${a.action}: ${e?.message ?? e}`); }
+      }
     }
     const pushed = drainQueue(shared(PUSH_KEY), this.pushSeen, now, PUSH_TTL);
     this.pushSeen = pushed.seen;

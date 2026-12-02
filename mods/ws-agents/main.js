@@ -98,19 +98,27 @@
 // old one; one that works or waits asks first, as Close does. The list copy does it (doSwitch(),
 // through ws-agents.switch/<id>, as restore), so the menu closing can't cut it off halfway. A row on
 // an account that isn't its agent's default says which in a small dim word (accountMark()).
+//
+// Also (Antigravity titles, 2026-12-02): an Antigravity row whose tab nobody named shows its
+// conversation's title, as Claude's and Codex's live titles show, since Antigravity sets no terminal
+// title (stats.js reads it: Antigravity's own title, else the first thing asked). title() takes it
+// (tabfacts.js withConversation(): a name the person gave the tab wins, then a live title that says
+// something); the row's tooltip has it whole. The titles are published for the tab bar (shared
+// "workspaces.agents.titles", written only when they change: publishTitles()). With Agent numbers
+// off, stats.js still reads the Antigravity agents alone, for their titles (pollAgents()).
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, knownAgents, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, hc, appHome, home, notify, checking, readTextFile, writeTextFile, nextCommand, settings } from "herdr";
 import { exec } from "./posix.js";
-import { tokens, wipeLine } from "./statfacts.js";
+import { tokens, wipeLine, mergeTitles, sameTitles } from "./statfacts.js";
 import { keptFolds, restoreCommand, lookStuck, wipeUndo, restoreKey, restoreOutcome, historyAt } from "./listfacts.js";
 import { kindOf as menuKind, menuItems, menuHeight, closeAsks, helpersLine, forkArgv, wipeTargets, agyDir, handoffChoices, handoffLaunch, commandProgram, choiceArgv, providerChoices, choiceLabel, moreAt, agentsCheckLine, HANDOFF_MODES, handoffMode, modePick, secondOpinionLaunch, startedAddress } from "./menufacts.js";
 import { ACCOUNT_KINDS, currentAccount, switchOffered, switchKnown, accountRows, accountsHeight, switchArgv, accountMark, switchAsk, sideAt } from "./acctfacts.js";
 import { KNOBS, knobsIn, configModels, listable, keptModels, listModels, SHORT_LIST, typeahead, markSegments } from "./knobs.js";
 import { SETTINGS_FILE, parseSettings, experimentOn, featureOn } from "./settingsfacts.js";
 import { DRAG, farEnough, toPoint } from "./dragfacts.js";
-import { tabsMode, agentsListShown, hiddenTabs, litAgents } from "./tabfacts.js";
+import { tabsMode, agentsListShown, hiddenTabs, litAgents, isAgyAgent, isGenericAgyTitle, withConversation } from "./tabfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -172,14 +180,19 @@ function leadPanes(all) {
   return leads;
 }
 
-function title(tab, l) {
+// `conv`: an Antigravity agent's conversation title (shared "workspaces.agents.titles"), shown
+// where the tab's name is Herdr's and Antigravity's own title says nothing (withConversation()).
+function title(tab, l, given = null) {
   const prog = l?.program?.name;
+  // Only while it's Antigravity that runs there (another agent may have followed it in the terminal).
+  const conv = given && isAgyAgent(l) ? given : null;
   const live = clean(l?.title);
   // Herdr 0.1.15's: clean() would strip a path's leading ~ or /, so the title is tested with only
   // its status glyph gone; a title that is the terminal's own id doesn't count either.
   const path = /^[~/]|^[A-Za-z]:\\/.test((l?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-  const telling = live && live !== (l?.terminal ?? l?.address) && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== l?.program?.key;
-  return (tab.name === prog || !tab.named) && telling ? live : tab.name;
+  const telling = live && live !== (l?.terminal ?? l?.address) && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== l?.program?.key
+    && !(conv && isGenericAgyTitle(live));
+  return withConversation((tab.name === prog || !tab.named) && telling ? live : tab.name, { named: tab.named, name: tab.name, prog, telling, conv });
 }
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
@@ -365,6 +378,7 @@ function failure(r) {
 const UNDO_TIMEOUT = 600000;
 const RESTORES = "workspaces.agents.restores"; // { [backup folder name]: { state: running | done | failed, why, again, title, at } }
 const UNDRAWN = "workspaces.agents.undrawn"; // [address], the shown workspace's agents with no row drawn (a folded group or parent): their tabs stay in the bar
+const TITLES = "workspaces.agents.titles"; // { [address]: title }, this computer's Antigravity agents' conversation titles (stats.js), for the rows and the tab bar
 const ALIVE = "workspaces.agents.alive"; // { at }, every 5 s from the list copies: whether ws-agents.restore/… can run
 // Switch account's asks, for the list copy that runs them (doSwitch()): { [id]: { f, to, label, state: asked | running, at } }.
 const SWITCHES = "workspaces.agents.switches";
@@ -459,7 +473,7 @@ export default class Agents extends View {
     // while they're off, nothing is read for them.
     cx.spawn(async (cx) => {
       await this.readSettings();
-      if (numbersOn()) await this.readStats(cx);
+      if (numbersOn() || this.pollAgents().length) await this.readStats(cx);
       // With the numbers off nothing reads until a right-click, so Node is looked for once here:
       // the line under the header shows from the start while it's missing.
       else if (!(await findNode())) { this.noNode = true; cx.notify(); }
@@ -474,8 +488,11 @@ export default class Agents extends View {
     cx.spawn(async (cx) => this.lookAccounts(cx));
     cx.timer.every(30000, (cx) => cx.spawn(async (cx) => this.lookAccounts(cx)));
     cx.timer.every(STATS_WORKING, (cx) => {
-      if (this.statsBusy || !numbersOn()) return;
-      const list = this.statAgents();
+      if (this.statsBusy) return;
+      const list = this.pollAgents();
+      // Numbers off and no Antigravity here: nothing to read, and no title stays behind.
+      // The last output is forgotten too, so the next read publishes its titles even when it's the same.
+      if (!numbersOn() && !list.length) { this.publishTitles({}); this.statsFor = ""; this.statsRaw = ""; return; }
       const key = list.map((a) => a.address).join(" ");
       const wait = list.some((a) => a.status === "working") ? STATS_WORKING : STATS_IDLE;
       if (key !== this.statsFor || Date.now() - this.statsAt >= wait - 500) cx.spawn(async (cx) => this.readStats(cx));
@@ -604,6 +621,21 @@ export default class Agents extends View {
     return [...own, ...subs];
   }
 
+  // What the timed read reads: every agent stats.js can, with the numbers on; with them off only
+  // the Antigravity agents, for their conversation titles (the rows and tabs show them anyway).
+  pollAgents() {
+    const all = this.statAgents();
+    return numbersOn() ? all : all.filter((a) => kindOf(a) === "agy");
+  }
+
+  // The conversation titles for the tab bar (shared TITLES), after a read of every agent
+  // (`addresses` null) or of these. Written only when they change: a write redraws every mod.
+  publishTitles(titles, addresses = null) {
+    const now = shared(TITLES);
+    const next = mergeTitles(now, titles, addresses);
+    if (!sameTitles(now, next)) setShared(TITLES, next);
+  }
+
   // Reads every agent's numbers (stats.js), or only `only`'s (a list of agents: the
   // right-click's read, which waits for a read already going instead of being skipped).
   // Redraws only when something changed.
@@ -617,7 +649,7 @@ export default class Agents extends View {
     let done;
     this.statsDone = new Promise((resolve) => { done = resolve; });
     try {
-      const list = only ?? this.statAgents();
+      const list = only ?? this.pollAgents();
       this.statsFor = list.map((a) => a.address).join(" ");
       const args = [`${appHome()}/mods/ws-agents/stats.js`];
       for (const a of list) {
@@ -644,6 +676,7 @@ export default class Agents extends View {
       try { data = JSON.parse(r.stdout); } catch { return; }
       this.statsRaw = r.stdout;
       this.stats = data.agents ?? {};
+      this.publishTitles(data.titles ?? {}, only ? list.map((a) => a.address) : null);
       cx.notify();
     } finally {
       this.statsBusy = false;
@@ -2250,10 +2283,13 @@ export default class Agents extends View {
     // Read the pane snapshot once: every host read copies the whole list into JS.
     const leads = leadPanes(panes());
     const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
+    // An Antigravity agent's conversation title (publishTitles()), where its tab's name is Herdr's.
+    const convs = shared(TITLES) ?? {};
     const labels = new Map(list.map(a => {
       const tab = tabs.get(a.tab);
       const many = tabCounts.get(a.tab) > 1;
-      return [a.address, tab ? title(many ? { ...tab, named: false } : tab, many ? a : leads.get(a.tab)) : (a.title || a.program?.name || "")];
+      const conv = typeof convs[a.address] === "string" ? convs[a.address] : null;
+      return [a.address, tab ? title(many ? { ...tab, named: false } : tab, many ? a : leads.get(a.tab), conv) : ((isAgyAgent(a) && conv) || a.title || a.program?.name || "")];
     }));
     const label = (a) => labels.get(a.address);
     const detail = new Map(list.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));
