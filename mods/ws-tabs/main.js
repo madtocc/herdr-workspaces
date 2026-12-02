@@ -26,7 +26,8 @@
 //   Herdr draws them), opens ws-notifications' list as a popup under it. It shows the switcher's count
 //   (shared "workspaces.notifications.badge": red while anything needs you, blue for unread updates,
 //   none at 0) and is gone while Notifications is off in Settings > Features; "ws-tabs.notifications"
-//   (a key) opens the list, and closes it when it's open (shared "workspaces.notifications.open");
+//   (a key) opens the list, and closes it when it's open (shared "workspaces.notifications.open"); the
+//   popup is opened at the list's most height (556) and fits what the list draws;
 // - a zoomed tab says so with an "Unzoom" chip (Herdr's: " Z"); a click on it unzooms;
 // - a view whose add-on is off in Settings > Features (shared "workspaces.settings", ws-agents reads
 //   ~/.herdr/settings.jsonc into it) has no pill and no row; it stays in "workspaces.screens", so
@@ -699,8 +700,10 @@ export default class Tabs extends View {
   }
 
   // The bell's list, under the bell, its right edge on the bell's (as the Views menu); as tall as what
-  // it shows (the switcher's badge carries the height notif.js gives). Open already: it closes. Just
-  // closed by this same click (a press outside a popup closes it first): it stays closed.
+  // it shows: a popup fits what it draws, and `height` is only the most it may grow to, so it gets the
+  // list's most (556, notif.js SIZES.max) and a row opened in place (Allow, Reply) can make it taller.
+  // Open already: it closes. Just closed by this same click (a press outside a popup closes it first):
+  // it stays closed.
   openBell() {
     if (!featureOn("notifications")) return;
     const o = shared(BELL_OPEN) ?? null;
@@ -715,7 +718,7 @@ export default class Tabs extends View {
       const left = sidebar && !sidebar.hidden ? sidebar.size?.px ?? 0 : 0;
       at = { x: Math.max(0, (left + barWidth - 10 - (w?.buttons ? 3 * 29 : 0) - BELL_LIST_WIDTH) * zoom), y: ((find(root, "tabs")?.size?.px ?? 42) - 4) * zoom };
     }
-    const height = Math.max(120, Math.min(556, Number(shared(BADGE)?.height) || 240));
+    const height = 556;
     openOverlay({ mod: "ws-notifications", kind: "popup", width: BELL_LIST_WIDTH, height, at, props: { height } });
   }
 

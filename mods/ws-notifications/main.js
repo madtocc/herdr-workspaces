@@ -15,6 +15,22 @@
 // into "Put back “…”" once it's done (notif.js undoState, buildItems). With items in more than one workspace
 // (and one shown), All workspaces | <shown> chips filter the list.
 //
+// Two kinds of Needs you row open in place, one at a time (a second press, Esc, or the row going closes it):
+// - "Allow <name>'s check?" (or script): a click on the row, Enter, or its Show button shows the exact text
+//   that would run (every line, in a box that scrolls when it's long), the folder it runs in, Open (the
+//   automation, as the row's click did before) and Allow. Allow asks the switcher's sidebar copy, with the
+//   text drawn: it reads the file again and allows only when the file still says exactly that (main.js
+//   bellAllow()). A press doesn't count within 500 ms of the text changing on screen or of rows moving, and
+//   the text drawn is compared with a fresh look first (changed: it says so and shows the new one).
+// - A waiting agent's Reply (its row's click still goes to it): its whole screen (hc read --lines 0, again
+//   every 2 s while open) in a box that scrolls, kept at its end, a box to type in and Send. Enter or Send
+//   asks the sidebar copy, with the screen drawn: it reads the screen again and types the reply in (hc send
+//   --force: a waiting agent is blocked) only while the whole screen is unchanged and isn't a menu; a changed
+//   screen comes back and shows. A menu (a permission question, a choice: isMenuScreen) can't be answered
+//   here at all: Send stays off and the row says to open the agent, since hc's Enter would pick its lit option. What's typed is kept per agent while
+//   Herdr runs (DRAFTS), so Esc, which only closes the row here, or a click outside loses nothing.
+// The popup is as tall as what it draws (ws-tabs opens it at the most), an opened row included.
+//
 // It only reads and asks: the log (~/.herdr/notifications.json, as the switcher's sidebar copy
 // mirrors it in shared "workspaces.notifications.store") and live state, and every change goes to
 // that copy as an ask on "workspaces.notifications.act" (a popup's tasks end when it closes). While
@@ -22,11 +38,13 @@
 // close it instead of opening a second one.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { agents, terminals, spaces, shared, setShared, props, closeOverlay, theme, checking, window, run } from "herdr";
+import { v_flex, h_flex, ScrollHandle, InputState, Input } from "gpui-base";
+import { agents, terminals, spaces, shared, setShared, props, closeOverlay, theme, checking, window, run, hc, home } from "herdr";
 import {
   ACT_KEY, STORE_KEY, SIZES, buildItems, hasMultiWs, filterScope, summaryOf, headHeight, rowHeight, ago, stamp, moveSel, pushQueue,
   RESTORES_KEY, AGENTS_ALIVE_KEY, undoState, PRESS_WAIT_MS,
+  ANSWERS_KEY, askState, tooSoon, screenLines, sameScreen, hcWhy, codeBoxHeight, peekBoxHeight, CODE_LINE, PEEK_LINE, PEEK_EVERY,
+  ALLOW_WAIT_MS, REPLY_WAIT_MS, REPLY_MAX, isMenuScreen, MENU_NOTE,
 } from "./notif.js";
 
 export const OPEN_KEY = "workspaces.notifications.open";
@@ -41,11 +59,24 @@ const agentsHere = () => Date.now() - Number(shared(AGENTS_ALIVE_KEY)?.at ?? 0) 
 const backKey = () => (window()?.platform === "macos" ? "⌫" : "Backspace");
 
 let asked = 0;
-// An ask for the switcher's sidebar copy, which keeps the log.
+// An ask for the switcher's sidebar copy, which keeps the log. Its id (an Allow's or a Reply's answer is filed under it).
 const ask = (action, fields = {}) => {
   const now = Date.now();
-  setShared(ACT_KEY, pushQueue(shared(ACT_KEY), { action, ...fields }, now, `${now}-${++asked}-${Math.random().toString(36).slice(2, 7)}`));
+  const id = `${now}-${++asked}-${Math.random().toString(36).slice(2, 7)}`;
+  setShared(ACT_KEY, pushQueue(shared(ACT_KEY), { action, ...fields }, now, id));
+  return id;
 };
+// What's typed in a Reply, per agent (its terminal), while Herdr runs: module code outlives the popup, so
+// Esc, a click outside or another row loses nothing. Gone once sent, after an hour, or past 20 agents.
+const DRAFTS = new Map();
+const draftOf = (address) => { const d = DRAFTS.get(address); return d && Date.now() - d.at < 3600e3 ? d.text : ""; };
+const setDraft = (address, text) => {
+  if (!address) return;
+  DRAFTS.delete(address);
+  if (String(text ?? "").trim()) DRAFTS.set(address, { text: String(text), at: Date.now() });
+  while (DRAFTS.size > 20) DRAFTS.delete(DRAFTS.keys().next().value);
+};
+const tilde = (p) => { const h = home(); return p === h ? "~" : String(p).startsWith(`${h}/`) ? `~${String(p).slice(h.length)}` : String(p); };
 
 export default class Notifications extends View {
   init(_props, cx) {
@@ -61,12 +92,24 @@ export default class Notifications extends View {
     this.away = false; // the gear was pressed with the switcher away
     this.undoPress = {}; // undo key -> when Put it back was pressed here
     this.undoAway = null; // the undo key whose press found ws-agents away
-    this.slidAt = 0; // when a row last went (the rows under it slid up)
+    this.slidAt = 0; // when a row last went (the rows under it slid up), or one opened or closed in place
+    this.open = null;     // the row opened in place: { id, kind: "allow" | "reply" }
+    this.toggledAt = 0;   // when one last opened or closed (a double-click opens it once)
+    this.drawn = {};      // row id -> { text, part, at }: the text its Allow panel shows, since when
+    this.asks = {};       // row id -> { id, at, kind, address?, seen }: an Allow or a Send asked of the switcher
+    this.notes = {};      // row id -> { text, tone }: a word of the list's own under its panel
+    this.peek = null;     // the open Reply's screen: { address, lines, ok, err, busy, readAt, at (changed) }
+    this.replyIn = null;  // its box (one at a time; made when a Reply opens, freed when it closes)
+    this.peekScroll = ScrollHandle.new(); // the screen's box, kept scrolled to its end
+    this.replyFocused = false;
     if (checking()) return;
     setShared(OPEN_KEY, { overlay: props()?.overlay ?? null, at: Date.now() });
+    // Answers, rows that went and the open Reply's screen, looked at a few times a second while the list is open.
+    cx.timer.every(250, (cx) => this.housekeep(cx));
   }
 
   async close() {
+    if (this.replyIn) { setDraft(this.peek?.address, this.replyIn.value()); this.replyIn.release(); this.replyIn = null; }
     const o = shared(OPEN_KEY);
     if (!o || o.overlay === (props()?.overlay ?? null)) setShared(OPEN_KEY, { overlay: null, closedAt: Date.now() });
   }
@@ -84,6 +127,171 @@ export default class Notifications extends View {
   }
 
   shut() { closeOverlay(props()?.overlay); }
+
+  // The list's child a row is (a section header before each group's rows), for scroll_to_item.
+  childIndex(id) {
+    const rows = this.rows ?? [];
+    const at = rows.findIndex((x) => x.id === id);
+    if (at < 0) return -1;
+    const needsN = rows.filter((x) => x.group === "needs").length;
+    return at + (at < needsN ? 1 : needsN ? 2 : 1);
+  }
+
+  // Opens a row in place (kind "allow" or "reply"), or closes it when it's the open one. One press opens it
+  // once: a second within 400 ms (the rest of a double-click) doesn't count.
+  toggle(it, kind, cx) {
+    const now = Date.now();
+    if (!it || tooSoon(this.toggledAt, now, 400)) return;
+    this.toggledAt = now;
+    const was = this.open;
+    this.collapse(null);
+    if (was?.id === it.id && was.kind === kind) { cx.notify(); return; }
+    this.open = { id: it.id, kind };
+    this.sel = it.id;
+    if (kind === "reply") this.openReply(it, cx);
+    const at = this.childIndex(it.id);
+    if (at >= 0) this.scroll.scroll_to_item(at);
+    cx.notify();
+  }
+
+  // Closes the open row. A Reply's text stays in DRAFTS; when its box had the keyboard, the list takes it back
+  // (nothing drawn would have it otherwise).
+  collapse(cx) {
+    if (!this.open) return;
+    if (this.open.kind === "reply" && this.replyIn) {
+      const box = this.replyIn;
+      setDraft(this.peek?.address, box.value());
+      if (this.replyFocused) { box.blur(); this.replyFocused = false; this.handle.focus(); }
+      // Freed: the next Reply makes its own (with this one's text, from DRAFTS).
+      this.replyIn = null;
+      box.release();
+    }
+    this.open = null;
+    this.peek = null;
+    this.slidAt = Date.now(); // the rows under it move up
+    cx?.notify();
+  }
+
+  // A Reply opens: a box of its own (with what was typed for that agent before), its screen read at once.
+  openReply(it, cx) {
+    const r = it.reply;
+    if (this.replyIn) { setDraft(this.peek?.address, this.replyIn.value()); this.replyIn.release(); this.replyIn = null; }
+    const box = InputState.new({ placeholder: `Reply to ${r.name}`, value: draftOf(r.address) });
+    this.replyIn = box;
+    box.on("change", (_e, cx) => {
+      if (this.replyIn !== box) return;
+      setDraft(r.address, box.value());
+      if (this.open) delete this.notes[this.open.id];
+      cx.notify();
+    });
+    box.on("submit", (_e, cx) => {
+      if (this.replyIn !== box) return;
+      const cur = (this.rows ?? []).find((x) => x.id === this.open?.id);
+      if (cur?.reply) this.sendReply(cur, cx);
+    });
+    box.on("focus", (_e, cx) => { if (this.replyIn === box) { this.replyFocused = true; cx.notify(); } });
+    box.on("blur", (_e, cx) => { if (this.replyIn === box) { this.replyFocused = false; cx.notify(); } });
+    this.peek = { address: r.address, lines: [], ok: false, err: null, busy: false, readAt: 0, at: 0 };
+    box.focus();
+    cx.timer.after(150, () => { if (this.replyIn === box && this.open?.kind === "reply") box.focus(); });
+    this.readPeek(cx);
+  }
+
+  // The open Reply's screen, read again (hc read): the lines it shows change only when the screen did.
+  readPeek(cx) {
+    const p = this.peek;
+    if (!p || p.busy || checking()) return;
+    p.busy = true;
+    const address = p.address;
+    cx.spawn(async (cx) => {
+      const r = await hc(["read", "--lines", "0", "--", address]).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+      const q = this.peek;
+      if (!q || q.address !== address) return;
+      q.busy = false;
+      q.readAt = Date.now();
+      let changed = false;
+      if (r.code !== 0) { changed = q.ok || q.err !== hcWhy(r); q.ok = false; q.err = hcWhy(r); }
+      else {
+        const lines = screenLines(r.stdout);
+        if (!q.ok || !sameScreen(lines, q.lines)) { q.lines = lines; q.at = Date.now(); changed = true; if (lines.length) this.peekScroll.scroll_to_item(lines.length - 1); }
+        q.ok = true;
+        q.err = null;
+      }
+      if (changed) cx.notify();
+    });
+  }
+
+  // A few times a second: the open row gone (allowed, answered, its agent working again) closes; an answer
+  // that came in is taken (a Reply sent forgets its text and closes; one refused because the screen changed
+  // shows the new screen); the open Reply's screen is read again every PEEK_EVERY.
+  housekeep(cx) {
+    const now = Date.now();
+    let changed = false;
+    if (this.open && this.rows && !this.rows.some((x) => x.id === this.open.id)) { this.collapse(null); changed = true; }
+    const answers = shared(ANSWERS_KEY) ?? {};
+    for (const [rowId, p] of Object.entries(this.asks)) {
+      const a = answers[p.id];
+      if (!a || p.seen) continue;
+      p.seen = true;
+      changed = true;
+      if (p.kind !== "reply") continue;
+      if (a.state === "done") {
+        setDraft(p.address, "");
+        if (this.open?.id === rowId) { this.replyIn?.set_value(""); this.collapse(null); }
+        delete this.asks[rowId];
+      } else if (Array.isArray(a.screen) && this.open?.id === rowId && this.peek?.address === p.address && !sameScreen(a.screen, this.peek.lines)) {
+        this.peek.lines = a.screen; this.peek.ok = true; this.peek.err = null; this.peek.at = now;
+        if (a.screen.length) this.peekScroll.scroll_to_item(a.screen.length - 1);
+      }
+    }
+    if (this.open?.kind === "reply" && this.peek && !this.peek.busy && now - this.peek.readAt >= PEEK_EVERY) this.readPeek(cx);
+    if (changed) cx.notify();
+  }
+
+  // Allow on an open row: the text drawn, if a fresh look still has it (else the row says it changed), asked of
+  // the switcher's sidebar copy, which checks the file on disk. Not while one is on its way or done, not within
+  // 500 ms of rows moving or of the text changing on screen, not with the switcher away.
+  pressAllow(it, cx) {
+    const now = Date.now();
+    const pend = this.asks[it.id];
+    if (pend && askState((shared(ANSWERS_KEY) ?? {})[pend.id], pend.at, now, ALLOW_WAIT_MS).state !== "failed") return;
+    const d = this.drawn[it.id];
+    if (tooSoon(this.slidAt, now) || tooSoon(d?.at, now)) return;
+    const fresh = this.items().find((x) => x.id === it.id)?.allow ?? null;
+    if (!d || !fresh || fresh.text !== d.text || fresh.part !== d.part) {
+      this.notes[it.id] = { text: "It changed: read it again.", tone: "blocked" };
+      cx.notify();
+      return;
+    }
+    if (!switcherHere()) { this.notes[it.id] = { text: "Show the sidebar to do this", tone: "muted" }; cx.notify(); return; }
+    delete this.notes[it.id];
+    const id = ask("allow", { item: it.id, workspace: fresh.ws, name: fresh.name, part: fresh.part, text: d.text });
+    this.asks[it.id] = { id, at: now, kind: "allow", seen: false };
+    cx.timer.after(ALLOW_WAIT_MS + 100, (cx) => cx.notify());
+    cx.notify();
+  }
+
+  // Send (or Enter) on an open Reply: what's typed and the screen lines drawn, asked of the switcher's sidebar
+  // copy (it reads the screen again and types it in only while it's unchanged). Not while one is on its way,
+  // not without text or a screen read, not within 500 ms of the screen changing or rows moving, not with the
+  // switcher away.
+  sendReply(it, cx) {
+    const now = Date.now();
+    const p = this.peek, text = String(this.replyIn?.value() ?? "").trim();
+    const pend = this.asks[it.id];
+    if (pend && askState((shared(ANSWERS_KEY) ?? {})[pend.id], pend.at, now, REPLY_WAIT_MS).state === "busy") return;
+    if (!text || !p?.ok || p.address !== it.reply?.address) return;
+    if (tooSoon(this.slidAt, now) || tooSoon(p.at, now)) return;
+    // A menu takes hc's Enter as a pick of its lit option, whatever was typed: never from here.
+    if (isMenuScreen(p.lines)) { this.notes[it.id] = { text: MENU_NOTE, tone: "muted" }; cx.notify(); return; }
+    if (text.length > REPLY_MAX) { this.notes[it.id] = { text: "That's long for a reply: use Send a message in the Agents list.", tone: "blocked" }; cx.notify(); return; }
+    if (!switcherHere()) { this.notes[it.id] = { text: "Show the sidebar to do this", tone: "muted" }; cx.notify(); return; }
+    delete this.notes[it.id];
+    const id = ask("reply", { item: it.id, address: p.address, text, screen: p.lines });
+    this.asks[it.id] = { id, at: now, kind: "reply", address: p.address, seen: false };
+    cx.timer.after(REPLY_WAIT_MS + 100, (cx) => cx.notify());
+    cx.notify();
+  }
 
   // A row's × (or Backspace/Delete on it): gone from the list at once, the switcher writes the log.
   // The keyboard's row moves to the next one (the one before, at the end).
@@ -155,13 +363,17 @@ export default class Notifications extends View {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); go(cx); })
       .child(text);
-    const root = (children) => v_flex().id("notifications").track_focus(this.handle).size_full().min_h(0).bg(t.popover).text_size(12.8)
+    // The root's own height: a popup fits what it draws (ws-tabs opens it at the list's most).
+    // While a row is open, Esc (and Cmd/Ctrl+W) closes that row, not the list.
+    const onEsc = (_e, cx) => { cx.stop_propagation(); this.collapse(cx); };
+    const root = (children, h) => v_flex().id("notifications").track_focus(this.handle).w_full().h(h).min_h(0).bg(t.popover).text_size(12.8)
       .on_key_down((e, cx) => this.key(e, cx))
+      .when(Boolean(this.open), (el) => el.on_action("overlay.close", onEsc).on_action("tab.close", onEsc).on_action("pane.close", onEsc))
       .children(children);
 
     if (!featureOn("notifications")) {
       return root([head([titleRow(null)], SIZES.head),
-        div().px(14).py(16).text_size(12).text_color(t.dim).child("Notifications are off in Settings > Features.")]);
+        div().h(48).flex_none().px(14).py(16).text_size(12).text_color(t.dim).child("Notifications are off in Settings > Features.")], SIZES.head + 48);
     }
 
     const active = shared("workspaces.active") ?? null;
@@ -176,6 +388,10 @@ export default class Notifications extends View {
     const readRows = updates.filter((x) => !x.unread);
     const summary = summaryOf(shown);
     if (this.sel && !shown.some((x) => x.id === this.sel)) this.sel = null;
+    // Rows that came, went or moved: a button may have slid under the pointer (no press for 500 ms).
+    const ids = shown.map((x) => x.id).join("\n");
+    if (this.lastIds !== undefined && this.lastIds !== ids) this.slidAt = Date.now();
+    this.lastIds = ids;
 
     // Nothing at all: the title and one quiet note.
     if (!all.length) {
@@ -185,7 +401,7 @@ export default class Notifications extends View {
             .child(svg("mods/ws-notifications/bell.svg").size(15)))
           .child(div().pt(4).text_size(13).font_medium().text_color(t.foreground).child("All caught up"))
           .child(div().max_w(270).text_size(12).text_color(t.dim).text_center()
-            .child("Agents waiting on you, finished runs, and pull requests needing action will appear here."))]);
+            .child("Agents waiting on you, finished runs, and pull requests needing action will appear here."))], SIZES.head + SIZES.empty);
     }
 
     const def = (shared("workspaces.defs") ?? []).find((d) => d.id === active) ?? null;
@@ -215,6 +431,96 @@ export default class Notifications extends View {
 
     const now = Date.now();
     const filtered = this.scope === "current";
+    const answers = shared(ANSWERS_KEY) ?? {};
+    const openKind = (it) => (this.open?.id === it.id ? this.open.kind : null);
+    // The open Reply's lines as drawn (one line while it reads or can't), for its box and its height.
+    const peekShown = () => {
+      const p = this.peek;
+      if (!p?.ok) return { lines: [p?.err ? `Couldn't read its screen: ${p.err}` : "Reading its screen…"], dim: true };
+      return p.lines.length ? { lines: p.lines, dim: false } : { lines: ["(Its screen is empty.)"], dim: true };
+    };
+    // A quiet button on a row's place line that opens it in place (Show, Reply); "Hide" while it's open.
+    const smallBtn = (id, label, on, go) => h_flex().id(id).h(20).min_w(52).px(8).flex_none().rounded(4).items_center().justify_center()
+      .text_size(11.5).border(1).border_color(on ? t.accent : t.input).bg(on ? t.selected : t.popover).text_color(on ? t.foreground : t.muted)
+      .cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); go(cx); })
+      .child(on ? "Hide" : label);
+    // A panel's buttons, as a dialog's footer draws them: the quiet one, then the main one (solid) at the right.
+    const panelBtn = (id, label, main, enabled, go, why = null) => h_flex().id(id).h(26).px(12).flex_none().rounded(6).items_center().justify_center()
+      .text_size(12).font_medium().border(1).border_color(main ? t.solid : t.input).bg(main ? t.solid : t.raised).text_color(main ? t.solid_foreground : t.foreground)
+      .when(!enabled, (el) => el.opacity(0.45))
+      .when(enabled, (el) => el.cursor_pointer().hover((st) => st.opacity(0.88)))
+      .when(!enabled && Boolean(why), (el) => el.tooltip(why))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); if (enabled) go(cx); })
+      .child(label);
+    // The line under a panel (left of its buttons, or under the reply box): the list's own word, the
+    // switcher's answer, or a hint.
+    const noteLine = (id, note, hint) => div().id(id).flex_1().min_w(0).truncate().text_size(11.5)
+      .text_color(note ? (note.tone === "blocked" ? t.blocked : t.muted) : t.dim)
+      .when(Boolean(note?.text ?? hint), (el) => el.tooltip(note?.text ?? hint)).child(note?.text ?? hint ?? "");
+    // An Allow row opened: the exact text (every line whole, wrapped; the box scrolls when it's long, as the
+    // Automations screen's), where it runs, Open and Allow.
+    const allowPanel = (it, i) => {
+      const a = it.allow;
+      if (this.drawn[it.id]?.text !== a.text || this.drawn[it.id]?.part !== a.part) {
+        // What it would allow changed on screen (the file changed, or the script was allowed and the check is
+        // next): no press for 500 ms, and an answer about the old text no longer counts.
+        const was = this.drawn[it.id];
+        this.drawn[it.id] = { text: a.text, part: a.part, at: now };
+        delete this.asks[it.id];
+        delete this.notes[it.id];
+        // The same part with other text: the file changed while it showed. Say so, so the new text is read.
+        if (was && was.part === a.part) this.notes[it.id] = { text: "It changed on disk: read it again.", tone: "blocked" };
+      }
+      const pend = this.asks[it.id];
+      const st = pend ? askState(answers[pend.id], pend.at, now, ALLOW_WAIT_MS) : null;
+      const note = this.notes[it.id] ?? (st?.state === "busy" ? { text: "Allowing…", tone: "muted" } : st?.state === "done" ? { text: "Allowed. It runs from its next start.", tone: "muted" }
+        : st?.state === "failed" ? { text: st.why, tone: "blocked" } : null);
+      const folder = /^[/~]/.test(a.folder) ? tilde(a.folder) : a.folder.charAt(0).toLowerCase() + a.folder.slice(1);
+      const runsIn = folder ? `Runs in ${folder}${a.part === "script" ? `, with ${a.shell}` : ""}` : a.part === "script" ? `Runs with ${a.shell}` : "";
+      return v_flex().id(`n-row-${i}-panel`).mt(8).flex_none().min_w(0)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => cx.stop_propagation())
+        .child(v_flex().id(`n-row-${i}-code`).h(codeBoxHeight(a.text)).flex_none().overflow_y_scrollbar().px(10).py(8).rounded(6).bg(t.raised)
+          .font_family("JetBrains Mono").text_size(11.5).line_height(`${CODE_LINE}px`).text_color(t.foreground)
+          .children(a.text.split("\n").map((line) => div().w_full().child(line || " "))))
+        .child(div().id(`n-row-${i}-folder`).h(18).mt(6).flex_none().min_w(0).truncate().text_size(11.5).text_color(t.muted)
+          .when(Boolean(runsIn), (el) => el.tooltip(runsIn)).child(runsIn))
+        .child(h_flex().h(26).mt(8).flex_none().gap(6).items_center()
+          .child(noteLine(`n-row-${i}-note`, note, null))
+          .child(panelBtn(`n-row-${i}-open`, "Open", false, true, (cx) => this.activate(it, cx)))
+          .child(panelBtn(`n-row-${i}-allow`, "Allow", true, !st || st.state === "failed", (cx) => this.pressAllow(it, cx),
+            st?.state === "done" ? "Allowed" : "Allowing…")));
+    };
+    // A Reply opened: the last lines of the agent's screen, a box and Send.
+    const replyPanel = (it, i) => {
+      const shownPeek = peekShown();
+      const pend = this.asks[it.id];
+      const st = pend ? askState(answers[pend.id], pend.at, now, REPLY_WAIT_MS) : null;
+      const busy = st?.state === "busy";
+      const typed = String(this.replyIn?.value() ?? "").trim();
+      const menu = Boolean(this.peek?.ok) && isMenuScreen(this.peek.lines);
+      const canSend = Boolean(this.peek?.ok) && Boolean(typed) && !busy && !menu;
+      const why = busy ? "Sending…" : !this.peek?.ok ? "Its screen shows here first" : menu ? MENU_NOTE : !typed ? "Type a reply first" : null;
+      const note = (menu ? { text: MENU_NOTE, tone: "muted" } : null) ?? this.notes[it.id]
+        ?? (busy ? { text: "Sending…", tone: "muted" } : st?.state === "failed" ? { text: st.why, tone: "blocked" } : null);
+      return v_flex().id(`n-row-${i}-panel`).mt(8).flex_none().min_w(0)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => cx.stop_propagation())
+        .child(v_flex().id(`n-row-${i}-screen`).h(peekBoxHeight(shownPeek)).flex_none().overflow_y_scrollbar().track_scroll(this.peekScroll)
+          .px(10).py(6).rounded(6).bg(t.raised)
+          .font_family("JetBrains Mono").text_size(11).line_height(`${PEEK_LINE}px`).text_color(shownPeek.dim ? t.dim : t.muted)
+          .children(shownPeek.lines.map((line) => div().w_full().child(line || " "))))
+        .child(h_flex().h(28).mt(8).flex_none().gap(6).items_center()
+          .child(h_flex().id(`n-row-${i}-box`).flex_1().min_w(0).h(28).px(8).items_center().rounded(6).border_1()
+            .border_color(this.replyFocused ? t.accent : t.input).bg(t.background).cursor_text()
+            .child(this.replyIn ? Input.new(this.replyIn).w_full().text_size(12).text_color(t.foreground) : null))
+          .child(panelBtn(`n-row-${i}-send`, "Send", true, canSend, (cx) => this.sendReply(it, cx), why)))
+        .child(h_flex().h(16).mt(6).flex_none().min_w(0)
+          .child(noteLine(`n-row-${i}-note`, note, "Enter sends it · it answers what its screen shows")));
+    };
     const section = (id, title, n, urgent) => h_flex().id(id).h(SIZES.section).flex_none().px(14).pt(8).pb(4).items_center().justify_between()
       .text_size(10.5).font_semibold().text_color(urgent ? t.blocked : t.dim)
       .child(title.toUpperCase()).child(String(n));
@@ -245,13 +551,18 @@ export default class Notifications extends View {
           .child(div().flex_none().italic().text_color(t.dim).child(it.goneNote))
           .when(Boolean(it.fallbackLabel), (el) => el.child(div().flex_none().text_color(t.dim).child("·")).child(div().flex_none().font_medium().text_color(t.accent).child(it.fallbackLabel)))
         : it.detail ? div().id(`n-row-${i}-detail`).h(17).mt(2).flex_none().min_w(0).truncate().tooltip(it.detail).text_size(11.8).text_color(read ? t.dim : t.muted).child(it.detail) : null;
-      return h_flex().id(`n-row-${i}`).h(rowHeight(it)).flex_none().px(14).pt(9).gap(10).items_start()
+      const open = openKind(it);
+      // An Allow row opened shows its command once, in the panel: the detail line says only that it waits.
+      const showDetail = open === "allow" && it.allow?.part === "check" ? div().id(`n-row-${i}-detail`).h(17).mt(2).flex_none().min_w(0).truncate().text_size(11.8).text_color(t.muted).child("Waiting for approval") : detail;
+      const opener = it.allow ? smallBtn(`n-row-${i}-show`, "Show", open === "allow", (cx) => this.toggle(it, "allow", cx))
+        : it.reply ? smallBtn(`n-row-${i}-reply`, "Reply", open === "reply", (cx) => this.toggle(it, "reply", cx)) : null;
+      return h_flex().id(`n-row-${i}`).h(rowHeight(it, open, open === "reply" ? peekShown() : null)).flex_none().px(14).pt(9).gap(10).items_start()
         .border_b(1).border_color(t.border)
         .bg(on || hovered ? t.hover : t.popover)
         .when(clickable, (el) => el.cursor_pointer())
         .when(read && !(on || hovered), (el) => el.opacity(0.7))
         .on_hover((h, cx) => { if (h && this.hover !== it.id) { this.hover = it.id; cx.notify(); } else if (!h && this.hover === it.id) { this.hover = null; cx.notify(); } })
-        .on_click((_e, cx) => this.activate(it, cx))
+        .on_click((_e, cx) => (it.allow ? this.toggle(it, "allow", cx) : this.activate(it, cx)))
         .child(h_flex().w(10).pt(5).flex_none().justify_center()
           .child(dot ? div().size(7).rounded(4).bg(dot) : div().size(7).rounded(4).border(1.5).border_color(t.dim).opacity(0.6)))
         .child(v_flex().flex_1().min_w(0)
@@ -263,11 +574,14 @@ export default class Notifications extends View {
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click((_e, cx) => { cx.stop_propagation(); this.dismiss(it, cx); })
               .child(svg("mods/ws-notifications/x.svg").size(12))))
-          .when(Boolean(detail), (el) => el.child(detail))
-          .child(h_flex().h(it.undo ? 20 : 16).mt(3).flex_none().min_w(0).gap(5).items_center().text_size(11).text_color(t.dim)
+          .when(Boolean(showDetail), (el) => el.child(showDetail))
+          .child(h_flex().h(it.undo || opener ? 20 : 16).mt(3).flex_none().min_w(0).gap(5).items_center().text_size(11).text_color(t.dim)
             .when(!filtered && Boolean(it.wsName), (el) => el.child(markOf(it.wsName, it.wsColor, 12)))
             .child(div().id(`n-row-${i}-where`).flex_1().min_w(0).truncate().when(Boolean(where), (el) => el.tooltip(where)).child(where))
-            .when(Boolean(ubutton), (el) => el.child(ubutton))));
+            .when(Boolean(ubutton), (el) => el.child(ubutton))
+            .when(Boolean(opener), (el) => el.child(opener)))
+          .when(open === "allow", (el) => el.child(allowPanel(it, i)))
+          .when(open === "reply", (el) => el.child(replyPanel(it, i))));
     };
     const list = [];
     let i = 0;
@@ -277,7 +591,7 @@ export default class Notifications extends View {
 
     const foot = h_flex().id("n-foot").h(SIZES.foot).flex_none().px(14).items_center().justify_between()
       .border_t(1).border_color(t.border).bg(t.chrome).text_size(11).text_color(t.dim)
-      .child(div().flex_none().child(`↑↓ move · Enter open · ${backKey()} close · Esc`))
+      .child(div().flex_none().child(this.open ? `↑↓ move · Esc hides the ${this.open.kind === "reply" ? "reply" : "text"}` : `↑↓ move · Enter open · ${backKey()} close · Esc`))
       .when(readRows.length > 0, (el) => el.child(link("n-clear-read", `Clear read (${readRows.length})`, (cx) => {
         for (const x of readRows) this.dismissed.add(x.id);
         ask("clearRead", { items: readRows.map((x) => x.id) });
@@ -287,30 +601,39 @@ export default class Notifications extends View {
     // The list's own height: what it holds, at most what the popup has room for (a popup is as tall as
     // its content, so a flex_1 list would have none).
     const headH = headHeight({ summary: summary.length > 0, multiWs });
-    const content = SIZES.listPad + [needs, updates].reduce((a, g) => a + (g.length ? SIZES.section + g.reduce((b, x) => b + rowHeight(x), 0) : 0), 0) + (shown.length ? 0 : 44);
+    // An open row counts with its panel.
+    const hOf = (x) => rowHeight(x, openKind(x), openKind(x) === "reply" ? peekShown() : null);
+    const content = SIZES.listPad + [needs, updates].reduce((a, g) => a + (g.length ? SIZES.section + g.reduce((b, x) => b + hOf(x), 0) : 0), 0) + (shown.length ? 0 : 44);
     const room = Math.max(80, Math.min(SIZES.max, Number(props()?.height) || SIZES.max) - headH - SIZES.foot - SIZES.frame);
+    const listH = Math.min(content, room);
     return root([
       header,
-      v_flex().id("n-list").h(Math.min(content, room)).flex_none().py(6).overflow_y_scrollbar().track_scroll(this.scroll).children(list),
+      v_flex().id("n-list").h(listH).flex_none().py(6).overflow_y_scrollbar().track_scroll(this.scroll).children(list),
       foot,
-    ]);
+    ], headH + listH + SIZES.foot);
   }
 
   key(e, cx) {
     // Esc (and Cmd/Ctrl+W) never come here: Herdr sends them to a popup as its overlay.close (tab.close,
     // pane.close) action and closes the list itself, which is all Esc does here; close() then says it's shut.
+    // A Reply's box has the keyboard: its keys are its own (Enter sends, through the box's submit).
+    if (this.replyFocused) return;
     const rows = this.rows ?? [];
     if (e.key === "down" || e.key === "up") {
       this.sel = moveSel(rows, this.sel, e.key === "down" ? 1 : -1);
-      // The list's children: a section header before each group's rows.
-      const at = rows.findIndex((x) => x.id === this.sel);
-      if (at >= 0) {
-        const needsN = rows.filter((x) => x.group === "needs").length;
-        this.scroll.scroll_to_item(at + (at < needsN ? 1 : needsN ? 2 : 1));
-      }
+      const at = this.childIndex(this.sel);
+      if (at >= 0) this.scroll.scroll_to_item(at);
       cx.stop_propagation(); cx.notify(); return;
     }
-    if (e.key === "enter") { cx.stop_propagation(); this.activate(rows.find((x) => x.id === this.sel) ?? null, cx); return; }
+    // Enter: one press, one thing (a held Enter's repeats would open what the first press showed). On an Allow
+    // row it opens (or closes) the row; Allow itself is a press of its button.
+    if (e.key === "enter") {
+      cx.stop_propagation();
+      if (e.is_held) return;
+      const it = rows.find((x) => x.id === this.sel) ?? null;
+      if (it?.allow) this.toggle(it, "allow", cx); else this.activate(it, cx);
+      return;
+    }
     // One press, one row: a held key's repeats would close the rows after it, one by one.
     if ((e.key === "backspace" || e.key === "delete") && e.is_held) { cx.stop_propagation(); return; }
     if ((e.key === "backspace" || e.key === "delete") && this.sel) { cx.stop_propagation(); this.dismiss(rows.find((x) => x.id === this.sel) ?? null, cx); }

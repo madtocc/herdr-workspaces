@@ -96,6 +96,11 @@ needs you and blue for unread updates only.
   start). Every error a toast showed is kept there too, with its whole text.
   A run that failed, ended without its outcome line, didn't start or was
   missed is red.
+- **Allow or reply without leaving it**: a check or a script nobody allowed opens
+  in place with the exact text it would run and the folder it runs in, and Allow
+  allows that text (only if the file still says exactly that). A waiting agent's
+  Reply shows its screen and a box: Enter types your answer in, as if you were
+  there. A permission question or other menu is answered in the agent itself.
 - **One click goes there**: the agent, the run's tab or the run in History, the
   card on its board, the automation. An update is read once clicked; Mark all
   read and Clear read tidy the rest, and updates go after 7 days. A row's ×
@@ -657,7 +662,10 @@ and reads the launcher's note of which conversation that terminal held
 (`~/.herdr/resume/<core>/<terminal>.session`), for History's Resume, and, for an agent
 asked to end with an outcome line, its screen with `hc read` (the line and the one before it
 go into the run's record, for the bell). The bell keeps its log, what you read or dismissed
-and the news only a notification said, in `~/.herdr/notifications.json`. Deleting a workspace, a task or an
+and the news only a notification said, in `~/.herdr/notifications.json`. Its Allow reads the
+automation's file again before it allows; its Reply reads the agent's screen with `hc read`
+while it's open and types your answer in with `hc send --force` (after reading the screen
+again: nothing is typed if it changed or shows a menu). Deleting a workspace, a task or an
 automation (after a confirmation) moves it to the Trash, and so does wiping an
 agent from the Agents list's right-click menu: that Claude Code or Pi
 conversation's transcript and the folders Claude keeps for it under

@@ -7,6 +7,9 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+### New
+- **Allow a check and reply to an agent from the bell.** In the bell's Needs you, "Allow <name>'s check?" (or script) opens in place with a click, Enter or its Show button: the exact text it would run, every line, the folder it runs in, Open and Allow. Allow allows that text only if the automation's file still says exactly that when the sidebar reads it again; changed meanwhile, nothing is allowed and the row shows the new text. A waiting agent's row has Reply: its screen (read again every 2 seconds, scrolled to the end) and a box; Enter or Send types your answer in, as if you were there, but only if its whole screen is still what you read. A menu on its screen (a permission question, a choice) can't be answered from the bell, since the Enter would pick its highlighted option: the row says to open the agent. Esc closes the open row, not the list, and what you typed stays for that agent while Herdr runs. The list grows with an opened row (up to its usual most, then it scrolls), and also with rows that come in while it's open. Existing installs: copy `mods/ws-notifications` (`main.js`, `notif.js`), `mods/ws-switcher` (`main.js`, `notif.js`, `notiflog.js`) and `mods/ws-tabs/main.js`.
+
 ### Fixed
 - **A card's notes get room.** The task dialog is wider, with Title and Notes on the left and Status, Folder, Priority and Agent on the right, so the notes show about twenty lines however many folders or agents the workspace has (before, they could shrink to a single line). Existing installs: copy `mods/ws-board/main.js`.
 
