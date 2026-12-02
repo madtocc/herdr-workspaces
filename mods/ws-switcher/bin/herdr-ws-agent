@@ -85,8 +85,11 @@
 # Inside a workspace where Specs is on (a "decisions" block in its workspace.jsonc, and Settings >
 # Features' specs not off), Claude, Codex, Antigravity and Pi also get its architectural decisions:
 # each one in force, deferred or proposed, by id and title, as the checkout they start in has them
-# (at most 40), and the line telling them to run herdr-ws-spec check before planning. It comes from
-# herdr-ws-spec agent-block, beside this script, which prints nothing when there's nothing to give.
+# (at most 40), and the line telling them to run herdr-ws-spec check before planning (naming the
+# decision skill when the package's is installed). With the package's spec skill installed, also the
+# line to shape a new feature with it, even with no decisions yet; with a "specify" key, the line
+# naming the linked Specify project. It comes from herdr-ws-spec agent-block, beside this script,
+# which prints nothing when there's nothing to give.
 #
 # Inside a workspace, Claude, Codex, Antigravity and Pi are also told which secrets they can
 # use by name (Available secrets): the workspace's and every workspace's that haven't expired,
