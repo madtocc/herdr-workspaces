@@ -7,6 +7,9 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+### Fixed
+- **A card's notes get room.** The task dialog is wider, with Title and Notes on the left and Status, Folder, Priority and Agent on the right, so the notes show about twenty lines however many folders or agents the workspace has (before, they could shrink to a single line). Existing installs: copy `mods/ws-board/main.js`.
+
 ## [0.39.0] - 2026-12-01
 
 ### New

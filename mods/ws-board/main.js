@@ -644,7 +644,7 @@ export default class Board extends View {
 
   openTask(task, status) {
     openOverlay({
-      mod: "ws-board", kind: "dialog", width: 600, height: 620, modal: true,
+      mod: "ws-board", kind: "dialog", width: 860, height: 620, modal: true,
       props: { dialog: "task", workspace: this.workspace, status, task: task ? { ...task } : null },
     });
   }
@@ -1701,7 +1701,7 @@ export default class Board extends View {
     if (!def) return this.goneDialog(t, "task-close");
     const b = boardOf(def);
     const mac = window()?.platform === "macos";
-    const section = (text) => div().pt(14).pb(6).text_size(11.5).text_color(t.dim).child(text);
+    const section = (text) => div().flex_none().pt(14).pb(6).text_size(11.5).text_color(t.dim).child(text);
     const chip = (id, text, on, action) => div().id(id).h(26).px(10).flex().items_center().rounded(13).border_1()
       .border_color(on ? t.accent : t.input).bg(on ? t.selected : t.background).text_size(12)
       .text_color(on ? t.foreground : t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
@@ -1768,20 +1768,25 @@ export default class Board extends View {
         .child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child(task ? `${task.id}` : `New task in ${def.name}`))
         .child(this.closeX(t, "task-close", (cx) => { this.disarm(cx); this.guardedClose(this.taskChanged(), cx, "x"); })))
       .when(Boolean(ties), (el) => el.child(ties))
-      .child(section("Title"))
-      .child(Input.new(this.titleInput).h(36).px(10).rounded(9).border_1().border_color(t.input).bg(t.background).text_size(13).text_color(t.foreground))
-      .child(section("Status"))
-      .child(h_flex().gap(6).flex_wrap().children(b.columns.map((c) => chip(`st-${c}`, label(c), this.form.status === c, () => { this.form.status = c; }))))
-      .child(section("Folder: where Start runs the agent"))
-      .child(h_flex().gap(6).flex_wrap().children(folders.map(([value, name]) => chip(`fd-${value || "root"}`, name, this.form.folder === value || folderPath(def, this.form.folder) === folderPath(def, value), () => { this.form.folder = value; }))))
-      .child(section("Priority"))
-      .child(h_flex().gap(6).children([["", "None"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]]
-        .map(([value, name]) => chip(`pr-${value || "none"}`, name, this.form.priority === value, () => { this.form.priority = value; }))))
-      .child(section(`Agent: who Start runs (default: ${b.agent})`))
-      .child(h_flex().gap(6).flex_wrap().children(agentChips(presetsFor(def.id), this.tdAgents ?? [], p.task?.agent ?? "")
-        .map(([value, name]) => chip(`ag-${value || "default"}`, name, this.form.agent === value, () => { this.form.agent = value; }))))
-      .child(section("Notes"))
-      .child(div().flex_1().min_h(0).child(Textarea.new(this.bodyInput).size_full().p(8).rounded(9).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+      // Two columns: the card's text on the left, Notes filling its height whatever the chips
+      // need; what Start uses on the right, scrolling inside its own column when it runs long.
+      .child(h_flex().flex_1().min_h(0).items_stretch()
+        .child(v_flex().flex_1().min_w(0).min_h(0).pr(18)
+          .child(section("Title"))
+          .child(Input.new(this.titleInput).h(36).px(10).rounded(9).border_1().border_color(t.input).bg(t.background).text_size(13).text_color(t.foreground))
+          .child(section("Notes"))
+          .child(div().flex_1().min_h(120).child(Textarea.new(this.bodyInput).size_full().p(8).rounded(9).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground))))
+        .child(v_flex().id("task-props").w(260).flex_none().min_h(0).pl(18).border_l(1).border_color(t.border).overflow_y_scrollbar()
+          .child(section("Status"))
+          .child(h_flex().flex_none().gap(6).flex_wrap().children(b.columns.map((c) => chip(`st-${c}`, label(c), this.form.status === c, () => { this.form.status = c; }))))
+          .child(section("Folder: where Start runs the agent"))
+          .child(h_flex().flex_none().gap(6).flex_wrap().children(folders.map(([value, name]) => chip(`fd-${value || "root"}`, name, this.form.folder === value || folderPath(def, this.form.folder) === folderPath(def, value), () => { this.form.folder = value; }))))
+          .child(section("Priority"))
+          .child(h_flex().flex_none().gap(6).flex_wrap().children([["", "None"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]]
+          .map(([value, name]) => chip(`pr-${value || "none"}`, name, this.form.priority === value, () => { this.form.priority = value; }))))
+          .child(section(`Agent: who Start runs (default: ${b.agent})`))
+          .child(h_flex().flex_none().gap(6).flex_wrap().children(agentChips(presetsFor(def.id), this.tdAgents ?? [], p.task?.agent ?? "")
+          .map(([value, name]) => chip(`ag-${value || "default"}`, name, this.form.agent === value, () => { this.form.agent = value; }))))))
       .when(Boolean(this.error || this.escAsked), (el) => el.child(div().pt(8).text_size(11.5).text_color(this.escAsked ? t.working : t.blocked).child(this.escAsked ? ASK_AGAIN[this.escAsked] : this.error)))
       .when(armed, (el) => el.child(h_flex().pt(14).gap(8).items_center().children(question())))
       .when(!armed, (el) => el.child(h_flex().pt(14).gap(8).items_center()
