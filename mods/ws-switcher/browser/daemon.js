@@ -12,7 +12,9 @@ import net from "node:net";
 import { CdpClient } from "./cdp.js";
 import { getEngine } from "./engine.js";
 import { ensureDir, sessionsDir, sessionFile, socketPath, writeJson, readJson, removeQuiet, ownerAlive } from "./base.js";
-import { BrowserError, fail, sanitizeMeta, safeUrl, cookiesToRestore, cookieLine, parseKey, cut } from "./browserfacts.js";
+import { BrowserError, fail, sanitizeMeta, safeUrl, cookiesToRestore, cookieLine, parseKey, cut, cookieHeader, secretRedactions, redactValue, headersGo } from "./browserfacts.js";
+import { checkSecrets, secretValues, headerSecretNames } from "./secrets.js";
+import { fillPlaceholders, findPlaceholders, redact } from "../vaultfacts.js";
 import { snapshotExpression, actExpression, textExpression, waitExpression, formatSnapshot, actProblem } from "./snapshot.js";
 
 const cfg = JSON.parse(Buffer.from(process.argv[process.argv.length - 1] || "", "base64").toString("utf8") || "{}");
@@ -24,11 +26,31 @@ const ID = cfg.id;
 const RING = 200;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// ---- secrets: kept in this process's memory only (herdr/ADR-0002) ----------------------------
+//
+// Each secret this session was given ({{secret:NAME}} in an open's -H) stays here until the
+// session ends: filled into the requests it may go to, and redacted from every answer, the log,
+// the session's file and a profile it saves, also after an open that no longer sends it (the page
+// may still show it). Never in the cookie store, a file or an argument.
+const secrets = new Map();
+let redactList = [];
+
+function knowSecret(name, value) {
+  secrets.set(name, value);
+  redactList = [...secrets].flatMap(([n, v]) => secretRedactions(n, v));
+}
+
+// Text with every form of every secret this session holds as [secret:NAME].
+const redactText = (text) => (redactList.length ? redact(text, redactList).text : String(text ?? ""));
+const holdsSecret = (text) => redactList.length > 0 && redact(String(text ?? ""), redactList).count > 0;
+// A JSON value (an answer, the session's file) redacted the same way.
+const redacted = (value) => (redactList.length ? redactValue(value, redactText) : value);
+
 let logFd = null;
 function log(msg) {
   try {
     if (logFd === null) logFd = fs.openSync(sessionFile(ID, "log"), "a", 0o600);
-    fs.writeSync(logFd, `${new Date().toISOString()} daemon ${msg}\n`);
+    fs.writeSync(logFd, `${new Date().toISOString()} daemon ${redactText(msg)}\n`);
   } catch { /* nowhere to say it */ }
 }
 
@@ -40,6 +62,7 @@ const state = {
   status: null,
   headers: {},
   headersOrigin: null,
+  values: {},
   fetchOn: false,
   mainFrame: null,
   owner: cfg.owner || null,
@@ -232,17 +255,20 @@ function wire() {
 //
 // While a session has -H headers, every request pauses (Fetch.enable) and only those to the
 // origin of the URL open was given get them: not a third-party script, image or fetch the page
-// loads, not where a redirect goes, not a later site. Lightpanda 1.0.6 hands a paused request's
+// loads, not where a redirect goes, not a later site, and not a request another site's page
+// makes to that origin (headersGo). Lightpanda 1.0.6 hands a paused request's
 // Cookie header without its values, and sending headers back makes them the request's, so for
 // that origin the Cookie header is built again from the jar; other requests go on untouched.
+// A {{secret:NAME}} in an -H value is filled here, from this process's memory, as the request
+// goes; an -H Cookie is one header with the jar's other cookies (cookieHeader).
 async function onPaused(p, sessionId) {
   const send = (method, params) => cdp.send(method, params, { sessionId, timeoutMs: 10000 });
   const requestId = p.requestId;
+  log(`PAUSED ${JSON.stringify({ url: p.request.url, resourceType: p.resourceType, frameId: p.frameId, keys: Object.keys(p), pageUrl: state.url, main: state.mainFrame })}`);
   try {
-    let origin = null;
-    try { origin = new URL(p.request.url).origin; } catch { /* not a URL */ }
     const extra = state.headers;
-    if (!state.headersOrigin || origin !== state.headersOrigin || !Object.keys(extra).length) {
+    const go = headersGo({ url: p.request.url, origin: state.headersOrigin, resourceType: p.resourceType, frameId: p.frameId, mainFrame: state.mainFrame, pageUrl: state.url });
+    if (!go || !Object.keys(extra).length) {
       await send("Fetch.continueRequest", { requestId });
       return;
     }
@@ -253,9 +279,17 @@ async function onPaused(p, sessionId) {
       if (n === "cookie" || own.has(n)) continue;
       headers.push({ name, value: String(value) });
     }
+    let cookie = null;
+    for (const [name, template] of Object.entries(extra)) {
+      const value = fillPlaceholders(String(template), state.values);
+      // A secret that couldn't be filled: the header stays out, never its placeholder.
+      if (findPlaceholders(value).length) continue;
+      if (name.toLowerCase() === "cookie") cookie = value;
+      else headers.push({ name, value });
+    }
     const jar = (await send("Network.getCookies", { urls: [p.request.url] })).cookies || [];
-    if (jar.length) headers.push({ name: "Cookie", value: jar.map((c) => `${c.name}=${c.value}`).join("; ") });
-    for (const [name, value] of Object.entries(extra)) headers.push({ name, value: String(value) });
+    const line = cookieHeader(jar, cookie);
+    if (line) headers.push({ name: "Cookie", value: line });
     await send("Fetch.continueRequest", { requestId, headers });
   } catch (err) {
     // Never leave a request hanging; without the headers rather than to the wrong place.
@@ -264,9 +298,11 @@ async function onPaused(p, sessionId) {
   }
 }
 
-async function setHeaders(headers, url) {
+// headers: the -H map as given ({{secret:NAME}} left in); values: the secrets' values by name.
+async function setHeaders(headers, url, values = {}) {
   if (headers && Object.keys(headers).length) {
     state.headers = headers;
+    state.values = values;
     state.headersOrigin = new URL(url).origin;
     if (!state.fetchOn) {
       try {
@@ -274,6 +310,7 @@ async function setHeaders(headers, url) {
         state.fetchOn = true;
       } catch (err) {
         state.headers = {};
+        state.values = {};
         state.headersOrigin = null;
         throw fail("refused", `this engine can't keep -H to one site (${err.message}), so nothing was sent: open without -H`);
       }
@@ -281,6 +318,7 @@ async function setHeaders(headers, url) {
     return;
   }
   state.headers = {};
+  state.values = {};
   state.headersOrigin = null;
   if (state.fetchOn) {
     await page("Fetch.disable").catch((err) => log(`Fetch.disable: ${err.message}`));
@@ -336,11 +374,15 @@ async function saveProfile() {
       const [origin, ls] = JSON.parse(r);
       // An origin whose localStorage is still waiting to be put back hasn't been loaded: keep the saved one.
       if (!state.seeds.has(origin)) {
+        // Never a secret's value: an entry holding one stays out of the file.
+        for (const k of Object.keys(ls)) if (holdsSecret(k) || holdsSecret(ls[k])) delete ls[k];
         if (Object.keys(ls).length) origins[origin] = { localStorage: ls, savedAt: new Date().toISOString() };
         else delete origins[origin];
       }
     }
   } catch { /* between pages */ }
+  // A cookie the site set with a secret's value (a session it sends back) stays out of the file.
+  if (redactList.length) cookies = cookies.filter((c) => !holdsSecret(c.value));
   writeJson(cfg.profileFile, {
     version: 1,
     engine: cfg.engine,
@@ -355,7 +397,7 @@ async function saveProfile() {
 // ---- the session's file --------------------------------------------------------------------
 
 function meta() {
-  return sanitizeMeta({
+  return redacted(sanitizeMeta({
     id: ID,
     engine: cfg.engine,
     profile: cfg.profile.kind === "ephemeral" ? "ephemeral" : cfg.profile.name,
@@ -372,7 +414,9 @@ function meta() {
     idleMs: cfg.idleMs,
     createdAt: state.createdAt,
     lastActiveAt: state.lastActiveAt,
-  });
+    // Their names only: which secrets this session holds (and redacts).
+    secrets: [...secrets.keys()],
+  }));
 }
 
 function writeMeta() {
@@ -436,15 +480,21 @@ const COMMANDS = {
   },
 
   async open(args) {
+    // Secrets the -H names: Secrets' rules again (the command checked them too), then their
+    // values, read now; a refusal comes before any request.
+    const found = checkSecrets(args.headers, args.url, args.who || {});
+    const values = secretValues(found);
+    for (const [name, value] of Object.entries(values)) knowSecret(name, value);
     // Each open sets the session's -H afresh: none given, none sent from here on.
-    await setHeaders(args.headers, args.url);
+    await setHeaders(args.headers, args.url, values);
     const at = Date.now();
     const r = await navigate(args.url, args.timeoutMs);
-    return { ...r, errors: errorsSince(at) };
+    return { ...r, errors: errorsSince(at), secrets: headerSecretNames(args.headers) };
   },
 
   async snapshot(args) {
-    const snap = await valueOf(snapshotExpression({ maxNodes: 4000 }), 20000);
+    // Redacted before it's cut, so no part of a value is left at the cut.
+    const snap = redacted(await valueOf(snapshotExpression({ maxNodes: 4000 }), 20000));
     state.snapGen = snap.gen;
     state.snapUrl = snap.url;
     state.url = snap.url;
@@ -457,7 +507,7 @@ const COMMANDS = {
     const r = await valueOf(textExpression({ selector: args.selector, format: args.format }), 20000);
     if (r.error === "none") throw fail("not_found", `nothing on the page matches "${args.selector}"`);
     if (r.error === "selector") throw fail("usage", `"${args.selector}" isn't a CSS selector the page takes (${r.message})`);
-    const c = cut(String(r.text || ""), args.maxChars, "--max-chars N shows more, --selector CSS reads one part");
+    const c = cut(redactText(String(r.text || "")), args.maxChars, "--max-chars N shows more, --selector CSS reads one part");
     return { url: safeUrl(state.url), title: state.title, format: args.format, truncated: c.truncated, text: c.text.endsWith("\n") ? c.text : c.text + "\n" };
   },
 
@@ -596,9 +646,10 @@ async function handle(req) {
   return result;
 }
 
+// Every answer (results and errors alike) redacted for the session's secrets.
 function answer(sock, obj) {
   try {
-    sock.end(JSON.stringify(obj) + "\n");
+    sock.end(JSON.stringify(redacted(obj)) + "\n");
   } catch { /* the CLI went */ }
 }
 

@@ -744,7 +744,7 @@ export function usageNote(event, level) {
   if (level === "protected" && e.tier !== "protected") return null;
   if (level !== "protected" && level !== "always") return null;
   const where = [e.terminal ? "in " + e.terminal : "", e.ws ? `(${e.ws})` : ""].filter(Boolean).join(" ");
-  const how = e.via === "run" ? `ran ${e.target || "a command"}` : `HTTP to ${e.target || "a host"}`;
+  const how = e.via === "run" ? `ran ${e.target || "a command"}` : e.via === "browser" ? `opened ${e.target || "a host"} in the browser` : `HTTP to ${e.target || "a host"}`;
   if (e.ok !== false) {
     const who = [e.agent, where].filter(Boolean).join(" ") || "something";
     return { title: `${e.name} used`, body: `${who} · ${how}` };

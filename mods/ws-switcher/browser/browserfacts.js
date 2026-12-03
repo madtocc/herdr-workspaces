@@ -288,3 +288,100 @@ export function cut(text, max, hint = "") {
   const left = text.length - end;
   return { text: text.slice(0, end).replace(/\s+$/, "") + `\n[truncated: ${left} more characters${hint ? `; ${hint}` : ""}]\n`, truncated: true };
 }
+
+// ---- secrets from Secrets in -H ------------------------------------------------------------
+//
+// `{{secret:NAME}}` in an -H value travels to the session's daemon as text; the daemon fills it
+// for the URL's origin and redacts every answer for it (herdr/ADR-0002). These are the parts
+// with no imports; secrets.js applies Secrets' own rules.
+
+// The line a Protected secret is refused with.
+export const protectedRefusal = (name) => `${name} is Protected: only Standard secrets work in the browser`;
+
+// A Secrets error's kind as herdr-ws-browser's (its exit codes differ: Secrets' 4 is "expired",
+// the browser's 4 is "Lightpanda isn't installed"), so an expired secret is refused (5).
+export function vaultKind(kind) {
+  if (kind === "not_found") return "not_found";
+  if (kind === "usage" || kind === "bad_request") return "usage";
+  if (kind === "expired" || kind === "refused" || kind === "denied") return "refused";
+  return "failed";
+}
+
+// Whether a paused request gets the session's -H headers: it goes to their origin, and it's
+// either the page itself loading there (a Document in the page's own frame) or a request made by
+// a page of that origin. So a site the page redirected to, or another site's page, can't send
+// requests to the origin carrying them (as a browser's SameSite=Lax cookie isn't sent).
+export function headersGo({ url, origin, resourceType, frameId, mainFrame, pageUrl }) {
+  const originOf = (u) => {
+    try { return new URL(u).origin; } catch { return null; }
+  };
+  if (!origin || originOf(url) !== origin) return false;
+  if (resourceType === "Document" && (!frameId || !mainFrame || frameId === mainFrame)) return true;
+  return originOf(pageUrl) === origin;
+}
+
+// The Cookie header a request to the -H origin goes with: the jar's cookies ([{ name, value }])
+// whose names the -H value doesn't carry, then the -H value as it was given (so a secret's value
+// stays whole and its redaction finds it). null when there's nothing to send.
+export function cookieHeader(jar, given) {
+  const own = new Set();
+  const text = given === undefined || given === null ? "" : String(given).trim();
+  for (const part of text.split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0) own.add(part.slice(0, i).trim());
+  }
+  const pairs = (Array.isArray(jar) ? jar : []).filter((c) => c && c.name && !own.has(c.name)).map((c) => `${c.name}=${c.value}`);
+  if (text) pairs.push(text);
+  return pairs.length ? pairs.join("; ") : null;
+}
+
+// Shorter than this, a cookie's own value isn't redacted by itself (it would match too much);
+// the whole secret still is.
+export const COOKIE_PART_MIN = 8;
+
+// What to redact for a secret ([{ name, value }], each under the secret's name): its whole value
+// and, for a value shaped like a Cookie header (name=value; name2=value2), each cookie's value of
+// COOKIE_PART_MIN characters or more, so a page that prints one cookie shows [secret:NAME] too.
+export function secretRedactions(name, value) {
+  const v = value === undefined || value === null ? "" : String(value);
+  if (!v) return [];
+  const out = [{ name, value: v }];
+  const parts = v.split(";").map((p) => p.trim()).filter(Boolean);
+  if (parts.length && parts.every((p) => /^[^=\s;,]+=/.test(p))) {
+    for (const p of parts) {
+      const part = p.slice(p.indexOf("=") + 1).trim().replace(/^"(.*)"$/, "$1");
+      if (part.length >= COOKIE_PART_MIN && part !== v && !out.some((o) => o.value === part)) out.push({ name, value: part });
+    }
+  }
+  return out;
+}
+
+// A copy of a JSON value with every string (and key) passed through fn: the slow way, for when
+// redacting the serialized whole broke its syntax.
+export function mapStrings(value, fn) {
+  if (typeof value === "string") return fn(value);
+  if (Array.isArray(value)) return value.map((v) => mapStrings(v, fn));
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[fn(k)] = mapStrings(v, fn);
+    return out;
+  }
+  return value;
+}
+
+// A JSON value redacted by redactText (a string's every secret form → [secret:NAME]): the value
+// serialized, redacted in one pass (a JSON string's escapes are among a secret's forms), and read
+// back; when that broke the syntax, each string by itself. undefined stays undefined.
+export function redactValue(value, redactText) {
+  if (value === undefined) return undefined;
+  const json = JSON.stringify(value);
+  if (json === undefined) return value;
+  const red = redactText(json);
+  if (red === json) return value;
+  try {
+    const back = JSON.parse(red);
+    // A form that matched across the JSON's own quotes can leave it readable but shaped anew.
+    if (typeof back === typeof value && Array.isArray(back) === Array.isArray(value)) return back;
+  } catch { /* below */ }
+  return mapStrings(value, redactText);
+}

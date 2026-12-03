@@ -453,7 +453,12 @@ keeps its cookies and localStorage for that workspace only, in
 to the site you open, not to the others its page loads from. Each Herdr terminal
 has its own session, so an agent needs no name, and a session ends on `close`,
 after 15 minutes unused, or when its agent is gone. Don't hand it real passwords
-(`fill` and `-H` show in `ps`): use a test account or a profile. Run `herdr-ws-browser engine install` once to download
+(`fill` and `-H` show in `ps`): use a test account or a profile. For a page
+behind a sign-in, save the site's cookies (`name=value; name2=value2`) as a
+Standard secret in Secrets, and the agent opens it with
+`-H 'Cookie: {{secret:acme-admin-cookie}}'`: the session fills it in as the
+requests go, only to that site, and every answer shows `[secret:acme-admin-cookie]`
+where the value would be. Run `herdr-ws-browser engine install` once to download
 Lightpanda (macOS and Linux; on Windows, inside WSL2), or press Install in
 Settings > Browser. From then on the launcher (`herdr-ws-agent`) tells each new
 agent about it, after your guide, while Browser is on in Settings > Features;
@@ -1098,7 +1103,11 @@ goes to the URLs an agent opens and whatever those pages load, as any browser
 does, with nothing of yours unless it has a profile. Settings > Browser runs
 `herdr-ws-browser` (`engine status`, `list --all` and `profile list --all`, which
 reads every workspace's `browser/` folder, every 10 seconds while it's shown;
-`engine install|uninstall`, `close` and `profile reset` when you press them). The
+`engine install|uninstall`, `close` and `profile reset` when you press them). An
+`open` with `{{secret:NAME}}` in `-H` reads Secrets as `herdr-ws-secret http` does
+(`~/.herdr/vault/meta.json`, and in the session's process the Standard value and
+the vault's key), and notes the use there (`meta.json`'s last use, a line in
+`usage.jsonl`); the value stays in that process's memory. The
 launcher looks for Lightpanda (`HERDR_BROWSER_BIN`, `~/.herdr/browser/bin/`,
 `PATH`) and, when `~/.herdr/settings.jsonc` names `"browser"`, reads it with `node`.
 Besides that, four things use the network: GitHub automations (`gh api` with your login, every
