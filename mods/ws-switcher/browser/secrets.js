@@ -133,10 +133,8 @@ export function linkStates(links, ws, now = Date.now()) {
   });
 }
 
-// After an open whose links went with it: each shows as used for url's host.
-export async function noteLinked(names, url, who) {
-  if (!names || !names.length) return;
-  try {
-    await noteSent(lookup(names, who), url, who);
-  } catch { /* the open worked either way */ }
+// A linked secret the daemon filled into a request: it shows as used for that host, in the
+// link's own workspace (who.ws).
+export async function noteFilled(name, entry, host, who) {
+  await noteUse([{ name, entry }], { via: "browser", target: host, who });
 }

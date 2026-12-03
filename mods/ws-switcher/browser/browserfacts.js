@@ -309,15 +309,20 @@ export function vaultKind(kind) {
 }
 
 // Whether a paused request gets the session's -H headers: it goes to their origin, and it's
-// either the page itself loading there (a Document in the page's own frame) or a request made by
-// a page of that origin. So a site the page redirected to, or another site's page, can't send
-// requests to the origin carrying them (as a browser's SameSite=Lax cookie isn't sent).
-export function headersGo({ url, origin, resourceType, frameId, mainFrame, pageUrl }) {
+// either the page itself loading there with GET (a Document in the page's own frame) or a request
+// made by a page of that origin. So a site the page redirected to, or another site's page (its
+// fetches, a form it posts), can't send requests to the origin carrying them, as a browser's
+// SameSite=Lax cookie isn't sent. pageUrl must be what the engine says the page is
+// (Page.frameNavigated), never a value the page computed.
+const pageLoad = ({ resourceType, frameId, mainFrame, method }) =>
+  resourceType === "Document" && (!frameId || !mainFrame || frameId === mainFrame) && /^(GET|HEAD)$/i.test(String(method || ""));
+
+export function headersGo({ url, origin, resourceType, frameId, mainFrame, pageUrl, method }) {
   const originOf = (u) => {
     try { return new URL(u).origin; } catch { return null; }
   };
   if (!origin || originOf(url) !== origin) return false;
-  if (resourceType === "Document" && (!frameId || !mainFrame || frameId === mainFrame)) return true;
+  if (pageLoad({ resourceType, frameId, mainFrame, method })) return true;
   return originOf(pageUrl) === origin;
 }
 
@@ -437,12 +442,12 @@ export function withoutLink(links, name, host = null) {
 // Whether a paused request gets a link's cookies: it goes to the link's host, and it's either the
 // page itself loading in its own frame or a request made by a page on one of the hosts this
 // secret is linked for (as -H's headersGo, by host: a link is for its exact host).
-export function linkGoes({ url, host, hosts = [host], resourceType, frameId, mainFrame, pageUrl }) {
+export function linkGoes({ url, host, hosts = [host], resourceType, frameId, mainFrame, pageUrl, method }) {
   const hostOf = (u) => {
     try { return linkHost(new URL(u).hostname); } catch { return null; }
   };
   if (!host || hostOf(url) !== host) return false;
-  if (resourceType === "Document" && (!frameId || !mainFrame || frameId === mainFrame)) return true;
+  if (pageLoad({ resourceType, frameId, mainFrame, method })) return true;
   const from = hostOf(pageUrl);
   return !!from && hosts.includes(from);
 }
@@ -521,4 +526,122 @@ export function linkStateWords(l, now = Date.now()) {
     case "refused": return "its hosts in Secrets don't include this one: not used";
     default: return "Secrets can't be read";
   }
+}
+
+// ---- the daemon's copy of the jar ------------------------------------------------------------
+//
+// While a request the page's parser waits for (a script or stylesheet tag) is paused, Lightpanda
+// answers nothing, Network.getCookies included. So the daemon keeps a copy of the jar: read whole
+// (Network.getAllCookies) when nothing is paused, and kept up between those reads from each
+// response's Set-Cookie. A paused request's cookies come from it.
+
+// The jar's cookies ([{ name, value, domain, path, expires, secure }], as CDP gives them) that go
+// to url: the domain (".acme.test" for a domain cookie, the host itself for a host-only one), the
+// path, Secure only over https, none expired; longer paths first.
+export function cookiesForUrl(jar, url, nowSec = Date.now() / 1000) {
+  let u;
+  try { u = new URL(url); } catch { return []; }
+  const host = u.hostname.toLowerCase();
+  const path = u.pathname || "/";
+  const pathOk = (p) => {
+    const cp = p || "/";
+    if (path === cp) return true;
+    if (!path.startsWith(cp)) return false;
+    return cp.endsWith("/") || path[cp.length] === "/";
+  };
+  return (Array.isArray(jar) ? jar : [])
+    .filter((c) => {
+      if (!c || !c.name) return false;
+      const d = String(c.domain || "").toLowerCase();
+      const domainOk = d.startsWith(".") ? host === d.slice(1) || host.endsWith(d) : host === d;
+      if (!domainOk || !pathOk(c.path)) return false;
+      if (c.secure && u.protocol !== "https:") return false;
+      return !(typeof c.expires === "number" && c.expires > 0 && c.expires < nowSec);
+    })
+    .sort((a, b) => String(b.path || "/").length - String(a.path || "/").length);
+}
+
+// The jar with a response's Set-Cookie applied (header: a string, lines joined by "\n", or an
+// array). A cookie for another domain than the response's host is ignored; one that expired
+// (Max-Age 0, an Expires in the past) is removed.
+export function applySetCookie(jar, header, url, nowSec = Date.now() / 1000) {
+  let u;
+  try { u = new URL(url); } catch { return jar; }
+  const host = u.hostname.toLowerCase();
+  let out = Array.isArray(jar) ? jar.slice() : [];
+  const lines = (Array.isArray(header) ? header : [header]).flatMap((h) => String(h ?? "").split("\n")).filter((l) => l.trim());
+  for (const line of lines) {
+    const [first, ...attrs] = line.split(";");
+    const eq = first.indexOf("=");
+    if (eq <= 0) continue;
+    const c = { name: first.slice(0, eq).trim(), value: first.slice(eq + 1).trim(), domain: host, path: null, expires: -1, secure: false, httpOnly: false, session: true };
+    if (!c.name) continue;
+    let gone = false;
+    for (const a of attrs) {
+      const i = a.indexOf("=");
+      const k = (i < 0 ? a : a.slice(0, i)).trim().toLowerCase();
+      const v = i < 0 ? "" : a.slice(i + 1).trim();
+      if (k === "domain" && v) {
+        const d = v.toLowerCase().replace(/^\./, "");
+        if (host !== d && !host.endsWith("." + d)) { gone = null; break; }
+        c.domain = "." + d;
+      } else if (k === "path" && v.startsWith("/")) c.path = v;
+      else if (k === "secure") c.secure = true;
+      else if (k === "httponly") c.httpOnly = true;
+      else if (k === "max-age" && /^-?\d+$/.test(v)) {
+        const n = Number(v);
+        if (n <= 0) gone = true;
+        else { c.expires = nowSec + n; c.session = false; }
+      } else if (k === "expires" && c.session) {
+        const t = Date.parse(v);
+        if (Number.isFinite(t)) {
+          if (t / 1000 <= nowSec) gone = true;
+          else { c.expires = t / 1000; c.session = false; }
+        }
+      }
+    }
+    if (gone === null) continue;
+    if (!c.path) {
+      const p = u.pathname || "/";
+      c.path = p.lastIndexOf("/") > 0 ? p.slice(0, p.lastIndexOf("/")) : "/";
+    }
+    out = out.filter((x) => !(x.name === c.name && String(x.domain).toLowerCase() === c.domain && (x.path || "/") === c.path));
+    if (!gone) out.push(c);
+  }
+  return out;
+}
+
+// A response's Set-Cookie from CDP's headers object (any case), or null.
+export function setCookieOf(headers) {
+  for (const [k, v] of Object.entries(headers || {})) if (k.toLowerCase() === "set-cookie") return v;
+  return null;
+}
+
+// The secret a redacted text names first ("[secret:NAME]"), or null.
+export function markedSecret(text) {
+  const m = /\[secret:([a-z0-9][a-z0-9._-]{0,63})\]/.exec(String(text ?? ""));
+  return m ? m[1] : null;
+}
+
+// An -H Cookie value as given ("theme=dark; {{secret:acme}}"): its parts with no secret (sent as
+// given) and each part naming a secret, [{ secret, part }] (filled by the daemon; the secret's
+// cookies then follow the rule a link's do: the site's newer one wins its name, never saved or
+// shown).
+export function splitCookieTemplate(template) {
+  const plain = [];
+  const secrets = [];
+  for (const raw of String(template ?? "").split(";")) {
+    const part = raw.trim();
+    if (!part) continue;
+    const m = /\{\{secret:([a-z0-9][a-z0-9._-]{0,63})\}\}/.exec(part);
+    if (m) secrets.push({ secret: m[1], part });
+    else plain.push(part);
+  }
+  return { plain: plain.join("; "), secrets };
+}
+
+// The secrets in force that one list of them has and another hasn't (by secret and host).
+export function forceGone(before, after) {
+  const keys = new Set((after || []).map((x) => `${x.name}|${x.host}`));
+  return (before || []).filter((x) => !keys.has(`${x.name}|${x.host}`));
 }

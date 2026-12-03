@@ -12,10 +12,10 @@ import net from "node:net";
 import { CdpClient } from "./cdp.js";
 import { getEngine } from "./engine.js";
 import { ensureDir, sessionsDir, sessionFile, socketPath, writeJson, readJson, removeQuiet, ownerAlive } from "./base.js";
-import { BrowserError, fail, sanitizeMeta, safeUrl, cookiesToRestore, cookieLine, parseKey, cut, secretRedactions, redactValue, headersGo, requestCookie, profileLinks, linkHost, linkGoes, cookiePairs, domainMatches, cookieSecret, linkProblemLine, linkLine, COOKIE_PART_MIN } from "./browserfacts.js";
-import { checkSecrets, secretValues, headerSecretNames, checkLink, resolveLink, allowedFor } from "./secrets.js";
+import { BrowserError, fail, sanitizeMeta, safeUrl, cookiesToRestore, cookieLine, parseKey, cut, secretRedactions, redactValue, headersGo, requestCookie, profileLinks, linkHost, linkGoes, cookiePairs, domainMatches, cookieSecret, linkProblemLine, linkLine, COOKIE_PART_MIN, cookiesForUrl, applySetCookie, setCookieOf, markedSecret, splitCookieTemplate, forceGone } from "./browserfacts.js";
+import { checkSecrets, secretValues, headerSecretNames, checkLink, resolveLink, allowedFor, noteFilled } from "./secrets.js";
 import { fillPlaceholders, findPlaceholders, redact } from "../vaultfacts.js";
-import { snapshotExpression, actExpression, textExpression, waitExpression, formatSnapshot, actProblem } from "./snapshot.js";
+import { snapshotExpression, actExpression, textExpression, waitExpression, formatSnapshot, actProblem, clipNodes, clipAct } from "./snapshot.js";
 
 const cfg = JSON.parse(Buffer.from(process.argv[process.argv.length - 1] || "", "base64").toString("utf8") || "{}");
 if (process.argv[2] !== "--session" || process.argv[3] !== cfg.id) {
@@ -52,18 +52,55 @@ const holdsSecret = (text) => redactList.length > 0 && redact(String(text ?? "")
 // A JSON value (an answer, the session's file) redacted the same way.
 const redacted = (value) => (redactList.length ? redactValue(value, redactText) : value);
 
+// The session's log: the daemon's own lines and Lightpanda's (its stdout and stderr come here on
+// pipes, never straight to the file), every one redacted before it's written.
 let logFd = null;
-function log(msg) {
+function writeLog(who, msg) {
   try {
     if (logFd === null) logFd = fs.openSync(sessionFile(ID, "log"), "a", 0o600);
-    fs.writeSync(logFd, `${new Date().toISOString()} daemon ${redactText(msg)}\n`);
+    fs.writeSync(logFd, `${new Date().toISOString()} ${who} ${redactText(msg)}\n`);
   } catch { /* nowhere to say it */ }
+}
+const log = (msg) => writeLog("daemon", msg);
+
+// Lightpanda's output, a line at a time. A line over 1 MB is left out whole (cutting it could cut
+// a secret in two), with a line saying so.
+const ENGINE_LINE_MAX = 1024 * 1024;
+function engineLines(stream) {
+  if (!stream) return;
+  let buf = "";
+  let skipping = false;
+  stream.setEncoding("utf8");
+  stream.on("data", (d) => {
+    buf += d;
+    for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
+      if (skipping) skipping = false;
+      else writeLog("lightpanda", buf.slice(0, i));
+      buf = buf.slice(i + 1);
+    }
+    if (buf.length > ENGINE_LINE_MAX) {
+      if (!skipping) writeLog("lightpanda", "[a line over 1 MB, left out]");
+      skipping = true;
+      buf = "";
+    }
+  });
+  stream.on("end", () => {
+    if (buf && !skipping) writeLog("lightpanda", buf);
+    buf = "";
+  });
+  stream.on("error", () => {});
 }
 
 const state = {
   createdAt: Date.now(),
   lastActiveAt: Date.now(),
   url: "about:blank",
+  // The page's address as the engine says it (Page.frameNavigated), never as the page computes
+  // it: the rules for -H and links read this one.
+  frameUrl: "about:blank",
+  // The daemon's copy of the jar (cookiesForUrl): a request paused while the page's parser waits
+  // for it can't ask the engine.
+  jar: [],
   title: "",
   status: null,
   headers: {},
@@ -72,6 +109,11 @@ const state = {
   // Secrets linked for a host: [{ name, host, ws, entry, value, problem }], in the order linked;
   // value is null while it can't be used (problem says why).
   links: [],
+  // The workspace this session's secrets were resolved in (an ephemeral session holding one is
+  // guarded to it, as a profile session is to its profile's).
+  secretsFrom: null,
+  // When each link's use was last noted in Secrets, by "name|host".
+  noted: new Map(),
   fetchOn: false,
   mainFrame: null,
   owner: cfg.owner || null,
@@ -97,7 +139,9 @@ let idleTimer = null;
 let ownerTimer = null;
 const loadWaiters = new Set();
 
+// A console event kept (redacted before it's cut, so no part of a value is left at the cut).
 function remember(e) {
+  if (typeof e.text === "string") e = { ...e, text: redactText(e.text).slice(0, 2000) };
   state.events.push({ at: Date.now(), ...e });
   if (state.events.length > RING) {
     state.events.shift();
@@ -134,6 +178,8 @@ async function valueOf(expression, timeoutMs) {
 
 function onLoad() {
   state.loading = false;
+  // Not awaited: the page's next requests use the copy, never this answer.
+  if (state.fetchOn) readJar();
   for (const w of loadWaiters) w();
   loadWaiters.clear();
 }
@@ -166,13 +212,32 @@ async function quiet(quietMs = 150, maxMs = 1500) {
   return false;
 }
 
+// The address to show: the page's own (it follows pushState) when it's of the origin the engine
+// says the page is on, else the engine's.
+function shownUrl(href) {
+  try {
+    if (new URL(href).origin === new URL(state.frameUrl).origin) return href;
+  } catch { /* below */ }
+  return state.frameUrl;
+}
+
 async function refreshPage() {
   try {
-    const r = await valueOf("JSON.stringify([location.href, document.title])", 5000);
-    const [url, title] = JSON.parse(r);
-    state.url = url;
-    state.title = title;
+    const r = await valueOf("[String(location.href), String(document.title)]", 5000);
+    if (!Array.isArray(r)) return;
+    state.url = shownUrl(r[0]);
+    state.title = String(r[1] ?? "");
   } catch { /* between pages */ }
+}
+
+// The jar read whole, when nothing waits on a paused request; a cookie the site set under a linked
+// secret's names is learnt for redaction on the way (learnSiteValues).
+async function readJar() {
+  if (!cdp || cdp.closed) return state.jar;
+  try {
+    state.jar = (await page("Network.getAllCookies", {}, 5000)).cookies || [];
+  } catch { /* the copy stays */ }
+  return state.jar;
 }
 
 // After an action: give what it started (a click's navigation, a timer) a moment, then wait for
@@ -190,12 +255,13 @@ async function settle(before, timeoutMs) {
 function wire() {
   cdp.on("Runtime.consoleAPICalled", (p) => {
     const text = (p.args || []).map(argText).join(" ");
-    remember({ type: p.type === "warning" ? "warn" : p.type || "log", text: text.slice(0, 2000) });
+    // Whole: remember() redacts, then cuts.
+    remember({ type: p.type === "warning" ? "warn" : p.type || "log", text });
   });
   cdp.on("Runtime.exceptionThrown", (p) => {
     const d = p.exceptionDetails || {};
     const text = (d.exception && d.exception.description) || d.text || "exception";
-    remember({ type: "exception", text: String(text).slice(0, 2000), url: d.url || undefined });
+    remember({ type: "exception", text: String(text), url: d.url || undefined });
   });
   cdp.on("Network.requestWillBeSent", (p) => {
     state.requests.set(p.requestId, { method: (p.request && p.request.method) || "GET", url: p.request && p.request.url });
@@ -209,6 +275,9 @@ function wire() {
   });
   cdp.on("Network.responseReceived", (p) => {
     const r = p.response || {};
+    // The copy of the jar follows what the site sets, between whole reads.
+    const sc = setCookieOf(r.headers);
+    if (sc && r.url) state.jar = applySetCookie(state.jar, sc, r.url);
     if (p.type === "Document" && p.loaderId) {
       state.docs.set(p.loaderId, r.status);
       if (state.docs.size > 50) state.docs.delete(state.docs.keys().next().value);
@@ -235,6 +304,7 @@ function wire() {
     if (f.id) state.mainFrame = f.id;
     state.navCount++;
     state.url = f.url || state.url;
+    state.frameUrl = f.url || state.frameUrl;
     state.status = state.docs.get(f.loaderId) ?? state.status;
   });
   cdp.on("Page.loadEventFired", onLoad);
@@ -271,13 +341,28 @@ function wire() {
 // A {{secret:NAME}} in an -H value is filled here, from this process's memory, as the request
 // goes; an -H Cookie is one header with the jar's other cookies. A linked secret's cookies go the
 // same way to the requests linksFor() picks, in the same one Cookie header (requestCookie).
+//
+// While the page's parser waits for a paused request (a script or stylesheet tag), Lightpanda
+// answers nothing else, so nothing here waits on it for those: their cookies come from the
+// daemon's copy of the jar. Other requests ask for their cookies with a short wait and fall back
+// to the copy. Whatever the jar does, a request the rules give the headers to gets them.
+const PARSER_WAITS = /^(Script|Stylesheet)$/;
+
+async function jarFor(url, resourceType, sessionId) {
+  if (!PARSER_WAITS.test(String(resourceType || ""))) {
+    try {
+      return (await cdp.send("Network.getCookies", { urls: [url] }, { sessionId, timeoutMs: 1000 })).cookies || [];
+    } catch { /* the copy */ }
+  }
+  return cookiesForUrl(state.jar, url);
+}
+
 async function onPaused(p, sessionId) {
   const send = (method, params) => cdp.send(method, params, { sessionId, timeoutMs: 10000 });
   const requestId = p.requestId;
-  log(`PAUSED ${JSON.stringify({ url: p.request.url, resourceType: p.resourceType, frameId: p.frameId, keys: Object.keys(p), pageUrl: state.url, main: state.mainFrame })}`);
   try {
     const url = p.request.url;
-    const where = { url, resourceType: p.resourceType, frameId: p.frameId, mainFrame: state.mainFrame, pageUrl: state.url };
+    const where = { url, method: p.request.method, resourceType: p.resourceType, frameId: p.frameId, mainFrame: state.mainFrame, pageUrl: state.frameUrl };
     const go = Object.keys(state.headers).length > 0 && headersGo({ ...where, origin: state.headersOrigin });
     const extra = go ? state.headers : {};
     const linked = linksFor(where);
@@ -294,16 +379,24 @@ async function onPaused(p, sessionId) {
     }
     let cookie = null;
     for (const [name, template] of Object.entries(extra)) {
+      // An -H Cookie's secret parts go with the links (headerSecretCookies), its plain parts as given.
+      if (name.toLowerCase() === "cookie") {
+        cookie = splitCookieTemplate(template).plain || null;
+        continue;
+      }
       const value = fillPlaceholders(String(template), state.values);
       // A secret that couldn't be filled: the header stays out, never its placeholder.
       if (findPlaceholders(value).length) continue;
-      if (name.toLowerCase() === "cookie") cookie = value;
-      else headers.push({ name, value });
+      headers.push({ name, value });
     }
-    const jar = (await send("Network.getCookies", { urls: [url] })).cookies || [];
-    const line = requestCookie(jar, linked.map((l) => ({ name: l.name, value: l.value })), cookie);
+    const hParts = go ? headerSecretCookies() : [];
+    const jar = await jarFor(url, p.resourceType, sessionId);
+    // Who wins a cookie name: -H's plain parts, then the jar (the site's newer one), then -H's
+    // secrets, then the link made last.
+    const line = requestCookie(jar, [...linked, ...hParts].map((l) => ({ name: l.name, value: l.value })), cookie);
     if (line) headers.push({ name: "Cookie", value: line });
     await send("Fetch.continueRequest", { requestId, headers });
+    for (const l of linked) noteLinkUse(l);
   } catch (err) {
     // Never leave a request hanging; without the headers rather than to the wrong place.
     log(`a paused request: ${err.message}`);
@@ -381,26 +474,69 @@ async function refreshLinks() {
   }
 }
 
-// The cookies a linked secret carries that the jar holds for its host go: from then on a cookie of
-// that name in the jar is one the site set (its newer one, used and never saved or shown).
-async function dropJarNames(link) {
-  const names = new Set(cookiePairs(link.value).map((c) => c.name));
+// The -H Cookie's secrets in force: [{ name, host, value }] for the -H origin's host, each part
+// filled from memory.
+function headerSecretCookies() {
+  if (!state.headersOrigin) return [];
+  const entry = Object.entries(state.headers).find(([k]) => k.toLowerCase() === "cookie");
+  if (!entry) return [];
+  const host = linkHost(new URL(state.headersOrigin).hostname);
+  return splitCookieTemplate(entry[1]).secrets
+    .map((x) => ({ name: x.secret, host, value: fillPlaceholders(x.part, state.values) }))
+    .filter((x) => x.value && !findPlaceholders(x.value).length);
+}
+
+// Every secret whose cookies are in force now ([{ name, host, value }]): the links that can be
+// filled and the -H Cookie's. A jar cookie of a name one carries, for its host, stands in for it
+// (cookieSecret): the site's newer one, used, never saved or shown.
+// Copies, so a list taken before a change keeps what each carried.
+const inForce = () => [...state.links.filter((l) => l.value).map((l) => ({ name: l.name, host: l.host, value: l.value })), ...headerSecretCookies()];
+
+// After the secrets in force changed (an open, a link, an unlink, a secret that can't be used any
+// more): a secret that came in takes its names out of the jar (from then on a cookie of that name
+// is one the site set); one that went takes its stand-ins with it, so the session really is signed
+// out, unless another secret still in force for that host carries the name.
+async function settleForce(before) {
+  const after = inForce();
+  for (const x of forceGone(after, before)) await dropJarNames(x);
+  for (const x of forceGone(before, after)) {
+    const kept = new Set(after.filter((a) => a.host === x.host).flatMap((a) => cookiePairs(a.value).map((c) => c.name)));
+    await dropJarNames(x, kept);
+  }
+}
+
+// A link's use, noted in Secrets from here (a click, a redirect or a page's script uses it as an
+// open does), in the link's own workspace, once per host every 5 minutes.
+function noteLinkUse(l) {
+  const key = `${l.name}|${l.host}`;
+  const last = state.noted.get(key) || 0;
+  if (Date.now() - last < 5 * 60 * 1000 || !l.entry) return;
+  state.noted.set(key, Date.now());
+  const who = { ws: l.ws || null, agent: (state.owner && state.owner.name) || cfg.agent || null, terminal: cfg.terminal || null };
+  noteFilled(l.name, l.entry, l.host, who).catch(() => {});
+}
+
+// The cookies a secret carries that the jar holds for its host go (keep: names to leave).
+async function dropJarNames(link, keep = new Set()) {
+  const names = new Set(cookiePairs(link.value).map((c) => c.name).filter((n) => !keep.has(n)));
+  if (!names.size) return;
   let all = [];
   try { all = (await page("Network.getAllCookies", {}, 5000)).cookies || []; } catch { return; }
   for (const c of all) {
     if (!names.has(c.name) || !domainMatches(c.domain, link.host)) continue;
     await page("Network.deleteCookies", { name: c.name, domain: c.domain, path: c.path }, 5000).catch((err) => log(`deleteCookies ${c.name}: ${err.message}`));
   }
+  await readJar();
 }
 
 // A cookie the site set under a name a linked secret carries: its value is redacted from then on.
+// Also keeps the daemon's copy of the jar fresh while requests pause.
 async function learnSiteValues() {
-  const active = state.links.filter((l) => l.value);
-  if (!active.length || !cdp || cdp.closed) return;
-  let all = [];
-  try { all = (await page("Network.getAllCookies", {}, 5000)).cookies || []; } catch { return; }
+  if (!state.fetchOn || !cdp || cdp.closed) return;
+  const all = await readJar();
+  const force = inForce();
   for (const c of all) {
-    const name = cookieSecret(c, active);
+    const name = cookieSecret(c, force);
     if (name && String(c.value || "").length >= COOKIE_PART_MIN) knowSecret(name, c.value, { whole: true });
   }
 }
@@ -418,8 +554,8 @@ async function restoreProfile() {
   // Its links first: a kept cookie under a name a linked secret carries isn't put back.
   state.links = profileLinks(p).map((l) => ({ ...l, ws: cfg.workspace, entry: null, value: null, problem: null }));
   await refreshLinks();
-  const active = state.links.filter((l) => l.value);
-  const cookies = cookiesToRestore(p.cookies).filter((c) => !cookieSecret(c, active));
+  // A kept cookie of a name a linked secret carries (usable or not) isn't put back.
+  const cookies = cookiesToRestore(p.cookies).filter((c) => !cookieSecret(c, inForce()));
   if (cookies.length) {
     try {
       await page("Network.setCookies", { cookies });
@@ -467,8 +603,8 @@ async function saveProfile() {
   // A cookie the site set with a secret's value (a session it sends back), or under a name a linked
   // secret carries, stays out of the file.
   if (redactList.length) cookies = cookies.filter((c) => !holdsSecret(c.value));
-  const active = state.links.filter((l) => l.value);
-  if (active.length) cookies = cookies.filter((c) => !cookieSecret(c, active));
+  const force = inForce();
+  if (force.length) cookies = cookies.filter((c) => !cookieSecret(c, force));
   writeJson(cfg.profileFile, {
     version: 1,
     engine: cfg.engine,
@@ -505,6 +641,7 @@ function meta() {
     // Their names only: which secrets this session holds (and redacts), and its links.
     secrets: [...secrets.keys()],
     links: state.links.map((l) => ({ name: l.name, host: l.host, ...(l.problem ? { problem: l.problem } : {}) })),
+    secretsFrom: state.secretsFrom,
   }));
 }
 
@@ -535,7 +672,8 @@ function target(args) {
 const label = (args) => (args.target.ref ? `@e${args.target.ref}` : `"${args.target.selector}"`);
 
 async function act(args, action, value) {
-  const r = await valueOf(actExpression(target(args), action, value), 10000);
+  // The page gives the element's name whole: redacted, then cut.
+  const r = clipAct(redacted(await valueOf(actExpression(target(args), action, value), 10000)));
   const p = actProblem(r, label(args));
   if (p) throw fail(p.kind, p.message);
   return r;
@@ -574,12 +712,17 @@ const COMMANDS = {
     const found = checkSecrets(args.headers, args.url, args.who || {});
     const values = secretValues(found);
     for (const [name, value] of Object.entries(values)) knowSecret(name, value);
+    if (found.length && !cfg.profileFile && !state.secretsFrom) state.secretsFrom = (args.who && args.who.ws) || null;
+    const before = inForce();
     // Each open sets the session's -H afresh: none given, none sent from here on.
     await setHeaders(args.headers, args.url, values);
     // Linked secrets read again; one that can't be used doesn't stop the open, a line says why.
     await refreshLinks();
+    await settleForce(before);
     const host = linkHost(new URL(args.url).hostname);
     const forHost = state.links.filter((l) => l.host === host);
+    // The copy of the jar as it is now, for the page's script and stylesheet tags.
+    if (state.fetchOn) await readJar();
     const at = Date.now();
     const r = await navigate(args.url, args.timeoutMs);
     return {
@@ -593,7 +736,10 @@ const COMMANDS = {
 
   async snapshot(args) {
     // Redacted before it's cut, so no part of a value is left at the cut.
-    const snap = redacted(await valueOf(snapshotExpression({ maxNodes: 4000 }), 20000));
+    // The page cuts nothing (whole): redacted first, then cut as the page would (clipNodes).
+    const snap = redacted(await valueOf(snapshotExpression({ maxNodes: 4000, whole: true }), 20000));
+    snap.nodes = clipNodes(snap.nodes);
+    snap.url = shownUrl(snap.url);
     state.snapGen = snap.gen;
     state.snapUrl = snap.url;
     state.url = snap.url;
@@ -716,8 +862,11 @@ const COMMANDS = {
       await page("Network.clearBrowserCookies");
       return { cleared: true, cookies: [], links };
     }
-    const active = state.links.filter((l) => l.value);
-    const all = ((await page("Network.getAllCookies")).cookies || []).map((c) => ({ ...c, secret: cookieSecret(c, active) }));
+    const force = inForce();
+    // A cookie standing in for a secret: one a secret in force (a link, an -H Cookie) carries the
+    // name of, or one holding a secret's value (the site sent it back, or one learnt before). Its
+    // name shows, never its value or length.
+    const all = ((await page("Network.getAllCookies")).cookies || []).map((c) => ({ ...c, secret: cookieSecret(c, force) || (holdsSecret(c.value) ? markedSecret(redactText(c.value)) : null) }));
     return {
       links,
       cookies: all.map((c) => ({ name: c.name, ...(c.secret ? { secret: c.secret } : args.values ? { value: c.value } : { length: String(c.value || "").length }), domain: c.domain, path: c.path, expires: c.expires, httpOnly: !!c.httpOnly, secure: !!c.secure, session: !!c.session })),
@@ -736,6 +885,7 @@ const COMMANDS = {
     knowSecret(args.name, r.value);
     const link = { name: args.name, host, ws: cfg.profileFile ? cfg.workspace : who.ws || null, entry: r.entry, value: r.value, problem: null };
     const before = state.links;
+    const forceBefore = inForce();
     state.links = [...state.links.filter((l) => !(l.name === link.name && l.host === host)), link];
     try {
       await syncFetch();
@@ -743,7 +893,8 @@ const COMMANDS = {
       state.links = before;
       throw fail("refused", `this engine can't keep cookies to one host (${err.message}), so nothing was linked`);
     }
-    await dropJarNames(link);
+    if (!cfg.profileFile && !state.secretsFrom) state.secretsFrom = who.ws || null;
+    await settleForce(forceBefore);
     return { secret: args.name, host, profile: cfg.profileFile ? cfg.profile.name : null, workspace: cfg.workspace || null };
   },
 
@@ -752,8 +903,11 @@ const COMMANDS = {
     const host = args.url ? linkHost(new URL(args.url).hostname) : null;
     const gone = state.links.filter((l) => l.name === args.name && (!host || l.host === host));
     if (!gone.length) throw fail("not_found", `${args.name} isn't linked in session ${ID}${host ? ` for ${host}` : ""} (herdr-ws-browser cookies lists the links)`);
+    const before = inForce();
     state.links = state.links.filter((l) => !gone.includes(l));
     await syncFetch();
+    // Its stand-ins in the jar go too: the session is signed out of what it signed in.
+    await settleForce(before);
     return { secret: args.name, hosts: gone.map((l) => l.host), profile: cfg.profileFile ? cfg.profile.name : null, workspace: cfg.workspace || null };
   },
 
@@ -876,7 +1030,10 @@ async function start() {
   const engine = getEngine(cfg.engine);
   const lpSock = socketPath(ID, "lp.sock");
   removeQuiet(lpSock);
-  browser = engine.spawnServe({ socket: lpSock, logFile: sessionFile(ID, "log") });
+  // Its output comes here and is redacted into the log, never written straight to the file.
+  browser = engine.spawnServe({ socket: lpSock, pipe: true });
+  engineLines(browser.stdout);
+  engineLines(browser.stderr);
   let exited = null;
   browser.once("exit", (code, signal) => {
     exited = { code, signal };

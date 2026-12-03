@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { browserDir, sessionsDir, sessionFile, socketPath, ensureDir, readJson, writeJson, removeQuiet, pidAlive, pidRuns, ownerProcess, caller, profileDir, profileFile, allProfileDirs } from "./base.js";
 import { BrowserError, EXIT, fail, checkName, checkUrl, parseProfile, parseHeader, parseTarget, parseKey, defaultSession, idleMs, timeoutMs, isStale, ago, safeUrl, lightpandaAsset, daemonNeedle, linkHost, profileLinks, withLink, withoutLink, linkStateWords } from "./browserfacts.js";
 import { getEngine } from "./engine.js";
-import { checkSecrets, noteSent, noteFailed, checkLink, checkSecretName, linkStates, noteLinked } from "./secrets.js";
+import { checkSecrets, noteSent, noteFailed, checkLink, checkSecretName, linkStates } from "./secrets.js";
 import { findPlaceholders } from "../vaultfacts.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -33,6 +33,7 @@ profile when you ask for one. Pages come back as short snapshots whose controls 
       or one held to other hosts, is refused before anything is sent. With no secret for the
       site, or when the page shows its sign-in again (the cookie has gone stale), ask the person
       to save or replace it in Secrets; never ask for a cookie, password or code in the chat.
+      Give a cookie secret its site's host in Secrets (Hosts), so it can go nowhere else.
   herdr-ws-browser snapshot [--interactive] [--max-chars N]
       The page as lines: headings, text, landmarks, and controls as refs:
         @e3 [textbox email] "Email" value="" (required)
@@ -224,8 +225,17 @@ function sessionId(o) {
   return checkName(o.session || defaultSession(process.env), "session");
 }
 
-function guard(m, o) {
-  if (!m || !m.workspace || m.profile === "ephemeral") return;
+function guard(m, o, { closing = false } = {}) {
+  if (!m) return;
+  // A session with no profile that holds a workspace's secrets (-H or a link) is that workspace's
+  // (closing it is anyone's: it ends what it holds).
+  if (m.profile === "ephemeral" && m.secretsFrom) {
+    if (closing) return;
+    const me = caller({ workspace: o.workspace });
+    if (me.ws !== m.secretsFrom) throw fail("refused", `session ${m.id} holds secrets of workspace ${m.secretsFrom} and you're ${me.ws ? `in ${me.ws}` : "outside every workspace"}: pass --workspace ${m.secretsFrom} to use it, or -s another name`);
+    return;
+  }
+  if (!m.workspace || m.profile === "ephemeral") return;
   const me = caller({ workspace: o.workspace });
   if (me.ws && me.ws !== m.workspace) throw fail("refused", `session ${m.id} keeps workspace ${m.workspace}'s profile and you're in ${me.ws}: pass --workspace ${m.workspace} to use it, or -s another name`);
 }
@@ -492,11 +502,13 @@ async function open(o) {
   try {
     r = await request(id, "open", { url, headers: o.header.length ? headers : undefined, who, timeoutMs: wait }, wait + 10000);
   } catch (err) {
-    if (found.length && !(err instanceof BrowserError && (err.kind === "refused" || err.kind === "not_found" || err.kind === "usage"))) noteFailed(found, url, who);
+    const refused = err instanceof BrowserError && (err.kind === "refused" || err.kind === "not_found" || err.kind === "usage");
+    if (found.length && !refused) noteFailed(found, url, who);
+    // A session this open started, refused by the daemon's own check before any page: closed again.
+    if (started && refused) await request(id, "close", {}, 10000).catch(() => {});
     throw err;
   }
   await noteSent(found, url, who);
-  await noteLinked(r.linked, url, who);
   if (o.json) return out({ ok: true, session: id, profile: m.profile, workspace: m.workspace, started, ...r });
   let s = `${pageLine(r)}\nsession ${id} · ${m.profile === "ephemeral" ? "ephemeral (nothing kept)" : `profile ${m.profile} of ${m.workspace}`}${started ? " · new" : ""}`;
   if (r.errors) s += `\n${r.errors} error${r.errors === 1 ? "" : "s"} on the page: herdr-ws-browser console`;
@@ -690,7 +702,7 @@ async function main(argv) {
           const id = checkName(o._[0] || o.session || defaultSession(process.env), "session");
           const m = readJson(sessionFile(id, "json"));
           if (!m) throw fail("not_found", `there's no browser session ${id}`);
-          guard(m, o);
+          guard(m, o, { closing: true });
           ids = [id];
         }
         const closed = [];
