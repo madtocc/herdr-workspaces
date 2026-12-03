@@ -34,7 +34,7 @@ export function slicesLine(kids, columns, finish = null) {
 }
 
 // What to move: [{ parent (its card), to }] for parents whose slices are all in the last column,
-// that aren't in the finish or last column yet and weren't moved for these slices before.
+// that are in a column before the finish one and weren't moved for these slices before.
 // state: { [parent file]: the slice ids it was moved for, joined } (kept by the caller).
 // Returns { moves, state } with the state brought up to date (a parent whose slices aren't all
 // done any more is forgotten, so finishing again moves it again).
@@ -53,8 +53,11 @@ export function parentMoves(cards, { columns, finish }, state = {}) {
     const sig = kids.map((k) => String(k.id)).sort().join(",");
     next[parent.file] = sig;
     if (state[parent.file] === sig) continue;
+    // Never backwards (a parent in Review or a column after it stays), and never into the last
+    // column: closing it is yours (a board with no Review gets no move).
     const st = String(parent.status ?? "").toLowerCase();
-    if (st === to || st === last) continue;
+    if (to === last || !cols.includes(to)) continue;
+    if (cols.includes(st) && cols.indexOf(st) >= cols.indexOf(to)) continue;
     moves.push({ parent, to, kids: kids.length });
   }
   return { moves, state: next };

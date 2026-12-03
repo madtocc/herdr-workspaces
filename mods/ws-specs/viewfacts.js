@@ -990,7 +990,8 @@ export function trailLine(c, specId = "", now = Date.now()) {
 // Unfolded, one row per answer, newest first: [{ tag, tone, meta, hand, said }].
 export function trailRows(c, now = Date.now()) {
   if (!trailLine(c)) return [];
-  return c.answers.map((r) => ({ tag: VERDICT_TAG[r.verdict] ?? String(r.verdict ?? ""), tone: verdictTone(r.verdict), meta: answerFacts(r, now),
+  // Oldest first, in the order the trail reads ("Partly → Met"); spec show gives them newest first.
+  return [...c.answers].reverse().map((r) => ({ tag: VERDICT_TAG[r.verdict] ?? String(r.verdict ?? ""), tone: verdictTone(r.verdict), meta: answerFacts(r, now),
     hand: r.verdict === "met" && typeof r.except === "string" && r.except.trim() ? r.except.trim() : null, said: r.said ?? null }));
 }
 // The criteria section's right words: "4 · 1 met in review", "3".

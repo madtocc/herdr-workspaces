@@ -567,7 +567,15 @@ function cards(w) {
 }
 // A card's pr: (a URL or a number) as its number.
 const prNumber = (v) => { const m = /(?:\/pull\/|^#?)(\d+)\s*$/.exec(String(v ?? "").trim()); return m ? m[1] : null; };
-const cardOfTerminal = (w, t) => (t ? cards(w).find((c) => c.terminal === t) ?? null : null);
+// The card a terminal works for: its terminal: and, when both say, its tab: (an address can come
+// back for another terminal). A card still open wins over one in the last column.
+const cardOfTerminal = (w, t, tab = null) => (t ? pickCard(w, (c) => c.terminal === t && (!tab || !c.tab || c.tab === tab)) : null);
+// The first card that matches, one not in the board's last column first.
+function pickCard(w, pred, list = null) {
+  const hits = (list ?? cards(w)).filter(pred);
+  const last = F.boardFacts(w.cfg, w.id).columns.slice(-1)[0];
+  return hits.find((k) => String(k.status ?? "").toLowerCase() !== last) ?? hits[0] ?? null;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Writing: .herdr.json, commits on a decision's own branch
@@ -897,7 +905,8 @@ function cmdCheck(w, pos, flags) {
   if (!card && flags.diff) {
     const top = gitOk(cwd, ["rev-parse", "--show-toplevel"], 3000);
     const br = top ? gitOk(top, ["rev-parse", "--abbrev-ref", "HEAD"], 3000) : null;
-    const k = top ? cards(w).find((x) => (br && br !== "HEAD" && x.branch === br) || (x.worktree && real(expand(x.worktree)) === real(top))) : null;
+    const k = !top ? null : (br && br !== "HEAD" ? pickCard(w, (x) => x.branch === br) : null)
+      ?? pickCard(w, (x) => x.worktree && real(expand(x.worktree)) === real(top));
     if (k) card = cardFacts(w, all, null, k);
   }
   printCheck(w, hits, card, false, against);
@@ -972,7 +981,7 @@ function cmdNew(w, c, pos, flags) {
   if (!title) fail('new needs a title: herdr-ws-spec new "Keep rate limiting in Postgres"');
   const wsLevel = Boolean(flags["workspace-level"]) || (w.block.keep === "out" && !flags["in-repo"]);
   const who = whoRuns(flags.me);
-  const card = cardOfTerminal(w, who.terminal);
+  const card = cardOfTerminal(w, who.terminal, who.tab);
   const at = now();
   let dir, home, repo = null, checkout = null, mainDir = null;
   if (wsLevel) { dir = w.block.dir; home = w.id; }
@@ -1720,7 +1729,7 @@ function cmdSpecNew(w, all, pos, flags) {
   if (flags.slug && (flags.slug === true || !F.SAFE_SLUG.test(String(flags.slug)))) fail("--slug is lowercase letters, digits and hyphens", 2);
   const wsLevel = Boolean(flags["workspace-level"]) || (w.block.keep === "out" && !flags["in-repo"]);
   const who = whoRuns(flags.me);
-  const card = cardOfTerminal(w, who.terminal);
+  const card = cardOfTerminal(w, who.terminal, who.tab);
   let base, home, repo = null, checkout = null, mainBase = null;
   if (wsLevel) { base = w.block.specsDir; home = w.id; }
   else {
@@ -1788,7 +1797,7 @@ function cmdSpecPropose(w, all, id, flags) {
   const next = F.withSpecFront(s.entry.text, fields);
   if (next == null) fail(`${s.sp.file} has no front matter`, 2);
   if (next !== s.entry.text) writeFile(s.sp.file, next);
-  const card = cardOfTerminal(w, who.terminal);
+  const card = cardOfTerminal(w, who.terminal, who.tab);
   setSpecState(w, s.sp.id, {
     status: "proposed", proposed_at: new Date().toISOString(),
     ...(who.by !== "you" ? { proposed_tab: who.tab ?? undefined, ...(card ? { card: card.id } : {}) } : {}),
@@ -1939,30 +1948,40 @@ function cmdSpecCards(w, all, id, flags) {
 
 // The change a review is of: its pull request's branch (else this checkout's, not the default
 // branch), and its card (the one whose pr: is the pull request, else the one on that branch).
+// The change a review is of: its pull request's branch and head commit (else this checkout's branch
+// and HEAD, not the default branch's), and its card (--card; else the one whose pr: is the pull
+// request, else the one on that branch, else, without --pr, the one whose worktree is this checkout).
 function reviewContext(w, flags) {
   if (flags.pr !== undefined && !/^\d+$/.test(String(flags.pr))) fail("--pr takes a pull request's number");
   const pr = flags.pr !== undefined ? Number(flags.pr) : null;
-  let branch = null;
+  let branch = null, commit = null, dirty = false;
   if (pr != null) {
-    const r = spawnSync("gh", ["pr", "view", String(pr), "--json", "headRefName"], { cwd: process.cwd(), encoding: "utf8", timeout: 20000 });
-    try { branch = r.status === 0 ? JSON.parse(r.stdout).headRefName || null : null; } catch {}
-  }
-  if (!branch) {
-    const here = gitOk(process.cwd(), ["rev-parse", "--abbrev-ref", "HEAD"], 3000);
-    const dflt = here ? defaultBranch(process.cwd()) : null;
-    if (here && here !== "HEAD" && here !== dflt?.base) branch = here;
-  }
-  const cs = cards(w);
-  if (flags.card !== undefined) {
-    const want = String(flags.card === true ? "" : flags.card).toLowerCase();
-    const k = cs.find((x) => x.id.toLowerCase() === want);
-    if (!k) fail(`no card ${flags.card} on ${w.name}'s board`, 2);
-    return { pr, branch, card: k };
+    const r = spawnSync("gh", ["pr", "view", String(pr), "--json", "headRefName,headRefOid"], { cwd: process.cwd(), encoding: "utf8", timeout: 20000 });
+    try { const j = r.status === 0 ? JSON.parse(r.stdout) : {}; branch = j.headRefName || null; commit = /^[0-9a-f]{7,64}$/.test(j.headRefOid ?? "") ? j.headRefOid : null; } catch {}
   }
   const top = gitOk(process.cwd(), ["rev-parse", "--show-toplevel"], 3000);
-  const card = (pr != null ? cs.find((k) => prNumber(k.pr) === String(pr)) : null) ?? (branch ? cs.find((k) => k.branch === branch) : null)
-    ?? (top ? cs.find((k) => k.worktree && real(expand(k.worktree)) === real(top)) : null) ?? null;
-  return { pr, branch, card };
+  const here = top ? gitOk(process.cwd(), ["rev-parse", "--abbrev-ref", "HEAD"], 3000) : null;
+  const dflt = here ? defaultBranch(process.cwd()) : null;
+  const ownBranch = here && here !== "HEAD" && here !== dflt?.base ? here : null;
+  if (!branch && pr == null) branch = ownBranch;
+  const cs = cards(w);
+  let card = null;
+  if (flags.card !== undefined) {
+    const want = String(flags.card === true ? "" : flags.card).toLowerCase();
+    card = cs.find((x) => x.id.toLowerCase() === want) ?? null;
+    if (!card) fail(`no card ${flags.card} on ${w.name}'s board`, 2);
+  } else {
+    card = (pr != null ? pickCard(w, (k) => prNumber(k.pr) === String(pr), cs) : null)
+      ?? (branch ? pickCard(w, (k) => k.branch === branch, cs) : null)
+      ?? (pr == null && top ? pickCard(w, (k) => k.worktree && real(expand(k.worktree)) === real(top), cs) : null);
+  }
+  // This checkout's HEAD only when this checkout is the change: on its branch, or the card's worktree.
+  if (pr == null && top && (ownBranch || (card?.worktree && real(expand(card.worktree)) === real(top)))) {
+    commit = gitOk(top, ["rev-parse", "HEAD"], 3000);
+    const st = commit ? git(top, ["status", "--porcelain", "--untracked-files=no"], 5000) : null;
+    dirty = Boolean(st && st.code === 0 && st.out);
+  }
+  return { pr, branch, card, commit, dirty };
 }
 
 function cmdSpecReview(w, all, pos, flags) {
@@ -1976,14 +1995,11 @@ function cmdSpecReview(w, all, pos, flags) {
   const s = resolveSpec(all, id, flags.at);
   if (!s.sp.error && !s.parsed.criteria.some((c) => c.n === Number(n))) fail(`${s.sp.id} has no criterion ${n}`, 2);
   const who = whoRuns(false);
-  const { pr, branch, card } = reviewContext(w, flags);
-  // The commit reviewed: this checkout's HEAD (uncommitted changes aren't in it; dirty says so).
-  const commit = gitOk(process.cwd(), ["rev-parse", "HEAD"], 3000);
-  const st = commit ? git(process.cwd(), ["status", "--porcelain", "--untracked-files=no"], 5000) : null;
+  const { pr, branch, card, commit, dirty } = reviewContext(w, flags);
   const line = {
     spec: s.sp.id, criterion: Number(n), verdict, said: String(flags.said), pr, branch, card: card?.id ?? null,
     by: who.name ?? who.preset ?? who.program, ...(who.preset ? { preset: who.preset } : {}), program: who.program, terminal: who.terminal,
-    ...(commit ? { commit, ...(st && st.code === 0 && st.out ? { dirty: true } : {}) } : {}),
+    ...(commit ? { commit, ...(dirty ? { dirty: true } : {}) } : {}),
     ...(flags.seen !== undefined ? { seen: String(flags.seen) } : {}),
     ...(flags.except !== undefined ? { except: String(flags.except).trim() } : {}),
     at: now(),
