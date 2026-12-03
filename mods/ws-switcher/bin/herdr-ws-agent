@@ -82,8 +82,8 @@
 # left out). A preset's agent has a job of its own, so it's only told where the
 # file is. No BRIEF.md, or an empty one, adds nothing.
 #
-# Inside a workspace where Specs is on (a "decisions" block in its workspace.jsonc, and Settings >
-# Features' specs not off), Claude, Codex, Antigravity and Pi also get its architectural decisions:
+# Inside a workspace where Specs is on (a "decisions" block in its workspace.jsonc, and the "specs"
+# experiment on in Settings > Experimental), Claude, Codex, Antigravity and Pi also get its architectural decisions:
 # each one in force, deferred or proposed, by id and title, as the checkout they start in has them
 # (at most 40), and the line telling them to run herdr-ws-spec check before planning (naming the
 # decision skill when the package's is installed). With the package's spec skill installed, also the

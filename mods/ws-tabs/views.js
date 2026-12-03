@@ -31,8 +31,8 @@ export const besideCommand = (key) => `ws-tabs.beside/${key}`;
 export const isView = (key) => typeof key === "string" && Object.hasOwn(VIEWS, key);
 // A command's text back to { key, beside }, or null for anything else.
 // Why an ask from the tab bar (a key, the command palette, a Views row) can't be done now: a toast's
-// { title, body, action }, or null. on(key): an add-on is on in Settings > Features (Changes and Files
-// have no switch). alive: shared "workspaces.switcher.alive", which the switcher's sidebar copy sets
+// { title, body, action }, or null. on(key): an add-on is on in Settings > Features, Specs in Settings >
+// Experimental (Changes and Files have no switch). alive: shared "workspaces.switcher.alive", which the switcher's sidebar copy sets
 // every 5 s; missing or older than ALIVE_MS, the switcher isn't running (a sidebar hidden since Herdr
 // started) and an ask that needs it would wait unseen. needsSwitcher: false for what the bar does itself.
 export const ALIVE_MS = 15000;
@@ -42,6 +42,7 @@ export const AWAY = { title: "Show the sidebar to do this", body: "Its switcher 
 export function askBlocker(key, { on = () => true, alive = null, now = Date.now(), needsSwitcher = true } = {}) {
   if (Object.hasOwn(SWITCHED, key) && !on(SWITCHED[key])) {
     const name = key === "notifications" ? "Notifications" : VIEWS[key].name;
+    if (key === "specs") return { title: "Specs is off", body: "It's experimental: turn it on in Settings > Experimental. Click to open it.", action: { name: "ws-tabs.settings/experimental" } };
     return { title: `${name} ${key === "notifications" ? "are" : "is"} off`, body: "Turn it on in Settings > Features. Click to open it.", action: { name: "ws-tabs.settings/features" } };
   }
   return needsSwitcher && switcherAway(alive, now) ? AWAY : null;

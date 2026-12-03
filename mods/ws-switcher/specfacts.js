@@ -60,12 +60,23 @@ export function parseJsonc(text) {
   return JSON.parse(out);
 }
 
-// The master switch: Settings > Features' "specs" in ~/.herdr/settings.jsonc. On unless false;
-// a file that can't be read leaves it on, as every feature.
+// The master switch: the "specs" experiment in ~/.herdr/settings.jsonc (Settings > Experimental).
+// Off unless it's true; no file, or one that can't be read, leaves it off, as every experiment.
+// ("features": { "specs" } is no longer read: Specs moved to Experimental before it was released.)
 export function masterOn(settingsText) {
-  if (settingsText == null || !String(settingsText).trim()) return true;
-  try { return parseJsonc(settingsText)?.features?.specs !== false; } catch { return true; }
+  if (settingsText == null || !String(settingsText).trim()) return false;
+  try { return parseJsonc(settingsText)?.experimental?.specs === true; } catch { return false; }
 }
+
+// The settings file is there but isn't JSONC: Specs counts as off, and says why.
+export function masterBroken(settingsText) {
+  if (settingsText == null || !String(settingsText).trim()) return false;
+  try { parseJsonc(settingsText); return false; } catch { return true; }
+}
+export const MASTER_BROKEN = "Specs counts as off: ~/.herdr/settings.jsonc isn't valid JSONC. Fix the file (Settings > Experimental shows it), with \"experimental\": { \"specs\": true } in it.";
+
+// What the CLI and the view say while the master switch is off.
+export const MASTER_OFF = "Specs is off: it's experimental. Turn it on in Settings > Experimental, or set \"experimental\": { \"specs\": true } in ~/.herdr/settings.jsonc.";
 
 // ---------------------------------------------------------------------------------------------
 // The workspace's "decisions" block

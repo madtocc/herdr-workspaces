@@ -107,7 +107,7 @@
 //                        and, when saved, reads its rules again
 //   workspaces.github    task file -> its GitHub board item's status (ghboard.js), drawn by ws-board
 //
-// Specs (ws-specs, herdr-ws-spec; only in a workspace with a `decisions` block, and Settings > Features' Specs on):
+// Specs (ws-specs, herdr-ws-spec; only in a workspace with a `decisions` block, and the "specs" experiment on in Settings > Experimental):
 //   workspaces.specs.alert    { [workspace]: { against, ids, items: [{ id, pr, branch, said, by, at }] }, at }: each
 //                        workspace's review answers that Go against a decision and are still the latest for their
 //                        decision and pull request (notiflog.js from decisions/reviews.jsonl; tellfacts.js alertOf);
@@ -244,7 +244,8 @@ const pressAt = (e) => {
 // A pointer position as a key ("x,y"), or undefined when there is none.
 const pointKey = (p) => (p && Number.isFinite(p.x) && Number.isFinite(p.y) ? `${p.x},${p.y}` : undefined);
 // Settings > Features, for what's drawn and opened (the runners go by this.features).
-const featureOn = (key) => shared("workspaces.settings")?.features?.[key] !== false;
+// Specs answers to its experiment (Settings > Experimental, off unless true); nothing known yet is on.
+const featureOn = (key) => { const s = shared("workspaces.settings"); return key === "specs" ? !s || s.experimental?.specs === true : s?.features?.[key] !== false; };
 // The views opened as panes (beside.js).
 const LEDGER = "workspaces.beside.panes";
 

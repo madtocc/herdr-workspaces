@@ -223,8 +223,17 @@ tab bar of each of the workspace's spaces.
 
 **Specs** in the tab bar's Views keeps a workspace's architectural decisions
 (one database, a generated client: choices that rule out an alternative someone
-would reasonably pick later) where its agents are pointed at them. It's off
-until you turn it on for a workspace: Views lists it as "Off for Acme", and
+would reasonably pick later) where its agents are pointed at them.
+
+**Specs is experimental and off to start with.** Turn it on in Settings >
+Experimental (or set `"experimental": { "specs": true }` in
+`~/.herdr/settings.jsonc`). It has been tried on one feature in one workspace with
+one agent; keeping decisions in a repo through a pull request and reviewing a pull
+request against a spec haven't run against GitHub yet; only an agent's own rules
+stop it accepting or checking in your name; and Maps isn't built. While it's off,
+nothing of Specs shows or runs, and agents are told nothing about it.
+
+Once it's on, it's still off until you turn it on for a workspace: Views lists it as "Off for Acme", and
 opening it offers **Turn on for Acme**, which adds a `decisions` block to the
 workspace's `workspace.jsonc` and, ticked by default, an automation that reviews
 each new pull request against the decisions.
@@ -442,7 +451,7 @@ The sidebar's Settings opens Herdr's own Settings window with ten sections of
 ours at the end, after Privacy:
 
 - **Features**: a switch for each of the package's add-ons (Board, Notes,
-  Worktrees, History, Specs, Automations, Secrets, the status bar's plan usage, the agent
+  Worktrees, History, Automations, Secrets, the status bar's plan usage, the agent
   rows' numbers, the tab bar's notifications bell and telling agents about the
   headless browser), all on to start with and one setting for every workspace. Off
   hides it everywhere and stops its background work (no automation runs, no
@@ -492,9 +501,10 @@ ours at the end, after Privacy:
   agents are told about it, the running sessions (Close; Close all, after asking) and every
   workspace's saved profile with its cookie count (Reset, after asking; not while
   a session uses it). Nothing here is in `~/.herdr/settings.jsonc`.
-- **Experimental**: features that lean on things other programs don't promise to
-  keep the same, each off until you turn it on and saying why it's experimental
-  (the first: wiping Antigravity conversations from the Agents list's menu).
+- **Experimental**: features that are new, or lean on things other programs don't
+  promise to keep the same, each off until you turn it on and saying why it's
+  experimental: wiping Antigravity conversations from the Agents list's menu, and
+  Specs.
   They're kept in `~/.herdr/settings.jsonc`, each with what it does in a comment
   above it.
 
@@ -664,6 +674,9 @@ says how), or by hand:
      OpenCode and Grok read them, then give Claude a link to each with
      `herdr-ws-skills share decision spec` (or `ln -s` each into `~/.claude/skills/`). Settings > Skills
      then lists it for every agent. They only apply in a workspace where Specs is on.
+   - Specs is experimental: turn it on in Settings > Experimental (or add
+     `"experimental": { "specs": true }` to `~/.herdr/settings.jsonc`), then
+     per workspace from the Specs view.
 
 ### On Windows
 
@@ -995,7 +1008,7 @@ leaves a folder in a skills repo alone, and takes the skill's entry out of the
 `~/.herdr/skills.lock` while it writes.
 
 Specs, only in a workspace whose `workspace.jsonc` has a `decisions` block (and
-while Settings > Features has Specs on): `herdr-ws-spec` reads the decision files
+while Specs is on in Settings > Experimental): `herdr-ws-spec` reads the decision files
 in each repo's decisions folder (`docs/adr` unless `decisions.folders` says) and in
 the workspace's own folder, and runs git (`rev-parse`, `worktree list`, `diff`,
 `status`, `log`, and `add`/`commit` only in a checkout on a `decision/…` or

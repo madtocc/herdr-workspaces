@@ -59,7 +59,9 @@ export function trusted(text, parsed) {
   return parsed;
 }
 
-const isOff = (settings, screen) => settings?.features?.[screen] === false;
+// Specs answers to its experiment (Settings > Experimental): off unless it's true. settings here is
+// trusted() (the file as read) or shared state; nothing known yet isn't off.
+const isOff = (settings, screen) => screen === "specs" ? settings != null && settings.experimental?.specs !== true : settings?.features?.[screen] === false;
 
 // What to close and what the ledger becomes. sure: the settings as just read from the file
 // (trusted()), or null: then nothing closes. ready: this computer's layout is read and there

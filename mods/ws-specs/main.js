@@ -22,7 +22,7 @@
 // in its folder, as that agent) and the ones its card names (state 5). The same mod drawn with
 // props { dialog } is one of its dialogs (dialogs.js, the dialogs' own file).
 //
-// Off: Settings > Features' "specs" is the master (the view isn't offered at all); a workspace
+// Off: the "specs" experiment (Settings > Experimental) is the master (the view isn't offered at all); a workspace
 // without a "decisions" block shows the screen that turns it on (state 18, 28), which counts the
 // decision files already in the repos once when it opens (status --count), and reads nothing
 // more until it's shown again or the block appears.
@@ -58,7 +58,8 @@ import { trailLine, trailRows, handArgs, handSig, jsoncStep, sentWords } from ".
 const bin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 const workspacesDir = () => `${home()}/.herdr/workspaces`;
 const defOf = (id) => (shared("workspaces.defs") ?? []).find((d) => d.id === id) ?? null;
-const featureOn = (key) => shared("workspaces.settings")?.features?.[key] !== false;
+// Specs answers to its experiment (Settings > Experimental, off unless true); nothing known yet is on.
+const featureOn = (key) => { const s = shared("workspaces.settings"); return key === "specs" ? !s || s.experimental?.specs === true : s?.features?.[key] !== false; };
 const message = (e) => String(e?.message ?? e);
 const tilde = (p) => (p && String(p).startsWith(home() + "/") ? `~${String(p).slice(home().length)}` : p);
 const alpha = (c, a) => (typeof c === "string" && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(c) ? c.slice(0, 7) + a : c);
@@ -760,7 +761,7 @@ export default class Specs extends View {
     const def = defOf(this.workspace);
     if (!def) return shell.items_center().justify_center().text_color(t.dim)
       .child(this.workspace ? "This workspace is gone." : "Specs belong to a workspace: choose one in the switcher to see its decisions.");
-    if (!featureOn("specs")) return shell.items_center().justify_center().text_color(t.dim).child("Specs is off in Settings > Features.");
+    if (!featureOn("specs")) return shell.items_center().justify_center().text_color(t.dim).child("Specs is off: it's experimental. Turn it on in Settings > Experimental.");
     const st = this.status;
     // herdr-ws-spec can't be read (no Node, a timeout): say so, with Try again; never the off screen.
     // Whatever the last status said: an off screen mustn't stay up as if it had just been read.
@@ -1544,7 +1545,7 @@ export default class Specs extends View {
   offScreen(t, def) {
     const st = this.status;
     this.dw = this.width > 0 ? Math.min(600, this.width - 48) : 0;
-    if (st?.why === "master") return v_flex().flex_1().items_center().justify_center().text_color(t.dim).child("Specs is off in Settings > Features.");
+    if (st?.why === "master") return v_flex().flex_1().items_center().justify_center().text_color(t.dim).child("Specs is off: it's experimental. Turn it on in Settings > Experimental.");
     const already = alreadyLine(this.offCount);
     const keep = this.keep ?? "in";
     const chip = (id, label, on, fn) => h_flex().id(id).h(26).px(11).flex_none().items_center().rounded(13).text_size(12).cursor_pointer()
@@ -1578,7 +1579,7 @@ export default class Specs extends View {
                 ? "Herdr asks you to allow its check once it's added. Until you do, it doesn't run."
                 : "Automations are off in Settings > Features, so it won't run until they're on; Herdr then asks you to allow its check."))))
         .child(h_flex().child(this.button(t, "specs-turn-on", this.busy === "on" ? "Turning on…" : `Turn on for ${def.name}`, this.guarded((cx) => this.turnOn(cx)), { solid: true, off: Boolean(this.busy) })))
-        .child(this.quiet(t, `It adds a decisions block to ${def.name}'s workspace.jsonc. Settings > Features turns Specs off in every workspace.`)));
+        .child(this.quiet(t, `It adds a decisions block to ${def.name}'s workspace.jsonc. Settings > Experimental turns Specs off in every workspace.`)));
   }
 
   // --- the pane beside a terminal (state 5) ---
@@ -1645,7 +1646,7 @@ export default class Specs extends View {
     const head = (title, n) => h_flex().h(24).flex_none().items_center().text_size(11.5).text_color(t.dim).child(div().flex_1().child(title)).child(div().child(String(n)));
     const body = [];
     if (!this.check) body.push(this.quiet(t, "Reading…"));
-    else if (this.check.on === false) body.push(this.quiet(t, "Specs is off for this workspace."));
+    else if (this.check.on === false) body.push(this.quiet(t, this.check.why === "master" ? "Specs is off: it's experimental. Turn it on in Settings > Experimental." : "Specs is off for this workspace."));
     else {
       body.push(head(`Cover what ${ag?.name ?? "the agent"} is changing`, rows.changing.length));
       if (rows.changing.length) body.push(...rows.changing.map(item));

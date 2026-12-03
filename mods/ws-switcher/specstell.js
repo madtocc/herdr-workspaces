@@ -20,7 +20,7 @@
 // decided: an answer isn't written off as gone because no agent could be seen.
 // told.jsonl is read every couple of seconds, and at once when the Specs view says it changed
 // something (shared workspaces.specs.changed). Only for a workspace with a `decisions` block
-// (workspaces.defs' `specs`), and only while Settings > Features' Specs is on (the caller asks):
+// (workspaces.defs' `specs`), and only while the "specs" experiment (Settings > Experimental) is on (the caller asks):
 // otherwise nothing is told and the pending lines stay. Ticked like prs.js: by the background
 // runner when it's on (runner/main.js; only what runner/herdr.js provides), else by the
 // switcher's sidebar copy. tellfacts.js has the rules.

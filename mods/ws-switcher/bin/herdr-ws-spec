@@ -196,9 +196,10 @@ function listFiles(p) {
   catch { return null; }
 }
 
-// Specs is on here? { on, why }: why "master" (Settings > Features) or "workspace" (no block).
+// Specs is on here? { on, why }: why "master" (the "specs" experiment is off) or "workspace" (no block).
 function specsOn(w) {
-  if (!F.masterOn(read(`${HOME}/.herdr/settings.jsonc`))) return { on: false, why: "master" };
+  const text = read(`${HOME}/.herdr/settings.jsonc`);
+  if (!F.masterOn(text)) return { on: false, why: "master", ...(F.masterBroken(text) ? { broken: true } : {}) };
   if (!w || !w.block?.on) return { on: false, why: "workspace" };
   return { on: true };
 }
@@ -722,7 +723,7 @@ function cmdStatus(w, flags) {
   const master = F.masterOn(read(`${HOME}/.herdr/settings.jsonc`));
   const b = w.block.on ? w.block : F.readBlock({ decisions: {} }, { id: w.id, wsDir: w.dir, root: w.root, home: HOME });
   const json = {
-    on: s.on, ...(s.on ? {} : { why: s.why }), master, workspace: w.id, name: w.name, root: w.root,
+    on: s.on, ...(s.on ? {} : { why: s.why }), ...(s.broken ? { broken: true } : {}), master, workspace: w.id, name: w.name, root: w.root,
     accept: b.accept, keep: b.keep, dir: b.dir, dirExists: isDir(b.dir), dirSet: Boolean(b.dirRaw),
     ...(w.parseError ? { configError: `workspace.jsonc doesn't parse: ${w.parseError}` } : w.block.configError ? { configError: w.block.configError } : {}),
     repos: [], counts: { inForce: 0, waiting: 0, deferred: 0, replaced: 0, unreadable: 0 },
@@ -755,7 +756,7 @@ function cmdStatus(w, flags) {
       repo: r.name, folder: r.folder, files: (listFiles(`${r.path}/${r.folder}`) ?? []).filter(F.isDecisionFile).length,
     }));
   }
-  const L = [`Specs is ${s.on ? "on" : "off"} for ${w.name}${s.on ? "" : s.why === "master" ? " (turned off in Settings > Features)" : " (no \"decisions\" block in its workspace.jsonc)"}.`];
+  const L = [`Specs is ${s.on ? "on" : "off"} for ${w.name}${s.on ? "" : s.why === "master" ? (s.broken ? " (~/.herdr/settings.jsonc isn't valid JSONC, so it counts as off until it's fixed)" : " (it's experimental: turn it on in Settings > Experimental, or set \"experimental\": { \"specs\": true } in ~/.herdr/settings.jsonc)") : " (no \"decisions\" block in its workspace.jsonc)"}.`];
   if (json.configError) L.push(`Its "decisions" block has a mistake: ${json.configError}`);
   if (s.on) {
     L.push(`Accepted by: ${b.accept}. New decisions are kept ${b.keep === "out" ? `out of the repos, in ${b.dir}` : "in the repos, on a branch of their own"}.`);
@@ -782,16 +783,19 @@ function cmdOn(w, flags) {
     wroteBlock = true;
   }
   let wroteAutomation = false;
+  const settingsText = read(`${HOME}/.herdr/settings.jsonc`);
+  const master = F.masterOn(settingsText);
   const reviewer = reviewedBy(w);
   const auto = `${w.dir}/automations/decisions-review.md`;
   if (flags.review && !flags["no-review"] && !reviewer && read(auto) === null && !fs.existsSync(auto)) {
     writeFile(auto, F.REVIEW_AUTOMATION);
     wroteAutomation = true;
   }
-  const json = { ok: true, wroteBlock, wroteAutomation, ...(reviewer ? { reviewedBy: reviewer } : {}) };
-  const L = [wroteBlock ? `Specs is on for ${w.name}${keep === "out" ? ", keeping new decisions out of the repos" : ""}.` : `Specs was already on for ${w.name}; workspace.jsonc wasn't changed.`];
+  const json = { ok: true, wroteBlock, wroteAutomation, master, ...(reviewer ? { reviewedBy: reviewer } : {}) };
+  const L = [wroteBlock ? `${master ? "Specs is on" : "Added the decisions block"} for ${w.name}${keep === "out" ? ", keeping new decisions out of the repos" : ""}.` : `${master ? "Specs was already on" : "The decisions block was already there"} for ${w.name}; workspace.jsonc wasn't changed.`];
   if (wroteAutomation) L.push(`Added the automation decisions-review (${auto}). Allow its check in Automations before it runs.`);
   else if (flags.review && reviewer) L.push(`Pull requests are already reviewed against decisions by the automation ${reviewer}; no second review was added.`);
+  if (!master) L.push(F.masterBroken(settingsText) ? `Specs itself counts as off, so nothing of it runs yet: ~/.herdr/settings.jsonc isn't valid JSONC.` : `Specs itself is experimental and off, so nothing of it runs yet: turn it on in Settings > Experimental, or set "experimental": { "specs": true } in ~/.herdr/settings.jsonc.`);
   out(json, L.join("\n"));
 }
 
@@ -2286,7 +2290,7 @@ function main() {
   const s = specsOn(w);
   if (!s.on) {
     if (silent) process.exit(0);
-    out({ on: false, why: s.why }, s.why === "master" ? "Specs is off (Settings > Features)." : `Specs is off for ${w.name}: its workspace.jsonc has no "decisions" block.`);
+    out({ on: false, why: s.why, ...(s.broken ? { broken: true } : {}) }, s.why === "master" ? (s.broken ? F.MASTER_BROKEN : F.MASTER_OFF) : `Specs is off for ${w.name}: its workspace.jsonc has no "decisions" block.`);
     return;
   }
   if (cmd === "agent-block") return cmdAgentBlock(w);

@@ -21,7 +21,7 @@
 // its decision and pull request is an Update in the blocked colour (its click shows Specs on that decision:
 // workspaces.specs.open, then ws-switcher.show/specs/<workspace>) and part of shared workspaces.specs.alert
 // (the Specs pill's and the Decisions tab's red dot); a later Follows for the same decision and pull request
-// takes both away. Specs off in Settings > Features or for the workspace: no dot, and its entries are hidden
+// takes both away. Specs off in Settings > Experimental or for the workspace: no dot, and its entries are hidden
 // (kept as they were, read or dismissed, for when it's on again). A reviews.jsonl that can't be read keeps
 // what it last said. Notifications off: the dot only.
 // A spec criterion's answer there (Build 2) whose latest for its spec, criterion and pull request is differs
@@ -58,7 +58,7 @@ export const PUSH_TTL = 10 * 60e3;
 
 const on = () => shared("workspaces.settings")?.features?.notifications !== false;
 const vaultOn = () => shared("workspaces.settings")?.features?.vault !== false;
-const specsOn = () => shared("workspaces.settings")?.features?.specs !== false;
+const specsOn = () => { const s = shared("workspaces.settings"); return !s || s.experimental?.specs === true; }; // Settings > Experimental
 // Settings > Vault's notify: off, protected (the default) or always.
 const usageLevel = () => shared("workspaces.settings")?.vault?.notify ?? "protected";
 export const USAGE_EVERY = 3000; // how often usage.jsonl is looked at
@@ -273,7 +273,7 @@ export class NotifLog {
       defs: shared("workspaces.defs") ?? [], assigned: shared("workspaces.assigned") ?? {},
       runs: shared("workspaces.automation.runs") ?? [], automations: shared("workspaces.automations") ?? {},
       prs: shared("workspaces.prs") ?? null, store: { ...this.store, live: this.live }, restores: shared(RESTORES_KEY) ?? null,
-      features: shared("workspaces.settings")?.features ?? {}, now,
+      features: { ...(shared("workspaces.settings")?.features ?? {}), specs: specsOn() }, now,
     });
   }
 

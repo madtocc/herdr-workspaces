@@ -27,21 +27,32 @@ export const EXPERIMENTS = [
     why: "It edits Antigravity's own index files (conversation_summaries.db, jetbox_summaries_proto.pb, cache/*.json, history.jsonl), whose format isn't documented: an Antigravity update could change them. It refuses what it can't read, keeps a copy in ~/.herdr/trash first, and waits while another Antigravity runs.",
     recipe: "Right-click an agent for its menu",
   },
+  {
+    key: "specs",
+    title: "Specs",
+    what: "A workspace's decisions, specs and documents in a Specs view: agents are shown the decisions that cover their work and their card's spec slice, reviews check changes against both, and you accept and check by hand from the view. Turned on per workspace from the view. While it's off, agents are told nothing about it and nothing is scanned or reviewed; decision and spec files and each workspace's decisions block stay as they are.",
+    why: "It has been tried on one feature in one workspace with one agent. Keeping decisions in a repo through a pull request, and reviewing a pull request against a spec, haven't run against GitHub yet. Only an agent's own rules stop it accepting or checking in your name. Maps isn't built.",
+    recipe: "Two switches",
+  },
 ];
+
+// Whether Specs is on: the "specs" experiment (it was an add-on in Settings > Features before it was
+// released; that key is no longer read). Nothing known yet counts as on, as featureOn: whoever acts
+// on it reads the file first (the runners) or follows shared state once it's there.
+export const specsOn = (settings) => settings == null || settings?.experimental?.specs === true;
 
 // The package's add-ons Settings > Features can turn off: each one's key in "features". All on
 // unless the file says false (a missing key, a missing file and a file that isn't JSONC are on).
 // Off hides the add-on everywhere and stops its background work; nothing is deleted.
 // board: the Board tab and button, pull request follow-through, GitHub board item status.
-// notes, worktrees, history: their screens and every way in. specs: the Specs view and every way in,
-// herdr-ws-spec answers that it's off, new agents get no decisions block, and nothing is scanned,
-// told or rung on the bell (each workspace's "decisions" block stays). automations: none of them run.
+// notes, worktrees, history: their screens and every way in. automations: none of them run.
+// (Specs is an experiment now: EXPERIMENTS' "specs" and specsOn().)
 // usage: the status bar's plan usage and its timed asks. numbers: model, context and
 // compactions on Agents rows and in History. notifications: the tab bar's bell, its list and its log.
 // vault: the sidebar's Vault row, automations that name secrets (secret_env) don't run, and new agents
 // aren't told which secrets there are; no secret is deleted and herdr-ws-secret still works from a terminal. browser: herdr-ws-agent stops telling
 // new agents about herdr-ws-browser; Lightpanda and saved profiles stay, and the command still works.
-export const FEATURE_KEYS = ["board", "notes", "worktrees", "history", "specs", "automations", "usage", "numbers", "notifications", "vault", "browser"];
+export const FEATURE_KEYS = ["board", "notes", "worktrees", "history", "automations", "usage", "numbers", "notifications", "vault", "browser"];
 
 // What Settings > Features shows for each add-on, in FEATURE_KEYS' order: its group, title, what
 // it adds, and the line shown only while it's off (Automations' off line and its count while
@@ -59,9 +70,6 @@ export const FEATURES = [
   { key: "history", group: "Screens", title: "History",
     what: "Every agent's past conversations and automation runs, with Resume.",
     off: "Off: History is gone from the Views menu. Agents keep their own history." },
-  { key: "specs", group: "Screens", title: "Specs",
-    what: "A workspace's architectural decisions in a Specs view: agents are shown the ones that cover their work, and reviews check changes against them. Turned on per workspace from the view.",
-    off: "Off in every workspace: Specs is gone from the Views menu, agents aren't given decisions and nothing is scanned or reviewed. Decision files and each workspace's decisions block stay as they are." },
   { key: "automations", group: "Screens", title: "Automations",
     what: "Agents that run on a schedule or when something happens, such as a card moving or a pull request opening.",
     off: null },
@@ -531,33 +539,56 @@ export const experimentOn = (settings, key) => settings?.experimental?.[key] ===
 
 // Whether an add-on is on, for parseSettings()' result or shared "workspaces.settings"
 // (nothing known yet counts as on).
-export const featureOn = (settings, key) => settings?.features?.[key] !== false;
+// "specs" is answered by specsOn(), so the views' lists that ask every key keep working.
+export const featureOn = (settings, key) => key === "specs" ? specsOn(settings) : settings?.features?.[key] !== false;
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// The file's text with one experiment turned on or off, its comments kept. A file
-// without the key gets it at the top of "experimental"; no file (or one that isn't
-// JSONC) gets the starter. Null when the text can't be changed safely.
+// The file's text with one experiment turned on or off, its comments kept. Only that key of the
+// top-level "experimental" block changes (a "specs" elsewhere, such as under "features" from an
+// earlier build, is left alone); a file without the key gets it at the top of "experimental", one
+// without the block gets the block at its top; no file (or an empty one) gets the starter. Null when
+// the text can't be changed safely: not JSONC, not an object, "experimental" or the key's value
+// isn't a plain value, or the edit wouldn't read back as asked with everything else as it was.
 export function withExperiment(text, key, on) {
   if (!EXPERIMENTS.some((e) => e.key === key)) return null;
+  on = on === true;
   if (text == null || !String(text).trim()) return starter({ [key]: on });
-  const s = String(text);
+  const next = editExperiment(String(text), key, on);
+  if (next == null) return null;
+  const was = parseSettings(text), now = parseSettings(next);
+  if (now.error || now.experimental[key] !== on) return null;
+  if (EXPERIMENTS.some((e) => e.key !== key && now.experimental[e.key] !== was.experimental[e.key])) return null;
+  if (FEATURE_KEYS.some((k) => now.features[k] !== was.features[k])) return null;
+  if (FILES_KEYS.some((k) => now.files[k] !== was.files[k])) return null;
+  if (AUTOMATIONS_KEYS.some((k) => now.automations[k] !== was.automations[k])) return null;
+  if (VAULT_KEYS.some((k) => now.vault[k] !== was.vault[k])) return null;
+  if (!sameUsage(now, was)) return null;
+  if (now.tabs !== was.tabs) return null;
+  return next;
+}
+
+// withExperiment()'s edit, before it's read back.
+function editExperiment(s, key, on) {
   if (parseSettings(s).error) return null;
-  // The setting itself, not a mention of it in a comment.
-  const has = new RegExp(`("${esc(key)}"\\s*:\\s*)(true|false)`).exec(blankComments(s));
-  if (has) return s.slice(0, has.index) + has[1] + on + s.slice(has.index + has[0].length);
-  const block = /"experimental"\s*:\s*\{/.exec(s);
+  const b = blankComments(s);
+  const root = b.search(/\S/);
+  if (root < 0 || b[root] !== "{") return null;
+  const block = topBlock(b, "experimental");
+  if (block === "other") return null;
   if (block) {
-    const at = block.index + block[0].length;
-    const rest = s.slice(at);
-    const empty = /^\s*\}/.test(rest);
-    return `${s.slice(0, at)}\n    "${key}": ${on}${empty ? "\n  " : ","}${rest}`;
+    const [open, close] = block;
+    const has = directKey(b, open, close, key);
+    if (has) {
+      if (has[2] === "{" || has[2] === "[") return null;
+      const at = open + 1 + has.index;
+      return s.slice(0, at) + has[1] + on + s.slice(at + has[0].length);
+    }
+    const empty = /^\s*\}/.test(b.slice(open + 1));
+    return `${s.slice(0, open + 1)}\n    "${key}": ${on}${empty ? "\n  " : ","}${s.slice(open + 1)}`;
   }
-  const open = s.indexOf("{");
-  if (open < 0) return null;
-  const rest = s.slice(open + 1);
-  const empty = /^\s*\}/.test(rest);
-  return `${s.slice(0, open + 1)}\n  "experimental": {\n    "${key}": ${on}\n  }${empty ? "\n" : ","}${rest}`;
+  const empty = /^\s*\}/.test(b.slice(root + 1));
+  return `${s.slice(0, root + 1)}\n  "experimental": {\n    "${key}": ${on}\n  }${empty ? "\n" : ","}${s.slice(root + 1)}`;
 }
 
 // --- features: writing a switch, and the automations count Features shows ---

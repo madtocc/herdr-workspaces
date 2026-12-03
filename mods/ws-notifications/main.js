@@ -121,7 +121,7 @@ export default class Notifications extends View {
       agents: agents(), terminals: terminals(), spaces: spaces(),
       defs: shared("workspaces.defs") ?? [], assigned: shared("workspaces.assigned") ?? {},
       runs: shared("workspaces.automation.runs") ?? [], automations: shared("workspaces.automations") ?? {},
-      prs: shared("workspaces.prs") ?? null, store, restores: shared(RESTORES_KEY) ?? null, features: settings()?.features ?? {}, now: Date.now(),
+      prs: shared("workspaces.prs") ?? null, store, restores: shared(RESTORES_KEY) ?? null, features: { ...(settings()?.features ?? {}), specs: !settings() || settings().experimental?.specs === true }, now: Date.now(),
     });
     return items.filter((x) => !this.dismissed.has(x.id)).map((x) => (this.read.has(x.id) && x.group === "updates" ? { ...x, unread: false } : x));
   }

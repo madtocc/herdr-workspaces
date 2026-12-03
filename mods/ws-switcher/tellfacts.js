@@ -262,7 +262,7 @@ const isReviewEvent = (e) => e?.kind === "specs" && (e.what == null || e.what ==
 // criterion's differs, that's new gets its entry (not one already there, dismissed or older than
 // EXPIRE_MS), and an entry whose answer is no longer the latest (a later Follows, or met) leaves.
 // byWs: { [ws]: [review] } for the workspaces whose reviews were read (againstOf's, then differsOf's
-// with `criterion`); the entries of any other workspace (Specs off there or in Settings > Features,
+// with `criterion`); the entries of any other workspace (Specs off there or in Settings > Experimental,
 // its file unread) are left as they are, read or not (notif.js hides them while it's off), so
 // switching Specs off and on brings nothing back unread. titles: { [ws]: { [spec id]: title } }, for a
 // differs entry's words. Returns the store, the same one when nothing changed.

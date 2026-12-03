@@ -91,7 +91,8 @@ import { tabsMode, agentsListShown, hiddenTabs, isAgyAgent, isGenericAgyTitle, w
 import { askBlocker, VIEWS, ALL, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, pillKeys, pillTip, buttonWidth, bellWidth, tight, narrowWindow } from "./views.js";
 
 // Whether an add-on is on in Settings > Features (nothing known yet counts as on).
-const featureOn = (key) => shared("workspaces.settings")?.features?.[key] !== false;
+// Specs answers to its experiment (Settings > Experimental, off unless true); nothing known yet is on.
+const featureOn = (key) => { const s = shared("workspaces.settings"); return key === "specs" ? !s || s.experimental?.specs === true : s?.features?.[key] !== false; };
 const MENU_WIDTH = 300;
 // The bell's list (ws-notifications): its width, and the keys it and the switcher share.
 const BELL_LIST_WIDTH = 392;

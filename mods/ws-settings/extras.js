@@ -973,7 +973,7 @@ function experimentalPage(t, x) {
   return v_flex().w_full()
     .child(div().pb(4).text_size(18).font_semibold().text_color(t.foreground).child("Experimental"))
     .child(div().pb(6).text_size(12.5).line_height("18px").text_color(t.dim)
-      .child("Features that lean on things other programs don't promise to keep the same. Each is off until you turn it on, and says why it's experimental."))
+      .child("Features that are new, or lean on things other programs don't promise to keep the same. Each is off until you turn it on, and says why it's experimental."))
     .when(Boolean(broken), (el) => el.child(badFile(t, x, `${tilde(file())} isn't valid JSONC (${broken}). These stay off until it's fixed.`, 8, 8)))
     .children(EXPERIMENTS.map((e) => {
       const on = experimentOn(x.settings, e.key);
