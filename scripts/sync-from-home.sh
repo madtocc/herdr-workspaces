@@ -29,14 +29,20 @@ cmp -s "$src/mods/ws-switcher/ghfacts.js" "$src/mods/ws-board/ghfacts.js" || {
   exit 1
 }
 
+# Slice cards and their parent: the PR watch moves the parent, the board folds the slices.
+cmp -s "$src/mods/ws-switcher/parentfacts.js" "$src/mods/ws-board/parentfacts.js" || {
+  echo "mods/ws-switcher/parentfacts.js and mods/ws-board/parentfacts.js differ: make them the same first" >&2
+  exit 1
+}
+
 # The + menu and Settings > Agents hide agents by the same rules.
 cmp -s "$src/mods/ws-new-menu/hidefacts.js" "$src/mods/ws-settings/hidefacts.js" || {
   echo "mods/ws-new-menu/hidefacts.js and mods/ws-settings/hidefacts.js differ: make them the same first" >&2
   exit 1
 }
 
-# The Presets screen, the Agents list's Hand off dialog and the pull request dialog's Generate picker offer each agent's models and efforts from the same table.
-for mod in ws-presets ws-agents ws-changes; do
+# The Presets screen, the Agents list's Hand off dialog, the pull request dialog's Generate picker and Specs' Agent picker offer each agent's models and efforts from the same table.
+for mod in ws-presets ws-agents ws-changes ws-specs; do
   cmp -s "$src/mods/ws-switcher/knobs.js" "$src/mods/$mod/knobs.js" || {
     echo "mods/ws-switcher/knobs.js and mods/$mod/knobs.js differ: make them the same first" >&2
     exit 1
@@ -47,6 +53,20 @@ done
 for mod in ws-agents ws-switcher ws-status ws-files ws-automations ws-vault; do
   cmp -s "$src/mods/ws-settings/settingsfacts.js" "$src/mods/$mod/settingsfacts.js" || {
     echo "mods/ws-settings/settingsfacts.js and mods/$mod/settingsfacts.js differ: make them the same first" >&2
+    exit 1
+  }
+done
+
+# Specs' Agent picker keeps its pick in settings.jsonc by the pull request picker's rules.
+cmp -s "$src/mods/ws-changes/prdrafter.js" "$src/mods/ws-specs/prdrafter.js" || {
+  echo "mods/ws-changes/prdrafter.js and mods/ws-specs/prdrafter.js differ: make them the same first" >&2
+  exit 1
+}
+
+# Specs starts its own copy of the decision and spec presets when none of that name is installed.
+for p in decision spec; do
+  cmp -s "$src/mods/ws-specs/$p.md" "$dst/examples/presets/$p.md" || {
+    echo "mods/ws-specs/$p.md and examples/presets/$p.md differ: make them the same first" >&2
     exit 1
   }
 done
@@ -158,7 +178,7 @@ cmp -s "$src/mods/ws-new-menu/hidefacts.js" "$src/mods/ws-pane/hidefacts.js" || 
 mkdir -p "$dst/layouts"
 cp "$src/layouts/workspaces.json" "$dst/layouts/workspaces.json"
 
-for mod in ws-switcher ws-spaces ws-agents ws-board ws-worktrees ws-history ws-notes ws-presets ws-chrome ws-automations ws-tabs ws-pane ws-new-menu ws-toast ws-status ws-settings ws-changes ws-files ws-open ws-notifications ws-vault; do
+for mod in ws-switcher ws-spaces ws-agents ws-board ws-worktrees ws-history ws-notes ws-presets ws-chrome ws-automations ws-tabs ws-pane ws-new-menu ws-toast ws-status ws-settings ws-changes ws-files ws-open ws-notifications ws-vault ws-specs; do
   rm -rf "$dst/mods/$mod"
   mkdir -p "$dst/mods/$mod"
   (cd "$src/mods/$mod" && find . -type f ! -name jsconfig.json ! -name gpui-kit.d.ts ! -name '.*' ! -name '*.error') |

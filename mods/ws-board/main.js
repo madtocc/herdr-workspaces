@@ -38,6 +38,16 @@
 // Take makes a card here from any item, with `github:` (its link) and `github_item:`
 // (the board item's id); the switcher then keeps that card current (ghboard.js) and
 // publishes its status as shared "workspaces.github". ghfacts.js has the rules.
+//
+// Specs (Build 2, shapefacts.js): a card's `shape: first|skip` and a slice card's `spec:` and
+// `slice:` add their lines to the first message where Specs is on for the workspace, and the task
+// dialog's Before building row writes `shape:` where the package's spec skill is installed too.
+//
+// Slice cards (slicefacts.js): a card with `parent: <id>` is a slice of that card. A parent on the
+// board shows "4 slices · 1 in review · 1 done" with a fold chevron (folded by default, the fold kept
+// for the session in this module's memory), unfolded a slim row per slice that opens that slice's
+// card, and has no Start / Worktree / Start with…. A slice card whose parent is on the board says
+// "Slice of ACM-7" under its title. parentfacts.js is a byte-for-byte copy of ws-switcher's.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
@@ -46,6 +56,9 @@ import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { setUp } from "./treescripts.js";
 import { programOf, startChoices, firstPick, overOf, whoStarts, firstMessage, columnWidth, WIDE_COLUMN, agentChips, folderChips } from "./startfacts.js";
+import { normShape, SHAPE_CHIPS, shapeNote, specGate, skillOk, readSpecShow, specLines, sliceRow } from "./shapefacts.js";
+// slicefacts.js imports parentfacts.js, a byte-for-byte copy of ws-switcher's (mods can't import across mods).
+import { sliceView, slicesFor, sliceOfLine, offersStart, sliceRows, rowLines, foldKey } from "./slicefacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 import {
@@ -72,6 +85,8 @@ const STATUS_WORD = { working: "working", blocked: "needs you", done: "finished"
 // A dialog's first Esc or Close × with something typed or changed: said on its own line, in
 // `working` as Secrets says it. A second Esc or × then closes, whichever came first.
 const ASK_AGAIN = { esc: "Press Esc again to close and drop what you typed.", x: "Click × again to close and drop what you typed.", go: "Click again to go there and drop what you typed." };
+// Which parent cards' slice rows are unfolded: the board's memory for the session, shared by its copies.
+const SLICES_OPEN = new Set();
 const START_WITH = "workspaces.board.start"; // Start with…'s dialog asks the board copy that opened it
 // The tab bar's bell asks the board (the switcher shows it first) to open a card: { ws, taskId, at, taken? }.
 // The screen of that workspace takes it once its cards are read (a tab or pane of it after 1.5s, if the
@@ -199,9 +214,27 @@ async function loadTasks(id) {
       pr: field(head, "pr"),
       github: field(head, "github"),
       github_item: field(head, "github_item"),
+      adrs: adrsOf(head),
+      spec: field(head, "spec"),
+      slice: field(head, "slice"),
+      parent: field(head, "parent"),
+      shape: normShape(field(head, "shape")),
       body: body.trim(),
     });
   }
+  // Specs' lines for brief(): whether Specs is on here, and each slice card's spec. Not waited for,
+  // as the titles below (start() asks again).
+  specsGate(id).then(async (g) => {
+    for (const t of tasks) t.specsOn = g.on;
+    if (!g.on) return;
+    const ids = [...new Set(tasks.map((t) => t.spec).filter(Boolean))];
+    const infos = Object.fromEntries(await Promise.all(ids.map(async (s) => [s, await specInfo(id, s)])));
+    for (const t of tasks) if (t.spec) t.specInfo = infos[t.spec];
+  }, () => {});
+  // The decisions cards name (adrs:), with their titles, for brief(). Not waited for: the cards draw
+  // at once and the titles land on them when herdr-ws-spec answers (start() asks again anyway).
+  const named = [...new Set(tasks.flatMap((t) => t.adrs))];
+  if (named.length) adrTitles(id, named).then((titles) => { for (const t of tasks) t.adrTitles = { ...titles, ...t.adrTitles }; }, () => {});
   // A card started with Worktree: whether that worktree is still there (Start runs in it then).
   for (const t of tasks) t.treeThere = Boolean(t.worktree) && await fs.exists(expand(t.worktree)).catch(() => false);
   const num = (t) => Number(/(\d+)$/.exec(t.id)?.[1] ?? Infinity);
@@ -395,11 +428,65 @@ async function makeWorktree(folder, task) {
   return { path, branch, repo, name };
 }
 
-// The agent's first message: the task, then how to report back.
+// A card's decisions: `adrs: [api/ADR-0005, acme/ADR-0001]` (or one id, or ids apart by commas).
+function adrsOf(head) {
+  const raw = field(head, "adrs");
+  if (!raw) return [];
+  return raw.replace(/^\[|\]$/g, "").split(/[\s,]+/).map((x) => x.replace(/^["']|["']$/g, "")).filter(Boolean);
+}
+
+// Each decision's title, through herdr-ws-spec (Specs: Decisions): { "api/ADR-0005": "Title" }.
+// Empty when Specs is off, the command isn't there or it fails; brief() then names the ids alone.
+async function adrTitles(workspace, ids) {
+  if (!ids?.length) return {};
+  const r = await exec(`${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`, ["titles", ...ids, "--workspace", workspace], { timeout: 10000 }).catch(() => null);
+  const out = {};
+  if (r?.code === 0) for (const l of String(r.stdout).split("\n")) { const [id, title] = l.split("\t"); if (id && title) out[id] = title; }
+  return out;
+}
+
+const specBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
+
+// Whether Specs is on for a workspace and the package's spec skill is installed (shapefacts.js
+// specGate), from herdr-ws-spec status; the skill's files are read when status doesn't name it.
+// Kept 20 seconds per workspace; `fresh` asks again.
+const gates = {};
+async function specsGate(workspace, fresh = false) {
+  const kept = gates[workspace];
+  const d = Date.now() - (kept?.at ?? 0);
+  if (!fresh && kept && d >= 0 && d < 20000) return kept.gate;
+  const r = await exec(specBin(), ["status", "--workspace", workspace, "--json"], { timeout: 10000 }).catch(() => null);
+  let st = null;
+  try { st = r?.code === 0 ? JSON.parse(String(r.stdout)) : null; } catch {}
+  let files = false;
+  if (st?.on && !(st.skills && typeof st.skills === "object")) {
+    for (const f of [`${home()}/.agents/skills/spec/SKILL.md`, `${home()}/.claude/skills/spec/SKILL.md`]) {
+      if (skillOk(await readTextFile(f).catch(() => null))) { files = true; break; }
+    }
+  }
+  const gate = specGate(st, files);
+  gates[workspace] = { gate, at: Date.now() };
+  return gate;
+}
+
+// A slice card's spec, read with herdr-ws-spec spec show (shapefacts.js readSpecShow).
+async function specInfo(workspace, id) {
+  const r = await exec(specBin(), ["spec", "show", id, "--workspace", workspace, "--json"], { timeout: 15000 }).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+  return readSpecShow(r ?? {});
+}
+
+// The agent's first message: the task, then what Specs adds (its slice and criteria, or its
+// shape:), then the decisions it builds on, then how to report back.
 function brief(task, b) {
+  const adrs = task.adrs ?? [];
   return [
     `${task.id}: ${task.title}`,
     task.body,
+    ...specLines({ on: task.specsOn === true, spec: task.spec, slice: task.slice, shape: task.shape, info: task.specInfo, home: home() }),
+    adrs.length ? [
+      `This task builds on these decisions. Read each with \`herdr-ws-spec show <id>\` before you plan, and follow them:`,
+      ...adrs.map((id) => `- ${id}${task.adrTitles?.[id] ? ` ${task.adrTitles[id]}` : ""}`),
+    ].join("\n") : "",
     "---",
     `This task is tracked in ${tilde(task.file)}; its status is now "${b.start}". When you've finished, change its "status:" line to "${b.finish}" and, if anything is left open, add it under a "## Notes" heading at the end. Leave the other lines between the --- markers as they are.`,
     `If you open a pull request for it, add a line "pr: <its URL>" between the --- markers. Herdr then follows it and tells you here when a check fails, a review arrives or it conflicts, so end your turn instead of waiting on its checks.`,
@@ -486,8 +573,12 @@ export default class Board extends View {
   startWithAsked(cx) {
     const ask = shared(START_WITH) ?? null;
     if (!ask || ask.at === this.startAsked) return;
+    // Specs' Start <card> (ws-specs, owner "screen"): the layout's board of that workspace takes it
+    // once its cards are read (Specs shows that board as it asks).
+    const screen = ask.owner === "screen";
+    if (screen && (!this.follow || !this.loaded || this.workspace !== ask.ws)) return;
     this.startAsked = ask.at;
-    if (ask.owner !== this.copyId || Date.now() - ask.at > 15000) return;
+    if ((screen ? false : ask.owner !== this.copyId) || Date.now() - ask.at > 15000) return;
     const task = this.tasks.find((x) => x.file === ask.file);
     if (!task) return notify({ title: "Couldn't start that card", body: "Its file is gone.", level: "error" });
     this.start(task, Boolean(ask.worktree), cx, ask.over ?? null);
@@ -609,6 +700,13 @@ export default class Board extends View {
         const own = tree && await fs.exists(tree).catch(() => false) ? tree : folderPath(def, task.folder);
         const who = whoStarts(over, task.agent || b.agent, own);
         const folder = who.folder, name = who.name;
+        // The titles of its decisions as they are now (a card loaded earlier may predate a rename).
+        if (!over && task.adrs?.length) task.adrTitles = { ...task.adrTitles, ...await adrTitles(def.id, task.adrs) };
+        // Specs' lines as they are now: on or off here, and the slice card's spec read again.
+        if (!over) {
+          task.specsOn = (await specsGate(def.id, true)).on;
+          if (task.specsOn && task.spec) task.specInfo = await specInfo(def.id, task.spec);
+        }
         const text = over ? firstMessage(over.text, task) : brief(task, b);
         const preset = who.preset ? presetsFor(def.id).find((x) => x.name === name) : null;
         let argv, first;
@@ -667,6 +765,8 @@ export default class Board extends View {
     const ag = agents(), tm = terminals();
     const columnOf = (task) => (b.columns.includes(task.status) ? task.status : b.columns[0]);
     const open = this.tasks.filter((x) => columnOf(x) !== b.columns[b.columns.length - 1]).length;
+    // Parents and their slices, from every card (not only those a search shows).
+    this.slices = sliceView(this.tasks, b.columns, b.finish);
 
     const github = this.source === "github";
     // A tab or a pane beside the terminals can be narrow: its header wraps rather than lose its buttons.
@@ -944,6 +1044,8 @@ export default class Board extends View {
         .child(small(`go-${task.id}`, "Go to", () => run("agent.focus", { terminal: task.terminal }), "Show this task's agent"));
     }
     if (last) return null;
+    // A parent with slices on the board: its work is its slices.
+    if (!offersStart(this.slices, task)) return null;
     // A list row has room for the buttons only: "Agent ended" goes into Start's tooltip there.
     const ended = a && !a.live;
     const where = task.treeThere ? `in its worktree${task.branch ? ` (${task.branch})` : ""}` : `in ${task.folder || "the workspace root"}`;
@@ -995,6 +1097,8 @@ export default class Board extends View {
     const foot = this.agentArea(task, last, b, t, ag, tm, false);
     const pull = this.prChip(task, t, false);
     const hub = this.ghChip(task, t);
+    const kids = slicesFor(this.slices, task);
+    const sliceOf = kids ? null : sliceOfLine(this.slices, task);
 
     return v_flex().id(`card-${task.id}`).flex_none().gap(7).p(10).rounded(8).bg(t.background).border_1().border_color(t.border)
       .cursor_pointer().hover((s) => s.border_color(t.input))
@@ -1008,10 +1112,52 @@ export default class Board extends View {
         .when(Boolean(task.agent), (el) => el.child(div().flex_none().child(task.agent)))
         .child(div().flex_1())
         .when(Boolean(pr), (el) => el.child(div().flex_none().text_color(prColor).child(pr))))
-      .child(div().text_size(13).text_color(t.foreground).child(task.title))
+      .child(v_flex().gap(2).child(div().text_size(13).text_color(t.foreground).child(task.title))
+        .when(Boolean(sliceOf), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(sliceOf))))
+      .when(Boolean(kids), (el) => el.child(this.sliceFold(task, kids, b, t)))
       .when(Boolean(hub), (el) => el.child(h_flex().min_w(0).child(hub.max_w_full())))
       .when(Boolean(pull), (el) => el.child(pull))
       .when(Boolean(foot), (el) => el.child(foot));
+  }
+
+  // A parent card's slices: one quiet line with a chevron that folds a slim row per slice (id, title,
+  // column). Folded by default; a row's click does what a click on that slice's card does.
+  sliceFold(task, kids, b, t) {
+    const key = foldKey(this.workspace, task.id);
+    const unfolded = SLICES_OPEN.has(key);
+    const stop = (_e, cx) => cx.stop_propagation();
+    const rows = unfolded ? sliceRows(kids.kids, b.columns, task.title) : [];
+    // A narrow column: the title on the first line, id · column under it (slicefacts.js rowLines).
+    const two = rowLines(this.colWidth) === 2;
+    return v_flex().gap(2)
+      // The line wraps in a narrow column rather than lose its counts; the chevron stays on its first line.
+      .child(h_flex().id(`slices-${task.id}`).min_h(22).py(3).gap(6).items_start().rounded(5).text_size(11.5).text_color(t.muted)
+        .cursor_pointer().hover((s) => s.text_color(t.foreground))
+        .tooltip(unfolded ? "Fold the slices" : "Show the slices")
+        .on_mouse_down("left", stop)
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          if (unfolded) SLICES_OPEN.delete(key); else SLICES_OPEN.add(key);
+          cx.notify();
+        })
+        .child(h_flex().h(18).flex_none().items_center().child(svg(`mods/workspace-chrome/${unfolded ? "chevron-down" : "chevron-right"}.svg`).size(12)))
+        .child(div().flex_1().min_w(0).child(kids.line)))
+      .when(rows.length > 0, (el) => el.child(v_flex().mt(2).pt(4).border_t(1).border_color(t.border).gap(1).children(rows.map((r) => {
+        const kid = kids.kids.find((k) => String(k.id) === r.id);
+        const row = (two ? v_flex().py(3).gap(1) : h_flex().h(24).gap(8).items_center())
+          .id(`slice-${task.id}-${r.id}`).px(4).rounded(5).text_size(12)
+          .cursor_pointer().hover((s) => s.bg(t.hover))
+          .tooltip(`${r.id} · ${r.title} · ${r.column}`)
+          .on_mouse_down("left", stop)
+          .on_click((_e, cx) => { cx.stop_propagation(); if (kid && Date.now() - this.dropped > 300 && !this.dialogJustClosed()) this.openTask(kid); });
+        if (two) {
+          return row.child(div().min_w(0).truncate().text_color(t.foreground).child(r.title))
+            .child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(`${r.id} · ${r.column}`));
+        }
+        return row.child(div().flex_none().text_size(11).text_color(t.dim).child(r.id))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(r.title))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(r.column));
+      }))));
   }
 
   // --- the GitHub view: the workspace's GitHub project board, read with your gh login ---
@@ -1534,7 +1680,14 @@ export default class Board extends View {
       folder: task?.folder ?? "",
       priority: task?.priority ?? "",
       agent: task?.agent ?? "",
+      shape: normShape(task?.shape),
     };
+    // Before building (Specs): shown once herdr-ws-spec says Specs is on here and the skill is in.
+    this.shapeRow = false;
+    if (!checking()) cx.spawn(async (cx) => {
+      const g = await specsGate(p.workspace, true).catch(() => null);
+      if (g?.row) { this.shapeRow = true; cx.notify(); }
+    });
     this.titleInput = InputState.new({ value: task?.title ?? "", placeholder: "What needs doing" });
     this.bodyInput = TextareaState.new({ value: task?.body ?? "", rows: 9, placeholder: "Details, acceptance criteria, links. Agents get this as the task." });
     this.formAt = { ...this.form };
@@ -1638,6 +1791,7 @@ export default class Board extends View {
           if ((this.form.folder || null) !== (old.folder || null)) fields.folder = this.form.folder;
           if ((this.form.priority || null) !== (old.priority || null)) fields.priority = this.form.priority;
           if ((this.form.agent || null) !== (old.agent || null)) fields.agent = this.form.agent;
+          if ((this.form.shape || "") !== normShape(old.shape)) fields.shape = this.form.shape;
           const bodyChanged = body.trim() !== old.body;
           for (let i = 0; ; i++) {
             const text = await readTextFile(old.file);
@@ -1650,7 +1804,7 @@ export default class Board extends View {
           for (let i = 0; ; i++) {
             id = await nextId(def.id, b.prefix);
             const text = withFields("---\n---\n", {
-              id, title, status: this.form.status, folder: this.form.folder, priority: this.form.priority, agent: this.form.agent, created: today(),
+              id, title, status: this.form.status, folder: this.form.folder, priority: this.form.priority, agent: this.form.agent, shape: this.form.shape, created: today(),
             }, body);
             try { await writeTextFile(`${tasksDir(def.id)}/${id}.md`, text, null); break; }
             catch (e) { if (i >= 2) throw e; } // the ID was just taken: the next one
@@ -1786,7 +1940,15 @@ export default class Board extends View {
           .map(([value, name]) => chip(`pr-${value || "none"}`, name, this.form.priority === value, () => { this.form.priority = value; }))))
           .child(section(`Agent: who Start runs (default: ${b.agent})`))
           .child(h_flex().flex_none().gap(6).flex_wrap().children(agentChips(presetsFor(def.id), this.tdAgents ?? [], p.task?.agent ?? "")
-          .map(([value, name]) => chip(`ag-${value || "default"}`, name, this.form.agent === value, () => { this.form.agent = value; }))))))
+          .map(([value, name]) => chip(`ag-${value || "default"}`, name, this.form.agent === value, () => { this.form.agent = value; }))))
+          // Before building (Specs): a slice card names its slice; any other card picks its shape:.
+          .when(this.shapeRow && Boolean(task?.spec), (el) => el
+            .child(section("Before building"))
+            .child(div().flex_none().text_size(12).text_color(t.foreground).child(sliceRow({ spec: task.spec, slice: task.slice, title: task.specInfo?.title }))))
+          .when(this.shapeRow && !task?.spec, (el) => el
+            .child(section("Before building"))
+            .child(h_flex().flex_none().gap(6).flex_wrap().children(SHAPE_CHIPS.map(([value, name]) => chip(`sh-${value || "agent"}`, name, this.form.shape === value, () => { this.form.shape = value; }))))
+            .child(div().flex_none().pt(8).text_size(11.5).text_color(t.muted).child(shapeNote(this.form.shape))))))
       .when(Boolean(this.error || this.escAsked), (el) => el.child(div().pt(8).text_size(11.5).text_color(this.escAsked ? t.working : t.blocked).child(this.escAsked ? ASK_AGAIN[this.escAsked] : this.error)))
       .when(armed, (el) => el.child(h_flex().pt(14).gap(8).items_center().children(question())))
       .when(!armed, (el) => el.child(h_flex().pt(14).gap(8).items_center()

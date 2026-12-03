@@ -1,10 +1,12 @@
-// Views: the six views the tab bar opens (its Views button and pills), and the rules of the Views
+// Views: the seven views the tab bar opens (its Views button and pills), and the rules of the Views
 // menu and the pills. No imports, so `node` can test it.
 //
 // A view opens full size (it fills the work area, the layout's block `screen-<key>`, and gets a
 // pill before the tabs) or beside the shown tab's terminals as a pane. Changes and Files belong to
-// a space (their pills show only in the space they were opened in); Board, Notes, Worktrees and
-// History to a workspace (their pills show in every space of it). The switcher's sidebar copy does
+// a space (their pills show only in the space they were opened in); Board, Notes, Worktrees, History
+// and Specs to a workspace (their pills show in every space of it). Specs is also switched per
+// workspace (a "decisions" block in its workspace.jsonc): off there, the menu still lists it, muted,
+// "Off for <workspace>", and opening it shows the screen that turns it on. The switcher's sidebar copy does
 // the opening (shared "workspaces.view"); these rules only say what the bar and the menu show.
 
 export const VIEWS = {
@@ -14,9 +16,10 @@ export const VIEWS = {
   notes: { name: "Notes", space: false, icon: "mods/ws-notes/notes.svg" },
   worktrees: { name: "Worktrees", space: false, icon: "mods/workspace-chrome/git-branch.svg" },
   history: { name: "History", space: false, icon: "mods/ws-history/history.svg" },
+  specs: { name: "Specs", space: false, icon: "mods/ws-specs/specs.svg" },
 };
 export const SPACE_VIEWS = ["changes", "files"];
-export const WORKSPACE_VIEWS = ["board", "notes", "worktrees", "history"];
+export const WORKSPACE_VIEWS = ["board", "notes", "worktrees", "history", "specs"];
 // The pills of All spaces (no workspace chosen: only History opens there) are kept under this key
 // of shared "workspaces.screens", which a workspace id can't be.
 export const ALL = "*";
@@ -28,17 +31,18 @@ export const besideCommand = (key) => `ws-tabs.beside/${key}`;
 export const isView = (key) => typeof key === "string" && Object.hasOwn(VIEWS, key);
 // A command's text back to { key, beside }, or null for anything else.
 // Why an ask from the tab bar (a key, the command palette, a Views row) can't be done now: a toast's
-// { title, body, action }, or null. on(key): an add-on is on in Settings > Features (Changes and Files
-// have no switch). alive: shared "workspaces.switcher.alive", which the switcher's sidebar copy sets
+// { title, body, action }, or null. on(key): an add-on is on in Settings > Features, Specs in Settings >
+// Experimental (Changes and Files have no switch). alive: shared "workspaces.switcher.alive", which the switcher's sidebar copy sets
 // every 5 s; missing or older than ALIVE_MS, the switcher isn't running (a sidebar hidden since Herdr
 // started) and an ask that needs it would wait unseen. needsSwitcher: false for what the bar does itself.
 export const ALIVE_MS = 15000;
-const SWITCHED = { board: "board", notes: "notes", worktrees: "worktrees", history: "history", notifications: "notifications" };
+const SWITCHED = { board: "board", notes: "notes", worktrees: "worktrees", history: "history", specs: "specs", notifications: "notifications" };
 export const switcherAway = (alive, now) => !alive || !(now - Number(alive.at) <= ALIVE_MS);
 export const AWAY = { title: "Show the sidebar to do this", body: "Its switcher isn't running. Click to show it.", action: { name: "layout.show", args: { id: "sidebar" } } };
 export function askBlocker(key, { on = () => true, alive = null, now = Date.now(), needsSwitcher = true } = {}) {
   if (Object.hasOwn(SWITCHED, key) && !on(SWITCHED[key])) {
     const name = key === "notifications" ? "Notifications" : VIEWS[key].name;
+    if (key === "specs") return { title: "Specs is off", body: "It's experimental: turn it on in Settings > Experimental. Click to open it.", action: { name: "ws-tabs.settings/experimental" } };
     return { title: `${name} ${key === "notifications" ? "are" : "is"} off`, body: "Turn it on in Settings > Features. Click to open it.", action: { name: "ws-tabs.settings/features" } };
   }
   return needsSwitcher && switcherAway(alive, now) ? AWAY : null;
@@ -99,21 +103,26 @@ export function listWords(names) {
 }
 
 // The Views menu for the state now:
-//   ws: the shown workspace ({ id, name, scratch }) or null (All spaces)
+//   ws: the shown workspace ({ id, name, scratch, specs }) or null (All spaces); specs: false when its
+//     workspace.jsonc has no "decisions" block (Specs is then listed muted, "Off for <name>")
 //   space: the shown space ({ id, name, machine, tabs }) or null; covered: the shown workspace has
 //     no space (Herdr shows another's), so there's no "this space"
 //   on(key): the view's add-on is on (Settings > Features); panels: Herdr's shared "workspace.panels"
 //     (the panels its welcome turned on; Changes and Files go by it)
 //   pills: the keys with a pill here; panes: the keys open as a pane in the shown tab
 //   keyOf(key): the label of its key ("" for none); tabName: what "beside <name>" says
-// Returns { groups: [{ id, title, sub, rows: [{ key, name, icon, keys, dot, pane }] }], note, split,
+// Returns { groups: [{ id, title, sub, rows: [{ key, name, icon, keys, dot, pane, off }] }], note, split,
 // hint }: split says the rows have their split icon (beside can open), hint is the footer's words
-// after the icon ("or ⌥ opens it beside claude"), note a muted line under the groups (or null).
+// after the icon ("or ⌥ opens it beside claude"), note a muted line under the groups (or null). A row
+// with off: true is on in Settings > Features but off for this workspace: its keys say so, and it has
+// no split icon (it opens full size, on the screen that turns it on).
 export function menu({ ws, space, covered, on = () => true, panels, pills = [], panes = [], keyOf = () => "", tabName = "the terminals", platform = "macos" }) {
   const row = (key) => ({
     key, name: VIEWS[key].name, icon: VIEWS[key].icon, keys: keyOf(key) || "",
-    dot: pills.includes(key), pane: panes.includes(key),
+    dot: pills.includes(key), pane: panes.includes(key), off: false,
   });
+  // Specs off for this workspace: listed, muted, with why in its key's place.
+  const offHere = (key) => key === "specs" && ws && ws.specs === false;
   const here = covered ? null : space ?? null;
   const groups = [];
   if (here) {
@@ -124,7 +133,8 @@ export function menu({ ws, space, covered, on = () => true, panels, pills = [], 
   let note = null;
   if (ws) {
     const keys = WORKSPACE_VIEWS.filter((k) => on(k) && !(k === "worktrees" && ws.scratch));
-    if (keys.length) groups.push({ id: "workspace", title: ws.name, sub: "workspace", rows: keys.map(row) });
+    if (keys.length) groups.push({ id: "workspace", title: ws.name, sub: "workspace",
+      rows: keys.map((k) => (offHere(k) ? { ...row(k), keys: `Off for ${ws.name}`, off: true, pane: false } : row(k))) });
   } else {
     if (on("history")) groups.push({ id: "everywhere", title: "All spaces", sub: "", rows: [row("history")] });
     const need = ["board", "notes", "worktrees"].filter((k) => on(k)).map((k) => VIEWS[k].name);

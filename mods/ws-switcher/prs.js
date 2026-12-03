@@ -24,6 +24,7 @@ import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { wsDir, tilde, message, exists, expand, boardOf, split, field, withFields, folderPath, Store } from "./automations.js";
 import { FIELDS, clean, parsePr, repoOfRemote, facts, chip, step, openColumn, mergeWakes, stillTrue, wakeText, wakeLines } from "./prfacts.js";
+import { parentMoves } from "./parentfacts.js";
 
 const OPEN = 60e3;    // how often an open pull request is read
 const SLOW = 300e3;   // … a closed one, or a branch that has none yet
@@ -75,16 +76,27 @@ export class PrWatcher {
     }
     const defs = shared("workspaces.defs") ?? [];
     const tasks = {};
+    const parentsWas = this.state.parents ?? {};
+    const parents = {};
+    const readDirs = new Set(); // the tasks folders read whole this pass
+    const pending = [];
     for (const d of defs.filter((x) => !x.error)) {
       const dir = `${wsDir()}/${d.id}/tasks`;
       const columns = boardOf(d).columns;
       let names = [];
-      try { names = (await fs.readdir(dir)).filter((n) => n.endsWith(".md") && !n.startsWith(".")); } catch { continue; }
+      try { names = (await fs.readdir(dir)).filter((n) => n.endsWith(".md") && !n.startsWith(".")); }
+      catch { continue; } // what it remembers is kept below
+      const all = []; // every card, for slice cards and their parent
+      let whole = true; // a card caught half-written (no front matter): no parent moves this pass
       for (const n of names) {
         const file = `${dir}/${n}`;
         const text = await readTextFile(file);
-        if (text === null) continue;
+        if (text === null) { whole = false; continue; }
         const { head } = split(text);
+        // Half-written: blank, or front matter that doesn't close yet. A file with no front matter,
+        // or one without status:, is a card in the first column, as the board draws it.
+        if (!text.trim() || (/^---\r?\n/.test(text) && !/^---\r?\n[\s\S]*?\r?\n?---[ \t]*(?:\r?\n|$)/.test(text))) whole = false;
+        all.push({ id: field(head, "id") || n.slice(0, -3), file, status: (field(head, "status") || "").toLowerCase(), parent: field(head, "parent") });
         const pr = field(head, "pr"), branch = field(head, "branch");
         if (!pr && !branch) continue;
         const status = (field(head, "status") || "").toLowerCase();
@@ -93,7 +105,26 @@ export class PrWatcher {
           folder: field(head, "folder"), worktree: field(head, "worktree"), terminal: field(head, "terminal"), tab: field(head, "tab"), pr, branch,
         };
       }
+      // Every slice card of a card in the last column: the card moves to the finish column, once.
+      // Only worked out here; tick() moves it (so nothing moves with Board off).
+      if (!whole) continue;
+      readDirs.add(dir);
+      const { moves, state } = parentMoves(all, boardOf(d), parentsWas);
+      Object.assign(parents, state);
+      // A move is remembered only once it's made (moveParents): until then every load queues it again.
+      for (const m of moves) {
+        if (m.parent.file in parentsWas) parents[m.parent.file] = parentsWas[m.parent.file]; else delete parents[m.parent.file];
+        pending.push({ ws: d.id, file: m.parent.file, id: m.parent.id, to: m.to, kids: m.kids, sig: state[m.parent.file], last: columns[columns.length - 1], columns });
+      }
     }
+    // What it remembers for a folder not read whole this pass (a workspace.jsonc that didn't parse,
+    // a folder or card that couldn't be read) is kept; only a card that's gone is forgotten.
+    for (const [f, v] of Object.entries(parentsWas)) {
+      if (f in parents || readDirs.has(f.slice(0, f.lastIndexOf("/")))) continue;
+      if (await exists(f)) parents[f] = v;
+    }
+    this.state.parents = parents;
+    this.parentsDue = pending;
     this.tasks = tasks;
     // A card whose pr: or branch: line was changed is looked at again now.
     for (const t of Object.values(tasks)) {
@@ -141,7 +172,33 @@ export class PrWatcher {
       w.until = now;
     }
     this.deliver(cx, now, ag);
+    if (this.parentsDue?.length && !this.movingParents) this.moveParents(cx);
     if (!this.busy && now - this.looked >= 5000) { this.looked = now; this.look(cx, now); }
+  }
+
+  // The parent cards load() found with every slice done: each is read again and moved only when it's
+  // still before the column it goes to, so two loads, or a card you moved meanwhile, don't move it
+  // twice. A move that couldn't be written is forgotten, so the next load tries again.
+  moveParents(cx) {
+    const due = this.parentsDue;
+    this.parentsDue = [];
+    this.movingParents = true;
+    cx.spawn(async () => {
+      try {
+        for (const m of due) {
+          const text = await readTextFile(m.file);
+          if (text === null) { delete this.state.parents?.[m.file]; continue; }
+          const st = (field(split(text).head, "status") || "").toLowerCase();
+          const at = m.columns.indexOf(st);
+          const settle = () => { (this.state.parents ??= {})[m.file] = m.sig; };
+          if (at >= 0 && at >= m.columns.indexOf(m.to)) { settle(); continue; }
+          if (!(await this.update({ file: m.file }, { status: m.to }))) { delete this.state.parents?.[m.file]; continue; }
+          settle();
+          notify({ title: `${m.id}: every slice done`, body: `All ${m.kids} slice cards are in ${label(m.last)}, so it moved to ${label(m.to)}. Close it when you've looked.`, level: "success", ...cardAt({ ws: m.ws, id: m.id }) });
+        }
+        this.save();
+      } finally { this.movingParents = false; }
+    });
   }
 
   due(t, now) {
@@ -268,9 +325,10 @@ export class PrWatcher {
   async update(t, fields) {
     for (let i = 0; i < 3; i++) {
       const old = await readTextFile(t.file);
-      if (old === null) return;
-      try { await writeTextFile(t.file, withFields(old, fields), old); return; } catch {} // changed under us: read it again
+      if (old === null) return false;
+      try { await writeTextFile(t.file, withFields(old, fields), old); return true; } catch {} // changed under us: read it again
     }
+    return false;
   }
 
   // What waits for a card's agent goes in once the agent is free: never into a

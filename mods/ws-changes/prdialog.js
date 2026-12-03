@@ -1,6 +1,7 @@
 // prdialog.js: the Open a pull request dialog, which Changes' Push & PR… and a Worktrees row's
 // Open PR… both open: ws-changes as a dialog with props { dialog: "pr", root, on, branch, base,
-// baseRef, ahead, dirty, workspace, repo }. It reads the branch's commits for its Title and
+// baseRef, ahead, dirty, workspace, repo }, and from Specs also { title, body } (a decision accepted on
+// its own branch), which take the place of the commits' prefill. It reads the branch's commits for its Title and
 // Description, says when the title doesn't follow Conventional Commits where the repo (or the
 // workspace's "conventionalCommits") uses them, then pushes the branch to origin and opens the pull
 // request with gh. After: the workspace's card for that branch gets its pr: line (prs.js follows it
@@ -29,7 +30,7 @@ import { theme, props, closeOverlay, openOverlay, notify, setShared, shared, rea
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { PR_DRAFTER_NAMES, PR_DRAFTER_ORDER, PR_DRAFT_MODEL, PR_DRAFT_TIMEOUT, PR_SCHEMA, SCHEMA_FILE_SH, schemaFileOk, promptBudget, drafterSetting, pickPrDrafters, buildPrPrompt, buildPrDraftCommand, parsePrDraftOutput, allFailed, diffArgs,
-  parsePrSetting, withPrSetting, prGenerator, generatorSummary, okModel, TEMPLATE_PATHS, hasRuleText, rulesSummary, prRulesSpec, prRulesSeen } from "./prdrafter.js";
+  parsePrSetting, withPrSetting, startFields, prGenerator, generatorSummary, okModel, TEMPLATE_PATHS, hasRuleText, rulesSummary, prRulesSpec, prRulesSeen } from "./prdrafter.js";
 import { writePreviewToggle, markdownPreview } from "./mdpreview.js";
 import { KNOBS, configModels, keptModels, listModels, shownModels } from "./knobs.js";
 import { conventionalSetting, conventionalOn, isConventionalTitle, typesIn, parseLog, prefill, pushArgs, createArgs, parsePrUrl, prError, withPr, cardFields, expandHome, prToast, okBranch } from "./prcreatefacts.js";
@@ -204,7 +205,9 @@ export class PrDialog {
     // The repo's own types count too ("deps: …" where it writes that).
     this.cc = { on, by: setting === null ? "repo" : "workspace", types: typesIn(subjects) };
     this.commits = commits;
-    const fill = prefill({ commits, branch: p.branch, conventional: on });
+    // Specs passes its own title and body (startFields): they win over the commits'.
+    const fill = startFields({ title: p.title, body: p.body }, prefill({ commits, branch: p.branch, conventional: on }),
+      { on, ok: (title) => isConventionalTitle(title, this.cc.types) });
     if (!this.titleInput.value()) { this.titleInput.set_value(fill.title); this.at.title = fill.title; }
     if (!this.bodyInput.value()) { this.bodyInput.set_value(fill.body); this.at.body = fill.body; }
     this.reading = false;

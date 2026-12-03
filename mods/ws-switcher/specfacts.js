@@ -1,0 +1,1746 @@
+// Specs: Decisions. The rules herdr-ws-spec (bin/herdr-ws-spec) reads and writes decisions by,
+// with no imports, so `node` can test them. Nothing here touches the disk or runs git: the CLI
+// hands it file text and git's answers.
+//
+// A decision is a Markdown file in a decisions folder: a repo's (docs/adr by default, per repo in
+// workspace.jsonc's "decisions"."folders") or the workspace's own ("dir"). It's read as it was
+// written, with front matter or without (a status line, bold bullets). Its id comes from its file
+// name and its title line, kept as written (ADR-004 stays three digits), and carries its home:
+// api/ADR-004 for the repo api, acme/ADR-004 for the workspace acme. What Herdr keeps beside the
+// files (covers proposed and accepted, who proposed and accepted a file with no front matter) is
+// .herdr.json in the same folder; a file's own front matter wins over it.
+
+// ---------------------------------------------------------------------------------------------
+// JSONC (workspace.jsonc, settings.jsonc)
+
+// The text with // and /* */ comments blanked to spaces (line breaks kept), strings untouched, so
+// indexes into it are indexes into the text.
+export function blankComments(text) {
+  const s = String(text ?? "");
+  let out = "";
+  for (let i = 0; i < s.length;) {
+    const c = s[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < s.length && s[j] !== '"') j += s[j] === "\\" ? 2 : 1;
+      out += s.slice(i, j + 1);
+      i = j + 1;
+    } else if (s.startsWith("//", i)) {
+      let e = s.indexOf("\n", i);
+      if (e < 0) e = s.length;
+      out += " ".repeat(e - i);
+      i = e;
+    } else if (s.startsWith("/*", i)) {
+      let e = s.indexOf("*/", i + 2);
+      e = e < 0 ? s.length : e + 2;
+      out += s.slice(i, e).replace(/[^\n]/g, " ");
+      i = e;
+    } else { out += c; i++; }
+  }
+  return out;
+}
+
+// JSON with comments and trailing commas. Throws as JSON.parse does.
+export function parseJsonc(text) {
+  const b = blankComments(text);
+  let out = "";
+  for (let i = 0; i < b.length; i++) {
+    const c = b[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < b.length && b[j] !== '"') j += b[j] === "\\" ? 2 : 1;
+      out += b.slice(i, j + 1);
+      i = j;
+    } else if (c === ",") {
+      let j = i + 1;
+      while (j < b.length && /\s/.test(b[j])) j++;
+      if (b[j] !== "}" && b[j] !== "]") out += c;
+    } else out += c;
+  }
+  return JSON.parse(out);
+}
+
+// The master switch: the "specs" experiment in ~/.herdr/settings.jsonc (Settings > Experimental).
+// Off unless it's true; no file, or one that can't be read, leaves it off, as every experiment.
+// ("features": { "specs" } is no longer read: Specs moved to Experimental before it was released.)
+export function masterOn(settingsText) {
+  if (settingsText == null || !String(settingsText).trim()) return false;
+  try { return parseJsonc(settingsText)?.experimental?.specs === true; } catch { return false; }
+}
+
+// The settings file is there but isn't JSONC: Specs counts as off, and says why.
+export function masterBroken(settingsText) {
+  if (settingsText == null || !String(settingsText).trim()) return false;
+  try { parseJsonc(settingsText); return false; } catch { return true; }
+}
+export const MASTER_BROKEN = "Specs counts as off: ~/.herdr/settings.jsonc isn't valid JSONC. Fix the file (Settings > Experimental shows it), with \"experimental\": { \"specs\": true } in it.";
+
+// What the CLI and the view say while the master switch is off.
+export const MASTER_OFF = "Specs is off: it's experimental. Turn it on in Settings > Experimental, or set \"experimental\": { \"specs\": true } in ~/.herdr/settings.jsonc.";
+
+// ---------------------------------------------------------------------------------------------
+// The workspace's "decisions" block
+
+export const DEFAULT_FOLDER = "docs/adr";
+export const ACCEPT_MODES = ["you", "agent"];
+export const KEEP_MODES = ["in", "out"];
+
+// What workspace.jsonc says about Specs. cfg: the parsed file. at: { id, wsDir, root, home }.
+// No block: off. A block that isn't an object, or an accept/keep Herdr doesn't know: on with the
+// defaults, and configError says what's wrong.
+export function readBlock(cfg, at = {}) {
+  const raw = cfg && typeof cfg === "object" ? cfg.decisions : undefined;
+  if (raw === undefined) return { on: false };
+  const errors = [];
+  const ok = raw !== null && typeof raw === "object" && !Array.isArray(raw);
+  if (!ok) errors.push('"decisions" isn\'t an object');
+  const b = ok ? raw : {};
+  let accept = "you", keep = "in";
+  if (b.accept !== undefined) {
+    if (ACCEPT_MODES.includes(b.accept)) accept = b.accept;
+    else errors.push(`"accept" is ${JSON.stringify(b.accept)}, not "you" or "agent"`);
+  }
+  if (b.keep !== undefined) {
+    if (KEEP_MODES.includes(b.keep)) keep = b.keep;
+    else errors.push(`"keep" is ${JSON.stringify(b.keep)}, not "in" or "out"`);
+  }
+  const folders = {};
+  if (b.folders !== undefined) {
+    if (b.folders && typeof b.folders === "object" && !Array.isArray(b.folders)) {
+      for (const [k, v] of Object.entries(b.folders)) {
+        if (typeof v === "string" && v.trim()) folders[k] = v.trim().replace(/^\.\/+/, "").replace(/\/+$/, "");
+        else errors.push(`"folders"."${k}" isn't a folder`);
+      }
+    } else errors.push('"folders" isn\'t an object');
+  }
+  let dir = `${at.wsDir ?? ""}/decisions`, dirRaw = null;
+  if (b.dir !== undefined) {
+    if (typeof b.dir === "string" && b.dir.trim()) {
+      dirRaw = b.dir.trim();
+      dir = resolveDir(dirRaw, at);
+    } else errors.push('"dir" isn\'t a folder');
+  }
+  // Build 2: the workspace's specs and documents folders, "specs" and "docs" beside the decisions
+  // folder unless the block names them (relative to the root, or any path).
+  const beside = dir.replace(/\/+[^/]*$/, "") || "/";
+  const extra = {};
+  for (const k of ["specs", "docs"]) {
+    extra[`${k}Dir`] = `${beside === "/" ? "" : beside}/${k}`;
+    if (b[k] === undefined) continue;
+    if (typeof b[k] === "string" && b[k].trim()) extra[`${k}Dir`] = resolveDir(b[k].trim(), at);
+    else errors.push(`"${k}" isn't a folder`);
+  }
+  return { on: true, accept, keep, folders, dir, dirRaw, ...extra, ...(errors.length ? { configError: errors.join("; ") } : {}) };
+}
+
+// "dir": ~ or absolute as written, else under the workspace's root.
+export function resolveDir(d, at = {}) {
+  const home = at.home ?? "";
+  let p = d === "~" ? home : d.startsWith("~/") ? home + d.slice(1) : d;
+  if (!p.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(p)) p = `${(at.root ?? "").replace(/\/+$/, "")}/${p.replace(/^\.\/+/, "")}`;
+  return p.length > 1 ? p.replace(/\/+$/, "") : p;
+}
+
+// A repo's name: the basename of its path as workspace.jsonc lists it.
+export const repoName = (path) => String(path ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+
+// A repo's decisions folder, relative to its checkout.
+export const repoFolder = (block, name) => block?.folders?.[name] ?? DEFAULT_FOLDER;
+
+// workspace.jsonc's text with the decisions block added (keep: "out" adds that line), the rest of
+// the file as it was: comments, trailing commas and the other keys' text. Returns { text } with
+// the new text, { text: same, already: true } when there's a block already, or { error } when the
+// file can't be changed safely (it doesn't parse, isn't an object, or the edit doesn't read back).
+export function withDecisionsBlock(text, { keep = "in" } = {}) {
+  const s = String(text ?? "");
+  let was;
+  try { was = parseJsonc(s); } catch (e) { return { error: `doesn't parse: ${e.message}` }; }
+  if (!was || typeof was !== "object" || Array.isArray(was)) return { error: "isn't an object" };
+  if (Object.prototype.hasOwnProperty.call(was, "decisions")) return { text: s, already: true };
+  const b = blankComments(s);
+  const open = b.search(/\S/), close = b.search(/\}\s*$/);
+  if (open < 0 || b[open] !== "{" || close < 0) return { error: "isn't an object" };
+  // The last thing in the object before its }: a value, a trailing comma, or the { itself.
+  let last = close - 1;
+  while (last > open && /\s/.test(b[last])) last--;
+  const comma = b[last] === "{" || b[last] === "," ? "" : ",";
+  // Indent as the file's first key is.
+  const m = /\n([ \t]+)"/.exec(s.slice(open, close));
+  const ind = m ? m[1] : "  ";
+  const value = keep === "out" ? `{ "keep": "out" }` : "{}";
+  const between = s.slice(last + 1, close).replace(/[ \t\r\n]+$/, "");
+  const next = `${s.slice(0, last + 1)}${comma}${between}\n${ind}"decisions": ${value}\n${s.slice(close)}`;
+  let now;
+  try { now = parseJsonc(next); } catch { return { error: "the edit wouldn't read back" }; }
+  const { decisions, ...rest } = now;
+  if (JSON.stringify(rest) !== JSON.stringify(was)) return { error: "the edit wouldn't read back" };
+  if (JSON.stringify(decisions) !== (keep === "out" ? '{"keep":"out"}' : "{}")) return { error: "the edit wouldn't read back" };
+  return { text: next };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Which files, and their ids
+
+// Not decisions: _*.md, README.md, index.md, and anything that isn't .md.
+export function isDecisionFile(name) {
+  const n = String(name);
+  return /\.md$/i.test(n) && !n.startsWith("_") && !n.startsWith(".") && !/^(readme|index)\.md$/i.test(n);
+}
+// The folder's template: an underscore file with "template" in its name (_TEMPLATE.md).
+export const isTemplateFile = (name) => /^_.*template.*\.md$/i.test(String(name));
+
+// The id a file name gives: ADR-004-queue.md is ADR-004, 0004-queue.md is 0004 (a number alone).
+export function idFromName(name) {
+  const n = String(name).replace(/\.md$/i, "");
+  const m = /^([A-Za-z]+-\d+)(?=$|[-_. ])/.exec(n) || /^(\d+)(?=$|[-_. ])/.exec(n);
+  return m ? m[1] : null;
+}
+
+// A title line: "# ADR-004 — Title", "# ADR-004: Title", "# ADR-004 - Title", "# 4. Title",
+// or "# Title". { id, title } (id null when the line names none).
+export function parseTitleLine(line) {
+  const t = String(line ?? "").replace(/^#+\s*/, "").trim();
+  let m = /^([A-Za-z]+-\d+)\s*(?:[—–:]|\s-\s|-\s|\s-)\s*(.*)$/.exec(t);
+  if (m) return { id: m[1], title: m[2].trim() };
+  m = /^([A-Za-z]+-\d+)$/.exec(t);
+  if (m) return { id: m[1], title: "" };
+  m = /^(\d+)\s*(?:[.:—–]|\s-\s)\s*(.*)$/.exec(t);
+  if (m) return { id: m[1], title: m[2].trim() };
+  return { id: null, title: t };
+}
+
+// An id Herdr puts in instructions and command lines: letters, digits, . _ -, starting with a letter or digit.
+export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+// A title as agents are shown it: one line, at most 120 characters.
+export function shortTitle(t, max = 120) {
+  const s = String(t ?? "").replace(/\s+/g, " ").trim();
+  return s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
+}
+
+// A bare number is ADR-<number> as written: 0004 is ADR-0004.
+export const fullLocal = (id) => (/^\d+$/.test(String(id)) ? `ADR-${id}` : String(id));
+
+// Do a file name's id and a title line's id name the same decision? Same text (case aside), or a
+// bare number on one side that's the other's number (adr-tools' "# 4. Title" in 0004-title.md).
+export function sameId(a, b) {
+  if (!a || !b) return true;
+  if (String(a).toLowerCase() === String(b).toLowerCase()) return true;
+  const num = (x) => /^\d+$/.test(x) ? x : null;
+  const tail = (x) => (/-(\d+)$/.exec(x) || [])[1] ?? null;
+  const na = num(a), nb = num(b);
+  if (na && nb) return Number(na) === Number(nb);
+  if (na) return tail(b) !== null && (tail(b) === na || Number(tail(b)) === Number(na) && !/^0/.test(na));
+  if (nb) return tail(a) !== null && (tail(a) === nb || Number(tail(a)) === Number(nb) && !/^0/.test(nb));
+  return false;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Statuses
+
+// The first word Herdr reads, and what it means.
+export const STATUS_WORDS = {
+  proposed: "proposed", accepted: "accepted", deferred: "deferred",
+  declined: "declined", rejected: "declined",
+  replaced: "replaced", superseded: "replaced", deprecated: "replaced",
+};
+export const STATUSES = ["proposed", "accepted", "deferred", "declined", "replaced"];
+
+// A status value's first word, its status, and the prose after it.
+export function readStatus(value) {
+  const v = String(value ?? "").trim();
+  const m = /^\**\s*([A-Za-z][A-Za-z-]*)/.exec(v);
+  const word = m ? m[1].toLowerCase() : "";
+  return { word, status: STATUS_WORDS[word] ?? null, text: v };
+}
+
+// "superseded by [ADR-011](ADR-011-outbox.md)": the link's text and target, or a bare id after "by".
+export function readReplacedBy(value) {
+  const v = String(value ?? "");
+  let m = /\bby\s+\[([^\]]+)\]\(([^)\s]+)\)/i.exec(v);
+  if (m) return { text: m[1].trim(), file: m[2].trim() };
+  m = /\bby\s+`?([A-Za-z0-9/_-]+-\d+)`?/i.exec(v);
+  if (m) return { text: m[1], file: null };
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Front matter (simple YAML: key: value, lists as "- item" lines or [a, b])
+
+export function splitFront(text) {
+  const s = String(text ?? "");
+  const m = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(s);
+  if (!m) return null;
+  return { head: m[1], body: s.slice(m[0].length), end: m[0].length };
+}
+
+function yamlScalar(raw) {
+  let v = String(raw ?? "").trim();
+  if (v.startsWith('"')) { try { return JSON.parse(v.replace(/\s+#.*$/, "")); } catch { return v.slice(1, v.lastIndexOf('"') > 0 ? v.lastIndexOf('"') : undefined); } }
+  if (v.startsWith("'")) { const e = v.indexOf("'", 1); return (e > 0 ? v.slice(1, e) : v.slice(1)).replace(/''/g, "'"); }
+  const hash = v.search(/(^|\s)#/);
+  if (hash >= 0) v = v.slice(0, hash).trim();
+  if (v === "" || v === "null" || v === "~") return null;
+  return v;
+}
+
+// A card's text with its front matter's status set: every "status:" line there (the board reads
+// the first, parseFront the last), inside the front matter only. null when there's none to set.
+export function withCardStatus(text, status) {
+  const s = String(text ?? "");
+  const open = /^---[ \t]*\r?\n/.exec(s);
+  const fm = splitFront(s);
+  if (!open || !fm) return null;
+  const lines = fm.head.split(/\n/);
+  // Every status line: the board reads the first, parseFront the last.
+  let n = 0;
+  for (let i = 0; i < lines.length; i++) if (/^status\s*:/.test(lines[i])) { lines[i] = `status: ${status}${lines[i].endsWith("\r") ? "\r" : ""}`; n++; }
+  if (!n) return null;
+  return s.slice(0, open[0].length) + lines.join("\n") + s.slice(open[0].length + fm.head.length);
+}
+
+export function parseFront(head) {
+  const out = {};
+  const lines = String(head ?? "").split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$/.exec(lines[i]);
+    if (!m) continue;
+    const key = m[1], rest = m[2];
+    const inline = /^\[(.*)\]\s*(#.*)?$/.exec(rest.trim());
+    if (inline) { out[key] = inline[1].split(",").map(yamlScalar).filter((x) => x != null && x !== ""); continue; }
+    if (yamlScalar(rest) === null && i + 1 < lines.length && /^\s*-\s/.test(lines[i + 1])) {
+      const list = [];
+      while (i + 1 < lines.length && /^\s*-\s/.test(lines[i + 1])) list.push(yamlScalar(lines[++i].replace(/^\s*-\s/, "")));
+      out[key] = list.filter((x) => x != null && x !== "");
+      continue;
+    }
+    out[key] = yamlScalar(rest);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// One decision file
+
+// A body's status line: the `status:` value of a "- **Status:** x", "- Status: x", "**Status:** x"
+// or "Status: x" line, or the first line under a "## Status" heading. { index, line, label, value }
+// where label is the line up to the value, so a rewrite keeps it byte for byte.
+export function findStatusLine(body) {
+  const lines = String(body ?? "").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    const m = /^(\s*(?:[-*]\s+)?(?:\*\*|__)?status(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*)(.*?)(\r?)$/i.exec(l);
+    if (m) return { index: i, line: l, label: m[1], value: m[2], cr: m[3] };
+    if (/^#{1,6}\s+status\s*$/i.test(l.trim())) {
+      for (let j = i + 1; j < lines.length; j++) {
+        if (!lines[j].trim()) continue;
+        if (/^#/.test(lines[j])) break;
+        const n = /^(\s*(?:[-*]\s+)?)(.*?)(\r?)$/.exec(lines[j]);
+        return { index: j, line: lines[j], label: n[1], value: n[2], cr: n[3] };
+      }
+    }
+  }
+  return null;
+}
+
+// A bullet or line "Label: value" in the body (Replaces, Date…), value as written.
+function bodyField(body, label) {
+  const re = new RegExp(`^\\s*(?:[-*]\\s+)?(?:\\*\\*|__)?${label}(?:\\*\\*|__)?\\s*:\\s*(?:\\*\\*|__)?\\s*(.*?)\\s*$`, "i");
+  for (const l of String(body ?? "").split(/\r?\n/)) { const m = re.exec(l); if (m) return m[1]; }
+  return null;
+}
+
+// The first heading line (# …) of a body.
+function titleLineOf(body) {
+  for (const l of String(body ?? "").split(/\r?\n/)) {
+    if (/^#\s/.test(l)) return l;
+    if (/^#{2,}\s/.test(l)) return null;
+  }
+  return null;
+}
+
+// A decision file, read: { localId, title, status, statusWord, statusText, front (or null),
+// covers, replaces, replacedBy {text, file} | null, proposed_by, …, error }. error says why it
+// can't be read (then the rest is whatever was found). name: the file's name; text: its text.
+export function parseDecision(name, text) {
+  const s = String(text ?? "");
+  const fm = splitFront(s);
+  const front = fm ? parseFront(fm.head) : null;
+  const body = fm ? fm.body : s;
+  const fromName = idFromName(name);
+  const tl = titleLineOf(body);
+  const fromTitle = tl ? parseTitleLine(tl) : { id: null, title: "" };
+  // Front matter that opens on the first line and never closes: the file can't be read as meant.
+  const unclosed = !fm && /^---[ \t]*\r?\n/.test(s);
+  const out = {
+    name, front: front ? true : false, localId: null, title: "", status: null, statusWord: "", statusText: "",
+    covers: [], replaces: null, replacedBy: null,
+    proposed_by: null, proposed_at: null, accepted_by: null, accepted_at: null, card: null, error: null,
+  };
+  // The id: front matter's, else the title line's, else the file name's; written as a full id
+  // (api/ADR-0003) it's the part after the slash.
+  let fmId = front?.id ? String(front.id) : null;
+  if (fmId && fmId.includes("/")) fmId = fmId.slice(fmId.lastIndexOf("/") + 1);
+  const ids = [fmId, fromTitle.id, fromName].filter(Boolean);
+  out.localId = ids.length ? fullLocal(fmId ?? (fromTitle.id && !/^\d+$/.test(fromTitle.id) ? fromTitle.id : fromName ?? fromTitle.id)) : null;
+  out.title = (front?.title ? String(front.title) : "") || fromTitle.title || String(name).replace(/\.md$/i, "").replace(/^([A-Za-z]+-)?\d+[-_ ]*/, "").replace(/[-_]+/g, " ").trim();
+  if (unclosed) {
+    out.error = "The front matter that opens on line 1 never closes (no second --- line)";
+  } else if (fromName && fromTitle.id && !sameId(fromName, fromTitle.id)) {
+    out.error = `The file name says ${fullLocal(fromName)} and its title line says ${fullLocal(fromTitle.id)}`;
+  } else if (fmId && fromName && !sameId(fromName, fmId)) {
+    out.error = `The file name says ${fullLocal(fromName)} and its front matter says ${fmId}`;
+  } else if (!out.localId) {
+    out.error = "Neither its file name nor its title line has an id (ADR-0001 or 0001)";
+  } else if (!SAFE_ID.test(out.localId)) {
+    out.error = `Its id ${JSON.stringify(out.localId.slice(0, 40))} isn't one Herdr can use (letters, digits, . _ -)`;
+  }
+  // The status.
+  let value = null;
+  if (front && front.status != null) value = String(front.status);
+  else { const line = findStatusLine(body); if (line) value = line.value; }
+  if (value == null || !String(value).trim()) {
+    out.error ??= "It has no status line";
+  } else {
+    const st = readStatus(value);
+    out.statusWord = st.word;
+    out.statusText = st.text;
+    out.status = st.status;
+    if (!st.status) out.error ??= `Its status word "${st.word || st.text}" isn't one Herdr knows (proposed, accepted, deferred, declined, replaced)`;
+  }
+  if (out.status === "replaced") out.replacedBy = readReplacedBy(value);
+  if (front) {
+    out.covers = Array.isArray(front.covers) ? front.covers.map(String) : front.covers ? [String(front.covers)] : [];
+    out.replaces = front.replaces ? String(front.replaces) : null;
+    if (front.replaced_by) out.replacedBy = { text: String(front.replaced_by), file: null };
+    for (const k of ["proposed_by", "proposed_at", "accepted_by", "accepted_at", "card"]) out[k] = front[k] != null ? String(front[k]) : null;
+  } else {
+    const r = bodyField(body, "replaces");
+    if (r) out.replaces = (/\[([^\]]+)\]/.exec(r) || [null, r])[1].replace(/`/g, "").trim();
+  }
+  return out;
+}
+
+// The body a detail shows: front matter and the title line out, trimmed.
+export function bodyText(text) {
+  const fm = splitFront(text);
+  const body = fm ? fm.body : String(text ?? "");
+  const lines = body.split(/\r?\n/);
+  const i = lines.findIndex((l) => l.trim());
+  if (i >= 0 && /^#\s/.test(lines[i])) lines.splice(i, 1);
+  return lines.join("\n").trim();
+}
+
+// ---------------------------------------------------------------------------------------------
+// .herdr.json
+
+export function parseHerdrJson(text) {
+  if (text == null) return { decisions: {} };
+  try {
+    const j = JSON.parse(text);
+    if (!j || typeof j !== "object" || Array.isArray(j)) return { decisions: {}, error: "it isn't a JSON object" };
+    const d = j.decisions && typeof j.decisions === "object" && !Array.isArray(j.decisions) ? j.decisions : {};
+    return { decisions: d };
+  } catch (e) { return { decisions: {}, error: String(e.message ?? e) }; }
+}
+
+export function herdrJsonText(decisions) {
+  return JSON.stringify({ version: 1, decisions }, null, 2) + "\n";
+}
+
+// One entry's covers split into accepted (in force for check) and proposed (waiting for the person).
+export function coversOf(entry) {
+  const list = Array.isArray(entry?.covers) ? entry.covers.filter((c) => c && typeof c.glob === "string") : [];
+  return {
+    accepted: list.filter((c) => c.state === "accepted").map((c) => c.glob),
+    proposed: list.filter((c) => c.state !== "accepted").map((c) => ({ glob: c.glob, why: c.why ?? null, by: c.by ?? null, at: c.at ?? null })),
+  };
+}
+
+// Entries for one decision from more than one .herdr.json (its folder's, and the workspace folder's
+// by full id): covers joined (accepted wins over proposed for one glob), other fields first found.
+export function mergeEntries(...entries) {
+  const got = entries.filter((e) => e && typeof e === "object");
+  if (!got.length) return null;
+  const out = {};
+  const covers = new Map();
+  for (const e of got) {
+    for (const [k, v] of Object.entries(e)) if (k !== "covers" && out[k] == null && v != null) out[k] = v;
+    for (const c of Array.isArray(e.covers) ? e.covers : []) {
+      if (!c || typeof c.glob !== "string") continue;
+      const had = covers.get(c.glob);
+      if (!had || (had.state !== "accepted" && c.state === "accepted")) covers.set(c.glob, c);
+    }
+  }
+  out.covers = [...covers.values()];
+  return out;
+}
+
+// The entry with these globs proposed (once each; one already there keeps its state).
+export function proposeCovers(entry, globs, { why, by, at }) {
+  const e = { ...(entry ?? {}) };
+  const list = Array.isArray(e.covers) ? [...e.covers] : [];
+  for (const g of globs) if (!list.some((c) => c.glob === g)) list.push({ glob: g, state: "proposed", why: why ?? null, by: by ?? null, at });
+  e.covers = list;
+  return e;
+}
+export function acceptCovers(entry, { by, at, globs = null }) {
+  const e = { ...(entry ?? {}) };
+  e.covers = (Array.isArray(e.covers) ? e.covers : []).map((c) =>
+    c.state !== "accepted" && (!globs || globs.includes(c.glob)) ? { ...c, state: "accepted", accepted_by: by, accepted_at: at } : c);
+  return e;
+}
+export function dropCover(entry, glob) {
+  const e = { ...(entry ?? {}) };
+  const before = Array.isArray(e.covers) ? e.covers : [];
+  e.covers = before.filter((c) => c.glob !== glob);
+  return { entry: e, dropped: before.length - e.covers.length };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Globs: ** any folders, * within one name, ? one character. A glob with none of them names a file
+// or a folder (and everything under it). A workspace decision's glob names its repo: api:src/**.
+
+export function globRegex(glob) {
+  const g = String(glob).replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/^\/+/, "");
+  if (!/[*?]/.test(g)) {
+    const p = g.replace(/\/+$/, "").replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`^${p}(?:/.*)?$`);
+  }
+  let re = "";
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i];
+    if (c === "*" && g[i + 1] === "*") {
+      i++;
+      if (g[i + 1] === "/") { i++; re += "(?:.*/)?"; } else re += ".*";
+    } else if (c === "*") re += "[^/]*";
+    else if (c === "?") re += "[^/]";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+}
+
+// A glob's repo and its glob inside it: "api:src/**" is { repo: "api", glob: "src/**" }.
+export function splitGlob(g) {
+  const m = /^([A-Za-z0-9._-]+):(?!\/\/)(.+)$/.exec(String(g));
+  return m && !/^[A-Za-z]$/.test(m[1]) ? { repo: m[1], glob: m[2] } : { repo: null, glob: String(g) };
+}
+
+// Does a decision cover this file? repo: the file's repo name; rel: its path in the repo (/ apart).
+// A repo decision covers its own repo's files; a workspace decision the repo each glob names.
+export function covers(decision, repo, rel) {
+  const path = String(rel).replace(/\\/g, "/").replace(/^\.\/+/, "");
+  for (const raw of decision.covers ?? []) {
+    const { repo: named, glob } = splitGlob(raw);
+    const home = decision.repo ? decision.repo : named;
+    if (decision.repo && named && named !== decision.repo) continue;
+    if (!home || home !== repo) continue;
+    if (globRegex(glob).test(path)) return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Numbering a new decision
+
+// The next id in a folder: the prefix and width its ids use (ADR-004 → ADR-005; 0007 → ADR-0008
+// in a folder of numbered files), ADR-0001 in an empty folder. ids: the local ids there; names: the
+// file names (to name the new file as they are).
+export function nextId(ids, names = []) {
+  let prefix = "ADR-", width = 4, max = 0, bareNames = false;
+  const nums = [];
+  for (const id of ids) {
+    const m = /^([A-Za-z]+-)?(\d+)$/.exec(String(id));
+    if (!m) continue;
+    nums.push({ prefix: m[1] ?? "ADR-", digits: m[2] });
+  }
+  if (nums.length) {
+    const count = (f) => nums.reduce((m, n) => m.set(f(n), (m.get(f(n)) ?? 0) + 1), new Map());
+    const top = (m) => [...m.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    prefix = top(count((n) => n.prefix));
+    width = top(count((n) => n.digits.length));
+    max = Math.max(...nums.map((n) => Number(n.digits)));
+  }
+  const named = names.filter(isDecisionFile);
+  if (named.length) bareNames = named.filter((n) => /^\d/.test(n)).length > named.length / 2;
+  const digits = String(max + 1).padStart(width, "0");
+  return { id: `${prefix}${digits}`, fileId: bareNames ? digits : `${prefix}${digits}` };
+}
+
+export function slugOf(title, max = 48) {
+  const s = String(title ?? "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return cutAtWord(s, max) || "decision";
+}
+// A hyphenated slug cut to at most max characters at a word's end, never mid-word (one word longer
+// than max is cut where it must be).
+export function cutAtWord(slug, max) {
+  const s = String(slug ?? "");
+  if (s.length <= max) return s;
+  const end = s.lastIndexOf("-", max);
+  return (end > 0 ? s.slice(0, end) : s.slice(0, max)).replace(/-+$/, "");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Writing a new decision
+
+const today = (at) => String(at).slice(0, 10);
+
+// A new decision's file with front matter (no template in the folder).
+export function newFileText({ id, title, by, at, covers = [], replaces = null, card = null, why = null }) {
+  const lines = ["---", `id: ${id}`, `title: ${yamlQuote(title)}`, "status: proposed", `proposed_by: ${yamlQuote(by)}`, `proposed_at: ${at}`];
+  if (card) lines.push(`card: ${card}`);
+  if (covers.length) { lines.push("covers:"); for (const c of covers) lines.push(`  - ${yamlQuote(c)}`); }
+  if (replaces) lines.push(`replaces: ${replaces}`);
+  // The parts the decision skill names: the decision itself (the paragraph under the front matter,
+  // which the view and the pull request read as the decision), Why (--why), What was weighed and What
+  // it covers. The paths themselves are covers: above, the list check reads; that part says it in words.
+  lines.push("---", "", "The decision: what is chosen, in one or two plain sentences.", "",
+    "## Why", "", why ? String(why).trim() : "The facts that made it the right choice here.", "",
+    "## What was weighed", "", "- Each alternative a reasonable person could have picked, and in one sentence why it lost.", "",
+    "## What it covers", "",
+    covers.length ? "Changes to the paths under `covers:` above are checked against it. In a sentence: which part of the code that is."
+      : "No paths yet. Add them under `covers:` above (globs inside the repo; `<repo>:<glob>` for a decision kept outside the repos), or leave it uncovered while no code exists for it.", "");
+  return lines.join("\n");
+}
+
+function yamlQuote(v) {
+  const s = String(v ?? "");
+  return /^[A-Za-z0-9_./~@(][^:#"'{}\[\]\n]*$/.test(s) && !/\s$/.test(s) && !/^(true|false|null|yes|no|on|off|-?[0-9.]+)$/i.test(s) ? s : JSON.stringify(s);
+}
+
+// A new decision from the folder's template: its title line with the id and title (the template's
+// separator kept), its status line set to proposed, its date lines to today, <title> filled in.
+export function fromTemplate(template, { id, title, at, replaces = null }) {
+  const lines = String(template).replace(/\r\n/g, "\n").split("\n");
+  let titled = false, statused = false;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (!titled && /^#\s/.test(l)) {
+      const m = /^#\s+\S+?\s*([—–:]|\s-\s)\s*.*$/.exec(l);
+      const sep = m ? m[1].trim() : "—";
+      lines[i] = `# ${id} ${sep === ":" ? ":" : sep} ${title}`.replace(" : ", ": ");
+      titled = true;
+      continue;
+    }
+    if (!statused) {
+      const m = /^(\s*(?:[-*]\s+)?(?:\*\*|__)?status(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*)(.*)$/i.exec(l);
+      if (m) { lines[i] = `${m[1]}proposed`; statused = true; continue; }
+    }
+    if (/^(\s*(?:[-*]\s+)?(?:\*\*|__)?date(?:\*\*|__)?\s*:)/i.test(l)) lines[i] = l.replace(/YYYY-MM-DD|\d{4}-\d{2}-\d{2}/, today(at));
+    if (replaces && /^(\s*(?:[-*]\s+)?(?:\*\*|__)?(?:related|replaces)(?:\*\*|__)?\s*:)/i.test(l) && /replaces/i.test(l)) lines[i] = l.replace(/:\s*.*$/, `: ${replaces}`);
+    lines[i] = lines[i].replace(/<title>/gi, title);
+  }
+  let text = lines.join("\n");
+  if (!titled) text = `# ${id} — ${title}\n\n${text}`;
+  if (!statused) text = text.replace(/^(# .*\n)/, `$1\n- **Status:** proposed\n`);
+  return text;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rewriting a status: the person's own act (accept, decline, reopen, and replaced on the old one
+// when its replacement is accepted). Front matter: status, accepted_by and accepted_at (and
+// replaced_by) set, the rest as it was. No front matter: only the status line's first word, with
+// the date after it ("accepted (2026-12-02)"); the rest of the file byte for byte.
+export function rewriteStatus(text, status, { by = null, at, replacedBy = null } = {}) {
+  const s = String(text);
+  const fm = splitFront(s);
+  const date = today(at);
+  if (fm) {
+    const nl = /\r\n/.test(fm.head) ? "\r\n" : "\n";
+    let lines = fm.head.split(/\r?\n/);
+    const set = (key, value, after) => {
+      const i = lines.findIndex((l) => new RegExp(`^${key}\\s*:`).test(l));
+      if (value == null) { if (i >= 0) lines.splice(i, 1); return; }
+      if (i >= 0) {
+        const comment = /(\s+#.*)$/.exec(lines[i].slice(lines[i].indexOf(":") + 1));
+        lines[i] = `${key}: ${value}${comment && key === "status" ? comment[1] : ""}`;
+        return;
+      }
+      const j = after ? lines.findIndex((l) => new RegExp(`^${after}\\s*:`).test(l)) : -1;
+      lines.splice(j >= 0 ? j + 1 : lines.length, 0, `${key}: ${value}`);
+    };
+    set("status", status);
+    if (status === "accepted") { set("accepted_by", yamlQuote(by ?? "you"), "status"); set("accepted_at", date, "accepted_by"); }
+    if (status === "proposed") { set("accepted_by", null); set("accepted_at", null); }
+    if (status === "replaced" && replacedBy) set("replaced_by", replacedBy.id, "status");
+    const closeAt = s.lastIndexOf("---", fm.end - 1);
+    return `---${nl}${lines.join(nl)}${nl}${s.slice(closeAt)}`;
+  }
+  const line = findStatusLine(s);
+  if (!line) return null;
+  const all = s.split("\n");
+  const value = line.value;
+  const m = /^(\**\s*)([A-Za-z][A-Za-z-]*)(\s*\(\d{4}-\d{2}-\d{2}\))?(.*)$/.exec(value);
+  if (!m) return null;
+  const was = m[2];
+  let word = status;
+  if (/^[A-Z][a-z]/.test(was)) word = word[0].toUpperCase() + word.slice(1);
+  else if (/^[A-Z]+$/.test(was) && was.length > 1) word = word.toUpperCase();
+  let rest = m[4];
+  // An earlier "by [ADR-011](…)" goes when the word changes from replaced.
+  if (STATUS_WORDS[was.toLowerCase()] === "replaced") rest = rest.replace(/^\s*by\s+(\[[^\]]*\]\([^)]*\)|`?[A-Za-z0-9/_-]+-\d+`?)/i, "");
+  const link = status === "replaced" && replacedBy ? ` by [${replacedBy.id}](${replacedBy.file})` : "";
+  all[line.index] = `${line.label}${m[1]}${word}${link} (${date})${rest}${line.cr}`;
+  return all.join("\n");
+}
+
+// The status line as a file has it (for putting it back later), or null.
+export function statusLineOf(text) {
+  if (splitFront(text)) return null;
+  const line = findStatusLine(text);
+  return line ? line.line : null;
+}
+
+// An old decision put back in force when the one that replaced it is reopened or declined: only when
+// it says it was replaced by byId (a local id). Front matter: status accepted, replaced_by out, the
+// rest as it is. A status line: the line as it was before (prior), else its word back to accepted
+// with the link and the date the replace wrote taken out. Null when it wasn't replaced by byId.
+export function restoreReplaced(text, byId, prior = null) {
+  const s = String(text);
+  const same = (x) => String(x ?? "").replace(/^.*\//, "").toLowerCase() === String(byId).replace(/^.*\//, "").toLowerCase();
+  const fm = splitFront(s);
+  if (fm) {
+    const front = parseFront(fm.head);
+    if (STATUS_WORDS[readStatus(front.status).word] !== "replaced" || !same(front.replaced_by ?? readReplacedBy(front.status)?.text)) return null;
+    const nl = /\r\n/.test(fm.head) ? "\r\n" : "\n";
+    const lines = fm.head.split(/\r?\n/).filter((l) => !/^replaced_by\s*:/.test(l)).map((l) => {
+      if (!/^status\s*:/.test(l)) return l;
+      const comment = /(\s+#.*)$/.exec(l.slice(l.indexOf(":") + 1));
+      return `status: accepted${comment ? comment[1] : ""}`;
+    });
+    const closeAt = s.lastIndexOf("---", fm.end - 1);
+    return `---${nl}${lines.join(nl)}${nl}${s.slice(closeAt)}`;
+  }
+  const line = findStatusLine(s);
+  if (!line) return null;
+  const st = readStatus(line.value);
+  if (st.status !== "replaced" || !same(readReplacedBy(line.value)?.text)) return null;
+  const all = s.split("\n");
+  if (prior != null) { all[line.index] = `${String(prior).replace(/\r$/, "")}${line.cr}`; return all.join("\n"); }
+  const m = /^(\**\s*)([A-Za-z][A-Za-z-]*)\s*by\s+(?:\[[^\]]*\]\([^)]*\)|`?[A-Za-z0-9/_-]+-\d+`?)(\s*\(\d{4}-\d{2}-\d{2}\))?(.*)$/i.exec(line.value);
+  if (!m) return null;
+  let word = "accepted";
+  if (/^[A-Z][a-z]/.test(m[2])) word = "Accepted"; else if (/^[A-Z]+$/.test(m[2]) && m[2].length > 1) word = "ACCEPTED";
+  all[line.index] = `${line.label}${m[1]}${word}${m[4]}${line.cr}`;
+  return all.join("\n");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Who: an agent and its terminal ("claude t2a"), or "you".
+
+export function programOf(app) {
+  const a = String(app ?? "").toLowerCase();
+  if (!a) return null;
+  if (/claude/.test(a)) return "claude";
+  if (/codex/.test(a)) return "codex";
+  if (/antigravity|^agy\b|gemini/.test(a)) return "agy";
+  if (/^pi\b|pi-coding|\bpi$/.test(a)) return "pi";
+  return a.split(/[\s/]/).pop();
+}
+export const isAgent = (by) => Boolean(by) && String(by).trim() !== "you";
+// "claude t2a": { program: "claude", terminal: "t2a" }.
+export function splitBy(by) {
+  const m = /^(\S+)(?:\s+(\S+))?$/.exec(String(by ?? "").trim());
+  return m ? { program: m[1], terminal: m[2] ?? null } : { program: null, terminal: null };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reviews: the latest answer per (id, pr), or per (id, branch) for a review with no pr.
+
+export function parseJsonl(text) {
+  const out = [];
+  for (const l of String(text ?? "").split("\n")) {
+    if (!l.trim()) continue;
+    try { const j = JSON.parse(l); if (j && typeof j === "object") out.push(j); } catch {}
+  }
+  return out;
+}
+export const reviewKey = (r) => `${r.id}|${r.pr != null ? `pr:${r.pr}` : `branch:${r.branch ?? ""}`}`;
+// The reviews that count: the last line for each key (lines are appended in order).
+export function latestReviews(reviews) {
+  const m = new Map();
+  for (const r of reviews) if (r && r.id) m.set(reviewKey(r), r);
+  return [...m.values()];
+}
+// Goes against that still count, per decision: { id: n }.
+export function againstCounts(reviews) {
+  const out = {};
+  for (const r of latestReviews(reviews)) if (r.verdict === "against") out[r.id] = (out[r.id] ?? 0) + 1;
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// told.jsonl: pending answers and their outcomes, folded per key.
+
+// lines: told.jsonl's (pending answers, which herdr-ws-spec appends) then told-done.jsonl's
+// (outcomes, which only the tell tick appends); an outcome may also sit in told.jsonl, as older files have it.
+export function foldTold(lines, done = []) {
+  const byKey = new Map();
+  for (const l of [...lines.filter((x) => x?.what), ...lines.filter((x) => !x?.what), ...done]) {
+    if (!l || !l.key) continue;
+    if (l.what) byKey.set(l.key, { ...(byKey.get(l.key) ?? {}), ...l });
+    else {
+      const had = byKey.get(l.key);
+      if (!had) continue;
+      if (l.told_at) had.told_at = l.told_at;
+      if (l.noted_at) { had.noted_at = l.noted_at; if (l.card) had.card = l.card; }
+      if (l.nobody) { had.nobody = l.nobody; had.nobody_at = l.at ?? null; }
+    }
+  }
+  return [...byKey.values()];
+}
+export const toldPending = (t) => !t.told_at && !t.noted_at && !t.nobody;
+
+// The message the waiting agent gets (specstell.js sends it). d: { id, title }.
+export function toldMessage(what, d, said) {
+  const name = `${d.id} ${shortTitle(d.title)}`.trim();
+  if (what === "accept") return `${name} was accepted in Herdr. It's in force now; carry on.`;
+  if (what === "decline") return `${name} was declined in Herdr. Don't build on it; plan without it or ask what to do instead.`;
+  if (what === "changes") return `Changes asked for ${name}: "${said ?? ""}". Revise that file; it stays proposed. Stop when it's done.`;
+  if (what === "reopen") return `${name} was reopened in Herdr. It's proposed again, not in force; don't build more on it until it's accepted.`;
+  return "";
+}
+
+// ---------------------------------------------------------------------------------------------
+// The list: where each decision is drawn.
+
+// origin: "herdr" when Herdr recorded who accepted it, "outside" when it was seen as something else
+// before and is accepted now with nobody recorded, "before" when Herdr first saw it accepted.
+// A file Herdr recorded a proposer for (front matter or .herdr.json) that turns accepted with nobody
+// recorded was accepted outside Herdr too, even when nobody listed it in between.
+export function originOf(d, seenEntry) {
+  if (d.status !== "accepted") return d.accepted_by ? "herdr" : (seenEntry?.origin === "outside" ? "outside" : "before");
+  if (d.accepted_by) return "herdr";
+  if (seenEntry?.origin) return seenEntry.origin;
+  if (seenEntry && seenEntry.status && seenEntry.status !== "accepted") return "outside";
+  if (d.proposed_by) return "outside";
+  return "before";
+}
+
+// The .seen.json entry after this look (null: no change). Keeps origin "outside" until Keep it.
+export function nextSeen(d, entry, at) {
+  const origin = originOf(d, entry);
+  const want = { ...(entry ?? {}), status: d.status };
+  if (d.status === "accepted" && origin === "outside") want.origin = "outside";
+  if (!entry) want.first_at = at;
+  if (entry && entry.status === want.status && (entry.origin ?? null) === (want.origin ?? null)) return null;
+  return want;
+}
+
+// Groups in the brief's order.
+export const GROUPS = ["unreadable", "paths", "agent", "waiting", "branch", "inForce", "nothing", "deferred", "declined", "replaced"];
+
+// d: a decision with status, merged, accepted_by, origin, kept, covers, proposedCovers.
+// anyHerdrCovers: a starting step proposed paths for some decision in the workspace.
+export function groupOf(d, { anyHerdrCovers = false } = {}) {
+  if (d.error) return "unreadable";
+  const live = ["accepted", "proposed", "deferred"].includes(d.status);
+  if (live && d.proposedCovers?.length) return "paths";
+  if (d.status === "accepted" && !d.merged) return "branch";
+  if (d.status === "accepted" && !d.kept && (d.origin === "outside" || (d.origin === "herdr" && isAgent(d.accepted_by)))) return "agent";
+  if (d.status === "proposed") return "waiting";
+  if (d.status === "accepted") return d.covers?.length || !anyHerdrCovers ? "inForce" : "nothing";
+  if (d.status === "deferred") return "deferred";
+  if (d.status === "declined") return "declined";
+  if (d.status === "replaced") return "replaced";
+  return "unreadable";
+}
+
+// Two files with one full id in one checkout: both can't be read, and neither reaches agents.
+export function markDuplicates(decisions) {
+  const by = new Map();
+  for (const d of decisions) {
+    if (d.error || !d.id) continue;
+    const k = `${d.checkoutKey ?? ""}|${d.id.toLowerCase()}`;
+    by.set(k, [...(by.get(k) ?? []), d]);
+  }
+  for (const list of by.values()) {
+    if (list.length < 2) continue;
+    for (const d of list) d.error = `Two files say ${d.id}`;
+  }
+  return decisions;
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a launched agent is told (herdr-ws-agent puts it with the workspace's instructions).
+
+export const BLOCK_MAX = 40;
+export const PROPOSE_RULE = "Propose a new decision only when the choice rules out an alternative someone would reasonably pick later.";
+export const CHECK_LINE = `Before planning a change, run \`herdr-ws-spec check <the files>\`. A decision in force wins. To change one, propose a replacement with \`herdr-ws-spec new\` and stop; don't edit an accepted decision. ${PROPOSE_RULE} Never pass \`--me\`.`;
+
+// The skills the package ships (examples/skills), as the launcher finds them installed: a SKILL.md
+// whose front matter names it and that speaks of herdr-ws-spec, so a person's own skill of the same
+// name is never named in its place. text: the file's text, or null.
+export function skillOk(name, text) {
+  const fm = splitFront(text);
+  if (!fm) return false;
+  return parseFront(fm.head).name === name && /herdr-ws-spec/.test(fm.body);
+}
+
+// With the decision skill there, the sentence on when to propose points at it (by name, and by
+// file for an agent that doesn't list skills); without it, the rule itself stays.
+export function decisionSkillLine(file) {
+  return `Before proposing a new decision, read the \`decision\` skill (${file}): when a choice deserves one, and how to propose it.`;
+}
+export function checkLine(skills = {}) {
+  return skills.decision ? CHECK_LINE.replace(PROPOSE_RULE, decisionSkillLine(skills.decision)) : CHECK_LINE;
+}
+
+// With the spec skill there: new features are shaped first, fixes aren't, and a card says which.
+// file: the installed SKILL.md's path, for agents that don't list skills.
+export function specLine(file) {
+  return `To shape a new feature, use the \`spec\` skill (\`${file}\`) before planning: it asks the person the real choices, writes one spec and stops for approval. A fix, a refactor or a routine change needs no spec. A card with \`spec:\` is already shaped: build its slice. A card with \`shape: skip\` is built as written. When you make a worktree for a card yourself, add its branch to the card's front matter (\`branch: <name>\`), so the reviews and the pull request watch find the card.`;
+}
+
+// The workspace's Specify project (a top-level "specify" key beside "decisions" in workspace.jsonc):
+// { project, name, secret } or null. project is required; name shows it (the id when missing);
+// secret names a Herdr secret holding the token (never the token itself).
+export function readSpecify(cfg) {
+  const s = cfg && typeof cfg === "object" ? cfg.specify : null;
+  if (!s || typeof s !== "object" || Array.isArray(s)) return null;
+  const str = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  const project = str(s.project);
+  if (!project) return null;
+  return { project, name: str(s.name) ?? project, secret: str(s.secret) };
+}
+
+// Whether the secret a "specify" block names can be used here: Secrets not off in Settings >
+// Features ("features": { "vault": false }) and an entry of that name in the vault's meta.json,
+// this workspace's or every workspace's, not expired. Only the metadata file is read, never a value.
+export function secretThere({ settingsText = null, metaText = null, name, ws = null, now = Date.now() } = {}) {
+  if (!name) return false;
+  if (settingsText != null && String(settingsText).trim()) {
+    try { if (parseJsonc(settingsText)?.features?.vault === false) return false; } catch {}
+  }
+  let meta;
+  try { meta = JSON.parse(String(metaText ?? "")); } catch { return false; }
+  if (!meta || meta.v !== 1 || !Array.isArray(meta.entries)) return false;
+  return meta.entries.some((e) => e && e.name === name && (e.scope === "global" || (ws && e.scope === `ws:${ws}`))
+    && !(typeof e.expiresAt === "number" && e.expiresAt <= now));
+}
+
+// What an agent is told of the linked Specify project: both ways to read it, the secret by name
+// (secretOk: it is in Secrets), else that a token is missing. Read only; Herdr keeps no copy.
+export function specifyLine(sp, { secretOk = false } = {}) {
+  if (!sp?.project) return "";
+  const head = `This workspace's spec lives in Specify, project ${sp.name ?? sp.project} (${sp.project}). Read the parts your work touches with the Specify MCP server's \`get_spec_text\` if you have it; otherwise with Specify's CLI, if installed: `;
+  const cli = sp.secret && secretOk
+    ? `\`herdr-ws-secret run --env SPECIFY_TOKEN=${sp.secret} -- ba pull ${sp.project} -o graph.json\`, then \`ba spec graph.json\`.`
+    : `\`ba pull ${sp.project} -o graph.json\`, then \`ba spec graph.json\`; it needs a token in SPECIFY_TOKEN; ask the person to add one in Herdr's Secrets.`;
+  return `${head}${cli} Read only: don't push, upload or comment unless the person asks. Herdr keeps no copy.`;
+}
+
+// decisions: as this checkout sees them. In force first, then deferred, then waiting; no paths.
+// opts.skills: { decision, spec }, each the installed SKILL.md's path or null; opts.specify:
+// readSpecify's answer, opts.secretOk whether its secret is there. In order: the decisions and the
+// check line (only when there are decisions: nothing to check otherwise), the spec line, the
+// Specify line. A workspace with no decisions yet still gets the last two: it is where features
+// get shaped.
+export function agentBlock(decisions, { skills = {}, specify = null, secretOk = false } = {}) {
+  const rank = { accepted: 0, deferred: 1, proposed: 2 };
+  const list = (decisions ?? []).filter((d) => !d.error && d.id && d.status in rank)
+    .sort((a, b) => rank[a.status] - rank[b.status] || a.id.localeCompare(b.id, undefined, { numeric: true }));
+  const parts = [];
+  if (list.length) {
+    const lines = list.slice(0, BLOCK_MAX).map((d) => `- ${d.id} ${shortTitle(d.title)}${d.status === "deferred" ? " (deferred)" : d.status === "proposed" ? " (proposed)" : ""}`);
+    if (list.length > BLOCK_MAX) lines.push(`- and ${list.length - BLOCK_MAX} more: herdr-ws-spec list`);
+    parts.push([`This workspace's architectural decisions (\`herdr-ws-spec show <id>\` reads one):`, ...lines, "", checkLine(skills)].join("\n"));
+  }
+  if (skills.spec) parts.push(specLine(skills.spec));
+  const sl = specifyLine(specify, { secretOk });
+  if (sl) parts.push(sl);
+  return parts.join("\n\n");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Commits on a decision's own branch
+
+export const decisionBranch = (b) => /^decisions?\//.test(String(b ?? ""));
+// A spec's own branch: spec/<slug> (Start a spec), spec/<slug>-recheck (Recheck).
+export const specBranch = (b) => /^spec\/./.test(String(b ?? ""));
+// A worktree's folder name for a branch (ws-specs/pickfacts.js treeSlug, the same rule).
+export const treeSlug = (branch) => String(branch).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+
+export function isConventional(subject) {
+  return /^[a-z]+(\([^)]*\))?!?: \S/.test(String(subject ?? ""));
+}
+export function looksConventional(subjects) {
+  const own = (subjects ?? []).map((s) => String(s ?? "").trim()).filter((s) => s && !/^Merge (pull request|branch|remote-tracking branch) /.test(s));
+  if (own.length < 3) return false;
+  return own.filter(isConventional).length / own.length >= 0.7;
+}
+// "Accept api/ADR-0008: Title", with "docs: " in front where the repo's subjects are Conventional.
+export function commitMessage(verb, d, conventional) {
+  const text = `${verb} ${d.id}${d.title ? `: ${d.title}` : ""}`;
+  return conventional ? `docs: ${text[0].toLowerCase()}${text.slice(1)}` : text;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The review automation turning Specs on adds (the brief's, word for word).
+
+export const REVIEW_AUTOMATION = `---
+description: "Review each new pull request against the decisions it touches"
+when: "github * pr opened"
+agent: "reviewer"
+check: "herdr-ws-spec check --pr \\"$HERDR_NUMBER\\""
+notify: results
+---
+A pull request opened in this workspace changes files that decisions cover:
+{{pr}}
+
+The decisions it touches:
+{{check}}
+
+Read each decision with \`herdr-ws-spec show <id>\` and the change with \`gh pr diff {{number}}\`. For each decision, record one answer: \`herdr-ws-spec review <id> follows|against --said "<one sentence>" --pr {{number}}\`. Don't change any file, don't comment on the pull request and don't merge it. End with one line per decision: its id, Follows or Goes against, and your sentence.
+`;
+
+// Does an automation (or its preset's text) already review against the decisions?
+export const runsSpecCheck = (text) => /herdr-ws-spec\s+check\b/.test(String(text ?? ""));
+
+// An automation file's agent: (its preset's name), from its front matter.
+export function automationAgent(text) {
+  const fm = splitFront(text);
+  if (!fm) return null;
+  const a = parseFront(fm.head).agent;
+  return a ? String(a) : null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cards
+
+// A card's adrs: [api/ADR-0005, …] (an inline list, one id, or a list under the key).
+export function cardAdrs(text) {
+  const fm = splitFront(text);
+  if (!fm) return [];
+  const v = parseFront(fm.head).adrs;
+  return (Array.isArray(v) ? v : v ? String(v).split(/[\s,]+/) : []).map((x) => String(x).trim()).filter(Boolean);
+}
+export function cardField(text, key) {
+  const fm = splitFront(text);
+  if (!fm) return null;
+  const v = parseFront(fm.head)[key];
+  return v == null ? null : Array.isArray(v) ? v : String(v);
+}
+
+// =============================================================================================
+// Specs (Build 2): a spec file, its quotes, its slices and their cards. herdr-ws-spec's `spec` and
+// `docs` commands read and write by these; the CLI hands them file text and its own lookups.
+//
+// A spec is one file, <slug>/spec.md: in a repo's docs/specs (on a spec/<slug> branch until it
+// merges), or in the workspace's specs folder. Its id is its home and its slug, as a decision's:
+// acme/gift-subscriptions, api/gift-refunds. Herdr reads its front matter, its criteria with their
+// quotes, the Slices table, Open questions and Clarifications; the rest is shown as written.
+
+export const SPEC_STATUSES = ["shaping", "proposed", "accepted", "declined"];
+export const SPEC_FILE = "spec.md";
+export const REPO_SPECS = "docs/specs";
+export const SLICE_COLUMNS = ["Slice", "What it delivers", "Repo", "Depends on", "Criteria", "Card"];
+// The list's groups, in its order.
+export const SPEC_GROUPS = ["unreadable", "waiting", "shaping", "branch", "building", "done", "declined"];
+// The headings a new spec gets, in order (the spec skill's references/spec-template.md).
+// A text's section (from its "## <name>" heading to the next "## ") replaced with one line, so a
+// listing that shows the section's parts above it doesn't print them twice. No such section: as is.
+export function replaceSection(text, name, line) {
+  const lines = String(text ?? "").split("\n");
+  const want = String(name).toLowerCase();
+  const i = lines.findIndex((l) => /^##\s/.test(l) && l.replace(/^##\s+/, "").trim().toLowerCase() === want);
+  if (i < 0) return String(text ?? "");
+  let j = i + 1;
+  while (j < lines.length && !/^##?\s/.test(lines[j])) j++;
+  return [...lines.slice(0, i + 1), "", line, ...(j < lines.length ? [""] : []), ...lines.slice(j)].join("\n");
+}
+
+export const SPEC_HEADINGS = ["Problem", "Outcome", "Scope", "Decisions", "Acceptance criteria", "Failure cases to check", "Slices", "Clarifications", "Open questions"];
+
+// ---------------------------------------------------------------------------------------------
+// The quote rule: Specify's (core's normalizeText and quoteInText). Both texts in Unicode NFC, CRLF
+// (and a lone CR) to LF, every run of whitespace to one space, trimmed; found when the document's
+// text holds the quote. Case counts. An empty quote is never found (Specify would say yes).
+
+export function normalizeText(text) {
+  return String(text ?? "").normalize("NFC").replace(/\r\n?/g, "\n").replace(/\s+/g, " ").trim();
+}
+export function quoteFound(doc, quote) {
+  const q = normalizeText(quote);
+  return q !== "" && normalizeText(doc).includes(q);
+}
+
+// Can a document's quotes be checked? Not a PDF, a Word or other office file, an image; nor any
+// file whose text holds a NUL byte (the CLI also refuses bytes that aren't UTF-8).
+export const BINARY_EXT = /\.(pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|pages|key|numbers|png|jpe?g|gif|webp|zip)$/i;
+export function readsAsText(name, text) {
+  if (BINARY_EXT.test(String(name ?? ""))) return false;
+  return text != null && !String(text).includes("\u0000");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Slugs
+
+// From a title: lowercase, hyphens, at most five words.
+export function specSlug(title) {
+  const words = String(title ?? "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean).slice(0, 5);
+  return cutAtWord(words.join("-"), 60) || "spec";
+}
+export const SAFE_SLUG = /^[a-z0-9][a-z0-9-]{0,79}$/;
+// The slug, or slug-2, slug-3… when taken. taken: a Set of slugs.
+export function freeSlug(slug, taken) {
+  if (!taken.has(slug)) return slug;
+  for (let i = 2; ; i++) if (!taken.has(`${slug}-${i}`)) return `${slug}-${i}`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reading a spec file
+
+// The body's ## sections (outside code fences): [{ name, start, lines }], start the heading's index.
+export function specSections(body) {
+  const lines = String(body ?? "").split(/\r?\n/);
+  const out = [];
+  let cur = null, fence = false;
+  lines.forEach((l, i) => {
+    if (/^\s*(```|~~~)/.test(l)) fence = !fence;
+    const m = !fence && /^##\s+(.+?)\s*#*\s*$/.exec(l);
+    if (m) { cur = { name: m[1].trim(), start: i, lines: [] }; out.push(cur); return; }
+    if (cur) cur.lines.push(l);
+  });
+  return out;
+}
+const sectionOf = (secs, name) => secs.find((s) => s.name.toLowerCase() === name.toLowerCase()) ?? null;
+
+// A quote line: > [doc:<name>] "<text>" (straight or curly quotes around the text).
+export const QUOTE_LINE = /^\s*>\s*\[doc:\s*([^\]]+?)\s*\]\s*["“](.*)["”]\s*$/;
+
+// "1. Text (P0)" lines, each with the quote lines under it; an indented line goes on with the text.
+export function parseCriteria(lines) {
+  const out = [];
+  let cur = null;
+  for (const l of lines ?? []) {
+    const m = /^\s{0,3}(\d+)[.)]\s+(.*)$/.exec(l);
+    if (m) { cur = { n: Number(m[1]), text: m[2].trim(), priority: null, quotes: [] }; out.push(cur); continue; }
+    if (!cur || !l.trim()) continue;
+    const q = QUOTE_LINE.exec(l);
+    if (q) { cur.quotes.push({ doc: q[1].trim(), text: q[2] }); continue; }
+    if (/^\s+\S/.test(l) && !/^\s*>/.test(l)) cur.text += ` ${l.trim()}`;
+  }
+  for (const c of out) {
+    const p = /\s*\((P\d)\)\s*$/i.exec(c.text);
+    if (p) { c.priority = p[1].toUpperCase(); c.text = c.text.slice(0, p.index).trim(); }
+  }
+  return out;
+}
+
+// A table row's cells, without the outer pipes.
+export function tableCells(row) {
+  let r = String(row ?? "").trim();
+  if (r.startsWith("|")) r = r.slice(1);
+  if (r.endsWith("|") && !r.endsWith("\\|")) r = r.slice(0, -1);
+  return r.split(/(?<!\\)\|/).map((c) => c.trim());
+}
+const NONE_CELL = /^(none\.?|-|—|–|n\/a)$/i;
+const plainCell = (c) => String(c ?? "").replace(/`/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim();
+// "1, 3", "AC1 AC3", "1-3" (a range): the numbers.
+export function cellNumbers(cell) {
+  const s = plainCell(cell);
+  if (NONE_CELL.test(s)) return [];
+  const out = [];
+  for (const part of s.replace(/\s*[-–]\s*/g, "-").split(/[,;\s]+/)) {
+    const r = /^(?:AC)?(\d+)\s*[-–]\s*(?:AC)?(\d+)$/i.exec(part.trim());
+    if (r && Number(r[2]) >= Number(r[1]) && Number(r[2]) - Number(r[1]) < 100) { for (let n = Number(r[1]); n <= Number(r[2]); n++) out.push(n); continue; }
+    const m = /^(?:AC)?(\d+)$/i.exec(part.trim());
+    if (m) out.push(Number(m[1]));
+  }
+  return [...new Set(out)];
+}
+const cellWords = (cell) => plainCell(cell).split(/[,;\s]+/).map((x) => x.trim()).filter((x) => x && !NONE_CELL.test(x));
+
+// The Slices section's table: { slices, error }. No table: no slices (a spec being shaped may have none).
+export function parseSlices(lines) {
+  const ls = lines ?? [];
+  const at = ls.findIndex((l) => /^\s*\|/.test(l));
+  if (at < 0) return { slices: [], error: null };
+  const head = tableCells(ls[at]).map((c) => plainCell(c).toLowerCase());
+  const col = {};
+  for (const c of SLICE_COLUMNS) {
+    const i = head.indexOf(c.toLowerCase());
+    if (i < 0) return { slices: [], error: `The Slices table has no "${c}" column` };
+    col[c] = i;
+  }
+  const slices = [];
+  for (let i = at + 1; i < ls.length && /^\s*\|/.test(ls[i]); i++) {
+    const cells = tableCells(ls[i]);
+    if (cells.every((c) => /^:?-*:?$/.test(c))) continue;
+    const id = plainCell(cells[col.Slice]).toUpperCase();
+    if (!id) return { slices, error: "A row of the Slices table has no slice id" };
+    slices.push({
+      id, what: plainCell(cells[col["What it delivers"]]), repo: plainCell(cells[col.Repo]) || null,
+      after: cellWords(cells[col["Depends on"]]).map((x) => x.toUpperCase()),
+      criteria: cellNumbers(cells[col.Criteria]), card: cellWords(cells[col.Card])[0] ?? null,
+    });
+  }
+  const seen = new Set();
+  for (const s of slices) {
+    if (seen.has(s.id)) return { slices, error: `Slice ${s.id} is in the Slices table twice` };
+    seen.add(s.id);
+  }
+  for (const s of slices) for (const a of s.after) {
+    if (!seen.has(a)) return { slices, error: `${s.id} depends on ${a}, which isn't a slice` };
+  }
+  return { slices, error: null };
+}
+
+// Open questions: "- Q5: <question> (Recommended: A, <why>)", with option lines indented under it.
+export function parseOpen(lines) {
+  const out = [];
+  let cur = null;
+  for (const l of lines ?? []) {
+    const m = /^\s{0,3}[-*]\s+(?:\*\*)?Q(\d+)(?:\*\*)?\s*[:.)]\s*(.*)$/i.exec(l);
+    if (m) {
+      let text = m[2].trim(), recommended = null;
+      const r = /\(?\s*Recommended:\s*([^)]*?)\s*\)?\s*$/i.exec(text);
+      if (r) { recommended = r[1].trim() || null; text = text.slice(0, r.index).trim(); }
+      cur = { n: Number(m[1]), text, recommended, options: [] };
+      out.push(cur);
+      continue;
+    }
+    if (cur && /^\s{2,}\S/.test(l)) {
+      const o = l.trim().replace(/^[-*]\s+/, "");
+      const r = /^Recommended:\s*(.*)$/i.exec(o);
+      if (r && !cur.recommended) cur.recommended = r[1].trim();
+      else cur.options.push(o);
+    } else if (l.trim()) cur = null;
+  }
+  return out;
+}
+
+// Clarifications: "### <date>" headings, each with its answer lines.
+export function parseClarifications(lines) {
+  const out = [];
+  let cur = null;
+  for (const l of lines ?? []) {
+    const h = /^###\s+(.+?)\s*$/.exec(l);
+    if (h) { cur = { date: h[1], lines: [] }; out.push(cur); continue; }
+    if (!cur) continue;
+    const b = /^\s{0,3}[-*]\s+(.*)$/.exec(l);
+    if (b) cur.lines.push(b[1].trim());
+    else if (/^\s{2,}\S/.test(l) && cur.lines.length) cur.lines[cur.lines.length - 1] += ` ${l.trim()}`;
+  }
+  return out;
+}
+
+// Full ids in a line ("api/ADR-0003 Keep rate limiting…, acme/ADR-0009 …"): a home, then a local
+// id as decisions have them (ADR-0003, or a bare number), never part of a path (docs/v2, src/2024/x).
+export const idsIn = (text) => [...String(text ?? "").matchAll(/(?<![\w./-])([A-Za-z0-9][A-Za-z0-9._-]*\/(?:[A-Za-z]+-\d+|\d+))(?![\w/-]|\.\w)/g)].map((m) => m[1]);
+
+function frontList(v) {
+  return (Array.isArray(v) ? v : v ? String(v).split(/[\s,]+/) : []).map((x) => String(x).trim()).filter(Boolean);
+}
+
+// A spec file, read. { title, status, statusText, proposed_by, …, decisions, documents, criteria,
+// slices, open, clarifications, buildsOnIds, proposesIds (null: no "Proposes:" line), error, errorKind }.
+export function parseSpec(text) {
+  const s = String(text ?? "");
+  const fm = splitFront(s);
+  const front = fm ? parseFront(fm.head) : {};
+  const body = fm ? fm.body : s;
+  const out = {
+    title: "", status: null, statusText: "", proposed_by: null, proposed_at: null, accepted_by: null, accepted_at: null,
+    decisions: [], documents: [], criteria: [], slices: [], open: [], clarifications: [], headings: [],
+    buildsOnIds: [], proposesIds: null, error: null, errorKind: null,
+  };
+  const tl = titleLineOf(body);
+  out.title = (front.title ? String(front.title) : "") || (tl ? tl.replace(/^#\s*/, "").trim() : "");
+  if (!fm) {
+    out.error = /^---[ \t]*\r?\n/.test(s) ? "The front matter that opens on line 1 never closes (no second --- line)" : "It has no front matter (title and status between --- lines)";
+    out.errorKind = "front";
+  }
+  const raw = front.status != null ? String(front.status).trim() : "";
+  out.statusText = raw;
+  const word = (/^[A-Za-z]+/.exec(raw) || [""])[0].toLowerCase();
+  if (SPEC_STATUSES.includes(word)) out.status = word;
+  else if (fm) { out.error = raw ? `Its status "${raw}" isn't one Herdr knows (shaping, proposed, accepted, declined)` : "It has no status"; out.errorKind = "status"; }
+  for (const k of ["proposed_by", "proposed_at", "accepted_by", "accepted_at"]) out[k] = front[k] != null && front[k] !== "" ? String(front[k]) : null;
+  out.decisions = frontList(front.decisions);
+  out.documents = frontList(front.documents);
+  const secs = specSections(body);
+  out.headings = secs.map((x) => x.name);
+  out.criteria = parseCriteria(sectionOf(secs, "Acceptance criteria")?.lines);
+  const sl = parseSlices(sectionOf(secs, "Slices")?.lines);
+  out.slices = sl.slices;
+  if (sl.error && !out.error) { out.error = sl.error; out.errorKind = "slice"; }
+  out.open = parseOpen(sectionOf(secs, "Open questions")?.lines);
+  out.clarifications = parseClarifications(sectionOf(secs, "Clarifications")?.lines);
+  for (const l of sectionOf(secs, "Decisions")?.lines ?? []) {
+    const m = /^\s*(?:[-*]\s+)?(?:\*\*|__)?(builds on|proposes)(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(.*)$/i.exec(l);
+    if (!m) continue;
+    if (/^builds/i.test(m[1])) out.buildsOnIds.push(...idsIn(m[2]));
+    else out.proposesIds = [...(out.proposesIds ?? []), ...idsIn(m[2])];
+  }
+  return out;
+}
+
+// Which of a spec's decisions it builds on and which it proposes itself: those on its "Proposes:"
+// line; with no such line, those of its decisions still proposed. Ids as written, once each.
+export function specRoles(spec, statusOf = () => null) {
+  const seen = new Map();
+  for (const id of [...spec.decisions, ...spec.buildsOnIds, ...(spec.proposesIds ?? [])]) if (!seen.has(id.toLowerCase())) seen.set(id.toLowerCase(), id);
+  const all = [...seen.values()];
+  const own = spec.proposesIds
+    ? new Set(spec.proposesIds.map((x) => x.toLowerCase()))
+    : new Set(all.filter((id) => statusOf(id)?.status === "proposed").map((x) => x.toLowerCase()));
+  return { all, proposes: all.filter((id) => own.has(id.toLowerCase())), buildsOn: all.filter((id) => !own.has(id.toLowerCase())) };
+}
+
+// ---------------------------------------------------------------------------------------------
+// What `spec check` and `spec propose` find
+
+export const PLACEHOLDER = /<TBD>|\bTODO\b|\?\?\?/;
+
+// Placeholders left in the body: [{ where, text }], where the section's name. Quote lines (a
+// document's words, copied) and code fences are left alone: a feature about a "TODO list" can be proposed.
+export function placeholders(body) {
+  const out = [];
+  let where = "the title", fence = false;
+  for (const l of String(body ?? "").split(/\r?\n/)) {
+    if (/^\s*(```|~~~)/.test(l)) { fence = !fence; continue; }
+    if (fence || /^\s*>/.test(l)) continue;
+    const h = /^##\s+(.+?)\s*$/.exec(l);
+    if (h) where = h[1];
+    const m = PLACEHOLDER.exec(l);
+    if (m) out.push({ where, text: m[0] });
+  }
+  return out;
+}
+
+// A cycle in Depends on: the ids round it (S2 → S3 → S2), or null.
+export function sliceCycle(slices) {
+  const by = new Map(slices.map((s) => [s.id, s]));
+  const state = new Map();
+  const stack = [];
+  const visit = (id) => {
+    state.set(id, 1); stack.push(id);
+    for (const a of by.get(id)?.after ?? []) {
+      if (!by.has(a)) continue;
+      if (state.get(a) === 1) return [...stack.slice(stack.indexOf(a)), a];
+      if (!state.get(a)) { const c = visit(a); if (c) return c; }
+    }
+    state.set(id, 2); stack.pop();
+    return null;
+  };
+  for (const s of slices) if (!state.get(s.id)) { const c = visit(s.id); if (c) return c; }
+  return null;
+}
+
+const shortQuote = (t, max = 60) => { const s = normalizeText(t); return s.length > max ? `${s.slice(0, max - 1)}…` : s; };
+
+// The problems that keep a spec from being proposed: [{ kind, where, why }]. spec: parseSpec's, its
+// quotes resolved by the CLI ({ found: true|false|null, why }, null: can't be checked); body: its
+// body; ctx: { repos: names the workspace's folders have, repoWhy(name) → why its slice can't be
+// built there or null, decision(id) → { id, title, status, error } | null }.
+export function specProblems(spec, body, ctx = {}) {
+  const P = [];
+  const add = (kind, where, why) => P.push({ kind, where, why });
+  if (spec.error) { add(spec.errorKind === "slice" ? "slice" : "unreadable", "the file", spec.error); return P; }
+  for (const c of spec.criteria) for (const q of c.quotes) {
+    // A document that isn't there says so; one that is, the quote it no longer holds.
+    if (q.found === false) add("quote", `AC${c.n}`, q.why && !/^No longer in /.test(q.why) ? `"${shortQuote(q.text)}": ${q.why}` : `"${shortQuote(q.text)}" is no longer in ${q.doc}`);
+  }
+  const inSlices = new Map();
+  for (const s of spec.slices) for (const n of s.criteria) inSlices.set(n, [...(inSlices.get(n) ?? []), s.id]);
+  const numbers = new Set(spec.criteria.map((c) => c.n));
+  for (const c of spec.criteria) {
+    const in_ = inSlices.get(c.n) ?? [];
+    if (!in_.length) add("unsliced", `AC${c.n}`, `Criterion ${c.n} is in no slice`);
+    else if (in_.length > 1) add("twice", `AC${c.n}`, `Criterion ${c.n} is in ${in_.length} slices (${in_.join(", ")}); give it to one`);
+  }
+  const repos = new Set(ctx.repos ?? []);
+  for (const s of spec.slices) {
+    for (const n of s.criteria) if (!numbers.has(n)) add("slice", s.id, `${s.id} lists criterion ${n}, which isn't one of the spec's`);
+    if (!s.repo) add("slice", s.id, `${s.id} names no repo`);
+    else if (!repos.has(s.repo)) add("slice", s.id, `${s.id}'s repo ${s.repo} isn't one of the workspace's folders`);
+  }
+  const cyc = sliceCycle(spec.slices);
+  if (cyc) add("cycle", cyc[0], `Depends on goes round: ${cyc.join(" → ")}`);
+  for (const p of placeholders(body)) add("placeholder", p.where, `"${p.text}" is left in ${p.where}`);
+  const roles = specRoles(spec, ctx.decision ?? (() => null));
+  for (const id of roles.all) {
+    const d = ctx.decision?.(id) ?? null;
+    const mine = roles.proposes.some((x) => x.toLowerCase() === id.toLowerCase());
+    if (!d) add("decision", id, `${id} isn't a decision in this workspace`);
+    else if (d.error) add("decision", id, `${id} can't be read: ${d.error}`);
+    else if (mine && ["proposed", "accepted"].includes(d.status)) continue;
+    else if (d.status !== "accepted") add("decision", id, `It ${mine ? "proposes" : "builds on"} ${id}, which is ${d.status}, not in force`);
+  }
+  return P;
+}
+
+// The list's group. sp: { error, status, merged, slices: { total, merged } }.
+export function specGroupOf(sp) {
+  if (sp.error) return "unreadable";
+  if (sp.status === "declined") return "declined";
+  if (sp.status === "shaping") return "shaping";
+  if (sp.status === "proposed") return "waiting";
+  if (!sp.merged) return "branch";
+  if (sp.slices?.total && sp.slices.merged >= sp.slices.total) return "done";
+  return "building";
+}
+
+// ---------------------------------------------------------------------------------------------
+// Writing a spec
+
+// A new spec: the template's front matter and every heading, status shaping.
+export function specSkeleton({ title, by, documents = [], repo = null }) {
+  const t = String(title ?? "").trim();
+  return [
+    "---",
+    `title: ${JSON.stringify(t)}`,
+    "status: shaping              # shaping | proposed | accepted | declined. Only Herdr sets accepted and declined.",
+    `proposed_by: ${yamlQuote(by ?? "agent")}`,
+    "accepted_by:                 # written by Herdr when the person accepts",
+    "accepted_at:                 # written by Herdr: the date",
+    "decisions: []                # full ids it builds on and the ones it proposes",
+    `documents: [${documents.join(", ")}]`,
+    "---",
+    "",
+    `# ${t}`,
+    "",
+    "## Problem", "", "<TBD>", "",
+    "## Outcome", "", "<TBD>", "",
+    "## Scope", "", "- In: <TBD>", "- Out: None.", "- Later: None.", "",
+    "## Decisions", "", "- Builds on: None.", "- Proposes: None.", "- Settled here: None.", "",
+    "## Acceptance criteria", "", "1. <TBD> (P0)", "",
+    "## Failure cases to check", "", "None.", "",
+    "## Slices", "",
+    "| Slice | What it delivers | Repo | Depends on | Criteria | Card |",
+    "|---|---|---|---|---|---|",
+    `| S1 | <TBD> | ${repo ?? "<TBD>"} | | 1 | |`, "",
+    "## Clarifications", "", "None.", "",
+    "## Open questions", "", "None.", "",
+  ].join("\n");
+}
+
+// The value part of a front matter line, and its comment (" # …" outside quotes), apart.
+function valueAndComment(rest) {
+  let q = null;
+  for (let i = 0; i < rest.length; i++) {
+    const c = rest[i];
+    if (q) { if (c === q) q = null; continue; }
+    if (c === '"' || c === "'") { q = c; continue; }
+    if (c === "#" && (i === 0 || /\s/.test(rest[i - 1]))) {
+      let j = i;
+      while (j > 0 && /\s/.test(rest[j - 1])) j--;
+      return { value: rest.slice(0, j), comment: rest.slice(j) };
+    }
+  }
+  return { value: rest, comment: "" };
+}
+
+// The text with these front matter keys set (null empties a key's value), each line's comment kept,
+// a missing key added after `status`; the body byte for byte. Null without front matter.
+export function withSpecFront(text, fields) {
+  const s = String(text ?? "");
+  const fm = splitFront(s);
+  if (!fm) return null;
+  const nl = /\r\n/.test(fm.head) ? "\r\n" : "\n";
+  const lines = fm.head.split(/\r?\n/);
+  for (const [k, v] of Object.entries(fields)) {
+    const val = v == null || v === "" ? "" : yamlQuote(v);
+    const i = lines.findIndex((l) => new RegExp(`^${k}\\s*:`).test(l));
+    if (i >= 0) {
+      const { comment } = valueAndComment(lines[i].slice(lines[i].indexOf(":") + 1));
+      lines[i] = `${k}:${val ? ` ${val}` : ""}${comment}`;
+    } else if (val) {
+      const j = lines.findIndex((l) => /^status\s*:/.test(l));
+      lines.splice(j >= 0 ? j + 1 : lines.length, 0, `${k}: ${val}`);
+    }
+  }
+  const closeAt = s.lastIndexOf("---", fm.end - 1);
+  return `---${nl}${lines.join(nl)}${nl}${s.slice(closeAt)}`;
+}
+
+// The Slices table with card ids written into Card cells that are empty: cards { S3: "ACM-21" }.
+// Never over a cell that names a card, except a stale one: stale { S4: "ACM-21" } lets S4's cell be
+// replaced while it says exactly ACM-21 (a card that's gone, or whose id was taken by another card).
+// { text, wrote: [slice ids] }.
+export function withSliceCards(text, cards, stale = {}) {
+  const s = String(text ?? "");
+  const lines = s.split("\n");
+  const wrote = [];
+  let inSlices = false, header = null, fence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const cr = raw.endsWith("\r") ? "\r" : "";
+    const l = cr ? raw.slice(0, -1) : raw;
+    if (/^\s*(```|~~~)/.test(l)) fence = !fence;
+    if (!fence && /^##\s+/.test(l)) { inSlices = /^##\s+slices\s*#*\s*$/i.test(l.trim()); header = null; continue; }
+    if (!inSlices || !/^\s*\|/.test(l)) { if (header && l.trim()) inSlices = false; continue; }
+    const cells = tableCells(l);
+    if (!header) { header = cells.map((c) => plainCell(c).toLowerCase()); continue; }
+    if (cells.every((c) => /^:?-*:?$/.test(c))) continue;
+    const si = header.indexOf("slice"), ci = header.indexOf("card");
+    if (si < 0 || ci < 0) break;
+    const id = plainCell(cells[si]).toUpperCase();
+    const card = cards[id];
+    const has = cellWords(cells[ci]);
+    if (!card || card === has[0]) continue;
+    if (has.length && !(has.length === 1 && stale[id] && has[0].toLowerCase() === String(stale[id]).toLowerCase())) continue;
+    // The row's own pipes kept: only the Card cell's text changes.
+    const parts = l.split(/(?<!\\)\|/);
+    const lead = /^\s*\|/.test(l) ? 1 : 0;
+    if (parts.length <= lead + ci) continue;
+    parts[lead + ci] = ` ${card} `;
+    lines[i] = parts.join("|") + cr;
+    wrote.push(id);
+  }
+  return { text: lines.join("\n"), wrote };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Slice cards on the board
+
+export const BOARD_COLUMNS = ["backlog", "todo", "doing", "review", "done"];
+// The board's settings as ws-board reads them (boardOf): its columns and its id prefix.
+export function boardFacts(cfg, wsId) {
+  const b = cfg?.board && typeof cfg.board === "object" ? cfg.board : {};
+  const columns = (Array.isArray(b.columns) && b.columns.length ? b.columns : BOARD_COLUMNS).map((c) => String(c).toLowerCase());
+  const prefix = String(b.prefix || String(wsId ?? "").replace(/[^A-Za-z0-9]/g, "").slice(0, 3) || "T").toUpperCase();
+  return { columns, prefix };
+}
+// The next free card id, ws-board's nextId: one more than the highest PREFIX-n.md in tasks/.
+export function nextCardId(names, prefix) {
+  const re = new RegExp(`^${String(prefix).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-(\\d+)\\.md$`, "i");
+  let n = 0;
+  for (const name of names ?? []) { const m = re.exec(name); if (m) n = Math.max(n, Number(m[1])); }
+  return `${prefix}-${n + 1}`;
+}
+
+// A slice's card file, whole. criteria: [{ n, text }]; deps: [{ id, card }].
+export function sliceCardText({ id, specId, specTitle, specFile = null, slice, status, folder, adrs = [], criteria = [], deps = [], parent = null }) {
+  const head = ["---", `id: ${id}`, `title: ${JSON.stringify(sliceCardTitle(slice))}`, `status: ${status}`];
+  if (folder) head.push(`folder: ${yamlQuote(folder)}`);
+  head.push(`spec: ${specId}`, `slice: ${slice.id}`);
+  // The card the spec was shaped from: the board folds slice cards under it.
+  if (parent) head.push(`parent: ${parent}`);
+  if (adrs.length) head.push(`adrs: [${adrs.join(", ")}]`);
+  head.push("---");
+  const body = [`Slice ${slice.id} of the spec ${specTitle}: ${slice.what}.`.replace(/\.\.$/, "."), ""];
+  if (specFile) body.push(`The spec: ${specFile}`, "");
+  // One criterion is laid out like several, so the criteria are always in the same place.
+  if (criteria.length) body.push("Criteria:", ...criteria.map((c) => `${c.n}. ${c.text}`), "");
+  if (deps.length) body.push(`Depends on: ${deps.map((d) => `${d.id} (${d.card ?? "no card yet"})`).join(", ")}.`, "");
+  body.push("## Notes", "");
+  return `${head.join("\n")}\n${body.join("\n")}`;
+}
+
+// A slice card's title, short enough for a board row: the slice's id and the first clause of
+// what it delivers, at most about 70 characters, cut at a word. The whole text is in the body.
+export function sliceCardTitle(slice, max = 70) {
+  const what = String(slice?.what ?? "").trim();
+  const first = what.split(/;\s+|\.\s+|\s+[—–]\s+/)[0].replace(/[.;:,]+$/, "").trim();
+  const base = `${slice?.id ?? ""} ${first}`.trim();
+  if (base.length <= max) return base;
+  const cut = base.slice(0, max - 1);
+  const end = cut.lastIndexOf(" ");
+  return `${(end > (slice?.id ?? "").length ? cut.slice(0, end) : cut).replace(/[\s,;:(]+$/, "")}…`;
+}
+
+// A card's pull request in the words a slice row shows, from the switcher's PR watch
+// (~/.herdr/runner/prs.json, items[<card file>].f, prfacts.js' facts), or null.
+export function prWords(f) {
+  if (!f || typeof f !== "object") return null;
+  if (f.state === "merged") return "Merged";
+  if (f.state === "closed") return "Closed, not merged";
+  if (f.checks?.failed?.length) return "Checks failing";
+  if (f.checks?.pending?.length) return "Checks running";
+  if (f.draft) return "Draft";
+  return "In review";
+}
+
+// ---------------------------------------------------------------------------------------------
+// Criteria in reviews: reviews.jsonl's lines with a spec and a criterion (they have no id, so the
+// decision readers skip them). The latest per (spec, criterion, pull request, else branch) counts.
+
+export const isCriterionReview = (r) => Boolean(r && r.spec && r.criterion != null && !r.id);
+export const SPEC_VERDICTS = ["met", "partly", "differs", "unchecked"];
+export const specReviewKey = (r) => `${r.spec}|${r.criterion}|${r.pr != null ? `pr:${r.pr}` : `branch:${r.branch ?? ""}`}`;
+// A spec's answers that count, latest first: [{ criterion, verdict, said, pr, card, by, at }].
+export function specAnswers(reviews, specId) {
+  const m = new Map();
+  for (const r of reviews ?? []) if (isCriterionReview(r) && String(r.spec).toLowerCase() === String(specId).toLowerCase()) m.set(specReviewKey(r), r);
+  return [...m.values()].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+}
+// Every answer a spec's criteria got, oldest first (the history specAnswers' latest-per-change hides).
+export function specHistory(reviews, specId) {
+  return (reviews ?? []).filter((r) => isCriterionReview(r) && String(r.spec).toLowerCase() === String(specId).toLowerCase())
+    .map((r, i) => ({ r, i })).sort((a, b) => (Date.parse(a.r.at) || 0) - (Date.parse(b.r.at) || 0) || a.i - b.i).map((x) => x.r);
+}
+
+// How a reviewer knew: run (ran it and saw it work), report (a report says it ran), code (read it).
+export const SEEN_WORDS = ["run", "report", "code"];
+// An answer's clauses left to check by hand (met --except), as a list: older answers kept one string.
+// Each clause on one line (white space runs as one space), each once.
+export const exceptOf = (r) => [...new Set((Array.isArray(r?.except) ? r.except : typeof r?.except === "string" ? [r.except] : []).map((x) => String(x).replace(/\s+/g, " ").trim()).filter(Boolean))];
+// An answer that settles a check by hand: a met that is the person's own (me: true, from Specs),
+// or one that ran it. Any other answer, a partly or differs by the person included, leaves the
+// clauses waiting for the next met.
+export const settlesHand = (r) => r?.verdict === "met" && (r?.me === true || r?.seen === "run");
+
+// One criterion's answers from specHistory: { answers (newest first), latest, trail, checkByHand }.
+// trail: the verdicts in order, a repeat of the one before left out ("partly", "met"). checkByHand:
+// the clauses still to check by hand while the latest verdict is met, else null. A met --except
+// adds its clauses; they stay through later answers until one settles them (settlesHand): the
+// person's, or one that ran it (its own --except clauses then are what's left). Another agent's
+// code read doesn't clear them.
+export function criterionTrail(history, n) {
+  const mine = (history ?? []).filter((r) => Number(r.criterion) === Number(n));
+  const trail = [];
+  for (const r of mine) if (trail[trail.length - 1] !== r.verdict) trail.push(r.verdict);
+  let hand = [];
+  for (const r of mine) {
+    if (settlesHand(r)) hand = exceptOf(r);
+    else for (const c of exceptOf(r)) if (!hand.includes(c)) hand.push(c);
+  }
+  const latest = mine[mine.length - 1] ?? null;
+  return { answers: [...mine].reverse(), latest, trail, checkByHand: latest?.verdict === "met" && hand.length ? hand : null };
+}
+
+// An answer's verdict in words: "Met; check by hand: <clause>; <clause>" for met --except.
+export function verdictWords(r, hand = null) {
+  if (!r) return "";
+  const w = { met: "Met", partly: "Partly", differs: "Differs", unchecked: "Not checked" }[r.verdict] ?? String(r.verdict ?? "");
+  const ex = hand ?? exceptOf(r);
+  return r.verdict === "met" && ex.length ? `${w}; check by hand: ${ex.join("; ")}` : w;
+}
+
+// Who answered and how, in words: "reviewer fe-review, saw it run"; the person's: "you".
+export function answerWho(r) {
+  if (!r) return "";
+  if (r.me === true) return `you${r.seen === "code" ? ", read the code" : ""}${r.from ? `, from ${r.from}` : ""}`;
+  const who = [r.preset, r.by].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join(" ");
+  const how = { run: "saw it run", report: "a report says it ran", code: "read the code" }[r.seen] ?? null;
+  return [who, how].filter(Boolean).join(", ");
+}
+
+// Per criterion number, its newest answer's verdict: { "3": "differs" }.
+export function answerVerdicts(answers, criteria = null) {
+  const out = {};
+  for (const r of answers) {
+    const n = String(Number(r.criterion));
+    if (criteria && !criteria.includes(Number(n))) continue;
+    if (!(n in out)) out[n] = r.verdict;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the person accepted, and who accepted it
+
+// The front matter keys Herdr itself writes (status changes, accept, propose).
+const HERDR_FRONT_KEYS = /^(status|proposed_by|proposed_at|accepted_by|accepted_at)\s*:/;
+
+// A spec's text as it was accepted: the front matter without Herdr's keys, the body with the
+// Slices table's Card cells emptied (spec cards writes them), line ends and trailing spaces evened.
+// So Herdr's own writes, a squash merge or a rebase leave it the same; an edit to what it says doesn't.
+export function acceptedText(text) {
+  const s = String(text ?? "").replace(/\r\n?/g, "\n");
+  const fm = splitFront(s);
+  const head = fm ? fm.head.split("\n").filter((l) => !HERDR_FRONT_KEYS.test(l)).join("\n") : "";
+  const body = fm ? fm.body : s;
+  const lines = body.split("\n");
+  let inSlices = false, header = null, fence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^\s*(```|~~~)/.test(l)) fence = !fence;
+    if (!fence && /^##\s+/.test(l)) { inSlices = /^##\s+slices\s*#*\s*$/i.test(l.trim()); header = null; continue; }
+    if (!inSlices || !/^\s*\|/.test(l)) { if (header && l.trim()) inSlices = false; continue; }
+    const cells = tableCells(l);
+    if (!header) { header = cells.map((c) => plainCell(c).toLowerCase()); continue; }
+    const ci = header.indexOf("card");
+    if (ci < 0 || cells.every((c) => /^:?-*:?$/.test(c))) continue;
+    lines[i] = cells.map((c, j) => (j === ci ? "" : c.trim())).join("|");
+  }
+  const tidy = (t) => t.split("\n").map((l) => l.replace(/[ \t]+$/, "")).join("\n").trim();
+  return `${tidy(head)}\n---\n${tidy(lines.join("\n"))}`;
+}
+
+// A short fingerprint of acceptedText (53-bit, as hex): what .specs.json keeps at Accept.
+export function specFingerprint(text) {
+  const str = acceptedText(text);
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
+}
+
+// Changed since the person accepted it: the fingerprint kept at Accept differs from the file's now.
+// No fingerprint kept (nothing to compare with): false.
+export const changedAfterAccept = (status, entry, text) =>
+  status === "accepted" && Boolean(entry?.accepted_sum) && specFingerprint(text) !== entry.accepted_sum;
+
+// Who accepted a spec. For specs Herdr's own record decides, never the file: accepted with Herdr's
+// accept recorded in .specs.json (accepted_ts, cleared by a later propose) is "herdr"; accepted any
+// other way, accepted_by filled in or not, is "outside". Not accepted: as for decisions.
+// An accepted spec is Herdr's when this machine recorded the Accept (.specs.json's accepted_ts). Without
+// that record, git vouches where it can: a text committed in main's checkout with no uncommitted change
+// (accepted on another machine, or before .specs.json was lost, then merged) takes the file's word, as a
+// decision does (originOf). An uncommitted copy, a worktree's copy and a spec in the workspace's folder
+// need Herdr's own record: without it they are accepted outside Herdr.
+// where: { committed } (the copy is main's, tracked and unchanged).
+export function specOriginOf(sp, entry, where = {}) {
+  if (sp.status === "accepted") {
+    if (entry?.accepted_ts) return "herdr";
+    if (where?.committed === true) return originOf(sp, entry?.origin === "outside" ? {} : entry);
+    return "outside";
+  }
+  return originOf(sp, entry);
+}
+// The paths `git status --porcelain` names (a rename's both sides, quotes taken off). The status letters
+// are read by pattern: an output trimmed by the caller has lost the first line's leading space.
+export function porcelainPaths(text) {
+  const out = new Set();
+  const unq = (p) => (/^".*"$/.test(p) ? p.slice(1, -1).replace(/\\(["\\])/g, "$1") : p);
+  for (const line of String(text ?? "").split("\n")) {
+    const m = /^[ MADRCUT?!]{1,2} (.+)$/.exec(line);
+    if (m) for (const p of m[1].split(" -> ")) out.add(unq(p.trim()));
+  }
+  return out;
+}
+
+// The .specs.json entry after this look (null: no change): its status, and origin "outside" for a
+// spec accepted outside Herdr.
+export function nextSpecSeen(sp, entry, at) {
+  const want = { ...(entry ?? {}), status: sp.status };
+  if (sp.status === "accepted" && sp.origin === "outside") want.origin = "outside";
+  if (!entry) want.first_at = at;
+  if (entry && entry.status === want.status && (entry.origin ?? null) === (want.origin ?? null)) return null;
+  return want;
+}
+
+// Several worktrees hold one new spec (a branch made from an unmerged spec/ branch carries it too):
+// the copy listed is the one on spec/<slug>, else on another spec/ branch, else the one changed last.
+// copies: [{ branch, at (ms) }]. The index picked.
+export function pickSpecCopy(slug, copies) {
+  const rank = (c) => (c.branch === `spec/${slug}` ? 0 : specBranch(c.branch) ? 1 : 2);
+  let best = 0;
+  copies.forEach((c, i) => {
+    const b = copies[best];
+    if (rank(c) < rank(b) || (rank(c) === rank(b) && (Number(c.at) || 0) > (Number(b.at) || 0))) best = i;
+  });
+  return best;
+}
+
+// May a Slices table's Card cell join its slice to this card? card: { id, spec, slice } from tasks/.
+// Not when the card is another spec's, or this spec's for another slice; not when spec cards made
+// that id for this slice and the card no longer says so (deleted, and the board gave the id to a
+// new card). made: .specs.json's { S4: "ACM-21" }. A card the person named by hand still joins.
+export function tableCardOk(card, specId, sliceId, made = {}) {
+  if (!card) return false;
+  const spec = String(card.spec ?? "").trim().toLowerCase();
+  if (spec) return spec === String(specId).toLowerCase() && (!card.slice || String(card.slice).toUpperCase() === String(sliceId).toUpperCase());
+  const ours = made?.[sliceId];
+  return !(ours && String(ours).toLowerCase() === String(card.id).toLowerCase());
+}

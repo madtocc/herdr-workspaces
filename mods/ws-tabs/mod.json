@@ -43,6 +43,12 @@
       "words": "view conversations resume runs"
     },
     {
+      "title": "Show Specs",
+      "command": "ws-tabs.view/specs",
+      "group": "Workspaces",
+      "words": "view specs decisions adr architecture"
+    },
+    {
       "title": "Show Changes",
       "command": "ws-tabs.view/changes",
       "group": "Workspaces",

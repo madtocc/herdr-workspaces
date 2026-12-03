@@ -16,17 +16,19 @@
 #   4. Adds the agents you have (claude, codex, agy, pi) to Herdr's programs.json,
 #      so they start through the launcher and get each workspace's instructions.
 #   5. Asks: bring agents back after a restart (one line in herdr-core's
-#      config.toml), add the example agent presets, and, once, whether
-#      Herdr's Settings key (Cmd+,) opens the package's Settings.
+#      config.toml), add the example agent presets, add the agent skills
+#      (copied to ~/.agents/skills, linked for Claude from ~/.claude/skills),
+#      and, once, whether Herdr's Settings key (Cmd+,) opens the package's Settings.
 #   6. Switches Herdr to the layout, on a first install.
 # Your workspaces, tasks, presets and automations (~/.herdr) are never touched.
 #
 # Options:
-#   --yes            don't ask: Herdr, the restart line and the presets are all added
+#   --yes            don't ask: Herdr, the restart line, the presets and the skills are all added
 #                    (not the Settings key: that stays Herdr's)
 #   --no-herdr       don't install Herdr when it's missing (stop instead)
 #   --resume, --no-resume     the restart line, without asking
 #   --presets, --no-presets   the example presets, without asking
+#   --skills, --no-skills     the agent skills, without asking
 #   --settings-key, --no-settings-key   Cmd+, opens the package's Settings, without asking
 #   --no-switch      leave the shown layout as it is
 #   --version X.Y.Z  that release instead of the latest (the copy at the short address
@@ -51,9 +53,9 @@ main() {
   state=$HOME/.herdr/install
   stamp=$(date +%Y%m%d-%H%M%S)
   backup=$state/backup/$stamp
-  commands="herdr-ws-agent herdr-ws-run herdr-ws-runner herdr-ws-notify herdr-ws-secret herdr-ws-account herdr-ws-skills herdr-ws-icon herdr-ws-resume herdr-ws-browser"
+  commands="herdr-ws-agent herdr-ws-run herdr-ws-runner herdr-ws-notify herdr-ws-secret herdr-ws-account herdr-ws-skills herdr-ws-icon herdr-ws-resume herdr-ws-browser herdr-ws-spec"
 
-  yes=0 herdr=ask resume=ask presets=ask settingskey=ask switch=1 version='' from='' dry=0 uninstall=0
+  yes=0 herdr=ask resume=ask presets=ask skills=ask settingskey=ask switch=1 version='' from='' dry=0 uninstall=0
   while [ $# -gt 0 ]; do
     case $1 in
       --yes | -y) yes=1 ;;
@@ -62,6 +64,8 @@ main() {
       --no-resume) resume=no ;;
       --presets) presets=yes ;;
       --no-presets) presets=no ;;
+      --skills) skills=yes ;;
+      --no-skills) skills=no ;;
       --settings-key) settingskey=yes ;;
       --no-settings-key) settingskey=no ;;
       --no-switch) switch=0 ;;
@@ -98,6 +102,7 @@ main() {
   add_programs
   add_resume
   add_presets
+  add_skills
   add_settings_key
   show_layout
   finish
@@ -434,6 +439,141 @@ add_presets() {
   step "presets: added $names"
 }
 
+# ---- 5a. the agent skills ------------------------------------------------------
+
+# A skill folder's files as one sum. The .ws-new files this installer leaves beside the ones you
+# changed don't count, nor what a Mac's Finder leaves.
+skill_sum() {
+  if have sha256sum; then sc="sha256sum"; else sc="shasum -a 256"; fi
+  (cd "$1" && find . -type f ! -name '*.ws-new' ! -name .DS_Store ! -name '._*' | LC_ALL=C sort |
+    while IFS= read -r f; do $sc "$f"; done) | $sc | cut -d' ' -f1
+}
+
+# The same folder: two paths that lead to one place (a link, or ~/.claude/skills linked to ~/.agents/skills).
+same_dir() { [ -d "$1" ] && [ -d "$2" ] && [ "$(cd "$1" && pwd -P)" = "$(cd "$2" && pwd -P)" ]; }
+
+# A skill name as a folder name: nothing that could lead out of the skills folder.
+plain_name() { case $1 in '' | .* | *[!A-Za-z0-9._-]*) return 1 ;; esac; }
+
+# The package's skills (examples/skills/<name>) go to ~/.agents/skills/<name> as real folders,
+# which Codex, Pi, Antigravity, OpenCode and Grok read; Claude reads ~/.claude/skills, so each
+# gets a link there. ~/.herdr/install/skills.sha256 remembers what was copied, so an update
+# replaces only a copy of ours left as it was: one you changed stays, with the new files beside
+# it as .ws-new; one that isn't ours (a skill of yours of the same name) stays as it is; one of
+# ours you removed (Settings > Skills) isn't brought back, unless --skills says so.
+add_skills() {
+  [ -d "$src/examples/skills" ] || return 0
+  dest=$HOME/.agents/skills
+  smanifest=$state/skills.sha256
+  : > "$tmp/skills.plan"
+  for d in "$src"/examples/skills/*/; do
+    d=${d%/}
+    name=${d##*/}
+    [ -f "$d/SKILL.md" ] && plain_name "$name" || continue
+    sum=$(skill_sum "$d")
+    last=
+    [ -f "$smanifest" ] && last=$(awk -v n="$name" '$2 == n { print $1; exit }' "$smanifest")
+    at=$dest/$name
+    if [ ! -e "$at" ] && [ ! -L "$at" ]; then
+      if [ -n "$last" ] && [ "$skills" != yes ]; then a=gone; else a=add; fi
+    elif [ -L "$at" ] || [ ! -d "$at" ]; then a=theirs
+    else
+      cur=$(skill_sum "$at")
+      if [ "$cur" = "$sum" ]; then a=same
+      elif [ -n "$last" ] && [ "$cur" = "$last" ]; then a=update
+      elif [ -n "$last" ]; then a=changed
+      else a=theirs; fi
+    fi
+    echo "$a $name $sum ${last:--}" >> "$tmp/skills.plan"
+  done
+  [ -s "$tmp/skills.plan" ] || return 0
+  [ "$skills" = no ] && return 0
+
+  adds=$(awk '$1 == "add" { printf "%s%s", s, $2; s = " " }' "$tmp/skills.plan")
+  if [ -n "$adds" ] && [ "$skills" = ask ] &&
+    ! ask "Add the agent skills ($adds) so every agent can use them? They only apply in a workspace where Specs is on. (Copied to ~/.agents/skills, linked for Claude.)" y; then
+    awk '$1 == "add" { $1 = "skip" } { print }' "$tmp/skills.plan" > "$tmp/skills.plan2"
+    mv "$tmp/skills.plan2" "$tmp/skills.plan"
+  fi
+  if [ "$dry" = 1 ]; then
+    awk '$1 == "add" || $1 == "update" { print $1, $2 }' "$tmp/skills.plan" | while read -r a name; do
+      step "would: $([ "$a" = add ] && echo copy || echo update) the skill $name in $dest"
+    done
+    return 0
+  fi
+
+  : > "$tmp/skills.sums"
+  added= updated= ours=
+  while read -r a name sum last; do
+    at=$dest/$name
+    case $a in
+      add | update)
+        mkdir -p "$dest"
+        cp -R "$src/examples/skills/$name" "$tmp/skill-new-$name"
+        # The copy we put there last time, untouched: out of the way (the run's temp folder goes at the end).
+        [ "$a" = update ] && mv "$at" "$tmp/skill-old-$name"
+        mv "$tmp/skill-new-$name" "$at"
+        if [ "$a" = add ]; then added="$added $name"; else updated="$updated $name"; fi
+        echo "$sum $name" >> "$tmp/skills.sums"; ours="$ours $name" ;;
+      same) echo "$sum $name" >> "$tmp/skills.sums"; ours="$ours $name" ;;
+      changed)
+        # Yours now. Only when the package's version isn't the one offered last time (the
+        # manifest's), each file of it that differs goes beside yours as .ws-new, once: the
+        # manifest then remembers this version, so the next run with it offers nothing again.
+        if [ "$sum" != "$last" ]; then
+          (cd "$src/examples/skills/$name" && find . -type f ! -name .DS_Store ! -name '._*') | while IFS= read -r f; do
+            if ! cmp -s "$src/examples/skills/$name/$f" "$at/$f"; then
+              mkdir -p "$(dirname "$at/$f")"
+              cp "$src/examples/skills/$name/$f" "$at/$f.ws-new"
+            fi
+          done
+          note "$at has changes of yours, so it was left as it is. The package's new version of each file that differs is beside it as .ws-new"
+        fi
+        echo "$sum $name" >> "$tmp/skills.sums"; ours="$ours $name" ;;
+      gone) echo "$last $name" >> "$tmp/skills.sums" ;;
+      theirs) note "$at is already there and isn't the package's skill: left as it is. Agents are pointed at a skill only when it's the package's" ;;
+    esac
+  done < "$tmp/skills.plan"
+  mkdir -p "$state"
+  cp "$tmp/skills.sums" "$smanifest"
+
+  # Claude's link to each one, where Claude is (or has been) set up.
+  linked=
+  if have claude || [ -d "$HOME/.claude" ]; then
+    toshare=
+    for name in $ours; do
+      link=$HOME/.claude/skills/$name
+      if [ -e "$link" ] || [ -L "$link" ]; then
+        same_dir "$link" "$dest/$name" ||
+          note "$link is another skill of that name, so Claude uses that one rather than the package's"
+        continue
+      fi
+      toshare="$toshare $name"
+    done
+    if [ -n "$toshare" ]; then
+      skillscmd=$home/mods/ws-switcher/bin/herdr-ws-skills
+      # shellcheck disable=SC2086
+      if have node && node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' 2>/dev/null &&
+        [ -x "$skillscmd" ] && "$skillscmd" share $toshare 2>/dev/null | grep -q '"ok":true'; then
+        linked=$toshare
+      else
+        # No Node 20 (or the command refused): the links by hand, absolute, as share makes them on a Mac.
+        for name in $toshare; do
+          link=$HOME/.claude/skills/$name
+          if [ -e "$link" ] || [ -L "$link" ]; then same_dir "$link" "$dest/$name" && linked="$linked $name"; continue; fi
+          mkdir -p "$HOME/.claude/skills"
+          ln -s "$dest/$name" "$link" && linked="$linked $name"
+        done
+      fi
+    fi
+  fi
+
+  if [ -n "$added$updated" ]; then
+    step "skills:$([ -n "$added" ] && echo " added$added")$([ -n "$added" ] && [ -n "$updated" ] && echo ",")$([ -n "$updated" ] && echo " updated$updated") in $dest$([ -n "$linked" ] && echo ", linked for Claude")"
+  elif [ -n "$linked" ]; then step "skills:$linked linked for Claude"
+  elif [ -n "$ours" ]; then step "skills: up to date"; fi
+}
+
 # ---- 5b. Herdr's Settings key -------------------------------------------------
 
 # The key keys.json's global section binds to an action ($1), or nothing (no file, no node).
@@ -549,6 +689,7 @@ uninstall() {
     step "would: stop the background runner and Start at login, uninstall the Protected broker, close the browser sessions,"
     step "       move layouts/workspaces.json and mods/ws-* to $backup,"
     step "       remove the herdr-ws-* links, the launcher's lines in programs.json and the shell line in config.toml,"
+    step "       move the agent skills it added and you haven't changed (with their Claude links) to $backup,"
     step "       and give Herdr's Settings key back to Herdr's Settings in keys.json"
     return 0
   fi
@@ -629,6 +770,26 @@ uninstall() {
     step "restart: the shell line is out of $cfg"
   fi
   [ -f "$state/files.sha256" ] && mv "$state/files.sha256" "$backup/files.sha256"
+
+  # The agent skills this installer copied, still as it left them: out, with Claude's link to
+  # each. One you changed stays (and is named below); so does a skill of yours.
+  skillskept=
+  if [ -f "$state/skills.sha256" ]; then
+    taken=
+    while read -r sum name; do
+      plain_name "$name" || continue
+      at=$HOME/.agents/skills/$name
+      [ -d "$at" ] && [ ! -L "$at" ] || continue
+      if [ "$(skill_sum "$at")" != "$sum" ]; then skillskept="$skillskept $at"; continue; fi
+      link=$HOME/.claude/skills/$name
+      if [ -L "$link" ] && same_dir "$link" "$at"; then rm -f "$link"; fi
+      mkdir -p "$backup/skills"
+      mv "$at" "$backup/skills/$name"
+      taken="$taken $name"
+    done < "$state/skills.sha256"
+    mv "$state/skills.sha256" "$backup/skills.sha256"
+    [ -z "$taken" ] || step "skills:$taken moved to $backup/skills (and out of ~/.claude/skills)"
+  fi
   # So an install after this asks about the Settings key again.
   [ -f "$state/settings-key-asked" ] && mv "$state/settings-key-asked" "$backup/settings-key-asked"
 
@@ -636,6 +797,7 @@ uninstall() {
   say "Workspaces is out. Still there, yours to keep or delete:"
   say "  - $HOME/.herdr (your workspaces, tasks, automations, secrets and settings)"
   [ -d "$core/templates" ] && say "  - $core/templates (agent presets)"
+  for at in $skillskept; do say "  - $at (an agent skill of the package's, changed by you)"; done
   say "  - $backup (the files just taken out)"
   if [ -s "$notes" ]; then say; say "To know:"; sed 's/^/  - /' "$notes"; fi
 }

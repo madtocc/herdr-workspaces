@@ -13,7 +13,11 @@
 //     `notify` level allows: a shell run only with results or all, none of any with none), a card's pull
 //     request ready to merge, merged or closed, and a few things only the system says (a machine
 //     needs a login, the background runner didn't start, Settings fell back), every error toast,
-//     whole, and every toast that carries an undo (an Antigravity wipe's Put it back: undoOf), with its
+//     whole, a review that says a change Goes against a decision (Specs; in the blocked colour, while
+//     it's still the latest answer for that decision and pull request: ws-switcher's tellfacts.js and
+//     notiflog.js put it in the log and take it out), a spec criterion a review says differs and a line a
+//     spec quotes gone from its document (Specs; in the warn colour, never the red dot, while it's still
+//     so), and every toast that carries an undo (an Antigravity wipe's Put it back: undoOf), with its
 //     button until the thing is put back, then "Put back “…”" (store.restored). A run that needs a look (failed, timed out, its check failed or isn't allowed, missed,
 //     didn't start, or "no outcome": asked for its Outcome line and ended without one) is drawn in
 //     the blocked colour wherever it is.
@@ -60,6 +64,14 @@ function usageCursor(c) {
     ? { at: c.at, keys: (Array.isArray(c.keys) ? c.keys : []).filter((k) => typeof k === "string").slice(-50) } : null;
 }
 const withUsage = (store, usage) => (usage ? { ...store, usage } : store);
+// Specs' gone quotes, by key, with when each was first seen gone ({ key: at }; tellfacts.js syncQuoteEvents),
+// so a restart doesn't announce one again. Kept only once there is one, as `usage`.
+function quoteMarks(q) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj(q))) if (typeof k === "string" && k.startsWith("specq:") && typeof v === "number" && isFinite(v)) out[k] = v;
+  return out;
+}
+const withQuotes = (store, quotes) => (quotes && Object.keys(quotes).length ? { ...store, quotes } : store);
 
 // The file's text as a store; anything unreadable is an empty one.
 export function parseStore(text) {
@@ -68,7 +80,7 @@ export function parseStore(text) {
   const s = obj(raw);
   const times = (m) => Object.fromEntries(Object.entries(obj(m)).filter(([, v]) => typeof v === "number" && isFinite(v)));
   const events = (Array.isArray(s.events) ? s.events : []).filter((e) => e && typeof e === "object" && typeof e.id === "string" && typeof e.at === "number");
-  return withUsage(withRestored({ read: times(s.read), dismissed: times(s.dismissed), events }, times(s.restored)), usageCursor(s.usage));
+  return withQuotes(withUsage(withRestored({ read: times(s.read), dismissed: times(s.dismissed), events }, times(s.restored)), usageCursor(s.usage)), quoteMarks(s.quotes));
 }
 
 // Older than 7 days goes (marks and events); at most MAX_EVENTS events, the newest.
@@ -76,7 +88,7 @@ export function pruneStore(store, now) {
   const s = store ?? emptyStore();
   const keep = (m) => Object.fromEntries(Object.entries(obj(m)).filter(([, at]) => now - at < EXPIRE_MS));
   const events = (s.events ?? []).filter((e) => now - e.at < EXPIRE_MS).sort((a, b) => b.at - a.at).slice(0, MAX_EVENTS);
-  return withUsage(withRestored({ read: keep(s.read), dismissed: keep(s.dismissed), events }, keep(s.restored)), usageCursor(s.usage));
+  return withQuotes(withUsage(withRestored({ read: keep(s.read), dismissed: keep(s.dismissed), events }, keep(s.restored)), usageCursor(s.usage)), quoteMarks(s.quotes));
 }
 
 export const markRead = (store, id, now) => ({ ...store, read: { ...store.read, [id]: now } });
@@ -124,7 +136,9 @@ export function mergeStore(a, b) {
   // The usage cursor that has read further.
   const ux = usageCursor(x.usage), uy = usageCursor(y.usage);
   const usage = !ux ? uy : !uy ? ux : uy.at > ux.at ? uy : ux;
-  return withUsage(withRestored({ read: marks(x.read, y.read), dismissed, events: events.filter((e) => !own(dismissed, e.id)).sort((p, q) => q.at - p.at) }, marks(x.restored, y.restored)), usage);
+  // The gone quotes as this copy knows them (it read the specs last); the other's when this one has none.
+  const quotes = own(x, "quotes") ? quoteMarks(x.quotes) : quoteMarks(y.quotes);
+  return withQuotes(withUsage(withRestored({ read: marks(x.read, y.read), dismissed, events: events.filter((e) => !own(dismissed, e.id)).sort((p, q) => q.at - p.at) }, marks(x.restored, y.restored)), usage), quotes);
 }
 
 // --- Vault's usage notes: a secret used, as usage.jsonl says (CONTRACT: the CLI and the broker append) ---
@@ -611,6 +625,7 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
     if (ev.target?.kind === "agent" && !liveTerms.has(String(ev.target.terminal))) gone = { gone: true, goneNote: "Agent ended" };
     if (ev.target?.kind === "action" && ev.target.args?.name === "ws-automations" && !on("automations")) continue;
     if (ev.kind === "vault" && !on("vault")) continue;
+    if (ev.kind === "specs" && (!on("specs") || defOf(ev.ws)?.specs !== true)) continue; // Specs off, or off in its workspace
     if (ev.kind === "undo" && ev.undo?.key) {
       const u = ev.undo, entry = obj(restores)[u.key];
       const doneAt = own(obj(s.restored), u.key) ? s.restored[u.key] : obj(entry).state === "done" ? entry.at ?? now : null;

@@ -94,6 +94,9 @@ export async function loadDefs(saved) {
         board: c.board && typeof c.board === "object" ? c.board : null,
         scratch: c.scratch === true, // the Scratch workspace (scratch.js)
         group: typeof c.group === "string" && c.group.trim() ? c.group.trim().replace(/\s+/g, " ").slice(0, 40) : null, // its group in the menu
+        // Specs' per-workspace switch: a "decisions" block is there (even a mistaken one, which
+        // herdr-ws-spec status names). What the block says, the view asks herdr-ws-spec.
+        specs: Object.hasOwn(c, "decisions"),
       });
     } catch (e) {
       defs.push({ id, dir: at, name: id, color: null, root: "", folders: [], children: [], instructions: "", error: String(e?.message ?? e) });

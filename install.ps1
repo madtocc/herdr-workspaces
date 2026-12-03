@@ -17,17 +17,18 @@
 #   5. Adds the agents you have (claude, codex, agy, pi) to Herdr's programs.json,
 #      so they start through the launcher and get each workspace's instructions.
 #   6. Asks: bring agents back after a restart (one line in herdr-core's
-#      config.toml), add the example agent presets, and, once, whether
-#      Herdr's Settings key (Ctrl+,) opens the package's Settings.
+#      config.toml), add the example agent presets, add the agent skills
+#      (copied to %USERPROFILE%\.agents\skills, joined for Claude from .claude\skills),
+#      and, once, whether Herdr's Settings key (Ctrl+,) opens the package's Settings.
 #   7. Switches Herdr to the layout, on a first install.
 # Your workspaces, tasks, presets and automations (%USERPROFILE%\.herdr) are never touched.
 #
 # Options: -Yes (don't ask: everything is added but the Settings key, which stays Herdr's), -NoHerdr, -NoTools (no winget),
-# -Resume / -NoResume, -Presets / -NoPresets, -SettingsKey / -NoSettingsKey, -NoSwitch, -Version X.Y.Z (the copy at the short address installs the release it was published with),
+# -Resume / -NoResume, -Presets / -NoPresets, -Skills / -NoSkills, -SettingsKey / -NoSettingsKey, -NoSwitch, -Version X.Y.Z (the copy at the short address installs the release it was published with),
 # -From <folder> (a clone or an unpacked release), -DryRun, -Uninstall.
 param(
     [switch]$Yes, [switch]$NoHerdr, [switch]$NoTools, [switch]$Resume, [switch]$NoResume,
-    [switch]$Presets, [switch]$NoPresets, [switch]$SettingsKey, [switch]$NoSettingsKey, [switch]$NoSwitch,
+    [switch]$Presets, [switch]$NoPresets, [switch]$Skills, [switch]$NoSkills, [switch]$SettingsKey, [switch]$NoSettingsKey, [switch]$NoSwitch,
     [string]$Version = "", [string]$From = "", [switch]$DryRun, [switch]$Uninstall
 )
 
@@ -176,6 +177,28 @@ function KeyShown($key) { $key -creplace "cmd-", "Cmd+" -creplace "ctrl-", "Ctrl
 # Whether Ask can really ask someone (as Ask decides).
 function CanAsk { -not $Yes -and [Environment]::UserInteractive }
 
+# A skill folder's files as one sum. The .ws-new files this installer leaves beside the ones you
+# changed don't count, nor what a Mac's Finder leaves.
+function SkillSum($dir) {
+    $root = (Resolve-Path $dir).Path.TrimEnd("\")
+    [string[]]$rel = @(Get-ChildItem $root -Recurse -File -Force |
+        Where-Object { $_.Name -notlike "*.ws-new" -and $_.Name -ne ".DS_Store" -and $_.Name -notlike "._*" } |
+        ForEach-Object { $_.FullName.Substring($root.Length + 1).Replace("\", "/") })
+    [Array]::Sort($rel, [StringComparer]::Ordinal)
+    $text = -join ($rel | ForEach-Object { "$(Sha (Join-Path $root $_.Replace('/', '\')))  ./$_`n" })
+    return -join ([Security.Cryptography.SHA256]::Create().ComputeHash($utf8.GetBytes($text)) | ForEach-Object { $_.ToString("x2") })
+}
+# Where a junction or link leads, or $null for a plain folder or nothing.
+function LinkTarget($path) {
+    $item = Get-Item -Force $path -ErrorAction SilentlyContinue
+    if ($item -and $item.LinkType) { return [string](@($item.Target)[0]) }
+    return $null
+}
+function SameFolder($a, $b) { $a -and $b -and ($a.TrimEnd("\") -ieq $b.TrimEnd("\")) }
+$skillDest = Join-Path $env:USERPROFILE ".agents\skills"
+$claudeSkills = Join-Path $env:USERPROFILE ".claude\skills"
+$skillManifest = Join-Path $state "skills.sha256"
+
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "herdr-ws-install-$PID"
 New-Item -ItemType Directory -Force $tmp | Out-Null
 try {
@@ -188,6 +211,7 @@ if ($Uninstall) {
         Step "would: stop the background runner and Start at login, close the browser sessions,"
         Step "       move layouts\workspaces.json and mods\ws-* to $backup,"
         Step "       take the commands off your Path, the launcher's lines out of programs.json and the shell line out of config.toml,"
+        Step "       move the agent skills it added and you haven't changed (with Claude's junctions) to $backup,"
         Step "       and give Herdr's Settings key back to Herdr's Settings in keys.json"
         return
     }
@@ -264,6 +288,29 @@ if ($Uninstall) {
     }
     $manifest = Join-Path $state "files.sha256"
     if (Test-Path $manifest) { Move-Item $manifest (Join-Path $backup "files.sha256") }
+
+    # The agent skills this installer copied, still as it left them: out, with Claude's junction to
+    # each. One you changed stays (and is named below); so does a skill of yours.
+    $skillsKept = @()
+    if (Test-Path $skillManifest) {
+        $taken = @()
+        foreach ($line in [IO.File]::ReadAllLines($skillManifest)) {
+            if ($line -notmatch "^([0-9a-f]{64}) ([A-Za-z0-9_-][A-Za-z0-9._-]*)$") { continue }
+            $sum = $Matches[1]; $name = $Matches[2]
+            $at = Join-Path $skillDest $name
+            $item = Get-Item -Force $at -ErrorAction SilentlyContinue
+            if (-not $item -or $item.LinkType -or -not $item.PSIsContainer) { continue }
+            if ((SkillSum $at) -ne $sum) { $skillsKept += $at; continue }
+            $link = Join-Path $claudeSkills $name
+            # A junction goes with [IO.Directory]::Delete, which never follows it into the folder.
+            if (SameFolder (LinkTarget $link) $at) { [IO.Directory]::Delete($link) }
+            New-Item -ItemType Directory -Force (Join-Path $backup "skills") | Out-Null
+            Move-Item $at (Join-Path $backup "skills\$name")
+            $taken += $name
+        }
+        Move-Item $skillManifest (Join-Path $backup "skills.sha256")
+        if ($taken.Count) { Step "skills: $($taken -join ' ') moved to $(Join-Path $backup 'skills') (and out of .claude\skills)" }
+    }
     # So an install after this asks about the Settings key again.
     $asked = Join-Path $state "settings-key-asked"
     if (Test-Path $asked) { Move-Item $asked (Join-Path $backup "settings-key-asked") }
@@ -271,6 +318,7 @@ if ($Uninstall) {
     $left = @("Workspaces is out. Still there, yours to keep or delete:",
         "  - $(Join-Path $env:USERPROFILE '.herdr') (your workspaces, tasks, automations, secrets and settings)")
     if (Test-Path (Join-Path $core "templates")) { $left += "  - $(Join-Path $core 'templates') (agent presets)" }
+    foreach ($at in $skillsKept) { $left += "  - $at (an agent skill of the package's, changed by you)" }
     if (Test-Path (Join-Path $env:LOCALAPPDATA "herdr-ws")) { $left += "  - $(Join-Path $env:LOCALAPPDATA 'herdr-ws') (two small helpers, for Open in and the Recycle Bin)" }
     $left += "  - $backup (the files just taken out)"
     Finish $left
@@ -490,6 +538,124 @@ if (Test-Path $examples) {
                 Step "presets: added $names"
             }
         }
+    }
+}
+
+# ---- 6a. the agent skills ---------------------------------------------------------------
+# The package's skills (examples\skills\<name>) go to .agents\skills\<name> as real folders, which
+# Codex, Pi, Antigravity, OpenCode and Grok read; Claude reads .claude\skills, so each gets a
+# junction there. .herdr\install\skills.sha256 remembers what was copied, so an update replaces
+# only a copy of ours left as it was: one you changed stays, with the new files beside it as
+# .ws-new; one that isn't ours (a skill of yours of the same name) stays as it is; one of ours you
+# removed (Settings > Skills) isn't brought back, unless -Skills says so.
+$skillSrc = Join-Path $src "examples\skills"
+if ((Test-Path $skillSrc) -and -not $NoSkills) {
+    $lastSkill = @{}
+    if (Test-Path $skillManifest) {
+        foreach ($line in [IO.File]::ReadAllLines($skillManifest)) { if ($line -match "^([0-9a-f]{64}) (.+)$") { $lastSkill[$Matches[2]] = $Matches[1] } }
+    }
+    $skillPlan = @()
+    foreach ($d in Get-ChildItem $skillSrc -Directory) {
+        if ($d.Name -notmatch "^[A-Za-z0-9_-][A-Za-z0-9._-]*$" -or -not (Test-Path (Join-Path $d.FullName "SKILL.md"))) { continue }
+        $sum = SkillSum $d.FullName
+        $last = $lastSkill[$d.Name]
+        $at = Join-Path $skillDest $d.Name
+        $item = Get-Item -Force $at -ErrorAction SilentlyContinue
+        if (-not $item) { $action = if ($last -and -not $Skills) { "gone" } else { "add" } }
+        elseif ($item.LinkType -or -not $item.PSIsContainer) { $action = "theirs" }
+        else {
+            $cur = SkillSum $at
+            if ($cur -eq $sum) { $action = "same" }
+            elseif ($last -and $cur -eq $last) { $action = "update" }
+            elseif ($last) { $action = "changed" }
+            else { $action = "theirs" }
+        }
+        $skillPlan += @{ action = $action; name = $d.Name; from = $d.FullName; at = $at; sum = $sum; last = $last }
+    }
+    $adds = @($skillPlan | Where-Object { $_.action -eq "add" } | ForEach-Object { $_.name })
+    if ($adds.Count -and -not $Skills -and -not (Ask "Add the agent skills ($($adds -join ' ')) so every agent can use them? They only apply in a workspace where Specs is on. (Copied to .agents\skills, joined for Claude.)" $true)) {
+        foreach ($p in $skillPlan) { if ($p.action -eq "add") { $p.action = "skip" } }
+    }
+    if ($DryRun) {
+        foreach ($p in $skillPlan) {
+            if ($p.action -eq "add") { Step "would: copy the skill $($p.name) in $skillDest" }
+            elseif ($p.action -eq "update") { Step "would: update the skill $($p.name) in $skillDest" }
+        }
+    } elseif ($skillPlan.Count) {
+        $skillSums = New-Object System.Collections.Generic.List[string]
+        $addedSkills = @(); $updatedSkills = @(); $ours = @()
+        foreach ($p in $skillPlan) {
+            if ($p.action -eq "add" -or $p.action -eq "update") {
+                New-Item -ItemType Directory -Force $skillDest | Out-Null
+                # The copy we put there last time, untouched (its sum is ours): replaced.
+                if ($p.action -eq "update") { Remove-Item -Recurse -Force $p.at }
+                Copy-Item -Recurse $p.from $p.at
+                if ($p.action -eq "add") { $addedSkills += $p.name } else { $updatedSkills += $p.name }
+                $skillSums.Add("$($p.sum) $($p.name)"); $ours += $p
+            } elseif ($p.action -eq "same") { $skillSums.Add("$($p.sum) $($p.name)"); $ours += $p }
+            elseif ($p.action -eq "changed") {
+                # Yours now. Only when the package's version isn't the one offered last time (the
+                # manifest's), each file of it that differs goes beside yours as .ws-new, once: the
+                # manifest then remembers this version, so the next run with it offers nothing again.
+                if ($p.sum -ne $p.last) {
+                    $root = (Resolve-Path $p.from).Path.TrimEnd("\")
+                    foreach ($f in Get-ChildItem $root -Recurse -File -Force | Where-Object { $_.Name -ne ".DS_Store" -and $_.Name -notlike "._*" }) {
+                        $rel = $f.FullName.Substring($root.Length + 1)
+                        $there = Join-Path $p.at $rel
+                        if (-not (Test-Path $there) -or (Sha $there) -ne (Sha $f.FullName)) {
+                            New-Item -ItemType Directory -Force (Split-Path $there) | Out-Null
+                            Copy-Item $f.FullName "$there.ws-new"
+                        }
+                    }
+                    Note "$($p.at) has changes of yours, so it was left as it is. The package's new version of each file that differs is beside it as .ws-new"
+                }
+                $skillSums.Add("$($p.sum) $($p.name)"); $ours += $p
+            } elseif ($p.action -eq "gone") { $skillSums.Add("$($p.last) $($p.name)") }
+            elseif ($p.action -eq "theirs") { Note "$($p.at) is already there and isn't the package's skill: left as it is. Agents are pointed at a skill only when it's the package's" }
+        }
+        New-Item -ItemType Directory -Force $state | Out-Null
+        WriteText $skillManifest $(if ($skillSums.Count) { ($skillSums -join "`n") + "`n" } else { "" })
+
+        # Claude's junction to each one, where Claude is (or has been) set up.
+        $linked = @()
+        if ((Have claude) -or (Test-Path (Join-Path $env:USERPROFILE ".claude"))) {
+            $toShare = @()
+            foreach ($p in $ours) {
+                $link = Join-Path $claudeSkills $p.name
+                if (Get-Item -Force $link -ErrorAction SilentlyContinue) {
+                    if (-not (SameFolder (LinkTarget $link) $p.at)) { Note "$link is another skill of that name, so Claude uses that one rather than the package's" }
+                    continue
+                }
+                $toShare += $p
+            }
+            if ($toShare.Count) {
+                $names = ($toShare | ForEach-Object { $_.name }) -join " "
+                $shared = $false
+                if ((FindSh) -and (NodeOk) -and (Test-Path "$bins\herdr-ws-skills.cmd")) {
+                    $r = Run "cmd.exe" "/d /s /c `"`"$bins\herdr-ws-skills.cmd`" share $names`"" 60
+                    $shared = $r.code -eq 0 -and $r.out -match '"ok":true'
+                }
+                if ($shared) { $linked = $toShare | ForEach-Object { $_.name } }
+                else {
+                    # No sh or Node 20 (or the command refused): the junctions by hand, as share makes them.
+                    foreach ($p in $toShare) {
+                        $link = Join-Path $claudeSkills $p.name
+                        if (Get-Item -Force $link -ErrorAction SilentlyContinue) { if (SameFolder (LinkTarget $link) $p.at) { $linked += $p.name }; continue }
+                        try {
+                            New-Item -ItemType Directory -Force $claudeSkills | Out-Null
+                            New-Item -ItemType Junction -Path $link -Target $p.at | Out-Null
+                            $linked += $p.name
+                        } catch { Note "Couldn't link $($p.at) for Claude: make the junction by hand (see Install by hand in the README)" }
+                    }
+                }
+            }
+        }
+        $what = @()
+        if ($addedSkills.Count) { $what += "added $($addedSkills -join ' ')" }
+        if ($updatedSkills.Count) { $what += "updated $($updatedSkills -join ' ')" }
+        if ($what.Count) { Step "skills: $($what -join ', ') in $skillDest$(if ($linked.Count) { ', linked for Claude' })" }
+        elseif ($linked.Count) { Step "skills: $($linked -join ' ') linked for Claude" }
+        elseif ($ours.Count) { Step "skills: up to date" }
     }
 }
 

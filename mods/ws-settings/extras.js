@@ -949,7 +949,7 @@ function experimentalPage(t, x) {
   const broken = x.settings.error;
   // The page's title heads the one card; its sentence is the card's caption.
   const intro =
-    "Features that lean on things other programs don't promise to keep the same. Each is off until you turn it on, and says why it's experimental.";
+    "Features that are new, or lean on things other programs don't promise to keep the same. Each is off until you turn it on, and says why it's experimental.";
   return page(
     broken && badFile(t, x, `${tilde(file())} isn't valid JSONC (${broken}). These stay off until it's fixed.`, 0, 0),
     group(t, "Experimental", EXPERIMENTS.map((e) => {
