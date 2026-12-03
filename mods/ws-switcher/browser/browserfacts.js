@@ -423,7 +423,7 @@ const SECRET_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 // A host as a link keeps it: lowercase, no trailing dot; null for one that isn't a host name.
 export function linkHost(host) {
   const h = String(host ?? "").trim().toLowerCase().replace(/\.+$/, "");
-  return /^[a-z0-9.-]+$|^\[[0-9a-f:.]+\]$/.test(h) && !h.startsWith(".") && !h.includes("..") ? h : null;
+  return /^[a-z0-9._-]+$|^\[[0-9a-f:.]+\]$/.test(h) && !h.startsWith(".") && !h.includes("..") ? h : null;
 }
 
 // A profile file's links, kept only when well formed, each once (the last of twins).
@@ -751,4 +751,33 @@ export function escapedForms(value) {
   }
   out.delete(v);
   return [...out].filter(Boolean);
+}
+
+// ---- fix round 4 ----
+
+// A log line with what follows NAME= blanked for each cookie name of a secret in force: a cookie
+// the page's own script makes under a secret's name and says at once (document.cookie) isn't known
+// to the daemon yet, whatever its value. names: cookie names; a name only counts as a whole word.
+export function blankCookieValues(line, names) {
+  let s = String(line ?? "");
+  for (const n of new Set(names || [])) {
+    if (!n || !s.includes(n + "=")) continue;
+    const esc = n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    s = s.replace(new RegExp(`(^|[^A-Za-z0-9_.!#$%&'*+^\`|~-])(${esc})=([^;,\\s"'&<>]*)`, "g"), (all, pre, name, value) => (value ? `${pre}${name}=…` : all));
+  }
+  return s;
+}
+
+// The jar names to drop when the secrets in force change: each secret that came in (new, or with
+// another value) takes its names out, and, when its value changed, the old value's names too, as
+// for a secret that went. [{ name, host, value }] to give dropJarNames.
+export function namesToDrop(before, after) {
+  const was = new Map((before || []).map((x) => [`${x.name}|${x.host}`, x]));
+  const out = [];
+  for (const x of forceCame(before, after)) {
+    out.push(x);
+    const old = was.get(`${x.name}|${x.host}`);
+    if (old && old.value !== x.value) out.push(old);
+  }
+  return out;
 }

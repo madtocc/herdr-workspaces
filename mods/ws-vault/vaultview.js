@@ -533,7 +533,8 @@ export function readUnfinished(text, entries, now = Date.now()) {
   const written = (e.updatedAt ?? 0) >= (rec.startedAt ?? rec.at) - 1000;
   const through = written && (rec.check !== "tier" || e.tier === rec.tier);
   if (!through) return { rec: now - rec.at > 10 * 60000 ? null : rec, note: null };
-  const todo = rec.lostValue ? "replace the value again." : `make ${rec.lostPlural ? "them" : "it"} again and Save.`;
+  // A record may say what to do itself (Settings > Browser's Add cookies: the link wasn't made).
+  const todo = typeof rec.todo === "string" && rec.todo ? rec.todo : rec.lostValue ? "replace the value again." : `make ${rec.lostPlural ? "them" : "it"} again and Save.`;
   return { rec, note: { key: rec.key, title: "The last save stopped part way",
     words: `${rec.done}, but ${rec.lost} ${rec.lostPlural ? "weren't" : "wasn't"} saved: ${todo}` } };
 }

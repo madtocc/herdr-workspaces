@@ -205,6 +205,7 @@ export function packageInit(view, cx) {
   if (view.section === "skills") skillsShown(view, cx);
   // Accounts (accounts.js): read when shown, and its usage again every USAGE_AGE while it stays shown.
   if (view.section === "accounts") accountsShown(view, cx);
+  if (view.section === "browser") sweepHandoffs();
   cx.timer.every(USAGE_AGE, (cx) => { if (view.section === "accounts") accountsShown(view, cx); });
   const refresh = (cx) => cx.spawn(async (cx) => {
     if (await load(view.wsx)) {
@@ -269,7 +270,10 @@ export function packageInit(view, cx) {
     if (view.section === "accounts") accountsShown(view, cx);
     if (view.section === "skills") skillsShown(view, cx);
     if (view.section === "appicon") appIconShown(view, cx);
-    if (view.section === "browser") cx.spawn(async (cx) => { if (await readBrowser(view.wsx, false, true)) cx.notify(); });
+    if (view.section === "browser") {
+      sweepHandoffs();
+      cx.spawn(async (cx) => { if (await readBrowser(view.wsx, false, true)) cx.notify(); });
+    }
   });
   cx.spawn(async (cx) => {
     view.wsx.known = await knownAgents().catch(() => view.wsx.known);
@@ -650,6 +654,13 @@ function browserAct(x, op, target, cx) {
       cx.notify();
     }
   });
+}
+
+// A handoff file a save left (Herdr killed between writing it and ingest) holds a pasted value
+// until a herdr-ws-secret run removes it (each run removes those over a minute old): one run, the
+// cheapest, each time Browser is shown.
+function sweepHandoffs() {
+  exec(bin("herdr-ws-secret"), ["help"], { timeout: 10000 }).catch(() => null);
 }
 
 // Add cookies…: ws-vault's dialog, stacked over this window and modal (it holds a paste), on the

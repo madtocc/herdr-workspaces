@@ -563,8 +563,10 @@ export function makeRedactor(secrets, opts) {
 
 const LOOPBACK = ["localhost", "127.0.0.1", "[::1]", "::1"];
 
+// This computer: localhost, ::1 and any 127.x.y.z (all of 127.0.0.0/8 is loopback).
 export function isLoopbackHost(host) {
-  return LOOPBACK.includes(String(host || "").toLowerCase());
+  const h = String(host || "").toLowerCase();
+  return LOOPBACK.includes(h) || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
 }
 
 // https anywhere; http only to a loopback host.

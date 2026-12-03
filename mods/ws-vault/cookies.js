@@ -13,12 +13,12 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { theme, shared, setShared, props, closeOverlay, home, appHome, readTextFile, writeTextFile, checking } from "herdr";
+import { theme, shared, setShared, props, closeOverlay, home, appHome, readTextFile, writeTextFile, checking, window } from "herdr";
 import { exec } from "./posix.js";
 import { parseMeta } from "./vaultfacts.js";
 import { vaultSetting } from "./settingsfacts.js";
-import { answerOf, valueEye } from "./vaultview.js";
-import { readCookiePaste, cookiesSub, readAddress, proposedName, takenState, sentence, refusals, saveRequest, LINK_ARGS, profileHolder, inUseLine, busyLine, linkFailWords, workspaceChoices, TTLS, TTL_LABEL, BEFORE_WORDS, HINT, PASTE_TIP, EXPIRES_HINT, FOOT_HINT, SAVED_NOTE, PASTE_SH, ASK_ESC, ASK_X, ADDED_KEY } from "./cookiefacts.js";
+import { answerOf, valueEye, UNFINISHED } from "./vaultview.js";
+import { readCookiePaste, cookiesSub, readAddress, proposeFreeName, shadowsGlobal, lostHosts, askW, unlinkedRecord, takenState, sentence, refusals, saveRequest, LINK_ARGS, profileHolder, inUseLine, busyLine, linkFailWords, workspaceChoices, TTLS, TTL_LABEL, BEFORE_WORDS, HINT, PASTE_TIP, EXPIRES_HINT, FOOT_HINT, SAVED_NOTE, PASTE_SH, ASK_ESC, ASK_X, ADDED_KEY } from "./cookiefacts.js";
 
 const vaultDir = () => `${home()}/.herdr/vault`;
 const bin = (name) => `${appHome()}/mods/ws-switcher/bin/${name}`;
@@ -64,6 +64,7 @@ export function cookiesInit(view, cx) {
     gone: false,
     added: null, // what was added, for Settings (said in close())
     unlinked: null, // { name, url, ws }: saved in Secrets, the link failed: the button tries the link alone again
+    linking: null, // { name, ws, startedAt }: saved, its link not made yet (a close then leaves Secrets' unfinished record)
   };
   view.handle = cx.focus_handle();
   const calm = () => { ck.asked = null; if (ck.said) ck.said = null; };
@@ -123,7 +124,17 @@ function clearValue(ck) {
 // The name: as typed once it was, else the one proposed from the address (kept in its box too).
 // The name refusals look at: none while nothing was typed and there's no host to propose one from.
 const nameToCheck = (ck) => (ck.nameTouched || readAddress(ck.addressIn.value()).host ? nameOf(ck) : null);
-const nameOf = (ck) => (ck.nameTouched ? ck.nameIn.value().trim() : proposedName(readAddress(ck.addressIn.value()).host || ""));
+// The proposed one is free in the workspace, or its own already held to this host (Replace).
+const nameOf = (ck) => {
+  if (ck.nameTouched) return ck.nameIn.value().trim();
+  const host = readAddress(ck.addressIn.value()).host;
+  return host ? proposeFreeName(host, ck.entries, ck.ws) : "";
+};
+// What the sentence says beside the name: the linked hosts a Replace stops signing in, and an
+// every-workspace secret of that name this one would stand in front of.
+const sentenceOf = (ck, name, host, taken) => sentence({ name, wsName: wsName(ck), host, ttl: ck.ttl, taken,
+  lost: taken && taken.tier === "standard" ? lostHosts(ck.profiles, ck.ws, name, host) : [],
+  shadows: !taken && shadowsGlobal(ck.entries, name) });
 function proposeName(ck) {
   if (ck.nameTouched) return;
   const want = nameOf(ck);
@@ -154,10 +165,11 @@ function press(ck, cx) {
   let value = readCookiePaste(ck.cookiesIn.value()).value;
   const paste = ck.cookiesIn.value();
   // While it saves the box is empty (sent), so what it says is kept as it was at the press.
-  ck.sent = { sub: cookiesSub(paste, false), parts: sentence({ name, wsName: wsName(ck), host: a.host, ttl: ck.ttl, taken }) };
+  ck.sent = { sub: cookiesSub(paste, false), parts: sentenceOf(ck, name, a.host, taken) };
   clearValue(ck); // sent: the box keeps nothing while it saves
   ck.busy = true;
   cx.notify();
+  const startedAt = Date.now();
   cx.spawn(async (cx) => {
     try {
       // Looked at again just before: a session may have taken the profile, a name been made meanwhile.
@@ -176,6 +188,7 @@ function press(ck, cx) {
         ck.said = { kind: "error", title: "Couldn't save", message: `${saved.error.message}. ${SAVED_NOTE}` };
         return;
       }
+      ck.linking = { name, ws: ck.ws, wsName: wsName(ck), startedAt };
       ck.entries = parseMeta(await readTextFile(`${vaultDir()}/meta.json`).catch(() => null)).entries;
       await link(ck, { name, url: a.url, ws: ck.ws, host: a.host, replaced: Boolean(now) });
     } finally {
@@ -199,6 +212,7 @@ async function link(ck, job) {
     return;
   }
   ck.unlinked = null;
+  ck.linking = null;
   ck.added = { ws: job.ws, name: job.name, host: job.host, replaced: job.replaced };
   closeOverlay(props()?.overlay);
 }
@@ -251,10 +265,10 @@ function pasteClipboard(ck, cx) {
 }
 
 // Esc's, Cmd/Ctrl+W's and the ×'s close: nothing while it saves; with something typed, a first
-// press asks and a second closes.
+// press asks (in its own words) and any second one closes, as the Secrets screen does.
 function tryClose(ck, how, cx) {
   if (ck.busy) return;
-  if (typedAny(ck) && ck.asked !== how) {
+  if (typedAny(ck) && !ck.asked) {
     ck.asked = how;
     cx.notify();
     return;
@@ -272,6 +286,13 @@ export async function cookiesClose(view) {
   const inbox = ck.inbox;
   ck.inbox = null;
   if (inbox) await exec("rm", ["-f", inbox]).catch(() => null);
+  // Saved and not linked (closed while it linked, or after the link failed): the Secrets screen's
+  // own record of a save closed part way says so on that secret next time Secrets opens.
+  if (ck.linking) {
+    const path = `${vaultDir()}/${UNFINISHED}`;
+    const cur = await readTextFile(path).catch(() => null);
+    await writeTextFile(path, JSON.stringify(unlinkedRecord(ck.linking)), cur).catch(() => null);
+  }
   setShared(ADDED_KEY, { at: Date.now(), owner: ck.owner, added: ck.added });
 }
 
@@ -333,7 +354,7 @@ export function cookiesRender(view) {
       .child(svg(ICON(eye.icon)).size(14)));
 
   // The sentence: what Add cookies will do, each word its own piece so the line wraps between words.
-  const parts = ck.busy && ck.sent ? ck.sent.parts : both && addr.host && name ? sentence({ name, wsName: wsN, host: addr.host, ttl: ck.ttl, taken }) : null;
+  const parts = ck.busy && ck.sent ? ck.sent.parts : both && addr.host && name ? sentenceOf(ck, name, addr.host, taken) : null;
   const words = [];
   let open = false;
   for (const p of parts || []) {
@@ -394,7 +415,7 @@ export function cookiesRender(view) {
       .child(div().text_size(12).line_height("17px").text_color(t.muted).child(ck.said.message))) : null;
 
   const line = ck.busy ? { text: busyLine(wsN), color: t.dim }
-    : ck.asked ? { text: ck.asked === "x" ? ASK_X : ASK_ESC, color: t.working }
+    : ck.asked ? { text: ck.asked === "x" ? ASK_X : ck.asked === "w" ? askW(window()?.platform ?? "macos") : ASK_ESC, color: t.working }
     : holder ? { text: inUseLine(holder), color: t.blocked }
     : ck.shown && !ref.ok && !ck.unlinked ? { text: ref.footer, color: t.blocked }
     : { text: FOOT_HINT, color: t.dim };

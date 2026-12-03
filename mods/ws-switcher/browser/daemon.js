@@ -12,7 +12,7 @@ import net from "node:net";
 import { CdpClient } from "./cdp.js";
 import { getEngine } from "./engine.js";
 import { ensureDir, sessionsDir, sessionFile, socketPath, writeJson, readJson, removeQuiet, ownerAlive } from "./base.js";
-import { BrowserError, fail, sanitizeMeta, safeUrl, cookiesToRestore, cookieLine, parseKey, cut, secretRedactions, redactValue, headersGo, requestCookie, profileLinks, linkHost, linkGoes, cookiePairs, domainMatches, cookieSecret, linkProblemLine, linkLine, COOKIE_PART_MIN, cookiesForUrl, applySetCookie, setCookieOf, markedSecret, splitCookieTemplate, forceGone, forceCame, requestCookieParts, setCookieValues, blankBeforeCuts, unescapeOnce, escapedForms } from "./browserfacts.js";
+import { BrowserError, fail, sanitizeMeta, safeUrl, cookiesToRestore, cookieLine, parseKey, cut, secretRedactions, redactValue, headersGo, requestCookie, profileLinks, linkHost, linkGoes, cookiePairs, domainMatches, cookieSecret, linkProblemLine, linkLine, COOKIE_PART_MIN, cookiesForUrl, applySetCookie, setCookieOf, markedSecret, splitCookieTemplate, forceGone, forceCame, requestCookieParts, setCookieValues, blankBeforeCuts, unescapeOnce, escapedForms, blankCookieValues, namesToDrop } from "./browserfacts.js";
 import { checkSecrets, secretValues, headerSecretNames, checkLink, resolveLink, allowedFor } from "./secrets.js";
 import { fillPlaceholders, findPlaceholders, redact, secretForms } from "../vaultfacts.js";
 import { spawn } from "node:child_process";
@@ -72,7 +72,10 @@ function writeLog(who, msg) {
 // is written that way.
 function logText(msg) {
   if (!redactList.length) return String(msg ?? "");
-  const r1 = redact(blankBeforeCuts(String(msg ?? ""), longestForm), redactList).text;
+  // What follows NAME= for a cookie name of a secret in force is blanked first: a cookie the page's
+  // own script just made under that name isn't learnt yet.
+  const names = inForce().flatMap((x) => cookiePairs(x.value).map((c) => c.name));
+  const r1 = redact(blankCookieValues(blankBeforeCuts(String(msg ?? ""), longestForm), names), redactList).text;
   const r2 = redact(unescapeOnce(r1), redactList);
   return r2.count ? r2.text : r1;
 }
@@ -536,7 +539,8 @@ const inForce = () => [...state.links.filter((l) => l.value).map((l) => ({ name:
 // out, unless another secret still in force for that host carries the name.
 async function settleForce(before) {
   const after = inForce();
-  for (const x of forceCame(before, after)) await dropJarNames(x);
+  // What came in (new, or a value replaced: then the old value's names go too).
+  for (const x of namesToDrop(before, after)) await dropJarNames(x);
   for (const x of forceGone(before, after)) {
     const kept = new Set(after.filter((a) => a.host === x.host).flatMap((a) => cookiePairs(a.value).map((c) => c.name)));
     await dropJarNames(x, kept);
