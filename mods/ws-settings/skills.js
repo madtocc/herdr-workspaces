@@ -42,6 +42,7 @@ import {
   canRemove, removeQuestion, removeSub, removeGo, chooseHead, removeChosenLabel, shareChosenLabel, shareable, removeDoneText,
   removeFailText, toggleChosen, removePrimary, removeWhyOf, writeArgs,
 } from "./skillsfacts.js";
+import { heading, caption } from "./look.js";
 
 // A Repos-scope write whose repo folder came out empty would run without --repo, on the Mac's
 // skills of the same name (REVIEW-remove L1): refused before it runs.
@@ -440,22 +441,32 @@ function words(t, parts, size = 12.5) {
   return h_flex().flex_wrap().gap_x(3.5).line_height("18px").children(out.map((o) => (o && o.mono ? o.el : o)));
 }
 
-// A section's heading row: "NOT EVERY AGENT · 22", with Show / Hide at its right when it folds.
-function section(t, id, label, fold = null) {
-  return h_flex().id(id).w_full().pt(14).pb(6).gap(10).items_center().justify_between().border_b(1).border_color(t.border)
-    .child(div().text_size(12).font_semibold().text_color(t.dim).child(label.toUpperCase()))
-    .when(Boolean(fold), (el) => el.child(div().id(`${id}-fold`).text_size(12).text_color(t.accent).cursor_pointer()
-      .hover((s) => s.opacity(0.8)).on_click(fold.onClick).child(fold.open ? "Hide" : "Show")));
+// A section (Herdr 0.1.19's look, look.js): its heading ("Not every agent", the count beside it,
+// Show / Hide at its right when it folds), then, unless folded, one card: the grid's header as its
+// first row and the rows in a body 16px in from its sides (room for a hovered row's background,
+// which reaches 10px past the columns), and the caption under the card.
+function section(t, id, label, fold, head, rows, captionText) {
+  const at = label.lastIndexOf(" · ");
+  const name = at < 0 ? label : label.slice(0, at);
+  const count = at < 0 ? undefined : label.slice(at + 3);
+  const foldEl = fold && div().id(`${id}-fold`).text_size(12).text_color(t.accent).cursor_pointer()
+    .hover((s) => s.opacity(0.8)).on_click(fold.onClick).child(fold.open ? "Hide" : "Show");
+  const shown = !fold || fold.open;
+  const lines = (Array.isArray(captionText) ? captionText : [captionText]).filter(Boolean);
+  return v_flex().id(id).w_full()
+    .child(heading(t, name, count, foldEl))
+    .when(shown, (el) => el.child(v_flex().w_full().rounded(11).border_1().border_color(t.border).bg(t.surface)
+      .when(Boolean(head), (e) => e.child(head))
+      .child(v_flex().w_full().px(16).pb(head ? 4 : 0).children(rows))))
+    .when(lines.length > 0, (el) => el.child(caption(t, lines)));
 }
 
 const moreRow = (t, id, n, onClick) => div().id(id).w_full().py(8).text_size(12).text_color(t.accent).cursor_pointer()
-  .border_b(1).border_color(t.border).hover((s) => s.opacity(0.8)).on_click(onClick).child(`Show ${n} more`);
-
-const foot = (t, lines) => v_flex().pt(12).gap(2).children(lines.map((l) => div().text_size(12).line_height("17px").text_color(t.dim).child(l)));
+  .border_t(1).border_color(t.border).hover((s) => s.opacity(0.8)).on_click(onClick).child(`Show ${n} more`);
 
 // The grid's header: Skill, then one column per agent.
 function gridHead(t, agents, id) {
-  return h_flex().id(id).w_full().pt(8).pb(6).gap(CELL_GAP).items_center().border_b(1).border_color(t.border)
+  return h_flex().id(id).w_full().px(16).pt(10).pb(6).gap(CELL_GAP).items_center().border_b(1).border_color(t.border)
     .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.dim).child("Skill"))
     .children(agents.map((a) => div().w(colWidth(a.name)).flex_none().flex().justify_center().text_size(11.5).text_color(t.dim).whitespace_nowrap().child(a.name)))
     .child(div().w(ACT_W).flex_none());
@@ -501,7 +512,8 @@ function skillRow(t, view, s, ctx) {
   const line = h_flex().id(id).w_full().py(7).gap(CELL_GAP).items_center()
     .when(!choosing || canRemove(s), (el) => el.cursor_pointer())
     .when(open, (el) => el.py(9))
-    .when(!open, (el) => el.border_b(1).border_color(hovered || ticked ? "#00000000" : t.border)
+    .when(!open && !ctx.first, (el) => el.border_t(1).border_color(hovered || ticked ? "#00000000" : t.border))
+    .when(!open, (el) => el
       .on_hover((on, cx) => { const next = on ? key : sk.hover === key ? null : sk.hover; if (next !== sk.hover) { sk.hover = next; cx.notify(); } }))
     .on_click(press)
     .when(choosing, (el) => el.child(div().w(15).mr(6).flex_none().when(canRemove(s), (e) => e.child(tickBox(t, ticked)))))
@@ -579,7 +591,7 @@ function detail(t, view, s, ctx, key, id) {
 
 // A problem's row ("daily-log: 3 old copies load as skills in OpenCode and Grok"), its button, and
 // the Keep one choice under it while that's open.
-function problemRow(t, view, list, p) {
+function problemRow(t, view, list, p, first = false) {
   const sk = view.wsx.sk;
   const v = problemView(list, p, homes());
   const id = `wsx-sk-p-${p.id}`;
@@ -592,7 +604,7 @@ function problemRow(t, view, list, p) {
     else openProblem(view, p, cx);
   };
   const away = sk.away === `prob:${p.id}` && !switcherHere();
-  return v_flex().id(id).w_full().border_b(1).border_color(t.border)
+  return v_flex().id(id).w_full().when(!first, (el) => el.border_t(1).border_color(t.border))
     .child(h_flex().w_full().py(9).gap(12).items_start()
       .child(div().flex_none().mt(7).w(6).h(6).rounded(3).bg(t.working))
       .child(v_flex().flex_1().min_w(0).gap(1)
@@ -661,7 +673,7 @@ function scopeSwitch(t, view) {
 // canChoose: there are rows to choose from.
 function tools(t, view, canChoose = false) {
   const sk = view.wsx.sk;
-  return h_flex().w_full().pb(10).gap(8).items_center()
+  return h_flex().w_full().gap(8).items_center()
     .child(searchBox(t, sk))
     .when(Boolean(sk.ws), (el) => el.child(scopeSwitch(t, view)))
     .when(sk.choosing && sk.confirm?.from !== "choose", (el) => el.child(button(t, "wsx-sk-choose-cancel", "Cancel", (_e, cx) => setChoosing(view, false, cx), "quiet", !sk.busy)))
@@ -704,7 +716,7 @@ function chooseBlock(t, view, chosen, dir, where) {
 // The shape of the list while it reads, so nothing jumps when it lands.
 const SKEL = [[118, 286], [96, 240], [140, 330], [104, 262], [126, 300], [88, 228], [132, 318]];
 function skeleton(t) {
-  return SKEL.map(([a, b], i) => v_flex().id(`wsx-sk-skel-${i}`).w_full().py(9).gap(6).border_b(1).border_color(t.border)
+  return SKEL.map(([a, b], i) => v_flex().id(`wsx-sk-skel-${i}`).w_full().py(9).gap(6).when(i > 0, (el) => el.border_t(1).border_color(t.border))
     .child(div().w(a).h(10).rounded(5).bg(t.raised))
     .child(div().w(b).h(8).rounded(4).bg(t.raised)));
 }
@@ -720,16 +732,25 @@ function doneLine(t, view) {
 
 const errLine = (t, id, text) => div().id(id).pb(10).text_size(12).line_height("17px").text_color(t.blocked).child(text);
 
-function title(t, intro) {
-  return [div().pb(4).text_size(18).font_semibold().text_color(t.foreground).child("Skills"),
-    div().pb(14).text_size(12.5).line_height("18px").text_color(t.dim).child(intro)];
+// The page (Herdr 0.1.19's look): no title (the list at the left names it); the answer line, the
+// green line and the tools on top, then the sections 26px apart, each a heading over a card. The
+// page's sentence is the first card's caption (under the top part when there's no card).
+// secs: section()'s arguments after t, as { id, label, fold, head, rows, cap }.
+function layout(t, intro, top, secs) {
+  const out = secs.map((x, i) => section(t, x.id, x.label, x.fold ?? null, x.head ?? null, x.rows ?? [], [i === 0 ? intro : null, ...(Array.isArray(x.cap) ? x.cap : [x.cap])]));
+  return v_flex().w_full().gap(26)
+    .child(v_flex().w_full().children(top.filter(Boolean)).when(!secs.length && Boolean(intro), (el) => el.child(caption(t, intro))))
+    .children(out);
 }
+
+// Rows of a section's body: the first has no line above it (the card's edge or the header has one).
+const firstOf = (list, make) => list.flatMap((x, i) => make(x, i === 0));
 
 // The answer line: the headline (and the kinds of gap under it), the page's button at its right.
 function head(t, text, sub, ok, btn) {
   return h_flex().id("wsx-sk-head").w_full().pb(14).gap(12).items_center()
     .child(v_flex().flex_1().min_w(0)
-      .child(div().text_size(14).text_color(ok ? t.foreground : t.foreground).child(text))
+      .child(div().text_size(13.5).text_color(ok ? t.foreground : t.foreground).child(text))
       .when(Boolean(sub), (el) => el.child(div().pt(1).text_size(12).line_height("17px").text_color(t.dim).child(sub))))
     .when(Boolean(btn), (el) => el.child(btn));
 }
@@ -738,13 +759,13 @@ function head(t, text, sub, ok, btn) {
 function macPage(t, view) {
   const sk = view.wsx.sk;
   const list = sk.list;
-  let page = v_flex().w_full().children(title(t, INTRO));
   if (!list) {
     if (sk.error && !sk.loading) {
-      return page.child(head(t, "Couldn't read the skills", sk.error, false,
-        button(t, "wsx-sk-reload", "Try again", (_e, cx) => cx.spawn(async (cx) => { await readList(sk, cx); }), "primary")));
+      return layout(t, INTRO, [head(t, "Couldn't read the skills", sk.error, false,
+        button(t, "wsx-sk-reload", "Try again", (_e, cx) => cx.spawn(async (cx) => { await readList(sk, cx); }), "primary"))], []);
     }
-    return page.child(head(t, scanningLine(sk.lastAgents ?? 0), "", false, null)).child(tools(t, view)).children(skeleton(t));
+    return layout(t, INTRO, [head(t, scanningLine(sk.lastAgents ?? 0), "", false, null), tools(t, view)],
+      [{ id: "wsx-sk-s-reading", label: "Skills", rows: skeleton(t) }]);
   }
   const agents = agentsOf(list);
   sk.lastAgents = agents.length;
@@ -759,76 +780,78 @@ function macPage(t, view) {
   const rp = removePrimary({ confirming: sk.confirm?.from === "row" || (Boolean(sk.confirm) && chosen.length > 0), choosing: sk.choosing, chosen: chosen.length });
   const primary = rp !== undefined ? rp : primaryOf({ list, openGap: secs.gaps.some((g) => g.name === openName), failed: Boolean(sk.open) && sk.failed?.key === sk.open });
   const ctx = { scope: "mac", dir: null, agents, list, primary };
-  const rows = (xs) => xs.flatMap((s) => skillRow(t, view, s, ctx));
+  const rows = (xs) => firstOf(xs, (s, first) => skillRow(t, view, s, { ...ctx, first }));
 
   // The head: the green line after a change, then the answer while gaps are left.
   const h = headline(list);
   const shareBtn = button(t, "wsx-sk-share-all", sk.busy?.op === "share-all" ? "Sharing…" : shareAllLabel(secs.gaps.length),
     (_e, cx) => { if (!tooSoon(sk.changedAt, Date.now())) shareAll(view, cx); }, primary === "share-all" ? "primary" : "plain", !sk.busy);
-  page = page.when(Boolean(sk.done), (el) => el.child(doneLine(t, view)))
-    .when(sk.choosing, (el) => el.child(chooseBlock(t, view, chosen, null, "")))
-    .when(!sk.choosing && (!sk.done || secs.gaps.length > 0), (el) => el.child(head(t, h.text, h.sub, h.ok, secs.gaps.length ? shareBtn : null)))
-    .when(Boolean(sk.headError), (el) => el.child(errLine(t, "wsx-sk-head-error", sk.headError)))
-    .when(Boolean(sk.error), (el) => el.child(errLine(t, "wsx-sk-read-error", `Couldn't read the skills again: ${sk.error}`)))
-    .child(tools(t, view, byKey.size > 0));
+  const top = [
+    sk.done && doneLine(t, view),
+    sk.choosing && chooseBlock(t, view, chosen, null, ""),
+    !sk.choosing && (!sk.done || secs.gaps.length > 0) && head(t, h.text, h.sub, h.ok, secs.gaps.length ? shareBtn : null),
+    sk.headError && errLine(t, "wsx-sk-head-error", sk.headError),
+    sk.error && errLine(t, "wsx-sk-read-error", `Couldn't read the skills again: ${sk.error}`),
+    tools(t, view, byKey.size > 0),
+  ];
 
   if (sk.q.trim()) {
     const r = searched(list, sk.q);
-    return page.child(gridHead(t, agents, "wsx-sk-gh-search")).children(rows(r.rows)).child(foot(t, [searchFoot(r.rows.length, r.of, r.q)]));
+    return layout(t, INTRO, top, [{ id: "wsx-sk-s-search", label: "Skills", head: gridHead(t, agents, "wsx-sk-gh-search"), rows: rows(r.rows), cap: searchFoot(r.rows.length, r.of, r.q) }]);
   }
 
+  const out = [];
   // Not every agent.
   if (secs.gaps.length) {
     const g = shownGaps(secs.gaps, { all: sk.allGaps, open: openName });
-    page = page.child(section(t, "wsx-sk-s-gaps", `Not every agent · ${secs.gaps.length}`))
-      .child(gridHead(t, agents, "wsx-sk-gh-gaps"))
-      .children(rows(g.rows))
-      .when(g.more > 0, (el) => el.child(moreRow(t, "wsx-sk-more-gaps", g.more, (_e, cx) => { sk.allGaps = true; cx.notify(); })));
+    out.push({ id: "wsx-sk-s-gaps", label: `Not every agent · ${secs.gaps.length}`, head: gridHead(t, agents, "wsx-sk-gh-gaps"),
+      rows: [...rows(g.rows), g.more > 0 && moreRow(t, "wsx-sk-more-gaps", g.more, (_e, cx) => { sk.allGaps = true; cx.notify(); })].filter(Boolean) });
   }
   // Needs a look.
   if (problems.length) {
-    page = page.child(section(t, "wsx-sk-s-probs", `Needs a look · ${problems.length}`))
-      .children(problems.map((p) => problemRow(t, view, list, p)));
+    out.push({ id: "wsx-sk-s-probs", label: `Needs a look · ${problems.length}`, rows: firstOf(problems, (p, first) => [problemRow(t, view, list, p, first)]) });
   }
   // Every agent: folded while there are gaps, open (seven, then Show N more) when there are none.
   if (secs.every.length) {
     const open = sk.fold.every ?? secs.gaps.length === 0;
     const shown = sk.allEvery || secs.every.length <= FIRST_GAPS ? secs.every : secs.every.slice(0, FIRST_GAPS);
-    page = page.child(section(t, "wsx-sk-s-every", `Every agent · ${secs.every.length}`, { open, onClick: (_e, cx) => { sk.fold.every = !open; cx.notify(); } }))
-      .when(open, (el) => el.child(gridHead(t, agents, "wsx-sk-gh-every")).children(rows(shown))
-        .when(shown.length < secs.every.length, (e) => e.child(moreRow(t, "wsx-sk-more-every", secs.every.length - shown.length, (_e, cx) => { sk.allEvery = true; cx.notify(); }))));
+    out.push({ id: "wsx-sk-s-every", label: `Every agent · ${secs.every.length}`, fold: { open, onClick: (_e, cx) => { sk.fold.every = !open; cx.notify(); } },
+      head: gridHead(t, agents, "wsx-sk-gh-every"),
+      rows: [...rows(shown), shown.length < secs.every.length && moreRow(t, "wsx-sk-more-every", secs.every.length - shown.length, (_e, cx) => { sk.allEvery = true; cx.notify(); })].filter(Boolean) });
   }
   // Kept for Claude only.
   if (secs.claudeOnly.length) {
     const open = !sk.fold.claude;
-    page = page.child(section(t, "wsx-sk-s-claude", `Kept for Claude only · ${secs.claudeOnly.length}`, { open, onClick: (_e, cx) => { sk.fold.claude = open; cx.notify(); } }))
-      .when(open, (el) => el.child(gridHead(t, agents, "wsx-sk-gh-claude")).children(rows(secs.claudeOnly)));
+    out.push({ id: "wsx-sk-s-claude", label: `Kept for Claude only · ${secs.claudeOnly.length}`, fold: { open, onClick: (_e, cx) => { sk.fold.claude = open; cx.notify(); } },
+      head: gridHead(t, agents, "wsx-sk-gh-claude"), rows: rows(secs.claudeOnly) });
   }
   // From plugins and built in: read-only, and the answer's notes under it.
   const notes = readOnlyFoot(list);
   if (secs.readOnly.length) {
     const open = !sk.fold.readOnly;
-    page = page.child(section(t, "wsx-sk-s-ro", `From plugins and built in · ${secs.readOnly.length}`, { open, onClick: (_e, cx) => { sk.fold.readOnly = open; cx.notify(); } }))
-      .when(open, (el) => el.child(gridHead(t, agents, "wsx-sk-gh-ro")).children(rows(secs.readOnly)))
-      .child(foot(t, notes));
-  } else if (notes.length > 1) page = page.child(foot(t, notes.slice(1)));
-  return page;
+    out.push({ id: "wsx-sk-s-ro", label: `From plugins and built in · ${secs.readOnly.length}`, fold: { open, onClick: (_e, cx) => { sk.fold.readOnly = open; cx.notify(); } },
+      head: gridHead(t, agents, "wsx-sk-gh-ro"), rows: rows(secs.readOnly), cap: notes });
+  } else if (notes.length > 1) {
+    if (out.length) out[out.length - 1].cap = notes.slice(1);
+    else top.push(caption(t, notes.slice(1)));
+  }
+  return layout(t, INTRO, top, out);
 }
 
 // The Repos · <workspace> scope.
 function repoPage(t, view) {
   const sk = view.wsx.sk;
   const ws = sk.ws;
-  let page = v_flex().w_full().children(title(t, ws ? repoIntro(ws.name) : NO_WORKSPACE));
-  if (!ws) return page.child(tools(t, view));
+  const intro = ws ? repoIntro(ws.name) : NO_WORKSPACE;
+  if (!ws) return layout(t, intro, [tools(t, view)], []);
   const list = sk.repo;
   if (!list) {
     if (sk.repoError && !sk.repoLoading) {
-      return page.child(head(t, `Couldn't read ${ws.name}'s repos`, sk.repoError, false,
-        button(t, "wsx-sk-repo-reload", "Try again", (_e, cx) => cx.spawn(async (cx) => { await readRepos(sk, cx); }), "primary")));
+      return layout(t, intro, [head(t, `Couldn't read ${ws.name}'s repos`, sk.repoError, false,
+        button(t, "wsx-sk-repo-reload", "Try again", (_e, cx) => cx.spawn(async (cx) => { await readRepos(sk, cx); }), "primary"))], []);
     }
-    return page.child(head(t, ws.dirs.length ? `Looking through ${ws.name}'s repos…` : `No skills in ${ws.name}'s repos`, "", false, null))
-      .child(tools(t, view)).when(ws.dirs.length > 0, (el) => el.children(skeleton(t)));
+    return layout(t, intro, [head(t, ws.dirs.length ? `Looking through ${ws.name}'s repos…` : `No skills in ${ws.name}'s repos`, "", false, null), tools(t, view)],
+      ws.dirs.length > 0 ? [{ id: "wsx-sk-s-reading", label: "Skills", rows: skeleton(t) }] : []);
   }
   const agents = agentsOf(list);
   const secs = repoSections(list, homes());
@@ -849,31 +872,36 @@ function repoPage(t, view) {
   const keepBtn = first
     ? button(t, "wsx-sk-make-one", "Make one copy…", (_e, cx) => { sk.keep = sk.keep === first.id ? null : first.id; cx.notify(); }, primary === "keep" && sk.keep !== first.id ? "primary" : "plain", !sk.busy)
     : null;
-  page = page.when(Boolean(sk.done), (el) => el.child(doneLine(t, view)))
-    .when(sk.choosing, (el) => el.child(chooseBlock(t, view, chosen, chosenSec?.dir ?? null, chosenSec?.title ?? "")))
-    .when(!sk.choosing, (el) => el.child(head(t, h.text, h.sub, false, keepBtn))
-      .when(Boolean(first) && sk.keep === first?.id, (e) => e.child(keepBox(t, view, first))))
-    .when(Boolean(sk.headError), (el) => el.child(errLine(t, "wsx-sk-head-error", sk.headError)))
-    .child(tools(t, view, byKey.size > 0));
+  const top = [
+    sk.done && doneLine(t, view),
+    sk.choosing && chooseBlock(t, view, chosen, chosenSec?.dir ?? null, chosenSec?.title ?? ""),
+    !sk.choosing && head(t, h.text, h.sub, false, keepBtn),
+    !sk.choosing && Boolean(first) && sk.keep === first?.id && keepBox(t, view, first),
+    sk.headError && errLine(t, "wsx-sk-head-error", sk.headError),
+    tools(t, view, byKey.size > 0),
+  ];
 
   const q = sk.q.trim().toLowerCase();
   const tagOf = (s) => (differ.some((p) => p.skill === s.name) ? "2 versions" : "");
+  const out = [];
   secs.forEach((sec, i) => {
     const shown = sec.skills.filter((s) => !q || String(s.name).toLowerCase().includes(q) || String(s.description ?? "").toLowerCase().includes(q));
     if (!shown.length) return;
     const ctx = { scope: "repo", dir: sec.dir, dirIndex: i, where: sec.title, agents, list, primary };
-    page = page.child(section(t, `wsx-sk-s-repo-${i}`, `${sec.title} · ${sec.skills.length}`))
-      .child(gridHead(t, agents, `wsx-sk-gh-repo-${i}`))
-      .children(shown.flatMap((s) => skillRow(t, view, s, { ...ctx, tag: tagOf(s) })));
+    out.push({ id: `wsx-sk-s-repo-${i}`, label: `${sec.title} · ${sec.skills.length}`, head: gridHead(t, agents, `wsx-sk-gh-repo-${i}`),
+      rows: firstOf(shown, (s, first) => skillRow(t, view, s, { ...ctx, tag: tagOf(s), first })) });
   });
   // The repo's other problems (an old copy, a broken link) have their own rows.
   const others = problems.filter((p) => p !== first);
   if (others.length) {
-    page = page.child(section(t, "wsx-sk-s-repo-probs", `Needs a look · ${others.length}`))
-      .children(others.map((p) => problemRow(t, view, list, p)));
+    out.push({ id: "wsx-sk-s-repo-probs", label: `Needs a look · ${others.length}`, rows: firstOf(others, (p, f) => [problemRow(t, view, list, p, f)]) });
   }
   // The foot explains Make one copy…, which choose mode hides.
-  return page.when(Boolean(first) && !sk.choosing, (el) => el.child(foot(t, [REPO_FOOT])));
+  if (Boolean(first) && !sk.choosing) {
+    if (out.length) out[out.length - 1].cap = REPO_FOOT;
+    else top.push(caption(t, REPO_FOOT));
+  }
+  return layout(t, intro, top, out);
 }
 
 // The page: the window's body shows it for "skills".
@@ -882,7 +910,7 @@ function repoPage(t, view) {
 // those first; with nothing to back out of it isn't claimed and closes the window as before.
 export function skillsPage(t, view) {
   const sk = view.wsx?.sk;
-  if (!sk) return v_flex().w_full().children(title(t, INTRO)).child(head(t, scanningLine(0), "", false, null)).children(skeleton(t));
+  if (!sk) return layout(t, INTRO, [head(t, scanningLine(0), "", false, null)], [{ id: "wsx-sk-s-reading", label: "Skills", rows: skeleton(t) }]);
   return v_flex().id("wsx-sk-page").w_full().track_focus(sk.focus)
     .when(Boolean(sk.confirm) || sk.choosing, (el) => el.on_action("overlay.close", (_e, cx) => backOut(view, cx)))
     .child(sk.scope === "repo" ? repoPage(t, view) : macPage(t, view));

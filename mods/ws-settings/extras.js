@@ -62,6 +62,7 @@ import { accountsInit, accountsShown, accountsPage } from "./accounts.js";
 import { skillsInit, skillsShown, skillsPage } from "./skills.js";
 import { appIconInit, appIconShown, appIconPage } from "./appicon.js";
 import { USAGE_AGE } from "./accountfacts.js";
+import { row, group, page, cell, stateRow } from "./look.js";
 
 // Our sections in the window's list, after Herdr's.
 export const PACKAGE_SECTIONS = [
@@ -728,21 +729,8 @@ function flipAgent(x, key, cx) {
 }
 
 // --- drawn as Herdr's Settings window draws them (our own copies, so a change to Herdr's
-// methods can't break these pages) ---
-function heading(t, text) {
-  return div().pt(6).pb(8).text_size(12).font_semibold().text_color(t.dim).child(text.toUpperCase());
-}
-
-// quiet: the title in the muted colour (an add-on that's off).
-function row(t, id, title, about, extra, control, warn = false, quiet = false) {
-  return h_flex().id(id).w_full().gap(16).py(12).items_center().border_b(1).border_color(t.border)
-    .child(v_flex().flex_1().min_w(0).gap(3)
-      .child(div().text_size(14).text_color(quiet ? t.muted : t.foreground).child(title))
-      .when(Boolean(about), (el) => el.child(div().text_size(12.5).line_height("18px").text_color(t.dim).child(about)))
-      .when(Boolean(extra), (el) => el.child(div().text_size(12).line_height("17px").text_color(warn ? t.blocked : t.muted).child(extra))))
-    .child(div().flex_none().child(control));
-}
-
+// methods can't break these pages). The containers (heading, card, row, caption, a state's row)
+// are look.js', in Herdr 0.1.19's style; the controls are here. ---
 function toggle(t, id, on, onClick, off = false) {
   return div().id(id).w(36).h(20).rounded(10).p(2).flex()
     .bg(on ? t.accent : t.hover).when(on, (el) => el.justify_end())
@@ -766,7 +754,7 @@ function segmented(t, id, values, now, onPick, off = false) {
 // A page whose add-on is off in Features (Secrets, Automations): one line under its sentence, with
 // the way to Features (the window's own section switch).
 function offLine(t, view, title) {
-  return h_flex().id("wsx-off").flex_wrap().gap_x(4).pb(14).text_size(12.5).line_height("18px")
+  return h_flex().id("wsx-off").flex_wrap().gap_x(4).px(2).text_size(12.5).line_height("18px")
     .child(div().text_color(t.working).child(`${title} is off in Settings > Features.`))
     .child(div().id("wsx-off-features").text_color(t.accent).cursor_pointer().hover((s) => s.opacity(0.8))
       .on_click((_e, cx) => { view.section = "features"; view.picking = null; cx.notify(); }).child("Open Features"));
@@ -821,45 +809,36 @@ function agentsPage(t, x) {
     ? svg("mods/workspace-chrome/terminal.svg").size(16).flex_none().text_color(t.muted)
     : (a.tint ? svg(a.icon).text_color(t.foreground) : image(a.icon)).size(16).flex_none().rounded(3);
 
-  return v_flex().w_full()
-    .child(div().pb(4).text_size(18).font_semibold().text_color(t.foreground).child("Agents"))
-    .child(div().pb(14).text_size(12.5).line_height("18px").text_color(t.dim)
-      .child("What agents started through the launcher get, which agents the + menu lists, and where their tabs show."))
-    // The tab bar's agent tabs: one choice, first, as the picked design has it.
-    .child(row(t, "wsx-s-tabs", TABS_SETTING.title, TABS_SETTING.what, null,
-      segmented(t, "wsx-s-tabs-seg", TABS_SETTING.values, tabsSetting(x.settings), (v, cx) => setTabsSetting(x, v, cx), Boolean(x.settings?.error))))
-    .child(div().h(22))
-    .child(heading(t, "Starting agents"))
-    .child(row(t, "wsx-s-guide", "Herdr guide for every agent",
+  // The page's title heads its first card (the tab bar's one choice, first, as the picked design
+  // has it); its sentence is that card's caption.
+  return page(
+    group(t, "Agents", [row(t, "wsx-s-tabs", TABS_SETTING.title, TABS_SETTING.what, null,
+      segmented(t, "wsx-s-tabs-seg", TABS_SETTING.values, tabsSetting(x.settings), (v, cx) => setTabsSetting(x, v, cx), Boolean(x.settings?.error)))],
+      "What agents started through the launcher get, which agents the + menu lists, and where their tabs show."),
+    group(t, "Starting agents", [row(t, "wsx-s-guide", "Herdr guide for every agent",
       "Agents started through the launcher get ~/.herdr/AGENTS.md, how to use automations, helpers and the board, before the workspace's own instructions.",
       guideNote,
       h_flex().gap(10).items_center()
         .child(button(t, "wsx-s-guide-edit", guideBtn, (_e, cx) => editGuide(x, cx), guideTip))
-        .child(toggle(t, "wsx-s-guide-switch", g.on, (_e, cx) => flipGuide(x, cx)))))
-    .child(row(t, "wsx-s-resume", "Bring agents back after a restart",
+        .child(toggle(t, "wsx-s-guide-switch", g.on, (_e, cx) => flipGuide(x, cx)))),
+    row(t, "wsx-s-resume", "Bring agents back after a restart",
       "Claude and Antigravity agents started through the launcher continue their conversation after a reboot or a logout.",
       x.resume && !r.ready ? v_flex().items_start().gap(8).child(div().child(resumeNote)).child(resumeCopy) : resumeNote,
       toggle(t, "wsx-s-resume-switch", r.on, (_e, cx) => flipResume(x, cx)),
-      Boolean(x.resume && !r.ready && r.on)))
-    .child(div().h(22))
-    .child(h_flex().items_center().gap(10)
-      .child(heading(t, "In the + menu"))
-      .when(installed.length > 0, (el) => el.child(div().pt(6).pb(8).text_size(12).text_color(t.muted).child(countLine(x.known, hidden)))))
-    .child(div().pb(6).text_size(12.5).line_height("18px").text_color(t.dim)
-      .child("The tab bar's + lists the agents installed here. Turn off the ones you don't use; a right-click on an agent in the + menu hides it too."))
-    .when(!installed.length, (el) => el.child(div().py(10).text_size(12.5).text_color(t.dim)
-      .child(x.known.length ? "No agents are installed here." : "Checking installed agents…")))
-    .children(installed.map((a) => {
+      Boolean(x.resume && !r.ready && r.on))]),
+    // Each installed agent a row of the card; checking and none are a row too. The sentence over
+    // the list, the not-installed line and the closing sentence are its caption.
+    group(t, "In the + menu", installed.length ? installed.map((a) => {
       const on = shown.has(a.key);
-      return h_flex().id(`wsx-a-${a.key}`).w_full().gap(12).py(10).items_center().border_b(1).border_color(t.border)
+      return cell(`wsx-a-${a.key}`)
         .child(iconOf(a))
-        .child(div().flex_1().min_w(0).truncate().text_size(14).text_color(on ? t.foreground : t.muted).child(a.name))
+        .child(div().flex_1().min_w(0).truncate().text_size(13.5).text_color(on ? t.foreground : t.muted).child(a.name))
         .when(!on, (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child("hidden")))
         .child(toggle(t, `wsx-a-${a.key}-switch`, on, (_e, cx) => flipAgent(x, a.key, cx)));
-    }))
-    .when(Boolean(missing), (el) => el.child(div().pt(10).text_size(12).line_height("17px").text_color(t.dim).child(missing)))
-    .child(div().pt(missing ? 6 : 10).text_size(12).line_height("17px").text_color(t.dim)
-      .child("Hidden agents are only left out of the + menu. Presets and automations can still start them."));
+    }) : [stateRow(t, "wsx-a-none", x.known.length ? "empty" : "reading", x.known.length ? "No agents are installed here." : "Checking installed agents…")],
+    ["The tab bar's + lists the agents installed here. Turn off the ones you don't use; a right-click on an agent in the + menu hides it too.",
+      missing, "Hidden agents are only left out of the + menu. Presets and automations can still start them."],
+    { count: installed.length > 0 ? countLine(x.known, hidden) : undefined }));
 }
 
 // Keep running and Start at login (key "on" | "login"): the switch moves at once and its line says
@@ -935,51 +914,49 @@ function automationsPage(t, x, view) {
         .child(button(t, "wsx-au-quiet-save", "Save", (_e, cx) => saveQuiet(x, cx), "Save these quiet hours")))),
     false, Boolean(broken));
   const drafters = [{ value: "auto", label: "Auto" }, { value: "claude", label: "Claude" }, { value: "codex", label: "Codex" }, { value: "agy", label: "Antigravity" }, { value: "pi", label: "Pi" }];
-  return v_flex().w_full()
-    .child(div().pb(4).text_size(18).font_semibold().text_color(t.foreground).child("Automations"))
-    .child(div().pb(off_ ? 6 : 14).text_size(12.5).line_height("18px").text_color(t.dim)
-      .child(`Background runner, limits, quiet hours and drafter defaults. Saves to ${tilde(file())}.`))
-    .when(off_, (el) => el.child(offLine(t, view, "Automations")))
-    .when(Boolean(broken), (el) => el.child(badFile(t, x, `${tilde(file())} isn't valid JSONC (${broken}). Defaults stay in effect until it's fixed.`, 0, 14)))
-    .child(heading(t, "While Herdr is closed"))
-    .child(row(t, "wsx-s-runner", "Keep running",
-      "Automations and board cards' pull requests keep running in a background process after you close Herdr. Turning it off turns off Start at login too.",
-      runnerNote,
-      toggle(t, "wsx-s-runner-switch", onShown, (_e, cx) => askRunner(x, "on", !onShown, cx)),
-      Boolean(!ask && away !== "on" && runner.on && !runner.running)))
-    .child(row(t, "wsx-au-login", "Start at login",
-      canLogin ? `Install a ${mac ? "macOS LaunchAgent" : platform === "windows" ? "scheduled task (Task Scheduler)" : "systemd user unit"} so automations run after a reboot without opening Herdr. Shell scripts run without starting herdr-core.`
-        : "Start the background runner when you sign in, so automations run after a reboot without opening Herdr.",
-      loginNote,
-      toggle(t, "wsx-au-login-switch", loginShown, (_e, cx) => askRunner(x, "login", !loginShown, cx), !canLogin),
-      false, !canLogin))
-    .child(div().h(14))
-    .child(heading(t, "Limits & quiet hours"))
-    .child(row(t, "wsx-au-parallel", s("max-parallel").title,
-      "When a global schedule fires in several workspaces at once, extra runs queue instead of starting all at once.", "",
-      segmented(t, "wsx-au-parallel-seg", s("max-parallel").values, val("max-parallel"), (v, cx) => setAutomationSetting(x, "max-parallel", v, cx), off),
-      false, Boolean(broken)))
-    .child(quietRow)
-    .child(div().h(14))
-    .child(heading(t, "Authoring"))
-    .child(row(t, "wsx-au-drafter", "Drafter",
-      "Which installed CLI turns your words into an automation when you click Draft it or Change it. Auto tries Claude, Codex, Antigravity, then Pi.", "",
-      segmented(t, "wsx-au-drafter-seg", drafters, val("drafter"), (v, cx) => setAutomationSetting(x, "drafter", v, cx), off),
-      false, Boolean(broken)));
+  return page(
+    off_ && offLine(t, view, "Automations"),
+    broken && badFile(t, x, `${tilde(file())} isn't valid JSONC (${broken}). Defaults stay in effect until it's fixed.`, 0, 0),
+    group(t, "While Herdr is closed", [
+      row(t, "wsx-s-runner", "Keep running",
+        "Automations and board cards' pull requests keep running in a background process after you close Herdr. Turning it off turns off Start at login too.",
+        runnerNote,
+        toggle(t, "wsx-s-runner-switch", onShown, (_e, cx) => askRunner(x, "on", !onShown, cx)),
+        Boolean(!ask && away !== "on" && runner.on && !runner.running)),
+      row(t, "wsx-au-login", "Start at login",
+        canLogin ? `Install a ${mac ? "macOS LaunchAgent" : platform === "windows" ? "scheduled task (Task Scheduler)" : "systemd user unit"} so automations run after a reboot without opening Herdr. Shell scripts run without starting herdr-core.`
+          : "Start the background runner when you sign in, so automations run after a reboot without opening Herdr.",
+        loginNote,
+        toggle(t, "wsx-au-login-switch", loginShown, (_e, cx) => askRunner(x, "login", !loginShown, cx), !canLogin),
+        false, !canLogin),
+    ], `Background runner, limits, quiet hours and drafter defaults. Saves to ${tilde(file())}.`),
+    group(t, "Limits & quiet hours", [
+      row(t, "wsx-au-parallel", s("max-parallel").title,
+        "When a global schedule fires in several workspaces at once, extra runs queue instead of starting all at once.", "",
+        segmented(t, "wsx-au-parallel-seg", s("max-parallel").values, val("max-parallel"), (v, cx) => setAutomationSetting(x, "max-parallel", v, cx), off),
+        false, Boolean(broken)),
+      quietRow,
+    ]),
+    group(t, "Authoring", [
+      row(t, "wsx-au-drafter", "Drafter",
+        "Which installed CLI turns your words into an automation when you click Draft it or Change it. Auto tries Claude, Codex, Antigravity, then Pi.", "",
+        segmented(t, "wsx-au-drafter-seg", drafters, val("drafter"), (v, cx) => setAutomationSetting(x, "drafter", v, cx), off),
+        false, Boolean(broken)),
+    ]));
 }
 
 function experimentalPage(t, x) {
   const broken = x.settings.error;
-  return v_flex().w_full()
-    .child(div().pb(4).text_size(18).font_semibold().text_color(t.foreground).child("Experimental"))
-    .child(div().pb(6).text_size(12.5).line_height("18px").text_color(t.dim)
-      .child("Features that are new, or lean on things other programs don't promise to keep the same. Each is off until you turn it on, and says why it's experimental."))
-    .when(Boolean(broken), (el) => el.child(badFile(t, x, `${tilde(file())} isn't valid JSONC (${broken}). These stay off until it's fixed.`, 8, 8)))
-    .children(EXPERIMENTS.map((e) => {
+  // The page's title heads the one card; its sentence is the card's caption.
+  const intro =
+    "Features that are new, or lean on things other programs don't promise to keep the same. Each is off until you turn it on, and says why it's experimental.";
+  return page(
+    broken && badFile(t, x, `${tilde(file())} isn't valid JSONC (${broken}). These stay off until it's fixed.`, 0, 0),
+    group(t, "Experimental", EXPERIMENTS.map((e) => {
       const on = experimentOn(x.settings, e.key);
       return row(t, `wsx-x-${e.key}`, e.title, e.what, `Why it's experimental: ${e.why.charAt(0).toLowerCase()}${e.why.slice(1)}`,
         toggle(t, `wsx-x-${e.key}-switch`, on, (_e, cx) => setSetting(x, withExperiment, experimentOn, e.key, cx), Boolean(broken) || x.busy));
-    }));
+    }), intro));
 }
 
 // Features: the add-ons in their groups, a switch each. A row that's off says what's gone and
@@ -1001,22 +978,17 @@ function featuresPage(t, x) {
   const deskRow = row(t, "wsx-f-desktop", DESK_TITLE, DESK_ABOUT, line.text,
     toggle(t, "wsx-f-desktop-switch", deskOn, (_e, cx) => flipDesk(x, cx), Boolean(x.deskBusy) || !desk || desk.on === null),
     line.warn, !deskOn);
-  return v_flex().w_full()
-    .child(div().pb(4).text_size(18).font_semibold().text_color(t.foreground).child("Features"))
-    .child(div().pb(18).text_size(12.5).line_height("18px").text_color(t.dim)
-      .child("Turn off what you don't use. Off hides it everywhere and stops its background work; nothing is deleted, so on brings it back as it was."))
-    .when(Boolean(broken), (el) => el.child(badFile(t, x, `${tilde(file())} isn't valid JSONC (${broken}). Everything stays on until it's fixed.`, 0, 14)))
-    .children(groups.map((g, i) => v_flex().w_full()
-      .when(i > 0, (el) => el.child(div().h(22)))
-      .child(heading(t, g.name))
-      .children(g.list.flatMap((f) => {
-        const on = featureOn(x.settings, f.key);
-        const extra = broken ? "" : f.key === "automations" ? automationsLine(autos, on) : on ? (f.key === "browser" ? "Manage engine, sessions and profiles in Settings > Browser." : "") : f.off;
-        const r = row(t, `wsx-f-${f.key}`, f.title, f.what, extra,
-          toggle(t, `wsx-f-${f.key}-switch`, on, (_e, cx) => setSetting(x, withFeature, featureOn, f.key, cx), Boolean(broken) || x.busy),
-          false, !on);
-        return f.key === "notifications" ? [r, deskRow] : [r];
-      }))));
+  // The page's sentence is the first card's caption.
+  return page(
+    broken && badFile(t, x, `${tilde(file())} isn't valid JSONC (${broken}). Everything stays on until it's fixed.`, 0, 0),
+    groups.map((g, i) => group(t, g.name, g.list.flatMap((f) => {
+      const on = featureOn(x.settings, f.key);
+      const extra = broken ? "" : f.key === "automations" ? automationsLine(autos, on) : on ? (f.key === "browser" ? "Manage engine, sessions and profiles in Settings > Browser." : "") : f.off;
+      const r = row(t, `wsx-f-${f.key}`, f.title, f.what, extra,
+        toggle(t, `wsx-f-${f.key}-switch`, on, (_e, cx) => setSetting(x, withFeature, featureOn, f.key, cx), Boolean(broken) || x.busy),
+        false, !on);
+      return f.key === "notifications" ? [r, deskRow] : [r];
+    }), i === 0 ? "Turn off what you don't use. Off hides it everywhere and stops its background work; nothing is deleted, so on brings it back as it was." : null)));
 }
 
 const APP_PICK = "wsx-files-app"; // the window's `picking` while Default external app's list is open
@@ -1077,23 +1049,18 @@ function filesPage(t, x, view) {
   };
   const ign = f("show-ignored"), app = f("default-app");
   const clickOff = val("cmd-click") === "off";
-  return v_flex().w_full()
-    .child(div().pb(4).text_size(18).font_semibold().text_color(t.foreground).child("Files"))
-    // Two lines, so the path never breaks at one of its slashes.
-    .child(v_flex().pb(14).text_size(12.5).line_height("18px").text_color(t.dim)
-      .child(div().child(words("Defaults for the Files view and Cmd-clicked paths.")))
-      .child(div().child(`Changes apply immediately and save to ${tilde(file())}.`)))
-    .when(Boolean(broken), (el) => el.child(badFile(t, x, `${tilde(file())} isn't valid JSONC (${broken}). Defaults stay in effect until it's fixed.`, 0, 14)))
-    .child(heading(t, "Viewing"))
-    .child(choiceRow("markdown"))
-    .child(row(t, "wsx-files-default-app", app.title, app.what, "", appPicker(t, x, view, val("default-app"), off), false, Boolean(broken)))
-    .child(row(t, "wsx-files-show-ignored", ign.title, ign.what, "",
-      toggle(t, "wsx-files-show-ignored-switch", val("show-ignored"), (_e, cx) => setFileSetting(x, "show-ignored", !val("show-ignored"), cx), off),
-      false, Boolean(broken)))
-    .child(div().h(14))
-    .child(heading(t, "Opening from terminals"))
-    .child(choiceRow("cmd-click"))
-    .child(choiceRow("catch", clickOff));
+  // The page's two sentences are the first card's caption (two lines, so the path never breaks at
+  // one of its slashes).
+  return page(
+    broken && badFile(t, x, `${tilde(file())} isn't valid JSONC (${broken}). Defaults stay in effect until it's fixed.`, 0, 0),
+    group(t, "Viewing", [
+      choiceRow("markdown"),
+      row(t, "wsx-files-default-app", app.title, app.what, "", appPicker(t, x, view, val("default-app"), off), false, Boolean(broken)),
+      row(t, "wsx-files-show-ignored", ign.title, ign.what, "",
+        toggle(t, "wsx-files-show-ignored-switch", val("show-ignored"), (_e, cx) => setFileSetting(x, "show-ignored", !val("show-ignored"), cx), off),
+        false, Boolean(broken)),
+    ], [words("Defaults for the Files view and Cmd-clicked paths."), `Changes apply immediately and save to ${tilde(file())}.`]),
+    group(t, "Opening from terminals", [choiceRow("cmd-click"), choiceRow("catch", clickOff)]));
 }
 
 // A button of the broker row, drawn as the Automations screen's: primary (solid), plain, or
@@ -1119,12 +1086,13 @@ function vaultPage(t, x, view) {
   const tone = (c) => (c.tone === "ok" ? t.done : c.tone === "warn" ? t.working : t.muted);
   const chip = (c) => div().flex_none().h(20).px(7).rounded(10).flex().items_center().text_size(11.5)
     .bg(c.tone === "dim" ? t.raised : tone(c) + "24").text_color(tone(c)).child(c.label);
-  const brokerRow = h_flex().id("wsx-v-broker").w_full().gap(16).py(12).items_center().border_b(1).border_color(t.border)
+  // A row of its card, as look.js' row(): the chip beside the title, its facts, note and error under it.
+  const brokerRow = h_flex().id("wsx-v-broker").w_full().min_h(52).px(16).py(12).gap(12).items_center()
     .child(v_flex().flex_1().min_w(0).gap(3)
       .child(h_flex().gap(8).items_center()
-        .child(div().text_size(14).text_color(t.foreground).child("Protected broker"))
+        .child(div().text_size(13.5).text_color(t.foreground).child("Protected broker"))
         .when(Boolean(v.chip), (el) => el.child(chip(v.chip))))
-      .when(Boolean(v.about), (el) => el.child(div().text_size(12.5).line_height("18px").text_color(t.dim).child(v.about)))
+      .when(Boolean(v.about), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.muted).child(v.about)))
       // Each fact unbroken; the line wraps between them (a path never breaks in its middle).
       .when(v.factParts.length > 0, (el) => el.child(h_flex().flex_wrap().gap_x(5).text_size(12).line_height("17px").text_color(t.muted)
         .children(v.factParts.map((part, i) => div().whitespace_nowrap().child(i < v.factParts.length - 1 ? `${part} ·` : part)))))
@@ -1145,21 +1113,14 @@ function vaultPage(t, x, view) {
     tierOff(key) ? "New secrets are Standard here: Protected needs macOS." : "",
     segmented(t, `wsx-v-${key}-seg`, s(key).values, tierOff(key) ? "standard" : vaultSetting(x.settings, key), (val, cx) => setVaultSetting(x, key, val, cx), off || tierOff(key)),
     false, Boolean(broken) || tierOff(key));
-  return v_flex().w_full()
-    .child(div().pb(4).text_size(18).font_semibold().text_color(t.foreground).child("Secrets"))
-    .child(div().pb(off_ ? 6 : 14).text_size(12.5).line_height("18px").text_color(t.dim)
-      .child(`Defaults and the Protected broker for write-only secrets. These settings are kept in ${tilde(file())}.`))
-    .when(off_, (el) => el.child(offLine(t, view, "Secrets")))
-    .when(Boolean(broken), (el) => el.child(badFile(t, x, `${tilde(file())} isn't valid JSONC (${broken}). Defaults stay in effect until it's fixed.`, 0, 14)))
-    .child(heading(t, "Protected broker (macOS)"))
-    .child(brokerRow)
-    .child(div().h(14))
-    .child(heading(t, "Defaults for new secrets"))
-    .child(choiceRow("default-tier"))
-    .child(choiceRow("default-ttl"))
-    .child(div().h(14))
-    .child(heading(t, "Visibility"))
-    .child(choiceRow("notify"));
+  // The page's sentence is the first card's caption.
+  return page(
+    off_ && offLine(t, view, "Secrets"),
+    broken && badFile(t, x, `${tilde(file())} isn't valid JSONC (${broken}). Defaults stay in effect until it's fixed.`, 0, 0),
+    group(t, "Protected broker (macOS)", [brokerRow],
+      `Defaults and the Protected broker for write-only secrets. These settings are kept in ${tilde(file())}.`),
+    group(t, "Defaults for new secrets", [choiceRow("default-tier"), choiceRow("default-ttl")]),
+    group(t, "Visibility", [choiceRow("notify")]));
 }
 
 // A small button of a list row (Close, Close all, Reset, Cancel), drawn as Copy the shell line:
@@ -1197,13 +1158,13 @@ function browserPage(t, x, view) {
     .bg(c.tone === "dim" ? t.raised : tone(c) + "24").text_color(tone(c)).child(c.label);
   const errLine = (text) => div().text_size(12).line_height("17px").text_color(t.blocked).child(text);
   const asking = Boolean(b.confirm) && !b.busy;
-  const engineRow = h_flex().id("wsx-b-engine").w_full().gap(16).py(12).items_center().border_b(1).border_color(t.border)
+  const engineRow = h_flex().id("wsx-b-engine").w_full().min_h(52).px(16).py(12).gap(12).items_center()
     .when(asking && b.confirm.op === "uninstall", (el) => el.on_mouse_down_out((_e, cx) => browserAct(x, "cancel", null, cx)))
     .child(v_flex().flex_1().min_w(0).gap(3)
       .child(h_flex().gap(8).items_center()
-        .child(div().text_size(14).text_color(t.foreground).child("Lightpanda"))
+        .child(div().text_size(13.5).text_color(t.foreground).child("Lightpanda"))
         .when(Boolean(v.chip), (el) => el.child(chip(v.chip))))
-      .when(Boolean(v.about), (el) => el.child(div().text_size(12.5).line_height("18px").text_color(t.dim).child(v.about)))
+      .when(Boolean(v.about), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.muted).child(v.about)))
       // Each fact unbroken; the line wraps between them (a path never breaks in its middle).
       .when(v.factParts.length > 0, (el) => el.child(h_flex().flex_wrap().gap_x(5).text_size(12).line_height("17px").text_color(t.muted)
         .children(v.factParts.map((part, i) => div().whitespace_nowrap().child(i < v.factParts.length - 1 ? `${part} ·` : part)))))
@@ -1212,13 +1173,9 @@ function browserPage(t, x, view) {
     .when(v.buttons.length > 0, (el) => el.child(h_flex().flex_none().gap(8).items_center()
       .children(v.buttons.map((btn) => actButton(t, `wsx-b-engine-${btn.op}`, btn.label, btn.kind, btn.enabled, (_e, cx) => browserAct(x, btn.op, null, cx))))));
 
-  const page = v_flex().w_full()
-    .child(div().pb(4).text_size(18).font_semibold().text_color(t.foreground).child("Browser"))
-    .child(div().pb(off_ ? 6 : 14).text_size(12.5).line_height("18px").text_color(t.dim).child(BROWSER_INTRO))
-    .when(off_, (el) => el.child(offLine(t, view, "Browser")))
-    .child(heading(t, "Headless engine"))
-    .child(engineRow);
-  if (win) return page;
+  // The page's sentence is the engine card's caption; sessions and profiles are cards of their own.
+  const top = [off_ && offLine(t, view, "Browser"), group(t, "Headless engine", [engineRow], BROWSER_INTRO)];
+  if (win) return page(top);
 
   const defs = shared("workspaces.defs") ?? [];
   const now = Date.now();
@@ -1228,13 +1185,13 @@ function browserPage(t, x, view) {
     const r = sessionRow(s, defs, now);
     const closing = b.busy?.op === "close" && b.busy.key === r.key;
     const fail = failedHere("close", r.key);
-    return h_flex().id(`wsx-b-s-${r.key}`).w_full().gap(16).py(12).items_center().border_b(1).border_color(t.border)
+    return cell(`wsx-b-s-${r.key}`)
       .child(v_flex().flex_1().min_w(0).gap(3)
         .child(h_flex().flex_wrap().gap(8).items_center()
           .child(div().text_size(13).font_family("JetBrains Mono").text_color(t.foreground).child(r.id))
           .when(Boolean(r.ws), (el) => el.child(pill(t, h_flex().gap(5).items_center().child(wsDot(t, r.ws.color)).child(div().text_size(11).child(r.ws.name)))))
           .child(pill(t, r.profile)))
-        .when(Boolean(r.url), (el) => el.child(div().truncate().text_size(12.5).line_height("18px").text_color(t.dim).child(r.url)))
+        .when(Boolean(r.url), (el) => el.child(div().truncate().text_size(12).line_height("17px").text_color(t.muted).child(r.url)))
         .when(r.facts.length > 0, (el) => el.child(div().text_size(12).line_height("17px").text_color(t.muted).child(r.facts.join(" · "))))
         .when(Boolean(fail), (el) => el.child(errLine(fail))))
       .child(smallButton(t, `wsx-b-s-${r.key}-close`, closing ? BROWSER_BUSY.close : "Close", "plain", !b.busy,
@@ -1245,12 +1202,12 @@ function browserPage(t, x, view) {
     const r = profileRow(p, defs, { now, confirm: b.confirm, busy: b.busy });
     const fail = failedHere("reset", r.key);
     const target = { key: r.key, ws: r.workspace, name: r.name };
-    return h_flex().id(`wsx-b-p-${r.key}`).w_full().gap(16).py(12).items_center().border_b(1).border_color(t.border)
+    return cell(`wsx-b-p-${r.key}`)
       .when(Boolean(r.note), (el) => el.on_mouse_down_out((_e, cx) => browserAct(x, "cancel", null, cx)))
       .child(v_flex().flex_1().min_w(0).gap(3)
         .child(h_flex().gap(8).items_center()
           .child(wsDot(t, r.ws.color))
-          .child(div().text_size(14).text_color(t.foreground).child(r.ws.name))
+          .child(div().text_size(13.5).text_color(t.foreground).child(r.ws.name))
           .child(pill(t, r.name)))
         .child(div().text_size(12).line_height("17px").text_color(t.muted).child(r.facts.join(" · ")))
         .when(Boolean(r.note), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.working).child(r.note)))
@@ -1259,27 +1216,31 @@ function browserPage(t, x, view) {
         .children(r.buttons.map((btn) => smallButton(t, `wsx-b-p-${r.key}-${btn.op}`, btn.label, btn.kind, btn.enabled,
           (_e, cx) => browserAct(x, btn.op, target, cx), btn.tip ?? ""))));
   });
-  const empty = (text) => div().py(10).pb(12).text_size(12.5).line_height("18px").text_color(t.dim).border_b(1).border_color(t.border).child(text);
-  return page
-    .child(div().h(16))
-    .child(v_flex().id("wsx-b-sessions-head").w_full()
+  // Close all sits at the sessions heading's right; its question, under the heading. An error or
+  // nothing yet is a row of the card.
+  const closeAll = head.buttons.length > 0 && h_flex().gap(8).items_center()
+    .children(head.buttons.map((btn) => smallButton(t, `wsx-b-close-all-${btn.op}`, btn.label, btn.kind, btn.enabled,
+      (_e, cx) => browserAct(x, btn.op, null, cx))));
+  const sessions = [
+    b.sessionsError && stateRow(t, "wsx-b-sessions-error", "error", b.sessionsError),
+    closeAllFail && stateRow(t, "wsx-b-close-all-error", "error", closeAllFail),
+    !sessionRows.length && !b.sessionsError && stateRow(t, "wsx-b-sessions-none", "empty", NO_SESSIONS),
+    ...sessionRows,
+  ];
+  const profiles = [
+    b.profilesError && stateRow(t, "wsx-b-profiles-error", "error", b.profilesError),
+    !profileRows.length && !b.profilesError && stateRow(t, "wsx-b-profiles-none", "empty", NO_PROFILES),
+    ...profileRows,
+  ];
+  return page(top,
+    v_flex().id("wsx-b-sessions-head").w_full()
       // Close all asks first: Cancel and a red "Close N sessions" at its place, what it ends below.
       .when(Boolean(head.note), (el) => el.on_mouse_down_out((_e, cx) => browserAct(x, "cancel", null, cx)))
-      .child(h_flex().w_full().items_center().justify_between().gap(10)
-        .child(heading(t, head.title))
-        .when(head.buttons.length > 0, (el) => el.child(h_flex().pb(4).gap(8).items_center()
-          .children(head.buttons.map((btn) => smallButton(t, `wsx-b-close-all-${btn.op}`, btn.label, btn.kind, btn.enabled,
-            (_e, cx) => browserAct(x, btn.op, null, cx)))))))
-      .when(Boolean(head.note), (el) => el.child(div().pb(8).text_size(12).line_height("17px").text_color(t.working).child(head.note))))
-    .when(Boolean(b.sessionsError), (el) => el.child(div().pb(6).child(errLine(b.sessionsError))))
-    .when(Boolean(closeAllFail), (el) => el.child(div().pb(6).child(errLine(closeAllFail))))
-    .when(!sessionRows.length && !b.sessionsError, (el) => el.child(empty(NO_SESSIONS)))
-    .children(sessionRows)
-    .child(div().h(16))
-    .child(heading(t, "Saved workspace profiles"))
-    .when(Boolean(b.profilesError), (el) => el.child(div().pb(6).child(errLine(b.profilesError))))
-    .when(!profileRows.length && !b.profilesError, (el) => el.child(empty(NO_PROFILES)))
-    .children(profileRows);
+      .child(group(t, head.title, sessions, null, {
+        right: closeAll,
+        above: head.note ? div().px(2).pb(8).text_size(12).line_height("17px").text_color(t.working).child(head.note) : null,
+      })),
+    group(t, "Saved workspace profiles", profiles));
 }
 
 // The page: the window's body shows it for our section ids ("features", "agents", "appicon", "skills", "accounts", "automations", "files", "vault", "browser" and "experimental").

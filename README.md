@@ -1097,7 +1097,9 @@ automation as it stands.
 Built for Herdr 0.1.14; `ws-spaces`, `ws-agents`, `ws-tabs`, `ws-new-menu` and
 `ws-chrome` are copies of that version's `spaces`, `agents`, `tabs`, `new-menu`
 and `workspace-chrome`. `ws-toast` and `ws-status` are copies of 0.1.16's `toast`
-and `workspace-status`, and `ws-pane` of 0.1.18's `pane`.
+and `workspace-status`, and `ws-pane` of 0.1.18's `pane`. The Settings window's
+pages are drawn as Herdr 0.1.19 draws its own; on an older Herdr they still work,
+in a newer look than Herdr's own pages beside them.
 
 ## Updating
 

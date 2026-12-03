@@ -36,6 +36,7 @@ import {
   menuItems, signinTab, removeWords, signoutWords, nextDefault, countOn, withUsage, withDefault, withName, usageDue, stillWaiting,
   identifyDue, withIdentity, signinUrlFile, signinUrlOf, signinAskFile, askOf, codeView,
 } from "./accountfacts.js";
+import { group, page as pageOf, stateRow } from "./look.js";
 
 const WAITING = "workspaces.accounts.waiting";
 const ADD_PICK = "wsx-acc-add";
@@ -559,36 +560,35 @@ function accountRow(t, view, g, a, sep, waiting) {
   // Antigravity's code from the browser: a second line under the waiting row, the field and Sign in
   // (the page's one primary then), and what went wrong under them.
   const cv = signing ? codeView(signing.ask, { sending: signing.sending, error: signing.codeError }) : null;
-  const codeLine = cv && v_flex().id(`wsx-acc-code-${k}`).w_full().pl(COL.icon + COL.gap).pr(COL.more + COL.gap).pb(10).gap(6)
+  const codeLine = cv && v_flex().id(`wsx-acc-code-${k}`).w_full().pl(16 + COL.icon + COL.gap).pr(16 + COL.more + COL.gap).pb(10).gap(6)
     .child(h_flex().w_full().gap(10).items_center()
       .child(Input.new(acc.codeInput).flex_1().min_w(0).h(28).px(9).rounded(6).border_1()
         .border_color(cv.tone === "bad" ? t.blocked : acc.codeFocused ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground))
       .child(button(t, `wsx-acc-code-go-${k}`, cv.button, (_e, cx) => submitCode(view, k, cx), "primary", cv.off)))
     .when(Boolean(cv.message), (el) => el.child(div().text_size(12).line_height("17px").text_color(cv.tone === "bad" ? t.blocked : t.dim).child(cv.message)));
 
-  const line = h_flex().id(`wsx-acc-${k}`).w_full().min_h(40).gap(COL.gap).py(6).items_center()
-    .when(!codeLine, (el) => el.border_b(1).border_color(t.border))
-    .when(sep && !codeLine, (el) => el.border_t(1))
+  // A row of the accounts' card (the card draws the line between rows).
+  const line = h_flex().id(`wsx-acc-${k}`).w_full().min_h(40).gap(COL.gap).px(16).py(6).items_center()
     .child(image(g.icon).size(COL.icon).flex_none().rounded(3))
     .child(who).children(Array.isArray(cells) ? cells : [cells])
     .child(showDots ? dots : div().w(COL.more).flex_none());
-  if (codeLine) return v_flex().w_full().border_b(1).border_color(t.border).when(sep, (el) => el.border_t(1)).child(line).child(codeLine);
+  if (codeLine) return v_flex().w_full().child(line).child(codeLine);
   if (!asking) return line;
 
   const askWords = asking.op === "remove"
     ? removeWords(g.agent, v.title, asking.on, nextDefault(g, a.id))
     : signoutWords(v.title, asking.on, Boolean(a.main));
   return v_flex().w_full().child(line)
-    .child(h_flex().id(`wsx-acc-ask-${k}`).mt(6).mb(6).px(12).py(10).gap(12).items_center().rounded(8).bg(t.blocked + "1a")
+    .child(h_flex().id(`wsx-acc-ask-${k}`).mx(16).mb(10).px(12).py(10).gap(12).items_center().rounded(8).bg(t.blocked + "1a")
       .child(div().flex_1().min_w(0).text_size(12.5).line_height("18px").text_color(t.foreground).child(askWords))
       .child(link(t, `wsx-acc-ask-cancel-${k}`, "Cancel", (_e, cx) => { acc.ask = null; closePicking(view, cx); }))
       .child(button(t, `wsx-acc-ask-go-${k}`, asking.op === "remove" ? "Remove" : "Sign out", (_e, cx) => confirmAsk(view, cx), "danger")));
 }
 
-// The list's quiet header: Account, Used (meter and %), Resets, over their columns.
+// The list's quiet header, the card's first row: Account, Used (meter and %), Resets, over their columns.
 function headerRow(t) {
-  const hd = (text) => div().text_size(11).text_color(t.dim).child(text.toUpperCase());
-  return h_flex().w_full().gap(COL.gap).pb(6).items_center().border_b(1).border_color(t.border)
+  const hd = (text) => div().text_size(11.5).text_color(t.dim).child(text);
+  return h_flex().w_full().gap(COL.gap).px(16).pt(10).pb(6).items_center()
     .child(div().w(COL.icon).flex_none())
     .child(div().flex_1().min_w(0).child(hd("Account")))
     .child(div().w(COL.used).flex_none().child(hd("Used")))
@@ -615,21 +615,12 @@ export function accountsPage(t, view) {
     .when(addOpen && Boolean(acc), (el) => el.content(popList(t, view, "wsx-acc-add-list",
       choices.map((c) => ({ id: c.agent, label: c.title, icon: c.icon, onClick: (_e, cx) => addAccount(view, c.agent, cx) })), 200)));
 
-  const page = v_flex().w_full().max_w(PAGE_W)
-    .child(h_flex().w_full().gap(16).items_start().pb(18)
-      .child(v_flex().flex_1().min_w(0).gap(4)
-        .child(div().text_size(18).font_semibold().text_color(t.foreground).child("Accounts"))
-        .child(div().text_size(12.5).line_height("18px").text_color(t.dim)
-          .child("New agents start on the default. Move a running agent from its right-click menu: it picks up where it was.")))
-      .child(add));
-
-  if (!acc || (!list && !acc.error)) {
-    return page.child(h_flex().py(14).gap(8).items_center()
-      .child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900))
-      .child(div().text_size(12.5).text_color(t.dim).child("Reading accounts…")));
-  }
-  if (!list) return page.child(div().py(10).text_size(12.5).line_height("18px").text_color(t.blocked).child(`Couldn't read the accounts: ${acc.error}`));
-  if (!groupsOf(list).length) return page.child(div().py(10).text_size(12.5).text_color(t.dim).child("Claude, Codex and Antigravity aren't installed here."));
-
-  return page.child(headerRow(t)).children(rows.map((r) => accountRow(t, view, r.group, r.a, r.sep, waiting)));
+  // Herdr 0.1.19's look (look.js): the page's title heads the one card, Add account at its right;
+  // reading, a failed read and nothing installed are a row of the card; the sentence is its caption.
+  const intro = "New agents start on the default. Move a running agent from its right-click menu: it picks up where it was.";
+  const card = (rows) => pageOf(v_flex().w_full().max_w(PAGE_W).child(group(t, "Accounts", rows, intro, { right: add })));
+  if (!acc || (!list && !acc.error)) return card([stateRow(t, "wsx-acc-reading", "reading", "Reading accounts…")]);
+  if (!list) return card([stateRow(t, "wsx-acc-error", "error", `Couldn't read the accounts: ${acc.error}`)]);
+  if (!groupsOf(list).length) return card([stateRow(t, "wsx-acc-none", "empty", "Claude, Codex and Antigravity aren't installed here.")]);
+  return card([headerRow(t), ...rows.map((r) => accountRow(t, view, r.group, r.a, r.sep, waiting))]);
 }
