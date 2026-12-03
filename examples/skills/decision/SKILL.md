@@ -17,7 +17,8 @@ You may be any agent: one building a card, one shaping a spec, one asked to writ
 
 - Before planning a change, run `herdr-ws-spec check <the files you will change>`. It prints the decisions that cover those
   files and the ones your card names. In a branch, `herdr-ws-spec check --diff` does the same for everything the branch
-  changes.
+  changes since the default branch (`check --diff <branch or commit>` from somewhere else); its first line says what it
+  compared against.
 - Read each one it prints with `herdr-ws-spec show <id>`. `herdr-ws-spec list` lists them all, with their status.
 - A decision in force wins over the task, your plan and your taste. A deferred one counts too: building what it defers goes
   against it. A proposed one isn't in force yet; don't build on it without saying so.

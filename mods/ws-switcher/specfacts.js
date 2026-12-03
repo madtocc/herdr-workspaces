@@ -1012,6 +1012,18 @@ export const SLICE_COLUMNS = ["Slice", "What it delivers", "Repo", "Depends on",
 // The list's groups, in its order.
 export const SPEC_GROUPS = ["unreadable", "waiting", "shaping", "branch", "building", "done", "declined"];
 // The headings a new spec gets, in order (the spec skill's references/spec-template.md).
+// A text's section (from its "## <name>" heading to the next "## ") replaced with one line, so a
+// listing that shows the section's parts above it doesn't print them twice. No such section: as is.
+export function replaceSection(text, name, line) {
+  const lines = String(text ?? "").split("\n");
+  const want = String(name).toLowerCase();
+  const i = lines.findIndex((l) => /^##\s/.test(l) && l.replace(/^##\s+/, "").trim().toLowerCase() === want);
+  if (i < 0) return String(text ?? "");
+  let j = i + 1;
+  while (j < lines.length && !/^##?\s/.test(lines[j])) j++;
+  return [...lines.slice(0, i + 1), "", line, ...(j < lines.length ? [""] : []), ...lines.slice(j)].join("\n");
+}
+
 export const SPEC_HEADINGS = ["Problem", "Outcome", "Scope", "Decisions", "Acceptance criteria", "Failure cases to check", "Slices", "Clarifications", "Open questions"];
 
 // ---------------------------------------------------------------------------------------------
@@ -1476,17 +1488,31 @@ export function nextCardId(names, prefix) {
 }
 
 // A slice's card file, whole. criteria: [{ n, text }]; deps: [{ id, card }].
-export function sliceCardText({ id, specId, specTitle, slice, status, folder, adrs = [], criteria = [], deps = [] }) {
-  const head = ["---", `id: ${id}`, `title: ${JSON.stringify(`${specTitle} · ${slice.id} ${slice.what}`.trim())}`, `status: ${status}`];
+export function sliceCardText({ id, specId, specTitle, specFile = null, slice, status, folder, adrs = [], criteria = [], deps = [] }) {
+  const head = ["---", `id: ${id}`, `title: ${JSON.stringify(sliceCardTitle(slice))}`, `status: ${status}`];
   if (folder) head.push(`folder: ${yamlQuote(folder)}`);
   head.push(`spec: ${specId}`, `slice: ${slice.id}`);
   if (adrs.length) head.push(`adrs: [${adrs.join(", ")}]`);
   head.push("---");
   const body = [`Slice ${slice.id} of the spec ${specTitle}: ${slice.what}.`.replace(/\.\.$/, "."), ""];
-  if (criteria.length === 1) body.push(`Criteria: ${criteria[0].n}. ${criteria[0].text}`);
-  else if (criteria.length) body.push("Criteria:", ...criteria.map((c) => `${c.n}. ${c.text}`));
-  if (deps.length) body.push(`Depends on: ${deps.map((d) => `${d.id} (${d.card ?? "no card yet"})`).join(", ")}.`);
-  return `${head.join("\n")}\n${body.join("\n")}\n`;
+  if (specFile) body.push(`The spec: ${specFile}`, "");
+  // One criterion is laid out like several, so the criteria are always in the same place.
+  if (criteria.length) body.push("Criteria:", ...criteria.map((c) => `${c.n}. ${c.text}`), "");
+  if (deps.length) body.push(`Depends on: ${deps.map((d) => `${d.id} (${d.card ?? "no card yet"})`).join(", ")}.`, "");
+  body.push("## Notes", "");
+  return `${head.join("\n")}\n${body.join("\n")}`;
+}
+
+// A slice card's title, short enough for a board row: the slice's id and the first clause of
+// what it delivers, at most about 70 characters, cut at a word. The whole text is in the body.
+export function sliceCardTitle(slice, max = 70) {
+  const what = String(slice?.what ?? "").trim();
+  const first = what.split(/;\s+|\.\s+|\s+[—–]\s+/)[0].replace(/[.;:,]+$/, "").trim();
+  const base = `${slice?.id ?? ""} ${first}`.trim();
+  if (base.length <= max) return base;
+  const cut = base.slice(0, max - 1);
+  const end = cut.lastIndexOf(" ");
+  return `${(end > (slice?.id ?? "").length ? cut.slice(0, end) : cut).replace(/[\s,;:(]+$/, "")}…`;
 }
 
 // A card's pull request in the words a slice row shows, from the switcher's PR watch

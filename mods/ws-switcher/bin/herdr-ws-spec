@@ -3,7 +3,7 @@
 // view and the review automation. It reads decision files and git; it never calls a model.
 //
 //   herdr-ws-spec list | show <id> | status [--count] | scan
-//   herdr-ws-spec check <path>... | check --diff [BASE] | check --pr N
+//   herdr-ws-spec check <path>... | check --diff [BASE: a branch or a commit] | check --pr N
 //   herdr-ws-spec new <title> [--covers GLOB]... [--replaces ID] [--workspace-level | --in-repo] [--why TEXT]
 //   herdr-ws-spec covers <id> <glob>... --why "<one sentence>"
 //   herdr-ws-spec covers --accept <id> [--me] | covers --accept-all [--me] | covers --drop <id> <glob>
@@ -250,22 +250,32 @@ function defaultBranch(cwd) {
 }
 
 // Files a checkout changes against its merge base with the default branch, uncommitted ones and new
-// untracked ones included. base: a ref to compare with instead.
-function changedFiles(cwd, base = null) {
-  let ref = base;
-  if (!ref) { const d = defaultBranch(cwd); ref = d?.baseRef ?? null; }
-  const files = new Set();
+// untracked ones included. base: a branch or a commit to compare with instead.
+function changedFiles(cwd, base = null) { return changedFacts(cwd, base).files; }
+// The same, with what it compared against: { files, deleted (a Set), base (its name), mergeBase }.
+// A renamed file counts as its old path deleted and its new path added, so a covered file moved
+// away is still seen.
+function changedFacts(cwd, base = null) {
+  let ref = base, name = base;
+  if (!ref) { const d = defaultBranch(cwd); ref = d?.baseRef ?? null; name = d?.base ?? null; }
+  const files = new Set(), deleted = new Set();
+  let mergeBase = null;
+  const add = (o) => {
+    for (const l of String(o ?? "").split("\n")) {
+      const m = /^([A-Z])[0-9]*\t(.+)$/.exec(l);
+      if (!m) continue;
+      files.add(m[2]);
+      if (m[1] === "D") deleted.add(m[2]); else deleted.delete(m[2]);
+    }
+  };
   if (ref) {
-    const mb = gitOk(cwd, ["merge-base", "HEAD", ref], 5000);
-    if (mb) { const o = gitOk(cwd, ["diff", "--name-only", mb], 8000); if (o) o.split("\n").forEach((f) => f && files.add(f)); }
+    mergeBase = gitOk(cwd, ["merge-base", "HEAD", ref], 5000);
+    if (mergeBase) add(gitOk(cwd, ["diff", "--name-status", "--no-renames", mergeBase], 8000));
     else if (base) fail(`can't find the merge base with ${base}`);
-  } else {
-    const o = gitOk(cwd, ["diff", "--name-only", "HEAD"], 8000);
-    if (o) o.split("\n").forEach((f) => f && files.add(f));
-  }
+  } else add(gitOk(cwd, ["diff", "--name-status", "--no-renames", "HEAD"], 8000));
   const u = gitOk(cwd, ["ls-files", "--others", "--exclude-standard"], 8000);
   if (u) u.split("\n").forEach((f) => f && files.add(f));
-  return [...files];
+  return { files: [...files], deleted, base: name, mergeBase };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -637,6 +647,15 @@ function toldOf(w, id) {
 }
 
 function cmdShow(w, c, id, flags) {
+  // Specs and decisions share the workspace's prefix: an id that's a spec's, not a decision's, says so.
+  if (id && !flags.at) {
+    const k = String(id).toLowerCase();
+    if (!c.decisions.some((d) => d.id.toLowerCase() === k || (!k.includes("/") && d.localId?.toLowerCase() === k))) {
+      let sp = null;
+      try { sp = collectSpecs(w, { c }).specs.find((x) => x.sp.id.toLowerCase() === k)?.sp ?? null; } catch {}
+      if (sp) fail(`${id} is a spec, not a decision: herdr-ws-spec spec show ${sp.id}`, 1, { ok: false, error: "a spec", spec: sp.id });
+    }
+  }
   const d = resolve(c, id, flags.at);
   const text = read(d.file) ?? "";
   const built = cards(w).filter((k) => k.adrs.some((a) => a.toLowerCase() === d.id.toLowerCase()))
@@ -805,8 +824,9 @@ function matchFiles(w, files) {
       // A repo decision counts from this checkout only for its own repo; others from their main.
       for (const f of fs_) if (F.covers(d, f.repo, f.rel)) {
         const k = `${d.id}|${d.file}`;
-        if (!hits.has(k)) hits.set(k, { d, matched: [] });
+        if (!hits.has(k)) hits.set(k, { d, matched: [], deleted: [] });
         if (!hits.get(k).matched.includes(f.rel)) hits.get(k).matched.push(f.rel);
+        if (f.deleted && !hits.get(k).deleted.includes(f.rel)) hits.get(k).deleted.push(f.rel);
       }
     }
   }
@@ -816,15 +836,21 @@ function matchFiles(w, files) {
   return { hits: [...byId.values()].sort((a, b) => a.d.id.localeCompare(b.d.id, undefined, { numeric: true })), all };
 }
 
-function printCheck(w, hits, card, quiet) {
+// against: what --diff compared with ({ base, mergeBase }), said on a line of its own. Every
+// matched file is listed: this is the text agents are told to read.
+function printCheck(w, hits, card, quiet, against = null) {
   const json = {
     on: true,
-    decisions: hits.map(({ d, matched }) => ({ id: d.id, title: d.title, status: d.status, group: d.group, file: d.file, covers: d.covers, matched })),
+    ...(against ? { base: against.base, mergeBase: against.mergeBase } : {}),
+    decisions: hits.map(({ d, matched, deleted = [] }) => ({ id: d.id, title: d.title, status: d.status, group: d.group, file: d.file, covers: d.covers, matched, deleted })),
     card,
   };
-  const L = hits.map(({ d, matched }) => `${d.id} ${d.title} (${STATUS_WORD[d.status]}): ${matched.slice(0, 5).join(", ")}${matched.length > 5 ? `, and ${matched.length - 5} more` : ""}`);
+  const L = hits.map(({ d, matched, deleted = [] }) => `${d.id} ${d.title} (${STATUS_WORD[d.status]}): ${matched.map((f) => (deleted.includes(f) ? `${f} (deleted)` : f)).join(", ")}`);
   const cardDs = (card?.decisions ?? []).filter((x) => !hits.some((h) => h.d.id === x.id));
   if (cardDs.length) L.push(`Named on your card ${card.id}: ${cardDs.map((x) => `${x.id} ${x.title} (${STATUS_WORD[x.status]})`).join("; ")}`);
+  if (L.length && against) L.unshift(against.mergeBase
+    ? `Changes against ${against.base} (merge base ${against.mergeBase.slice(0, 7)}), uncommitted ones included:`
+    : "Uncommitted changes (no base branch found):");
   if (L.length && !quiet) L.push("Read each with herdr-ws-spec show <id> before you plan. A decision in force wins.");
   out(json, L.join("\n"));
 }
@@ -847,20 +873,48 @@ function cmdCheck(w, pos, flags) {
     printCheck(w, hits, null, true);
     return;
   }
+  let against = null;
   if (flags.diff) {
     const g = repoAt(cwd);
     const repo = g && repos.find((x) => x.ok && x.common === g.common);
-    if (repo) files = changedFiles(g.top, flags.diffBase ?? null).map((rel) => ({ repo: repo.name, top: g.top, rel }));
+    if (repo) {
+      const ch = changedFacts(g.top, flags.diffBase ?? null);
+      files = ch.files.map((rel) => ({ repo: repo.name, top: g.top, rel, ...(ch.deleted.has(rel) ? { deleted: true } : {}) }));
+      against = { base: ch.base, mergeBase: ch.mergeBase };
+    }
   } else {
     if (!pos.length) fail("check what? Give paths, --diff [BASE] or --pr N");
     for (const p of pos) { const f = locate(p, cwd, repos); if (f) files.push(f); }
   }
   const { hits, all } = matchFiles(w, files);
   const t = flags.terminal && flags.terminal !== true && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(flags.terminal)) ? String(flags.terminal) : null;
-  printCheck(w, hits, cardFacts(w, all, t), false);
+  printCheck(w, hits, cardFacts(w, all, t), false, against);
 }
 
-// Worktrees whose changes touch a decision's covers and have no review of it on that branch.
+// When a decision came into force, in ms, or null when nothing says. An agent's Accept keeps its
+// time (accepted_ts), the person's Accept in Herdr its seen_at; a file's accepted_at is mostly a
+// date only, then the later of that day's start and the proposal's time.
+function inForceSince(d, entry) {
+  const t = (x) => Date.parse(x ?? "") || null;
+  if (entry?.accepted_ts && d.status === "accepted") return t(entry.accepted_ts);
+  const at = String(d.accepted_at ?? "");
+  if (/^\d{4}-\d{2}-\d{2}T\d/.test(at)) return t(at);
+  if (entry?.origin === "herdr" && entry.status === d.status && entry.seen_at) return t(entry.seen_at);
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(at) ? new Date(`${at}T00:00:00`).getTime() : null;
+  return Math.max(day ?? 0, t(d.proposed_at) ?? 0) || null;
+}
+
+// The newest change a checkout makes to these files since its merge base, in ms: an uncommitted
+// one is now; else the newest commit's time. null when git can't say.
+function newestChange(tree, mergeBase, files) {
+  const st = git(tree, ["status", "--porcelain", "--", ...files], 5000);
+  if (st.code === 0 && st.out.trim()) return Date.now();
+  const o = gitOk(tree, ["log", "-1", "--format=%ct", mergeBase ? `${mergeBase}..HEAD` : "HEAD", "--", ...files], 5000);
+  return o && /^\d+$/.test(o.trim()) ? Number(o.trim()) * 1000 : null;
+}
+
+// Worktrees whose changes touch a decision's covers and have no review of it on that branch. A
+// branch whose covered changes are all older than the decision's coming into force owes it none.
 function scanAll(w, c) {
   // Decisions' reviews only: a criterion's answer (a spec review) has no id.
   const reviews = readReviews(w).filter((r) => r.id);
@@ -875,11 +929,14 @@ function scanAll(w, c) {
     if (!repo.ok) continue;
     for (const t of worktreesOf(repo)) {
       if (!t.branch) continue;
-      const files = changedFiles(t.path);
+      const ch = changedFacts(t.path);
+      const files = ch.files;
       if (!files.length) continue;
       for (const d of live) {
         const m = files.filter((f) => F.covers(d, repo.name, f));
         if (!m.length || reviewed.has(`${d.id}|${t.branch}`)) continue;
+        const since = inForceSince(d, c.seen?.[d.id]);
+        if (since) { const newest = newestChange(t.path, ch.mergeBase, m); if (newest != null && newest < since) continue; }
         const card = cs.find((k) => k.branch === t.branch || (k.worktree && real(expand(k.worktree)) === real(t.path)));
         // Reviewed through its pull request (the card's pr:), whatever branch the review recorded.
         if (card && prNumber(card.pr) && reviewedPr.has(`${d.id}|pr:${prNumber(card.pr)}`)) continue;
@@ -1613,7 +1670,9 @@ function cmdSpecShow(w, all, id, flags) {
   }
   for (const sl of s.slices) L.push(`${sl.id} ${sl.what} (${sl.repo ?? "no repo"})${sl.after.length ? `, after ${sl.after.join(", ")}` : ""}: ${sl.card ? `${sl.card}${sl.cardStatus ? `, ${sl.cardStatus}` : ""}${sl.pr?.words ? `, ${sl.pr.words}` : ""}` : sl.repoWhy ?? "no card yet"}`);
   for (const q of p.open) L.push(`Open Q${q.n}: ${q.text}${q.recommended ? ` (Recommended: ${q.recommended})` : ""}`);
-  L.push("", sp.error ? json.lines.join("\n") : json.text);
+  // The criteria are listed above with their checks and answers: the text doesn't print them again.
+  const body = criteria.length ? F.replaceSection(json.text, "Acceptance criteria", "(Listed above as AC1, AC2, …)") : json.text;
+  L.push("", sp.error ? json.lines.join("\n") : body);
   out(json, L.join("\n"));
 }
 
@@ -1810,7 +1869,7 @@ function cmdSpecCards(w, all, id, flags) {
       for (let i = 0; ; i++) {
         const cid = F.nextCardId(listFiles(tasks) ?? [], again.board.prefix);
         const file = `${tasks}/${cid}.md`;
-        const text = F.sliceCardText({ id: cid, specId: s.sp.id, specTitle: s.sp.title, slice: sl, status, folder, adrs, criteria, deps });
+        const text = F.sliceCardText({ id: cid, specId: s.sp.id, specTitle: s.sp.title, specFile: s.sp.file, slice: sl, status, folder, adrs, criteria, deps });
         try { fs.writeFileSync(file, text, { flag: "wx" }); made.push({ slice: sl.id, card: cid, file }); cardOf.set(sl.id, cid); break; }
         catch (e) { if (e.code !== "EEXIST" || i > 50) throw e; } // taken meanwhile: the next number
       }
@@ -1945,7 +2004,10 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
   list                         every decision, its status and who accepted it
   show <id>                    one decision, its reviews and what is built on it
   check <path>...              the decisions whose covers match these files (and your card's)
-  check --diff [BASE]          the same for what this branch changes against BASE (default: the merge base)
+  check --diff [BASE]          the same for what this branch changes since BASE, a branch or a commit
+                               (from their merge base; default: the default branch, so the commit
+                               before a slice's first one leaves out what came before it), uncommitted
+                               changes included; says what it compared against, marks "(deleted)"
   check --pr N                 the same for pull request N (prints nothing when none or Specs is off)
   new <title> [--covers GLOB]... [--replaces ID] [--workspace-level | --in-repo]
                                propose a decision (the next number, as Proposed); --why
