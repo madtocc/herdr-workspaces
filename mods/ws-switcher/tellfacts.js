@@ -15,7 +15,8 @@
 // accept, decline, changes (Ask for changes) and reopen answer a proposal; against is Send back: a review
 // said the agent's change Goes against a decision (CONTRACT Changes, "Send back"). spec-accept,
 // spec-decline and spec-changes are the same three answers on a spec (Build 2 CONTRACT, Told lines).
-export const WHATS = ["accept", "decline", "changes", "reopen", "against", "spec-accept", "spec-decline", "spec-changes"];
+// criterion-differs: the person's It doesn't, sent to the slice card's agent (round 5).
+export const WHATS = ["accept", "decline", "changes", "reopen", "against", "spec-accept", "spec-decline", "spec-changes", "criterion-differs"];
 export const RESEND_MS = 15e3;      // a message hc couldn't put in is tried again after this
 export const SETTLE_MS = 5e3;       // after a send, the agent's next message waits at least this long
 export const LOOK_MS = 2000;        // how often told.jsonl is read (and at once on workspaces.specs.changed)
@@ -299,7 +300,9 @@ export function criterionKey(r) {
 // A decision's lines (no spec) are left out, as latestReviews leaves these out (they have no id).
 export function latestCriteria(lines) {
   const m = new Map();
+  let idx = 0;
   for (const r of lines ?? []) {
+    idx++;
     if (!obj(r) || !oneLine(r.spec) || !CRITERION_VERDICTS.includes(r.verdict)) continue;
     const n = typeof r.criterion === "number" ? r.criterion : /^\d+$/.test(oneLine(r.criterion)) ? Number(oneLine(r.criterion)) : null;
     if (n == null) continue;
@@ -307,18 +310,20 @@ export function latestCriteria(lines) {
     if (at == null) continue;
     const k = criterionKey({ ...r, criterion: n });
     const old = m.get(k);
-    if (!old || at >= old.atMs) m.set(k, { ...r, criterion: n, atMs: at, key: k });
+    if (!old || at >= old.atMs) m.set(k, { ...r, criterion: n, atMs: at, key: k, idx });
   }
   // The person's own answer (me: true, from Specs) is about the criterion, whatever change: it
   // replaces the older answers of every pull request and branch for it, and any later answer
   // replaces it.
   const crit = (r) => `${oneLine(r.spec)}#${r.criterion}`;
   const mine = new Map();
-  for (const r of m.values()) if (r.me === true && (!mine.has(crit(r)) || r.atMs > mine.get(crit(r)).atMs)) mine.set(crit(r), r);
+  // Older: an earlier time, or the same second and earlier in the file.
+  const before = (a, b) => a.atMs < b.atMs || (a.atMs === b.atMs && a.idx < b.idx);
+  for (const r of m.values()) if (r.me === true && (!mine.has(crit(r)) || before(mine.get(crit(r)), r))) mine.set(crit(r), r);
   for (const [k, r] of [...m.entries()]) {
     const me = mine.get(crit(r));
     if (!me || r === me) continue;
-    if (r.atMs <= me.atMs) m.delete(k); else m.delete(me.key);
+    if (before(r, me)) m.delete(k); else m.delete(me.key);
   }
   return m;
 }

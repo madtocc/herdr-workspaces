@@ -1030,8 +1030,10 @@ export function sentWords(sent) {
   if (!sent?.card) return null;
   const moved = sent.moved ? ` and moved back to ${sent.moved}` : "";
   const who = sent.agent || "its agent";
+  if (sent.error) return { lead: `Not noted on ${sent.card}.`, body: `${sent.error}. Your answer is recorded; add it to the card by hand.`, warn: true };
+  const parent = sent.parent?.card ? `, and ${sent.parent.card} back to ${sent.parent.moved}` : "";
   return { lead: `Sent to ${sent.card}${sent.at ? ` at ${clock(sent.at)}` : ""}.`,
-    body: `${sent.criterion != null ? `AC${sent.criterion} n` : "N"}oted on the card${moved}; ${sent.told ? `${who} is told once it's free.` : "nobody is there to tell now, so the note waits for the card's Start."}` };
+    body: `${sent.criterion != null ? `AC${sent.criterion} n` : "N"}oted on the card${moved}${parent}; ${sent.told ? `${who} is told once it's free; if it has ended, the note waits on the card for its Start.` : "no agent to tell for sure, so the note waits for the card's Start."}` };
 }
 // Which criteria wait for a check by hand, and their clauses: their buttons come and go with it (the
 // 500 ms guard after a change).

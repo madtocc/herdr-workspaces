@@ -2056,15 +2056,11 @@ function cmdSpecReview(w, all, pos, flags) {
     const left = (after ?? []).filter((c) => !F.exceptOf(line).includes(c));
     if (left.length) notes.push(`Still waiting for a check by hand: ${left.join("; ")}.`);
   } else if (before?.length) notes.push(`${before.join("; ")} waits for a check by hand again once it's met.`);
-  if (sent) notes.push(`Noted on ${sent.card}${sent.moved ? `, moved back to ${sent.moved}` : ""}; ${sent.told ? "its agent will be told (or, if it has ended, the note is on the card for its Start)" : "no agent to tell: the note is on the card for its Start"}.`);
+  if (sent?.error) notes.push(`Not noted on ${sent.card}: ${sent.error}. Your answer is recorded; add it to the card by hand.`);
+  else if (sent) notes.push(`Noted on ${sent.card}${sent.moved ? `, moved back to ${sent.moved}` : ""}${sent.parent ? `, and ${sent.parent.card} back to ${sent.parent.moved}` : ""}; ${sent.told ? "its agent will be told when it's free (if it has ended, the note waits on the card for its Start)" : "no agent to tell for sure: the note waits on the card for its Start"}.`);
   out({ ok: true, ...line, checkByHand: after ?? null, ...(sent ? { sent } : {}) }, [`Recorded: ${s.sp.id} AC${n} ${F.verdictWords(line)}${line.card ? ` (${line.card})` : ""}.`, ...notes].join("\n"));
 }
 
-// The person's It doesn't on criterion n, sent to the slice card it belongs to: a dated Notes line
-// with the criterion and the sentence; the card moved back to the board's start column (Doing)
-// when it is in the finish column or after it, never further back; and a told line for the card's
-// agent (specstell.js tells it when it's still there; when it's gone, the Notes line is already the
-// message, so nothing more is written: noted). { card, moved, told }.
 // The column a slice card in this status goes back to on It doesn't (the board's start column,
 // when the card is in its finish column or after it), else null.
 function backColumn(w, status) {
@@ -2078,35 +2074,62 @@ function backColumn(w, status) {
 }
 const columnWord = (c) => (c ? c.charAt(0).toUpperCase() + c.slice(1) : null);
 
+// The person's It doesn't on criterion n, sent to the slice card it belongs to: a dated Notes line
+// with the criterion and the sentence; the card moved back to the board's start column (Doing)
+// when it is in the finish column or after it, never further back; its parent card, when the PR
+// watch had moved it to the finish column (Review), back to the start column too, since a slice
+// is open again; and a told line for the card's agent (specstell.js tells it when it's still there;
+// when it's gone, the Notes line is already the message, so nothing more is written: noted). Only a
+// card with both terminal: and tab: names its agent surely; without a tab nobody is told (an address
+// can come back for another agent), and the note waits on the card for its Start.
+// { card, moved, told, parent } or { card, error } when the card couldn't be written.
 function sendBack(w, sp, n, said, card) {
   const d = new Date();
   const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const note = `- ${date}: AC${n} of ${sp.id} doesn't hold; you checked it by hand: "${said.replace(/\s+/g, " ").trim()}"`;
-  let moved = null;
-  for (let i = 0; i < 3; i++) {
-    const old = read(card.file);
-    if (old == null) return null;
-    let next = withNote(old, note);
-    const to = backColumn(w, F.cardField(old, "status"));
-    moved = null;
-    if (to) {
-      next = next.replace(/^(---\r?\n[\s\S]*?^)status:[^\r\n]*/m, `$1status: ${to}`);
-      moved = columnWord(to);
+  // One card: the note (when given) and the move back, written over what was read, tried again when
+  // it changed meanwhile. { written, moved }.
+  const edit = (file, line, from) => {
+    for (let i = 0; i < 3; i++) {
+      const old = read(file);
+      if (old == null) return { written: false, moved: null };
+      let next = line ? withNote(old, line) : old;
+      const to = from(F.cardField(old, "status"));
+      let moved = null;
+      if (to) {
+        const t = F.withCardStatus(next, to);
+        if (t != null && String(F.cardField(t, "status") ?? "").toLowerCase() === to) { next = t; moved = columnWord(to); }
+      }
+      if (next === old) return { written: true, moved: null };
+      if (read(file) !== old) continue; // changed under us: read again
+      try { writeFile(file, next); } catch (e) { return { written: false, moved: null, error: String(e?.message ?? e) }; }
+      return { written: true, moved };
     }
-    if (read(card.file) !== old) continue; // changed under us: read again
-    writeFile(card.file, next);
-    break;
-  }
+    return { written: false, moved: null, error: "the card kept changing" };
+  };
+  const r = edit(card.file, note, (st) => backColumn(w, st));
+  if (!r.written) return { card: card.id, moved: null, told: false, error: r.error ?? "the card couldn't be written" };
   const k = cards(w).find((x) => x.file === card.file) ?? card;
+  // The parent, when it sits in the finish column: back to the start column (no note on it).
+  let parent = null;
+  const pid = F.cardField(read(card.file) ?? "", "parent");
+  const pk = pid ? cards(w).find((x) => x.id.toLowerCase() === String(pid).toLowerCase()) : null;
+  if (pk && r.moved) {
+    const b = F.boardFacts(w.cfg, w.id);
+    const cfgBoard = w.cfg?.board && typeof w.cfg.board === "object" ? w.cfg.board : {};
+    const finish = b.columns.includes(String(cfgBoard.finish ?? "review").toLowerCase()) ? String(cfgBoard.finish ?? "review").toLowerCase() : b.columns[b.columns.length - 1];
+    const pr = edit(pk.file, null, (st) => (String(st ?? "").toLowerCase() === finish ? backColumn(w, st) : null));
+    if (pr.moved) parent = { card: pk.id, moved: pr.moved };
+  }
   const agent = F.cardField(read(card.file) ?? "", "agent") || "its agent";
   let told = false;
-  if (k.terminal || k.id) {
+  if (k.terminal && k.tab) {
     const at = new Date().toISOString();
     appendLine(`${stateDir(w)}/told.jsonl`, { key: `${sp.id}|criterion-differs|${n}|${at}`, spec: sp.id, id: sp.id, what: "criterion-differs", criterion: n, said, title: sp.title,
-      to: agent, terminal: k.terminal ?? null, tab: k.tab ?? null, card: k.id, column: moved ?? null, noted: true, proposed_at: null, at });
-    told = Boolean(k.terminal);
+      to: agent, terminal: k.terminal, tab: k.tab, card: k.id, column: r.moved ?? null, noted: true, proposed_at: null, at });
+    told = true;
   }
-  return { card: k.id, moved, told };
+  return { card: k.id, moved: r.moved, told, ...(parent ? { parent } : {}) };
 }
 
 // The documents folder's files (subfolders too), and every document a spec quotes from elsewhere.
