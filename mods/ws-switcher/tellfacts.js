@@ -304,6 +304,17 @@ export function latestCriteria(lines) {
     const old = m.get(k);
     if (!old || at >= old.atMs) m.set(k, { ...r, criterion: n, atMs: at, key: k });
   }
+  // The person's own answer (me: true, from Specs) is about the criterion, whatever change: it
+  // replaces the older answers of every pull request and branch for it, and any later answer
+  // replaces it.
+  const crit = (r) => `${oneLine(r.spec)}#${r.criterion}`;
+  const mine = new Map();
+  for (const r of m.values()) if (r.me === true && (!mine.has(crit(r)) || r.atMs > mine.get(crit(r)).atMs)) mine.set(crit(r), r);
+  for (const [k, r] of [...m.entries()]) {
+    const me = mine.get(crit(r));
+    if (!me || r === me) continue;
+    if (r.atMs <= me.atMs) m.delete(k); else m.delete(me.key);
+  }
   return m;
 }
 

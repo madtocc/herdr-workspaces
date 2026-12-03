@@ -224,7 +224,8 @@ export default class Specs extends View {
     if (this.dirtyAt && seen && Date.now() - this.dirtyAt > 300) { this.dirtyAt = 0; this.load(cx); return; }
     // Turn on's "has a mistake" shows: status read again every 2 s until it reads right (jsoncStep),
     // also with Specs off, where nothing else reads.
-    if (this.jsoncMark?.workspace === this.workspace && this.error === this.jsoncError && seen && Date.now() - this.loadedAt > 2000) { this.load(cx); return; }
+    // For 10 minutes at most: the line can stay, and the next Turn on clears it.
+    if (this.jsoncMark?.workspace === this.workspace && this.error === this.jsoncError && seen && Date.now() - (this.jsoncMark.since ?? 0) < 600000 && Date.now() - this.loadedAt > 2000) { this.load(cx); return; }
     // Timed reads: only the layout's screen (it knows it's the one shown), only with Specs on
     // there (the off screen reads once), and only while its window is visible.
     if (!this.follow || !seen || !this.status?.on) return;
@@ -556,7 +557,7 @@ export default class Specs extends View {
           // Herdr drops the workspace, so the view's own reads skip it until it's fixed.
           const why = await cli(ws, ["status"]);
           this.jsoncError = this.error;
-          this.jsoncMark = { workspace: ws, parse: why.json ? /doesn.?t parse/.test(String(why.json.configError ?? "")) : null };
+          this.jsoncMark = { workspace: ws, parse: why.json ? /doesn.?t parse/.test(String(why.json.configError ?? "")) : null, since: Date.now() };
           return;
         }
         if (r.error) { this.error = `Couldn't turn Specs on: ${r.error}`; return; }

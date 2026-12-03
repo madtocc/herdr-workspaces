@@ -1551,9 +1551,12 @@ export function specHistory(reviews, specId) {
 // How a reviewer knew: run (ran it and saw it work), report (a report says it ran), code (read it).
 export const SEEN_WORDS = ["run", "report", "code"];
 // An answer's clauses left to check by hand (met --except), as a list: older answers kept one string.
-export const exceptOf = (r) => (Array.isArray(r?.except) ? r.except : typeof r?.except === "string" ? [r.except] : []).map((x) => String(x).trim()).filter(Boolean);
-// An answer that settles a check by hand: the person's own (by "you", from Specs), or one that ran it.
-export const settlesHand = (r) => r?.by === "you" || r?.seen === "run";
+// Each clause on one line (white space runs as one space), each once.
+export const exceptOf = (r) => [...new Set((Array.isArray(r?.except) ? r.except : typeof r?.except === "string" ? [r.except] : []).map((x) => String(x).replace(/\s+/g, " ").trim()).filter(Boolean))];
+// An answer that settles a check by hand: a met that is the person's own (me: true, from Specs),
+// or one that ran it. Any other answer, a partly or differs by the person included, leaves the
+// clauses waiting for the next met.
+export const settlesHand = (r) => r?.verdict === "met" && (r?.me === true || r?.seen === "run");
 
 // One criterion's answers from specHistory: { answers (newest first), latest, trail, checkByHand }.
 // trail: the verdicts in order, a repeat of the one before left out ("partly", "met"). checkByHand:
@@ -1567,7 +1570,7 @@ export function criterionTrail(history, n) {
   for (const r of mine) if (trail[trail.length - 1] !== r.verdict) trail.push(r.verdict);
   let hand = [];
   for (const r of mine) {
-    if (settlesHand(r)) hand = r.verdict === "met" ? exceptOf(r) : [];
+    if (settlesHand(r)) hand = exceptOf(r);
     else for (const c of exceptOf(r)) if (!hand.includes(c)) hand.push(c);
   }
   const latest = mine[mine.length - 1] ?? null;
@@ -1585,7 +1588,7 @@ export function verdictWords(r, hand = null) {
 // Who answered and how, in words: "reviewer fe-review, saw it run"; the person's: "you".
 export function answerWho(r) {
   if (!r) return "";
-  if (r.by === "you") return r.seen === "code" ? "you, read the code" : "you";
+  if (r.me === true) return `you${r.seen === "code" ? ", read the code" : ""}${r.from ? `, from ${r.from}` : ""}`;
   const who = [r.preset, r.by].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join(" ");
   const how = { run: "saw it run", report: "a report says it ran", code: "read the code" }[r.seen] ?? null;
   return [who, how].filter(Boolean).join(", ");

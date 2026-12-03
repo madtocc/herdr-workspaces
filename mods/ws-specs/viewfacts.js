@@ -970,8 +970,8 @@ const VERDICT_TAG = { met: "Met", partly: "Partly", differs: "Differs", unchecke
 const verdictTone = (v) => (v === "met" ? "ok" : v === "differs" || v === "partly" ? "warn" : "idle");
 // An answer's clauses left to check by hand, as a list (older answers kept one string), and whether
 // an answer settles them: the person's own, or one that ran it itself. Copies of specfacts.js'.
-export const exceptOf = (r) => (Array.isArray(r?.except) ? r.except : typeof r?.except === "string" ? [r.except] : []).map((x) => String(x).trim()).filter(Boolean);
-export const settlesHand = (r) => r?.by === "you" || r?.seen === "run";
+export const exceptOf = (r) => [...new Set((Array.isArray(r?.except) ? r.except : typeof r?.except === "string" ? [r.except] : []).map((x) => String(x).replace(/\s+/g, " ").trim()).filter(Boolean))];
+export const settlesHand = (r) => r?.verdict === "met" && (r?.me === true || r?.seen === "run");
 export function verdictWords(r, hand = null) {
   if (!r) return "";
   const w = VERDICT_TAG[r.verdict] ?? String(r.verdict ?? "");
@@ -980,7 +980,7 @@ export function verdictWords(r, hand = null) {
 }
 export function answerWho(r) {
   if (!r) return "";
-  if (r.by === "you") return r.seen === "code" ? "you, read the code" : "you";
+  if (r.me === true) return `you${r.seen === "code" ? ", read the code" : ""}${r.from ? `, from ${r.from}` : ""}`;
   const who = [r.preset, r.by].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join(" ");
   const how = { run: "saw it run", report: "a report says it ran", code: "read the code" }[r.seen] ?? null;
   return [who, how].filter(Boolean).join(", ");

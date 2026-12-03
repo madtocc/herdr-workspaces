@@ -1684,7 +1684,7 @@ function toldShape(t) {
 // left to check by hand.
 function answerFacts(t) {
   const one = (r) => ({ verdict: r.verdict, said: r.said ?? null, pr: r.pr ?? null, branch: r.branch ?? null, card: r.card ?? null,
-    commit: r.commit ?? null, dirty: Boolean(r.dirty), seen: r.seen ?? null, except: F.exceptOf(r).length ? F.exceptOf(r) : null, by: r.by ?? null, preset: r.preset ?? null, at: r.at });
+    commit: r.commit ?? null, dirty: Boolean(r.dirty), seen: r.seen ?? null, except: F.exceptOf(r).length ? F.exceptOf(r) : null, by: r.by ?? null, me: r.me === true, from: r.from ?? null, preset: r.preset ?? null, at: r.at });
   return { answers: t.answers.map(one), trail: t.trail, checkByHand: t.checkByHand };
 }
 
@@ -2012,7 +2012,14 @@ function cmdSpecReview(w, all, pos, flags) {
   // --me: the person's own answer, from Specs (Checked, It doesn't): it settles a check by hand.
   const me = Boolean(flags.me);
   const who = whoRuns(me);
-  const ctx = reviewContext(w, flags);
+  // The person's answer is about the criterion, not a change: no branch or commit from the folder
+  // it ran in (Herdr's own), only --pr when given. From a terminal, which one is kept (from).
+  const ctx = me ? { pr: flags.pr !== undefined && /^\d+$/.test(String(flags.pr)) ? Number(flags.pr) : null, branch: null, card: null, commit: null, dirty: false } : reviewContext(w, flags);
+  const from = me && process.env.HC_TERMINAL_ID ? (() => { const g = whoRuns(false); return g.terminal ? `${g.program} ${g.terminal}` : null; })() : null;
+  const history = F.specHistory(readReviews(w), s.sp.id);
+  const before = F.criterionTrail(history, n).checkByHand;
+  // Checked (met --me) answers a check by hand: with none waiting (a review landed meanwhile), refused.
+  if (me && verdict === "met" && !before && !flags.force) fail(`nothing waits for a check by hand on criterion ${n} of ${s.sp.id}; look again (--force records your met anyway)`, 2);
   // The card: the criterion's slice's (the Slices table), else what the change says. --card names
   // another, taken with a warning when it isn't that slice's.
   const slice = s.slices.find((sl) => (sl.criteria ?? []).includes(Number(n))) ?? null;
@@ -2021,16 +2028,24 @@ function cmdSpecReview(w, all, pos, flags) {
   if (flags.card !== undefined) {
     if (sliceCard && card && card.id.toLowerCase() !== sliceCard.id.toLowerCase()) process.stderr.write(`herdr-ws-spec: ${card.id} isn't ${slice.id}'s card (${sliceCard.id}), which criterion ${n} belongs to; recorded with ${card.id}\n`);
   } else if (sliceCard) card = sliceCard;
+  if (!me && flags.card === undefined && ctx.pr != null && sliceCard?.pr && prNumber(sliceCard.pr) && prNumber(sliceCard.pr) !== String(ctx.pr)) process.stderr.write(`herdr-ws-spec: pull request #${ctx.pr} isn't ${slice.id}'s (${sliceCard.id} has #${prNumber(sliceCard.pr)}); recorded with both\n`);
   const line = {
     spec: s.sp.id, criterion: Number(n), verdict, said: String(flags.said), pr: ctx.pr, branch: ctx.branch, card: card?.id ?? null,
-    by: me ? "you" : who.name ?? who.preset ?? who.program, ...(!me && who.preset ? { preset: who.preset } : {}), program: who.program, terminal: who.terminal,
+    by: me ? "you" : who.name ?? who.preset ?? who.program, ...(me ? { me: true, ...(from ? { from } : {}) } : {}), ...(!me && who.preset ? { preset: who.preset } : {}), program: who.program, terminal: who.terminal,
     ...(ctx.commit && !me ? { commit: ctx.commit, ...(ctx.dirty ? { dirty: true } : {}) } : {}),
     ...(flags.seen !== undefined ? { seen: String(flags.seen) } : {}),
-    ...(except.length ? { except } : {}),
+    ...(except.length ? { except: F.exceptOf({ except }) } : {}),
     at: now(),
   };
   appendLine(`${stateDir(w)}/reviews.jsonl`, line);
-  out({ ok: true, ...line }, `Recorded: ${s.sp.id} AC${n} ${F.verdictWords(line)}${line.card ? ` (${line.card})` : ""}.`);
+  // What this does to a check by hand, said on record: cleared, or still waiting.
+  const after = F.criterionTrail([...history, line], n).checkByHand;
+  const gone = (before ?? []).filter((c) => !(after ?? []).includes(c));
+  const notes = [];
+  if (gone.length) notes.push(`This clears the check by hand: ${gone.join("; ")}${me ? "" : ". Give --except again to keep it"}.`);
+  const left = (after ?? []).filter((c) => !F.exceptOf(line).includes(c));
+  if (left.length) notes.push(`Still waiting for a check by hand: ${left.join("; ")}.`);
+  out({ ok: true, ...line, checkByHand: after ?? null }, [`Recorded: ${s.sp.id} AC${n} ${F.verdictWords(line)}${line.card ? ` (${line.card})` : ""}.`, ...notes].join("\n"));
 }
 
 // The documents folder's files (subfolders too), and every document a spec quotes from elsewhere.
@@ -2086,7 +2101,7 @@ function cmdDocs(w, name = null) {
 
 function cmdSpec(w, pos, flags) {
   const sub = pos.shift();
-  tooMany(`spec ${sub}`, pos, SPEC_TAKES);
+  if (!flags.help) tooMany(`spec ${sub}`, pos, SPEC_TAKES);
   if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, cards or review", 2);
   const all = collectSpecs(w);
   if (sub === "list") { noteSpecsSeen(w, all); return cmdSpecList(w, all); }
@@ -2153,8 +2168,9 @@ Every command takes --workspace ID and --json. Agents: never pass --me.`;
 
 function main() {
   const argv = process.argv.slice(2);
+  JSON_OUT = argv.includes("--json"); // a refusal while reading the arguments answers in JSON too
   const { pos, flags } = parseArgs(argv);
-  tooMany(pos[0], pos.slice(1), TAKES);
+  if (!flags.help && pos[0] !== "help") tooMany(pos[0], pos.slice(1), TAKES);
   JSON_OUT = Boolean(flags.json);
   const cmd = pos.shift();
   if (!cmd || cmd === "help" || flags.help) { process.stdout.write(HELP + "\n"); return; }
