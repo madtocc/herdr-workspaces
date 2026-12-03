@@ -569,7 +569,7 @@ function cards(w) {
 const prNumber = (v) => { const m = /(?:\/pull\/|^#?)(\d+)\s*$/.exec(String(v ?? "").trim()); return m ? m[1] : null; };
 // The card a terminal works for: its terminal: and, when both say, its tab: (an address can come
 // back for another terminal). A card still open wins over one in the last column.
-const cardOfTerminal = (w, t, tab = null) => (t ? pickCard(w, (c) => c.terminal === t && (!tab || !c.tab || c.tab === tab)) : null);
+const cardOfTerminal = (w, t, tab = null) => (t ? pickCard(w, (c) => c.terminal === t && (!tab || !c.tab || c.tab === tab || String(c.tab).endsWith(`/${tab}`))) : null);
 // The first card that matches, one not in the board's last column first.
 function pickCard(w, pred, list = null) {
   const hits = (list ?? cards(w)).filter(pred);

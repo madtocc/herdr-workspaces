@@ -93,7 +93,9 @@ export class PrWatcher {
         const text = await readTextFile(file);
         if (text === null) { whole = false; continue; }
         const { head } = split(text);
-        if (!head || !field(head, "status")) whole = false;
+        // Half-written: blank, or front matter that doesn't close yet. A file with no front matter,
+        // or one without status:, is a card in the first column, as the board draws it.
+        if (!text.trim() || (/^---\r?\n/.test(text) && !/^---\r?\n[\s\S]*?\r?\n?---[ \t]*(?:\r?\n|$)/.test(text))) whole = false;
         all.push({ id: field(head, "id") || n.slice(0, -3), file, status: (field(head, "status") || "").toLowerCase(), parent: field(head, "parent") });
         const pr = field(head, "pr"), branch = field(head, "branch");
         if (!pr && !branch) continue;
@@ -109,7 +111,11 @@ export class PrWatcher {
       readDirs.add(dir);
       const { moves, state } = parentMoves(all, boardOf(d), parentsWas);
       Object.assign(parents, state);
-      for (const m of moves) pending.push({ ws: d.id, file: m.parent.file, id: m.parent.id, to: m.to, kids: m.kids, last: columns[columns.length - 1], columns });
+      // A move is remembered only once it's made (moveParents): until then every load queues it again.
+      for (const m of moves) {
+        if (m.parent.file in parentsWas) parents[m.parent.file] = parentsWas[m.parent.file]; else delete parents[m.parent.file];
+        pending.push({ ws: d.id, file: m.parent.file, id: m.parent.id, to: m.to, kids: m.kids, sig: state[m.parent.file], last: columns[columns.length - 1], columns });
+      }
     }
     // What it remembers for a folder not read whole this pass (a workspace.jsonc that didn't parse,
     // a folder or card that couldn't be read) is kept; only a card that's gone is forgotten.
@@ -184,8 +190,10 @@ export class PrWatcher {
           if (text === null) { delete this.state.parents?.[m.file]; continue; }
           const st = (field(split(text).head, "status") || "").toLowerCase();
           const at = m.columns.indexOf(st);
-          if (at >= 0 && at >= m.columns.indexOf(m.to)) continue;
+          const settle = () => { (this.state.parents ??= {})[m.file] = m.sig; };
+          if (at >= 0 && at >= m.columns.indexOf(m.to)) { settle(); continue; }
           if (!(await this.update({ file: m.file }, { status: m.to }))) { delete this.state.parents?.[m.file]; continue; }
+          settle();
           notify({ title: `${m.id}: every slice done`, body: `All ${m.kids} slice cards are in ${label(m.last)}, so it moved to ${label(m.to)}. Close it when you've looked.`, level: "success", ...cardAt({ ws: m.ws, id: m.id }) });
         }
         this.save();
