@@ -32,19 +32,24 @@ const MAX_TREES = 20;
 // Arguments
 
 const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent"]);
+// Flags that may be given more than once, each value kept; any other value flag given twice is refused.
+const REPEATABLE = new Set(["covers", "except"]);
 function parseArgs(argv) {
   const pos = [], flags = { covers: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--") { pos.push(...argv.slice(i + 1)); break; }
-    const m = /^--([a-z-]+)(?:=(.*))?$/.exec(a);
+    // A value given with = may span lines (--except=$'a\nb').
+    const m = /^--([a-z-]+)(?:=([\s\S]*))?$/.exec(a);
     if (!m) { pos.push(a); continue; }
     const k = m[1];
     // --accept and --drop take an id only in `covers`; --diff an optional base.
     if (VALUE_FLAGS.has(k)) {
       const v = m[2] ?? argv[++i];
       if (v === undefined) fail(`--${k} needs a value`);
-      if (k === "covers") flags.covers.push(v); else flags[k] = v;
+      if (REPEATABLE.has(k)) (flags[k] = Array.isArray(flags[k]) ? flags[k] : []).push(v);
+      else if (flags[k] !== undefined) fail(`--${k} given twice; give it once`, 2);
+      else flags[k] = v;
     } else if (k === "diff") {
       flags.diff = true;
       if (m[2] !== undefined) flags.diffBase = m[2];
@@ -1519,6 +1524,9 @@ function collectSpecs(w, opts = {}) {
     // there and is that slice's (F.tableCardOk: not another spec's or slice's, not an id spec cards
     // made for this slice and the board has since given to another card).
     const answers = F.specAnswers(reviews, e.id);
+    // Criteria met but waiting for a check by hand (criterionTrail's rule).
+    const history = F.specHistory(reviews, e.id);
+    const hand = p.criteria.filter((cr) => F.criterionTrail(history, cr.n).checkByHand).map((cr) => cr.n);
     const slices = p.slices.map((s) => {
       const card = cs.find((k) => k.spec && k.spec.toLowerCase() === e.id.toLowerCase() && String(k.slice ?? "").toUpperCase() === s.id)
         ?? (s.card ? cs.find((k) => k.id.toLowerCase() === s.card.toLowerCase() && F.tableCardOk(k, e.id, s.id, st.made)) : null) ?? null;
@@ -1531,6 +1539,7 @@ function collectSpecs(w, opts = {}) {
         pr: f ? { number: f.number ?? (num ? Number(num) : null), words: F.prWords(f) } : num ? { number: Number(num), words: null } : null,
         merged: Boolean(card) && (f?.state === "merged" || String(card.status ?? "").toLowerCase() === last),
         answers: F.answerVerdicts(answers, s.criteria),
+        handChecks: (s.criteria ?? []).filter((n) => hand.includes(n)),
         ...(s.repo && !repo ? { repoWhy: `${s.repo} isn't one of ${w.name}'s folders` } : repo && !repo.ok ? { repoWhy: `${s.repo} ${repo.why}` } : {}),
       };
     });
@@ -1562,7 +1571,8 @@ function collectSpecs(w, opts = {}) {
       proposes: roles.proposes.filter((id) => decision(id)?.status === "proposed"),
       documents: p.documents,
       slices: { total: slices.length, withCard: slices.filter((s) => s.card).length, merged: slices.filter((s) => s.merged).length },
-      criteria: { total: p.criteria.length, met: Object.values(verdicts).filter((v) => v === "met").length, differs: Object.values(verdicts).filter((v) => v === "differs").length },
+      // met: those with nothing left to check by hand; handChecks: met but waiting for one.
+      criteria: { total: p.criteria.length, met: Object.entries(verdicts).filter(([n, v]) => v === "met" && !hand.includes(Number(n))).length, differs: Object.values(verdicts).filter((v) => v === "differs").length, handChecks: hand.length },
       quotes: { total: quotes.length, found: quotes.filter((q) => q.found === true).length, gone: quotes.filter((q) => q.found === false).length, unchecked: quotes.filter((q) => q.found === null).length },
       open: p.open.length, agent, changed_at: changed,
       changedAfterAccept: F.changedAfterAccept(p.status, st, e.text),
@@ -1653,6 +1663,7 @@ function specNote(sp) {
   if (sp.open) bits.push(`${sp.open} open question${sp.open > 1 ? "s" : ""}`);
   if (sp.proposes.length) bits.push(`waits for ${sp.proposes.join(", ")}`);
   if (sp.slices.total) bits.push(`${sp.slices.merged} of ${sp.slices.total} slices merged`);
+  if (sp.criteria?.handChecks) bits.push(`${sp.criteria.handChecks} hand check${sp.criteria.handChecks > 1 ? "s" : ""} waiting`);
   if (sp.quotes.gone) bits.push(`${sp.quotes.gone} quote${sp.quotes.gone > 1 ? "s" : ""} gone`);
   return bits.join("; ");
 }
@@ -1673,7 +1684,7 @@ function toldShape(t) {
 // left to check by hand.
 function answerFacts(t) {
   const one = (r) => ({ verdict: r.verdict, said: r.said ?? null, pr: r.pr ?? null, branch: r.branch ?? null, card: r.card ?? null,
-    commit: r.commit ?? null, dirty: Boolean(r.dirty), seen: r.seen ?? null, except: r.except ?? null, by: r.by ?? null, preset: r.preset ?? null, at: r.at });
+    commit: r.commit ?? null, dirty: Boolean(r.dirty), seen: r.seen ?? null, except: F.exceptOf(r).length ? F.exceptOf(r) : null, by: r.by ?? null, preset: r.preset ?? null, at: r.at });
   return { answers: t.answers.map(one), trail: t.trail, checkByHand: t.checkByHand };
 }
 
@@ -1698,14 +1709,17 @@ function cmdSpecShow(w, all, id, flags) {
     for (const q of cr.quotes) L.push(`  [doc:${q.doc}] ${q.found === true ? "found" : q.found === null ? "can't check" : `gone: ${q.why}`}`);
     const a = cr.answers[0];
     if (a) {
-      const where = [F.answerWho(a), a.card, a.commit ? a.commit.slice(0, 7) + (a.dirty ? " and uncommitted changes" : "") : null, a.pr != null ? `PR #${a.pr}` : null].filter(Boolean).join(" · ");
+      // The commit is what was checked out when it was answered, not the card's own.
+      const where = [F.answerWho(a), a.card, a.commit ? `at ${a.commit.slice(0, 7)}${a.dirty ? " with uncommitted changes" : ""}` : null, a.pr != null ? `PR #${a.pr}` : null].filter(Boolean).join(" · ");
       // The trail's earlier verdicts, then the latest answer in full: "Partly → Met (…)".
       const before = cr.trail.slice(0, -1).map((v) => `${F.verdictWords({ verdict: v })} → `).join("");
-      L.push(`  ${before}${F.verdictWords(a)}${where ? ` (${where})` : ""}: ${a.said ?? ""}`);
+      L.push(`  ${before}${F.verdictWords({ verdict: a.verdict })}${where ? ` (${where})` : ""}: ${a.said ?? ""}`);
+      // What waits for a check by hand, one clause per line.
+      if (cr.checkByHand) for (const c of cr.checkByHand) L.push(`    check by hand: ${c}`);
       if (cr.answers.length > 1) L.push(`  ${cr.answers.length} answers: herdr-ws-spec spec show ${sp.id} --json has each`);
     }
   }
-  for (const sl of s.slices) L.push(`${sl.id} ${sl.what} (${sl.repo ?? "no repo"})${sl.after.length ? `, after ${sl.after.join(", ")}` : ""}: ${sl.card ? `${sl.card}${sl.cardStatus ? `, ${sl.cardStatus}` : ""}${sl.pr?.words ? `, ${sl.pr.words}` : ""}` : sl.repoWhy ?? "no card yet"}`);
+  for (const sl of s.slices) L.push(`${sl.id} ${sl.what} (${sl.repo ?? "no repo"})${sl.after.length ? `, after ${sl.after.join(", ")}` : ""}: ${sl.card ? `${sl.card}${sl.cardStatus ? `, ${sl.cardStatus}` : ""}${sl.pr?.words ? `, ${sl.pr.words}` : ""}` : sl.repoWhy ?? "no card yet"}${sl.handChecks?.length ? `; waiting for a check by hand: AC${sl.handChecks.join(", AC")}` : ""}`);
   for (const q of p.open) L.push(`Open Q${q.n}: ${q.text}${q.recommended ? ` (Recommended: ${q.recommended})` : ""}`);
   // The criteria are listed above with their checks and answers: the text doesn't print them again.
   const body = criteria.length ? F.replaceSection(json.text, "Acceptance criteria", "(Listed above as AC1, AC2, …)") : json.text;
@@ -1986,22 +2000,33 @@ function reviewContext(w, flags) {
 
 function cmdSpecReview(w, all, pos, flags) {
   const [id, n, verdict] = pos;
-  const usage = 'spec review <id> <criterion> met|partly|differs|unchecked --said "<one sentence>" [--seen run|code] [--card ID] [--pr N] [--except "<clause>"]';
+  const usage = 'spec review <id> <criterion> met|partly|differs|unchecked --said "<one sentence>" [--seen run|report|code] [--except "<clause>"]... [--card ID] [--pr N]';
   if (!id || !/^\d+$/.test(String(n ?? "")) || !F.SPEC_VERDICTS.includes(verdict)) fail(usage, 2);
   if (!flags.said || flags.said === true) fail('say why in one sentence: --said "…"', 2);
-  if (flags.seen !== undefined && !["run", "code"].includes(String(flags.seen))) fail("--seen takes run (you saw it run) or code (you read the code)", 2);
-  if (flags.except !== undefined && (flags.except === true || !String(flags.except).trim())) fail('--except takes the clause left to check by hand: --except "<clause>"', 2);
-  if (flags.except !== undefined && verdict !== "met") fail("--except goes with met: met but for a clause nobody could check", 2);
+  if (flags.seen !== undefined && !F.SEEN_WORDS.includes(String(flags.seen))) fail("--seen takes run (you ran it yourself and saw it work), report (a report says it ran) or code (you read the code)", 2);
+  const except = (flags.except ?? []).map((x) => String(x).trim());
+  if (except.some((x) => !x)) fail('--except takes the clause left to check by hand: --except "<clause>"', 2);
+  if (except.length && verdict !== "met") fail("--except goes with met: met but for a clause nobody could check", 2);
   const s = resolveSpec(all, id, flags.at);
   if (!s.sp.error && !s.parsed.criteria.some((c) => c.n === Number(n))) fail(`${s.sp.id} has no criterion ${n}`, 2);
-  const who = whoRuns(false);
-  const { pr, branch, card, commit, dirty } = reviewContext(w, flags);
+  // --me: the person's own answer, from Specs (Checked, It doesn't): it settles a check by hand.
+  const me = Boolean(flags.me);
+  const who = whoRuns(me);
+  const ctx = reviewContext(w, flags);
+  // The card: the criterion's slice's (the Slices table), else what the change says. --card names
+  // another, taken with a warning when it isn't that slice's.
+  const slice = s.slices.find((sl) => (sl.criteria ?? []).includes(Number(n))) ?? null;
+  const sliceCard = slice?.card ? all.cards.find((k) => k.id.toLowerCase() === String(slice.card).toLowerCase()) ?? { id: slice.card } : null;
+  let card = ctx.card;
+  if (flags.card !== undefined) {
+    if (sliceCard && card && card.id.toLowerCase() !== sliceCard.id.toLowerCase()) process.stderr.write(`herdr-ws-spec: ${card.id} isn't ${slice.id}'s card (${sliceCard.id}), which criterion ${n} belongs to; recorded with ${card.id}\n`);
+  } else if (sliceCard) card = sliceCard;
   const line = {
-    spec: s.sp.id, criterion: Number(n), verdict, said: String(flags.said), pr, branch, card: card?.id ?? null,
-    by: who.name ?? who.preset ?? who.program, ...(who.preset ? { preset: who.preset } : {}), program: who.program, terminal: who.terminal,
-    ...(commit ? { commit, ...(dirty ? { dirty: true } : {}) } : {}),
+    spec: s.sp.id, criterion: Number(n), verdict, said: String(flags.said), pr: ctx.pr, branch: ctx.branch, card: card?.id ?? null,
+    by: me ? "you" : who.name ?? who.preset ?? who.program, ...(!me && who.preset ? { preset: who.preset } : {}), program: who.program, terminal: who.terminal,
+    ...(ctx.commit && !me ? { commit: ctx.commit, ...(ctx.dirty ? { dirty: true } : {}) } : {}),
     ...(flags.seen !== undefined ? { seen: String(flags.seen) } : {}),
-    ...(flags.except !== undefined ? { except: String(flags.except).trim() } : {}),
+    ...(except.length ? { except } : {}),
     at: now(),
   };
   appendLine(`${stateDir(w)}/reviews.jsonl`, line);
@@ -2061,6 +2086,7 @@ function cmdDocs(w, name = null) {
 
 function cmdSpec(w, pos, flags) {
   const sub = pos.shift();
+  tooMany(`spec ${sub}`, pos, SPEC_TAKES);
   if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, cards or review", 2);
   const all = collectSpecs(w);
   if (sub === "list") { noteSpecsSeen(w, all); return cmdSpecList(w, all); }
@@ -2072,6 +2098,16 @@ function cmdSpec(w, pos, flags) {
   if (sub === "cards") return cmdSpecCards(w, all, pos[0], flags);
   if (sub === "review") return cmdSpecReview(w, all, pos, flags);
   fail(`no command spec ${sub} (herdr-ws-spec help lists them)`, 2);
+}
+
+// How many words each command takes after its name (none listed: as many as given). One more is
+// refused, never dropped: a value whose flag didn't take it would otherwise vanish.
+const TAKES = { list: 0, show: 1, scan: 0, accept: 1, decline: 1, reopen: 1, seen: 1, ask: 1, "send-back": 1, review: 2, status: 0, on: 0, "agent-block": 0, docs: 1, help: 0 };
+const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3 };
+function tooMany(cmd, rest, table) {
+  if (!cmd || !(cmd in table) || rest.length <= table[cmd]) return;
+  const extra = rest.slice(table[cmd]).map((x) => JSON.stringify(String(x).length > 60 ? String(x).slice(0, 57) + "…" : String(x))).join(", ");
+  fail(`${cmd} takes ${table[cmd] === 0 ? "no words" : table[cmd] === 1 ? "one word" : `${table[cmd]} words`} after it; not ${extra} (a flag's value with spaces or line breaks goes in quotes, or as --flag=value)`, 2);
 }
 
 const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decisions).
@@ -2101,10 +2137,15 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
   spec propose <id>            check it and, with no problems, set it proposed; then stop
   spec cards <id> [--parent ID] make the cards for an accepted spec's slices; each gets parent: the
                                card the spec was shaped from (or --parent), and the board folds them under it
-  spec review <id> <n> met|partly|differs|unchecked --said "…" [--seen run|code] [--card ID] [--pr N]
-                               record a review's answer to criterion n, with this checkout's commit and the
-                               card (--card, else the branch's or worktree's); --seen: you saw it run or read
-                               the code. met --except "<clause>": met but for a clause to check by hand
+  spec review <id> <n> met|partly|differs|unchecked --said "…" [--seen run|report|code] [--except "<clause>"]...
+                               [--card ID] [--pr N]
+                               record a review's answer to criterion n, with the commit checked out and the
+                               card of the criterion's slice (--card to name another, with a warning).
+                               --seen says how you know: run (you ran it yourself and saw it work), report (a
+                               report says it ran, e.g. the builder's), code (you read the code); with
+                               unchecked, what you looked at. met --except "<clause>" (once per clause): met
+                               but for what nobody here could check; it waits for a check by hand until an
+                               answer with --seen run or the person's own (Checked in Specs)
   docs [<name>]                the documents folder and every document a spec quotes; one document's text
   (spec accept, decline and ask are the person's, from Specs)
 
@@ -2113,6 +2154,7 @@ Every command takes --workspace ID and --json. Agents: never pass --me.`;
 function main() {
   const argv = process.argv.slice(2);
   const { pos, flags } = parseArgs(argv);
+  tooMany(pos[0], pos.slice(1), TAKES);
   JSON_OUT = Boolean(flags.json);
   const cmd = pos.shift();
   if (!cmd || cmd === "help" || flags.help) { process.stdout.write(HELP + "\n"); return; }

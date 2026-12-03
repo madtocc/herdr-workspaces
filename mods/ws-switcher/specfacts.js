@@ -1548,30 +1548,46 @@ export function specHistory(reviews, specId) {
     .map((r, i) => ({ r, i })).sort((a, b) => (Date.parse(a.r.at) || 0) - (Date.parse(b.r.at) || 0) || a.i - b.i).map((x) => x.r);
 }
 
+// How a reviewer knew: run (ran it and saw it work), report (a report says it ran), code (read it).
+export const SEEN_WORDS = ["run", "report", "code"];
+// An answer's clauses left to check by hand (met --except), as a list: older answers kept one string.
+export const exceptOf = (r) => (Array.isArray(r?.except) ? r.except : typeof r?.except === "string" ? [r.except] : []).map((x) => String(x).trim()).filter(Boolean);
+// An answer that settles a check by hand: the person's own (by "you", from Specs), or one that ran it.
+export const settlesHand = (r) => r?.by === "you" || r?.seen === "run";
+
 // One criterion's answers from specHistory: { answers (newest first), latest, trail, checkByHand }.
 // trail: the verdicts in order, a repeat of the one before left out ("partly", "met"). checkByHand:
-// the clause the latest answer left to check by hand (met --except), until a later answer.
+// the clauses still to check by hand while the latest verdict is met, else null. A met --except
+// adds its clauses; they stay through later answers until one settles them (settlesHand): the
+// person's, or one that ran it (its own --except clauses then are what's left). Another agent's
+// code read doesn't clear them.
 export function criterionTrail(history, n) {
   const mine = (history ?? []).filter((r) => Number(r.criterion) === Number(n));
   const trail = [];
   for (const r of mine) if (trail[trail.length - 1] !== r.verdict) trail.push(r.verdict);
+  let hand = [];
+  for (const r of mine) {
+    if (settlesHand(r)) hand = r.verdict === "met" ? exceptOf(r) : [];
+    else for (const c of exceptOf(r)) if (!hand.includes(c)) hand.push(c);
+  }
   const latest = mine[mine.length - 1] ?? null;
-  const ex = latest && latest.verdict === "met" && typeof latest.except === "string" && latest.except.trim() ? latest.except.trim() : null;
-  return { answers: [...mine].reverse(), latest, trail, checkByHand: ex };
+  return { answers: [...mine].reverse(), latest, trail, checkByHand: latest?.verdict === "met" && hand.length ? hand : null };
 }
 
-// An answer's verdict in words: "Met; check by hand: <clause>" for met --except.
-export function verdictWords(r) {
+// An answer's verdict in words: "Met; check by hand: <clause>; <clause>" for met --except.
+export function verdictWords(r, hand = null) {
   if (!r) return "";
   const w = { met: "Met", partly: "Partly", differs: "Differs", unchecked: "Not checked" }[r.verdict] ?? String(r.verdict ?? "");
-  return r.verdict === "met" && r.except ? `${w}; check by hand: ${r.except}` : w;
+  const ex = hand ?? exceptOf(r);
+  return r.verdict === "met" && ex.length ? `${w}; check by hand: ${ex.join("; ")}` : w;
 }
 
-// Who answered and how, in words: "reviewer fe-review, saw it run".
+// Who answered and how, in words: "reviewer fe-review, saw it run"; the person's: "you".
 export function answerWho(r) {
   if (!r) return "";
+  if (r.by === "you") return r.seen === "code" ? "you, read the code" : "you";
   const who = [r.preset, r.by].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join(" ");
-  const how = r.seen === "run" ? "saw it run" : r.seen === "code" ? "read the code" : null;
+  const how = { run: "saw it run", report: "a report says it ran", code: "read the code" }[r.seen] ?? null;
   return [who, how].filter(Boolean).join(", ");
 }
 

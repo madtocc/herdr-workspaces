@@ -744,6 +744,7 @@ export function specSub(s, ctx = {}) {
     case "building": case "done":
       parts.push(accepted);
       if (Number(sl.total)) parts.push(`${sl.merged ?? 0} of ${plural(Number(sl.total), "slice")} merged`);
+      if (Number(s.criteria?.handChecks)) parts.push(`${plural(Number(s.criteria.handChecks), "hand check")} waiting`);
       if (where) parts.push(where);
       break;
     case "declined": parts.push(`Declined${s.accepted_at ? ` ${when(s.accepted_at, now)}` : ""}`); break;
@@ -931,7 +932,10 @@ export function sliceBoxes(show) {
     else if (sl.card && sl.cardStatus) parts.push({ text: statusWords(sl.cardStatus) });
     if ((sl.after ?? []).length && !merged) parts.push({ text: `after ${listWords(sl.after)}` });
     if (!sl.card) parts.push({ text: sl.repoWhy ? `can't get a card: ${sl.repoWhy}` : "no card yet", warn: Boolean(sl.repoWhy) });
-    for (const [n, v] of Object.entries(sl.answers ?? {})) parts.push({ text: `AC${n} ${v === "unchecked" ? "not checked" : v}`, warn: v === "differs" || v === "partly" });
+    // A met criterion still waiting for a check by hand (handChecks) says so, in the warn colour.
+    const waits = new Set((sl.handChecks ?? []).map(Number));
+    for (const [n, v] of Object.entries(sl.answers ?? {})) parts.push(v === "met" && waits.has(Number(n)) ? { text: `AC${n} waits for a check by hand`, warn: true }
+      : { text: `AC${n} ${v === "unchecked" ? "not checked" : v}`, warn: v === "differs" || v === "partly" });
     const border = merged ? "ok" : pr && !/closed/i.test(String(pr.words ?? "")) ? "work" : !sl.card ? "dashed" : "plain";
     return { id: sl.id, title: `${sl.id} ${sl.what ?? ""}`.trim(), parts, border };
   });
@@ -951,8 +955,10 @@ export function criterionRows(s, show) {
     else if (sl.pr) right = `${sl.id} · not reviewed yet`;
     else right = `${sl.id} · ${sl.card}`;
     const tag = a ? VERDICT_TAG[a.verdict] ?? null : null;
-    // hand: the clause a latest met --except left (state 35); the view then draws no chip at the right.
-    const hand = a?.verdict === "met" && typeof c.checkByHand === "string" && c.checkByHand.trim() ? c.checkByHand.trim() : null;
+    // hand: the clauses still to check by hand while the latest is met (states 35, 36), one per
+    // line, or null; the view then draws no chip at the right but Checked and It doesn't.
+    const clauses = exceptOf({ except: c.checkByHand });
+    const hand = a?.verdict === "met" && clauses.length ? clauses : null;
     return { n: c.n, text: c.text ?? "", quotes: (c.quotes ?? []).map((q) => ({ text: q.text, words: quoteWords(q), state: quoteState(q) })),
       tag, tagTone: verdictTone(a?.verdict), said: a?.said ?? null, right, warn: !sl, hand };
   });
@@ -962,19 +968,26 @@ export function criterionRows(s, show) {
 // ws-switcher/specfacts.js' (a mod can't import from another's folder).
 const VERDICT_TAG = { met: "Met", partly: "Partly", differs: "Differs", unchecked: "Not checked" };
 const verdictTone = (v) => (v === "met" ? "ok" : v === "differs" || v === "partly" ? "warn" : "idle");
-export function verdictWords(r) {
+// An answer's clauses left to check by hand, as a list (older answers kept one string), and whether
+// an answer settles them: the person's own, or one that ran it itself. Copies of specfacts.js'.
+export const exceptOf = (r) => (Array.isArray(r?.except) ? r.except : typeof r?.except === "string" ? [r.except] : []).map((x) => String(x).trim()).filter(Boolean);
+export const settlesHand = (r) => r?.by === "you" || r?.seen === "run";
+export function verdictWords(r, hand = null) {
   if (!r) return "";
   const w = VERDICT_TAG[r.verdict] ?? String(r.verdict ?? "");
-  return r.verdict === "met" && r.except ? `${w}; check by hand: ${r.except}` : w;
+  const ex = hand ?? exceptOf(r);
+  return r.verdict === "met" && ex.length ? `${w}; check by hand: ${ex.join("; ")}` : w;
 }
 export function answerWho(r) {
   if (!r) return "";
+  if (r.by === "you") return r.seen === "code" ? "you, read the code" : "you";
   const who = [r.preset, r.by].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join(" ");
-  const how = r.seen === "run" ? "saw it run" : r.seen === "code" ? "read the code" : null;
+  const how = { run: "saw it run", report: "a report says it ran", code: "read the code" }[r.seen] ?? null;
   return [who, how].filter(Boolean).join(", ");
 }
-// "21b0c17", "21b0c17 + uncommitted", "uncommitted", "".
-export const commitWords = (r) => (r?.commit ? `${String(r.commit).slice(0, 7)}${r.dirty ? " + uncommitted" : ""}` : r?.dirty ? "uncommitted" : "");
+// What was checked out when it was answered (not the card's own commit): "at 21b0c17",
+// "at 21b0c17 + uncommitted", "uncommitted", "".
+export const commitWords = (r) => (r?.commit ? `at ${String(r.commit).slice(0, 7)}${r.dirty ? " + uncommitted" : ""}` : r?.dirty ? "uncommitted" : "");
 // An answer's facts in a line: "today 10:40 · reviewer fe-review, saw it run · ACM-22 · 21b0c17".
 const answerFacts = (r, now) => [when(r.at, now), answerWho(r), r.card, commitWords(r)].filter(Boolean).join(" · ");
 // The quiet line under a criterion answered more than once, or null (one answer, or a spec show
@@ -987,18 +1000,44 @@ export function trailLine(c, specId = "", now = Date.now()) {
     folded: [answerWho(answers[0]), answers[0].card, commitWords(answers[0]), when(answers[0].at, now)].filter(Boolean).join(" · "),
     open: `${answers.length} answers` };
 }
-// Unfolded, one row per answer, newest first: [{ tag, tone, meta, hand, said }].
+// Unfolded, one row per answer, oldest first: [{ tag, tone, meta, hand (its clauses, or null), said }].
 export function trailRows(c, now = Date.now()) {
   if (!trailLine(c)) return [];
   // Oldest first, in the order the trail reads ("Partly → Met"); spec show gives them newest first.
   return [...c.answers].reverse().map((r) => ({ tag: VERDICT_TAG[r.verdict] ?? String(r.verdict ?? ""), tone: verdictTone(r.verdict), meta: answerFacts(r, now),
-    hand: r.verdict === "met" && typeof r.except === "string" && r.except.trim() ? r.except.trim() : null, said: r.said ?? null }));
+    hand: r.verdict === "met" && exceptOf(r).length ? exceptOf(r) : null, said: r.said ?? null }));
 }
 // The criteria section's right words: "4 · 1 met in review", "3".
 export function criteriaRight(s, show) {
   const rows = criterionRows(s, show);
-  const met = rows.filter((r) => r.tag === "Met").length, differs = rows.filter((r) => r.tag === "Differs").length, hand = rows.filter((r) => r.hand).length;
+  // A row waiting for a check by hand counts once, under "to check by hand", not also as met.
+  const met = rows.filter((r) => r.tag === "Met" && !r.hand).length, differs = rows.filter((r) => r.tag === "Differs").length, hand = rows.filter((r) => r.hand).length;
   return [String(rows.length), met ? `${met} met in review` : "", differs ? `${differs} differ${differs === 1 ? "s" : ""}` : "", hand ? `${hand} to check by hand` : ""].filter(Boolean).join(" · ");
+}
+// The person's answers on a criterion waiting for a check by hand (state 36), through spec review
+// --me: Checked (met, seen run: clears all its clauses) and It doesn't (differs, their sentence).
+export const HAND_SAID = "Checked by hand in Specs.";
+export function handArgs(what, s, n, said = "") {
+  if (!s?.id || n == null) return null;
+  const at = s.file ? ["--at", s.file] : [];
+  if (what === "checked") return ["spec", "review", s.id, String(n), "met", "--me", "--seen", "run", "--said", HAND_SAID, ...at];
+  if (what === "differs") return String(said).trim() ? ["spec", "review", s.id, String(n), "differs", "--me", "--said", String(said).trim(), ...at] : null;
+  return null;
+}
+// Which criteria wait for a check by hand, and their clauses: their buttons come and go with it (the
+// 500 ms guard after a change).
+export const handSig = (show) => JSON.stringify(arr(show?.criteria).map((c) => [c.n, exceptOf({ except: c.checkByHand }).length]).filter((x) => x[1]));
+// Turn on's "workspace.jsonc has a mistake" (mark: { workspace, parse }), at each read of status:
+// the next mark, or null once it's gone. On refuses without saying why, so the first read after it
+// notes whether the file didn't parse (parse: null until then). It goes on a read that says Specs is
+// on, or, for a file that didn't parse, that it parses again (the next read after the fix).
+export function jsoncStep(mark, status) {
+  if (!mark || !status) return mark ?? null;
+  if (status.workspace && mark.workspace && status.workspace !== mark.workspace) return mark;
+  if (status.on === true) return null;
+  const broken = /doesn.?t parse/.test(String(status.configError ?? ""));
+  if (mark.parse == null) return { ...mark, parse: broken };
+  return mark.parse && !broken ? null : mark;
 }
 
 // Clarifications as settled rows: [{ q, question, answer }] from lines like "- Q1: Does …? → The card (A)."

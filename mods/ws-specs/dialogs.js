@@ -29,10 +29,11 @@ import { PICK_ORDER, PICK_NAMES, pickKey, presetOwn, effectivePick, pickSummary,
   decisionBranch, freeBranch, branchProblem, whereChips, whereStart, OUT_LABEL, recordNote, noBranchLine, keepsOutLine, branchNote, agentName, askDelivery,
   PICKERS, specBranch, startSpecNote, specNoBranchLine, docChoices } from "./pickfacts.js";
 import { readPick, presetNamed, specStatus, spec, startRecord, repoInfo, startSpec, addDocuments, listDocs, docsDirOf } from "./launch.js";
+import { handArgs } from "./viewfacts.js";
 
 // Each dialog's size, for openOverlay.
 export const DIALOG_SIZE = { record: { width: 540, height: 460 }, replace: { width: 540, height: 540 }, ask: { width: 520, height: 290 }, picker: { width: 400, height: 330 },
-  "start-spec": { width: 560, height: 540 }, "ask-spec": { width: 520, height: 290 } };
+  "start-spec": { width: 560, height: 540 }, "ask-spec": { width: 520, height: 290 }, "hand-differs": { width: 520, height: 290 } };
 
 // The view's ways in. decision: herdr-ws-spec's Decision (id, title, home, repo, file, …). text:
 // what the box starts with (a sentence the person wrote before, such as one nobody was told).
@@ -51,6 +52,10 @@ export const openAskSpec = ({ workspace, spec }) =>
 // Add documents…: no dialog of its own, the system's file picker at once (launch.js addDocuments).
 export const openAddDocs = ({ workspace, status = null }) => addDocuments({ workspace, status });
 export const openSpecAsk = openAskSpec; // the name API.md first gave
+// It doesn't (state 36): Ask for changes' dialog, titled for a criterion left to check by hand; it
+// records the person's differs with their sentence (viewfacts handArgs). criterion: { n, text }.
+export const openHandDiffers = ({ workspace, spec, criterion }) =>
+  openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, ...DIALOG_SIZE["hand-differs"], props: { dialog: "hand-differs", workspace, spec, criterion } });
 
 // The board's words for Esc and × with something typed (ws-board's ASK_AGAIN).
 const ASK_AGAIN = { esc: "Press Esc again to close and drop what you typed.", x: "Click × again to close and drop what you typed." };
@@ -779,11 +784,13 @@ class StartSpecDialog {
 class AskDialog {
   constructor(p, cx) {
     this.p = p;
-    this.isSpec = p.dialog === "ask-spec";
+    this.differs = p.dialog === "hand-differs";
+    this.isSpec = p.dialog === "ask-spec" || this.differs;
     this.d = (this.isSpec ? p.spec : p.decision) ?? {};
+    this.c = p.criterion ?? {};
     this.to = agentName(this.d.proposed_by) || "the agent";
     this.handle = cx.focus_handle();
-    this.textIn = TextareaState.new({ rows: 3, placeholder: `What should ${this.to} change? One sentence is enough.` });
+    this.textIn = TextareaState.new({ rows: 3, placeholder: this.differs ? "What did you see? One sentence is enough." : `What should ${this.to} change? One sentence is enough.` });
     this.busy = false;
     this.error = null;
     this.escAsked = false;
@@ -804,13 +811,14 @@ class AskDialog {
     if (this.busy) return;
     const said = this.textIn.value().trim();
     this.escAsked = false;
-    if (!said) { this.error = `Say what ${this.to} should change first.`; cx.notify(); return; }
+    if (!said) { this.error = this.differs ? "Say what you saw first." : `Say what ${this.to} should change first.`; cx.notify(); return; }
     this.busy = true; this.error = null;
     cx.notify();
     const ws = this.p.workspace;
     cx.spawn(async (cx) => {
       try {
-        await spec([...(this.isSpec ? ["spec"] : []), "ask", this.d.id, "--said", said, ...(this.isSpec ? ["--me"] : []), ...(this.d.file ? ["--at", this.d.file] : []), "--workspace", ws]);
+        if (this.differs) await spec([...handArgs("differs", this.d, this.c.n, said), "--workspace", ws]);
+        else await spec([...(this.isSpec ? ["spec"] : []), "ask", this.d.id, "--said", said, ...(this.isSpec ? ["--me"] : []), ...(this.d.file ? ["--at", this.d.file] : []), "--workspace", ws]);
         setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
         this.busy = false;
         closeOverlay(this.p.overlay);
@@ -826,7 +834,8 @@ class AskDialog {
 
   render(cx) {
     const t = theme(), mac = window()?.platform === "macos";
-    const main = `Send to ${this.to}`;
+    const main = this.differs ? "Mark as Differs" : `Send to ${this.to}`;
+    const busyWord = this.differs ? "Marking…" : "Sending…";
     const onClose = (_e, cx) => { cx.stop_propagation(); this.guardedClose(cx, "esc"); };
     return v_flex().id("ask-dialog").track_focus(this.handle).size_full().min_h(0).p(18).bg(t.popover).text_size(13).text_color(t.foreground)
       .on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose)
@@ -836,19 +845,21 @@ class AskDialog {
         if (e.key === "enter" && !e.is_held && (e.modifiers?.platform || e.modifiers?.control)) { this.send(cx); cx.stop_propagation(); }
       })
       .child(h_flex().gap(10).items_center()
-        .child(div().flex_1().text_size(15).font_semibold().child(`Ask ${this.to} for changes`))
+        .child(div().flex_1().text_size(15).font_semibold().child(this.differs ? `Criterion ${this.c.n ?? ""} isn't met` : `Ask ${this.to} for changes`))
         .child(closeX(t, "ask-close", (cx) => this.guardedClose(cx, "x"))))
       .child(h_flex().pt(8).gap(6).flex_none().text_size(12.5)
         .child(div().flex_none().font_family(MONO).child(this.d.id ?? ""))
-        .child(div().min_w(0).truncate().child(`${this.d.title ?? ""} stays Proposed.`)))
+        .child(div().min_w(0).truncate().child(this.differs ? String(this.c.text ?? "") : `${this.d.title ?? ""} stays Proposed.`)))
       .child(div().mt(10).h(76).flex_none().child(box(t, Textarea.new(this.textIn).size_full().p(8).text_size(12.5))))
-      .child(div().pt(10).flex_none().text_size(12).text_color(t.muted).child(askDelivery({ to: this.to, card: this.d.card ?? null, kind: this.isSpec ? "spec" : "decision" })))
+      .child(div().pt(10).flex_none().text_size(12).text_color(t.muted).child(this.differs
+        ? `Recorded as yours: criterion ${this.c.n ?? ""} turns to Differs with this sentence, here and in spec show. Nobody is sent it.`
+        : askDelivery({ to: this.to, card: this.d.card ?? null, kind: this.isSpec ? "spec" : "decision" })))
       .child(div().flex_1())
       .when(Boolean(this.error || this.escAsked), (el) => el.child(div().pt(8).text_size(11.5).text_color(this.escAsked ? t.working : t.blocked).child(this.escAsked ? ASK_AGAIN[this.escAsked] : this.error)))
       .child(h_flex().pt(14).gap(8).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`${mac ? "⌘" : "Ctrl+"}↵ sends`))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`${mac ? "⌘" : "Ctrl+"}↵ ${this.differs ? "marks it" : "sends"}`))
         .child(button(t, "ask-cancel", "Cancel", false, !this.busy, (cx) => this.guardedClose(cx, "x")))
-        .child(button(t, "ask-send", this.busy ? "Sending…" : main, true, !this.busy, (cx) => this.send(cx), [main, "Sending…"])));
+        .child(button(t, "ask-send", this.busy ? busyWord : main, true, !this.busy, (cx) => this.send(cx), [main, busyWord])));
   }
 }
 
@@ -871,7 +882,7 @@ class PickerPopup {
   }
 }
 
-const KINDS = { record: RecordDialog, replace: RecordDialog, ask: AskDialog, picker: PickerPopup, "start-spec": StartSpecDialog, "ask-spec": AskDialog };
+const KINDS = { record: RecordDialog, replace: RecordDialog, ask: AskDialog, picker: PickerPopup, "start-spec": StartSpecDialog, "ask-spec": AskDialog, "hand-differs": AskDialog };
 
 // From the view's init: makes the dialog its props ask for.
 export function initDialog(view, p, cx) {

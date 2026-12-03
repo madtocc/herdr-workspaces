@@ -53,7 +53,7 @@ import {
   criterionRows, criteriaRight, settledRows, shapedRight, openRows, specSection, madeWords, specActionArgs, specError, specSig, specPrProps, specWorktree, statusWords, noCard,
   docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes,
 } from "./viewfacts.js";
-import { trailLine, trailRows } from "./viewfacts.js";
+import { trailLine, trailRows, handArgs, handSig, jsoncStep } from "./viewfacts.js";
 
 const bin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 const workspacesDir = () => `${home()}/.herdr/workspaces`;
@@ -222,6 +222,9 @@ export default class Specs extends View {
     if (this.busy) return;
     // A change in the decisions folder or workspace.jsonc: read again, while the window is seen.
     if (this.dirtyAt && seen && Date.now() - this.dirtyAt > 300) { this.dirtyAt = 0; this.load(cx); return; }
+    // Turn on's "has a mistake" shows: status read again every 2 s until it reads right (jsoncStep),
+    // also with Specs off, where nothing else reads.
+    if (this.jsoncMark?.workspace === this.workspace && this.error === this.jsoncError && seen && Date.now() - this.loadedAt > 2000) { this.load(cx); return; }
     // Timed reads: only the layout's screen (it knows it's the one shown), only with Specs on
     // there (the off screen reads once), and only while its window is visible.
     if (!this.follow || !seen || !this.status?.on) return;
@@ -244,6 +247,8 @@ export default class Specs extends View {
       if (!st.json) { this.loadError = st.error ?? "herdr-ws-spec gave no answer"; cx.notify(); return; }
       this.loadError = null;
       this.status = st.json;
+      // Turn on's "workspace.jsonc has a mistake" goes once the file reads right again (jsoncStep).
+      if (this.jsoncMark) { this.jsoncMark = jsoncStep(this.jsoncMark, st.json); if (!this.jsoncMark && this.error === this.jsoncError) { this.error = null; cx.notify(); } }
       if (this.offCount === null) this.offCount = st.json.defaultCounts ?? [];
       if (this.keep === null) this.keep = st.json.keep === "out" ? "out" : "in";
       if (!st.json.on) { this.list = null; this.decisions = []; cx.notify(); return; }
@@ -403,7 +408,8 @@ export default class Specs extends View {
     let sig;
     if (this.tab === "specs") {
       const sp = this.selectedSpec();
-      sig = `s:${specSig(sp, sp ? this.specShows[specKey(sp)] : null, { agentThere: this.agentThere(sp), pr: sp?.id ? this.prs[sp.id] : null })}`;
+      const show = sp ? this.specShows[specKey(sp)] : null;
+      sig = `s:${specSig(sp, show, { agentThere: this.agentThere(sp), pr: sp?.id ? this.prs[sp.id] : null })}|${handSig(show)}`;
     } else {
       const d = this.selected();
       const s = d ? this.shows[keyOf(d)] ?? (d.id ? this.extra[d.id] : null) : null;
@@ -535,6 +541,7 @@ export default class Specs extends View {
     if (this.busy) return;
     this.busy = "on";
     this.error = null;
+    this.jsoncMark = null;
     cx.notify();
     const ws = this.workspace;
     cx.spawn(async (cx) => {
@@ -545,6 +552,11 @@ export default class Specs extends View {
           const shown = !away();
           if (shown) openInFiles(file);
           this.error = `${defOf(ws)?.name ?? ws}'s workspace.jsonc has a mistake, so nothing was written. ${shown ? "It's open in Files" : `Fix ${tilde(file)}`}${shown ? ": fix it" : ""}, then press Turn on again.`;
+          // Whether it didn't parse, asked now: the refusal doesn't say, and while the file is broken
+          // Herdr drops the workspace, so the view's own reads skip it until it's fixed.
+          const why = await cli(ws, ["status"]);
+          this.jsoncError = this.error;
+          this.jsoncMark = { workspace: ws, parse: why.json ? /doesn.?t parse/.test(String(why.json.configError ?? "")) : null };
           return;
         }
         if (r.error) { this.error = `Couldn't turn Specs on: ${r.error}`; return; }
@@ -635,6 +647,8 @@ export default class Specs extends View {
       case "open-decision": { this.setTab("decisions", cx); this.picked = true; this.select(b.arg, cx); return; }
       case "ask": return typeof dialogs.openAskSpec === "function" ? dialogs.openAskSpec({ workspace: ws, spec: s }) : this.missing("Ask for changes on a spec", cx);
       case "accept": case "decline": case "cards": return this.specAct(b.act, s, cx);
+      case "hand-checked": return this.specAct(`hand-${b.arg?.n}`, s, cx, handArgs("checked", s, b.arg?.n));
+      case "hand-differs": return typeof dialogs.openHandDiffers === "function" ? dialogs.openHandDiffers({ workspace: ws, spec: s, criterion: b.arg }) : this.missing("It doesn't", cx);
       case "recheck": return this.specLaunch("recheck", s, cx);
       case "carry-on": return this.specLaunch("carry-on", s, cx);
       case "go-to": return this.goTo(s, cx);
@@ -648,8 +662,8 @@ export default class Specs extends View {
   }
 
   // Accept spec, Decline, Create N slice cards: through herdr-ws-spec, then everything read again.
-  specAct(what, s, cx) {
-    const a = specActionArgs(what, s);
+  specAct(what, s, cx, args = null) {
+    const a = args ?? specActionArgs(what, s);
     if (!a) return;
     this.busy = what;
     this.error = null;
@@ -1308,8 +1322,18 @@ export default class Specs extends View {
     const tone = (x) => (x === "ok" ? green(t) : x === "warn" ? t.working : t.dim);
     const chip = (tag, tn, said) => div().flex_none().px(6).py(1).rounded(5).border_1().text_size(11.5).border_color(alpha(tone(tn), "88")).text_color(tone(tn))
       .when(Boolean(said), (x) => x.tooltip(said)).child(tag);
-    const handLine = (clause) => h_flex().flex_none().items_start().text_size(12.5).line_height("18px")
-      .child(div().flex_none().text_color(green(t)).child("Met")).child(div().flex_1().min_w(0).text_color(t.working).child(`; check by hand: ${clause}`));
+    // Met, then the clauses one per line, then the person's Checked and It doesn't (state 36): one
+    // pair per criterion, Checked clears all its clauses. Guarded as the head's buttons are.
+    const handLine = (c) => v_flex().flex_none().gap(1).text_size(12.5).line_height("18px")
+      .child(h_flex().flex_none().child(div().flex_none().text_color(green(t)).child("Met")).child(div().flex_none().text_color(t.working).child("; check by hand:")))
+      .children(c.hand.map((x) => div().pl(14).text_color(t.working).child(x)))
+      .child(h_flex().flex_none().pt(6).gap(6)
+        .child(this.button(t, `specs-hand-ok-${key}-${c.n}`, this.busy === `hand-${c.n}` ? "Checking…" : "Checked",
+          this.guarded((cx) => this.specPress({ act: "hand-checked", arg: { n: c.n } }, s, cx)),
+          { tip: c.hand.length === 1 ? "Records that you checked it by hand" : `Records that you checked all ${c.hand.length} by hand` }))
+        .child(this.button(t, `specs-hand-no-${key}-${c.n}`, "It doesn't",
+          this.guarded((cx) => this.specPress({ act: "hand-differs", arg: { n: c.n, text: c.text } }, s, cx)),
+          { tip: `Turns criterion ${c.n} to Differs with your sentence` })));
     this.trailOpen ??= new Set();
     const trailOf = (sc) => {
       const tl = trailLine(sc, key);
@@ -1323,7 +1347,7 @@ export default class Specs extends View {
       if (!open) return [line];
       const rows = trailRows(sc).map((r) => v_flex().flex_none().gap(3).pt(4).pb(6)
         .child(h_flex().flex_none().gap(6).items_center().child(chip(r.tag, r.tone)).child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).child(r.meta)))
-        .when(Boolean(r.hand), (el) => el.child(div().text_size(12).text_color(t.working).child(`check by hand: ${r.hand}`)))
+        .when(Boolean(r.hand), (el) => el.child(v_flex().text_size(12).text_color(t.working).child(div().child("check by hand:")).children(r.hand.map((x) => div().pl(14).child(x)))))
         .when(Boolean(r.said), (el) => el.child(div().text_size(12).line_height("17px").child(`“${r.said}”`))));
       return [line, v_flex().flex_none().ml(16).pl(12).border_l_1().border_color(t.border).children(rows)];
     };
@@ -1333,7 +1357,7 @@ export default class Specs extends View {
       .child(v_flex().flex_1().min_w(0).gap(6)
         .child(div().text_size(13).line_height("19px").child(c.text))
         .children(c.quotes.map((q) => this.quoteBlock(t, q.text, q.words, q.state)))
-        .when(Boolean(c.hand), (el) => el.child(handLine(c.hand)))
+        .when(Boolean(c.hand), (el) => el.child(handLine(c)))
         .children(trailOf(show.criteria[i])))
       .child(h_flex().flex_none().gap(6).items_center()
         .when(Boolean(c.tag) && !c.hand, (el) => el.child(chip(c.tag, c.tagTone, c.said)))
