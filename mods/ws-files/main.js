@@ -193,6 +193,9 @@ const MD_HL_MAX = 500; // matches painted in a Markdown preview (the lit one alw
 const FIND_AROUND = 4; // lines kept in sight over and under a match in the editor
 const MD_PAD = 18, MD_ABOVE = 60, MD_BAND = 240, MD_SETTLE = 600;
 const CALM = 500; // ms a strip's buttons ignore presses after they came up under the pointer
+// Herdr's window and dialog frame: 8 px corners (zoomed) inside a 1 px border (not zoomed). A fill
+// drawn to the frame's edge rounds to what's inside the border, in this mod's (zoom 1) px.
+const frameInner = () => { const z = Number(settings().zoom) > 0 ? Number(settings().zoom) : 1; return Math.max(0, 8 - 1 / z); };
 // The tree's write steps (the right-click menu), run with sh on the folder's machine. None writes
 // over anything: exit 3 means the name is taken there.
 const FREE = '{ [ ! -e "$1" ] && [ ! -L "$1" ] || exit 3; }';
@@ -2795,7 +2798,7 @@ export default class Files extends View {
     const abs = this.file && this.root ? `${this.root}/${this.file}` : String(props()?.file ?? "");
     const { name, dir } = titleParts(abs, home());
     const stop = (_e, cx) => cx.stop_propagation();
-    return h_flex().id("ws-files-title").h(32).flex_none().pl(12).pr(4).gap(8).items_center().bg(t.chrome).border_b(1).border_color(t.border)
+    return h_flex().id("ws-files-title").h(32).flex_none().pl(12).pr(4).gap(8).items_center().bg(t.chrome).border_b(1).border_color(t.border).rounded_t(frameInner())
       .child(svg(`mods/ws-files/${iconOf(name, false)}.svg`).size(14).flex_none().text_color(t.muted))
       .child(h_flex().id("ws-files-title-path").flex_1().min_w(0).gap(8).items_center().overflow_hidden()
         .child(div().id("ws-files-title-name").flex_shrink(1).min_w(0).truncate().text_size(13).font_semibold().tooltip(abs).child(name))
@@ -2879,7 +2882,10 @@ export default class Files extends View {
   editorEl() {
     const font = settings();
     // The key context is there only while the strip is: Enter then steps instead of breaking the line.
+    // In a window or dialog it stops short of the frame's bottom corners: its line-number column is
+    // painted square and takes no rounding, so the viewer's rounded fill shows under it (frameInner).
     return v_flex().flex_1().min_h(0).size_full().when(Boolean(this.findOpen), (s) => s.key_context("WsFilesFind"))
+      .when(Boolean(this.single), (s) => s.pb(frameInner()))
       .child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0).size_full());
   }
 
@@ -2997,6 +3003,7 @@ export default class Files extends View {
     const st = this.state();
     // A press anywhere here puts ⌘F back on the file (keysAt).
     return v_flex().size_full().min_h(0).min_w(0).bg(t.background)
+      .when(Boolean(this.single), (el) => el.rounded_b(frameInner())) // its fill reaches the frame's bottom corners
       .on_mouse_down("left", () => { this.keysAt = "file"; })
       .child(this.header(t, st, narrow))
       .when(this.findOpen && st === "text" && Boolean(this.code), (s) => s.child(this.findBar(t, narrow)))
@@ -3034,7 +3041,10 @@ export default class Files extends View {
       : h_resizable("ws-files-main").size_full().on_resize((sizes, cx) => { this.railW = sizes[0]; cx.notify(); })
         .child(resizable_panel().size(RAIL).size_range(180, 420).child(this.railView(t, false)))
         .child(resizable_panel().child(this.viewer(t, false, room)));
+    // In a window or dialog, Herdr's frame is rounded but clips square: round the fill to the frame's
+    // inside, or its square corners show past the frame's (frameInner).
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13).track_focus(this.handle)
+      .when(Boolean(props()?.file), (el) => el.rounded(frameInner()))
       .on_size_change((size, cx) => {
         if (size.width === this.size?.width && size.height === this.size?.height) return;
         this.size = { width: size.width, height: size.height };
