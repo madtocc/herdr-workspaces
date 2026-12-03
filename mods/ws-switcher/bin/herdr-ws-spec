@@ -1539,6 +1539,9 @@ function collectSpecs(w, opts = {}) {
         card: card?.id ?? null, cardTitle: card?.title ?? null, cardStatus: card?.status ?? null, cardFile: card?.file ?? null,
         // Where It doesn't would send its card back (the board's start column), or null.
         cardBackTo: card ? columnWord(backColumn(w, card.status)) : null,
+        // Whether It doesn't can tell the card's agent (terminal: and tab:), and where the parent would go.
+        cardTells: Boolean(card?.terminal && card?.tab),
+        parentBackTo: card ? parentBack(w, card) : null,
         pr: f ? { number: f.number ?? (num ? Number(num) : null), words: F.prWords(f) } : num ? { number: Number(num), words: null } : null,
         merged: Boolean(card) && (f?.state === "merged" || String(card.status ?? "").toLowerCase() === last),
         answers: F.answerVerdicts(answers, s.criteria),
@@ -2056,7 +2059,7 @@ function cmdSpecReview(w, all, pos, flags) {
     const left = (after ?? []).filter((c) => !F.exceptOf(line).includes(c));
     if (left.length) notes.push(`Still waiting for a check by hand: ${left.join("; ")}.`);
   } else if (before?.length) notes.push(`${before.join("; ")} waits for a check by hand again once it's met.`);
-  if (sent?.error) notes.push(`Not noted on ${sent.card}: ${sent.error}. Your answer is recorded; add it to the card by hand.`);
+  if (sent?.error) notes.push(`Not noted on ${sent.card}: ${sent.error}${sent.detail ? ` (${sent.detail})` : ""}. Your answer is recorded; add it to the card by hand.`);
   else if (sent) notes.push(`Noted on ${sent.card}${sent.moved ? `, moved back to ${sent.moved}` : ""}${sent.parent ? `, and ${sent.parent.card} back to ${sent.parent.moved}` : ""}; ${sent.told ? "its agent will be told when it's free (if it has ended, the note waits on the card for its Start)" : "no agent to tell for sure: the note waits on the card for its Start"}.`);
   out({ ok: true, ...line, checkByHand: after ?? null, ...(sent ? { sent } : {}) }, [`Recorded: ${s.sp.id} AC${n} ${F.verdictWords(line)}${line.card ? ` (${line.card})` : ""}.`, ...notes].join("\n"));
 }
@@ -2073,6 +2076,22 @@ function backColumn(w, status) {
   return at >= 0 && back >= 0 && at > back && at >= b.columns.indexOf(finish) ? start : null;
 }
 const columnWord = (c) => (c ? c.charAt(0).toUpperCase() + c.slice(1) : null);
+
+// Where a slice card's parent would go on It doesn't: { card, to } when the card itself moves back
+// and the parent sits in the finish column, else null.
+function parentBack(w, card) {
+  if (!backColumn(w, card.status)) return null;
+  const pid = F.cardField(read(card.file) ?? "", "parent");
+  const pk = pid ? cards(w).find((x) => x.id.toLowerCase() === String(pid).toLowerCase()) : null;
+  if (!pk) return null;
+  const to = String(pk.status ?? "").toLowerCase() === finishColumn(w) ? backColumn(w, pk.status) : null;
+  return to ? { card: pk.id, to: columnWord(to) } : null;
+}
+function finishColumn(w) {
+  const b = F.boardFacts(w.cfg, w.id);
+  const cfgBoard = w.cfg?.board && typeof w.cfg.board === "object" ? w.cfg.board : {};
+  return b.columns.includes(String(cfgBoard.finish ?? "review").toLowerCase()) ? String(cfgBoard.finish ?? "review").toLowerCase() : b.columns[b.columns.length - 1];
+}
 
 // The person's It doesn't on criterion n, sent to the slice card it belongs to: a dated Notes line
 // with the criterion and the sentence; the card moved back to the board's start column (Doing)
@@ -2102,22 +2121,20 @@ function sendBack(w, sp, n, said, card) {
       }
       if (next === old) return { written: true, moved: null };
       if (read(file) !== old) continue; // changed under us: read again
-      try { writeFile(file, next); } catch (e) { return { written: false, moved: null, error: String(e?.message ?? e) }; }
+      try { writeFile(file, next); } catch (e) { return { written: false, moved: null, error: "the card's file couldn't be written", detail: String(e?.message ?? e) }; }
       return { written: true, moved };
     }
     return { written: false, moved: null, error: "the card kept changing" };
   };
   const r = edit(card.file, note, (st) => backColumn(w, st));
-  if (!r.written) return { card: card.id, moved: null, told: false, error: r.error ?? "the card couldn't be written" };
+  if (!r.written) return { card: card.id, moved: null, told: false, error: r.error ?? "the card couldn't be written", ...(r.detail ? { detail: r.detail } : {}) };
   const k = cards(w).find((x) => x.file === card.file) ?? card;
   // The parent, when it sits in the finish column: back to the start column (no note on it).
   let parent = null;
   const pid = F.cardField(read(card.file) ?? "", "parent");
   const pk = pid ? cards(w).find((x) => x.id.toLowerCase() === String(pid).toLowerCase()) : null;
   if (pk && r.moved) {
-    const b = F.boardFacts(w.cfg, w.id);
-    const cfgBoard = w.cfg?.board && typeof w.cfg.board === "object" ? w.cfg.board : {};
-    const finish = b.columns.includes(String(cfgBoard.finish ?? "review").toLowerCase()) ? String(cfgBoard.finish ?? "review").toLowerCase() : b.columns[b.columns.length - 1];
+    const finish = finishColumn(w);
     const pr = edit(pk.file, null, (st) => (String(st ?? "").toLowerCase() === finish ? backColumn(w, st) : null));
     if (pr.moved) parent = { card: pk.id, moved: pr.moved };
   }

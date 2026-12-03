@@ -272,18 +272,18 @@ function yamlScalar(raw) {
   return v;
 }
 
-// A card's text with its front matter's status set: the line parseFront reads (the last
-// "status:"), inside the front matter only. null when there's no such line to set.
+// A card's text with its front matter's status set: every "status:" line there (the board reads
+// the first, parseFront the last), inside the front matter only. null when there's none to set.
 export function withCardStatus(text, status) {
   const s = String(text ?? "");
   const open = /^---[ \t]*\r?\n/.exec(s);
   const fm = splitFront(s);
   if (!open || !fm) return null;
   const lines = fm.head.split(/\n/);
-  let at = -1;
-  for (let i = 0; i < lines.length; i++) if (/^status\s*:/.test(lines[i])) at = i;
-  if (at < 0) return null;
-  lines[at] = `status: ${status}${lines[at].endsWith("\r") ? "\r" : ""}`;
+  // Every status line: the board reads the first, parseFront the last.
+  let n = 0;
+  for (let i = 0; i < lines.length; i++) if (/^status\s*:/.test(lines[i])) { lines[i] = `status: ${status}${lines[i].endsWith("\r") ? "\r" : ""}`; n++; }
+  if (!n) return null;
   return s.slice(0, open[0].length) + lines.join("\n") + s.slice(open[0].length + fm.head.length);
 }
 

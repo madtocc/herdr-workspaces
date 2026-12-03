@@ -1339,7 +1339,7 @@ export default class Specs extends View {
           this.guarded((cx) => this.specPress({ act: "hand-checked", arg: { n: c.n } }, s, cx)),
           { tip: c.hand.length === 1 ? "Records that you checked it by hand" : `Records that you checked all ${c.hand.length} by hand` }))
         .child(this.button(t, `specs-hand-no-${key}-${c.n}`, "It doesn't",
-          this.guarded((cx) => this.specPress({ act: "hand-differs", arg: { n: c.n, text: c.text, card: c.card, cardStatus: c.cardStatus, backTo: c.cardBackTo, inSlice: !c.warn } }, s, cx)),
+          this.guarded((cx) => this.specPress({ act: "hand-differs", arg: { n: c.n, text: c.text, card: c.card, cardStatus: c.cardStatus, backTo: c.cardBackTo, tells: c.cardTells, parent: c.parentBackTo, inSlice: !c.warn } }, s, cx)),
           { tip: `Turns criterion ${c.n} to Differs with your sentence` })));
     this.trailOpen ??= new Set();
     const trailOf = (sc) => {

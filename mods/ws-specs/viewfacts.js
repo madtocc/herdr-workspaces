@@ -960,7 +960,7 @@ export function criterionRows(s, show) {
     const clauses = exceptOf({ except: c.checkByHand });
     const hand = a?.verdict === "met" && clauses.length ? clauses : null;
     return { n: c.n, text: c.text ?? "", quotes: (c.quotes ?? []).map((q) => ({ text: q.text, words: quoteWords(q), state: quoteState(q) })),
-      tag, tagTone: verdictTone(a?.verdict), said: a?.said ?? null, right, warn: !sl, hand, card: sl?.card ?? null, cardStatus: sl?.cardStatus ?? null, cardBackTo: sl?.cardBackTo ?? null };
+      tag, tagTone: verdictTone(a?.verdict), said: a?.said ?? null, right, warn: !sl, hand, card: sl?.card ?? null, cardStatus: sl?.cardStatus ?? null, cardBackTo: sl?.cardBackTo ?? null, cardTells: sl?.cardTells, parentBackTo: sl?.parentBackTo ?? null };
   });
 }
 // A criterion's trail and answers (state 34) and what's left to check by hand (35), from spec show's
@@ -1030,7 +1030,7 @@ export function sentWords(sent) {
   if (!sent?.card) return null;
   const moved = sent.moved ? ` and moved back to ${sent.moved}` : "";
   const who = sent.agent || "its agent";
-  if (sent.error) return { lead: `Not noted on ${sent.card}.`, body: `${sent.error}. Your answer is recorded; add it to the card by hand.`, warn: true };
+  if (sent.error) return { lead: `Not noted on ${sent.card}.`, body: `${sent.error.charAt(0).toUpperCase()}${sent.error.slice(1)}. Your answer is recorded; add it to the card by hand.`, warn: true };
   const parent = sent.parent?.card ? `, and ${sent.parent.card} back to ${sent.parent.moved}` : "";
   return { lead: `Sent to ${sent.card}${sent.at ? ` at ${clock(sent.at)}` : ""}.`,
     body: `${sent.criterion != null ? `AC${sent.criterion} n` : "N"}oted on the card${moved}${parent}; ${sent.told ? `${who} is told once it's free; if it has ended, the note waits on the card for its Start.` : "no agent to tell for sure, so the note waits for the card's Start."}` };

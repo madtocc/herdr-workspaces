@@ -856,7 +856,7 @@ class AskDialog {
         .child(div().min_w(0).truncate().child(this.differs ? String(this.c.text ?? "") : `${this.d.title ?? ""} stays Proposed.`)))
       .child(div().mt(10).h(76).flex_none().child(box(t, Textarea.new(this.textIn).size_full().p(8).text_size(12.5))))
       .child(div().pt(10).flex_none().text_size(12).text_color(t.muted).child(this.differs
-        ? handDiffersNote({ n: this.c.n, card: this.c.card ?? null, status: this.c.cardStatus ?? null, backTo: this.c.backTo, agent: this.c.agent ?? null, inSlice: this.c.inSlice !== false })
+        ? handDiffersNote({ n: this.c.n, card: this.c.card ?? null, status: this.c.cardStatus ?? null, backTo: this.c.backTo, tells: this.c.tells, parent: this.c.parent ?? null, agent: this.c.agent ?? null, inSlice: this.c.inSlice !== false })
         : askDelivery({ to: this.to, card: this.d.card ?? null, kind: this.isSpec ? "spec" : "decision" })))
       .child(div().flex_1())
       .when(Boolean(this.error || this.escAsked), (el) => el.child(div().pt(8).text_size(11.5).text_color(this.escAsked ? t.working : t.blocked).child(this.escAsked ? ASK_AGAIN[this.escAsked] : this.error)))
