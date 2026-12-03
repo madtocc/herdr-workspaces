@@ -161,13 +161,14 @@ export class SpecsTell {
     }
     for (const [card, list] of byCard) {
       const file = PLAIN.test(card) ? await this.cardFile(def, card) : null;
-      const lines = list.map((e) => noteLine(messageOf(e, titles[e.id] ?? e.title ?? ""), Date.now()));
-      const ok = file ? await this.addNotes(file, lines) : false;
+      // An answer whose words are on the card already (noted: the person's It doesn't) adds no line.
+      const lines = list.filter((e) => e.noted !== true).map((e) => noteLine(messageOf(e, titles[e.id] ?? e.title ?? ""), Date.now()));
+      const ok = file ? (lines.length ? await this.addNotes(file, lines) : true) : false;
       const at = new Date().toISOString();
       if (ok) {
         for (const e of list) out.push({ key: e.key, noted_at: at, card });
         notify({
-          title: notedTitle(list[0]), body: lines.map((l) => l.replace(/^- \S+: /, "")).join(" "), level: "info",
+          title: notedTitle(list[0]), body: (lines.length ? lines.map((l) => l.replace(/^- \S+: /, "")) : list.map((e) => messageOf(e, titles[e.id] ?? e.title ?? ""))).join(" "), level: "info",
           action: { name: `ws-switcher.show/board/${def.id}/${card}`, args: {} },
         });
       } else {

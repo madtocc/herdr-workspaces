@@ -86,6 +86,11 @@ export function messageOf(e, title = "") {
     case "spec-accept": return `Spec ${name} was accepted in Herdr. You're done: the person creates its slice cards in Specs.`;
     case "spec-decline": return `Spec ${name} was declined in Herdr. Don't build on it; stop.`;
     case "spec-changes": return `Changes asked for spec ${name}: "${oneLine(e.said)}". Revise that file, run herdr-ws-spec spec propose ${oneLine(e.id)}, and stop.`;
+    // The person's It doesn't on a criterion, sent to the slice card's agent (herdr-ws-spec sendBack).
+    case "criterion-differs": {
+      const n = oneLine(e.criterion);
+      return `Criterion ${n} of spec ${name} doesn't hold: the person checked it by hand: "${oneLine(e.said)}". ${oneLine(e.card) ? `Your card ${oneLine(e.card)} ${oneLine(e.column) ? `is back in ${oneLine(e.column)}` : "has it under its Notes"}. ` : ""}Fix it, then ask for a review of criterion ${n}; herdr-ws-spec spec show ${oneLine(e.id)} has the criterion.`;
+    }
     case "against": {
       const pr = oneLine(e.pr).replace(/^#/, "");
       const where = /^\d+$/.test(pr) ? `PR #${pr}` : oneLine(e.branch) || "Your change";
@@ -319,7 +324,9 @@ export function latestCriteria(lines) {
 }
 
 // The differs answers still the latest for their spec, criterion and pull request, newest first.
-export const differsOf = (lines) => [...latestCriteria(lines).values()].filter((r) => r.verdict === "differs").sort((a, b) => b.atMs - a.atMs);
+// The person's own Differs (It doesn't in Specs, me: true) makes no bell entry: it went to the slice
+// card and its agent instead. A reviewer's does.
+export const differsOf = (lines) => [...latestCriteria(lines).values()].filter((r) => r.verdict === "differs" && r.me !== true).sort((a, b) => b.atMs - a.atMs);
 
 // A differs as the bell's event: an Update in the warn colour (never the red dot: that stays for a
 // decision gone against), whose click shows Specs on that spec (workspaces.specs.open { workspace, spec }).

@@ -960,7 +960,7 @@ export function criterionRows(s, show) {
     const clauses = exceptOf({ except: c.checkByHand });
     const hand = a?.verdict === "met" && clauses.length ? clauses : null;
     return { n: c.n, text: c.text ?? "", quotes: (c.quotes ?? []).map((q) => ({ text: q.text, words: quoteWords(q), state: quoteState(q) })),
-      tag, tagTone: verdictTone(a?.verdict), said: a?.said ?? null, right, warn: !sl, hand };
+      tag, tagTone: verdictTone(a?.verdict), said: a?.said ?? null, right, warn: !sl, hand, card: sl?.card ?? null, cardStatus: sl?.cardStatus ?? null, cardBackTo: sl?.cardBackTo ?? null };
   });
 }
 // A criterion's trail and answers (state 34) and what's left to check by hand (35), from spec show's
@@ -1023,6 +1023,15 @@ export function handArgs(what, s, n, said = "") {
   if (what === "checked") return ["spec", "review", s.id, String(n), "met", "--me", "--seen", "run", "--said", HAND_SAID, ...at];
   if (what === "differs") return String(said).trim() ? ["spec", "review", s.id, String(n), "differs", "--me", "--said", String(said).trim(), ...at] : null;
   return null;
+}
+// After It doesn't (round 5): herdr-ws-spec's sent { card, moved, told } with the criterion and when,
+// as the told box under the head. null when nothing was sent.
+export function sentWords(sent) {
+  if (!sent?.card) return null;
+  const moved = sent.moved ? ` and moved back to ${sent.moved}` : "";
+  const who = sent.agent || "its agent";
+  return { lead: `Sent to ${sent.card}${sent.at ? ` at ${clock(sent.at)}` : ""}.`,
+    body: `${sent.criterion != null ? `AC${sent.criterion} n` : "N"}oted on the card${moved}; ${sent.told ? `${who} is told once it's free.` : "nobody is there to tell now, so the note waits for the card's Start."}` };
 }
 // Which criteria wait for a check by hand, and their clauses: their buttons come and go with it (the
 // 500 ms guard after a change).

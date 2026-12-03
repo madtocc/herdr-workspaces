@@ -26,14 +26,14 @@ import { exec } from "./posix.js";
 import * as K from "./knobs.js";
 import { withPrSetting, parsePrSetting, okModel } from "./prdrafter.js";
 import { PICK_ORDER, PICK_NAMES, pickKey, presetOwn, effectivePick, pickSummary, defaultModelLabel, defaultEffortLabel, pickNote, nextPick,
-  decisionBranch, freeBranch, branchProblem, whereChips, whereStart, OUT_LABEL, recordNote, noBranchLine, keepsOutLine, branchNote, agentName, askDelivery,
+  decisionBranch, freeBranch, branchProblem, whereChips, whereStart, OUT_LABEL, recordNote, noBranchLine, keepsOutLine, branchNote, agentName, askDelivery, handDiffersNote,
   PICKERS, specBranch, startSpecNote, specNoBranchLine, docChoices } from "./pickfacts.js";
 import { readPick, presetNamed, specStatus, spec, startRecord, repoInfo, startSpec, addDocuments, listDocs, docsDirOf } from "./launch.js";
 import { handArgs } from "./viewfacts.js";
 
 // Each dialog's size, for openOverlay.
 export const DIALOG_SIZE = { record: { width: 540, height: 460 }, replace: { width: 540, height: 540 }, ask: { width: 520, height: 290 }, picker: { width: 400, height: 330 },
-  "start-spec": { width: 560, height: 540 }, "ask-spec": { width: 520, height: 290 }, "hand-differs": { width: 520, height: 290 } };
+  "start-spec": { width: 560, height: 540 }, "ask-spec": { width: 520, height: 290 }, "hand-differs": { width: 520, height: 310 } };
 
 // The view's ways in. decision: herdr-ws-spec's Decision (id, title, home, repo, file, …). text:
 // what the box starts with (a sentence the person wrote before, such as one nobody was told).
@@ -53,7 +53,8 @@ export const openAskSpec = ({ workspace, spec }) =>
 export const openAddDocs = ({ workspace, status = null }) => addDocuments({ workspace, status });
 export const openSpecAsk = openAskSpec; // the name API.md first gave
 // It doesn't (state 36): Ask for changes' dialog, titled for a criterion left to check by hand; it
-// records the person's differs with their sentence (viewfacts handArgs). criterion: { n, text }.
+// records the person's differs with their sentence (viewfacts handArgs), which herdr-ws-spec sends to
+// the criterion's slice card and its agent. criterion: { n, text, card, cardStatus, inSlice }.
 export const openHandDiffers = ({ workspace, spec, criterion }) =>
   openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, ...DIALOG_SIZE["hand-differs"], props: { dialog: "hand-differs", workspace, spec, criterion } });
 
@@ -817,9 +818,12 @@ class AskDialog {
     const ws = this.p.workspace;
     cx.spawn(async (cx) => {
       try {
-        if (this.differs) await spec([...handArgs("differs", this.d, this.c.n, said), "--workspace", ws]);
+        // It doesn't's answer names the slice card it went to (sent: { card, moved, told }); the view
+        // reads it off workspaces.specs.changed for its "Sent to ACM-23" line.
+        let sent = null;
+        if (this.differs) sent = (await spec([...handArgs("differs", this.d, this.c.n, said), "--workspace", ws]))?.sent ?? null;
         else await spec([...(this.isSpec ? ["spec"] : []), "ask", this.d.id, "--said", said, ...(this.isSpec ? ["--me"] : []), ...(this.d.file ? ["--at", this.d.file] : []), "--workspace", ws]);
-        setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
+        setShared("workspaces.specs.changed", { workspace: ws, at: Date.now(), ...(sent ? { sent: { ...sent, spec: this.d.id, criterion: this.c.n ?? null } } : {}) });
         this.busy = false;
         closeOverlay(this.p.overlay);
       } catch (e) {
@@ -852,7 +856,7 @@ class AskDialog {
         .child(div().min_w(0).truncate().child(this.differs ? String(this.c.text ?? "") : `${this.d.title ?? ""} stays Proposed.`)))
       .child(div().mt(10).h(76).flex_none().child(box(t, Textarea.new(this.textIn).size_full().p(8).text_size(12.5))))
       .child(div().pt(10).flex_none().text_size(12).text_color(t.muted).child(this.differs
-        ? `Recorded as yours: criterion ${this.c.n ?? ""} turns to Differs with this sentence, here and in spec show. Nobody is sent it.`
+        ? handDiffersNote({ n: this.c.n, card: this.c.card ?? null, status: this.c.cardStatus ?? null, backTo: this.c.backTo, agent: this.c.agent ?? null, inSlice: this.c.inSlice !== false })
         : askDelivery({ to: this.to, card: this.d.card ?? null, kind: this.isSpec ? "spec" : "decision" })))
       .child(div().flex_1())
       .when(Boolean(this.error || this.escAsked), (el) => el.child(div().pt(8).text_size(11.5).text_color(this.escAsked ? t.working : t.blocked).child(this.escAsked ? ASK_AGAIN[this.escAsked] : this.error)))

@@ -259,6 +259,18 @@ export function agentName(by) {
   const w = String(by ?? "").trim().split(/\s+/)[0] ?? "";
   return w && w !== "you" ? w : "";
 }
+// It doesn't's line under the box (state 36): where the person's words go, in askDelivery's words.
+// card: the criterion's slice card (none: only recorded); status: the card's column now (herdr-ws-spec
+// moves it back to Doing from Review or Done, never further back); agent: its agent's name if known.
+// backTo: where herdr-ws-spec would move the card (spec show's slices[].cardBackTo, from the board's own
+// columns); undefined (an older answer without it): review or done means Doing.
+export function handDiffersNote({ n, card = null, status = null, backTo = undefined, agent = null, inSlice = true } = {}) {
+  if (!card) return `Recorded as yours: criterion ${n ?? ""} turns to Differs with this sentence, here and in spec show. ${inSlice ? "Its slice has no card" : "It is in no slice"}, so nobody is sent it.`;
+  const who = agent || "its agent";
+  const to = backTo !== undefined ? backTo : /^(review|done)$/i.test(String(status ?? "").trim()) ? "Doing" : null;
+  const back = to ? ` and the card back to ${to}` : "";
+  return `Goes to the slice's card ${card} and its agent: a dated line under the card's Notes${back}, then typed into ${who}'s prompt once it's free, as Send a message does. If ${who} has ended by then, your words wait on the card for its Start.`;
+}
 export function askDelivery({ to, card, kind = "decision" }) {
   const who = to || "the agent";
   return card

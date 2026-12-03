@@ -53,7 +53,7 @@ import {
   criterionRows, criteriaRight, settledRows, shapedRight, openRows, specSection, madeWords, specActionArgs, specError, specSig, specPrProps, specWorktree, statusWords, noCard,
   docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes,
 } from "./viewfacts.js";
-import { trailLine, trailRows, handArgs, handSig, jsoncStep } from "./viewfacts.js";
+import { trailLine, trailRows, handArgs, handSig, jsoncStep, sentWords } from "./viewfacts.js";
 
 const bin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 const workspacesDir = () => `${home()}/.herdr/workspaces`;
@@ -178,6 +178,7 @@ export default class Specs extends View {
     this.docSel = null;      // the selected document's key (docKey)
     this.docPicked = false;
     this.made = {};          // spec id -> spec cards' answer and when (the box of state 30)
+    this.sent = {};          // spec id -> It doesn't's sent, with the criterion and when ("Sent to ACM-23")
     this.gen = (this.gen ?? 0) + 1;
     this.query?.set_value("");
   }
@@ -206,6 +207,9 @@ export default class Specs extends View {
       else if (open.id) { this.setTab("decisions", cx, false); this.select(open.id, cx); }
       this.load(cx, { scan: true });
     }
+    // It doesn't's answer, put on workspaces.specs.changed by its dialog: "Sent to ACM-23".
+    const ch = shared("workspaces.specs.changed") ?? null;
+    if (ch?.sent?.spec && ch.workspace === this.workspace && ch.at !== this.sentAt && Date.now() - ch.at < 15000) { this.sentAt = ch.at; this.sent[ch.sent.spec] = { ...ch.sent, at: ch.at }; cx.notify(); }
     // A pull request opened from here (or anywhere) for a decision's own branch: its row says so.
     const pr = shared("workspaces.pr.opened") ?? null;
     if (pr?.at && pr.at !== this.prSeen) {
@@ -1287,6 +1291,8 @@ export default class Specs extends View {
       const w = madeWords(made, { name: def.name, column: statusWords(card?.cardStatus), spec: s });
       if (w) out.push(this.toldBox(t, w.lead, [], w.body));
     }
+    const sw = sentWords(this.sent[s.id]);
+    if (sw) out.push(this.toldBox(t, sw.lead, [], sw.body));
 
     if (s.group === "shaping") return [...out, ...this.shapingBody(t, s, show, agent)];
 
@@ -1333,7 +1339,7 @@ export default class Specs extends View {
           this.guarded((cx) => this.specPress({ act: "hand-checked", arg: { n: c.n } }, s, cx)),
           { tip: c.hand.length === 1 ? "Records that you checked it by hand" : `Records that you checked all ${c.hand.length} by hand` }))
         .child(this.button(t, `specs-hand-no-${key}-${c.n}`, "It doesn't",
-          this.guarded((cx) => this.specPress({ act: "hand-differs", arg: { n: c.n, text: c.text } }, s, cx)),
+          this.guarded((cx) => this.specPress({ act: "hand-differs", arg: { n: c.n, text: c.text, card: c.card, cardStatus: c.cardStatus, backTo: c.cardBackTo, inSlice: !c.warn } }, s, cx)),
           { tip: `Turns criterion ${c.n} to Differs with your sentence` })));
     this.trailOpen ??= new Set();
     const trailOf = (sc) => {
