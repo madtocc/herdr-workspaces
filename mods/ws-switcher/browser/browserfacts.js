@@ -380,10 +380,15 @@ export function mapStrings(value, fn) {
 // back; when that broke the syntax, each string by itself. undefined stays undefined.
 export function redactValue(value, redactText) {
   if (value === undefined) return undefined;
-  const json = JSON.stringify(value);
-  if (json === undefined) return value;
+  // Each string by itself first (a value the page already shows JSON-escaped would be escaped
+  // twice in the serialized whole, where no form matches it), then the whole.
+  const before = JSON.stringify(value);
+  if (before === undefined) return value;
+  const mapped = mapStrings(value, redactText);
+  const json = JSON.stringify(mapped);
   const red = redactText(json);
-  if (red === json) return value;
+  if (red === json) return json === before ? value : mapped;
+  value = mapped;
   try {
     const back = JSON.parse(red);
     // A form that matched across the JSON's own quotes can leave it readable but shaped anew.
@@ -459,6 +464,13 @@ export function linkGoes({ url, host, hosts = [host], resourceType, frameId, mai
 // sent as its value whole (so its redaction finds it); else only its names that won. null when
 // there's nothing to send.
 export function requestCookie(jar, links, given) {
+  return requestCookieParts(jar, links, given).line;
+}
+
+// The same, and which of the links really put a cookie in the header (their names): only those
+// are a use of their secret. { line, used }.
+export function requestCookieParts(jar, links, given) {
+  const used = [];
   const text = given === undefined || given === null ? "" : String(given).trim();
   const givenNames = new Set(cookiePairs(text).map((p) => p.name));
   const jarList = (Array.isArray(jar) ? jar : []).filter((c) => c && c.name && !givenNames.has(c.name));
@@ -470,11 +482,12 @@ export function requestCookie(jar, links, given) {
     const pairs = cookiePairs(l.value);
     const keep = pairs.filter((p) => !givenNames.has(p.name) && !jarNames.has(p.name) && !later.has(p.name));
     if (!keep.length) return;
+    if (!used.includes(l.name)) used.push(l.name);
     if (keep.length === pairs.length) out.push(String(l.value).trim().replace(/;\s*$/, ""));
     else for (const p of keep) out.push(`${p.name}=${p.value}`);
   });
   if (text) out.push(text);
-  return out.length ? out.join("; ") : null;
+  return { line: out.length ? out.join("; ") : null, used };
 }
 
 // Whether a cookie's domain (".acme.test", "admin.acme.test") is sent to host.
@@ -552,6 +565,8 @@ export function cookiesForUrl(jar, url, nowSec = Date.now() / 1000) {
   return (Array.isArray(jar) ? jar : [])
     .filter((c) => {
       if (!c || !c.name) return false;
+      // Learnt from a Set-Cookie and not yet in a whole read: only to the host that set it.
+      if (c.pending && c.pending !== host) return false;
       const d = String(c.domain || "").toLowerCase();
       const domainOk = d.startsWith(".") ? host === d.slice(1) || host.endsWith(d) : host === d;
       if (!domainOk || !pathOk(c.path)) return false;
@@ -574,7 +589,8 @@ export function applySetCookie(jar, header, url, nowSec = Date.now() / 1000) {
     const [first, ...attrs] = line.split(";");
     const eq = first.indexOf("=");
     if (eq <= 0) continue;
-    const c = { name: first.slice(0, eq).trim(), value: first.slice(eq + 1).trim(), domain: host, path: null, expires: -1, secure: false, httpOnly: false, session: true };
+    // pending: the host that set it; it goes only there until a whole read of the jar confirms it.
+    const c = { name: first.slice(0, eq).trim(), value: first.slice(eq + 1).trim(), domain: host, path: null, expires: -1, secure: false, httpOnly: false, session: true, pending: host };
     if (!c.name) continue;
     let gone = false;
     for (const a of attrs) {
@@ -583,7 +599,8 @@ export function applySetCookie(jar, header, url, nowSec = Date.now() / 1000) {
       const v = i < 0 ? "" : a.slice(i + 1).trim();
       if (k === "domain" && v) {
         const d = v.toLowerCase().replace(/^\./, "");
-        if (host !== d && !host.endsWith("." + d)) { gone = null; break; }
+        // Another domain, a bare name (no dot: a top-level domain), or any Domain from an address of numbers: not taken.
+        if ((host !== d && !host.endsWith("." + d)) || !d.includes(".") || (/^[\d.]+$|:/.test(host) && d !== host)) { gone = null; break; }
         c.domain = "." + d;
       } else if (k === "path" && v.startsWith("/")) c.path = v;
       else if (k === "secure") c.secure = true;
@@ -601,6 +618,9 @@ export function applySetCookie(jar, header, url, nowSec = Date.now() / 1000) {
       }
     }
     if (gone === null) continue;
+    // The prefixes' rules: __Host- has no Domain, a / path and Secure; __Secure- has Secure.
+    if (c.name.startsWith("__Host-") && (c.domain !== host || !c.secure)) continue;
+    if (c.name.startsWith("__Secure-") && !c.secure) continue;
     if (!c.path) {
       const p = u.pathname || "/";
       c.path = p.lastIndexOf("/") > 0 ? p.slice(0, p.lastIndexOf("/")) : "/";
@@ -609,6 +629,11 @@ export function applySetCookie(jar, header, url, nowSec = Date.now() / 1000) {
     if (!gone) out.push(c);
   }
   return out;
+}
+
+// What a Set-Cookie sets ([{ name, value, domain }]): the cookies applySetCookie would add.
+export function setCookieValues(header, url, nowSec = Date.now() / 1000) {
+  return applySetCookie([], header, url, nowSec);
 }
 
 // A response's Set-Cookie from CDP's headers object (any case), or null.
@@ -645,3 +670,32 @@ export function forceGone(before, after) {
   const keys = new Set((after || []).map((x) => `${x.name}|${x.host}`));
   return (before || []).filter((x) => !keys.has(`${x.name}|${x.host}`));
 }
+
+// ---- fix round 2 ----
+
+// The secrets in force that came in between two lists: new by secret and host, or with another
+// value (a secret replaced in Secrets counts as one that came in, so its names leave the jar).
+export function forceCame(before, after) {
+  const was = new Map((before || []).map((x) => [`${x.name}|${x.host}`, x.value]));
+  return (after || []).filter((x) => !was.has(`${x.name}|${x.host}`) || was.get(`${x.name}|${x.host}`) !== x.value);
+}
+
+// Lightpanda cuts a long logged value itself and adds this mark: a secret lying across the cut
+// is no longer whole, so the n characters before each mark are blanked ("…") before redacting.
+export const ENGINE_CUT = "...[truncated]";
+export function blankBeforeCuts(line, n) {
+  const s = String(line ?? "");
+  if (!(n > 0) || !s.includes(ENGINE_CUT)) return s;
+  let out = "";
+  let from = 0;
+  for (let i = s.indexOf(ENGINE_CUT); i >= 0; i = s.indexOf(ENGINE_CUT, i + ENGINE_CUT.length)) {
+    const start = Math.max(from, i - n);
+    out += s.slice(from, start) + "…" + ENGINE_CUT;
+    from = i + ENGINE_CUT.length;
+  }
+  return out + s.slice(from);
+}
+
+// A log line with one level of \" and \\ escaping taken off (Lightpanda's logfmt escapes what the
+// page said, which may itself be JSON-escaped).
+export const unescapeOnce = (line) => String(line ?? "").replace(/\\(["\\])/g, "$1");

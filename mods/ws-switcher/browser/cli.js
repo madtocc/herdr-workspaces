@@ -236,8 +236,9 @@ function guard(m, o, { closing = false } = {}) {
     return;
   }
   if (!m.workspace || m.profile === "ephemeral") return;
+  // One test for both guards: from another workspace's folder, or from none.
   const me = caller({ workspace: o.workspace });
-  if (me.ws && me.ws !== m.workspace) throw fail("refused", `session ${m.id} keeps workspace ${m.workspace}'s profile and you're in ${me.ws}: pass --workspace ${m.workspace} to use it, or -s another name`);
+  if (me.ws !== m.workspace) throw fail("refused", `session ${m.id} keeps workspace ${m.workspace}'s profile and you're ${me.ws ? `in ${me.ws}` : "outside every workspace"}: pass --workspace ${m.workspace} to use it, or -s another name`);
 }
 
 async function existing(o) {
@@ -771,6 +772,8 @@ async function main(argv) {
           await refuseInUse(me.ws, name);
           const file = profileFile(me.ws, name);
           const lock = lockFileFor(file);
+          // A workspace with no profile yet has no browser folder either.
+          ensureDir(path.dirname(file));
           const holder = takeLock(lock, `profile-${sub}`);
           if (holder) throw fail("refused", `session ${holder} is using profile ${name}: close it first (herdr-ws-browser close ${holder})`);
           try {

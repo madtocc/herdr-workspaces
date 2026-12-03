@@ -12,9 +12,11 @@ import net from "node:net";
 import { CdpClient } from "./cdp.js";
 import { getEngine } from "./engine.js";
 import { ensureDir, sessionsDir, sessionFile, socketPath, writeJson, readJson, removeQuiet, ownerAlive } from "./base.js";
-import { BrowserError, fail, sanitizeMeta, safeUrl, cookiesToRestore, cookieLine, parseKey, cut, secretRedactions, redactValue, headersGo, requestCookie, profileLinks, linkHost, linkGoes, cookiePairs, domainMatches, cookieSecret, linkProblemLine, linkLine, COOKIE_PART_MIN, cookiesForUrl, applySetCookie, setCookieOf, markedSecret, splitCookieTemplate, forceGone } from "./browserfacts.js";
-import { checkSecrets, secretValues, headerSecretNames, checkLink, resolveLink, allowedFor, noteFilled } from "./secrets.js";
-import { fillPlaceholders, findPlaceholders, redact } from "../vaultfacts.js";
+import { BrowserError, fail, sanitizeMeta, safeUrl, cookiesToRestore, cookieLine, parseKey, cut, secretRedactions, redactValue, headersGo, requestCookie, profileLinks, linkHost, linkGoes, cookiePairs, domainMatches, cookieSecret, linkProblemLine, linkLine, COOKIE_PART_MIN, cookiesForUrl, applySetCookie, setCookieOf, markedSecret, splitCookieTemplate, forceGone, forceCame, requestCookieParts, setCookieValues, blankBeforeCuts, unescapeOnce } from "./browserfacts.js";
+import { checkSecrets, secretValues, headerSecretNames, checkLink, resolveLink, allowedFor } from "./secrets.js";
+import { fillPlaceholders, findPlaceholders, redact, secretForms } from "../vaultfacts.js";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { snapshotExpression, actExpression, textExpression, waitExpression, formatSnapshot, actProblem, clipNodes, clipAct } from "./snapshot.js";
 
 const cfg = JSON.parse(Buffer.from(process.argv[process.argv.length - 1] || "", "base64").toString("utf8") || "{}");
@@ -44,7 +46,9 @@ function knowSecret(name, value, { whole = false } = {}) {
   known.set(value, whole);
   secrets.set(name, known);
   redactList = [...secrets].flatMap(([n, vals]) => [...vals].flatMap(([v, w]) => (w ? [{ name: n, value: v }] : secretRedactions(n, v))));
+  longestForm = Math.max(0, ...redactList.flatMap((x) => secretForms(x.value).map((f) => f.length)));
 }
+let longestForm = 0;
 
 // Text with every form of every secret this session holds as [secret:NAME].
 const redactText = (text) => (redactList.length ? redact(text, redactList).text : String(text ?? ""));
@@ -58,24 +62,39 @@ let logFd = null;
 function writeLog(who, msg) {
   try {
     if (logFd === null) logFd = fs.openSync(sessionFile(ID, "log"), "a", 0o600);
-    fs.writeSync(logFd, `${new Date().toISOString()} ${who} ${redactText(msg)}\n`);
+    fs.writeSync(logFd, `${new Date().toISOString()} ${who} ${logText(msg)}\n`);
   } catch { /* nowhere to say it */ }
+}
+
+// A log line redacted: Lightpanda's own cut of a long value ("...[truncated]") has the characters
+// before it blanked first (a secret across the cut isn't whole), and a line that holds a secret only
+// once one level of \" and \\ escaping is taken off (logfmt around what the page said, JSON-escaped)
+// is written that way.
+function logText(msg) {
+  if (!redactList.length) return String(msg ?? "");
+  const r1 = redact(blankBeforeCuts(String(msg ?? ""), longestForm), redactList).text;
+  const r2 = redact(unescapeOnce(r1), redactList);
+  return r2.count ? r2.text : r1;
 }
 const log = (msg) => writeLog("daemon", msg);
 
 // Lightpanda's output, a line at a time. A line over 1 MB is left out whole (cutting it could cut
 // a secret in two), with a line saying so.
 const ENGINE_LINE_MAX = 1024 * 1024;
+const ENGINE_LINE_DELAY = 150;
 function engineLines(stream) {
   if (!stream) return;
   let buf = "";
   let skipping = false;
   stream.setEncoding("utf8");
+  // Each line written a moment later, so what the browser's connection said meanwhile (a response's
+  // Set-Cookie under a secret's name) is learnt before the line the same load made is redacted.
+  const later = (line) => setTimeout(() => writeLog("lightpanda", line), ENGINE_LINE_DELAY);
   stream.on("data", (d) => {
     buf += d;
     for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
       if (skipping) skipping = false;
-      else writeLog("lightpanda", buf.slice(0, i));
+      else later(buf.slice(0, i));
       buf = buf.slice(i + 1);
     }
     if (buf.length > ENGINE_LINE_MAX) {
@@ -85,7 +104,7 @@ function engineLines(stream) {
     }
   });
   stream.on("end", () => {
-    if (buf && !skipping) writeLog("lightpanda", buf);
+    if (buf && !skipping) later(buf);
     buf = "";
   });
   stream.on("error", () => {});
@@ -139,9 +158,11 @@ let idleTimer = null;
 let ownerTimer = null;
 const loadWaiters = new Set();
 
-// A console event kept (redacted before it's cut, so no part of a value is left at the cut).
+// A console event kept whole (up to 256 KB; 200 are kept) and cut to 2,000 when it's answered,
+// after redacting with what's known then (a value learnt after the line came is still caught whole).
+const EVENT_KEEP = 256 * 1024;
 function remember(e) {
-  if (typeof e.text === "string") e = { ...e, text: redactText(e.text).slice(0, 2000) };
+  if (typeof e.text === "string") e = { ...e, text: redactText(e.text).slice(0, EVENT_KEEP) };
   state.events.push({ at: Date.now(), ...e });
   if (state.events.length > RING) {
     state.events.shift();
@@ -230,6 +251,21 @@ async function refreshPage() {
   } catch { /* between pages */ }
 }
 
+// A response's Set-Cookie: into the copy of the jar (for the host that set it, until a whole read),
+// and a cookie under a name a secret in force carries is learnt for redaction here, where the
+// daemon first sees it, before the page can say it into the log or the console.
+function takeSetCookie(headers, url) {
+  const sc = setCookieOf(headers);
+  if (!sc || !url) return;
+  state.jar = applySetCookie(state.jar, sc, url);
+  const force = inForce();
+  if (!force.length) return;
+  for (const c of setCookieValues(sc, url)) {
+    const name = cookieSecret(c, force);
+    if (name && String(c.value || "").length >= COOKIE_PART_MIN) knowSecret(name, c.value, { whole: true });
+  }
+}
+
 // The jar read whole, when nothing waits on a paused request; a cookie the site set under a linked
 // secret's names is learnt for redaction on the way (learnSiteValues).
 async function readJar() {
@@ -264,6 +300,8 @@ function wire() {
     remember({ type: "exception", text: String(text), url: d.url || undefined });
   });
   cdp.on("Network.requestWillBeSent", (p) => {
+    // A redirect's own answer (its Set-Cookie) comes with the request it leads to.
+    if (p.redirectResponse) takeSetCookie(p.redirectResponse.headers, p.redirectResponse.url);
     state.requests.set(p.requestId, { method: (p.request && p.request.method) || "GET", url: p.request && p.request.url });
     if (state.requests.size > 500) state.requests.delete(state.requests.keys().next().value);
     state.inflight.add(p.requestId);
@@ -276,8 +314,7 @@ function wire() {
   cdp.on("Network.responseReceived", (p) => {
     const r = p.response || {};
     // The copy of the jar follows what the site sets, between whole reads.
-    const sc = setCookieOf(r.headers);
-    if (sc && r.url) state.jar = applySetCookie(state.jar, sc, r.url);
+    takeSetCookie(r.headers, r.url);
     if (p.type === "Document" && p.loaderId) {
       state.docs.set(p.loaderId, r.status);
       if (state.docs.size > 50) state.docs.delete(state.docs.keys().next().value);
@@ -344,14 +381,14 @@ function wire() {
 //
 // While the page's parser waits for a paused request (a script or stylesheet tag), Lightpanda
 // answers nothing else, so nothing here waits on it for those: their cookies come from the
-// daemon's copy of the jar. Other requests ask for their cookies with a short wait and fall back
-// to the copy. Whatever the jar does, a request the rules give the headers to gets them.
+// daemon's copy of the jar. Other requests ask for their cookies with a short wait (200 ms: a
+// blocking XHR waits like a tag, and an answer comes at once otherwise) and fall back to the copy. Whatever the jar does, a request the rules give the headers to gets them.
 const PARSER_WAITS = /^(Script|Stylesheet)$/;
 
 async function jarFor(url, resourceType, sessionId) {
   if (!PARSER_WAITS.test(String(resourceType || ""))) {
     try {
-      return (await cdp.send("Network.getCookies", { urls: [url] }, { sessionId, timeoutMs: 1000 })).cookies || [];
+      return (await cdp.send("Network.getCookies", { urls: [url] }, { sessionId, timeoutMs: 200 })).cookies || [];
     } catch { /* the copy */ }
   }
   return cookiesForUrl(state.jar, url);
@@ -393,10 +430,11 @@ async function onPaused(p, sessionId) {
     const jar = await jarFor(url, p.resourceType, sessionId);
     // Who wins a cookie name: -H's plain parts, then the jar (the site's newer one), then -H's
     // secrets, then the link made last.
-    const line = requestCookie(jar, [...linked, ...hParts].map((l) => ({ name: l.name, value: l.value })), cookie);
+    const { line, used } = requestCookieParts(jar, [...linked, ...hParts].map((l) => ({ name: l.name, value: l.value })), cookie);
     if (line) headers.push({ name: "Cookie", value: line });
     await send("Fetch.continueRequest", { requestId, headers });
-    for (const l of linked) noteLinkUse(l);
+    // Only the links that put a cookie in this header were used.
+    noteLinkUses(linked.filter((l) => used.includes(l.name)));
   } catch (err) {
     // Never leave a request hanging; without the headers rather than to the wrong place.
     log(`a paused request: ${err.message}`);
@@ -498,22 +536,65 @@ const inForce = () => [...state.links.filter((l) => l.value).map((l) => ({ name:
 // out, unless another secret still in force for that host carries the name.
 async function settleForce(before) {
   const after = inForce();
-  for (const x of forceGone(after, before)) await dropJarNames(x);
+  for (const x of forceCame(before, after)) await dropJarNames(x);
   for (const x of forceGone(before, after)) {
     const kept = new Set(after.filter((a) => a.host === x.host).flatMap((a) => cookiePairs(a.value).map((c) => c.name)));
     await dropJarNames(x, kept);
   }
 }
 
-// A link's use, noted in Secrets from here (a click, a redirect or a page's script uses it as an
-// open does), in the link's own workspace, once per host every 5 minutes.
-function noteLinkUse(l) {
-  const key = `${l.name}|${l.host}`;
-  const last = state.noted.get(key) || 0;
-  if (Date.now() - last < 5 * 60 * 1000 || !l.entry) return;
-  state.noted.set(key, Date.now());
-  const who = { ws: l.ws || null, agent: (state.owner && state.owner.name) || cfg.agent || null, terminal: cfg.terminal || null };
-  noteFilled(l.name, l.entry, l.host, who).catch(() => {});
+// Links' uses, noted in Secrets from here (a click, a redirect or a page's script uses them as an
+// open does), in each link's own workspace, once per secret and host every 5 minutes. One note per
+// request (per workspace), by a short-lived child (note.js) run one at a time: the daemon never
+// waits on Secrets' lock itself. The 5-minute mark is set once the note was written.
+const NOTE_JS = fileURLToPath(new URL("./note.js", import.meta.url));
+let noteQueue = Promise.resolve();
+const noting = new Set();
+function noteLinkUses(links) {
+  const now = Date.now();
+  const due = links.filter((l) => l.entry && !noting.has(`${l.name}|${l.host}`) && now - (state.noted.get(`${l.name}|${l.host}`) || 0) >= 5 * 60 * 1000);
+  if (!due.length) return;
+  const byWs = new Map();
+  for (const l of due) {
+    noting.add(`${l.name}|${l.host}`);
+    const k = l.ws || "";
+    if (!byWs.has(k)) byWs.set(k, []);
+    byWs.get(k).push(l);
+  }
+  const agent = (state.owner && state.owner.name) || cfg.agent || null;
+  for (const [ws, group] of byWs) {
+    const job = {
+      found: group.map((l) => ({ name: l.name, entry: { name: l.entry.name, scope: l.entry.scope, tier: l.entry.tier } })),
+      target: group[0].host, who: { ws: ws || null, agent, terminal: cfg.terminal || null },
+    };
+    noteQueue = noteQueue.then(() => runNote(job)).then((ok) => {
+      for (const l of group) {
+        noting.delete(`${l.name}|${l.host}`);
+        if (ok) state.noted.set(`${l.name}|${l.host}`, Date.now());
+      }
+    });
+  }
+}
+
+function runNote(job) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(process.execPath, [NOTE_JS], { stdio: ["pipe", "ignore", "ignore"], env: process.env });
+    } catch (err) {
+      log(`a use couldn't be noted: ${err.message}`);
+      return resolve(false);
+    }
+    const t = setTimeout(() => { try { child.kill("SIGTERM"); } catch { /* gone */ } }, 30000);
+    child.once("error", () => { clearTimeout(t); resolve(false); });
+    child.once("exit", (code) => {
+      clearTimeout(t);
+      if (code !== 0) log(`a use couldn't be noted (exit ${code}): it's tried again at the next request`);
+      resolve(code === 0);
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify(job));
+  });
 }
 
 // The cookies a secret carries that the jar holds for its host go (keep: names to leave).
@@ -846,7 +927,7 @@ const COMMANDS = {
   },
 
   async console(args) {
-    const events = state.events.slice();
+    const events = state.events.map((e) => (typeof e.text === "string" ? { ...e, text: redactText(e.text).slice(0, 2000) } : e));
     const dropped = state.dropped;
     if (args.clear) {
       state.events = [];
