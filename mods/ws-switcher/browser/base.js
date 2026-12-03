@@ -184,7 +184,9 @@ export function ownerAlive(owner) {
   if (!pidAlive(owner.pid)) return false;
   if (!owner.started) return true;
   const info = processInfo(owner.pid);
-  return !info || !!info.unknown || info.started === owner.started;
+  // ps pads a day under 10 with a second space ("Dec  3"): compare with single spaces, as
+  // processInfo gives it, or every owner looks gone on the 1st to the 9th of a month.
+  return !info || !!info.unknown || info.started === String(owner.started).replace(/\s+/g, " ");
 }
 
 let cached = null;
