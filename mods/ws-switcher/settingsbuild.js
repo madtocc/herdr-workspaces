@@ -45,6 +45,13 @@ function patch(source) {
   const taken = OURS.find((n) => new RegExp(`\\b${n}\\b`).test(s));
   if (taken) return fail(`it already uses the name ${taken}`);
 
+  // 0. Names Herdr's "herdr" module gives only to its own Settings (frame-settings), never to a mod
+  // like ours, which then doesn't load at all ("Could not find export …"): dropped from the import,
+  // with a stand-in (frameOnly).
+  const frame = frameOnly(s);
+  if (!frame.ok) return frame;
+  s = frame.text;
+
   // 1. Icons: Herdr's stay frame/settings/<name>.svg; a full path (ours) is used as it is.
   const icon = "const I = (name) => `frame/settings/${name}.svg`;";
   if (count(s, icon) !== 1) return fail("its icon helper I() isn't the one this copy knows");
@@ -95,6 +102,32 @@ function patch(source) {
 `;
   s = scrollNav(s);
   return { ok: true, text: `import { packagePage, packageInit, askedSection, PACKAGE_SECTIONS } from "${EXTRAS}";\n${s}` };
+}
+
+// 0. What Herdr's "herdr" module gives only to frame-settings, with what the copy uses instead.
+// unavailableLayoutOptions (Herdr 0.1.19): the shown layout's options that need a mod which isn't
+// there, by option ({ key: { blocked: { value: [mod, …] } } }); Settings adds "Requires mod: …" to
+// such an option's row. Empty here: every option shows as Herdr shows it with all its mods in place.
+export const FRAME_ONLY = {
+  unavailableLayoutOptions: "() => ({})",
+};
+
+// The import from "herdr" without the frame-only names, and a stand-in for each one it had. Not
+// imported (0.1.18): the text as it is. Imported, but not in the one `import { … } from "herdr";`
+// this knows: the build stops (the fallback), because the copy wouldn't load.
+export function frameOnly(s) {
+  const used = Object.keys(FRAME_ONLY).filter((n) => new RegExp(`\\b${n}\\b`).test(s));
+  if (!used.length) return { ok: true, text: s };
+  const imports = [...s.matchAll(/^import\s*\{([^}]*)\}\s*from\s*"herdr";?[ \t]*$/gm)];
+  if (imports.length !== 1) return { ok: false, why: `its import from "herdr" (with ${used[0]}) isn't one this copy knows` };
+  const [line, names] = imports[0];
+  const list = names.split(",").map((n) => n.trim()).filter(Boolean);
+  const dropped = list.filter((n) => Object.hasOwn(FRAME_ONLY, n));
+  const missed = used.find((n) => !dropped.includes(n));
+  if (missed) return { ok: false, why: `it uses ${missed}, which only Herdr's own Settings can import, in a way this copy doesn't know` };
+  const kept = list.filter((n) => !dropped.includes(n));
+  const stand = dropped.map((n) => `const ${n} = ${FRAME_ONLY[n]}; // ws-settings: only Herdr's own Settings gets ${n}`).join("\n");
+  return { ok: true, text: s.replace(line, `import { ${kept.join(", ")} } from "herdr";\n${stand}`) };
 }
 
 // 6. The list of sections scrolls when it's taller than the window: with ours added it no longer
@@ -171,6 +204,6 @@ export function buildSettings(source, meta = {}) {
   }
   const from = `source ${hash(source)}`;
   const r = patch(source);
-  if (r.ok) return { ok: true, why: null, text: header(meta, from, "Patches: icons by full path, Features, Agents and Experimental after Herdr's sections with a line between, a section asked through shared state, their pages, their init, a list of sections that scrolls.") + r.text };
+  if (r.ok) return { ok: true, why: null, text: header(meta, from, "Patches: stand-ins for what only Herdr's own Settings can import, icons by full path, Features, Agents and Experimental after Herdr's sections with a line between, a section asked through shared state, their pages, their init, a list of sections that scrolls.") + r.text };
   return { ok: false, why: r.why, text: header(meta, from, `Fallback: ${r.why}.`) + fallback() };
 }
