@@ -270,8 +270,9 @@ export function problemView(list, p, home) {
     sub = "";
     button = "Open in Files";
   }
-  // The CLI decides what a press can do: null opens it in Files, "keep" asks which copy first.
-  if (act === "open") button = "Open in Files";
+  // The CLI decides what a press can do: null opens it ("Open": a Markdown file, in the editor stacked
+  // over Settings; "Open in Files": a folder or anything else), "keep" asks which copy first.
+  if (act === "open") button = /\.md$/i.test(String(p?.paths?.[0] ?? "")) ? "Open" : "Open in Files";
   else if (act === "keep") button = "Keep one…";
   return { title, sub, button, act };
 }

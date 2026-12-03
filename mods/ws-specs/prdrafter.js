@@ -427,9 +427,9 @@ They add to your global ~/.herdr/PR.md and win where the two disagree. A repo's
 
 `;
 
-// The PR rules editor (prrulesdialog.js), opened over the Open a pull request dialog: which file, its
-// header's words and the starter a new one gets. which: "ws" (needs a plain workspace id) or "global".
-// Null when there's no such file to edit.
+// The PR rules file Edit (or Create) PR rules opens in Files' one-file editor over the Open a pull request
+// dialog (prdialog.js editRules): which file, its words and the starter a new one gets. which: "ws" (needs a
+// plain workspace id) or "global". Null when there's no such file to edit.
 const PLAIN_WS = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export function prRulesSpec(which, { home = "", workspace = null, name = "" } = {}) {
   if (!home) return null;
@@ -439,39 +439,23 @@ export function prRulesSpec(which, { home = "", workspace = null, name = "" } = 
   return { which, path: `${home}/.herdr/workspaces/${workspace}/PR.md`, title: `${shown} PR rules`, subtitle: `~/.herdr/workspaces/${workspace}/PR.md`, starter: PR_STARTER_WS };
 }
 
-// What the editor starts with: the file as read, or the starter when there's none (disk null), with
-// the cursor at the end (under the starter's comment, ready to type).
-export function prRulesStart(disk, starter) {
-  const value = disk == null ? String(starter ?? "") : String(disk);
-  return { value, cursor: value.length };
+// The PR rules editor over the Open a pull request dialog closed by sending the file on to Files (its
+// Open in Files: floatfacts stamp to "files"). Files opens beside the terminal, under this modal dialog:
+// "close" when closing it loses nothing (nothing typed or picked that Create PR hasn't used, nothing
+// pushing, creating or generating), so Files is seen; else "stay", keeping everything as it was.
+export function rulesToFiles({ changed = false, busy = false, generating = false } = {}) {
+  return changed || busy || generating ? "stay" : "close";
 }
 
-// Something typed that Save hasn't written: the box differs from what it started with.
-export function prRulesDirty(value, disk, starter) {
-  return String(value ?? "") !== prRulesStart(disk, starter).value;
-}
-
-// Save: once read (and read fine: a file that exists but can't be read is never written over), not
-// while it saves, and only when it would write something: a new file (even the starter alone, as
-// Create did before) or an edit of one that's there.
-export function prRulesCanSave({ loading = false, saving = false, readError = null, value = "", disk = null } = {}) {
-  return !loading && !saving && !readError && (disk == null || String(value) !== String(disk));
-}
-
-// Shared "workspaces.pr.rules" ({ path, saved, owner, at }): the editor closed (saved or not) and the
-// Open a pull request dialog under it hasn't seen it yet.
-export function prRulesChanged(stamp, seen) {
-  const at = Number(stamp?.at);
-  return Number.isFinite(at) && at !== seen;
-}
-
-// What the Open a pull request dialog does with a new stamp: null when it isn't new; else take the
-// keyboard back (its own editor just closed: rulesOpen, and the stamp is that editor's, or names
-// none) and read the rules again (unless it says it wasn't saved).
-export function prRulesSeen(stamp, seen, { rulesOpen = false, owner = null } = {}) {
-  if (!prRulesChanged(stamp, seen)) return null;
-  const mine = stamp.owner == null || stamp.owner === owner;
-  return { at: Number(stamp.at), refocus: Boolean(rulesOpen) && mine, reread: stamp.saved !== false };
+// Whether a press on Edit (or Create) PR rules opens the editor: not while pushing or creating, not while
+// one is on its way (opening), and not while its editor is open (open: until its close stamp comes) unless
+// that was `keep` ms ago or more. The belt: a close stamp that never came would otherwise leave Edit dead
+// until the dialog is opened again; and a press can only reach this dialog when no modal editor covers it.
+export function rulesPressOk({ busy = false, opening = false, open = false, openAt = 0, now = 0, keep = 30000 } = {}) {
+  if (busy || opening) return false;
+  if (!open) return true;
+  const d = now - (Number(openAt) || 0);
+  return !(d >= 0 && d < keep);
 }
 
 // What the CLI is told: the branch, the base, Conventional Commits (with the repo's own types), the
@@ -661,14 +645,5 @@ export function previewLink(url) {
   return { blocked: m ? `${m[1].slice(0, 24).toLowerCase()}:` : s.startsWith("#") ? "#" : "other" };
 }
 
-// What a Markdown preview shows (mdpreview.js): "empty" for blank text, "comments" when commentNote
-// is asked and nothing is left once the comments are out (a fresh PR.md starter), else "markdown".
-// note: the words drawn in place of the Markdown.
+// What a Markdown preview shows for blank text (mdpreview.js).
 export const PREVIEW_EMPTY = "Nothing to preview yet.";
-export const PREVIEW_COMMENTS = "Only comments so far — switch to Write to add rules below the comment.";
-export function previewState(text, { commentNote = false } = {}) {
-  const s = String(text ?? "");
-  if (!s.trim()) return { show: "empty", note: PREVIEW_EMPTY };
-  if (commentNote && !hasRuleText(s)) return { show: "comments", note: PREVIEW_COMMENTS };
-  return { show: "markdown", note: null };
-}

@@ -7,7 +7,7 @@
 //   7px corners, the lit one on `selected` and medium weight.
 // - markdownPreview(): the text as Markdown (gpui-base's TextView, as Files draws it) in a scrolling
 //   box; only https links open, anything else is refused with its scheme (prdrafter.js previewLink).
-//   A caller's own empty state goes in `note` (prdrafter.js previewState words it).
+//   A caller's own empty state goes in `note`.
 //
 // A copy in another mod brings previewLink and PREVIEW_EMPTY with it (both pure), or passes its own
 // onLink and emptyText.

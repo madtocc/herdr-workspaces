@@ -27,7 +27,7 @@ bar's bell (below), not on the switcher.
 - **Instructions**: a workspace's `AGENTS.md` goes to the agents you start
   there (Claude Code, Codex, Antigravity and Pi). A `BRIEF.md` beside it, where the work stands today, goes with it, and
   `~/.herdr/AGENTS.md` is a guide for the agents of every workspace. The switcher
-  menu opens a workspace's `AGENTS.md` and `BRIEF.md` in Files, and its Add rule…
+  menu opens a workspace's `AGENTS.md` and `BRIEF.md` in a window floating over your tabs, and its Add rule…
   writes one rule into either `AGENTS.md` without opening anything.
 - **Agent numbers**: a Claude Code, Pi or Antigravity agent's row in the Agents
   list also shows its model, how full its context is and how many times it was
@@ -80,6 +80,23 @@ a row for each: it keeps shells, servers and agents that haven't reported a stat
 yet, and while an agent's tab is shown its row is lit instead of a tab. With the
 sidebar hidden every tab comes back. Settings > Agents > Tab bar turns it off
 (Every tab).
+
+### A file floating over what you're doing
+
+![A workspace's AGENTS.md floating over a terminal tab](previews/floating.png)
+
+A workspace's instructions and brief, the Herdr guide, a decision or spec from
+Specs, Settings' files and your PR rules open in Files' own editor showing just
+that file, on top of what you're doing: from a menu or a screen as a window over
+the tabs (drag it by its title bar; click a terminal and type there while it stays
+put), from a dialog as a dialog stacked on it, which stays as you left it.
+
+- It edits as Files does: Source | Preview | Split, Save (⌘S), Discard, find, and
+  Keep mine / Take theirs when the file changed on disk.
+- One window per file: asking for it again brings it forward with what you typed.
+- × and Esc ask before dropping unsaved edits, and edits a closing layout took
+  away are offered back the next time. **Open in Files** puts the file in Files
+  beside the terminal, at the cursor's line.
 
 ### Notifications
 
@@ -823,6 +840,10 @@ image's size), links images it previews under `~/.config/herdr-app/data/ws-files
 `xdg-mime` and the `.desktop` files), looks for known editors with `command -v`,
 starts the app you pick (`open`; on Linux the editor's command, `gio launch` or
 `xdg-open`), or reveals it (`open -R`, `xdg-open` on its folder), and remembers the pick in `~/.herdr/files-prefs.json`.
+The same editor floats in a window for the switcher's Instructions, Brief and Herdr guide, and as a dialog over
+Settings for the guide, a broken `settings.jsonc` and a skill's `SKILL.md`; each window notes which file it shows in
+Herdr's shared state (`workspaces.files.floating`, in `~/.config/herdr-app/shared.json`), so asking for that file
+again brings it forward, and each save and close in the editor is noted there too (`workspaces.files.stamps`), so the dialog that asked takes the keyboard back and Settings or Specs read the saved file again.
 While a file has unsaved edits, Files keeps a copy of that unsaved text, in plain text, in
 `~/.config/herdr-app/data/ws-files/drafts/` (one file per edited file), so closing the pane
 doesn't lose it. Only you can read the copies (the folder `chmod 700`, each copy `600`; on
@@ -860,7 +881,7 @@ and GitHub's other places) to the agent picked beside it, else Settings > Automa
 or pi, with its own login and the model and effort picked), writing codex's answer shape to a temp file it deletes
 after. A pick there is written as `"pr"` into `~/.herdr/settings.jsonc`; showing Codex, Pi or Antigravity there
 asks it for its models (`codex debug models`, `pi --list-models`, `agy models`, kept a day in `~/.herdr/cache/`);
-Save in its PR rules editor writes `PR.md` (a new one starts with a comment). History reads the
+Edit or Create PR rules opens `PR.md` in the floating editor over the dialog (a new one is made from a comment first). History reads the
 conversations your agents keep on this computer (`~/.claude/projects`, `~/.codex/state_*.sqlite`,
 `~/.pi/agent/sessions`, `~/.grok/sessions`, `~/.local/share/opencode/opencode.db`,
 `~/.gemini/antigravity-cli`): titles, the

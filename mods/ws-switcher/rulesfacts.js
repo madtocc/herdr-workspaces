@@ -145,31 +145,6 @@ export function briefStarter(name) {
 `;
 }
 
-// Where Files puts the cursor in a file that says nothing yet (only comments and blank lines, as a
-// starter does): its last line, below the comment, so it opens in Source ready to write (a line
-// sends Markdown to Source). A file with words of its own: null (Files opens it as it likes).
-export function editLine(text) {
-  const t = String(text ?? "").replace(/\r\n?/g, "\n");
-  if (t.replace(/<!--[\s\S]*?(?:-->|$)/g, "").trim()) return null;
-  return t.split("\n").length;
-}
-
-// The ask for Files (shared "workspaces.files.open"): the file beside the shown terminal, in its
-// workspace's folder (root), so the tree shows AGENTS.md, BRIEF.md and workspace.jsonc together.
-// A file outside that folder (an "instructions" path elsewhere) opens in its own folder. line: where
-// the cursor goes (editLine()), null for none.
-export function filesAsk(path, dir, now, id, line = null) {
-  const inside = typeof dir === "string" && dir && path.startsWith(`${dir.replace(/\/+$/, "")}/`);
-  return { id, path, isDir: false, line: Number.isInteger(line) && line > 0 ? line : null, col: null, on: null, placement: "beside", root: inside ? dir.replace(/\/+$/, "") : null, at: now };
-}
-
-// The ask list (shared "workspaces.files.open"): newest last, none older than 15 s, 64 at most,
-// as every other mod pushes to it.
-export function pushFilesAsk(queue, ask, now) {
-  const list = (Array.isArray(queue) ? queue : []).filter((a) => a && typeof a === "object" && now - (a.at ?? 0) < 15000);
-  return [...list, ask].slice(-64);
-}
-
 const baseName = (p) => String(p ?? "").replace(/\/+$/, "").split("/").pop() || String(p ?? "");
 
 // The menu's rows for a workspace's files: { label, hint, tip }. tilde: a path as ~/…. brief:
@@ -183,11 +158,11 @@ export function fileRows(def, brief, tilde) {
     instructions: {
       label: "Instructions",
       hint: baseName(instr),
-      tip: `${tilde(instr)}: what every agent started in ${def.name} is told. Opens in Files.`,
+      tip: `${tilde(instr)}: what every agent started in ${def.name} is told. Opens floating, over your tabs.`,
     },
     brief: brief === false
-      ? { label: "Brief", hint: "none yet", tip: `No brief yet: makes ${tilde(briefPath)} and opens it in Files. Where ${def.name}'s work stands right now; an agent started with no preset gets it whole.` }
-      : { label: "Brief", hint: "BRIEF.md", tip: `${tilde(briefPath)}: where ${def.name}'s work stands right now. Opens in Files.` },
+      ? { label: "Brief", hint: "none yet", tip: `No brief yet: makes ${tilde(briefPath)} and opens it floating. Where ${def.name}'s work stands right now; an agent started with no preset gets it whole.` }
+      : { label: "Brief", hint: "BRIEF.md", tip: `${tilde(briefPath)}: where ${def.name}'s work stands right now. Opens floating, over your tabs.` },
     rule: {
       label: "Add rule…",
       hint: "",
@@ -216,7 +191,7 @@ export function ruleWhere(target, def, home, tilde) {
 }
 
 // The toast once it's saved: which file, first (a toast shows two lines of its body). command: the
-// switcher command that opens the file in Files. away: the switcher's sidebar copy isn't running
+// switcher command that opens the file floating. away: the switcher's sidebar copy isn't running
 // (shared "workspaces.switcher.alive"), so Herdr would refuse that command: no click, and no words
 // promising one.
 export function ruleToast(target, def, path, tilde, away = false) {

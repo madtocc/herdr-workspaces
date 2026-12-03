@@ -126,6 +126,28 @@
 //    which Open file lists while its box is empty. A target may name a `root`: a file outside the folder
 //    Files follows then pins Files to that folder (Open file's: the repo it found the file in), with the
 //    tree open down to the file, instead of to the file's own folder.
+// 20. The one-file editor (props { file, line, single: "window" | "dialog", key }, opened by floatfile.js
+//    from the mod that asks, ADR "Files opened from outside Files float in Files' one-file editor"): the
+//    file alone, no tree or rail, under a 32px title bar (titleBar(): its icon, name, folder as ~/…, the
+//    path as a tooltip, Open in Files and ×) and the file bar as it is, minus its name, Reveal in tree and
+//    Open in ▾. As a window (kind "window", a key per file: floatfacts floatKey) a press anywhere but the
+//    title bar's empty part is stopped, so selecting text never drags it; Esc comes as a key there and
+//    takes dialogClose()'s order. Each window says which file it shows in shared "workspaces.files.floating"
+//    (renewed every 5 s), so an opener brings it forward instead of opening a second; Herdr does that by
+//    closing this copy and starting a new one in its place, which takes up what close() left in HANDOFF
+//    (the text, unsaved or not, the cursor, the mode) without the recovery strip. A close nobody chose (a
+//    layout switch, Herdr quitting) keeps the draft as Files does (14), offered with Restore next time.
+//    Open in Files asks Save or Discard first over unsaved edits, then asks for the file in Files at the
+//    cursor's line (shared "workspaces.files.open", placement "beside") and closes. A preview link to
+//    another file opens it in this editor (asking first). After a save, "Saved" shows where Unsaved was
+//    for a few seconds, in every placement. Opened with an owner (a dialog that asked, floatfile.js), every
+//    save and its close set an entry in shared "workspaces.files.stamps" (floatfacts withStamp: per owner
+//    and file, { owner, path, event, saved, to, at }; to: "files" after Open in Files), without an owner
+//    too, so a view showing the file reads again. A dialog's Esc and
+//    Cmd+W (Herdr's actions, no held flag) answer the close question only after a key was let go
+//    (closeAction(), floatfacts escFresh); a clean stacked editor that Esc closes goes on the key's
+//    release (or UP_CLOSE_WAIT after the last Esc when no key-up comes: finishClose(), upCloseDue), so a held
+//    key's repeats never reach the dialog under it.
 // mod.clone itself rewrote the icon paths from mods/files/ to mods/ws-files/.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popup, ScrollHandle, h_resizable, resizable_panel } from "gpui-base";
@@ -142,6 +164,7 @@ import {
   nativePath, treeStep, LIST_ALL_SH, LIST_CAP, parseListing, findNames, foundLine, draftKey, textHash, draftOffer, draftTitle, draftFits,
   formatCount, findInText, pickMatch, stepMatch, seedFindQuery, mdCut, rememberRecent,
 } from "./filesfacts.js";
+import { FLOATING, FLOAT_STAMPS, SAVED_MS, HANDOFF_MS, upCloseDue, upCloseStep, closeStep, closeAskWords, filesLine, escFresh, withStamp, withFloating, withoutFloating, renewDue, takeHandoff, titleParts, filesAsk, pushAsk, switcherAway } from "./floatfacts.js";
 import { SETTINGS_FILE, FILES_KEYS, FILES_DEFAULTS, parseSettings, fileSetting, LINUX_APPS_SH, parseLinuxApps, platformWords } from "./settingsfacts.js";
 // Windows' Open with list and launcher (see the file).
 const WINAPPS = () => `${appHome()}/mods/ws-files/winapps.ps1`;
@@ -158,6 +181,9 @@ const DRAFT_AFTER = 800; // ms after an unsaved edit before its copy is written
 // `at` on its 120ms timer: a copy that went without close() (a reload) lets go within HELD_FRESH.
 const HELD = globalThis[Symbol.for("workspaces.files.drafts.v1")] ??= new Map();
 const HELD_FRESH = 3000;
+// What a closing one-file window left for the copy Herdr starts in its place when it's opened again
+// with the same key (window key -> floatfacts takeHandoff's kept), shared by the copies (one VM).
+const HANDOFF = globalThis[Symbol.for("workspaces.files.handoff.v1")] ??= new Map();
 const HELD_LOOK = 300; // ms to tell a live holder (renews every 120ms) from a gone one
 const FOUND_MAX = 200;
 const MD_HL_MAX = 500; // matches painted in a Markdown preview (the lit one always)
@@ -167,6 +193,9 @@ const MD_HL_MAX = 500; // matches painted in a Markdown preview (the lit one alw
 const FIND_AROUND = 4; // lines kept in sight over and under a match in the editor
 const MD_PAD = 18, MD_ABOVE = 60, MD_BAND = 240, MD_SETTLE = 600;
 const CALM = 500; // ms a strip's buttons ignore presses after they came up under the pointer
+// Herdr's window and dialog frame: 8 px corners (zoomed) inside a 1 px border (not zoomed). A fill
+// drawn to the frame's edge rounds to what's inside the border, in this mod's (zoom 1) px.
+const frameInner = () => { const z = Number(settings().zoom) > 0 ? Number(settings().zoom) : 1; return Math.max(0, 8 - 1 / z); };
 // The tree's write steps (the right-click menu), run with sh on the folder's machine. None writes
 // over anything: exit 3 means the name is taken there.
 const FREE = '{ [ ! -e "$1" ] && [ ! -L "$1" ] || exit 3; }';
@@ -327,6 +356,15 @@ export default class Files extends View {
     this.targetsDone = new Set();
     this.resetFile();
     const p = props() ?? {};
+    // The one-file editor (20): that file alone, floating as a window or a stacked dialog. A window opened
+    // again with the same key replaces the open one: what that copy's close() left is taken up here.
+    this.single = p.file && (p.single === "window" || p.single === "dialog") ? p.single : null;
+    if (this.single === "window" && typeof p.key === "string") {
+      this.handoff = takeHandoff(HANDOFF.get(p.key), p.key, p.file, Date.now());
+      HANDOFF.delete(p.key);
+    }
+    // What closed windows left that nobody took up goes (their text stays in memory otherwise).
+    for (const [k, v] of HANDOFF) { const d = Date.now() - (v?.at ?? 0); if (!(d >= 0 && d < HANDOFF_MS)) HANDOFF.delete(k); }
     if (p.file) this.wanted = { path: p.file, line: p.line ?? null, col: null, isDir: false, on: null };
     // As a dialog, it holds the keyboard from the start: Herdr's Esc (overlay.close) only passes the
     // mod when something inside it has the keyboard (dialogClose()).
@@ -359,6 +397,21 @@ export default class Files extends View {
   }
 
   async close() {
+    // A one-file window: what it shows, for a copy Herdr starts in its place (the same key opened again),
+    // and out of the list of open windows.
+    if (this.single === "window") {
+      const p = props() ?? {};
+      if (typeof p.key === "string" && this.file && this.code) {
+        let sel = null;
+        try { sel = this.code.selected_range(); } catch { /* none */ }
+        HANDOFF.set(p.key, { key: p.key, path: `${this.root}/${this.file}`, text: this.code.value(), snapshot: this.snapshot, dirty: this.dirty, sel, mode: this.mode, at: Date.now() });
+      }
+      if (p.overlay && !checking()) setShared(FLOATING, withoutFloating(shared(FLOATING), p.overlay, Date.now()));
+    }
+    // The one-file editor says it closed (shared "workspaces.files.stamps", floatfacts withStamp), whether it
+    // saved and where the file went: the copy that asked (props.owner) takes the keyboard back (Herdr gives it
+    // to that dialog's frame) and reads again; a view showing this file reads again.
+    if (this.single) this.stamp("close", this.savedAny, this.closedTo ?? null);
     // Closed with unsaved edits (a pane's ×, a layout switch, quitting): the copy is written now and stays.
     if (this.dirty && this.draftDue && !this.recovery) { this.draftDue = 0; this.writeDraft(); }
     await this.draftChain?.catch(() => {});
@@ -530,6 +583,15 @@ export default class Files extends View {
       if (q.length >= 2 || !q) this.runSearch(cx);
     }
     if (this.copiedAt && now - this.copiedAt >= 1200) { this.copiedAt = 0; cx.notify(); }
+    // A close waiting for Esc's key-up that never came (finishClose()): UP_CLOSE_WAIT after the last Esc.
+    if (this.closeOnUp && upCloseDue(this.closeKeyAt, now)) this.closeWaited(cx);
+    if (this.savedAt && !(now - this.savedAt >= 0 && now - this.savedAt < SAVED_MS)) { this.savedAt = 0; cx.notify(); }
+    if (this.filesAwayAt && !(now - this.filesAwayAt >= 0 && now - this.filesAwayAt < 4000)) { this.filesAwayAt = 0; cx.notify(); }
+    // A one-file window says which file it shows (shared "workspaces.files.floating"), renewed every 5 s.
+    if (this.single === "window" && this.file && this.root) {
+      const p = props() ?? {}, entry = { key: String(p.key ?? ""), path: `${this.root}/${this.file}` }, reg = shared(FLOATING);
+      if (p.overlay && entry.key && renewDue(reg, p.overlay, entry, now)) setShared(FLOATING, withFloating(reg, p.overlay, entry, now));
+    }
     // A new preview image loads after the frame that asked for it: draw again a moment later, twice.
     if (this.assetAt) {
       const age = now - this.assetAt;
@@ -776,7 +838,7 @@ export default class Files extends View {
   resetFile() {
     this.code?.release(); this.code = null; this.discardArmed = 0;
     this.file = null; this.fk = null; this.fileError = null; this.fileGone = false; this.fileSize = null; this.loadingFile = false;
-    this.truncated = false; this.snapshot = null; this.dirty = false; this.conflict = false; this.saveError = null; this.saving = false;
+    this.truncated = false; this.snapshot = null; this.dirty = false; this.conflict = false; this.saveError = null; this.saving = false; this.savedAt = 0;
     this.mdText = ""; this.img = null; this.withOpen = false; this.apps = null; this.pendingSwitch = null; this.editedAt = 0;
     this.recovery = null; this.draftDue = 0; this.offerWait = false; this.letGoDraft();
     this.codeFocused = false; // a released editor sends no blur: a swap mustn't take the keyboard back
@@ -800,6 +862,14 @@ export default class Files extends View {
     this.fk = fileKind(path);
     const context = this.context, root = this.root, on = this.on, abs = `${root}/${path}`;
     const ext = extOf(path);
+    // A one-file window opened again in its place (20): the closing copy's text, cursor and mode, over the
+    // line asked for, unless nothing was unsaved and a line was asked (a file just made from its starter).
+    let hand = this.handoff && this.handoff.path === abs ? this.handoff : null;
+    if (hand) {
+      this.handoff = null;
+      hand = { ...hand, view: hand.dirty || !opts.line };
+      if (hand.view) opts = { ...opts, line: null, col: null };
+    }
     // Each load has its own number: a load overtaken by another (the same file shown again) does nothing.
     const seq = this.loadSeq = (this.loadSeq ?? 0) + 1;
     cx.spawn(async cx => {
@@ -853,8 +923,12 @@ export default class Files extends View {
           this.findOpen = true; this.findAnchor = 0; this.syncFind({ scroll: !opts.line });
           if (findHadKeys) this.findInput.focus(); // the box was gone for the loading frame: it takes the keyboard again
         }
-        if (editable && !on) this.offerDraft(abs, text, mine, cx);
+        // Taken up unsaved from the window it replaces: that draft is the one on disk, so no recovery strip.
+        // Its text already on disk (the old copy's save landed as it closed): nothing unsaved to take up.
+        if (hand?.dirty && hand.text === text) hand = { ...hand, dirty: false };
+        if (editable && !on && !hand?.dirty) this.offerDraft(abs, text, mine, cx);
         this.mdText = text; this.mdSeq++;
+        if (hand) this.takeUp(hand, editable, pk);
         if (kind === "svg" && !on && (size ?? 0) <= IMAGE_LIMIT) {
           await this.makeAsset(abs, ext, mine);
           if (!mine()) return;
@@ -866,6 +940,9 @@ export default class Files extends View {
           const off = offsetForLine(text, opts.line, opts.col ?? 1);
           this.code.set_selected_range({ start: off, end: off });
           this.code.focus();
+        } else if (this.single && mine() && this.code) {
+          // The one-file editor takes the keyboard when its file is in (a window gets none from Herdr).
+          if (this.editorMounted()) this.code.focus(); else this.handle.focus();
         }
       } catch (e) { if (mine()) this.fileError = String(e?.message ?? e); }
       finally {
@@ -877,6 +954,24 @@ export default class Files extends View {
         cx.notify();
       }
     });
+  }
+
+  // What the window this copy replaced left (HANDOFF, 20): its unsaved text over the file just read (the
+  // snapshot it was editing, so a file changed meanwhile gets the conflict strip on the next look), its
+  // mode and its cursor. Copies of the draft go on from here.
+  takeUp(hand, editable, pk) {
+    if (!this.code) return;
+    if (editable && hand.dirty && typeof hand.text === "string") {
+      if (typeof hand.snapshot === "string") this.snapshot = hand.snapshot;
+      this.code.set_value(hand.text);
+      this.mdText = hand.text; this.mdSeq++;
+      this.dirty = hand.text !== this.snapshot;
+      if (this.dirty) this.draftDue = Date.now();
+    }
+    if (!hand.view) return;
+    if (pk && !this.truncated && ["source", "preview", "split"].includes(hand.mode)) this.mode = hand.mode;
+    const end = this.code.value().length, sel = hand.sel;
+    if (sel && Number.isFinite(sel.start)) try { this.code.set_selected_range({ start: Math.min(sel.start, end), end: Math.min(sel.end ?? sel.start, end) }); } catch { /* the start */ }
   }
 
   // A file picked in the tree, search or a Markdown link: with unsaved edits, asks first.
@@ -902,10 +997,14 @@ export default class Files extends View {
     const sw = this.pendingSwitch;
     if (!sw) return;
     if (how === "cancel") { this.pendingSwitch = null; cx.notify(); return; }
+    // Open in Files with the switcher gone meanwhile: nothing is saved or dropped, the strip goes and the
+    // title bar says why (sendToFiles() would refuse after the step).
+    if (sw.files && switcherAway(shared("workspaces.switcher.alive"), Date.now())) { this.pendingSwitch = null; this.filesAwayAt = Date.now(); cx.notify(); return; }
     if (how === "save") { const ok = await this.save(cx); if (!ok) return; }
     else this.discard(cx);
     this.pendingSwitch = null;
-    if (sw.closeDialog) { closeOverlay(props()?.overlay); return; }
+    if (sw.closeDialog) { this.finishClose(); return; }
+    if (sw.files) { this.sendToFiles(sw.line, cx); return; }
     if (sw.unpin) { this.pin = null; this.refresh(cx); }
     else if (sw.target) this.openTarget(sw.target, cx);
     else if (sw.close) this.show(null);
@@ -1043,7 +1142,8 @@ export default class Files extends View {
       await writeTextFile(abs, text, expected);
       if (this.file !== path) return true;
       this.snapshot = text; this.dirty = this.code.value() !== text; this.conflict = false; this.saveError = null; this.fileGone = false;
-      this.fileSize = utf8Bytes(text);
+      this.fileSize = utf8Bytes(text); this.savedAt = Date.now(); this.savedAny = true; // "Saved" where Unsaved was, for SAVED_MS; the close stamp says it saved
+      if (this.single) this.stamp("save", true); // a view showing this file reads again now, the window still open
       if (!this.dirty) this.dropDraft(abs); else this.draftDue = Date.now(); // typed on while it saved: a new copy
       return true;
     } catch (e) {
@@ -1497,7 +1597,7 @@ export default class Files extends View {
         .flex_1().min_w(80).when(!narrow, (s) => s.max_w(300))
         .on_key_down((e, cx) => this.findKey(e, cx))
         // In the dialog Esc comes as overlay.close: the same order as the dialog's own (dialogClose()).
-        .when(Boolean(props()?.file), (el) => el.on_action("overlay.close", (_e, cx) => { cx.stop_propagation(); this.dialogClose(cx); }))
+        .when(Boolean(props()?.file), (el) => el.on_action("overlay.close", (_e, cx) => { cx.stop_propagation(); this.closeAction(cx); }))
         .when(!narrow, (s) => s.child(svg("mods/ws-files/search.svg").size(12).flex_none().text_color(t.dim)))
         .child(div().flex_1().min_w(0).child(Input.new(this.findInput).text_size(12.5)))
         .when(Boolean(q), (s) => s.child(div().id("ws-files-find-clear").flex_none().size(20).mr(-4).flex().items_center().justify_center().cursor_pointer().text_color(t.dim).hover((x) => x.text_color(t.foreground))
@@ -1621,12 +1721,13 @@ export default class Files extends View {
   }
 
   // The cursor's line (1-based) in the editor, for editors that take one.
-  cursorLine() {
+  // all: line 1 too (Open in Files), else null for it.
+  cursorLine(all = false) {
     if (!this.code) return null;
     const at = this.code.selected_range()?.start ?? 0, text = this.code.value();
     let n = 1;
     for (let i = 0; i < Math.min(at, text.length); i++) if (text.charCodeAt(i) === 10) n++;
-    return n > 1 ? n : null;
+    return n > 1 || all ? n : null;
   }
 
   // explicit: picked from the Open in ▾ list (remembered for the extension); the button itself
@@ -1682,11 +1783,18 @@ export default class Files extends View {
 
   // The dialog's own × and Esc (props.file): with unsaved edits, the strip asks first (Save & close,
   // Discard & close; a second × or Esc drops the draft and closes), as ← does for the file.
-  closeDialog(cx) {
+  // by: "x" or "esc", what pressed, for the strip's second line (floatfacts closeAskWords). The discarding
+  // second press doesn't count within CLOSE_CALM of the question (floatfacts closeStep): a double-click
+  // on × or two quick Escs only ask.
+  closeDialog(cx, by = "x") {
     if (this.saving) return;
-    if (this.dirty && this.pendingSwitch?.closeDialog) { this.settleSwitch("discard", cx); return; }
-    if (this.dirty) { this.pendingSwitch = { closeDialog: true }; cx.notify(); return; }
-    closeOverlay(props()?.overlay);
+    if (!this.dirty) { this.finishClose(); return; }
+    const step = closeStep(this.pendingSwitch?.closeDialog ? this.pendingSwitch.at : 0, Date.now());
+    if (step === "wait") return;
+    if (step === "drop") { this.settleSwitch("discard", cx); return; }
+    this.pendingSwitch = { closeDialog: true, at: Date.now(), by };
+    this.answeredAt = Date.now(); // the strip's buttons wait out calm() too
+    cx.notify();
   }
 
   // Esc and Cmd/Ctrl+W in the dialog, which reach it as Herdr's actions (overlay.close, tab.close,
@@ -1694,15 +1802,79 @@ export default class Files extends View {
   // Open in list, then the strip (after the close question a second Esc drops the draft and closes;
   // another strip is cancelled), then the close itself (it asks first over unsaved edits). While a
   // save or the edit row's step runs, nothing.
-  dialogClose(cx) {
+  // Esc or Cmd/Ctrl+W as Herdr's action (a dialog's): it says nothing about a held key, and Herdr may send
+  // it again for each repeat. It may answer the close question only when a key was let go since the last
+  // such press (floatfacts escFresh, keyUpAt from the root's on_key_up), so holding Esc only asks.
+  // A stacked editor (single "dialog") that this press closes goes only once the key is let go
+  // (finishClose()): until then a held key's repeats only move the wait on (closeOnUp, upCloseDue).
+  closeAction(cx) {
+    const now = Date.now(), fresh = escFresh(this.closeKeyAt, this.keyUpAt);
+    this.closeKeyAt = now;
+    if (this.closeOnUp) return; // closing on the key-up already: a repeat of the same key
+    this.escClosing = true;
+    try { this.dialogClose(cx, fresh); } finally { this.escClosing = false; }
+  }
+
+  // Every close of the editor itself. Closed by Esc's action as a stacked dialog: on the key-up (the
+  // root's on_key_up), or UP_CLOSE_WAIT ms after the last Esc when no key-up comes (fast()), so a held
+  // Esc never reaches the dialog under it (the PR dialog, Settings) with nothing in this one to stop it.
+  // The waited close's moment (the key-up, or UP_CLOSE_WAIT): closed, unless something was typed meanwhile
+  // (floatfacts upCloseStep): then the close question goes up instead, as × would put it.
+  closeWaited(cx) {
+    this.closeOnUp = 0;
+    if (upCloseStep(this.dirty) === "close") { closeOverlay(props()?.overlay); return; }
+    this.pendingSwitch = { closeDialog: true, at: Date.now(), by: "esc" };
+    this.answeredAt = Date.now();
+    cx?.notify();
+  }
+
+  finishClose() {
+    if (this.escClosing && this.single === "dialog" && !checking()) { this.closeOnUp = Date.now(); return; }
+    closeOverlay(props()?.overlay);
+  }
+
+  dialogClose(cx, fresh = true) {
     if (this.saving || this.edit?.busy) return;
     if (this.discardArmed) { this.disarm(cx); return; } // Discard's question first
     if (this.menu || this.edit) { const ed = this.edit; this.closeMenu(); this.edit = null; if (ed) this.editKeyBack(ed); cx.notify(); return; }
     if (this.withOpen) { this.withOpen = false; cx.notify(); return; }
     if (this.findOpen) { this.closeFind(cx); return; }
-    if (this.pendingSwitch?.closeDialog) { this.settleSwitch("discard", cx); return; }
+    if (this.pendingSwitch?.closeDialog) { if (fresh) this.closeDialog(cx, "esc"); return; }
     if (this.pendingSwitch) { this.pendingSwitch = null; cx.notify(); return; }
-    this.closeDialog(cx);
+    this.closeDialog(cx, "esc");
+  }
+
+  // A stamp of the one-file editor's (floatfacts withStamp): its asker's owner (props.owner, or none) and
+  // the file it shows, per owner and file, so two at once both stay.
+  stamp(event, saved, to = null) {
+    if (checking()) return;
+    const p = props() ?? {}, path = this.file && this.root ? `${this.root}/${this.file}` : p.file;
+    if (typeof path !== "string" || !path) return;
+    setShared(FLOAT_STAMPS, withStamp(shared(FLOAT_STAMPS), { owner: p.owner ?? null, path, event, saved, to }, Date.now()));
+  }
+
+  // The one-file editor's Open in Files (20): over unsaved edits the strip asks first (Save & open,
+  // Discard & open); then the file in Files beside the shown terminal, at the cursor's line, through the
+  // switcher's sidebar copy (shared "workspaces.files.open"), and this editor closes. With the switcher
+  // away nobody would take the ask: the title bar says so instead.
+  openInFiles(cx) {
+    if (this.saving || !this.file) return;
+    if (switcherAway(shared("workspaces.switcher.alive"), Date.now())) { this.filesAwayAt = Date.now(); cx.notify(); return; }
+    // The cursor's line while the editor is in sight (Source, Split), line 1 too; none from Preview.
+    const line = filesLine(this.cursorLine(true), this.editorMounted());
+    if (this.dirty) { this.pendingSwitch = { files: true, line }; this.answeredAt = Date.now(); cx.notify(); return; }
+    this.sendToFiles(line, cx);
+  }
+
+  // The switcher looked at again: the strip may have waited while the sidebar was hidden. Away, the
+  // window stays (with its words in the title bar), so nothing closes into an ask nobody takes.
+  sendToFiles(line, cx) {
+    if (!this.file) return;
+    const now = Date.now(), abs = `${this.root}/${this.file}`;
+    if (switcherAway(shared("workspaces.switcher.alive"), now)) { this.filesAwayAt = now; cx?.notify(); return; }
+    setShared("workspaces.files.open", pushAsk(shared("workspaces.files.open"), filesAsk(abs, line, now, `${now}-float-${this.id}`), now));
+    this.closedTo = "files"; // the close stamp says where it went (a dialog under it may close too, so Files is seen)
+    closeOverlay(props()?.overlay);
   }
 
   revealInTree(cx) {
@@ -1745,6 +1917,8 @@ export default class Files extends View {
 
   keyDown(e, cx) {
     const m = e.modifiers ?? {}, cmd = m.platform || m.control;
+    // A one-file window gets Esc as a key (Herdr's overlay.close is a dialog's): the dialog's order.
+    if (e.key === "escape" && this.single === "window") { cx.stop_propagation(); if (!e.is_held) this.dialogClose(cx); return; } // a held Esc's repeats aren't more presses
     // Any key takes Discard's question back; Esc does only that.
     if (this.discardArmed) { this.disarm(cx); if (e.key === "escape") { cx.stop_propagation(); return; } }
     if (cmd && !m.shift && !m.alt && e.key === "s") {
@@ -2333,7 +2507,7 @@ export default class Files extends View {
   // The tree takes ↑ ↓ ← → Enter while it's in sight and the view itself has the keyboard (not a
   // box or the editor), with no menu, edit row, strip or list open over it.
   treeHasKeys() {
-    return this.rail === "files" && !this.menu && !this.edit && !this.pendingSwitch && !this.withOpen && !this.flatMode()
+    return !this.single && this.rail === "files" && !this.menu && !this.edit && !this.pendingSwitch && !this.withOpen && !this.flatMode()
       && !(this.narrowNow && this.file && !this.railUp) && Boolean(this.handle?.is_focused());
   }
 
@@ -2577,34 +2751,66 @@ export default class Files extends View {
     else if (this.truncated || st === "image") {
       actions.push(copy);
       if (!narrow) actions.push(this.iconButton(t, "ws-files-refresh", "refresh", "Reload from disk", calmly((cx) => this.show(this.file, cx))));
-      if (!this.on) actions.push(this.openIn(t, "ws-files-open", "solid", narrow));
+      // The one-file editor has no tree to reveal in, and its title bar's Open in Files leads to Open in ▾ (20).
+      if (!this.on && !this.single) actions.push(this.openIn(t, "ws-files-open", "solid", narrow));
     } else {
       actions.push(copy);
-      if (!narrow) actions.push(this.iconButton(t, "ws-files-reveal", "reveal", "Reveal in tree", calmly((cx) => this.revealInTree(cx))), this.iconButton(t, "ws-files-refresh", "refresh", "Reload from disk", calmly((cx) => this.recheck(cx))));
-      if (!this.on) actions.push(this.openIn(t, "ws-files-open", "outline", narrow));
+      if (!narrow && !this.single) actions.push(this.iconButton(t, "ws-files-reveal", "reveal", "Reveal in tree", calmly((cx) => this.revealInTree(cx))));
+      if (!narrow) actions.push(this.iconButton(t, "ws-files-refresh", "refresh", "Reload from disk", calmly((cx) => this.recheck(cx))));
+      if (!this.on && !this.single) actions.push(this.openIn(t, "ws-files-open", "outline", narrow));
     }
     const sized = !narrow && this.fileSize !== null && (st === "text" || st === "image");
     const held = this.dirty && this.context && this.key() !== this.context.key ? `Unsaved changes. Files stays in ${baseName(this.root ?? "") || this.root} until you save or discard them.` : "";
     const font = settings();
-    return h_flex().h(38).flex_none().pl(narrow ? 6 : 12).pr(8).gap(8).items_center().border_b(1).border_color(t.border)
-      .when(narrow && Boolean(this.file), (s) => s.child(this.iconButton(t, "ws-files-back", "arrow-left", "Back to the folder", (cx) => this.raiseTree(cx))))
+    // The one-file editor (20): the title bar names the file, so the bar starts with the mode switch.
+    const modes = pk ? h_flex().flex_none().p(2).gap(1).rounded(7).border_1().border_color(t.border)
+      .child(seg("source", "Source")).child(seg("preview", "Preview")).when(!narrow, (x) => x.child(seg("split", "Split"))) : null;
+    const single = Boolean(this.single);
+    const savedNote = !this.dirty && Boolean(this.savedAt) && st === "text";
+    return h_flex().h(38).flex_none().pl(narrow ? 6 : single && modes ? 8 : 12).pr(8).gap(8).items_center().border_b(1).border_color(t.border)
+      .when(narrow && Boolean(this.file) && !single, (s) => s.child(this.iconButton(t, "ws-files-back", "arrow-left", "Back to the folder", (cx) => this.raiseTree(cx))))
       // Clipped: squeezed to nothing (a narrow pane, an edited Markdown file), it paints over nothing.
       .child(h_flex().flex_1().min_w(0).overflow_hidden().items_center().gap(8)
-        .child(h_flex().id("ws-files-path").min_w(0).flex_shrink(1).font_family(font.font_family).text_size(12.5).tooltip(this.file ? `${this.root}/${this.file}` : "")
+        .when(single && Boolean(modes), (s) => s.child(modes))
+        .when(!single, (s) => s.child(h_flex().id("ws-files-path").min_w(0).flex_shrink(1).font_family(font.font_family).text_size(12.5).tooltip(this.file ? `${this.root}/${this.file}` : "")
           // The folder gives way first, then the name (it never runs under the pill).
           .child(div().flex_shrink(10).min_w(0).truncate().text_color(t.dim).child(dir))
-          .child(div().flex_shrink(1).min_w(0).truncate().text_color(t.foreground).font_medium().child(base)))
+          .child(div().flex_shrink(1).min_w(0).truncate().text_color(t.foreground).font_medium().child(base))))
         // Narrow, the pill is its dot (the tree's unsaved mark), its word in the tooltip.
         // While the draft holds the place (another folder is followed meanwhile), the tooltip says so.
         .when(this.dirty && !narrow, (s) => s.child(pill("ws-files-unsaved", "Unsaved", t.blocked, true).when(Boolean(held), (x) => x.tooltip(held))))
         .when(this.dirty && narrow, (s) => s.child(div().id("ws-files-unsaved").flex_none().size(8).rounded(4).bg(t.blocked).tooltip(held || "Unsaved changes")))
-        .when(!this.dirty && st === "text" && (this.truncated || Boolean(this.on)), (s) => s.child(pill("ws-files-readonly", "Read-only", t.muted)
+        // Saved a moment ago: said where Unsaved was, for SAVED_MS.
+        .when(savedNote, (s) => s.child(h_flex().id("ws-files-saved").flex_none().gap(4).items_center().text_size(11.5).text_color(t.done)
+          .child(svg("mods/ws-files/check.svg").size(12)).when(!narrow, (x) => x.child("Saved")).when(narrow, (x) => x.tooltip("Saved"))))
+        .when(!this.dirty && !savedNote && st === "text" && (this.truncated || Boolean(this.on)), (s) => s.child(pill("ws-files-readonly", "Read-only", t.muted)
           .tooltip(this.truncated ? `Only the first ${formatSize(DISPLAY_LIMIT)} is shown, so it can't be saved.` : "Files on another machine open read-only."))))
-      .when(Boolean(pk), (s) => s.child(h_flex().flex_none().p(2).gap(1).rounded(7).border_1().border_color(t.border)
-        .child(seg("source", "Source")).child(seg("preview", "Preview")).when(!narrow, (x) => x.child(seg("split", "Split")))))
+      .when(!single && Boolean(modes), (s) => s.child(modes))
       .when(sized, (s) => s.child(div().flex_none().text_size(11.5).text_color(t.dim).child(formatSize(this.fileSize))))
       .children(actions)
-      .when(Boolean(p.file) && !narrow, (s) => s.child(this.iconButton(t, "ws-files-x", "x", "Close", (cx) => this.closeDialog(cx))));
+      .when(Boolean(p.file) && !narrow && !single, (s) => s.child(this.iconButton(t, "ws-files-x", "x", "Close", (cx) => this.closeDialog(cx))));
+  }
+
+  // The one-file editor's title bar (20): what to drag a window by. The file's icon, name and folder
+  // (as ~/…, cut first; the whole path as a tooltip), then Open in Files and ×, whose presses are
+  // stopped so they never start a drag. With the switcher away, Open in Files says so beside it.
+  titleBar(t) {
+    const abs = this.file && this.root ? `${this.root}/${this.file}` : String(props()?.file ?? "");
+    const { name, dir } = titleParts(abs, home());
+    const stop = (_e, cx) => cx.stop_propagation();
+    return h_flex().id("ws-files-title").h(32).flex_none().pl(12).pr(4).gap(8).items_center().bg(t.chrome).border_b(1).border_color(t.border).rounded_t(frameInner())
+      .child(svg(`mods/ws-files/${iconOf(name, false)}.svg`).size(14).flex_none().text_color(t.muted))
+      .child(h_flex().id("ws-files-title-path").flex_1().min_w(0).gap(8).items_center().overflow_hidden()
+        .child(div().id("ws-files-title-name").flex_shrink(1).min_w(0).truncate().text_size(13).font_semibold().tooltip(abs).child(name))
+        .child(div().id("ws-files-title-dir").flex_shrink(10).min_w(0).truncate().text_size(12).text_color(t.dim).tooltip(abs).child(dir)))
+      .when(Boolean(this.filesAwayAt), (s) => s.child(div().flex_none().text_size(12).text_color(t.muted).child("Show the sidebar to do this")))
+      .child(h_flex().id("ws-files-to-files").h(26).px(8).gap(6).flex_none().items_center().rounded(6).cursor_pointer().text_size(12.5)
+        .text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground))
+        .tooltip("Open it in Files beside the terminal, at the cursor's line")
+        .on_mouse_down("left", stop)
+        .on_click((_e, cx) => this.openInFiles(cx))
+        .child(svg("mods/ws-files/folder.svg").size(13)).child("Open in Files"))
+      .child(this.iconButton(t, "ws-files-x", "x", "Close", (cx) => this.closeDialog(cx)).on_mouse_down("left", stop));
   }
 
   // The strips under the header: a failed save, a file deleted under a draft, a switch with unsaved
@@ -2622,8 +2828,11 @@ export default class Files extends View {
     };
     const name = baseName(this.file ?? "");
     if (this.pendingSwitch) {
-      const closing = Boolean(this.pendingSwitch.closeDialog), how = closing ? "close" : this.pendingSwitch.close ? "go back" : "switch";
-      out.push(strip("ws-files-switch", "warn", t.blocked, `Unsaved changes in ${name}`, closing ? "Press Esc again to close and drop what you typed." : null, [
+      const closing = Boolean(this.pendingSwitch.closeDialog), files = Boolean(this.pendingSwitch.files);
+      const how = closing ? "close" : files ? "open" : this.pendingSwitch.close ? "go back" : "switch";
+      const sub = closing ? closeAskWords(this.pendingSwitch.by)
+        : files ? `Files opens it beside the terminal${this.pendingSwitch.line ? `, at line ${this.pendingSwitch.line}` : ""}.` : null;
+      out.push(strip("ws-files-switch", "warn", t.blocked, `Unsaved changes in ${name}`, sub, [
         this.textButton(t, "ws-files-sw-cancel", "Cancel", (cx) => { if (!this.calm()) cx.spawn(async (cx) => this.settleSwitch("cancel", cx)); }),
         this.textButton(t, "ws-files-sw-discard", `Discard & ${how}`, (cx) => { if (!this.calm()) cx.spawn(async (cx) => this.settleSwitch("discard", cx)); }, "outline"),
         this.textButton(t, "ws-files-sw-save", `Save & ${how}`, (cx) => { if (!this.calm()) cx.spawn(async (cx) => this.settleSwitch("save", cx)); }, "solid"),
@@ -2673,7 +2882,10 @@ export default class Files extends View {
   editorEl() {
     const font = settings();
     // The key context is there only while the strip is: Enter then steps instead of breaking the line.
+    // In a window or dialog it stops short of the frame's bottom corners: its line-number column is
+    // painted square and takes no rounding, so the viewer's rounded fill shows under it (frameInner).
     return v_flex().flex_1().min_h(0).size_full().when(Boolean(this.findOpen), (s) => s.key_context("WsFilesFind"))
+      .when(Boolean(this.single), (s) => s.pb(frameInner()))
       .child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0).size_full());
   }
 
@@ -2757,6 +2969,11 @@ export default class Files extends View {
       return v_flex().flex_1().min_h(0).p(16).gap(10).children([0.7, 0.5, 0.85, 0.4, 0.6, 0.75].map((f, i) =>
         div().h(10).w(Math.round(f * Math.min(560, room.w - 40))).rounded(4).bg(t.raised).loop("opacity", { from: 0.4, to: 1, period: 1200 + i * 60 })));
     }
+    if (st === "gone" && this.single) {
+      return this.centered(t, "warn", "This file is no longer on disk", `${baseName(this.file)} was moved or deleted outside Herdr.`, [
+        this.textButton(t, "ws-files-gone-close", "Close", (cx) => this.closeDialog(cx), "solid"),
+      ]);
+    }
     if (st === "gone") {
       return this.centered(t, "warn", "This file is no longer on disk", `${this.file} was moved or deleted outside Herdr.`, [
         this.textButton(t, "ws-files-gone-back", "Back to folder", (cx) => this.closeFile(cx), "solid"),
@@ -2786,6 +3003,7 @@ export default class Files extends View {
     const st = this.state();
     // A press anywhere here puts ⌘F back on the file (keysAt).
     return v_flex().size_full().min_h(0).min_w(0).bg(t.background)
+      .when(Boolean(this.single), (el) => el.rounded_b(frameInner())) // its fill reaches the frame's bottom corners
       .on_mouse_down("left", () => { this.keysAt = "file"; })
       .child(this.header(t, st, narrow))
       .when(this.findOpen && st === "text" && Boolean(this.code), (s) => s.child(this.findBar(t, narrow)))
@@ -2806,14 +3024,27 @@ export default class Files extends View {
     // The room the viewer has, in the units sizes are given in (the measured size is zoomed; .w() isn't yet).
     const zoom = Number(settings().zoom) > 0 ? Number(settings().zoom) : 1;
     const railW = this.railW ?? RAIL;
-    const room = { w: Math.max(200, (narrow ? width : width - railW * zoom) / zoom), h: Math.max(160, height / zoom - 38) };
-    const body = narrow
+    const room = this.single ? { w: Math.max(200, width / zoom), h: Math.max(160, height / zoom - 38 - 32) }
+      : { w: Math.max(200, (narrow ? width : width - railW * zoom) / zoom), h: Math.max(160, height / zoom - 38) };
+    // The one-file editor (20): the title bar over the file. In a window, a press below the title bar is
+    // stopped once the controls under it had it, so it never drags the window (selecting text included).
+    const stop = (_e, cx) => cx.stop_propagation();
+    const body = this.single
+      ? v_flex().size_full().min_h(0)
+        .child(this.titleBar(t))
+        .child(v_flex().id("ws-files-single").flex_1().min_h(0).min_w(0)
+          .when(this.single === "window", (el) => el.on_mouse_down("left", stop).on_mouse_down("right", stop).on_mouse_down("middle", stop))
+          .child(this.viewer(t, narrow, room)))
+      : narrow
       // The raised tree gives way while a strip asks (its question lives in the viewer).
       ? (this.file && (!this.railUp || this.pendingSwitch) ? this.viewer(t, true, room) : this.railView(t, true))
       : h_resizable("ws-files-main").size_full().on_resize((sizes, cx) => { this.railW = sizes[0]; cx.notify(); })
         .child(resizable_panel().size(RAIL).size_range(180, 420).child(this.railView(t, false)))
         .child(resizable_panel().child(this.viewer(t, false, room)));
+    // In a window or dialog, Herdr's frame is rounded but clips square: round the fill to the frame's
+    // inside, or its square corners show past the frame's (frameInner).
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13).track_focus(this.handle)
+      .when(Boolean(props()?.file), (el) => el.rounded(frameInner()))
       .on_size_change((size, cx) => {
         if (size.width === this.size?.width && size.height === this.size?.height) return;
         this.size = { width: size.width, height: size.height };
@@ -2826,8 +3057,9 @@ export default class Files extends View {
       // As a dialog: Esc and Cmd/Ctrl+W come as Herdr's actions (dialogClose()); a pane or the
       // full-size view leaves them to Herdr (Cmd+W there closes the tab).
       .when(Boolean(p.file), (el) => {
-        const onClose = (_e, cx) => { cx.stop_propagation(); this.dialogClose(cx); };
-        return el.on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose);
+        const onClose = (_e, cx) => { cx.stop_propagation(); this.closeAction(cx); };
+        return el.on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose)
+          .on_key_up((e, cx) => { this.keyUpAt = Date.now(); if (this.closeOnUp && (e?.key === "escape" || e?.key === "w")) this.closeWaited(cx); }); // a key let go: the next Esc is a press of its own (closeAction()); a close waiting for it goes (finishClose())
       })
       .when(card, el => el.rounded(10).border_1().border_color(t.border))
       .child(body);

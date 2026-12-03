@@ -8,8 +8,8 @@
 // only (folded), From plugins and built in (folded, read-only) with the answer's notes under it.
 //
 // A row opens in place: where the skill lives (the one place a path shows), why each agent can or
-// can't use it, and its buttons (Share with every agent, which then is the solid one; Open in
-// Files; Keep for Claude only). A share that couldn't write says so in that row, with Try again.
+// can't use it, and its buttons (Share with every agent, which then is the solid one; Open SKILL.md,
+// stacked over Settings in Files' one-file editor; Keep for Claude only). A share that couldn't write says so in that row, with Try again.
 // After a share or a fix a green line says what changed, with Undo (it ignores presses for half a
 // second, since it shows where Share N was). Search filters every section at once. "This Mac /
 // Repos · <workspace>" switches to the skills inside the repos of the workspace that was shown
@@ -35,6 +35,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { shared, setShared, home, appHome, props, closeOverlay, window, pickFolder } from "herdr";
 import { exec } from "./posix.js";
+import { openFloating } from "./floatfile.js";
 import {
   INTRO, FIRST_GAPS, parseSkillsAnswer, agentsOf, colWidth, cellOf, cellTip, sectionsOf, searched, searchFoot, shownGaps,
   headline, scanningLine, shareAllLabel, reasons, livesIn, problemView, keepChoices, problemsFor, primaryOf, doneText,
@@ -362,8 +363,12 @@ function addSkill(view, cx) {
   });
 }
 
-// --- Open in Files: the switcher's sidebar copy takes the ask (shared "workspaces.files.open", as
-// extras.js' openInFiles) and this window closes; with the switcher away the button's line says so.
+// --- Opening a skill's file. SKILL.md, and a problem whose path is a Markdown file, open in Files'
+// one-file editor stacked over this window, which stays on Skills (floatfile.js, as extras.js'
+// editStacked: the same owner, so packageInit's watch gives the keyboard back and reads the list again
+// after a save). A problem that points at a folder, or any other file, opens in Files: the switcher's
+// sidebar copy takes the ask (shared "workspaces.files.open") and this window closes; with the
+// switcher away the button's line says so.
 
 function switcherHere() {
   const a = shared("workspaces.switcher.alive");
@@ -385,10 +390,19 @@ function openInFiles(view, which, path, isDir, cx) {
   setShared("workspaces.files.open", [...(Array.isArray(queue) ? queue : []).filter((a) => a && typeof a === "object" && now - (a.at ?? 0) < 15000), ask].slice(-64));
   if (props()?.overlay) closeOverlay(props().overlay);
 }
-const openSkill = (view, s, cx) => openInFiles(view, `skill:${s.name}`, `${s.folder}/SKILL.md`, false, cx);
+// One at a time, with this window's owner, as extras.js' editStacked (the same flag: view.wsx.floatOpening).
+const stacked = (view, path) => {
+  const x = view.wsx;
+  if (x.floatOpening) return;
+  x.floatOpening = true;
+  openFloating(path, { kind: "dialog", owner: x.floatOwner }).finally(() => { x.floatOpening = false; });
+};
+const openSkill = (view, s) => stacked(view, `${s.folder}/SKILL.md`);
 const openProblem = (view, p, cx) => {
   const path = String(p.paths?.[0] ?? "");
-  if (path) openInFiles(view, `prob:${p.id}`, path, !/\.md$/i.test(path), cx);
+  if (!path) return;
+  if (/\.md$/i.test(path)) stacked(view, path);
+  else openInFiles(view, `prob:${p.id}`, path, true, cx);
 };
 
 // --- drawn with the Settings window's own pieces ---
@@ -563,7 +577,6 @@ function detail(t, view, s, ctx, key, id) {
   const primary = ctx.primary;
   const canShare = Boolean(s.gap) && !s.readOnly;
   const sharing = sk.busy?.op === "share" && sk.busy.key === key;
-  const away = sk.away === `skill:${s.name}` && !switcherHere();
   const confirming = sk.confirm?.from === "row" && sk.confirm.key === key;
   return v_flex().id(`${id}-detail`).w_full().pt(2).pb(12).gap(6)
     .child(words(t, [{ text: "Lives in", bold: true }, { text: live.path, mono: true }, { text: live.rest }]))
@@ -575,7 +588,7 @@ function detail(t, view, s, ctx, key, id) {
       .when(canShare || Boolean(failed), (e) => e.child(button(t, `${id}-go`,
         sharing ? "Sharing…" : failed ? "Try again" : "Share with every agent",
         (_e, cx) => shareOne(view, s, ctx.dir, ctx.where, cx), primary === "retry" || primary === "share-one" ? "primary" : "plain", !sk.busy)))
-      .child(button(t, `${id}-files`, "Open in Files", (_e, cx) => openSkill(view, s, cx)))
+      .child(button(t, `${id}-files`, "Open SKILL.md", () => openSkill(view, s)))
       .when(ctx.scope === "mac" && !s.readOnly, (e) => e.child(button(t, `${id}-claude`, claudeOnlyLabel(s), (_e, cx) => claudeOnly(view, s, cx), "quiet", !sk.busy)))
       .when(canRemove(s), (e) => e.child(div().flex_1()).child(button(t, `${id}-rm`, "Remove…", (_e, cx) => {
         if (tooSoon(sk.changedAt, Date.now())) return;
@@ -584,7 +597,6 @@ function detail(t, view, s, ctx, key, id) {
         sk.focus.focus();
         cx.notify();
       }, "dim", !sk.busy)))))
-    .when(away, (el) => el.child(div().text_size(12).text_color(t.muted).child(AWAY_WORDS)))
     // No Remove…: the CLI would refuse it (outside the home folder, …); its sentence says why.
     .when(Boolean(removeWhyOf(s)), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.dim).child(tildeAll(removeWhyOf(s), homes()))));
 }

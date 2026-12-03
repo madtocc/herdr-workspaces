@@ -10,7 +10,8 @@
 //
 // It reads and writes only through herdr-ws-spec (`<args> --workspace <id> --json`): status, list,
 // show, scan, check, on, accept, decline, reopen, seen (Keep it), covers and send-back. It opens
-// files in Files (shared "workspaces.files.open"), its own dialogs (dialogs.js: Record, Replace,
+// files floating in a window (Files' one-file editor, floatfile.js; ADR "Files opened from outside
+// Files float in Files' one-file editor"), its own dialogs (dialogs.js: Record, Replace,
 // Ask for changes, the agent picker), the Open a pull request dialog (ws-changes) for a decision
 // accepted on its own branch, and the board's card. The starting steps start the decision preset
 // through launch.js. After each write it sets shared "workspaces.specs.changed", so the switcher's
@@ -31,13 +32,17 @@
 // the list every 30 s, the worktree scan ("Not reviewed yet") once a minute. A tab, pane or beside
 // copy can't tell whether it's in front, so it reads when it opens, after its own presses, when
 // the workspace's decisions folder changes (and its window is visible), and on Refresh. Every
-// copy reads again on a change in ~/.herdr/workspaces/<id>/decisions/ or workspace.jsonc. Buttons
-// that need the switcher (Files, the board, Specs full size) say "Show the sidebar to do this" when
-// it isn't running, and ask nothing.
+// copy reads again on a change in ~/.herdr/workspaces/<id>/decisions/ or workspace.jsonc, and on a save
+// in a floating editor, open or closing, that this copy opened or of a file it shows (shared
+// "workspaces.files.stamps": a decision in a repo's docs/adr is outside that watch). Buttons that need the switcher (the
+// board, Specs full size) say "Show the sidebar to do this" when it isn't running, and ask nothing;
+// the file buttons open the editor themselves and need no switcher.
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, settings, shared, setShared, props, home, appHome, watchFolder, readTextFile, notify, checking, window, openOverlay, closeOverlay, panes, terminals, run } from "herdr";
+import { openFloating } from "./floatfile.js";
+import { FLOAT_STAMPS, stampsSeen, stampsStart } from "./floatfacts.js";
 import { exec } from "./posix.js";
 import { renderDialog, initDialog, openRecord, openReplace, openAsk, AgentPicker } from "./dialogs.js";
 import { startFind, startCovers } from "./launch.js";
@@ -84,12 +89,6 @@ async function cli(ws, args, opts = {}) {
   return { code: r.code, json, error: cliError(r), r };
 }
 
-// A file opened in Files (the switcher's sidebar copy opens it beside the shown terminal).
-function openInFiles(path, line = null) {
-  const now = Date.now(), queue = shared("workspaces.files.open");
-  const ask = { path, isDir: false, line, on: null, placement: "beside", id: `${now}-specs-${Math.random().toString(36).slice(2, 8)}`, at: now };
-  setShared("workspaces.files.open", [...(Array.isArray(queue) ? queue : []).filter((a) => a && typeof a === "object" && now - (a.at ?? 0) < 15000), ask].slice(-64));
-}
 
 // A card's title and agent from its file's front matter (Waiting on it, Built on it, Send back to …).
 // file: the card's file as the CLI found it by its id: line; else <id>.md in the workspace's tasks.
@@ -113,6 +112,9 @@ export default class Specs extends View {
     this.showing = !this.follow;
     this.query = InputState.new({ value: "", placeholder: "Filter…" });
     this.query.on("change", (_e, cx) => cx.notify());
+    // The floating editors it opens (openFile()): this copy's own id for their close stamp, and the last one seen.
+    this.floatOwner = `specs-${Math.random().toString(36).slice(2, 10)}`;
+    this.floatSeen = stampsStart(shared(FLOAT_STAMPS));
     this.reset();
     if (checking()) return;
     if (this.showing && !this.beside) this.load(cx, { scan: true });
@@ -185,6 +187,12 @@ export default class Specs extends View {
   }
 
   tick(cx) {
+    // A save in a floating editor, window still open or closing (shared "workspaces.files.stamps",
+    // floatfacts stampsSeen): one this copy opened, or of a file it shows, whoever opened it (another
+    // Specs copy re-opened the window, the switcher). Read again: the file may be outside the watch.
+    const st = stampsSeen(shared(FLOAT_STAMPS), this.floatSeen, { owner: this.floatOwner, wants: (p) => this.showsFile(p) });
+    this.floatSeen = st.seen;
+    if (st.hits.some((h) => h.saved)) { if (this.beside) { this.besideKey = null; this.shows = {}; } else this.dirtyAt = Date.now() - 1000; }
     if (this.beside) return this.besideTick(cx);
     const scr = shared("workspaces.screen") ?? null;
     const showing = !this.follow || (scr?.screen === "specs" && (scr.ws ?? null) === (shared("workspaces.active") ?? null));
@@ -424,6 +432,15 @@ export default class Specs extends View {
     if (sig !== this.sig) { this.sig = sig; this.changedAt = Date.now(); }
   }
 
+  // A file this copy shows (a decision, a spec, a document, the workspace's workspace.jsonc), for the
+  // editors' stamps: a save of it from anywhere makes this copy read again.
+  showsFile(path) {
+    if (!path || !this.workspace) return false;
+    if (path === `${defOf(this.workspace)?.dir}/workspace.jsonc`) return true;
+    return (this.decisions ?? []).some((d) => d.file === path) || (this.specs ?? []).some((s) => s.file === path)
+      || (this.docs ?? []).some((d) => d.file === path);
+  }
+
   // A button that needs the switcher's sidebar copy: done when it's there, else said in place.
   viaSwitcher(fn, cx) {
     if (away()) { this.notice = AWAY; cx?.notify(); return false; }
@@ -431,7 +448,14 @@ export default class Specs extends View {
     fn();
     return true;
   }
-  openFile(path, cx) { return this.viaSwitcher(() => openInFiles(path), cx); }
+  // A decision, spec, document or workspace.jsonc: floating in a window over the layout (floatfile.js),
+  // one per file, so the view stays as it is. Opened from here, so no switcher is needed; a file that
+  // isn't there gets the opener's notice (Specs has no starter for these). Resolves to the overlay id.
+  openFile(path, cx) {
+    this.notice = null;
+    cx?.notify();
+    return openFloating(path, { kind: "window", owner: this.floatOwner });
+  }
 
   // Read everything again, the scan too (the Refresh button of a tab, pane or beside copy).
   refresh(cx) {
@@ -555,9 +579,8 @@ export default class Specs extends View {
         const r = await cli(ws, onArgs({ keep: this.keep ?? "in", review: this.review, reviewedBy: this.status?.reviewedBy ?? null }));
         if (r.json?.error === "jsonc" || r.code === 3) {
           const file = r.json?.file ?? `${defOf(ws)?.dir}/workspace.jsonc`;
-          const shown = !away();
-          if (shown) openInFiles(file);
-          this.error = `${defOf(ws)?.name ?? ws}'s workspace.jsonc has a mistake, so nothing was written. ${shown ? "It's open in Files" : `Fix ${tilde(file)}`}${shown ? ": fix it" : ""}, then press Turn on again.`;
+          const shown = Boolean(await this.openFile(file));
+          this.error = `${defOf(ws)?.name ?? ws}'s workspace.jsonc has a mistake, so nothing was written. ${shown ? "It's open in a window" : `Fix ${tilde(file)}`}${shown ? ": fix it" : ""}, then press Turn on again.`;
           // Whether it didn't parse, asked now: the refusal doesn't say, and while the file is broken
           // Herdr drops the workspace, so the view's own reads skip it until it's fixed.
           const why = await cli(ws, ["status"]);

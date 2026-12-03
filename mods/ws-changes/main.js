@@ -68,10 +68,9 @@
 //    The dialog's Generate (prdrafter.js) has an agent's CLI write the title and description from the
 //    branch's commits and diff, with Undo; its ▾ picks the agent, model and effort (knobs.js, copied
 //    from ws-switcher; saved as "pr" in ~/.herdr/settings.jsonc, else Settings > Automations' Drafter)
-//    and edits the PR rules (~/.herdr/PR.md, the workspace's PR.md) in a dialog of its own over it,
-//    this mod with props { dialog: "pr-rules", … } (prrulesdialog.js); Generate follows those
-//    and the repo's pull request template. Write | Preview shows the description, and the rules
-//    in their editor, as Markdown (TextView, through mdpreview.js). close() (new here) has the dialog delete codex's schema file if one is left.
+//    and edits the PR rules (~/.herdr/PR.md, the workspace's PR.md) in Files' one-file editor stacked
+//    over it (prdialog.js editRules, floatfile.js); Generate follows those and the repo's pull request
+//    template. Write | Preview shows the description as Markdown (TextView, through mdpreview.js). close() (new here) has the dialog delete codex's schema file if one is left.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, Popup, h_resizable, resizable_panel, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, readTextFile, watchFolder, theme, settings, props, shared, setShared, checking, machines, home, window, openOverlay } from "herdr";
@@ -86,7 +85,6 @@ import {
   rowMenuItems, discardPlan, discardAsk,
 } from "./repos.js";
 import { PrDialog, workspaceOf } from "./prdialog.js";
-import { PrRulesDialog } from "./prrulesdialog.js";
 import { canOpenPr, baseName as prBaseName, newestPr } from "./prcreatefacts.js";
 
 const NARROW = 640, RAIL = 248, SLOW = 6;
@@ -160,8 +158,6 @@ export default class Changes extends View {
   init(_props, cx) {
     // The Open a pull request dialog (Push & PR… here, Open PR… in Worktrees): nothing else of Changes.
     if (props()?.dialog === "pr") { this.prd = new PrDialog(cx); return; }
-    // Its PR rules editor, opened over it by the picker beside Generate (prrulesdialog.js).
-    if (props()?.dialog === "pr-rules") { this.prr = new PrRulesDialog(cx); return; }
     this.files = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.message = ""; this.handle = cx.focus_handle();
     this.size = null; this.railW = RAIL; this.listScroll = ScrollHandle.new();
     this.groups = []; this.flat = []; this.selectedPath = null; this.followedRoot = null; this.branch = null;
@@ -1274,7 +1270,6 @@ export default class Changes extends View {
 
   render(cx) {
     if (this.prd) return this.prd.render(cx);
-    if (this.prr) return this.prr.render(cx);
     const loc = this.place(); // a focus change is remembered at once
     const p = props() ?? {};
     const t = theme(), cfg = settings(), size = cfg.font_size;
