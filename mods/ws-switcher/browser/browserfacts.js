@@ -351,12 +351,15 @@ export const COOKIE_PART_MIN = 8;
 export function secretRedactions(name, value) {
   const v = value === undefined || value === null ? "" : String(value);
   if (!v) return [];
-  const out = [{ name, value: v }];
+  const out = [{ name, value: v }, ...escapedForms(v).map((f) => ({ name, value: f }))];
   const parts = v.split(";").map((p) => p.trim()).filter(Boolean);
   if (parts.length && parts.every((p) => /^[^=\s;,]+=/.test(p))) {
     for (const p of parts) {
       const part = p.slice(p.indexOf("=") + 1).trim().replace(/^"(.*)"$/, "$1");
-      if (part.length >= COOKIE_PART_MIN && part !== v && !out.some((o) => o.value === part)) out.push({ name, value: part });
+      if (part.length >= COOKIE_PART_MIN && part !== v && !out.some((o) => o.value === part)) {
+        out.push({ name, value: part });
+        for (const f of escapedForms(part)) if (!out.some((o) => o.value === f)) out.push({ name, value: f });
+      }
     }
   }
   return out;
@@ -699,3 +702,53 @@ export function blankBeforeCuts(line, n) {
 // A log line with one level of \" and \\ escaping taken off (Lightpanda's logfmt escapes what the
 // page said, which may itself be JSON-escaped).
 export const unescapeOnce = (line) => String(line ?? "").replace(/\\(["\\])/g, "$1");
+
+// ---- fix round 3: a value as a page may write it, escaped ----
+//
+// Besides the forms every secret is redacted in (vaultfacts.js secretForms: plain, URL-encoded,
+// base64, hex, JSON-escaped once), a value holding a character JSON or HTML escapes is also
+// redacted as a page writes it: JSON-escaped two and three times (JSON text inside a JS string,
+// a page's state inlined in a script), with <, > and & as \u003c \u003e \u0026 (as frameworks
+// write JSON into a script), HTML-escaped as the browser serializes a text node (& < >) and an
+// attribute (& "), and as servers escape (" as &quot; &#34; &#x22;, ' as &#39; &#x27; &apos;),
+// and HTML-escaped JSON (JSON in an attribute). A value with none of those characters gets nothing
+// more. Any other encoding a page chooses isn't caught.
+const jsonInner = (s) => JSON.stringify(s).slice(1, -1);
+const jsonSafe = (s) => jsonInner(s).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
+const htmlText = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const htmlAttr = (s) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+const QUOTES = [["&quot;", "&#39;"], ["&#34;", "&#39;"], ["&quot;", "&#x27;"], ["&#x22;", "&#x27;"], ["&quot;", "&apos;"]];
+const htmlFull = (s) => QUOTES.map(([q, a]) => htmlText(s).replace(/"/g, q).replace(/'/g, a));
+
+export function escapedForms(value) {
+  const v = String(value ?? "");
+  const jsonish = /["\\\u0000-\u001f\u2028\u2029]/.test(v);
+  const htmlish = /[&<>"']/.test(v);
+  if (!jsonish && !htmlish) return [];
+  const out = new Set();
+  const j1 = jsonInner(v);
+  const j2 = jsonInner(j1);
+  if (jsonish) {
+    out.add(j1);
+    out.add(j2);
+    out.add(jsonInner(j2));
+  }
+  if (htmlish) {
+    if (/[<>&]/.test(v)) {
+      out.add(jsonSafe(v));
+      out.add(jsonInner(jsonSafe(v)));
+    }
+    out.add(htmlText(v));
+    out.add(htmlAttr(v));
+    for (const f of htmlFull(v)) out.add(f);
+  }
+  // JSON in HTML: an attribute holding JSON text, a text node holding it.
+  for (const j of jsonish ? [j1, j2] : []) {
+    if (!/[&<>"']/.test(j)) continue;
+    out.add(htmlAttr(j));
+    out.add(htmlText(j));
+    for (const f of htmlFull(j)) out.add(f);
+  }
+  out.delete(v);
+  return [...out].filter(Boolean);
+}

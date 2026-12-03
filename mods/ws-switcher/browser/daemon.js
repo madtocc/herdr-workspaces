@@ -12,7 +12,7 @@ import net from "node:net";
 import { CdpClient } from "./cdp.js";
 import { getEngine } from "./engine.js";
 import { ensureDir, sessionsDir, sessionFile, socketPath, writeJson, readJson, removeQuiet, ownerAlive } from "./base.js";
-import { BrowserError, fail, sanitizeMeta, safeUrl, cookiesToRestore, cookieLine, parseKey, cut, secretRedactions, redactValue, headersGo, requestCookie, profileLinks, linkHost, linkGoes, cookiePairs, domainMatches, cookieSecret, linkProblemLine, linkLine, COOKIE_PART_MIN, cookiesForUrl, applySetCookie, setCookieOf, markedSecret, splitCookieTemplate, forceGone, forceCame, requestCookieParts, setCookieValues, blankBeforeCuts, unescapeOnce } from "./browserfacts.js";
+import { BrowserError, fail, sanitizeMeta, safeUrl, cookiesToRestore, cookieLine, parseKey, cut, secretRedactions, redactValue, headersGo, requestCookie, profileLinks, linkHost, linkGoes, cookiePairs, domainMatches, cookieSecret, linkProblemLine, linkLine, COOKIE_PART_MIN, cookiesForUrl, applySetCookie, setCookieOf, markedSecret, splitCookieTemplate, forceGone, forceCame, requestCookieParts, setCookieValues, blankBeforeCuts, unescapeOnce, escapedForms } from "./browserfacts.js";
 import { checkSecrets, secretValues, headerSecretNames, checkLink, resolveLink, allowedFor } from "./secrets.js";
 import { fillPlaceholders, findPlaceholders, redact, secretForms } from "../vaultfacts.js";
 import { spawn } from "node:child_process";
@@ -45,7 +45,7 @@ function knowSecret(name, value, { whole = false } = {}) {
   if (known.has(value)) return;
   known.set(value, whole);
   secrets.set(name, known);
-  redactList = [...secrets].flatMap(([n, vals]) => [...vals].flatMap(([v, w]) => (w ? [{ name: n, value: v }] : secretRedactions(n, v))));
+  redactList = [...secrets].flatMap(([n, vals]) => [...vals].flatMap(([v, w]) => (w ? [{ name: n, value: v }, ...escapedForms(v).map((f) => ({ name: n, value: f }))] : secretRedactions(n, v))));
   longestForm = Math.max(0, ...redactList.flatMap((x) => secretForms(x.value).map((f) => f.length)));
 }
 let longestForm = 0;
