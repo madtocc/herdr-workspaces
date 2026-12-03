@@ -7,9 +7,9 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { browserDir, sessionsDir, sessionFile, socketPath, ensureDir, readJson, writeJson, removeQuiet, pidAlive, pidRuns, ownerProcess, caller, profileDir, profileFile, allProfileDirs } from "./base.js";
-import { BrowserError, EXIT, fail, checkName, checkUrl, parseProfile, parseHeader, parseTarget, parseKey, defaultSession, idleMs, timeoutMs, isStale, ago, safeUrl, lightpandaAsset, daemonNeedle } from "./browserfacts.js";
+import { BrowserError, EXIT, fail, checkName, checkUrl, parseProfile, parseHeader, parseTarget, parseKey, defaultSession, idleMs, timeoutMs, isStale, ago, safeUrl, lightpandaAsset, daemonNeedle, linkHost, profileLinks, withLink, withoutLink, linkStateWords } from "./browserfacts.js";
 import { getEngine } from "./engine.js";
-import { checkSecrets, noteSent, noteFailed } from "./secrets.js";
+import { checkSecrets, noteSent, noteFailed, checkLink, checkSecretName, linkStates, noteLinked } from "./secrets.js";
 import { findPlaceholders } from "../vaultfacts.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -43,7 +43,16 @@ profile when you ask for one. Pages come back as short snapshots whose controls 
   herdr-ws-browser eval <js>                    an expression; its value comes back as JSON
   herdr-ws-browser wait <CSS | --text STR | --ms N> [--timeout SEC]
   herdr-ws-browser console [--clear]            console messages, page errors, failed requests
-  herdr-ws-browser cookies [--values] [--clear] names and domains (values only with --values)
+  herdr-ws-browser cookies [--values] [--clear] names and domains (values only with --values),
+                                                and the secrets linked to the session
+  herdr-ws-browser cookies set --secret NAME --url URL
+      Links the Standard secret NAME (the site's cookies, name=value; name2=value2) to this
+      session for the URL's exact host: its requests there carry those cookies from now on, with
+      no -H, across later opens, and on a workspace profile in its later sessions too (the file
+      keeps the name and host, never the value). Another host: link it again. The same rules and
+      redaction as -H; a link that can't be used when a session starts (expired, removed,
+      Protected) doesn't stop open: the page opens without it and a line says why.
+  herdr-ws-browser cookies unset --secret NAME [--url URL]
   herdr-ws-browser info                         the session: page, profile, engine, pids
   herdr-ws-browser list [--workspace ID | --all]
   herdr-ws-browser close [NAME | --all [--everywhere]]
@@ -51,6 +60,10 @@ profile when you ask for one. Pages come back as short snapshots whose controls 
   herdr-ws-browser profile list [--workspace ID | --all]
       --all lists every workspace's profiles: cookie counts, when saved, the session using one.
   herdr-ws-browser profile reset <name> [--workspace ID]
+      Its cookies, storage and links go; the secrets stay in Secrets.
+  herdr-ws-browser profile link <name> --secret NAME --url URL [--workspace ID]
+  herdr-ws-browser profile unlink <name> --secret NAME [--url URL] [--workspace ID]
+      cookies set and unset for a profile no session holds.
   herdr-ws-browser engine status | install [--version TAG] | uninstall
 
 Each command takes -s NAME (the session; the default is this Herdr terminal's own, so open,
@@ -69,7 +82,7 @@ workspace's session, Windows outside WSL2), 6 timed out.
 
 // ---- arguments -----------------------------------------------------------------------------
 
-const VALUE_FLAGS = { "-s": "session", "--session": "session", "--profile": "profile", "--workspace": "workspace", "--engine": "engine", "-H": "header", "--header": "header", "--timeout": "timeout", "--max-chars": "maxChars", "--selector": "selector", "--format": "format", "--text": "text", "--ms": "ms", "--version": "version", "--on": "on" };
+const VALUE_FLAGS = { "-s": "session", "--session": "session", "--profile": "profile", "--workspace": "workspace", "--engine": "engine", "-H": "header", "--header": "header", "--timeout": "timeout", "--max-chars": "maxChars", "--selector": "selector", "--format": "format", "--text": "text", "--ms": "ms", "--version": "version", "--on": "on", "--secret": "secret", "--url": "url" };
 const BOOL_FLAGS = { "--json": "json", "--interactive": "interactive", "-i": "interactive", "--clear": "clear", "--all": "all", "--everywhere": "everywhere", "--values": "values", "--headed": "headed", "--visual": "visual", "--help": "help", "-h": "help" };
 
 function parse(argv, allowed) {
@@ -280,7 +293,7 @@ function profileRows(dir) {
     const p = readJson(file) || {};
     let mtime = null;
     try { mtime = fs.statSync(file).mtime.toISOString(); } catch { /* gone meanwhile */ }
-    return { name: n.slice(0, -5), file, savedAt: p.savedAt || null, updatedAt: p.savedAt || mtime, cookies: Array.isArray(p.cookies) ? p.cookies.length : 0, origins: Object.keys(p.origins || {}) };
+    return { name: n.slice(0, -5), file, savedAt: p.savedAt || null, updatedAt: p.savedAt || mtime, cookies: Array.isArray(p.cookies) ? p.cookies.length : 0, origins: Object.keys(p.origins || {}), links: profileLinks(p) };
   });
 }
 
@@ -388,6 +401,24 @@ async function waitStarted(id, ms) {
   return false;
 }
 
+// A profile a live session holds can't be reset, linked or unlinked from outside it.
+async function refuseInUse(ws, name) {
+  for (const id of listSessionFiles()) {
+    const m = readJson(sessionFile(id, "json"));
+    if (m && m.workspace === ws && m.profile === name && (await alive(id))) throw fail("refused", `session ${id} is using profile ${name}: close it first (herdr-ws-browser close ${id})`);
+  }
+  const holder = lockHolder(lockFileFor(profileFile(ws, name)));
+  if (holder) throw fail("refused", `session ${holder} is using profile ${name}: close it first (herdr-ws-browser close ${holder})`);
+}
+
+// A profile's links under its line in profile list.
+function linkRows(links) {
+  return (links || []).map((l) => {
+    const words = linkStateWords(l);
+    return `\n  [secret:${l.secret}]  ${l.host}  linked${words ? ` · ${words}` : ""}`;
+  }).join("");
+}
+
 // ---- output --------------------------------------------------------------------------------
 
 function out(o) {
@@ -465,9 +496,11 @@ async function open(o) {
     throw err;
   }
   await noteSent(found, url, who);
+  await noteLinked(r.linked, url, who);
   if (o.json) return out({ ok: true, session: id, profile: m.profile, workspace: m.workspace, started, ...r });
   let s = `${pageLine(r)}\nsession ${id} · ${m.profile === "ephemeral" ? "ephemeral (nothing kept)" : `profile ${m.profile} of ${m.workspace}`}${started ? " · new" : ""}`;
   if (r.errors) s += `\n${r.errors} error${r.errors === 1 ? "" : "s"} on the page: herdr-ws-browser console`;
+  for (const n of r.notes || []) s += `\n${n}`;
   say(s);
 }
 
@@ -572,10 +605,32 @@ async function main(argv) {
         return 0;
       }
       case "cookies": {
+        if (rest[0] === "set" || rest[0] === "unset") {
+          const set = rest[0] === "set";
+          const o = parse(rest.slice(1), ["secret", "url"]);
+          if (o._.length) throw fail("usage", `cookies ${rest[0]} takes --secret NAME${set ? " --url URL" : " [--url URL]"}`);
+          const name = checkSecretName(o.secret);
+          if (set && o.url === undefined) throw fail("usage", "cookies set needs --url URL: the site whose host the cookies go to");
+          const url = o.url !== undefined ? checkUrl(o.url) : null;
+          if (set) {
+            // Secrets' rules before the session is asked; it checks again and reads the value.
+            const who = caller({ workspace: o.workspace });
+            await existing(o);
+            checkLink(name, url, who, { note: true });
+            const { id, result } = await send(o, "link", { name, url, who });
+            if (o.json) return out({ ok: true, session: id, ...result }), 0;
+            say(`${name} linked for ${result.host} ${result.profile ? `(kept on profile ${result.profile} of ${result.workspace})` : "(for this session: it keeps no profile)"}`);
+            return 0;
+          }
+          const { id, result } = await send(o, "unlink", { name, url });
+          if (o.json) return out({ ok: true, session: id, ...result }), 0;
+          say(`${name} unlinked from ${result.hosts.join(", ")}${result.profile ? ` (and from profile ${result.profile} of ${result.workspace})` : ""}`);
+          return 0;
+        }
         const o = parse(rest, ["clear", "values"]);
         const { id, result } = await send(o, "cookies", { clear: !!o.clear, values: !!o.values });
         if (o.json) out({ ok: true, session: id, ...result, lines: undefined });
-        else say(result.cleared ? "cookies cleared" : result.lines.length ? result.lines.join("\n") : "(no cookies)");
+        else say(result.cleared ? `cookies cleared${result.links.length ? ` (the ${result.links.length === 1 ? "link stays" : `${result.links.length} links stay`}: cookies unset --secret NAME)` : ""}` : result.lines.length ? result.lines.join("\n") : "(no cookies)");
         return 0;
       }
       case "info": {
@@ -591,6 +646,7 @@ async function main(argv) {
           `started   ${ago(result.createdAt)} ago · last command ${ago(result.lastActiveAt)} ago · ends after ${Math.round(result.idleMs / 60000)} min idle`,
           result.headers && result.headers.length ? `headers   ${result.headers.join(", ")}, only to ${result.headersFor} (values not kept in files)` : null,
           result.secrets && result.secrets.length ? `secrets   ${result.secrets.join(", ")} (shown as [secret:NAME] in every answer)` : null,
+          ...(result.links || []).map((l, i) => `${i ? "         " : "links    "} ${l.name} for ${l.host}${l.problem ? ` (not used: ${l.problem})` : ""}`),
           `events    ${result.events} (herdr-ws-browser console)`,
         ].filter(Boolean).join("\n"));
         return 0;
@@ -659,42 +715,73 @@ async function main(argv) {
       }
       case "profile": {
         const [sub, ...more] = rest;
-        const o = parse(more, sub === "list" ? ["workspace", "all", "everywhere"] : ["workspace"]);
+        const o = parse(more, sub === "list" ? ["workspace", "all", "everywhere"] : sub === "link" || sub === "unlink" ? ["workspace", "secret", "url"] : ["workspace"]);
         if (sub === "list" && (o.all || o.everywhere)) {
           // Every workspace's profiles, for Settings > Browser: counts and times, never a value.
           if (o.workspace) throw fail("usage", "profile list takes --workspace ID or --all, not both");
           const rows = [];
           for (const { ws, dir } of allProfileDirs()) {
-            for (const r of profileRows(dir)) rows.push({ workspace: ws, name: r.name, cookies: r.cookies, origins: r.origins.length, updatedAt: r.updatedAt, lockedBy: lockHolder(lockFileFor(r.file), { readOnly: true }) });
+            for (const r of profileRows(dir)) rows.push({ workspace: ws, name: r.name, cookies: r.cookies, origins: r.origins.length, updatedAt: r.updatedAt, lockedBy: lockHolder(lockFileFor(r.file), { readOnly: true }), links: linkStates(r.links, ws) });
           }
           rows.sort((a, b) => (a.workspace < b.workspace ? -1 : a.workspace > b.workspace ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
           if (o.json) return out({ ok: true, profiles: rows }), 0;
-          say(rows.length ? rows.map((r) => `${r.workspace}  ${r.name}  ${r.cookies} cookie${r.cookies === 1 ? "" : "s"}${r.updatedAt ? `  saved ${ago(Date.parse(r.updatedAt))} ago` : ""}${r.lockedBy ? `  in use by ${r.lockedBy}` : ""}`).join("\n") : "(no saved profiles in any workspace; open --profile workspace makes one)");
+          say(rows.length ? rows.map((r) => `${r.workspace}  ${r.name}  ${r.cookies} cookie${r.cookies === 1 ? "" : "s"}${r.updatedAt ? `  saved ${ago(Date.parse(r.updatedAt))} ago` : ""}${r.lockedBy ? `  in use by ${r.lockedBy}` : ""}${linkRows(r.links)}`).join("\n") : "(no saved profiles in any workspace; open --profile workspace makes one)");
           return 0;
         }
         const me = caller({ workspace: o.workspace });
         if (!me.ws) throw fail("refused", "profiles belong to a workspace: run this in a workspace's folder, or pass --workspace ID");
         const dir = profileDir(me.ws);
         if (sub === "list") {
-          const rows = profileRows(dir).map(({ updatedAt, ...r }) => r);
+          const rows = profileRows(dir).map(({ updatedAt, ...r }) => ({ ...r, links: linkStates(r.links, me.ws) }));
           if (o.json) return out({ ok: true, workspace: me.ws, profiles: rows }), 0;
-          say(rows.length ? rows.map((r) => `${r.name}  ${r.cookies} cookie${r.cookies === 1 ? "" : "s"}, localStorage for ${r.origins.length} origin${r.origins.length === 1 ? "" : "s"}${r.savedAt ? `  saved ${ago(Date.parse(r.savedAt))} ago` : ""}`).join("\n") : `(no profiles in ${me.ws}; open --profile workspace makes one)`);
+          say(rows.length ? rows.map((r) => `${r.name}  ${r.cookies} cookie${r.cookies === 1 ? "" : "s"}, localStorage for ${r.origins.length} origin${r.origins.length === 1 ? "" : "s"}${r.savedAt ? `  saved ${ago(Date.parse(r.savedAt))} ago` : ""}${linkRows(r.links)}`).join("\n") : `(no profiles in ${me.ws}; open --profile workspace makes one)`);
           return 0;
         }
         if (sub === "reset") {
           const name = checkName(o._[0], "profile");
-          for (const id of listSessionFiles()) {
-            const m = readJson(sessionFile(id, "json"));
-            if (m && m.workspace === me.ws && m.profile === name && (await alive(id))) throw fail("refused", `session ${id} is using profile ${name}: close it first (herdr-ws-browser close ${id})`);
-          }
-          const holder = lockHolder(lockFileFor(profileFile(me.ws, name)));
-          if (holder) throw fail("refused", `session ${holder} is using profile ${name}: close it first (herdr-ws-browser close ${holder})`);
+          await refuseInUse(me.ws, name);
+          const had = profileLinks(readJson(profileFile(me.ws, name)) || {});
           const removed = removeQuiet(profileFile(me.ws, name));
-          if (o.json) return out({ ok: true, workspace: me.ws, profile: name, removed }), 0;
-          say(removed ? `profile ${name} of ${me.ws} reset: its cookies and storage are gone` : `profile ${name} of ${me.ws} had nothing kept`);
+          if (o.json) return out({ ok: true, workspace: me.ws, profile: name, removed, unlinked: had }), 0;
+          say(removed ? `profile ${name} of ${me.ws} reset: its cookies and storage are gone${had.length ? `, and its links (${[...new Set(had.map((l) => l.name))].join(", ")}; the secrets stay in Secrets)` : ""}` : `profile ${name} of ${me.ws} had nothing kept`);
           return 0;
         }
-        throw fail("usage", "profile list or profile reset <name>");
+        if (sub === "link" || sub === "unlink") {
+          // cookies set / unset for a profile no session holds (Settings > Browser's Add cookies…).
+          const name = checkName(o._[0], "profile");
+          if (o._.length > 1) throw fail("usage", `profile ${sub} takes one profile name`);
+          const secret = checkSecretName(o.secret);
+          if (sub === "link" && o.url === undefined) throw fail("usage", "profile link needs --url URL: the site whose host the cookies go to");
+          const url = o.url !== undefined ? checkUrl(o.url) : null;
+          const host = url ? linkHost(new URL(url).hostname) : null;
+          if (url && !host) throw fail("usage", `${safeUrl(url)} has no host a link can name`);
+          if (sub === "link") checkLink(secret, url, me, { note: true });
+          await refuseInUse(me.ws, name);
+          const file = profileFile(me.ws, name);
+          const lock = lockFileFor(file);
+          const holder = takeLock(lock, `profile-${sub}`);
+          if (holder) throw fail("refused", `session ${holder} is using profile ${name}: close it first (herdr-ws-browser close ${holder})`);
+          try {
+            const prev = readJson(file);
+            const links = profileLinks(prev || {});
+            let next;
+            if (sub === "link") next = withLink(links, { name: secret, host });
+            else {
+              const w = withoutLink(links, secret, host);
+              if (!w.removed) throw fail("not_found", `${secret} isn't linked on profile ${name} of ${me.ws}${host ? ` for ${host}` : ""}`);
+              next = w.links;
+            }
+            const p = prev || { version: 1, workspace: me.ws, profile: name, cookies: [], origins: {} };
+            writeJson(file, { ...p, secrets: next });
+            const hosts = sub === "link" ? [host] : links.filter((l) => l.name === secret && (!host || l.host === host)).map((l) => l.host);
+            if (o.json) return out({ ok: true, workspace: me.ws, profile: name, secret, hosts }), 0;
+            say(sub === "link" ? `${secret} linked for ${host} on profile ${name} of ${me.ws}` : `${secret} unlinked from ${hosts.join(", ")} on profile ${name} of ${me.ws}`);
+            return 0;
+          } finally {
+            dropLock(lock, `profile-${sub}`);
+          }
+        }
+        throw fail("usage", "profile list, reset <name>, link <name> --secret NAME --url URL or unlink <name> --secret NAME");
       }
       case "engine": {
         const [sub, ...more] = rest;

@@ -6,8 +6,9 @@
 // browser takes Standard ones only.
 import { lookup, checkStandardHost, standardValues, noteUse, noteAttempt } from "../vault/use.js";
 import { VaultError } from "../vault/base.js";
-import { findPlaceholders, schemeAllowed, headerRefused } from "../vaultfacts.js";
-import { fail, protectedRefusal, vaultKind } from "./browserfacts.js";
+import { readMetaSoft } from "../vault/store.js";
+import { findPlaceholders, schemeAllowed, headerRefused, resolveEntry, isExpired, hostMatches, validName } from "../vaultfacts.js";
+import { fail, protectedRefusal, vaultKind, linkState } from "./browserfacts.js";
 
 const asBrowserError = (err) => (err instanceof VaultError ? fail(vaultKind(err.kind), err.message) : err);
 
@@ -71,3 +72,71 @@ export function noteFailed(found, url, who) {
   if (found.length) noteAttempt(found, { via: "browser", target: hostOf(url), who, why: "failed" });
 }
 
+
+// ---- links (cookies set --secret, profile link) ----
+
+// A secret's name as --secret takes it.
+export function checkSecretName(name) {
+  if (!validName(name)) throw fail("usage", `--secret takes a secret's name (a-z 0-9 . _ -, at most 64), not "${String(name ?? "").slice(0, 40)}"`);
+  return name;
+}
+
+// Linking NAME for url's host: Secrets' rules as for -H (Standard, not expired, its hosts, https
+// or http to this computer). [{ name, entry }]; throws a line naming the secret.
+export function checkLink(name, url, who, opts) {
+  return checkSecrets({ Cookie: `{{secret:${checkSecretName(name)}}}` }, url, who, opts);
+}
+
+// A linked secret's value now, for the daemon: { entry, value }, or throws a BrowserError naming
+// the secret and why it can't be used (removed, expired, Protected). Its hosts are checked against
+// each request's URL as it goes (allowedFor).
+export function resolveLink(name, who) {
+  let found;
+  try {
+    found = lookup([name], who);
+  } catch (err) {
+    throw asBrowserError(err);
+  }
+  if (found[0].entry.tier !== "standard") throw fail("refused", protectedRefusal(name));
+  const values = secretValues(found);
+  return { entry: found[0].entry, value: values[name] };
+}
+
+// Whether a Standard secret's entry may go to url: https or http to this computer, and its hosts.
+export function allowedFor(entry, url) {
+  if (!schemeAllowed(url)) return false;
+  try {
+    checkStandardHost(entry, url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Whether an entry's hosts take a host whatever its port (a link names a host only).
+function hostAllowed(entry, host) {
+  const hosts = (entry && entry.hosts) || [];
+  if (!hosts.length) return true;
+  const bare = hosts.map((h) => (/\]$/.test(h) ? h : h.replace(/:\d+$/, "")));
+  return hostMatches(bare, host, null);
+}
+
+// Each link with its secret's state in Secrets ([{ secret, host, state, expiresAt }]), read from
+// meta.json only: "ok", "expired" (expiresAt says when), "removed", "protected" or "refused".
+export function linkStates(links, ws, now = Date.now()) {
+  const meta = readMetaSoft();
+  const entries = meta.entries || [];
+  return (links || []).map((l) => {
+    const entry = resolveEntry(entries, ws, l.name);
+    const state = meta.error ? "unknown" : linkState(entry, { expired: isExpired(entry, now), hostAllowed: hostAllowed(entry, l.host) });
+    return { secret: l.name, host: l.host, state, ...(entry && typeof entry.expiresAt === "number" ? { expiresAt: entry.expiresAt } : {}) };
+  });
+}
+
+// After an open whose links went with it: each shows as used for url's host.
+export async function noteLinked(names, url, who) {
+  if (!names || !names.length) return;
+  try {
+    await noteSent(lookup(names, who), url, who);
+  } catch { /* the open worked either way */ }
+}

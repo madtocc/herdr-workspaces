@@ -276,7 +276,8 @@ export function cookiesToRestore(cookies, nowSec = Date.now() / 1000) {
 // A cookie as `cookies` shows it: its value only with --values.
 export function cookieLine(c, { values = false } = {}) {
   const flags = [c.httpOnly ? "httpOnly" : "", c.secure ? "secure" : "", c.session || !(c.expires > 0) ? "session" : `expires ${new Date(c.expires * 1000).toISOString().slice(0, 10)}`].filter(Boolean).join(", ");
-  const v = values ? `=${c.value}` : ` (${String(c.value ?? "").length} chars)`;
+  // A cookie standing in for a linked secret shows the secret's name, never its value or length.
+  const v = c.secret ? `=[secret:${c.secret}]` : values ? `=${c.value}` : ` (${String(c.value ?? "").length} chars)`;
   return `${c.name}${v}  ${c.domain}${c.path || "/"}  ${flags}`;
 }
 
@@ -384,4 +385,140 @@ export function redactValue(value, redactText) {
     if (typeof back === typeof value && Array.isArray(back) === Array.isArray(value)) return back;
   } catch { /* below */ }
   return mapStrings(value, redactText);
+}
+
+// ---- secrets linked to a session (cookies set --secret) ---------------------------------------
+//
+// A link is { name, host }: the secret NAME's cookies go with the requests to that exact host,
+// filled by the daemon from its memory as with -H. A workspace profile keeps its links by name
+// and host (its file's "secrets"), never a value.
+
+// name=value pairs of a Cookie header's text, as [{ name, value }] (a part with no "=" is left out).
+export function cookiePairs(text) {
+  const out = [];
+  for (const part of String(text ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i <= 0) continue;
+    const name = part.slice(0, i).trim();
+    if (name) out.push({ name, value: part.slice(i + 1).trim() });
+  }
+  return out;
+}
+
+const SECRET_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+// A host as a link keeps it: lowercase, no trailing dot; null for one that isn't a host name.
+export function linkHost(host) {
+  const h = String(host ?? "").trim().toLowerCase().replace(/\.+$/, "");
+  return /^[a-z0-9.-]+$|^\[[0-9a-f:.]+\]$/.test(h) && !h.startsWith(".") && !h.includes("..") ? h : null;
+}
+
+// A profile file's links, kept only when well formed, each once (the last of twins).
+export function profileLinks(p) {
+  let links = [];
+  for (const l of Array.isArray(p && p.secrets) ? p.secrets : []) {
+    const host = linkHost(l && l.host);
+    if (l && typeof l.name === "string" && SECRET_NAME.test(l.name) && host) links = withLink(links, { name: l.name, host });
+  }
+  return links;
+}
+
+// The links with this one added last (the one linked last wins a cookie name), any twin dropped.
+export function withLink(links, link) {
+  return [...(links || []).filter((l) => !(l.name === link.name && l.host === link.host)), { name: link.name, host: link.host }];
+}
+
+// The links without NAME (for one host only when host is given), and how many went.
+export function withoutLink(links, name, host = null) {
+  const keep = (links || []).filter((l) => !(l.name === name && (!host || l.host === host)));
+  return { links: keep, removed: (links || []).length - keep.length };
+}
+
+// Whether a paused request gets a link's cookies: it goes to the link's host, and it's either the
+// page itself loading in its own frame or a request made by a page on one of the hosts this
+// secret is linked for (as -H's headersGo, by host: a link is for its exact host).
+export function linkGoes({ url, host, hosts = [host], resourceType, frameId, mainFrame, pageUrl }) {
+  const hostOf = (u) => {
+    try { return linkHost(new URL(u).hostname); } catch { return null; }
+  };
+  if (!host || hostOf(url) !== host) return false;
+  if (resourceType === "Document" && (!frameId || !mainFrame || frameId === mainFrame)) return true;
+  const from = hostOf(pageUrl);
+  return !!from && hosts.includes(from);
+}
+
+// The Cookie header for a request: the jar's cookies ([{ name, value }]), the linked secrets'
+// ([{ name: secret, value }], in the order they were linked) and an -H Cookie value (given).
+// Who wins a cookie name: -H, then the jar (a cookie the site set during the session under a name
+// a secret carries is its newer one), then the link made last. A secret whose names all go is
+// sent as its value whole (so its redaction finds it); else only its names that won. null when
+// there's nothing to send.
+export function requestCookie(jar, links, given) {
+  const text = given === undefined || given === null ? "" : String(given).trim();
+  const givenNames = new Set(cookiePairs(text).map((p) => p.name));
+  const jarList = (Array.isArray(jar) ? jar : []).filter((c) => c && c.name && !givenNames.has(c.name));
+  const jarNames = new Set(jarList.map((c) => c.name));
+  const out = jarList.map((c) => `${c.name}=${c.value}`);
+  const list = Array.isArray(links) ? links : [];
+  list.forEach((l, i) => {
+    const later = new Set(list.slice(i + 1).flatMap((x) => cookiePairs(x.value).map((p) => p.name)));
+    const pairs = cookiePairs(l.value);
+    const keep = pairs.filter((p) => !givenNames.has(p.name) && !jarNames.has(p.name) && !later.has(p.name));
+    if (!keep.length) return;
+    if (keep.length === pairs.length) out.push(String(l.value).trim().replace(/;\s*$/, ""));
+    else for (const p of keep) out.push(`${p.name}=${p.value}`);
+  });
+  if (text) out.push(text);
+  return out.length ? out.join("; ") : null;
+}
+
+// Whether a cookie's domain (".acme.test", "admin.acme.test") is sent to host.
+export function domainMatches(domain, host) {
+  const d = String(domain ?? "").toLowerCase().replace(/^\./, "");
+  const h = String(host ?? "").toLowerCase();
+  return !!d && (h === d || h.endsWith("." + d));
+}
+
+// The secret a jar cookie stands in for, or null: one linked for a host the cookie goes to whose
+// value carries a cookie of that name (the site set it during the session: used, never saved or
+// shown). links: [{ name, host, value }].
+export function cookieSecret(cookie, links) {
+  if (!cookie || !cookie.name) return null;
+  for (const l of [...(links || [])].reverse()) {
+    if (!l.value || !domainMatches(cookie.domain, l.host)) continue;
+    if (cookiePairs(l.value).some((p) => p.name === cookie.name)) return l.name;
+  }
+  return null;
+}
+
+// A link's state for Settings and the open's line, from its secret's entry in Secrets (or null):
+// "ok", "removed", "protected", "expired" or "refused" (its hosts don't take this host).
+export function linkState(entry, { expired = false, hostAllowed = true } = {}) {
+  if (!entry) return "removed";
+  if (entry.tier === "protected") return "protected";
+  if (expired) return "expired";
+  if (!hostAllowed) return "refused";
+  return "ok";
+}
+
+// A link as `cookies` lists it.
+export function linkLine(l) {
+  return `[secret:${l.name}]  ${l.host}  linked${l.problem ? ` · not used: ${l.problem}` : ""}`;
+}
+
+// The line an open says for a linked secret it couldn't fill: the page opened without it.
+export function linkProblemLine(l) {
+  return `${l.problem} (linked for ${l.host}: the page opened without it)`;
+}
+
+// A link's state in words, for profile list ("" when it's used).
+export function linkStateWords(l, now = Date.now()) {
+  switch (l && l.state) {
+    case "ok": return "";
+    case "expired": return typeof l.expiresAt === "number" ? `expired ${ago(l.expiresAt, now)} ago: not used` : "expired: not used";
+    case "removed": return "not in Secrets: not used";
+    case "protected": return "Protected: only Standard secrets work in the browser";
+    case "refused": return "its hosts in Secrets don't include this one: not used";
+    default: return "Secrets can't be read";
+  }
 }
