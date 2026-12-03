@@ -53,6 +53,7 @@ import {
   criterionRows, criteriaRight, settledRows, shapedRight, openRows, specSection, madeWords, specActionArgs, specError, specSig, specPrProps, specWorktree, statusWords, noCard,
   docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes,
 } from "./viewfacts.js";
+import { trailLine, trailRows } from "./viewfacts.js";
 
 const bin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 const workspacesDir = () => `${home()}/.herdr/workspaces`;
@@ -1301,17 +1302,41 @@ export default class Specs extends View {
       .child(col("Slices", slices, "No slices yet")));
 
     // Acceptance criteria, each with its quotes and, at its right, its slice and the review's answer.
+    // Under its text: what's left to check by hand (state 35), and when it was answered more than once
+    // a trail line that unfolds into every answer (state 34; folded at first, kept for the session).
     const crit = criterionRows(s, show);
-    if (crit.length) out.push(this.section(t, "Acceptance criteria", criteriaRight(s, show), crit.map((c) => h_flex().flex_none().gap(10).items_start()
+    const tone = (x) => (x === "ok" ? green(t) : x === "warn" ? t.working : t.dim);
+    const chip = (tag, tn, said) => div().flex_none().px(6).py(1).rounded(5).border_1().text_size(11.5).border_color(alpha(tone(tn), "88")).text_color(tone(tn))
+      .when(Boolean(said), (x) => x.tooltip(said)).child(tag);
+    const handLine = (clause) => h_flex().flex_none().items_start().text_size(12.5).line_height("18px")
+      .child(div().flex_none().text_color(green(t)).child("Met")).child(div().flex_1().min_w(0).text_color(t.working).child(`; check by hand: ${clause}`));
+    this.trailOpen ??= new Set();
+    const trailOf = (sc) => {
+      const tl = trailLine(sc, key);
+      if (!tl) return [];
+      const open = this.trailOpen.has(tl.key);
+      const line = h_flex().id(`specs-trail-${tl.key}`).flex_none().gap(5).items_center().text_size(11.8).text_color(t.muted).cursor_pointer().hover((x) => x.text_color(t.foreground))
+        .on_click((_e, cx) => { if (open) this.trailOpen.delete(tl.key); else this.trailOpen.add(tl.key); cx.notify(); })
+        .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(10).flex_none().text_color(t.dim))
+        .child(div().flex_none().text_color(t.foreground).child(tl.verdicts))
+        .child(div().flex_1().min_w(0).truncate().child(`· ${open ? tl.open : tl.folded}`));
+      if (!open) return [line];
+      const rows = trailRows(sc).map((r) => v_flex().flex_none().gap(3).pt(4).pb(6)
+        .child(h_flex().flex_none().gap(6).items_center().child(chip(r.tag, r.tone)).child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).child(r.meta)))
+        .when(Boolean(r.hand), (el) => el.child(div().text_size(12).text_color(t.working).child(`check by hand: ${r.hand}`)))
+        .when(Boolean(r.said), (el) => el.child(div().text_size(12).line_height("17px").child(`“${r.said}”`))));
+      return [line, v_flex().flex_none().ml(16).pl(12).border_l_1().border_color(t.border).children(rows)];
+    };
+    if (crit.length) out.push(this.section(t, "Acceptance criteria", criteriaRight(s, show), crit.map((c, i) => h_flex().flex_none().gap(10).items_start()
       .when(this.dw > 0, (el) => el.w(this.dw))
       .child(div().w(18).flex_none().text_right().text_size(12.5).text_color(t.dim).child(String(c.n)))
       .child(v_flex().flex_1().min_w(0).gap(6)
         .child(div().text_size(13).line_height("19px").child(c.text))
-        .children(c.quotes.map((q) => this.quoteBlock(t, q.text, q.words, q.state))))
+        .children(c.quotes.map((q) => this.quoteBlock(t, q.text, q.words, q.state)))
+        .when(Boolean(c.hand), (el) => el.child(handLine(c.hand)))
+        .children(trailOf(show.criteria[i])))
       .child(h_flex().flex_none().gap(6).items_center()
-        .when(Boolean(c.tag), (el) => el.child(div().flex_none().px(6).py(1).rounded(5).border_1().text_size(11.5)
-          .border_color(alpha(c.tagTone === "ok" ? green(t) : c.tagTone === "warn" ? t.working : t.dim, "88")).text_color(c.tagTone === "ok" ? green(t) : c.tagTone === "warn" ? t.working : t.dim)
-          .when(Boolean(c.said), (x) => x.tooltip(c.said)).child(c.tag)))
+        .when(Boolean(c.tag) && !c.hand, (el) => el.child(chip(c.tag, c.tagTone, c.said)))
         .child(div().text_size(11.5).text_color(c.warn ? t.working : t.dim).child(c.right))))));
 
     // While it waits: what was settled with you, and who waits on it (state 29).

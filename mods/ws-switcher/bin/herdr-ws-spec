@@ -31,7 +31,7 @@ const MAX_TREES = 20;
 // ---------------------------------------------------------------------------------------------
 // Arguments
 
-const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents"]);
+const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent"]);
 function parseArgs(argv) {
   const pos = [], flags = { covers: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -536,7 +536,11 @@ function whoRuns(me) {
   if (t) {
     const g = hcGet(t);
     const prog = F.programOf(g?.status?.app) ?? F.programOf(path.basename(g?.foreground?.argv?.[0] ?? "")) ?? "agent";
-    return { by: `${prog} ${t}`, program: prog, terminal: t, tab: g?.labels?.["herdr.tab"] ?? null };
+    const argv = Array.isArray(g?.argv) ? g.argv.map(String) : [];
+    const pi = argv.indexOf("--preset");
+    const preset = pi >= 0 && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(argv[pi + 1] ?? "") ? argv[pi + 1] : null;
+    const name = typeof g?.name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(g.name) ? g.name : null;
+    return { by: `${prog} ${t}`, program: prog, terminal: t, tab: g?.labels?.["herdr.tab"] ?? null, name, preset };
   }
   // No Herdr terminal: the program that ran it, when it's an agent.
   const r = spawnSync("ps", ["-o", "comm=", "-p", String(process.ppid)], { encoding: "utf8", timeout: 2000 });
@@ -802,8 +806,8 @@ function locate(p, cwd, repos) {
 }
 
 // The card of the terminal check runs for: --terminal T (the view's pane), else this one's.
-function cardFacts(w, all, terminal) {
-  const card = cardOfTerminal(w, terminal || process.env.HC_TERMINAL_ID || null);
+function cardFacts(w, all, terminal, given = null) {
+  const card = given ?? cardOfTerminal(w, terminal || process.env.HC_TERMINAL_ID || null);
   if (!card || !card.adrs.length) return card ? { id: card.id, title: card.title, decisions: [] } : null;
   const ds = card.adrs.map((a) => all.find((d) => d.id.toLowerCase() === a.toLowerCase() && !d.error)).filter(Boolean);
   return { id: card.id, title: card.title, decisions: ds.map((d) => ({ id: d.id, title: d.title, status: d.status, group: d.group, file: d.file })) };
@@ -888,7 +892,15 @@ function cmdCheck(w, pos, flags) {
   }
   const { hits, all } = matchFiles(w, files);
   const t = flags.terminal && flags.terminal !== true && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(flags.terminal)) ? String(flags.terminal) : null;
-  printCheck(w, hits, cardFacts(w, all, t), false, against);
+  // The terminal's card, else (--diff) the card whose branch: or worktree: is this checkout's.
+  let card = cardFacts(w, all, t);
+  if (!card && flags.diff) {
+    const top = gitOk(cwd, ["rev-parse", "--show-toplevel"], 3000);
+    const br = top ? gitOk(top, ["rev-parse", "--abbrev-ref", "HEAD"], 3000) : null;
+    const k = top ? cards(w).find((x) => (br && br !== "HEAD" && x.branch === br) || (x.worktree && real(expand(x.worktree)) === real(top))) : null;
+    if (k) card = cardFacts(w, all, null, k);
+  }
+  printCheck(w, hits, card, false, against);
 }
 
 // When a decision came into force, in ms, or null when nothing says. An agent's Accept keeps its
@@ -1648,13 +1660,22 @@ function toldShape(t) {
   return { key, what, said: said ?? null, to: to ?? null, at, ...(told_at ? { told_at } : {}), ...(noted_at ? { noted_at } : {}), ...(card ? { card } : {}), ...(nobody ? { nobody } : {}) };
 }
 
+// A criterion's answers as spec show gives them: every answer, newest first, its trail and what's
+// left to check by hand.
+function answerFacts(t) {
+  const one = (r) => ({ verdict: r.verdict, said: r.said ?? null, pr: r.pr ?? null, branch: r.branch ?? null, card: r.card ?? null,
+    commit: r.commit ?? null, dirty: Boolean(r.dirty), seen: r.seen ?? null, except: r.except ?? null, by: r.by ?? null, preset: r.preset ?? null, at: r.at });
+  return { answers: t.answers.map(one), trail: t.trail, checkByHand: t.checkByHand };
+}
+
 function cmdSpecShow(w, all, id, flags) {
   const s = resolveSpec(all, id, flags.at);
   const { sp, parsed: p } = s;
+  const history = F.specHistory(readReviews(w), sp.id);
   const criteria = p.criteria.map((cr) => ({
     n: cr.n, text: cr.text, priority: cr.priority,
     quotes: cr.quotes.map((q) => ({ doc: q.doc, text: q.text, found: q.found, file: q.file ?? null, why: q.why ?? null })),
-    answers: s.answers.filter((r) => Number(r.criterion) === cr.n).map((r) => ({ verdict: r.verdict, said: r.said ?? null, pr: r.pr ?? null, card: r.card ?? null, by: r.by ?? null, at: r.at })),
+    ...answerFacts(F.criterionTrail(history, cr.n)),
   }));
   const told = s.told.map((t) => { const x = toldShape(t); return x.card ? { ...x, cardFile: all.cards.find((k) => k.id === x.card)?.file ?? null } : x; });
   const json = {
@@ -1666,7 +1687,14 @@ function cmdSpecShow(w, all, id, flags) {
   for (const cr of criteria) {
     L.push(`AC${cr.n}${cr.priority ? ` (${cr.priority})` : ""}: ${cr.text}`);
     for (const q of cr.quotes) L.push(`  [doc:${q.doc}] ${q.found === true ? "found" : q.found === null ? "can't check" : `gone: ${q.why}`}`);
-    for (const a of cr.answers.slice(0, 3)) L.push(`  ${a.verdict}${a.pr != null ? ` (PR #${a.pr})` : ""}: ${a.said ?? ""}`);
+    const a = cr.answers[0];
+    if (a) {
+      const where = [F.answerWho(a), a.card, a.commit ? a.commit.slice(0, 7) + (a.dirty ? " and uncommitted changes" : "") : null, a.pr != null ? `PR #${a.pr}` : null].filter(Boolean).join(" · ");
+      // The trail's earlier verdicts, then the latest answer in full: "Partly → Met (…)".
+      const before = cr.trail.slice(0, -1).map((v) => `${F.verdictWords({ verdict: v })} → `).join("");
+      L.push(`  ${before}${F.verdictWords(a)}${where ? ` (${where})` : ""}: ${a.said ?? ""}`);
+      if (cr.answers.length > 1) L.push(`  ${cr.answers.length} answers: herdr-ws-spec spec show ${sp.id} --json has each`);
+    }
   }
   for (const sl of s.slices) L.push(`${sl.id} ${sl.what} (${sl.repo ?? "no repo"})${sl.after.length ? `, after ${sl.after.join(", ")}` : ""}: ${sl.card ? `${sl.card}${sl.cardStatus ? `, ${sl.cardStatus}` : ""}${sl.pr?.words ? `, ${sl.pr.words}` : ""}` : sl.repoWhy ?? "no card yet"}`);
   for (const q of p.open) L.push(`Open Q${q.n}: ${q.text}${q.recommended ? ` (Recommended: ${q.recommended})` : ""}`);
@@ -1834,6 +1862,15 @@ function cmdSpecCards(w, all, id, flags) {
   // Accepted outside Herdr (the file says accepted, Herdr never recorded the person's Accept): only
   // the person makes its cards, from Specs.
   if (s.sp.origin === "outside" && !flags.me) fail(`${s.sp.id} was accepted outside Herdr; the person accepts it and makes its cards in Specs.`, 2, { ok: false, error: "outside" });
+  // The card the spec was shaped from (its spec new ran in that card's terminal), else --parent.
+  // Checked before the lock: a refusal exits at once.
+  let parent = readSpecState(w)[s.sp.id]?.card ?? null;
+  if (flags.parent !== undefined) {
+    const want = String(flags.parent === true ? "" : flags.parent).toLowerCase();
+    const k = cards(w).find((x) => x.id.toLowerCase() === want);
+    if (!k) fail(`no card ${flags.parent} on ${w.name}'s board`, 2);
+    parent = k.id;
+  }
   const tasks = `${w.dir}/tasks`;
   fs.mkdirSync(tasks, { recursive: true });
   const lock = `${tasks}/.spec-cards.lock`;
@@ -1869,7 +1906,7 @@ function cmdSpecCards(w, all, id, flags) {
       for (let i = 0; ; i++) {
         const cid = F.nextCardId(listFiles(tasks) ?? [], again.board.prefix);
         const file = `${tasks}/${cid}.md`;
-        const text = F.sliceCardText({ id: cid, specId: s.sp.id, specTitle: s.sp.title, specFile: s.sp.file, slice: sl, status, folder, adrs, criteria, deps });
+        const text = F.sliceCardText({ id: cid, specId: s.sp.id, specTitle: s.sp.title, specFile: s.sp.file, slice: sl, status, folder, adrs, criteria, deps, parent });
         try { fs.writeFileSync(file, text, { flag: "wx" }); made.push({ slice: sl.id, card: cid, file }); cardOf.set(sl.id, cid); break; }
         catch (e) { if (e.code !== "EEXIST" || i > 50) throw e; } // taken meanwhile: the next number
       }
@@ -1892,7 +1929,7 @@ function cmdSpecCards(w, all, id, flags) {
         if (s.sp.checkout === "worktree") commitOnSpecBranch(s.sp.worktree, [s.sp.file], "Add slice cards to spec", { id: s.sp.id, title: "" });
       }
     } else why = s.sp.merged ? "merged: the cards name the spec and slice" : "its branch isn't a spec/ branch";
-    const json = { ok: true, made, skipped, wroteBack, ...(why ? { why } : {}) };
+    const json = { ok: true, made, skipped, wroteBack, parent, ...(why ? { why } : {}) };
     const L = made.map((m) => `${m.card}: ${m.slice}`);
     for (const k of skipped) L.push(`${k.slice} skipped: ${k.why}`);
     if (!made.length && !skipped.length) L.push("Every slice has a card already.");
@@ -1916,21 +1953,43 @@ function reviewContext(w, flags) {
     if (here && here !== "HEAD" && here !== dflt?.base) branch = here;
   }
   const cs = cards(w);
-  const card = (pr != null ? cs.find((k) => prNumber(k.pr) === String(pr)) : null) ?? (branch ? cs.find((k) => k.branch === branch) : null) ?? null;
+  if (flags.card !== undefined) {
+    const want = String(flags.card === true ? "" : flags.card).toLowerCase();
+    const k = cs.find((x) => x.id.toLowerCase() === want);
+    if (!k) fail(`no card ${flags.card} on ${w.name}'s board`, 2);
+    return { pr, branch, card: k };
+  }
+  const top = gitOk(process.cwd(), ["rev-parse", "--show-toplevel"], 3000);
+  const card = (pr != null ? cs.find((k) => prNumber(k.pr) === String(pr)) : null) ?? (branch ? cs.find((k) => k.branch === branch) : null)
+    ?? (top ? cs.find((k) => k.worktree && real(expand(k.worktree)) === real(top)) : null) ?? null;
   return { pr, branch, card };
 }
 
 function cmdSpecReview(w, all, pos, flags) {
   const [id, n, verdict] = pos;
-  if (!id || !/^\d+$/.test(String(n ?? "")) || !F.SPEC_VERDICTS.includes(verdict)) fail('spec review <id> <criterion> met|partly|differs|unchecked --said "<one sentence>" [--pr N]', 2);
+  const usage = 'spec review <id> <criterion> met|partly|differs|unchecked --said "<one sentence>" [--seen run|code] [--card ID] [--pr N] [--except "<clause>"]';
+  if (!id || !/^\d+$/.test(String(n ?? "")) || !F.SPEC_VERDICTS.includes(verdict)) fail(usage, 2);
   if (!flags.said || flags.said === true) fail('say why in one sentence: --said "…"', 2);
+  if (flags.seen !== undefined && !["run", "code"].includes(String(flags.seen))) fail("--seen takes run (you saw it run) or code (you read the code)", 2);
+  if (flags.except !== undefined && (flags.except === true || !String(flags.except).trim())) fail('--except takes the clause left to check by hand: --except "<clause>"', 2);
+  if (flags.except !== undefined && verdict !== "met") fail("--except goes with met: met but for a clause nobody could check", 2);
   const s = resolveSpec(all, id, flags.at);
   if (!s.sp.error && !s.parsed.criteria.some((c) => c.n === Number(n))) fail(`${s.sp.id} has no criterion ${n}`, 2);
   const who = whoRuns(false);
   const { pr, branch, card } = reviewContext(w, flags);
-  const line = { spec: s.sp.id, criterion: Number(n), verdict, said: String(flags.said), pr, branch, card: card?.id ?? null, by: who.program, terminal: who.terminal, at: now() };
+  // The commit reviewed: this checkout's HEAD (uncommitted changes aren't in it; dirty says so).
+  const commit = gitOk(process.cwd(), ["rev-parse", "HEAD"], 3000);
+  const st = commit ? git(process.cwd(), ["status", "--porcelain", "--untracked-files=no"], 5000) : null;
+  const line = {
+    spec: s.sp.id, criterion: Number(n), verdict, said: String(flags.said), pr, branch, card: card?.id ?? null,
+    by: who.name ?? who.preset ?? who.program, ...(who.preset ? { preset: who.preset } : {}), program: who.program, terminal: who.terminal,
+    ...(commit ? { commit, ...(st && st.code === 0 && st.out ? { dirty: true } : {}) } : {}),
+    ...(flags.seen !== undefined ? { seen: String(flags.seen) } : {}),
+    ...(flags.except !== undefined ? { except: String(flags.except).trim() } : {}),
+    at: now(),
+  };
   appendLine(`${stateDir(w)}/reviews.jsonl`, line);
-  out({ ok: true, ...line }, `Recorded: ${s.sp.id} AC${n} ${verdict}.`);
+  out({ ok: true, ...line }, `Recorded: ${s.sp.id} AC${n} ${F.verdictWords(line)}${line.card ? ` (${line.card})` : ""}.`);
 }
 
 // The documents folder's files (subfolders too), and every document a spec quotes from elsewhere.
@@ -2024,8 +2083,12 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                start a spec (status shaping), where "keep" says; prints
                                its id, then its file
   spec propose <id>            check it and, with no problems, set it proposed; then stop
-  spec cards <id>              make the cards for an accepted spec's slices
-  spec review <id> <n> met|partly|differs|unchecked --said "…" [--pr N]
+  spec cards <id> [--parent ID] make the cards for an accepted spec's slices; each gets parent: the
+                               card the spec was shaped from (or --parent), and the board folds them under it
+  spec review <id> <n> met|partly|differs|unchecked --said "…" [--seen run|code] [--card ID] [--pr N]
+                               record a review's answer to criterion n, with this checkout's commit and the
+                               card (--card, else the branch's or worktree's); --seen: you saw it run or read
+                               the code. met --except "<clause>": met but for a clause to check by hand
   docs [<name>]                the documents folder and every document a spec quotes; one document's text
   (spec accept, decline and ask are the person's, from Specs)
 

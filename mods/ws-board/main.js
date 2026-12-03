@@ -42,6 +42,12 @@
 // Specs (Build 2, shapefacts.js): a card's `shape: first|skip` and a slice card's `spec:` and
 // `slice:` add their lines to the first message where Specs is on for the workspace, and the task
 // dialog's Before building row writes `shape:` where the package's spec skill is installed too.
+//
+// Slice cards (slicefacts.js): a card with `parent: <id>` is a slice of that card. A parent on the
+// board shows "4 slices · 1 in review · 1 done" with a fold chevron (folded by default, the fold kept
+// for the session in this module's memory), unfolded a slim row per slice that opens that slice's
+// card, and has no Start / Worktree / Start with…. A slice card whose parent is on the board says
+// "Slice of ACM-7" under its title. parentfacts.js is a byte-for-byte copy of ws-switcher's.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
@@ -51,6 +57,8 @@ import * as fs from "fs/promises";
 import { setUp } from "./treescripts.js";
 import { programOf, startChoices, firstPick, overOf, whoStarts, firstMessage, columnWidth, WIDE_COLUMN, agentChips, folderChips } from "./startfacts.js";
 import { normShape, SHAPE_CHIPS, shapeNote, specGate, skillOk, readSpecShow, specLines, sliceRow } from "./shapefacts.js";
+// slicefacts.js imports parentfacts.js, a byte-for-byte copy of ws-switcher's (mods can't import across mods).
+import { sliceView, slicesFor, sliceOfLine, offersStart, sliceRows, rowLines, foldKey } from "./slicefacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 import {
@@ -77,6 +85,8 @@ const STATUS_WORD = { working: "working", blocked: "needs you", done: "finished"
 // A dialog's first Esc or Close × with something typed or changed: said on its own line, in
 // `working` as Secrets says it. A second Esc or × then closes, whichever came first.
 const ASK_AGAIN = { esc: "Press Esc again to close and drop what you typed.", x: "Click × again to close and drop what you typed.", go: "Click again to go there and drop what you typed." };
+// Which parent cards' slice rows are unfolded: the board's memory for the session, shared by its copies.
+const SLICES_OPEN = new Set();
 const START_WITH = "workspaces.board.start"; // Start with…'s dialog asks the board copy that opened it
 // The tab bar's bell asks the board (the switcher shows it first) to open a card: { ws, taskId, at, taken? }.
 // The screen of that workspace takes it once its cards are read (a tab or pane of it after 1.5s, if the
@@ -207,6 +217,7 @@ async function loadTasks(id) {
       adrs: adrsOf(head),
       spec: field(head, "spec"),
       slice: field(head, "slice"),
+      parent: field(head, "parent"),
       shape: normShape(field(head, "shape")),
       body: body.trim(),
     });
@@ -754,6 +765,8 @@ export default class Board extends View {
     const ag = agents(), tm = terminals();
     const columnOf = (task) => (b.columns.includes(task.status) ? task.status : b.columns[0]);
     const open = this.tasks.filter((x) => columnOf(x) !== b.columns[b.columns.length - 1]).length;
+    // Parents and their slices, from every card (not only those a search shows).
+    this.slices = sliceView(this.tasks, b.columns, b.finish);
 
     const github = this.source === "github";
     // A tab or a pane beside the terminals can be narrow: its header wraps rather than lose its buttons.
@@ -1031,6 +1044,8 @@ export default class Board extends View {
         .child(small(`go-${task.id}`, "Go to", () => run("agent.focus", { terminal: task.terminal }), "Show this task's agent"));
     }
     if (last) return null;
+    // A parent with slices on the board: its work is its slices.
+    if (!offersStart(this.slices, task)) return null;
     // A list row has room for the buttons only: "Agent ended" goes into Start's tooltip there.
     const ended = a && !a.live;
     const where = task.treeThere ? `in its worktree${task.branch ? ` (${task.branch})` : ""}` : `in ${task.folder || "the workspace root"}`;
@@ -1082,6 +1097,8 @@ export default class Board extends View {
     const foot = this.agentArea(task, last, b, t, ag, tm, false);
     const pull = this.prChip(task, t, false);
     const hub = this.ghChip(task, t);
+    const kids = slicesFor(this.slices, task);
+    const sliceOf = kids ? null : sliceOfLine(this.slices, task);
 
     return v_flex().id(`card-${task.id}`).flex_none().gap(7).p(10).rounded(8).bg(t.background).border_1().border_color(t.border)
       .cursor_pointer().hover((s) => s.border_color(t.input))
@@ -1095,10 +1112,52 @@ export default class Board extends View {
         .when(Boolean(task.agent), (el) => el.child(div().flex_none().child(task.agent)))
         .child(div().flex_1())
         .when(Boolean(pr), (el) => el.child(div().flex_none().text_color(prColor).child(pr))))
-      .child(div().text_size(13).text_color(t.foreground).child(task.title))
+      .child(v_flex().gap(2).child(div().text_size(13).text_color(t.foreground).child(task.title))
+        .when(Boolean(sliceOf), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(sliceOf))))
+      .when(Boolean(kids), (el) => el.child(this.sliceFold(task, kids, b, t)))
       .when(Boolean(hub), (el) => el.child(h_flex().min_w(0).child(hub.max_w_full())))
       .when(Boolean(pull), (el) => el.child(pull))
       .when(Boolean(foot), (el) => el.child(foot));
+  }
+
+  // A parent card's slices: one quiet line with a chevron that folds a slim row per slice (id, title,
+  // column). Folded by default; a row's click does what a click on that slice's card does.
+  sliceFold(task, kids, b, t) {
+    const key = foldKey(this.workspace, task.id);
+    const unfolded = SLICES_OPEN.has(key);
+    const stop = (_e, cx) => cx.stop_propagation();
+    const rows = unfolded ? sliceRows(kids.kids, b.columns, task.title) : [];
+    // A narrow column: the title on the first line, id · column under it (slicefacts.js rowLines).
+    const two = rowLines(this.colWidth) === 2;
+    return v_flex().gap(2)
+      // The line wraps in a narrow column rather than lose its counts; the chevron stays on its first line.
+      .child(h_flex().id(`slices-${task.id}`).min_h(22).py(3).gap(6).items_start().rounded(5).text_size(11.5).text_color(t.muted)
+        .cursor_pointer().hover((s) => s.text_color(t.foreground))
+        .tooltip(unfolded ? "Fold the slices" : "Show the slices")
+        .on_mouse_down("left", stop)
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          if (unfolded) SLICES_OPEN.delete(key); else SLICES_OPEN.add(key);
+          cx.notify();
+        })
+        .child(h_flex().h(18).flex_none().items_center().child(svg(`mods/workspace-chrome/${unfolded ? "chevron-down" : "chevron-right"}.svg`).size(12)))
+        .child(div().flex_1().min_w(0).child(kids.line)))
+      .when(rows.length > 0, (el) => el.child(v_flex().mt(2).pt(4).border_t(1).border_color(t.border).gap(1).children(rows.map((r) => {
+        const kid = kids.kids.find((k) => String(k.id) === r.id);
+        const row = (two ? v_flex().py(3).gap(1) : h_flex().h(24).gap(8).items_center())
+          .id(`slice-${task.id}-${r.id}`).px(4).rounded(5).text_size(12)
+          .cursor_pointer().hover((s) => s.bg(t.hover))
+          .tooltip(`${r.id} · ${r.title} · ${r.column}`)
+          .on_mouse_down("left", stop)
+          .on_click((_e, cx) => { cx.stop_propagation(); if (kid && Date.now() - this.dropped > 300 && !this.dialogJustClosed()) this.openTask(kid); });
+        if (two) {
+          return row.child(div().min_w(0).truncate().text_color(t.foreground).child(r.title))
+            .child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(`${r.id} · ${r.column}`));
+        }
+        return row.child(div().flex_none().text_size(11).text_color(t.dim).child(r.id))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(r.title))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(r.column));
+      }))));
   }
 
   // --- the GitHub view: the workspace's GitHub project board, read with your gh login ---

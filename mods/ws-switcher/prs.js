@@ -24,6 +24,7 @@ import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { wsDir, tilde, message, exists, expand, boardOf, split, field, withFields, folderPath, Store } from "./automations.js";
 import { FIELDS, clean, parsePr, repoOfRemote, facts, chip, step, openColumn, mergeWakes, stillTrue, wakeText, wakeLines } from "./prfacts.js";
+import { parentMoves } from "./parentfacts.js";
 
 const OPEN = 60e3;    // how often an open pull request is read
 const SLOW = 300e3;   // … a closed one, or a branch that has none yet
@@ -75,16 +76,21 @@ export class PrWatcher {
     }
     const defs = shared("workspaces.defs") ?? [];
     const tasks = {};
+    const parentsWas = this.state.parents ?? {};
+    const parents = {};
     for (const d of defs.filter((x) => !x.error)) {
       const dir = `${wsDir()}/${d.id}/tasks`;
       const columns = boardOf(d).columns;
       let names = [];
-      try { names = (await fs.readdir(dir)).filter((n) => n.endsWith(".md") && !n.startsWith(".")); } catch { continue; }
+      try { names = (await fs.readdir(dir)).filter((n) => n.endsWith(".md") && !n.startsWith(".")); }
+      catch { for (const [f, v] of Object.entries(parentsWas)) if (f.startsWith(`${dir}/`)) parents[f] = v; continue; } // kept while unreadable
+      const all = []; // every card, for slice cards and their parent
       for (const n of names) {
         const file = `${dir}/${n}`;
         const text = await readTextFile(file);
         if (text === null) continue;
         const { head } = split(text);
+        all.push({ id: field(head, "id") || n.slice(0, -3), file, status: (field(head, "status") || "").toLowerCase(), parent: field(head, "parent") });
         const pr = field(head, "pr"), branch = field(head, "branch");
         if (!pr && !branch) continue;
         const status = (field(head, "status") || "").toLowerCase();
@@ -93,7 +99,15 @@ export class PrWatcher {
           folder: field(head, "folder"), worktree: field(head, "worktree"), terminal: field(head, "terminal"), tab: field(head, "tab"), pr, branch,
         };
       }
+      // Every slice card of a card in the last column: the card moves to the finish column, once.
+      const { moves, state } = parentMoves(all, boardOf(d), parentsWas);
+      Object.assign(parents, state);
+      for (const m of moves) {
+        await this.update({ file: m.parent.file }, { status: m.to });
+        notify({ title: `${m.parent.id}: every slice done`, body: `All ${m.kids} slice cards are in ${label(columns[columns.length - 1])}, so it moved to ${label(m.to)}. Close it when you've looked.`, level: "success", ...cardAt({ ws: d.id, id: m.parent.id }) });
+      }
     }
+    this.state.parents = parents;
     this.tasks = tasks;
     // A card whose pr: or branch: line was changed is looked at again now.
     for (const t of Object.values(tasks)) {

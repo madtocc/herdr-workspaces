@@ -29,6 +29,12 @@ cmp -s "$src/mods/ws-switcher/ghfacts.js" "$src/mods/ws-board/ghfacts.js" || {
   exit 1
 }
 
+# Slice cards and their parent: the PR watch moves the parent, the board folds the slices.
+cmp -s "$src/mods/ws-switcher/parentfacts.js" "$src/mods/ws-board/parentfacts.js" || {
+  echo "mods/ws-switcher/parentfacts.js and mods/ws-board/parentfacts.js differ: make them the same first" >&2
+  exit 1
+}
+
 # The + menu and Settings > Agents hide agents by the same rules.
 cmp -s "$src/mods/ws-new-menu/hidefacts.js" "$src/mods/ws-settings/hidefacts.js" || {
   echo "mods/ws-new-menu/hidefacts.js and mods/ws-settings/hidefacts.js differ: make them the same first" >&2

@@ -863,7 +863,7 @@ export function checkLine(skills = {}) {
 // With the spec skill there: new features are shaped first, fixes aren't, and a card says which.
 // file: the installed SKILL.md's path, for agents that don't list skills.
 export function specLine(file) {
-  return `To shape a new feature, use the \`spec\` skill (\`${file}\`) before planning: it asks the person the real choices, writes one spec and stops for approval. A fix, a refactor or a routine change needs no spec. A card with \`spec:\` is already shaped: build its slice. A card with \`shape: skip\` is built as written.`;
+  return `To shape a new feature, use the \`spec\` skill (\`${file}\`) before planning: it asks the person the real choices, writes one spec and stops for approval. A fix, a refactor or a routine change needs no spec. A card with \`spec:\` is already shaped: build its slice. A card with \`shape: skip\` is built as written. When you make a worktree for a card yourself, add its branch to the card's front matter (\`branch: <name>\`), so the reviews and the pull request watch find the card.`;
 }
 
 // The workspace's Specify project (a top-level "specify" key beside "decisions" in workspace.jsonc):
@@ -1488,10 +1488,12 @@ export function nextCardId(names, prefix) {
 }
 
 // A slice's card file, whole. criteria: [{ n, text }]; deps: [{ id, card }].
-export function sliceCardText({ id, specId, specTitle, specFile = null, slice, status, folder, adrs = [], criteria = [], deps = [] }) {
+export function sliceCardText({ id, specId, specTitle, specFile = null, slice, status, folder, adrs = [], criteria = [], deps = [], parent = null }) {
   const head = ["---", `id: ${id}`, `title: ${JSON.stringify(sliceCardTitle(slice))}`, `status: ${status}`];
   if (folder) head.push(`folder: ${yamlQuote(folder)}`);
   head.push(`spec: ${specId}`, `slice: ${slice.id}`);
+  // The card the spec was shaped from: the board folds slice cards under it.
+  if (parent) head.push(`parent: ${parent}`);
   if (adrs.length) head.push(`adrs: [${adrs.join(", ")}]`);
   head.push("---");
   const body = [`Slice ${slice.id} of the spec ${specTitle}: ${slice.what}.`.replace(/\.\.$/, "."), ""];
@@ -1540,6 +1542,39 @@ export function specAnswers(reviews, specId) {
   for (const r of reviews ?? []) if (isCriterionReview(r) && String(r.spec).toLowerCase() === String(specId).toLowerCase()) m.set(specReviewKey(r), r);
   return [...m.values()].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
 }
+// Every answer a spec's criteria got, oldest first (the history specAnswers' latest-per-change hides).
+export function specHistory(reviews, specId) {
+  return (reviews ?? []).filter((r) => isCriterionReview(r) && String(r.spec).toLowerCase() === String(specId).toLowerCase())
+    .map((r, i) => ({ r, i })).sort((a, b) => (Date.parse(a.r.at) || 0) - (Date.parse(b.r.at) || 0) || a.i - b.i).map((x) => x.r);
+}
+
+// One criterion's answers from specHistory: { answers (newest first), latest, trail, checkByHand }.
+// trail: the verdicts in order, a repeat of the one before left out ("partly", "met"). checkByHand:
+// the clause the latest answer left to check by hand (met --except), until a later answer.
+export function criterionTrail(history, n) {
+  const mine = (history ?? []).filter((r) => Number(r.criterion) === Number(n));
+  const trail = [];
+  for (const r of mine) if (trail[trail.length - 1] !== r.verdict) trail.push(r.verdict);
+  const latest = mine[mine.length - 1] ?? null;
+  const ex = latest && latest.verdict === "met" && typeof latest.except === "string" && latest.except.trim() ? latest.except.trim() : null;
+  return { answers: [...mine].reverse(), latest, trail, checkByHand: ex };
+}
+
+// An answer's verdict in words: "Met; check by hand: <clause>" for met --except.
+export function verdictWords(r) {
+  if (!r) return "";
+  const w = { met: "Met", partly: "Partly", differs: "Differs", unchecked: "Not checked" }[r.verdict] ?? String(r.verdict ?? "");
+  return r.verdict === "met" && r.except ? `${w}; check by hand: ${r.except}` : w;
+}
+
+// Who answered and how, in words: "reviewer fe-review, saw it run".
+export function answerWho(r) {
+  if (!r) return "";
+  const who = [r.preset, r.by].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join(" ");
+  const how = r.seen === "run" ? "saw it run" : r.seen === "code" ? "read the code" : null;
+  return [who, how].filter(Boolean).join(", ");
+}
+
 // Per criterion number, its newest answer's verdict: { "3": "differs" }.
 export function answerVerdicts(answers, criteria = null) {
   const out = {};

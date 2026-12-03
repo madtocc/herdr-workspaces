@@ -950,16 +950,54 @@ export function criterionRows(s, show) {
     else if (!sl.card) right = `${sl.id} · no card yet`;
     else if (sl.pr) right = `${sl.id} · not reviewed yet`;
     else right = `${sl.id} · ${sl.card}`;
-    const tag = a ? { met: "Met", partly: "Partly", differs: "Differs", unchecked: "Not checked" }[a.verdict] ?? null : null;
+    const tag = a ? VERDICT_TAG[a.verdict] ?? null : null;
+    // hand: the clause a latest met --except left (state 35); the view then draws no chip at the right.
+    const hand = a?.verdict === "met" && typeof c.checkByHand === "string" && c.checkByHand.trim() ? c.checkByHand.trim() : null;
     return { n: c.n, text: c.text ?? "", quotes: (c.quotes ?? []).map((q) => ({ text: q.text, words: quoteWords(q), state: quoteState(q) })),
-      tag, tagTone: a?.verdict === "met" ? "ok" : a?.verdict === "differs" || a?.verdict === "partly" ? "warn" : "idle", said: a?.said ?? null, right, warn: !sl };
+      tag, tagTone: verdictTone(a?.verdict), said: a?.said ?? null, right, warn: !sl, hand };
   });
+}
+// A criterion's trail and answers (state 34) and what's left to check by hand (35), from spec show's
+// answers (every answer, newest first), trail and checkByHand. answerWho and verdictWords copy
+// ws-switcher/specfacts.js' (a mod can't import from another's folder).
+const VERDICT_TAG = { met: "Met", partly: "Partly", differs: "Differs", unchecked: "Not checked" };
+const verdictTone = (v) => (v === "met" ? "ok" : v === "differs" || v === "partly" ? "warn" : "idle");
+export function verdictWords(r) {
+  if (!r) return "";
+  const w = VERDICT_TAG[r.verdict] ?? String(r.verdict ?? "");
+  return r.verdict === "met" && r.except ? `${w}; check by hand: ${r.except}` : w;
+}
+export function answerWho(r) {
+  if (!r) return "";
+  const who = [r.preset, r.by].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join(" ");
+  const how = r.seen === "run" ? "saw it run" : r.seen === "code" ? "read the code" : null;
+  return [who, how].filter(Boolean).join(", ");
+}
+// "21b0c17", "21b0c17 + uncommitted", "uncommitted", "".
+export const commitWords = (r) => (r?.commit ? `${String(r.commit).slice(0, 7)}${r.dirty ? " + uncommitted" : ""}` : r?.dirty ? "uncommitted" : "");
+// An answer's facts in a line: "today 10:40 · reviewer fe-review, saw it run · ACM-22 · 21b0c17".
+const answerFacts = (r, now) => [when(r.at, now), answerWho(r), r.card, commitWords(r)].filter(Boolean).join(" · ");
+// The quiet line under a criterion answered more than once, or null (one answer, or a spec show
+// without trails): { key, verdicts: "Partly → Met", folded: "<the latest's facts>", open: "2 answers" }.
+export function trailLine(c, specId = "", now = Date.now()) {
+  const answers = Array.isArray(c?.answers) ? c.answers : [];
+  if (!Array.isArray(c?.trail) || answers.length < 2) return null;
+  const trail = c.trail.length ? c.trail : [answers[0].verdict];
+  return { key: `${specId}|${c.n}`, verdicts: trail.map((v) => VERDICT_TAG[v] ?? String(v)).join(" → "),
+    folded: [answerWho(answers[0]), answers[0].card, commitWords(answers[0]), when(answers[0].at, now)].filter(Boolean).join(" · "),
+    open: `${answers.length} answers` };
+}
+// Unfolded, one row per answer, newest first: [{ tag, tone, meta, hand, said }].
+export function trailRows(c, now = Date.now()) {
+  if (!trailLine(c)) return [];
+  return c.answers.map((r) => ({ tag: VERDICT_TAG[r.verdict] ?? String(r.verdict ?? ""), tone: verdictTone(r.verdict), meta: answerFacts(r, now),
+    hand: r.verdict === "met" && typeof r.except === "string" && r.except.trim() ? r.except.trim() : null, said: r.said ?? null }));
 }
 // The criteria section's right words: "4 · 1 met in review", "3".
 export function criteriaRight(s, show) {
   const rows = criterionRows(s, show);
-  const met = rows.filter((r) => r.tag === "Met").length, differs = rows.filter((r) => r.tag === "Differs").length;
-  return [String(rows.length), met ? `${met} met in review` : "", differs ? `${differs} differ${differs === 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ");
+  const met = rows.filter((r) => r.tag === "Met").length, differs = rows.filter((r) => r.tag === "Differs").length, hand = rows.filter((r) => r.hand).length;
+  return [String(rows.length), met ? `${met} met in review` : "", differs ? `${differs} differ${differs === 1 ? "s" : ""}` : "", hand ? `${hand} to check by hand` : ""].filter(Boolean).join(" · ");
 }
 
 // Clarifications as settled rows: [{ q, question, answer }] from lines like "- Q1: Does …? → The card (A)."

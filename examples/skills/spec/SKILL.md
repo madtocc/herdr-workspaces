@@ -126,7 +126,8 @@ Then stop. Say what you wrote (the spec's id, the decisions you proposed, the op
 anything, don't create cards, and never run `spec accept`, `spec decline` or pass `--me`. The person answers in Specs:
 
 - **accepted**: you are done, unless the message asks you to create the slice cards; then run
-  `herdr-ws-spec spec cards <id>` and say which cards it made.
+  `herdr-ws-spec spec cards <id>` and say which cards it made. Each gets `parent:`, the card you shaped the spec from;
+  when you weren't started from that card, name it: `spec cards <id> --parent <card id>`.
 - **changes asked**, with their sentence: revise the same file, run `spec propose` again, and stop.
 - **declined**: stop; don't build on it.
 
