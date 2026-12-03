@@ -39,6 +39,41 @@ export function filesLine(line, editorShown) {
   return editorShown && Number.isInteger(line) && line > 0 ? line : null;
 }
 
+// An Esc that came as Herdr's overlay.close (a dialog's Esc) carries no "held" flag, and Herdr may send it
+// again for each repeat of a held key. It counts as a fresh press only when a key was let go since the
+// last such press (lastEscAt: when the last one came; upAt: the last key-up seen, on_key_up), or when
+// there was none before. Held from the question on, no key-up comes, so its repeats never answer the
+// question. If Herdr never passed key-ups, a second Esc would only ever ask (the strip's buttons answer).
+export function escFresh(lastEscAt, upAt) {
+  if (!lastEscAt) return true;
+  return Number.isFinite(upAt) && upAt >= lastEscAt;
+}
+
+// The stacked editor tells the dialog under it that it closed (shared FLOAT_CLOSED), on every close:
+// Herdr gives the keyboard back to that dialog's frame, not a field, and the dialog may want to read
+// what was saved. owner: the asking copy's own id (floatfile.js openFloating's `owner`). to: where the
+// file went when the editor closed by sending it on ("files": Open in Files asked for it in Files beside
+// the terminal), null when it just closed; each asker decides what to do with it (Settings closes itself,
+// so Files is seen).
+export const FLOAT_CLOSED = "workspaces.files.closed";
+
+export function closedStamp(owner, path, saved, now, to = null) {
+  return { owner: String(owner), path, saved: Boolean(saved), to: typeof to === "string" && to ? to : null, at: now };
+}
+
+// The stamp when it's new since `seenAt` and for this owner: { at, path, saved, to }; else null (a stamp for
+// another dialog, or one already seen). A stamp without an owner is nobody's.
+export function closedSeen(stamp, seenAt, owner) {
+  if (!stamp || typeof stamp !== "object" || !Number.isFinite(stamp.at) || stamp.at === seenAt) return null;
+  if (owner == null || stamp.owner !== String(owner)) return null;
+  return { at: stamp.at, path: typeof stamp.path === "string" ? stamp.path : null, saved: stamp.saved === true, to: typeof stamp.to === "string" && stamp.to ? stamp.to : null };
+}
+
+// The stamp's at to start from (what's there when the asking copy starts isn't for it).
+export function closedStart(stamp) {
+  return stamp && Number.isFinite(stamp.at) ? stamp.at : null;
+}
+
 // How long "Saved" shows where the Unsaved pill was, after a save.
 export const SAVED_MS = 3000;
 

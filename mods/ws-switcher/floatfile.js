@@ -29,9 +29,11 @@ export async function guideStarter() {
 // string or an async function giving one), create-only; null: a missing file isn't made, a notice
 // says so. line: where the cursor goes; left out, under the starter's comment in a file made now
 // (madeLine), else the last line of a file that says nothing yet (editLine). Awaits the disk: call it
-// from a task that outlives the press (not a popup's row).
+// from a task that outlives the press (not a popup's row). owner: the asking copy's own id; the editor
+// then sets shared FLOAT_CLOSED ({ owner, path, saved, at }) on every close, so the asker can take the
+// keyboard back and read again what was saved (floatfacts closedSeen).
 // Returns the overlay's id, or null when nothing opened (the notice said why).
-export async function openFloating(path, { kind = "window", starter = null, line } = {}) {
+export async function openFloating(path, { kind = "window", starter = null, line, owner = null } = {}) {
   if (typeof path !== "string" || !path.startsWith("/")) return null;
   const there = await fs.exists(path).catch(() => true);
   let made = false;
@@ -51,7 +53,7 @@ export async function openFloating(path, { kind = "window", starter = null, line
   }
   const at = line !== undefined ? line : (made ? madeLine : editLine)(await readTextFile(path).catch(() => "x"));
   const size = floatSize(kind, appSize());
-  const props = { file: path, line: Number.isInteger(at) && at > 0 ? at : null, single: kind === "dialog" ? "dialog" : "window" };
+  const props = { file: path, line: Number.isInteger(at) && at > 0 ? at : null, single: kind === "dialog" ? "dialog" : "window", ...(owner != null ? { owner: String(owner) } : {}) };
   if (kind === "dialog") return openOverlay({ mod: "ws-files", kind: "dialog", modal: true, ...size, props });
   // One window per file: the window showing it now (it may have followed a preview link there) is
   // opened again with its own key, which Herdr does in its place, on top.

@@ -140,7 +140,11 @@
 //    Open in Files asks Save or Discard first over unsaved edits, then asks for the file in Files at the
 //    cursor's line (shared "workspaces.files.open", placement "beside") and closes. A preview link to
 //    another file opens it in this editor (asking first). After a save, "Saved" shows where Unsaved was
-//    for a few seconds, in every placement.
+//    for a few seconds, in every placement. Opened with an owner (a dialog that asked, floatfile.js), every
+//    close sets shared "workspaces.files.closed" { owner, path, saved, to, at } for it (to: "files" after
+//    Open in Files). A dialog's Esc and
+//    Cmd+W (Herdr's actions, no held flag) answer the close question only after a key was let go
+//    (closeAction(), floatfacts escFresh).
 // mod.clone itself rewrote the icon paths from mods/files/ to mods/ws-files/.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popup, ScrollHandle, h_resizable, resizable_panel } from "gpui-base";
@@ -157,7 +161,7 @@ import {
   nativePath, treeStep, LIST_ALL_SH, LIST_CAP, parseListing, findNames, foundLine, draftKey, textHash, draftOffer, draftTitle, draftFits,
   formatCount, findInText, pickMatch, stepMatch, seedFindQuery, mdCut, rememberRecent,
 } from "./filesfacts.js";
-import { FLOATING, SAVED_MS, HANDOFF_MS, closeStep, closeAskWords, filesLine, withFloating, withoutFloating, renewDue, takeHandoff, titleParts, filesAsk, pushAsk, switcherAway } from "./floatfacts.js";
+import { FLOATING, FLOAT_CLOSED, SAVED_MS, HANDOFF_MS, closeStep, closeAskWords, filesLine, escFresh, closedStamp, withFloating, withoutFloating, renewDue, takeHandoff, titleParts, filesAsk, pushAsk, switcherAway } from "./floatfacts.js";
 import { SETTINGS_FILE, FILES_KEYS, FILES_DEFAULTS, parseSettings, fileSetting, LINUX_APPS_SH, parseLinuxApps, platformWords } from "./settingsfacts.js";
 // Windows' Open with list and launcher (see the file).
 const WINAPPS = () => `${appHome()}/mods/ws-files/winapps.ps1`;
@@ -397,6 +401,11 @@ export default class Files extends View {
         HANDOFF.set(p.key, { key: p.key, path: `${this.root}/${this.file}`, text: this.code.value(), snapshot: this.snapshot, dirty: this.dirty, sel, mode: this.mode, at: Date.now() });
       }
       if (p.overlay && !checking()) setShared(FLOATING, withoutFloating(shared(FLOATING), p.overlay, Date.now()));
+    }
+    // The one-file editor tells the copy that asked for it (props.owner) that it closed, and whether it
+    // saved: a dialog under it takes the keyboard back (Herdr gives it to that dialog's frame) and reads again.
+    if (this.single && (props() ?? {}).owner != null && !checking()) {
+      setShared(FLOAT_CLOSED, closedStamp(props().owner, this.file && this.root ? `${this.root}/${this.file}` : props().file, this.savedAny, Date.now(), this.closedTo ?? null));
     }
     // Closed with unsaved edits (a pane's ×, a layout switch, quitting): the copy is written now and stays.
     if (this.dirty && this.draftDue && !this.recovery) { this.draftDue = 0; this.writeDraft(); }
@@ -1126,7 +1135,7 @@ export default class Files extends View {
       await writeTextFile(abs, text, expected);
       if (this.file !== path) return true;
       this.snapshot = text; this.dirty = this.code.value() !== text; this.conflict = false; this.saveError = null; this.fileGone = false;
-      this.fileSize = utf8Bytes(text); this.savedAt = Date.now(); // "Saved" where Unsaved was, for SAVED_MS
+      this.fileSize = utf8Bytes(text); this.savedAt = Date.now(); this.savedAny = true; // "Saved" where Unsaved was, for SAVED_MS; the close stamp says it saved
       if (!this.dirty) this.dropDraft(abs); else this.draftDue = Date.now(); // typed on while it saved: a new copy
       return true;
     } catch (e) {
@@ -1580,7 +1589,7 @@ export default class Files extends View {
         .flex_1().min_w(80).when(!narrow, (s) => s.max_w(300))
         .on_key_down((e, cx) => this.findKey(e, cx))
         // In the dialog Esc comes as overlay.close: the same order as the dialog's own (dialogClose()).
-        .when(Boolean(props()?.file), (el) => el.on_action("overlay.close", (_e, cx) => { cx.stop_propagation(); this.dialogClose(cx); }))
+        .when(Boolean(props()?.file), (el) => el.on_action("overlay.close", (_e, cx) => { cx.stop_propagation(); this.closeAction(cx); }))
         .when(!narrow, (s) => s.child(svg("mods/ws-files/search.svg").size(12).flex_none().text_color(t.dim)))
         .child(div().flex_1().min_w(0).child(Input.new(this.findInput).text_size(12.5)))
         .when(Boolean(q), (s) => s.child(div().id("ws-files-find-clear").flex_none().size(20).mr(-4).flex().items_center().justify_center().cursor_pointer().text_color(t.dim).hover((x) => x.text_color(t.foreground))
@@ -1785,13 +1794,22 @@ export default class Files extends View {
   // Open in list, then the strip (after the close question a second Esc drops the draft and closes;
   // another strip is cancelled), then the close itself (it asks first over unsaved edits). While a
   // save or the edit row's step runs, nothing.
-  dialogClose(cx) {
+  // Esc or Cmd/Ctrl+W as Herdr's action (a dialog's): it says nothing about a held key, and Herdr may send
+  // it again for each repeat. It may answer the close question only when a key was let go since the last
+  // such press (floatfacts escFresh, keyUpAt from the root's on_key_up), so holding Esc only asks.
+  closeAction(cx) {
+    const now = Date.now(), fresh = escFresh(this.closeKeyAt, this.keyUpAt);
+    this.closeKeyAt = now;
+    this.dialogClose(cx, fresh);
+  }
+
+  dialogClose(cx, fresh = true) {
     if (this.saving || this.edit?.busy) return;
     if (this.discardArmed) { this.disarm(cx); return; } // Discard's question first
     if (this.menu || this.edit) { const ed = this.edit; this.closeMenu(); this.edit = null; if (ed) this.editKeyBack(ed); cx.notify(); return; }
     if (this.withOpen) { this.withOpen = false; cx.notify(); return; }
     if (this.findOpen) { this.closeFind(cx); return; }
-    if (this.pendingSwitch?.closeDialog) { this.closeDialog(cx, "esc"); return; }
+    if (this.pendingSwitch?.closeDialog) { if (fresh) this.closeDialog(cx, "esc"); return; }
     if (this.pendingSwitch) { this.pendingSwitch = null; cx.notify(); return; }
     this.closeDialog(cx, "esc");
   }
@@ -1816,6 +1834,7 @@ export default class Files extends View {
     const now = Date.now(), abs = `${this.root}/${this.file}`;
     if (switcherAway(shared("workspaces.switcher.alive"), now)) { this.filesAwayAt = now; cx?.notify(); return; }
     setShared("workspaces.files.open", pushAsk(shared("workspaces.files.open"), filesAsk(abs, line, now, `${now}-float-${this.id}`), now));
+    this.closedTo = "files"; // the close stamp says where it went (a dialog under it may close too, so Files is seen)
     closeOverlay(props()?.overlay);
   }
 
@@ -2992,8 +3011,9 @@ export default class Files extends View {
       // As a dialog: Esc and Cmd/Ctrl+W come as Herdr's actions (dialogClose()); a pane or the
       // full-size view leaves them to Herdr (Cmd+W there closes the tab).
       .when(Boolean(p.file), (el) => {
-        const onClose = (_e, cx) => { cx.stop_propagation(); this.dialogClose(cx); };
-        return el.on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose);
+        const onClose = (_e, cx) => { cx.stop_propagation(); this.closeAction(cx); };
+        return el.on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose)
+          .on_key_up(() => { this.keyUpAt = Date.now(); }); // a key let go: the next Esc is a press of its own (closeAction())
       })
       .when(card, el => el.rounded(10).border_1().border_color(t.border))
       .child(body);

@@ -823,9 +823,10 @@ image's size), links images it previews under `~/.config/herdr-app/data/ws-files
 `xdg-mime` and the `.desktop` files), looks for known editors with `command -v`,
 starts the app you pick (`open`; on Linux the editor's command, `gio launch` or
 `xdg-open`), or reveals it (`open -R`, `xdg-open` on its folder), and remembers the pick in `~/.herdr/files-prefs.json`.
-The same editor floats in a window for the switcher's Instructions, Brief and Herdr guide; each such window
-notes which file it shows in Herdr's shared state (`workspaces.files.floating`, in `~/.config/herdr-app/shared.json`),
-so asking for that file again brings it forward.
+The same editor floats in a window for the switcher's Instructions, Brief and Herdr guide, and as a dialog over
+Settings for the guide, a broken `settings.jsonc` and a skill's `SKILL.md`; each window notes which file it shows in
+Herdr's shared state (`workspaces.files.floating`, in `~/.config/herdr-app/shared.json`), so asking for that file
+again brings it forward, and the dialog over Settings says there when it closed and whether it sent the file to Files (`workspaces.files.closed`).
 While a file has unsaved edits, Files keeps a copy of that unsaved text, in plain text, in
 `~/.config/herdr-app/data/ws-files/drafts/` (one file per edited file), so closing the pane
 doesn't lose it. Only you can read the copies (the folder `chmod 700`, each copy `600`; on

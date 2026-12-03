@@ -12,8 +12,8 @@
 //   - Tab bar, first: Every tab / Hide agent tabs, "tabs" in ~/.herdr/settings.jsonc
 //     (settingsfacts.js TABS_SETTING; ws-tabs follows shared "workspaces.settings").
 //   - STARTING AGENTS: Herdr guide for every agent (herdr-ws-agent --guide on/off, Edit / Write
-//     one for ~/.herdr/AGENTS.md, which opens it in the Files view: shared "workspaces.files.open",
-//     the window closing first) and Bring agents back after a restart (herdr-ws-resume --on/--off).
+//     one for ~/.herdr/AGENTS.md, which opens it in Files' one-file editor stacked over this window,
+//     floatfile.js; the window stays on Agents) and Bring agents back after a restart (herdr-ws-resume --on/--off).
 //   - IN THE + MENU: one row per installed agent (hidefacts.js: ~/.herdr/agent-menu.json,
 //     mirrored in shared "new-menu.hidden", knownAgents()).
 // - Skills: which agents can use each skill, and sharing one with those that can't (skills.js;
@@ -60,6 +60,8 @@ import { DESK_TITLE, DESK_ABOUT, parseDeskStatus, deskLine } from "./deskfacts.j
 import { resumeLine, COPY } from "./resumefacts.js";
 import { accountsInit, accountsShown, accountsPage } from "./accounts.js";
 import { skillsInit, skillsShown, skillsPage } from "./skills.js";
+import { openFloating, guideStarter } from "./floatfile.js";
+import { FLOAT_CLOSED, closedSeen, closedStart } from "./floatfacts.js";
 import { appIconInit, appIconShown, appIconPage } from "./appicon.js";
 import { USAGE_AGE } from "./accountfacts.js";
 import { row, group, page, cell, stateRow } from "./look.js";
@@ -92,7 +94,6 @@ export function askedSection() {
 const file = () => `${home()}/${SETTINGS_FILE}`;
 const bin = (name) => `${appHome()}/mods/ws-switcher/bin/${name}`;
 const guideFile = () => `${home()}/.herdr/AGENTS.md`;
-const guideStarter = () => `${appHome()}/mods/ws-switcher/guide.md`;
 const tilde = (p) => (p.startsWith(`${home()}/`) ? `~${p.slice(home().length)}` : p);
 const errMsg = (e) => String(e?.message ?? e);
 
@@ -112,8 +113,8 @@ function watchAway(x, cx) {
   if (x.awayWatch) return;
   x.awayWatch = true;
   const tick = (cx) => {
-    if ((x.runnerAway || x.guideAway || x.openAway) && !switcherHere()) cx.timer.after(2000, tick);
-    else { x.awayWatch = false; x.runnerAway = null; x.guideAway = false; x.openAway = null; }
+    if ((x.runnerAway || x.openAway) && !switcherHere()) cx.timer.after(2000, tick);
+    else { x.awayWatch = false; x.runnerAway = null; x.openAway = null; }
     cx.notify();
   };
   cx.timer.after(2000, tick);
@@ -128,10 +129,10 @@ function openInFiles(path) {
   setShared("workspaces.files.open", [...(Array.isArray(queue) ? queue : []).filter((a) => a && typeof a === "object" && now - (a.at ?? 0) < 15000), ask].slice(-64));
 }
 
-// A file of ours opened in Files from a page (settings.jsonc from its red box, the broker's log), as
-// the guide's Edit: Files opens beside the terminal and this window closes. With the switcher away
-// nothing would open it: the line under the button says so and the window stays. which: the
-// button's own key, so only its line shows.
+// A log opened in Files from a page (the broker's log: a log wants Files' search and tree, so it isn't
+// one of the files that float): Files opens beside the terminal and this window closes. With the
+// switcher away nothing would open it: the line under the button says so and the window stays.
+// which: the button's own key, so only its line shows.
 function openFile(x, which, path, cx) {
   if (!switcherHere()) { x.openAway = which; watchAway(x, cx); cx.notify(); return; }
   x.openAway = null;
@@ -140,6 +141,21 @@ function openFile(x, which, path, cx) {
 }
 // The away line under a button that opens a file, while the switcher is away.
 const openAway = (x, which) => x.openAway === which && !switcherHere();
+
+// A file of ours to edit (the guide, settings.jsonc from its red box, a skill's SKILL.md): Files'
+// one-file editor as a dialog stacked over this window (floatfile.js, ADR "Files opened from outside
+// Files float in Files' one-file editor"), which stays on its page. It's opened from here, so it
+// needs no switcher. starter: what a missing file is made from (null: a notice says it isn't there).
+// The editor says when it closed (shared "workspaces.files.closed", packageInit's watch): the keyboard
+// comes back to this window and what was saved is read again. Resolves when it's open (or refused).
+// One at a time: the opener awaits the disk before the dialog is up, so a second press meanwhile (a
+// double-click) would stack a second editor on the same file: refused while one is opening (null).
+async function editStacked(x, path, cx, starter = null) {
+  if (x.floatOpening) return null;
+  x.floatOpening = true;
+  try { return await openFloating(path, { kind: "dialog", starter, owner: x.floatOwner }); }
+  finally { x.floatOpening = false; }
+}
 
 // From the window's init: read the settings file, switches and installed agents once,
 // then re-read the files every 3 seconds so CLI flips and external edits show while open.
@@ -166,6 +182,10 @@ export function packageInit(view, cx) {
     desk: null, // Desktop notifications: herdr-ws-notify --status's answer (deskfacts parseDeskStatus)
     deskBusy: true, // until that answer comes (and while --on / --off run): the switch is greyed
     deskAt: 0,
+    // The stacked editor (editStacked()): this window's own id for its close stamp, and the last stamp seen.
+    floatOwner: `settings-${Math.random().toString(36).slice(2, 10)}`,
+    floatOpening: false, // an editor is on its way (editStacked()): a second press waits
+    floatSeen: closedStart(shared(FLOAT_CLOSED)),
   };
   for (const input of [view.wsx.quietFrom, view.wsx.quietTo]) {
     input.on("change", (_e, cx) => cx.notify());
@@ -195,6 +215,25 @@ export function packageInit(view, cx) {
   });
   refresh(cx);
   cx.timer.every(3000, refresh);
+  // The editor stacked over this window closed (shared "workspaces.files.closed" with this window's id).
+  // Sent on to Files (to: "files", its Open in Files): this window closes too, so Files beside the
+  // terminal is seen, as Open log does. Else the keyboard back to this window, once (Herdr gives it to
+  // the frame, where Esc closes Settings all the same; a second, later focus could pull the keyboard from
+  // an editor opened again meanwhile) and not while another editor is on its way; when it saved, the
+  // files read again at once (the guide's row, the red box, Skills' list) instead of at the next 3 s
+  // read. A read of shared state every 100 ms, so an Esc right after the editor closed finds the window.
+  cx.timer.every(100, (cx) => {
+    const x = view.wsx, seen = closedSeen(shared(FLOAT_CLOSED), x.floatSeen, x.floatOwner);
+    if (!seen) return;
+    x.floatSeen = seen.at;
+    if (seen.to === "files") { if (props()?.overlay) closeOverlay(props().overlay); return; }
+    if (!x.floatOpening) view.handle?.focus();
+    if (seen.saved) {
+      refresh(cx);
+      if (view.section === "skills") skillsShown(view, cx);
+    }
+    cx.notify();
+  });
   // Features opened: Desktop notifications' state read at once, not at the next 3 s read (the switch
   // is greyed until it answers). Only a comparison every 250 ms; nothing redraws unless it reads.
   let shownSection = view.section;
@@ -661,22 +700,11 @@ function flipGuide(x, cx) {
   });
 }
 
-// Edit opens ~/.herdr/AGENTS.md in Files (the Settings window closes so it's seen); with none yet,
-// it's first written from the starter (create-only). With the switcher away nothing would open it:
-// the row says so and the window stays.
+// Edit opens ~/.herdr/AGENTS.md stacked over this window (editStacked()), which stays on Agents; with
+// none yet, it's first written from the starter (create-only, floatfile.js) and the row reads it.
 function editGuide(x, cx) {
-  if (!switcherHere()) { x.guideAway = true; watchAway(x, cx); cx.notify(); return; }
-  x.guideAway = false;
   cx.spawn(async (cx) => {
-    const existing = await readTextFile(guideFile()).catch(() => null);
-    if (existing == null) {
-      const starterText = await readTextFile(guideStarter()).catch(() => null);
-      await writeTextFile(guideFile(), starterText ?? "# Working in Herdr\n", null).catch(() => {});
-      await load(x, true);
-      cx.notify();
-    }
-    openInFiles(guideFile());
-    if (props()?.overlay) closeOverlay(props().overlay);
+    if (await editStacked(x, guideFile(), cx, guideStarter)) { await load(x, true); cx.notify(); }
   });
 }
 
@@ -764,9 +792,8 @@ function offLine(t, view, title) {
 function badFile(t, x, words, top, bottom) {
   return h_flex().id("wsx-bad-file").mt(top).mb(bottom).p(10).gap(10).items_start().rounded(8).bg(t.blocked + "1f")
     .child(v_flex().flex_1().min_w(0).gap(4)
-      .child(div().text_size(12.5).line_height("18px").text_color(t.blocked).child(words))
-      .when(openAway(x, "settings"), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.muted).child(AWAY))))
-    .child(button(t, "wsx-bad-file-open", "Open the file", (_e, cx) => openFile(x, "settings", file(), cx)));
+      .child(div().text_size(12.5).line_height("18px").text_color(t.blocked).child(words)))
+    .child(button(t, "wsx-bad-file-open", "Open the file", (_e, cx) => { editStacked(x, file(), cx); }, `Edit ${tilde(file())} over Settings`));
 }
 
 function button(t, id, label, onClick, tip = "") {
@@ -779,11 +806,9 @@ function button(t, id, label, onClick, tip = "") {
 function agentsPage(t, x) {
   const g = x.guide ?? { on: true, bytes: 0 };
   const guideSize = g.bytes < 1024 ? `${g.bytes} bytes` : `${(g.bytes / 1024).toFixed(1)} KB`;
-  const guideAway = Boolean(x.guideAway) && !switcherHere();
-  const guideNote = guideAway ? AWAY
-    : !x.guide ? "" : !g.bytes ? "No guide yet" : g.on ? `On: ${guideSize}` : "Off: agents go without it";
+  const guideNote = !x.guide ? "" : !g.bytes ? "No guide yet" : g.on ? `On: ${guideSize}` : "Off: agents go without it";
   const guideBtn = !x.guide || g.bytes ? "Edit" : "Write one";
-  const guideTip = g.bytes ? `Open ${tilde(guideFile())} in Files` : `Write ${tilde(guideFile())} from the starter, then open it in Files`;
+  const guideTip = g.bytes ? `Edit ${tilde(guideFile())} over Settings` : `Write ${tilde(guideFile())} from the starter and edit it over Settings`;
 
   const r = x.resume ?? { on: true, count: 0, ready: true };
   const resumeNote = !x.resume ? ""
