@@ -41,8 +41,8 @@
 //   workspaces.agents.titles  { [address]: title }: this computer's Antigravity agents' conversation titles (ws-agents' stats.js: Antigravity's own title, else the first thing asked), for their rows and tabs while nobody named the tab (written when they change)
 //   workspaces.folder.open  { path, at }: the switcher menu's "Edit … settings" asks this sidebar copy to open a workspace's folder
 //   workspaces.wsfile.open  { ws, which: "instructions" | "brief", at }: the switcher menu's Instructions and Brief rows ask
-//                        this sidebar copy to open that workspace's AGENTS.md or BRIEF.md in Files (made first when
-//                        missing: rulesfacts.js, openWsFile())
+//                        this sidebar copy to open that workspace's AGENTS.md or BRIEF.md floating, in a window over
+//                        the layout (made first when missing: rulesfacts.js, openWsFile(), floatfile.js)
 //   workspaces.board.start  { owner, file, worktree, over, at }: ws-board's Start with… dialog asks the board
 //                        copy that opened it (owner) to start a card with another agent, folder or first message
 //   workspaces.board.added  { ws, id, at }: ws-board's task dialog added that card; the board empties a search that would hide it
@@ -70,12 +70,15 @@
 //                        (ws-changes and ws-files write it)
 //   workspaces.files.open    [{ id, path, isDir, line?, col?, on?, space?, tab?, placement, root?, at }]: a file or folder to
 //                        open in Files (ws-files' link.js on a Cmd-click in a terminal, Changes' Open in Files,
-//                        Settings' Herdr guide, Open file (ws-open, Cmd+O); a list like workspaces.view, each id done
+//                        Settings' Herdr guide, Open file (ws-open, Cmd+O), a floating editor's Open in Files; a list like workspaces.view, each id done
 //                        once: openFiles()). root: the folder to show it in when it isn't under the one Files follows.
 //                        Beside the terminal in its tab (that tab's Files pane if it has one), full size on
 //                        another machine's space, in a dialog when there's no space to open it in
 //   workspaces.files.target  { id, scope: "screen" | "tab" | "pane", space?, tab?, pane?, path, isDir, line, col, on, root, at }:
 //                        which Files copy opens it (ws-files takes it, marking it taken); one at a time
+//   workspaces.files.floating  { [overlay id]: { key, path, at } }: the files open floating in a window (Files' one-file
+//                        editor, ws-files props.single), renewed every 5 s by each window's copy (floatfacts.js); an
+//                        opener brings the window showing a file forward instead of opening a second (floatfile.js)
 //   workspaces.files.recent  [{ path, on, root, at }], newest first: the files Files opened lately (20 per folder it
 //                        showed, 200 in all; filesfacts.js rememberRecent), which Open file lists while its box is empty
 //   workspaces.files.prefs   { byExt, last }: Files' Open with… memory (~/.herdr/files-prefs.json), so every copy follows a pick
@@ -208,7 +211,8 @@ import { Features, flips, FOLLOWED } from "./featuregate.js";
 import { NotifLog } from "./notiflog.js";
 import { SpecsTell } from "./specstell.js";
 import { ANSWERS_KEY, allowVerdict, screenLines, sameScreen, putAnswer, hcWhy, isMenuScreen, claimReply, MENU_NOTE, PLAIN_NAME, SCREEN_MAX, REPLY_MAX, TEXT_MAX } from "./notif.js";
-import { rulePath, wsFilePath, appendRule, ruleText, instructionsStarter, briefStarter, editLine, filesAsk, pushFilesAsk, fileRows, ruleTargets, ruleWhere, ruleToast, fileCommand } from "./rulesfacts.js";
+import { rulePath, wsFilePath, appendRule, ruleText, instructionsStarter, briefStarter, fileRows, ruleTargets, ruleWhere, ruleToast, fileCommand } from "./rulesfacts.js";
+import { openFloating, guideStarter } from "./floatfile.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -619,7 +623,7 @@ export default class Workspaces extends View {
     // "ws-switcher.show/board/<workspace>/<card>" also opens that card (a pull request's toast).
     // "ws-switcher.history-at/<app>/<id>[/<workspace>]" opens History at a conversation (a put-back wipe).
     // "ws-switcher.instructions/<workspace>", "ws-switcher.brief/<workspace>" and "ws-switcher.guide" open that
-    // file in Files, made first when missing (Add rule's toast: openWsFile()).
+    // file floating in a window, made first when missing (Add rule's toast: openWsFile()).
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -1726,7 +1730,7 @@ export default class Workspaces extends View {
       const d = Date.now() - (folderAsk?.at ?? 0);
       if (typeof folderAsk?.path === "string" && folderAsk.path && d >= 0 && d < 15000) cx.spawn(async () => { await openFolder(folderAsk.path); });
     }
-    // The menu's Instructions and Brief: that workspace's file in Files, made first when missing.
+    // The menu's Instructions and Brief: that workspace's file floating in a window, made first when missing.
     const wsFileAsk = shared("workspaces.wsfile.open") ?? null;
     if (wsFileAsk?.at !== this.wsFileAsked) {
       this.wsFileAsked = wsFileAsk?.at;
@@ -1830,31 +1834,18 @@ export default class Workspaces extends View {
   }
 
   // A workspace's instructions or brief, or the Herdr guide (which: "instructions" | "brief" | "guide"),
-  // in Files: an ask in shared "workspaces.files.open", which this copy drains (openFiles()), beside the
-  // shown terminal and in the workspace's folder, so its tree shows AGENTS.md, BRIEF.md and
-  // workspace.jsonc. One that isn't there yet is made first (create-only), so Files opens it ready to
-  // edit: the instructions and the brief with a comment saying what they're for, the guide from the
-  // starter (as Settings > Agents' Edit does). From the menu's rows (shared "workspaces.wsfile.open")
-  // and the commands "ws-switcher.instructions/<id>", "brief/<id>" and "guide" (Add rule's toast).
+  // floating in a window over the layout (floatfile.js: Files' one-file editor), so the shown space, tab
+  // and view stay as they are. One that isn't there yet is made first (create-only), so it opens ready
+  // to edit: the instructions and the brief with a comment saying what they're for, the guide from the
+  // starter (as Settings > Agents' Edit does); the cursor goes under the comment. From the menu's rows
+  // (shared "workspaces.wsfile.open") and the commands "ws-switcher.instructions/<id>", "brief/<id>"
+  // and "guide" (Add rule's toast).
   openWsFile(which, id, cx) {
     const def = which === "guide" ? null : (shared("workspaces.defs") ?? []).find((d) => d.id === id) ?? null;
     const path = wsFilePath(which, def, home());
     if (!path) return;
-    cx.spawn(async () => {
-      if (!(await fs.exists(path).catch(() => true))) {
-        const text = which === "guide" ? (await readTextFile(`${appHome()}/mods/ws-switcher/guide.md`).catch(() => null)) ?? "# Working in Herdr\n"
-          : which === "brief" ? briefStarter(def.name) : instructionsStarter(def.name);
-        try { await writeTextFile(path, text, null); }
-        catch (e) {
-          // Made meanwhile (another copy, an agent): it opens as it is.
-          if (!(await fs.exists(path).catch(() => false))) { notify({ title: `Couldn't make ${tilde(path)}`, body: String(e?.message ?? e), level: "error" }); return; }
-        }
-      }
-      // A file with only its comment opens in Source below it, ready to write.
-      const line = editLine(await readTextFile(path).catch(() => "x"));
-      const now = Date.now();
-      setShared("workspaces.files.open", pushFilesAsk(shared("workspaces.files.open"), filesAsk(path, def?.dir ?? null, now, `${now}-switcher-${Math.random().toString(36).slice(2, 8)}`, line), now));
-    });
+    const starter = which === "guide" ? guideStarter : which === "brief" ? () => briefStarter(def.name) : () => instructionsStarter(def.name);
+    cx.spawn(async () => { await openFloating(path, { starter }); });
   }
 
   // A file or folder asked for in Files (shared "workspaces.files.open"), published for the copy that

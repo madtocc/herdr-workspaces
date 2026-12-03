@@ -129,6 +129,14 @@ cmp -s "$src/mods/ws-changes/follow.js" "$src/mods/ws-files/follow.js" || {
   exit 1
 }
 
+# A file floating over what you're doing (Files' one-file editor): the mods that open one and ws-files
+# itself keep the same rules (floatfacts.js). floatfile.js, the opener, is the switcher's alone so far:
+# a second mod that copies it (and floatfacts.js) is added here.
+cmp -s "$src/mods/ws-files/floatfacts.js" "$src/mods/ws-switcher/floatfacts.js" || {
+  echo "mods/ws-files/floatfacts.js and mods/ws-switcher/floatfacts.js differ: make them the same first" >&2
+  exit 1
+}
+
 # Changes, Files and Open file share one git status per repo, and its brake.
 for mod in ws-files ws-open; do
   cmp -s "$src/mods/ws-changes/gitscan.js" "$src/mods/$mod/gitscan.js" || {
