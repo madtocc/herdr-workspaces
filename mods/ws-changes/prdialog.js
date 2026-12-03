@@ -18,19 +18,22 @@
 // installed CLI), Model and Effort for a named one (knobs.js, copied from ws-switcher: its flags,
 // models and levels), each pick saved at once to "pr" in ~/.herdr/settings.jsonc (withPrSetting,
 // comments kept, written only over the text read). Under them, Edit (or Create) the workspace's and
-// the global PR rules (PR.md, a starter comment when new), in a dialog of its own over this one
-// (prrulesdialog.js), which leaves this dialog as it was and says when it closed and whether it saved
-// (shared "workspaces.pr.rules": this dialog takes the keyboard back then, as Herdr gives it to the
-// frame, not a field); and the repo's pull request template when it has one. Generate follows all
-// three (prdrafter.js rulesLines).
+// the global PR rules (PR.md, a starter comment when new), in Files' one-file editor stacked over this
+// one (floatfile.js, ADR "Files opened from outside Files float in Files' one-file editor"), which leaves
+// this dialog as it was and says when it saved and closed (shared "workspaces.files.stamps", floatfacts
+// stampsSeen: this dialog takes the keyboard back on its close, as Herdr gives it to the frame, not a
+// field, and reads the rules again on a save); and the repo's pull request template when it has one.
+// Generate follows all three (prdrafter.js rulesLines).
 
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, Popup } from "gpui-base";
 import { theme, props, closeOverlay, openOverlay, notify, setShared, shared, readTextFile, writeTextFile, home, window, checking, knownAgents } from "herdr";
+import { openFloating } from "./floatfile.js";
+import { FLOAT_STAMPS, STAMP_KEEP, stampsSeen, stampsStart } from "./floatfacts.js";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { PR_DRAFTER_NAMES, PR_DRAFTER_ORDER, PR_DRAFT_MODEL, PR_DRAFT_TIMEOUT, PR_SCHEMA, SCHEMA_FILE_SH, schemaFileOk, promptBudget, drafterSetting, pickPrDrafters, buildPrPrompt, buildPrDraftCommand, parsePrDraftOutput, allFailed, diffArgs,
-  parsePrSetting, withPrSetting, startFields, prGenerator, generatorSummary, okModel, TEMPLATE_PATHS, hasRuleText, rulesSummary, prRulesSpec, prRulesSeen } from "./prdrafter.js";
+  parsePrSetting, withPrSetting, startFields, prGenerator, generatorSummary, okModel, TEMPLATE_PATHS, hasRuleText, rulesSummary, prRulesSpec, rulesToFiles, rulesPressOk } from "./prdrafter.js";
 import { writePreviewToggle, markdownPreview } from "./mdpreview.js";
 import { KNOBS, configModels, keptModels, listModels, shownModels } from "./knobs.js";
 import { conventionalSetting, conventionalOn, isConventionalTitle, typesIn, parseLog, prefill, pushArgs, createArgs, parsePrUrl, prError, withPr, cardFields, expandHome, prToast, okBranch } from "./prcreatefacts.js";
@@ -115,9 +118,11 @@ export class PrDialog {
     this.popOpen = false;
     this.popShut = 0; // when a press outside closed it: ▾'s click right after doesn't open it again
     this.popError = null; // a pick that couldn't be saved
-    this.rulesSeen = Number(shared("workspaces.pr.rules")?.at) || null; // the PR rules editor's last close seen
-    this.rulesOpen = false; // its editor is open over it (editRules), until its stamp says it closed
-    this.rulesOwner = null; // that editor's mark, in its stamp
+    this.rulesSeen = stampsStart(shared(FLOAT_STAMPS)); // the editors' stamps seen (floatfacts stampsSeen)
+    this.rulesOpen = false; // its editor is open over it (editRules), until its close stamp comes
+    this.rulesOpening = false; // openFloating() is on its way: a second press waits
+    this.rulesOwner = `pr-${Math.random().toString(36).slice(2, 10)}`; // this dialog's mark in its editors' stamps
+    this.rulesNote = null; // the rules went to Files while this dialog keeps what was typed: said under the fields
     this.boxFocused = null; // the box of this dialog that has the keyboard, else null
     this.listed = {}; // program -> models it listed (knobs.js keptModels, listModels)
     this.looked = new Set(); // the programs asked for their models in this dialog
@@ -134,7 +139,7 @@ export class PrDialog {
       box.on("blur", () => { if (this.boxFocused === box) this.boxFocused = null; });
     }
     this.at = { title: "", body: "", base: this.baseInput.value() };
-    const changed = (_e, cx) => { this.unask(); this.error = null; cx.notify(); };
+    const changed = (_e, cx) => { this.unask(); this.error = null; this.rulesNote = null; cx.notify(); };
     this.titleInput.on("change", changed);
     this.bodyInput.on("change", (e, cx) => { this.mdSeq++; changed(e, cx); });
     this.baseInput.on("change", changed);
@@ -168,21 +173,28 @@ export class PrDialog {
       for (const cli of PR_DRAFTER_ORDER.filter((c) => KNOBS[c]?.list)) this.listed[cli] = (await keptModels(io, cli).catch(() => null))?.models ?? [];
       cx.notify();
     }));
-    // The PR rules editor over this dialog closed (shared "workspaces.pr.rules", on every close): the
-    // keyboard back to the field it was in (Herdr gives it to this dialog's frame, where Esc would
-    // close it without asking), and, when it saved, the rules again, so the picker's "In use" and
-    // Generate's tooltip say so at once. Every 100 ms (a read of shared state; a file read only when
-    // it saved), so an Esc right after the editor closed finds the field.
+    // The PR rules editor over this dialog (shared "workspaces.files.stamps", floatfacts stampsSeen: this
+    // dialog's own editor, or any save of a PR.md it reads). A save: the rules again, so the picker's
+    // "In use" and Generate's tooltip say so at once. Its close: the keyboard back to the field it was in
+    // (Herdr gives it to this dialog's frame, where Esc would close it without asking), and again 150 ms
+    // later in case Herdr moved it after, unless another editor was asked for meanwhile. Sent on to Files
+    // (to: "files"): this dialog closes too, so Files is seen, only when nothing typed or picked would be
+    // lost (prdrafter rulesToFiles); else it stays as it was and says where the file is. Every 100 ms (a
+    // read of shared state; a file read only on a save), so an Esc right after the editor closed finds the field.
     cx.timer.every(100, (cx) => {
-      const seen = prRulesSeen(shared("workspaces.pr.rules"), this.rulesSeen, { rulesOpen: this.rulesOpen, owner: this.rulesOwner });
-      if (!seen) return;
-      this.rulesSeen = seen.at;
-      if (seen.refocus) {
+      const paths = [this.rules?.global?.path, this.rules?.ws?.path].filter(Boolean);
+      const { seen, hits } = stampsSeen(shared(FLOAT_STAMPS), this.rulesSeen, { owner: this.rulesOwner, wants: (p) => paths.includes(p) });
+      this.rulesSeen = seen;
+      if (!hits.length) return;
+      if (hits.some((h) => h.saved)) cx.spawn(async (cx) => { this.rules = await this.readRules(); cx.notify(); });
+      const closed = hits.filter((h) => h.mine && h.event === "close").pop();
+      if (closed) {
         this.rulesOpen = false;
+        if (closed.to === "files" && rulesToFiles({ changed: this.changed(), busy: Boolean(this.busy), generating: Boolean(this.gen) }) === "close") { this.close(); return; }
+        if (closed.to === "files") this.rulesNote = `${closed.path.replace(home(), "~")} is open in Files beside the terminal, under this dialog.`;
         this.takeKeyboard();
-        cx.timer.after(150, () => this.takeKeyboard()); // once more, in case Herdr moved it after
+        cx.timer.after(150, () => { if (!this.rulesOpen && !this.rulesOpening) this.takeKeyboard(); });
       }
-      if (seen.reread) cx.spawn(async (cx) => { this.rules = await this.readRules(); cx.notify(); });
       cx.notify();
     });
   }
@@ -440,18 +452,23 @@ export class PrDialog {
     this.modelIn.set_value("");
   }
 
-  // Edit (or Create) a PR.md: the picker closes and the PR rules editor opens over this dialog
-  // (prrulesdialog.js), which reads the file itself and starts a new one with the starter comment.
-  // This dialog stays as typed; the editor's save reaches it through shared "workspaces.pr.rules".
+  // Edit (or Create) a PR.md: the picker closes and the file opens in Files' one-file editor stacked over
+  // this dialog (floatfile.js); a new one is made from its starter comment, the cursor under it. This
+  // dialog stays as typed; the editor's save and close reach it through its stamps (the timer in init).
+  // One at a time: a press while one is on its way or open does nothing (prdrafter rulesPressOk; after
+  // STAMP_KEEP an open one whose close stamp never came lets the press through).
   editRules(which, cx) {
     const r = which === "ws" ? this.rules?.ws : this.rules?.global;
-    if (!r || this.busy) return;
+    if (!r || !rulesPressOk({ busy: Boolean(this.busy), opening: this.rulesOpening, open: this.rulesOpen, openAt: this.rulesOpenAt, now: Date.now(), keep: STAMP_KEEP })) return;
     const spec = prRulesSpec(which, { home: home(), workspace: r.id ?? null, name: r.name ?? "" });
     if (!spec) return;
     this.closePop(cx);
-    this.rulesOpen = true;
-    this.rulesOwner = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    openOverlay({ mod: "ws-changes", kind: "dialog", width: 580, height: 500, modal: true, props: { dialog: "pr-rules", owner: this.rulesOwner, ...spec } });
+    this.rulesNote = null;
+    this.rulesOpening = true;
+    cx.spawn(async (cx) => {
+      try { this.rulesOpen = Boolean(await openFloating(spec.path, { kind: "dialog", starter: spec.starter, owner: this.rulesOwner })); this.rulesOpenAt = Date.now(); }
+      finally { this.rulesOpening = false; cx.notify(); }
+    });
   }
 
   // Generate: a press starts it, a press while it runs stops it (any late answer is dropped).
@@ -710,6 +727,7 @@ export class PrDialog {
           .child("Open as a draft")))
       .child(div().pt(12).text_size(11.5).text_color(t.dim).child(this.reading ? "Reading the branch's commits…" : about))
       .when(Boolean(this.error || this.escAsked), (el) => el.child(div().pt(8).text_size(11.5).text_color(this.escAsked ? t.working : t.blocked).child(this.escAsked ? ASK_AGAIN[this.escAsked] : this.error)))
+      .when(Boolean(this.rulesNote) && !this.error && !this.escAsked, (el) => el.child(div().pt(8).text_size(11.5).text_color(t.muted).child(this.rulesNote)))
       .child(h_flex().pt(14).gap(8).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(keyHint))
         .child(button("pr-cancel", "Cancel", false, !busy, () => this.close()))

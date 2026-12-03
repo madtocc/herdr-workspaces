@@ -81,6 +81,23 @@ yet, and while an agent's tab is shown its row is lit instead of a tab. With the
 sidebar hidden every tab comes back. Settings > Agents > Tab bar turns it off
 (Every tab).
 
+### A file floating over what you're doing
+
+![A workspace's AGENTS.md floating over a terminal tab](previews/floating.png)
+
+A workspace's instructions and brief, the Herdr guide, a decision or spec from
+Specs, Settings' files and your PR rules open in Files' own editor showing just
+that file, on top of what you're doing: from a menu or a screen as a window over
+the tabs (drag it by its title bar; click a terminal and type there while it stays
+put), from a dialog as a dialog stacked on it, which stays as you left it.
+
+- It edits as Files does: Source | Preview | Split, Save (⌘S), Discard, find, and
+  Keep mine / Take theirs when the file changed on disk.
+- One window per file: asking for it again brings it forward with what you typed.
+- × and Esc ask before dropping unsaved edits, and edits a closing layout took
+  away are offered back the next time. **Open in Files** puts the file in Files
+  beside the terminal, at the cursor's line.
+
 ### Notifications
 
 ![The bell's list open under it](previews/notifications.png)
@@ -864,7 +881,7 @@ and GitHub's other places) to the agent picked beside it, else Settings > Automa
 or pi, with its own login and the model and effort picked), writing codex's answer shape to a temp file it deletes
 after. A pick there is written as `"pr"` into `~/.herdr/settings.jsonc`; showing Codex, Pi or Antigravity there
 asks it for its models (`codex debug models`, `pi --list-models`, `agy models`, kept a day in `~/.herdr/cache/`);
-Save in its PR rules editor writes `PR.md` (a new one starts with a comment). History reads the
+Edit or Create PR rules opens `PR.md` in the floating editor over the dialog (a new one is made from a comment first). History reads the
 conversations your agents keep on this computer (`~/.claude/projects`, `~/.codex/state_*.sqlite`,
 `~/.pi/agent/sessions`, `~/.grok/sessions`, `~/.local/share/opencode/opencode.db`,
 `~/.gemini/antigravity-cli`): titles, the

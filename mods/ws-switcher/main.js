@@ -109,9 +109,6 @@
 //   workspaces.prs       task file -> its pull request's one status (prs.js), drawn by ws-board
 //   workspaces.pr.opened { at, root, on, branch, url }: ws-changes' Open a pull request dialog just opened one (or found
 //                        it open); Changes and Worktrees read again, so Push & PR… and Open PR… go
-//   workspaces.pr.rules  { path, saved, owner, at }: ws-changes' PR rules editor (opened over the Open a pull request
-//                        dialog) closed, saved or not; the dialog under it takes the keyboard back (owner: its mark)
-//                        and, when saved, reads its rules again
 //   workspaces.github    task file -> its GitHub board item's status (ghboard.js), drawn by ws-board
 //
 // Specs (ws-specs, herdr-ws-spec; only in a workspace with a `decisions` block, and the "specs" experiment on in Settings > Experimental):

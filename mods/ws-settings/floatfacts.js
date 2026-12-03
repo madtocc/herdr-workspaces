@@ -49,6 +49,24 @@ export function escFresh(lastEscAt, upAt) {
   return Number.isFinite(upAt) && upAt >= lastEscAt;
 }
 
+// A stacked editor closed by Esc (Herdr's action) waits for the key to be let go before it goes, so a held
+// key's repeats land on it and never on the dialog under it (which would close with what's typed). The
+// key-up closes it; when none comes (Herdr passing no key-up to the mod), it closes UP_CLOSE_WAIT ms after
+// the last Esc it saw: each repeat moves that on, so a held key keeps it open until it's let go. 600 ms is
+// past the first repeat at macOS' default "Delay until repeat" (about 375 ms) and short enough not to feel slow.
+export const UP_CLOSE_WAIT = 600;
+export function upCloseDue(lastEscAt, now) {
+  const d = now - (Number(lastEscAt) || 0);
+  return !(d >= 0 && d < UP_CLOSE_WAIT);
+}
+
+// What a close waiting for the key-up does when its moment comes: "close", or "ask" when something was
+// typed meanwhile (the editor is unsaved again): the close question goes up instead (Save & close,
+// Discard & close), so nothing typed in the wait is closed over without asking.
+export function upCloseStep(dirty) {
+  return dirty ? "ask" : "close";
+}
+
 // What the one-file editors tell whoever cares (shared FLOAT_STAMPS): each save, and each close, of a
 // file in a floating editor. A dialog under a stacked editor takes the keyboard back when its own editor
 // closes (Herdr gives it to that dialog's frame, not a field) and reads again what was saved; a view

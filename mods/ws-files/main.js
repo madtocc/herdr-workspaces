@@ -145,7 +145,9 @@
 //    and file, { owner, path, event, saved, to, at }; to: "files" after Open in Files), without an owner
 //    too, so a view showing the file reads again. A dialog's Esc and
 //    Cmd+W (Herdr's actions, no held flag) answer the close question only after a key was let go
-//    (closeAction(), floatfacts escFresh).
+//    (closeAction(), floatfacts escFresh); a clean stacked editor that Esc closes goes on the key's
+//    release (or UP_CLOSE_WAIT after the last Esc when no key-up comes: finishClose(), upCloseDue), so a held
+//    key's repeats never reach the dialog under it.
 // mod.clone itself rewrote the icon paths from mods/files/ to mods/ws-files/.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popup, ScrollHandle, h_resizable, resizable_panel } from "gpui-base";
@@ -162,7 +164,7 @@ import {
   nativePath, treeStep, LIST_ALL_SH, LIST_CAP, parseListing, findNames, foundLine, draftKey, textHash, draftOffer, draftTitle, draftFits,
   formatCount, findInText, pickMatch, stepMatch, seedFindQuery, mdCut, rememberRecent,
 } from "./filesfacts.js";
-import { FLOATING, FLOAT_STAMPS, SAVED_MS, HANDOFF_MS, closeStep, closeAskWords, filesLine, escFresh, withStamp, withFloating, withoutFloating, renewDue, takeHandoff, titleParts, filesAsk, pushAsk, switcherAway } from "./floatfacts.js";
+import { FLOATING, FLOAT_STAMPS, SAVED_MS, HANDOFF_MS, upCloseDue, upCloseStep, closeStep, closeAskWords, filesLine, escFresh, withStamp, withFloating, withoutFloating, renewDue, takeHandoff, titleParts, filesAsk, pushAsk, switcherAway } from "./floatfacts.js";
 import { SETTINGS_FILE, FILES_KEYS, FILES_DEFAULTS, parseSettings, fileSetting, LINUX_APPS_SH, parseLinuxApps, platformWords } from "./settingsfacts.js";
 // Windows' Open with list and launcher (see the file).
 const WINAPPS = () => `${appHome()}/mods/ws-files/winapps.ps1`;
@@ -578,6 +580,8 @@ export default class Files extends View {
       if (q.length >= 2 || !q) this.runSearch(cx);
     }
     if (this.copiedAt && now - this.copiedAt >= 1200) { this.copiedAt = 0; cx.notify(); }
+    // A close waiting for Esc's key-up that never came (finishClose()): UP_CLOSE_WAIT after the last Esc.
+    if (this.closeOnUp && upCloseDue(this.closeKeyAt, now)) this.closeWaited(cx);
     if (this.savedAt && !(now - this.savedAt >= 0 && now - this.savedAt < SAVED_MS)) { this.savedAt = 0; cx.notify(); }
     if (this.filesAwayAt && !(now - this.filesAwayAt >= 0 && now - this.filesAwayAt < 4000)) { this.filesAwayAt = 0; cx.notify(); }
     // A one-file window says which file it shows (shared "workspaces.files.floating"), renewed every 5 s.
@@ -996,7 +1000,7 @@ export default class Files extends View {
     if (how === "save") { const ok = await this.save(cx); if (!ok) return; }
     else this.discard(cx);
     this.pendingSwitch = null;
-    if (sw.closeDialog) { closeOverlay(props()?.overlay); return; }
+    if (sw.closeDialog) { this.finishClose(); return; }
     if (sw.files) { this.sendToFiles(sw.line, cx); return; }
     if (sw.unpin) { this.pin = null; this.refresh(cx); }
     else if (sw.target) this.openTarget(sw.target, cx);
@@ -1781,7 +1785,7 @@ export default class Files extends View {
   // on × or two quick Escs only ask.
   closeDialog(cx, by = "x") {
     if (this.saving) return;
-    if (!this.dirty) { closeOverlay(props()?.overlay); return; }
+    if (!this.dirty) { this.finishClose(); return; }
     const step = closeStep(this.pendingSwitch?.closeDialog ? this.pendingSwitch.at : 0, Date.now());
     if (step === "wait") return;
     if (step === "drop") { this.settleSwitch("discard", cx); return; }
@@ -1798,10 +1802,32 @@ export default class Files extends View {
   // Esc or Cmd/Ctrl+W as Herdr's action (a dialog's): it says nothing about a held key, and Herdr may send
   // it again for each repeat. It may answer the close question only when a key was let go since the last
   // such press (floatfacts escFresh, keyUpAt from the root's on_key_up), so holding Esc only asks.
+  // A stacked editor (single "dialog") that this press closes goes only once the key is let go
+  // (finishClose()): until then a held key's repeats only move the wait on (closeOnUp, upCloseDue).
   closeAction(cx) {
     const now = Date.now(), fresh = escFresh(this.closeKeyAt, this.keyUpAt);
     this.closeKeyAt = now;
-    this.dialogClose(cx, fresh);
+    if (this.closeOnUp) return; // closing on the key-up already: a repeat of the same key
+    this.escClosing = true;
+    try { this.dialogClose(cx, fresh); } finally { this.escClosing = false; }
+  }
+
+  // Every close of the editor itself. Closed by Esc's action as a stacked dialog: on the key-up (the
+  // root's on_key_up), or UP_CLOSE_WAIT ms after the last Esc when no key-up comes (fast()), so a held
+  // Esc never reaches the dialog under it (the PR dialog, Settings) with nothing in this one to stop it.
+  // The waited close's moment (the key-up, or UP_CLOSE_WAIT): closed, unless something was typed meanwhile
+  // (floatfacts upCloseStep): then the close question goes up instead, as × would put it.
+  closeWaited(cx) {
+    this.closeOnUp = 0;
+    if (upCloseStep(this.dirty) === "close") { closeOverlay(props()?.overlay); return; }
+    this.pendingSwitch = { closeDialog: true, at: Date.now(), by: "esc" };
+    this.answeredAt = Date.now();
+    cx?.notify();
+  }
+
+  finishClose() {
+    if (this.escClosing && this.single === "dialog" && !checking()) { this.closeOnUp = Date.now(); return; }
+    closeOverlay(props()?.overlay);
   }
 
   dialogClose(cx, fresh = true) {
@@ -3023,7 +3049,7 @@ export default class Files extends View {
       .when(Boolean(p.file), (el) => {
         const onClose = (_e, cx) => { cx.stop_propagation(); this.closeAction(cx); };
         return el.on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose)
-          .on_key_up(() => { this.keyUpAt = Date.now(); }); // a key let go: the next Esc is a press of its own (closeAction())
+          .on_key_up((e, cx) => { this.keyUpAt = Date.now(); if (this.closeOnUp && (e?.key === "escape" || e?.key === "w")) this.closeWaited(cx); }); // a key let go: the next Esc is a press of its own (closeAction()); a close waiting for it goes (finishClose())
       })
       .when(card, el => el.rounded(10).border_1().border_color(t.border))
       .child(body);
