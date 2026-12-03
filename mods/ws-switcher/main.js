@@ -79,8 +79,10 @@
 //   workspaces.files.floating  { [overlay id]: { key, path, at } }: the files open floating in a window (Files' one-file
 //                        editor, ws-files props.single), renewed every 5 s by each window's copy (floatfacts.js); an
 //                        opener brings the window showing a file forward instead of opening a second (floatfile.js)
-//   workspaces.files.closed  { owner, path, saved, at }: Files' one-file editor opened with an owner (a dialog that
-//                        asked, floatfile.js) closed; that dialog takes the keyboard back and reads again (ws-settings)
+//   workspaces.files.stamps  { [owner + file]: { owner, path, event: "save" | "close", saved, to, at } }: each save and
+//                        close in Files' one-file editor (floatfacts.js withStamp, kept 30 s); the dialog that asked
+//                        (owner) takes the keyboard back and reads again, a view showing the file reads again
+//                        (ws-settings, ws-specs, ws-changes' PR dialog)
 //   workspaces.files.recent  [{ path, on, root, at }], newest first: the files Files opened lately (20 per folder it
 //                        showed, 200 in all; filesfacts.js rememberRecent), which Open file lists while its box is empty
 //   workspaces.files.prefs   { byExt, last }: Files' Open with… memory (~/.herdr/files-prefs.json), so every copy follows a pick

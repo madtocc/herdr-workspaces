@@ -29,16 +29,17 @@ export async function guideStarter() {
 // string or an async function giving one), create-only; null: a missing file isn't made, a notice
 // says so. line: where the cursor goes; left out, under the starter's comment in a file made now
 // (madeLine), else the last line of a file that says nothing yet (editLine). Awaits the disk: call it
-// from a task that outlives the press (not a popup's row). owner: the asking copy's own id; the editor
-// then sets shared FLOAT_CLOSED ({ owner, path, saved, at }) on every close, so the asker can take the
-// keyboard back and read again what was saved (floatfacts closedSeen).
+// from a task that outlives the press (not a popup's row). owner: the asking copy's own id; the editor's
+// stamps (shared FLOAT_STAMPS, on each save and on its close) then name it, so the asker can take the
+// keyboard back and read again what was saved (floatfacts stampsSeen).
 // Returns the overlay's id, or null when nothing opened (the notice said why).
 export async function openFloating(path, { kind = "window", starter = null, line, owner = null } = {}) {
   if (typeof path !== "string" || !path.startsWith("/")) return null;
   const there = await fs.exists(path).catch(() => true);
   let made = false;
   if (!there) {
-    if (starter == null) { notify({ title: `${tildePath(path, home())} isn't there`, body: "It may have been moved or deleted.", level: "error" }); return null; }
+    // A toast shows the title on one line, cut: the short words there, the path first in the body.
+    if (starter == null) { notify({ title: "That file isn't there", body: `${tildePath(path, home())} · it may have been moved or deleted.`, level: "error" }); return null; }
     try {
       const text = typeof starter === "function" ? await starter() : String(starter);
       await writeTextFile(path, text, null);
@@ -46,7 +47,7 @@ export async function openFloating(path, { kind = "window", starter = null, line
     } catch (e) {
       // Made meanwhile (another copy, an agent): it opens as it is.
       if (!(await fs.exists(path).catch(() => false))) {
-        notify({ title: `Couldn't make ${tildePath(path, home())}`, body: String(e?.message ?? e).replace(/^`[^`]*`:\s*/, ""), level: "error" });
+        notify({ title: "Couldn't make the file", body: `${tildePath(path, home())} · ${String(e?.message ?? e).replace(/^`[^`]*`:\s*/, "")}`, level: "error" });
         return null;
       }
     }

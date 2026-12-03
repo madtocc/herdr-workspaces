@@ -141,8 +141,9 @@
 //    cursor's line (shared "workspaces.files.open", placement "beside") and closes. A preview link to
 //    another file opens it in this editor (asking first). After a save, "Saved" shows where Unsaved was
 //    for a few seconds, in every placement. Opened with an owner (a dialog that asked, floatfile.js), every
-//    close sets shared "workspaces.files.closed" { owner, path, saved, to, at } for it (to: "files" after
-//    Open in Files). A dialog's Esc and
+//    save and its close set an entry in shared "workspaces.files.stamps" (floatfacts withStamp: per owner
+//    and file, { owner, path, event, saved, to, at }; to: "files" after Open in Files), without an owner
+//    too, so a view showing the file reads again. A dialog's Esc and
 //    Cmd+W (Herdr's actions, no held flag) answer the close question only after a key was let go
 //    (closeAction(), floatfacts escFresh).
 // mod.clone itself rewrote the icon paths from mods/files/ to mods/ws-files/.
@@ -161,7 +162,7 @@ import {
   nativePath, treeStep, LIST_ALL_SH, LIST_CAP, parseListing, findNames, foundLine, draftKey, textHash, draftOffer, draftTitle, draftFits,
   formatCount, findInText, pickMatch, stepMatch, seedFindQuery, mdCut, rememberRecent,
 } from "./filesfacts.js";
-import { FLOATING, FLOAT_CLOSED, SAVED_MS, HANDOFF_MS, closeStep, closeAskWords, filesLine, escFresh, closedStamp, withFloating, withoutFloating, renewDue, takeHandoff, titleParts, filesAsk, pushAsk, switcherAway } from "./floatfacts.js";
+import { FLOATING, FLOAT_STAMPS, SAVED_MS, HANDOFF_MS, closeStep, closeAskWords, filesLine, escFresh, withStamp, withFloating, withoutFloating, renewDue, takeHandoff, titleParts, filesAsk, pushAsk, switcherAway } from "./floatfacts.js";
 import { SETTINGS_FILE, FILES_KEYS, FILES_DEFAULTS, parseSettings, fileSetting, LINUX_APPS_SH, parseLinuxApps, platformWords } from "./settingsfacts.js";
 // Windows' Open with list and launcher (see the file).
 const WINAPPS = () => `${appHome()}/mods/ws-files/winapps.ps1`;
@@ -402,11 +403,10 @@ export default class Files extends View {
       }
       if (p.overlay && !checking()) setShared(FLOATING, withoutFloating(shared(FLOATING), p.overlay, Date.now()));
     }
-    // The one-file editor tells the copy that asked for it (props.owner) that it closed, and whether it
-    // saved: a dialog under it takes the keyboard back (Herdr gives it to that dialog's frame) and reads again.
-    if (this.single && (props() ?? {}).owner != null && !checking()) {
-      setShared(FLOAT_CLOSED, closedStamp(props().owner, this.file && this.root ? `${this.root}/${this.file}` : props().file, this.savedAny, Date.now(), this.closedTo ?? null));
-    }
+    // The one-file editor says it closed (shared "workspaces.files.stamps", floatfacts withStamp), whether it
+    // saved and where the file went: the copy that asked (props.owner) takes the keyboard back (Herdr gives it
+    // to that dialog's frame) and reads again; a view showing this file reads again.
+    if (this.single) this.stamp("close", this.savedAny, this.closedTo ?? null);
     // Closed with unsaved edits (a pane's ×, a layout switch, quitting): the copy is written now and stays.
     if (this.dirty && this.draftDue && !this.recovery) { this.draftDue = 0; this.writeDraft(); }
     await this.draftChain?.catch(() => {});
@@ -1136,6 +1136,7 @@ export default class Files extends View {
       if (this.file !== path) return true;
       this.snapshot = text; this.dirty = this.code.value() !== text; this.conflict = false; this.saveError = null; this.fileGone = false;
       this.fileSize = utf8Bytes(text); this.savedAt = Date.now(); this.savedAny = true; // "Saved" where Unsaved was, for SAVED_MS; the close stamp says it saved
+      if (this.single) this.stamp("save", true); // a view showing this file reads again now, the window still open
       if (!this.dirty) this.dropDraft(abs); else this.draftDue = Date.now(); // typed on while it saved: a new copy
       return true;
     } catch (e) {
@@ -1812,6 +1813,15 @@ export default class Files extends View {
     if (this.pendingSwitch?.closeDialog) { if (fresh) this.closeDialog(cx, "esc"); return; }
     if (this.pendingSwitch) { this.pendingSwitch = null; cx.notify(); return; }
     this.closeDialog(cx, "esc");
+  }
+
+  // A stamp of the one-file editor's (floatfacts withStamp): its asker's owner (props.owner, or none) and
+  // the file it shows, per owner and file, so two at once both stay.
+  stamp(event, saved, to = null) {
+    if (checking()) return;
+    const p = props() ?? {}, path = this.file && this.root ? `${this.root}/${this.file}` : p.file;
+    if (typeof path !== "string" || !path) return;
+    setShared(FLOAT_STAMPS, withStamp(shared(FLOAT_STAMPS), { owner: p.owner ?? null, path, event, saved, to }, Date.now()));
   }
 
   // The one-file editor's Open in Files (20): over unsaved edits the strip asks first (Save & open,

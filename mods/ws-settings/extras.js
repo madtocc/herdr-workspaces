@@ -61,7 +61,7 @@ import { resumeLine, COPY } from "./resumefacts.js";
 import { accountsInit, accountsShown, accountsPage } from "./accounts.js";
 import { skillsInit, skillsShown, skillsPage } from "./skills.js";
 import { openFloating, guideStarter } from "./floatfile.js";
-import { FLOAT_CLOSED, closedSeen, closedStart } from "./floatfacts.js";
+import { FLOAT_STAMPS, stampsSeen, stampsStart } from "./floatfacts.js";
 import { appIconInit, appIconShown, appIconPage } from "./appicon.js";
 import { USAGE_AGE } from "./accountfacts.js";
 import { row, group, page, cell, stateRow } from "./look.js";
@@ -146,8 +146,8 @@ const openAway = (x, which) => x.openAway === which && !switcherHere();
 // one-file editor as a dialog stacked over this window (floatfile.js, ADR "Files opened from outside
 // Files float in Files' one-file editor"), which stays on its page. It's opened from here, so it
 // needs no switcher. starter: what a missing file is made from (null: a notice says it isn't there).
-// The editor says when it closed (shared "workspaces.files.closed", packageInit's watch): the keyboard
-// comes back to this window and what was saved is read again. Resolves when it's open (or refused).
+// The editor says when it saved and when it closed (shared "workspaces.files.stamps", packageInit's
+// watch): what was saved is read again, and on its close the keyboard comes back to this window. Resolves when it's open (or refused).
 // One at a time: the opener awaits the disk before the dialog is up, so a second press meanwhile (a
 // double-click) would stack a second editor on the same file: refused while one is opening (null).
 async function editStacked(x, path, cx, starter = null) {
@@ -185,7 +185,7 @@ export function packageInit(view, cx) {
     // The stacked editor (editStacked()): this window's own id for its close stamp, and the last stamp seen.
     floatOwner: `settings-${Math.random().toString(36).slice(2, 10)}`,
     floatOpening: false, // an editor is on its way (editStacked()): a second press waits
-    floatSeen: closedStart(shared(FLOAT_CLOSED)),
+    floatSeen: stampsStart(shared(FLOAT_STAMPS)),
   };
   for (const input of [view.wsx.quietFrom, view.wsx.quietTo]) {
     input.on("change", (_e, cx) => cx.notify());
@@ -215,20 +215,22 @@ export function packageInit(view, cx) {
   });
   refresh(cx);
   cx.timer.every(3000, refresh);
-  // The editor stacked over this window closed (shared "workspaces.files.closed" with this window's id).
-  // Sent on to Files (to: "files", its Open in Files): this window closes too, so Files beside the
+  // The editors' stamps (shared "workspaces.files.stamps", floatfacts stampsSeen): this window's own, and
+  // any about the guide or settings.jsonc (a window from the switcher's guide command saves the same file).
+  // Its own editor closed and sent the file on to Files (to: "files", its Open in Files): this window closes too, so Files beside the
   // terminal is seen, as Open log does. Else the keyboard back to this window, once (Herdr gives it to
   // the frame, where Esc closes Settings all the same; a second, later focus could pull the keyboard from
   // an editor opened again meanwhile) and not while another editor is on its way; when it saved, the
   // files read again at once (the guide's row, the red box, Skills' list) instead of at the next 3 s
   // read. A read of shared state every 100 ms, so an Esc right after the editor closed finds the window.
   cx.timer.every(100, (cx) => {
-    const x = view.wsx, seen = closedSeen(shared(FLOAT_CLOSED), x.floatSeen, x.floatOwner);
-    if (!seen) return;
-    x.floatSeen = seen.at;
-    if (seen.to === "files") { if (props()?.overlay) closeOverlay(props().overlay); return; }
-    if (!x.floatOpening) view.handle?.focus();
-    if (seen.saved) {
+    const x = view.wsx, { seen, hits } = stampsSeen(shared(FLOAT_STAMPS), x.floatSeen, { owner: x.floatOwner, wants: (p) => p === guideFile() || p === file() });
+    x.floatSeen = seen;
+    if (!hits.length) return;
+    const closed = hits.filter((h) => h.mine && h.event === "close").pop();
+    if (closed?.to === "files") { if (props()?.overlay) closeOverlay(props().overlay); return; }
+    if (closed && !x.floatOpening) view.handle?.focus();
+    if (hits.some((h) => h.saved)) {
       refresh(cx);
       if (view.section === "skills") skillsShown(view, cx);
     }

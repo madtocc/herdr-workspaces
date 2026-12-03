@@ -49,29 +49,53 @@ export function escFresh(lastEscAt, upAt) {
   return Number.isFinite(upAt) && upAt >= lastEscAt;
 }
 
-// The stacked editor tells the dialog under it that it closed (shared FLOAT_CLOSED), on every close:
-// Herdr gives the keyboard back to that dialog's frame, not a field, and the dialog may want to read
-// what was saved. owner: the asking copy's own id (floatfile.js openFloating's `owner`). to: where the
-// file went when the editor closed by sending it on ("files": Open in Files asked for it in Files beside
-// the terminal), null when it just closed; each asker decides what to do with it (Settings closes itself,
-// so Files is seen).
-export const FLOAT_CLOSED = "workspaces.files.closed";
+// What the one-file editors tell whoever cares (shared FLOAT_STAMPS): each save, and each close, of a
+// file in a floating editor. A dialog under a stacked editor takes the keyboard back when its own editor
+// closes (Herdr gives it to that dialog's frame, not a field) and reads again what was saved; a view
+// reads again when a file it shows was saved, whoever opened the editor. One entry per owner and file
+// (stampKey), so two editors closing in the same moment (a layout switch closes every window) both
+// arrive; entries older than STAMP_KEEP go, at most STAMP_MAX stay. An entry: { owner, path, event:
+// "save" | "close", saved, to, at }. owner: the asking copy's own id (floatfile.js openFloating's
+// `owner`), null for an editor opened without one. saved: a save landed (a close: in that editor's life).
+// to: where the file went when the editor closed by sending it on ("files": Open in Files), else null;
+// each asker decides what to do with it (Settings closes itself, so Files is seen).
+export const FLOAT_STAMPS = "workspaces.files.stamps";
+export const STAMP_KEEP = 30000, STAMP_MAX = 64;
 
-export function closedStamp(owner, path, saved, now, to = null) {
-  return { owner: String(owner), path, saved: Boolean(saved), to: typeof to === "string" && to ? to : null, at: now };
+export const stampKey = (owner, path) => `${owner == null ? "" : String(owner)}\n${String(path ?? "")}`;
+
+const okStamp = (e, now) => e && typeof e === "object" && Number.isFinite(e.at) && now - e.at >= 0 && now - e.at < STAMP_KEEP && typeof e.path === "string";
+
+// The stamps with this one added (or put in its key's place), stale and junk ones gone, newest kept.
+export function withStamp(map, { owner = null, path, event = "close", saved = false, to = null } = {}, now) {
+  const kept = Object.entries(map && typeof map === "object" ? map : {}).filter(([, e]) => okStamp(e, now));
+  const entry = { owner: owner == null ? null : String(owner), path: String(path ?? ""), event: event === "save" ? "save" : "close",
+    saved: Boolean(saved), to: typeof to === "string" && to ? to : null, at: now };
+  const key = stampKey(entry.owner, entry.path);
+  const rest = kept.filter(([k]) => k !== key).sort((a, b) => a[1].at - b[1].at).slice(-(STAMP_MAX - 1));
+  return Object.fromEntries([...rest, [key, entry]]);
 }
 
-// The stamp when it's new since `seenAt` and for this owner: { at, path, saved, to }; else null (a stamp for
-// another dialog, or one already seen). A stamp without an owner is nobody's.
-export function closedSeen(stamp, seenAt, owner) {
-  if (!stamp || typeof stamp !== "object" || !Number.isFinite(stamp.at) || stamp.at === seenAt) return null;
-  if (owner == null || stamp.owner !== String(owner)) return null;
-  return { at: stamp.at, path: typeof stamp.path === "string" ? stamp.path : null, saved: stamp.saved === true, to: typeof stamp.to === "string" && stamp.to ? stamp.to : null };
+// Where a reader starts: what's there when it starts isn't for it (key -> at).
+export function stampsStart(map) {
+  return Object.fromEntries(Object.entries(map && typeof map === "object" ? map : {}).filter(([, e]) => e && Number.isFinite(e.at)).map(([k, e]) => [k, e.at]));
 }
 
-// The stamp's at to start from (what's there when the asking copy starts isn't for it).
-export function closedStart(stamp) {
-  return stamp && Number.isFinite(stamp.at) ? stamp.at : null;
+// The stamps new since `seen` (key -> at) that are this reader's: its own editor's (owner), or about a
+// file it shows (wants(path), whoever opened that editor). { seen, hits }: seen to keep for next time;
+// hits, oldest first, each with mine (its own editor's). A stamp without an owner is never mine.
+export function stampsSeen(map, seen, { owner = null, wants = null } = {}) {
+  const all = Object.entries(map && typeof map === "object" ? map : {}).filter(([, e]) => e && Number.isFinite(e.at) && typeof e.path === "string");
+  const before = seen && typeof seen === "object" ? seen : {};
+  const next = {}, hits = [];
+  for (const [k, e] of all) {
+    next[k] = e.at;
+    if (before[k] === e.at) continue;
+    const mine = owner != null && e.owner === String(owner);
+    if (mine || (typeof wants === "function" && wants(e.path))) hits.push({ ...e, mine });
+  }
+  hits.sort((a, b) => a.at - b.at);
+  return { seen: next, hits };
 }
 
 // How long "Saved" shows where the Unsaved pill was, after a save.

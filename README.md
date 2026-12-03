@@ -826,7 +826,7 @@ starts the app you pick (`open`; on Linux the editor's command, `gio launch` or
 The same editor floats in a window for the switcher's Instructions, Brief and Herdr guide, and as a dialog over
 Settings for the guide, a broken `settings.jsonc` and a skill's `SKILL.md`; each window notes which file it shows in
 Herdr's shared state (`workspaces.files.floating`, in `~/.config/herdr-app/shared.json`), so asking for that file
-again brings it forward, and the dialog over Settings says there when it closed and whether it sent the file to Files (`workspaces.files.closed`).
+again brings it forward, and each save and close in the editor is noted there too (`workspaces.files.stamps`), so the dialog that asked takes the keyboard back and Settings or Specs read the saved file again.
 While a file has unsaved edits, Files keeps a copy of that unsaved text, in plain text, in
 `~/.config/herdr-app/data/ws-files/drafts/` (one file per edited file), so closing the pane
 doesn't lose it. Only you can read the copies (the folder `chmod 700`, each copy `600`; on

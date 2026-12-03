@@ -517,7 +517,7 @@ export function filePlace(file, repos = [], home = "") {
   return home && f.startsWith(`${home}/`) ? `~${f.slice(home.length)}` : f;
 }
 
-// Is the switcher there to do what a button asks (open a file in Files, show the board or Specs)?
+// Is the switcher there to do what a button asks (show the board or Specs, start a card)?
 // Its sidebar copy writes shared "workspaces.switcher.alive" { at } every 5 s; missing or older than
 // 15 s, it isn't running (a sidebar hidden since Herdr started), and an ask would wait unseen.
 // (ws-tabs' views.js has the same test and words.)
