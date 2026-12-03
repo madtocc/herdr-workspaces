@@ -2014,7 +2014,9 @@ function cmdSpecReview(w, all, pos, flags) {
   const who = whoRuns(me);
   // The person's answer is about the criterion, not a change: no branch or commit from the folder
   // it ran in (Herdr's own), only --pr when given. From a terminal, which one is kept (from).
-  const ctx = me ? { pr: flags.pr !== undefined && /^\d+$/.test(String(flags.pr)) ? Number(flags.pr) : null, branch: null, card: null, commit: null, dirty: false } : reviewContext(w, flags);
+  if (me && flags.card !== undefined) fail("--card doesn't go with --me: your answer is about the criterion; its slice's card is recorded", 2);
+  if (flags.pr !== undefined && !/^\d+$/.test(String(flags.pr))) fail("--pr takes a pull request's number", 2);
+  const ctx = me ? { pr: flags.pr !== undefined ? Number(flags.pr) : null, branch: null, card: null, commit: null, dirty: false } : reviewContext(w, flags);
   const from = me && process.env.HC_TERMINAL_ID ? (() => { const g = whoRuns(false); return g.terminal ? `${g.program} ${g.terminal}` : null; })() : null;
   const history = F.specHistory(readReviews(w), s.sp.id);
   const before = F.criterionTrail(history, n).checkByHand;
@@ -2042,9 +2044,12 @@ function cmdSpecReview(w, all, pos, flags) {
   const after = F.criterionTrail([...history, line], n).checkByHand;
   const gone = (before ?? []).filter((c) => !(after ?? []).includes(c));
   const notes = [];
-  if (gone.length) notes.push(`This clears the check by hand: ${gone.join("; ")}${me ? "" : ". Give --except again to keep it"}.`);
-  const left = (after ?? []).filter((c) => !F.exceptOf(line).includes(c));
-  if (left.length) notes.push(`Still waiting for a check by hand: ${left.join("; ")}.`);
+  // Only a met clears (or keeps) them; another verdict leaves them for the next met.
+  if (verdict === "met") {
+    if (gone.length) notes.push(`This clears the check by hand: ${gone.join("; ")}${me ? "" : ". Give --except again to keep it"}.`);
+    const left = (after ?? []).filter((c) => !F.exceptOf(line).includes(c));
+    if (left.length) notes.push(`Still waiting for a check by hand: ${left.join("; ")}.`);
+  } else if (before?.length) notes.push(`${before.join("; ")} waits for a check by hand again once it's met.`);
   out({ ok: true, ...line, checkByHand: after ?? null }, [`Recorded: ${s.sp.id} AC${n} ${F.verdictWords(line)}${line.card ? ` (${line.card})` : ""}.`, ...notes].join("\n"));
 }
 
@@ -2160,7 +2165,8 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                report says it ran, e.g. the builder's), code (you read the code); with
                                unchecked, what you looked at. met --except "<clause>" (once per clause): met
                                but for what nobody here could check; it waits for a check by hand until an
-                               answer with --seen run or the person's own (Checked in Specs)
+                               answer with --seen run or the person's own (Checked in Specs: --me, never
+                               from an agent; with nothing waiting it is refused unless --force)
   docs [<name>]                the documents folder and every document a spec quotes; one document's text
   (spec accept, decline and ask are the person's, from Specs)
 
