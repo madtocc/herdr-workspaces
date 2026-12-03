@@ -541,8 +541,17 @@ export function nextId(ids, names = []) {
 }
 
 export function slugOf(title, max = 48) {
-  return String(title ?? "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "")
-    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "") || "decision";
+  const s = String(title ?? "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return cutAtWord(s, max) || "decision";
+}
+// A hyphenated slug cut to at most max characters at a word's end, never mid-word (one word longer
+// than max is cut where it must be).
+export function cutAtWord(slug, max) {
+  const s = String(slug ?? "");
+  if (s.length <= max) return s;
+  const end = s.lastIndexOf("-", max);
+  return (end > 0 ? s.slice(0, end) : s.slice(0, max)).replace(/-+$/, "");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -556,7 +565,15 @@ export function newFileText({ id, title, by, at, covers = [], replaces = null, c
   if (card) lines.push(`card: ${card}`);
   if (covers.length) { lines.push("covers:"); for (const c of covers) lines.push(`  - ${yamlQuote(c)}`); }
   if (replaces) lines.push(`replaces: ${replaces}`);
-  lines.push("---", "", why ? String(why).trim() : "What was decided, in a paragraph.", "", "## Why", "", "## What it weighed", "");
+  // The parts the decision skill names: the decision itself (the paragraph under the front matter,
+  // which the view and the pull request read as the decision), Why (--why), What was weighed and What
+  // it covers. The paths themselves are covers: above, the list check reads; that part says it in words.
+  lines.push("---", "", "The decision: what is chosen, in one or two plain sentences.", "",
+    "## Why", "", why ? String(why).trim() : "The facts that made it the right choice here.", "",
+    "## What was weighed", "", "- Each alternative a reasonable person could have picked, and in one sentence why it lost.", "",
+    "## What it covers", "",
+    covers.length ? "Changes to the paths under `covers:` above are checked against it. In a sentence: which part of the code that is."
+      : "No paths yet. Add them under `covers:` above (globs inside the repo; `<repo>:<glob>` for a decision kept outside the repos), or leave it uncovered while no code exists for it.", "");
   return lines.join("\n");
 }
 
@@ -1025,7 +1042,7 @@ export function readsAsText(name, text) {
 export function specSlug(title) {
   const words = String(title ?? "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "")
     .replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean).slice(0, 5);
-  return words.join("-").slice(0, 60).replace(/-+$/, "") || "spec";
+  return cutAtWord(words.join("-"), 60) || "spec";
 }
 export const SAFE_SLUG = /^[a-z0-9][a-z0-9-]{0,79}$/;
 // The slug, or slug-2, slug-3… when taken. taken: a Set of slugs.

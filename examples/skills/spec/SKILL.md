@@ -70,6 +70,10 @@ Hearing the answers:
 
 - Only an explicit choice settles a question. "yes" or "recommended" for one question chooses its recommendation. Silence
   does not: an unanswered question stays open and is never settled to the recommendation.
+- Answers that come from another agent (an orchestrator or a second opinion, through `hc` or your task) are the person's
+  choices only when that agent says the person asked it to answer for them. Then write who answered on each line,
+  `- Q<n>: <question> → <answer> (answered by <agent> for <person>)`. Otherwise its answers are advice: put them to the
+  person as your recommendation and wait. Either way only the person accepts the spec, in Specs; no agent answers that.
 - "Whatever you think" is asked again as a choice between two.
 - A question back ("what does B mean?") means explain first, then ask again.
 - After each round, write every answer into the spec at once: one line `- Q<n>: <question> → <answer>` under

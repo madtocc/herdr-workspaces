@@ -40,16 +40,19 @@ ones.
 
 1. Check that none in force already settles it (`list`, then `show` the ones close to it).
 2. Write it with `herdr-ws-spec new "<title>" [--covers <glob>]... [--why "<one sentence>"]`. It lands as Proposed, with you
-   as its proposer, in the place the workspace keeps new decisions; on a decision's own branch it is committed there.
+   as its proposer, in the place the workspace keeps new decisions; on a decision's own branch it is committed there. It
+   prints the decision's id, then its file. `--why` goes under Why; `--covers` goes in the file's `covers:` list.
    Where the decisions folder has a template (a file whose name starts with `_`, such as `_TEMPLATE.md`), the file starts
-   from it: keep its headings and status line.
-3. Fill in the file `new` printed:
-   - **The decision** in one or two plain sentences: what is chosen.
+   from it: keep its headings and status line, and put the parts below where its headings say.
+3. Fill in the file `new` printed. Without a template it has these four parts; replace each placeholder line:
+   - **The decision**, the paragraph under the front matter: what is chosen, in one or two plain sentences.
    - **Why**: the facts that made it the right choice here.
    - **What was weighed**: each alternative a reasonable person could have picked, and in one sentence why it lost.
    - **What it covers**: the paths inside the repo whose changes should be checked against it (globs, such as
-     `src/rate-limit/**`), found by reading the code, not guessed from names. A decision kept outside the repos names the
-     repo: `api:src/rate-limit/**`. When no code exists for it yet, say so and leave it uncovered rather than wide.
+     `src/rate-limit/**`), found by reading the code, not guessed from names. The paths go in the `covers:` list at the
+     top, which is what `check` reads; under What it covers, say in a sentence which part of the code that is. A decision
+     kept outside the repos names the repo: `api:src/rate-limit/**`. When no code exists for it yet, say so and leave it
+     uncovered rather than wide.
 4. Then stop (below).
 
 ## Changing one: replace, never edit

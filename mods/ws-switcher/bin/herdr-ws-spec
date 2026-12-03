@@ -652,7 +652,7 @@ function cmdShow(w, c, id, flags) {
   if (d.replaces) L.push(`Replaces: ${d.replaces}`);
   if (built.length) L.push(`Built on it: ${built.map((k) => `${k.id} ${k.title}`).join("; ")}`);
   for (const r of reviews) L.push(`Review: ${r.verdict === "against" ? "goes against" : "follows"}${r.pr != null ? ` (PR #${r.pr})` : r.branch ? ` (${r.branch})` : ""}: ${r.said ?? ""}`);
-  for (const n of notReviewed) L.push(`Not reviewed yet: ${n.branch}`);
+  for (const n of notReviewed) L.push(`Not reviewed yet: ${n.branch} changes ${n.files.slice(0, 3).join(", ")}${n.files.length > 3 ? ` and ${n.files.length - 3} more` : ""}, which it covers`);
   L.push("", d.error ? text.split("\n").slice(0, 12).join("\n") : F.bodyText(text));
   out(json, L.join("\n"));
 }
@@ -867,7 +867,9 @@ function scanAll(w, c) {
   const reviewed = new Set(reviews.map((r) => `${r.id}|${r.branch ?? ""}`));
   const reviewedPr = new Set(reviews.filter((r) => r.pr != null).map((r) => `${r.id}|pr:${r.pr}`));
   const cs = cards(w);
-  const live = c.decisions.filter((d) => checkable(d) && d.merged);
+  // Only decisions a review answers for: in force (accepted, merged) or deferred, which reviews check
+  // like one in force. A proposal isn't in force yet, so no branch owes it a review.
+  const live = c.decisions.filter((d) => checkable(d) && d.merged && (d.status === "accepted" || d.status === "deferred"));
   const out_ = [];
   for (const repo of c.repos) {
     if (!repo.ok) continue;
@@ -970,7 +972,8 @@ function cmdNew(w, c, pos, flags) {
   setSeen(w, fullId, { status: "proposed", first_at: at, ...(who.tab ? { proposed_tab: who.tab } : {}) });
   const branch = checkout ? gitOk(checkout, ["rev-parse", "--abbrev-ref", "HEAD"], 3000) : null;
   const committed = commitIfBranch(checkout, written, "Propose", { id: fullId, title });
-  out({ id: fullId, file, ...(branch && checkout ? { branch } : {}), committed }, fullId);
+  // The id, then the file to fill in (the decision skill's next step).
+  out({ id: fullId, file, ...(branch && checkout ? { branch } : {}), committed }, `${fullId}\n${file}`);
 }
 
 function mayAccept(w, who, d, what) {
@@ -1681,7 +1684,7 @@ function cmdSpecNew(w, all, pos, flags) {
   setSpecState(w, id, { status: "shaping", first_at: now(), proposed_at: new Date().toISOString(), proposed_tab: who.tab ?? undefined, card: card?.id ?? undefined });
   const committed = commitOnSpecBranch(checkout, [file], "Start spec", { id, title });
   out({ id, file, branch: checkout ? branch : null, committed, ...(madeTree ? { worktree: madeTree } : {}) },
-    madeTree ? `${id}\nWritten on its own branch ${branch}, in a new worktree: ${madeTree}\nEdit ${file} there; its pull request brings it to main.` : id);
+    madeTree ? `${id}\nWritten on its own branch ${branch}, in a new worktree: ${madeTree}\nEdit ${file} there; its pull request brings it to main.` : `${id}\n${file}`);
 }
 
 function cmdSpecPropose(w, all, id, flags) {
@@ -1945,7 +1948,8 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
   check --diff [BASE]          the same for what this branch changes against BASE (default: the merge base)
   check --pr N                 the same for pull request N (prints nothing when none or Specs is off)
   new <title> [--covers GLOB]... [--replaces ID] [--workspace-level | --in-repo]
-                               propose a decision (the next number, as Proposed)
+                               propose a decision (the next number, as Proposed); --why
+                               goes under its Why; prints its id, then its file
   covers <id> <glob>... --why "…"   propose what a decision covers
   covers --accept <id> | --accept-all | --drop <id> <glob>
   accept|decline|reopen <id>   (accept from an agent is refused where the person accepts)
@@ -1955,7 +1959,8 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
 
   spec list | show <id> | check [<id>]   the workspace's specs, one in full, what keeps one from being proposed
   spec new "<title>" [--slug S] [--documents a.md,b.md] [--in-repo | --workspace-level]
-                               start a spec (status shaping), where "keep" says
+                               start a spec (status shaping), where "keep" says; prints
+                               its id, then its file
   spec propose <id>            check it and, with no problems, set it proposed; then stop
   spec cards <id>              make the cards for an accepted spec's slices
   spec review <id> <n> met|partly|differs|unchecked --said "…" [--pr N]
