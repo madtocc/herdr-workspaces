@@ -18,9 +18,11 @@ export const PROFILES_ARGS = ["profile", "list", "--all", "--json"];
 export const CLOSE_ARGS = (id, ws) => ["close", String(id), ...(ws ? ["--workspace", String(ws)] : []), "--json"];
 export const CLOSE_ALL_ARGS = ["close", "--all", "--everywhere", "--json"];
 export const RESET_PROFILE_ARGS = (name, ws) => ["profile", "reset", String(name), "--workspace", String(ws), "--json"];
+// A link's Remove: the secret stays in Secrets (herdr-ws-browser profile unlink, by its host).
+export const UNLINK_ARGS = (ws, profile, secret, host) => ["profile", "unlink", String(profile), "--secret", String(secret), "--url", `https://${host}/`, "--workspace", String(ws), "--json"];
 
 // What a button says while its run is on.
-export const BUSY = { install: "Installing…", uninstall: "Uninstalling…", close: "Closing…", "close-all": "Closing…", reset: "Resetting…" };
+export const BUSY = { install: "Installing…", uninstall: "Uninstalling…", close: "Closing…", "close-all": "Closing…", reset: "Resetting…", unlink: "Removing…" };
 
 // The words of the page (settings-brief.md, approved).
 export const INTRO = "Isolated headless browser for agents (herdr-ws-browser). New agents are told about it automatically while it is on and installed.";
@@ -66,6 +68,11 @@ export function pressBrowser(state, op, now = Date.now(), key = null) {
   }
   if (op === "close") {
     if (state?.listChangedAt && tooSoon(state.listChangedAt)) return { confirm: c, run: null };
+    return { confirm: null, run: op };
+  }
+  // A link's Remove: the rows below slide up when one goes, so a press within 500 ms of that waits.
+  if (op === "unlink") {
+    if (state?.linksChangedAt && tooSoon(state.linksChangedAt)) return { confirm: c, run: null };
     return { confirm: null, run: op };
   }
   if (op === "install") return { confirm: null, run: op };
@@ -147,7 +154,7 @@ export function parseProfiles(r) {
   if (!o || o.ok === false || !Array.isArray(o.profiles)) return { profiles: null, error: whyNot(r, o, "profile list") };
   const profiles = o.profiles
     .filter((p) => p && typeof p === "object" && typeof p.workspace === "string" && typeof p.name === "string")
-    .map((p) => ({ workspace: p.workspace, name: p.name, cookies: Number.isInteger(p.cookies) ? p.cookies : 0, updatedAt: typeof p.updatedAt === "string" ? p.updatedAt : null, lockedBy: typeof p.lockedBy === "string" && p.lockedBy ? p.lockedBy : null }))
+    .map((p) => ({ workspace: p.workspace, name: p.name, cookies: Number.isInteger(p.cookies) ? p.cookies : 0, updatedAt: typeof p.updatedAt === "string" ? p.updatedAt : null, lockedBy: typeof p.lockedBy === "string" && p.lockedBy ? p.lockedBy : null, links: profileLinksOf(p.links) }))
     .sort((a, b) => (a.workspace < b.workspace ? -1 : a.workspace > b.workspace ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   return { profiles, error: null };
 }
@@ -325,3 +332,56 @@ export function sessionsHeading(sessions, { confirm = null, busy = null } = {}) 
     : [{ op: running ? "close-all" : "confirm-close-all", label: running ? BUSY["close-all"] : "Close all", kind: "plain", enabled: !busy }];
   return { title: n ? `Running sessions (${n})` : "Running sessions", closeAll, buttons, note: asking ? CLOSE_ALL_NOTE : null };
 }
+
+// ---- signed-in pages: a profile's links to Secrets (Add cookies…) ----
+
+export const ADD_COOKIES = "Add cookies…";
+export const SECRETS_OFF_TIP = "Secrets is off in Settings > Features";
+export const AFTER_MS = 8000; // an after-line goes on the next press anywhere on the page, or after this
+
+// profile list --all --json's links of a profile: [{ secret, host, state, expiresAt }].
+export function profileLinksOf(links) {
+  return (Array.isArray(links) ? links : [])
+    .filter((l) => l && typeof l.secret === "string" && typeof l.host === "string")
+    .map((l) => ({ secret: l.secret, host: l.host, state: typeof l.state === "string" ? l.state : "ok", expiresAt: typeof l.expiresAt === "number" ? l.expiresAt : null }));
+}
+
+// A link that can't be filled: what its red line says (null when it's used).
+export function linkProblem(link, now = Date.now()) {
+  switch (link && link.state) {
+    case "ok": return null;
+    case "expired": return `Expired ${link.expiresAt ? `${ago(link.expiresAt, now)} ago` : ""}: pages open signed out. Add cookies again to replace it.`.replace("Expired :", "Expired:");
+    case "removed": return "Removed from Secrets: pages open signed out. Add cookies again to replace it.";
+    case "protected": return "Protected now: the browser only uses Standard secrets. Pages open signed out.";
+    case "refused": return "Its hosts in Secrets don't include this one: pages open signed out. Add cookies again to replace it.";
+    default: return "Secrets can't be read: whether it signs in isn't known.";
+  }
+}
+
+export const linkKey = (p, l) => `${p.workspace}/${p.name}/${l.secret}/${l.host}`;
+
+// A profile's link rows: the secret (mono) and the host, why it can't be filled, and Remove
+// (greyed while a session holds the profile, with Reset's tooltip; Removing… while it runs).
+export function linkRows(p, { now = Date.now(), busy = null } = {}) {
+  return (p.links || []).map((l) => {
+    const key = linkKey(p, l);
+    const running = busy && busy.op === "unlink" && busy.key === key;
+    const tip = !p.lockedBy ? "" : SESSION_ID.test(p.lockedBy) ? `Close session ${p.lockedBy} first` : "Close the session using it first";
+    return { key, secret: l.secret, host: l.host, problem: linkProblem(l, now), button: { op: "unlink", label: running ? BUSY.unlink : "Remove", kind: "plain", enabled: !busy && !p.lockedBy, tip } };
+  });
+}
+
+// Whether a read changed the links' rows (Remove buttons moved under the pointer).
+export function linksMoved(before, after) {
+  const keys = (l) => (Array.isArray(l) ? l.flatMap((p) => (p.links || []).map((x) => linkKey(p, x))).join("\n") : "");
+  return keys(before) !== keys(after);
+}
+
+// Add cookies… at the Saved workspace profiles heading: greyed while Secrets is off.
+export function addCookiesButton({ secretsOn = true, busy = null } = {}) {
+  return { label: ADD_COOKIES, enabled: secretsOn && !busy, tip: secretsOn ? "" : SECRETS_OFF_TIP };
+}
+
+// The lines under a profile's facts after an action.
+export const addedLine = (wsName, host) => `Added: agents of ${wsName} open ${host} signed in from their next session.`;
+export const unlinkedLine = (secret) => `Unlinked ${secret}. It stays in Secrets.`;

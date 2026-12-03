@@ -41,7 +41,11 @@
 //   uninstall --json`; Uninstall asks in the row first), then RUNNING SESSIONS (`list --all
 //   --json`, Close, Close all) and SAVED WORKSPACE PROFILES (`profile list --all --json`, Reset,
 //   which asks first). All three are read every 10 s while the page is shown and the window is
-//   visible. Native Windows has no Lightpanda: the row says WSL2 and nothing is read.
+//   visible. Native Windows has no Lightpanda: the row says WSL2 and nothing is read. A profile's
+//   links to Secrets show under it, each with Remove (`profile unlink`); Add cookies… at the
+//   profiles' heading opens ws-vault's Add cookies dialog stacked over this window (ws-vault
+//   cookies.js), which saves the paste in Secrets and links the workspace's profile; it says what
+//   it added through shared "workspaces.browser.cookies" when it closes.
 // - Experimental: the experiments in ~/.herdr/settings.jsonc (settingsfacts.js), each off until
 //   turned on, with what it does and why it's experimental.
 // A switch or choice on Features, Files, Automations, Vault or Experimental rewrites only its value in the file
@@ -49,12 +53,12 @@
 
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Popup, InputState, Input } from "gpui-base";
-import { theme, shared, setShared, home, appHome, readTextFile, writeTextFile, notify, checking, knownAgents, props, closeOverlay, window } from "herdr";
+import { theme, shared, setShared, home, appHome, readTextFile, writeTextFile, notify, checking, knownAgents, props, closeOverlay, openOverlay, window } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { SETTINGS_FILE, EXPERIMENTS, FEATURES, FILES_SETTINGS, EDITOR_CATALOG, LINUX_APPS_SH, parseLinuxApps, AUTOMATIONS_SETTINGS, VAULT_SETTINGS, TABS_SETTING, parseSettings, withExperiment, withTabsSetting, tabsSetting, withFeature, withFileSetting, withAutomationSetting, withVaultSetting, experimentOn, featureOn, fileSetting, automationSetting, vaultSetting, appChoices, appLabel, automationCount, automationsLine, platformWords } from "./settingsfacts.js";
 import { BROKER_OPS, STATUS_ARGS, parseBrokerStatus, actionError, brokerView, pressBroker } from "./brokerfacts.js";
-import { ENGINE_STATUS_ARGS, ENGINE_INSTALL_ARGS, ENGINE_UNINSTALL_ARGS, SESSIONS_ARGS, PROFILES_ARGS, CLOSE_ARGS, CLOSE_ALL_ARGS, RESET_PROFILE_ARGS, INTRO as BROWSER_INTRO, NO_SESSIONS, NO_PROFILES, BUSY as BROWSER_BUSY, parseEngineStatus, parseSessions, parseProfiles, browserActionError, browserEngineView, pressBrowser, keepConfirm, sessionsMoved, sessionRow, profileRow, sessionsHeading } from "./browserfacts.js";
+import { ENGINE_STATUS_ARGS, ENGINE_INSTALL_ARGS, ENGINE_UNINSTALL_ARGS, SESSIONS_ARGS, PROFILES_ARGS, CLOSE_ARGS, CLOSE_ALL_ARGS, RESET_PROFILE_ARGS, INTRO as BROWSER_INTRO, NO_SESSIONS, NO_PROFILES, BUSY as BROWSER_BUSY, parseEngineStatus, parseSessions, parseProfiles, browserActionError, browserEngineView, pressBrowser, keepConfirm, sessionsMoved, sessionRow, profileRow, sessionsHeading, profileKey, UNLINK_ARGS, linkRows, linksMoved, addCookiesButton, addedLine, unlinkedLine, AFTER_MS } from "./browserfacts.js";
 import { HIDDEN, hiddenFile, parseHidden, saveHidden, shownAgents, countLine, notInstalledLine } from "./hidefacts.js";
 import { DESK_TITLE, DESK_ABOUT, parseDeskStatus, deskLine } from "./deskfacts.js";
 import { resumeLine, COPY } from "./resumefacts.js";
@@ -238,6 +242,23 @@ export function packageInit(view, cx) {
   });
   // Features opened: Desktop notifications' state read at once, not at the next 3 s read (the switch
   // is greyed until it answers). Only a comparison every 250 ms; nothing redraws unless it reads.
+  // The Add cookies dialog closed (its own stamp, shared COOKIES_KEY): the keyboard back here, the
+  // profiles read again, and what it added said under its profile.
+  view.wsx.cookiesSeen = shared(COOKIES_KEY)?.at ?? 0;
+  cx.timer.every(200, (cx) => {
+    const x = view.wsx, c = shared(COOKIES_KEY);
+    if (!c || !(c.at > x.cookiesSeen)) return;
+    x.cookiesSeen = c.at;
+    if (c.owner !== x.floatOwner) return;
+    view.handle?.focus();
+    const b = x.browser ?? (x.browser = newBrowser());
+    if (c.added && typeof c.added.ws === "string") {
+      const def = (shared("workspaces.defs") ?? []).find((d) => d.id === c.added.ws);
+      b.after = { key: profileKey({ workspace: c.added.ws, name: "workspace" }), kind: "added", text: addedLine(def?.name ?? c.added.ws, c.added.host), at: Date.now() };
+      cx.timer.after(AFTER_MS + 50, (cx) => cx.notify());
+    }
+    cx.spawn(async (cx) => { await readBrowser(x, true); cx.notify(); });
+  });
   let shownSection = view.section;
   cx.timer.every(250, (cx) => {
     if (view.section === shownSection) return;
@@ -543,7 +564,11 @@ function brokerAct(x, op, cx) {
 // read, the sessions and profiles (and why they couldn't be read), the op running ({ op, key }),
 // the last op's failure ({ op, key, text }), the question asked ({ op, key, at }: pressBrowser),
 // when it was read, the read on its way (a promise), and when a read last moved the sessions' rows.
-const newBrowser = () => ({ status: null, readError: null, sessions: [], profiles: [], sessionsError: null, profilesError: null, busy: null, failed: null, confirm: null, at: 0, reading: null, listChangedAt: 0 });
+// after: the line under a profile after an action ({ key, kind: "added" | "unlinked", text, at });
+// linksChangedAt: when a read last moved the links' rows (a Remove within 500 ms waits).
+const newBrowser = () => ({ status: null, readError: null, sessions: [], profiles: [], sessionsError: null, profilesError: null, busy: null, failed: null, confirm: null, at: 0, reading: null, listChangedAt: 0, linksChangedAt: 0, after: null });
+// What the Add cookies dialog says when it closes (ws-vault cookiefacts.js ADDED_KEY).
+const COOKIES_KEY = "workspaces.browser.cookies";
 const browserWindows = () => window()?.platform === "windows";
 
 // engine status, list --all and profile list --all, at once, when the last read is 10 s old (or
@@ -572,7 +597,10 @@ async function readBrowser(x, force = false, soon = false) {
       b.sessions = sessions.sessions;
     }
     b.sessionsError = sessions.error;
-    if (profiles.profiles) b.profiles = profiles.profiles;
+    if (profiles.profiles) {
+      if (linksMoved(b.profiles, profiles.profiles)) b.linksChangedAt = Date.now();
+      b.profiles = profiles.profiles;
+    }
     b.profilesError = profiles.error;
     b.confirm = keepConfirm(b.confirm, { status: b.status, sessions: b.sessions, profiles: b.profiles });
     b.at = Date.now();
@@ -603,6 +631,7 @@ function browserAct(x, op, target, cx) {
     : press.run === "uninstall" ? ENGINE_UNINSTALL_ARGS
     : press.run === "close" ? CLOSE_ARGS(target.id, target.ws)
     : press.run === "close-all" ? CLOSE_ALL_ARGS
+    : press.run === "unlink" ? UNLINK_ARGS(target.ws, target.name, target.secret, target.host)
     : RESET_PROFILE_ARGS(target.name, target.ws);
   b.busy = { op: press.run, key };
   b.failed = null;
@@ -612,6 +641,8 @@ function browserAct(x, op, target, cx) {
       const r = await exec(bin("herdr-ws-browser"), args, { timeout: press.run === "install" ? 300000 : 30000 }).catch((e) => ({ code: 1, stdout: "", stderr: errMsg(e) }));
       const text = browserActionError(r);
       b.failed = text ? { op: press.run, key, text } : null;
+      b.after = !text && press.run === "unlink" ? { key: target.pkey, kind: "unlinked", text: unlinkedLine(target.secret), at: Date.now() } : null;
+      if (b.after) cx.timer.after(AFTER_MS + 50, (cx) => cx.notify());
       await readBrowser(x, true);
     } finally {
       b.busy = null;
@@ -619,6 +650,23 @@ function browserAct(x, op, target, cx) {
       cx.notify();
     }
   });
+}
+
+// Add cookies…: ws-vault's dialog, stacked over this window and modal (it holds a paste), on the
+// workspace shown behind Settings. It saves and links by itself and says so when it closes.
+function openAddCookies(x, cx) {
+  const b = x.browser ?? (x.browser = newBrowser());
+  if (b.busy || x.cookiesOpening) return;
+  x.cookiesOpening = true;
+  b.after = null;
+  b.failed = null;
+  cx.notify();
+  try {
+    openOverlay({ mod: "ws-vault", kind: "dialog", modal: true, width: 520, props: { cookies: { ws: shared("workspaces.active") ?? null, owner: x.floatOwner } } });
+  } finally {
+    // A double-click opens one: the second press comes before this lets go.
+    cx.timer.after(600, () => { x.cookiesOpening = false; });
+  }
 }
 
 const HHMM = /^([01]?\d|2[0-3]):([0-5]\d)$/;
@@ -1225,11 +1273,27 @@ function browserPage(t, x, view) {
         (_e, cx) => browserAct(x, "close", { key: r.key, id: r.id, ws: r.workspace }, cx)));
   });
   const closeAllFail = failedHere("close-all", null);
-  const profileRows = b.profiles.map((p) => {
+  const after = b.after && now - b.after.at < AFTER_MS ? b.after : null;
+  if (b.after && !after) b.after = null;
+  const profileRows = b.profiles.flatMap((p) => {
     const r = profileRow(p, defs, { now, confirm: b.confirm, busy: b.busy });
     const fail = failedHere("reset", r.key);
     const target = { key: r.key, ws: r.workspace, name: r.name };
-    return cell(`wsx-b-p-${r.key}`)
+    const line = after && after.key === r.key ? after : null;
+    // Its links to Secrets, each a row under it: the secret and the host, why it can't sign in, Remove.
+    const links = linkRows(p, { now, busy: b.busy }).map((l) => {
+      const lfail = failedHere("unlink", l.key);
+      return cell(`wsx-b-l-${l.key}`).pl(34)
+        .child(v_flex().flex_1().min_w(0).gap(3)
+          .child(h_flex().flex_wrap().gap(6).items_center().text_size(12)
+            .child(div().font_family("JetBrains Mono").text_color(t.foreground).child(l.secret))
+            .child(div().text_color(t.muted).child(`· ${l.host}`)))
+          .when(Boolean(l.problem), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.blocked).child(l.problem)))
+          .when(Boolean(lfail), (el) => el.child(errLine(lfail))))
+        .child(smallButton(t, `wsx-b-l-${l.key}-unlink`, l.button.label, l.button.kind, l.button.enabled,
+          (_e, cx) => browserAct(x, "unlink", { key: l.key, pkey: r.key, ws: r.workspace, name: r.name, secret: l.secret, host: l.host }, cx), l.button.tip));
+    });
+    return [cell(`wsx-b-p-${r.key}`)
       .when(Boolean(r.note), (el) => el.on_mouse_down_out((_e, cx) => browserAct(x, "cancel", null, cx)))
       .child(v_flex().flex_1().min_w(0).gap(3)
         .child(h_flex().gap(8).items_center()
@@ -1238,10 +1302,11 @@ function browserPage(t, x, view) {
           .child(pill(t, r.name)))
         .child(div().text_size(12).line_height("17px").text_color(t.muted).child(r.facts.join(" · ")))
         .when(Boolean(r.note), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.working).child(r.note)))
+        .when(Boolean(line), (el) => el.child(div().text_size(12).line_height("17px").text_color(line.kind === "added" ? t.done : t.muted).child(line.text)))
         .when(Boolean(fail), (el) => el.child(errLine(fail))))
       .child(h_flex().flex_none().gap(8).items_center()
         .children(r.buttons.map((btn) => smallButton(t, `wsx-b-p-${r.key}-${btn.op}`, btn.label, btn.kind, btn.enabled,
-          (_e, cx) => browserAct(x, btn.op, target, cx), btn.tip ?? ""))));
+          (_e, cx) => browserAct(x, btn.op, target, cx), btn.tip ?? "")))), ...links];
   });
   // Close all sits at the sessions heading's right; its question, under the heading. An error or
   // nothing yet is a row of the card.
@@ -1254,6 +1319,8 @@ function browserPage(t, x, view) {
     !sessionRows.length && !b.sessionsError && stateRow(t, "wsx-b-sessions-none", "empty", NO_SESSIONS),
     ...sessionRows,
   ];
+  const ac = addCookiesButton({ secretsOn: featureOn(x.settings, "vault"), busy: b.busy });
+  const addCookies = smallButton(t, "wsx-b-add-cookies", ac.label, "plain", ac.enabled && !x.cookiesOpening, (_e, cx) => openAddCookies(x, cx), ac.tip);
   const profiles = [
     b.profilesError && stateRow(t, "wsx-b-profiles-error", "error", b.profilesError),
     !profileRows.length && !b.profilesError && stateRow(t, "wsx-b-profiles-none", "empty", NO_PROFILES),
@@ -1267,7 +1334,11 @@ function browserPage(t, x, view) {
         right: closeAll,
         above: head.note ? div().px(2).pb(8).text_size(12).line_height("17px").text_color(t.working).child(head.note) : null,
       })),
-    group(t, "Saved workspace profiles", profiles));
+    // Add cookies… at the profiles' heading (as Close all at the sessions'); an after-line goes on
+    // the next press anywhere on the page.
+    v_flex().id("wsx-b-profiles").w_full()
+      .when(Boolean(after), (el) => el.on_mouse_down("left", (_e, cx) => { b.after = null; cx.notify(); }))
+      .child(group(t, "Saved workspace profiles", profiles, null, { right: addCookies })));
 }
 
 // The page: the window's body shows it for our section ids ("features", "agents", "appicon", "skills", "accounts", "automations", "files", "vault", "browser" and "experimental").

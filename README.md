@@ -458,7 +458,9 @@ behind a sign-in, save the site's cookies (`name=value; name2=value2`) as a
 Standard secret in Secrets, and the agent opens it with
 `-H 'Cookie: {{secret:acme-admin-cookie}}'`: the session fills it in as the
 requests go, only to that site, and every answer shows `[secret:acme-admin-cookie]`
-where the value would be. `cookies set --secret NAME --url <url>` links it to
+where the value would be. Settings > Browser's **Add cookies…** does it
+without an agent: paste the site's cookies, and they're saved in Secrets and
+linked to that workspace's profile. `cookies set --secret NAME --url <url>` links it to
 the session for that host instead, and a workspace profile keeps the link (the
 secret's name and the host, never its value) for its later sessions. Run `herdr-ws-browser engine install` once to download
 Lightpanda (macOS and Linux; on Windows, inside WSL2), or press Install in
@@ -1109,7 +1111,12 @@ reads every workspace's `browser/` folder, every 10 seconds while it's shown;
 `open` with `{{secret:NAME}}` in `-H` reads Secrets as `herdr-ws-secret http` does
 (`~/.herdr/vault/meta.json`, and in the session's process the Standard value and
 the vault's key), and notes the use there (`meta.json`'s last use, a line in
-`usage.jsonl`); the value stays in that process's memory. So does a secret linked
+`usage.jsonl`); the value stays in that process's memory. Settings > Browser's
+Add cookies… (the Secrets mod's dialog) hands a paste to Secrets through the
+same `.inbox-*` file and `herdr-ws-secret ingest` as the Secrets screen, then
+runs `herdr-ws-browser profile link` (and `profile unlink` for Remove);
+Paste from clipboard runs `pbpaste` (`wl-paste`, `xclip` or PowerShell
+elsewhere) and keeps what it reads in the dialog only. So does a secret linked
 with `cookies set --secret` or `profile link`, which a workspace profile's file
 names with its host (`"secrets"`), and `profile list` reads `meta.json` for each
 link's state. The
