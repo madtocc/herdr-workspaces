@@ -144,55 +144,51 @@
   <g transform="translate(220 648.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"/><path d="M6.453 15h11.094"/><path d="M8.5 2h7"/></g>
   <text x="245" y="661" fill="#a5a8ae" font-size="13.5">Experimental</text>
   <rect x="210" y="696" width="170" height="32" rx="7" fill="#2a2b30" stroke="#303237"/><text x="222" y="717" fill="#e8e9eb" font-size="13">Send feedback</text>
-  <text x="419" y="128" fill="#e8e9eb" font-size="18" font-weight="600">Agents</text>
-  <text x="419" y="154" fill="#7d8089" font-size="12.5">What agents started through the launcher get, which agents the + menu lists, and where their tabs show.</text>
+  <!-- the page in Herdr 0.1.19's look (look.js): no page title; a sentence-case heading over each section, its rows in one rounded card with lines between, the page's sentence as the first card's caption -->
+  <text x="421" y="122" fill="#e8e9eb" font-size="13" font-weight="600">Agents</text>
+  <rect x="419" y="132" width="633" height="80" rx="11" fill="#1b1c20" stroke="#303237"/>
   <!-- Tab bar: Every tab | Hide agent tabs (the default), first on the page -->
-  <text x="419" y="184" fill="#e8e9eb" font-size="14">Tab bar</text>
-  <text x="419" y="204" fill="#7d8089" font-size="12.5">The bar keeps shells, servers and agents that haven't reported status</text>
-  <text x="419" y="221.5" fill="#7d8089" font-size="12.5">yet. With the sidebar hidden it shows every tab.</text>
-  <rect x="836" y="186" width="216" height="30" rx="8" fill="#1b1c20" stroke="#303237"/>
-  <text x="880" y="205.5" fill="#a5a8ae" font-size="13" text-anchor="middle">Every tab</text>
-  <rect x="924" y="188" width="126" height="26" rx="6" fill="#2a2b30" stroke="#303237"/>
-  <text x="987" y="205.5" fill="#e8e9eb" font-size="13" text-anchor="middle">Hide agent tabs</text>
-  <rect x="419" y="236" width="633" height="1" fill="#303237"/>
-  <text x="419" y="260" fill="#7d8089" font-size="12" font-weight="600" letter-spacing="0.4">STARTING AGENTS</text>
-  <text x="419" y="286" fill="#e8e9eb" font-size="14">Herdr guide for every agent</text>
-  <text x="419" y="306" fill="#7d8089" font-size="12.5">Agents started through the launcher get ~/.herdr/AGENTS.md, how to use</text>
-  <text x="419" y="323.5" fill="#7d8089" font-size="12.5">automations, helpers and the board, before the workspace's own</text>
-  <text x="419" y="341" fill="#7d8089" font-size="12.5">instructions.</text>
-  <text x="419" y="360" fill="#a5a8ae" font-size="12">On: 5.2 KB</text>
-  <rect x="960" y="307" width="46" height="28" rx="7" fill="#2a2b30" stroke="#303237"/>
-  <text x="983.0" y="325" fill="#e8e9eb" font-size="13" text-anchor="middle">Edit</text>
-  <rect x="1016" y="311" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1042" cy="321" r="8" fill="#fff"/>
-  <rect x="419" y="374" width="633" height="1" fill="#303237"/>
-  <text x="419" y="398" fill="#e8e9eb" font-size="14">Bring agents back after a restart</text>
-  <text x="419" y="418" fill="#7d8089" font-size="12.5">Claude and Antigravity agents started through the launcher continue their</text>
-  <text x="419" y="435.5" fill="#7d8089" font-size="12.5">conversation after a reboot or a logout.</text>
-  <text x="419" y="454.5" fill="#a5a8ae" font-size="12">On: 3 agents would come back</text>
-  <rect x="1016" y="414.25" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1042" cy="424.25" r="8" fill="#fff"/>
-  <rect x="419" y="468.5" width="633" height="1" fill="#303237"/>
-  <text x="419" y="498.5" fill="#7d8089" font-size="12" font-weight="600" letter-spacing="0.4">IN THE + MENU</text>
-  <text x="525" y="498.5" fill="#a5a8ae" font-size="12">3 of 4 shown</text>
-  <text x="419" y="518.5" fill="#7d8089" font-size="12.5">The tab bar's + lists the agents installed here. Turn off the ones you don't use; a right-click</text>
-  <text x="419" y="536" fill="#7d8089" font-size="12.5">on an agent in the + menu hides it too.</text>
-  <rect x="419" y="559" width="16" height="16" rx="4" fill="#d97757" opacity="1"/>
-  <text x="447" y="572" fill="#e8e9eb" font-size="14">Claude Code</text>
-  <rect x="1016" y="557" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1042" cy="567" r="8" fill="#fff"/>
-  <rect x="419" y="586" width="633" height="1" fill="#303237"/>
-  <rect x="419" y="595" width="16" height="16" rx="4" fill="#10a37f" opacity="1"/>
-  <text x="447" y="608" fill="#e8e9eb" font-size="14">Codex</text>
-  <rect x="1016" y="593" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1042" cy="603" r="8" fill="#fff"/>
-  <rect x="419" y="622" width="633" height="1" fill="#303237"/>
-  <rect x="419" y="631" width="16" height="16" rx="4" fill="#4285f4" opacity="1"/>
-  <text x="447" y="644" fill="#e8e9eb" font-size="14">Antigravity</text>
-  <rect x="1016" y="629" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1042" cy="639" r="8" fill="#fff"/>
-  <rect x="419" y="658" width="633" height="1" fill="#303237"/>
-  <rect x="419" y="667" width="16" height="16" rx="4" fill="#8b7cf6" opacity="0.55"/>
-  <text x="447" y="680" fill="#a5a8ae" font-size="14">Gemini</text>
-  <text x="1004" y="679" fill="#7d8089" font-size="12" text-anchor="end">hidden</text>
-  <rect x="1016" y="665" width="36" height="20" rx="10" fill="#34363b"/><circle cx="1026" cy="675" r="8" fill="#a5a8ae"/>
-  <rect x="419" y="694" width="633" height="1" fill="#303237"/>
-  <text x="419" y="712" fill="#7d8089" font-size="12">Not installed: Copilot, Amp.</text>
-  <text x="419" y="731" fill="#7d8089" font-size="12">Hidden agents are only left out of the + menu. Presets and automations can still start them.</text>
+  <text x="435" y="157" fill="#e8e9eb" font-size="13.5">Tab bar</text>
+  <text x="435" y="176" fill="#a5a8ae" font-size="12">The bar keeps shells, servers and agents that haven't reported status</text>
+  <text x="435" y="193" fill="#a5a8ae" font-size="12">yet. With the sidebar hidden it shows every tab.</text>
+  <rect x="820" y="157" width="216" height="30" rx="8" fill="#1b1c20" stroke="#303237"/>
+  <text x="864" y="176.5" fill="#a5a8ae" font-size="13" text-anchor="middle">Every tab</text>
+  <rect x="908" y="159" width="126" height="26" rx="6" fill="#2a2b30" stroke="#303237"/>
+  <text x="971" y="176.5" fill="#e8e9eb" font-size="13" text-anchor="middle">Hide agent tabs</text>
+  <text x="421" y="232" fill="#a5a8ae" font-size="12">What agents started through the launcher get, which agents the + menu lists, and where their tabs show.</text>
+  <text x="421" y="275" fill="#e8e9eb" font-size="13" font-weight="600">Starting agents</text>
+  <rect x="419" y="285" width="633" height="192" rx="11" fill="#1b1c20" stroke="#303237"/>
+  <text x="435" y="310" fill="#e8e9eb" font-size="13.5">Herdr guide for every agent</text>
+  <text x="435" y="328" fill="#a5a8ae" font-size="12">Agents started through the launcher get ~/.herdr/AGENTS.md, how to use</text>
+  <text x="435" y="345" fill="#a5a8ae" font-size="12">automations, helpers and the board, before the workspace's own instructions.</text>
+  <text x="435" y="364" fill="#a5a8ae" font-size="12">On: 5.2 KB</text>
+  <rect x="944" y="323" width="46" height="28" rx="7" fill="#2a2b30" stroke="#303237"/>
+  <text x="967" y="341" fill="#e8e9eb" font-size="13" text-anchor="middle">Edit</text>
+  <rect x="1000" y="327" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1026" cy="337" r="8" fill="#fff"/>
+  <rect x="419" y="381" width="633" height="1" fill="#303237"/>
+  <text x="435" y="406" fill="#e8e9eb" font-size="13.5">Bring agents back after a restart</text>
+  <text x="435" y="424" fill="#a5a8ae" font-size="12">Claude and Antigravity agents started through the launcher continue their</text>
+  <text x="435" y="441" fill="#a5a8ae" font-size="12">conversation after a reboot or a logout.</text>
+  <text x="435" y="460" fill="#a5a8ae" font-size="12">On: 3 agents would come back</text>
+  <rect x="1000" y="419" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1026" cy="429" r="8" fill="#fff"/>
+  <text x="421" y="515" fill="#e8e9eb" font-size="13" font-weight="600">In the + menu</text>
+  <text x="519" y="515" fill="#a5a8ae" font-size="13" font-weight="500">3 of 4 shown</text>
+  <rect x="419" y="525" width="633" height="208" rx="11" fill="#1b1c20" stroke="#303237"/>
+  <rect x="435" y="543" width="16" height="16" rx="4" fill="#d97757" opacity="1"/>
+  <text x="463" y="556" fill="#e8e9eb" font-size="13.5">Claude Code</text>
+  <rect x="1000" y="541" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1026" cy="551" r="8" fill="#fff"/>
+  <rect x="419" y="577" width="633" height="1" fill="#303237"/>
+  <rect x="435" y="595" width="16" height="16" rx="4" fill="#10a37f" opacity="1"/>
+  <text x="463" y="608" fill="#e8e9eb" font-size="13.5">Codex</text>
+  <rect x="1000" y="593" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1026" cy="603" r="8" fill="#fff"/>
+  <rect x="419" y="629" width="633" height="1" fill="#303237"/>
+  <rect x="435" y="647" width="16" height="16" rx="4" fill="#4285f4" opacity="1"/>
+  <text x="463" y="660" fill="#e8e9eb" font-size="13.5">Antigravity</text>
+  <rect x="1000" y="645" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1026" cy="655" r="8" fill="#fff"/>
+  <rect x="419" y="681" width="633" height="1" fill="#303237"/>
+  <rect x="435" y="699" width="16" height="16" rx="4" fill="#8b7cf6" opacity="0.55"/>
+  <text x="463" y="712" fill="#a5a8ae" font-size="13.5">Gemini</text>
+  <text x="988" y="711" fill="#7d8089" font-size="12" text-anchor="end">hidden</text>
+  <rect x="1000" y="697" width="36" height="20" rx="10" fill="#34363b"/><circle cx="1010" cy="707" r="8" fill="#a5a8ae"/>
   </g>
 </svg>

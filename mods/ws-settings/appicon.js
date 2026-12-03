@@ -16,6 +16,7 @@ import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { setShared, home, appHome, window, pickFiles } from "herdr";
 import { exec } from "./posix.js";
+import { group, page } from "./look.js";
 import { TITLE, COLOURS_HEADING, PUT_BACK, READING, parseAnswer, readStatus, readTiles, intro, windowsNote, tilesOf, whereLine, argsFor, problemText, sharedValue } from "./iconfacts.js";
 
 const iconBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-icon`;
@@ -113,19 +114,18 @@ export function appIconPage(t, view) {
   const note = windowsNote(platform);
   const where = whereLine(s, tilde);
   const tiles = tilesOf(s, ic.tiles);
-  return v_flex().id("wsx-ic-page").w_full()
-    .child(div().pb(4).text_size(18).font_semibold().text_color(t.foreground).child(TITLE))
-    .child(v_flex().pb(14).text_size(12.5).line_height("18px").text_color(t.dim)
-      .child(div().child(intro(platform)))
-      .when(Boolean(note), (el) => el.child(div().child(note))))
-    .when(Boolean(ic.tiles), (el) => el.child(div().pt(6).pb(8).text_size(12).font_semibold().text_color(t.dim).child(COLOURS_HEADING.toUpperCase())))
-    .child(h_flex().w_full().flex_wrap().gap(10).children(tiles.map((tile) => tileEl(t, view, tile))))
-    .child(div().mt(14).pt(12).border_t(1).border_color(t.border).text_size(12.5).line_height("18px")
-      .text_color(where.warn ? t.working : t.muted).child(s ? where.text : READING))
-    .when(Boolean(ic.error), (el) => el.child(div().pt(8).text_size(12.5).line_height("18px").text_color(t.blocked).child(ic.error)))
-    .when(Boolean(s) && s.pick !== "herdr", (el) => el.child(h_flex().pt(14)
+  // Herdr 0.1.19's look (look.js): the tiles in a card under their heading (the page's title while
+  // the tiles are still read), the "Shows in…" line the card's last row, the page's sentences its
+  // caption, the error and Put it back under that.
+  const tilesRow = h_flex().w_full().flex_wrap().gap(10).px(16).py(14).children(tiles.map((tile) => tileEl(t, view, tile)));
+  const whereRow = div().w_full().px(16).py(12).text_size(12).line_height("17px")
+    .text_color(where.warn ? t.working : t.muted).child(s ? where.text : READING);
+  return page(v_flex().id("wsx-ic-page").w_full()
+    .child(group(t, ic.tiles ? COLOURS_HEADING : TITLE, [tilesRow, whereRow], [intro(platform), note]))
+    .when(Boolean(ic.error), (el) => el.child(div().px(2).pt(8).text_size(12).line_height("17px").text_color(t.blocked).child(ic.error)))
+    .when(Boolean(s) && s.pick !== "herdr", (el) => el.child(h_flex().px(2).pt(12)
       .child(div().id("wsx-ic-putback").text_size(12.5).text_color(t.muted).underline()
         .when(!ic.busy, (e) => e.cursor_pointer().hover((st) => st.text_color(t.foreground))
           .on_click((_e, cx) => press(view, tiles[0], cx)))
-        .child(PUT_BACK))));
+        .child(PUT_BACK)))));
 }
