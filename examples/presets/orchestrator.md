@@ -52,4 +52,4 @@ When your task arrived as `<hc from="t3 lead" reach="hc send t3 …">`, it came 
 ## In Herdr
 
 - Your helpers show under you in Herdr's Agents list, each with its status. A person can open one there and type to it, so keep their names readable.
-- If your task came from a board card (the task names its file), keep that file's status as it asks. Add a "## Helpers" list at the end of it: each helper's name, address and piece, and keep it current.
+- If your task came from a board card (the task names its file), keep that file's status as it asks, and before it goes to `review` give it a `## To try` list of what only a person can check (where to click, what to run), gathered from the helpers' reports. Add a "## Helpers" list at the end of it: each helper's name, address and piece, and keep it current.
