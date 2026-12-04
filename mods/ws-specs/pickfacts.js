@@ -33,10 +33,17 @@ export function effectivePick(pick, own) {
   };
 }
 
-// The trigger's words: "Claude · opus · high", "Codex", "Pi · high".
+// The trigger's words: "Claude · opus · high", "Codex", "Pi · high"; "Default" while nothing is picked
+// (the preset's own runs; the line under it or the picker's last line says what that is).
 export function pickSummary(pick, own) {
+  if (!pick?.agent && !pick?.model && !pick?.effort) return "Default";
+  return effectiveWords(pick, own);
+}
+// What runs, in words, the preset's own filled in: "Claude · opus · high"; "the preset's own" when not even
+// the preset names an agent.
+export function effectiveWords(pick, own) {
   const e = effectivePick(pick, own);
-  if (!e.agent) return "Default";
+  if (!e.agent) return "the preset's own";
   return [PICK_NAMES[e.agent] ?? e.agent, e.model, e.effort].filter(Boolean).join(" · ");
 }
 
@@ -45,9 +52,64 @@ export const defaultModelLabel = (pick, own) => { const e = effectivePick({ agen
 export const defaultEffortLabel = (pick, own) => { const e = effectivePick({ agent: pick?.agent ?? null }, own); return e.ownEffort ? `Default (${e.ownEffort})` : "Default"; };
 
 // The line under the picker's chips. keptFor: what else the pick is kept for.
-export function pickNote(own, label = "The decision preset", keptFor = "Record, Replace and the starting steps") {
-  const s = own?.agent ? pickSummary(null, own) : null;
-  return `${s ? `${label}'s own is ${s}. ` : ""}A pick here is kept for ${keptFor}.`;
+// onlyIn: the workspace's name where the pick is its own (criterion 10: "kept for <name> only").
+export function pickNote(own, label = "The decision preset", keptFor = "Record, Replace and the starting steps", onlyIn = null) {
+  const s = own?.agent ? effectiveWords(null, own) : null;
+  return `${s ? `${label}'s own is ${s}. ` : ""}A pick here is kept for ${keptFor}${onlyIn ? ` in ${onlyIn} only` : ""}.`;
+}
+
+// What a workspace starts the spec or decision preset with, and from where (the one rule for the gear's
+// Agents rows, the dialogs' pickers and the starts, Recheck and Carry on included). def: the pick for every
+// workspace (~/.herdr/settings.jsonc's "spec" / "decision"); own: the workspace's own ("agents" in its
+// decisions block) or null; ownBroken: workspace.jsonc has a mistake, so its own can't be read; installed:
+// the installed agents' pick keys (null: not known yet). { start, shown, from: "own" | "default", why }:
+// start is what starts, shown what the row and the dialog show (a pick no longer installed still shows),
+// def the pick for every workspace, why null | "broken" | "missing".
+export function pickSource({ def = null, own = null, ownBroken = false, installed = null } = {}) {
+  const d = { agent: def?.agent ?? null, model: def?.model ?? null, effort: def?.effort ?? null };
+  if (ownBroken) return { start: d, shown: d, def: d, from: "default", why: "broken" };
+  if (!own) return { start: d, shown: d, def: d, from: "default", why: null };
+  const o = { agent: own.agent ?? null, model: own.model ?? null, effort: own.effort ?? null };
+  if (o.agent && Array.isArray(installed) && !installed.includes(o.agent)) return { start: d, shown: o, def: d, from: "own", why: "missing" };
+  return { start: o, shown: o, def: d, from: "own", why: null };
+}
+
+// The gear's Agents row's lines under its picker: [{ text, tone }]. key: "spec" | "decision"; src:
+// pickSource's answer; presetOwn: the preset's own pick; name: the workspace's.
+export function agentRowLines(key, src, presetOwn, name) {
+  const starts = key === "spec" ? "Start a spec" : "Record";
+  const label = key === "spec" ? "The spec preset" : "The decision preset";
+  const def = effectiveWords(src?.def ?? src?.start, presetOwn);
+  if (src?.why === "broken") return [{ text: `${name}'s own pick can't be read while workspace.jsonc has a mistake; ${starts} starts with the default: ${def}.`, tone: "working" }];
+  if (src?.why === "missing") return [{ text: `${PICK_NAMES[src.shown.agent] ?? src.shown.agent} isn't installed here, so ${starts} starts with the default: ${def}.`, tone: "working" }];
+  if (src?.from === "own") return [{ text: `For every workspace it's the default: ${def}.` }];
+  if (!src?.start?.agent && !src?.start?.model && !src?.start?.effort && presetOwn?.agent) return [{ text: `${label}'s own: ${effectiveWords(null, presetOwn)}.` }];
+  return [];
+}
+// A dialog's amber line beside its trigger: the pick shown isn't what starts (its own names an agent that
+// isn't installed, or can't be read). touched: a pick was made in the dialog (that one starts).
+export function startNote(key, src, presetOwn, name, touched = false) {
+  if (touched || !src || (src.why !== "missing" && src.why !== "broken")) return null;
+  return agentRowLines(key, src, presetOwn, name)[0]?.text ?? null;
+}
+// Start's one read against what the trigger showed: changed when the pick shown, where it's from or why
+// differs (then the trigger shows the new read and Start asks again).
+export const startChanged = (before, now) => !before || JSON.stringify([before.shown, before.from, before.why ?? null]) !== JSON.stringify([now.shown, now.from, now.why ?? null]);
+// A press on a chip while Kept for moves the pick: held and saved where it lands, but not while it moves to
+// Every workspace (the pick held would be built on the own pick that is leaving): ignored then.
+export const pressWhileScoping = (to) => (to === "every" ? "ignore" : "hold");
+// After Kept for: { pick, touched, save }. failed: the command refused, so the pick held goes back to what
+// shows (it's in neither file); held: the pick pressed meanwhile, saved where it now lives.
+export function scopeOutcome({ failed = false, held = null, shown }) {
+  if (failed || !held) return { pick: { ...shown }, touched: false, save: false };
+  return { pick: { ...held }, touched: true, save: true };
+}
+
+// set agent's arguments for a pick kept for this workspace only (null: taken out, the pick for every workspace).
+export function agentArgs(key, pick) {
+  if (!["spec", "decision"].includes(key)) return null;
+  if (!pick) return ["set", "agent", key, "every", "--me"];
+  return ["set", "agent", key, pick.agent ?? "preset", ...(pick.model ? ["--model", pick.model] : []), ...(pick.effort ? ["--effort", pick.effort] : []), "--me"];
 }
 
 // The two pickers: the key in ~/.herdr/settings.jsonc, the preset each starts, and its words.

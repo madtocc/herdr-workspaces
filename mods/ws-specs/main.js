@@ -65,6 +65,7 @@ import {
 } from "./viewfacts.js";
 import { trailLine, trailRows, handArgs, handSig, jsoncStep, sentWords } from "./viewfacts.js";
 import { gearTitle, gearLine, acceptLine, keepAfterLine, setArgs, setError, gearBroken, folderRows, writeArgs, reviewRow, runningAgents, offWords, offChoices } from "./viewfacts.js";
+import { agentRowLines } from "./pickfacts.js";
 
 const bin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 const workspacesDir = () => `${home()}/.herdr/workspaces`;
@@ -199,6 +200,7 @@ export default class Specs extends View {
     this.gear = false;       // the gear's panel shows in the detail pane
     this.keepNote = null;    // { n }: Keep new decisions was just changed here (its second line)
     this.reviewNote = null;  // { added }: the review was just added by a press here (its amber line)
+    this.gearPick = null;    // the gear's Agents rows: { spec, decision }, each a dialogs.js AgentPicker (gear: true)
     this.gen = (this.gen ?? 0) + 1;
     this.query?.set_value("");
   }
@@ -211,6 +213,7 @@ export default class Specs extends View {
     this.floatSeen = st.seen;
     if (st.hits.some((h) => h.saved)) { if (this.beside) { this.besideKey = null; this.shows = {}; } this.dirtyAt = Date.now() - 1000; }
     if (this.beside) {
+      if (window()?.visible !== false) this.lookSettings(cx);
       // Its gear's panel follows workspace.jsonc as the other copies do (the watch, an editor's save).
       if (this.gear && this.dirtyAt && !this.busy && Date.now() - this.dirtyAt > 300) { this.dirtyAt = 0; this.readStatus(cx); }
       return this.besideTick(cx);
@@ -226,6 +229,7 @@ export default class Specs extends View {
     // drawn (a starting step's screen, Specs on), never for a screen that's off or not shown.
     if (this.screen && !this.sel && this.status?.on && featureOn("specs") && (!this.picker || this.picker.workspace !== this.workspace)) this.picker = new AgentPicker(this.workspace, cx);
     const seen = window()?.visible !== false;
+    if (seen) this.lookSettings(cx);
     if (back) { this.offCount = null; this.load(cx, { scan: true }); return; }
     // The bell's row for a decision: select it (shared "workspaces.specs.open", taken once). Only the
     // layout's screen takes it: the bell shows that one, and a tab behind others mustn't swallow it.
@@ -279,7 +283,8 @@ export default class Specs extends View {
       const st = await cli(ws, ["status", ...(this.offCount === null ? ["--count"] : [])]);
       if (gen !== this.gen) return;
       // No answer (no Node, a timeout): a state of its own with Try again, never the off screen.
-      if (!this.takeStatus(st, cx)) return;
+      if (!this.takeStatus(st, cx)) { this.reloadPicks(cx); return; }
+      this.reloadPicks(cx);
       // Turn on's "workspace.jsonc has a mistake" goes once the file reads right again (jsoncStep).
       if (this.jsoncMark) { this.jsoncMark = jsoncStep(this.jsoncMark, st.json); if (!this.jsoncMark && this.error === this.jsoncError) { this.error = null; cx.notify(); } }
       if (this.offCount === null) this.offCount = st.json.defaultCounts ?? [];
@@ -335,6 +340,30 @@ export default class Specs extends View {
     return true;
   }
 
+  // The pick for every workspace lives in ~/.herdr/settings.jsonc, outside the watch: looked at every 2 s
+  // while the gear's panel shows and the view is shown in a visible window, and its rows (and the starting
+  // steps' picker) read again when it changed (another view, a dialog, by hand).
+  lookSettings(cx) {
+    if (!this.gear || !this.gearPick || this.settingsLook || Date.now() - (this.settingsAt ?? 0) <= 2000) return;
+    this.settingsLook = true;
+    this.settingsAt = Date.now();
+    cx.spawn(async (cx) => {
+      try {
+        const text = await readTextFile(`${home()}/.herdr/settings.jsonc`).catch(() => null);
+        if (this.settingsText !== undefined && text !== this.settingsText) this.reloadPicks(cx);
+        this.settingsText = text;
+      } finally { this.settingsLook = false; }
+    });
+  }
+
+  // The Agents rows read again: workspace.jsonc (its own picks) or ~/.herdr/settings.jsonc (the pick for
+  // every workspace, which another Specs view or a dialog may have changed).
+  // The starting steps' picker too, wherever the gear's are read (its trigger shows what starts).
+  reloadPicks(cx) {
+    this.picker?.reload?.(cx);
+    if (this.gear && this.gearPick) for (const p of Object.values(this.gearPick)) p.reload(cx);
+  }
+
   // The beside pane's gear: status alone (the pane reads no list of its own).
   readStatus(cx) {
     if (!this.workspace) return;
@@ -344,6 +373,7 @@ export default class Specs extends View {
       const st = await cli(ws, ["status"]);
       if (gen !== this.gen) return;
       this.takeStatus(st, cx);
+      this.reloadPicks(cx);
       cx.notify();
     });
   }
@@ -532,6 +562,9 @@ export default class Specs extends View {
     if (this.gear) return this.closeGear(cx);
     this.gear = true;
     if (this.beside) this.readStatus(cx);
+    // The Agents rows' pickers, read now (what Start a spec and Record start with in this workspace).
+    if (!this.gearPick || this.gearPick.spec.workspace !== this.workspace) this.gearPick = { spec: new AgentPicker(this.workspace, cx, { key: "spec", gear: true }), decision: new AgentPicker(this.workspace, cx, { key: "decision", gear: true }) };
+    else this.reloadPicks(cx);
     this.keepNote = null;
     this.reviewNote = null;
     this.notice = null;
@@ -556,6 +589,7 @@ export default class Specs extends View {
     this.keepNote = null;
     this.reviewNote = null;
     if (this.armed?.kind === "off") this.armed = null;
+    this.picker?.reload?.(cx); // a pick changed in the gear shows beside the starting steps at once
     this.error = null;
     if (keyboard && had && !this.beside) {
       const toQuery = this.gearFromQuery || !this.follow;
@@ -633,6 +667,28 @@ export default class Specs extends View {
         cx.notify();
       }
     });
+  }
+
+  // An Agents row: the picker (the dialogs' own, with Kept for), "For every workspace" or the tag "Only in
+  // <name>" with Same as every workspace, and its lines (pickfacts agentRowLines).
+  agentRow(t, key, label, stack, name) {
+    const p = this.gearPick?.[key];
+    if (p) p.frozen = this.frozen(); // Only in and Same as every workspace are off while the file has a mistake
+    const own = p?.from === "own";
+    const right = !p?.src ? div()
+      : own ? h_flex().gap(8).items_center()
+        .child(div().flex_none().px(7).py(1).rounded(5).border_1().border_color(t.accent).text_size(11.5).text_color(t.accent).child(`Only in ${name}`))
+        .child(this.button(t, `specs-gear-same-${key}`, "Same as every workspace", (cx) => p.scope("every", cx), { quiet: true, off: Boolean(p.scoping) || p.frozen, tip: p.frozen ? "Fix workspace.jsonc first: it has a mistake" : "Takes this workspace's own pick out" }))
+      : div().text_size(12).text_color(t.dim).child("For every workspace");
+    const lines = p?.src ? agentRowLines(key, p.src, p.own, name) : [{ text: "Reading…" }];
+    if (p?.error) lines.push({ text: p.error, tone: "blocked" });
+    const rightCol = v_flex().flex_1().min_w(0).gap(6)
+      .child(h_flex().flex_wrap().gap(10).items_center().child(p ? p.popup(t, `specs-gear-pick-${key}`) : div()).child(right))
+      .children(lines.map((x) => div().text_size(12).line_height("18px").text_color(x.tone ? t[x.tone] : t.dim).child(x.text)));
+    return (stack
+      ? v_flex().flex_none().gap(6).child(div().text_size(12.5).font_medium().child(label)).child(rightCol)
+      : h_flex().flex_none().gap(12).items_start().child(div().w(140).flex_none().pt(5).text_size(12.5).font_medium().child(label)).child(rightCol))
+      .when(this.dw > 0, (el) => el.w(this.dw));
   }
 
   // Automations, open on decisions-review, as the sidebar's footer opens it.
@@ -763,6 +819,10 @@ export default class Specs extends View {
         .on_click(this.guarded((cx) => { if (broken) return; this.armed = { kind: "off", at: Date.now() }; cx.notify(); }))
         .child(`Turn Specs off for ${name}`)));
     }
+    // Agents: what Start a spec and Record start with here, for every workspace or only in this one.
+    body.push(this.section(t, "Agents", "what Start a spec and Record start with",
+      [this.agentRow(t, "spec", "Shapes a spec", stack, name), this.agentRow(t, "decision", "Records a decision", stack, name)])
+      .when(this.dw > 0, (el) => el.w(this.dw)));
     return v_flex().id("specs-gear-pane").flex_1().min_w(0).min_h(0).overflow_y_scrollbar().px(22).py(18)
       .track_focus(this.gearHandle)
       .children(body);
@@ -869,7 +929,7 @@ export default class Specs extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await (step === "find" ? startFind : startCovers)({ workspace: this.workspace, pick: this.picker?.pick ?? null, status: this.status });
+        await (step === "find" ? startFind : startCovers)({ workspace: this.workspace, pick: this.picker?.startPick?.() ?? null, status: this.status });
         notify({ title: step === "find" ? "Finding the decisions already made" : "Working out what each decision covers", body: "Its proposals wait for you here.", level: "success" });
       } catch (e) {
         this.error = `Couldn't start the agent: ${message(e)}`;

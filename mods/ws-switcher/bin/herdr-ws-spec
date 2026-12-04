@@ -21,6 +21,9 @@
 import * as F from "../specfacts.js";
 // An automation file's front matter as the runner and the Automations screen read and write it (one rule).
 import { splitFront as autoFront, fieldValue as autoField, withFrontFields } from "../autofacts.js";
+import { KNOBS } from "../knobs.js";
+// Each agent's effort levels, for the picks a workspace keeps ("agents" in its decisions block).
+const EFFORTS = Object.fromEntries(Object.entries(KNOBS).map(([k, v]) => [k, v?.effort?.levels ?? []]));
 import { withNote } from "../tellfacts.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -36,7 +39,7 @@ const MAX_TREES = 20;
 // ---------------------------------------------------------------------------------------------
 // Arguments
 
-const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent"]);
+const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort"]);
 // Flags that may be given more than once, each value kept; any other value flag given twice is refused.
 const REPEATABLE = new Set(["covers", "except"]);
 function parseArgs(argv) {
@@ -143,7 +146,7 @@ function loadWorkspace(id) {
     const e = expand(f);
     return e.startsWith("/") || /^[A-Za-z]:[\\/]/.test(e) ? e : `${root}/${e}`;
   });
-  const block = F.readBlock(cfg, { id, wsDir: dir, root, home: HOME });
+  const block = F.readBlock(cfg, { id, wsDir: dir, root, home: HOME, efforts: EFFORTS });
   return { id, dir, file: `${dir}/workspace.jsonc`, text, cfg, name: String(cfg.name || id), root, folders, block };
 }
 
@@ -744,6 +747,9 @@ function cmdStatus(w, flags) {
   const other = reviewedBy(w, REVIEW_NAME);
   if (other) json.reviewedByOther = other;
   json.automations = automationsOn();
+  // This workspace's own agent picks ("agents" in the block): { spec, decision }, each { agent, model, effort } or null.
+  json.agents = b.agents ?? { spec: null, decision: null };
+  if (b.agentsUnread) json.agentsUnread = b.agentsUnread;
   if (w.block.kept) json.kept = true;
   // Build 2: the specs and documents folders, the Specify link (only while Specs is on), the skills.
   Object.assign(json, {
@@ -788,6 +794,7 @@ function cmdStatus(w, flags) {
     L.push(`${json.counts.inForce} in force, ${json.counts.waiting} waiting, ${json.counts.deferred} deferred, ${json.counts.replaced} replaced${json.counts.unreadable ? `, ${json.counts.unreadable} can't be read` : ""}.`);
   }
   for (const d of json.defaultCounts ?? []) L.push(`${d.files} decision file${d.files === 1 ? " is" : "s are"} already in ${d.repo}'s ${d.folder}`);
+  if (s.on) for (const k of ["spec", "decision"]) if (json.agents[k]) L.push(`${k === "spec" ? "Start a spec" : "Record"} starts ${pickWords(json.agents[k])}, only in ${w.name}.`);
   if (reviewer && s.on) L.push(`Pull requests are reviewed against decisions by the automation ${reviewer}.`);
   else if (s.on && json.review.exists) L.push(`${REVIEW_NAME} is switched off in Automations.`);
   out(json, L.join("\n"));
@@ -827,7 +834,7 @@ function parseWords(text) {
 // person's: --me). Read and written over the file as it is now, never a copy read earlier; the file's
 // comments and every other key stay as they were (F.withBlockValue). Refused, with nothing written,
 // when the file doesn't parse, has no block (Specs is off there) or its block has a mistake.
-const SET_KEYS = { keep: F.KEEP_MODES, accept: F.ACCEPT_MODES, review: ["on", "off"] };
+const SET_KEYS = { keep: F.KEEP_MODES, accept: F.ACCEPT_MODES, review: ["on", "off"], agent: ["spec", "decision"] };
 
 // One write at a time per workspace (set, off, on and the review automation): two presses at the same moment
 // (two Specs views, a script) would each read the file before the other wrote it, and one would be lost.
@@ -915,7 +922,7 @@ function cmdSetReview(w, value) {
   let cfg;
   try { cfg = F.parseJsonc(text); } catch { fail(`${w.file} doesn't parse (${parseWords(text)}); nothing was written.`, 3, { ok: false, error: "jsonc", file: w.file }); }
   if (!cfg || typeof cfg !== "object" || cfg.decisions === undefined) fail(`Specs is off for ${w.name}: its workspace.jsonc has no "decisions" block, so nothing was written. Turn it on in Specs, or with herdr-ws-spec on.`, 3, { ok: false, error: "off", file: w.file });
-  const blk = F.readBlock(cfg, { id: w.id, wsDir: w.dir, root: w.root, home: HOME });
+  const blk = F.readBlock(cfg, { id: w.id, wsDir: w.dir, root: w.root, home: HOME, efforts: EFFORTS });
   if (blk.configError) fail(`${w.file}'s decisions block has a mistake (${blk.configError}); nothing was written. Fix it first.`, 3, { ok: false, error: "block", file: w.file, why: blk.configError });
   const on = value === "on";
   const was = reviewState(w);
@@ -933,6 +940,53 @@ function cmdSetReview(w, value) {
   out({ ok: true, key: "review", value, was: was.enabled ? "on" : "off", changed: r.changed, added: r.added, automations: autoOn }, L.join("\n"));
 }
 
+// set agent spec|decision <claude|codex|agy|pi|preset> [--model M] [--effort E]: this workspace's own pick for
+// the spec or decision preset ("agents" in the block, the gear's Only in <name>); "preset" is the preset's own
+// agent. set agent spec|decision every: the workspace's own taken out, so it starts with the pick for every
+// workspace (~/.herdr/settings.jsonc's "spec" / "decision") again (the gear's Same as every workspace).
+const PICK_NAMES = { claude: "Claude", codex: "Codex", agy: "Antigravity", pi: "Pi" };
+const pickWords = (p) => (p ? [p.agent ? PICK_NAMES[p.agent] : "the preset's own agent", p.model, p.effort].filter(Boolean).join(" · ") : "");
+function cmdSetAgent(w, which, who, flags) {
+  const starts = which === "spec" ? "Start a spec" : "Record";
+  if (who === undefined) fail(`set agent ${which} takes an agent (${F.PICK_AGENTS.join(", ")}), preset or every`, 2);
+  let value;
+  if (who === "every") {
+    if (flags.model !== undefined || flags.effort !== undefined) fail("set agent … every takes no --model or --effort", 2);
+  } else {
+    if (who !== "preset" && !F.PICK_AGENTS.includes(who)) fail(`the agent is one of ${F.PICK_AGENTS.join(", ")} or preset, not ${JSON.stringify(who)}`, 2);
+    const model = flags.model === undefined ? null : String(flags.model);
+    const effort = flags.effort === undefined ? null : String(flags.effort);
+    // The preset's own agent isn't known here (its command is the preset's): any agent's level.
+    const levels = who !== "preset" ? EFFORTS[who] ?? [] : [...new Set(Object.values(EFFORTS).flat())];
+    if (effort !== null && !levels.includes(effort)) fail(`${who !== "preset" ? `${PICK_NAMES[who]}'s` : "An"} effort is one of ${levels.join(", ")}, not ${JSON.stringify(effort)}`, 2);
+    const p = F.AGENT_PICK({ agent: who === "preset" ? null : who, model, effort });
+    if (p.error) fail(`the pick ${p.error}`, 2);
+    value = p.pick;
+  }
+  if (!flags.me) fail(`Only the person picks the agents Specs starts in ${w.name}, in Specs (its gear). Leave it as it is.`, 2, { ok: false, error: "refused", why: "person" });
+  lockWorkspace(w);
+  for (let tries = 0; ; tries++) {
+    const text = read(w.file);
+    if (text == null) fail(`no workspace ${w.id}`);
+    let cfg;
+    try { cfg = F.parseJsonc(text); } catch { fail(`${w.file} doesn't parse (${parseWords(text)}); nothing was written.`, 3, { ok: false, error: "jsonc", file: w.file }); }
+    if (!cfg || typeof cfg !== "object" || cfg.decisions === undefined) fail(`Specs is off for ${w.name}: its workspace.jsonc has no "decisions" block, so nothing was written. Turn it on in Specs, or with herdr-ws-spec on.`, 3, { ok: false, error: "off", file: w.file });
+    const blk = F.readBlock(cfg, { id: w.id, wsDir: w.dir, root: w.root, home: HOME, efforts: EFFORTS });
+    if (blk.configError) fail(`${w.file}'s decisions block has a mistake (${blk.configError}); nothing was written. Fix it first.`, 3, { ok: false, error: "block", file: w.file, why: blk.configError });
+    const was = blk.agents?.[which] ?? null;
+    const r = F.withBlockAgent(text, which, value);
+    if (r.error) fail(r.unsafe ? `${w.file} couldn't be changed safely here (${r.error}); nothing was written. Change "agents" in its decisions block yourself.` : `${w.file} ${r.error}; nothing was written.`, 3, { ok: false, error: r.unsafe ? "unsafe" : "jsonc", file: w.file });
+    if (r.already) { out({ ok: true, key: "agent", which, value: value ?? null, was, changed: false }, value ? `${starts} in ${w.name} already starts ${pickWords(value)}, only in ${w.name}; workspace.jsonc wasn't changed.` : `${w.name} has no pick of its own for ${starts}; workspace.jsonc wasn't changed.`); return; }
+    if (read(w.file) !== text) { if (tries < 3) continue; fail(`${w.file} keeps changing; nothing was written. Try again.`, 3, { ok: false, error: "changed", file: w.file }); }
+    try { writeFile(w.file, r.text); }
+    catch (e) { fail(`Couldn't write ${w.file} (${e?.code === "EACCES" || e?.code === "EPERM" ? "permission denied" : e?.code ?? e?.message ?? e}); nothing was changed.`, 3, { ok: false, error: "write", file: w.file }); }
+    out({ ok: true, key: "agent", which, value: value ?? null, was, changed: true }, value
+      ? `${starts} in ${w.name} now starts ${pickWords(value)}, only in ${w.name}; every other workspace keeps the pick for every workspace.`
+      : `${starts} in ${w.name} starts with the pick for every workspace again.`);
+    return;
+  }
+}
+
 // off: Specs off for this workspace, the block kept ("on": false), so Turn on brings the same choices back.
 // Nothing else is touched: no decision, spec or document file, and the review automation stays as it is
 // (its check, herdr-ws-spec check --pr, prints nothing while Specs is off there, so no reviewer starts).
@@ -945,7 +999,7 @@ function cmdOff(w, flags) {
     let cfg;
     try { cfg = F.parseJsonc(text); } catch { fail(`${w.file} doesn't parse (${parseWords(text)}); nothing was written.`, 3, { ok: false, error: "jsonc", file: w.file }); }
     if (!cfg || typeof cfg !== "object" || cfg.decisions === undefined) { out({ ok: true, changed: false }, `Specs is already off for ${w.name}; nothing was written.`); return; }
-    const blk = F.readBlock(cfg, { id: w.id, wsDir: w.dir, root: w.root, home: HOME });
+    const blk = F.readBlock(cfg, { id: w.id, wsDir: w.dir, root: w.root, home: HOME, efforts: EFFORTS });
     if (!blk.on) { out({ ok: true, changed: false }, `Specs is already off for ${w.name}; nothing was written.`); return; }
     if (blk.configError) fail(`${w.file}'s decisions block has a mistake (${blk.configError}); nothing was written. Fix it first.`, 3, { ok: false, error: "block", file: w.file, why: blk.configError });
     const r = F.withBlockValue(text, "on", false);
@@ -959,10 +1013,12 @@ function cmdOff(w, flags) {
 }
 function cmdSet(w, pos, flags) {
   const [key, value] = pos;
-  if (!SET_KEYS[key]) fail("set takes keep in|out, accept you|agent or review on|off", 2);
+  if (!SET_KEYS[key]) fail("set takes keep in|out, accept you|agent, review on|off or agent spec|decision <agent>|preset|every", 2);
+  if (key !== "agent" && pos.length > 2) fail(`set ${key} takes one word after it`, 2);
   if (!SET_KEYS[key].includes(value)) fail(`${key} is ${SET_KEYS[key].map((x) => JSON.stringify(x)).join(" or ")}, not ${value === undefined ? "missing" : JSON.stringify(value)}`, 2);
   if (!flags.me) fail(`Only the person changes how Specs works in ${w.name}, in Specs (its gear). Leave it as it is.`, 2, { ok: false, error: "refused", why: "person" });
   if (key === "review") return cmdSetReview(w, value);
+  if (key === "agent") return cmdSetAgent(w, value, pos[2], flags);
   lockWorkspace(w);
   for (let tries = 0; ; tries++) {
     const text = read(w.file);
@@ -970,7 +1026,7 @@ function cmdSet(w, pos, flags) {
     let cfg;
     try { cfg = F.parseJsonc(text); } catch { fail(`${w.file} doesn't parse (${parseWords(text)}); nothing was written.`, 3, { ok: false, error: "jsonc", file: w.file }); }
     if (!cfg || typeof cfg !== "object" || cfg.decisions === undefined) fail(`Specs is off for ${w.name}: its workspace.jsonc has no "decisions" block, so nothing was written. Turn it on in Specs, or with herdr-ws-spec on.`, 3, { ok: false, error: "off", file: w.file });
-    const blk = F.readBlock(cfg, { id: w.id, wsDir: w.dir, root: w.root, home: HOME });
+    const blk = F.readBlock(cfg, { id: w.id, wsDir: w.dir, root: w.root, home: HOME, efforts: EFFORTS });
     if (blk.configError) fail(`${w.file}'s decisions block has a mistake (${blk.configError}); nothing was written. Fix it first.`, 3, { ok: false, error: "block", file: w.file, why: blk.configError });
     const was = blk[key];
     // Already in force (written, or the default with the key left out): nothing to write.
@@ -2478,7 +2534,7 @@ function cmdSpec(w, pos, flags) {
 
 // How many words each command takes after its name (none listed: as many as given). One more is
 // refused, never dropped: a value whose flag didn't take it would otherwise vanish.
-const TAKES = { list: 0, show: 1, scan: 0, accept: 1, decline: 1, reopen: 1, seen: 1, ask: 1, "send-back": 1, review: 2, status: 0, on: 0, off: 0, set: 2, "agent-block": 0, docs: 1, help: 0 };
+const TAKES = { list: 0, show: 1, scan: 0, accept: 1, decline: 1, reopen: 1, seen: 1, ask: 1, "send-back": 1, review: 2, status: 0, on: 0, off: 0, set: 3, "agent-block": 0, docs: 1, help: 0 };
 const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3 };
 function tooMany(cmd, rest, table) {
   if (!cmd || !(cmd in table) || rest.length <= table[cmd]) return;
@@ -2517,6 +2573,9 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                set is the person's, from Specs' gear (--me); it changes only that key
                                of workspace.jsonc's decisions block, comments and other keys kept; it
                                works while the Specs experiment is off too, as on does
+  set agent spec|decision <claude|codex|agy|pi|preset> [--model M] [--effort E]
+                               what Start a spec (spec) or Record (decision) starts in this workspace only;
+                               set agent spec|decision every takes it out: the pick for every workspace (--me)
   set review on|off            the workspace's decisions-review automation: on adds it (or switches it on
                                again), off switches it off and keeps it (--me)
 
