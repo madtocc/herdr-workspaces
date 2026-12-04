@@ -12,7 +12,10 @@
 // with an undo (an Antigravity wipe) has a solid Put it back at the right of its place line: it runs the
 // undo's mod command (pressUndo; ws-agents away: "Show the sidebar to do this." in the detail's place),
 // shows "Putting back…" and ws-agents' why from shared "workspaces.agents.restores", and the row turns
-// into "Put back “…”" once it's done (notif.js undoState, buildItems). With items in more than one workspace
+// into "Put back “…”" once it's done (notif.js undoState, buildItems). A run that ended badly (failed, timed
+// out, no outcome, its check failed) has a quiet Investigate there, drawn as Reply is: the list closes and the
+// switcher's sidebar copy starts the reviewer preset in the run's workspace, told about the run
+// (pressInvestigate; switcher away: "Show the sidebar to do this." in the detail's place). With items in more than one workspace
 // (and one shown), All workspaces | <shown> chips filter the list.
 //
 // Two kinds of Needs you row open in place, one at a time (a second press, Esc, or the row going closes it):
@@ -92,6 +95,7 @@ export default class Notifications extends View {
     this.away = false; // the gear was pressed with the switcher away
     this.undoPress = {}; // undo key -> when Put it back was pressed here
     this.undoAway = null; // the undo key whose press found ws-agents away
+    this.invAway = null; // the row whose Investigate found the switcher away
     this.slidAt = 0; // when a row last went (the rows under it slid up), or one opened or closed in place
     this.open = null;     // the row opened in place: { id, kind: "allow" | "reply" }
     this.toggledAt = 0;   // when one last opened or closed (a double-click opens it once)
@@ -127,6 +131,19 @@ export default class Notifications extends View {
   }
 
   shut() { closeOverlay(props()?.overlay); }
+
+  // A failed run's Investigate: the switcher's sidebar copy starts the reviewer preset in the run's workspace,
+  // told about the run (shared "workspaces.launch" with the run; it writes the message from its own record),
+  // and the list closes. Not within 500 ms of rows moving (it may have slid under the pointer); with the
+  // switcher away, the row says so and nothing is asked.
+  pressInvestigate(it, cx) {
+    const inv = it?.investigate;
+    if (!inv || tooSoon(this.slidAt, Date.now())) return;
+    if (!switcherHere()) { this.invAway = it.id; cx.notify(); return; }
+    this.invAway = null;
+    setShared("workspaces.launch", { workspace: inv.ws, name: "reviewer", run: { id: inv.runId }, at: Date.now() });
+    this.shut();
+  }
 
   // The list's child a row is (a section header before each group's rows), for scroll_to_item.
   childIndex(id) {
@@ -433,6 +450,8 @@ export default class Notifications extends View {
     const filtered = this.scope === "current";
     const answers = shared(ANSWERS_KEY) ?? {};
     const openKind = (it) => (this.open?.id === it.id ? this.open.kind : null);
+    // Investigate pressed with the switcher away: its note stands in the detail's place (a line of its own).
+    const invNoted = (it) => Boolean(it.investigate) && this.invAway === it.id && !switcherHere();
     // The open Reply's lines as drawn (one line while it reads or can't), for its box and its height.
     const peekShown = () => {
       const p = this.peek;
@@ -534,7 +553,8 @@ export default class Notifications extends View {
       // An undo's row: its state from ws-agents' outcome; a why ("Close Antigravity first.") or the
       // sidebar note stands in the detail's place.
       const ust = it.undo ? undoState((shared(RESTORES_KEY) ?? {})[it.undo.key], this.undoPress[it.undo.key] ?? null, now) : null;
-      const unote = it.undo && this.undoAway === it.undo.key && !agentsHere() ? "Show the sidebar to do this." : ust?.why ?? null;
+      const unote = it.undo && this.undoAway === it.undo.key && !agentsHere() ? "Show the sidebar to do this."
+        : it.investigate && this.invAway === it.id && !switcherHere() ? "Show the sidebar to do this." : ust?.why ?? null;
       const ubutton = it.undo && ust.state !== "said"
         ? h_flex().id(`n-row-${i}-undo`).h(20).min_w(90).px(8).flex_none().rounded(4).items_center().justify_center()
           .text_size(11.5).font_medium().bg(t.solid).text_color(t.solid_foreground)
@@ -555,8 +575,11 @@ export default class Notifications extends View {
       // An Allow row opened shows its command once, in the panel: the detail line says only that it waits.
       const showDetail = open === "allow" && it.allow?.part === "check" ? div().id(`n-row-${i}-detail`).h(17).mt(2).flex_none().min_w(0).truncate().text_size(11.8).text_color(t.muted).child("Waiting for approval") : detail;
       const opener = it.allow ? smallBtn(`n-row-${i}-show`, "Show", open === "allow", (cx) => this.toggle(it, "allow", cx))
-        : it.reply ? smallBtn(`n-row-${i}-reply`, "Reply", open === "reply", (cx) => this.toggle(it, "reply", cx)) : null;
-      return h_flex().id(`n-row-${i}`).h(rowHeight(it, open, open === "reply" ? peekShown() : null)).flex_none().px(14).pt(9).gap(10).items_start()
+        : it.reply ? smallBtn(`n-row-${i}-reply`, "Reply", open === "reply", (cx) => this.toggle(it, "reply", cx))
+        // A failed run's Investigate: drawn as Show and Reply are, but it starts something (it never shows "Hide").
+        : it.investigate ? smallBtn(`n-row-${i}-investigate`, "Investigate", false, (cx) => this.pressInvestigate(it, cx))
+          .tooltip("Start a reviewer that says why it failed, changing nothing") : null;
+      return h_flex().id(`n-row-${i}`).h(rowHeight(it, open, open === "reply" ? peekShown() : null, invNoted(it))).flex_none().px(14).pt(9).gap(10).items_start()
         .border_b(1).border_color(t.border)
         .bg(on || hovered ? t.hover : t.popover)
         .when(clickable, (el) => el.cursor_pointer())
@@ -602,7 +625,7 @@ export default class Notifications extends View {
     // its content, so a flex_1 list would have none).
     const headH = headHeight({ summary: summary.length > 0, multiWs });
     // An open row counts with its panel.
-    const hOf = (x) => rowHeight(x, openKind(x), openKind(x) === "reply" ? peekShown() : null);
+    const hOf = (x) => rowHeight(x, openKind(x), openKind(x) === "reply" ? peekShown() : null, invNoted(x));
     const content = SIZES.listPad + [needs, updates].reduce((a, g) => a + (g.length ? SIZES.section + g.reduce((b, x) => b + hOf(x), 0) : 0), 0) + (shown.length ? 0 : 44);
     const room = Math.max(80, Math.min(SIZES.max, Number(props()?.height) || SIZES.max) - headH - SIZES.foot - SIZES.frame);
     const listH = Math.min(content, room);
