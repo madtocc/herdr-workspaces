@@ -39,6 +39,7 @@
 //   workspaces.agents.alive  { at }: ws-agents' list copies are there to take a Put it back press (refreshed every 5 s)
 //   workspaces.agents.undrawn  [address]: the shown workspace's agents ws-agents draws no row for now (a folded group or parent), so the tab bar keeps their tabs with Hide agent tabs (written when it changes)
 //   workspaces.agents.titles  { [address]: title }: this computer's Antigravity agents' conversation titles (ws-agents' stats.js: Antigravity's own title, else the first thing asked), for their rows and tabs while nobody named the tab (written when they change)
+//   workspaces.agents.stats  { [address]: { app, name, effort, used, size, pct, compactions, detail } }: this computer's agents' model and context numbers (ws-agents, from its stats.js reads), for each agent pane's header (ws-pane); {} while Agent numbers is off (written when they change)
 //   workspaces.folder.open  { path, at }: the switcher menu's "Edit … settings" asks this sidebar copy to open a workspace's folder
 //   workspaces.wsfile.open  { ws, which: "instructions" | "brief", at }: the switcher menu's Instructions and Brief rows ask
 //                        this sidebar copy to open that workspace's AGENTS.md or BRIEF.md floating, in a window over

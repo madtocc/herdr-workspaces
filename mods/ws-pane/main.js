@@ -26,6 +26,20 @@
 //   "workspaces.pane.bounds", for the drag overlay to rebuild the panes' boxes: only when it moved by
 //   more than half a pixel, never on every pointer move.
 // - Its icons are copies of Herdr's (`mods/ws-pane/…`); popout.svg and move-in.svg are Lucide's.
+// - An agent's pane (2026-12-04) names the conversation in it in place of the program's name: the
+//   pane's own name, else its tab's name (a tab of this one pane, named after something other than
+//   the program), else a telling live title, else an Antigravity conversation's title (ws-agents'
+//   shared "workspaces.agents.titles"), else the program's name (headfacts.js paneTitle()). Its
+//   tooltip says "<Program> · <title>", or the title whole when it's cut, and then the numbers'
+//   detail (below) when there are numbers, so it can be read while they've moved or shed. On the right, before the
+//   status and the buttons, its numbers from ws-agents (shared "workspaces.agents.stats", written
+//   only when they change and emptied while Agent numbers is off; nothing read here): model and
+//   effort, the context meter and % colored as the Agents rows' (70%, 85%), "used/size" tokens
+//   ("used" alone without a window size, as Antigravity's) and the compactions; the Agents rows'
+//   tooltip on hover. As the header narrows, or its buttons show, they shed: the tokens, then the
+//   meter and the effort, then all of them, so the title, the status and the buttons are never cut
+//   (headfacts.js statStep(), from the header's own width over the zoom). A shell's, a server's or a
+//   view's pane keeps its header as it was.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
@@ -33,6 +47,7 @@ import { panes, spaces, props, run, theme, home, layout, settings, shared, setSh
 import { DRAG, BOUNDS, MOVE, toBox, toPoint, boxChanged, farEnough, nextBounds, pushMove, edgeOf, paneName } from "./dragfacts.js";
 import { pickerModel, pickerRows, pickerHeight, moveSel, numberRow, movableTabs, programOf, wrapAgentArgv, VIEWS } from "./splitfacts.js";
 import { HIDDEN, hiddenFile, parseHidden, shownAgents } from "./hidefacts.js";
+import { paneTitle, titleTip, statOf, statParts, partsWidth, statStep, titleCut, fullnessKey, HEAD, TITLE_MAX, STAT_TEXT, STAT_GAP, METER_W } from "./headfacts.js";
 
 // The picker open ({ overlay, which: "<pane>:<direction>", at }) or just closed ({ overlay: null, which, closedAt }).
 const PANE_MENU = "workspaces.pane.menu";
@@ -40,6 +55,12 @@ const LEDGER = "workspaces.beside.panes";
 const ALIVE = "workspaces.switcher.alive";
 // The last agents each machine reported (ws-new-menu's cache), shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
+// ws-agents' numbers per terminal ({ address: { app, name, effort, used, size, pct, compactions, detail } })
+// and the Antigravity conversations' titles ({ address: title }), with its copies' heartbeat ({ at },
+// every 5 s): numbers left from a list that stopped aren't shown.
+const STATS = "workspaces.agents.stats";
+const TITLES = "workspaces.agents.titles";
+const AGENTS_ALIVE = "workspaces.agents.alive";
 const PICKER_WIDTH = 268;
 const PICKER_MAX = 640;
 const featureOn = (key) => shared("workspaces.settings")?.features?.[key] !== false;
@@ -250,6 +271,7 @@ export default class Pane extends View {
         cx.stop_propagation();
         action(e);
       })
+      .flex_none()
       .child(svg(`mods/ws-pane/${iconName}.svg`).size(14));
   }
 
@@ -287,7 +309,6 @@ export default class Pane extends View {
     const t = theme();
     const p = this.me();
     if (!p) return div();
-    const name = paneName(p);
     const pic = icon(p.program, 14, t.dim);
     const st = p.status;
     const pane = p.pane;
@@ -301,11 +322,22 @@ export default class Pane extends View {
     const open = (dir) => Boolean(menu?.overlay) && menu.which === `${pane}:${dir}` && (menu.at ?? 0) >= this.startedAt;
     const alt = window()?.platform === "macos" ? "⌥" : "Alt+";
     const dragged = shared(DRAG)?.paneId === pane;
+    const buttonsShown = this.hovered || open("right") || open("down");
+    // An agent's pane: the conversation's title and its numbers (headfacts.js); anything else as before.
+    const agent = Boolean(p.terminal && p.program?.agent);
+    const named = agent ? paneTitle(p, tab, shared(TITLES)) : null;
+    const name = named ? named.text : paneName(p);
+    const fit = { width: this.width, icon: Boolean(pic), status: st, buttons: buttonsShown ? (canPop ? 5 : 4) : 0 };
+    const stat = agent ? this.statFor(p.terminal) : null;
+    const step = statStep(stat, { ...fit, title: name });
+    const parts = statParts(stat, step);
+    const tipsOn = !open("right") && !open("down");
+    const tip = named && tipsOn ? titleTip(named, titleCut(name, { ...fit, statsW: parts ? partsWidth(parts) : 0 }), stat?.detail) : null;
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
-      .px(10)
-      .gap(8)
+      .px(HEAD.pad)
+      .gap(HEAD.gap)
       .items_center()
       .bg(t.background)
       .when(bottom, el => el.border_t(1))
@@ -313,17 +345,26 @@ export default class Pane extends View {
       .border_color(t.border)
       .text_size(12)
       .when(dragged, (el) => el.opacity(0.55))
+      // Its own width (window px over the zoom: layout px), for the numbers' step.
+      .on_size_change((size, cx) => {
+        const w = Math.round(size.width / (Number(settings().zoom) > 0 ? Number(settings().zoom) : 1));
+        if (w !== this.width) { this.width = w; cx.notify(); }
+      })
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_mouse_down("left", (e) => { this.press = { x: e.position.x, y: e.position.y }; })
       .on_window_mouse_move((e) => this.onMove(e))
       .on_window_mouse_up("left", (e, cx) => this.onUp(e, cx))
       .when(Boolean(pic), (el) => el.child(pic))
-      .child(div().flex_none().truncate().max_w(260).font_medium().text_color(t.foreground).child(name))
-      .child(div().flex_1().truncate().text_color(t.dim).child(folder(p.cwd)))
+      // The title gives way before the status and the buttons (the folder, after it, goes first).
+      .child(div().id(`ph-title-${pane}`).flex_shrink(1).min_w(0).truncate().max_w(TITLE_MAX).font_medium().text_color(t.foreground)
+        .when(Boolean(tip), (el) => el.tooltip(tip))
+        .child(name))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(folder(p.cwd)))
+      .when(Boolean(parts), (el) => el.child(this.stats(t, pane, parts, stat.pct, tipsOn ? stat.detail : null)))
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
-      .when(this.hovered || open("right") || open("down"), el => el
+      .when(buttonsShown, el => el
         .child(this.button(t, `ph-r-${pane}`, "split-right", (e) => this.split(pane, "right", e), open("right") ? null : `Split right (${alt}click: a shell)`)
           .when(open("right"), (b) => b.bg(t.hover).text_color(t.foreground)))
         .child(this.button(t, `ph-d-${pane}`, "split-down", (e) => this.split(pane, "down", e), open("down") ? null : `Split down (${alt}click: a shell)`)
@@ -331,6 +372,31 @@ export default class Pane extends View {
         .when(canPop, (el) => el.child(this.button(t, `ph-o-${pane}`, "popout", () => this.popOut(p, tab, space), view ? "Open full size" : "Pop out to new tab")))
         .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", () => run("pane.zoom", { pane })))
         .child(this.button(t, `ph-x-${pane}`, "close", () => run("pane.close", { pane }))));
+  }
+
+  // This terminal's numbers from ws-agents, while Agent numbers is on and a list copy is running
+  // (its heartbeat under 15 s old); else none.
+  statFor(terminal) {
+    if (!featureOn("numbers")) return null;
+    const alive = shared(AGENTS_ALIVE);
+    if (!alive || !(Date.now() - Number(alive.at) <= 15000)) return null;
+    return statOf(shared(STATS)?.[terminal]);
+  }
+
+  // The numbers on the right, as the Agents rows draw them (statLine): model and effort, the meter,
+  // the % (its color from 70%), the tokens, the compactions; the rows' tooltip on hover.
+  stats(t, pane, parts, pct, detail) {
+    return h_flex().id(`ph-stat-${pane}`).flex_none().gap(STAT_GAP).items_center().text_size(STAT_TEXT).text_color(t.dim)
+      .when(Boolean(detail), (el) => el.tooltip(detail))
+      .when(Boolean(parts.model), (el) => el.child(div().flex_none().child(parts.model)))
+      .when(parts.meter != null, (el) => el.child(div().w(METER_W).h(4).flex_none().rounded(2).bg(t.border)
+        .child(div().h(4).rounded(2).bg(t[fullnessKey(parts.meter)]).w(Math.max(2, Math.round((METER_W * Math.min(parts.meter, 100)) / 100))))))
+      .when(Boolean(parts.pct), (el) => el.child(div().flex_none().text_color(pct >= 70 ? t[fullnessKey(pct)] : t.dim).child(parts.pct)))
+      .when(Boolean(parts.used), (el) => el.child(div().flex_none().child(parts.used)))
+      .when(Boolean(parts.tokens), (el) => el.child(div().flex_none().child(parts.tokens)))
+      .when(Boolean(parts.compactions), (el) => el.child(h_flex().flex_none().gap(2).items_center()
+        .child(svg("mods/ws-pane/compacted.svg").size(10))
+        .child(parts.compactions)));
   }
 
   // The split picker (props.splitPicker): the rows splitfacts.js gives, one lit at a time.

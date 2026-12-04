@@ -78,8 +78,10 @@
   <!-- the agent's pane -->
   <rect x="300.5" y="56.5" width="969" height="707" rx="10" fill="#1b1c20" stroke="#2a2c31"/>
   <rect x="301" y="57" width="968" height="34" rx="10" fill="#1d1e22"/>
-  <text x="322" y="79" fill="#e8e9eb" font-size="13" font-weight="500">Claude Code</text>
-  <text x="408" y="79" fill="#7d8089" font-size="12.5">~/work/acme/api</text>
+  <text x="322" y="79" fill="#e8e9eb" font-size="13" font-weight="500">Fix login redirect</text>
+  <text x="432" y="79" fill="#7d8089" font-size="12.5">~/work/acme/api</text>
+  <!-- pane header (ws-pane): the agent's conversation in place of the program's name, its numbers on the right (ws-agents' shared stats), shed as the pane narrows -->
+  <text x="1119" y="79" fill="#7d8089" font-size="11" text-anchor="end">Fable 5.2 · high</text><rect x="1125" y="75" width="26" height="4" rx="2" fill="#2c2e33"/><rect x="1125" y="75" width="21" height="4" rx="2" fill="#d6a541"/><text x="1176" y="79" fill="#d6a541" font-size="11" text-anchor="end">81%</text><text x="1232" y="79" fill="#7d8089" font-size="11" text-anchor="end">162k/200k</text><g transform="translate(1238 70.5) scale(0.4167)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-6"/><path d="M12 8V2"/><path d="M4 12H2"/><path d="M10 12H8"/><path d="M16 12h-2"/><path d="M22 12h-2"/><path d="m15 19-3-3-3 3"/><path d="m15 5-3 3-3-3"/></g><text x="1255" y="79" fill="#7d8089" font-size="11" text-anchor="end">1</text>
   <g font-family="'JetBrains Mono', Menlo, monospace" font-size="14" fill="#c9ccd1">
     <text x="322" y="128">The redirect drops the return path</text>
     <text x="322" y="152">when the session expires.</text>
