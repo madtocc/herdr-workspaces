@@ -19,18 +19,110 @@ export function parseList(text) {
   return out;
 }
 
-// `git for-each-ref --format=%(refname:short)%09%(committerdate:unix)%09%(ahead-behind:<base>)`:
-// branch -> { at, ahead }. `ahead` is null when git gave none (no base, or an older git).
+// `git for-each-ref --format=%(refname:short)%09%(committerdate:unix)%09%(ahead-behind:<base>)[%09%(ahead-behind:<upstream>)]`:
+// branch -> { at, ahead, behind }. `ahead` counts against the base; `behind` against the
+// upstream when there's a fourth column (the remote branch a local base follows), else the base.
+// Either is null when git gave none (no base, or an older git).
 export function parseRefs(text) {
   const map = new Map();
+  const pair = (s) => (/^\d+ \d+$/.test(s ?? "") ? s.split(" ").map(Number) : null);
   for (const line of String(text ?? "").split("\n")) {
-    const [branch, at, counts] = line.split("\t");
+    const [branch, at, counts, up] = line.split("\t");
     if (!branch) continue;
-    const ahead = /^\d+ \d+$/.test(counts ?? "") ? Number(counts.split(" ")[0]) : null;
-    map.set(branch, { at: Number(at) || 0, ahead });
+    const a = pair(counts), b = up === undefined ? a : pair(up);
+    map.set(branch, { at: Number(at) || 0, ahead: a ? a[0] : null, behind: b ? b[1] : null });
   }
   return map;
 }
+
+// --- behind the base, and Update ---
+
+// What a repo's rows count "behind" against, and what Worktrees fetches for it:
+// { behindRef, fetch: { remote, branch } | null }. `base` is readRepo's base: origin/HEAD's
+// branch ("origin/main"), else a local main or master. A local base that follows a remote
+// branch (`branch.<b>.remote` and `.merge`) counts against that remote branch once it's been
+// fetched (`upstreamThere`), since a fetch never moves the local one. A base with no remote
+// counts against itself, with nothing to fetch.
+export function baseOf({ base, originHead = false, remote = "", merge = "", upstreamThere = false }) {
+  if (!base) return { behindRef: null, fetch: null };
+  if (originHead && base.startsWith("origin/")) return { behindRef: base, fetch: { remote: "origin", branch: base.slice(7) } };
+  const branch = String(merge ?? "").replace(/^refs\/heads\//, "");
+  if (!remote || remote === "." || !branch) return { behindRef: base, fetch: null };
+  return { behindRef: upstreamThere ? `${remote}/${branch}` : base, fetch: { remote, branch } };
+}
+
+// Whether a read fetches a repo's base now: Refresh, and a tab or pane copy as it opens
+// (`force`), always; the layout's screen while someone can see it (`seen`), once every
+// FETCH_EVERY per repo. A clock set back behind the last fetch counts as due.
+export const FETCH_EVERY = 300e3;
+export function fetchDue({ force = false, seen = false, last = 0, now }) {
+  if (force) return true;
+  if (!seen) return false;
+  const d = now - (last || 0);
+  return d < 0 || d >= FETCH_EVERY;
+}
+
+// The base's own short name, as the chip says it: "origin/main" -> "main" (prcreatefacts baseName's rule).
+export const baseShort = (ref) => String(ref ?? "").replace(/^refs\/remotes\//, "").replace(/^origin\//, "").trim();
+
+// The "N behind main" chip: shown on a row with a branch that lacks commits from its base,
+// once GitHub has said whether it's merged (`known`), and never on a merged row. null: no chip.
+export function behindChip(tree, base, known = true) {
+  const n = tree?.behind;
+  if (!tree?.branch || !known || !(n > 0) || kindOf(tree) === "merged") return null;
+  const name = baseShort(base) || "the base";
+  const tip = `${n} commit${n === 1 ? "" : "s"} on ${name} ${n === 1 ? "isn't" : "aren't"} in this branch`;
+  return { text: `${n} behind ${name}`, tip };
+}
+
+// Update on a row: one with the chip and no open pull request. Off (greyed, with why) while
+// the worktree has uncommitted files. null: no button.
+export const DIRTY_WHY = "Commit or stash the uncommitted changes first";
+export function updateButton(tree, base, known = true) {
+  if (!behindChip(tree, base, known) || kindOf(tree) === "open") return null;
+  const name = baseShort(base) || "the base";
+  return tree.dirty > 0 ? { off: true, tip: DIRTY_WHY } : { off: false, tip: `Fetch ${name} and merge it into ${tree.branch}. Nothing is pushed.` };
+}
+
+// git's first line of a failure, without its "fatal: " or "error: ".
+export function firstLine(...texts) {
+  for (const t of texts) {
+    const line = String(t ?? "").split("\n").map((l) => l.trim()).find(Boolean);
+    if (line) return line.replace(/^(fatal|error|hint|warning):\s*/i, "");
+  }
+  return "";
+}
+
+// What an Update came to, from what its merge left: a merge that stopped with files in
+// conflict is "conflict"; one that stopped otherwise (a hook) or never started is "failed".
+// (A merge left under way is taken back either way: mergeHead.)
+export function mergeOutcome({ code, unmerged = [], out = "", err = "" }) {
+  if (code === 0) return { kind: "merged" };
+  if (unmerged.length) return { kind: "conflict", files: unmerged };
+  return { kind: "failed", line: firstLine(err, out) || "git merge failed" };
+}
+
+// A conflict on a row stands while what it was found between hasn't moved: the branch's HEAD
+// (`head`) and the base's commit (`base`). Either moved (a commit by hand, main reverting its
+// side, a fetch), it's stale, and Update comes back to try again. A sha not known is no change.
+export function conflictStale(u, { head = null, base = null } = {}) {
+  if (!u || u.kind !== "conflict") return false;
+  return Boolean((u.head && head && u.head !== head) || (u.base && base && u.base !== base));
+}
+
+// `git diff --name-only --diff-filter=U` as a list.
+export const unmergedOf = (text) => String(text ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+
+// The red chip's tooltip: the files, at most 8 by name, and that nothing changed.
+export function conflictTip(base, files) {
+  const name = baseShort(base) || "the base";
+  const list = (files ?? []).slice(0, 8);
+  const more = (files ?? []).length - list.length;
+  return [`Merging ${name} conflicts in:`, ...list, ...(more > 0 ? [`and ${more} more`] : []), "Nothing was changed: the merge was taken back."].join("\n");
+}
+
+// The line under a row after a failed Update.
+export const failLine = (line) => (line === DIRTY_WHY ? DIRTY_WHY : `Couldn't update: ${line}`);
 
 // `gh pr list --json headRefName,state,number,url,headRefOid,isCrossRepository`:
 // branch -> its newest pull request from this repo (gh lists newest first).
