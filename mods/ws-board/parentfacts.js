@@ -16,7 +16,7 @@ export const isGroup = (kids) => (kids ?? []).length > 0 && !(kids ?? []).some(i
 // What a parent's cards are called: "slice"/"slices", or "card"/"cards" for a group.
 export const kidsNoun = (kids, n) => (isGroup(kids) ? (n === 1 ? "card" : "cards") : (n === 1 ? "slice" : "slices"));
 
-// cards: [{ id, file, status, parent, spec, slice }] of one workspace. Returns parent id -> { kids, done }.
+// cards: [{ id, file, status, parent, spec, slice, rows }] of one workspace (rows: a spec card's Slices table, parentMoves). Returns parent id -> { kids, done }.
 export function slicesOf(cards) {
   const out = new Map();
   for (const c of cards ?? []) {
@@ -60,7 +60,9 @@ export function parentMoves(cards, { columns, finish }, state = {}) {
   const moves = [];
   for (const [pid, kids] of slicesOf(cards)) {
     const parent = byId.get(pid);
-    if (!parent || !kids.length) continue;
+    // A spec card (spec: and a ## Slices table's rows): its slices are its rows, which spec done and the merge
+    // follow; cards that still name it in parent: (slice cards from before) don't move it.
+    if (!parent || !kids.length || (Array.isArray(parent.rows) && parent.rows.length && String(parent.spec ?? "").trim())) continue;
     const allDone = kids.every((k) => String(k.status ?? "").toLowerCase() === last);
     if (!allDone) continue;
     const sig = kids.map((k) => String(k.id)).sort().join(",");

@@ -25,6 +25,9 @@ import * as fs from "fs/promises";
 import { wsDir, tilde, message, exists, expand, boardOf, split, field, withFields, folderPath, Store } from "./automations.js";
 import { FIELDS, clean, parsePr, repoOfRemote, facts, chip, step, openColumn, mergeWakes, stillTrue, wakeText, wakeLines } from "./prfacts.js";
 import { parentMoves } from "./parentfacts.js";
+// A spec card's Slices table: a merge closes the rows on its branch, and the card once every row is closed
+// (slicetable.js rowsMerged); parentMoves leaves a spec card alone (its rows are its slices).
+import { sliceRows, rowsMerged } from "./slicetable.js";
 
 const OPEN = 60e3;    // how often an open pull request is read
 const SLOW = 300e3;   // … a closed one, or a branch that has none yet
@@ -96,7 +99,7 @@ export class PrWatcher {
         // Half-written: blank, or front matter that doesn't close yet. A file with no front matter,
         // or one without status:, is a card in the first column, as the board draws it.
         if (!text.trim() || (/^---\r?\n/.test(text) && !/^---\r?\n[\s\S]*?\r?\n?---[ \t]*(?:\r?\n|$)/.test(text))) whole = false;
-        all.push({ id: field(head, "id") || n.slice(0, -3), file, status: (field(head, "status") || "").toLowerCase(), parent: field(head, "parent"), spec: field(head, "spec"), slice: field(head, "slice") });
+        all.push({ id: field(head, "id") || n.slice(0, -3), file, status: (field(head, "status") || "").toLowerCase(), parent: field(head, "parent"), spec: field(head, "spec"), slice: field(head, "slice"), rows: sliceRows(text) });
         const pr = field(head, "pr"), branch = field(head, "branch");
         if (!pr && !branch) continue;
         const status = (field(head, "status") || "").toLowerCase();
@@ -314,19 +317,41 @@ export class PrWatcher {
     }
     const def = this.def(t.ws);
     if (!def) return;
-    const columns = boardOf(def).columns, done = columns[columns.length - 1];
+    const b = boardOf(def), columns = b.columns, done = columns[columns.length - 1];
     if (t.status === done) return;
+    // A spec card (its slices rows of its ## Slices table): the merge closes the rows on its head branch that are in
+    // the finish column or later, and the card only once every row is closed; a slice still being built, or never
+    // started, keeps the card where it is (slicetable.js rowsMerged, read again at the write).
+    const old = await readTextFile(t.file);
+    if (old !== null && sliceRows(old)?.length) {
+      let closes = false, wrote = [];
+      const ok = await this.update(t, {}, (text) => {
+        const m = rowsMerged(text, { branch: f.branch }, b);
+        closes = m.rows && m.allDone; wrote = m.wrote;
+        return closes ? withFields(m.text, { status: done }) : m.text;
+      });
+      if (!ok) return;
+      if (closes) { t.status = done; t.last = true; }
+      notify({ title: `${t.id}: pull request merged`, level: "success", ...cardAt(t),
+        body: closes ? `Pull request #${f.number} merged and every slice is done, so its card moved to ${label(done)}.`
+          : `Pull request #${f.number} merged${wrote.length ? `: ${wrote.join(", ")} moved to ${label(done)}` : ""}. Its card stays: some slices aren't done yet.` });
+      return;
+    }
     t.status = done;
     t.last = true;
     await this.update(t, { status: done });
     notify({ title: `${t.id} merged`, body: `Pull request #${f.number} merged, so its card moved to ${label(done)}.`, level: "success", ...cardAt(t) });
   }
 
-  async update(t, fields) {
+  // edit: the text once fields are set, changed again (a spec card's rows on a merge), decided over the text just read.
+  async update(t, fields, edit = null) {
     for (let i = 0; i < 3; i++) {
       const old = await readTextFile(t.file);
       if (old === null) return false;
-      try { await writeTextFile(t.file, withFields(old, fields), old); return true; } catch {} // changed under us: read it again
+      const set = Object.keys(fields).length ? withFields(old, fields) : old;
+      const next = edit ? edit(set) : set;
+      if (next === old) return true;
+      try { await writeTextFile(t.file, next, old); return true; } catch {} // changed under us: read it again
     }
     return false;
   }

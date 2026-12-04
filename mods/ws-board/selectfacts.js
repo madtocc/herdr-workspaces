@@ -31,6 +31,8 @@ export function refusal(card, { columns = [], kids = [], agent = null } = {}) {
   const col = cols.includes(low(card?.status)) ? low(card.status) : cols[0];
   const id = String(card?.id ?? "");
   if (cols.length && col === last) return `${id} is in ${colLabel(last)}: there's nothing left to build.`;
+  // A spec card: its slices are rows of its Slices table (slicefacts.js sliceView), not cards to select.
+  if ((kids ?? []).some((k) => k?.row)) return `${id} holds its slices as rows: use its Build slices….`;
   if ((kids ?? []).length) {
     // A spec's parent when a card under it is a slice card (parentfacts.js isGroup), else a group's.
     const noun = kids.some(isSliceCard) ? "slices" : "cards";

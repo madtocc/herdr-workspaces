@@ -149,8 +149,8 @@ tab bar's Views, full size or beside your terminals.
   requested, it conflicts or it's ready to merge, tells the card's agent when a
   check fails or a review arrives, and moves to the last column when it merges.
   A card still in Todo when its pull request opens moves to Review.
-- **Build cards together.** A spec's slice cards fold under the card they came
-  from, whose **Build N slices…** starts one agent for all of them. ⌘-click
+- **Build cards together.** A spec is one card, its slices rows inside it that
+  unfold on the card, and its **Build N slices…** starts one agent for all of them. ⌘-click
   (Ctrl-click) selects any cards, and **Build together…** in the bar at the
   board's foot puts them under a new group card and starts one agent for them,
   each card on its own branch.
@@ -1087,8 +1087,8 @@ review's Goes against in the bell.
 For specs (the same switches): `herdr-ws-spec` reads `docs/specs/*/spec.md` in each
 repo's checkouts and the workspace's specs and documents folders (`specs` and `docs`
 beside its decisions folder unless the block says), and writes spec files (`spec new`,
-`propose`, your accept and decline, card ids in the Slices table), card files in the
-workspace's `tasks/` (`spec cards`), `decisions/.specs.json`, `told.jsonl` and
+`propose`, your accept and decline), the spec's one card in the
+workspace's `tasks/` (`spec cards`: its `spec:` line and its `## Slices` table), `decisions/.specs.json`, `told.jsonl` and
 `reviews.jsonl` in the workspace's folder, with `add`/`commit` only on a `spec/…`
 branch; it reads `~/.herdr/runner/prs.json` for the slices' pull requests.
 `agent-block` also reads `~/.agents/skills/spec/SKILL.md` or
@@ -1117,15 +1117,19 @@ line under the new card's `## Notes`. When no card could be put under it, the ne
 card goes to the Trash the way Delete moves a card. A new card's id (New task,
 Take, Build together…, Notes' Move to the board, an automation's card and
 `herdr-ws-spec spec cards`) reads each card's `parent:` line, so it never reuses
-the id of a deleted card that others still name. `herdr-ws-spec spec cards` for a spec not shaped
-from a card also makes the spec's own card in `tasks/` and adds a `parent:` line to
-that spec's slice cards that have none. `herdr-ws-spec spec start` and `spec done`
-(run by the agent building a slice) write a slice card's `status:`, `branch:`,
-`terminal:`, `tab:` and `started:` lines and the `status:` of the card its slices sit
-under, each over the text just read, under the same lock in `tasks/`; `spec start`
-runs `hc get` on the card's terminal to know whether its agent is still there, reads
-the folder's branch with `git`, and runs `spec cards`' own steps when the slice has
-no card yet. Specs reads the board's card files and runs
+the id of a deleted card that others still name. `herdr-ws-spec spec cards` writes
+a spec's slices as rows of one card's `## Slices` table (a card it finds, or a new one
+in `tasks/`), never a card per slice. `herdr-ws-spec spec start` and `spec done`
+(run by the agent building a slice) write the slice's row (Status, Branch, Terminal,
+Started) and the spec card's `status:` and `branch:` lines, in one write over the
+text just read, under the same lock in `tasks/`; `spec start` runs `hc get` on the
+row's terminal to know whether its agent is still there, reads the folder's branch
+with `git`, and runs `spec cards`' own steps when the spec has no card or the slice
+no row yet. The board and its task dialog, moving a spec card to the last column,
+set its rows' Status there in the same write; the pull request watch, on a merge,
+sets only the finished rows on the merged branch, and the card once every row is
+there. A row's click on
+the board opens Specs on that spec (shared `workspaces.specs.open`). Specs reads the board's card files and runs
 `herdr-ws-spec spec cards --plan` (which writes nothing) to count Build N slices…, and
 asks the board (shared state) to open its start dialog, whose Start runs
 `spec cards --adopt` (the spec's card and `parent:` lines only). With the Specs experiment on, the board's

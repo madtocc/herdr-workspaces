@@ -1,7 +1,7 @@
 // boardplan.js: how the board reads its cards and plans a build, as rules `node` can test, so the board
 // (ws-board) and Specs (ws-specs) count "Build N slices…" by one rule. ws-specs holds a byte copy, with
 // copies of the files this imports (buildfacts.js, parentfacts.js, idfacts.js); the sync script checks them.
-// It imports only those; `home` is passed in where a path needs it.
+// It imports only those and slicetable.js (a spec card's Slices table); `home` is passed in where a path needs it.
 //
 // - cardFromText(): a card file as the board reads it (front matter `key: value` lines and a body).
 // - boardOf(): a workspace's columns, prefix, agent and start and finish columns.
@@ -11,6 +11,7 @@
 
 import { buildPlan, buildKindOf, repoOfPlace, mainSpecOf } from "./buildfacts.js";
 import { isSliceCard } from "./parentfacts.js";
+import { sliceRows, terminalFits } from "./slicetable.js";
 
 export const COLUMNS = ["backlog", "todo", "doing", "review", "done"];
 
@@ -85,6 +86,8 @@ export function cardFromText(text, name, file) {
     slice: field(head, "slice"),
     parent: field(head, "parent"),
     shape: shapeOf(field(head, "shape")),
+    // A spec card's Slices table (slicetable.js): its rows, or null with no table.
+    rows: sliceRows(text),
     body: body.trim(),
   };
 }
@@ -134,6 +137,20 @@ export function agentOf(task, ag, tm) {
   return { live: false };
 }
 
+// A row's agent on a spec card (its Terminal cell): live while that terminal is an agent's or a live terminal, as
+// the card shows it, and made on or before the row's Started day (slicetable.js terminalFits, herdr-ws-spec's rule
+// too: an address handed to another terminal later isn't the row's). { live, status, name, terminal }, or null.
+export function rowAgentOf(terminal, ag, tm, started = null) {
+  const t = String(terminal ?? "").trim();
+  if (!t) return null;
+  const rec = (tm ?? []).find((x) => x.address === t);
+  if (rec && !terminalFits(started, rec.created_ms)) return { live: false, terminal: t };
+  const a = (ag ?? []).find((x) => x.address === t);
+  if (a) return { live: true, status: a.status, name: a.program?.name ?? "Agent", terminal: t };
+  if (rec && rec.state === "live") return { live: true, status: null, name: rec.program?.name ?? "Terminal", terminal: t };
+  return { live: false, terminal: t };
+}
+
 // --- the plan ---
 
 // Build slices… (buildfacts.js): the plan for a parent card, from every card on the board and the agents
@@ -144,8 +161,9 @@ export function planOf(def, parent, tasks, info, ag, tm, extra = {}, home = "") 
   const folders = folderChoices(def).flatMap((f) => [f, realOf(def, f)]).filter(Boolean);
   return buildPlan({
     kind: buildKindOf(parent, tasks) ?? "", ...extra, parent, cards: tasks, columns: b.columns, finish: b.finish, info, workspace: def.name,
-    agentOf: (c) => { const a = agentOf(c, ag, tm); return a?.live ? a.name : null; },
-    repoOf: (c) => repoOfPlace(c.folder ? folderPath(def, c.folder, home) : null, folders),
+    // A spec card's row (buildfacts.js rowKids): its Terminal cell's agent, and its repo by name among the folders.
+    agentOf: (c) => { const a = c.row ? rowAgentOf(c.terminal, ag, tm, c.started) : agentOf(c, ag, tm); return a?.live ? a.name : null; },
+    repoOf: (c) => (c.row ? (c.repoName ? { name: c.repoName, ok: folders.some((f) => baseOf(f) === c.repoName) } : null) : repoOfPlace(c.folder ? folderPath(def, c.folder, home) : null, folders)),
   });
 }
 
@@ -165,6 +183,7 @@ export function specInfoFrom(j) {
 }
 
 const low = (v) => String(v ?? "").trim().toLowerCase();
+const baseOf = (p) => String(p ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
 
 // For a spec, from `herdr-ws-spec spec cards <id> --plan --adopt --json`, which owns where a spec's slice cards
 // sit (Specs and the board's dialog show what it says it would do, never a reading of their own):

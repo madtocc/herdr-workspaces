@@ -11,10 +11,16 @@
 // - A group card (loose cards built together, parentfacts.js isGroup) is drawn the same way, in its own
 //   words: "3 cards · 1 in review", and "Part of ACM-41" under each card under it.
 //
-// parentfacts.js here is a byte-for-byte copy of ws-switcher's (a mod can't import from another
+// - A spec card (`spec:` and a `## Slices` table, slicetable.js; ADR: a spec is one board card) is drawn the
+//   same way from its rows: "4 slices · 1 in review", and unfolded a row per slice with its id, title, column,
+//   its repo when the spec's rows name more than one, and its agent (main.js reads the Terminal cell). Cards
+//   whose parent: names a spec card aren't folded under it: its slices are its rows.
+//
+// parentfacts.js and slicetable.js here are byte-for-byte copies of ws-switcher's (a mod can't import from another
 // mod's folder); change both together.
 
 import { slicesOf, slicesLine, isGroup } from "./parentfacts.js";
+import { rowColumn, rowsDone, slicesSection, withSlicesSection } from "./slicetable.js";
 
 const low = (s) => String(s ?? "").trim().toLowerCase();
 
@@ -40,9 +46,16 @@ export function sliceView(tasks, columns, finish = null) {
   const cards = new Map(list.map((t) => [low(t.id), t]));
   const parents = new Map();
   const parentOf = new Map();
+  // Spec cards first: their rows, as stand-ins the line and the rows read ({ row: true, id: the slice's, … }).
+  for (const t of list) {
+    if (!isSpecCard(t) || parents.has(low(t.id))) continue;
+    const kids = t.rows.map((r) => ({ row: true, id: r.slice, slice: r.slice, spec: String(t.spec).trim(), title: r.title || r.slice,
+      status: rowColumn(r, columns), repo: r.repo || null, terminal: r.terminal || null, started: r.started || null, branch: r.branch || null }));
+    parents.set(low(t.id), { kids, line: slicesLine(kids, columns, finish), group: false, rows: true, id: String(t.id), title: String(t.title ?? "") });
+  }
   for (const [pid, kids] of slicesOf(list)) {
     const parent = cards.get(pid);
-    if (!parent) continue;
+    if (!parent || parents.get(pid)?.rows) continue;
     const sorted = [...kids].sort(byId);
     const counted = sorted.map((k) => ({ ...k, status: columnOf(k, columns) }));
     parents.set(pid, { kids: sorted, line: slicesLine(counted, columns, finish), group: isGroup(sorted), id: String(parent.id), title: String(parent.title ?? "") });
@@ -50,6 +63,9 @@ export function sliceView(tasks, columns, finish = null) {
   }
   return { parents, parentOf };
 }
+
+// A spec card: `spec:` and a Slices table with rows (a card with a table and no spec: is drawn as any other).
+export const isSpecCard = (t) => Array.isArray(t?.rows) && t.rows.length > 0 && Boolean(String(t?.spec ?? "").trim());
 
 // The parent's entry for a card, or null when it has no slices on the board.
 export const slicesFor = (view, task) => view?.parents?.get(low(task?.id)) ?? null;
@@ -86,10 +102,13 @@ export function shortTitle(title, parentTitle) {
   return m ? m[1] : t;
 }
 
-// The unfolded rows: [{ id, title, column }] with the title shortened under its parent's and the
-// column's name as the board writes it.
+// The unfolded rows: [{ id, title, column, repo, terminal, started }] with the title shortened under its parent's and
+// the column's name as the board writes it. repo: a spec card's row's, only when its rows name more than one repo
+// (else null); terminal and started: its Terminal and Started cells (main.js asks whether its agent is live).
 export function sliceRows(kids, columns, parentTitle) {
-  return (kids ?? []).map((k) => ({ id: String(k.id ?? ""), title: shortTitle(k.title, parentTitle), column: columnLabel(columnOf(k, columns) ?? "") }));
+  const repos = new Set((kids ?? []).filter((k) => k?.row && k.repo).map((k) => low(k.repo)));
+  return (kids ?? []).map((k) => ({ id: String(k.id ?? ""), title: shortTitle(k.title, parentTitle), column: columnLabel(columnOf(k, columns) ?? ""),
+    repo: k?.row && repos.size > 1 ? k.repo || null : null, terminal: k?.row ? k.terminal || null : null, started: k?.row ? k.started || null : null }));
 }
 
 // From this column width (layout px; ws-board's columnWidth) a row is one line: id, title, column.
@@ -100,3 +119,26 @@ export const rowLines = (colWidth) => (colWidth > 0 && colWidth < ONE_LINE_ROWS 
 
 // A fold's key in the board's memory: per workspace and parent, so two boards don't share one.
 export const foldKey = (workspace, id) => `${workspace ?? ""}\u0000${low(id)}`;
+
+// A card's text as the board writes a move: fields set (status: …), and when that is the board's last column (Done),
+// every row of its Slices table there too, in the same write (slicetable.js rowsDone): the person closing a spec
+// card closes its slices. Any other move leaves the rows. text: the text with the fields set already.
+export function closedRows(text, fields, columns) {
+  const cols = columns ?? [];
+  const last = String(cols[cols.length - 1] ?? "").toLowerCase();
+  return last && String(fields?.status ?? "").toLowerCase() === last ? rowsDone(text, cols).text : text;
+}
+
+// The body the task dialog saves when its notes were edited. The dialog holds the body as it was when it opened; an
+// agent's spec start or spec done may have written the card's Slices table since. opened: the body the dialog opened
+// with; edited: the dialog's body now; current: the card's body read at the save.
+// - The table as it is in the file wins when the person left it as it opened: the file's section goes into the body.
+// - The person's table when the file's didn't change.
+// - Both changed: { error: "slices" } (nothing is saved; the dialog says to reopen it).
+// { body } or { error }.
+export function bodyToSave({ opened = "", edited = "", current = "" } = {}) {
+  const o = slicesSection(opened), e = slicesSection(edited), c = slicesSection(current);
+  if (o === c || e === c) return { body: edited };
+  if (e === o) return { body: withSlicesSection(edited, c) };
+  return { error: "slices" };
+}

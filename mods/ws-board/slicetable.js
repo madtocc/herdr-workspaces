@@ -1,0 +1,318 @@
+// slicetable.js: a spec card's `## Slices` table, read and written (ADR: a spec is one board card, its slices are
+// rows inside it). herdr-ws-spec writes it (spec cards, spec start, spec done); the board (ws-board) and Specs
+// (ws-specs) read it. No imports, so `node` can test it, and so each mod holds a byte copy: ws-switcher's is the
+// first, ws-board and ws-specs hold copies the sync script checks. Change every copy together.
+//
+// The table, in the card's body (after its front matter), under `## Slices`:
+//
+//   | Slice | Title | Repo | Status | Branch | PR | Terminal | Started |
+//   |---|---|---|---|---|---|---|---|
+//   | S1 | Gift schema | api | doing | feat/gift-subscriptions | | t2a | 2026-12-04 |
+//
+// - Read by each column's header name (any case), so columns put in another order, columns added by hand and
+//   blank cells are read the same. A row with no Slice cell is skipped. A status the board doesn't have reads as
+//   its first column (rowColumn), as the board draws a card with one.
+// - Written cell by cell: a row's other cells, its pipes' spacing and the table's extra columns stay. A column
+//   the table lacks is added at its right end when a value is written into it. A cell's `|` is written `\|`.
+// - The section is the first `## Slices` heading (words may follow it after a space: `## Slices (from the spec)`, not
+//   `## Slices-old`), and its table the
+//   first one in the section, past any lines of text above it (never one in a code fence).
+
+export const SLICE_ROW_COLUMNS = ["Slice", "Title", "Repo", "Status", "Branch", "PR", "Terminal", "Started"];
+// A row's keys, in the columns' order: { slice, title, repo, status, branch, pr, terminal, started }.
+export const ROW_KEYS = SLICE_ROW_COLUMNS.map((c) => c.toLowerCase());
+
+const low = (s) => String(s ?? "").trim().toLowerCase();
+
+// A row's cells, without the outer pipes (an escaped `\|` stays in its cell).
+export function rowCells(line) {
+  let r = String(line ?? "").trim();
+  if (r.startsWith("|")) r = r.slice(1);
+  if (r.endsWith("|") && !r.endsWith("\\|")) r = r.slice(0, -1);
+  return r.split(/(?<!\\)\|/).map((c) => c.trim());
+}
+// A cell's text as written and as read: `\|` is a pipe, line breaks are spaces; backticks and a link's target go
+// when read.
+const cellOut = (v) => String(v ?? "").replace(/\r?\n/g, " ").replace(/(?<!\\)\|/g, "\\|").trim();
+const cellIn = (c) => String(c ?? "").replace(/\\\|/g, "|").replace(/`/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim();
+const isRule = (cells) => cells.length > 0 && cells.every((c) => /^:?-*:?$/.test(c)) && cells.some((c) => c.includes("-"));
+
+// Where the table is in a card's text: { lines, header (lowercased names), col ({ key: index }), head (the header
+// line's index), rule (the separator's, or -1), rows: [index of each row line], end (the line after the table),
+// section (the heading's index), next (the next heading's index, or the text's end) }, or null with no
+// `## Slices` heading. A heading with no table under it gives head -1.
+function locate(text) {
+  const lines = String(text ?? "").split("\n");
+  // The body starts after the front matter, when there is one.
+  let from = 0;
+  if (/^---[ \t]*\r?$/.test(lines[0] ?? "")) {
+    const close = lines.findIndex((l, i) => i > 0 && /^---[ \t]*\r?$/.test(l));
+    if (close > 0) from = close + 1;
+  }
+  let fence = false, section = -1, next = lines.length;
+  for (let i = from; i < lines.length; i++) {
+    const l = lines[i].replace(/\r$/, "");
+    if (/^\s*(```|~~~)/.test(l)) { fence = !fence; continue; }
+    if (fence || !/^##\s+/.test(l)) continue;
+    if (section >= 0) { next = i; break; }
+    if (/^##\s+slices(\s|$)/i.test(l.trim())) section = i;
+  }
+  if (section < 0) return null;
+  // The section's first table, past lines of text and code fences.
+  let head = -1, inFence = false;
+  for (let i = section + 1; i < next; i++) {
+    if (/^\s*(```|~~~)/.test(lines[i])) { inFence = !inFence; continue; }
+    if (!inFence && /^\s*\|/.test(lines[i])) { head = i; break; }
+  }
+  if (head < 0) return { lines, header: [], col: {}, head: -1, rule: -1, rows: [], end: section + 1, section, next };
+  const header = rowCells(lines[head].replace(/\r$/, "")).map((c) => low(cellIn(c)));
+  const col = {};
+  header.forEach((h, i) => { if (ROW_KEYS.includes(h) && col[h] === undefined) col[h] = i; });
+  let rule = -1;
+  const rows = [];
+  let i = head + 1;
+  for (; i < next && /^\s*\|/.test(lines[i]); i++) {
+    if (rule < 0 && !rows.length && isRule(rowCells(lines[i].replace(/\r$/, "")))) { rule = i; continue; }
+    rows.push(i);
+  }
+  return { lines, header, col, head, rule, rows, end: i, section, next };
+}
+
+// The table's rows: [{ slice, title, repo, status, branch, pr, terminal, started }] (every value a string, ""
+// for a blank or missing cell; slice upper-cased, status lower-cased), or null when the card has no `## Slices`
+// table. A table with no Slice column reads as no rows.
+export function sliceRows(text) {
+  const t = locate(text);
+  if (!t || t.head < 0) return null;
+  if (t.col.slice === undefined) return [];
+  const out = [];
+  const seen = new Set();
+  for (const i of t.rows) {
+    const cells = rowCells(t.lines[i].replace(/\r$/, ""));
+    const row = {};
+    for (const k of ROW_KEYS) row[k] = t.col[k] === undefined ? "" : cellIn(cells[t.col[k]]);
+    row.slice = row.slice.toUpperCase();
+    row.status = row.status.toLowerCase();
+    // A row with no slice id, or a slice's second row: not read (the first one counts).
+    if (!row.slice || seen.has(row.slice)) continue;
+    seen.add(row.slice);
+    out.push(row);
+  }
+  return out;
+}
+
+// The column a row is in: its status when the board has that column, else the board's first column.
+export function rowColumn(row, columns) {
+  const cols = (columns ?? []).map(low);
+  const s = low(row?.status);
+  return cols.includes(s) ? s : cols[0] ?? "";
+}
+
+// The card's text with its Slices table written: `set` { S1: { status: "doing", branch: "feat/x", … } } changes
+// those rows' cells (a key whose value is null or undefined is left alone; "" empties the cell), and `add` [{ slice,
+// title, … }] appends rows for slices the table hasn't (one it has already is left as it is). With no table, a
+// `## Slices` section is made with the columns above, before `## Notes` when the card has one, else at its end.
+// Every other line, and each line's ending, stays as it was. { text, wrote: [slice ids set], added: [slice ids] }.
+export function withSliceRows(text, { set = {}, add = [] } = {}) {
+  const s = String(text ?? "");
+  const nl = /\r\n/.test(s) ? "\r\n" : "\n";
+  let t = locate(s);
+  const wrote = [], added = [];
+  const want = Object.fromEntries(Object.entries(set ?? {}).map(([k, v]) => [String(k).trim().toUpperCase(), v ?? {}]));
+  const toAdd = (Array.isArray(add) ? add : []).filter((r) => r && String(r.slice ?? "").trim());
+  if (!t || t.head < 0) {
+    if (!toAdd.length) return { text: s, wrote, added };
+    // A new section (or a table under an empty heading): the columns above, then the rows.
+    const rule = `|${SLICE_ROW_COLUMNS.map(() => "---").join("|")}|`;
+    const table = [`| ${SLICE_ROW_COLUMNS.join(" | ")} |`, rule];
+    const ids = new Set();
+    for (const r of toAdd) {
+      const id = String(r.slice).trim().toUpperCase();
+      if (ids.has(id)) continue;
+      ids.add(id);
+      const v = { ...r, ...(want[id] ?? {}), slice: id };
+      table.push(`| ${ROW_KEYS.map((k) => cellOut(v[k])).join(" | ")} |`.replace(/ {2}\|/g, " |"));
+      added.push(id);
+    }
+    const lines = s.split("\n");
+    if (t) {
+      // Under the heading that's there: right after it, with a blank line on each side.
+      lines.splice(t.section + 1, 0, "", ...table, ...(lines[t.section + 1]?.trim() ? [""] : []));
+      return { text: lines.join("\n").replace(/\r?\n/g, nl), wrote, added };
+    }
+    const block = ["## Slices", "", ...table, ""];
+    const notes = lines.findIndex((l) => /^##\s+notes\s*#*\s*$/i.test(l.replace(/\r$/, "").trim()));
+    if (notes >= 0) {
+      lines.splice(notes, 0, ...block);
+      return { text: lines.map((l) => l.replace(/\r$/, "")).join(nl), wrote, added };
+    }
+    const body = s.replace(/(\r?\n)*$/, "");
+    return { text: `${body}${nl}${nl}${block.join(nl)}`, wrote, added };
+  }
+  const lines = t.lines;
+  // A column the table lacks, added at its right end, when a value is about to be written into it.
+  const need = new Set();
+  for (const v of Object.values(want)) for (const [k, x] of Object.entries(v)) if (x != null && ROW_KEYS.includes(k) && t.col[k] === undefined) need.add(k);
+  for (const r of toAdd) for (const k of ROW_KEYS) if (r[k] != null && String(r[k]).trim() && t.col[k] === undefined) need.add(k);
+  if (need.has("slice")) return { text: s, wrote, added }; // no Slice column: no row can be told apart
+  if (need.size) {
+    const names = SLICE_ROW_COLUMNS.filter((c) => need.has(c.toLowerCase()));
+    const grow = (i, cells) => {
+      const raw = lines[i];
+      const cr = raw.endsWith("\r") ? "\r" : "";
+      const l = (cr ? raw.slice(0, -1) : raw).replace(/\s+$/, "");
+      const closed = /(?<!\\)\|$/.test(l);
+      lines[i] = `${closed ? l : `${l} |`} ${cells.join(" | ")} |${cr}`;
+    };
+    grow(t.head, names);
+    if (t.rule >= 0) {
+      const raw = lines[t.rule];
+      const cr = raw.endsWith("\r") ? "\r" : "";
+      const l = (cr ? raw.slice(0, -1) : raw).replace(/\s+$/, "");
+      lines[t.rule] = `${/\|$/.test(l) ? l : `${l}|`}${names.map(() => "---|").join("")}${cr}`;
+    }
+    for (const i of t.rows) grow(i, names.map(() => ""));
+    t = locate(lines.join("\n"));
+  }
+  const L = t.lines;
+  const seen = new Set();
+  for (const i of t.rows) {
+    const raw = L[i];
+    const cr = raw.endsWith("\r") ? "\r" : "";
+    const l = cr ? raw.slice(0, -1) : raw;
+    const cells = rowCells(l);
+    const id = cellIn(cells[t.col.slice]).toUpperCase();
+    if (!id) continue;
+    const first = !seen.has(id);
+    seen.add(id);
+    const v = want[id];
+    if (!v || !first) continue;
+    // The row's own pipes kept: only the cells written change.
+    const parts = l.split(/(?<!\\)\|/);
+    const lead = /^\s*\|/.test(l) ? 1 : 0;
+    // What follows the closing pipe (usually nothing), kept apart while short rows get their missing cells.
+    const closed = /(?<!\\)\|\s*$/.test(l);
+    const tail = closed ? parts.pop() : null;
+    let changed = false;
+    for (const [k, x] of Object.entries(v)) {
+      if (x == null || !ROW_KEYS.includes(k) || k === "slice") continue;
+      const at = lead + t.col[k];
+      while (parts.length <= at) parts.push(" ");
+      const next = ` ${cellOut(x)} `.replace(/^ {2}$/, " ");
+      if (parts[at].trim() === cellOut(x)) continue;
+      parts[at] = next;
+      changed = true;
+    }
+    if (closed) parts.push(tail);
+    if (changed) { L[i] = parts.join("|") + cr; wrote.push(id); }
+  }
+  // New rows after the last one, each cell in the table's own order (its extra columns blank).
+  const rowsNew = [];
+  for (const r of toAdd) {
+    const id = String(r.slice).trim().toUpperCase();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const v = { ...r, ...(want[id] ?? {}), slice: id };
+    const cells = t.header.map((h, i) => (t.col[h] === i ? cellOut(v[h]) : ""));
+    rowsNew.push(`| ${cells.join(" | ")} |`.replace(/ {2}\|/g, " |") + (nl === "\r\n" ? "\r" : ""));
+    added.push(id);
+  }
+  if (rowsNew.length) {
+    // The table ends the text with no line ending after it: its last line gets one, and the last new row goes without.
+    if (t.end === L.length) {
+      if (nl === "\r\n" && !L[t.end - 1].endsWith("\r")) L[t.end - 1] += "\r";
+      rowsNew[rowsNew.length - 1] = rowsNew[rowsNew.length - 1].replace(/\r$/, "");
+    }
+    L.splice(t.end, 0, ...rowsNew);
+  }
+  return { text: L.join("\n"), wrote, added };
+}
+
+// Every row before the board's last column set to it: the card was moved to the last column (Done), which closes
+// the spec and its slices (the board, the pull request watch's merge). The rows already there, or past it, stay.
+// { text, wrote }.
+export function rowsDone(text, columns) {
+  const cols = (columns ?? []).map(low);
+  const last = cols[cols.length - 1];
+  const rows = sliceRows(text);
+  if (!last || !rows?.length) return { text: String(text ?? ""), wrote: [] };
+  const set = {};
+  for (const r of rows) if (rowColumn(r, cols) !== last) set[r.slice] = { status: last };
+  const w = withSliceRows(text, { set });
+  return { text: w.text, wrote: w.wrote };
+}
+
+// Why the table can't hold rows: "slice" when the card has a `## Slices` table with no Slice column (no row can be told
+// apart, so nothing is written to it), else null.
+export function sliceTableProblem(text) {
+  const t = locate(text);
+  return t && t.head >= 0 && t.col.slice === undefined ? "slice" : null;
+}
+
+// The `## Slices` section as written (its heading to the line before the next heading, line ends as \n, blank lines
+// at its end left off), or null with none.
+export function slicesSection(text) {
+  const t = locate(text);
+  if (!t) return null;
+  return t.lines.slice(t.section, t.next).map((l) => l.replace(/\r$/, "")).join("\n").replace(/\s+$/, "");
+}
+
+// The text with its `## Slices` section put back as `section` (slicesSection's), or taken out with null; a text with
+// no section gets it before `## Notes`, else at its end. The rest stays as it was.
+export function withSlicesSection(text, section) {
+  const s = String(text ?? "");
+  const nl = /\r\n/.test(s) ? "\r\n" : "\n";
+  const t = locate(s);
+  const block = section == null ? [] : [...String(section).split("\n"), ""];
+  if (t) {
+    const lines = t.lines;
+    // A section that ran to the end of the text: its block's last, empty line ends the text, with no \r after it.
+    const toEnd = t.next === lines.length;
+    lines.splice(t.section, t.next - t.section, ...block.map((l, i) => l + (nl === "\r\n" && !(toEnd && i === block.length - 1) ? "\r" : "")));
+    return lines.join("\n");
+  }
+  if (section == null) return s;
+  const lines = s.split("\n");
+  const notes = lines.findIndex((l) => /^##\s+notes\s*#*\s*$/i.test(l.replace(/\r$/, "").trim()));
+  if (notes >= 0) { lines.splice(notes, 0, ...block.map((l) => l + (nl === "\r\n" ? "\r" : ""))); return lines.join("\n"); }
+  return `${s.replace(/(\r?\n)*$/, "")}${nl}${nl}${block.join(nl)}`;
+}
+
+// A pull request merged (the pull request watch, prs.js): its rows to the board's last column. Only the rows on its
+// head branch (and its repo, when the row and the merge both name one) that sit in the finish column or later: a row
+// on that branch still before it, or a slice never built (no Branch), stays. board: { columns, finish }.
+// { rows (the card has a table), text, wrote: [slice ids], allDone (every row in the last column now) }.
+export function rowsMerged(text, { branch, repo = null } = {}, board = {}) {
+  const cols = (board.columns ?? []).map(low);
+  const last = cols[cols.length - 1];
+  const fin = cols.includes(low(board.finish)) ? cols.indexOf(low(board.finish)) : cols.length - 1;
+  const rows = sliceRows(text);
+  if (!rows?.length || !last) return { rows: false, text: String(text ?? ""), wrote: [], allDone: false };
+  const ours = (r) => Boolean(low(branch)) && low(r.branch) === low(branch) && (!repo || !low(r.repo) || low(r.repo) === low(repo));
+  const set = {};
+  for (const r of rows) if (ours(r) && cols.indexOf(rowColumn(r, cols)) >= fin && rowColumn(r, cols) !== last) set[r.slice] = { status: last };
+  const w = withSliceRows(text, { set });
+  const after = sliceRows(w.text) ?? [];
+  return { rows: true, text: w.text, wrote: w.wrote, allDone: after.every((r) => rowColumn(r, cols) === last) };
+}
+
+// The person's It doesn't on a slice: its row back to the board's start column when it is in the finish column or
+// later (never further back), as the card goes. board: { columns, start, finish }. { text, to (the column, or null) }.
+export function rowBack(text, slice, board = {}) {
+  const cols = (board.columns ?? []).map(low);
+  const r = (sliceRows(text) ?? []).find((x) => x.slice === String(slice ?? "").trim().toUpperCase());
+  if (!r) return { text: String(text ?? ""), to: null };
+  const at = cols.indexOf(rowColumn(r, cols)), st = cols.indexOf(low(board.start)), fin = cols.indexOf(low(board.finish));
+  if (st < 0 || fin < 0 || !(at > st && at >= fin)) return { text: String(text ?? ""), to: null };
+  return { text: withSliceRows(text, { set: { [r.slice]: { status: cols[st] } } }).text, to: cols[st] };
+}
+
+// Whether a row's terminal can be the agent that started it: made on or before the row's Started day (local), so an
+// address handed to another terminal on a later day isn't taken for it. Unknown (no Started date, or no created time
+// for the terminal) counts as yes.
+export function terminalFits(started, createdMs) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(started ?? "").trim());
+  const c = Number(createdMs);
+  if (!m || !Number.isFinite(c) || c <= 0) return true;
+  return c < new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1).getTime();
+}

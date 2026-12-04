@@ -1833,45 +1833,9 @@ export function withSpecFront(text, fields) {
   return `---${nl}${lines.join(nl)}${nl}${s.slice(closeAt)}`;
 }
 
-// The Slices table with card ids written into Card cells that are empty: cards { S3: "ACM-21" }.
-// Never over a cell that names a card, except a stale one: stale { S4: "ACM-21" } lets S4's cell be
-// replaced while it says exactly ACM-21 (a card that's gone, or whose id was taken by another card).
-// { text, wrote: [slice ids] }.
-export function withSliceCards(text, cards, stale = {}) {
-  const s = String(text ?? "");
-  const lines = s.split("\n");
-  const wrote = [];
-  let inSlices = false, header = null, fence = false;
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    const cr = raw.endsWith("\r") ? "\r" : "";
-    const l = cr ? raw.slice(0, -1) : raw;
-    if (/^\s*(```|~~~)/.test(l)) fence = !fence;
-    if (!fence && /^##\s+/.test(l)) { inSlices = /^##\s+slices\s*#*\s*$/i.test(l.trim()); header = null; continue; }
-    if (!inSlices || !/^\s*\|/.test(l)) { if (header && l.trim()) inSlices = false; continue; }
-    const cells = tableCells(l);
-    if (!header) { header = cells.map((c) => plainCell(c).toLowerCase()); continue; }
-    if (cells.every((c) => /^:?-*:?$/.test(c))) continue;
-    const si = header.indexOf("slice"), ci = header.indexOf("card");
-    if (si < 0 || ci < 0) break;
-    const id = plainCell(cells[si]).toUpperCase();
-    const card = cards[id];
-    const has = cellWords(cells[ci]);
-    if (!card || card === has[0]) continue;
-    if (has.length && !(has.length === 1 && stale[id] && has[0].toLowerCase() === String(stale[id]).toLowerCase())) continue;
-    // The row's own pipes kept: only the Card cell's text changes.
-    const parts = l.split(/(?<!\\)\|/);
-    const lead = /^\s*\|/.test(l) ? 1 : 0;
-    if (parts.length <= lead + ci) continue;
-    parts[lead + ci] = ` ${card} `;
-    lines[i] = parts.join("|") + cr;
-    wrote.push(id);
-  }
-  return { text: lines.join("\n"), wrote };
-}
 
 // ---------------------------------------------------------------------------------------------
-// Slice cards on the board
+// A spec's card on the board
 
 export const BOARD_COLUMNS = ["backlog", "todo", "doing", "review", "done"];
 // The board's settings as ws-board reads them (boardOf): its columns and its id prefix.
@@ -1902,14 +1866,13 @@ export function nextCardId(names, prefix, taken = []) {
   return `${prefix}-${next}`;
 }
 
-// The spec's own card (a spec not shaped from a card): its slice cards sit under it on the board, and Build
-// slices on it starts one builder for them. Its title is the spec's, it names the spec with spec: and no
-// slice: (so it is never taken for a slice), it starts in the board's first column, and its text points to
-// the spec's file.
+// The spec's one card (ADR: a spec is one board card, its slices are rows inside it), before its Slices table is
+// written (herdr-ws-spec adds it, slicetable.js withSliceRows, before ## Notes): its title is the spec's, it names
+// the spec with spec: and no slice:, it starts in the board's first column, and its text points to the spec's file.
 export function specCardText({ id, specId, specTitle, specFile = null, status }) {
   const head = ["---", `id: ${id}`, `title: ${JSON.stringify(String(specTitle || specId))}`, `status: ${status}`, `spec: ${specId}`, "---"];
-  const body = [`The card of the spec ${specTitle || specId}: its slice cards sit under it on the board, and Build slices on it builds them.`, ""];
-  if (specFile) body.push(`The spec: ${specFile}`, "");
+  const body = [];
+  if (specFile) body.push(`Spec: ${specFile}`, "");
   body.push("## Notes", "");
   return `${head.join("\n")}\n${body.join("\n")}`;
 }
@@ -1930,141 +1893,8 @@ export function boardField(text, key) {
   return (hash >= 0 ? v.slice(0, hash) : v).trim();
 }
 
-// A card's text with `parent: <id>` written where the board reads it (boardField): into its first `parent:` line
-// when that one is empty, else added as the last line of its front matter when it has none; everything else as it
-// was. null when it has no front matter or the board reads a parent there already (a card is never moved).
-export function withCardParent(text, parent) {
-  const s = String(text ?? "");
-  const open = /^---[ \t]*\r?\n/.exec(s);
-  const fm = splitFront(s);
-  if (!open || !fm || !String(parent ?? "").trim()) return null;
-  if (String(boardField(s, "parent") ?? "").trim()) return null;
-  const lines = fm.head.split(/\n/);
-  const at = lines.findIndex((l) => l.startsWith("parent:"));
-  if (at >= 0) {
-    lines[at] = `parent: ${parent}${lines[at].endsWith("\r") ? "\r" : ""}`;
-    return readsBack(s.slice(0, open[0].length) + lines.join("\n") + s.slice(open[0].length + fm.head.length), parent);
-  }
-  const nl = /\r\n/.test(fm.head) || /^---[ \t]*\r\n/.test(s) ? "\r\n" : "\n";
-  const head = fm.head.replace(/\r$/, "");
-  return readsBack(s.slice(0, open[0].length) + head + `${nl}parent: ${parent}` + s.slice(open[0].length + fm.head.length), parent);
-}
-// The written text only when the board reads the id just written back from it (a file whose front matter the board
-// doesn't read, `--- ` with a blank, is left: "its front matter can't be read").
-const readsBack = (text, parent) => (String(boardField(text, "parent") ?? "").trim() === String(parent).trim() ? text : null);
-
-// A slice card of this spec: spec: names it and slice: is set (as parentfacts.js isSliceCard, for one spec).
-export const isSliceCardOf = (c, specId) => Boolean(String(c?.slice ?? "").trim()) && String(c?.spec ?? "").trim().toLowerCase() === String(specId ?? "").trim().toLowerCase();
-
-// Why a card can't hold a spec's slice cards (ADR: a card has one parent, a parent has none), or null:
-// it isn't on the board, it names a parent itself, or it is one of this spec's slice cards.
-export function parentProblem(id, { specId, cards = [] } = {}) {
-  const low = (v) => String(v ?? "").trim().toLowerCase();
-  const c = (Array.isArray(cards) ? cards : []).find((x) => x && low(x.id) === low(id));
-  if (!c) return `${id} isn't on the board, so the slice cards can't go under it.`;
-  if (low(c.parent)) return `${c.id} is under ${String(c.parent).trim()} itself, so the slice cards can't go under it: a card has one parent, and a parent has none.`;
-  if (isSliceCardOf(c, specId)) return `${c.id} is a slice card of this spec, so the other slice cards can't go under it.`;
-  return null;
-}
-
-// The spec a parent card builds, as the board decides it (ws-board/buildfacts.js mainSpecOf, the same rule): the
-// spec most of the slice cards under it name (else most cards with spec:), a tie to the lowest card id's.
-export function cardSpecOf(parentId, cards = []) {
-  const low = (v) => String(v ?? "").trim().toLowerCase();
-  const pid = low(parentId);
-  if (!pid) return "";
-  const byCardId = (a, b) => String(a.id ?? "").localeCompare(String(b.id ?? ""), undefined, { numeric: true, sensitivity: "base" });
-  const withSpec = (Array.isArray(cards) ? cards : []).filter((c) => c && low(c.parent) === pid && low(c.id) !== pid && String(c.spec ?? "").trim());
-  const slices = withSpec.filter((c) => low(c.spec) && low(c.slice));
-  const named = (slices.length ? slices : withSpec).sort(byCardId);
-  const count = new Map();
-  for (const c of named) { const k = low(c.spec); count.set(k, (count.get(k) ?? 0) + 1); }
-  let best = null;
-  for (const c of named) if (!best || count.get(low(c.spec)) > count.get(low(best.spec))) best = c;
-  return best ? String(best.spec).trim() : "";
-}
-
-// What spec cards does about the card a spec's slice cards sit under: { parent, make, adopt, elsewhere, owns, note,
-// blocked }. cards: the board's ({ id, spec, slice, parent }, parent: as the board reads it). The rule, in order:
-// 1. given (--parent; the caller refuses one parentProblem names): that card.
-// 2. else the card the spec's slice cards already sit under, when it can hold them; under several, the one with
-//    most, counting first the cards whose own build is this spec's (cardSpecOf), then a tie to the lowest id.
-// 3. else shaped (the card the spec was shaped from): that card, or said in `note` and passed over when it can't.
-// 4. else the spec's own card (spec: with no slice:; the lowest id of several, said). One that names a parent
-//    itself can't hold them: blocked, said; the run is refused and nothing is written.
-// 5. else none: make one (make) when there are slice cards with no parent: or cards still to make (willMake).
-// adopt: the spec's slice cards with no (or an empty) parent:, put under it; never a card under its own id.
-// elsewhere: slice cards whose parent: names another card (gone, or the card itself, included): left there.
-export function specParentPlan({ specId, cards = [], given = null, shaped = null, willMake = false } = {}) {
-  const low = (v) => String(v ?? "").trim().toLowerCase();
-  const byId = (a, b) => String(a.id ?? "").localeCompare(String(b.id ?? ""), undefined, { numeric: true, sensitivity: "base" });
-  const list = (Array.isArray(cards) ? cards : []).filter((c) => c && typeof c === "object");
-  const ids = new Map(list.map((c) => [low(c.id), c]));
-  const mine = list.filter((c) => low(c.spec) && low(c.spec) === low(specId));
-  const slices = mine.filter((c) => low(c.slice)).sort(byId);
-  const owns = mine.filter((c) => !low(c.slice)).sort(byId);
-  const loose = slices.filter((c) => !low(c.parent));
-  let parent = given ? String(ids.get(low(given))?.id ?? given) : null, make = false, blocked = false;
-  const notes = [];
-  if (!parent) {
-    const count = new Map();
-    for (const c of slices) { const p = low(c.parent); if (p && !parentProblem(p, { specId, cards: list })) count.set(p, (count.get(p) ?? 0) + 1); }
-    const ours = (k) => (low(cardSpecOf(k, list)) === low(specId) ? 0 : 1);
-    const top = [...count.entries()].sort((a, b) => ours(a[0]) - ours(b[0]) || b[1] - a[1] || byId(ids.get(a[0]), ids.get(b[0])))[0];
-    if (top) parent = String(ids.get(top[0]).id);
-  }
-  // The shaped-from card passed over stays out of the spec's own cards: a card a group holds keeps its place,
-  // and a new card is made for the spec instead of refusing.
-  let passed = "";
-  if (!parent && shaped) {
-    const why = parentProblem(shaped, { specId, cards: list });
-    if (why) { notes.push(`${shaped}, the card the spec was shaped from, is passed over: ${why}`); passed = low(shaped); }
-    else parent = String(ids.get(low(shaped))?.id ?? shaped);
-  }
-  const ownsHere = owns.filter((c) => low(c.id) !== passed);
-  if (!parent) {
-    const owns = ownsHere;
-    const free = owns.filter((c) => !low(c.parent));
-    if (free.length) {
-      parent = String(free[0].id);
-      if (owns.length > 1) notes.push(`${owns.map((c) => c.id).join(", ").replace(/, ([^,]*)$/, " and $1")} are all cards of this spec; ${parent} is the one the slice cards go under.`);
-    } else if (owns.length) {
-      blocked = true;
-      notes.push(`${owns[0].id} is this spec's card but is under ${owns[0].parent} itself, so nothing can go under it: take its parent: line out, then run spec cards again.`);
-    } else make = loose.length > 0 || Boolean(willMake);
-  }
-  const target = low(parent);
-  // A card of the spec left holding none of its slice cards (they sit under another card): said.
-  // (Not when the parent is one of the spec's own cards: the note above names them already.)
-  if (parent && !blocked && !ownsHere.some((c) => low(c.id) === low(parent))) for (const c of ownsHere) {
-    if (low(c.id) !== target && !slices.some((x) => low(x.parent) === low(c.id))) notes.push(`${c.id} is this spec's card but holds none of its slice cards: they sit under ${parent}.`);
-  }
-  const adopt = blocked || (!parent && !make) ? [] : loose.filter((c) => low(c.id) !== target);
-  const elsewhere = slices.filter((c) => low(c.parent) && low(c.parent) !== target)
-    .map((c) => ({ card: String(c.id), parent: String(c.parent).trim(), gone: !ids.has(low(c.parent)), self: low(c.parent) === low(c.id) }));
-  return { parent: blocked ? null : parent, make, adopt, elsewhere, owns: owns.map((c) => String(c.id)), note: notes.join(" ") || null, blocked };
-}
-
-// A slice's card file, whole. criteria: [{ n, text }]; deps: [{ id, card }].
-export function sliceCardText({ id, specId, specTitle, specFile = null, slice, status, folder, adrs = [], criteria = [], deps = [], parent = null }) {
-  const head = ["---", `id: ${id}`, `title: ${JSON.stringify(sliceCardTitle(slice))}`, `status: ${status}`];
-  if (folder) head.push(`folder: ${yamlQuote(folder)}`);
-  head.push(`spec: ${specId}`, `slice: ${slice.id}`);
-  // The card the spec was shaped from: the board folds slice cards under it.
-  if (parent) head.push(`parent: ${parent}`);
-  if (adrs.length) head.push(`adrs: [${adrs.join(", ")}]`);
-  head.push("---");
-  const body = [`Slice ${slice.id} of the spec ${specTitle}: ${slice.what}.`.replace(/\.\.$/, "."), ""];
-  if (specFile) body.push(`The spec: ${specFile}`, "");
-  // One criterion is laid out like several, so the criteria are always in the same place.
-  if (criteria.length) body.push("Criteria:", ...criteria.map((c) => `${c.n}. ${c.text}`), "");
-  if (deps.length) body.push(`Depends on: ${deps.map((d) => `${d.id} (${d.card ?? "no card yet"})`).join(", ")}.`, "");
-  body.push("## Notes", "");
-  return `${head.join("\n")}\n${body.join("\n")}`;
-}
-
-// A slice card's title, short enough for a board row: the slice's id and the first clause of
-// what it delivers, at most about 70 characters, cut at a word. The whole text is in the body.
+// A slice's short title: its id (rowTitle passes none) and the first clause of what it delivers, at most about 70
+// characters, cut at a word.
 export function sliceCardTitle(slice, max = 70) {
   const what = String(slice?.what ?? "").trim();
   const first = what.split(/;\s+|\.\s+|\s+[—–]\s+/)[0].replace(/[.;:,]+$/, "").trim();
@@ -2231,177 +2061,272 @@ export function buildRefusal(sp) {
   return null;
 }
 
+// ---------------------------------------------------------------------------------------------
+// A spec's one card (ADR: a spec is one board card with its slices inside): which card it is, and spec start and
+// spec done on its Slices table's rows. The table itself is read and written by slicetable.js (herdr-ws-spec and
+// the board import it; this file has no imports): these rules take its rows as read, { slice, title, repo, status,
+// branch, pr, terminal, started }, and say which cells to set.
+
+// The spec's card as the commands and Specs find it: a card whose spec: names the spec and that has no slice:, one
+// holding a Slices table first, then the lowest id. cards: the board's [{ id, spec, slice, rows }] (rows: null with no
+// table). null when there is none.
+export function specCardOf(cards, specId) {
+  const want = lowId(specId);
+  if (!want) return null;
+  const byId = (a, b) => String(a.id ?? "").localeCompare(String(b.id ?? ""), undefined, { numeric: true, sensitivity: "base" });
+  const mine = (Array.isArray(cards) ? cards : []).filter((c) => c && lowId(c.spec) === want && !lowId(c.slice)).sort(byId);
+  return mine.find((c) => Array.isArray(c.rows)) ?? mine[0] ?? null;
+}
+
+// Why a card can't be a spec's card, or null: it is another spec's card (its spec: names another spec), or a slice
+// card (slice:, the old way of a card per slice).
+export function specCardProblem(card, specId) {
+  if (!card) return null;
+  if (lowId(card.slice)) return `${card.id} is a slice card (slice: ${String(card.slice).trim()}), so it can't hold the spec's slices.`;
+  if (lowId(card.spec) && lowId(card.spec) !== lowId(specId)) return `${card.id} is the card of ${String(card.spec).trim()}: a card holds one spec.`;
+  return null;
+}
+
+// Which card spec cards writes the spec's Slices table into (criterion 1's order, with the card that holds the
+// table already right after --card, so a run again never moves it): given (--card or --parent), else the spec's card
+// that holds its table, else shaped (the card the spec was shaped from), else the spec's card (spec:, no table yet),
+// else a new card. { card, why: "given" | "table" | "shaped" | "spec", note } or { card: null, make: true, note }, or
+// a refusal { ok: false, error: "card", message } for a given card that can't be it. cards: as specCardOf's.
+export function specCardPlan({ specId, cards = [], given = null, shaped = null } = {}) {
+  const list = (Array.isArray(cards) ? cards : []).filter((c) => c && typeof c === "object");
+  const byId = (id) => list.find((c) => lowId(c.id) === lowId(id)) ?? null;
+  const own = specCardOf(list, specId);
+  const notes = [];
+  if (given) {
+    const k = byId(given);
+    if (!k) return { ok: false, error: "card", message: `${given} isn't on the board.` };
+    const why = specCardProblem(k, specId);
+    if (why) return { ok: false, error: "card", card: k.id, message: why };
+    // Another card holds the spec's table already: a spec is one card, so --card can't start a second one.
+    if (own && Array.isArray(own.rows) && lowId(own.id) !== lowId(k.id)) return { ok: false, error: "card", card: k.id, holder: String(own.id),
+      message: `${own.id} holds ${specId}'s slices already; give --card ${own.id}, or fold it into ${k.id} by hand first.` };
+    return { card: String(k.id), why: "given", note: null };
+  }
+  if (own && Array.isArray(own.rows)) return { card: String(own.id), why: "table", note: null };
+  if (shaped) {
+    const k = byId(shaped);
+    const why = k ? specCardProblem(k, specId) : null;
+    if (k && !why) return { card: String(k.id), why: "shaped", note: null };
+    if (why) notes.push(`${k.id}, the card the spec was shaped from, is passed over: ${why}`);
+  }
+  if (own) return { card: String(own.id), why: "spec", note: notes.join(" ") || null };
+  return { card: null, make: true, note: notes.join(" ") || null };
+}
+
+// The rows spec cards appends: one per slice of the spec the table hasn't, in the spec's order, in the board's first
+// column. slices: the spec's [{ id, what, repo }]; rows: the table's (null or [] for none).
+export function missingRows(slices, rows, first) {
+  const have = new Set((rows ?? []).map((r) => String(r.slice).toUpperCase()));
+  return (slices ?? []).filter((s) => !have.has(String(s.id).toUpperCase())).map((s) => ({ slice: String(s.id).toUpperCase(), title: rowTitle(s), repo: s.repo ?? "", status: first }));
+}
+// A slice's title in its row: the first clause of what it delivers, cut at about 70 characters (sliceCardTitle,
+// without the slice's id in front: the row has its own Slice cell).
+export const rowTitle = (slice) => sliceCardTitle({ ...slice, id: "" });
+
+// spec cards' answer words (the spec's Surface): "ACM-24: card of acme/gift in Backlog (2 slices: S1, S2)." for a card
+// made or given its table, "ACM-24: card of acme/gift, S3 added (3 slices: S1, S2, S3)." for rows added, else "ACM-24 already holds all
+// 2 slices of acme/gift.". r: { card, specId, status, made, tableMade, added, slices (every row's id) }.
+export function cardsWords(r) {
+  const n = r.slices.length;
+  const list = `${n} ${n === 1 ? "slice" : "slices"}${n ? `: ${r.slices.join(", ")}` : ""}`;
+  const would = r.plan ? " (would be made)" : "";
+  if (r.made || r.tableMade) return `${r.card}: card of ${r.specId} in ${columnLabel(r.status)} (${list}).${r.plan && r.made ? would : ""}`;
+  if (r.added.length) return `${r.card}: card of ${r.specId}, ${andWords(r.added)} ${r.plan ? "would be " : ""}added (${list}).`;
+  return `${r.card} already holds all ${n} ${n === 1 ? "slice" : "slices"} of ${r.specId}.`;
+}
+
 // What spec start and spec done check first, in this order: an agent may build the spec (buildRefusal), it has the
-// slice, and (start only) the slices it waits for are in the board's finish column or later, as Build slices…
-// leaves a slice out.
-// A refusal { ok: false, error, message, … } or { ok: true, slice, card } (card: the board's card, or null).
-function sliceFirst({ spec, slice: sliceId, slices = [], cards = [], board }, start) {
+// slice, a slice in the last column is done (start), and (start only) the slices it waits for have rows in the board's
+// finish column or later, as Build slices… leaves a slice out.
+// A refusal { ok: false, error, message, … } or { ok: true, slice, row } (row: the slice's, or null with none yet).
+function sliceFirst({ spec, slice: sliceId, slices = [], card = null, rows = null, board }, start) {
   const id = spec?.id ?? "";
   const no = buildRefusal(spec);
   if (no) return no;
   const want = String(sliceId ?? "").trim().toUpperCase();
   const sl = slices.find((x) => String(x.id).toUpperCase() === want);
   if (!sl) return { ok: false, error: "slice", slices: slices.map((x) => x.id), message: slices.length ? `${id} has no slice ${sliceId}; its slices are ${andWords(slices.map((x) => x.id))}.` : `${id} has no slices: its Slices table is empty.` };
-  const byId = (cid) => (cid ? cards.find((c) => lowId(c.id) === lowId(cid)) ?? null : null);
-  const k = byId(sl.card);
-  // A card in the last column is done, whatever it waits for.
-  const cols = board.columns, at = k ? columnAt(cols, k.status) : -1;
-  if (start && k && at === cols.length - 1 && cols.indexOf(board.start) !== at) return { ok: false, error: "done", card: k.id, slice: sl.id, status: cols[at], message: `${k.id} (${sl.id}) is in ${columnLabel(cols[at])}: the slice is done. Nothing was written.` };
+  const rowOf = (sid) => (card && Array.isArray(rows) ? rows.find((r) => String(r.slice).toUpperCase() === String(sid).toUpperCase()) ?? null : null);
+  const row = rowOf(sl.id);
+  const cols = board.columns;
+  const at = row ? columnAt(cols, row.status) : -1;
+  if (start && row && at === cols.length - 1 && cols.indexOf(board.start) !== at) return { ok: false, error: "done", card: card.id, slice: sl.id, status: cols[at], message: `${card.id} (${sl.id}) is in ${columnLabel(cols[at])}: the slice is done. Nothing was written.` };
   if (start) {
-    const fin = board.columns.indexOf(board.finish);
+    const fin = cols.indexOf(board.finish);
     const waiting = [];
     for (const a of sl.after ?? []) {
-      const dep = slices.find((x) => String(x.id).toUpperCase() === String(a).toUpperCase());
-      const k = byId(dep?.card);
-      if (!k || columnAt(board.columns, k.status) < fin) waiting.push({ slice: String(a), card: k?.id ?? null, status: k ? board.columns[columnAt(board.columns, k.status)] : null });
+      const r = rowOf(a);
+      if (!r || columnAt(cols, r.status) < fin) waiting.push({ slice: String(a), card: r ? card.id : null, status: r ? cols[columnAt(cols, r.status)] : null });
     }
     if (waiting.length) {
-      const words = waiting.map((x) => `${x.slice} (${x.card ? `${x.card}, in ${columnLabel(x.status)}` : "no card yet"})`);
+      const words = waiting.map((x) => `${x.slice} (${x.card ? `in ${columnLabel(x.status)}` : "not on a card yet"})`);
       return { ok: false, error: "waits", slice: sl.id, waiting, message: `${sl.id} waits for ${andWords(words)}: build and review ${waiting.length > 1 ? "those" : "that"} first.` };
     }
   }
-  return { ok: true, slice: sl, card: k };
+  return { ok: true, slice: sl, row };
 }
 
-// spec start <id> <slice>. ctx: { spec: { id, status, origin }, slice (its id as typed), slices: [{ id, after, card }],
-// cards: the board's [{ id, status, terminal, tab, branch }], board: { columns, start, finish },
-// who: { terminal, tab, program, unknown } (no terminal: not run in a Herdr terminal; unknown: hc didn't answer
-// for it, so its tab isn't known), agent: { live, name, unknown } for the terminal the slice's card names (null
-// when it names none; unknown: hc couldn't say whether it is there), branch: { name } or { name: null, why: "default" |
-// "detached" | "outside", base }, today: "2026-12-04" }.
-// Answers a refusal; { ok: true, make: true } when the slice has no card yet (spec cards makes the spec's missing
-// ones, then this is asked again); or { ok: true, card, slice, from, status, fields (the lines to write, {} for
-// none), already, back, branch, branchWritten, branchWhy, terminal, program }.
+// The rows as they are once `set` ({ S1: { status, … } }) is written.
+const rowsAfter = (rows, set) => (rows ?? []).map((r) => ({ ...r, ...Object.fromEntries(Object.entries(set[String(r.slice).toUpperCase()] ?? {}).filter(([, v]) => v != null)) }));
+
+// The card's own lines after a start or a done, given its rows as they will be: { status?, branch? }.
+// - start: to the start column when it sits before it, or in the last column (a spec closed, a slice opened again).
+//   Never back from the finish column (Review): the person's review moves it back (It doesn't).
+// - done: to the finish column once every slice of the spec has a row in the finish column or later and it sits
+//   before it (also where the finish column is the board's last). Never backwards.
+// - branch: (start) the slice's branch when every started row (one with a Started date) is in one repo; with rows in
+//   several repos it stays as it is (each row holds its own).
+// slices: the spec's [{ id, repo }].
+export function cardFieldsAfter(kind, { card, rows = [], slices = [], board, branch = null }) {
+  const cols = board.columns;
+  const at = columnAt(cols, card?.status), st = cols.indexOf(board.start), fin = cols.indexOf(board.finish);
+  const out = {};
+  if (kind === "start") {
+    if (st >= 0 && (at < st || (at === cols.length - 1 && at !== st))) out.status = board.start;
+    if (branch) {
+      const repoOf = (r) => String(r.repo || slices.find((s) => String(s.id).toUpperCase() === String(r.slice).toUpperCase())?.repo || "").trim().toLowerCase();
+      const repos = new Set(rows.filter((r) => String(r.started ?? "").trim()).map(repoOf));
+      if (repos.size <= 1 && branch !== (card?.branch ?? null)) out.branch = branch;
+    }
+    return out;
+  }
+  if (fin < 0 || at >= fin) return out;
+  const every = slices.every((sl) => { const r = rows.find((x) => String(x.slice).toUpperCase() === String(sl.id).toUpperCase()); return r && columnAt(cols, r.status) >= fin; });
+  if (slices.length && every) out.status = board.finish;
+  return out;
+}
+
+// spec start <id> <slice>. ctx: { spec: { id, status, origin }, slice (its id as typed), slices: [{ id, after,
+// criteria, repo }], card: the spec's card as read ({ id, status, branch }, null with none), rows: its table's rows
+// (null with no table), board: { columns, start, finish }, who: { terminal, program } (no terminal: not run in a
+// Herdr terminal), agent: { live, name, unknown, why } for the terminal the row names (null when it names none),
+// branch: { name } or { name: null, why: "default" | "detached" | "outside", base }, today: "2026-12-04" }.
+// Answers a refusal; { ok: true, make: true } when the spec has no card or the card no row for the slice (spec cards
+// writes them, then this is asked again); or { ok: true, card, slice, from, status, set (the row's cells to write,
+// {} for none), fields (the card's lines to write), already, back, branch, branchWritten, branchWas, branchWhy,
+// terminal, program, cardMoved }.
 export function sliceStart(ctx) {
   const first = sliceFirst(ctx, true);
   if (!first.ok) return first;
-  const { slice: sl, card: k } = first;
-  if (!k) return { ok: true, make: true, slice: sl.id };
-  const { board, who = {}, agent = null, branch = {}, today } = ctx;
+  const { slice: sl, row } = first;
+  if (!row) return { ok: true, make: true, slice: sl.id };
+  const { card, board, who = {}, agent = null, branch = {}, today } = ctx;
   const cols = board.columns;
-  const at = columnAt(cols, k.status), st = cols.indexOf(board.start), fin = cols.indexOf(board.finish);
-  const same = Boolean(who.terminal) && k.terminal === who.terminal && (!k.tab || !who.tab || sameTab(k.tab, who.tab));
-  if (k.terminal && !same && agent?.unknown) return { ok: false, error: "unknown", card: k.id, slice: sl.id, agent: { terminal: k.terminal }, ...(agent.why ? { why: agent.why } : {}),
+  const at = columnAt(cols, row.status), st = cols.indexOf(board.start), fin = cols.indexOf(board.finish);
+  const rowTerm = String(row.terminal ?? "").trim();
+  const same = Boolean(who.terminal) && rowTerm === who.terminal;
+  if (rowTerm && !same && agent?.unknown) return { ok: false, error: "unknown", card: card.id, slice: sl.id, agent: { terminal: rowTerm }, ...(agent.why ? { why: agent.why } : {}),
     message: agent.why === "missing"
-      ? `${k.id} (${sl.id}) names an agent in ${k.terminal}, and hc isn't on PATH here to say whether it's still there. Nothing was written; run this from a Herdr terminal.`
-      : `${k.id} (${sl.id}) names an agent in ${k.terminal}, and hc couldn't say whether it's still there. Nothing was written; try again.` };
-  if (k.terminal && !same && agent?.live) return { ok: false, error: "agent", card: k.id, slice: sl.id, agent: { name: agent.name, terminal: k.terminal }, message: `${k.id} (${sl.id}) has ${agent.name} on it, in ${k.terminal}: Go to on its card shows it. Leave this slice to it.` };
+      ? `${card.id} (${sl.id}) names an agent in ${rowTerm}, and hc isn't on PATH here to say whether it's still there. Nothing was written; run this from a Herdr terminal.`
+      : `${card.id} (${sl.id}) names an agent in ${rowTerm}, and hc couldn't say whether it's still there. Nothing was written; try again.` };
+  if (rowTerm && !same && agent?.live) return { ok: false, error: "agent", card: card.id, slice: sl.id, agent: { name: agent.name, terminal: rowTerm }, message: `${card.id} (${sl.id}) has ${agent.name} on it, in ${rowTerm}. Leave this slice to it.` };
   const already = same && at >= st && at < fin;
-  const fields = {};
-  if (branch.name && branch.name !== k.branch) fields.branch = branch.name;
+  const set = {};
+  const was = String(row.branch ?? "").trim() || null;
+  if (branch.name && branch.name !== was) set.branch = branch.name;
   if (!already) {
-    fields.status = board.start;
-    fields.terminal = who.terminal ?? null;
-    // hc didn't answer for this terminal: its tab isn't known, so a card already on it keeps the one it has.
-    fields.tab = !who.terminal ? null : who.unknown ? (k.terminal === who.terminal ? k.tab ?? null : null) : who.tab ?? null;
-    fields.started = today;
+    set.status = board.start;
+    set.terminal = who.terminal ?? "";
+    set.started = today;
   }
-  // Only what changes: a line set to what it says already isn't written.
-  for (const f of Object.keys(fields)) if ((fields[f] ?? null) === (k[f] ?? null)) delete fields[f];
+  // Only what changes: a cell set to what it says already isn't written.
+  for (const f of Object.keys(set)) if (String(set[f] ?? "") === String(row[f] ?? "")) delete set[f];
+  const rowBranch = branch.name ?? was;
+  const after = rowsAfter(ctx.rows, { [sl.id]: { ...set, ...(rowBranch ? { branch: rowBranch } : {}) } });
+  const fields = cardFieldsAfter("start", { card, rows: after, slices: ctx.slices, board, branch: rowBranch });
   return {
-    ok: true, card: k.id, slice: sl.id, from: k.status ?? null, status: already ? cols[at] : board.start, fields, already,
-    back: !already && at >= fin, branch: branch.name ?? k.branch ?? null, branchWritten: "branch" in fields, branchWas: "branch" in fields && k.branch ? k.branch : null,
-    branchWhy: branch.name || k.branch ? null : branch.why ?? null, branchBase: branch.base ?? null,
-    terminal: who.terminal ?? null, program: who.terminal ? who.program ?? "agent" : null, hcUnknown: Boolean(who.terminal && who.unknown), hcMissing: Boolean(who.terminal && who.unknown && who.why === "missing"),
+    ok: true, card: card.id, slice: sl.id, from: row.status || null, status: already ? cols[at] : board.start, set: Object.keys(set).length ? { [sl.id]: set } : {}, fields, already,
+    back: !already && at >= fin, branch: rowBranch, branchWritten: "branch" in set, branchWas: "branch" in set && was ? was : null,
+    branchWhy: rowBranch ? null : branch.why ?? null, branchBase: branch.base ?? null,
+    terminal: who.terminal ?? null, program: who.terminal ? who.program ?? "agent" : null, cardMoved: fields.status ?? null,
   };
 }
 
-// spec done <id> <slice>. ctx: sliceStart's spec, slice, slices (with criteria), cards and board; trails: { [n]:
+// spec done <id> <slice>. ctx: sliceStart's spec, slice, slices (with criteria), card, rows and board; trails: { [n]:
 // criterionTrail(history, n) } for the slice's criteria; branch: as sliceStart's.
 // Answers a refusal (criteria with no answer or whose newest answer differs: missing, differs) or { ok: true, card,
-// slice, from, status, fields, already, neverStarted, answers: [{ criterion, verdict, hand }], branch, branchWritten,
-// branchWhy }. The answers are checked first; a card in the finish column or later with its answers in is already
-// done: nothing to write.
+// slice, from, status, set, fields, already, neverStarted, answers: [{ criterion, verdict, hand }], branch,
+// branchWritten, branchWhy, cardMoved }. The answers are checked first, whatever column the row is in; a row in the
+// finish column or later with its answers in is done already (the card still follows, when every row is there).
 export function sliceDone(ctx) {
   const first = sliceFirst(ctx, false);
   if (!first.ok) return first;
-  const { slice: sl, card: k } = first;
+  const { slice: sl, row } = first;
   const id = ctx.spec?.id ?? "";
-  if (!k) return { ok: false, error: "nocard", slice: sl.id, message: `${sl.id} has no card yet: herdr-ws-spec spec start ${id} ${sl.id} makes it when the slice's work begins.` };
-  const { board, trails = {}, branch = {} } = ctx;
+  if (!row) return { ok: false, error: "nocard", slice: sl.id, message: `${sl.id} isn't on a card yet: herdr-ws-spec spec start ${id} ${sl.id} puts it on the spec's card when the slice's work begins.` };
+  const { card, board, trails = {}, branch = {} } = ctx;
   const cols = board.columns;
-  const at = columnAt(cols, k.status), st = cols.indexOf(board.start), fin = cols.indexOf(board.finish);
+  const at = columnAt(cols, row.status), st = cols.indexOf(board.start), fin = cols.indexOf(board.finish);
   const answers = (sl.criteria ?? []).map((n) => {
     const t = trails[n] ?? trails[String(n)] ?? null;
     return { criterion: Number(n), verdict: t?.latest?.verdict ?? null, hand: t?.checkByHand ?? null };
   });
-  // The answers first, whatever column the card is in: one moved to the finish column by hand before its criteria
-  // were answered is refused too, and neither it nor the card its slices sit under moves.
   const missing = answers.filter((a) => !a.verdict).map((a) => a.criterion);
   const differs = answers.filter((a) => a.verdict === "differs").map((a) => a.criterion);
   if (missing.length || differs.length) {
     const bits = [];
     if (missing.length) bits.push(`${missing.length > 1 ? "criteria" : "criterion"} ${andWords(missing.map(String))} ${missing.length > 1 ? "have" : "has"} no answer`);
     if (differs.length) bits.push(`${differs.length > 1 ? "criteria" : "criterion"} ${andWords(differs.map(String))} ${differs.length > 1 ? "differ" : "differs"}`);
-    const there = at >= fin ? ` Its card ${k.id} is in ${columnLabel(cols[at])} already; it stays there.` : "";
-    return { ok: false, error: "answers", card: k.id, slice: sl.id, status: cols[at], missing, differs, answers, ...(at >= fin ? { already: true } : {}), message: `${sl.id} isn't done: ${bits.join(", ")}.${there} Record ${missing.length + differs.length > 1 ? "them" : "it"} with herdr-ws-spec spec review, then run this again.` };
+    const there = at >= fin ? ` Its row on ${card.id} is in ${columnLabel(cols[at])} already; it stays there.` : "";
+    return { ok: false, error: "answers", card: card.id, slice: sl.id, status: cols[at], missing, differs, answers, ...(at >= fin ? { already: true } : {}), message: `${sl.id} isn't done: ${bits.join(", ")}.${there} Record ${missing.length + differs.length > 1 ? "them" : "it"} with herdr-ws-spec spec review, then run this again.` };
   }
-  if (at >= fin) return { ok: true, card: k.id, slice: sl.id, from: k.status ?? null, status: cols[at], fields: {}, already: true, neverStarted: false, answers, branch: k.branch ?? null, branchWritten: false, branchWhy: null };
-  const fields = { status: board.finish };
-  // The branch by start's rule, on a card that has none yet (one never started, or started outside a branch).
-  if (!k.branch && branch.name) fields.branch = branch.name;
+  const was = String(row.branch ?? "").trim() || null;
+  const already = at >= fin;
+  const set = already ? {} : { status: board.finish };
+  // The branch by start's rule, on a row that has none yet (one never started, or started outside a branch).
+  if (!already && !was && branch.name) set.branch = branch.name;
+  const after = rowsAfter(ctx.rows, { [sl.id]: set });
+  const fields = cardFieldsAfter("done", { card, rows: after, slices: ctx.slices, board });
   return {
-    ok: true, card: k.id, slice: sl.id, from: k.status ?? null, status: board.finish, fields, already: false, neverStarted: at < st, answers,
-    branch: k.branch ?? branch.name ?? null, branchWritten: "branch" in fields, branchWhy: k.branch || branch.name ? null : branch.why ?? null, branchBase: branch.base ?? null,
+    ok: true, card: card.id, slice: sl.id, from: row.status || null, status: already ? cols[at] : board.finish, set: Object.keys(set).length ? { [sl.id]: set } : {}, fields, already,
+    neverStarted: !already && at < st && !String(row.started ?? "").trim(), answers,
+    branch: was ?? branch.name ?? null, branchWritten: "branch" in set, branchWhy: was || branch.name ? null : branch.why ?? null, branchBase: branch.base ?? null,
+    cardMoved: fields.status ?? null,
   };
 }
 
-// Where the card a slice card sits under goes: on start, to the start column when it sits before it; on done, to the
-// finish column when every card under it is in the finish column or later and it sits before it, also where the
-// finish column is the board's last (the agent put every slice there; the pull request watch never moves a parent
-// into the last column nor backwards, so nothing moves it again). Never backwards.
-// parent: { id, status }; kids: the cards whose parent: names it, as they are after this run's write.
-// slices (done): the spec's slices [{ id, card }] with cards (the board's): every slice of the spec needs a card in
-// the finish column or later too, so a slice with no card (skipped, or added since) keeps the parent where it is.
-// The column, or null.
-export function parentMove(kind, { parent, kids = [], board, slices = null, cards = [] }) {
-  if (!parent) return null;
-  const cols = board.columns;
-  const at = columnAt(cols, parent.status);
-  if (kind === "start") { const st = cols.indexOf(board.start); return st >= 0 && at < st ? board.start : null; }
-  const fin = cols.indexOf(board.finish);
-  if (fin < 0 || at >= fin || !kids.length) return null;
-  if (!kids.every((c) => columnAt(cols, c.status) >= fin)) return null;
-  if (slices && !slices.every((sl) => { const k = sl.card ? cards.find((c) => lowId(c.id) === lowId(sl.card)) : null; return k && columnAt(cols, k.status) >= fin; })) return null;
-  return board.finish;
-}
-
-// The branch line's words when a card has no branch: after a start or a done.
+// The branch line's words when a row has no branch: after a start or a done.
 function noBranchWords(r) {
   if (r.branch || !r.branchWhy) return "";
   const why = r.branchWhy === "default" ? `this folder is on ${r.branchBase ?? "the default branch"}${r.branchBase ? ", the default branch" : ""}`
     : r.branchWhy === "detached" ? "this folder has no branch checked out" : "this folder isn't in a git repository";
-  return ` No branch: on it: ${why}. Run this again from the slice's worktree, or with --branch <name>.`;
+  return ` No branch on its row: ${why}. Run this again from the slice's worktree, or with --branch <name>.`;
 }
-// spec start's answer, after any spec cards lines: the card, then the card its slices sit under when it moved.
-export function startWords(r, { parent = null, parentMoved = null } = {}) {
+// spec start's answer, after any spec cards line: the row, then the card when it moved.
+export function startWords(r) {
   const on = r.branch ? `, on ${r.branch}` : "";
   const agent = r.terminal ? `, with ${r.program} in ${r.terminal}` : ", with no agent on it";
   let line = r.already
-    ? `${r.card} (${r.slice}) is started already: in ${columnLabel(r.status)}${on}${agent}.${r.branchWritten ? ` Its branch: is ${r.branch} now${r.branchWas ? ` (it was ${r.branchWas})` : ""}.` : ""}`
+    ? `${r.card} (${r.slice}) is started already: in ${columnLabel(r.status)}${on}${agent}.${r.branchWritten ? ` Its branch is ${r.branch} now${r.branchWas ? ` (it was ${r.branchWas})` : ""}.` : ""}`
     : `${r.card} (${r.slice}) is ${r.back ? "back " : ""}in ${columnLabel(r.status)}${on}${agent}.`;
-  if (r.branchWas && !r.already) line += ` Its branch: was ${r.branchWas}.`;
-  if (r.hcMissing) line += ` hc isn't on PATH here, so the board may not show this agent on the card; run this from a Herdr terminal.`;
-  else if (r.hcUnknown) line += ` hc didn't answer for ${r.terminal}, so the board may not show this agent on the card; run this again.`;
-  if (!r.terminal) line += " This wasn't run in a Herdr terminal, so the board shows no agent on the card.";
+  if (r.branchWas && !r.already) line += ` Its branch was ${r.branchWas}.`;
+  if (!r.terminal) line += " This wasn't run in a Herdr terminal, so the board shows no agent on its row.";
   line += noBranchWords(r);
   const L = [line];
-  if (parent && parentMoved) L.push(`${parent}, the card its slices sit under, moved to ${columnLabel(parentMoved)}.`);
+  if (r.cardMoved) L.push(`${r.card} moved to ${columnLabel(r.cardMoved)}.`);
   return L.join("\n");
 }
-// spec done's answer: the card and each criterion's newest answer, then the card its slices sit under when it moved.
-export function doneWords(r, { parent = null, parentMoved = null } = {}) {
-  const parentLine = parent && parentMoved ? `${parent}, the card its slices sit under, moved to ${columnLabel(parentMoved)}: every slice is there.` : null;
+// spec done's answer: the row and each criterion's newest answer, then the card when it moved.
+export function doneWords(r, { board = null, rows = null } = {}) {
   const said = (a) => {
     const v = { met: "met", partly: "partly", unchecked: "not checked" }[a.verdict] ?? String(a.verdict);
     const hand = a.verdict === "met" && a.hand?.length ? `, with ${a.hand.length > 1 ? `${a.hand.length} checks` : "a check"} by hand waiting` : "";
     return `${v}${hand}`;
   };
+  // "every slice is in Review", or "… in Review or later" when some are past it.
+  const fin = board ? board.columns.indexOf(board.finish) : -1;
+  const past = board && rows ? rows.some((x) => columnAt(board.columns, x.status) > fin) : false;
+  const cardLine = r.cardMoved ? `${r.card} moved to ${columnLabel(r.cardMoved)}: every slice is in ${columnLabel(r.cardMoved)}${past ? " or later" : ""}.` : null;
   const crit = r.answers.map((a, i) => `${i ? "criterion" : "Criterion"} ${a.criterion}: ${said(a)}`).join("; ");
-  if (r.already) return [`${r.card} (${r.slice}) is in ${columnLabel(r.status)} already${parentLine ? "" : "; nothing was written"}.${crit ? ` ${crit}.` : ""}`, parentLine].filter(Boolean).join("\n");
+  if (r.already) return [`${r.card} (${r.slice}) is in ${columnLabel(r.status)} already${cardLine ? "" : "; nothing was written"}.${crit ? ` ${crit}.` : ""}`, cardLine].filter(Boolean).join("\n");
   let line = `${r.card} (${r.slice}) is in ${columnLabel(r.status)}${r.branchWritten ? `, on ${r.branch}` : ""}.${crit ? ` ${crit}.` : ""}`;
-  if (r.neverStarted) line += ` It was never started: spec start didn't run for ${r.slice}, so its card has no agent or started date.${noBranchWords(r)}`;
-  return [line, parentLine].filter(Boolean).join("\n");
+  if (r.neverStarted) line += ` It was never started: spec start didn't run for ${r.slice}, so its row has no agent or started date.${noBranchWords(r)}`;
+  return [line, cardLine].filter(Boolean).join("\n");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2411,7 +2336,7 @@ export function doneWords(r, { parent = null, parentMoved = null } = {}) {
 const HERDR_FRONT_KEYS = /^(status|proposed_by|proposed_at|accepted_by|accepted_at)\s*:/;
 
 // A spec's text as it was accepted: the front matter without Herdr's keys, the body with the
-// Slices table's Card cells emptied (spec cards writes them), line ends and trailing spaces evened.
+// Slices table's Card cells emptied (spec cards wrote them before a spec was one card), line ends and trailing spaces evened.
 // So Herdr's own writes, a squash merge or a rebase leave it the same; an edit to what it says doesn't.
 export function acceptedText(text) {
   const s = String(text ?? "").replace(/\r\n?/g, "\n");
@@ -2506,14 +2431,3 @@ export function pickSpecCopy(slug, copies) {
   return best;
 }
 
-// May a Slices table's Card cell join its slice to this card? card: { id, spec, slice } from tasks/.
-// Not when the card is another spec's, or this spec's for another slice; not when spec cards made
-// that id for this slice and the card no longer says so (deleted, and the board gave the id to a
-// new card). made: .specs.json's { S4: "ACM-21" }. A card the person named by hand still joins.
-export function tableCardOk(card, specId, sliceId, made = {}) {
-  if (!card) return false;
-  const spec = String(card.spec ?? "").trim().toLowerCase();
-  if (spec) return spec === String(specId).toLowerCase() && (!card.slice || String(card.slice).toUpperCase() === String(sliceId).toUpperCase());
-  const ours = made?.[sliceId];
-  return !(ours && String(ours).toLowerCase() === String(card.id).toLowerCase());
-}

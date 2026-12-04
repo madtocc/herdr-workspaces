@@ -21,7 +21,8 @@
 //   with startfacts.js, which it imports).
 //
 // `kind` names what is built:
-// - "slices": a spec's slices under their parent card (Build N slices…).
+// - "slices": a spec's slices: the rows of a spec card's Slices table (ADR: a spec is one board card; rowKids), or
+//   slice cards under their parent card, the way before it (Build N slices…).
 // - "group": the cards under a group card, a parent with no slice card under it (parentfacts.js
 //   isSliceCard: spec: and slice:) (Build N cards…). Each card is built on its own branch, side by side; no
 //   order, no criteria.
@@ -81,6 +82,8 @@ export function cardAfter(body) {
 export function buildKindOf(parent, cards) {
   const pid = low(parent?.id);
   if (!pid) return null;
+  // A spec card (spec: and a Slices table): its slices are its table's rows.
+  if (Array.isArray(parent?.rows) && parent.rows.length && String(parent.spec ?? "").trim()) return "slices";
   const kids = (cards ?? []).filter((c) => c && low(c.parent) === pid && low(c.id) !== pid);
   if (!kids.length) return null;
   return kids.some(isSliceCard) ? "slices" : "group";
@@ -126,13 +129,31 @@ export function buildPlan(args = {}) {
   return slicesPlan(args);
 }
 
+// A spec card's slices as the plan reads cards (ADR: a spec is one board card, its slices are rows of its Slices
+// table): one stand-in per row ({ row: true, id and file: the card's, slice, title, status, terminal, repoName }),
+// and one per slice of the spec (info) that has no row yet, in the board's first column (spec start writes its row).
+function rowKids(parent, info, columns) {
+  const spec = String(parent.spec ?? "").trim();
+  const kid = (r, s) => ({ row: true, id: String(parent.id), file: parent.file ?? null, parent: String(parent.id), spec, slice: String(r?.slice ?? s?.id ?? ""),
+    title: String(r?.title || s?.what || r?.slice || s?.id || ""), status: low(r?.status) || String(columns[0] ?? ""), terminal: String(r?.terminal ?? "").trim() || null, started: String(r?.started ?? "").trim() || null,
+    repoName: String(r?.repo || s?.repo || "").trim() || null, body: "" });
+  const rows = parent.rows ?? [];
+  const out = rows.map((r) => kid(r, (info?.slices ?? []).find((s) => low(s.id) === low(r.slice))));
+  for (const s of info?.state === "found" && (!parent.spec || low(info.id) === low(parent.spec)) ? info.slices ?? [] : []) {
+    if (!rows.some((r) => low(r.slice) === low(s.id))) out.push(kid(null, s));
+  }
+  return out;
+}
+
 function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], finish = null, agentOf = () => null, repoOf = () => null, info = null, workspace = "" } = {}) {
   const cards = (given ?? []).filter((c) => c && typeof c === "object");
   const pid = low(parent.id);
-  const under = cards.filter((c) => low(c.parent) === pid && low(c.id) !== pid);
+  // A spec card: its rows; else the cards under it (slice cards, the way before).
+  const byRows = Array.isArray(parent.rows) && parent.rows.length > 0 && Boolean(String(parent.spec ?? "").trim());
+  const under = byRows ? rowKids(parent, info, columns) : cards.filter((c) => low(c.parent) === pid && low(c.id) !== pid);
   // One spec per build: the one most of the cards under the parent name. A card of another spec is
   // another spec's slice (its S1 isn't this one's S1): left out, to be built from Specs or its own Start.
-  const specId = mainSpecOf(parent, cards) || String(parent.spec ?? "").trim();
+  const specId = (byRows ? "" : mainSpecOf(parent, cards)) || String(parent.spec ?? "").trim();
   const kids = under.filter((k) => !String(k.spec ?? "").trim() || low(k.spec) === low(specId));
   const others = under.filter((k) => !kids.includes(k));
   const fromSpec = info?.state === "found" && (!specId || low(info.id) === low(specId));
@@ -149,9 +170,10 @@ function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], 
     (info.slices ?? []).forEach((s, i) => {
       // The card the spec names first, else the lowest id naming the slice (a second one is left out below).
       const named = kids.filter((k) => low(k.slice) === low(s.id)).sort(byCardId);
-      const card = (s.card ? kids.find((k) => low(k.id) === low(s.card)) : null) ?? named[0] ?? null;
+      // (A spec card's rows all carry its id: the row is the slice's.)
+      const card = (s.card && !byRows ? kids.find((k) => low(k.id) === low(s.card)) : null) ?? named[0] ?? null;
       if (card) used.add(card);
-      const elsewhere = !card && s.card ? cards.find((c) => low(c.id) === low(s.card)) ?? null : null;
+      const elsewhere = !card && s.card && !byRows ? cards.find((c) => low(c.id) === low(s.card)) ?? null : null;
       entries.push({ slice: String(s.id), title: card ? card.title : s.what || s.id, card, elsewhere, repo: s.repo ?? null, after: (s.after ?? []).map(String), criteria: (s.criteria ?? []).map(Number), order: i });
     });
   }
@@ -170,8 +192,8 @@ function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], 
   const first = new Map(); // slice → the card that has it
   for (const e of entries) {
     const card = e.card;
-    // A row's key: its card's file (two files can carry one id), else the slice's.
-    const base = { key: card ? `file:${card.file ?? low(card.id)}` : `slice:${low(e.slice)}`, slice: e.slice, title: e.title, card: card ? String(card.id ?? "") : null, file: card?.file ?? null, after: e.after, criteria: e.criteria, order: e.order };
+    // A row's key: its card's file (two files can carry one id), else the slice's (a spec card's rows: the slice's).
+    const base = { key: card && !card.row ? `file:${card.file ?? low(card.id)}` : `slice:${low(e.slice)}`, slice: e.slice, title: e.title, card: card ? String(card.id ?? "") : null, file: card?.file ?? null, after: e.after, criteria: e.criteria, order: e.order };
     if (e.other) {
       out.push({ ...base, code: "otherspec", reason: `A slice of ${e.other}: build it from Specs or with its own Start`, why: `it's a slice of ${e.other}, another spec` });
       continue;
@@ -205,7 +227,10 @@ function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], 
     }
     const agent = agentOf(card);
     if (agent) { out.push({ ...entry, code: "agent", agent, reason: `${agent} is running on it`, why: `${agent} is running on it` }); continue; }
-    if (!repo) { out.push({ ...entry, code: "repo", reason: "Its card has no folder: set it to the slice's repo", why: "its card has no folder, so its repo isn't known" }); continue; }
+    if (!repo) {
+      if (card.row) { out.push({ ...entry, code: "repo", reason: "Its row names no repo: set its Repo", why: "its row names no repo" }); continue; }
+      out.push({ ...entry, code: "repo", reason: "Its card has no folder: set it to the slice's repo", why: "its card has no folder, so its repo isn't known" }); continue;
+    }
     if (!repo.ok) { out.push({ ...entry, code: "repo", reason: `Its repo, ${repo.name}, isn't one of ${workspace}'s folders`, why: `its repo, ${repo.name}, isn't one of ${workspace}'s folders` }); continue; }
     build.push(entry);
   }
@@ -236,7 +261,7 @@ function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], 
     kind, parent: { id: String(parent.id), file: parent.file ?? null, title: parent.title ?? "" },
     spec: specId || (fromSpec ? info.id : ""), specFile: fromSpec ? info.file || null : null,
     specTitle: (fromSpec && info.title) || parent.title || specId,
-    fromSpec,
+    fromSpec, rows: byRows,
     build: ordered, out: out.sort(byOrder), count: n,
     label: buildLabel(kind, n),
   };
@@ -473,7 +498,8 @@ export function buildRowLine(row, plan) {
     const word = o.code === "done" ? "done" : o.code === "finished" ? low(o.reason).replace(/ already$/, "") : o.code === "agent" ? "being built" : "not built here";
     return `${a}, ${word}`;
   });
-  return [row.card, row.repo, after.length ? `after ${after.join("; ")}` : "", row.criteria.length ? `${row.criteria.length === 1 ? "criterion" : "criteria"} ${row.criteria.join(", ")}` : ""].filter(Boolean).join(" · ");
+  // A spec card's rows all carry its id: the dialog's head names it once.
+  return [plan.rows ? "" : row.card, row.repo, after.length ? `after ${after.join("; ")}` : "", row.criteria.length ? `${row.criteria.length === 1 ? "criterion" : "criteria"} ${row.criteria.join(", ")}` : ""].filter(Boolean).join(" · ");
 }
 
 // What the label at the right of "Builds, in this order" says about how they run: one after the other
@@ -523,9 +549,11 @@ export function buildMessage(plan, { finish = "Review", workspace = "", home = "
   lines.push(`Build the slices of spec ${plan.spec || plan.specTitle} together, as the agent of its card ${p.id}.`, "");
   lines.push(`Card: ${tildeOf(p.file, home)}`);
   if (withSpec && plan.specFile) lines.push(`Spec: ${tildeOf(plan.specFile, home)}`);
+  // A spec card: one file; each slice is a row of its Slices table.
+  if (plan.rows) lines.push("", `Each slice is a row of the card's ## Slices table (no card file of its own).`);
   lines.push("", "Build, in this order:");
   for (const r of plan.build) {
-    const bits = [`${r.card} (${shortFile(r.file)})`, `repo ${r.repo}`];
+    const bits = plan.rows ? [`repo ${r.repo}`] : [`${r.card} (${shortFile(r.file)})`, `repo ${r.repo}`];
     if (r.after.length) bits.push(`after ${andList(r.after)}`);
     if (r.criteria.length) bits.push(`${r.criteria.length === 1 ? "criterion" : "criteria"} ${andList(r.criteria.map(String))}`);
     lines.push(`- ${r.slice} ${stripSlice(r.title, r.slice)}: ${bits.join(", ")}${r.addedFor?.length ? ` (added: ${andList(r.addedFor)} ${r.addedFor.length === 1 ? "waits" : "wait"} for it)` : ""}`);
@@ -535,18 +563,20 @@ export function buildMessage(plan, { finish = "Review", workspace = "", home = "
   if (plan.kind === "picked" && plan.notIn?.length) lines.push("", `Not in this build: ${andList(plan.notIn)}. Leave them as they are.`);
   if (plan.out.length) {
     lines.push("", "Left out:");
-    for (const o of plan.out) lines.push(`- ${o.slice}${o.card ? ` (${o.card})` : ""}: ${o.why}`);
+    for (const o of plan.out) lines.push(`- ${o.slice}${o.card && !plan.rows ? ` (${o.card})` : ""}: ${o.why}`);
   }
   // With the spec read, the slice's card is kept by the two commands (herdr-ws-spec spec start and spec done), in place
   // of writing branch: and moving the card by hand; from the cards alone (Specs off), as before.
   const id = plan.spec || plan.specTitle;
   const review = withSpec
-    ? `Have a reviewer check each slice and record an answer for each of its criteria with herdr-ws-spec spec review. Then run herdr-ws-spec spec done ${id} <slice>: it moves the card to ${finish} once every criterion is answered and none differs.`
+    ? `Have a reviewer check each slice and record an answer for each of its criteria with herdr-ws-spec spec review. Then run herdr-ws-spec spec done ${id} <slice>: it moves ${plan.rows ? `the slice's row to ${finish} once every criterion is answered and none differs, and the card once every row is there` : `the card to ${finish} once every criterion is answered and none differs`}.`
+    : plan.rows ? `Have a reviewer check each slice against what the spec asks of it (the card's Spec: line names the file). Set its row's Status to ${finish.toLowerCase()} only after that.`
     : `Have a reviewer check each slice against the criteria its card lists. Move its card to ${finish} only after that.`;
   // Specs on but the spec not read (spec show failed or timed out, its branch gone): the hand way, said as the
   // fallback, since the builder's instructions name spec start and spec done.
   const where = withSpec
-    ? `Before a slice's first change, run herdr-ws-spec spec start ${id} <slice> in its worktree (or have its helper run it there): it moves the card and writes its branch, agent and start.`
+    ? `Before a slice's first change, run herdr-ws-spec spec start ${id} <slice> in its worktree (or have its helper run it there): it ${plan.rows ? "moves the slice's row and writes its branch, agent and start" : "moves the card and writes its branch, agent and start"}.`
+    : plan.rows ? `Write each slice's Status, Branch, Terminal and Started in its row.${specsOn ? ` (The spec couldn't be read when this was written: if herdr-ws-spec spec start refuses ${id}, keep the rows by hand as said here.)` : ""}`
     : `Write branch: on every slice card.${specsOn ? ` (The spec couldn't be read when this was written: if herdr-ws-spec spec start refuses ${id}, keep the cards by hand as said here.)` : ""}`;
   lines.push("", "How:",
     `- One worktree and one branch per repo for the whole spec; if the spec has a worktree already, use it. Each slice is one commit. ${where}`,
@@ -554,7 +584,7 @@ export function buildMessage(plan, { finish = "Review", workspace = "", home = "
     `- ${review}`,
     `- No more than ${["zero", "one", "two", "three", "four", "five"][MAX_HELPERS] ?? MAX_HELPERS} helpers at once.`,
     `- If a slice can't be finished, don't start the slices that wait for it, carry on with the others, and say which and why in ${p.id}'s notes.`,
-    `- Commit locally and stop with the cards in ${finish}. For pushing and pull requests, follow ${workspace ? `${workspace}'s` : "the workspace's"} own instructions.`);
+    `- Commit locally and stop with ${plan.rows ? "the rows" : "the cards"} in ${finish}. For pushing and pull requests, follow ${workspace ? `${workspace}'s` : "the workspace's"} own instructions.`);
   return lines.join("\n");
 }
 

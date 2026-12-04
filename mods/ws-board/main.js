@@ -78,10 +78,10 @@ import { programOf, startChoices, firstPick, overOf, whoStarts, firstMessage, co
 import { normShape, SHAPE_CHIPS, shapeNote, specGate, skillOk, readSpecShow, specLines, sliceRow, cardEndLine } from "./shapefacts.js";
 // boardplan.js: the board's card reading, columns, agents and plan; ws-specs has a byte copy (one rule for its count).
 import {
-  boardOf, split, field, cardFromText, sortCards, expandPath, folderPath as folderPathOf, folderChoices, realOf, agentOf, planOf as planOfRule, specBuild, specInfoFrom, offersBuild,
+  boardOf, split, field, cardFromText, sortCards, expandPath, folderPath as folderPathOf, folderChoices, realOf, agentOf, rowAgentOf, planOf as planOfRule, specBuild, specInfoFrom, offersBuild,
 } from "./boardplan.js";
 // slicefacts.js imports parentfacts.js, a byte-for-byte copy of ws-switcher's (mods can't import across mods).
-import { sliceView, slicesFor, sliceOfLine, sliceOfTip, foldTip, offersStart, sliceRows, rowLines, foldKey } from "./slicefacts.js";
+import { sliceView, slicesFor, sliceOfLine, sliceOfTip, foldTip, offersStart, sliceRows, rowLines, foldKey, isSpecCard, closedRows, bodyToSave } from "./slicefacts.js";
 import {
   buildPlan, buildKindOf, buildRowLine, orderNote, buildMessage, buildSays, startCheck, rowTitle, parseBuildPick, withBuildPick, firstBuildPick, buildPickOk, repoOfPlace, mainSpecOf,
   buildSourceFrom, buildChanged, buildNote, buildKeep, buildArgs, buildPickWords, specsExperimentOn,
@@ -845,7 +845,8 @@ export default class Board extends View {
     for (let i = 0; ; i++) {
       const old = await readTextFile(task.file);
       if (old === null) throw new Error("its file is gone");
-      try { return await writeTextFile(task.file, withFields(old, fields), old); }
+      const cols = boardOf(defOf(this.workspace) ?? {}).columns;
+      try { return await writeTextFile(task.file, closedRows(withFields(old, fields), fields, cols), old); }
       catch (e) { if (i >= 2) throw e; } // changed under us: read it again
     }
   }
@@ -1272,10 +1273,17 @@ export default class Board extends View {
     const prColor = pr === "high" ? t.blocked : pr === "medium" ? t.working : t.dim;
     const pull = this.prChip(task, t, true);
     const hub = this.ghChip(task, t);
+    // A spec card (its slices are its Slices table's rows): the card's fold under its row, as on the board's card,
+    // the row and the fold sharing one border below.
+    const kids = slicesFor(this.slices, task);
+    const fold = kids?.rows ? this.sliceFold(task, kids, b, t, ag, tm, !compact) : null;
+    // The fold sits under the title (left) and ends where the row's own columns start (right).
+    const under = (el, left, right) => (fold ? v_flex().flex_none().border_b(1).border_color(t.border)
+      .when(!compact && this.narrow(LIST_MIN + 40), (w) => w.min_w(LIST_MIN))
+      .child(el).child(div().pl(left).pr(right).pb(6).child(fold)) : el.border_b(1).border_color(t.border));
     if (compact) {
       const area = this.agentArea(task, last, b, t, ag, tm, true);
-      return v_flex().id(`row-${task.id}`).flex_none().pl(14).pr(10).py(7).gap(5)
-        .border_b(1).border_color(t.border).cursor_pointer().when(picked, (el) => el.bg(t.selected)).when(!picked, (el) => el.hover((s) => s.bg(t.hover)))
+      return under(v_flex().id(`row-${task.id}`).flex_none().pl(14).pr(10).py(7).gap(5).cursor_pointer().when(picked, (el) => el.bg(t.selected)).when(!picked, (el) => el.hover((s) => s.bg(t.hover)))
         .on_click((e, cx) => { if (this.cardClick(task, e, cx)) return; if (!this.dialogJustClosed()) { this.tipClicked(`row-title-${task.id}`, cx); this.openTask(task); } })
         .child(h_flex().gap(10).items_center()
           .when(Boolean(mark), (el) => el.child(mark))
@@ -1283,12 +1291,12 @@ export default class Board extends View {
           .child(this.tip(div().id(`row-title-${task.id}`).flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground), `row-title-${task.id}`, task.title).child(task.title))
           .when(Boolean(hub), (el) => el.child(hub))
           .when(Boolean(pull), (el) => el.child(pull)))
-        .when(Boolean(area), (el) => el.child(h_flex().justify_end().child(area)));
+        .when(Boolean(area), (el) => el.child(h_flex().justify_end().child(area))), 14, 10);
     }
     // The tick sits in the row's left gutter (8 + 16 + the gap's 12 = the 36 a row's id always started at).
-    return h_flex().id(`row-${task.id}`).h(40).flex_none().pl(8).pr(12).gap(12).items_center()
+    return under(h_flex().id(`row-${task.id}`).h(40).flex_none().pl(8).pr(12).gap(12).items_center()
       .when(this.narrow(LIST_MIN + 40), (el) => el.min_w(LIST_MIN))
-      .border_b(1).border_color(t.border).cursor_pointer().when(picked, (el) => el.bg(t.selected)).when(!picked, (el) => el.hover((s) => s.bg(t.hover)))
+      .cursor_pointer().when(picked, (el) => el.bg(t.selected)).when(!picked, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click((e, cx) => { if (this.cardClick(task, e, cx)) return; if (!this.dialogJustClosed()) { this.tipClicked(`row-title-${task.id}`, cx); this.openTask(task); } })
       .child(h_flex().w(16).flex_none().items_center().child(mark ?? div()))
       .child(div().w(64).flex_none().text_size(11.5).text_color(t.dim).child(task.id))
@@ -1299,7 +1307,7 @@ export default class Board extends View {
       .child(h_flex().w(120).flex_none().gap(6).items_center().text_size(11).text_color(t.dim)
         .when(Boolean(task.folder), (el) => el.child(div().min_w(0).px(6).rounded(4).bg(t.raised).truncate().tooltip(task.folder).child(base(task.folder))))
         .when(Boolean(task.branch), (el) => el.child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none())))
-      .child(h_flex().w(210).flex_none().justify_end().child(this.agentArea(task, last, b, t, ag, tm, true) ?? div()));
+      .child(h_flex().w(210).flex_none().justify_end().child(this.agentArea(task, last, b, t, ag, tm, true) ?? div())), 112, 12 + 52 + 12 + 120 + 12 + 210 + 12);
   }
 
   // A tooltip on something that opens a dialog goes once it's clicked with the pointer on it
@@ -1415,7 +1423,8 @@ export default class Board extends View {
     // moves the card back to the start column with its agent. No other button comes back there.
     if (!offersStart(this.slices, task)) {
       const def = defOf(this.workspace);
-      const main = mainSpecOf(task, this.tasks).toLowerCase();
+      // A spec card (rows): its own spec:; slice cards under a card: the spec most of them name.
+      const main = (slicesFor(this.slices, task)?.rows ? String(task.spec ?? "") : mainSpecOf(task, this.tasks)).toLowerCase();
       const info = main ? this.tasks.find((x) => String(x.spec ?? "").toLowerCase() === main && x.specInfo)?.specInfo ?? null : null;
       // An odd card file must cost this button at most, never the board.
       let plan = null;
@@ -1500,7 +1509,7 @@ export default class Board extends View {
         .when(Boolean(mark), (el) => el.child(mark)))
       .child(v_flex().gap(2).child(div().text_size(13).text_color(t.foreground).child(task.title))
         .when(Boolean(sliceOf), (el) => el.child(div().id(`partof-${task.id}`).text_size(11.5).text_color(t.dim).tooltip(sliceOfTip(this.slices, task) ?? sliceOf).child(sliceOf))))
-      .when(Boolean(kids), (el) => el.child(this.sliceFold(task, kids, b, t)))
+      .when(Boolean(kids), (el) => el.child(this.sliceFold(task, kids, b, t, ag, tm)))
       .when(Boolean(hub), (el) => el.child(h_flex().min_w(0).child(hub.max_w_full())))
       .when(Boolean(pull), (el) => el.child(pull))
       .when(Boolean(foot), (el) => el.child(foot));
@@ -1508,13 +1517,16 @@ export default class Board extends View {
 
   // A parent card's slices: one quiet line with a chevron that folds a slim row per slice (id, title,
   // column). Folded by default; a row's click does what a click on that slice's card does.
-  sliceFold(task, kids, b, t) {
+  // A spec card's slices are its Slices table's rows (kids.rows): a row also shows its repo when the spec's rows name
+  // more than one, and its agent (a dot and its name) while its Terminal is live; its click opens the spec in Specs,
+  // or the card's dialog when Specs is off here. oneLine: the list's rows, which are wide.
+  sliceFold(task, kids, b, t, ag = agents(), tm = terminals(), oneLine = false) {
     const key = foldKey(this.workspace, task.id);
     const unfolded = SLICES_OPEN.has(key);
     const stop = (_e, cx) => cx.stop_propagation();
     const rows = unfolded ? sliceRows(kids.kids, b.columns, task.title) : [];
     // A narrow column: the title on the first line, id · column under it (slicefacts.js rowLines).
-    const two = rowLines(this.colWidth) === 2;
+    const two = !oneLine && rowLines(this.colWidth) === 2;
     return v_flex().gap(2)
       // The line wraps in a narrow column rather than lose its counts; the chevron stays on its first line.
       .child(h_flex().id(`slices-${task.id}`).min_h(22).py(3).gap(6).items_start().rounded(5).text_size(11.5).text_color(t.muted)
@@ -1530,20 +1542,52 @@ export default class Board extends View {
         .child(div().flex_1().min_w(0).child(kids.line)))
       .when(rows.length > 0, (el) => el.child(v_flex().mt(2).pt(4).border_t(1).border_color(t.border).gap(1).children(rows.map((r) => {
         const kid = kids.kids.find((k) => String(k.id) === r.id);
+        // A row's agent: live while its Terminal cell's terminal is (boardplan.js rowAgentOf, the build plan's rule);
+        // none on a row in the last column (Done: the slice is closed, whatever its terminal does now).
+        const closed = kid?.status === b.columns[b.columns.length - 1];
+        const a = kids.rows && r.terminal && !closed ? rowAgentOf(r.terminal, ag, tm, r.started) : null;
+        const live = a?.live ? a : null;
+        // The agent: its dot and name; a card's one-line row (narrow beside the title) has the dot alone, its name in
+        // the row's tooltip. The name gives way first: the row's column word stays whole.
+        const dotOnly = !two && !oneLine;
+        const agentEl = live ? h_flex().gap(4).items_center().text_size(11).text_color(t.muted).when(dotOnly, (el) => el.flex_none()).when(!dotOnly, (el) => el.min_w(0))
+          .child(div().size(7).flex_none().rounded_full().bg(live.status ? (t[live.status] ?? t.unknown) : t.unknown))
+          .when(!dotOnly, (el) => el.child(div().min_w(0).truncate().child(live.name))) : null;
+        const tip = [r.id, r.title, r.repo, r.column, live ? `${live.name} · ${live.status ? STATUS_WORD[live.status] ?? live.status : "running"} in ${live.terminal}` : null].filter(Boolean).join(" · ");
         const row = (two ? v_flex().py(3).gap(1) : h_flex().h(24).gap(8).items_center())
           .id(`slice-${task.id}-${r.id}`).px(4).rounded(5).text_size(12)
           .cursor_pointer().hover((s) => s.bg(t.hover))
-          .tooltip(`${r.id} · ${r.title} · ${r.column}`)
+          .tooltip(kids.rows ? `${tip}. ${task.specsOn === true ? "Click to open the spec in Specs" : "Click to open the card"}` : tip)
           .on_mouse_down("left", stop)
-          .on_click((_e, cx) => { cx.stop_propagation(); if (kid && Date.now() - this.dropped > 300 && !this.dialogJustClosed()) this.openTask(kid); });
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            if (Date.now() - this.dropped <= 300 || this.dialogJustClosed()) return;
+            if (kids.rows) this.openSpecOf(task);
+            else if (kid) this.openTask(kid);
+          });
         if (two) {
           return row.child(div().min_w(0).truncate().text_color(t.foreground).child(r.title))
-            .child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(`${r.id} · ${r.column}`));
+            .child(h_flex().gap(6).items_center().min_w(0)
+              .child(div().flex_none().text_size(11).text_color(t.dim).child([r.id, r.repo, r.column].filter(Boolean).join(" · ")))
+              .when(Boolean(agentEl), (el) => el.child(agentEl)));
         }
         return row.child(div().flex_none().text_size(11).text_color(t.dim).child(r.id))
           .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(r.title))
+          .when(Boolean(r.repo), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(r.repo)))
+          .when(Boolean(agentEl), (el) => el.child(agentEl))
           .child(div().flex_none().text_size(11).text_color(t.dim).child(r.column));
       }))));
+  }
+
+  // A spec card's row: the spec in Specs (its Specs tab, that spec selected: shared workspaces.specs.open, then the
+  // switcher shows the screen), or the card's dialog when Specs is off for the workspace, or no switcher runs to
+  // show it (Specs takes the ask only while the switcher is there: "Is the switcher there?").
+  openSpecOf(task) {
+    const alive = shared("workspaces.switcher.alive") ?? null;
+    const d = Date.now() - Number(alive?.at ?? 0);
+    if (task.specsOn !== true || !String(task.spec ?? "").trim() || !(d >= 0 && d < 15000)) return this.openTask(task);
+    setShared("workspaces.specs.open", { workspace: this.workspace, spec: String(task.spec).trim(), at: Date.now() });
+    run(`ws-switcher.show/specs/${this.workspace}`, {});
   }
 
   // --- the GitHub view: the workspace's GitHub project board, read with your gh login ---
@@ -2184,7 +2228,11 @@ export default class Board extends View {
           for (let i = 0; ; i++) {
             const text = await readTextFile(old.file);
             if (text === null) throw new Error("its file is gone");
-            try { await writeTextFile(old.file, withFields(text, fields, bodyChanged ? body : undefined), text); break; }
+            // Notes edited: the card's Slices table as the file has it now, unless the person changed it here too
+            // (slicefacts.js bodyToSave): an agent's spec start or done meanwhile isn't written over.
+            const kept = bodyChanged ? bodyToSave({ opened: old.body, edited: body, current: split(text).body }) : null;
+            if (kept?.error) throw new Error(`${old.id}'s slices changed while it was open: reopen it`);
+            try { await writeTextFile(old.file, closedRows(withFields(text, fields, bodyChanged ? kept.body : undefined), fields, b.columns), text); break; }
             catch (e) { if (i >= 2) throw e; }
           }
         } else {
@@ -2583,7 +2631,8 @@ export default class Board extends View {
     const extra = this.bdMode === "picked" ? { kind: "picked", base, picked: this.bdPicked } : {};
     const a = agentOf(parent, agents(), terminals());
     if (base === "group") return { plan: planOf(def, parent, tasks, null, agents(), terminals(), extra), specsOn: false, read: "group", parentAgent: a?.live ? a.name : null };
-    const specId = mainSpecOf(parent, tasks) || null;
+    // A spec card (its rows): its own spec:; else the spec most of the slice cards under it name.
+    const specId = (isSpecCard(parent) ? String(parent.spec ?? "").trim() : mainSpecOf(parent, tasks)) || null;
     const specsOn = (await specsGate(def.id, true).catch(() => ({ on: false }))).on;
     const info = specsOn && specId ? await specInfo(def.id, specId) : null;
     return { plan: planOf(def, parent, tasks, info, agents(), terminals(), extra), specsOn, read: !specsOn ? "off" : info?.state === "found" ? "spec" : "cards", parentAgent: a?.live ? a.name : null };
@@ -2837,7 +2886,7 @@ export default class Board extends View {
     const leftOut = plan && plan.out.length ? box().children(rowsOf(outRows, (r, i) => {
       const changed = this.bdChanged.get(r.key)?.word;
       return v_flex().id(`bd-out-${i}`).flex_none().px(12).py(7).gap(1).when(Boolean(changed), (el) => el.bg(t.raised))
-        .child(div().min_w(0).truncate().text_size(13).text_color(t.foreground).child(`${rowTitle(r)}${r.card && !cards ? ` · ${r.card}` : ""}`))
+        .child(div().min_w(0).truncate().text_size(13).text_color(t.foreground).child(`${rowTitle(r)}${r.card && !cards && !plan?.rows ? ` · ${r.card}` : ""}`))
         .child(div().min_w(0).text_size(11.5).text_color(changed ? t.working : t.muted).child(changed ?? r.reason));
     })) : null;
     const outs = plan?.out.length ?? 0;
