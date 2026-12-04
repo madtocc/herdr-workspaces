@@ -151,12 +151,14 @@ terminals.
 - **A card follows its pull request.** It shows whether checks fail, changes are
   requested, it conflicts or it's ready to merge, tells the card's agent when a
   check fails or a review arrives, and moves to the last column when it merges.
-  A card still in Todo when its pull request opens moves to Review.
-- **Build cards together.** A spec's slice cards fold under the card they came
-  from, whose **Build N slices…** starts one agent for all of them. ⌘-click
+  A card still in Todo when its pull request opens moves to Review. A spec card
+  follows each repo's pull request its slice rows name, one status per repo.
+- **Build cards together.** A spec is one card, its slices rows inside it that
+  unfold on the card, and its **Build N slices…** starts one agent for all of them. ⌘-click
   (Ctrl-click) selects any cards, and **Build together…** in the bar at the
   board's foot puts them under a new group card and starts one agent for them,
-  each card on its own branch.
+  each card on its own branch. A group card has no ticket number (a GROUP badge
+  where the id goes), and its cards are rows inside it, not cards in their columns.
 
 ### Your GitHub project board
 
@@ -297,9 +299,10 @@ each new pull request against the decisions.
   scope, numbered acceptance criteria resting on quotes from your documents, and
   slices. Specs shows what it's asking (Go to claude), then the spec waiting for
   you (Accept spec, Decline, Ask for changes; the agent is told). Accepted,
-  **Create N slice cards** puts each slice on the board with its criteria, and
-  the spec shows each slice's card, pull request and the review's answer per
-  criterion. A quoted line that's no longer in its document is a bell Update and
+  **Add to board** puts it on the board as one card with a row per slice;
+  **Build N slices…** checks the slices to build (all, some or one) and starts
+  one agent for them, and the spec shows each slice's status, branch, pull
+  request and the review's answer per criterion. A quoted line that's no longer in its document is a bell Update and
   **Recheck with an agent**.
 - **Docs, the tab**: the documents specs quote (**+ Add** copies files into the
   workspace's documents folder), which spec quotes what, and whether each quote
@@ -789,7 +792,8 @@ task files in `~/.herdr/workspaces/<id>/tasks/` and automation files in
 ones for every workspace; from the Automations screen, a ready-made one
 included, from
 `herdr-ws-run --add`, `--off` and `--on`, and `enabled: false` after a one-time
-one runs). Following a card's pull request writes `pr:` into its task and, when
+one runs). Following a card's pull request writes `pr:` into its task (a spec card's
+link into its slice rows' PR cells too) and, when
 it opens on a card still before the start column or merges, its `status:`, and types a message into the card's agent with
 `hc send` when a check fails, a review arrives or it conflicts. With Keep running
 on, that work is done by a Node process herdr-core holds as the terminal
@@ -1096,8 +1100,8 @@ review's Goes against in the bell.
 For specs (the same switches): `herdr-ws-spec` reads `docs/specs/*/spec.md` in each
 repo's checkouts and the workspace's specs and documents folders (`specs` and `docs`
 beside its decisions folder unless the block says), and writes spec files (`spec new`,
-`propose`, your accept and decline, card ids in the Slices table), card files in the
-workspace's `tasks/` (`spec cards`), `decisions/.specs.json`, `told.jsonl` and
+`propose`, your accept and decline), the spec's one card in the
+workspace's `tasks/` (`spec cards`: its `spec:` line and its `## Slices` table), `decisions/.specs.json`, `told.jsonl` and
 `reviews.jsonl` in the workspace's folder, with `add`/`commit` only on a `spec/…`
 branch; it reads `~/.herdr/runner/prs.json` for the slices' pull requests.
 `agent-block` also reads `~/.agents/skills/spec/SKILL.md` or
@@ -1118,26 +1122,31 @@ for Build N slices… on a parent card. Its Start starts the picked agent in the
 workspace's root through the board's own Start, as the parent card's agent, and once
 that agent has started the board writes who was picked as `"build"` in
 `~/.herdr/settings.jsonc` (your comments kept). Build together… for cards
-selected on the board makes a new card in the workspace's `tasks/` (the board's
-next id, never over a file that exists) and writes `parent: <its id>` into each
-selected card's file, each over the text it just read; then it starts the picked
+selected on the board makes a new group card in the workspace's `tasks/`
+(`group-<slug>.md` with `kind: group`, named after the group, never over a file that
+exists, and no ticket id used) and writes `parent: <its id>` into each selected card's
+file, each over the text it just read (over a `parent:` naming a card that isn't on
+the board too); then it starts the picked
 agent the same way, as that new card's agent. A builder that didn't start adds a
 line under the new card's `## Notes`. When no card could be put under it, the new
 card goes to the Trash the way Delete moves a card. A new card's id (New task,
 Take, Build together…, Notes' Move to the board, an automation's card and
 `herdr-ws-spec spec cards`) reads each card's `parent:` line, so it never reuses
-the id of a deleted card that others still name. `herdr-ws-spec spec cards` for a spec not shaped
-from a card also makes the spec's own card in `tasks/` and adds a `parent:` line to
-that spec's slice cards that have none. `herdr-ws-spec spec start` and `spec done`
-(run by the agent building a slice) write a slice card's `status:`, `branch:`,
-`terminal:`, `tab:` and `started:` lines and the `status:` of the card its slices sit
-under, each over the text just read, under the same lock in `tasks/`; `spec start`
-runs `hc get` on the card's terminal to know whether its agent is still there, reads
-the folder's branch with `git`, and runs `spec cards`' own steps when the slice has
-no card yet. Specs reads the board's card files and runs
-`herdr-ws-spec spec cards --plan` (which writes nothing) to count Build N slices…, and
-asks the board (shared state) to open its start dialog, whose Start runs
-`spec cards --adopt` (the spec's card and `parent:` lines only). With the Specs experiment on, the board's
+the id of a deleted card that others still name. `herdr-ws-spec spec cards` writes
+a spec's slices as rows of one card's `## Slices` table (a card it finds, or a new one
+in `tasks/`), never a card per slice. `herdr-ws-spec spec start` and `spec done`
+(run by the agent building a slice) write the slice's row (Status, Branch, Terminal,
+Started) and the spec card's `status:` and `branch:` lines, in one write over the
+text just read, under the same lock in `tasks/`; `spec start` runs `hc get` on the
+row's terminal to know whether its agent is still there, reads the folder's branch
+with `git`, and runs `spec cards`' own steps when the spec has no card or the slice
+no row yet. The board and its task dialog, moving a spec card to the last column,
+set its rows' Status there in the same write; the pull request watch, on a merge,
+sets only the finished rows on the merged branch, and the card once every row is
+there. A row's click on
+the board opens Specs on that spec (shared `workspaces.specs.open`). Specs reads the board's card files to count
+Build N slices… on the spec's card, runs `herdr-ws-spec spec cards --me` for Add to board, and
+asks the board (shared state) to open its start dialog on that card. With the Specs experiment on, the board's
 start dialog also runs `herdr-ws-spec status` (when it opens and at Start) to read
 a workspace's own pick of who builds, and saves one made there with
 `herdr-ws-spec set agent build`, which writes `"agents": { "build": … }` in that

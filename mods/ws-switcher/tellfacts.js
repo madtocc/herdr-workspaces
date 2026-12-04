@@ -15,7 +15,7 @@
 // accept, decline, changes (Ask for changes) and reopen answer a proposal; against is Send back: a review
 // said the agent's change Goes against a decision (CONTRACT Changes, "Send back"). spec-accept,
 // spec-decline and spec-changes are the same three answers on a spec (Build 2 CONTRACT, Told lines).
-// criterion-differs: the person's It doesn't, sent to the slice card's agent (round 5).
+// criterion-differs: the person's It doesn't, sent to the spec card's agent (round 5).
 export const WHATS = ["accept", "decline", "changes", "reopen", "against", "spec-accept", "spec-decline", "spec-changes", "criterion-differs"];
 export const RESEND_MS = 15e3;      // a message hc couldn't put in is tried again after this
 export const SETTLE_MS = 5e3;       // after a send, the agent's next message waits at least this long
@@ -84,13 +84,13 @@ export function messageOf(e, title = "") {
     case "changes": return `Changes asked for ${name}: "${oneLine(e.said)}". Revise that file; it stays proposed. Stop when it's done.`;
     case "reopen": return `${name} was reopened in Herdr. It's proposed again, not in force; don't build more on it until it's accepted.`;
     // A spec's: the brief's three (Build 2, Statuses and who approves).
-    case "spec-accept": return `Spec ${name} was accepted in Herdr. If you're asked to build it, begin each slice with herdr-ws-spec spec start ${oneLine(e.id)} <slice>, have each of its criteria answered with herdr-ws-spec spec review, and end it with herdr-ws-spec spec done ${oneLine(e.id)} <slice>. Otherwise you're done: the person creates its slice cards in Specs.`;
+    case "spec-accept": return `Spec ${name} was accepted in Herdr. If you're asked to build it, begin each slice with herdr-ws-spec spec start ${oneLine(e.id)} <slice>, have each of its criteria answered with herdr-ws-spec spec review, and end it with herdr-ws-spec spec done ${oneLine(e.id)} <slice>. Otherwise you're done: the person puts it on the board from Specs (Add to board), as one card with a row per slice in its ## Slices table, which those two commands keep.`;
     case "spec-decline": return `Spec ${name} was declined in Herdr. Don't build on it; stop.`;
     case "spec-changes": return `Changes asked for spec ${name}: "${oneLine(e.said)}". Revise that file, run herdr-ws-spec spec propose ${oneLine(e.id)}, and stop.`;
-    // The person's It doesn't on a criterion, sent to the slice card's agent (herdr-ws-spec sendBack).
+    // The person's It doesn't on a criterion, sent to the spec card's agent (herdr-ws-spec sendBack), the slice's row moved back.
     case "criterion-differs": {
       const n = oneLine(e.criterion);
-      return `Criterion ${n} of spec ${name} doesn't hold: the person checked it by hand: "${oneLine(e.said)}". ${oneLine(e.card) ? `Your card ${oneLine(e.card)} ${oneLine(e.column) ? `is back in ${oneLine(e.column)}` : "has it under its Notes"}. ` : ""}Fix it, then ask for a review of criterion ${n}, and once it's answered run herdr-ws-spec spec done ${oneLine(e.id)} ${oneLine(e.slice) || "<slice>"}; herdr-ws-spec spec show ${oneLine(e.id)} has the criterion.`;
+      return `Criterion ${n} of spec ${name} doesn't hold: the person checked it by hand: "${oneLine(e.said)}". ${oneLine(e.card) ? `Your card ${oneLine(e.card)} ${oneLine(e.column) ? `is back in ${oneLine(e.column)}${oneLine(e.slice) ? `, with ${oneLine(e.slice)}'s row` : ""}` : "has it under its Notes"}. ` : ""}Fix it, then ask for a review of criterion ${n}, and once it's answered run herdr-ws-spec spec done ${oneLine(e.id)} ${oneLine(e.slice) || "<slice>"}; herdr-ws-spec spec show ${oneLine(e.id)} has the criterion.`;
     }
     case "against": {
       const pr = oneLine(e.pr).replace(/^#/, "");

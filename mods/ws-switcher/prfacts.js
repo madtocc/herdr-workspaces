@@ -209,3 +209,23 @@ export function wakeText(task, repo, f, wakes) {
     "Fix what is yours to fix and push to the same branch; say so if something needs a person. Herdr tells you here again when a check fails or a review arrives, so end your turn instead of waiting on them.",
   ].join("\n");
 }
+
+// Who is told about a spec card's pull request (prs.js): the agent at one of that pull request's rows' Terminal (a row
+// before the board's last column first, then the latest Started), when the terminal is an agent's and fits the row
+// (fits: slicetable.js terminalFits, given the terminal's created time, so an address handed to another terminal later
+// isn't taken for it). null: nobody there, and the card's own agent is told instead.
+//   rows: the pull request's rows (slicetable.js sliceRows'); ag: agents(); tm: terminals(); last: the board's last column.
+export function rowAgent(rows, ag, tm, last, fits = () => true) {
+  const closed = (r) => String(r?.status ?? "").trim().toLowerCase() === String(last ?? "").trim().toLowerCase();
+  const order = (rows ?? []).filter((r) => String(r?.terminal ?? "").trim())
+    // A row's column as the board reads it (slicetable.js rowColumn: any case; a status the board hasn't is its first column).
+    .sort((a, b) => (Number(closed(a)) - Number(closed(b))) || String(b.started ?? "").localeCompare(String(a.started ?? "")));
+  for (const r of order) {
+    const a = (ag ?? []).find((x) => x.address === String(r.terminal).trim());
+    if (!a) continue;
+    const rec = (tm ?? []).find((x) => x.address === a.address);
+    if (rec && !fits(r.started, rec.created_ms)) continue;
+    return a;
+  }
+  return null;
+}

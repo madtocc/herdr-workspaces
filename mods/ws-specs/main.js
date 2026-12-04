@@ -174,8 +174,6 @@ export default class Specs extends View {
     this.cards = {};         // card id -> title
     this.boardCards = null;  // the board's cards as the board reads them (boardplan.js cardFromText), for Build slices…
     this.cardsAt = 0;        // the tasks folder changed: read the cards again
-    this.cardPlans = {};     // spec key -> spec cards --plan --adopt's answer: where its slice cards sit (the command's rule)
-    this.cardPlanSeq = {};   // spec key -> the last fetch's number: an older answer never replaces a newer one
     this.builderSeen = null; // the shown spec's builder as last drawn, to redraw when it starts or ends
     this.scanned = null;     // scan's notReviewed
     this.prs = {};           // id -> { number, state } for a decision's own branch
@@ -240,7 +238,7 @@ export default class Specs extends View {
     const ws = this.follow ? shared("workspaces.active") ?? null : this.workspace;
     if (ws !== this.workspace) { this.workspace = ws; this.reset(); if (showing) this.load(cx, { scan: true }); cx.notify(); return; }
     if (!showing || !this.workspace) return;
-    if (this.cardsAt && Date.now() - this.cardsAt > 300 && this.tab === "specs") { this.cardsAt = 0; cx.spawn(async (cx) => { await this.readBoardCards(cx); await this.fetchCardPlan(cx); }); }
+    if (this.cardsAt && Date.now() - this.cardsAt > 300 && this.tab === "specs") { this.cardsAt = 0; cx.spawn(async (cx) => { await this.readBoardCards(cx); }); }
     // The shown spec's builder started or ended (no file changes then): the head is drawn again, and a press on the
     // button that moved waits its half second.
     if (this.tab === "specs") {
@@ -332,7 +330,7 @@ export default class Specs extends View {
       cx.notify();
       // The specs every time (the status line counts them); the rest for the tab shown.
       await this.loadSpecs(cx, gen);
-      if (this.tab === "specs") { await this.readBoardCards(cx); await this.fetchCardPlan(cx); }
+      if (this.tab === "specs") await this.readBoardCards(cx);
       if (gen !== this.gen) return;
       if (this.tab === "specs") await this.fetchSpecShow(cx, gen);
       else if (this.tab === "docs") { await this.loadDocs(cx, gen); await this.fetchDocShows(cx, gen); }
@@ -1050,50 +1048,31 @@ export default class Specs extends View {
     cx.notify();
   }
 
-  // Where the shown accepted spec's slice cards sit, as herdr-ws-spec spec cards says it would do it (--plan
-  // --adopt: what Build slices would make or put under a card, nothing written). Specs never reads that itself.
-  async fetchCardPlan(cx) {
-    const s = this.selectedSpec(), ws = this.workspace;
-    if (!s?.id || (s.group !== "building" && s.group !== "done")) return;
-    const key = specKey(s);
-    const seq = (this.cardPlanSeq[key] ?? 0) + 1;
-    this.cardPlanSeq[key] = seq;
-    const r = await cli(ws, ["spec", "cards", s.id, "--plan", "--adopt", ...(s.file ? ["--at", s.file] : [])]);
-    if (ws !== this.workspace || this.cardPlanSeq[key] !== seq) return;
-    // A failure or a timeout is kept as what it says, so the head says the cards couldn't be read.
-    this.cardPlans[key] = r.json && r.json.ok !== false ? r.json
-      : { unread: String(r.json?.message ?? r.error ?? "herdr-ws-spec spec cards didn't answer.").replace(/\s+/g, " ").trim() };
-    this.noteChange();
-    cx.notify();
-  }
-
   // What Build slices… would do for an accepted spec (viewfacts specActions' ctx.build), counted as the
-  // board's own button counts it: the card the command says its slice cards sit under (or the one it would
-  // make), the plan for it, and whether its agent runs. { blocked } when no card can hold them, { other } when
-  // that card builds another spec (its button is that spec's), null when there's nothing to build or nothing
-  // read yet. Never throws while drawing.
+  // board's own button counts it (boardplan.js specBuildFor): the spec's one card, the card spec show names for its
+  // slices' rows, the plan for it, and whether its agent runs; null while no card holds its rows (Add to board then)
+  // or nothing is read yet. Never throws while drawing.
   specBuildCtx(s) {
     if (!s?.id || (s.group !== "building" && s.group !== "done")) return null;
     const def = defOf(this.workspace);
     if (!def || !this.boardCards) return null;
     try {
-      const ans = this.cardPlans[specKey(s)] ?? null;
-      if (ans?.unread) return { unread: /[.!?]$/.test(ans.unread) ? ans.unread : `${ans.unread}.`, elsewhere: [] };
-      return specBuildFor(def, s, this.cardPlans[specKey(s)] ?? null, this.boardCards, specInfoFrom(this.specShows[specKey(s)] ?? null), agents(), terminals(), home());
+      const show = this.specShows[specKey(s)] ?? null;
+      const cardFile = (Array.isArray(show?.slices) ? show.slices : []).find((x) => x?.cardFile)?.cardFile ?? null;
+      return specBuildFor(def, s, cardFile, this.boardCards, specInfoFrom(show), agents(), terminals(), home());
     } catch (e) { console.error(`ws-specs: Build slices for ${s.id}: ${message(e)}`); return null; }
   }
 
-  // Build N slices…: the board's own start dialog, for that spec's card. The board's copy for this workspace
-  // opens it (shared "workspaces.board.build", taken once); when none has taken it a moment later, the board
-  // is shown, and its screen takes it as it loads. While the slice cards aren't under a card yet, the
-  // dialog's Start puts them under one (herdr-ws-spec spec cards --adopt) and says so before.
+  // Build N slices…: the board's own start dialog, with its checkboxes, for the spec's one card. The board's copy
+  // for this workspace opens it (shared "workspaces.board.build", taken once); when none has taken it a moment
+  // later, the board is shown, and its screen takes it as it loads.
   buildSpec(s, cx) {
     const ws = this.workspace;
     const bd = this.specBuildCtx(s);
-    if (!bd?.count || bd.builder || bd.blocked || bd.other) return;
+    if (!bd?.count || bd.builder || !bd.parentFile) return;
     const at = Date.now();
     this.viaSwitcher(() => {
-      setShared("workspaces.board.build", { ws, file: bd.needsCard ? null : bd.parentFile, spec: { id: s.id, title: s.title, file: s.file }, at });
+      setShared("workspaces.board.build", { ws, file: bd.parentFile, spec: { id: s.id, title: s.title, file: s.file }, at });
       cx.timer.after(1500, () => {
         const ask = shared("workspaces.board.build") ?? null;
         if (ask?.at === at && !ask.taken) run(`ws-switcher.show/board/${ws}`, {});
@@ -1142,7 +1121,7 @@ export default class Specs extends View {
     this.error = null;
     this.changedAt = Date.now();
     const gen = this.gen;
-    cx.spawn(async (cx) => { await this.fetchSpecShow(cx, gen); await this.fetchCardPlan(cx); });
+    cx.spawn(async (cx) => { await this.fetchSpecShow(cx, gen); });
     cx.notify();
   }
 
@@ -1195,7 +1174,7 @@ export default class Specs extends View {
     }
   }
 
-  // Accept spec, Decline, Create N slice cards: through herdr-ws-spec, then everything read again.
+  // Accept spec, Decline, Add to board: through herdr-ws-spec, then everything read again.
   specAct(what, s, cx, args = null) {
     const a = args ?? specActionArgs(what, s);
     if (!a) return;
@@ -1900,13 +1879,12 @@ export default class Specs extends View {
     if (s.group === "unreadable") { out.push(div().pt(12).child(this.quiet(t, "Every other spec is read as usual."))); return out; }
     if (!show) { out.push(div().pt(14).child(this.quiet(t, "Reading…"))); return out; }
 
-    // What was answered and where it went (the told line), and the cards just made (state 30).
+    // What was answered and where it went (the told line), and the card Add to board made or filled (state 30).
     const tw = toldWords(specToldNow(s, show.told), specToldNow(s, show.told).pop()?.to ?? agent, s.status);
     if (tw) out.push(this.toldBox(t, tw.lead, tw.asks, tw.tail));
     const made = this.made[s.id];
     if (made) {
-      const card = (show.slices ?? []).find((x) => x.card && (made.made ?? []).some((m) => m.card === x.card));
-      const w = madeWords(made, { name: def.name, column: statusWords(card?.cardStatus), spec: s });
+      const w = madeWords(made, { name: def.name, column: statusWords(made.status) });
       if (w) out.push(this.toldBox(t, w.lead, [], w.body));
     }
     const sw = sentWords(this.sent[s.id]);
@@ -1996,7 +1974,7 @@ export default class Specs extends View {
         ...(settled.length > 2 ? [this.quiet(t, `and ${settled.length - 2} more in the spec's Clarifications`)] : []),
       ]));
       const n = noCard(s);
-      const after = n ? ` Once you accept it, Create ${n} slice card${n === 1 ? "" : "s"} puts the slices on the board.` : "";
+      const after = n ? ` Once you accept it, Add to board puts it on the board: one card, with a row per slice.` : "";
       out.push(this.section(t, "Waiting on it", null, [
         this.fact(t, "Agent", there === false ? `${agent} has ended` : `${agent}, in its terminal${s.repo ? ` on ${s.repo}` : ""}${s.branch ? ` · ${s.branch}` : ""}`),
         this.quiet(t, there === false

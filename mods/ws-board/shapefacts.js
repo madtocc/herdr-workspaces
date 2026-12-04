@@ -3,9 +3,10 @@
 //
 // - A card's `shape:` line: `first` (shape it into a spec before building) or `skip` (build it as
 //   written). No line: the agent decides by the launcher's spec line.
-// - A slice card (`spec:` and `slice:`, written by Specs' Create slice cards): its agent is told
-//   which spec and slice, the slice's criteria, not to shape it again, and to answer per criterion; and, in place
-//   of moving its card by hand, to run herdr-ws-spec spec start and spec done (sliceCardLine).
+// - A spec's card (`spec:`; ADR: a spec is one board card, its slices rows of its `## Slices` table): its agent is
+//   told which spec, its slices with their criteria, not to shape it again, and to answer per criterion; and, in
+//   place of moving the card or its rows by hand, to run herdr-ws-spec spec start and spec done per slice
+//   (sliceCardLine). A card with `slice:` too (one made per slice before) names its slice; it isn't the spec's card.
 // - The card dialog's Before building row: three chips writing or removing `shape:`, shown only
 //   where Specs is on and the package's spec skill is installed; on a slice card, one line naming
 //   the slice instead.
@@ -27,7 +28,7 @@ export const SHAPE_CHIPS = [["", "Agent decides"], ["first", "Shape a spec first
 // The line under the chips, for the lit one.
 export function shapeNote(shape) {
   const s = normShape(shape);
-  if (s === "first") return "Its agent shapes it into a spec with you first, asking you the open choices in its terminal, and stops for your approval. The spec's slices then become cards.";
+  if (s === "first") return "Its agent shapes it into a spec with you first, asking you the open choices in its terminal, and stops for your approval. Once accepted, this card holds the spec's slices as rows.";
   if (s === "skip") return "Its agent builds it as written, with no spec, even if it looks like a new feature.";
   return "Its agent decides: a new feature is shaped into a spec first, a fix or a small change is built as written.";
 }
@@ -77,18 +78,36 @@ const andList = (xs) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(
 
 const CHECK = "Before you finish, check each of these criteria against what you built and say, per criterion: met, partly, differs or not checked.";
 
-// The paragraphs a slice card's first message gets (criterion 14), from the card's spec: and slice:
-// and the spec as read (readSpecShow). [] when Specs is off or the card isn't a slice.
-export function sliceLines({ spec, slice, info, home = "" }) {
+// The paragraphs a spec's card's first message gets (criterion 14), from the card's spec: (and slice:, on a card made
+// per slice before) and the spec as read (readSpecShow). [] when Specs is off or the card names no spec.
+export function sliceLines({ spec, slice, info, home = "", rows = null, columns = null, finish = "" }) {
   const id = String(spec ?? "").trim(), sl = String(slice ?? "").trim();
   if (!id || !info || info.state === "off") return [];
-  const which = sl ? `slice ${sl}` : "a slice";
+  const which = sl ? `slice ${sl} of the spec` : "the board card of the spec";
   if (info.state === "gone")
-    return [`This card names ${which} of the spec ${id}, which isn't there any more (its branch or folder is gone). Build it from this card as written, and say so when you report.`];
+    return [`This card names ${which} ${id}, which isn't there any more (its branch or folder is gone). Build it from this card as written, and say so when you report.`];
   const found = info.state === "found";
   const title = found && info.title ? ` ${one(info.title, 120)}` : "";
   const file = found && info.file ? ` (its file: ${tilde(info.file, home)})` : "";
-  const head = `This card is ${which} of the spec ${id}${title}. Read the spec first: \`herdr-ws-spec spec show ${id}\`${file}. Build only this slice.`;
+  // The spec's one card: every slice is a row of its Slices table, built in the spec's order. Only the slices left
+  // are listed: a slice whose row (rows: the card's table) is in the finish column or after it is built already.
+  if (!sl) {
+    const cols = (columns ?? []).map((c) => String(c).toLowerCase());
+    const fin = cols.indexOf(String(finish ?? "").toLowerCase());
+    const rowAt = (s) => {
+      const r = (rows ?? []).find((x) => String(x?.slice ?? "").toLowerCase() === s.id.toLowerCase());
+      return r ? Math.max(0, cols.indexOf(String(r.status ?? "").toLowerCase())) : -1;
+    };
+    const built = (s) => fin >= 0 && rowAt(s) >= fin;
+    const slices = found ? info.slices.filter((s) => !built(s)) : [];
+    const none = found && info.slices.length > 0 && !slices.length;
+    const list = slices.map((s) => `- ${s.id}${s.what ? ` ${one(s.what, 160)}` : ""}${s.criteria?.length ? ` (criteria ${s.criteria.join(", ")})` : ""}${s.after?.length ? `, after ${andList(s.after)}` : ""}`);
+    const how = none ? "every one's row is already in its finish column or after it, so there is no slice left to build."
+      : `build the slices left in the spec's order, each after the slices it waits for${slices.length < (found ? info.slices.length : 0) ? " (the others' rows are in the finish column or after it)" : ""}.`;
+    return [`This card is ${which} ${id}${title}. Read the spec first: \`herdr-ws-spec spec show ${id}\`${file}. Its slices are rows of this card's \`## Slices\` table, not cards of their own; ${how}${list.length ? `\n${list.join("\n")}` : ""}`,
+      `Don't shape it again. Before you finish each slice, check each of its criteria against what you built and say, per criterion: met, partly, differs or not checked.`];
+  }
+  const head = `This card is ${which} ${id}${title}. Read the spec first: \`herdr-ws-spec spec show ${id}\`${file}. Build only this slice.`;
   const nums = found ? (info.slices.find((s) => s.id.toLowerCase() === sl.toLowerCase())?.criteria ?? []) : [];
   const crits = nums.map((n) => info.criteria.find((c) => c.n === n) ?? { n, text: "" });
   if (crits.length === 1) {
@@ -104,35 +123,39 @@ export function sliceLines({ spec, slice, info, home = "" }) {
   return [`${head} Its criteria are the ones the card lists above. Don't shape it again. ${CHECK}`];
 }
 
-// What a slice card's agent is told about its card at the end of brief(), in place of changing its "status:" line by
-// hand: the two commands that keep a slice's card (herdr-ws-spec spec start and spec done). Only with Specs on and
-// the spec read; null otherwise, and the card's own status line stays as it was. file: the card's path as shown;
-// finish: the finish column as the board writes it ("Review").
+// What a spec card's agent is told about its card at the end of brief(), in place of changing its "status:" line by
+// hand: the two commands that keep the slice's row and the card (herdr-ws-spec spec start and spec done), per slice.
+// Only with Specs on and the spec read; null otherwise, and the card's own status line stays as it was. file: the
+// card's path as shown; finish: the finish column as the board writes it ("Review"). A card made per slice before
+// (slice:) names its slice: the commands keep that slice's row on the spec's one card, not this file.
 export function sliceCardLine({ on, spec, slice, info, file = "", finish = "Review" }) {
   const id = String(spec ?? "").trim(), sl = String(slice ?? "").trim();
-  if (!on || !id || !sl || info?.state !== "found") return null;
-  return `This task is tracked in ${file}. Its card is kept by two commands: run \`herdr-ws-spec spec start ${id} ${sl}\` in the folder you build in before your first change (it writes the card's branch), have each of the slice's criteria answered with \`herdr-ws-spec spec review\`, then run \`herdr-ws-spec spec done ${id} ${sl}\`: it moves the card to ${finish} once every criterion is answered and none differs. Don't change its "status:" line by hand; if anything is left open, add it under a "## Notes" heading at the end.`;
+  if (!on || !id || info?.state !== "found") return null;
+  const which = sl || "<slice>";
+  const where = sl ? `${sl}'s row on the spec's one board card (\`spec start\` makes it when there's none)` : `the slice's row in this card's \`## Slices\` table`;
+  return `This task is tracked in ${file}. ${sl ? "The slice" : "Each slice"} is kept by two commands: run \`herdr-ws-spec spec start ${id} ${which}\` in the folder you build in before ${sl ? "your" : "a slice's"} first change (it writes ${where} and the card's branch), have each of the slice's criteria answered with \`herdr-ws-spec spec review\`, then run \`herdr-ws-spec spec done ${id} ${which}\`: it moves the row to ${finish} once every criterion is answered and none differs, and the card once every row is there. Don't change the card's "status:" line or its rows by hand; if anything is left open, add it under a "## Notes" heading at the end.`;
 }
 
-// brief()'s closing line for any card: a slice card's (sliceCardLine), else the card's own status line, as before.
+// brief()'s closing line for any card: a spec's card's (sliceCardLine), else the card's own status line, as before.
 // file: the card's path as shown; start, finish: the columns as the card's status: says them; finishLabel: as shown.
 export function cardEndLine({ on, spec, slice, info, file = "", start = "doing", finish = "review", finishLabel = "Review" }) {
   return sliceCardLine({ on, spec, slice, info, file, finish: finishLabel })
     ?? `This task is tracked in ${file}; its status is now "${start}". When you've finished, change its "status:" line to "${finish}" and, if anything is left open, add it under a "## Notes" heading at the end. Leave the other lines between the --- markers as they are.`;
 }
 
-// What brief() adds after the card's notes, before its decisions: a slice card's lines, else its
+// What brief() adds after the card's notes, before its decisions: a spec's card's lines, else its
 // shape's line. Nothing where Specs is off (on: false).
-export function specLines({ on, spec, slice, shape, info, home = "" }) {
+export function specLines({ on, spec, slice, shape, info, home = "", rows = null, columns = null, finish = "" }) {
   if (!on) return [];
-  if (String(spec ?? "").trim()) return sliceLines({ spec, slice, info, home });
+  if (String(spec ?? "").trim()) return sliceLines({ spec, slice, info, home, rows, columns, finish });
   const l = shapeLine(shape);
   return l ? [l] : [];
 }
 
-// The card dialog's one line on a slice card: "Slice S3 of Gift subscriptions".
+// The card dialog's one line on a spec's card: "The card of the spec Gift subscriptions"; on a card made per slice
+// before, "Slice S3 of Gift subscriptions".
 export function sliceRow({ spec, slice, title }) {
   const sl = String(slice ?? "").trim();
   const name = String(title ?? "").trim() || String(spec ?? "").trim();
-  return sl ? `Slice ${sl} of ${name}` : `Part of the spec ${name}`;
+  return sl ? `Slice ${sl} of ${name}` : `The card of the spec ${name}`;
 }

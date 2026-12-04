@@ -319,3 +319,18 @@ export function ghError(text) {
   if (/auth login|not logged in|authentication/i.test(text ?? "")) return "gh isn't signed in. Run: gh auth login";
   return line.replace(/^gh: /, "").slice(0, 200) || "gh gave no answer.";
 }
+
+// --- A card's pull requests, as the switcher's watch publishes them (ws-switcher/prs.js, shared "workspaces.prs") ---
+
+// The statuses a card shows, one per pull request: its file's own (keyed by the file) first, then a spec card's others
+// ("<file>#<repo>|<branch>": its rows' other repos and branches), by repo. Each { key, ...entry } as published; an
+// entry's `repo` is set when the card's rows name several repos, and the pill shows it beside itself then.
+export function cardPrs(prs, file) {
+  if (!prs || typeof prs !== "object" || !file) return [];
+  const out = [];
+  for (const [key, e] of Object.entries(prs)) {
+    if (!e || typeof e !== "object") continue;
+    if (key === file || key.startsWith(`${file}#`)) out.push({ ...e, key });
+  }
+  return out.sort((a, b) => (a.key === file ? -1 : b.key === file ? 1 : String(a.repo ?? "").localeCompare(String(b.repo ?? "")) || a.key.localeCompare(b.key)));
+}

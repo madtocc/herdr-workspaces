@@ -110,7 +110,8 @@
 //   workspaces.arrange   { order?, folded?, scratchFolded?, groups?: { id: group or null }, at }: the menu asks this block to
 //                        save a drag, a fold or a workspace's group (applyArrange())
 //
-//   workspaces.prs       task file -> its pull request's one status (prs.js), drawn by ws-board
+//   workspaces.prs       task file -> its pull request's one status (prs.js), drawn by ws-board; a spec card's other
+//                        pull requests (its rows' other repos and branches) under "<task file>#<repo>|<branch>", with repo
 //   workspaces.pr.opened { at, root, on, branch, url }: ws-changes' Open a pull request dialog just opened one (or found
 //                        it open); Changes and Worktrees read again, so Push & PR… and Open PR… go
 //   workspaces.github    task file -> its GitHub board item's status (ghboard.js), drawn by ws-board

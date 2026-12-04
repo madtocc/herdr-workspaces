@@ -21,12 +21,14 @@
 //   with startfacts.js, which it imports).
 //
 // `kind` names what is built:
-// - "slices": a spec's slices under their parent card (Build N slices…).
-// - "group": the cards under a group card, a parent with no slice card under it (parentfacts.js
+// - "slices": a spec's slices: the rows of a spec card's Slices table (ADR: a spec is one board card; rowKids), or
+//   slice cards under their parent card, the way before it (Build N slices…).
+// - "group": the cards under a group card (kind: group), or a parent with no slice card under it (parentfacts.js
 //   isSliceCard: spec: and slice:) (Build N cards…). Each card is built on its own branch, side by side; no
 //   order, no criteria.
 // - "loose": loose cards selected on the board, before their group card exists (Build together…):
-//   the group card's id and name come from the dialog; Start makes the card (groupCardText).
+//   the group card's name comes from the dialog and its id from the name (groupIdFrom: group-<slug>, never a
+//   ticket id); Start makes the card (groupCardText).
 // - "picked": a few cards selected under one parent (slices or a group's cards): that parent's plan cut
 //   to them, with the slices they wait for added (pickedPlan).
 
@@ -81,8 +83,12 @@ export function cardAfter(body) {
 export function buildKindOf(parent, cards) {
   const pid = low(parent?.id);
   if (!pid) return null;
+  // A spec card (spec: and a Slices table): its slices are its table's rows.
+  if (Array.isArray(parent?.rows) && parent.rows.length && String(parent.spec ?? "").trim()) return "slices";
   const kids = (cards ?? []).filter((c) => c && low(c.parent) === pid && low(c.id) !== pid);
   if (!kids.length) return null;
+  // A group card (kind: group, Build together…'s): its cards, whatever they are.
+  if (low(parent?.kind) === "group") return "group";
   return kids.some(isSliceCard) ? "slices" : "group";
 }
 
@@ -126,13 +132,31 @@ export function buildPlan(args = {}) {
   return slicesPlan(args);
 }
 
+// A spec card's slices as the plan reads cards (ADR: a spec is one board card, its slices are rows of its Slices
+// table): one stand-in per row ({ row: true, id and file: the card's, slice, title, status, terminal, repoName }),
+// and one per slice of the spec (info) that has no row yet, in the board's first column (spec start writes its row).
+function rowKids(parent, info, columns) {
+  const spec = String(parent.spec ?? "").trim();
+  const kid = (r, s) => ({ row: true, id: String(parent.id), file: parent.file ?? null, parent: String(parent.id), spec, slice: String(r?.slice ?? s?.id ?? ""),
+    title: String(r?.title || s?.what || r?.slice || s?.id || ""), status: low(r?.status) || String(columns[0] ?? ""), terminal: String(r?.terminal ?? "").trim() || null, started: String(r?.started ?? "").trim() || null,
+    repoName: String(r?.repo || s?.repo || "").trim() || null, body: "" });
+  const rows = parent.rows ?? [];
+  const out = rows.map((r) => kid(r, (info?.slices ?? []).find((s) => low(s.id) === low(r.slice))));
+  for (const s of info?.state === "found" && (!parent.spec || low(info.id) === low(parent.spec)) ? info.slices ?? [] : []) {
+    if (!rows.some((r) => low(r.slice) === low(s.id))) out.push(kid(null, s));
+  }
+  return out;
+}
+
 function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], finish = null, agentOf = () => null, repoOf = () => null, info = null, workspace = "" } = {}) {
   const cards = (given ?? []).filter((c) => c && typeof c === "object");
   const pid = low(parent.id);
-  const under = cards.filter((c) => low(c.parent) === pid && low(c.id) !== pid);
+  // A spec card: its rows; else the cards under it (slice cards, the way before).
+  const byRows = Array.isArray(parent.rows) && parent.rows.length > 0 && Boolean(String(parent.spec ?? "").trim());
+  const under = byRows ? rowKids(parent, info, columns) : cards.filter((c) => low(c.parent) === pid && low(c.id) !== pid);
   // One spec per build: the one most of the cards under the parent name. A card of another spec is
   // another spec's slice (its S1 isn't this one's S1): left out, to be built from Specs or its own Start.
-  const specId = mainSpecOf(parent, cards) || String(parent.spec ?? "").trim();
+  const specId = (byRows ? "" : mainSpecOf(parent, cards)) || String(parent.spec ?? "").trim();
   const kids = under.filter((k) => !String(k.spec ?? "").trim() || low(k.spec) === low(specId));
   const others = under.filter((k) => !kids.includes(k));
   const fromSpec = info?.state === "found" && (!specId || low(info.id) === low(specId));
@@ -149,9 +173,10 @@ function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], 
     (info.slices ?? []).forEach((s, i) => {
       // The card the spec names first, else the lowest id naming the slice (a second one is left out below).
       const named = kids.filter((k) => low(k.slice) === low(s.id)).sort(byCardId);
-      const card = (s.card ? kids.find((k) => low(k.id) === low(s.card)) : null) ?? named[0] ?? null;
+      // (A spec card's rows all carry its id: the row is the slice's.)
+      const card = (s.card && !byRows ? kids.find((k) => low(k.id) === low(s.card)) : null) ?? named[0] ?? null;
       if (card) used.add(card);
-      const elsewhere = !card && s.card ? cards.find((c) => low(c.id) === low(s.card)) ?? null : null;
+      const elsewhere = !card && s.card && !byRows ? cards.find((c) => low(c.id) === low(s.card)) ?? null : null;
       entries.push({ slice: String(s.id), title: card ? card.title : s.what || s.id, card, elsewhere, repo: s.repo ?? null, after: (s.after ?? []).map(String), criteria: (s.criteria ?? []).map(Number), order: i });
     });
   }
@@ -170,8 +195,8 @@ function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], 
   const first = new Map(); // slice → the card that has it
   for (const e of entries) {
     const card = e.card;
-    // A row's key: its card's file (two files can carry one id), else the slice's.
-    const base = { key: card ? `file:${card.file ?? low(card.id)}` : `slice:${low(e.slice)}`, slice: e.slice, title: e.title, card: card ? String(card.id ?? "") : null, file: card?.file ?? null, after: e.after, criteria: e.criteria, order: e.order };
+    // A row's key: its card's file (two files can carry one id), else the slice's (a spec card's rows: the slice's).
+    const base = { key: card && !card.row ? `file:${card.file ?? low(card.id)}` : `slice:${low(e.slice)}`, slice: e.slice, title: e.title, card: card ? String(card.id ?? "") : null, file: card?.file ?? null, after: e.after, criteria: e.criteria, order: e.order };
     if (e.other) {
       out.push({ ...base, code: "otherspec", reason: `A slice of ${e.other}: build it from Specs or with its own Start`, why: `it's a slice of ${e.other}, another spec` });
       continue;
@@ -205,7 +230,10 @@ function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], 
     }
     const agent = agentOf(card);
     if (agent) { out.push({ ...entry, code: "agent", agent, reason: `${agent} is running on it`, why: `${agent} is running on it` }); continue; }
-    if (!repo) { out.push({ ...entry, code: "repo", reason: "Its card has no folder: set it to the slice's repo", why: "its card has no folder, so its repo isn't known" }); continue; }
+    if (!repo) {
+      if (card.row) { out.push({ ...entry, code: "repo", reason: "Its row names no repo: set its Repo", why: "its row names no repo" }); continue; }
+      out.push({ ...entry, code: "repo", reason: "Its card has no folder: set it to the slice's repo", why: "its card has no folder, so its repo isn't known" }); continue;
+    }
     if (!repo.ok) { out.push({ ...entry, code: "repo", reason: `Its repo, ${repo.name}, isn't one of ${workspace}'s folders`, why: `its repo, ${repo.name}, isn't one of ${workspace}'s folders` }); continue; }
     build.push(entry);
   }
@@ -236,7 +264,7 @@ function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], 
     kind, parent: { id: String(parent.id), file: parent.file ?? null, title: parent.title ?? "" },
     spec: specId || (fromSpec ? info.id : ""), specFile: fromSpec ? info.file || null : null,
     specTitle: (fromSpec && info.title) || parent.title || specId,
-    fromSpec,
+    fromSpec, rows: byRows,
     build: ordered, out: out.sort(byOrder), count: n,
     label: buildLabel(kind, n),
   };
@@ -278,14 +306,19 @@ function cardsPlan({ kind, parent, cards: given = [], picked = [], columns = [],
     const id = String(c.id ?? "") || baseName(file).replace(/\.md$/i, "") || "?";
     const base = { key: `file:${file || low(id)}`, slice: id, title: String(c.title ?? ""), card: id, file: file || null, after: [], criteria: [], order: i };
     const no = (code, reason, why, extra = {}) => out.push({ ...base, ...extra, code, reason, why });
+    let replaces = null; // a loose card's parent: naming a card that isn't on the board
     if (c.gone) return no("gone", "Its card is gone", "its card is gone");
     if (loose) {
       const up = String(c.parent ?? "").trim();
       const upCard = up && low(up) !== low(id) ? ids.get(low(up)) : null;
       if (upCard) return no("parent", `It's under ${upCard.id}: build it from ${upCard.id}`, `it's under ${upCard.id}`, { under: String(upCard.id) });
-      // Start writes parent: only on a card with none (main.js makeGroup), so any line here leaves it out.
+      // Start writes parent: on a card with none, or over one naming a card that isn't on the board (a group card
+      // deleted, say): that card is built and its line replaced (main.js makeGroup); the dialog's row says so.
       if (up && low(up) === low(id)) return no("parentline", `Its card says parent: ${up}, its own id: take that line out to group it`, `its card says parent: ${up}, its own id`);
-      if (up) return no("parentline", `Its card says parent: ${up}, a card that isn't on the board: take that line out to group it`, `its card says parent: ${up}, a card that isn't on the board`);
+      if (up) replaces = up;
+      // A GROUP card isn't grouped again, and a spec card (spec: and a Slices table) builds its own rows.
+      if (low(c.kind) === "group") return no("haskids", "It's a group card: use its Build cards…", "it's a group card");
+      if (Array.isArray(c.rows) && c.rows.length && String(c.spec ?? "").trim()) return no("haskids", "It holds its slices as rows: use its Build slices…", "it's a spec card, its slices rows of its table");
       // A slice card (spec: and slice:) belongs to its spec; a card shaped into a spec (spec: alone) is a card.
       if (isSliceCard(c)) return no("otherspec", `A slice of ${String(c.spec).trim()}: build it from Specs or with its own Start`, `it's a slice of ${String(c.spec).trim()}`);
       const kids = kidsOf(c);
@@ -296,7 +329,7 @@ function cardsPlan({ kind, parent, cards: given = [], picked = [], columns = [],
     }
     const col = colOf(c), at = cols.indexOf(col);
     const repo = repoOf(c);
-    const entry = { ...base, repo: repo?.name ?? null, column: col, folder: c.folder ?? null, branch: taskBranch(c) };
+    const entry = { ...base, repo: repo?.name ?? null, column: col, folder: c.folder ?? null, branch: taskBranch(c), ...(replaces ? { replaces } : {}) };
     if (cols.length && at >= fin) {
       if (col === last) return no("done", "Done already", "done already", entry);
       return no("finished", `In ${colLabel(col)} already`, `in ${colLabel(col)} already`, entry);
@@ -369,6 +402,127 @@ export function pickedPlan(args = {}) {
   };
 }
 
+// --- Checkboxes in Build N slices… (a spec card's slices: all, some, or one) ---
+//
+// The dialog's state is { on, dropped }: `on`, the row keys the person has checked (every buildable row at
+// first), and `dropped`, row key → the slice whose unchecking took it out. What is built is `on` and every
+// slice they wait for that this plan builds (added, saying for which), in the plan's own order, so a checked
+// set never starts in an order the spec forbids. Unchecking a slice another checked one waits for unchecks
+// that one too (the spec's first option: the dependent goes, not the dependency back), and its row says why.
+
+// What the rows a plan builds wait for, among themselves: key → the keys it waits for (directly).
+function waitsIn(plan) {
+  const bySlice = new Map((plan?.build ?? []).map((x) => [low(x.slice), x.key]));
+  return new Map((plan?.build ?? []).map((x) => [x.key, (x.after ?? []).map((a) => bySlice.get(low(a))).filter((k) => k && k !== x.key)]));
+}
+
+// The state a dialog opens with: every row it builds checked.
+export const checksStart = (plan) => ({ on: (plan?.build ?? []).map((x) => x.key), dropped: {} });
+
+// The state after a press on a row's checkbox (key). A row being built (checked, or added for a checked one)
+// goes, with every checked row that waits for it, each remembering which slice took it out; any other row is
+// checked, and the slices it waits for come with it (checkedPlan adds them).
+export function checksToggle(state, plan, key) {
+  const keys = new Set((plan?.build ?? []).map((x) => x.key));
+  if (!keys.has(key)) return state;
+  const on = new Set((state?.on ?? []).filter((k) => keys.has(k)));
+  const dropped = { ...(state?.dropped ?? {}) };
+  const built = new Set(checkedPlan(plan, state).build.map((x) => x.key));
+  if (!built.has(key)) {
+    on.add(key);
+    delete dropped[key];
+  } else {
+    const waits = waitsIn(plan);
+    const slice = (plan.build.find((x) => x.key === key) ?? {}).slice;
+    // Every row that waits for key, through any chain, goes with it.
+    const gone = new Set([key]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const [k, ws] of waits) if (!gone.has(k) && ws.some((w) => gone.has(w))) { gone.add(k); grew = true; }
+    }
+    for (const k of gone) on.delete(k);
+    // Every row that leaves with it says which slice took it out: one that waits for it, and one that was only
+    // there because a slice that left waited for it.
+    const after = new Set(checkedPlan(plan, { on: [...on] }).build.map((x) => x.key));
+    for (const k of built) if (k !== key && !after.has(k)) dropped[k] = slice;
+    delete dropped[key];
+  }
+  const next = plan.build.map((x) => x.key).filter((k) => on.has(k));
+  // A row being built has no "unchecked with" word left over from before.
+  for (const x of checkedPlan(plan, { on: next }).build) delete dropped[x.key];
+  return { on: next, dropped };
+}
+
+// The state carried over to a plan read again (Start's look again): checks kept for the rows still built, a row
+// no longer built forgotten, and a row that can be built now checked (as when the dialog opens), unless it waits,
+// through any chain, for a slice the person left unchecked: then it comes unchecked, saying which ("unchecked
+// with S2"), so a second Start never builds what they took out.
+export function checksKept(state, before, after) {
+  const was = new Set((before?.build ?? []).map((x) => x.key));
+  const on = new Set(state?.on ?? []);
+  const dropped = Object.fromEntries(Object.entries(state?.dropped ?? {}).filter(([k]) => (after?.build ?? []).some((x) => x.key === k)));
+  // The rows the person left unchecked: in the plan before and not built by its checks.
+  const builtBefore = new Set(before ? checkedPlan(before, state).build.map((x) => x.key) : []);
+  const left = new Set([...was].filter((k) => !builtBefore.has(k)));
+  const waits = waitsIn(after);
+  const sliceOf = new Map((after?.build ?? []).map((x) => [x.key, x.slice]));
+  const leftFor = (k) => {
+    const seen = new Set();
+    const walk = (c) => {
+      for (const w of waits.get(c) ?? []) {
+        if (seen.has(w)) continue;
+        seen.add(w);
+        if (left.has(w)) return w;
+        const r = walk(w);
+        if (r) return r;
+      }
+      return null;
+    };
+    return walk(k);
+  };
+  const keys = (after?.build ?? []).map((x) => x.key);
+  const next = keys.filter((k) => {
+    if (on.has(k)) return true;
+    if (was.has(k)) return false;
+    // Named as the press would have: the slice that took the waited-for row out, else that row's own slice.
+    const by = leftFor(k);
+    if (by) dropped[k] = state?.dropped?.[by] ?? sliceOf.get(by);
+    return !by;
+  });
+  return { on: next, dropped };
+}
+
+// The plan the checks leave: { ...plan, build: the checked rows and what they wait for, in the plan's order,
+// an added one with addedFor; count; notIn: the slices left unchecked, for the message; checkRows: every row the
+// plan builds for the dialog's list, each { ...row, checked, addedFor, droppedBy }; all: the plan's own count;
+// picked: how many are checked }. A plan of cards (a group's, loose ones) has no checks: returned as it is.
+export function checkedPlan(plan, state) {
+  if (!plan || isCardsPlan(plan) || plan.kind === "picked") return plan;
+  const waits = waitsIn(plan);
+  const want = new Set((state?.on ?? []).filter((k) => waits.has(k)));
+  const addedFor = new Map(); // key → the slices that wait for it
+  const sliceOf = new Map(plan.build.map((x) => [x.key, x.slice]));
+  const visit = (k, forSlice) => {
+    for (const w of waits.get(k) ?? []) {
+      if (want.has(w)) continue;
+      const had = addedFor.get(w);
+      if (had) { if (!had.includes(forSlice)) had.push(forSlice); continue; }
+      addedFor.set(w, [forSlice]);
+      visit(w, forSlice);
+    }
+  };
+  for (const k of want) visit(k, sliceOf.get(k));
+  const inBuild = (x) => want.has(x.key) || addedFor.has(x.key);
+  const sortIds = (xs) => [...xs].sort((a, b) => String(a).localeCompare(String(b), undefined, { numeric: true }));
+  const checkRows = plan.build.map((x) => ({ ...x, checked: inBuild(x), addedFor: addedFor.has(x.key) ? sortIds(addedFor.get(x.key)) : undefined,
+    droppedBy: !inBuild(x) ? state?.dropped?.[x.key] ?? null : null }));
+  const build = checkRows.filter((x) => x.checked).map(({ checked, droppedBy, ...x }) => x);
+  return { ...plan, build, count: build.length, notIn: checkRows.filter((x) => !x.checked).map((x) => x.slice), checkRows, all: plan.count, picked: want.size, checks: true };
+}
+
+// An unchecked row's word, when unchecking another slice it waits for took it out: "unchecked with S1".
+export const droppedLine = (row) => (row?.droppedBy ? `unchecked with ${row.droppedBy}` : "");
+
 // A picked plan's added row: "added: S2 and S3 wait for it", or "" for a row that was picked.
 export function addedLine(row) {
   const f = row?.addedFor ?? [];
@@ -400,13 +554,36 @@ function fmValue(v) {
 // A group's name as its card's title: one line, its spaces squeezed, at most 120 characters. "" when blank.
 export const groupName = (name) => String(name ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120).trim();
 
-// The group card Build together… makes: its id, the name as its title, in the start column, made
-// today, its text listing the cards under it. cards: [{ id, title, file }].
+// A group card's id (ADR: loose-card groups have no ticket id): group-<slug>, the name's letters and digits in
+// lower case (accents dropped) with - between words, cut to 40; group-cards for a name with none. taken: what the
+// tasks folder holds (groupTaken); a taken one gets -2, -3, …, so a group never overwrites another, and never takes
+// the id cards of a deleted group still name in parent: (they'd land in the new group).
+export function groupIdFrom(name, taken = new Set()) {
+  const slug = String(name ?? "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
+  const base = `group-${slug || "cards"}`;
+  const has = (x) => (taken instanceof Set ? taken.has(x) : (taken ?? []).map(low).includes(x));
+  if (!has(base)) return base;
+  let n = 2;
+  while (has(`${base}-${n}`)) n++;
+  return `${base}-${n}`;
+}
+
+// What a group's id must step over, lower case: the tasks folder's file names (without .md), and every card's id
+// and parent: line. names: the folder's file names; cards: the cards as read ({ id, parent }).
+export function groupTaken(names, cards) {
+  const out = new Set();
+  for (const n of Array.isArray(names) ? names : []) if (/\.md$/i.test(String(n))) out.add(low(String(n).replace(/\.md$/i, "")));
+  for (const c of Array.isArray(cards) ? cards : []) for (const v of [c?.id, c?.parent]) if (low(v)) out.add(low(v));
+  return out;
+}
+
+// The group card Build together… makes (tasks/<id>.md): its id, kind: group, the name as its title, in the start
+// column, made today, and a line naming the cards under it. cards: [{ id }]. No ticket id is used up.
 export function groupCardText({ id, name, status, created, cards = [] } = {}) {
-  const lines = ["---", `id: ${fmValue(id)}`, `title: ${fmValue(groupName(name) || id)}`, `status: ${fmValue(status)}`];
+  const lines = ["---", `id: ${fmValue(id)}`, "kind: group", `title: ${fmValue(groupName(name) || id)}`, `status: ${fmValue(status)}`];
   if (created) lines.push(`created: ${fmValue(created)}`);
-  lines.push("---", "", `Cards built together. Each card under this one says \`parent: ${id}\`; this card moves to the finish column once they are all done.`, "");
-  for (const c of cards) lines.push(`- ${c.id} ${String(c.title ?? "").trim()} (${shortFile(c.file)})`);
+  lines.push("---", `Cards built together: ${cards.map((c) => String(c.id)).join(", ")}.`, "", "## Notes");
   return `${lines.join("\n")}\n`;
 }
 
@@ -430,7 +607,9 @@ export function withNoteLine(text, line) {
 export function swapId(text, shown, made) {
   if (!shown || !made || shown === made) return String(text ?? "");
   const esc = String(shown).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return String(text ?? "").replace(new RegExp(`(?<![A-Za-z0-9-])${esc}(?![0-9A-Za-z])`, "g"), made);
+  // A group id (group-small) must not match inside a longer one (group-small-fixes): a - after it counts as more id.
+  const after = /^group-/i.test(String(shown)) ? "(?![0-9A-Za-z-])" : "(?![0-9A-Za-z])";
+  return String(text ?? "").replace(new RegExp(`(?<![A-Za-z0-9-])${esc}${after}`, "g"), made);
 }
 
 // The slices to build in order: each after the ones it depends on (among those built here), else in
@@ -463,17 +642,20 @@ export function buildLabel(kind, n) {
 // A row's second line in "Builds, in this order": "ACM-22 · web · after S1, done · criteria 3, 4".
 // What a slice waits for that isn't built here says where it stands.
 export function buildRowLine(row, plan) {
-  // A card built on its own (a group's): its repo, as the card's folder chip says it.
-  if (isCardsPlan(plan)) return row.repo ?? "";
+  // A card built on its own (a group's): its repo, as the card's folder chip says it, and the stale parent: Start replaces.
+  if (isCardsPlan(plan)) return [row.repo, row.replaces ? `replaces parent: ${row.replaces}, not on the board` : null].filter(Boolean).join(" · ");
   const inBuild = new Set(plan.build.map((x) => low(x.slice)));
   const after = row.after.map((a) => {
     if (inBuild.has(low(a))) return a;
     const o = (plan.known ?? plan.out).find((x) => low(x.slice) === low(a));
+    // Unchecked in the dialog (checkedPlan): buildable, but not in this build.
+    if (!o && (plan.notIn ?? []).some((x) => low(x) === low(a)) && plan.checks) return `${a}, unchecked`;
     if (!o) return `${a}, not in the spec`;
     const word = o.code === "done" ? "done" : o.code === "finished" ? low(o.reason).replace(/ already$/, "") : o.code === "agent" ? "being built" : "not built here";
     return `${a}, ${word}`;
   });
-  return [row.card, row.repo, after.length ? `after ${after.join("; ")}` : "", row.criteria.length ? `${row.criteria.length === 1 ? "criterion" : "criteria"} ${row.criteria.join(", ")}` : ""].filter(Boolean).join(" · ");
+  // A spec card's rows all carry its id: the dialog's head names it once.
+  return [plan.rows ? "" : row.card, row.repo, after.length ? `after ${after.join("; ")}` : "", row.criteria.length ? `${row.criteria.length === 1 ? "criterion" : "criteria"} ${row.criteria.join(", ")}` : ""].filter(Boolean).join(" · ");
 }
 
 // What the label at the right of "Builds, in this order" says about how they run: one after the other
@@ -523,30 +705,34 @@ export function buildMessage(plan, { finish = "Review", workspace = "", home = "
   lines.push(`Build the slices of spec ${plan.spec || plan.specTitle} together, as the agent of its card ${p.id}.`, "");
   lines.push(`Card: ${tildeOf(p.file, home)}`);
   if (withSpec && plan.specFile) lines.push(`Spec: ${tildeOf(plan.specFile, home)}`);
+  // A spec card: one file; each slice is a row of its Slices table.
+  if (plan.rows) lines.push("", `Each slice is a row of the card's ## Slices table (no card file of its own).`);
   lines.push("", "Build, in this order:");
   for (const r of plan.build) {
-    const bits = [`${r.card} (${shortFile(r.file)})`, `repo ${r.repo}`];
+    const bits = plan.rows ? [`repo ${r.repo}`] : [`${r.card} (${shortFile(r.file)})`, `repo ${r.repo}`];
     if (r.after.length) bits.push(`after ${andList(r.after)}`);
     if (r.criteria.length) bits.push(`${r.criteria.length === 1 ? "criterion" : "criteria"} ${andList(r.criteria.map(String))}`);
     lines.push(`- ${r.slice} ${stripSlice(r.title, r.slice)}: ${bits.join(", ")}${r.addedFor?.length ? ` (added: ${andList(r.addedFor)} ${r.addedFor.length === 1 ? "waits" : "wait"} for it)` : ""}`);
   }
   if (!plan.build.length) lines.push("- (nothing: every slice is built, being built or left out)");
-  // Slices picked on the board: the parent's other slices aren't this build's.
-  if (plan.kind === "picked" && plan.notIn?.length) lines.push("", `Not in this build: ${andList(plan.notIn)}. Leave them as they are.`);
+  // Slices picked on the board, or left unchecked in the dialog (checkedPlan): the others aren't this build's.
+  if ((plan.kind === "picked" || plan.checks) && plan.notIn?.length) lines.push("", `Not in this build: ${andList(plan.notIn)}. Leave them as they are.`);
   if (plan.out.length) {
     lines.push("", "Left out:");
-    for (const o of plan.out) lines.push(`- ${o.slice}${o.card ? ` (${o.card})` : ""}: ${o.why}`);
+    for (const o of plan.out) lines.push(`- ${o.slice}${o.card && !plan.rows ? ` (${o.card})` : ""}: ${o.why}`);
   }
   // With the spec read, the slice's card is kept by the two commands (herdr-ws-spec spec start and spec done), in place
   // of writing branch: and moving the card by hand; from the cards alone (Specs off), as before.
   const id = plan.spec || plan.specTitle;
   const review = withSpec
-    ? `Have a reviewer check each slice and record an answer for each of its criteria with herdr-ws-spec spec review. Then run herdr-ws-spec spec done ${id} <slice>: it moves the card to ${finish} once every criterion is answered and none differs.`
+    ? `Have a reviewer check each slice and record an answer for each of its criteria with herdr-ws-spec spec review. Then run herdr-ws-spec spec done ${id} <slice>: it moves ${plan.rows ? `the slice's row to ${finish} once every criterion is answered and none differs, and the card once every row is there` : `the card to ${finish} once every criterion is answered and none differs`}.`
+    : plan.rows ? `Have a reviewer check each slice against what the spec asks of it (the card's Spec: line names the file). Set its row's Status to ${finish.toLowerCase()} only after that.`
     : `Have a reviewer check each slice against the criteria its card lists. Move its card to ${finish} only after that.`;
   // Specs on but the spec not read (spec show failed or timed out, its branch gone): the hand way, said as the
   // fallback, since the builder's instructions name spec start and spec done.
   const where = withSpec
-    ? `Before a slice's first change, run herdr-ws-spec spec start ${id} <slice> in its worktree (or have its helper run it there): it moves the card and writes its branch, agent and start.`
+    ? `Before a slice's first change, run herdr-ws-spec spec start ${id} <slice> in its worktree (or have its helper run it there): it ${plan.rows ? "moves the slice's row and writes its branch, agent and start" : "moves the card and writes its branch, agent and start"}.`
+    : plan.rows ? `Write each slice's Status, Branch, Terminal and Started in its row.${specsOn ? ` (The spec couldn't be read when this was written: if herdr-ws-spec spec start refuses ${id}, keep the rows by hand as said here.)` : ""}`
     : `Write branch: on every slice card.${specsOn ? ` (The spec couldn't be read when this was written: if herdr-ws-spec spec start refuses ${id}, keep the cards by hand as said here.)` : ""}`;
   lines.push("", "How:",
     `- One worktree and one branch per repo for the whole spec; if the spec has a worktree already, use it. Each slice is one commit. ${where}`,
@@ -554,7 +740,7 @@ export function buildMessage(plan, { finish = "Review", workspace = "", home = "
     `- ${review}`,
     `- No more than ${["zero", "one", "two", "three", "four", "five"][MAX_HELPERS] ?? MAX_HELPERS} helpers at once.`,
     `- If a slice can't be finished, don't start the slices that wait for it, carry on with the others, and say which and why in ${p.id}'s notes.`,
-    `- Commit locally and stop with the cards in ${finish}. For pushing and pull requests, follow ${workspace ? `${workspace}'s` : "the workspace's"} own instructions.`);
+    `- Commit locally and stop with ${plan.rows ? "the rows" : "the cards"} in ${finish}. For pushing and pull requests, follow ${workspace ? `${workspace}'s` : "the workspace's"} own instructions.`);
   return lines.join("\n");
 }
 
@@ -585,7 +771,8 @@ export function buildSays(plan, { who = null, finish = "Review", specsOn = true,
     ];
   }
   const withSpec = specsOn && plan?.fromSpec;
-  const parts = [withSpec ? "the spec and its card" : "its card", n === 1 ? "the slice with its criteria" : `the ${n} slices in this order with their criteria`];
+  const parts = [withSpec ? "the spec and its card" : "its card", n === 1 ? "the slice with its criteria" : `the ${n} slices in this order with their criteria`].filter((x) => n || !/slices in this order/.test(x));
+  if (plan?.checks && plan.notIn?.length) parts.push(`${andList(plan.notIn)} not in this build`);
   if (left) parts.push(`the ${left} left out and why`);
   return [
     { text: `Tells ${who || "the builder"} ${parts.join(", ")}, and how to work: ` },
@@ -642,7 +829,11 @@ export function startCheck(shown, fresh, { edited = false } = {}) {
       : `${o.reason} (since this opened)`;
     return { key: k, slice: x.slice, card: x.card, word, code: o?.code ?? "gone" };
   });
-  const added = (fresh?.build ?? []).filter((x) => !was.has(x.key ?? low(x.slice))).map((x) => x.slice);
+  // Rows new to the plan, not rows a plan with checks had listed unchecked (one coming back for a slice that waits
+  // for it is said apart, below).
+  const listed = new Set((shown?.checkRows ?? shown?.build ?? []).map((x) => x.key ?? low(x.slice)));
+  const added = (fresh?.build ?? []).filter((x) => !listed.has(x.key ?? low(x.slice))).map((x) => x.slice);
+  const back = (fresh?.build ?? []).filter((x) => listed.has(x.key ?? low(x.slice)) && !was.has(x.key ?? low(x.slice)));
   const left = (fresh?.build ?? []).map((x) => x.slice);
   // Loose cards need two to build together: fewer left, and the notice says so (Start stays off).
   if ((fresh?.least ?? 1) > 1 && left.length < fresh.least) {
@@ -667,8 +858,13 @@ export function startCheck(shown, fresh, { edited = false } = {}) {
   if (added.length) {
     sentences.push([{ text: `${andList(added)} can be built now`, bold: true }, { text: `, so ${added.length === 1 ? "it's" : "they're"} added${gone.length ? "" : " and nothing has started"}.` }]);
   }
+  if (back.length) {
+    const fors = [...new Set(back.flatMap((x) => x.addedFor ?? []))];
+    sentences.push([{ text: `${andList(back.map((x) => x.slice))} ${back.length === 1 ? "is" : "are"} added`, bold: true },
+      { text: `${fors.length ? `: ${andList(fors)} ${fors.length === 1 ? "waits" : "wait"} for ${back.length === 1 ? "it" : "them"} now` : ""}${gone.length || added.length ? "." : ", so nothing has started."}` }]);
+  }
   // The same slices in another order (the spec read at Start and not at open, a "Depends on" changed).
-  if (!gone.length && !added.length) sentences.push([{ text: "The order changed", bold: true }, { text: ", so nothing has started." }]);
+  if (!gone.length && !added.length && !back.length) sentences.push([{ text: "The order changed", bold: true }, { text: ", so nothing has started." }]);
   sentences.push([{ text: left.length ? `Press Start again to build ${left.length === 1 ? `${left[0]} alone` : andList(left)}.` : "Nothing is left to build." }]);
   if (edited && gone.length) sentences.push([{ text: `Your edits are kept, so the message still names ${andList(gone.map((g) => g.slice))}: Write it again, or take ${gone.length === 1 ? "it" : "them"} out yourself.` }]);
   const notice = sentences.flatMap((xs, i) => (i ? [{ text: " " }, ...xs] : xs));
