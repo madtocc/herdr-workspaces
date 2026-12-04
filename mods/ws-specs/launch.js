@@ -24,7 +24,7 @@ import * as fs from "fs/promises";
 import * as K from "./knobs.js";
 import { parsePrSetting } from "./prdrafter.js";
 import { parsePreset, usableRepo, stepBranchPlan, okId, launchPlan, herdrKey, takenBranches, defaultBranch, freeBranch, branchProblem, recordTask, findTask, coversTask, treeSlug,
-  specTask, recheckTask, carryOnTask, recheckBranch, freeDocName, okDocName, addedToast, mkdirCommand, copyCommand } from "./pickfacts.js";
+  specTask, recheckTask, carryOnTask, recheckBranch, freeDocName, okDocName, addedToast, mkdirCommand, copyCommand, pickSource, pickKey } from "./pickfacts.js";
 
 export const PICK_KEY = "decision";
 export const SPEC_KEY = "spec";
@@ -39,7 +39,7 @@ export async function spec(args, opts = {}) {
   const r = await exec(specBin(), [...args, "--json"], { timeout: 60000, ...opts }).catch((e) => ({ code: 1, stdout: "", stderr: message(e) }));
   let out = null;
   try { out = JSON.parse(String(r.stdout ?? "").trim() || "null"); } catch {}
-  if (r.code !== 0 || !out) throw new Error(out?.error || String(r.stderr ?? "").trim() || `herdr-ws-spec ${args[0]} failed`);
+  if (r.code !== 0 || !out) throw new Error(out?.message || out?.error || String(r.stderr ?? "").trim() || `herdr-ws-spec ${args[0]} failed`);
   return out;
 }
 
@@ -50,6 +50,29 @@ export const specStatus = (workspace) => spec(["status", "--workspace", workspac
 export async function readPick(key = PICK_KEY) {
   const text = await readTextFile(`${home()}/.herdr/settings.jsonc`).catch(() => null);
   return { text, pick: parsePrSetting(text, key) };
+}
+
+// What this workspace starts the spec or decision preset with, and from where (pickfacts pickSource: its
+// own pick in workspace.jsonc's decisions block, else the pick for every workspace in ~/.herdr/settings.jsonc;
+// the default while its own can't be read or names an agent that isn't installed). status: herdr-ws-spec
+// status's answer when the caller has it. { start, shown, from, why, def, defError, own, name }.
+// fallback: the status the caller holds, used when a fresh one can't be read; with neither, { unread: true }
+// (never read as "no pick of its own").
+export async function resolvePick(workspace, key = PICK_KEY, { fallback = null } = {}) {
+  const [{ pick }, fresh, known] = await Promise.all([
+    readPick(key),
+    PLAIN.test(String(workspace ?? "")) ? specStatus(workspace).catch(() => null) : null,
+    knownAgents().catch(() => null),
+  ]);
+  const st = fresh ?? fallback;
+  const installed = Array.isArray(known) && known.length ? known.filter((a) => a?.installed && Array.isArray(a.run)).map((a) => pickKey(a.key)) : null;
+  const def = { agent: pick.agent ?? null, model: pick.model ?? null, effort: pick.effort ?? null };
+  if (!st) return { unread: true, start: null, shown: def, def, from: "default", why: null, defError: pick.error ?? null, own: null, name: workspace };
+  const own = st?.agents?.[key] ?? null;
+  // Its own can't be read: a file that doesn't parse (whether it had one isn't known), or a block with a
+  // mistake where it has one (readable, or there but the mistake itself: status' agentsUnread).
+  const ownBroken = Boolean(st?.parseError || (st?.configError && (own || (st.agentsUnread ?? []).includes(key))));
+  return { ...pickSource({ def, own, ownBroken, installed }), def, defError: pick.error ?? null, own, name: st?.name ?? workspace };
 }
 
 // A preset by name ("decision", "spec"): the workspace's or the global one of that name, else this
@@ -208,8 +231,11 @@ function spaceAt(workspace, folder) {
 // Starts the decision preset with the pick: { terminal, tab, space }. inTree: a new space in that
 // worktree (as the board's Worktree starts a card); else a new tab in the workspace's space for
 // `folder`, or a new space there.
-async function runPreset({ workspace, folder, name, task, pick, inTree = false, presetName = "decision" }) {
+async function runPreset({ workspace, folder, name, task, pick, inTree = false, presetName = "decision", status = null }) {
   const preset = await presetNamed(presetName, workspace);
+  // No pick handed over (an untouched picker, Recheck, Carry on): what this workspace starts with, read now
+  // (the caller's status when a fresh one can't be read; refused in words with neither).
+  if (!pick) pick = await startingPick(workspace, presetName === "spec" ? SPEC_KEY : PICK_KEY, status);
   let run = null;
   if (pick?.agent) {
     const known = await knownAgents().catch(() => []);
@@ -242,7 +268,7 @@ export async function startRecord({ workspace, text, where, branch = "", replace
     const root = st.root;
     if (!root) throw new Error(`${wsName} has no root folder to start the agent in.`);
     const task = recordTask({ workspace, wsName, text, where: { kind: "out", dir: tilde(st.dir), root }, replaces });
-    const made = await runPreset({ workspace, folder: root, name: replaces ? "Replace decision" : "Record decision", task, pick });
+    const made = await runPreset({ workspace, status: st, folder: root, name: replaces ? "Replace decision" : "Record decision", task, pick });
     return { branch: null, path: root, ...made };
   }
   const repo = repoOf(st, where);
@@ -253,7 +279,7 @@ export async function startRecord({ workspace, text, where, branch = "", replace
   try {
     const task = recordTask({ workspace, wsName, text, replaces, inRepoFlag: st.keep === "out",
       where: { kind: "repo", repo: repo.name, path: tilde(wt.path), branch: wt.branch, base: wt.base } });
-    const made = await runPreset({ workspace, folder: wt.path, name: wt.branch.slice("decision/".length) || "decision", task, pick, inTree: true });
+    const made = await runPreset({ workspace, status: st, folder: wt.path, name: wt.branch.slice("decision/".length) || "decision", task, pick, inTree: true });
     return { branch: wt.branch, path: wt.path, ...made };
   } catch (e) {
     // Nobody will work there: the worktree and branch go, so the next press gets the same name.
@@ -289,7 +315,7 @@ async function startStep(step, { workspace, pick = null, status = null }) {
     const task = step === "found"
       ? findTask({ workspace, wsName, root: tilde(st.root), repos, trees, out })
       : coversTask({ workspace, wsName, trees, out });
-    const made = await runPreset({ workspace, folder: st.root, name: step === "found" ? "Find decisions" : "Decision paths", task, pick });
+    const made = await runPreset({ workspace, status: st, folder: st.root, name: step === "found" ? "Find decisions" : "Decision paths", task, pick });
     return { trees, ...made };
   } catch (e) {
     // What this run added goes again (a worktree it reused stays).
@@ -322,7 +348,15 @@ export async function openTree(folder, branch) {
   return out(path, true, !local, await sha(folder, `refs/heads/${branch}`));
 }
 
-const specPick = async (pick) => pick ?? (await readPick(SPEC_KEY)).pick;
+// The pick handed over, else what this workspace starts the spec preset with (resolvePick), read now: the
+// view's status may be older than a pick made in the gear, another view or the file; it's used only when a
+// fresh one can't be read.
+const specPick = async (pick, workspace, status = null) => pick ?? await startingPick(workspace, SPEC_KEY, status);
+async function startingPick(workspace, key, status) {
+  const r = await resolvePick(workspace, key, { fallback: status });
+  if (r.unread) throw new Error(`Couldn't read what ${key === SPEC_KEY ? "Start a spec" : "Record"} starts with in ${workspace} (herdr-ws-spec status gave no answer), so nothing was started. Try again.`);
+  return r.start;
+}
 // The documents folder: status's docsDir, else docs beside the decisions folder.
 export const docsDirOf = (st) => st.docsDir || (st.dir ? `${String(st.dir).replace(/[\\/]+$/, "").replace(/[\\/][^\\/]*$/, "")}/docs` : "");
 const tabName = (s) => String(s ?? "spec").replace(/^spec\//, "").slice(0, 40) || "spec";
@@ -335,11 +369,11 @@ export async function startSpec({ workspace, text, where, branch = "", documents
   const st = status ?? await specStatus(workspace);
   const wsName = st.name || workspace;
   const docs = (documents ?? []).filter(okDocName);
-  pick = await specPick(pick);
+  pick = await specPick(pick, workspace, st);
   if (where === "out") {
     if (!st.root) throw new Error(`${wsName} has no root folder to start the agent in.`);
     const task = specTask({ workspace, wsName, text, documents: docs, docsDir: tilde(docsDirOf(st)), where: { kind: "out", dir: tilde(st.specsDir ?? "") } });
-    const made = await runPreset({ workspace, folder: st.root, name: "Start spec", task, pick, presetName: "spec" });
+    const made = await runPreset({ workspace, status: st, folder: st.root, name: "Start spec", task, pick, presetName: "spec" });
     return { branch: null, path: st.root, ...made };
   }
   const repo = repoOf(st, where);
@@ -350,7 +384,7 @@ export async function startSpec({ workspace, text, where, branch = "", documents
   try {
     const task = specTask({ workspace, wsName, text, documents: docs, docsDir: tilde(docsDirOf(st)), inRepoFlag: st.keep === "out",
       where: { kind: "repo", repo: repo.name, path: tilde(wt.path), branch: wt.branch, base: wt.base, fresh: true } });
-    const made = await runPreset({ workspace, folder: wt.path, name: tabName(wt.branch), task, pick, inTree: true, presetName: "spec" });
+    const made = await runPreset({ workspace, status: st, folder: wt.path, name: tabName(wt.branch), task, pick, inTree: true, presetName: "spec" });
     return { branch: wt.branch, path: wt.path, ...made };
   } catch (e) {
     await undoTree(wt).catch(() => {});
@@ -392,11 +426,11 @@ export async function startRecheck({ workspace, spec, criterion = null, quote = 
   const list = Array.isArray(gone) && gone.length ? gone
     : quote ? [{ criterion, text: typeof quote === "string" ? quote : quote.text, doc: (typeof quote === "object" && quote.doc) || "its document",
       missing: typeof quote === "object" && (quote.file === null && /isn't there|not there|missing/i.test(String(quote.why ?? ""))) }] : [];
-  pick = await specPick(pick);
+  pick = await specPick(pick, workspace, st);
   const place = await specPlace(st, spec, { recheck: true });
   try {
     const task = recheckTask({ workspace, wsName: st.name || workspace, spec, gone: list, where: place.where });
-    const made = await runPreset({ workspace, folder: place.folder, name: `Recheck ${tabName(spec.slug || String(spec.id).split("/").pop())}`.slice(0, 40), task, pick, inTree: place.inTree, presetName: "spec" });
+    const made = await runPreset({ workspace, status: st, folder: place.folder, name: `Recheck ${tabName(spec.slug || String(spec.id).split("/").pop())}`.slice(0, 40), task, pick, inTree: place.inTree, presetName: "spec" });
     return { branch: place.tree?.branch ?? null, path: place.folder, ...made };
   } catch (e) {
     await undoTree(place.tree).catch(() => {});
@@ -409,11 +443,11 @@ export async function startCarryOn({ workspace, spec, pick = null, status = null
   wsCheck(workspace);
   if (!spec || !okId(spec.id)) throw new Error("No spec to carry on with.");
   const st = status ?? await specStatus(workspace);
-  pick = await specPick(pick);
+  pick = await specPick(pick, workspace, st);
   const place = await specPlace(st, spec);
   try {
     const task = carryOnTask({ workspace, wsName: st.name || workspace, spec, where: place.where });
-    const made = await runPreset({ workspace, folder: place.folder, name: tabName(spec.slug || String(spec.id).split("/").pop()), task, pick, inTree: place.inTree, presetName: "spec" });
+    const made = await runPreset({ workspace, status: st, folder: place.folder, name: tabName(spec.slug || String(spec.id).split("/").pop()), task, pick, inTree: place.inTree, presetName: "spec" });
     return { branch: place.tree?.branch ?? null, path: place.folder, ...made };
   } catch (e) {
     await undoTree(place.tree).catch(() => {});

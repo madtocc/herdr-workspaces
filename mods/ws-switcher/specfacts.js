@@ -130,8 +130,56 @@ export function readBlock(cfg, at = {}) {
     if (typeof b[k] === "string" && b[k].trim()) extra[`${k}Dir`] = resolveDir(b[k].trim(), at);
     else errors.push(`"${k}" isn't a folder`);
   }
-  return { on: true, accept, keep, folders, dir, dirRaw, ...extra, ...(errors.length ? { configError: errors.join("; ") } : {}) };
+  // "agents": this workspace's own picks for the spec and decision presets (the gear's Only in <name>):
+  // { agent, model, effort }, agent one of the four (null: the preset's own), model and effort a word or null.
+  // agentsUnread: the picks that are there but can't be read (said on their rows; the default starts).
+  const agents = { spec: null, decision: null }, unread = [];
+  if (b.agents !== undefined) {
+    if (!b.agents || typeof b.agents !== "object" || Array.isArray(b.agents)) { errors.push('"agents" isn\'t an object'); unread.push("spec", "decision"); }
+    else for (const [k, v] of Object.entries(b.agents)) {
+      const p = AGENT_PICK(v, at.efforts);
+      if (!(k in agents)) errors.push(`"agents"."${k}" isn't one Herdr knows ("spec" or "decision")`);
+      else if (p.error) { errors.push(`"agents"."${k}" ${p.error}`); unread.push(k); }
+      else agents[k] = p.pick;
+    }
+  }
+  extra.agents = agents;
+  if (unread.length) extra.agentsUnread = unread;
+  // "on": false turns Specs off for the workspace with the block kept (Turn on brings the same choices back).
+  let on = true;
+  if (b.on !== undefined) {
+    if (typeof b.on === "boolean") on = b.on;
+    else if (/^(true|false)$/i.test(String(b.on).trim())) errors.push(`"on" is ${JSON.stringify(b.on)} in quotes: write "on": ${String(b.on).trim().toLowerCase()} without them${String(b.on).trim().toLowerCase() === "false" ? " to turn Specs off" : ""}`);
+    else errors.push(`"on" is ${JSON.stringify(b.on)}, not true or false`);
+  }
+  return { on, ...(on ? {} : { kept: true }), accept, keep, folders, dir, dirRaw, ...extra, ...(errors.length ? { configError: errors.join("; ") } : {}) };
 }
+
+// A workspace's own pick as the block holds it: { pick } or { error } (words after its key).
+export const PICK_AGENTS = ["claude", "codex", "agy", "pi"];
+// A model's name, as okModel (ws-specs/prdrafter.js) has it for the pick for every workspace: a letter or
+// digit first (never read as a flag), at most 120 characters.
+const PICK_WORD = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,119}$/;
+// efforts: { agent: [levels] } (knobs.js' KNOBS, which the command hands in); an effort is then checked
+// against the named agent's levels, or against all of them for the preset's own agent. Without it, a word.
+export function AGENT_PICK(v, efforts = null) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return { error: "isn't an object with agent, model and effort" };
+  const agent = v.agent ?? null, model = v.model ?? null, effort = v.effort ?? null;
+  if (agent !== null && !PICK_AGENTS.includes(agent)) return { error: `names the agent ${JSON.stringify(agent)}, not one of ${PICK_AGENTS.join(", ")}` };
+  if (model !== null && !(typeof model === "string" && PICK_WORD.test(model))) return { error: `has a model ${JSON.stringify(model)} that isn't a model's name` };
+  if (effort !== null && !(typeof effort === "string" && /^[a-z]{1,20}$/.test(effort))) return { error: `has an effort ${JSON.stringify(effort)} that isn't a level` };
+  if (effort !== null && efforts) {
+    const levels = agent ? efforts[agent] ?? [] : [...new Set(Object.values(efforts).flat())];
+    if (!levels.includes(effort)) return { error: `has the effort ${JSON.stringify(effort)}, not one of ${agent ? `${agent}'s` : "the agents'"} levels (${levels.join(", ")})` };
+  }
+  return { pick: { agent, model, effort } };
+}
+
+// Is Specs on for a workspace, by its parsed workspace.jsonc: the one rule for the command, the switcher's
+// defs (the view, the tab bar, the bell, the telling) and so the launcher. A block that is there and not
+// "on": false; a mistaken block counts as on (with the defaults), as readBlock says.
+export const blockOn = (cfg) => readBlock(cfg).on === true;
+
 
 // "dir": ~ or absolute as written, else under the workspace's root.
 export function resolveDir(d, at = {}) {
@@ -176,6 +224,302 @@ export function withDecisionsBlock(text, { keep = "in" } = {}) {
   if (JSON.stringify(rest) !== JSON.stringify(was)) return { error: "the edit wouldn't read back" };
   if (JSON.stringify(decisions) !== (keep === "out" ? '{"keep":"out"}' : "{}")) return { error: "the edit wouldn't read back" };
   return { text: next };
+}
+
+// The members of the object whose { is at b[open] (b: blankComments' text): [{ key, keyAt, at, end }]
+// (at/end: the value's first index and one past its last), and close, the index of its }. null when
+// it isn't an object that reads to its end.
+export function objectMembers(b, open) {
+  if (b[open] !== "{") return null;
+  const skipWs = (i) => { while (i < b.length && /\s/.test(b[i])) i++; return i; };
+  const strEnd = (i) => { let j = i + 1; while (j < b.length && b[j] !== '"') j += b[j] === "\\" ? 2 : 1; return j < b.length ? j + 1 : -1; };
+  const valueEnd = (i) => {
+    if (b[i] === '"') return strEnd(i);
+    if (b[i] === "{" || b[i] === "[") {
+      let depth = 0;
+      for (let j = i; j < b.length; j++) {
+        if (b[j] === '"') { j = strEnd(j) - 1; if (j < 0) return -1; continue; }
+        if (b[j] === "{" || b[j] === "[") depth++;
+        else if (b[j] === "}" || b[j] === "]") { depth--; if (depth === 0) return j + 1; }
+      }
+      return -1;
+    }
+    let j = i;
+    while (j < b.length && !/[\s,}\]]/.test(b[j])) j++;
+    return j > i ? j : -1;
+  };
+  const out = [];
+  let i = skipWs(open + 1);
+  for (;;) {
+    if (b[i] === "}") return { members: out, close: i, open };
+    if (b[i] !== '"') return null;
+    const ke = strEnd(i);
+    if (ke < 0) return null;
+    let key;
+    try { key = JSON.parse(b.slice(i, ke)); } catch { return null; }
+    let j = skipWs(ke);
+    if (b[j] !== ":") return null;
+    j = skipWs(j + 1);
+    const end = valueEnd(j);
+    if (end < 0) return null;
+    out.push({ key, keyAt: i, at: j, end });
+    i = skipWs(end);
+    if (b[i] === ",") i = skipWs(i + 1);
+  }
+}
+
+// workspace.jsonc's text with one key of its "decisions" block set (the gear in Specs: "keep",
+// "accept"), the rest of the file as it was: comments, trailing commas, the other keys and the
+// block's other keys. A key that's there gets its value replaced where it stands; one that isn't is
+// added as the block's last. { text } (same text and already: true when it holds that value), or
+// { error } when it can't be done safely: the file doesn't parse, has no decisions block, the block
+// isn't an object, or the edit doesn't read back as exactly that one change.
+export function withBlockValue(text, key, value, fmt = JSON.stringify) {
+  const s = String(text ?? "");
+  let was;
+  try { was = parseJsonc(s); } catch (e) { return { error: `doesn't parse: ${e.message}` }; }
+  if (!was || typeof was !== "object" || Array.isArray(was)) return { error: "isn't an object" };
+  const blk = was.decisions;
+  if (blk === undefined) return { error: "has no decisions block", off: true };
+  if (!blk || typeof blk !== "object" || Array.isArray(blk)) return { error: "has a decisions block that isn't an object" };
+  if (blk[key] === value) return { text: s, already: true };
+  const b = blankComments(s);
+  const root = objectMembers(b, b.search(/\S/));
+  if (!root) return { error: "its structure couldn't be followed", unsafe: true };
+  const dm = root.members.filter((m) => m.key === "decisions").pop();
+  const block = dm ? objectMembers(b, dm.at) : null;
+  if (!block) return { error: "its decisions block couldn't be followed", unsafe: true };
+  // The file's own line ends (CRLF stays CRLF).
+  const eol = s.includes("\r\n") ? "\r\n" : "\n";
+  const v = fmt(value);
+  const hit = block.members.filter((m) => m.key === key).pop();
+  let next;
+  if (hit) next = s.slice(0, hit.at) + v + s.slice(hit.end);
+  else {
+    const open = dm.at, close = block.close;
+    const kv = `${JSON.stringify(key)}: ${v}`;
+    const oneLine = !s.slice(open, close).includes("\n");
+    // The last thing before the block's }: a value, a trailing comma, or the { itself.
+    let last = close - 1;
+    while (last > open && /\s/.test(b[last])) last--;
+    if (oneLine) {
+      if (b[last] === "{") next = s.slice(open + 1, close).trim() ? `${s.slice(0, open + 1)} ${kv},${s.slice(open + 1)}` : `${s.slice(0, open)}{ ${kv} }${s.slice(close + 1)}`;
+      else next = `${s.slice(0, last + 1)}${b[last] === "," ? "" : ","} ${kv}${b[last] === "," ? "," : ""}${s.slice(last + 1)}`;
+    } else {
+      // Indent as the block's first key is; else two more than the line its } is on.
+      const first = block.members[0];
+      const lineStart = (i) => s.lastIndexOf("\n", i - 1) + 1;
+      const ind = first ? s.slice(lineStart(first.keyAt), first.keyAt).replace(/\S.*$/, "") : `${s.slice(lineStart(close), close).replace(/\S.*$/, "")}  `;
+      if (b[last] === "{") next = `${s.slice(0, open + 1)}${eol}${ind}${kv}${s.slice(open + 1)}`;
+      else {
+        // After the rest of the last value's line when that rest is blank or a // comment, so the comment
+        // stays with its value; else (a /* comment */ that runs on) right after the value.
+        let nl = s.indexOf("\n", last);
+        if (nl > 0 && s[nl - 1] === "\r") nl--;
+        const rest = nl >= 0 && nl < close ? s.slice(last + 1, nl) : null;
+        const at = rest !== null && /^[\s,]*(\/\/.*)?$/.test(rest) ? nl : last + 1;
+        next = `${s.slice(0, last + 1)}${b[last] === "," ? "" : ","}${s.slice(last + 1, at)}${eol}${ind}${kv}${b[last] === "," ? "," : ""}${s.slice(at)}`;
+      }
+    }
+  }
+  let now;
+  try { now = parseJsonc(next); } catch { return { error: "the edit wouldn't read back", unsafe: true }; }
+  const { decisions: nd, ...rest } = now;
+  const { decisions: od, ...wasRest } = was;
+  const { [key]: got, ...ndRest } = nd ?? {};
+  const { [key]: _old, ...odRest } = od;
+  if (JSON.stringify(got) !== JSON.stringify(value) || JSON.stringify(rest) !== JSON.stringify(wasRest) || JSON.stringify(ndRest) !== JSON.stringify(odRest)) return { error: "the edit wouldn't read back", unsafe: true };
+  return { text: next };
+}
+
+// A value written into workspace.jsonc on one line, as a person would: { "agent": "codex", "model": null }.
+export function jsonInline(v) {
+  if (v && typeof v === "object" && !Array.isArray(v)) {
+    const parts = Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${jsonInline(x)}`);
+    return parts.length ? `{ ${parts.join(", ")} }` : "{}";
+  }
+  return JSON.stringify(v);
+}
+
+// This workspace's own agent pick in the decisions block ("agents": { "spec": {…}, "decision": {…} }, the
+// gear's Only in <name>): set (value { agent, model, effort }) or taken out (value undefined), the rest of
+// the file as it was. The "agents" object is added as the block's last key when there's none; a pick is
+// replaced where it stands, added as the object's last, or its line taken out. { text } (already: true
+// when nothing changes), or { error } (unsafe: true when the edit wouldn't read back as that one change).
+export function withBlockAgent(text, which, value) {
+  const s = String(text ?? "");
+  let was;
+  try { was = parseJsonc(s); } catch (e) { return { error: `doesn't parse: ${e.message}` }; }
+  if (!was || typeof was !== "object" || Array.isArray(was)) return { error: "isn't an object" };
+  const blk = was.decisions;
+  if (blk === undefined) return { error: "has no decisions block", off: true };
+  if (!blk || typeof blk !== "object" || Array.isArray(blk)) return { error: "has a decisions block that isn't an object" };
+  const agents = blk.agents;
+  if (agents !== undefined && (!agents || typeof agents !== "object" || Array.isArray(agents))) return { error: "has an \"agents\" in its decisions block that isn't an object" };
+  const now = agents?.[which];
+  if (value === undefined ? now === undefined : JSON.stringify(now) === JSON.stringify(value)) return { text: s, already: true };
+  // What the file must read as afterwards: only that one pick changed.
+  const want = JSON.parse(JSON.stringify(was));
+  if (value === undefined) delete want.decisions.agents[which];
+  else { want.decisions.agents ??= {}; want.decisions.agents[which] = value; }
+  let next;
+  const emptied = value === undefined && Object.keys(agents ?? {}).length === 1;
+  if (emptied) delete want.decisions.agents;
+  if (agents === undefined) {
+    const r = withBlockValue(s, "agents", { [which]: value }, jsonInline);
+    if (r.error) return r;
+    next = r.text;
+  } else {
+    const b = blankComments(s);
+    const root = objectMembers(b, b.search(/\S/));
+    const dm = root ? root.members.filter((m) => m.key === "decisions").pop() : null;
+    const block = dm ? objectMembers(b, dm.at) : null;
+    const am = block ? block.members.filter((m) => m.key === "agents").pop() : null;
+    const obj = am ? objectMembers(b, am.at) : null;
+    if (!obj) return { error: "its agents couldn't be followed", unsafe: true };
+    // The last pick out: "agents" goes with it.
+    next = emptied ? removeMember(s, b, block, "agents") : value === undefined ? removeMember(s, b, obj, which) : setMember(s, b, am.at, obj, which, jsonInline(value));
+  }
+  let got;
+  try { got = parseJsonc(next); } catch { return { error: "the edit wouldn't read back", unsafe: true }; }
+  if (JSON.stringify(got) !== JSON.stringify(want)) return { error: "the edit wouldn't read back", unsafe: true };
+  return { text: next };
+}
+
+// An object's member set to v (its text): replaced where it stands, else added as the last, in the
+// object's own layout (one line or one per line). open: the object's {; obj: objectMembers' answer.
+function setMember(s, b, open, obj, key, v) {
+  const hit = obj.members.filter((m) => m.key === key).pop();
+  if (hit) return s.slice(0, hit.at) + v + s.slice(hit.end);
+  const close = obj.close, eol = s.includes("\r\n") ? "\r\n" : "\n";
+  const kv = `${JSON.stringify(key)}: ${v}`;
+  let last = close - 1;
+  while (last > open && /\s/.test(b[last])) last--;
+  if (!s.slice(open, close).includes("\n")) {
+    // Only comments inside: the pick after them, before the }.
+    if (b[last] === "{") return s.slice(open + 1, close).trim() ? `${s.slice(0, close).replace(/\s*$/, "")} ${kv} ${s.slice(close)}` : `${s.slice(0, open)}{ ${kv} }${s.slice(close + 1)}`;
+    return `${s.slice(0, last + 1)}${b[last] === "," ? "" : ","} ${kv}${b[last] === "," ? "," : ""}${s.slice(last + 1)}`;
+  }
+  const lineStart = (i) => s.lastIndexOf("\n", i - 1) + 1;
+  const first = obj.members[0];
+  const ind = first ? s.slice(lineStart(first.keyAt), first.keyAt).replace(/\S.*$/, "") : `${s.slice(lineStart(close), close).replace(/\S.*$/, "")}  `;
+  // Only comments (or nothing) inside: the pick on a line of its own after them, before the }'s line.
+  if (b[last] === "{") { let at = s.lastIndexOf("\n", close - 1); if (at > 0 && s[at - 1] === "\r") at--; return `${s.slice(0, at)}${eol}${ind}${kv}${s.slice(at)}`; }
+  let nl = s.indexOf("\n", last);
+  if (nl > 0 && s[nl - 1] === "\r") nl--;
+  const rest = nl >= 0 && nl < close ? s.slice(last + 1, nl) : null;
+  const at = rest !== null && /^[\s,]*(\/\/.*)?$/.test(rest) ? nl : last + 1;
+  return `${s.slice(0, last + 1)}${b[last] === "," ? "" : ","}${s.slice(last + 1, at)}${eol}${ind}${kv}${b[last] === "," ? "," : ""}${s.slice(at)}`;
+}
+
+// An object's member taken out (the last of that key), its comma with it: the one after it, or, for the
+// object's last member, the one before it. Standing alone on its line(s), the whole line goes, with a comment
+// at its end and the comment lines just above it (that pick's own). obj: objectMembers' answer.
+function removeMember(s, b, obj, key) {
+  const i = obj.members.map((m) => m.key).lastIndexOf(key);
+  if (i < 0) return s;
+  const hit = obj.members[i], prev = obj.members[i - 1] ?? null, last = i === obj.members.length - 1;
+  const lineStart = (k) => s.lastIndexOf("\n", k - 1) + 1;
+  let end = hit.end, j = end;
+  while (j < obj.close && /\s/.test(b[j])) j++;
+  const commaAfter = b[j] === "," ? j : -1;
+  if (commaAfter >= 0) end = commaAfter + 1;
+  // The comma before it, when it is the last (the one after the member before it).
+  let commaBefore = -1;
+  if (last && prev) { let k = prev.end; while (k < hit.keyAt && /\s/.test(b[k])) k++; if (b[k] === ",") commaBefore = k; }
+  let from = hit.keyAt, to = end;
+  let le = s.indexOf("\n", end);
+  if (le < 0 || le > obj.close) le = -1;
+  const before = s.slice(lineStart(hit.keyAt), hit.keyAt), after = le >= 0 ? s.slice(end, le).replace(/\r$/, "") : null;
+  if (!before.trim() && after !== null && /^\s*(\/\/.*)?$/.test(after)) {
+    from = lineStart(hit.keyAt);
+    to = le + 1;
+    // Comment lines just above it, down to the member before it or the object's {.
+    const floor = prev ? prev.end : obj.open ?? 0;
+    while (from > 0) {
+      const up = lineStart(from - 1);
+      if (up <= floor) break; // the line with the member before it, or with the {
+      if (!/^\s*\/\/.*$/.test(s.slice(up, from - 1).replace(/\r$/, ""))) break;
+      from = up;
+    }
+  } else {
+    while (to < s.length && s[to] === " ") to++;
+  }
+  let next = s.slice(0, from) + s.slice(to);
+  if (commaBefore >= 0 && commaAfter < 0) next = next.slice(0, commaBefore) + next.slice(commaBefore + 1);
+  return next;
+}
+
+// The first bare word standing where a value goes (after : , or [) that isn't true, false, null or a
+// number, in comments-blanked text: { word, line, at }, or null. A bare word before a : is a key (its
+// own message), not counted.
+function badValue(b) {
+  const t = b.replace(/"(?:[^"\\]|\\.)*"/g, (m) => `"${" ".repeat(m.length - 2)}"`);
+  const re = /([:,[]\s*)([^\s"{}[\],:]+)/g;
+  for (let m; (m = re.exec(t));) {
+    const word = m[2], at = m.index + m[1].length;
+    if (/^(true|false|null|-?\d+(\.\d+)?([eE][+-]?\d+)?)$/.test(word)) continue;
+    if (/^\s*:/.test(t.slice(at + word.length))) continue;
+    return { word: word.length > 30 ? `${word.slice(0, 29)}…` : word, line: t.slice(0, at).split("\n").length, at };
+  }
+  return null;
+}
+
+// Why a workspace.jsonc doesn't parse, in words: { line, what } (line: 1-based, or null), or null when
+// it parses. From JSON.parse's message on the text with its comments blanked (so positions are the
+// file's own), with the common mistakes said plainly: a missing comma names what it should follow.
+export function jsoncProblem(text) {
+  const s = String(text ?? "");
+  try { parseJsonc(s); return null; } catch (e) {
+    const msg = String(e?.message ?? e);
+    const b = blankComments(s);
+    let pos = null;
+    const p = /position (\d+)/.exec(msg);
+    if (p) pos = Number(p[1]);
+    else { const lc = /line (\d+) column (\d+)/.exec(msg); if (lc) { const lines = s.split("\n"); pos = lines.slice(0, Number(lc[1]) - 1).reduce((a, l) => a + l.length + 1, 0) + Number(lc[2]) - 1; } }
+    // parseJsonc drops trailing commas before parsing, so its positions can run short of the file's:
+    // map them back the same way it drops them.
+    if (pos !== null) {
+      const map = [];
+      for (let i = 0; i < b.length; i++) {
+        if (b[i] === '"') { let j = i + 1; while (j < b.length && b[j] !== '"') j += b[j] === "\\" ? 2 : 1; for (let k = i; k <= j && k < b.length; k++) map.push(k); i = j; continue; }
+        if (b[i] === ",") { let j = i + 1; while (j < b.length && /\s/.test(b[j])) j++; if (b[j] === "}" || b[j] === "]") continue; }
+        map.push(i);
+      }
+      pos = pos < map.length ? map[pos] : b.length;
+    }
+    const line = pos === null ? null : s.slice(0, pos).split("\n").length;
+    // What came last before the mistake: the last line with something on it, trimmed.
+    const before = pos === null ? "" : (b.slice(0, pos).split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? "").replace(/,$/, "");
+    const cut = (x) => (x.length > 40 ? `${x.slice(0, 39)}…` : x);
+    let what;
+    let at = line;
+    // The last character with something before pos, and the one before it (commas too many).
+    const prevAt = (i) => { let j = i - 1; while (j >= 0 && /\s/.test(b[j])) j--; return j; };
+    const p1 = pos === null ? -1 : prevAt(pos);
+    const lineOf = (i) => b.slice(0, i).split("\n").length;
+    // A value that isn't one (tru, a word without quotes): Node names no position, so look for it.
+    const bad = /Unexpected token|is not valid JSON/.test(msg) && !/property name/.test(msg) ? badValue(b) : null;
+    // A comma too many: ",," (parseJsonc drops the second as a trailing one, so Node then sees "," before } or a key).
+    const extra = /,\s*,/.exec(b.replace(/"(?:[^"\\]|\\.)*"/g, (m) => " ".repeat(m.length)));
+    if (/non-whitespace character after JSON/.test(msg)) what = "there's more after its last }: a } too many, or text after the end";
+    else if (extra && (pos === null || Math.abs(pos - extra.index) < 40 || /property name|Unexpected token ','/.test(msg))) {
+      what = "a comma too many";
+      at = lineOf(extra.index + extra[0].length - 1);
+      pos ??= extra.index;
+    } else if (bad) { what = `${bad.word} isn't a value: put text in "double quotes", or write true, false, null or a number`; at = bad.line; pos ??= bad.at; }
+    else if (pos !== null && pos >= b.trimEnd().length) what = "it ends too soon: a } or ] is missing";
+    else if (/Expected ',' or '[}\]]' after/.test(msg) && before) {
+      what = `a comma is missing after ${cut(before)}`;
+      // The comma goes on the line that thing ends on.
+      at = b.slice(0, pos).trimEnd().split("\n").length;
+    }
+    else if (/Unexpected end of JSON input|Unexpected end/.test(msg)) what = "it ends too soon: a } or ] is missing";
+    else if (/Unterminated string|Bad control character/.test(msg)) what = "a string isn't closed with its \"";
+    else if (/Expected double-quoted property name|property name/.test(msg)) what = "a key needs \"double quotes\"";
+    else what = msg.replace(/\s*(in JSON )?at position \d+.*$/, "").replace(/\s*\(line \d+ column \d+\)$/, "").replace(/^JSON\.parse: /, "") || "it can't be read";
+    return { line: pos === null ? null : at, what };
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -935,8 +1279,10 @@ export function specifyLine(sp, { secretOk = false } = {}) {
 // readSpecify's answer, opts.secretOk whether its secret is there. In order: the decisions and the
 // check line (only when there are decisions: nothing to check otherwise), the spec line, the
 // Specify line. A workspace with no decisions yet still gets the last two: it is where features
-// get shaped.
-export function agentBlock(decisions, { skills = {}, specify = null, secretOk = false } = {}) {
+// get shaped. opts.accept: the block's "accept"; with "agent" the accept line comes after the decisions
+// (ACCEPT_LINE), with "you" nothing is said, as before.
+export const ACCEPT_LINE = "In this workspace you may accept a decision you proposed yourself, from this terminal, with `herdr-ws-spec accept <id>`, when it replaces nothing and isn't deferred. Everything else waits for the person: someone else's proposal, proposed paths, a replacement, a spec, declining and reopening.";
+export function agentBlock(decisions, { skills = {}, specify = null, secretOk = false, accept = "you" } = {}) {
   const rank = { accepted: 0, deferred: 1, proposed: 2 };
   const list = (decisions ?? []).filter((d) => !d.error && d.id && d.status in rank)
     .sort((a, b) => rank[a.status] - rank[b.status] || a.id.localeCompare(b.id, undefined, { numeric: true }));
@@ -946,6 +1292,7 @@ export function agentBlock(decisions, { skills = {}, specify = null, secretOk = 
     if (list.length > BLOCK_MAX) lines.push(`- and ${list.length - BLOCK_MAX} more: herdr-ws-spec list`);
     parts.push([`This workspace's architectural decisions (\`herdr-ws-spec show <id>\` reads one):`, ...lines, "", checkLine(skills)].join("\n"));
   }
+  if (accept === "agent") parts.push(ACCEPT_LINE);
   if (skills.spec) parts.push(specLine(skills.spec));
   const sl = specifyLine(specify, { secretOk });
   if (sl) parts.push(sl);

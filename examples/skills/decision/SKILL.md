@@ -75,8 +75,9 @@ ones.
 ## Never accept
 
 - Never run `herdr-ws-spec accept`, `decline` or `reopen`, never pass `--me`, and never write `accepted` into a status line.
-  The person answers in Herdr's Specs view. (Where a workspace lets agents accept, its instructions say so; even there, never
-  for a replacement.)
+  The person answers in Herdr's Specs view. (Where a workspace lets agents accept, the lines Herdr gives you say so: "In
+  this workspace you may accept a decision you proposed yourself, from this terminal…". Only there, and only that: never a
+  replacement, a deferred one, someone else's proposal or proposed paths.)
 - Never change a decision file you only read. The one file you may revise is a proposal you wrote and were asked to change.
 
 ## Then stop and wait
