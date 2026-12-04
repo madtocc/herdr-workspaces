@@ -1,5 +1,6 @@
 // Vault: secrets agents use by name, without ever seeing them. A dialog the sidebar footer's
-// "Vault" row (ws-chrome) opens with props { workspace } (null: no workspace shown).
+// "Vault" row (ws-chrome) opens with props { workspace } (null: no workspace shown). Opened with
+// props { cookies } (Settings > Browser's Add cookies…), it's that dialog instead: cookies.js.
 //
 // The list is the shown workspace's secrets, then every workspace's, from ~/.herdr/vault/meta.json
 // (names and rules only, never values; the only file this reads there, re-read when the folder
@@ -24,6 +25,7 @@ import { theme, shared, setShared, props, closeOverlay, home, appHome, readTextF
 import { exec } from "./posix.js";
 import { parseMeta, exampleFor, lastUsedLabel, expiryDetail, TTL_CHOICES } from "./vaultfacts.js";
 import { vaultSetting, featureOn } from "./settingsfacts.js";
+import { cookiesInit, cookiesRender, cookiesClose } from "./cookies.js";
 import { VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_WORDS, LINE_BREAK_CMD, VALUE_FORMAT_HINT, NOTE_SUB, agentPreview, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, valueEye, scopeName, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks } from "./vaultview.js";
 
 const vaultDir = () => `${home()}/${VAULT_DIR}`;
@@ -58,6 +60,8 @@ else echo "no clipboard command (pbcopy, wl-copy, xclip, PowerShell)" >&2; exit 
 
 export default class Vault extends View {
   init(_props, cx) {
+    // Settings > Browser's Add cookies (props { cookies }): this mod's other face, cookies.js.
+    if (props()?.cookies) { cookiesInit(this, cx); return; }
     this.handle = cx.focus_handle();
     this.handle.focus();
     // The sidebar row passes the shown workspace; opened another way (mod.open), it's the shown one too.
@@ -548,6 +552,7 @@ export default class Vault extends View {
   // Herdr's last call when the dialog goes, however it goes (a click outside, mod.open again):
   // nothing typed outlives it.
   async close(_cx) {
+    if (this.ck) return cookiesClose(this);
     this.gone = true; // a failed save's value isn't put back into the box after this
     this.clearValue();
     // A save in flight: its handoff file may still hold the value, and the task writing it is
@@ -615,6 +620,7 @@ export default class Vault extends View {
   }
 
   render() {
+    if (this.ck) return cookiesRender(this);
     const t = theme();
     const now = Date.now();
     const mac = macHere();

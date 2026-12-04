@@ -189,9 +189,12 @@ export const lightpanda = {
   },
 
   // Starts `lightpanda serve` on a Unix socket (0600, made by Lightpanda), its log to logFile.
-  spawnServe({ socket, logFile, userAgentSuffix = "herdr-ws-browser" }) {
+  // pipe: its stdout and stderr on pipes for the caller to read (the daemon redacts them into the
+  // session's log); else appended to logFile.
+  spawnServe({ socket, logFile, pipe = false, userAgentSuffix = "herdr-ws-browser" }) {
     const bin = this.requireBinary();
     const args = ["serve", "--unix-socket", socket, "--log-level", "warn", "--log-format", "logfmt", "--load-resources", "stylesheet", "--cdp-max-connections", "4", "--user-agent-suffix", userAgentSuffix];
+    if (pipe) return spawn(bin.path, args, { stdio: ["ignore", "pipe", "pipe"], detached: false, env: { ...process.env, LIGHTPANDA_DISABLE_TELEMETRY: "true" } });
     const fd = fs.openSync(logFile, "a", 0o600);
     try {
       return spawn(bin.path, args, { stdio: ["ignore", fd, fd], detached: false, env: { ...process.env, LIGHTPANDA_DISABLE_TELEMETRY: "true" } });
