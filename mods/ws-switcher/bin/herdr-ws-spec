@@ -1922,7 +1922,9 @@ function cmdSpecCards(w, all, id, flags) {
     // Read again under the lock: a run that just finished made cards.
     const again = collectSpecs(w, { c: all.c });
     s = again.specs.find((x) => x.sp.file === s.sp.file) ?? s;
-    const raw = Array.isArray(w.cfg?.folders) ? w.cfg.folders.map(String) : [];
+    // The folders reposOf() counts: the listed ones, else the root alone.
+    const listed = Array.isArray(w.cfg?.folders) ? w.cfg.folders.map(String) : [];
+    const raw = listed.length ? listed : (w.cfg?.root ? [String(w.cfg.root)] : []);
     const status = again.board.columns[0];
     const adrs = s.sp.decisions.filter((d) => d.status === "accepted").map((d) => d.id);
     const made = [], skipped = [];

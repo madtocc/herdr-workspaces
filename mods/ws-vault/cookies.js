@@ -381,7 +381,7 @@ export function cookiesRender(view) {
   const fields = v_flex().flex_none()
     .child(label("Workspace", "Its agents get it with --profile workspace"))
     .child(h_flex().flex_none().gap(6).flex_wrap().items_center()
-      .children(choices.map((c) => chip(`ck-ws-${c.id}`, h_flex().gap(6).items_center().child(div().w(8).h(8).rounded(4).bg(c.color)).child(c.name), c.id === ck.ws, () => { ck.ws = c.id; }))))
+      .children(choices.map((c) => chip(`ck-ws-${c.id}`, h_flex().gap(6).items_center().child(div().w(8).h(8).rounded(4).bg(c.color)).child(c.name), c.id === ck.ws, () => { ck.ws = c.id; proposeName(ck); }))))
     .child(label("Name", "Proposed from the address · a-z 0-9 . _ -"))
     .child(box(ck.nameIn, Boolean(show(ref.name)), 3))
     .child(errLine(show(ref.name)))

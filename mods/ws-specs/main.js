@@ -124,14 +124,17 @@ export default class Specs extends View {
         // .seen.json and, by default, its decisions) and workspace.jsonc (the block). Cards, notes,
         // runs and the brief change all day and aren't Specs' business.
         let paths;
-        try { paths = await watchFolder(this.follow ? workspacesDir() : `${workspacesDir()}/${this.workspace}`); }
+        const root = this.follow ? workspacesDir() : `${workspacesDir()}/${this.workspace}`;
+        try { paths = await watchFolder(root); }
         catch { return; } // the layout's screen reads again every LIST_EVERY anyway; the others have Refresh
         const dir = `${workspacesDir()}/${this.workspace}`;
         const under = (d) => (d && String(d).startsWith(home() + "/") ? String(d).replace(/\/+$/, "") : null);
         // The workspace's own decisions, specs and documents folders (Specs and Docs read them too).
         const owns = [this.status?.dir, this.status?.specsDir, this.status?.docsDir].map(under).filter(Boolean);
         const ours = (p) => String(p).startsWith(`${dir}/decisions/`) || p === `${dir}/decisions` || p === `${dir}/workspace.jsonc` || owns.some((o) => p === o || String(p).startsWith(o + "/"));
-        if (!this.workspace || !Array.isArray(paths) || !paths.some(ours)) continue;
+        // The watched root itself means refresh everything: Herdr dropped the paths past its bound.
+        const isRoot = (p) => String(p).replace(/\/+$/, "") === root.replace(/\/+$/, "");
+        if (!this.workspace || !Array.isArray(paths) || !paths.some((p) => isRoot(p) || ours(p))) continue;
         this.dirtyAt = Date.now();
       }
     });
@@ -529,15 +532,16 @@ export default class Specs extends View {
   dropAll(d, cx) {
     const globs = (d.proposedCovers ?? []).map((p) => p.glob);
     if (!globs.length) return;
+    const ws = this.workspace; // a switch meanwhile mustn't send the rest to another workspace
     this.busy = "drop";
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         for (const g of globs) {
-          const r = await cli(this.workspace, ["covers", "--drop", d.id, g, ...(d.file ? ["--at", d.file] : [])]);
+          const r = await cli(ws, ["covers", "--drop", d.id, g, ...(d.file ? ["--at", d.file] : [])]);
           if (r.error) { this.error = r.error; break; }
         }
-        setShared("workspaces.specs.changed", { workspace: this.workspace, at: Date.now() });
+        setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
       } finally { this.busy = null; this.armed = null; this.changedAt = Date.now(); this.load(cx); cx.notify(); }
     });
   }
@@ -1214,7 +1218,7 @@ export default class Specs extends View {
                 .child(this.busy === "drop-one" ? "Dropping…" : "Drop")
               : div().id(`specs-drop-${key}-${p.glob}`).flex_none().px(6).rounded(5).text_color(t.dim).cursor_pointer().hover((x) => x.bg(t.hover).text_color(t.foreground))
                 .tooltip("Drop this path").on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                .on_click(this.guarded((cx) => { this.armed = { kind: "path", key, glob: p.glob, at: Date.now() }; cx.notify(); })).child("×"));
+                .on_click((_e, cx) => this.guarded((cx) => { this.armed = { kind: "path", key, glob: p.glob, at: Date.now() }; cx.notify(); })(cx)).child("×"));
         }),
         this.quiet(t, "Agents changing these files will be shown this decision, and reviews will check changes to them against it."),
       ]));
