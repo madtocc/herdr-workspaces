@@ -996,7 +996,7 @@ export function specActions(s, show, ctx = {}) {
       strips.push({ key: "declined", tone: "working", title: `This spec builds on ${listWords(declined)}, which ${declined.length === 1 ? "isn't" : "aren't"} in force`,
         body: `Ask ${agent} for changes, so it revises the spec without ${declined.length === 1 ? "it" : "them"}.`, buttons: [B("ask", "Ask for changes", { solid: true })] });
     }
-    head.push(B("decline", "Decline", { quiet: true }));
+    head.push(B("decline", "Decline", { tone: "blocked" })); // bordered, in the danger tone, so it's seen
     if (!declined.length || waitIds.length) head.push(B("ask", "Ask for changes", { tip: `Keeps it Proposed; ${agent} is told what to change` }));
     head.push(B("accept", "Accept spec", waitIds.length ? { off: true, tip: `Accept or decline ${listWords(waitIds)} first` } : { solid: !revising }));
   } else if (g === "branch") {

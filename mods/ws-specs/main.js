@@ -612,6 +612,9 @@ export default class Specs extends View {
     let had = false;
     try { had = this.gearHandle.is_focused(); } catch {}
     this.gear = false;
+    // What the panel covered comes back under the pointer: a press within half a second (the second half
+    // of a double-click on the ×) mustn't land on a button that slid in, as after select().
+    this.changedAt = Date.now();
     this.keepNote = null;
     this.reviewNote = null;
     if (this.armed?.kind === "off") this.armed = null;
@@ -776,16 +779,28 @@ export default class Specs extends View {
     const name = def.name;
     const broken = gearBroken(st, name);
     const off = Boolean(broken);
+    // The head (Back when narrow, a press's error, the title with its × and line) stays put while the
+    // rest scrolls under it, with a line under it; in a pane under 400 px, it scrolls with the rest.
+    const top = [];
     const body = [];
-    if (narrow) body.push(div().id("specs-gear-back").flex_none().mb(10).text_size(12).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
+    if (narrow) top.push(div().id("specs-gear-back").flex_none().mb(10).text_size(12).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
       // To the list itself, also when a row was picked before the pane was narrowed.
       .on_click((_e, cx) => { this.closeGear(cx); if (narrow && !this.beside) this.toList(cx); }).child("← Back to the list"));
-    if (this.error) body.push(h_flex().flex_none().mb(12).px(12).py(8).gap(10).items_center().rounded(8).border_1().border_color(t.blocked).bg(t.surface).text_size(12)
-      .child(div().flex_1().min_w(0).child(this.error))
+    // A press's error: over the title as before; pinned, in its own capped box under the title (pinnedHead).
+    const gearMsgs = [];
+    if (this.error) gearMsgs.push(h_flex().flex_none().mb(12).px(12).py(8).gap(10).items_start().rounded(8).border_1().border_color(t.blocked).bg(t.surface).text_size(12)
+      .child(div().flex_1().min_w(0).pt(5).child(this.error))
       .child(this.button(t, "specs-gear-error-ok", "OK", (cx) => { this.error = null; cx.notify(); })));
-    body.push(v_flex().flex_none().gap(4)
-      .child(div().text_size(17).font_semibold().child(gearTitle(name)))
-      .child(div().text_size(12.5).text_color(t.muted).child(gearLine(name))));
+    // The × at the title's right, the package's Close × (closeX in dialogs.js): it is the gear's own
+    // press, toggleGear, so it closes the panel and puts the keyboard back as the gear does.
+    top.push(h_flex().flex_none().gap(10).items_start().when(this.dw > 0, (el) => el.w(this.dw))
+      .child(v_flex().flex_1().min_w(0).gap(4)
+        .child(div().text_size(17).font_semibold().child(gearTitle(name)))
+        .child(div().text_size(12.5).text_color(t.muted).child(gearLine(name))))
+      .child(div().id("specs-gear-close").size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+        .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Close")
+        .on_click((_e, cx) => this.toggleGear(cx))
+        .child(svg("mods/workspace-chrome/x.svg").size(14))));
     body.push(div().flex_none().pt(16).pb(8).text_size(11.5).text_color(t.dim).child("This workspace"));
     const v = v_flex().flex_none().gap(14);
     if (broken) v.child(this.strip(t, "blocked", "specs-gear-broken", broken.title, broken.words,
@@ -849,9 +864,18 @@ export default class Specs extends View {
     body.push(this.section(t, "Agents", "what Start a spec, Record, Build slices and Build together start with",
       [this.agentRow(t, "spec", "Shapes a spec", stack, name), this.agentRow(t, "decision", "Records a decision", stack, name), this.agentRow(t, "build", "Builds cards together", stack, name)])
       .when(this.dw > 0, (el) => el.w(this.dw)));
-    return v_flex().id("specs-gear-pane").flex_1().min_w(0).min_h(0).overflow_y_scrollbar().px(22).py(18)
-      .track_focus(this.gearHandle)
-      .children(body);
+    // In a pane too short to spare it, the head scrolls with the rest (as a spec's or decision's head does).
+    // The scroll area is specs-gear-pane › specs-gear-body in both layouts, so its place survives a resize across 400 px.
+    const pane = v_flex().id("specs-gear-pane").flex_1().min_w(0).min_h(0).track_focus(this.gearHandle);
+    if (!this.roomToPin()) return pane.child(v_flex().id("specs-gear-body").flex_1().min_w(0).min_h(0).overflow_y_scrollbar().px(22).py(18).children([...top.slice(0, narrow ? 1 : 0), ...gearMsgs, ...top.slice(narrow ? 1 : 0), ...body]));
+    return pane.child(this.pinnedHead(t, "specs-gear-head", gearMsgs, top))
+      .child(v_flex().id("specs-gear-body").flex_1().min_w(0).min_h(0).overflow_y_scrollbar().px(22).pb(18).children(body));
+  }
+
+  // Whether a pane is tall enough to keep a head pinned while the rest scrolls (the gear's panel, a spec's or
+  // decision's head): 400 px under it, the status bar left out; not known yet, it pins.
+  roomToPin() {
+    return !(this.height > 0) || this.height - (this.beside ? 0 : 26) >= 400;
   }
 
   // Read everything again, the scan too (the Refresh button of a tab, pane or beside copy).
@@ -1258,7 +1282,10 @@ export default class Specs extends View {
     if (this.dialog) return renderDialog(this, props(), cx);
     const t = theme();
     const shell = v_flex().id("specs").size_full().min_h(0).bg(t.canvas).text_size(13).text_color(t.foreground)
-      .on_size_change((size, cx) => { const w = size.width / (Number(settings().zoom) > 0 ? Number(settings().zoom) : 1); if (w !== this.width) { this.width = w; cx.notify(); } })
+      .on_size_change((size, cx) => {
+        const z = Number(settings().zoom) > 0 ? Number(settings().zoom) : 1, w = size.width / z, h = size.height / z;
+        if (w !== this.width || h !== this.height) { this.width = w; this.height = h; cx.notify(); }
+      })
       .when(this.follow, (el) => el.track_focus(this.handle));
     // Esc puts back what the gear's panel covered (see the main return below).
     const esc = (e, cx) => {
@@ -1479,12 +1506,40 @@ export default class Specs extends View {
       .when(buttons.length > 0, (el) => el.child(h_flex().flex_none().gap(8).children(buttons)));
   }
 
-  // A section: its title with words (or a quiet button) at the right, then its rows.
+  // A section: its title with words (or a quiet button) at the right, then its rows. A long title wraps
+  // between its words, never cut. Words at its right give way first: at most half the row (the pane's
+  // width, this.dw), cut with the whole of them on a tooltip (as the pull request dialog's Description
+  // head), so a short title ("Agents") stays whole beside them. A button goes under the title when the
+  // two don't fit side by side.
   section(t, title, right, content) {
-    return v_flex().flex_none().pt(14).mt(14).gap(8).border_t(1).border_color(t.border)
-      .child(h_flex().gap(8).items_center().text_size(11.5).text_color(t.dim)
-        .child(div().flex_1().min_w(0).child(title)).when(Boolean(right), (el) => el.child(typeof right === "string" ? div().flex_none().child(right) : right)))
+    const words = typeof right === "string";
+    const button = Boolean(right) && !words;
+    const cap = this.dw > 0 ? Math.floor(this.dw / 2) : 0;
+    const el = v_flex().flex_none().gap(8)
+      .pt(14).mt(14).border_t(1).border_color(t.border)
+      .child(h_flex().gap(8).items_center().text_size(11.5).text_color(t.dim).when(button, (x) => x.flex_wrap())
+        // With a button: the title's own width first (so the button wraps under it), shrinking to wrap.
+        .child(button ? div().min_w(0).child(title) : div().flex_1().min_w(0).child(title))
+        .when(Boolean(right) && words, (x) => x.child(cap > 0
+          ? div().flex_none().max_w(cap).truncate().text_right().tooltip(right).child(right)
+          : div().flex_none().child(right)))
+        .when(button, (x) => x.child(div().flex_1()).child(right)))
       .children(content);
+    el.isSection = true; // its top line hides under a pinned head's line when it comes first (detailPane)
+    return el;
+  }
+
+  // A pinned head (the gear's panel's, a spec's or decision's), over a line: Back and the head (title, line,
+  // buttons) first, so they always show, then msgs (a press's error, the notice), the answer to a press of
+  // those buttons, in a box of at most a quarter of the pane that scrolls when they run long. The whole
+  // never takes more than half the pane; past that it scrolls inside itself. Each has its own id.
+  pinnedHead(t, id, msgs, head) {
+    const room = (this.height || 0) - (this.beside ? 0 : 26);
+    return v_flex().id(id).flex_none().px(22).pt(18).pb(12).border_b(1).border_color(t.border).bg(t.canvas)
+      .when(room > 0, (el) => el.max_h(Math.floor(room / 2)).overflow_y_scroll())
+      .children(head)
+      .when(msgs.length > 0, (el) => el.child(v_flex().id(`${id}-msgs`).flex_none().mt(12)
+        .when(room > 0, (x) => x.max_h(Math.floor(room / 4)).overflow_y_scroll()).children(msgs)));
   }
 
   chip(t, text) {
@@ -1497,37 +1552,59 @@ export default class Specs extends View {
     // The pane's inner width, for strips and the head (22px padding each side).
     this.dw = this.width > 0 ? Math.max(0, this.width - (narrow ? 0 : 290) - 44) : 0;
     if (this.gear) return this.gearPane(t, def, narrow);
-    const body = [];
-    if (this.error) body.push(h_flex().flex_none().mb(12).px(12).py(8).gap(10).items_center().rounded(8).border_1().border_color(t.blocked).bg(t.surface).text_size(12)
-      .child(div().flex_1().min_w(0).child(this.error))
+    // The strips above everything: a press's error, the workspace's own (workspace.jsonc, .herdr.json),
+    // a notice; then Back when narrow.
+    const err = [], ws = [], note = [];
+    if (this.error) err.push(h_flex().flex_none().mb(12).px(12).py(8).gap(10).items_start().rounded(8).border_1().border_color(t.blocked).bg(t.surface).text_size(12)
+      .child(div().flex_1().min_w(0).pt(5).child(this.error))
       .child(this.button(t, "specs-error-ok", "OK", (cx) => { this.error = null; cx.notify(); })));
-    if (this.status?.configError) body.push(this.strip(t, "working", "specs-config", this.status.parseError ? `${def.name}'s workspace.jsonc has a mistake` : `${def.name}'s decisions block has a mistake`,
+    if (this.status?.configError) ws.push(this.strip(t, "working", "specs-config", this.status.parseError ? `${def.name}'s workspace.jsonc has a mistake` : `${def.name}'s decisions block has a mistake`,
       this.status.parseError ? `${gearBroken(this.status, def.name)?.words.replace(/ Nothing here.*$/, "") ?? ""} Agents started in ${def.name} get no decisions until it's fixed.`
         : `${this.status.configError}. Specs works with the defaults until it's fixed, and its buttons that change something are off until then.`,
       [this.button(t, "specs-config-open", "Open workspace.jsonc", (cx) => this.openFile(`${def.dir}/workspace.jsonc`, cx))]));
-    for (const h of this.list?.herdrJsonError ?? []) body.push(this.strip(t, "working", `specs-hj-${h.file}`, `${tilde(h.file)} can't be read`,
+    for (const h of this.list?.herdrJsonError ?? []) ws.push(this.strip(t, "working", `specs-hj-${h.file}`, `${tilde(h.file)} can't be read`,
       `${h.why}. No paths from it are used, and nothing writes to it until it's fixed.`, [this.button(t, `specs-hj-open-${h.file}`, "Open file", (cx) => this.openFile(h.file, cx))]));
-    if (this.notice) body.push(div().flex_none().mb(10).text_size(12).text_color(t.muted).child(this.notice));
+    if (this.notice) note.push(div().flex_none().mb(10).text_size(12).text_color(t.muted).child(this.notice));
     const back = (label) => div().id("specs-back").flex_none().mb(10).text_size(12).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
       .on_click((_e, cx) => { if (this.tab === "specs") this.specSel = null; else if (this.tab === "docs") this.docSel = null; else this.sel = null; this.picked = this.specPicked = this.docPicked = true; this.listOnly = true; cx.notify(); }).child(label);
+    const scroll = (id, items) => v_flex().id(id).flex_1().min_w(0).min_h(0).overflow_y_scrollbar().px(22).py(18).children(items);
+    // A spec's or decision's head stays put while what's under it scrolls: pinned are a press's error, the
+    // notice, Back and the head itself (title, line, buttons: detail() and specDetail() say where it ends,
+    // in .pinned, the head being the last thing before), over a line, at most half the pane (pinnedHead).
+    // Under the line, first, the item's own strips (each with its 14 px gap after it), nearest its head,
+    // then the workspace's (standing conditions; the head's buttons already say "Fix workspace.jsonc
+    // first"), then the rest. In a pane too short to spare it (under 400 px) everything scrolls as one,
+    // in the order it always had. The scroll area keeps its id either way, so its place survives a redraw.
+    const item = (id, backEl, rest) => {
+      if (!this.roomToPin()) return scroll(id, [...err, ...ws, ...note, ...backEl, ...rest]);
+      const n = rest.pinned ?? 0;
+      const under = [...rest.slice(0, Math.max(0, n - 1)), ...ws.flatMap((x) => [x, div().h(14)])];
+      let after = rest.slice(n);
+      // A section right under the pinned line: its own margin and line (15 px) pulled up under it, one
+      // line, not two. (Wrapped, not drawn again: an element goes into one parent only.)
+      if (!under.length && after[0]?.isSection) after = [div().flex_none().mt(-15).child(after[0]), ...after.slice(1)];
+      return v_flex().flex_1().min_w(0).min_h(0)
+        .child(this.pinnedHead(t, `${id}-head`, [...err, ...note], [...backEl, ...(n > 0 ? [rest[n - 1]] : [])]))
+        .child(v_flex().id(id).flex_1().min_w(0).min_h(0).overflow_y_scrollbar().px(22).pb(18)
+          .children([...(under.length ? [div().h(14), ...under] : []), ...after]));
+    };
+    const body = [...err, ...ws, ...note];
     if (this.tab === "specs") {
       const sp = this.selectedSpec();
-      if (narrow && sp) body.push(back("← Specs"));
-      body.push(...(sp ? this.specDetail(t, def, sp) : [this.specsEmpty(t, def)]));
-      return v_flex().id(`specs-detail-s-${this.specSel ?? "none"}`).flex_1().min_w(0).min_h(0).overflow_y_scrollbar().px(22).py(18).children(body);
+      if (sp) return item(`specs-detail-s-${this.specSel ?? "none"}`, narrow ? [back("← Specs")] : [], this.specDetail(t, def, sp));
+      return scroll(`specs-detail-s-${this.specSel ?? "none"}`, [...body, this.specsEmpty(t, def)]);
     }
     if (this.tab === "docs") {
       const doc = this.selectedDoc();
       if (narrow && doc) body.push(back("← Docs"));
       body.push(...(doc ? this.docDetail(t, def, doc) : [this.docsEmpty(t, def)]));
-      return v_flex().id(`specs-detail-d-${this.docSel ?? "none"}`).flex_1().min_w(0).min_h(0).overflow_y_scrollbar().px(22).py(18).children(body);
+      return scroll(`specs-detail-d-${this.docSel ?? "none"}`, body);
     }
     const d = this.selected();
-    if (narrow && d) body.push(div().id("specs-back").flex_none().mb(10).text_size(12).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
-      .on_click((_e, cx) => { this.sel = null; this.picked = true; this.listOnly = true; this.armed = null; cx.notify(); }).child("← Decisions"));
-    if (!d) body.push(this.screen === "found" ? this.foundScreen(t, def) : this.screen === "first" ? this.firstScreen(t, def) : this.quiet(t, "Choose a decision on the left."));
-    else body.push(...this.detail(t, def, d));
-    return v_flex().id(`specs-detail-${this.sel ?? "none"}`).flex_1().min_w(0).min_h(0).overflow_y_scrollbar().px(22).py(18).children(body);
+    if (d) return item(`specs-detail-${this.sel ?? "none"}`, narrow ? [div().id("specs-back").flex_none().mb(10).text_size(12).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => { this.sel = null; this.picked = true; this.listOnly = true; this.armed = null; cx.notify(); }).child("← Decisions")] : [], this.detail(t, def, d));
+    body.push(this.screen === "found" ? this.foundScreen(t, def) : this.screen === "first" ? this.firstScreen(t, def) : this.quiet(t, "Choose a decision on the left."));
+    return scroll(`specs-detail-${this.sel ?? "none"}`, body);
   }
 
   // The head: title, sub line, plain buttons at the right.
@@ -1562,6 +1639,7 @@ export default class Specs extends View {
         [this.button(t, `specs-bad-open-${key}`, "Open file", (cx) => this.openFile(d.file, cx), { solid: true })]));
       out.push(div().h(14));
       out.push(this.head(t, d.title, filePlace(d.file, this.status?.repos ?? [], home()), []));
+      out.pinned = out.length; // the head stays put; the strip above it scrolls (detailPane)
       const lines = s?.lines ?? [];
       out.push(this.section(t, "The file's first lines", null, [v_flex().flex_none().px(10).py(8).rounded(7).bg(t.background).border_1().border_color(t.border)
         .font_family(mono()).text_size(12).children(lines.map((l, i) => h_flex().gap(10)
@@ -1641,7 +1719,8 @@ export default class Specs extends View {
           B("keep", "Keep it", (cx) => this.act("keep", d, cx), { solid: filled }));
         break;
       case "waiting":
-        buttons.push(B("decline", "Decline", (cx) => this.act("decline", d, cx), { quiet: true }),
+        // Decline in the danger tone, bordered, so it's seen; first of the three as before, never the filled one.
+        buttons.push(B("decline", "Decline", (cx) => this.act("decline", d, cx), { tone: "blocked" }),
           this.button(t, `specs-ask-${key}`, "Ask for changes", () => this.openDialog("ask", d), { act: true, tip: `Keeps it Proposed; ${whoName(d.proposed_by) ?? "its agent"} is told what to change` }),
           B("accept", "Accept decision", (cx) => this.act("accept", d, cx), { solid: filled && !revising && !gone }));
         break;
@@ -1663,6 +1742,7 @@ export default class Specs extends View {
     }
     out.push(...strips.flatMap((x) => [x, div().h(14)]));
     out.push(this.head(t, d.title, subLine(d), buttons));
+    out.pinned = out.length; // the head (the last thing before this) stays put; the strips above it scroll (detailPane)
 
     // The told line (states 22, 23): what was answered and where it went.
     if (told.length) {
@@ -1811,11 +1891,12 @@ export default class Specs extends View {
     const btn = (b) => {
       const fn = (cx) => this.specPress(b, s, cx);
       return this.button(t, `specs-s-${b.act}-${key}`, this.busy === b.act ? `${b.text.replace(/…$/, "")}…` : b.text, GUARDED.has(b.act) ? this.guarded(fn) : fn,
-        { solid: b.solid, quiet: b.quiet, off: b.off, act: !READS.has(b.act), dot: b.dot ?? null, tip: b.act === "open-file" ? tilde(s.file) : b.act === "open-doc" ? tilde(b.arg) : b.tip });
+        { solid: b.solid, quiet: b.quiet, off: b.off, tone: b.tone ?? null, act: !READS.has(b.act), dot: b.dot ?? null, tip: b.act === "open-file" ? tilde(s.file) : b.act === "open-doc" ? tilde(b.arg) : b.tip });
     };
     const out = [];
     for (const st of strips) out.push(this.strip(t, st.tone, `specs-s-strip-${st.key}`, st.title, st.body, st.buttons.map(btn)), div().h(14));
     out.push(this.head(t, s.title || key, specSub(s, ctx), head.map(btn)));
+    out.pinned = out.length; // the head (the last thing before this) stays put; the strips above it scroll (detailPane)
     if (s.group === "unreadable") { out.push(div().pt(12).child(this.quiet(t, "Every other spec is read as usual."))); return out; }
     if (!show) { out.push(div().pt(14).child(this.quiet(t, "Reading…"))); return out; }
 
@@ -1831,7 +1912,7 @@ export default class Specs extends View {
     const sw = sentWords(this.sent[s.id]);
     if (sw) out.push(this.toldBox(t, sw.lead, [], sw.body));
 
-    if (s.group === "shaping") return [...out, ...this.shapingBody(t, s, show, agent)];
+    if (s.group === "shaping") { out.push(...this.shapingBody(t, s, show, agent)); return out; }
 
     // The Outcome, in one paragraph or two.
     const outcome = specSection(show.text, "Outcome");
