@@ -887,7 +887,12 @@ shared state (`workspaces.files.recent`, `~/.config/herdr-app/shared.json`: up t
 200 paths). The Worktrees tab reads git in the workspace's repos and
 their worktrees (`worktree list`, `for-each-ref`, `status`) and each repo's pull
 requests with `gh pr list`, when it opens, on Refresh, and every 5 minutes while
-it's shown full size in a window you can see. Removing a worktree there (after a confirmation)
+it's shown full size in a window you can see. It also runs `git fetch` for each repo's base
+branch, which reaches the repo's remote: on Refresh, when a tab or pane of it opens, and at most
+every 5 minutes per repo while it's shown full size. Update on a row fetches the base and runs
+`git merge --no-edit` in that worktree (`git merge --abort` when it conflicts); it never pushes.
+Hand to agent types a message into the agent in that worktree with `hc send`, or starts your
+board's agent there. Removing a worktree there (after a confirmation)
 deletes its folder with `git worktree remove`; the branch stays. On a branch with commits its
 base lacks, Changes reads `origin`'s default branch and the count (`git remote`, `symbolic-ref`,
 `rev-list`) and asks `gh pr list --head` with your login whether it has a pull request: when the
