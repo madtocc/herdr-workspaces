@@ -420,9 +420,11 @@ function cardOf(file, e) {
 // workspaces.automations, prs: workspaces.prs), the log (store, with `live`: id -> when first seen) and
 // features (Settings > Features; a missing key is on). Each item:
 //   { id, group: "needs"|"updates", tone, title, detail, ws, wsName, wsColor, place, at, unread, pinned,
-//     gone, goneNote, fallbackLabel, target, allow?, reply? }
+//     gone, goneNote, fallbackLabel, target, allow?, reply?, investigate? }
 // allow (a check or a script nobody allowed): { ws, name, part, text, shell, folder } (allowOf); reply (an
 // agent waiting on you): { address, name } (replyOf). The list opens either in place on its row.
+// investigate (a run that ended badly: failed, timed out, no outcome, its check failed; its tab closed):
+// { ws, runId }, for its Investigate button (a reviewer told about the run, started by the switcher).
 // target: { kind: "agent", terminal } | { kind: "tab", tab } | { kind: "history", ws, runId }
 //   | { kind: "board", ws, taskId } | { kind: "automation", ws, name } | { kind: "vault", ws } | { kind: "action", name, args }
 //   | null. goneNote: what's no longer there ("Tab closed"); with a fallbackLabel a click does that
@@ -505,7 +507,7 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
         if (failed && (r.kind === "shell" || r.timedOut)) {
           if (level === "none" || newestEnded.get(`${r.ws}/${r.name}`) !== r) continue;
           const shell = r.kind === "shell";
-          add({ id: `run:${r.id}`, group: "needs", tone: "blocked", ...base, place: shell ? "Automations · Shell" : "Automations",
+          add({ id: `run:${r.id}`, group: "needs", tone: "blocked", ...base, place: shell ? "Automations · Shell" : "Automations", investigate: { ws: r.ws, runId: r.id },
             // A script the runner stopped (it stopped itself, say) has no exit code: "stopped", not "exit ?".
             // herdr-ws-secret refused before the script started (r.vault: the kind): the summary says why.
             title: r.vault ? `${r.name} didn't run` : r.timedOut ? `${r.name} timed out` : shell && (r.closedWhy === "stopped" || r.exitCode == null) ? `${r.name} stopped` : `${r.name} failed (exit ${r.exitCode})`,
@@ -521,6 +523,7 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
         if (level === "none" || (!failed && !unknown && level === "problems")) continue;
         const it = { ...base, ...(r.kind === "shell" ? { place: "Automations · Shell" } : {}), at: r.closed, target: history ? { kind: "history", ws: r.ws, runId: r.id } : null };
         add({ id: `run:${r.id}`, group: "updates", tone: failed || unknown ? "blocked" : "done", title: unknown ? `${r.name}: no outcome` : `${r.name} ${failed ? "failed" : "finished"}`, ...it,
+          ...(failed || unknown ? { investigate: { ws: r.ws, runId: r.id } } : {}),
           detail: r.summary ?? "", ...(r.summary ? {} : history ? { goneNote: "Tab closed", fallbackLabel: "Open in History" } : { gone: true, goneNote: "Tab closed" }) });
         continue;
       }
@@ -547,7 +550,7 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
       }
       if (now - (r.at ?? 0) >= EXPIRE_MS) continue;
       if (r.status === "failed" && r.check) {
-        add({ id: `run:${r.id}`, group: "needs", tone: "blocked", title: `${r.name}'s check failed`, detail: trimDot(r.what ?? r.note ?? ""), ...base, at: r.at ?? now, target: auto });
+        add({ id: `run:${r.id}`, group: "needs", tone: "blocked", title: `${r.name}'s check failed`, detail: trimDot(r.what ?? r.note ?? ""), ...base, at: r.at ?? now, target: auto, investigate: { ws: r.ws, runId: r.id } });
       } else if (r.status === "failed") {
         add({ id: `run:${r.id}`, group: "updates", tone: "blocked", title: `${r.name} didn't start`, detail: trimDot(r.note ?? r.what ?? ""), ...base, at: r.at ?? now, target: auto });
       } else if (r.status === "missed") {
@@ -685,10 +688,12 @@ export function summaryOf(items) {
 // The heights the list draws at (main.js uses these), so the popup is as tall as what it shows.
 // head: the title row with its padding; summary and scope: the lines under it; a row with a detail
 // line (row) or without (rowShort); foot: the key hints and Clear read; empty: the caught-up note.
-// undoRow: a row with an undo's button on its place line (20px, where the line is 16); a row with a Show or
-// Reply button there is 4px taller too. open: the row opened in place ("allow" or "reply"; panelHeight).
+// undoRow: a row with an undo's button on its place line (20px, where the line is 16); a row with a Show,
+// Reply or Investigate button there is 4px taller too. open: the row opened in place ("allow" or "reply"; panelHeight).
 export const SIZES = { width: 392, max: 556, head: 43, summary: 20, scope: 30, listPad: 12, section: 28, row: 72, rowShort: 53, undoRow: 76, foot: 35, empty: 196, frame: 2 };
-export const rowHeight = (it, open = null, peek = null) => (it.undo ? SIZES.undoRow : (it.detail || it.goneNote ? SIZES.row : SIZES.rowShort) + (it.allow || it.reply ? 4 : 0))
+// noted: a note of the list's own stands in the detail's place (Investigate with the sidebar away), so a row
+// without a detail line gets one.
+export const rowHeight = (it, open = null, peek = null, noted = false) => (it.undo ? SIZES.undoRow : (it.detail || it.goneNote || noted ? SIZES.row : SIZES.rowShort) + (it.allow || it.reply || it.investigate ? 4 : 0))
   + (open === "allow" && it.allow ? allowPanelHeight(it.allow) : open === "reply" && it.reply ? replyPanelHeight(peek) : 0);
 export const headHeight = ({ summary = false, multiWs = false } = {}) => SIZES.head + (summary ? SIZES.summary : 0) + (multiWs ? SIZES.scope : 0);
 // The popup's height for these items: header, sections and rows, footer; at most SIZES.max.

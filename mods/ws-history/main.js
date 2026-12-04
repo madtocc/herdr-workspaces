@@ -61,7 +61,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { spaces, panes, terminals, run, theme, shared, setShared, props, openOverlay, closeOverlay, home, appHome, notify, checking, knownAgents, readTextFile, window } from "herdr";
 import { exec } from "./posix.js";
-import { PROVIDERS, inWorkspace, whereOf, liveOf, openAt, keyOf, titleOf, matches, dayLabel, ago, span, modelLabel, resumeArgv, presetOf, tokens, compactionText, compactionsTip, runState, runTip, behindChip, autoChip, autoKeys, quietChip, onlyQuietLine, copyWords, pasteLine, agentLine, saidStart, runMatches, runSessions, clock, ranText, READS } from "./histfacts.js";
+import { PROVIDERS, inWorkspace, whereOf, liveOf, openAt, keyOf, titleOf, matches, dayLabel, ago, span, modelLabel, resumeArgv, presetOf, tokens, compactionText, compactionsTip, runState, runTip, investigable, behindChip, autoChip, autoKeys, quietChip, onlyQuietLine, copyWords, pasteLine, agentLine, saidStart, runMatches, runSessions, clock, ranText, READS } from "./histfacts.js";
 import { forest, treeRows, foldClick, askedRow, chipText, kidNames, indent, historyMenu, wipeCheck, openWords, agyHold, wipeLooksAgain, tooSoon, manyStatus, wipeManyHeight, drawnSigs, sigsDiffer, holdState, liveUnder, helpersOf } from "./treefacts.js";
 import { menuHeight, wipeTargets, agyDir } from "./menufacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
@@ -625,6 +625,21 @@ export default class History extends View {
     }
     setShared("workspaces.automation.run", { workspace: r.ws, name: r.name, at: Date.now() });
     notify({ title: `Running ${r.name} again`, body: r.kind === "shell" ? "Its script runs now; its run shows here when it ends." : "It starts in a new tab in the Automations space.", level: "info" });
+  }
+
+  // Investigate: the switcher's sidebar copy starts the reviewer preset in the run's workspace, told which
+  // automation it is, how it ended and where its log or conversation is (shared "workspaces.launch" with the
+  // run and the word shown, which it uses only where its record has no outcome; the switcher writes the
+  // message from its own record). The sidebar away: the row says so. A second
+  // press on the same run within 3 s asks nothing more (the switcher, too, starts one per run in 5 s).
+  investigate(r, cx, word = null) {
+    if (!switcherHere()) { this.away = r.id; cx.notify(); return; }
+    this.away = null;
+    const now = Date.now();
+    if (this.investigated?.id === r.id && now - this.investigated.at >= 0 && now - this.investigated.at < 3000) return;
+    this.investigated = { id: r.id, at: now };
+    setShared("workspaces.launch", { workspace: r.ws, name: "reviewer", run: { id: r.id, ...(word ? { word } : {}) }, at: now });
+    if (this.dialog) closeOverlay(props().overlay);
   }
 
   // Open log in Files: the log file, full size in Files (shared "workspaces.files.open", which the switcher drains).
@@ -1197,7 +1212,8 @@ export default class History extends View {
     const report = v_flex().flex_1().min_w(0).gap(2).text_color(t.foreground)
       .children(paras.slice(0, REPORT_LINES).map((p) => (p.trim() ? div().child(p) : div().h(5))))
       .when(paras.length > REPORT_LINES || cut, (el) => el.child(div().text_color(t.dim).child(reading ? "Reading the rest…" : paras.length > REPORT_LINES ? "… the rest is in its conversation" : "…")));
-    // Its buttons: Run again (the one solid button for a script's run), Open log in Files, Open the automation, Copy report.
+    // Its buttons: Run again (the one solid button for a script's run), Investigate (a run that ended badly),
+    // Open log in Files, Open the automation, Copy report.
     const btn = (id, text, tip, action, solid) => div().id(id).h(24).px(9).flex().flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
       .when(solid, (el) => el.bg(t.solid).text_color(t.solid_foreground).font_medium().hover((x) => x.opacity(0.88)))
       .when(!solid, (el) => el.border_1().border_color(t.input).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)))
@@ -1207,6 +1223,7 @@ export default class History extends View {
     const ended = st.word !== "running" && st.word !== "queued" && !st.open;
     const automation = btn(`rau-${r.id}`, "Open the automation", `Open ${r.name} in Automations`, (cx) => this.openAutomation(r, cx), false);
     const again = btn(`rra-${r.id}`, "Run again", shellRun ? "Run its script again now" : "Start it again now, in a new tab", () => this.runAgain(r), shellRun);
+    const investigateBtn = btn(`riv-${r.id}`, "Investigate", "Start a reviewer that says why it failed, changing nothing", (cx) => this.investigate(r, cx, st.word), false);
     const logBtn = btn(`rlf-${r.id}`, "Open log in Files", "Its whole output, in Files", () => this.openLog(r), false);
     // The report as it shows above, on the clipboard: only once it's whole (not while the rest is
     // being read, nor when only its start is known), so what's copied is all of it.
@@ -1230,6 +1247,7 @@ export default class History extends View {
       .when(Boolean(r.folder), (el) => el.child(line("Folder", tilde(r.folder))))
       .when(featureOn("automations"), (el) => el.child(h_flex().gap(8).child(div().w(84).flex_none())
         .when(ended && (shellRun || st.ran !== false), (el) => el.child(again))
+        .when(investigable(st, r), (el) => el.child(investigateBtn))
         .when(shellRun && Boolean(r.logFile), (el) => el.child(logBtn))
         .child(automation)
         .when(whole_, (el) => el.child(copyBtn))

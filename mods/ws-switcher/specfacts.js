@@ -1912,8 +1912,8 @@ export const specReviewKey = (r) => `${r.spec}|${r.criterion}|${r.pr != null ? `
 // A spec's answers that count, latest first: [{ criterion, verdict, said, pr, card, by, at }].
 export function specAnswers(reviews, specId) {
   const m = new Map();
-  for (const r of reviews ?? []) if (isCriterionReview(r) && String(r.spec).toLowerCase() === String(specId).toLowerCase()) m.set(specReviewKey(r), r);
-  return [...m.values()].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+  (reviews ?? []).forEach((r, i) => { if (isCriterionReview(r) && String(r.spec).toLowerCase() === String(specId).toLowerCase()) m.set(specReviewKey(r), { r, i }); });
+  return [...m.values()].sort((a, b) => (Date.parse(b.r.at) || 0) - (Date.parse(a.r.at) || 0) || b.i - a.i).map((x) => x.r);
 }
 // Every answer a spec's criteria got, oldest first (the history specAnswers' latest-per-change hides).
 export function specHistory(reviews, specId) {

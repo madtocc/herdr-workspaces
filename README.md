@@ -453,7 +453,16 @@ keeps its cookies and localStorage for that workspace only, in
 to the site you open, not to the others its page loads from. Each Herdr terminal
 has its own session, so an agent needs no name, and a session ends on `close`,
 after 15 minutes unused, or when its agent is gone. Don't hand it real passwords
-(`fill` and `-H` show in `ps`): use a test account or a profile. Run `herdr-ws-browser engine install` once to download
+(`fill` and `-H` show in `ps`): use a test account or a profile. For a page
+behind a sign-in, save the site's cookies (`name=value; name2=value2`) as a
+Standard secret in Secrets, and the agent opens it with
+`-H 'Cookie: {{secret:acme-admin-cookie}}'`: the session fills it in as the
+requests go, only to that site, and every answer shows `[secret:acme-admin-cookie]`
+where the value would be. Settings > Browser's **Add cookies…** does it
+without an agent: paste the site's cookies, and they're saved in Secrets and
+linked to that workspace's profile. `cookies set --secret NAME --url <url>` links it to
+the session for that host instead, and a workspace profile keeps the link (the
+secret's name and the host, never its value) for its later sessions. Run `herdr-ws-browser engine install` once to download
 Lightpanda (macOS and Linux; on Windows, inside WSL2), or press Install in
 Settings > Browser. From then on the launcher (`herdr-ws-agent`) tells each new
 agent about it, after your guide, while Browser is on in Settings > Features;
@@ -751,7 +760,10 @@ each workspace's root. The `foreman` preset writes its plan under
 edit the folders they are given, by their own tasks. Hand off's Second opinion
 starts the agent or preset you pick with `hc run` as a helper of the agent you
 right-clicked, in its folder; it's told to only read, and it types its opinion
-into that agent with `hc send`. Two of the ready-made
+into that agent with `hc send`. Investigate on a failed automation run starts
+your `reviewer` preset in that run's workspace, told the paths of the
+automation's file and the run's log or conversation; to name a Claude run's
+transcript it looks whether `~/.claude/projects/<folder>/<id>.jsonl` is there. Two of the ready-made
 automations (`issue-to-pr`, `main-is-red`) tell their agent to make git worktrees under
 `~/.herdr/worktrees/` and to push branches and open pull requests with your
 `gh` login; two have a check that runs `git log` and `gh` in the workspace's
@@ -1103,7 +1115,19 @@ goes to the URLs an agent opens and whatever those pages load, as any browser
 does, with nothing of yours unless it has a profile. Settings > Browser runs
 `herdr-ws-browser` (`engine status`, `list --all` and `profile list --all`, which
 reads every workspace's `browser/` folder, every 10 seconds while it's shown;
-`engine install|uninstall`, `close` and `profile reset` when you press them). The
+`engine install|uninstall`, `close` and `profile reset` when you press them). An
+`open` with `{{secret:NAME}}` in `-H` reads Secrets as `herdr-ws-secret http` does
+(`~/.herdr/vault/meta.json`, and in the session's process the Standard value and
+the vault's key), and notes the use there (`meta.json`'s last use, a line in
+`usage.jsonl`); the value stays in that process's memory. Settings > Browser's
+Add cookies… (the Secrets mod's dialog) hands a paste to Secrets through the
+same `.inbox-*` file and `herdr-ws-secret ingest` as the Secrets screen, then
+runs `herdr-ws-browser profile link` (and `profile unlink` for Remove);
+Paste from clipboard runs `pbpaste` (`wl-paste`, `xclip` or PowerShell
+elsewhere) and keeps what it reads in the dialog only. So does a secret linked
+with `cookies set --secret` or `profile link`, which a workspace profile's file
+names with its host (`"secrets"`), and `profile list` reads `meta.json` for each
+link's state. The
 launcher looks for Lightpanda (`HERDR_BROWSER_BIN`, `~/.herdr/browser/bin/`,
 `PATH`) and, when `~/.herdr/settings.jsonc` names `"browser"`, reads it with `node`.
 Besides that, four things use the network: GitHub automations (`gh api` with your login, every
