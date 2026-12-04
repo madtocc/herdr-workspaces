@@ -149,6 +149,11 @@ tab bar's Views, full size or beside your terminals.
   requested, it conflicts or it's ready to merge, tells the card's agent when a
   check fails or a review arrives, and moves to the last column when it merges.
   A card still in Todo when its pull request opens moves to Review.
+- **Build cards together.** A spec's slice cards fold under the card they came
+  from, whose **Build N slices…** starts one agent for all of them. ⌘-click
+  (Ctrl-click) selects any cards, and **Build together…** in the bar at the
+  board's foot puts them under a new group card and starts one agent for them,
+  each card on its own branch.
 
 ### Your GitHub project board
 
@@ -1051,8 +1056,13 @@ for `herdr-ws-spec new` (an agent's proposal), and otherwise only for Accept, De
 and Reopen (the status, and who and when; accepting a replacement also marks the one
 it retires as replaced), `.herdr.json`
 beside the decisions (paths and who accepted), `workspace.jsonc` for Turn on (only
-the `decisions` block added) and `automations/decisions-review.md` when its box is
-ticked, and while `new` takes the next number a lock file beside the decisions
+the `decisions` block added) and for the gear's Keep new decisions and Who accepts in
+Specs (`herdr-ws-spec set`: only that key of the block, comments kept), a workspace's own agent picks
+(`"agents"` in the block, `herdr-ws-spec set agent`), `"on": false` in
+the block for Turn Specs off (`herdr-ws-spec off`), `automations/decisions-review.md` when its box is
+ticked or the gear's review switch adds it, and that file's `enabled:` line when the switch turns it off or on,
+a lock beside `workspace.jsonc` (`.workspace.jsonc.lock`) while one of these writes (and
+`.workspace.jsonc.lock.takeover` for a moment while a lock left by a killed write is taken back), and while `new` takes the next number a lock file beside the decisions
 (`.ADR-0008.lock`, gone once the file is written); its own state is
 `~/.herdr/workspaces/<id>/decisions/` (`reviews.jsonl`, `.seen.json`, and
 `told.jsonl`, the answers it appends for a waiting agent). It reaches the network only through `gh`. The Specs
@@ -1094,7 +1104,29 @@ that isn't on a `spec/` branch makes `spec/<slug>` in a new worktree (where the
 worktree menu puts them) and writes the spec there. The switcher runs `herdr-ws-spec spec list`
 and `spec show` when a quoted document changes, at least every 10 minutes, in each
 workspace with Specs on, and remembers gone quotes in `~/.herdr/notifications.json`.
-The board reads `herdr-ws-spec status` and `spec show` for a card's Specs lines.
+The board reads `herdr-ws-spec status` and `spec show` for a card's Specs lines, and
+for Build N slices… on a parent card. Its Start starts the picked agent in the
+workspace's root through the board's own Start, as the parent card's agent, and once
+that agent has started the board writes who was picked as `"build"` in
+`~/.herdr/settings.jsonc` (your comments kept). Build together… for cards
+selected on the board makes a new card in the workspace's `tasks/` (the board's
+next id, never over a file that exists) and writes `parent: <its id>` into each
+selected card's file, each over the text it just read; then it starts the picked
+agent the same way, as that new card's agent. A builder that didn't start adds a
+line under the new card's `## Notes`. When no card could be put under it, the new
+card goes to the Trash the way Delete moves a card. A new card's id (New task,
+Take, Build together…, Notes' Move to the board, an automation's card and
+`herdr-ws-spec spec cards`) reads each card's `parent:` line, so it never reuses
+the id of a deleted card that others still name. `herdr-ws-spec spec cards` for a spec not shaped
+from a card also makes the spec's own card in `tasks/` and adds a `parent:` line to
+that spec's slice cards that have none. Specs reads the board's card files and runs
+`herdr-ws-spec spec cards --plan` (which writes nothing) to count Build N slices…, and
+asks the board (shared state) to open its start dialog, whose Start runs
+`spec cards --adopt` (the spec's card and `parent:` lines only). With the Specs experiment on, the board's
+start dialog also runs `herdr-ws-spec status` (when it opens and at Start) to read
+a workspace's own pick of who builds, and saves one made there with
+`herdr-ws-spec set agent build`, which writes `"agents": { "build": … }` in that
+workspace's `workspace.jsonc`.
 
 `herdr-ws-browser` keeps `~/.herdr/browser/` (`0700`): `bin/lightpanda`, which
 `engine install` downloads from Lightpanda's GitHub releases (checked against

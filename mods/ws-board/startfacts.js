@@ -16,6 +16,15 @@ export function programOf(argv) {
   return base(argv[i]);
 }
 
+// The presets a workspace's dialogs offer, from what the switcher publishes (shared "workspaces.presets"): its own,
+// then the global ones it doesn't name, none that can't be read. null while nothing is published yet (not known).
+export function presetsOf(published, id) {
+  if (published == null || typeof published !== "object") return null;
+  const own = (id && Array.isArray(published.workspaces?.[id]) && published.workspaces[id]) || [];
+  const global = Array.isArray(published.global) ? published.global : [];
+  return [...own, ...global.filter((g) => !own.some((o) => o?.name === g?.name))].filter((x) => x && !x.error);
+}
+
 // The dialog's agent chips: presets (as the board starts them, a workspace's own first),
 // then each installed agent once.
 export function startChoices(presets, agents) {

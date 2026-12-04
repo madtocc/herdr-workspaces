@@ -25,10 +25,12 @@ import { theme, closeOverlay, openOverlay, setShared, shared, readTextFile, writ
 import { exec } from "./posix.js";
 import * as K from "./knobs.js";
 import { withPrSetting, parsePrSetting, okModel } from "./prdrafter.js";
-import { PICK_ORDER, PICK_NAMES, pickKey, presetOwn, effectivePick, pickSummary, defaultModelLabel, defaultEffortLabel, pickNote, nextPick,
+import { PICK_ORDER, PICK_NAMES, pickKey, presetOwn, effectivePick, pickSummary, effectiveWords, defaultModelLabel, defaultEffortLabel, pickNote, nextPick, agentArgs,
+  startNote, startChanged, pressWhileScoping, scopeOutcome,
   decisionBranch, freeBranch, branchProblem, whereChips, whereStart, OUT_LABEL, recordNote, noBranchLine, keepsOutLine, branchNote, agentName, askDelivery, handDiffersNote,
   PICKERS, specBranch, startSpecNote, specNoBranchLine, docChoices } from "./pickfacts.js";
-import { readPick, presetNamed, specStatus, spec, startRecord, repoInfo, startSpec, addDocuments, listDocs, docsDirOf } from "./launch.js";
+import { readPick, presetNamed, specStatus, spec, startRecord, repoInfo, startSpec, addDocuments, listDocs, docsDirOf, resolvePick, resolveBuild } from "./launch.js";
+import { buildPickWords, buildArgs, withBuildPick, parseBuildPick } from "./buildfacts.js";
 import { handArgs } from "./viewfacts.js";
 
 // Each dialog's size, for openOverlay.
@@ -118,10 +120,17 @@ const box = (t, el) => el.rounded(9).border_1().border_color(t.input).bg(t.backg
 // change it. Used inside Record and Replace (a Popup over the Agent row) and alone as a popup.
 export class AgentPicker {
   // key: "decision" (Record, Replace, the starting steps) or "spec" (Start a spec, Recheck, Carry on).
-  constructor(workspace, cx, { onClose = null, key = "decision" } = {}) {
+  // gear: drawn in Specs' gear (the Agents rows), with the Kept for row (Every workspace · Only in <name>).
+  // It opens showing what the workspace starts with (launch.js resolvePick: its own pick, else the pick for
+  // every workspace) and saves a pick where that one came from.
+  constructor(workspace, cx, { onClose = null, key = "decision", gear = false } = {}) {
     this.workspace = workspace;
     this.kind = PICKERS[key] ?? PICKERS.decision;
+    this.gear = gear;
     this.pick = { agent: null, model: null, effort: null };
+    this.src = null;   // resolvePick's answer: { start, shown, from, why, def, defError, own, name }
+    this.from = "default";
+    this.touched = false; // picked in this picker: its pick is what starts
     this.own = null; // the preset's { agent, model, effort }
     this.open = false;
     this.shut = 0; // when a press outside closed it: the trigger's click right after doesn't open it again
@@ -139,8 +148,8 @@ export class AgentPicker {
     this.modelIn.on("submit", (_e, cx) => this.typedModel(cx));
     if (checking()) return;
     cx.timer.after(1, (cx) => cx.spawn(async (cx) => {
-      const [{ pick }, preset] = await Promise.all([readPick(this.kind.key), presetNamed(this.kind.preset, workspace).catch(() => null)]);
-      this.pick = { agent: pick.agent ?? null, model: pick.model ?? null, effort: pick.effort ?? null };
+      const [src, preset] = await Promise.all([resolvePick(workspace, this.kind.key), presetNamed(this.kind.preset, workspace).catch(() => null)]);
+      this.take(src);
       if (preset?.command) {
         let argv = K.words(preset.command);
         while (argv[0] === "env" || /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0] ?? "")) argv = argv.slice(1);
@@ -157,7 +166,54 @@ export class AgentPicker {
     }));
   }
 
-  summary() { return pickSummary(this.pick, this.own); }
+  // resolvePick's answer taken: what shows, and where a pick is saved.
+  take(src) {
+    // A read that failed (herdr-ws-spec status gave no answer) is never "no pick of its own": what showed stays,
+    // and nothing is saved or moved until a read works (readFailed).
+    if (src?.unread) { this.readFailed = true; this.error = `Couldn't read what ${this.kind.key === "spec" ? "Start a spec" : "Record"} starts with here (herdr-ws-spec status gave no answer); nothing is saved until it reads again.`; return; }
+    if (this.readFailed) { this.readFailed = false; this.error = null; }
+    src = this.normal(src);
+    this.src = src;
+    this.from = src.from;
+    this.pick = { ...src.shown };
+  }
+  // A file that doesn't parse doesn't say whether this row had a pick of its own: only one that had says so.
+  normal(src) {
+    if (src.why === "broken" && !src.own && this.src && this.src.from !== "own" && this.src.why !== "broken") return { ...src, why: null };
+    return src;
+  }
+
+  // Read again (the gear, after workspace.jsonc or settings.jsonc changed), unless a pick is being saved.
+  reload(cx) {
+    if (this.saving || this.scoping || checking()) return;
+    cx.spawn(async (cx) => {
+      const src = await resolvePick(this.workspace, this.kind.key).catch(() => null);
+      if (!src || this.saving || this.scoping) return;
+      if (src.unread) { this.take(src); cx.notify(); return; }
+      if (this.readFailed || JSON.stringify(src) !== JSON.stringify(this.src)) { this.take(src); this.touched = false; cx.notify(); }
+    });
+  }
+  // What a start is handed: the pick made here, else nothing.
+  // null unless a pick was made here: the start then asks the rule at that moment (launch.js runPreset,
+  // specPick), so a pick changed in the gear, another view or the file since this picker read is what starts.
+  startPick() { return this.touched ? this.pick : null; }
+  // A dialog's Start: one read, so what shows and what starts are the same. A pick made here as it is;
+  // else what the workspace starts with now ({ pick }), or { changed: true } when that read differs from
+  // what the trigger showed (it shows the new read; Start asks again). Throws when it can't be read.
+  async pickForStart(fallback = null) {
+    if (this.touched) return { pick: this.pick };
+    const src = await resolvePick(this.workspace, this.kind.key, { fallback });
+    if (src.unread) throw new Error(`Couldn't read what ${this.kind.key === "spec" ? "Start a spec" : "Record"} starts with in ${this.wsName()} (herdr-ws-spec status gave no answer), so nothing was started. Try again.`);
+    if (startChanged(this.src, this.normal(src))) { this.take(src); return { changed: true }; }
+    return { pick: src.start };
+  }
+  // The amber line beside a dialog's trigger when the pick shown isn't what starts (pickfacts startNote).
+  startNote() { return startNote(this.kind.key, this.src, this.own, this.wsName(), this.touched); }
+  wsName() { return this.src?.name ?? this.workspace; }
+
+  // The trigger's words: in the gear "Default" while nothing is picked (the row's line says what that is);
+  // in the dialogs and beside the starting steps what runs, the preset's own filled in, as before.
+  summary() { return this.gear ? pickSummary(this.pick, this.own) : effectiveWords(this.pick, this.own); }
   shown() { return effectivePick(this.pick, this.own); }
 
   toggle(cx) {
@@ -198,11 +254,21 @@ export class AgentPicker {
   // A pick: shown at once, saved under "decision" ("spec") in ~/.herdr/settings.jsonc, each write only over the
   // text it read (a few tries when the file changed meanwhile), the newest last.
   choose(change, cx) {
+    if (this.readFailed) { cx.notify(); return; }
+    if (this.scoping && pressWhileScoping(this.scopeTo) === "ignore") return;
     this.pick = nextPick(this.pick, this.own, change);
+    this.touched = true;
     this.error = null;
-    this.saveWanted = true;
     if ("agent" in change && change.agent) this.lookModels(change.agent, cx);
     cx.notify();
+    // Kept for is moving the pick: this one is saved where it lands, once it has (scope()).
+    if (this.scoping) { this.heldPick = true; return; }
+    this.save(cx);
+  }
+
+  // The pick shown, saved where it came from: the workspace's own, else the pick for every workspace.
+  save(cx) {
+    this.saveWanted = true;
     if (this.saving) return;
     this.saving = true;
     cx.spawn(async (cx) => {
@@ -211,6 +277,12 @@ export class AgentPicker {
         while (this.saveWanted) {
           this.saveWanted = false;
           const want = { ...this.pick };
+          // The workspace's own (Only in <name>): through herdr-ws-spec set agent, in its workspace.jsonc.
+          if (this.from === "own") {
+            try { await spec([...agentArgs(this.kind.key, want), "--workspace", this.workspace]); }
+            catch (e) { this.error = `Couldn't keep the pick for ${this.wsName()}: ${message(e)}`; }
+            continue;
+          }
           for (let i = 0; ; i++) {
             const old = await readTextFile(file).catch(() => null);
             const out = withPrSetting(old, want, this.kind.key);
@@ -227,8 +299,43 @@ export class AgentPicker {
         }
       } finally {
         this.saving = false;
+        // The row's line follows the pick at once (the gear reads what it now starts with).
+        if (this.gear) this.reload(cx);
         cx.notify();
       }
+    });
+  }
+
+  // The gear's Kept for: "own" keeps the pick shown for this workspace only (herdr-ws-spec set agent);
+  // "every" takes this workspace's own out, so the pick for every workspace shows again.
+  // frozen: workspace.jsonc has a mistake (the view says so): Only in and Same as every workspace are off.
+  scope(which, cx) {
+    if (this.scoping || this.saving || which === this.from || this.frozen || this.readFailed) return;
+    this.scoping = true;
+    this.scopeTo = which;
+    this.heldPick = false;
+    this.error = null;
+    cx.notify();
+    const keep = { ...this.pick };
+    cx.spawn(async (cx) => {
+      try {
+        await spec([...agentArgs(this.kind.key, which === "own" ? keep : null), "--workspace", this.workspace]);
+        const src = await resolvePick(this.workspace, this.kind.key);
+        const held = this.heldPick ? { ...this.pick } : null;
+        this.take(src);
+        // A pick pressed meanwhile: kept, and saved where the pick now lives (scopeOutcome).
+        const o = scopeOutcome({ held, shown: this.pick });
+        this.pick = o.pick;
+        this.touched = o.touched;
+        if (o.save) { this.scoping = false; this.save(cx); }
+      } catch (e) {
+        this.error = `Couldn't change where the pick is kept: ${message(e)}`;
+        // Refused: a pick pressed meanwhile is in neither file, so what shows goes back to what is kept.
+        const o = scopeOutcome({ failed: true, shown: this.src?.shown ?? this.pick });
+        this.pick = o.pick;
+        this.touched = o.touched;
+      }
+      finally { this.scoping = false; this.heldPick = false; cx.notify(); }
     });
   }
 
@@ -280,6 +387,13 @@ export class AgentPicker {
         .on_mouse_down_out((_e, cx) => { this.close(cx); this.shut = Date.now(); }))
       .when(!floating, (el) => el.size_full().bg(t.popover))
       .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+      .when(this.gear, (el) => el
+        .child(section("Kept for"))
+        .child(h_flex().flex_none().gap(6).flex_wrap()
+          .child(chip(t, `${idp}-scope-every`, "Every workspace", this.from === "default", (cx) => this.scope("every", cx)))
+          .child(this.frozen
+            ? div().opacity(0.5).child(chip(t, `${idp}-scope-own`, `Only in ${this.wsName()}`, false, () => {}, "Can't be changed while workspace.jsonc has a mistake"))
+            : chip(t, `${idp}-scope-own`, `Only in ${this.wsName()}`, this.from === "own", (cx) => this.scope("own", cx)))))
       .child(section("Agent"))
       .child(h_flex().flex_none().gap(6).flex_wrap()
         .children(agents.map((k) => chip(t, `${idp}-agent-${k}`, PICK_NAMES[k], e.agent === k, (cx) => this.choose({ agent: k }, cx)))))
@@ -299,19 +413,185 @@ export class AgentPicker {
             .children(levels.map((l) => chip(t, `${idp}-effort-${l}`, l, this.pick.effort === l, (cx) => this.choose({ effort: l }, cx)))))))
       .when(Boolean(this.error), (el) => el.child(div().pt(8).text_size(11.5).text_color(t.blocked).child(this.error)))
       .child(div().h(1).flex_none().mt(12).mb(8).bg(t.border))
-      .child(div().text_size(11.5).text_color(t.dim).child(pickNote(this.own, this.kind.label, this.kind.keptFor)));
+      .child(div().text_size(11.5).text_color(t.dim).child(pickNote(this.own, this.kind.label, this.kind.keptFor, this.from === "own" ? this.wsName() : null)));
     return el;
+  }
+}
+
+// --- Who builds cards together: the gear's third Agents row (Builds cards together) ---
+
+// The board's start dialog's pick of who builds (a preset or an installed agent), with the gear's Kept for row.
+// It shows what the workspace builds with (launch.js resolveBuild: the board's own rule, buildfacts.js
+// buildSourceFrom) and saves a pick where that one came from: the workspace's own through herdr-ws-spec set agent
+// build, else "build" in ~/.herdr/settings.jsonc (buildfacts.js withBuildPick, the dialog's own writer).
+export class BuildPicker {
+  constructor(workspace, cx) {
+    this.workspace = workspace;
+    this.gear = true;
+    this.src = null;  // buildSourceFrom's answer: { start, shown, from, why, choices, def, name }
+    this.pick = null; // the pick id shown ("preset:<name>", "agent:<key>")
+    this.from = "default";
+    this.open = false;
+    this.shut = 0;
+    this.error = null;
+    if (checking()) return;
+    cx.timer.after(1, (cx) => cx.spawn(async (cx) => { this.take(await resolveBuild(workspace)); cx.notify(); }));
+  }
+  wsName() { return this.src?.name ?? this.workspace; }
+  // As AgentPicker's take(): a read that failed keeps what showed (nothing yet: "Reading…"), says so, and nothing is
+  // saved or moved until a read works; a file that doesn't parse doesn't say the row had a pick of its own unless it
+  // had one before (normal()).
+  take(src) {
+    if (!src || src.unread) { this.readFailed = true; this.error = "Couldn't read who builds here (herdr-ws-spec status gave no answer); nothing is saved until it reads again."; return; }
+    if (this.readFailed) { this.readFailed = false; this.error = null; }
+    src = this.normal(src);
+    this.src = src;
+    this.from = src.from;
+    this.pick = src.shown;
+  }
+  normal(src) {
+    if (src.why === "broken" && src.parse && this.src && this.src.from !== "own" && this.src.why !== "broken") return { ...src, why: null, parse: false };
+    return src;
+  }
+  reload(cx) {
+    if (this.saving || this.scoping || checking()) return;
+    cx.spawn(async (cx) => {
+      const src = await resolveBuild(this.workspace).catch(() => null);
+      if (this.saving || this.scoping) return;
+      if (!src || src.unread || this.readFailed || JSON.stringify(this.normal(src)) !== JSON.stringify(this.src)) { this.take(src); cx.notify(); }
+    });
+  }
+  summary() { return this.pick ? buildPickWords(this.pick, this.src?.choices) : this.src ? "Nobody yet" : "Reading…"; }
+  toggle(cx) { if (this.open) { this.close(cx); return; } this.open = true; this.error = null; cx.notify(); }
+  close(cx) { if (!this.open) return; this.open = false; cx?.notify(); }
+
+  // A press: shown at once and saved where the pick came from; while Kept for moves it, held (to this workspace)
+  // or ignored (to every workspace: it would be built on the own pick that is leaving), as the other rows do.
+  choose(id, cx) {
+    if (this.readFailed || !this.src) { cx.notify(); return; }
+    if (this.scoping && this.scopeTo === "every") return;
+    this.pick = id;
+    this.error = null;
+    cx.notify();
+    if (this.scoping) { this.heldPick = true; return; }
+    this.save(cx);
+  }
+  save(cx) {
+    this.saveWanted = true;
+    if (this.saving) return;
+    this.saving = true;
+    cx.spawn(async (cx) => {
+      const file = `${home()}/.herdr/settings.jsonc`;
+      try {
+        while (this.saveWanted) {
+          this.saveWanted = false;
+          const want = this.pick;
+          if (this.from === "own") {
+            const args = buildArgs(want, ["--workspace", this.workspace]);
+            if (!args) { this.error = "This name can't be kept in workspace.jsonc."; continue; }
+            try { await spec(args); }
+            catch (e) { this.error = `Couldn't keep the pick for ${this.wsName()}: ${message(e)}`; }
+            continue;
+          }
+          for (let i = 0; ; i++) {
+            const old = await readTextFile(file).catch(() => null);
+            const out = withBuildPick(old, want);
+            if (out == null) {
+              this.error = parseBuildPick(old).error
+                ? "~/.herdr/settings.jsonc isn't valid JSONC, so who builds isn't remembered. Fix the file to keep it."
+                : '~/.herdr/settings.jsonc has a "build" this can\'t change safely, so who builds isn\'t remembered. Change it in the file.';
+              break;
+            }
+            if (out === old) break;
+            try { await writeTextFile(file, out, old); break; }
+            catch (e) { if (i >= 2) { this.error = `Couldn't save the pick: ${message(e)}`; break; } }
+          }
+        }
+      } finally {
+        this.saving = false;
+        this.reload(cx);
+        cx.notify();
+      }
+    });
+  }
+  // Kept for: "own" keeps the pick shown for this workspace only, "every" takes it out. Off while workspace.jsonc
+  // has a mistake (frozen) or a read failed. A refused move puts back what is kept.
+  scope(which, cx) {
+    if (this.scoping || this.saving || which === this.from || this.frozen || this.readFailed || !this.src) return;
+    if (which === "own" && !this.pick) { this.error = "Pick who builds first, then keep it for this workspace."; cx.notify(); return; }
+    this.scoping = true;
+    this.scopeTo = which;
+    this.heldPick = false;
+    this.error = null;
+    cx.notify();
+    const args = buildArgs(which === "own" ? this.pick : null, ["--workspace", this.workspace]);
+    if (!args) { this.scoping = false; this.error = "This name can't be kept in workspace.jsonc."; cx.notify(); return; }
+    cx.spawn(async (cx) => {
+      try {
+        await spec(args);
+        const src = await resolveBuild(this.workspace);
+        const held = this.heldPick ? this.pick : null;
+        this.take(src);
+        if (held && !src.unread) { this.pick = held; this.scoping = false; this.save(cx); }
+      } catch (e) {
+        this.error = `Couldn't change where the pick is kept: ${message(e)}`;
+        this.pick = this.src?.shown ?? this.pick;
+      } finally { this.scoping = false; this.heldPick = false; cx.notify(); }
+    });
+  }
+
+  trigger(t, idp) {
+    return h_flex().id(`${idp}-trigger`).h(28).px(10).gap(6).flex_none().items_center().rounded(7).border_1()
+      .border_color(this.open ? t.accent : t.input).bg(t.raised).text_size(12).text_color(t.foreground)
+      .cursor_pointer().hover((s) => s.bg(t.hover))
+      .when(!this.open, (el) => el.tooltip("Who leads a build: a preset or an agent"))
+      .on_mouse_down("left", () => { const d = Date.now() - this.shut; this.skip = this.shut > 0 && d >= 0 && d < 300; })
+      .on_click((_e, cx) => { if (this.skip) { this.skip = false; return; } this.toggle(cx); })
+      .child(div().child(this.summary()))
+      .child(svg("mods/workspace-chrome/chevron-down.svg").size(12).text_color(t.muted));
+  }
+  popup(t, idp) {
+    return Popup.new(`${idp}-popup`, this.trigger(t, idp)).anchor("bottom_left")
+      .when(this.open, (el) => el.content(this.panel(t, idp)));
+  }
+  // Kept for, then the start dialog's choices: its presets, then the installed agents.
+  panel(t, idp) {
+    const section = (text) => div().flex_none().pt(10).pb(5).text_size(11.5).text_color(t.dim).child(text);
+    const choices = this.src?.choices ?? [];
+    const presets = choices.filter((c) => c.kind === "preset"), agents = choices.filter((c) => c.kind === "agent");
+    // A pick no longer offered still shows, lit, so the row's amber line has its chip.
+    const gone = this.pick && !choices.some((c) => c.id === this.pick) ? [{ id: this.pick, kind: this.pick.split(":")[0], name: this.pick.replace(/^(preset|agent):/, "") }] : [];
+    const chips = (list) => h_flex().flex_none().gap(6).flex_wrap()
+      .children(list.map((c) => chip(t, `${idp}-${c.id}`, c.label ?? c.name, this.pick === c.id, (cx) => this.choose(c.id, cx), c.tip || null)));
+    return v_flex().id(`${idp}-panel`).p(12).pt(4).text_size(12.5).text_color(t.foreground)
+      .w(360).mb(4).rounded(8).shadow_md().border_1().border_color(t.border).bg(t.popover)
+      .on_mouse_down_out((_e, cx) => { this.close(cx); this.shut = Date.now(); })
+      .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+      .child(section("Kept for"))
+      .child(h_flex().flex_none().gap(6).flex_wrap()
+        .child(chip(t, `${idp}-scope-every`, "Every workspace", this.from === "default", (cx) => this.scope("every", cx)))
+        .child(this.frozen
+          ? div().opacity(0.5).child(chip(t, `${idp}-scope-own`, `Only in ${this.wsName()}`, false, () => {}, "Can't be changed while workspace.jsonc has a mistake"))
+          : chip(t, `${idp}-scope-own`, `Only in ${this.wsName()}`, this.from === "own", (cx) => this.scope("own", cx))))
+      .child(section("Preset"))
+      .child(presets.length || gone.some((g) => g.kind === "preset") ? chips([...presets, ...gone.filter((g) => g.kind === "preset")]) : div().text_size(12).text_color(t.dim).child("No presets here."))
+      .child(section("Agent"))
+      .child(agents.length || gone.some((g) => g.kind === "agent") ? chips([...agents, ...gone.filter((g) => g.kind === "agent")]) : div().text_size(12).text_color(t.dim).child("Checking installed agents…"))
+      .when(Boolean(this.error), (el) => el.child(div().pt(8).text_size(11.5).text_color(t.blocked).child(this.error)))
+      .child(div().h(1).flex_none().mt(12).mb(8).bg(t.border))
+      .child(div().text_size(11.5).text_color(t.dim).child(`A pick here is kept for Build slices and Build together…${this.from === "own" ? ` in ${this.wsName()} only` : ""}; the start dialog opens with it.`));
   }
 }
 
 // What the starting steps' trigger shows, for a view that draws its own.
 export async function pickerSummary(workspace, key = "decision") {
   const kind = PICKERS[key] ?? PICKERS.decision;
-  const [{ pick }, preset] = await Promise.all([readPick(kind.key), presetNamed(kind.preset, workspace).catch(() => null)]);
+  const [src, preset] = await Promise.all([resolvePick(workspace, kind.key), presetNamed(kind.preset, workspace).catch(() => null)]);
+  const pick = src.shown;
   let argv = preset?.command ? K.words(preset.command) : [];
   while (argv[0] === "env" || /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0] ?? "")) argv = argv.slice(1);
   if (/herdr-ws-agent$/.test(argv[0] ?? "")) argv = argv.slice(1);
-  return pickSummary(pick, argv.length ? presetOwn(argv, K) : null);
+  return effectiveWords(pick, argv.length ? presetOwn(argv, K) : null);
 }
 
 export const specPickerSummary = (workspace) => pickerSummary(workspace, "spec");
@@ -423,7 +703,9 @@ class RecordDialog {
     const ws = this.p.workspace, where = this.where;
     cx.spawn(async (cx) => {
       try {
-        const r = await startRecord({ workspace: ws, text, where, branch: typed, pick: this.picker.pick, status: this.status,
+        const p = await this.picker.pickForStart(this.status);
+        if (p.changed) { this.error = `What this starts with changed since the dialog opened: ${this.picker.summary()} now. Press ${this.replace ? "Propose replacement" : "Record decision"} again to start it.`; return; }
+        const r = await startRecord({ workspace: ws, text, where, branch: typed, pick: p.pick, status: this.status,
           replaces: this.replace ? { id: this.replace.id, title: this.replace.title } : null });
         if (!out && !this.replace) setShared("workspaces.specs.record", { ...(shared("workspaces.specs.record") ?? {}), [ws]: where });
         if (r.branch && r.branch !== typed) { this.setting = true; this.branchIn.set_value(r.branch); this.setting = false; }
@@ -468,8 +750,10 @@ class RecordDialog {
         .child(div().w(300).child(box(t, Input.new(this.branchIn).h(30).px(10).text_size(12).font_family(MONO))))
         .child(div().text_size(11.5).text_color(t.dim)
           .child(repoState?.error ? repoState.error : branchNote({ base: repoState?.start?.name ?? "", taken: takenTyped, typed, used })));
-    const agentValue = h_flex().gap(8).items_center().child(this.picker.popup(t, "rec-pick"))
-      .when(!this.picker.open, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("runs the decision preset")));
+    const note = this.picker.startNote();
+    const agentValue = v_flex().gap(4).child(h_flex().gap(8).items_center().child(this.picker.popup(t, "rec-pick"))
+      .when(!this.picker.open, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(`runs the decision preset${this.picker.from === "own" ? ` · kept for Record in ${this.picker.wsName()} only` : ""}`))))
+      .when(Boolean(note) && !this.picker.open, (el) => el.child(div().text_size(11.5).text_color(t.working).child(note)));
 
     const onClose = (_e, cx) => { cx.stop_propagation(); if (this.picker.open) { this.picker.close(cx); return; } this.guardedClose(cx, "esc"); };
     return v_flex().id("rec-dialog").track_focus(this.handle).size_full().min_h(0).p(18).bg(t.popover).text_size(13).text_color(t.foreground)
@@ -659,7 +943,9 @@ class StartSpecDialog {
     const ws = this.p.workspace, where = this.where;
     cx.spawn(async (cx) => {
       try {
-        await startSpec({ workspace: ws, text, where, branch: typed, documents: this.docs, pick: this.picker.pick, status: this.status });
+        const p = await this.picker.pickForStart(this.status);
+        if (p.changed) { this.error = `What this starts with changed since the dialog opened: ${this.picker.summary()} now. Press Start spec again to start it.`; return; }
+        await startSpec({ workspace: ws, text, where, branch: typed, documents: this.docs, pick: p.pick, status: this.status });
         if (!out) setShared("workspaces.specs.record", { ...(shared("workspaces.specs.record") ?? {}), [ws]: where });
         this.busy = null;
         closeOverlay(this.p.overlay);
@@ -736,8 +1022,10 @@ class StartSpecDialog {
     const docsValue = h_flex().gap(6).flex_wrap().items_center()
       .children(this.docs.map((n) => this.docChip(t, n)))
       .child(this.docsAdd(t));
-    const agentValue = h_flex().gap(8).items_center().child(this.picker.popup(t, "ss-pick"))
-      .when(!this.picker.open, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(PICKERS.spec.runs)));
+    const note = this.picker.startNote();
+    const agentValue = v_flex().gap(4).child(h_flex().gap(8).items_center().child(this.picker.popup(t, "ss-pick"))
+      .when(!this.picker.open, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(`${PICKERS.spec.runs}${this.picker.from === "own" ? ` in ${this.picker.wsName()} only` : ""}`))))
+      .when(Boolean(note) && !this.picker.open, (el) => el.child(div().text_size(11.5).text_color(t.working).child(note)));
 
     const onClose = (_e, cx) => {
       cx.stop_propagation();

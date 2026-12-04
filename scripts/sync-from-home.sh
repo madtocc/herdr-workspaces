@@ -35,6 +35,23 @@ cmp -s "$src/mods/ws-switcher/parentfacts.js" "$src/mods/ws-board/parentfacts.js
   exit 1
 }
 
+# Specs counts Build N slices… by the board's own rule, and its gear's Builds cards together row asks the board's rule for
+# who builds (buildfacts.js buildSourceFrom): its plan and what that imports are byte copies of ws-board's.
+for f in boardplan.js buildfacts.js parentfacts.js idfacts.js startfacts.js; do
+  cmp -s "$src/mods/ws-board/$f" "$src/mods/ws-specs/$f" || {
+    echo "mods/ws-board/$f and mods/ws-specs/$f differ: make them the same first" >&2
+    exit 1
+  }
+done
+
+# Every maker of cards picks the next id by one rule (the board, Notes' Move to the board, an automation's card).
+for mod in ws-notes ws-switcher; do
+  cmp -s "$src/mods/ws-board/idfacts.js" "$src/mods/$mod/idfacts.js" || {
+    echo "mods/ws-board/idfacts.js and mods/$mod/idfacts.js differ: make them the same first" >&2
+    exit 1
+  }
+done
+
 # The + menu and Settings > Agents hide agents by the same rules.
 cmp -s "$src/mods/ws-new-menu/hidefacts.js" "$src/mods/ws-settings/hidefacts.js" || {
   echo "mods/ws-new-menu/hidefacts.js and mods/ws-settings/hidefacts.js differ: make them the same first" >&2

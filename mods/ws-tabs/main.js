@@ -170,7 +170,7 @@ function here() {
 const isShown = (scr, key, ws, space) => Boolean(scr) && scr.screen === key
   && (isView(key) && VIEWS[key].space ? scr.space === space?.id : (scr.ws ?? null) === (ws ?? null));
 
-// Whether Specs is on for a workspace: its workspace.jsonc has a "decisions" block (defs.js `specs`).
+// Whether Specs is on for a workspace: its workspace.jsonc has a "decisions" block that isn't "on": false (defs.js `specs`).
 const specsHere = (ws) => (shared("workspaces.defs") ?? []).find((d) => d.id === ws)?.specs === true;
 // The red dot on the Specs pill: a review's Goes against that is still the latest for its pull request
 // (shared "workspaces.specs.alert", set by the switcher's tick).
