@@ -74,7 +74,7 @@ import { spaces, panes, agents, terminals, run, theme, settings, shared, setShar
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { setUp } from "./treescripts.js";
-import { programOf, startChoices, firstPick, overOf, whoStarts, firstMessage, columnWidth, WIDE_COLUMN, agentChips, folderChips } from "./startfacts.js";
+import { programOf, startChoices, firstPick, overOf, whoStarts, firstMessage, columnWidth, WIDE_COLUMN, agentChips, folderChips, presetsOf } from "./startfacts.js";
 import { normShape, SHAPE_CHIPS, shapeNote, specGate, skillOk, readSpecShow, specLines, sliceRow } from "./shapefacts.js";
 // boardplan.js: the board's card reading, columns, agents and plan; ws-specs has a byte copy (one rule for its count).
 import {
@@ -84,6 +84,7 @@ import {
 import { sliceView, slicesFor, sliceOfLine, sliceOfTip, foldTip, offersStart, sliceRows, rowLines, foldKey } from "./slicefacts.js";
 import {
   buildPlan, buildKindOf, buildRowLine, orderNote, buildMessage, buildSays, startCheck, rowTitle, parseBuildPick, withBuildPick, firstBuildPick, buildPickOk, repoOfPlace, mainSpecOf,
+  buildSourceFrom, buildChanged, buildNote, buildKeep, buildArgs, buildPickWords, specsExperimentOn,
   isCardsPlan, addedLine, andList, taskBranch, nextIdFrom, groupCardText, groupName, withNoteLine, swapId, oneLine,
 } from "./buildfacts.js";
 import { refusal, barState, keptSelection, selectsOnClick, REFUSAL_MS, FLASH_MS } from "./selectfacts.js";
@@ -294,10 +295,9 @@ function spaceFor(def, folder) {
 
 // --- presets (loaded by the switcher into shared "workspaces.presets") ---
 
+// A workspace's presets (startfacts.js presetsOf, which Specs' copy reads too): [] while none are published yet.
 function presetsFor(id) {
-  const p = shared("workspaces.presets") ?? {};
-  const own = (id && p.workspaces?.[id]) || [];
-  return [...own, ...(p.global ?? []).filter((g) => !own.some((o) => o.name === g.name))].filter((x) => !x.error);
+  return presetsOf(shared("workspaces.presets"), id) ?? [];
 }
 
 // A shell line as words: quotes and backslashes as sh reads them.
@@ -473,8 +473,29 @@ const planOf = (def, parent, tasks, info, ag = agents(), tm = terminals(), extra
 // and written here only. A write goes only over the text it read (a few tries when the file changed
 // meanwhile), as Specs' pickers save theirs. Returns what went wrong in words, or null.
 const settingsFile = () => `${home()}/.herdr/settings.jsonc`;
-async function readBuildPick() {
-  return parseBuildPick(await readTextFile(settingsFile()).catch(() => null));
+// Who builds in a workspace and from where (buildfacts.js buildSourceFrom, the one rule the Specs gear's Builds
+// cards together row asks too): settings.jsonc, and herdr-ws-spec status while the Specs experiment is on (a
+// workspace's own pick, "agents": { "build": … } in its decisions block). agents: knownAgents(), when known.
+async function buildSource(workspace, agents = null) {
+  const settingsText = await readTextFile(settingsFile()).catch(() => null);
+  let status = null;
+  if (specsExperimentOn(settingsText)) {
+    const r = await exec(specBin(), ["status", "--workspace", workspace, "--json"], { timeout: 15000 }).catch(() => null);
+    try { status = r?.code === 0 ? JSON.parse(String(r.stdout)) : null; } catch {}
+  }
+  // presets null while the switcher hasn't published them: a pick of its own isn't said missing then.
+  return buildSourceFrom({ settingsText, status, presets: presetsOf(shared("workspaces.presets"), workspace), agents });
+}
+// The workspace's own pick of who builds, kept through herdr-ws-spec set agent build (the person's, --me).
+// Returns what went wrong in words, or null.
+async function saveOwnBuildPick(workspace, pick) {
+  const args = buildArgs(pick, ["--workspace", workspace, "--json"]);
+  if (!args) return "This name can't be kept in workspace.jsonc, so who builds isn't remembered.";
+  const r = await exec(specBin(), args, { timeout: 30000 }).catch((e) => ({ code: 1, stdout: "", stderr: message(e) }));
+  let j = null;
+  try { j = JSON.parse(String(r.stdout ?? "").trim()); } catch {}
+  if (r.code === 0 && j?.ok) return null;
+  return `Couldn't keep it for this workspace only: ${j?.message ?? j?.error ?? (String(r.stderr ?? "").trim() || "herdr-ws-spec set agent build failed")}`;
 }
 async function saveBuildPick(pick) {
   for (let i = 0; ; i++) {
@@ -903,8 +924,11 @@ export default class Board extends View {
         started = true;
         await this.update(task, { status: b.start, terminal: made.terminal ?? null, tab: made.tab ?? null, started: today(), ...extra });
         // A build's pick is remembered once its agent started (Build slices…'s "build" pick).
-        if (build) {
-          const kept = await saveBuildPick(`${over.kind === "agent" ? "agent" : "preset"}:${over.name}`).catch((e) => message(e));
+        // Where the dialog's pick came from (buildfacts.js buildKeep): the workspace's own (the Specs gear's Only in),
+        // the pick for every workspace (settings.jsonc, as before), or nowhere (its own stays as it is).
+        if (build && over.keep !== "none") {
+          const id = `${over.kind === "agent" ? "agent" : "preset"}:${over.name}`;
+          const kept = await (over.keep === "own" ? saveOwnBuildPick(def.id, id) : saveBuildPick(id)).catch((e) => message(e));
           if (kept) notify({ title: "Who builds isn't remembered", body: kept, level: "warning" });
         }
         failed = null;
@@ -1015,7 +1039,7 @@ export default class Board extends View {
         if (!first.trim()) first = buildMessage(real, { finish: label(b.finish), workspace: def.name, home: home(), worktrees: await worktreeRoot() });
         const task = { file, id, title: name, status: b.start, folder: null, adrs: [], body: "" };
         release();
-        this.start(task, false, cx, { name: over.name, kind: over.kind, folder: def.root, text: first, build: true }, false, (why, started) => why && this.noteBuilderFailed(file, why, started));
+        this.start(task, false, cx, { name: over.name, kind: over.kind, folder: def.root, text: first, build: true, keep: over.keep ?? "default" }, false, (why, started) => why && this.noteBuilderFailed(file, why, started));
       } catch (e) {
         // Cards are under the group card already: it stays, says why on it, and its Build cards… goes on.
         if (grouped) {
@@ -2474,6 +2498,8 @@ export default class Board extends View {
     this.bdAgents = shared("new-menu.agents")?.[""] ?? [];
     this.bdChosen = false;
     this.bdPick = def ? firstBuildPick(this.bdChoices(), null) : null;
+    this.bdSrc = null; // buildSource's last readable answer: what builds here and from where (the Specs gear's row), read at opening and at Start
+    this.bdUnread = false; // the last read couldn't read herdr-ws-spec status (bdSrc keeps the one before)
     this.bdPlan = null; // { plan, specsOn, read, parentAgent } once the cards are read
     this.bdOpen = false; // the message shown in full (Show and edit)
     this.bdShowOut = false; // Left out, while the message is open
@@ -2490,9 +2516,14 @@ export default class Board extends View {
     if (this.bdName) { this.bdName.focus(); cx.timer.after(400, () => this.bdName.focus()); }
     if (!def || checking()) return;
     cx.spawn(async (cx) => {
-      const [known, kept] = await Promise.all([knownAgents().catch(() => null), readBuildPick().catch(() => ({ pick: null }))]);
+      const known = await knownAgents().catch(() => null);
       if (known) this.bdAgents = known;
-      if (!this.bdChosen) this.bdPick = firstBuildPick(this.bdChoices(), kept.pick);
+      // What builds here and from where: the Specs gear's row shows the same (buildfacts.js buildSourceFrom). The agents
+      // Start passes too, so the two reads can't differ by that.
+      const src = await buildSource(def.id, this.bdAgents?.length ? this.bdAgents : null).catch(() => null);
+      this.bdUnread = !src || Boolean(src.unread);
+      if (!this.bdUnread) this.bdSrc = src;
+      if (!this.bdChosen && !this.bdUnread) this.bdPick = src.start;
       cx.notify();
     });
     cx.spawn(async (cx) => {
@@ -2607,6 +2638,35 @@ export default class Board extends View {
           cx.notify();
           return;
         }
+        // Who builds: one read at Start (buildfacts.js buildSourceFrom). A status that can't be read starts nothing;
+        // with nothing picked here, a read that differs from what the dialog showed updates it and Start asks again.
+        const src = await buildSource(def.id, this.bdAgents?.length ? this.bdAgents : null);
+        if (src.unread) {
+          this.bdUnread = true;
+          throw new Error(`who builds in ${def.name} couldn't be read (herdr-ws-spec status gave no answer), so nothing was started. Try again`);
+        }
+        this.bdUnread = false;
+        // Against the last readable answer: none yet (the opening's read failed or hadn't come back), what builds
+        // changed (nothing picked here), or where a pick made here would be kept changed: say it, start nothing.
+        const was = this.bdSrc;
+        const ask = !this.bdChosen && !was ? [{ text: "Who builds was read just now", bold: true },
+            { text: src.start ? `: ${buildPickWords(src.start, src.choices)}. Press Start again to start it.` : ": nobody is picked. Pick who builds, then press Start." }]
+          : !this.bdChosen && buildChanged(was, src) ? [{ text: "Who builds changed since the dialog opened", bold: true },
+            { text: src.start ? `: ${buildPickWords(src.start, src.choices)} now. Press Start again to start it.` : ": nobody is picked now. Pick who builds, then press Start." }]
+          : this.bdChosen && was && was.from !== src.from ? [{ text: "Where your pick is kept changed since the dialog opened", bold: true },
+            { text: `: ${(buildNote(src, def.name, true)?.text ?? "for every workspace.").replace(/^K/, "k")} Press Start again to start it.` }]
+          : null;
+        if (ask) {
+          this.bdSrc = src;
+          if (!this.bdChosen) this.bdPick = src.start;
+          this.bdNotice = ask;
+          this.bdChangedAt = Date.now();
+          this.bdBusy = false;
+          cx.notify();
+          return;
+        }
+        this.bdSrc = src;
+        const keep = buildKeep(src, this.bdChosen);
         // The same slices to build: the message is written again from what was just read (unless edited), so
         // the builder isn't told a reason, a repo or criteria that no longer hold.
         this.bdPlan = fresh;
@@ -2616,7 +2676,7 @@ export default class Board extends View {
         // it and starts the builder (makeGroup). The id shown here goes with it, for an edited message.
         if (loose) {
           setShared(START_WITH, { owner: p.owner, group: { files: [...this.bdPicked], name: groupName(this.bdName.value()), shownId: fresh.plan.parent.id },
-            over: { name: choice.name, kind: choice.kind, text: this.bdText.value(), edited: this.bdEdited() }, at: Date.now() });
+            over: { name: choice.name, kind: choice.kind, text: this.bdText.value(), edited: this.bdEdited(), keep }, at: Date.now() });
           closeOverlay(p.overlay);
           return;
         }
@@ -2649,7 +2709,7 @@ export default class Board extends View {
           fresh.will = after.will;
         }
         // Picked cards: the board copy clears its selection as the start goes ahead, as for loose ones.
-        setShared(START_WITH, { owner: p.owner, file: p.task?.file ?? this.bdPlan.will?.parentFile, worktree: false, clearSel: this.bdMode === "picked", over: { name: choice.name, kind: choice.kind, folder: def.root, text, build: true }, at: Date.now() });
+        setShared(START_WITH, { owner: p.owner, file: p.task?.file ?? this.bdPlan.will?.parentFile, worktree: false, clearSel: this.bdMode === "picked", over: { name: choice.name, kind: choice.kind, folder: def.root, text, build: true, keep }, at: Date.now() });
         closeOverlay(p.overlay);
       } catch (e) {
         this.bdError = `Couldn't start it: ${message(e)}`;
@@ -2743,13 +2803,18 @@ export default class Board extends View {
       .child(Input.new(this.bdName).h(34).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(13).text_color(t.foreground)) : null;
 
     // Who builds: the chips Start with… draws, with where it runs at the right instead of a Folder row.
+    const whoNote = this.bdUnread
+      ? { text: `Couldn't read who builds in ${def.name} (herdr-ws-spec status gave no answer); Start reads it again.`, tone: "blocked" }
+      : buildNote(this.bdSrc, def.name, this.bdChosen);
     const who = v_flex().flex_none()
       .child(section("Who builds", dim(`in ${def.name}'s root, as ${pid}'s agent`)))
       .child(h_flex().flex_none().gap(6).flex_wrap().children(choices.map((c) => chip(`bd-${c.id}`, [this.choiceIcon(t, c, this.bdAgents ?? [], def), c.label ?? c.name], this.bdPick === c.id,
         () => { this.bdPick = c.id; this.bdChosen = true; }, c.tip))))
       .when(!choices.length, (el) => el.child(div().text_size(12).text_color(t.dim).child("Checking installed agents…")))
       .when(Boolean(choices.length) && !pick, (el) => el.child(div().pt(8).text_size(11.5).text_color(t.working)
-        .child(`Pick who builds. ${choices.some((c) => c.kind === "preset" && c.name === "orchestrator") ? "" : `${def.name} has no orchestrator preset; `}any agent can lead the build.`)));
+        .child(`Pick who builds. ${choices.some((c) => c.kind === "preset" && c.name === "orchestrator") ? "" : `${def.name} has no orchestrator preset; `}any agent can lead the build.`)))
+      // Where the pick lives, or why what shows isn't what starts (buildfacts.js buildNote, the gear row's words).
+      .when(Boolean(whoNote), (el) => el.child(div().pt(8).text_size(11.5).line_height("17px").text_color(whoNote.tone ? t[whoNote.tone] : t.dim).child(whoNote.text)));
 
     // The lists: what it builds in order, then what's left out and why (what changed since it opened first, amber).
     const outRows = plan ? [...plan.out].sort((x, y) => Number(this.bdChanged.has(y.key)) - Number(this.bdChanged.has(x.key))) : [];

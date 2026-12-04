@@ -23,6 +23,8 @@ import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import * as K from "./knobs.js";
 import { parsePrSetting } from "./prdrafter.js";
+import { buildSourceFrom } from "./buildfacts.js";
+import { presetsOf } from "./startfacts.js";
 import { parsePreset, usableRepo, stepBranchPlan, okId, launchPlan, herdrKey, takenBranches, defaultBranch, freeBranch, branchProblem, recordTask, findTask, coversTask, treeSlug,
   specTask, recheckTask, carryOnTask, recheckBranch, freeDocName, okDocName, addedToast, mkdirCommand, copyCommand, pickSource, pickKey } from "./pickfacts.js";
 
@@ -36,7 +38,10 @@ export const specBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 
 // herdr-ws-spec <args> --json, its answer parsed; throws with its words when it fails.
 export async function spec(args, opts = {}) {
-  const r = await exec(specBin(), [...args, "--json"], { timeout: 60000, ...opts }).catch((e) => ({ code: 1, stdout: "", stderr: message(e) }));
+  // --json before a "--" (after it every argument is a word: a name that starts with --).
+  const cut = args.indexOf("--");
+  const full = cut < 0 ? [...args, "--json"] : [...args.slice(0, cut), "--json", ...args.slice(cut)];
+  const r = await exec(specBin(), full, { timeout: 60000, ...opts }).catch((e) => ({ code: 1, stdout: "", stderr: message(e) }));
   let out = null;
   try { out = JSON.parse(String(r.stdout ?? "").trim() || "null"); } catch {}
   if (r.code !== 0 || !out) throw new Error(out?.message || out?.error || String(r.stderr ?? "").trim() || `herdr-ws-spec ${args[0]} failed`);
@@ -73,6 +78,20 @@ export async function resolvePick(workspace, key = PICK_KEY, { fallback = null }
   // mistake where it has one (readable, or there but the mistake itself: status' agentsUnread).
   const ownBroken = Boolean(st?.parseError || (st?.configError && (own || (st.agentsUnread ?? []).includes(key))));
   return { ...pickSource({ def, own, ownBroken, installed }), def, defError: pick.error ?? null, own, name: st?.name ?? workspace };
+}
+
+// Who builds cards together in this workspace and from where (the gear's third Agents row): the board's own rule
+// (buildfacts.js buildSourceFrom, a byte copy) fed what the board's start dialog feeds it: settings.jsonc,
+// herdr-ws-spec status (null when it can't be read: never "no pick of its own"), the presets as the board lists
+// them and knownAgents(). fallback: the status the caller holds, used when a fresh one can't be read.
+export async function resolveBuild(workspace, { fallback = null } = {}) {
+  const [settingsText, fresh, known] = await Promise.all([
+    readTextFile(`${home()}/.herdr/settings.jsonc`).catch(() => null),
+    PLAIN.test(String(workspace ?? "")) ? specStatus(workspace).catch(() => null) : null,
+    knownAgents().catch(() => null),
+  ]);
+  // The presets as the board's dialog reads them (startfacts.js presetsOf, the same copy): null while unpublished.
+  return buildSourceFrom({ settingsText, status: fresh ?? fallback, presets: presetsOf(shared("workspaces.presets"), workspace), agents: Array.isArray(known) && known.length ? known : null });
 }
 
 // A preset by name ("decision", "spec"): the workspace's or the global one of that name, else this

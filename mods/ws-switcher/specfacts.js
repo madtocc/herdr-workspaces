@@ -131,14 +131,16 @@ export function readBlock(cfg, at = {}) {
     else errors.push(`"${k}" isn't a folder`);
   }
   // "agents": this workspace's own picks for the spec and decision presets (the gear's Only in <name>):
-  // { agent, model, effort }, agent one of the four (null: the preset's own), model and effort a word or null.
+  // { agent, model, effort }, agent one of the four (null: the preset's own), model and effort a word or null;
+  // and for who builds cards together ("build", the board's start dialog): { preset, agent }, one of them named,
+  // as ~/.herdr/settings.jsonc's "build" holds it (BUILD_PICK).
   // agentsUnread: the picks that are there but can't be read (said on their rows; the default starts).
-  const agents = { spec: null, decision: null }, unread = [];
+  const agents = { spec: null, decision: null, build: null }, unread = [];
   if (b.agents !== undefined) {
-    if (!b.agents || typeof b.agents !== "object" || Array.isArray(b.agents)) { errors.push('"agents" isn\'t an object'); unread.push("spec", "decision"); }
+    if (!b.agents || typeof b.agents !== "object" || Array.isArray(b.agents)) { errors.push('"agents" isn\'t an object'); unread.push("spec", "decision", "build"); }
     else for (const [k, v] of Object.entries(b.agents)) {
-      const p = AGENT_PICK(v, at.efforts);
-      if (!(k in agents)) errors.push(`"agents"."${k}" isn't one Herdr knows ("spec" or "decision")`);
+      const p = k === "build" ? BUILD_PICK(v) : AGENT_PICK(v, at.efforts);
+      if (!(k in agents)) errors.push(`"agents"."${k}" isn't one Herdr knows ("spec", "decision" or "build")`);
       else if (p.error) { errors.push(`"agents"."${k}" ${p.error}`); unread.push(k); }
       else agents[k] = p.pick;
     }
@@ -173,6 +175,27 @@ export function AGENT_PICK(v, efforts = null) {
     if (!levels.includes(effort)) return { error: `has the effort ${JSON.stringify(effort)}, not one of ${agent ? `${agent}'s` : "the agents'"} levels (${levels.join(", ")})` };
   }
   return { pick: { agent, model, effort } };
+}
+
+// Who builds cards together, as a workspace's block holds it ("agents": { "build": … }): the shape of
+// ~/.herdr/settings.jsonc's "build" (ws-board/buildfacts.js parseBuildPick): { preset: <name> } or
+// { agent: <key> }, the other null or left out. A name: any text without control characters, at most 120
+// (a preset is named after its file). { pick: { preset, agent } } or { error }.
+const BUILD_NAME = /^(?=.*\S)[^\u0000-\u001f\u007f]{1,120}$/;
+export function BUILD_PICK(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return { error: "isn't an object with a preset or an agent" };
+  const extra = Object.keys(v).filter((k) => k !== "preset" && k !== "agent");
+  if (extra.length) return { error: `has ${extra.map((k) => JSON.stringify(k)).join(", ")}, which a pick of who builds doesn't take (a preset or an agent)` };
+  const preset = v.preset ?? null, agent = v.agent ?? null;
+  for (const [k, x] of [["preset", preset], ["agent", agent]]) if (x !== null && !(typeof x === "string" && BUILD_NAME.test(x))) return { error: `has ${k} ${JSON.stringify(x)}, which isn't a name` };
+  if ((preset === null) === (agent === null)) return { error: "names neither a preset nor an agent, or both" };
+  return { pick: { preset, agent } };
+}
+// The block's value for a pick of who builds, "preset:<name>" or "agent:<key>" (the dialog's id): null when it isn't one.
+export function buildBlockValue(id) {
+  const m = /^(preset|agent):(.+)$/s.exec(String(id ?? ""));
+  if (!m || !BUILD_NAME.test(m[2])) return null;
+  return { preset: m[1] === "preset" ? m[2] : null, agent: m[1] === "agent" ? m[2] : null };
 }
 
 // Is Specs on for a workspace, by its parsed workspace.jsonc: the one rule for the command, the switcher's

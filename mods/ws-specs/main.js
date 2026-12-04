@@ -53,7 +53,7 @@ import { cardFromText, specBuildFor, specInfoFrom } from "./boardplan.js";
 import { openFloating } from "./floatfile.js";
 import { FLOAT_STAMPS, stampsSeen, stampsStart } from "./floatfacts.js";
 import { exec } from "./posix.js";
-import { renderDialog, initDialog, openRecord, openReplace, openAsk, AgentPicker } from "./dialogs.js";
+import { renderDialog, initDialog, openRecord, openReplace, openAsk, AgentPicker, BuildPicker } from "./dialogs.js";
 import { startFind, startCovers } from "./launch.js";
 // The Specs and Docs tabs' dialogs and launches (Start a spec, Ask for changes on a spec, Add
 // documents…, Recheck, Carry on), by name: a copy without one says so instead of failing to load.
@@ -70,6 +70,7 @@ import {
 import { trailLine, trailRows, handArgs, handSig, jsoncStep, sentWords } from "./viewfacts.js";
 import { gearTitle, gearLine, acceptLine, keepAfterLine, setArgs, setError, gearBroken, folderRows, writeArgs, reviewRow, runningAgents, offWords, offChoices } from "./viewfacts.js";
 import { agentRowLines } from "./pickfacts.js";
+import { buildRowLines } from "./buildfacts.js";
 
 const bin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 const workspacesDir = () => `${home()}/.herdr/workspaces`;
@@ -211,7 +212,7 @@ export default class Specs extends View {
     this.gear = false;       // the gear's panel shows in the detail pane
     this.keepNote = null;    // { n }: Keep new decisions was just changed here (its second line)
     this.reviewNote = null;  // { added }: the review was just added by a press here (its amber line)
-    this.gearPick = null;    // the gear's Agents rows: { spec, decision }, each a dialogs.js AgentPicker (gear: true)
+    this.gearPick = null;    // the gear's Agents rows: { spec, decision } (dialogs.js AgentPicker, gear: true) and build (BuildPicker)
     this.gen = (this.gen ?? 0) + 1;
     this.query?.set_value("");
   }
@@ -584,7 +585,8 @@ export default class Specs extends View {
     this.gear = true;
     if (this.beside) this.readStatus(cx);
     // The Agents rows' pickers, read now (what Start a spec and Record start with in this workspace).
-    if (!this.gearPick || this.gearPick.spec.workspace !== this.workspace) this.gearPick = { spec: new AgentPicker(this.workspace, cx, { key: "spec", gear: true }), decision: new AgentPicker(this.workspace, cx, { key: "decision", gear: true }) };
+    if (!this.gearPick || this.gearPick.spec.workspace !== this.workspace) this.gearPick = { spec: new AgentPicker(this.workspace, cx, { key: "spec", gear: true }), decision: new AgentPicker(this.workspace, cx, { key: "decision", gear: true }),
+      build: new BuildPicker(this.workspace, cx) };
     else this.reloadPicks(cx);
     this.keepNote = null;
     this.reviewNote = null;
@@ -701,7 +703,7 @@ export default class Specs extends View {
         .child(div().flex_none().px(7).py(1).rounded(5).border_1().border_color(t.accent).text_size(11.5).text_color(t.accent).child(`Only in ${name}`))
         .child(this.button(t, `specs-gear-same-${key}`, "Same as every workspace", (cx) => p.scope("every", cx), { quiet: true, off: Boolean(p.scoping) || p.frozen, tip: p.frozen ? "Fix workspace.jsonc first: it has a mistake" : "Takes this workspace's own pick out" }))
       : div().text_size(12).text_color(t.dim).child("For every workspace");
-    const lines = p?.src ? agentRowLines(key, p.src, p.own, name) : [{ text: "Reading…" }];
+    const lines = key === "build" ? buildRowLines(p?.src ?? null, name) : p?.src ? agentRowLines(key, p.src, p.own, name) : [{ text: "Reading…" }];
     if (p?.error) lines.push({ text: p.error, tone: "blocked" });
     const rightCol = v_flex().flex_1().min_w(0).gap(6)
       .child(h_flex().flex_wrap().gap(10).items_center().child(p ? p.popup(t, `specs-gear-pick-${key}`) : div()).child(right))
@@ -841,8 +843,8 @@ export default class Specs extends View {
         .child(`Turn Specs off for ${name}`)));
     }
     // Agents: what Start a spec and Record start with here, for every workspace or only in this one.
-    body.push(this.section(t, "Agents", "what Start a spec and Record start with",
-      [this.agentRow(t, "spec", "Shapes a spec", stack, name), this.agentRow(t, "decision", "Records a decision", stack, name)])
+    body.push(this.section(t, "Agents", "what Start a spec, Record, Build slices and Build together start with",
+      [this.agentRow(t, "spec", "Shapes a spec", stack, name), this.agentRow(t, "decision", "Records a decision", stack, name), this.agentRow(t, "build", "Builds cards together", stack, name)])
       .when(this.dw > 0, (el) => el.w(this.dw)));
     return v_flex().id("specs-gear-pane").flex_1().min_w(0).min_h(0).overflow_y_scrollbar().px(22).py(18)
       .track_focus(this.gearHandle)

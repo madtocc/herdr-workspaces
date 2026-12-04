@@ -1110,7 +1110,11 @@ from a card also makes the spec's own card in `tasks/` and adds a `parent:` line
 that spec's slice cards that have none. Specs reads the board's card files and runs
 `herdr-ws-spec spec cards --plan` (which writes nothing) to count Build N slices…, and
 asks the board (shared state) to open its start dialog, whose Start runs
-`spec cards --adopt` (the spec's card and `parent:` lines only).
+`spec cards --adopt` (the spec's card and `parent:` lines only). With the Specs experiment on, the board's
+start dialog also runs `herdr-ws-spec status` (when it opens and at Start) to read
+a workspace's own pick of who builds, and saves one made there with
+`herdr-ws-spec set agent build`, which writes `"agents": { "build": … }` in that
+workspace's `workspace.jsonc`.
 
 `herdr-ws-browser` keeps `~/.herdr/browser/` (`0700`): `bin/lightpanda`, which
 `engine install` downloads from Lightpanda's GitHub releases (checked against
