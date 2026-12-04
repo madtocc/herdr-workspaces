@@ -278,17 +278,18 @@ export function withSlicesSection(text, section) {
   return `${s.replace(/(\r?\n)*$/, "")}${nl}${nl}${block.join(nl)}`;
 }
 
-// A pull request merged (the pull request watch, prs.js): its rows to the board's last column. Only the rows on its
-// head branch (and its repo, when the row and the merge both name one) that sit in the finish column or later: a row
-// on that branch still before it, or a slice never built (no Branch), stays. board: { columns, finish }.
+// A pull request merged (the pull request watch, prs.js): its rows to the board's last column. Only the pull request's
+// rows (rowOfPr: its PR cell names it, or its branch in its repo) that sit in the finish column or later: a row of it
+// still before it, or a slice never built (no Branch), stays. board: { columns, finish }. home: the card's folder:
+// (a blank Repo cell's repo in a table naming several: rowRepo).
 // { rows (the card has a table), text, wrote: [slice ids], allDone (every row in the last column now) }.
-export function rowsMerged(text, { branch, repo = null } = {}, board = {}) {
+export function rowsMerged(text, { branch, repo = null, pr = null, home = "" } = {}, board = {}) {
   const cols = (board.columns ?? []).map(low);
   const last = cols[cols.length - 1];
   const fin = cols.includes(low(board.finish)) ? cols.indexOf(low(board.finish)) : cols.length - 1;
   const rows = sliceRows(text);
   if (!rows?.length || !last) return { rows: false, text: String(text ?? ""), wrote: [], allDone: false };
-  const ours = (r) => Boolean(low(branch)) && low(r.branch) === low(branch) && (!repo || !low(r.repo) || low(r.repo) === low(repo));
+  const ours = (r) => rowOfPr(r, rows, { repo, branch, pr, home });
   const set = {};
   for (const r of rows) if (ours(r) && cols.indexOf(rowColumn(r, cols)) >= fin && rowColumn(r, cols) !== last) set[r.slice] = { status: last };
   const w = withSliceRows(text, { set });
@@ -315,4 +316,113 @@ export function terminalFits(started, createdMs) {
   const c = Number(createdMs);
   if (!m || !Number.isFinite(c) || c <= 0) return true;
   return c < new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1).getTime();
+}
+
+// --- A spec card's pull requests (the pull request watch, prs.js; herdr-ws-spec reads what it learnt) ---
+//
+// One rule for which rows a pull request is (rowOfPr): the rows whose PR cell names it, and the rows on its branch in
+// its repo. The watch follows one pull request per unique (repo, branch) the rows name (prUnits), writes the link it
+// finds into those rows' blank PR cells (withPrCells), and a merge closes only those rows (rowsMerged).
+
+// A PR cell or a pr: line in one form to compare: "owner/repo#12" (lower case) for a GitHub link, "#12" for a number
+// (or "" for neither).
+export function prRef(v) {
+  const s = String(v ?? "").trim();
+  const m = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/i.exec(s);
+  if (m) return `${m[1].toLowerCase()}#${Number(m[2])}`;
+  const n = /^#?(\d+)$/.exec(s);
+  return n ? `#${Number(n[1])}` : "";
+}
+// Two PR cells name one pull request: the same link, or a bare number and the link's number (rowOfPr also asks for the
+// same repo then).
+export function samePr(a, b) {
+  const x = prRef(a), y = prRef(b);
+  if (!x || !y) return false;
+  return x === y || ((x.startsWith("#") || y.startsWith("#")) && x.slice(x.lastIndexOf("#")) === y.slice(y.lastIndexOf("#")));
+}
+
+// The card's folder as a folder's name (its folder: line's last part), or "".
+const homeName = (folder) => String(folder ?? "").trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "";
+// The repos the rows name, one each (any case).
+const namedRepos = (rows) => [...new Map((rows ?? []).map((r) => String(r?.repo ?? "").trim()).filter(Boolean).map((r) => [low(r), r])).values()];
+
+// The repo a row is in: its Repo cell, else the rows' one repo when they name only one, else (a blank cell in a table
+// naming several) the card's folder (home: its folder: line), else "" (nothing names it).
+export function rowRepo(row, rows, home = "") {
+  const own = String(row?.repo ?? "").trim();
+  if (own) return own;
+  const named = namedRepos(rows);
+  if (named.length === 1) return named[0];
+  return named.length > 1 ? homeName(home) : "";
+}
+
+// Whether a row is a pull request's: { repo (a folder's name; null or "" for any), branch, pr (its link or number),
+// home (the folder a blank Repo cell stands for: rowRepo) }. Its PR cell names that pull request (a bare number on
+// either side: in the same repo too, when both are known), or its Branch is the branch and its repo is that repo, a
+// repo neither side names matching any. The watch and herdr-ws-spec give home as the card's folder:, else the
+// workspace's root (where the watch reads such a row's branch), so in a table naming several repos every row has one.
+export function rowOfPr(row, rows, { repo = null, branch = null, pr = null, home = "" } = {}) {
+  const r = low(rowRepo(row, rows, home)), want = low(repo);
+  const sameRepo = !r || !want || r === want;
+  if (pr && row?.pr && samePr(row.pr, pr) && (sameRepo || !(prRef(row.pr).startsWith("#") || prRef(pr).startsWith("#")))) return true;
+  if (!low(branch) || low(row?.branch) !== low(branch)) return false;
+  return sameRepo;
+}
+
+// What the pull request watch follows for a card: [{ key, repo, branch, pr, slices, main, multi }].
+//   card: { file, pr, branch, folder, rows } (rows: sliceRows's, or null; folder: its folder: line, a blank Repo
+//   cell's repo in a table naming several, rowRepo).
+// - A card with no rows: its pr: and branch:, keyed by its file (nothing when it has neither), as before.
+// - A spec card: one per unique (repo, branch) its rows name, and one per PR a row names with no Branch; a unit's PR is
+//   the first PR cell of its rows. The card's own pr: and branch: are the unit whose PR is its pr:, else the first on
+//   its branch: (in its folder's repo first), and give that unit their PR when its rows name none; matching none, they
+//   are one more unit, in the card's folder (repo null).
+// - main: the unit keyed by the card's file (the card's own, else the first), so a card with one pull request is
+//   followed and remembered as before, and the one that keeps the card's pr: and branch: while one repo is named. The
+//   others are keyed "<file>#<repo>|<branch>" (or "<file>#<owner/repo#N>" for a link, "<file>#<repo>|#N" for a bare
+//   number: two repos' #7 are two pull requests).
+// - repo: a folder's name in the workspace, or null (the card's folder). multi: the rows name more than one repo.
+export function prUnits(card) {
+  const file = String(card?.file ?? "");
+  const pr = String(card?.pr ?? "").trim(), branch = String(card?.branch ?? "").trim();
+  const rows = Array.isArray(card?.rows) ? card.rows : [];
+  const multi = namedRepos(rows).length > 1;
+  const home = low(homeName(card?.folder));
+  const units = [];
+  for (const r of rows) {
+    const b = String(r?.branch ?? "").trim(), p = String(r?.pr ?? "").trim();
+    if (!b && !prRef(p)) continue;
+    const repo = rowRepo(r, rows, card?.folder) || null;
+    const id = b ? `${low(repo)}|${low(b)}` : prRef(p).startsWith("#") ? `${low(repo)}|${prRef(p)}` : prRef(p);
+    let u = units.find((x) => x.id === id);
+    if (!u) units.push((u = { id, repo, branch: b || null, pr: null, slices: [], own: false }));
+    if (!u.pr && prRef(p)) u.pr = p;
+    u.slices.push(r.slice);
+  }
+  if (pr || branch) {
+    const onBranch = (u) => Boolean(branch) && low(u.branch) === low(branch);
+    const byPr = prRef(pr) ? units.filter((u) => u.pr && samePr(u.pr, pr)) : [];
+    const own = (byPr.find((u) => home && low(u.repo) === home) ?? byPr[0] ?? null)
+      ?? units.find((u) => onBranch(u) && home && low(u.repo) === home) ?? units.find(onBranch) ?? null;
+    if (own) { own.own = true; if (!own.pr && pr) own.pr = pr; }
+    else units.unshift({ id: "", repo: null, branch: branch || null, pr: pr || null, slices: [], own: true });
+  }
+  const main = units.find((u) => u.own) ?? units[0];
+  return units.map((u) => ({ key: u === main ? file : `${file}#${u.id}`, repo: u.repo, branch: u.branch, pr: u.pr, slices: u.slices, main: u === main, multi }));
+}
+
+// The card's text with a pull request's link written into its rows' blank PR cells (rowOfPr's rows; a cell that names
+// another pull request is left). unit: { repo, branch, pr, home }. board: { columns, finish } for a merged pull
+// request's link: only rows in the finish column or later get it (a row still being built on that branch may get a
+// pull request of its own). { text, wrote: [slice ids] }.
+export function withPrCells(text, unit, url, board = null) {
+  const rows = sliceRows(text);
+  if (!rows?.length || !prRef(url)) return { text: String(text ?? ""), wrote: [] };
+  const cols = (board?.columns ?? []).map(low);
+  const fin = cols.includes(low(board?.finish)) ? cols.indexOf(low(board.finish)) : cols.length - 1;
+  const done = (r) => !board || cols.indexOf(rowColumn(r, cols)) >= fin;
+  const set = {};
+  for (const r of rows) if (!r.pr && done(r) && rowOfPr(r, rows, unit ?? {})) set[r.slice] = { pr: url };
+  const w = withSliceRows(text, { set });
+  return { text: w.text, wrote: w.wrote };
 }

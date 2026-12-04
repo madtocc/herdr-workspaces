@@ -15,19 +15,25 @@
 //     opens moves to the finish column (the start one for a draft), once;
 //   - a merged one moves its card to the board's last column.
 //
+// A spec card (its slices are rows of its ## Slices table) is followed for every pull request its rows name: one per
+// unique (repo, branch), and one per PR link a row holds (slicetable.js prUnits). Each one is a status of its own
+// ("workspaces.prs" keys the card's main one by its file, the others "<file>#<repo>|<branch>"); a link it finds goes
+// into those rows' PR cells, and into the card's pr: while the rows name one repo; what it tells goes to the agent at
+// those rows' Terminal while it's live, else to the card's; its merge closes those rows only (rowsMerged).
+//
 // prfacts.js has the rules. Like the automations runner, this is ticked every 500ms
 // by the background runner when it's on, else by the switcher's sidebar copy. What it
 // remembers (what each card's agent was already told) is in ~/.herdr/runner/prs.json.
 
-import { agents, shared, setShared, readTextFile, writeTextFile, hc, notify } from "herdr";
+import { agents, terminals, shared, setShared, readTextFile, writeTextFile, hc, notify } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { wsDir, tilde, message, exists, expand, boardOf, split, field, withFields, folderPath, Store } from "./automations.js";
-import { FIELDS, clean, parsePr, repoOfRemote, facts, chip, step, openColumn, mergeWakes, stillTrue, wakeText, wakeLines } from "./prfacts.js";
+import { FIELDS, clean, parsePr, repoOfRemote, facts, chip, step, openColumn, mergeWakes, stillTrue, wakeText, wakeLines, rowAgent } from "./prfacts.js";
 import { parentMoves } from "./parentfacts.js";
 // A spec card's Slices table: a merge closes the rows on its branch, and the card once every row is closed
 // (slicetable.js rowsMerged); parentMoves leaves a spec card alone (its rows are its slices).
-import { sliceRows, rowsMerged } from "./slicetable.js";
+import { sliceRows, rowsMerged, prUnits, withPrCells, terminalFits, prRef } from "./slicetable.js";
 
 const OPEN = 60e3;    // how often an open pull request is read
 const SLOW = 300e3;   // … a closed one, or a branch that has none yet
@@ -52,12 +58,19 @@ function agentOf(t, ag) {
   return (t.tab ? a.tab === t.tab : a.tab_name === t.id) ? a : null;
 }
 
+// A base name, for a workspace folder a spec card's row names by its name (as the board's build plan finds it).
+const baseOf = (p) => String(p ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+const low = (s) => String(s ?? "").trim().toLowerCase();
+// A spec card's unit as itself, whatever key it has now (prUnits keys the card's own by the file): its repo and branch,
+// else its PR (a bare number with its repo). What the watch remembers goes with it when the key moves (load()).
+const unitOf = (u) => (u.branch ? `${low(u.repo)}|${low(u.branch)}` : prRef(u.pr).startsWith("#") ? `${low(u.repo)}|${prRef(u.pr)}` : prRef(u.pr));
+
 export class PrWatcher {
   constructor() {
-    this.tasks = {};          // task file -> the task, for those with pr: or branch:
-    this.work = {};           // task file -> { since, until }: when its agent was last working
+    this.tasks = {};          // key -> one pull request a card is followed for (its file, or "<file>#…": slicetable.js prUnits)
+    this.work = {};           // key -> { since, until }: when its agent was last working
     this.repos = {};          // folder -> { repo } or { error, at }
-    this.sending = new Set(); // task files with a message on its way
+    this.sending = new Set(); // keys with a message on its way
     this.me = null;           // your GitHub login: your own reviews while the agent works are its replies
     this.looked = 0;
     this.busy = false;
@@ -99,14 +112,29 @@ export class PrWatcher {
         // Half-written: blank, or front matter that doesn't close yet. A file with no front matter,
         // or one without status:, is a card in the first column, as the board draws it.
         if (!text.trim() || (/^---\r?\n/.test(text) && !/^---\r?\n[\s\S]*?\r?\n?---[ \t]*(?:\r?\n|$)/.test(text))) whole = false;
-        all.push({ id: field(head, "id") || n.slice(0, -3), file, status: (field(head, "status") || "").toLowerCase(), parent: field(head, "parent"), spec: field(head, "spec"), slice: field(head, "slice"), rows: sliceRows(text) });
+        const rows = sliceRows(text);
+        all.push({ id: field(head, "id") || n.slice(0, -3), file, status: (field(head, "status") || "").toLowerCase(), parent: field(head, "parent"), spec: field(head, "spec"), slice: field(head, "slice"), rows, title: field(head, "title"), kind: field(head, "kind") });
         const pr = field(head, "pr"), branch = field(head, "branch");
-        if (!pr && !branch) continue;
+        // One pull request a card is followed for, or (a spec card) one per (repo, branch) its rows name.
+        // home: the folder a blank Repo cell stands for (slicetable.js rowRepo), as read(): its folder:, else the root.
+        const home = field(head, "folder") || d.root || "";
+        const units = prUnits({ file, pr, branch, folder: home, rows: rows?.length ? rows : null });
+        if (!units.length) continue;
         const status = (field(head, "status") || "").toLowerCase();
-        tasks[file] = {
-          ws: d.id, file, id: field(head, "id") || n.slice(0, -3), status, last: status === columns[columns.length - 1],
-          folder: field(head, "folder"), worktree: field(head, "worktree"), terminal: field(head, "terminal"), tab: field(head, "tab"), pr, branch,
-        };
+        const id = field(head, "id") || n.slice(0, -3);
+        for (const u of units) {
+          const mine = rows?.length ? rows.filter((r) => u.slices.includes(r.slice)) : [];
+          tasks[u.key] = {
+            key: u.key, ws: d.id, file, id, status, last: status === columns[columns.length - 1], lastColumn: columns[columns.length - 1],
+            folder: field(head, "folder"), home, worktree: field(head, "worktree"), terminal: field(head, "terminal"), tab: field(head, "tab"), pr: u.pr, branch: u.branch,
+            // A spec card's: the row's repo (a folder's name), its rows, and what's still to write (a blank PR cell; the
+            // card's pr: while one repo is named). name: the card's id, with the repo when the rows name several.
+            spec: Boolean(rows?.length), repo: u.repo, multi: u.multi, main: u.main, rows: mine,
+            fill: Boolean(rows?.length) && (mine.some((r) => !r.pr) || (u.main && !u.multi && !pr)),
+            name: u.multi && u.repo ? `${id} (${u.repo})` : id,
+            unit: rows?.length ? unitOf(u) : null,
+          };
+        }
       }
       // Every slice card of a card in the last column: the card moves to the finish column, once.
       // Only worked out here; tick() moves it (so nothing moves with Board off).
@@ -117,7 +145,7 @@ export class PrWatcher {
       // A move is remembered only once it's made (moveParents): until then every load queues it again.
       for (const m of moves) {
         if (m.parent.file in parentsWas) parents[m.parent.file] = parentsWas[m.parent.file]; else delete parents[m.parent.file];
-        pending.push({ ws: d.id, file: m.parent.file, id: m.parent.id, to: m.to, kids: m.kids, group: m.group, sig: state[m.parent.file], last: columns[columns.length - 1], columns });
+        pending.push({ ws: d.id, file: m.parent.file, id: m.parent.id, title: m.parent.title, kind: m.parent.kind, to: m.to, kids: m.kids, group: m.group, sig: state[m.parent.file], last: columns[columns.length - 1], columns });
       }
     }
     // What it remembers for a folder not read whole this pass (a workspace.jsonc that didn't parse,
@@ -129,9 +157,28 @@ export class PrWatcher {
     this.state.parents = parents;
     this.parentsDue = pending;
     this.tasks = tasks;
+    // A spec card's unit whose key moved (its card's own changed: prUnits): what was remembered for it goes to its new
+    // key, never read over by the unit that has its old one (which starts afresh).
+    const units = {};
+    for (const t of Object.values(tasks)) if (t.unit !== null && t.spec) (units[t.file] ??= []).push(t);
+    for (const [file, list] of Object.entries(units)) {
+      const moved = [];
+      for (const [k, e] of Object.entries(this.state.items)) {
+        if (k !== file && !k.startsWith(`${file}#`)) continue;
+        if (!e?.unit || list.find((t) => t.key === k)?.unit === e.unit) continue;
+        moved.push([e, this.work[k]]);
+        delete this.state.items[k]; delete this.work[k];
+      }
+      for (const [e, w] of moved) {
+        const to = list.find((t) => t.unit === e.unit);
+        if (!to || this.state.items[to.key]) continue;
+        this.state.items[to.key] = e;
+        if (w) this.work[to.key] = w;
+      }
+    }
     // A card whose pr: or branch: line was changed is looked at again now.
     for (const t of Object.values(tasks)) {
-      const e = this.state.items[t.file];
+      const e = this.state.items[t.key];
       if (e && e.want !== undefined && e.want !== `${t.pr ?? ""}|${t.branch ?? ""}`) e.tried = 0;
     }
     // A task that's gone, or whose workspace is, is forgotten. One whose
@@ -145,20 +192,30 @@ export class PrWatcher {
     this.publish();
   }
 
-  // What ws-board draws: each card's one status.
+  // Who is told about one: a spec card's row agent (rowAgent) while it's live, else the card's.
+  agentFor(t, ag, tm) {
+    return (t.spec ? rowAgent(t.rows, ag, tm, t.lastColumn, terminalFits) : null) ?? agentOf(t, ag);
+  }
+
+  // What ws-board draws: each card's one status (a spec card's: one per pull request, with its repo's name
+  // when its rows name several).
   publish() {
     const now = Date.now();
     const out = {};
+    const ag = agents(), tm = terminals();
     for (const t of Object.values(this.tasks)) {
-      const e = this.state.items[t.file];
+      const e = this.state.items[t.key];
+      // Whose it is, for the bell: a live row agent's terminal and tab, else the card's.
+      const row = t.spec ? rowAgent(t.rows, ag, tm, t.lastColumn, terminalFits) : null;
+      const who = { ws: t.ws, taskId: t.id, terminal: row?.address ?? t.terminal ?? null, tab: row ? row.tab ?? null : t.tab ?? null, ...(t.multi && t.repo ? { repo: t.repo } : {}) };
       if (!e?.f) {
         // Never read: the board shows "?" with the reason, for a card that names its pull request.
-        if (t.pr && e?.err) out[t.file] = { number: null, url: null, label: "", tone: "dim", tip: e.err, unread: true, ws: t.ws, taskId: t.id, terminal: t.terminal ?? null, tab: t.tab ?? null, waking: false };
+        if (t.pr && e?.err) out[t.key] = { number: null, url: null, label: "", tone: "dim", tip: e.err, unread: true, ...who, waking: false };
         continue;
       }
       const stale = e.err && now - (e.at ?? 0) > STALE ? e.err : null;
       // waking: news is waiting to be sent to the card's agent (deliver()), so the bell holds off.
-      out[t.file] = { ...chip(e.f, stale), ws: t.ws, taskId: t.id, terminal: t.terminal ?? null, tab: t.tab ?? null, waking: Boolean(e.queue?.length) };
+      out[t.key] = { ...chip(e.f, stale), ...who, waking: Boolean(e.queue?.length) };
     }
     if (JSON.stringify(out) !== JSON.stringify(shared("workspaces.prs") ?? null)) setShared("workspaces.prs", out);
   }
@@ -167,14 +224,14 @@ export class PrWatcher {
   tick(cx) {
     if (!this.loaded) return;
     const now = Date.now();
-    const ag = agents();
+    const ag = agents(), tm = terminals();
     for (const t of Object.values(this.tasks)) {
-      if (agentOf(t, ag)?.status !== "working") continue;
-      const w = (this.work[t.file] ??= { since: now, until: now });
+      if (this.agentFor(t, ag, tm)?.status !== "working") continue;
+      const w = (this.work[t.key] ??= { since: now, until: now });
       if (now - w.until > WORK_GAP) w.since = now;
       w.until = now;
     }
-    this.deliver(cx, now, ag);
+    this.deliver(cx, now, ag, tm);
     if (this.parentsDue?.length && !this.movingParents) this.moveParents(cx);
     if (!this.busy && now - this.looked >= 5000) { this.looked = now; this.look(cx, now); }
   }
@@ -197,7 +254,9 @@ export class PrWatcher {
           if (at >= 0 && at >= m.columns.indexOf(m.to)) { settle(); continue; }
           if (!(await this.update({ file: m.file }, { status: m.to }))) { delete this.state.parents?.[m.file]; continue; }
           settle();
-          notify({ title: `${m.id}: every ${m.group ? "card" : "slice"} done`, body: `All ${m.kids} ${m.group ? "cards under it" : "slice cards"} are in ${label(m.last)}, so it moved to ${label(m.to)}. Close it when you've looked.`, level: "success", ...cardAt({ ws: m.ws, id: m.id }) });
+          // A GROUP card (kind: group, its id a file name) by its title; a numbered parent by its id, as before.
+          const name = low(m.kind) === "group" && String(m.title ?? "").trim() ? `“${String(m.title).trim()}”` : m.id;
+          notify({ title: `${name}: every ${m.group ? "card" : "slice"} done`, body: `All ${m.kids} ${m.group ? "cards under it" : "slice cards"} are in ${label(m.last)}, so it moved to ${label(m.to)}. Close it when you've looked.`, level: "success", ...cardAt({ ws: m.ws, id: m.id }) });
         }
         this.save();
       } finally { this.movingParents = false; }
@@ -205,9 +264,11 @@ export class PrWatcher {
   }
 
   due(t, now) {
-    const e = this.state.items[t.file];
+    const e = this.state.items[t.key];
     if (!e) return true;
-    if (e.f?.state === "merged") return false;
+    // Merged: nothing more, except on a spec card's branch whose rows aren't all closed yet (a row still being built
+    // there may get a pull request of its own), looked at again slowly (read()).
+    if (e.f?.state === "merged") return Boolean(this.reopens(t)) && !t.last && now - (e.tried ?? 0) >= SLOW;
     // A card in the last column: nothing more to learn once its pull request isn't open.
     if (t.last && e.f?.state !== "open") return false;
     return now - (e.tried ?? 0) >= (e.err ? RETRY : e.f?.state === "open" ? OPEN : SLOW);
@@ -225,7 +286,7 @@ export class PrWatcher {
         }
         for (const t of list) {
           try { await this.read(t); }
-          catch (x) { const e = this.state.items[t.file]; if (e) e.err = message(x); }
+          catch (x) { const e = this.state.items[t.key]; if (e) e.err = message(x); }
         }
         this.save();
         this.publish();
@@ -236,11 +297,21 @@ export class PrWatcher {
     });
   }
 
-  // The GitHub repo a task's folder (its worktree, when it has one) pushes to.
+  // The GitHub repo a task's folder (its worktree, when it has one) pushes to; a spec card's row's: the
+  // workspace folder of that name (its folders, else its root's subfolders, as the board's build plan finds it).
   async repoOf(t) {
     const def = this.def(t.ws);
-    let folder = t.worktree ? expand(t.worktree) : null;
-    if (!folder || !(await exists(folder))) folder = def ? folderPath(def, t.folder) : null;
+    let folder = null;
+    if (t.repo) {
+      if (!def) return { error: "Its workspace is gone." };
+      const folders = def.folders?.length ? def.folders : (def.children ?? []).map((c) => `${def.root}/${c}`);
+      folder = folders.find((f) => baseOf(f).toLowerCase() === String(t.repo).toLowerCase())
+        // A blank Repo cell is the card's folder:, else the root (slicetable.js rowRepo), wherever that is.
+        ?? (low(baseOf(folderPath(def, t.folder))) === low(t.repo) ? folderPath(def, t.folder) : null);
+      if (!folder) return { error: `${clean(t.repo)} isn't one of ${def.name ?? t.ws}'s folders.` };
+    }
+    if (!folder) folder = t.worktree ? expand(t.worktree) : null;
+    if (!folder || !(await exists(folder))) folder = def && !t.repo ? folderPath(def, t.folder) : folder;
     if (!folder) return { error: "Its workspace is gone." };
     const hit = this.repos[folder];
     if (hit && (hit.repo || Date.now() - hit.at < SLOW)) return hit;
@@ -249,13 +320,26 @@ export class PrWatcher {
     return (this.repos[folder] = repo ? { repo } : { error: `${tilde(folder)} has no GitHub remote called origin.`, at: Date.now() });
   }
 
-  // One look at a task's pull request: by its `pr:`, else the newest one of its branch.
+  // A spec card's unit on a branch whose rows aren't all in the last column: a merged pull request there may be
+  // followed by another on the same branch.
+  reopens(t) {
+    return t.spec && t.branch && (t.rows ?? []).some((r) => low(r.status) !== t.lastColumn);
+  }
+
+  // One look at a task's pull request: by its `pr:`, else the newest one of its branch. A spec card's unit whose pull
+  // request merged with rows still open (reopens) looks its branch up again; a newer pull request found there is
+  // followed from then on (e.follow: the newest the unit has seen on its branch; never a lower number than that again,
+  // though the rows' first PR cell may still name the first one).
   async read(t) {
     const now = Date.now();
-    const e = (this.state.items[t.file] ??= { ws: t.ws, queue: [] });
+    const e = (this.state.items[t.key] ??= { ws: t.ws, queue: [] });
     e.tried = now;
     e.want = `${t.pr ?? ""}|${t.branch ?? ""}`;
-    const want = parsePr(t.pr);
+    if (t.unit) e.unit = t.unit;
+    const was = e.f ?? null;
+    const relook = was?.state === "merged" && this.reopens(t);
+    const follow = t.spec && t.branch && e.follow && (parsePr(e.follow)?.number ?? 0) > (parsePr(t.pr)?.number ?? 0);
+    const want = relook ? null : parsePr(follow ? e.follow : t.pr);
     let repo = want?.repo ?? null;
     if (!repo) {
       const r = await this.repoOf(t);
@@ -278,21 +362,48 @@ export class PrWatcher {
     try { raw = JSON.parse(r.stdout); } catch {}
     if (!raw?.number) { e.err = `gh's answer for ${repo} couldn't be read.`; return; }
     const f = facts(raw);
-    const w = this.work[t.file];
+    // The branch looked up again after a merge: only a newer pull request is news (gh may answer the merged one).
+    if (relook) {
+      if (!(Number(f.number) > Number(was.number))) { e.err = null; e.at = now; return; }
+      e.follow = f.url;
+    }
+    const w = this.work[t.key];
     const out = step(e.s ?? null, f, { now, me: this.me, workSince: w?.since, lastWorking: w?.until });
     Object.assign(e, { repo, s: out.s, f, at: now, err: null });
     if (out.wakes.length) e.queue = mergeWakes(e.queue ?? [], out.wakes);
-    // Found by its branch: the card keeps the link from now on.
-    if (!want) { t.pr = f.url; await this.update(t, { pr: f.url }); }
+    // Found by its branch: the card keeps the link from now on (a spec card in its rows too, learnt()).
+    if (!want || t.fill) { t.pr = f.url; await this.learnt(t, f); }
     for (const n of out.notes) await this.note(n, t, f);
   }
 
+  // A link found: a card's pr:. A spec card's goes into the blank PR cells of that pull request's rows (slicetable.js
+  // withPrCells), and into pr: (with branch: when it has none) for the card's main one while its rows name one repo.
+  async learnt(t, f) {
+    if (!t.spec) return this.update(t, { pr: f.url });
+    // A merged one's link only into rows in the finish column or later (withPrCells): a row still being built on that
+    // branch may get its own pull request.
+    const def = this.def(t.ws);
+    const board = f.state === "merged" && def ? boardOf(def) : null;
+    const ok = await this.update(t, {}, (text) => {
+      let next = withPrCells(text, { repo: t.repo, branch: t.branch, pr: f.url, home: t.home }, f.url, board).text;
+      if (t.main && !t.multi) {
+        const head = split(next).head, set = {};
+        if (!field(head, "pr")) set.pr = f.url;
+        if (!field(head, "branch") && t.branch) set.branch = t.branch;
+        if (Object.keys(set).length) next = withFields(next, set);
+      }
+      return next;
+    });
+    if (ok) t.fill = false;
+    return ok;
+  }
+
   // For the person: opened (its card moves out of the columns before the start
-  // one), ready to merge, merged (its card moves), closed.
+  // one; a spec card's column is its rows', so it stays), ready to merge, merged (its card moves), closed.
   async note(kind, t, f) {
     if (kind === "opened") {
       const def = this.def(t.ws);
-      const to = def ? openColumn(boardOf(def), t.status, f.draft) : null;
+      const to = def && !t.spec ? openColumn(boardOf(def), t.status, f.draft) : null;
       if (!to) return;
       const from = t.status;
       t.status = to;
@@ -306,33 +417,34 @@ export class PrWatcher {
     if (kind === "ready") {
       const c = f.checks;
       notify({
-        title: `${t.id} is ready to merge`, level: "success", ...cardAt(t),
+        title: `${t.name ?? t.id} is ready to merge`, level: "success", ...cardAt(t),
         body: `Pull request #${f.number}: ${c.total ? `${c.passed} ${c.passed === 1 ? "check" : "checks"} passed` : "no checks"}${f.decision === "APPROVED" ? ", approved" : ""}, no conflicts.`,
       });
       return;
     }
     if (kind === "closed") {
-      notify({ title: `${t.id}: pull request closed`, body: `#${f.number} was closed without merging. Its card stays where it is.`, level: "warning", ...cardAt(t) });
+      notify({ title: `${t.name ?? t.id}: pull request closed`, body: `#${f.number} was closed without merging. Its card stays where it is.`, level: "warning", ...cardAt(t) });
       return;
     }
     const def = this.def(t.ws);
     if (!def) return;
     const b = boardOf(def), columns = b.columns, done = columns[columns.length - 1];
     if (t.status === done) return;
-    // A spec card (its slices rows of its ## Slices table): the merge closes the rows on its head branch that are in
-    // the finish column or later, and the card only once every row is closed; a slice still being built, or never
-    // started, keeps the card where it is (slicetable.js rowsMerged, read again at the write).
+    // A spec card (its slices rows of its ## Slices table): the merge closes the pull request's rows (its PR cell, or
+    // its head branch in its repo) that are in the finish column or later, and the card only once every row is
+    // closed; a slice still being built, or never started, keeps the card where it is (slicetable.js rowsMerged,
+    // read again at the write).
     const old = await readTextFile(t.file);
     if (old !== null && sliceRows(old)?.length) {
       let closes = false, wrote = [];
       const ok = await this.update(t, {}, (text) => {
-        const m = rowsMerged(text, { branch: f.branch }, b);
+        const m = rowsMerged(text, { branch: f.branch, repo: t.repo, pr: f.url, home: t.home }, b);
         closes = m.rows && m.allDone; wrote = m.wrote;
         return closes ? withFields(m.text, { status: done }) : m.text;
       });
       if (!ok) return;
       if (closes) { t.status = done; t.last = true; }
-      notify({ title: `${t.id}: pull request merged`, level: "success", ...cardAt(t),
+      notify({ title: `${t.name ?? t.id}: pull request merged`, level: "success", ...cardAt(t),
         body: closes ? `Pull request #${f.number} merged and every slice is done, so its card moved to ${label(done)}.`
           : `Pull request #${f.number} merged${wrote.length ? `: ${wrote.join(", ")} moved to ${label(done)}` : ""}. Its card stays: some slices aren't done yet.` });
       return;
@@ -358,28 +470,28 @@ export class PrWatcher {
 
   // What waits for a card's agent goes in once the agent is free: never into a
   // turn that's running or a question it's asking. With no agent left, you're told.
-  deliver(cx, now, ag) {
+  deliver(cx, now, ag, tm) {
     for (const t of Object.values(this.tasks)) {
-      const e = this.state.items[t.file];
-      if (!e?.queue?.length || !e.f || this.sending.has(t.file)) continue;
+      const e = this.state.items[t.key];
+      if (!e?.queue?.length || !e.f || this.sending.has(t.key)) continue;
       const wakes = stillTrue(e.queue, e.f);
       if (!wakes.length) { e.queue = []; this.save(); continue; }
-      const a = agentOf(t, ag);
+      const a = this.agentFor(t, ag, tm);
       if (a && (a.status === "working" || a.status === "blocked")) continue;
       const said = wakeLines(wakes, e.f).join(". ");
       if (!a) {
         e.queue = [];
         this.save();
         notify({
-          title: `${t.id}: pull request #${e.f.number} needs someone`, level: "warning", ...cardAt(t),
+          title: `${t.name ?? t.id}: pull request #${e.f.number} needs someone`, level: "warning", ...cardAt(t),
           body: `${said}. ${t.terminal ? "Its agent has ended" : "The card has no agent"}, so nobody was told.`,
         });
         continue;
       }
       if (now - (e.sent ?? 0) < RESEND) continue;
       e.sent = now;
-      this.sending.add(t.file);
-      const text = wakeText(t, e.repo, e.f, wakes);
+      this.sending.add(t.key);
+      const text = wakeText({ ...t, id: t.name ?? t.id }, e.repo, e.f, wakes);
       cx.spawn(async () => {
         try {
           // hc waits for a draft you're typing there, and refuses (nothing typed) if the
@@ -388,12 +500,12 @@ export class PrWatcher {
           if (r.code === 0) {
             e.queue = [];
             notify({
-              title: `${t.id}: told ${a.program?.name ?? "its agent"} about pull request #${e.f.number}`, body: `${said}.`, level: "info",
+              title: `${t.name ?? t.id}: told ${a.program?.name ?? "its agent"} about pull request #${e.f.number}`, body: `${said}.`, level: "info",
               action: { name: "agent.focus", args: { terminal: a.address } },
             });
           }
         } catch {} finally {
-          this.sending.delete(t.file);
+          this.sending.delete(t.key);
           this.save();
         }
       });

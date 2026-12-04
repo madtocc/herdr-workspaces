@@ -95,7 +95,7 @@ import { refusal, barState, keptSelection, selectsOnClick, REFUSAL_MS, FLASH_MS 
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 import {
   BOARD_QUERY, itemsQuery, parseBoard, repoOfRemote, shape, boardFrom, columnsOf, filterItems, reposOf, doneLike, shortRepo, refOf, whoOf,
-  taskOf, takeColumn, taskBody, taskFields, withBoardLink, ago, ghError, ORDERS, sortItems, age, FRESH, keptText, keptBoard,
+  taskOf, takeColumn, taskBody, taskFields, withBoardLink, ago, ghError, ORDERS, sortItems, age, FRESH, keptText, keptBoard, cardPrs,
 } from "./ghfacts.js";
 
 const PRIORITY = { high: 3, medium: 2, low: 1 };
@@ -1459,14 +1459,26 @@ export default class Board extends View {
   // The task's pull request, as the switcher reads it from GitHub (shared
   // "workspaces.prs"): one status and its number. A click opens it. In a list
   // row both sit in one chip. On a card the number follows the chip, and wraps
-  // out of sight when the card is too narrow for both.
+  // out of sight when the card is too narrow for both. A spec card whose rows name several repos
+  // has one per pull request (ghfacts.js cardPrs), each with its repo's name beside it: stacked on
+  // a card, side by side in a row.
   prChip(task, t, inline) {
-    const pr = (shared("workspaces.prs") ?? {})[task.file];
-    if (!pr) return null;
+    const list = cardPrs(shared("workspaces.prs"), task.file);
+    if (!list.length) return null;
+    if (list.length === 1 && !list[0].repo) return this.prPill(task, list[0], "", t, inline);
+    const pills = list.map((pr, i) => {
+      const pill = this.prPill(task, pr, i ? `-${i}` : "", t, inline);
+      return pr.repo ? h_flex().gap(5).items_center().min_w(0).when(inline, (el) => el.flex_none())
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(pr.repo)).child(pill) : pill;
+    });
+    // In a row the group gives way first (clipped at its right), so the row's own columns and buttons keep their place.
+    return inline ? h_flex().min_w(0).overflow_hidden().gap(8).items_center().children(pills) : v_flex().gap(4).min_w(0).children(pills);
+  }
+  prPill(task, pr, sfx, t, inline) {
     // Its pr: line couldn't be read yet (gh missing, signed out, no GitHub remote, not a pull
     // request's link): the icon with "?" and the reason, no click.
     if (pr.unread) {
-      return h_flex().child(h_flex().id(`pr-${task.id}`).flex_none().h(20).px(6).gap(5).items_center().rounded(5).bg(t.raised)
+      return h_flex().child(h_flex().id(`pr-${task.id}${sfx}`).flex_none().h(20).px(6).gap(5).items_center().rounded(5).bg(t.raised)
         .text_size(11).text_color(t.muted).tooltip(pr.tip || "This pull request couldn't be read")
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => cx.stop_propagation())
         .child(svg("mods/ws-board/pr.svg").size(11).flex_none()).child("?"));
@@ -1479,7 +1491,7 @@ export default class Board extends View {
       });
     const number = () => div().flex_none().text_color(t.muted).child(`#${pr.number}`);
     const status = pr.label ? div().text_color(t[pr.tone] ?? t.muted).child(pr.label) : null;
-    const chip = (kids) => opens(h_flex().id(`pr-${task.id}`).h(20).px(6).gap(5).items_center().rounded(5).bg(t.raised)
+    const chip = (kids) => opens(h_flex().id(`pr-${task.id}${sfx}`).h(20).px(6).gap(5).items_center().rounded(5).bg(t.raised)
       .text_size(11).text_color(t.muted).hover((s) => s.bg(t.hover))
       .child(svg("mods/ws-board/pr.svg").size(11).flex_none())
       .children(kids));
@@ -1487,7 +1499,7 @@ export default class Board extends View {
     if (!status) return h_flex().child(chip([number()]).flex_none());
     return h_flex().h(20).min_w(0).flex_wrap().items_start().overflow_hidden().gap(6)
       .child(chip([status.min_w(0).truncate()]).min_w(0).max_w_full())
-      .child(opens(h_flex().id(`pr-number-${task.id}`).flex_none().h(20).items_center().text_size(11).child(number())));
+      .child(opens(h_flex().id(`pr-number-${task.id}${sfx}`).flex_none().h(20).items_center().text_size(11).child(number())));
   }
 
   // The id's slot on a card or a list row: its id, or for a GROUP card (no ticket id) the GROUP badge, drawn as the
@@ -1570,7 +1582,8 @@ export default class Board extends View {
         const a = kids.rows && r.terminal && !closed ? rowAgentOf(r.terminal, ag, tm, r.started)
           : kids.nest && kid && !closed ? agentOf(kid, ag, tm) : null;
         const live = a?.live ? { ...a, terminal: a.terminal ?? kid?.terminal } : null;
-        const pr = kids.nest && kid ? (shared("workspaces.prs") ?? {})[kid.file] ?? null : null;
+        // A spec card in a group's fold: the first of its pills (cardPrs: its main pull request, else by repo).
+        const pr = kids.nest && kid ? cardPrs(shared("workspaces.prs"), kid.file)[0] ?? null : null;
         // The agent: its dot and name; a card's one-line row (narrow beside the title) has the dot alone, its name in
         // the row's tooltip. The name gives way first: the row's column word stays whole.
         const dotOnly = !two && !oneLine;

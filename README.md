@@ -148,7 +148,8 @@ tab bar's Views, full size or beside your terminals.
 - **A card follows its pull request.** It shows whether checks fail, changes are
   requested, it conflicts or it's ready to merge, tells the card's agent when a
   check fails or a review arrives, and moves to the last column when it merges.
-  A card still in Todo when its pull request opens moves to Review.
+  A card still in Todo when its pull request opens moves to Review. A spec card
+  follows each repo's pull request its slice rows name, one status per repo.
 - **Build cards together.** A spec is one card, its slices rows inside it that
   unfold on the card, and its **Build N slices…** starts one agent for all of them. ⌘-click
   (Ctrl-click) selects any cards, and **Build together…** in the bar at the
@@ -787,7 +788,8 @@ task files in `~/.herdr/workspaces/<id>/tasks/` and automation files in
 ones for every workspace; from the Automations screen, a ready-made one
 included, from
 `herdr-ws-run --add`, `--off` and `--on`, and `enabled: false` after a one-time
-one runs). Following a card's pull request writes `pr:` into its task and, when
+one runs). Following a card's pull request writes `pr:` into its task (a spec card's
+link into its slice rows' PR cells too) and, when
 it opens on a card still before the start column or merges, its `status:`, and types a message into the card's agent with
 `hc send` when a check fails, a review arrives or it conflicts. With Keep running
 on, that work is done by a Node process herdr-core holds as the terminal
