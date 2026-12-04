@@ -1253,11 +1253,16 @@ export function checkLine(skills = {}) {
   return skills.decision ? CHECK_LINE.replace(PROPOSE_RULE, decisionSkillLine(skills.decision)) : CHECK_LINE;
 }
 
-// With the spec skill there: new features are shaped first, fixes aren't, and a card says which.
-// file: the installed SKILL.md's path, for agents that don't list skills.
+// The spec line, one paragraph: with the spec skill there, new features are shaped first and fixes aren't (file: the
+// installed SKILL.md's path, for agents that don't list skills; null: no skill, no shaping sentence); a card says
+// which; and how a spec is built (BUILD_RULE), which every agent where Specs is on is told.
 export function specLine(file) {
-  return `To shape a new feature, use the \`spec\` skill (\`${file}\`) before planning: it asks the person the real choices, writes one spec and stops for approval. A fix, a refactor or a routine change needs no spec. A card with \`spec:\` is already shaped: build its slice. A card with \`shape: skip\` is built as written. When you make a worktree for a card yourself, add its branch to the card's front matter (\`branch: <name>\`), so the reviews and the pull request watch find the card.`;
+  const shape = file ? `To shape a new feature, use the \`spec\` skill (\`${file}\`) before planning: it asks the person the real choices, writes one spec and stops for approval. A fix, a refactor or a routine change needs no spec. ` : "";
+  return `${shape}A card with \`spec:\` is already shaped: build its slice. A card with \`shape: skip\` is built as written. ${BUILD_RULE} When you make a worktree for a card yourself, add its branch to the card's front matter (\`branch: <name>\`), so the reviews and the pull request watch find the card; a spec's slice gets it from \`spec start\`.`;
 }
+// How a spec is built, the one rule every agent is told (agent-block, the agent guide, the spec skill, Build slices…'
+// first message and the message after Accept say it in these words or point to the commands).
+export const BUILD_RULE = "A spec is built only once it is accepted: if it isn't, stop and say it waits for the person's Accept in Specs. Whoever asked for the build (a card's Start, Build slices…, the person in chat), each slice begins with `herdr-ws-spec spec start <id> <slice>`, has each of its criteria answered with `herdr-ws-spec spec review`, and ends with `herdr-ws-spec spec done <id> <slice>`.";
 
 // The workspace's Specify project (a top-level "specify" key beside "decisions" in workspace.jsonc):
 // { project, name, secret } or null. project is required; name shows it (the id when missing);
@@ -1300,9 +1305,9 @@ export function specifyLine(sp, { secretOk = false } = {}) {
 // decisions: as this checkout sees them. In force first, then deferred, then waiting; no paths.
 // opts.skills: { decision, spec }, each the installed SKILL.md's path or null; opts.specify:
 // readSpecify's answer, opts.secretOk whether its secret is there. In order: the decisions and the
-// check line (only when there are decisions: nothing to check otherwise), the spec line, the
-// Specify line. A workspace with no decisions yet still gets the last two: it is where features
-// get shaped. opts.accept: the block's "accept"; with "agent" the accept line comes after the decisions
+// check line (only when there are decisions: nothing to check otherwise), the spec line (always: its build rule
+// holds with or without the spec skill), the Specify line. A workspace with no decisions yet still gets the last
+// two: it is where features get shaped and built. opts.accept: the block's "accept"; with "agent" the accept line comes after the decisions
 // (ACCEPT_LINE), with "you" nothing is said, as before.
 export const ACCEPT_LINE = "In this workspace you may accept a decision you proposed yourself, from this terminal, with `herdr-ws-spec accept <id>`, when it replaces nothing and isn't deferred. Everything else waits for the person: someone else's proposal, proposed paths, a replacement, a spec, declining and reopening.";
 export function agentBlock(decisions, { skills = {}, specify = null, secretOk = false, accept = "you" } = {}) {
@@ -1316,7 +1321,8 @@ export function agentBlock(decisions, { skills = {}, specify = null, secretOk = 
     parts.push([`This workspace's architectural decisions (\`herdr-ws-spec show <id>\` reads one):`, ...lines, "", checkLine(skills)].join("\n"));
   }
   if (accept === "agent") parts.push(ACCEPT_LINE);
-  if (skills.spec) parts.push(specLine(skills.spec));
+  // The build rule reaches every agent where Specs is on; shaping is offered only with the spec skill installed.
+  parts.push(specLine(skills.spec ?? null));
   const sl = specifyLine(specify, { secretOk });
   if (sl) parts.push(sl);
   return parts.join("\n\n");
@@ -1875,6 +1881,14 @@ export function boardFacts(cfg, wsId) {
   const prefix = String(b.prefix || String(wsId ?? "").replace(/[^A-Za-z0-9]/g, "").slice(0, 3) || "T").toUpperCase();
   return { columns, prefix };
 }
+// The same with the board's start and finish columns (boardplan.js boardOf, the same lines: a name the board doesn't
+// have falls back as the board's does): what spec start, spec done and Specs' It doesn't move cards by.
+export function boardColumns(cfg, wsId) {
+  const f = boardFacts(cfg, wsId);
+  const b = cfg?.board && typeof cfg.board === "object" ? cfg.board : {};
+  const pick = (want, fallback) => (f.columns.includes(String(want ?? "").toLowerCase()) ? String(want).toLowerCase() : fallback);
+  return { ...f, start: pick(b.start ?? "doing", f.columns[Math.min(2, f.columns.length - 1)]), finish: pick(b.finish ?? "review", f.columns[f.columns.length - 1]) };
+}
 // The next free card id, ws-board's nextId (the same lines as idfacts.js nextIdFrom, which this file can't
 // import): one more than the highest PREFIX-n.md in tasks/, stepped over while a card names that id in
 // parent: (`taken`, compared as text), so a slice card never becomes a deleted parent's stand-in.
@@ -2147,6 +2161,247 @@ export function answerVerdicts(answers, criteria = null) {
     if (!(n in out)) out[n] = r.verdict;
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// A slice's start and done (herdr-ws-spec spec start, spec done): what to write on the slice's card and on the card
+// its slices sit under, or why it's refused. The command reads (the spec, the cards, the board, the answers, who runs
+// it, the folder's branch), asks these, and writes only what they answer, over the text it read.
+
+// A card's text with these front matter lines set, as the board writes them (ws-board withFields: plain where YAML
+// reads it back the same, else double-quoted): every line of a key is set (the board reads the first, parseFront the
+// last), a comment after its value kept; a key it hasn't is added as the front matter's last line; null takes a key's
+// lines out. Every other line, and each line's ending, stays as it was. null: no front matter.
+export function withCardFields(text, fields) {
+  const s = String(text ?? "");
+  const open = /^---[ \t]*\r?\n/.exec(s);
+  const fm = splitFront(s);
+  if (!open || !fm) return null;
+  const nl = /\r\n/.test(fm.head) || /^---[ \t]*\r\n/.test(s) ? "\r\n" : "\n";
+  // Each line with its own ending; the last one's is the one before the closing ---.
+  const tail = s.slice(open[0].length + fm.head.length);
+  const lastEnd = /^\r?\n/.exec(tail)?.[0] ?? nl;
+  let lines = fm.head === "" ? [] : fm.head.split("\n").map((l, i, a) => (i < a.length - 1 ? (l.endsWith("\r") ? { t: l.slice(0, -1), end: "\r\n" } : { t: l, end: "\n" }) : { t: l, end: lastEnd }));
+  for (const [k, v] of Object.entries(fields ?? {})) {
+    if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(k)) continue;
+    const re = new RegExp(`^${k}\\s*:`);
+    if (v === null || v === undefined || v === "") { lines = lines.filter((l) => !re.test(l.t)); continue; }
+    let n = 0;
+    lines = lines.map((l) => (re.test(l.t) ? (n++, { ...l, t: `${k}: ${yamlQuote(v)}${valueComment(l.t.replace(re, ""))}` }) : l));
+    if (!n) lines.push({ t: `${k}: ${yamlQuote(v)}`, end: nl });
+  }
+  // The closing --- follows the last line's ending, which the tail no longer carries.
+  const head = lines.map((l) => l.t + l.end).join("");
+  return s.slice(0, open[0].length) + head + tail.replace(/^\r?\n/, "");
+}
+// The " # comment" after a front matter value, as the board and parseFront cut it, or "".
+function valueComment(rest) {
+  const r = String(rest ?? "");
+  const q = /^\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(\s+#.*?)?\s*$/.exec(r);
+  if (q) return q[1] ?? "";
+  if (/^\s*["']/.test(r)) return "";
+  const at = r.search(/\s+#/);
+  return at >= 0 ? r.slice(at).replace(/\s+$/, "") : "";
+}
+
+// A column's place on the board; a status the board hasn't (or none) is its first column, as the board draws it.
+const columnAt = (columns, status) => Math.max(0, (columns ?? []).indexOf(String(status ?? "").trim().toLowerCase()));
+// A column as the board writes it: "Doing", "In progress".
+export const columnLabel = (c) => { const s = String(c ?? ""); return s.charAt(0).toUpperCase() + s.slice(1).replace(/[-_]+/g, " "); };
+// The tab a card names and the one a terminal is labelled with (herdr.tab) are the same tab: a remote tab's id has
+// its machine before a slash on the card (as herdr-ws-spec's cardOfTerminal compares them).
+export const sameTab = (cardTab, tab) => Boolean(cardTab) && Boolean(tab) && (String(cardTab) === String(tab) || String(cardTab).endsWith(`/${tab}`));
+// A branch name --branch takes (git's rules, the ones a typo breaks): no spaces, no "..", no ~^:?*[\, not starting
+// with - or /, not ending with /, . or .lock.
+export const okBranchName = (b) => {
+  const s = String(b ?? "");
+  return /^[^\s~^:?*[\\\x00-\x1f\x7f]+$/.test(s) && !/^[-/]|\/$|\.$|\.lock$|\.\.|\/\/|@\{/.test(s) && s !== "@";
+};
+const andWords = (list) => (list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`);
+const lowId = (v) => String(v ?? "").trim().toLowerCase();
+
+// Whether an agent may build a spec or make its cards (spec cards, spec start and spec done ask this one rule): it
+// is accepted, and Herdr recorded the person's Accept. A file that says accepted with no Accept recorded (origin
+// "outside": an agent edited it, it was moved, Herdr's state was lost) waits for the person as one not accepted.
+// sp: { id, status, origin }. null when it may, else { ok: false, error, message, … }.
+export function buildRefusal(sp) {
+  const id = sp?.id ?? "";
+  if (sp?.status !== "accepted") return { ok: false, error: "not accepted", status: sp?.status ?? null, message: `${id} isn't accepted yet: it waits for the person's Accept in Specs. Don't build it until then.` };
+  if (sp.origin === "outside") return { ok: false, error: "outside", status: "accepted", origin: "outside", message: `${id} was accepted outside Herdr: it waits for the person's Accept in Specs. Don't build it or make its cards until then.` };
+  return null;
+}
+
+// What spec start and spec done check first, in this order: an agent may build the spec (buildRefusal), it has the
+// slice, and (start only) the slices it waits for are in the board's finish column or later, as Build slices…
+// leaves a slice out.
+// A refusal { ok: false, error, message, … } or { ok: true, slice, card } (card: the board's card, or null).
+function sliceFirst({ spec, slice: sliceId, slices = [], cards = [], board }, start) {
+  const id = spec?.id ?? "";
+  const no = buildRefusal(spec);
+  if (no) return no;
+  const want = String(sliceId ?? "").trim().toUpperCase();
+  const sl = slices.find((x) => String(x.id).toUpperCase() === want);
+  if (!sl) return { ok: false, error: "slice", slices: slices.map((x) => x.id), message: slices.length ? `${id} has no slice ${sliceId}; its slices are ${andWords(slices.map((x) => x.id))}.` : `${id} has no slices: its Slices table is empty.` };
+  const byId = (cid) => (cid ? cards.find((c) => lowId(c.id) === lowId(cid)) ?? null : null);
+  const k = byId(sl.card);
+  // A card in the last column is done, whatever it waits for.
+  const cols = board.columns, at = k ? columnAt(cols, k.status) : -1;
+  if (start && k && at === cols.length - 1 && cols.indexOf(board.start) !== at) return { ok: false, error: "done", card: k.id, slice: sl.id, status: cols[at], message: `${k.id} (${sl.id}) is in ${columnLabel(cols[at])}: the slice is done. Nothing was written.` };
+  if (start) {
+    const fin = board.columns.indexOf(board.finish);
+    const waiting = [];
+    for (const a of sl.after ?? []) {
+      const dep = slices.find((x) => String(x.id).toUpperCase() === String(a).toUpperCase());
+      const k = byId(dep?.card);
+      if (!k || columnAt(board.columns, k.status) < fin) waiting.push({ slice: String(a), card: k?.id ?? null, status: k ? board.columns[columnAt(board.columns, k.status)] : null });
+    }
+    if (waiting.length) {
+      const words = waiting.map((x) => `${x.slice} (${x.card ? `${x.card}, in ${columnLabel(x.status)}` : "no card yet"})`);
+      return { ok: false, error: "waits", slice: sl.id, waiting, message: `${sl.id} waits for ${andWords(words)}: build and review ${waiting.length > 1 ? "those" : "that"} first.` };
+    }
+  }
+  return { ok: true, slice: sl, card: k };
+}
+
+// spec start <id> <slice>. ctx: { spec: { id, status, origin }, slice (its id as typed), slices: [{ id, after, card }],
+// cards: the board's [{ id, status, terminal, tab, branch }], board: { columns, start, finish },
+// who: { terminal, tab, program, unknown } (no terminal: not run in a Herdr terminal; unknown: hc didn't answer
+// for it, so its tab isn't known), agent: { live, name, unknown } for the terminal the slice's card names (null
+// when it names none; unknown: hc couldn't say whether it is there), branch: { name } or { name: null, why: "default" |
+// "detached" | "outside", base }, today: "2026-12-04" }.
+// Answers a refusal; { ok: true, make: true } when the slice has no card yet (spec cards makes the spec's missing
+// ones, then this is asked again); or { ok: true, card, slice, from, status, fields (the lines to write, {} for
+// none), already, back, branch, branchWritten, branchWhy, terminal, program }.
+export function sliceStart(ctx) {
+  const first = sliceFirst(ctx, true);
+  if (!first.ok) return first;
+  const { slice: sl, card: k } = first;
+  if (!k) return { ok: true, make: true, slice: sl.id };
+  const { board, who = {}, agent = null, branch = {}, today } = ctx;
+  const cols = board.columns;
+  const at = columnAt(cols, k.status), st = cols.indexOf(board.start), fin = cols.indexOf(board.finish);
+  const same = Boolean(who.terminal) && k.terminal === who.terminal && (!k.tab || !who.tab || sameTab(k.tab, who.tab));
+  if (k.terminal && !same && agent?.unknown) return { ok: false, error: "unknown", card: k.id, slice: sl.id, agent: { terminal: k.terminal }, ...(agent.why ? { why: agent.why } : {}),
+    message: agent.why === "missing"
+      ? `${k.id} (${sl.id}) names an agent in ${k.terminal}, and hc isn't on PATH here to say whether it's still there. Nothing was written; run this from a Herdr terminal.`
+      : `${k.id} (${sl.id}) names an agent in ${k.terminal}, and hc couldn't say whether it's still there. Nothing was written; try again.` };
+  if (k.terminal && !same && agent?.live) return { ok: false, error: "agent", card: k.id, slice: sl.id, agent: { name: agent.name, terminal: k.terminal }, message: `${k.id} (${sl.id}) has ${agent.name} on it, in ${k.terminal}: Go to on its card shows it. Leave this slice to it.` };
+  const already = same && at >= st && at < fin;
+  const fields = {};
+  if (branch.name && branch.name !== k.branch) fields.branch = branch.name;
+  if (!already) {
+    fields.status = board.start;
+    fields.terminal = who.terminal ?? null;
+    // hc didn't answer for this terminal: its tab isn't known, so a card already on it keeps the one it has.
+    fields.tab = !who.terminal ? null : who.unknown ? (k.terminal === who.terminal ? k.tab ?? null : null) : who.tab ?? null;
+    fields.started = today;
+  }
+  // Only what changes: a line set to what it says already isn't written.
+  for (const f of Object.keys(fields)) if ((fields[f] ?? null) === (k[f] ?? null)) delete fields[f];
+  return {
+    ok: true, card: k.id, slice: sl.id, from: k.status ?? null, status: already ? cols[at] : board.start, fields, already,
+    back: !already && at >= fin, branch: branch.name ?? k.branch ?? null, branchWritten: "branch" in fields, branchWas: "branch" in fields && k.branch ? k.branch : null,
+    branchWhy: branch.name || k.branch ? null : branch.why ?? null, branchBase: branch.base ?? null,
+    terminal: who.terminal ?? null, program: who.terminal ? who.program ?? "agent" : null, hcUnknown: Boolean(who.terminal && who.unknown), hcMissing: Boolean(who.terminal && who.unknown && who.why === "missing"),
+  };
+}
+
+// spec done <id> <slice>. ctx: sliceStart's spec, slice, slices (with criteria), cards and board; trails: { [n]:
+// criterionTrail(history, n) } for the slice's criteria; branch: as sliceStart's.
+// Answers a refusal (criteria with no answer or whose newest answer differs: missing, differs) or { ok: true, card,
+// slice, from, status, fields, already, neverStarted, answers: [{ criterion, verdict, hand }], branch, branchWritten,
+// branchWhy }. The answers are checked first; a card in the finish column or later with its answers in is already
+// done: nothing to write.
+export function sliceDone(ctx) {
+  const first = sliceFirst(ctx, false);
+  if (!first.ok) return first;
+  const { slice: sl, card: k } = first;
+  const id = ctx.spec?.id ?? "";
+  if (!k) return { ok: false, error: "nocard", slice: sl.id, message: `${sl.id} has no card yet: herdr-ws-spec spec start ${id} ${sl.id} makes it when the slice's work begins.` };
+  const { board, trails = {}, branch = {} } = ctx;
+  const cols = board.columns;
+  const at = columnAt(cols, k.status), st = cols.indexOf(board.start), fin = cols.indexOf(board.finish);
+  const answers = (sl.criteria ?? []).map((n) => {
+    const t = trails[n] ?? trails[String(n)] ?? null;
+    return { criterion: Number(n), verdict: t?.latest?.verdict ?? null, hand: t?.checkByHand ?? null };
+  });
+  // The answers first, whatever column the card is in: one moved to the finish column by hand before its criteria
+  // were answered is refused too, and neither it nor the card its slices sit under moves.
+  const missing = answers.filter((a) => !a.verdict).map((a) => a.criterion);
+  const differs = answers.filter((a) => a.verdict === "differs").map((a) => a.criterion);
+  if (missing.length || differs.length) {
+    const bits = [];
+    if (missing.length) bits.push(`${missing.length > 1 ? "criteria" : "criterion"} ${andWords(missing.map(String))} ${missing.length > 1 ? "have" : "has"} no answer`);
+    if (differs.length) bits.push(`${differs.length > 1 ? "criteria" : "criterion"} ${andWords(differs.map(String))} ${differs.length > 1 ? "differ" : "differs"}`);
+    const there = at >= fin ? ` Its card ${k.id} is in ${columnLabel(cols[at])} already; it stays there.` : "";
+    return { ok: false, error: "answers", card: k.id, slice: sl.id, status: cols[at], missing, differs, answers, ...(at >= fin ? { already: true } : {}), message: `${sl.id} isn't done: ${bits.join(", ")}.${there} Record ${missing.length + differs.length > 1 ? "them" : "it"} with herdr-ws-spec spec review, then run this again.` };
+  }
+  if (at >= fin) return { ok: true, card: k.id, slice: sl.id, from: k.status ?? null, status: cols[at], fields: {}, already: true, neverStarted: false, answers, branch: k.branch ?? null, branchWritten: false, branchWhy: null };
+  const fields = { status: board.finish };
+  // The branch by start's rule, on a card that has none yet (one never started, or started outside a branch).
+  if (!k.branch && branch.name) fields.branch = branch.name;
+  return {
+    ok: true, card: k.id, slice: sl.id, from: k.status ?? null, status: board.finish, fields, already: false, neverStarted: at < st, answers,
+    branch: k.branch ?? branch.name ?? null, branchWritten: "branch" in fields, branchWhy: k.branch || branch.name ? null : branch.why ?? null, branchBase: branch.base ?? null,
+  };
+}
+
+// Where the card a slice card sits under goes: on start, to the start column when it sits before it; on done, to the
+// finish column when every card under it is in the finish column or later and it sits before it, also where the
+// finish column is the board's last (the agent put every slice there; the pull request watch never moves a parent
+// into the last column nor backwards, so nothing moves it again). Never backwards.
+// parent: { id, status }; kids: the cards whose parent: names it, as they are after this run's write.
+// slices (done): the spec's slices [{ id, card }] with cards (the board's): every slice of the spec needs a card in
+// the finish column or later too, so a slice with no card (skipped, or added since) keeps the parent where it is.
+// The column, or null.
+export function parentMove(kind, { parent, kids = [], board, slices = null, cards = [] }) {
+  if (!parent) return null;
+  const cols = board.columns;
+  const at = columnAt(cols, parent.status);
+  if (kind === "start") { const st = cols.indexOf(board.start); return st >= 0 && at < st ? board.start : null; }
+  const fin = cols.indexOf(board.finish);
+  if (fin < 0 || at >= fin || !kids.length) return null;
+  if (!kids.every((c) => columnAt(cols, c.status) >= fin)) return null;
+  if (slices && !slices.every((sl) => { const k = sl.card ? cards.find((c) => lowId(c.id) === lowId(sl.card)) : null; return k && columnAt(cols, k.status) >= fin; })) return null;
+  return board.finish;
+}
+
+// The branch line's words when a card has no branch: after a start or a done.
+function noBranchWords(r) {
+  if (r.branch || !r.branchWhy) return "";
+  const why = r.branchWhy === "default" ? `this folder is on ${r.branchBase ?? "the default branch"}${r.branchBase ? ", the default branch" : ""}`
+    : r.branchWhy === "detached" ? "this folder has no branch checked out" : "this folder isn't in a git repository";
+  return ` No branch: on it: ${why}. Run this again from the slice's worktree, or with --branch <name>.`;
+}
+// spec start's answer, after any spec cards lines: the card, then the card its slices sit under when it moved.
+export function startWords(r, { parent = null, parentMoved = null } = {}) {
+  const on = r.branch ? `, on ${r.branch}` : "";
+  const agent = r.terminal ? `, with ${r.program} in ${r.terminal}` : ", with no agent on it";
+  let line = r.already
+    ? `${r.card} (${r.slice}) is started already: in ${columnLabel(r.status)}${on}${agent}.${r.branchWritten ? ` Its branch: is ${r.branch} now${r.branchWas ? ` (it was ${r.branchWas})` : ""}.` : ""}`
+    : `${r.card} (${r.slice}) is ${r.back ? "back " : ""}in ${columnLabel(r.status)}${on}${agent}.`;
+  if (r.branchWas && !r.already) line += ` Its branch: was ${r.branchWas}.`;
+  if (r.hcMissing) line += ` hc isn't on PATH here, so the board may not show this agent on the card; run this from a Herdr terminal.`;
+  else if (r.hcUnknown) line += ` hc didn't answer for ${r.terminal}, so the board may not show this agent on the card; run this again.`;
+  if (!r.terminal) line += " This wasn't run in a Herdr terminal, so the board shows no agent on the card.";
+  line += noBranchWords(r);
+  const L = [line];
+  if (parent && parentMoved) L.push(`${parent}, the card its slices sit under, moved to ${columnLabel(parentMoved)}.`);
+  return L.join("\n");
+}
+// spec done's answer: the card and each criterion's newest answer, then the card its slices sit under when it moved.
+export function doneWords(r, { parent = null, parentMoved = null } = {}) {
+  const parentLine = parent && parentMoved ? `${parent}, the card its slices sit under, moved to ${columnLabel(parentMoved)}: every slice is there.` : null;
+  const said = (a) => {
+    const v = { met: "met", partly: "partly", unchecked: "not checked" }[a.verdict] ?? String(a.verdict);
+    const hand = a.verdict === "met" && a.hand?.length ? `, with ${a.hand.length > 1 ? `${a.hand.length} checks` : "a check"} by hand waiting` : "";
+    return `${v}${hand}`;
+  };
+  const crit = r.answers.map((a, i) => `${i ? "criterion" : "Criterion"} ${a.criterion}: ${said(a)}`).join("; ");
+  if (r.already) return [`${r.card} (${r.slice}) is in ${columnLabel(r.status)} already${parentLine ? "" : "; nothing was written"}.${crit ? ` ${crit}.` : ""}`, parentLine].filter(Boolean).join("\n");
+  let line = `${r.card} (${r.slice}) is in ${columnLabel(r.status)}${r.branchWritten ? `, on ${r.branch}` : ""}.${crit ? ` ${crit}.` : ""}`;
+  if (r.neverStarted) line += ` It was never started: spec start didn't run for ${r.slice}, so its card has no agent or started date.${noBranchWords(r)}`;
+  return [line, parentLine].filter(Boolean).join("\n");
 }
 
 // ---------------------------------------------------------------------------------------------

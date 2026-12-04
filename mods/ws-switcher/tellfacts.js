@@ -84,13 +84,13 @@ export function messageOf(e, title = "") {
     case "changes": return `Changes asked for ${name}: "${oneLine(e.said)}". Revise that file; it stays proposed. Stop when it's done.`;
     case "reopen": return `${name} was reopened in Herdr. It's proposed again, not in force; don't build more on it until it's accepted.`;
     // A spec's: the brief's three (Build 2, Statuses and who approves).
-    case "spec-accept": return `Spec ${name} was accepted in Herdr. You're done: the person creates its slice cards in Specs.`;
+    case "spec-accept": return `Spec ${name} was accepted in Herdr. If you're asked to build it, begin each slice with herdr-ws-spec spec start ${oneLine(e.id)} <slice>, have each of its criteria answered with herdr-ws-spec spec review, and end it with herdr-ws-spec spec done ${oneLine(e.id)} <slice>. Otherwise you're done: the person creates its slice cards in Specs.`;
     case "spec-decline": return `Spec ${name} was declined in Herdr. Don't build on it; stop.`;
     case "spec-changes": return `Changes asked for spec ${name}: "${oneLine(e.said)}". Revise that file, run herdr-ws-spec spec propose ${oneLine(e.id)}, and stop.`;
     // The person's It doesn't on a criterion, sent to the slice card's agent (herdr-ws-spec sendBack).
     case "criterion-differs": {
       const n = oneLine(e.criterion);
-      return `Criterion ${n} of spec ${name} doesn't hold: the person checked it by hand: "${oneLine(e.said)}". ${oneLine(e.card) ? `Your card ${oneLine(e.card)} ${oneLine(e.column) ? `is back in ${oneLine(e.column)}` : "has it under its Notes"}. ` : ""}Fix it, then ask for a review of criterion ${n}; herdr-ws-spec spec show ${oneLine(e.id)} has the criterion.`;
+      return `Criterion ${n} of spec ${name} doesn't hold: the person checked it by hand: "${oneLine(e.said)}". ${oneLine(e.card) ? `Your card ${oneLine(e.card)} ${oneLine(e.column) ? `is back in ${oneLine(e.column)}` : "has it under its Notes"}. ` : ""}Fix it, then ask for a review of criterion ${n}, and once it's answered run herdr-ws-spec spec done ${oneLine(e.id)} ${oneLine(e.slice) || "<slice>"}; herdr-ws-spec spec show ${oneLine(e.id)} has the criterion.`;
     }
     case "against": {
       const pr = oneLine(e.pr).replace(/^#/, "");

@@ -537,11 +537,19 @@ export function buildMessage(plan, { finish = "Review", workspace = "", home = "
     lines.push("", "Left out:");
     for (const o of plan.out) lines.push(`- ${o.slice}${o.card ? ` (${o.card})` : ""}: ${o.why}`);
   }
+  // With the spec read, the slice's card is kept by the two commands (herdr-ws-spec spec start and spec done), in place
+  // of writing branch: and moving the card by hand; from the cards alone (Specs off), as before.
+  const id = plan.spec || plan.specTitle;
   const review = withSpec
-    ? `Have a reviewer check each slice and record an answer for each of its criteria with herdr-ws-spec spec review. Move its card to ${finish} only after that.`
+    ? `Have a reviewer check each slice and record an answer for each of its criteria with herdr-ws-spec spec review. Then run herdr-ws-spec spec done ${id} <slice>: it moves the card to ${finish} once every criterion is answered and none differs.`
     : `Have a reviewer check each slice against the criteria its card lists. Move its card to ${finish} only after that.`;
+  // Specs on but the spec not read (spec show failed or timed out, its branch gone): the hand way, said as the
+  // fallback, since the builder's instructions name spec start and spec done.
+  const where = withSpec
+    ? `Before a slice's first change, run herdr-ws-spec spec start ${id} <slice> in its worktree (or have its helper run it there): it moves the card and writes its branch, agent and start.`
+    : `Write branch: on every slice card.${specsOn ? ` (The spec couldn't be read when this was written: if herdr-ws-spec spec start refuses ${id}, keep the cards by hand as said here.)` : ""}`;
   lines.push("", "How:",
-    `- One worktree and one branch per repo for the whole spec; if the spec has a worktree already, use it. Each slice is one commit. Write branch: on every slice card.`,
+    `- One worktree and one branch per repo for the whole spec; if the spec has a worktree already, use it. Each slice is one commit. ${where}`,
     `- Start a slice only once the slices it waits for are built and reviewed. Slices in different repos that don't wait for each other run side by side.`,
     `- ${review}`,
     `- No more than ${["zero", "one", "two", "three", "four", "five"][MAX_HELPERS] ?? MAX_HELPERS} helpers at once.`,
