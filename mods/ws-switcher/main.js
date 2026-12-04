@@ -101,7 +101,12 @@
 //                        terminals to move (the overlay's drops, a pane's Pop out, the picker's Move tab here); ws-tabs'
 //                        main copy does each once, in order (terminal.park, then terminal.keep)
 //   workspaces.launch    { workspace, name, task, split?: { pane, direction }, at }: ws-presets' Start asks this block to
-//                        start a preset (split: beside that pane, from a pane header's split picker)
+//                        start a preset (split: beside that pane, from a pane header's split picker). Or
+//                        { workspace, name: "reviewer", run: { id, word? }, at }: Investigate on a failed automation run (the
+//                        bell, History) asks for a reviewer told about that run: this block writes its first message
+//                        from its own run record (runfacts.js investigateTask; word: what History showed, used only
+//                        where the record has no outcome) and starts it in the run's workspace (investigate(); one
+//                        start per run within 5 s)
 //   workspaces.order     { order, folded, scratchFolded }: the menu's order and folded groups (arrange.js, ~/.herdr/workspaces/.order.json)
 //   workspaces.arrange   { order?, folded?, scratchFolded?, groups?: { id: group or null }, at }: the menu asks this block to
 //                        save a drag, a fold or a workspace's group (applyArrange())
@@ -197,7 +202,8 @@ import { h_flex, v_flex, InputState, Input, ScrollHandle, TextareaState, Textare
 import { spaces, panes, machines, run, theme, shared, setShared, props, openOverlay, closeOverlay, home, appHome, layout, watchFolder, readTextFile, writeTextFile, pickFolder, notify, window, nextCommand, focused, updates, checking, hc } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
-import { Runner, runnerDir, globalDir, parseAutomation } from "./automations.js";
+import { Runner, runnerDir, globalDir, parseAutomation, exists } from "./automations.js";
+import { investigateTask, claudeTranscript, providerOf } from "./runfacts.js";
 import { PrWatcher } from "./prs.js";
 import { GhWatcher } from "./ghboard.js";
 import { Scratch, isScratch, scratchDef, scratchLabel, scratchWhen, scratchDeleteButton, scratchRoot, keepPending, commandFailTitle } from "./scratch.js";
@@ -301,7 +307,9 @@ let userShell = null;
 // the task for its first message, if any. split ({ pane, direction }, from a pane header's split
 // picker): beside that pane instead, in a pane named after the preset (pane.split runs argv as it is,
 // so it goes through the person's shell: splitfacts.js splitArgv). A pane that's gone: a tab as usual.
-function startPreset(preset, active, prompt = "", split = null, cx = null) {
+// at ({ space, folder }, Investigate's): that space (shown by the tab it makes) and folder instead of the
+// shown space; no space, a new one in that folder.
+function startPreset(preset, active, prompt = "", split = null, cx = null, at = null) {
   const shown = spaces().find((s) => s.active);
   const launch = presetLaunch(preset, prompt);
   const { argv, task } = withTask(launch.argv, launch.task);
@@ -319,6 +327,11 @@ function startPreset(preset, active, prompt = "", split = null, cx = null) {
         notify({ title: `Couldn't start ${preset.name}`, body: String(e?.message ?? e), level: "error" });
       }
     });
+    return;
+  }
+  if (at) {
+    if (at.space) run("tab.new", { space: at.space, name: preset.name, argv, ...(at.folder ? { folder: at.folder } : {}), ...(task ? { task } : {}) });
+    else run("space.new", { ...(at.folder || active?.root ? { folder: at.folder || active.root } : {}), tab: preset.name, argv, ...(task ? { task } : {}) });
     return;
   }
   if (shown) run("tab.new", { space: shown.id, name: preset.name, argv, ...(task ? { task } : {}) });
@@ -1675,6 +1688,55 @@ export default class Workspaces extends View {
   // they close). From the 500ms timer only, never from render: several of them start tasks
   // (cx.spawn), and one started from render stops at its first await. A start asked for more
   // than 15s ago is dropped, never run late.
+  // Investigate on a failed automation run (shared "workspaces.launch" with a run): the reviewer preset,
+  // in the run's workspace, told which automation it is, how it ended and where its log or conversation is
+  // (runfacts.js investigateTask, from this block's own run record). It starts as a tab in that workspace's
+  // shown space, else the space last shown in it, else its first (making the tab shows that space, and
+  // sync() follows it into the workspace), in the folder the run ran in. With no space there, that workspace
+  // is shown first and a new space made, in the run's folder when it's that workspace's or nobody's (a new
+  // space joins the shown workspace then), else at its root, so the space can't join another workspace.
+  // No reviewer preset there: a toast, nothing started. One start per run within 5 s. word: what History
+  // showed for the run (investigateTask uses it only where the record has no outcome).
+  investigate(id, cx, word = null) {
+    const now = Date.now();
+    this.investigated ??= new Map();
+    const last = this.investigated.get(id);
+    if (last != null && now - last >= 0 && now - last < 5000) return;
+    const r = (shared("workspaces.automation.runs") ?? []).find((x) => x && x.id === id) ?? null;
+    if (!r) { notify({ title: "That run isn't there any more", body: "Only an automation's last runs are kept, so there's nothing to investigate.", level: "warning" }); return; }
+    const def = (shared("workspaces.defs") ?? []).find((d) => d.id === r.ws && !d.error) ?? null;
+    if (!def) { notify({ title: `Couldn't investigate ${r.name}`, body: "Its workspace isn't there any more.", level: "warning" }); return; }
+    const preset = presetsFor(r.ws).find((x) => x.name === "reviewer");
+    if (!preset) {
+      notify({ title: `No reviewer preset in ${def.name}`, body: "Investigate starts the reviewer preset: add one in Agent presets, then press it again.", level: "warning" });
+      return;
+    }
+    this.investigated.set(id, now);
+    for (const [k, at] of this.investigated) if (now - at > 60e3) this.investigated.delete(k);
+    const a = ((shared("workspaces.automations") ?? {})[r.ws] ?? []).find((x) => x && x.name === r.name) ?? null;
+    cx.spawn(async () => {
+      try {
+        const file = a?.file && (await exists(a.file)) ? a.file : null;
+        const guess = providerOf(r.app ?? r.conv?.provider) === "claude" && r.conv?.id ? claudeTranscript(home(), r.folder, r.conv.id) : null;
+        const transcript = guess && (await exists(guess)) ? guess : null;
+        const folder = r.folder && !r.machine && (await exists(r.folder)) ? r.folder : def.root ?? null;
+        const assigned = shared("workspaces.assigned") ?? {};
+        const mine = spaces().filter((s) => assigned[s.id] === r.ws && !s.machine);
+        const lastShown = (shared("workspaces.last") ?? {})[r.ws];
+        const space = mine.find((s) => s.active) ?? mine.find((s) => s.id === lastShown) ?? mine[0] ?? null;
+        let where = folder;
+        if (!space) {
+          const owner = folder ? match(folder, shared("workspaces.defs") ?? []) : null;
+          if (owner && owner !== r.ws) where = def.root ?? null;
+          setShared("workspaces.active", r.ws);
+        }
+        startPreset(preset, def, investigateTask({ r, a, file, transcript, wsName: def.name, word: typeof word === "string" ? word : null }), null, cx, { space: space?.id ?? null, folder: where });
+      } catch (e) {
+        notify({ title: `Couldn't investigate ${r.name}`, body: String(e?.message ?? e), level: "error" });
+      }
+    });
+  }
+
   requests(cx) {
     const ask = shared("workspaces.create") ?? null;
     if (ask !== this.asked) {
@@ -1705,8 +1767,13 @@ export default class Workspaces extends View {
     const launchAsk = shared("workspaces.launch") ?? null;
     if (launchAsk?.at !== this.launchAsked) {
       this.launchAsked = launchAsk?.at;
-      const preset = launchAsk && Date.now() - launchAsk.at < 15000 && presetsFor(launchAsk.workspace).find((x) => x.name === launchAsk.name);
-      if (preset) startPreset(preset, (shared("workspaces.defs") ?? []).find((d) => d.id === launchAsk.workspace), launchAsk.task ?? "", launchAsk.split ?? null, cx);
+      // Investigate on a failed run: its own steps (the message is written here, from the run's record).
+      const recent = launchAsk && Date.now() - launchAsk.at < 15000;
+      if (recent && launchAsk.run) this.investigate(launchAsk.run.id, cx, launchAsk.run.word ?? null);
+      else {
+        const preset = recent && presetsFor(launchAsk.workspace).find((x) => x.name === launchAsk.name);
+        if (preset) startPreset(preset, (shared("workspaces.defs") ?? []).find((d) => d.id === launchAsk.workspace), launchAsk.task ?? "", launchAsk.split ?? null, cx);
+      }
     }
     const runAsk = shared("workspaces.automation.run") ?? null;
     if (runAsk?.at !== this.runAsked) {

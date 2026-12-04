@@ -24,9 +24,11 @@ function snapshotInPage(opts) {
   const ROLES = new Set(["button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "combobox", "textbox", "searchbox", "slider", "spinbutton", "listbox", "treeitem"]);
   const LANDMARKS = { NAV: "navigation", MAIN: "main", HEADER: "banner", FOOTER: "contentinfo", ASIDE: "complementary", FORM: "form", DIALOG: "dialog", TABLE: "table", FIELDSET: "group" };
   const LANDMARK_ROLES = new Set(["navigation", "main", "banner", "contentinfo", "complementary", "form", "dialog", "alertdialog", "search", "region", "table", "tablist", "menu", "menubar", "toolbar", "alert", "status"]);
+  // opts.whole: nothing is cut here (only spaces squashed), so the daemon can redact a secret
+  // before it cuts (clipNodes, the same lengths).
   const squash = (s, n) => {
     const t = String(s == null ? "" : s).replace(/\s+/g, " ").trim();
-    return t.length > n ? t.slice(0, n - 1) + "…" : t;
+    return !opts.whole && t.length > n ? t.slice(0, n - 1) + "…" : t;
   };
   const attr = (el, a) => (el.getAttribute ? el.getAttribute(a) : null);
   function hidden(el) {
@@ -168,7 +170,7 @@ function snapshotInPage(opts) {
   function flush() {
     const t = squash(run, opts.lineChars || 300);
     // A run of separators alone ("|", "(", "·") says nothing.
-    if (t && /[\p{L}\p{N}]/u.test(t)) push({ d: runDepth, k: "text", text: runList ? "- " + t : t });
+    if (t && /[\p{L}\p{N}]/u.test(t)) push(opts.whole && runList ? { d: runDepth, k: "text", text: t, list: true } : { d: runDepth, k: "text", text: runList ? "- " + t : t });
     run = "";
     runList = false;
   }
@@ -288,7 +290,8 @@ function actInPage(target, action, value) {
     if (!name && el.closest && el.closest("label")) name = el.closest("label").textContent;
     if (!name) name = el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("name") || "";
   } else if (!name) name = el.innerText !== undefined ? el.innerText : el.textContent;
-  name = String(name || "").replace(/\s+/g, " ").trim().slice(0, 80);
+  // Whole: the daemon cuts it to 80 after redacting (clipAct).
+  name = String(name || "").replace(/\s+/g, " ").trim();
   const desc = { tag: tag.toLowerCase(), name, count };
   try { if (el.scrollIntoView) el.scrollIntoView({ block: "center" }); } catch (e) { /* not laid out */ }
   if (action === "focus") {
@@ -352,7 +355,7 @@ function actInPage(target, action, value) {
       try { el.focus(); } catch (e) { /* not focusable */ }
       el.textContent = v;
       el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-      return { ok: true, ...desc, value: v.slice(0, 80) };
+      return { ok: true, ...desc, value: v };
     }
     return { error: "kind", ...desc };
   }
@@ -463,6 +466,35 @@ export const textExpression = (opts = {}) => call(textInPage, opts);
 export const waitExpression = (opts = {}) => call(waitInPage, opts);
 
 // One snapshot node as a line.
+// What snapshotInPage({ whole: true }) gave, cut as the page cuts by default: a text run 300 (its
+// "- " for a list item after), a heading 200, a control's name 120, its link 100, its value 80, an
+// option 30, a landmark's or frame's name 80. Run after redaction, so a secret is never cut in two.
+export function clipNodes(nodes, { lineChars = 300 } = {}) {
+  const clip = (s, n) => (typeof s === "string" && s.length > n ? s.slice(0, n - 1) + "…" : s);
+  return (nodes || []).map((x) => {
+    const n = { ...x };
+    if (n.k === "text") {
+      n.text = clip(n.text, lineChars);
+      if (n.list) n.text = "- " + n.text;
+      delete n.list;
+    } else if (n.k === "heading") n.text = clip(n.text, 200);
+    else if (n.k === "group") n.name = clip(n.name, 80);
+    else if (n.k === "ref") {
+      n.name = clip(n.name, 120);
+      if (n.href !== undefined) n.href = clip(n.href, 100);
+      if (n.value !== undefined) n.value = clip(n.value, 80);
+      if (Array.isArray(n.options)) n.options = n.options.map((o) => (o === "…" ? o : clip(o, 30)));
+    }
+    return n;
+  });
+}
+
+// An action's answer cut after redaction: the element's name to 80 characters.
+export function clipAct(r) {
+  if (!r || typeof r.name !== "string" || r.name.length <= 80) return r;
+  return { ...r, name: r.name.slice(0, 80) };
+}
+
 export function nodeLine(n, { indent = true } = {}) {
   const pad = indent ? "  ".repeat(Math.max(0, Math.min(n.d || 0, 12))) : "";
   if (n.k === "heading") return `${pad}${"#".repeat(Math.max(1, Math.min(6, n.level || 2)))} ${n.text}`;

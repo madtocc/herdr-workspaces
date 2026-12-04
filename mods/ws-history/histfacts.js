@@ -649,6 +649,16 @@ export function runTip(st, kind = null) {
   return tip && times ? `${tip} (${times[1]} times)` : tip;
 }
 
+// Whether an opened run gets Investigate (a reviewer told why it failed): it ended badly and its tab is
+// closed. Its word (runState) says failed, timed out, no outcome or check failed, or a script's
+// "failed · exit N"; never "failed to start", a run still going, waiting, missed or one that went well.
+// Nor a run whose tab was closed before it said how it went (`closedWhy: "gone"`, r): the bell leaves it out too.
+export function investigable(st, r = null) {
+  const word = String(st?.word ?? "");
+  if (!st || st.open || r?.closedWhy === "gone") return false;
+  return word === "failed" || word === "timed out" || word === "no outcome" || /^failed · exit /.test(word) || /^check failed( ×\d+)?$/.test(word);
+}
+
 // The agents whose last words History reads (scan.js): a run of another ends as
 // "finished" or "closed", never "no report".
 export const READS = new Set(["claude", "pi", "antigravity"]);
