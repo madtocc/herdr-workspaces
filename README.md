@@ -46,11 +46,14 @@ bar's bell (below), not on the switcher.
 
 ### Views
 
-![The Views menu, with Changes open beside an agent](previews/views.png)
+![Every view's tab in the tab bar, the Views menu open, with Changes beside an agent](previews/views.png)
 
-The tab bar's Views button opens the space's Changes and Files and the
-workspace's Board, Notes, Worktrees, History and Specs, each full size in place of the
-terminals (a pill before the tabs brings it back) or beside them as a pane.
+Every view has its own tab before your tabs, always: the workspace's Board,
+Notes, Worktrees, History and Specs, then the space's Changes and Files. A click
+shows it full size in place of the terminals, and a click on the one shown goes
+back; ⌥-click (or its right-click's Open beside) opens it beside them as a pane.
+The tabs keep their names while they fit and fold to icons only when they don't.
+Views… in the command palette still opens the menu of them with their keys.
 Changes and Files follow the terminal you were using. Files edits text, code,
 Markdown and SVG in place (Save, never on its own), previews Markdown, SVG and
 images (Source | Preview | Split), searches the folder, and opens a file in the
@@ -68,8 +71,8 @@ RECIPE's Open file section has the line for `keys.json`.
 
 A pane's Split right and Split down open a small picker under the button: a
 plain Terminal (Enter), a view, an agent or preset, or another tab of the space
-moved in as a pane (⌥-click still splits a shell at once). Drag a tab or a view
-pill along the tab bar to reorder it; drag a tab, a pill, a pane's header or an
+moved in as a pane (⌥-click still splits a shell at once). Drag a tab along the
+tab bar to reorder it; drag a tab, a view tab, a pane's header or an
 agent from the sidebar onto a pane to put it on that side (a pane onto another of
 its tab's middle swaps them), or a pane onto the tab bar to give it a tab of its
 own. A running terminal keeps running through the move. Pop out, beside Zoom on a
@@ -135,9 +138,9 @@ needs you and blue for unread updates only.
 
 Each workspace has a board, as columns or as a list. A task is one markdown
 file, so agents can read and write them too. The board belongs to the workspace,
-not to one space: once opened, it's a pill before the tabs of every space of the
-workspace, and it opens even when the workspace has no spaces. Open it from the
-tab bar's Views, full size or beside your terminals.
+not to one space: its tab is before the tabs of every space of the workspace,
+and it opens even when the workspace has no spaces, full size or beside your
+terminals.
 
 - **Start** on a card starts an agent on its task, in the repo or in a fresh git
   worktree, with the preset you pick. The card then shows that agent's live
@@ -178,9 +181,9 @@ with its own status columns, or as a list with a section per status.
 
 ![The Worktrees tab](previews/worktrees.png)
 
-Worktrees in the tab bar's Views lists every git worktree of the
+Worktrees in the tab bar lists every git worktree of the
 workspace's repos, wherever it was made. Like the board it belongs to the
-workspace: a pill in the tab bar of each of its spaces.
+workspace: a tab in the tab bar of each of its spaces.
 
 - **Where each one stands**: merged, a pull request open, commits with no pull
   request, uncommitted changes, and whether a card, a space or a terminal is in it.
@@ -200,10 +203,10 @@ workspace: a pill in the tab bar of each of its spaces.
 
 ![The History screen](previews/history.png)
 
-**History** in the tab bar's Views
+**History** in the tab bar
 lists the conversations your agents saved, newest first, whichever agent it
 was: Claude Code, Codex, Pi, Grok, OpenCode and Antigravity. Like the board it belongs to
-the workspace: a pill in the tab bar of each of its spaces.
+the workspace: a tab in the tab bar of each of its spaces.
 
 - **Resume** continues a conversation in a new tab, in the folder it ran in.
   One started from a preset comes back as that preset.
@@ -226,10 +229,10 @@ the workspace: a pill in the tab bar of each of its spaces.
 
 ![The Notes screen](previews/notes.png)
 
-**Notes** in the tab bar's Views keeps a
+**Notes** in the tab bar keeps a
 workspace's rough ideas, the ones you don't want to start yet. A note is just
 writing: its first line is its title, and it's saved as you type, one markdown
-file each in the workspace's `notes/` folder. Like the board it's a pill in the
+file each in the workspace's `notes/` folder. Like the board it's a tab in the
 tab bar of each of the workspace's spaces.
 
 - **Move to the board** when it's ready to be work: it becomes a card in the
@@ -243,7 +246,7 @@ tab bar of each of the workspace's spaces.
 
 ![The Specs screen](previews/specs.png)
 
-**Specs** in the tab bar's Views keeps a workspace's architectural decisions
+**Specs** in the tab bar keeps a workspace's architectural decisions
 (one database, a generated client: choices that rule out an alternative someone
 would reasonably pick later) where its agents are pointed at them.
 
@@ -255,8 +258,9 @@ request against a spec haven't run against GitHub yet; only an agent's own rules
 stop it accepting or checking in your name; and Maps isn't built. While it's off,
 nothing of Specs shows or runs, and agents are told nothing about it.
 
-Once it's on, it's still off until you turn it on for a workspace: Views lists it as "Off for Acme", and
-opening it offers **Turn on for Acme**, which adds a `decisions` block to the
+Once it's on, it's still off until you turn it on for a workspace: the switcher's
+menu has **Turn Specs on for Acme…** (and Views lists it as "Off for Acme"), which
+offers **Turn on for Acme**, which adds a `decisions` block to the
 workspace's `workspace.jsonc` and, ticked by default, an automation that reviews
 each new pull request against the decisions.
 
@@ -273,7 +277,7 @@ each new pull request against the decisions.
   spec first. Agents are pointed at them only in a workspace with Specs on.
 - **Reviews answer per decision**: the `reviewer` preset (and the automation)
   records Follows or Goes against with a sentence. A Goes against puts a red dot
-  on the Specs pill and an entry in the bell, and **Send back to codex** hands
+  on the Specs tab and an entry in the bell, and **Send back to codex** hands
   the change back to the agent that made it.
 - **Proposals wait for you**: Accept, Decline or Ask for changes, and the agent
   that proposed it is told in its prompt (or on its card if it has ended).
@@ -680,8 +684,8 @@ says how), or by hand:
    ```
 4. Switch to it: `herdr-app do layout.switch '{"name":"workspaces"}'`
    (`ctrl-shift-l` cycles back).
-5. Open the switcher and pick **New workspace from a folder…**. Views, at the
-   right of the tab bar, opens the workspace's board.
+5. Open the switcher and pick **New workspace from a folder…**. The Board tab, at
+   the left of the tab bar, opens the workspace's board.
 6. To start from the examples, copy them where Herdr reads them:
    - presets for every workspace: `examples/presets/*.md` to
      `~/.config/herdr-core/templates/` (where `hc run <name>` finds them too);

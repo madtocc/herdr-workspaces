@@ -61,24 +61,27 @@
   <g transform="translate(19 716) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></g><text x="44" y="728" fill="#a5a8ae" font-size="13">Secrets</text>
   <g transform="translate(19 744) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /> <circle cx="12" cy="12" r="3" /></g><text x="44" y="756" fill="#a5a8ae" font-size="13">Settings</text>
   <g transform="translate(19 772) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /> <path d="M12 5v14" /></g><text x="44" y="784" fill="#a5a8ae" font-size="13">Add machine</text>
-  <!-- tab bar: the workspace's screens as pills before the space's tabs, then the shown screen -->
-  <g transform="translate(312 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/><path d="M5.5 7h1.5"/><path d="M11.5 7h1.5"/><path d="M11.5 11h1.5"/><path d="M17.5 7h1"/></g>
-  <text x="333.0" y="29.0" fill="#a5a8ae" font-size="13">Board</text>
-  <rect x="385.1" y="8.0" width="111.4" height="32" rx="8" fill="#26272c"/>
-  <g transform="translate(397.1 17) scale(0.5833)" fill="none" stroke="#e8e9eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></g>
-  <text x="418.1" y="29.0" fill="#e8e9eb" font-size="13">History</text>
-  <g transform="translate(473.5 18.5) scale(0.4583)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18" /> <path d="m6 6 12 12" /></g>
-  <rect x="504.5" y="16.0" width="1.0" height="16" rx="0" fill="#2f3137"/>
-  <text x="523.5" y="29.0" fill="#a5a8ae" font-size="13">zsh</text>
-  <g transform="translate(950 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /> <path d="M12 5v14" /></g>
+  <!-- tab bar: every view's tab (the workspace's, then the space's) before the space's tabs, the shown one lit -->
+  <g transform="translate(312.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/><path d="M5.5 7h1.5"/><path d="M11.5 7h1.5"/><path d="M11.5 11h1.5"/><path d="M17.5 7h1"/></g>
+  <text x="333.0" y="29" fill="#a5a8ae" font-size="13">Board</text>
+  <g transform="translate(398.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8Z"/><path d="M15 3v4a2 2 0 0 0 2 2h4"/></g>
+  <text x="419.0" y="29" fill="#a5a8ae" font-size="13">Notes</text>
+  <g transform="translate(484.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/></g>
+  <text x="505.0" y="29" fill="#a5a8ae" font-size="13">Worktrees</text>
+  <rect x="586.0" y="8" width="93.0" height="32" rx="8" fill="#26272c"/>
+  <g transform="translate(598.0 17) scale(0.5833)" fill="none" stroke="#e8e9eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></g>
+  <text x="619.0" y="29" fill="#e8e9eb" font-size="13">History</text>
+  <g transform="translate(694.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M6 8.2V14a4 4 0 0 0 4 4h5.8M13 15l2.8 3-2.8 3"/></g>
+  <text x="715.0" y="29" fill="#a5a8ae" font-size="13">Changes</text>
+  <g transform="translate(797.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g>
+  <text x="818.0" y="29" fill="#a5a8ae" font-size="13">Files</text>
+  <rect x="867.0" y="16" width="1" height="16" fill="#2f3137"/>
+  <text x="886.0" y="29.0" fill="#a5a8ae" font-size="13">zsh</text>
+  <g transform="translate(1030 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /> <path d="M12 5v14" /></g>
   <!-- Beside (while a view is shown full size): moves it into a pane beside the tab's terminals -->
-  <g transform="translate(985 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/></g>
-  <text x="1005" y="28.5" fill="#a5a8ae" font-size="12.5">Beside Claude Code</text>
-  <!-- Views (ws-tabs, at the bar's right end): its menu opens the views, full size or beside -->
-  <rect x="1135.5" y="10.5" width="77" height="27" rx="7" fill="#26272c" stroke="#2f3137"/>
-  <g transform="translate(1145 17) scale(0.5833)" fill="none" stroke="#e8e9eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></g>
-  <text x="1165" y="28.5" fill="#e8e9eb" font-size="12.5">Views</text>
-  <!-- the bell (ws-notifications, right of Views): what needs you and what finished; red count while anything needs you -->
+  <g transform="translate(1065 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/></g>
+  <text x="1085" y="28.5" fill="#a5a8ae" font-size="12.5">Beside Claude Code</text>
+  <!-- the bell (ws-notifications, at the bar's right end): what needs you and what finished; red count while anything needs you -->
   <g transform="translate(1222 17) scale(0.5833)" fill="none" stroke="#e8e9eb" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></g>
   <rect x="1242" y="16" width="17" height="16" rx="8" fill="#e5534b"/>
   <text x="1250.5" y="28" fill="#111215" font-size="10.5" font-weight="600" text-anchor="middle">1</text>
