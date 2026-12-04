@@ -402,6 +402,127 @@ export function pickedPlan(args = {}) {
   };
 }
 
+// --- Checkboxes in Build N slices… (a spec card's slices: all, some, or one) ---
+//
+// The dialog's state is { on, dropped }: `on`, the row keys the person has checked (every buildable row at
+// first), and `dropped`, row key → the slice whose unchecking took it out. What is built is `on` and every
+// slice they wait for that this plan builds (added, saying for which), in the plan's own order, so a checked
+// set never starts in an order the spec forbids. Unchecking a slice another checked one waits for unchecks
+// that one too (the spec's first option: the dependent goes, not the dependency back), and its row says why.
+
+// What the rows a plan builds wait for, among themselves: key → the keys it waits for (directly).
+function waitsIn(plan) {
+  const bySlice = new Map((plan?.build ?? []).map((x) => [low(x.slice), x.key]));
+  return new Map((plan?.build ?? []).map((x) => [x.key, (x.after ?? []).map((a) => bySlice.get(low(a))).filter((k) => k && k !== x.key)]));
+}
+
+// The state a dialog opens with: every row it builds checked.
+export const checksStart = (plan) => ({ on: (plan?.build ?? []).map((x) => x.key), dropped: {} });
+
+// The state after a press on a row's checkbox (key). A row being built (checked, or added for a checked one)
+// goes, with every checked row that waits for it, each remembering which slice took it out; any other row is
+// checked, and the slices it waits for come with it (checkedPlan adds them).
+export function checksToggle(state, plan, key) {
+  const keys = new Set((plan?.build ?? []).map((x) => x.key));
+  if (!keys.has(key)) return state;
+  const on = new Set((state?.on ?? []).filter((k) => keys.has(k)));
+  const dropped = { ...(state?.dropped ?? {}) };
+  const built = new Set(checkedPlan(plan, state).build.map((x) => x.key));
+  if (!built.has(key)) {
+    on.add(key);
+    delete dropped[key];
+  } else {
+    const waits = waitsIn(plan);
+    const slice = (plan.build.find((x) => x.key === key) ?? {}).slice;
+    // Every row that waits for key, through any chain, goes with it.
+    const gone = new Set([key]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const [k, ws] of waits) if (!gone.has(k) && ws.some((w) => gone.has(w))) { gone.add(k); grew = true; }
+    }
+    for (const k of gone) on.delete(k);
+    // Every row that leaves with it says which slice took it out: one that waits for it, and one that was only
+    // there because a slice that left waited for it.
+    const after = new Set(checkedPlan(plan, { on: [...on] }).build.map((x) => x.key));
+    for (const k of built) if (k !== key && !after.has(k)) dropped[k] = slice;
+    delete dropped[key];
+  }
+  const next = plan.build.map((x) => x.key).filter((k) => on.has(k));
+  // A row being built has no "unchecked with" word left over from before.
+  for (const x of checkedPlan(plan, { on: next }).build) delete dropped[x.key];
+  return { on: next, dropped };
+}
+
+// The state carried over to a plan read again (Start's look again): checks kept for the rows still built, a row
+// no longer built forgotten, and a row that can be built now checked (as when the dialog opens), unless it waits,
+// through any chain, for a slice the person left unchecked: then it comes unchecked, saying which ("unchecked
+// with S2"), so a second Start never builds what they took out.
+export function checksKept(state, before, after) {
+  const was = new Set((before?.build ?? []).map((x) => x.key));
+  const on = new Set(state?.on ?? []);
+  const dropped = Object.fromEntries(Object.entries(state?.dropped ?? {}).filter(([k]) => (after?.build ?? []).some((x) => x.key === k)));
+  // The rows the person left unchecked: in the plan before and not built by its checks.
+  const builtBefore = new Set(before ? checkedPlan(before, state).build.map((x) => x.key) : []);
+  const left = new Set([...was].filter((k) => !builtBefore.has(k)));
+  const waits = waitsIn(after);
+  const sliceOf = new Map((after?.build ?? []).map((x) => [x.key, x.slice]));
+  const leftFor = (k) => {
+    const seen = new Set();
+    const walk = (c) => {
+      for (const w of waits.get(c) ?? []) {
+        if (seen.has(w)) continue;
+        seen.add(w);
+        if (left.has(w)) return w;
+        const r = walk(w);
+        if (r) return r;
+      }
+      return null;
+    };
+    return walk(k);
+  };
+  const keys = (after?.build ?? []).map((x) => x.key);
+  const next = keys.filter((k) => {
+    if (on.has(k)) return true;
+    if (was.has(k)) return false;
+    // Named as the press would have: the slice that took the waited-for row out, else that row's own slice.
+    const by = leftFor(k);
+    if (by) dropped[k] = state?.dropped?.[by] ?? sliceOf.get(by);
+    return !by;
+  });
+  return { on: next, dropped };
+}
+
+// The plan the checks leave: { ...plan, build: the checked rows and what they wait for, in the plan's order,
+// an added one with addedFor; count; notIn: the slices left unchecked, for the message; checkRows: every row the
+// plan builds for the dialog's list, each { ...row, checked, addedFor, droppedBy }; all: the plan's own count;
+// picked: how many are checked }. A plan of cards (a group's, loose ones) has no checks: returned as it is.
+export function checkedPlan(plan, state) {
+  if (!plan || isCardsPlan(plan) || plan.kind === "picked") return plan;
+  const waits = waitsIn(plan);
+  const want = new Set((state?.on ?? []).filter((k) => waits.has(k)));
+  const addedFor = new Map(); // key → the slices that wait for it
+  const sliceOf = new Map(plan.build.map((x) => [x.key, x.slice]));
+  const visit = (k, forSlice) => {
+    for (const w of waits.get(k) ?? []) {
+      if (want.has(w)) continue;
+      const had = addedFor.get(w);
+      if (had) { if (!had.includes(forSlice)) had.push(forSlice); continue; }
+      addedFor.set(w, [forSlice]);
+      visit(w, forSlice);
+    }
+  };
+  for (const k of want) visit(k, sliceOf.get(k));
+  const inBuild = (x) => want.has(x.key) || addedFor.has(x.key);
+  const sortIds = (xs) => [...xs].sort((a, b) => String(a).localeCompare(String(b), undefined, { numeric: true }));
+  const checkRows = plan.build.map((x) => ({ ...x, checked: inBuild(x), addedFor: addedFor.has(x.key) ? sortIds(addedFor.get(x.key)) : undefined,
+    droppedBy: !inBuild(x) ? state?.dropped?.[x.key] ?? null : null }));
+  const build = checkRows.filter((x) => x.checked).map(({ checked, droppedBy, ...x }) => x);
+  return { ...plan, build, count: build.length, notIn: checkRows.filter((x) => !x.checked).map((x) => x.slice), checkRows, all: plan.count, picked: want.size, checks: true };
+}
+
+// An unchecked row's word, when unchecking another slice it waits for took it out: "unchecked with S1".
+export const droppedLine = (row) => (row?.droppedBy ? `unchecked with ${row.droppedBy}` : "");
+
 // A picked plan's added row: "added: S2 and S3 wait for it", or "" for a row that was picked.
 export function addedLine(row) {
   const f = row?.addedFor ?? [];
@@ -527,6 +648,8 @@ export function buildRowLine(row, plan) {
   const after = row.after.map((a) => {
     if (inBuild.has(low(a))) return a;
     const o = (plan.known ?? plan.out).find((x) => low(x.slice) === low(a));
+    // Unchecked in the dialog (checkedPlan): buildable, but not in this build.
+    if (!o && (plan.notIn ?? []).some((x) => low(x) === low(a)) && plan.checks) return `${a}, unchecked`;
     if (!o) return `${a}, not in the spec`;
     const word = o.code === "done" ? "done" : o.code === "finished" ? low(o.reason).replace(/ already$/, "") : o.code === "agent" ? "being built" : "not built here";
     return `${a}, ${word}`;
@@ -592,8 +715,8 @@ export function buildMessage(plan, { finish = "Review", workspace = "", home = "
     lines.push(`- ${r.slice} ${stripSlice(r.title, r.slice)}: ${bits.join(", ")}${r.addedFor?.length ? ` (added: ${andList(r.addedFor)} ${r.addedFor.length === 1 ? "waits" : "wait"} for it)` : ""}`);
   }
   if (!plan.build.length) lines.push("- (nothing: every slice is built, being built or left out)");
-  // Slices picked on the board: the parent's other slices aren't this build's.
-  if (plan.kind === "picked" && plan.notIn?.length) lines.push("", `Not in this build: ${andList(plan.notIn)}. Leave them as they are.`);
+  // Slices picked on the board, or left unchecked in the dialog (checkedPlan): the others aren't this build's.
+  if ((plan.kind === "picked" || plan.checks) && plan.notIn?.length) lines.push("", `Not in this build: ${andList(plan.notIn)}. Leave them as they are.`);
   if (plan.out.length) {
     lines.push("", "Left out:");
     for (const o of plan.out) lines.push(`- ${o.slice}${o.card && !plan.rows ? ` (${o.card})` : ""}: ${o.why}`);
@@ -648,7 +771,8 @@ export function buildSays(plan, { who = null, finish = "Review", specsOn = true,
     ];
   }
   const withSpec = specsOn && plan?.fromSpec;
-  const parts = [withSpec ? "the spec and its card" : "its card", n === 1 ? "the slice with its criteria" : `the ${n} slices in this order with their criteria`];
+  const parts = [withSpec ? "the spec and its card" : "its card", n === 1 ? "the slice with its criteria" : `the ${n} slices in this order with their criteria`].filter((x) => n || !/slices in this order/.test(x));
+  if (plan?.checks && plan.notIn?.length) parts.push(`${andList(plan.notIn)} not in this build`);
   if (left) parts.push(`the ${left} left out and why`);
   return [
     { text: `Tells ${who || "the builder"} ${parts.join(", ")}, and how to work: ` },
@@ -705,7 +829,11 @@ export function startCheck(shown, fresh, { edited = false } = {}) {
       : `${o.reason} (since this opened)`;
     return { key: k, slice: x.slice, card: x.card, word, code: o?.code ?? "gone" };
   });
-  const added = (fresh?.build ?? []).filter((x) => !was.has(x.key ?? low(x.slice))).map((x) => x.slice);
+  // Rows new to the plan, not rows a plan with checks had listed unchecked (one coming back for a slice that waits
+  // for it is said apart, below).
+  const listed = new Set((shown?.checkRows ?? shown?.build ?? []).map((x) => x.key ?? low(x.slice)));
+  const added = (fresh?.build ?? []).filter((x) => !listed.has(x.key ?? low(x.slice))).map((x) => x.slice);
+  const back = (fresh?.build ?? []).filter((x) => listed.has(x.key ?? low(x.slice)) && !was.has(x.key ?? low(x.slice)));
   const left = (fresh?.build ?? []).map((x) => x.slice);
   // Loose cards need two to build together: fewer left, and the notice says so (Start stays off).
   if ((fresh?.least ?? 1) > 1 && left.length < fresh.least) {
@@ -730,8 +858,13 @@ export function startCheck(shown, fresh, { edited = false } = {}) {
   if (added.length) {
     sentences.push([{ text: `${andList(added)} can be built now`, bold: true }, { text: `, so ${added.length === 1 ? "it's" : "they're"} added${gone.length ? "" : " and nothing has started"}.` }]);
   }
+  if (back.length) {
+    const fors = [...new Set(back.flatMap((x) => x.addedFor ?? []))];
+    sentences.push([{ text: `${andList(back.map((x) => x.slice))} ${back.length === 1 ? "is" : "are"} added`, bold: true },
+      { text: `${fors.length ? `: ${andList(fors)} ${fors.length === 1 ? "waits" : "wait"} for ${back.length === 1 ? "it" : "them"} now` : ""}${gone.length || added.length ? "." : ", so nothing has started."}` }]);
+  }
   // The same slices in another order (the spec read at Start and not at open, a "Depends on" changed).
-  if (!gone.length && !added.length) sentences.push([{ text: "The order changed", bold: true }, { text: ", so nothing has started." }]);
+  if (!gone.length && !added.length && !back.length) sentences.push([{ text: "The order changed", bold: true }, { text: ", so nothing has started." }]);
   sentences.push([{ text: left.length ? `Press Start again to build ${left.length === 1 ? `${left[0]} alone` : andList(left)}.` : "Nothing is left to build." }]);
   if (edited && gone.length) sentences.push([{ text: `Your edits are kept, so the message still names ${andList(gone.map((g) => g.slice))}: Write it again, or take ${gone.length === 1 ? "it" : "them"} out yourself.` }]);
   const notice = sentences.flatMap((xs, i) => (i ? [{ text: " " }, ...xs] : xs));

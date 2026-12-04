@@ -1258,11 +1258,11 @@ export function checkLine(skills = {}) {
 // which; and how a spec is built (BUILD_RULE), which every agent where Specs is on is told.
 export function specLine(file) {
   const shape = file ? `To shape a new feature, use the \`spec\` skill (\`${file}\`) before planning: it asks the person the real choices, writes one spec and stops for approval. A fix, a refactor or a routine change needs no spec. ` : "";
-  return `${shape}A card with \`spec:\` is already shaped: build its slice. A card with \`shape: skip\` is built as written. ${BUILD_RULE} When you make a worktree for a card yourself, add its branch to the card's front matter (\`branch: <name>\`), so the reviews and the pull request watch find the card; a spec's slice gets it from \`spec start\`.`;
+  return `${shape}A card with \`spec:\` is a spec's one card, already shaped: build its slices. A card with \`shape: skip\` is built as written. ${BUILD_RULE} When you make a worktree for a card yourself, add its branch to the card's front matter (\`branch: <name>\`), so the reviews and the pull request watch find the card; a spec's card gets it from \`spec start\`.`;
 }
 // How a spec is built, the one rule every agent is told (agent-block, the agent guide, the spec skill, Build slices…'
 // first message and the message after Accept say it in these words or point to the commands).
-export const BUILD_RULE = "A spec is built only once it is accepted: if it isn't, stop and say it waits for the person's Accept in Specs. Whoever asked for the build (a card's Start, Build slices…, the person in chat), each slice begins with `herdr-ws-spec spec start <id> <slice>`, has each of its criteria answered with `herdr-ws-spec spec review`, and ends with `herdr-ws-spec spec done <id> <slice>`.";
+export const BUILD_RULE = "A spec is built only once it is accepted: if it isn't, stop and say it waits for the person's Accept in Specs. A spec is one board card: its slices are rows of that card's `## Slices` table, never cards of their own. Whoever asked for the build (a card's Start, Build slices…, the person in chat), each slice begins with `herdr-ws-spec spec start <id> <slice>`, has each of its criteria answered with `herdr-ws-spec spec review`, and ends with `herdr-ws-spec spec done <id> <slice>`; those two keep the slice's row and the card's `status:`, so don't edit either by hand.";
 
 // The workspace's Specify project (a top-level "specify" key beside "decisions" in workspace.jsonc):
 // { project, name, secret } or null. project is required; name shows it (the id when missing);
@@ -1410,7 +1410,9 @@ export function cardField(text, key) {
 export const SPEC_STATUSES = ["shaping", "proposed", "accepted", "declined"];
 export const SPEC_FILE = "spec.md";
 export const REPO_SPECS = "docs/specs";
-export const SLICE_COLUMNS = ["Slice", "What it delivers", "Repo", "Depends on", "Criteria", "Card"];
+export const SLICE_COLUMNS = ["Slice", "What it delivers", "Repo", "Depends on", "Criteria"];
+// A spec's Slices table may still have a Card column (a card per slice, written before a spec was one card): read
+// when it's there, never needed, never written. The slices' progress is on the spec's card (slicetable.js).
 // The list's groups, in its order.
 export const SPEC_GROUPS = ["unreadable", "waiting", "shaping", "branch", "building", "done", "declined"];
 // The headings a new spec gets, in order (the spec skill's references/spec-template.md).
@@ -1541,6 +1543,7 @@ export function parseSlices(lines) {
     if (i < 0) return { slices: [], error: `The Slices table has no "${c}" column` };
     col[c] = i;
   }
+  const cardAt = head.indexOf("card");
   const slices = [];
   for (let i = at + 1; i < ls.length && /^\s*\|/.test(ls[i]); i++) {
     const cells = tableCells(ls[i]);
@@ -1550,7 +1553,7 @@ export function parseSlices(lines) {
     slices.push({
       id, what: plainCell(cells[col["What it delivers"]]), repo: plainCell(cells[col.Repo]) || null,
       after: cellWords(cells[col["Depends on"]]).map((x) => x.toUpperCase()),
-      criteria: cellNumbers(cells[col.Criteria]), card: cellWords(cells[col.Card])[0] ?? null,
+      criteria: cellNumbers(cells[col.Criteria]), card: cardAt >= 0 ? cellWords(cells[cardAt])[0] ?? null : null,
     });
   }
   const seen = new Set();
@@ -1749,14 +1752,15 @@ export function specProblems(spec, body, ctx = {}) {
   return P;
 }
 
-// The list's group. sp: { error, status, merged, slices: { total, merged } }.
+// The list's group. sp: { error, status, merged, slices: { total, done } }: done once every slice's row is in the
+// board's last column.
 export function specGroupOf(sp) {
   if (sp.error) return "unreadable";
   if (sp.status === "declined") return "declined";
   if (sp.status === "shaping") return "shaping";
   if (sp.status === "proposed") return "waiting";
   if (!sp.merged) return "branch";
-  if (sp.slices?.total && sp.slices.merged >= sp.slices.total) return "done";
+  if (sp.slices?.total && (sp.slices.done ?? sp.slices.merged) >= sp.slices.total) return "done";
   return "building";
 }
 
@@ -1786,9 +1790,9 @@ export function specSkeleton({ title, by, documents = [], repo = null }) {
     "## Acceptance criteria", "", "1. <TBD> (P0)", "",
     "## Failure cases to check", "", "None.", "",
     "## Slices", "",
-    "| Slice | What it delivers | Repo | Depends on | Criteria | Card |",
-    "|---|---|---|---|---|---|",
-    `| S1 | <TBD> | ${repo ?? "<TBD>"} | | 1 | |`, "",
+    "| Slice | What it delivers | Repo | Depends on | Criteria |",
+    "|---|---|---|---|---|",
+    `| S1 | <TBD> | ${repo ?? "<TBD>"} | | 1 |`, "",
     "## Clarifications", "", "None.", "",
     "## Open questions", "", "None.", "",
   ].join("\n");

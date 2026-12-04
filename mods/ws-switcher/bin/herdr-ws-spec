@@ -1939,7 +1939,10 @@ function collectSpecs(w, opts = {}) {
         cardTells: Boolean(card?.terminal && card?.tab),
         parentBackTo: null,
         pr: f ? { number: f.number ?? (num ? Number(num) : null), words: F.prWords(f) } : num ? { number: Number(num), words: null } : null,
-        merged: Boolean(card) && (f?.state === "merged" || col === last),
+        // done: its row in the board's last column (a merge closes it, so does a drop on Done); merged: done by its
+        // card's pull request merging. Specs counts done: a row dropped on Done isn't merged.
+        done: Boolean(card) && col === last,
+        merged: Boolean(card) && col === last && f?.state === "merged",
         answers: F.answerVerdicts(answers, s.criteria),
         handChecks: (s.criteria ?? []).filter((n) => hand.includes(n)),
         ...(s.repo && !repo ? { repoWhy: `${s.repo} isn't one of ${w.name}'s folders` } : repo && !repo.ok ? { repoWhy: `${s.repo} ${repo.why}` } : {}),
@@ -1972,7 +1975,7 @@ function collectSpecs(w, opts = {}) {
       }),
       proposes: roles.proposes.filter((id) => decision(id)?.status === "proposed"),
       documents: p.documents,
-      slices: { total: slices.length, withCard: slices.filter((s) => s.card).length, merged: slices.filter((s) => s.merged).length },
+      slices: { total: slices.length, withCard: slices.filter((s) => s.card).length, done: slices.filter((s) => s.done).length, merged: slices.filter((s) => s.merged).length },
       // met: those with nothing left to check by hand; handChecks: met but waiting for one.
       criteria: { total: p.criteria.length, met: Object.entries(verdicts).filter(([n, v]) => v === "met" && !hand.includes(Number(n))).length, differs: Object.values(verdicts).filter((v) => v === "differs").length, handChecks: hand.length },
       quotes: { total: quotes.length, found: quotes.filter((q) => q.found === true).length, gone: quotes.filter((q) => q.found === false).length, unchecked: quotes.filter((q) => q.found === null).length },
@@ -2064,7 +2067,7 @@ function specNote(sp) {
   if (sp.agent && sp.agent.there === false) bits.push(`${sp.agent.name} has ended`);
   if (sp.open) bits.push(`${sp.open} open question${sp.open > 1 ? "s" : ""}`);
   if (sp.proposes.length) bits.push(`waits for ${sp.proposes.join(", ")}`);
-  if (sp.slices.total) bits.push(`${sp.slices.merged} of ${sp.slices.total} slices merged`);
+  if (sp.slices.total) bits.push(`${sp.slices.done} of ${sp.slices.total} slices done`);
   if (sp.criteria?.handChecks) bits.push(`${sp.criteria.handChecks} hand check${sp.criteria.handChecks > 1 ? "s" : ""} waiting`);
   if (sp.quotes.gone) bits.push(`${sp.quotes.gone} quote${sp.quotes.gone > 1 ? "s" : ""} gone`);
   return bits.join("; ");
@@ -2284,14 +2287,13 @@ function cmdSpecAnswer(w, all, verb, id, flags) {
 // (spec:, no table yet), else a new card with the board's next id in its first column. Its table gets a row for each
 // slice it hasn't, in the board's first column; rows there are kept as they are. Never a card per slice. The card
 // written over the text just read, under the tasks/ lock; spec: written on a card that hasn't it. --plan says what a
-// run would do and writes nothing. --adopt (the old way's) is taken and does nothing more.
+// run would do and writes nothing.
 function cmdSpecCards(w, all, id, flags) {
   const s = resolveSpec(all, id, flags.at);
   if (s.sp.error) fail(`${s.sp.id} can't be read: ${s.sp.error}`, 2);
   const no = s.sp.status !== "accepted" ? F.buildRefusal({ id: s.sp.id, status: s.sp.status, origin: s.sp.origin }) : null;
   if (no) fail(no.message, 2, no);
   const plan = flags.plan === true; // --plan: what a run would do, nothing written (anyone may ask)
-  if (flags.adopt === true && !plan && !flags.me) fail("spec cards --adopt is the person's, from Build slices in Specs.", 2, { ok: false, error: "refused", why: "person" });
   outsideCheck(s, plan, Boolean(flags.me));
   if (flags.card !== undefined && flags.parent !== undefined) fail("--card and --parent are the same; give one", 2);
   const g = flags.card ?? flags.parent;
@@ -2313,8 +2315,7 @@ function outsideCheck(s, plan, me) {
 // spec start asks it too, when the spec has no card or the card no row for the slice: first as a plan, then for
 // real under the tasks/ lock it holds (held), so its card is the one spec cards would make.
 // json: { ok, plan?, card, file, cardMade (a new card), tableMade (its table written now), status (the card's column),
-// slices (every row's slice), added (rows added), spec, note?, specLine (spec: written) }, with parent and
-// parentMade (the card again) and made: [] (no slice card), for the readers of the old answer until they change.
+// slices (every row's slice), added (rows added), spec, note?, specLine (spec: written) }.
 function specCardsRun(w, all, s, { plan = false, given = null, me = false, held = false } = {}) {
   outsideCheck(s, plan, me);
   const shaped = readSpecState(w)[s.sp.id]?.card ?? null;
@@ -2349,7 +2350,7 @@ function specCardsRun(w, all, s, { plan = false, given = null, me = false, held 
       })();
       const all = [...ids(card?.rows ?? []), ...ids(add0)];
       const json = { ok: true, plan: true, card: id, file: card?.file ?? `${tasks}/${id}.md`, cardMade: !card, tableMade: Boolean(card) && !Array.isArray(card.rows), status: status0,
-        slices: all, added: ids(add0), spec: s.sp.id, ...(pc.note ? { note: pc.note } : {}), parent: id, parentMade: card ? null : id, made: [], adopted: [], left: [], elsewhere: [], blocked: false };
+        slices: all, added: ids(add0), spec: s.sp.id, ...(pc.note ? { note: pc.note } : {}) };
       return { json, text: [F.cardsWords({ ...json, specId: s.sp.id, made: !card, plan: true }), pc.note].filter(Boolean).join("\n") };
     }
     // A new card: the board's next id, never over a file that exists (taken meanwhile: the next number).
@@ -2364,7 +2365,7 @@ function specCardsRun(w, all, s, { plan = false, given = null, me = false, held 
         catch (e) { if (e.code !== "EEXIST" || i > 50) throw e; }
       }
       card = cardFrom(read(file) ?? "", file);
-      const json = { ok: true, card: card.id, file, cardMade: true, tableMade: true, status: first, slices: ids(card.rows ?? []), added: ids(card.rows ?? []), spec: s.sp.id, ...(pc.note ? { note: pc.note } : {}), parent: card.id, parentMade: card.id, made: [], adopted: [], left: [], elsewhere: [], blocked: false };
+      const json = { ok: true, card: card.id, file, cardMade: true, tableMade: true, status: first, slices: ids(card.rows ?? []), added: ids(card.rows ?? []), spec: s.sp.id, ...(pc.note ? { note: pc.note } : {}) };
       return { json, text: [F.cardsWords({ ...json, specId: s.sp.id, made: json.cardMade }), pc.note].filter(Boolean).join("\n") };
     }
     // The card there: its rows added and spec: written, over the text just read (read again when it changed).
@@ -2390,7 +2391,7 @@ function specCardsRun(w, all, s, { plan = false, given = null, me = false, held 
     if (!r) fail(`${card.id} kept changing while it was written; nothing was written to it. Try again.`, 1, { ok: false, error: "changing", card: card.id });
     const status = again.board.columns.includes(String(r.k.status ?? "").toLowerCase()) ? String(r.k.status).toLowerCase() : first;
     const json = { ok: true, card: r.k.id, file, cardMade: false, tableMade: r.tableMade, status, slices: ids(r.k.rows ?? []), added: ids(r.add), spec: s.sp.id, specLine: r.specLine,
-      ...(pc.note ? { note: pc.note } : {}), parent: r.k.id, parentMade: null, made: [], adopted: [], left: [], elsewhere: [], blocked: false };
+      ...(pc.note ? { note: pc.note } : {}) };
     return { json, text: [F.cardsWords({ ...json, specId: s.sp.id, made: json.cardMade }), pc.note].filter(Boolean).join("\n") };
   } finally { release?.(); }
 }

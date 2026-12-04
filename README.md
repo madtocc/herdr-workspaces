@@ -294,9 +294,10 @@ each new pull request against the decisions.
   scope, numbered acceptance criteria resting on quotes from your documents, and
   slices. Specs shows what it's asking (Go to claude), then the spec waiting for
   you (Accept spec, Decline, Ask for changes; the agent is told). Accepted,
-  **Create N slice cards** puts each slice on the board with its criteria, and
-  the spec shows each slice's card, pull request and the review's answer per
-  criterion. A quoted line that's no longer in its document is a bell Update and
+  **Add to board** puts it on the board as one card with a row per slice;
+  **Build N slices…** checks the slices to build (all, some or one) and starts
+  one agent for them, and the spec shows each slice's status, branch, pull
+  request and the review's answer per criterion. A quoted line that's no longer in its document is a bell Update and
   **Recheck with an agent**.
 - **Docs, the tab**: the documents specs quote (**+ Add** copies files into the
   workspace's documents folder), which spec quotes what, and whether each quote
@@ -1132,10 +1133,9 @@ no row yet. The board and its task dialog, moving a spec card to the last column
 set its rows' Status there in the same write; the pull request watch, on a merge,
 sets only the finished rows on the merged branch, and the card once every row is
 there. A row's click on
-the board opens Specs on that spec (shared `workspaces.specs.open`). Specs reads the board's card files and runs
-`herdr-ws-spec spec cards --plan` (which writes nothing) to count Build N slices…, and
-asks the board (shared state) to open its start dialog, whose Start runs
-`spec cards --adopt` (the spec's card and `parent:` lines only). With the Specs experiment on, the board's
+the board opens Specs on that spec (shared `workspaces.specs.open`). Specs reads the board's card files to count
+Build N slices… on the spec's card, runs `herdr-ws-spec spec cards --me` for Add to board, and
+asks the board (shared state) to open its start dialog on that card. With the Specs experiment on, the board's
 start dialog also runs `herdr-ws-spec status` (when it opens and at Start) to read
 a workspace's own pick of who builds, and saves one made there with
 `herdr-ws-spec set agent build`, which writes `"agents": { "build": … }` in that

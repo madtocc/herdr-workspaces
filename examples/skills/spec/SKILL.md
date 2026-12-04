@@ -101,7 +101,8 @@ One file, the sections of `references/spec-template.md`:
 - **Failure cases to check**: condition → what must happen.
 - **Slices**: a table, one row per piece of work that can be built and checked on its own: what it delivers, its repo,
   which slices it depends on, which criteria it meets. Every criterion belongs to exactly one slice. No cycles. Slice 1
-  reaches the Outcome end to end. Slices that don't depend on each other can run side by side. Leave the Card column empty.
+  reaches the Outcome end to end. Slices that don't depend on each other can run side by side. The table has no Card
+  column: a spec goes on the board as one card, and each slice's progress is a row of that card's `## Slices` table.
 - **Surface**, only when the feature adds a command, a file format or an API others call: show it as if shipped, each
   example with its output.
 
@@ -125,13 +126,14 @@ is proposed) and that no vague word ("fast", "simple", "as needed") is left in a
 Then stop. Say what you wrote (the spec's id, the decisions you proposed, the open questions) and wait. Don't build
 anything, don't create cards, and never run `spec accept`, `spec decline` or pass `--me`. The person answers in Specs:
 
-- **accepted**: you are done, unless the message asks you to create the slice cards; then run
-  `herdr-ws-spec spec cards <id>` and say which cards it made. Each gets `parent:`, the card you shaped the spec from;
-  when you weren't started from that card, name it: `spec cards <id> --parent <card id>`. A spec not shaped from a
-  card, with no `--parent`, gets a card of its own, and its slice cards go under that. If you're asked to build it
-  (a card's Start, Build slices…, the person in chat), begin each slice with `herdr-ws-spec spec start <id> <slice>`
-  (it makes the slice cards first when there are none), have each of its criteria answered with
-  `herdr-ws-spec spec review`, and end it with `herdr-ws-spec spec done <id> <slice>`.
+- **accepted**: you are done, unless the message asks you to put it on the board; then run
+  `herdr-ws-spec spec cards <id>` and say which card it used. A spec is one board card, never a card per slice: the
+  card you shaped the spec from gets a `## Slices` table with a row per slice (name another with `--card <card id>`;
+  a spec not shaped from a card gets a new one). If you're asked to build it (its card's Build slices…, the person in
+  chat), begin each slice with `herdr-ws-spec spec start <id> <slice>` (it puts the spec on the board first when it
+  isn't), have each of its criteria answered with `herdr-ws-spec spec review`, and end it with
+  `herdr-ws-spec spec done <id> <slice>`. Those two keep the slice's row and the card's `status:`; don't edit them by
+  hand.
 - **changes asked**, with their sentence: revise the same file, run `spec propose` again, and stop.
 - **declined**: stop; don't build on it.
 
