@@ -760,7 +760,10 @@ each workspace's root. The `foreman` preset writes its plan under
 edit the folders they are given, by their own tasks. Hand off's Second opinion
 starts the agent or preset you pick with `hc run` as a helper of the agent you
 right-clicked, in its folder; it's told to only read, and it types its opinion
-into that agent with `hc send`. Two of the ready-made
+into that agent with `hc send`. Investigate on a failed automation run starts
+your `reviewer` preset in that run's workspace, told the paths of the
+automation's file and the run's log or conversation; to name a Claude run's
+transcript it looks whether `~/.claude/projects/<folder>/<id>.jsonl` is there. Two of the ready-made
 automations (`issue-to-pr`, `main-is-red`) tell their agent to make git worktrees under
 `~/.herdr/worktrees/` and to push branches and open pull requests with your
 `gh` login; two have a check that runs `git log` and `gh` in the workspace's
