@@ -48,6 +48,15 @@
 // for the session in this module's memory), unfolded a slim row per slice that opens that slice's
 // card, and has no Start / Worktree / Start with…. A slice card whose parent is on the board says
 // "Slice of ACM-7" under its title. parentfacts.js is a byte-for-byte copy of ws-switcher's.
+//
+// Build slices… (buildfacts.js): a parent card whose slices aren't all built
+// has "Build N slices…" in its foot, where Start would be. It opens the start dialog, props { dialog:
+// "build", workspace, task, owner }: who builds (the presets and agents Start with… offers, the
+// orchestrator preset or the last pick first), the slices in the order they'll be built, the ones
+// left out and why, and the builder's first message folded to one sentence until Show and edit. Its
+// Start reads the cards again and asks the board copy that opened it (shared "workspaces.board.start",
+// as Start with… does) to start the agent through start(), in the workspace's root, as the parent
+// card's own agent. Who was picked is kept as "build" in ~/.herdr/settings.jsonc.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
@@ -59,6 +68,7 @@ import { programOf, startChoices, firstPick, overOf, whoStarts, firstMessage, co
 import { normShape, SHAPE_CHIPS, shapeNote, specGate, skillOk, readSpecShow, specLines, sliceRow } from "./shapefacts.js";
 // slicefacts.js imports parentfacts.js, a byte-for-byte copy of ws-switcher's (mods can't import across mods).
 import { sliceView, slicesFor, sliceOfLine, offersStart, sliceRows, rowLines, foldKey } from "./slicefacts.js";
+import { buildPlan, buildKindOf, buildRowLine, orderNote, buildMessage, buildSays, startCheck, rowTitle, parseBuildPick, withBuildPick, firstBuildPick, buildPickOk, repoOfPlace, mainSpecOf } from "./buildfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 import {
@@ -88,6 +98,12 @@ const ASK_AGAIN = { esc: "Press Esc again to close and drop what you typed.", x:
 // Which parent cards' slice rows are unfolded: the board's memory for the session, shared by its copies.
 const SLICES_OPEN = new Set();
 const START_WITH = "workspaces.board.start"; // Start with…'s dialog asks the board copy that opened it
+// Parent cards whose builder is being started (file → when), shared by the board's copies: a second
+// press, or a second copy of the board, doesn't start a second one. Module state outlives the copies,
+// so an entry older than BUILD_STUCK (a copy closed mid-start, a tab.new that never answered) is ignored.
+const BUILDING = new Map();
+const BUILD_STUCK = 60000;
+const building = (file) => { const d = Date.now() - (BUILDING.get(file) ?? -Infinity); return d >= 0 && d < BUILD_STUCK; };
 // The tab bar's bell asks the board (the switcher shows it first) to open a card: { ws, taskId, at, taken? }.
 // The screen of that workspace takes it once its cards are read (a tab or pane of it after 1.5s, if the
 // screen hasn't), within 15s.
@@ -493,6 +509,42 @@ function brief(task, b) {
   ].filter(Boolean).join("\n\n");
 }
 
+// Build slices… (buildfacts.js): the plan for a parent card, from every card on the board and the agents
+// running now. The card's button and the start dialog both read it, so their counts can't disagree.
+// info: the spec as read (readSpecShow), or null.
+function planOf(def, parent, tasks, info, ag = agents(), tm = terminals()) {
+  const b = boardOf(def);
+  const folders = folderChoices(def).flatMap((f) => [f, realOf(def, f)]).filter(Boolean);
+  return buildPlan({
+    kind: buildKindOf(parent, tasks) ?? "", parent, cards: tasks, columns: b.columns, finish: b.finish, info, workspace: def.name,
+    agentOf: (c) => { const a = agentOf(c, ag, tm); return a?.live ? a.name : null; },
+    repoOf: (c) => repoOfPlace(c.folder ? folderPath(def, c.folder) : null, folders),
+  });
+}
+
+// Who builds: "build" in ~/.herdr/settings.jsonc (buildfacts.js parseBuildPick / withBuildPick), read
+// and written here only. A write goes only over the text it read (a few tries when the file changed
+// meanwhile), as Specs' pickers save theirs. Returns what went wrong in words, or null.
+const settingsFile = () => `${home()}/.herdr/settings.jsonc`;
+async function readBuildPick() {
+  return parseBuildPick(await readTextFile(settingsFile()).catch(() => null));
+}
+async function saveBuildPick(pick) {
+  for (let i = 0; ; i++) {
+    const old = await readTextFile(settingsFile()).catch(() => null);
+    if (!buildPickOk(pick)) return "This name can't be kept in ~/.herdr/settings.jsonc, so who builds isn't remembered.";
+    const out = withBuildPick(old, pick);
+    if (out == null) {
+      return parseBuildPick(old).error
+        ? "~/.herdr/settings.jsonc isn't valid JSONC, so who builds isn't remembered. Fix the file to keep it."
+        : '~/.herdr/settings.jsonc has a "build" this can\'t change safely, so who builds isn\'t remembered. Change it in the file.';
+    }
+    if (out === old) return null;
+    try { await writeTextFile(settingsFile(), out, old); return null; }
+    catch (e) { if (i >= 2) return `Couldn't remember who builds: ${message(e)}`; }
+  }
+}
+
 // A multi-line box takes ⌘/Ctrl+Enter itself: it puts a line break at the cursor, then says
 // "submit" with `secondary` (the key never reaches the dialog). This takes that break back out.
 function dropEnterBreak(state) {
@@ -582,6 +634,14 @@ export default class Board extends View {
     const task = this.tasks.find((x) => x.file === ask.file);
     if (!task) return notify({ title: "Couldn't start that card", body: "Its file is gone.", level: "error" });
     this.start(task, Boolean(ask.worktree), cx, ask.over ?? null);
+  }
+
+  // Build N slices…: the start dialog, which asks this copy to start what it picked (startWithAsked).
+  openBuild(task) {
+    openOverlay({
+      mod: "ws-board", kind: "dialog", width: 580, height: 640, modal: true,
+      props: { dialog: "build", workspace: this.workspace, task: { ...task }, owner: this.copyId },
+    });
   }
 
   openStartWith(task) {
@@ -687,14 +747,25 @@ export default class Board extends View {
   // this start only; the rest (status, terminal, tab, started, worktree) is the same.
   // `stay`: Shift held on Start or Worktree: the new tab or space is made without being shown
   // (focus: false), so the board stays in view for the next card.
+  // A build (Build slices…, `over.build`): one at a time per parent card, in every copy (BUILDING), and
+  // none while the card's own agent runs, read from its file as it is now.
   start(task, worktree, cx, over = null, stay = false) {
     const def = defOf(this.workspace);
     if (!def || this.busy[task.id]) return;
+    const build = Boolean(over?.build);
+    if (build && building(task.file)) { notify({ title: `${task.id}'s builder is being started`, body: "One start at a time: its agent shows on the card in a moment." }); return; }
     const b = boardOf(def);
     this.busy[task.id] = worktree ? "worktree" : "start";
+    const stamp = Date.now();
+    if (build) BUILDING.set(task.file, stamp);
     cx.notify();
     cx.spawn(async (cx) => {
       try {
+        if (build) {
+          const head = split((await readTextFile(task.file)) ?? "").head;
+          const now = agentOf({ ...task, terminal: field(head, "terminal"), tab: field(head, "tab") }, agents(), terminals());
+          if (now?.live) throw new Error(`Its builder (${now.name}) is running already: Go to on the card shows it.`);
+        }
         // A card with its own worktree runs there, unless it's made a new one or Start with… says where.
         const tree = !worktree && !over && task.worktree ? expand(task.worktree) : null;
         const own = tree && await fs.exists(tree).catch(() => false) ? tree : folderPath(def, task.folder);
@@ -732,10 +803,17 @@ export default class Board extends View {
             : await herdr("space.new", { folder, tab: task.id, argv, ...(first ? { task: first } : {}), ...(stay ? { focus: false } : {}) });
         }
         await this.update(task, { status: b.start, terminal: made.terminal ?? null, tab: made.tab ?? null, started: today(), ...extra });
+        // A build's pick is remembered once its agent started (Build slices…'s "build" pick).
+        if (build) {
+          const kept = await saveBuildPick(`${over.kind === "agent" ? "agent" : "preset"}:${over.name}`).catch((e) => message(e));
+          if (kept) notify({ title: "Who builds isn't remembered", body: kept, level: "warning" });
+        }
       } catch (e) {
         notify({ title: `Couldn't start ${task.id}`, body: message(e), level: "error" });
       }
       delete this.busy[task.id];
+      // Only this start's own entry: one that expired and was taken by a later start stays the later one's.
+      if (build && BUILDING.get(task.file) === stamp) BUILDING.delete(task.file);
       cx.notify();
     });
   }
@@ -1044,10 +1122,23 @@ export default class Board extends View {
         .child(small(`go-${task.id}`, "Go to", () => run("agent.focus", { terminal: task.terminal }), "Show this task's agent"));
     }
     if (last) return null;
-    // A parent with slices on the board: its work is its slices.
-    if (!offersStart(this.slices, task)) return null;
     // A list row has room for the buttons only: "Agent ended" goes into Start's tooltip there.
     const ended = a && !a.live;
+    // A parent with slices on the board: its work is its slices. Build N slices… where Start would be,
+    // counting what the start dialog will build (buildfacts.js); nothing when none is left to build.
+    if (!offersStart(this.slices, task)) {
+      const def = defOf(this.workspace);
+      const main = mainSpecOf(task, this.tasks).toLowerCase();
+      const info = main ? this.tasks.find((x) => String(x.spec ?? "").toLowerCase() === main && x.specInfo)?.specInfo ?? null : null;
+      // An odd card file must cost this button at most, never the board.
+      let plan = null;
+      try { plan = def ? planOf(def, task, this.tasks, info, ag, tm) : null; }
+      catch (e) { console.error(`ws-board: Build slices on ${task.id}: ${message(e)}`); }
+      if (!plan?.count) return null;
+      return h_flex().gap(6).items_center().when(!inline, (el) => el.flex_wrap()).when(inline, (el) => el.justify_end())
+        .when(ended && !inline, (el) => el.child(div().w_full().text_size(11.5).text_color(t.dim).child("Agent ended")))
+        .child(small(`build-${task.id}`, plan.label, () => this.openBuild(task), `${ended && inline ? "Its agent ended. " : ""}Pick who builds, see the order, then start one agent for them all.`));
+    }
     const where = task.treeThere ? `in its worktree${task.branch ? ` (${task.branch})` : ""}` : `in ${task.folder || "the workspace root"}`;
     return h_flex().gap(6).items_center().when(!inline, (el) => el.flex_wrap()).when(inline, (el) => el.justify_end())
       .when(ended && !inline, (el) => el.child(div().w_full().text_size(11.5).text_color(t.dim).child("Agent ended")))
@@ -1672,6 +1763,7 @@ export default class Board extends View {
   initDialog(cx) {
     const p = props();
     if (p.dialog === "start") return this.initStartWith(cx);
+    if (p.dialog === "build") return this.initBuild(cx);
     const task = p.task;
     const def = defOf(p.workspace);
     const b = boardOf(def);
@@ -1850,6 +1942,7 @@ export default class Board extends View {
   dialog(t) {
     const p = props();
     if (p.dialog === "start") return this.startDialog(t);
+    if (p.dialog === "build") return this.buildDialog(t);
     const def = defOf(p.workspace);
     const close = () => closeOverlay(p.overlay);
     if (!def) return this.goneDialog(t, "task-close");
@@ -2017,6 +2110,15 @@ export default class Board extends View {
     closeOverlay(p.overlay);
   }
 
+  // A who-runs-it chip's icon (Start with… and the build dialog): the agent's own, or the program a
+  // preset runs, else a terminal.
+  choiceIcon(t, c, list, def) {
+    const a = c.kind === "agent" ? list.find((x) => x.key === c.name)
+      : list.find((x) => x.key === programOf(words(presetsFor(def.id).find((x) => x.name === c.name)?.command ?? "")));
+    return a?.icon ? (a.tint ? svg(a.icon).text_color(t.foreground) : image(a.icon)).size(13).flex_none()
+      : svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().text_color(t.muted);
+  }
+
   startDialog(t) {
     const p = props();
     const def = defOf(p.workspace);
@@ -2028,10 +2130,7 @@ export default class Board extends View {
     const pick = choices.find((c) => c.id === this.swPick) ?? null;
     const agents = this.swAgents ?? [];
     const section = (text) => div().pt(12).pb(6).text_size(11.5).text_color(t.dim).child(text);
-    const glyph = (a) => (a?.icon ? (a.tint ? svg(a.icon).text_color(t.foreground) : image(a.icon)).size(13).flex_none()
-      : svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().text_color(t.muted));
-    const iconFor = (c) => glyph(c.kind === "agent" ? agents.find((a) => a.key === c.name)
-      : agents.find((a) => a.key === programOf(words(presetsFor(def.id).find((x) => x.name === c.name)?.command ?? ""))));
+    const iconFor = (c) => this.choiceIcon(t, c, agents, def);
     const chip = (id, kids, on, action, tip) => h_flex().id(id).h(26).px(10).gap(6).flex_none().items_center().rounded(13).border_1()
       .border_color(on ? t.accent : t.input).bg(on ? t.selected : t.background).text_size(12)
       .text_color(on ? t.foreground : t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
@@ -2082,5 +2181,270 @@ export default class Board extends View {
         .child(div().id("sw-note").flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).tooltip(note).child(note))
         .child(button("sw-cancel", "Cancel", false, close))
         .child(button("sw-go", "Start", true, (_e, cx) => { this.swStart(); cx.notify(); })));
+  }
+
+  // --- Build slices… (props { dialog: "build", workspace, task, owner }; buildfacts.js) ---
+
+  initBuild(cx) {
+    const p = props();
+    const def = defOf(p.workspace);
+    // Who builds: the remembered pick while it's offered, else the orchestrator preset, else nobody.
+    this.bdAgents = shared("new-menu.agents")?.[""] ?? [];
+    this.bdChosen = false;
+    this.bdPick = def ? firstBuildPick(this.bdChoices(), null) : null;
+    this.bdPlan = null; // { plan, specsOn, read, parentAgent } once the cards are read
+    this.bdOpen = false; // the message shown in full (Show and edit)
+    this.bdShowOut = false; // Left out, while the message is open
+    this.bdChanged = new Map(); // row key → { word, why }: what changed since the dialog opened (Start's check)
+    this.bdNotice = null;
+    this.bdGen = ""; // the message as last written from the list; the box holding anything else is an edit
+    this.escAsked = false;
+    this.bdText = TextareaState.new({ value: "", rows: 12, placeholder: "The builder's first message." });
+    this.bdText.on("change", (_e, cx) => { this.unask(cx); cx.notify(); });
+    // ⌘/Ctrl+Enter in the message starts it (a plain Enter is a line break there).
+    this.bdText.on("submit", (e, cx) => { if (!e?.secondary) return; dropEnterBreak(this.bdText); this.bdStart(cx); });
+    this.handle.focus();
+    if (!def || checking()) return;
+    cx.spawn(async (cx) => {
+      const [known, kept] = await Promise.all([knownAgents().catch(() => null), readBuildPick().catch(() => ({ pick: null }))]);
+      if (known) this.bdAgents = known;
+      if (!this.bdChosen) this.bdPick = firstBuildPick(this.bdChoices(), kept.pick);
+      cx.notify();
+    });
+    this.bdLoad(cx);
+  }
+
+  // The first read of the cards (again from Read again when it failed).
+  bdLoad(cx) {
+    this.bdReadError = null;
+    cx.spawn(async (cx) => {
+      try { this.bdPlan = await this.bdRead(); this.bdWrite(); }
+      catch (e) { this.bdReadError = `Couldn't read the cards: ${message(e)}`; }
+      cx.notify();
+    });
+  }
+
+  bdChoices() {
+    return startChoices(presetsFor(props().workspace), this.bdAgents ?? []);
+  }
+
+  // The cards as they are now, the parent's slices planned (planOf, the card's button's own rule):
+  // { plan, specsOn, read, parentAgent }. read: "spec" (the spec read), "off" (Specs is off here) or
+  // "cards" (Specs on, the spec not read): the last two from what the slice cards hold.
+  async bdRead() {
+    const p = props();
+    const def = defOf(p.workspace);
+    const tasks = await loadTasks(def.id);
+    const parent = tasks.find((x) => x.file === p.task.file) ?? p.task;
+    const specId = mainSpecOf(parent, tasks) || null;
+    const specsOn = (await specsGate(def.id, true).catch(() => ({ on: false }))).on;
+    const info = specsOn && specId ? await specInfo(def.id, specId) : null;
+    const a = agentOf(parent, agents(), terminals());
+    return { plan: planOf(def, parent, tasks, info), specsOn, read: !specsOn ? "off" : info?.state === "found" ? "spec" : "cards", parentAgent: a?.live ? a.name : null };
+  }
+
+  bdEdited() { return this.bdText.value() !== this.bdGen; }
+
+  // The message written again from the list, unless it was edited (then it's kept as it is).
+  bdWrite(force = false) {
+    const p = props();
+    const def = defOf(p.workspace);
+    if (!def || !this.bdPlan) return;
+    const b = boardOf(def);
+    const gen = buildMessage(this.bdPlan.plan, { finish: label(b.finish), workspace: def.name, home: home(), specsOn: this.bdPlan.read === "spec" });
+    if (force || !this.bdEdited()) this.bdText.set_value(gen);
+    this.bdGen = gen;
+  }
+
+  // Start: the cards read again. When a listed card moved or got an agent meanwhile, nothing starts: the
+  // list and the message (unless edited) are brought up to date and the notice says why; Start asks
+  // again. Else the board copy that opened the dialog starts the picked agent (startWithAsked → start()).
+  bdStart(cx) {
+    const p = props();
+    const def = defOf(p.workspace);
+    if (!def || this.bdBusy || this.bdDone || !this.bdPlan) return;
+    const choice = this.bdChoices().find((c) => c.id === this.bdPick) ?? null;
+    if (!choice || !this.bdPlan.plan.count || this.bdPlan.parentAgent || !this.bdText.value().trim()) { cx.notify(); return; }
+    // A press within half a second of the list changing under the pointer isn't an answer to it.
+    const d = Date.now() - (this.bdChangedAt ?? 0);
+    if (d >= 0 && d < 500) return;
+    this.bdBusy = true;
+    this.bdError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const fresh = await this.bdRead();
+        const check = startCheck(this.bdPlan.plan, fresh.plan, { edited: this.bdEdited() });
+        // An amber row says what changed since the dialog opened; when its reason changed again, it's a plain row.
+        for (const [k, v] of this.bdChanged) if (fresh.plan.out.find((o) => o.key === k)?.why !== v.why) this.bdChanged.delete(k);
+        if (fresh.parentAgent || !check.same) {
+          for (const g of check.gone) this.bdChanged.set(g.key, { word: g.word, why: fresh.plan.out.find((o) => o.key === g.key)?.why });
+          this.bdNotice = fresh.parentAgent
+            ? [{ text: `${p.task.id}'s builder is running now`, bold: true }, { text: ` (${fresh.parentAgent}), so nothing has started. Go to on its card shows it.` }]
+            : check.notice;
+          this.bdPlan = fresh;
+          this.bdWrite();
+          this.bdChangedAt = Date.now();
+          this.bdBusy = false;
+          cx.notify();
+          return;
+        }
+        // The same slices to build: the message is written again from what was just read (unless edited), so
+        // the builder isn't told a reason, a repo or criteria that no longer hold.
+        this.bdPlan = fresh;
+        this.bdWrite();
+        this.bdDone = true;
+        setShared(START_WITH, { owner: p.owner, file: p.task.file, worktree: false, over: { name: choice.name, kind: choice.kind, folder: def.root, text: this.bdText.value(), build: true }, at: Date.now() });
+        closeOverlay(p.overlay);
+      } catch (e) {
+        this.bdError = `Couldn't start it: ${message(e)}`;
+        this.bdBusy = false;
+        this.bdDone = false;
+        cx.notify();
+      }
+    });
+  }
+
+  // A sentence of [{ text, bold }] pieces that wraps at its words, the bold ones semibold in the
+  // foreground colour (a word's punctuation stays on its word), then `tail` (a link) after the last word.
+  prose(t, pieces, color, tail = null) {
+    const words = [];
+    for (const x of pieces) {
+      const parts = String(x.text).split(/(\s+)/);
+      parts.forEach((w, i) => {
+        if (!w) return;
+        if (/^\s+$/.test(w)) { words.push(null); return; }
+        const last = words[words.length - 1];
+        // Glued to the word before (no space between the pieces): one word.
+        if (i === 0 && Array.isArray(last)) last.push({ w, bold: x.bold }); else words.push([{ w, bold: x.bold }]);
+      });
+    }
+    const runs = words.filter(Boolean);
+    return h_flex().w_full().min_w(0).flex_wrap().gap_x(3.5).gap_y(1).items_center().text_color(color)
+      .children(runs.map((word) => h_flex().flex_none().children(word.map((r) => div().when(Boolean(r.bold), (el) => el.font_semibold().text_color(t.foreground)).child(r.w)))))
+      .when(Boolean(tail), (el) => el.child(tail));
+  }
+
+  buildDialog(t) {
+    const p = props();
+    const def = defOf(p.workspace);
+    const task = p.task;
+    const close = () => { if (!this.bdBusy) closeOverlay(p.overlay); };
+    if (!def || !task) return this.goneDialog(t, "bd-close");
+    const b = boardOf(def);
+    const mac = window()?.platform === "macos";
+    const choices = this.bdChoices();
+    const pick = choices.find((c) => c.id === this.bdPick) ?? null;
+    const st = this.bdPlan, plan = st?.plan ?? null;
+    const finish = label(b.finish);
+    const busy = Boolean(this.bdBusy);
+    const blank = !this.bdText.value().trim();
+    const canStart = Boolean(pick && plan?.count && !st?.parentAgent && !busy && !blank);
+    const dim = (text) => div().flex_none().text_size(11.5).text_color(t.dim).child(text);
+    const link = (id, text, action) => div().id(id).flex_none().text_size(11.5).text_color(t.accent).cursor_pointer().hover((s) => s.opacity(0.8))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => { cx.stop_propagation(); action(cx); cx.notify(); }).child(text);
+    const section = (text, right) => h_flex().flex_none().pt(12).pb(6).gap(8).items_center()
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(text))
+      .when(Boolean(right), (el) => el.child(right));
+    const chip = (id, kids, on, action, tip) => h_flex().id(id).h(26).px(10).gap(6).flex_none().items_center().rounded(13).border_1()
+      .border_color(on ? t.accent : t.input).bg(on ? t.selected : t.background).text_size(12)
+      .text_color(on ? t.foreground : t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .when(Boolean(tip), (el) => el.tooltip(tip))
+      .on_click((_e, cx) => { if (busy) return; action(); cx.notify(); }).children(kids);
+    const box = () => v_flex().flex_none().rounded(8).border_1().border_color(t.border).bg(t.background);
+    const rowsOf = (list, draw) => list.map((r, i) => draw(r, i).when(i < list.length - 1, (el) => el.border_b(1).border_color(t.border)));
+
+    // Title: the spec's name, then its card and where the list comes from.
+    const sub = !st ? task.id
+      : st.read === "spec" ? `${task.id} · spec ${plan.spec}`
+      : st.read === "off" ? `${task.id} · Specs is off: built from what the cards say`
+      : `${task.id} · spec ${plan.spec || "?"} couldn't be read: built from what the cards say`;
+    const title = h_flex().flex_none().gap(10).items_center()
+      .child(div().flex_none().max_w(300).truncate().text_size(15).font_semibold().child(`Build ${plan?.specTitle || task.title}`))
+      .child(div().id("bd-sub").flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).tooltip(sub).child(sub))
+      .child(this.closeX(t, "bd-close", (cx) => { if (!busy) this.guardedClose(this.bdChosen || this.bdEdited(), cx, "x"); }));
+
+    // Who builds: the chips Start with… draws, with where it runs at the right instead of a Folder row.
+    const who = v_flex().flex_none()
+      .child(section("Who builds", dim(`in ${def.name}'s root, as ${task.id}'s agent`)))
+      .child(h_flex().flex_none().gap(6).flex_wrap().children(choices.map((c) => chip(`bd-${c.id}`, [this.choiceIcon(t, c, this.bdAgents ?? [], def), c.label ?? c.name], this.bdPick === c.id,
+        () => { this.bdPick = c.id; this.bdChosen = true; }, c.tip))))
+      .when(!choices.length, (el) => el.child(div().text_size(12).text_color(t.dim).child("Checking installed agents…")))
+      .when(Boolean(choices.length) && !pick, (el) => el.child(div().pt(8).text_size(11.5).text_color(t.working)
+        .child(`Pick who builds. ${choices.some((c) => c.kind === "preset" && c.name === "orchestrator") ? "" : `${def.name} has no orchestrator preset; `}any agent can lead the build.`)));
+
+    // The lists: what it builds in order, then what's left out and why (what changed since it opened first, amber).
+    const outRows = plan ? [...plan.out].sort((x, y) => Number(this.bdChanged.has(y.key)) - Number(this.bdChanged.has(x.key))) : [];
+    const builds = !plan ? [h_flex().flex_none().py(8).gap(8).items_center().text_size(12).text_color(this.bdReadError ? t.blocked : t.dim)
+        .child(div().min_w(0).child(this.bdReadError ?? "Reading the cards…"))
+        .when(Boolean(this.bdReadError), (el) => el.child(link("bd-reread", "Read again", (cx) => this.bdLoad(cx))))]
+      : !plan.build.length ? [box().px(12).py(9).child(div().text_size(12.5).text_color(t.muted).child("Nothing is left to build: every slice is done, in review, being built or left out below."))]
+      : [box().children(rowsOf(plan.build, (r, i) => h_flex().id(`bd-row-${i}`).flex_none().px(12).py(7).gap(10).items_start()
+          .child(div().w(14).flex_none().pt(1).text_size(11.5).text_color(t.dim).child(String(i + 1)))
+          .child(v_flex().flex_1().min_w(0).gap(1)
+            .child(div().min_w(0).truncate().text_size(13).text_color(t.foreground).child(rowTitle(r)))
+            .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(buildRowLine(r, plan))))))];
+    const leftOut = plan && plan.out.length ? box().children(rowsOf(outRows, (r, i) => {
+      const changed = this.bdChanged.get(r.key)?.word;
+      return v_flex().id(`bd-out-${i}`).flex_none().px(12).py(7).gap(1).when(Boolean(changed), (el) => el.bg(t.raised))
+        .child(div().min_w(0).truncate().text_size(13).text_color(t.foreground).child(`${rowTitle(r)}${r.card ? ` · ${r.card}` : ""}`))
+        .child(div().min_w(0).text_size(11.5).text_color(changed ? t.working : t.muted).child(changed ?? r.reason));
+    })) : null;
+    const n = plan?.out.length ?? 0;
+    const buildsRight = this.bdOpen && n
+      ? h_flex().flex_none().gap(4).items_center().child(dim(`${n} left out ·`)).child(link("bd-out-toggle", this.bdShowOut ? "Hide them" : "Show them", () => { this.bdShowOut = !this.bdShowOut; }))
+      : plan && orderNote(plan) ? dim(orderNote(plan)) : null;
+    const lists = v_flex().flex_none()
+      .child(section(plan?.build.length ? "Builds, in this order" : "Builds", buildsRight))
+      .children(builds)
+      .when(Boolean(leftOut) && (!this.bdOpen || this.bdShowOut), (el) => el.child(section("Left out", dim(String(n)))).child(leftOut));
+
+    // The first message: one sentence until Show and edit, then the whole of it, editable.
+    const showEdit = link("bd-show", "Show and edit", () => { this.bdOpen = true; this.bdText.focus(); }).text_size(12.5);
+    const folded = v_flex().flex_none()
+      .child(section("First message"))
+      .child(box().px(12).py(10).text_size(12.5).text_color(t.muted)
+        .child(plan ? this.prose(t, buildSays(plan, { who: pick ? pick.label ?? pick.name : null, finish, specsOn: st.read === "spec", workspace: def.name }), t.muted, showEdit) : div().child("")));
+    const edited = this.bdEdited();
+    const messageHead = section(pick?.kind === "preset" ? "First message: after the preset's instructions" : "First message",
+      edited ? h_flex().flex_none().gap(4).items_center().child(dim("Edited ·")).child(link("bd-rewrite", "Write it again", () => { this.bdWrite(true); }))
+        : dim("Rewritten from the list until you edit it"));
+    const opened = Textarea.new(this.bdText).size_full().p(10).rounded(8).border_1().border_color(t.accent).bg(t.background).text_size(12.5).text_color(t.foreground);
+
+    const notice = this.bdNotice ? v_flex().flex_none().mt(12).px(12).py(9).rounded(8).border_1().border_color(t.working).bg(t.raised)
+      .text_size(12.5).child(this.prose(t, this.bdNotice, t.muted)) : null;
+    const note = !pick ? "Pick who builds to start."
+      : !plan ? (this.bdReadError ? "The cards couldn't be read." : "Reading the cards…")
+      : st.parentAgent ? `${task.id}'s builder is running: Go to on its card shows it.`
+      : !plan.count ? "Nothing is left to build."
+      : blank ? "Write the first message to start."
+      : `${mac ? "⌘" : "Ctrl+"}Enter starts it. ${task.id} moves to ${label(b.start)} with its agent.`;
+    const button = (id, text, primary, on, action) => h_flex().id(id).h(32).px(14).min_w(primary ? 86 : 0).justify_center().items_center().rounded(8).border_1()
+      .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
+      .text_size(12.5).font_medium().when(!on, (el) => el.opacity(0.45)).when(on, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)))
+      .on_click((_e, cx) => { if (on) action(cx); }).child(text);
+    const onClose = (_e, cx) => { cx.stop_propagation(); if (!busy) this.guardedClose(this.bdChosen || this.bdEdited(), cx, "esc"); };
+
+    return v_flex().id("build-dialog").track_focus(this.handle).size_full().min_h(0).p(18).bg(t.popover).text_size(13).text_color(t.foreground)
+      .on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose)
+      .on_mouse_down("left", (_e, cx) => this.unask(cx))
+      .on_key_down((e, cx) => {
+        // (Esc never arrives here: Herdr sends it as overlay.close, claimed above.)
+        if (e.key === "enter" && (e.modifiers?.platform || e.modifiers?.control) && !e.is_held) this.bdStart(cx);
+        else return;
+        cx.stop_propagation();
+      })
+      .child(title)
+      // Who and the list scroll; folded, the message's sentence stays under them, always in view. Open, the
+      // message is a box of its own height at the end of the scroll area (the list scrolls away above it).
+      .child(v_flex().id("bd-body").flex_1().min_h(0).overflow_y_scrollbar().child(who).child(lists)
+        .when(this.bdOpen, (el) => el.child(messageHead).child(div().flex_none().h(340).child(opened))))
+      .when(!this.bdOpen, (el) => el.child(folded))
+      .when(Boolean(notice), (el) => el.child(notice))
+      .when(Boolean(this.bdError || this.escAsked), (el) => el.child(div().flex_none().pt(8).text_size(11.5).text_color(this.escAsked ? t.working : t.blocked).child(this.escAsked ? ASK_AGAIN[this.escAsked] : this.bdError)))
+      .child(h_flex().flex_none().pt(12).gap(8).items_center()
+        .child(div().id("bd-note").flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).tooltip(note).child(note))
+        .child(button("bd-cancel", "Cancel", false, !busy, () => close()))
+        .child(button("bd-go", busy ? "Starting…" : "Start", true, canStart, (cx) => this.bdStart(cx))));
   }
 }

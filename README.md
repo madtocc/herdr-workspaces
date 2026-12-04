@@ -1082,7 +1082,11 @@ that isn't on a `spec/` branch makes `spec/<slug>` in a new worktree (where the
 worktree menu puts them) and writes the spec there. The switcher runs `herdr-ws-spec spec list`
 and `spec show` when a quoted document changes, at least every 10 minutes, in each
 workspace with Specs on, and remembers gone quotes in `~/.herdr/notifications.json`.
-The board reads `herdr-ws-spec status` and `spec show` for a card's Specs lines.
+The board reads `herdr-ws-spec status` and `spec show` for a card's Specs lines, and
+for Build N slices… on a parent card. Its Start starts the picked agent in the
+workspace's root through the board's own Start, as the parent card's agent, and once
+that agent has started the board writes who was picked as `"build"` in
+`~/.herdr/settings.jsonc` (your comments kept).
 
 `herdr-ws-browser` keeps `~/.herdr/browser/` (`0700`): `bin/lightpanda`, which
 `engine install` downloads from Lightpanda's GitHub releases (checked against

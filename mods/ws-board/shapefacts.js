@@ -65,7 +65,11 @@ export function readSpecShow({ code = 1, stdout = "", stderr = "" } = {}) {
     return {
       state: "found", id: j.id, title: typeof j.title === "string" ? j.title : "", file: typeof j.file === "string" ? j.file : "",
       criteria: (Array.isArray(j.criteria) ? j.criteria : []).filter((c) => c && c.n != null).map((c) => ({ n: Number(c.n), text: String(c.text ?? "").trim() })),
-      slices: (Array.isArray(j.slices) ? j.slices : []).filter((s) => s && s.id).map((s) => ({ id: String(s.id), what: String(s.what ?? ""), criteria: (Array.isArray(s.criteria) ? s.criteria : []).map(Number) })),
+      // repo, after and card: for Build slices… (buildfacts.js), each slice's repo, what it waits for and its card.
+      slices: (Array.isArray(j.slices) ? j.slices : []).filter((s) => s && s.id).map((s) => ({
+        id: String(s.id), what: String(s.what ?? ""), criteria: (Array.isArray(s.criteria) ? s.criteria : []).map(Number),
+        repo: typeof s.repo === "string" ? s.repo : null, after: (Array.isArray(s.after) ? s.after : []).map(String), card: typeof s.card === "string" && s.card ? s.card : null,
+      })),
     };
   }
   const why = `${j?.error ?? ""} ${j?.why ?? ""} ${stderr ?? ""}`;
