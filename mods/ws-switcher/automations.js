@@ -124,6 +124,8 @@ import {
   shellOf, findChainCycle, pruneRuns,
 } from "./autofacts.js";
 import { OFF_NOTE, everyNext } from "./featuregate.js";
+// idfacts.js is a byte copy of ws-board's (the next free card id, the board's own rule).
+import { nextIdFrom } from "./idfacts.js";
 import { outcomeOf } from "./notif.js";
 import { parseSecretEnv, parseMeta, resolveEntry, isExpired } from "./vaultfacts.js";
 
@@ -299,15 +301,22 @@ export function withFields(text, fields, body) {
   return `---\n${lines.join("\n")}\n---\n${rest}`;
 }
 
+// A card file's parent: as the board reads it, or null.
+function parentOf(text) {
+  return typeof text === "string" ? field(split(text).head, "parent") || null : null;
+}
+
+// The next free card ID, the board's rule (idfacts.js): one more than the highest PREFIX-n in the folder,
+// stepped over while a card names it in parent:, so a run's card never becomes a deleted card's stand-in.
 async function nextId(id, prefix) {
-  let n = 0;
-  try {
-    for (const name of await fs.readdir(tasksDir(id))) {
-      const m = new RegExp(`^${prefix}-(\\d+)\\.md$`, "i").exec(name);
-      if (m) n = Math.max(n, Number(m[1]));
-    }
-  } catch {}
-  return `${prefix}-${n + 1}`;
+  let names = [];
+  try { names = await fs.readdir(tasksDir(id)); } catch {}
+  const taken = [];
+  for (const n of names.filter((x) => x.endsWith(".md") && !x.startsWith("."))) {
+    const up = parentOf(await readTextFile(`${tasksDir(id)}/${n}`).catch(() => null));
+    if (up) taken.push(up);
+  }
+  return nextIdFrom(names, prefix, taken);
 }
 
 export function folderPath(def, folder) {

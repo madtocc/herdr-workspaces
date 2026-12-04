@@ -96,7 +96,7 @@ export class PrWatcher {
         // Half-written: blank, or front matter that doesn't close yet. A file with no front matter,
         // or one without status:, is a card in the first column, as the board draws it.
         if (!text.trim() || (/^---\r?\n/.test(text) && !/^---\r?\n[\s\S]*?\r?\n?---[ \t]*(?:\r?\n|$)/.test(text))) whole = false;
-        all.push({ id: field(head, "id") || n.slice(0, -3), file, status: (field(head, "status") || "").toLowerCase(), parent: field(head, "parent") });
+        all.push({ id: field(head, "id") || n.slice(0, -3), file, status: (field(head, "status") || "").toLowerCase(), parent: field(head, "parent"), spec: field(head, "spec"), slice: field(head, "slice") });
         const pr = field(head, "pr"), branch = field(head, "branch");
         if (!pr && !branch) continue;
         const status = (field(head, "status") || "").toLowerCase();
@@ -114,7 +114,7 @@ export class PrWatcher {
       // A move is remembered only once it's made (moveParents): until then every load queues it again.
       for (const m of moves) {
         if (m.parent.file in parentsWas) parents[m.parent.file] = parentsWas[m.parent.file]; else delete parents[m.parent.file];
-        pending.push({ ws: d.id, file: m.parent.file, id: m.parent.id, to: m.to, kids: m.kids, sig: state[m.parent.file], last: columns[columns.length - 1], columns });
+        pending.push({ ws: d.id, file: m.parent.file, id: m.parent.id, to: m.to, kids: m.kids, group: m.group, sig: state[m.parent.file], last: columns[columns.length - 1], columns });
       }
     }
     // What it remembers for a folder not read whole this pass (a workspace.jsonc that didn't parse,
@@ -194,7 +194,7 @@ export class PrWatcher {
           if (at >= 0 && at >= m.columns.indexOf(m.to)) { settle(); continue; }
           if (!(await this.update({ file: m.file }, { status: m.to }))) { delete this.state.parents?.[m.file]; continue; }
           settle();
-          notify({ title: `${m.id}: every slice done`, body: `All ${m.kids} slice cards are in ${label(m.last)}, so it moved to ${label(m.to)}. Close it when you've looked.`, level: "success", ...cardAt({ ws: m.ws, id: m.id }) });
+          notify({ title: `${m.id}: every ${m.group ? "card" : "slice"} done`, body: `All ${m.kids} ${m.group ? "cards under it" : "slice cards"} are in ${label(m.last)}, so it moved to ${label(m.to)}. Close it when you've looked.`, level: "success", ...cardAt({ ws: m.ws, id: m.id }) });
         }
         this.save();
       } finally { this.movingParents = false; }

@@ -1937,7 +1937,10 @@ function cmdSpecCards(w, all, id, flags) {
       const criteria = s.parsed.criteria.filter((c) => sl.criteria.includes(c.n)).map((c) => ({ n: c.n, text: c.text }));
       const deps = sl.after.map((a) => ({ id: a, card: cardOf.get(a) ?? null }));
       for (let i = 0; ; i++) {
-        const cid = F.nextCardId(listFiles(tasks) ?? [], again.board.prefix);
+        // Stepped over the ids cards name in parent: (a deleted parent's id isn't given to a new card).
+        const names = listFiles(tasks) ?? [];
+        const taken = names.filter((n) => n.endsWith(".md")).map((n) => F.cardField(read(`${tasks}/${n}`) ?? "", "parent")).filter(Boolean);
+        const cid = F.nextCardId(names, again.board.prefix, taken);
         const file = `${tasks}/${cid}.md`;
         const text = F.sliceCardText({ id: cid, specId: s.sp.id, specTitle: s.sp.title, specFile: s.sp.file, slice: sl, status, folder, adrs, criteria, deps, parent });
         try { fs.writeFileSync(file, text, { flag: "wx" }); made.push({ slice: sl.id, card: cid, file }); cardOf.set(sl.id, cid); break; }

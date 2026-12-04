@@ -2,8 +2,21 @@
 // of that card's slices. When every slice card of a parent is in the board's last column, the parent
 // moves to the finish column (Review), once: you close it. prs.js runs this after reading the cards.
 // No imports: the board (ws-board) and the tests use it too.
+//
+// A group card (the board's Build together… makes one for loose cards) is a parent the same way, and only
+// the words differ ("3 cards" where a spec's parent says "3 slices"). A parent is a spec's when one card
+// under it is a slice card, else a group: a spec's parent keeps that with a card the spec doesn't name or
+// one whose spec: line went, and a group keeps it when one of its cards is shaped into a spec later.
 
-// cards: [{ id, file, status, parent }] of one workspace. Returns parent id -> { kids, done }.
+// A slice card: what Create slice cards writes, `spec:` and `slice:` both. A card shaped into a spec gets
+// `spec:` and no `slice:`.
+export const isSliceCard = (c) => Boolean(String(c?.spec ?? "").trim() && String(c?.slice ?? "").trim());
+// Whether a parent's cards are a group rather than a spec's slices: none of them is a slice card.
+export const isGroup = (kids) => (kids ?? []).length > 0 && !(kids ?? []).some(isSliceCard);
+// What a parent's cards are called: "slice"/"slices", or "card"/"cards" for a group.
+export const kidsNoun = (kids, n) => (isGroup(kids) ? (n === 1 ? "card" : "cards") : (n === 1 ? "slice" : "slices"));
+
+// cards: [{ id, file, status, parent, spec, slice }] of one workspace. Returns parent id -> { kids, done }.
 export function slicesOf(cards) {
   const out = new Map();
   for (const c of cards ?? []) {
@@ -25,7 +38,7 @@ export function slicesLine(kids, columns, finish = null) {
   const last = order[order.length - 1];
   const from = Math.max(0, order.indexOf(String(finish ?? "").toLowerCase()));
   const named = finish != null && order.includes(String(finish).toLowerCase()) ? order.slice(from) : order.slice(-2);
-  const parts = [`${n} ${n === 1 ? "slice" : "slices"}`];
+  const parts = [`${n} ${kidsNoun(kids, n)}`];
   for (const c of named) {
     const k = kids.filter((x) => String(x.status ?? "").toLowerCase() === c).length;
     if (k) parts.push(`${k} ${c === last ? "done" : `in ${c}`}`);
@@ -58,7 +71,7 @@ export function parentMoves(cards, { columns, finish }, state = {}) {
     const st = String(parent.status ?? "").toLowerCase();
     if (to === last || !cols.includes(to)) continue;
     if (cols.includes(st) && cols.indexOf(st) >= cols.indexOf(to)) continue;
-    moves.push({ parent, to, kids: kids.length });
+    moves.push({ parent, to, kids: kids.length, group: isGroup(kids) });
   }
   return { moves, state: next };
 }

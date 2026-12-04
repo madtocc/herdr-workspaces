@@ -30,6 +30,8 @@ import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { matches, ago, cardOf, titleOf, touchesNotes } from "./notesfacts.js";
 import { NoteState } from "./notestate.js";
+// idfacts.js is a byte copy of ws-board's (the next free card id, the board's own rule).
+import { nextIdFrom } from "./idfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -46,7 +48,7 @@ const QUIET = 700; // ms after the last key before a note is saved
 const TRASH = `
 if command -v trash >/dev/null 2>&1; then trash "$1" && echo Trash && exit 0; fi
 if command -v gio >/dev/null 2>&1; then gio trash "$1" && echo Trash && exit 0; fi
-mkdir -p "$2" && mv "$1" "$2/$(date +%Y%m%d-%H%M%S)-\${1##*/}" && echo "$2"`;
+mkdir -p "$2" && mv "$1" "$2/$(date +%Y%m%d-%H%M%S)-$$-\${1##*/}" && echo "$2"`;
 // Each note's change time and name, one per line (macOS's stat, else GNU's).
 const LIST = `
 cd "$1" 2>/dev/null || exit 0
@@ -102,16 +104,32 @@ function boardOf(def) {
   return { columns, prefix: String(b.prefix || (def?.id ?? "").replace(/[^A-Za-z0-9]/g, "").slice(0, 3) || "T").toUpperCase() };
 }
 
-// The next free ID: one more than the highest PREFIX-n in the folder.
+// A card file's parent: as the board reads it (copied from ws-board/main.js: unquote() cuts a comment after
+// it and its quotes), or null.
+function boardUnquote(raw) {
+  const v = raw.trim();
+  if (v.startsWith('"')) { try { return JSON.parse(v); } catch { return v.slice(1, -1); } }
+  if (v.startsWith("'")) return v.slice(1, v.endsWith("'") ? -1 : undefined).replace(/''/g, "'");
+  const hash = v.search(/\s#/);
+  return (hash >= 0 ? v.slice(0, hash) : v).trim();
+}
+function parentOf(text) {
+  if (typeof text !== "string") return null;
+  const line = boardSplit(text).head.find((l) => l.startsWith("parent:"));
+  return line === undefined ? null : boardUnquote(line.slice(7)) || null;
+}
+
+// The next free ID, the board's rule (idfacts.js): one more than the highest PREFIX-n in the folder, stepped
+// over while a card names it in parent:, so a note never becomes the parent of cards a deleted card left.
 async function nextId(id, prefix) {
-  let n = 0;
-  try {
-    for (const name of await fs.readdir(tasksDir(id))) {
-      const m = new RegExp(`^${prefix}-(\\d+)\\.md$`, "i").exec(name);
-      if (m) n = Math.max(n, Number(m[1]));
-    }
-  } catch {}
-  return `${prefix}-${n + 1}`;
+  let names = [];
+  try { names = await fs.readdir(tasksDir(id)); } catch {}
+  const taken = [];
+  for (const n of names.filter((x) => x.endsWith(".md") && !x.startsWith("."))) {
+    const up = parentOf(await readTextFile(`${tasksDir(id)}/${n}`).catch(() => null));
+    if (up) taken.push(up);
+  }
+  return nextIdFrom(names, prefix, taken);
 }
 
 // --- notes on disk, for notestate.js ---

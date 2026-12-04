@@ -149,6 +149,11 @@ tab bar's Views, full size or beside your terminals.
   requested, it conflicts or it's ready to merge, tells the card's agent when a
   check fails or a review arrives, and moves to the last column when it merges.
   A card still in Todo when its pull request opens moves to Review.
+- **Build cards together.** A spec's slice cards fold under the card they came
+  from, whose **Build N slices…** starts one agent for all of them. ⌘-click
+  (Ctrl-click) selects any cards, and **Build together…** in the bar at the
+  board's foot puts them under a new group card and starts one agent for them,
+  each card on its own branch.
 
 ### Your GitHub project board
 
@@ -1086,7 +1091,16 @@ The board reads `herdr-ws-spec status` and `spec show` for a card's Specs lines,
 for Build N slices… on a parent card. Its Start starts the picked agent in the
 workspace's root through the board's own Start, as the parent card's agent, and once
 that agent has started the board writes who was picked as `"build"` in
-`~/.herdr/settings.jsonc` (your comments kept).
+`~/.herdr/settings.jsonc` (your comments kept). Build together… for cards
+selected on the board makes a new card in the workspace's `tasks/` (the board's
+next id, never over a file that exists) and writes `parent: <its id>` into each
+selected card's file, each over the text it just read; then it starts the picked
+agent the same way, as that new card's agent. A builder that didn't start adds a
+line under the new card's `## Notes`. When no card could be put under it, the new
+card goes to the Trash the way Delete moves a card. A new card's id (New task,
+Take, Build together…, Notes' Move to the board, an automation's card and
+`herdr-ws-spec spec cards`) reads each card's `parent:` line, so it never reuses
+the id of a deleted card that others still name.
 
 `herdr-ws-browser` keeps `~/.herdr/browser/` (`0700`): `bin/lightpanda`, which
 `engine install` downloads from Lightpanda's GitHub releases (checked against

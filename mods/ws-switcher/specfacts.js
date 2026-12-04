@@ -1505,12 +1505,17 @@ export function boardFacts(cfg, wsId) {
   const prefix = String(b.prefix || String(wsId ?? "").replace(/[^A-Za-z0-9]/g, "").slice(0, 3) || "T").toUpperCase();
   return { columns, prefix };
 }
-// The next free card id, ws-board's nextId: one more than the highest PREFIX-n.md in tasks/.
-export function nextCardId(names, prefix) {
+// The next free card id, ws-board's nextId (the same lines as idfacts.js nextIdFrom, which this file can't
+// import): one more than the highest PREFIX-n.md in tasks/, stepped over while a card names that id in
+// parent: (`taken`, compared as text), so a slice card never becomes a deleted parent's stand-in.
+export function nextCardId(names, prefix, taken = []) {
   const re = new RegExp(`^${String(prefix).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-(\\d+)\\.md$`, "i");
   let n = 0;
-  for (const name of names ?? []) { const m = re.exec(name); if (m) n = Math.max(n, Number(m[1])); }
-  return `${prefix}-${n + 1}`;
+  for (const name of Array.isArray(names) ? names : []) { const m = re.exec(String(name)); if (m) n = Math.max(n, Number(m[1])); }
+  const named = new Set((Array.isArray(taken) ? taken : []).map((t) => (typeof t === "string" ? t.trim().toLowerCase() : "")).filter(Boolean));
+  let next = n + 1;
+  while (named.has(`${prefix}-${next}`.toLowerCase())) next++;
+  return `${prefix}-${next}`;
 }
 
 // A slice's card file, whole. criteria: [{ n, text }]; deps: [{ id, card }].
