@@ -128,11 +128,17 @@ anything, don't create cards, and never run `spec accept`, `spec decline` or pas
 - **accepted**: you are done, unless the message asks you to create the slice cards; then run
   `herdr-ws-spec spec cards <id>` and say which cards it made. Each gets `parent:`, the card you shaped the spec from;
   when you weren't started from that card, name it: `spec cards <id> --parent <card id>`. A spec not shaped from a
-  card, with no `--parent`, gets a card of its own, and its slice cards go under that.
+  card, with no `--parent`, gets a card of its own, and its slice cards go under that. If you're asked to build it
+  (a card's Start, Build slices…, the person in chat), begin each slice with `herdr-ws-spec spec start <id> <slice>`
+  (it makes the slice cards first when there are none), have each of its criteria answered with
+  `herdr-ws-spec spec review`, and end it with `herdr-ws-spec spec done <id> <slice>`.
 - **changes asked**, with their sentence: revise the same file, run `spec propose` again, and stop.
 - **declined**: stop; don't build on it.
 
 A spec waits for the decisions it proposes: the person can't accept it while one of them is still proposed.
+
+A spec isn't built before it is accepted. Asked to build one that is shaping or proposed, don't: say it waits for the
+person's Accept in Specs, and stop. `spec start` and `spec done` refuse it too.
 
 If you were told how to report back (a line in your task, or a task that came through `hc`), report once, when you're done
 or stuck: the spec's id and path, the decisions you proposed, the open questions.

@@ -4,7 +4,8 @@
 // - A card's `shape:` line: `first` (shape it into a spec before building) or `skip` (build it as
 //   written). No line: the agent decides by the launcher's spec line.
 // - A slice card (`spec:` and `slice:`, written by Specs' Create slice cards): its agent is told
-//   which spec and slice, the slice's criteria, not to shape it again, and to answer per criterion.
+//   which spec and slice, the slice's criteria, not to shape it again, and to answer per criterion; and, in place
+//   of moving its card by hand, to run herdr-ws-spec spec start and spec done (sliceCardLine).
 // - The card dialog's Before building row: three chips writing or removing `shape:`, shown only
 //   where Specs is on and the package's spec skill is installed; on a slice card, one line naming
 //   the slice instead.
@@ -101,6 +102,23 @@ export function sliceLines({ spec, slice, info, home = "" }) {
     ];
   }
   return [`${head} Its criteria are the ones the card lists above. Don't shape it again. ${CHECK}`];
+}
+
+// What a slice card's agent is told about its card at the end of brief(), in place of changing its "status:" line by
+// hand: the two commands that keep a slice's card (herdr-ws-spec spec start and spec done). Only with Specs on and
+// the spec read; null otherwise, and the card's own status line stays as it was. file: the card's path as shown;
+// finish: the finish column as the board writes it ("Review").
+export function sliceCardLine({ on, spec, slice, info, file = "", finish = "Review" }) {
+  const id = String(spec ?? "").trim(), sl = String(slice ?? "").trim();
+  if (!on || !id || !sl || info?.state !== "found") return null;
+  return `This task is tracked in ${file}. Its card is kept by two commands: run \`herdr-ws-spec spec start ${id} ${sl}\` in the folder you build in before your first change (it writes the card's branch), have each of the slice's criteria answered with \`herdr-ws-spec spec review\`, then run \`herdr-ws-spec spec done ${id} ${sl}\`: it moves the card to ${finish} once every criterion is answered and none differs. Don't change its "status:" line by hand; if anything is left open, add it under a "## Notes" heading at the end.`;
+}
+
+// brief()'s closing line for any card: a slice card's (sliceCardLine), else the card's own status line, as before.
+// file: the card's path as shown; start, finish: the columns as the card's status: says them; finishLabel: as shown.
+export function cardEndLine({ on, spec, slice, info, file = "", start = "doing", finish = "review", finishLabel = "Review" }) {
+  return sliceCardLine({ on, spec, slice, info, file, finish: finishLabel })
+    ?? `This task is tracked in ${file}; its status is now "${start}". When you've finished, change its "status:" line to "${finish}" and, if anything is left open, add it under a "## Notes" heading at the end. Leave the other lines between the --- markers as they are.`;
 }
 
 // What brief() adds after the card's notes, before its decisions: a slice card's lines, else its

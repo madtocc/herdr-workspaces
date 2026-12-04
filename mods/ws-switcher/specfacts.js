@@ -1253,11 +1253,16 @@ export function checkLine(skills = {}) {
   return skills.decision ? CHECK_LINE.replace(PROPOSE_RULE, decisionSkillLine(skills.decision)) : CHECK_LINE;
 }
 
-// With the spec skill there: new features are shaped first, fixes aren't, and a card says which.
-// file: the installed SKILL.md's path, for agents that don't list skills.
+// The spec line, one paragraph: with the spec skill there, new features are shaped first and fixes aren't (file: the
+// installed SKILL.md's path, for agents that don't list skills; null: no skill, no shaping sentence); a card says
+// which; and how a spec is built (BUILD_RULE), which every agent where Specs is on is told.
 export function specLine(file) {
-  return `To shape a new feature, use the \`spec\` skill (\`${file}\`) before planning: it asks the person the real choices, writes one spec and stops for approval. A fix, a refactor or a routine change needs no spec. A card with \`spec:\` is already shaped: build its slice. A card with \`shape: skip\` is built as written. When you make a worktree for a card yourself, add its branch to the card's front matter (\`branch: <name>\`), so the reviews and the pull request watch find the card.`;
+  const shape = file ? `To shape a new feature, use the \`spec\` skill (\`${file}\`) before planning: it asks the person the real choices, writes one spec and stops for approval. A fix, a refactor or a routine change needs no spec. ` : "";
+  return `${shape}A card with \`spec:\` is already shaped: build its slice. A card with \`shape: skip\` is built as written. ${BUILD_RULE} When you make a worktree for a card yourself, add its branch to the card's front matter (\`branch: <name>\`), so the reviews and the pull request watch find the card; a spec's slice gets it from \`spec start\`.`;
 }
+// How a spec is built, the one rule every agent is told (agent-block, the agent guide, the spec skill, Build slices…'
+// first message and the message after Accept say it in these words or point to the commands).
+export const BUILD_RULE = "A spec is built only once it is accepted: if it isn't, stop and say it waits for the person's Accept in Specs. Whoever asked for the build (a card's Start, Build slices…, the person in chat), each slice begins with `herdr-ws-spec spec start <id> <slice>`, has each of its criteria answered with `herdr-ws-spec spec review`, and ends with `herdr-ws-spec spec done <id> <slice>`.";
 
 // The workspace's Specify project (a top-level "specify" key beside "decisions" in workspace.jsonc):
 // { project, name, secret } or null. project is required; name shows it (the id when missing);
@@ -1300,9 +1305,9 @@ export function specifyLine(sp, { secretOk = false } = {}) {
 // decisions: as this checkout sees them. In force first, then deferred, then waiting; no paths.
 // opts.skills: { decision, spec }, each the installed SKILL.md's path or null; opts.specify:
 // readSpecify's answer, opts.secretOk whether its secret is there. In order: the decisions and the
-// check line (only when there are decisions: nothing to check otherwise), the spec line, the
-// Specify line. A workspace with no decisions yet still gets the last two: it is where features
-// get shaped. opts.accept: the block's "accept"; with "agent" the accept line comes after the decisions
+// check line (only when there are decisions: nothing to check otherwise), the spec line (always: its build rule
+// holds with or without the spec skill), the Specify line. A workspace with no decisions yet still gets the last
+// two: it is where features get shaped and built. opts.accept: the block's "accept"; with "agent" the accept line comes after the decisions
 // (ACCEPT_LINE), with "you" nothing is said, as before.
 export const ACCEPT_LINE = "In this workspace you may accept a decision you proposed yourself, from this terminal, with `herdr-ws-spec accept <id>`, when it replaces nothing and isn't deferred. Everything else waits for the person: someone else's proposal, proposed paths, a replacement, a spec, declining and reopening.";
 export function agentBlock(decisions, { skills = {}, specify = null, secretOk = false, accept = "you" } = {}) {
@@ -1316,7 +1321,8 @@ export function agentBlock(decisions, { skills = {}, specify = null, secretOk = 
     parts.push([`This workspace's architectural decisions (\`herdr-ws-spec show <id>\` reads one):`, ...lines, "", checkLine(skills)].join("\n"));
   }
   if (accept === "agent") parts.push(ACCEPT_LINE);
-  if (skills.spec) parts.push(specLine(skills.spec));
+  // The build rule reaches every agent where Specs is on; shaping is offered only with the spec skill installed.
+  parts.push(specLine(skills.spec ?? null));
   const sl = specifyLine(specify, { secretOk });
   if (sl) parts.push(sl);
   return parts.join("\n\n");

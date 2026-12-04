@@ -2617,7 +2617,7 @@ function sendBack(w, sp, n, said, card) {
   if (k.terminal && k.tab) {
     const at = new Date().toISOString();
     appendLine(`${stateDir(w)}/told.jsonl`, { key: `${sp.id}|criterion-differs|${n}|${at}`, spec: sp.id, id: sp.id, what: "criterion-differs", criterion: n, said, title: sp.title,
-      to: agent, terminal: k.terminal, tab: k.tab, card: k.id, column: r.moved ?? null, noted: true, proposed_at: null, at });
+      to: agent, terminal: k.terminal, tab: k.tab, card: k.id, slice: k.slice ?? null, column: r.moved ?? null, noted: true, proposed_at: null, at });
     told = true;
   }
   return { card: k.id, moved: r.moved, told, ...(parent ? { parent } : {}) };
