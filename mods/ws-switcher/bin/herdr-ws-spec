@@ -13,6 +13,7 @@
 //   herdr-ws-spec on [--keep in|out] [--review | --no-review]
 //   herdr-ws-spec set keep in|out | set accept you|agent | set review on|off   (the person's, from Specs' gear: --me)
 //   herdr-ws-spec off   (the person's: --me)
+//   herdr-ws-spec spec list|show|check|new|propose|cards|review|start|done …   (specs: see help)
 //   herdr-ws-spec agent-block | titles <id>...
 //
 // Every command takes --workspace ID (else the workspace of the current folder) and --json.
@@ -39,7 +40,7 @@ const MAX_TREES = 20;
 // ---------------------------------------------------------------------------------------------
 // Arguments
 
-const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort"]);
+const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "branch"]);
 // Flags that may be given more than once, each value kept; any other value flag given twice is refused.
 const REPEATABLE = new Set(["covers", "except"]);
 function parseArgs(argv) {
@@ -534,15 +535,20 @@ function resolve(c, id, at = null, cwdTop = null) {
 // ---------------------------------------------------------------------------------------------
 // Who runs it, and the card it runs for
 
+// hc's answer for a terminal: { state: "there", j } (its terminal, as `hc get --json` gives it), { state: "gone" }
+// (hc said there's no such terminal: exit 3), or { state: "unknown", why } (nobody can say; why: "missing", hc isn't
+// on PATH; "slow", past 3 s; "failed", any other failure). Asked once per terminal.
 const hcCache = new Map();
-function hcGet(t) {
+function hcAsk(t) {
   if (hcCache.has(t)) return hcCache.get(t);
-  let j = null;
   const r = spawnSync("hc", ["get", t, "--json"], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
-  if (r.status === 0) { try { j = JSON.parse(r.stdout); } catch {} }
-  hcCache.set(t, j);
-  return j;
+  let a = { state: "unknown", why: r.error?.code === "ENOENT" ? "missing" : r.error?.code === "ETIMEDOUT" || r.signal ? "slow" : "failed" };
+  if (!r.error && r.status === 3) a = { state: "gone" };
+  else if (!r.error && r.status === 0) { try { const j = JSON.parse(r.stdout); if (j && typeof j === "object") a = { state: "there", j }; } catch {} }
+  hcCache.set(t, a);
+  return a;
 }
+const hcGet = (t) => hcAsk(t).j ?? null;
 
 // { by: "claude t2a" | "you" | "agent", program, terminal, tab }
 function whoRuns(me) {
@@ -570,15 +576,19 @@ function cards(w) {
   const out = [];
   for (const n of listFiles(dir) ?? []) {
     if (!n.endsWith(".md") || n.startsWith(".")) continue;
-    const text = read(`${dir}/${n}`) ?? "";
-    const f = (k) => F.cardField(text, k);
-    const fm = F.splitFront(text);
-    const first = (fm ? fm.body : text).split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
-    out.push({ id: f("id") || n.replace(/\.md$/, ""), title: f("title") || first || n.replace(/\.md$/, ""), file: `${dir}/${n}`, status: f("status"),
-      terminal: f("terminal"), tab: f("tab"), branch: f("branch"), worktree: f("worktree"), pr: f("pr"), adrs: F.cardAdrs(text),
-      spec: f("spec"), slice: f("slice"), parent: F.boardField(text, "parent") });
+    out.push(cardFrom(read(`${dir}/${n}`) ?? "", `${dir}/${n}`));
   }
   return out;
+}
+// One card file's text as cards() reads it.
+function cardFrom(text, file) {
+  const n = path.basename(file);
+  const f = (k) => F.cardField(text, k);
+  const fm = F.splitFront(text);
+  const first = (fm ? fm.body : text).split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
+  return { id: f("id") || n.replace(/\.md$/, ""), title: f("title") || first || n.replace(/\.md$/, ""), file, status: f("status"),
+    terminal: f("terminal"), tab: f("tab"), branch: f("branch"), worktree: f("worktree"), pr: f("pr"), adrs: F.cardAdrs(text),
+    spec: f("spec"), slice: f("slice"), parent: F.boardField(text, "parent"), started: f("started") };
 }
 // A card's pr: (a URL or a number) as its number.
 const prNumber = (v) => { const m = /(?:\/pull\/|^#?)(\d+)\s*$/.exec(String(v ?? "").trim()); return m ? m[1] : null; };
@@ -882,6 +892,45 @@ function takeBack(lock, seen) {
   }
   try { if (read(lock) === seen) fs.rmSync(lock, { force: true }); }
   finally { try { if (read(tk) === mine) fs.rmSync(tk, { force: true }); } catch {} }
+}
+
+// One writer at a time in a workspace's tasks/: spec cards, spec start and spec done read the cards and write under
+// it, so two runs at once never both make a spec's cards, both take one slice's card, or both miss that the other's
+// slice was the last one under a card. Its file holds this process's pid and a token; it goes on every way out
+// (fail() and out() end the process), but only while it is still this process's, and the tasks/ folder made for it
+// goes with it while it holds nothing (a refusal leaves no folder). One left by a run that was killed (its pid gone)
+// or over a minute old is taken back as lockWorkspace's is. Returns its release.
+function lockTasks(w) {
+  const tasks = `${w.dir}/tasks`;
+  const lock = `${tasks}/.spec-cards.lock`;
+  const made = !isDir(tasks);
+  const mine = JSON.stringify({ pid: process.pid, token: `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`, at: new Date().toISOString() }) + "\n";
+  const release = () => {
+    try { if (read(lock) === mine) fs.rmSync(lock, { force: true }); } catch {}
+    if (made) { try { fs.rmdirSync(tasks); } catch {} } // only while empty
+  };
+  for (let i = 0; i < 300; i++) {
+    try {
+      if (!isDir(tasks)) fs.mkdirSync(tasks, { recursive: true });
+      fs.writeFileSync(lock, mine, { flag: "wx" });
+      process.on("exit", release);
+      return release;
+    } catch (e) {
+      if (e?.code === "ENOENT") continue; // the folder went meanwhile (another run's refusal): made again
+      if (e?.code !== "EEXIST") fail(`Couldn't write in ${tasks} (${e?.code === "EACCES" || e?.code === "EPERM" ? "permission denied" : e?.code ?? e}); nothing was changed.`, 3, { ok: false, error: "write" });
+      const seen = read(lock);
+      if (seen === null) continue;
+      let age = 0, pid = null;
+      try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; }
+      try { pid = Number(JSON.parse(seen)?.pid) || null; } catch {}
+      let alive = true;
+      if (pid) { try { process.kill(pid, 0); } catch (k) { alive = k?.code === "EPERM"; } }
+      if (age > 60000 || (pid && !alive)) { takeBack(lock, seen); continue; }
+      sleep(50);
+    }
+  }
+  if (made) { try { fs.rmdirSync(tasks); } catch {} }
+  fail("another run is making slice cards or moving a slice's card; try again", 1, { ok: false, error: "busy" });
 }
 
 // The workspace's own review automation (decisions-review): on with none there adds it (the one text,
@@ -2231,20 +2280,15 @@ function cmdSpecAnswer(w, all, verb, id, flags) {
 // written over the text just read with only that line added; a card under another card is left there, and said.
 // --plan says what a run would do and writes nothing; --adopt (the person's) does only that card and the parent: lines.
 function cmdSpecCards(w, all, id, flags) {
-  let s = resolveSpec(all, id, flags.at);
+  const s = resolveSpec(all, id, flags.at);
   if (s.sp.error) fail(`${s.sp.id} can't be read: ${s.sp.error}`, 2);
   if (s.sp.status !== "accepted") fail("Accept the spec first", 2, { ok: false, error: "not accepted", status: s.sp.status });
   const plan = flags.plan === true; // --plan: what a run would do, nothing written (anyone may ask)
   const adoptOnly = flags.adopt === true; // --adopt: the card the slice cards sit under only, no new slice cards
   if (adoptOnly && !plan && !flags.me) fail("spec cards --adopt is the person's, from Build slices in Specs.", 2, { ok: false, error: "refused", why: "person" });
-  // Accepted outside Herdr (the file says accepted, Herdr never recorded the person's Accept): only
-  // the person makes its cards, from Specs.
-  if (!plan && s.sp.origin === "outside" && !flags.me) fail(`${s.sp.id} was accepted outside Herdr; the person accepts it and makes its cards in Specs.`, 2, { ok: false, error: "outside" });
+  outsideCheck(s, plan, Boolean(flags.me));
   // --parent, checked before anything is written (specfacts.js parentProblem): refused when it can't hold them.
-  // The card the spec was shaped from (its spec new ran in that card's terminal) goes to the rule apart: it comes
-  // after the card the slice cards already sit under, and one that can't hold them is said and passed over.
   let given = null;
-  const shapedFrom = readSpecState(w)[s.sp.id]?.card ?? null;
   if (flags.parent !== undefined) {
     const want = String(flags.parent === true ? "" : flags.parent).toLowerCase();
     const k = cards(w).find((x) => x.id.toLowerCase() === want);
@@ -2253,6 +2297,26 @@ function cmdSpecCards(w, all, id, flags) {
     if (why) fail(why, 2, { ok: false, error: "parent", why });
     given = k.id;
   }
+  const r = specCardsRun(w, all, s, { plan, adoptOnly, given, me: Boolean(flags.me) });
+  out(r.json, r.text);
+}
+// Accepted outside Herdr (the file says accepted, Herdr never recorded the person's Accept): only the person makes
+// its cards, from Specs.
+// The one rule spec start and spec done ask too (specfacts.js buildRefusal); the person's own run (--me) and a plan pass.
+function outsideCheck(s, plan, me) {
+  if (plan || me) return;
+  const no = F.buildRefusal({ id: s.sp.id, status: s.sp.status, origin: s.sp.origin });
+  if (no?.error === "outside") fail(no.message, 2, no);
+}
+
+// spec cards' run, for an accepted spec (the caller checked): { json, text }, its answer, or a refusal (fail()).
+// spec start asks it too, for a slice with no card: first as a plan, then for real under the tasks/ lock it holds
+// (held), so its cards are the ones spec cards would make. The card the spec was shaped from (its spec new ran in
+// that card's terminal) goes to the rule apart: it comes after the card the slice cards already sit under, and one
+// that can't hold them is said and passed over.
+function specCardsRun(w, all, s, { plan = false, adoptOnly = false, given = null, me = false, held = false } = {}) {
+  outsideCheck(s, plan, me);
+  const shapedFrom = readSpecState(w)[s.sp.id]?.card ?? null;
   // Before anything is written: the spec's own card under another card refuses the run as --parent does; --adopt
   // with no slice card of the spec has nothing to do (and makes no tasks folder).
   {
@@ -2260,27 +2324,12 @@ function cmdSpecCards(w, all, id, flags) {
     const pp0 = F.specParentPlan({ specId: s.sp.id, cards: board0, given, shaped: shapedFrom });
     if (pp0.blocked && !plan) fail(pp0.note, 2, { ok: false, error: "parent", why: pp0.note, blocked: true });
     if (adoptOnly && !board0.some((c) => F.isSliceCardOf(c, s.sp.id))) {
-      out({ ok: true, ...(plan ? { plan: true } : {}), adopt: true, made: [], skipped: [], parent: null, parentMade: null, adopted: [], left: [], elsewhere: [], blocked: false, wroteBack: false },
-        "No slice card to put under a card.");
-      return;
+      return { json: { ok: true, ...(plan ? { plan: true } : {}), adopt: true, made: [], skipped: [], parent: null, parentMade: null, adopted: [], left: [], elsewhere: [], blocked: false, wroteBack: false },
+        text: "No slice card to put under a card." };
     }
   }
   const tasks = `${w.dir}/tasks`;
-  const lock = `${tasks}/.spec-cards.lock`;
-  let held = false;
-  if (!plan) {
-    fs.mkdirSync(tasks, { recursive: true });
-    for (let i = 0; i < 150 && !held; i++) {
-      try { fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }) + "\n", { flag: "wx" }); held = true; }
-      catch {
-        let age = 0;
-        try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; }
-        if (age > 60000) { fs.rmSync(lock, { force: true }); continue; }
-        sleep(100);
-      }
-    }
-    if (!held) fail("another run is making slice cards; try again", 1);
-  }
+  const release = !plan && !held ? lockTasks(w) : null;
   try {
     // Read again under the lock: a run that just finished made cards.
     const again = collectSpecs(w, { c: all.c });
@@ -2324,10 +2373,10 @@ function cmdSpecCards(w, all, id, flags) {
     // The card they all sit under (decided before any slice card is made, so new ones are made under it).
     const board = cards(w);
     const pp = F.specParentPlan({ specId: s.sp.id, cards: board, given, shaped: shapedFrom, willMake: todo.length > 0 });
-    // Blocked meanwhile (the card's parent: written since the first look): refused, the lock let go first.
-    if (pp.blocked && !plan) { if (held) { fs.rmSync(lock, { force: true }); held = false; } fail(pp.note, 2, { ok: false, error: "parent", why: pp.note, blocked: true }); }
+    // Blocked meanwhile (the card's parent: written since the first look): refused (the lock goes as the process ends).
+    if (pp.blocked && !plan) fail(pp.note, 2, { ok: false, error: "parent", why: pp.note, blocked: true });
     // A blocked plan: a run would refuse, so it makes nothing and says only the reason.
-    if (pp.blocked) { out({ ok: true, plan: true, ...(adoptOnly ? { adopt: true } : {}), made: [], skipped: [], parent: null, parentMade: null, adopted: [], left: [], elsewhere: pp.elsewhere, blocked: true, note: pp.note }, pp.note); return; }
+    if (pp.blocked) return { json: { ok: true, plan: true, ...(adoptOnly ? { adopt: true } : {}), made: [], skipped: [], parent: null, parentMade: null, adopted: [], left: [], elsewhere: pp.elsewhere, blocked: true, note: pp.note }, text: pp.note };
     let parent = pp.parent, parentMade = null;
     if (pp.make) {
       parentMade = makeCard((cid) => F.specCardText({ id: cid, specId: s.sp.id, specTitle: s.sp.title, specFile: s.sp.file, status }));
@@ -2367,7 +2416,7 @@ function cmdSpecCards(w, all, id, flags) {
       for (const k of skipped) L.push(`${k.slice} skipped: ${k.why}`);
       return L;
     };
-    if (plan) { out(base, words([]).join("\n") || `Nothing to do${parent ? `: the slice cards are under ${parent}` : ""}.`); return; }
+    if (plan) return { json: base, text: words([]).join("\n") || `Nothing to do${parent ? `: the slice cards are under ${parent}` : ""}.` };
     // The ids into the Slices table: the workspace's folder at once; a repo spec only on its own
     // unmerged branch, with a commit; nothing in a repo once the spec merged.
     const want = Object.fromEntries([...cardOf.entries()]);
@@ -2389,8 +2438,8 @@ function cmdSpecCards(w, all, id, flags) {
     } else why = s.sp.merged ? "merged: the cards name the spec and slice" : "its branch isn't a spec/ branch";
     const L = words([]);
     if (!L.length) L.push(`Every slice has a card already${parent && !pp.blocked ? `, under ${parent}` : ""}.`);
-    out({ ...base, wroteBack, ...(why ? { why } : {}) }, L.join("\n"));
-  } finally { if (held) fs.rmSync(lock, { force: true }); }
+    return { json: { ...base, wroteBack, ...(why ? { why } : {}) }, text: L.join("\n") };
+  } finally { release?.(); }
 }
 
 // The change a review is of: its pull request's branch (else this checkout's, not the default
@@ -2398,6 +2447,14 @@ function cmdSpecCards(w, all, id, flags) {
 // The change a review is of: its pull request's branch and head commit (else this checkout's branch
 // and HEAD, not the default branch's), and its card (--card; else the one whose pr: is the pull
 // request, else the one on that branch, else, without --pr, the one whose worktree is this checkout).
+// The folder a command runs in: its checkout's top, its branch ("HEAD" when detached), the repo's default branch, and
+// own: the branch when it is one of its own (not the default branch's, not detached), else null.
+function hereBranch() {
+  const top = gitOk(process.cwd(), ["rev-parse", "--show-toplevel"], 3000);
+  const here = top ? gitOk(process.cwd(), ["rev-parse", "--abbrev-ref", "HEAD"], 3000) : null;
+  const dflt = here ? defaultBranch(process.cwd()) : null;
+  return { top, here, dflt, own: here && here !== "HEAD" && here !== dflt?.base ? here : null };
+}
 function reviewContext(w, flags) {
   if (flags.pr !== undefined && !/^\d+$/.test(String(flags.pr))) fail("--pr takes a pull request's number");
   const pr = flags.pr !== undefined ? Number(flags.pr) : null;
@@ -2406,10 +2463,7 @@ function reviewContext(w, flags) {
     const r = spawnSync("gh", ["pr", "view", String(pr), "--json", "headRefName,headRefOid"], { cwd: process.cwd(), encoding: "utf8", timeout: 20000 });
     try { const j = r.status === 0 ? JSON.parse(r.stdout) : {}; branch = j.headRefName || null; commit = /^[0-9a-f]{7,64}$/.test(j.headRefOid ?? "") ? j.headRefOid : null; } catch {}
   }
-  const top = gitOk(process.cwd(), ["rev-parse", "--show-toplevel"], 3000);
-  const here = top ? gitOk(process.cwd(), ["rev-parse", "--abbrev-ref", "HEAD"], 3000) : null;
-  const dflt = here ? defaultBranch(process.cwd()) : null;
-  const ownBranch = here && here !== "HEAD" && here !== dflt?.base ? here : null;
+  const { top, own: ownBranch } = hereBranch();
   if (!branch && pr == null) branch = ownBranch;
   const cs = cards(w);
   let card = null;
@@ -2494,11 +2548,8 @@ function cmdSpecReview(w, all, pos, flags) {
 // The column a slice card in this status goes back to on It doesn't (the board's start column,
 // when the card is in its finish column or after it), else null.
 function backColumn(w, status) {
-  const b = F.boardFacts(w.cfg, w.id);
-  const cfgBoard = w.cfg?.board && typeof w.cfg.board === "object" ? w.cfg.board : {};
-  const pick = (want, fallback) => (b.columns.includes(String(want ?? "").toLowerCase()) ? String(want).toLowerCase() : fallback);
-  const start = pick(cfgBoard.start ?? "doing", b.columns[Math.min(2, b.columns.length - 1)]);
-  const finish = pick(cfgBoard.finish ?? "review", b.columns[b.columns.length - 1]);
+  const b = F.boardColumns(w.cfg, w.id);
+  const { start, finish } = b;
   const at = b.columns.indexOf(String(status ?? "").toLowerCase()), back = b.columns.indexOf(start);
   return at >= 0 && back >= 0 && at > back && at >= b.columns.indexOf(finish) ? start : null;
 }
@@ -2514,11 +2565,7 @@ function parentBack(w, card) {
   const to = String(pk.status ?? "").toLowerCase() === finishColumn(w) ? backColumn(w, pk.status) : null;
   return to ? { card: pk.id, to: columnWord(to) } : null;
 }
-function finishColumn(w) {
-  const b = F.boardFacts(w.cfg, w.id);
-  const cfgBoard = w.cfg?.board && typeof w.cfg.board === "object" ? w.cfg.board : {};
-  return b.columns.includes(String(cfgBoard.finish ?? "review").toLowerCase()) ? String(cfgBoard.finish ?? "review").toLowerCase() : b.columns[b.columns.length - 1];
-}
+const finishColumn = (w) => F.boardColumns(w.cfg, w.id).finish;
 
 // The person's It doesn't on criterion n, sent to the slice card it belongs to: a dated Notes line
 // with the criterion and the sentence; the card moved back to the board's start column (Doing)
@@ -2576,6 +2623,181 @@ function sendBack(w, sp, n, said, card) {
   return { card: k.id, moved: r.moved, told, ...(parent ? { parent } : {}) };
 }
 
+// ---------------------------------------------------------------------------------------------
+// spec start and spec done: the agent building a slice runs one when its work begins and one when its criteria
+// are answered, so the slice's card shows where it is (its column, branch, agent and started date) and the card its
+// slices sit under follows. specfacts.js decides (sliceStart, sliceDone, parentMove, withCardFields); these read,
+// ask and write, under the tasks/ lock spec cards takes, each card over the text just read. Agents' (no --me).
+
+const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+function agentOnly(verb, flags) {
+  if (flags.me) fail(`spec ${verb} is for the agent building the slice; it doesn't take --me.`, 2, { ok: false, error: "refused", why: "agent" });
+}
+// A refusal from specfacts.js, as it is: exit 2, nothing written.
+const refuse = (r) => fail(r.message, 2, r);
+
+// The branch a slice's card gets: --branch, else the branch of the folder this runs in when it is its own (none on
+// the default branch, with no branch checked out, or outside git: { name: null, why }).
+function sliceBranch(flags) {
+  if (flags.branch !== undefined) {
+    const b = String(flags.branch === true ? "" : flags.branch).trim();
+    if (!F.okBranchName(b)) fail(`--branch takes a branch's name (feat/gift-checkout), not ${JSON.stringify(b)}`, 2, { ok: false, error: "branch" });
+    return { name: b, why: "given" };
+  }
+  const h = hereBranch();
+  if (!h.top) return { name: null, why: "outside" };
+  if (h.own) return { name: h.own, why: "folder" };
+  if (!h.here || h.here === "HEAD" || !h.dflt) return { name: null, why: h.here && h.here !== "HEAD" ? "default" : "detached", base: h.here && h.here !== "HEAD" ? h.here : null };
+  return { name: null, why: "default", base: h.dflt.base };
+}
+
+// Whether the agent a card names is live, as the board decides it (boardplan.js agentOf), from what hc can tell
+// outside Herdr: its terminal is there and live, and in the card's tab when the card names one (an address can
+// come back for another terminal; a tab's id can't). Gone only when hc says so (no such terminal, a state that
+// isn't live, another tab); unknown when hc didn't answer. { live, name, unknown }, or null with no terminal: on it.
+function cardAgent(card) {
+  if (!card?.terminal) return null;
+  const a = hcAsk(card.terminal);
+  if (a.state === "unknown") return { live: false, unknown: true, why: a.why, name: "an agent" };
+  const g = a.j ?? null;
+  const tab = g?.labels?.["herdr.tab"] ?? null;
+  const live = Boolean(g) && (g.state == null || g.state === "live") && (!card.tab || F.sameTab(card.tab, tab));
+  const name = F.programOf(g?.status?.app) ?? F.programOf(path.basename(g?.foreground?.argv?.[0] ?? "")) ?? "an agent";
+  return { live, name };
+}
+
+// The spec, its slices and the board read again (under the lock), as sliceStart and sliceDone take them.
+function sliceCtx(w, all, file) {
+  const fresh = collectSpecs(w, { c: all.c });
+  const s = fresh.specs.find((x) => x.sp.file === file);
+  if (!s) fail(`${file} isn't there any more; nothing was written.`, 2, { ok: false, error: "gone" });
+  const base = { spec: { id: s.sp.id, status: s.sp.status, origin: s.sp.origin }, slices: s.slices.map((x) => ({ id: x.id, after: x.after, card: x.card, criteria: x.criteria })), cards: fresh.cards, board: F.boardColumns(w.cfg, w.id) };
+  return { fresh, s, base };
+}
+const sliceCard = (base, sliceId) => {
+  const sl = base.slices.find((x) => String(x.id).toUpperCase() === String(sliceId).trim().toUpperCase());
+  return sl?.card ? base.cards.find((c) => c.id.toLowerCase() === String(sl.card).toLowerCase()) ?? null : null;
+};
+
+// One card's lines written over the text just read; when the file changed in between, it is read and decided again
+// (decide(card read now) gives specfacts.js' answer: a refusal is returned as it is). Up to five looks.
+function writeCard(file, decide) {
+  const name = path.basename(file).replace(/\.md$/, "");
+  for (let i = 0; i < 5; i++) {
+    const text = read(file);
+    if (text == null) return { ok: false, error: "gone", message: `${name}'s file is gone; nothing was written to it.` };
+    const r = decide(cardFrom(text, file));
+    if (!r.ok || !Object.keys(r.fields ?? {}).length) return r;
+    const next = F.withCardFields(text, r.fields);
+    if (next == null) return { ok: false, error: "front", card: r.card, message: `${r.card}'s front matter can't be read; nothing was written to it.` };
+    if (read(file) !== text) continue;
+    try { writeFile(file, next); } catch (e) { return { ok: false, error: "write", card: r.card, message: `${r.card} couldn't be written (${String(e?.message ?? e).split("\n")[0]}).` }; }
+    return r;
+  }
+  return { ok: false, error: "changing", message: `${name} kept changing while it was written; nothing was written to it. Try again.` };
+}
+
+// The card a slice card sits under (its parent:, as the board reads it) moved where parentMove says, read after the
+// slice card's write and written over the text just read. { parent, moved }: its id (null with none), the column.
+// slices: the spec's slices [{ id, card }] (done: every one needs a card in the finish column or later too).
+function moveParent(w, kind, sliceFile, board, slices = null) {
+  const pid = String(F.boardField(read(sliceFile) ?? "", "parent") ?? "").trim();
+  if (!pid) return { parent: null, moved: null };
+  for (let i = 0; i < 5; i++) {
+    const all = cards(w);
+    const pk = all.find((c) => c.id.toLowerCase() === pid.toLowerCase());
+    if (!pk) return { parent: pid, moved: null };
+    const text = read(pk.file);
+    if (text == null) return { parent: pk.id, moved: null };
+    const p = cardFrom(text, pk.file);
+    const kids = all.filter((c) => String(c.parent ?? "").trim().toLowerCase() === p.id.toLowerCase() && c.id.toLowerCase() !== p.id.toLowerCase());
+    const to = F.parentMove(kind, { parent: p, kids, board, slices, cards: all });
+    const next = to ? F.withCardFields(text, { status: to }) : null;
+    if (next == null) return { parent: p.id, moved: null };
+    if (read(pk.file) !== text) continue;
+    try { writeFile(pk.file, next); } catch { return { parent: p.id, moved: null }; }
+    return { parent: p.id, moved: to };
+  }
+  return { parent: pid, moved: null };
+}
+
+// spec start <id> <slice> [--branch NAME]: the slice's card to the board's start column with its branch, this
+// terminal and today; the spec's missing slice cards made first (spec cards' own run) when the slice has none.
+function cmdSpecStart(w, all, pos, flags) {
+  agentOnly("start", flags);
+  const [id, sliceId] = pos;
+  if (!id || !sliceId) fail("spec start <id> <slice> [--branch <name>]", 2);
+  const branch = sliceBranch(flags);
+  const who = whoRuns(false);
+  // hc didn't answer for this terminal: its tab isn't known (sliceStart keeps the card's, and says so).
+  if (who.terminal) { const a = hcAsk(who.terminal); who.unknown = a.state === "unknown"; who.why = a.why ?? null; }
+  const s0 = resolveSpec(all, id, flags.at);
+  if (s0.sp.error) fail(`${s0.sp.id} can't be read: ${s0.sp.error}`, 2, { ok: false, error: "unreadable" });
+  lockTasks(w);
+  let { fresh, s, base } = sliceCtx(w, all, s0.sp.file);
+  const today = localToday();
+  const ask = (b, k) => F.sliceStart({ ...b, slice: sliceId, who, agent: cardAgent(k), branch, today });
+  let r = ask(base, sliceCard(base, sliceId));
+  if (!r.ok) refuse(r);
+  let made = null;
+  if (r.make) {
+    // spec cards' plan first: a run that would refuse, or make no card for this slice, writes nothing.
+    const plan = specCardsRun(w, fresh, s, { plan: true, held: true }).json;
+    if (plan.blocked) fail(plan.note, 2, { ok: false, error: "parent", why: plan.note, blocked: true });
+    const skip = plan.skipped.find((k) => k.slice === r.slice);
+    if (skip || !plan.made.some((m) => m.slice === r.slice)) {
+      const why = skip?.why ?? "spec cards makes no card for it";
+      fail(`${r.slice} has no card, and spec cards can't make one: ${why}. Nothing was written.`, 2, { ok: false, error: "cards", slice: r.slice, why });
+    }
+    made = specCardsRun(w, fresh, s, { held: true });
+    ({ fresh, s, base } = sliceCtx(w, all, s0.sp.file));
+  }
+  const k = sliceCard(base, sliceId);
+  if (!k) fail(`${r.slice} has no card${made ? " even after spec cards" : ""}; nothing more was written.`, 2, { ok: false, error: "cards", slice: r.slice });
+  r = writeCard(k.file, (card) => ask({ ...base, cards: base.cards.map((c) => (c.file === card.file ? card : c)) }, card));
+  if (!r.ok) refuse(r);
+  const p = moveParent(w, "start", k.file, base.board);
+  const json = {
+    ok: true, card: r.card, slice: r.slice, status: r.status, branch: r.branch, terminal: r.terminal,
+    parent: p.parent, parentMoved: Boolean(p.moved), ...(p.moved ? { parentStatus: p.moved } : {}),
+    made: made ? made.json.made.map((m) => ({ slice: m.slice, card: m.card })) : [], ...(made ? { parentMade: made.json.parentMade } : {}),
+    already: r.already, waiting: [], from: r.from, back: r.back, branchWritten: r.branchWritten, branchWas: r.branchWas ?? null,
+    ...(r.hcUnknown ? { hcUnknown: true } : {}),
+  };
+  out(json, [made ? made.text : null, F.startWords(r, { parent: p.parent, parentMoved: p.moved })].filter(Boolean).join("\n"));
+}
+
+// spec done <id> <slice> [--branch NAME]: the slice's card to the board's finish column once every criterion of
+// the slice has an answer and none of the newest differs; the card its slices sit under follows once all are there.
+function cmdSpecDone(w, all, pos, flags) {
+  agentOnly("done", flags);
+  const [id, sliceId] = pos;
+  if (!id || !sliceId) fail("spec done <id> <slice> [--branch <name>]", 2);
+  const branch = sliceBranch(flags);
+  const s0 = resolveSpec(all, id, flags.at);
+  if (s0.sp.error) fail(`${s0.sp.id} can't be read: ${s0.sp.error}`, 2, { ok: false, error: "unreadable" });
+  lockTasks(w);
+  const { s, base } = sliceCtx(w, all, s0.sp.file);
+  // The newest answer per criterion (criterionTrail's latest), with what waits for a check by hand.
+  const history = F.specHistory(readReviews(w), s.sp.id);
+  const trails = Object.fromEntries(s.parsed.criteria.map((c) => [c.n, F.criterionTrail(history, c.n)]));
+  const ask = (b) => F.sliceDone({ ...b, slice: sliceId, trails, branch });
+  let r = ask(base);
+  if (!r.ok) refuse(r);
+  const k = sliceCard(base, sliceId);
+  if (!r.already) {
+    r = writeCard(k.file, (card) => ask({ ...base, cards: base.cards.map((c) => (c.file === card.file ? card : c)) }));
+    if (!r.ok) refuse(r);
+  }
+  // Already in the finish column (moved by hand, or a done cut short): the card its slices sit under still follows.
+  const p = moveParent(w, "done", k.file, base.board, base.slices);
+  const json = {
+    ok: true, card: r.card, slice: r.slice, status: r.status, answers: r.answers, parent: p.parent, parentMoved: Boolean(p.moved), ...(p.moved ? { parentStatus: p.moved } : {}),
+    missing: [], differs: [], already: r.already, neverStarted: r.neverStarted, branch: r.branch, branchWritten: r.branchWritten, from: r.from,
+  };
+  out(json, F.doneWords(r, { parent: p.parent, parentMoved: p.moved }));
+}
+
 // The documents folder's files (subfolders too), and every document a spec quotes from elsewhere.
 function cmdDocs(w, name = null) {
   const all = collectSpecs(w);
@@ -2630,7 +2852,7 @@ function cmdDocs(w, name = null) {
 function cmdSpec(w, pos, flags) {
   const sub = pos.shift();
   if (!flags.help) tooMany(`spec ${sub}`, pos, SPEC_TAKES);
-  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, cards or review", 2);
+  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, cards, review, start or done", 2);
   const all = collectSpecs(w);
   if (sub === "list") { noteSpecsSeen(w, all); return cmdSpecList(w, all); }
   if (sub === "show") return cmdSpecShow(w, all, pos[0], flags);
@@ -2640,13 +2862,15 @@ function cmdSpec(w, pos, flags) {
   if (sub === "accept" || sub === "decline" || sub === "ask") return cmdSpecAnswer(w, all, sub, pos[0], flags);
   if (sub === "cards") return cmdSpecCards(w, all, pos[0], flags);
   if (sub === "review") return cmdSpecReview(w, all, pos, flags);
+  if (sub === "start") return cmdSpecStart(w, all, pos, flags);
+  if (sub === "done") return cmdSpecDone(w, all, pos, flags);
   fail(`no command spec ${sub} (herdr-ws-spec help lists them)`, 2);
 }
 
 // How many words each command takes after its name (none listed: as many as given). One more is
 // refused, never dropped: a value whose flag didn't take it would otherwise vanish.
 const TAKES = { list: 0, show: 1, scan: 0, accept: 1, decline: 1, reopen: 1, seen: 1, ask: 1, "send-back": 1, review: 2, status: 0, on: 0, off: 0, set: 4, "agent-block": 0, docs: 1, help: 0 };
-const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3 };
+const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3, "spec start": 2, "spec done": 2 };
 function tooMany(cmd, rest, table) {
   if (!cmd || !(cmd in table) || rest.length <= table[cmd]) return;
   const extra = rest.slice(table[cmd]).map((x) => JSON.stringify(String(x).length > 60 ? String(x).slice(0, 57) + "…" : String(x))).join(", ");
@@ -2714,6 +2938,19 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                but for what nobody here could check; it waits for a check by hand until an
                                answer with --seen run or the person's own (Checked in Specs: --me, never
                                from an agent; with nothing waiting it is refused unless --force)
+  spec start <id> <slice> [--branch NAME]
+                               before a slice's first change: its card to the board's start column, with
+                               branch: (this folder's own branch, or --branch), this terminal and today as
+                               started:; the card its slices sit under to the start column too when it sits
+                               before it. With no card for the slice, the spec's missing slice cards are made
+                               first, as spec cards makes them. Refused (exit 2, nothing written) for a spec
+                               that isn't accepted, a slice it hasn't, a slice that waits for one not in the
+                               finish column yet, a card in the last column, or another live agent on the card
+  spec done <id> <slice> [--branch NAME]
+                               once the slice's criteria are answered (spec review): its card to the finish
+                               column, and the card its slices sit under too once every card under it is there.
+                               Refused while a criterion has no answer or its newest answer differs; partly,
+                               not checked and checks by hand waiting go through and are said
   docs [<name>]                the documents folder and every document a spec quotes; one document's text
   (spec accept, decline and ask are the person's, from Specs)
 
@@ -2747,6 +2984,8 @@ function main() {
       : why === "jsonc" ? `Specs can't be read for ${w.name}: its workspace.jsonc doesn't parse${p?.line ? ` (line ${p.line}: ${p.what})` : p?.what ? ` (${p.what})` : ""}. Nothing was done; fix the file first.`
       : w.block.kept ? `Specs is off for ${w.name}: the person turned it off. Leave it off; it's turned on again in Specs.`
       : `Specs is off for ${w.name}: its workspace.jsonc has no "decisions" block.`;
+    // spec start and spec done are refused (exit 2): the agent asked to build must hear that nothing moved.
+    if (cmd === "spec" && (pos[0] === "start" || pos[0] === "done")) fail(message, 2, { ok: false, error: "off", on: false, why, ...(w.block.kept ? { kept: true } : {}), message });
     out({ on: false, why, ...(w.block.kept ? { kept: true } : {}), ...(s.broken ? { broken: true } : {}), message }, message);
     return;
   }

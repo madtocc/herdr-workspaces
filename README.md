@@ -1119,7 +1119,13 @@ Take, Build together…, Notes' Move to the board, an automation's card and
 `herdr-ws-spec spec cards`) reads each card's `parent:` line, so it never reuses
 the id of a deleted card that others still name. `herdr-ws-spec spec cards` for a spec not shaped
 from a card also makes the spec's own card in `tasks/` and adds a `parent:` line to
-that spec's slice cards that have none. Specs reads the board's card files and runs
+that spec's slice cards that have none. `herdr-ws-spec spec start` and `spec done`
+(run by the agent building a slice) write a slice card's `status:`, `branch:`,
+`terminal:`, `tab:` and `started:` lines and the `status:` of the card its slices sit
+under, each over the text just read, under the same lock in `tasks/`; `spec start`
+runs `hc get` on the card's terminal to know whether its agent is still there, reads
+the folder's branch with `git`, and runs `spec cards`' own steps when the slice has
+no card yet. Specs reads the board's card files and runs
 `herdr-ws-spec spec cards --plan` (which writes nothing) to count Build N slices…, and
 asks the board (shared state) to open its start dialog, whose Start runs
 `spec cards --adopt` (the spec's card and `parent:` lines only). With the Specs experiment on, the board's
