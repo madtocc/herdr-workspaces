@@ -947,6 +947,11 @@ export function goneStrip(show, { changedAt = null, now = Date.now() } = {}) {
 // Which strips and buttons a spec shows, and which one is filled (at most one): { strips: [{ key,
 // tone, title, body, buttons }], head: [button] }. A button: { act, text, solid, quiet, off, tip, arg }.
 // show: spec show's JSON; ctx: { name, agentThere (bool|null), changedAt, pr, made, now }.
+// ctx.build (building and done specs, main.js from boardplan.js and spec cards --plan --adopt): { count, label,
+// builder: { name, status } | null, needsCard, makes, puts, parentId }: what Build slices… would do here, as the
+// board counts it; { blocked } when no card can hold the slice cards (the command's reason); { other: { card,
+// spec } } when the card they sit under builds another spec; { unread: why } when spec cards --plan failed or
+// timed out (said, not a silently missing button).
 export function specActions(s, show, ctx = {}) {
   const strips = [], head = [];
   const agent = specAgent(s);
@@ -1009,6 +1014,9 @@ export function specActions(s, show, ctx = {}) {
     else strips.push({ key: "pr", tone: "accent", title, body, buttons: !merged && !open && tree ? [B("open-pr", "Open a pull request…", { solid: true })] : [] });
     head.push(openFile);
     if (noCard(s)) head.push(B("cards", `Create ${plural(noCard(s), "slice card")}`));
+    // Build slices waits for the merge: an agent started from main (where builders start) doesn't have the spec yet.
+    if (Number(s.slices?.withCard ?? 0) > 0 && !merged) strips.push({ key: "build-later", tone: "accent", title: "Build its slices once its branch is merged",
+      body: "Builders start on main, where this spec isn't yet: Build slices shows here when the pull request has merged.", buttons: [] });
   } else if (g === "building" || g === "done") {
     if (gStrip) strips.push(gStrip);
     if (s.changedAfterAccept) strips.push({ key: "changed", tone: "working", title: "Changed since you accepted it",
@@ -1016,6 +1024,28 @@ export function specActions(s, show, ctx = {}) {
       buttons: [B("ask", "Ask for changes", { solid: true })] });
     head.push(openFile);
     if (noCard(s)) head.push(B("cards", `Create ${plural(noCard(s), "slice card")}`, { solid: true }));
+    // Build N slices… (the board's own count, boardplan.js), or Go to the builder while its agent runs. With
+    // slice cards still to make, Create stays the filled one and Build is the plain one beside it.
+    const bd = ctx.build;
+    if (bd?.unread) {
+      strips.push({ key: "parent-card", tone: "working", title: "The slice cards couldn't be read", body: `${bd.unread} Build slices shows once they can be: they're read again when a card changes or the spec is picked again.`, buttons: [] });
+    } else if (bd?.blocked) {
+      strips.push({ key: "parent-card", tone: "working", title: "Build slices can't start from here", body: bd.blocked, buttons: [] });
+    } else if (bd?.other) {
+      strips.push({ key: "parent-card", tone: "accent", title: `Its slices sit under ${bd.other.card}, which builds ${bd.other.spec}`,
+        body: `Build slices on ${bd.other.card} builds ${bd.other.spec}'s slices. To build this spec's, put its slice cards under a card of its own (their parent: line).`, buttons: [] });
+    } else if (bd?.builder) {
+      head.push(B("go-builder", "Go to the builder", { dot: bd.builder.status ?? "unknown", tip: `${bd.builder.name} builds the slices as ${bd.parentId}'s agent` }));
+    } else if (bd?.count) {
+      head.push(B("build", bd.label, { solid: true, tip: "Pick who builds, see the order, then start one agent for them all" }));
+      if (bd.needsCard) strips.push({ key: "parent-card", tone: "accent",
+        title: bd.makes ? "Its slice cards aren't under a card of the spec yet." : `${plural(bd.puts, "slice card")} ${bd.puts === 1 ? "isn't" : "aren't"} under ${bd.parentId} yet.`,
+        body: bd.makes ? `Build slices makes one (${bd.parentId}) and puts them under it.` : `Build slices puts ${bd.puts === 1 ? "it" : "them"} under it first.`, buttons: [] });
+    }
+    // Slice cards under another card (gone, or naming themselves): left there and left out, said.
+    const away = Array.isArray(bd?.elsewhere) ? bd.elsewhere : [];
+    if (away.length && !bd?.blocked) strips.push({ key: "elsewhere", tone: "working", title: `${listWords(away.map((x) => x.card))} ${away.length === 1 ? "isn't" : "aren't"} built from here`,
+      body: away.map((x) => `${x.card} is under ${x.parent}${x.self ? ", itself" : x.gone ? ", a card that isn't on the board" : ""}.`).join(" ") + " Fix its parent: line to build it with the others." + (bd?.note ? ` ${bd.note}` : ""), buttons: [] });
   } else {
     head.push(openFile);
   }
@@ -1219,13 +1249,19 @@ export function specSection(text, title) {
 // The box after Create N slice cards (state 30): { lead, body } or null. r: spec cards' JSON plus at.
 export function madeWords(r, { name = "the workspace", column = "", spec = null } = {}) {
   if (!r) return null;
-  const made = r.made ?? [], skipped = r.skipped ?? [];
-  const lead = made.length ? `Made ${listWords(made.map((m) => m.card))} at ${clock(r.at)}.` : "No card was made.";
+  const made = r.made ?? [], skipped = r.skipped ?? [], adopted = r.adopted ?? [], left = r.left ?? [], elsewhere = r.elsewhere ?? [];
+  const lead = made.length ? `Made ${listWords(made.map((m) => m.card))} at ${clock(r.at)}.` : r.parentMade ? `Made ${r.parentMade} for this spec at ${clock(r.at)}.` : "No card was made.";
   const where = made.length
-    ? `${made.length === 1 ? "It is" : "They are"}${column ? ` in ${column}` : ""} on ${name}'s board, each with its slice's criteria${r.wroteBack ? ", and the spec's Slices table has their ids" : spec?.merged === true && spec?.repo ? "; the spec has merged, so Specs joins them to their slices by the cards' spec: and slice:" : ""}. Start them from the board.`
-    : skipped.length ? "" : "Every slice already has a card.";
+    ? `${made.length === 1 ? "It is" : "They are"}${column ? ` in ${column}` : ""} on ${name}'s board, each with its slice's criteria${r.wroteBack ? ", and the spec's Slices table has their ids" : spec?.merged === true && spec?.repo ? "; the spec has merged, so Specs joins them to their slices by the cards' spec: and slice:" : ""}.`
+    : skipped.length || r.parentMade || adopted.length ? "" : "Every slice already has a card.";
+  // The card they sit under (spec cards: the spec's own card, made with them, or the one they were under).
+  const under = r.parent ? (r.parentMade && made.length ? `${r.parentMade} is this spec's card and they sit under it.` : r.parentMade ? `${r.parentMade} is this spec's card: the slice cards sit under it.` : made.length ? `They sit under ${r.parent}.` : "") : "";
+  const moved = adopted.length ? `${listWords(adopted)} ${adopted.length === 1 ? "is" : "are"} now under ${r.parent} too.` : "";
+  const notMoved = left.map((x) => `${x.card} isn't under ${r.parent}: ${x.why}; Create slice cards again puts it there.`).join(" ");
+  const there = elsewhere.map((x) => `${x.card} is under ${x.parent}${x.self ? ", itself" : x.gone ? ", a card that isn't on the board" : ""}, and stays there.`).join(" ");
   const skip = skipped.map((x) => `${x.slice} was skipped: ${x.why}.`).join(" ");
-  return { lead, body: [where, skip].filter(Boolean).join(" ") };
+  const next = r.parent && (made.length || adopted.length || r.parentMade) ? "Build slices starts one agent for them." : made.length ? "Start them from the board." : "";
+  return { lead, body: [where, under, moved, notMoved, there, r.note ?? "", skip, next].filter(Boolean).join(" ") };
 }
 
 // The CLI's arguments for a press on a spec (the file it shows).
@@ -1254,7 +1290,10 @@ export function specSig(s, show, ctx = {}) {
   if (!s) return "";
   const last = specToldNow(s, show?.told).pop();
   return JSON.stringify([s.id ?? s.file, s.group, s.status, s.proposes ?? [], goneQuotes(show).length, noCard(s), openCount(show?.open ?? s.open),
-    last ? `${last.what}|${toldState(last)}` : null, ctx.agentThere ?? null, ctx.pr?.state ?? null, Boolean(show)]);
+    last ? `${last.what}|${toldState(last)}` : null, ctx.agentThere ?? null, ctx.pr?.state ?? null, Boolean(show),
+    // Build slices…: its count, the builder, the line above the head (they move the head's buttons).
+    ctx.build ? [ctx.build.count ?? null, Boolean(ctx.build.builder), Boolean(ctx.build.needsCard), Boolean(ctx.build.blocked), ctx.build.other?.card ?? null,
+      Array.isArray(ctx.build.elsewhere) ? ctx.build.elsewhere.length : 0, Boolean(ctx.build.unread)] : null]);
 }
 
 // The pull request dialog's props for a spec accepted on its own branch (as prProps for a decision).

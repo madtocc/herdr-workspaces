@@ -1,5 +1,5 @@
-// shapefacts.js: what the board does for Specs (Build 2), as rules with no imports, so `node` can
-// test them (main.js reads herdr-ws-spec and draws).
+// shapefacts.js: what the board does for Specs (Build 2), as rules `node` can test (main.js reads
+// herdr-ws-spec and draws). It imports boardplan.js for how a spec read becomes the plan's spec (specInfoFrom).
 //
 // - A card's `shape:` line: `first` (shape it into a spec before building) or `skip` (build it as
 //   written). No line: the agent decides by the launcher's spec line.
@@ -13,6 +13,8 @@
 // --- shape: ---
 
 // The card's shape as the board keeps it: "first", "skip" or "" (no line).
+import { specInfoFrom } from "./boardplan.js";
+
 export function normShape(v) {
   const s = String(v ?? "").trim().toLowerCase();
   return s === "first" || s === "skip" ? s : "";
@@ -61,17 +63,8 @@ export function readSpecShow({ code = 1, stdout = "", stderr = "" } = {}) {
   let j = null;
   try { j = JSON.parse(String(stdout ?? "").trim() || "null"); } catch {}
   if (j && j.on === false) return { state: "off" };
-  if (code === 0 && j && typeof j.id === "string") {
-    return {
-      state: "found", id: j.id, title: typeof j.title === "string" ? j.title : "", file: typeof j.file === "string" ? j.file : "",
-      criteria: (Array.isArray(j.criteria) ? j.criteria : []).filter((c) => c && c.n != null).map((c) => ({ n: Number(c.n), text: String(c.text ?? "").trim() })),
-      // repo, after and card: for Build slices… (buildfacts.js), each slice's repo, what it waits for and its card.
-      slices: (Array.isArray(j.slices) ? j.slices : []).filter((s) => s && s.id).map((s) => ({
-        id: String(s.id), what: String(s.what ?? ""), criteria: (Array.isArray(s.criteria) ? s.criteria : []).map(Number),
-        repo: typeof s.repo === "string" ? s.repo : null, after: (Array.isArray(s.after) ? s.after : []).map(String), card: typeof s.card === "string" && s.card ? s.card : null,
-      })),
-    };
-  }
+  // The found spec as the plan reads it: boardplan.js specInfoFrom, which Specs reads its own answer with too.
+  if (code === 0 && j && typeof j.id === "string") return specInfoFrom(j);
   const why = `${j?.error ?? ""} ${j?.why ?? ""} ${stderr ?? ""}`;
   if (code !== 0 && /not[ -]?found|no spec|isn't there|is not there|no such|unknown spec/i.test(why) && !/two specs/i.test(why)) return { state: "gone" };
   return { state: "unknown" };

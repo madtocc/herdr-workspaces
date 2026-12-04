@@ -35,6 +35,14 @@ cmp -s "$src/mods/ws-switcher/parentfacts.js" "$src/mods/ws-board/parentfacts.js
   exit 1
 }
 
+# Specs counts Build N slices… by the board's own rule: its plan and what that imports are byte copies of ws-board's.
+for f in boardplan.js buildfacts.js parentfacts.js idfacts.js; do
+  cmp -s "$src/mods/ws-board/$f" "$src/mods/ws-specs/$f" || {
+    echo "mods/ws-board/$f and mods/ws-specs/$f differ: make them the same first" >&2
+    exit 1
+  }
+done
+
 # Every maker of cards picks the next id by one rule (the board, Notes' Move to the board, an automation's card).
 for mod in ws-notes ws-switcher; do
   cmp -s "$src/mods/ws-board/idfacts.js" "$src/mods/$mod/idfacts.js" || {

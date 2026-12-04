@@ -45,7 +45,11 @@
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { theme, settings, shared, setShared, props, home, appHome, watchFolder, readTextFile, notify, checking, window, openOverlay, closeOverlay, panes, terminals, run } from "herdr";
+import { theme, settings, shared, setShared, props, home, appHome, watchFolder, readTextFile, notify, checking, window, openOverlay, closeOverlay, panes, terminals, agents, run } from "herdr";
+import * as fsp from "fs/promises";
+// Build slices… counts as the board's own button does: boardplan.js and what it imports (buildfacts.js,
+// parentfacts.js, idfacts.js) are byte copies of ws-board's, checked by the sync script.
+import { cardFromText, specBuildFor, specInfoFrom } from "./boardplan.js";
 import { openFloating } from "./floatfile.js";
 import { FLOAT_STAMPS, stampsSeen, stampsStart } from "./floatfacts.js";
 import { exec } from "./posix.js";
@@ -145,6 +149,8 @@ export default class Specs extends View {
         // home() keeps the name it was given: compare without that prefix.
         const priv = (x) => (String(home()).startsWith("/private/") ? String(x) : String(x).replace(/^\/private(?=\/(tmp|var)\/)/, ""));
         const ours = (q) => { const p = priv(q); return p.startsWith(`${dir}/decisions/`) || p === `${dir}/decisions` || p === `${dir}/workspace.jsonc` || p.startsWith(`${dir}/automations/`) || owns.some((o) => p === o || p.startsWith(o + "/")); };
+        // The board's cards: only read again for Build slices… (no herdr-ws-spec run for them).
+        if (this.workspace && Array.isArray(paths) && paths.some((q) => priv(q).startsWith(`${dir}/tasks/`))) this.cardsAt = Date.now();
         if (!this.workspace || !Array.isArray(paths) || !paths.some(ours)) continue;
         this.dirtyAt = Date.now();
       }
@@ -162,6 +168,11 @@ export default class Specs extends View {
     this.shows = {};         // key -> show's answer
     this.extra = {};         // id -> show's answer, for rows that need it (told, reviews)
     this.cards = {};         // card id -> title
+    this.boardCards = null;  // the board's cards as the board reads them (boardplan.js cardFromText), for Build slices…
+    this.cardsAt = 0;        // the tasks folder changed: read the cards again
+    this.cardPlans = {};     // spec key -> spec cards --plan --adopt's answer: where its slice cards sit (the command's rule)
+    this.cardPlanSeq = {};   // spec key -> the last fetch's number: an older answer never replaces a newer one
+    this.builderSeen = null; // the shown spec's builder as last drawn, to redraw when it starts or ends
     this.scanned = null;     // scan's notReviewed
     this.prs = {};           // id -> { number, state } for a decision's own branch
     this.opened = new Set(); // groups opened past their first rows
@@ -225,6 +236,15 @@ export default class Specs extends View {
     const ws = this.follow ? shared("workspaces.active") ?? null : this.workspace;
     if (ws !== this.workspace) { this.workspace = ws; this.reset(); if (showing) this.load(cx, { scan: true }); cx.notify(); return; }
     if (!showing || !this.workspace) return;
+    if (this.cardsAt && Date.now() - this.cardsAt > 300 && this.tab === "specs") { this.cardsAt = 0; cx.spawn(async (cx) => { await this.readBoardCards(cx); await this.fetchCardPlan(cx); }); }
+    // The shown spec's builder started or ended (no file changes then): the head is drawn again, and a press on the
+    // button that moved waits its half second.
+    if (this.tab === "specs") {
+      const sp = this.selectedSpec();
+      const b = sp ? this.specBuildCtx(sp) : null;
+      const seen = b?.builder ? `${b.builder.terminal}|${b.builder.status}` : "";
+      if (seen !== (this.builderSeen ?? "")) { this.builderSeen = seen; this.noteChange(); cx.notify(); }
+    }
     // The Agent picker reads settings, the preset and the agents' model lists: made only where it's
     // drawn (a starting step's screen, Specs on), never for a screen that's off or not shown.
     if (this.screen && !this.sel && this.status?.on && featureOn("specs") && (!this.picker || this.picker.workspace !== this.workspace)) this.picker = new AgentPicker(this.workspace, cx);
@@ -308,6 +328,7 @@ export default class Specs extends View {
       cx.notify();
       // The specs every time (the status line counts them); the rest for the tab shown.
       await this.loadSpecs(cx, gen);
+      if (this.tab === "specs") { await this.readBoardCards(cx); await this.fetchCardPlan(cx); }
       if (gen !== this.gen) return;
       if (this.tab === "specs") await this.fetchSpecShow(cx, gen);
       else if (this.tab === "docs") { await this.loadDocs(cx, gen); await this.fetchDocShows(cx, gen); }
@@ -514,7 +535,7 @@ export default class Specs extends View {
     if (this.tab === "specs") {
       const sp = this.selectedSpec();
       const show = sp ? this.specShows[specKey(sp)] : null;
-      sig = `s:${specSig(sp, show, { agentThere: this.agentThere(sp), pr: sp?.id ? this.prs[sp.id] : null })}|${handSig(show)}`;
+      sig = `s:${specSig(sp, show, { agentThere: this.agentThere(sp), pr: sp?.id ? this.prs[sp.id] : null, build: sp ? this.specBuildCtx(sp) : null })}|${handSig(show)}`;
     } else {
       const d = this.selected();
       const s = d ? this.shows[keyOf(d)] ?? (d.id ? this.extra[d.id] : null) : null;
@@ -981,6 +1002,85 @@ export default class Specs extends View {
     cx.notify();
   }
 
+  // The board's cards, read as the board reads them (boardplan.js cardFromText), for Build slices….
+  async readBoardCards(cx) {
+    const ws = this.workspace;
+    if (!ws) return;
+    const dir = `${workspacesDir()}/${ws}/tasks`;
+    let names = [];
+    try { names = (await fsp.readdir(dir)).filter((n) => n.endsWith(".md") && !n.startsWith(".")); } catch {}
+    const out = [];
+    for (const n of names) {
+      const c = cardFromText(await readTextFile(`${dir}/${n}`).catch(() => null), n, `${dir}/${n}`);
+      if (c) out.push(c);
+    }
+    if (ws !== this.workspace) return;
+    this.boardCards = out;
+    this.noteChange();
+    cx.notify();
+  }
+
+  // Where the shown accepted spec's slice cards sit, as herdr-ws-spec spec cards says it would do it (--plan
+  // --adopt: what Build slices would make or put under a card, nothing written). Specs never reads that itself.
+  async fetchCardPlan(cx) {
+    const s = this.selectedSpec(), ws = this.workspace;
+    if (!s?.id || (s.group !== "building" && s.group !== "done")) return;
+    const key = specKey(s);
+    const seq = (this.cardPlanSeq[key] ?? 0) + 1;
+    this.cardPlanSeq[key] = seq;
+    const r = await cli(ws, ["spec", "cards", s.id, "--plan", "--adopt", ...(s.file ? ["--at", s.file] : [])]);
+    if (ws !== this.workspace || this.cardPlanSeq[key] !== seq) return;
+    // A failure or a timeout is kept as what it says, so the head says the cards couldn't be read.
+    this.cardPlans[key] = r.json && r.json.ok !== false ? r.json
+      : { unread: String(r.json?.message ?? r.error ?? "herdr-ws-spec spec cards didn't answer.").replace(/\s+/g, " ").trim() };
+    this.noteChange();
+    cx.notify();
+  }
+
+  // What Build slices… would do for an accepted spec (viewfacts specActions' ctx.build), counted as the
+  // board's own button counts it: the card the command says its slice cards sit under (or the one it would
+  // make), the plan for it, and whether its agent runs. { blocked } when no card can hold them, { other } when
+  // that card builds another spec (its button is that spec's), null when there's nothing to build or nothing
+  // read yet. Never throws while drawing.
+  specBuildCtx(s) {
+    if (!s?.id || (s.group !== "building" && s.group !== "done")) return null;
+    const def = defOf(this.workspace);
+    if (!def || !this.boardCards) return null;
+    try {
+      const ans = this.cardPlans[specKey(s)] ?? null;
+      if (ans?.unread) return { unread: /[.!?]$/.test(ans.unread) ? ans.unread : `${ans.unread}.`, elsewhere: [] };
+      return specBuildFor(def, s, this.cardPlans[specKey(s)] ?? null, this.boardCards, specInfoFrom(this.specShows[specKey(s)] ?? null), agents(), terminals(), home());
+    } catch (e) { console.error(`ws-specs: Build slices for ${s.id}: ${message(e)}`); return null; }
+  }
+
+  // Build N slices…: the board's own start dialog, for that spec's card. The board's copy for this workspace
+  // opens it (shared "workspaces.board.build", taken once); when none has taken it a moment later, the board
+  // is shown, and its screen takes it as it loads. While the slice cards aren't under a card yet, the
+  // dialog's Start puts them under one (herdr-ws-spec spec cards --adopt) and says so before.
+  buildSpec(s, cx) {
+    const ws = this.workspace;
+    const bd = this.specBuildCtx(s);
+    if (!bd?.count || bd.builder || bd.blocked || bd.other) return;
+    const at = Date.now();
+    this.viaSwitcher(() => {
+      setShared("workspaces.board.build", { ws, file: bd.needsCard ? null : bd.parentFile, spec: { id: s.id, title: s.title, file: s.file }, at });
+      cx.timer.after(1500, () => {
+        const ask = shared("workspaces.board.build") ?? null;
+        if (ask?.at === at && !ask.taken) run(`ws-switcher.show/board/${ws}`, {});
+      });
+    }, cx);
+    cx.notify();
+  }
+
+  // Go to the builder: the spec card's agent, shown (the terminals take a screen's place, as Go to does).
+  goToBuilder(s, cx) {
+    const term = this.specBuildCtx(s)?.builder?.terminal;
+    if (!term) { cx.notify(); return; } // it has ended since: the head is drawn again, with Build
+    if (this.follow && shared("workspaces.screen")) setShared("workspaces.screen", null);
+    run("agent.focus", { terminal: String(term) });
+    cx.notify();
+  }
+
   // Open a pull request… for a decision accepted on its own branch: ws-changes' dialog, filled from it.
   openPr(d) {
     const text = this.shows[keyOf(d)]?.text ?? "";
@@ -1012,7 +1112,7 @@ export default class Specs extends View {
     this.error = null;
     this.changedAt = Date.now();
     const gen = this.gen;
-    cx.spawn(async (cx) => { await this.fetchSpecShow(cx, gen); });
+    cx.spawn(async (cx) => { await this.fetchSpecShow(cx, gen); await this.fetchCardPlan(cx); });
     cx.notify();
   }
 
@@ -1054,6 +1154,8 @@ export default class Specs extends View {
       case "recheck": return this.specLaunch("recheck", s, cx);
       case "carry-on": return this.specLaunch("carry-on", s, cx);
       case "go-to": return this.goTo(s, cx);
+      case "build": return this.buildSpec(s, cx);
+      case "go-builder": return this.goToBuilder(s, cx);
       case "open-pr": {
         const show = this.specShows[specKey(s)] ?? null;
         openOverlay({ mod: "ws-changes", kind: "dialog", width: 640, height: 620, modal: true, props: specPrProps(s, show, ws) });
@@ -1207,7 +1309,8 @@ export default class Specs extends View {
   // A button: plain (bordered), quiet (no border), solid (the one filled), danger tone.
   // act: it changes something (a write, a dialog or an agent that would): off, with why, while
   // workspace.jsonc doesn't parse, as every write is refused then (the view stays on with what it last read).
-  button(t, id, text, action, { solid = false, quiet = false, tip = null, off = false, tone = null, act = false } = {}) {
+  // dot: a status (working, blocked, done, idle) drawn as the 7px dot an agent's row has, before the text.
+  button(t, id, text, action, { solid = false, quiet = false, tip = null, off = false, tone = null, act = false, dot = null } = {}) {
     if (act && this.frozen()) { off = true; tip = "Fix workspace.jsonc first: it has a mistake"; }
     const el = h_flex().id(id).h(28).px(11).gap(6).flex_none().items_center().rounded(7).text_size(12)
       .when(!off, (el) => el.cursor_pointer())
@@ -1217,8 +1320,9 @@ export default class Specs extends View {
       .when(off, (el) => el.opacity(0.5))
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .on_click((_e, cx) => { if (!off) action(cx); })
+      .when(Boolean(dot), (el) => el.child(div().size(7).flex_none().rounded_full().bg(t[dot] ?? t.unknown ?? t.dim)))
       .child(text);
-    el.estW = 24 + Math.ceil(String(text).length * 7); // its rough width, for strip() and head()
+    el.estW = 24 + Math.ceil(String(text).length * 7) + (dot ? 13 : 0); // its rough width, for strip() and head()
     return el;
   }
 
@@ -1693,15 +1797,15 @@ export default class Specs extends View {
     const there = this.agentThere(s);
     const gone = goneQuotes(show);
     const doc = gone.length ? (this.docs ?? []).find((x) => x.name === gone[0].doc) : null;
-    const ctx = { name: def.name, agentThere: there, changedAt: doc?.changed_at ?? null, pr: s.id ? this.prs[s.id] ?? null : null, now: Date.now() };
+    const ctx = { name: def.name, agentThere: there, changedAt: doc?.changed_at ?? null, pr: s.id ? this.prs[s.id] ?? null : null, now: Date.now(), build: this.specBuildCtx(s) };
     const { strips, head } = specActions(s, show, ctx);
-    const GUARDED = new Set(["accept", "decline", "cards", "recheck", "carry-on", "go-to", "open-pr", "open-decision"]);
+    const GUARDED = new Set(["accept", "decline", "cards", "build", "recheck", "carry-on", "go-to", "go-builder", "open-pr", "open-decision"]);
     // The buttons that only open or show something stay on while workspace.jsonc has a mistake.
-    const READS = new Set(["open-file", "open-doc", "open-decision", "go-to", "open-pr"]);
+    const READS = new Set(["open-file", "open-doc", "open-decision", "go-to", "go-builder", "open-pr"]);
     const btn = (b) => {
       const fn = (cx) => this.specPress(b, s, cx);
       return this.button(t, `specs-s-${b.act}-${key}`, this.busy === b.act ? `${b.text.replace(/…$/, "")}…` : b.text, GUARDED.has(b.act) ? this.guarded(fn) : fn,
-        { solid: b.solid, quiet: b.quiet, off: b.off, act: !READS.has(b.act), tip: b.act === "open-file" ? tilde(s.file) : b.act === "open-doc" ? tilde(b.arg) : b.tip });
+        { solid: b.solid, quiet: b.quiet, off: b.off, act: !READS.has(b.act), dot: b.dot ?? null, tip: b.act === "open-file" ? tilde(s.file) : b.act === "open-doc" ? tilde(b.arg) : b.tip });
     };
     const out = [];
     for (const st of strips) out.push(this.strip(t, st.tone, `specs-s-strip-${st.key}`, st.title, st.body, st.buttons.map(btn)), div().h(14));

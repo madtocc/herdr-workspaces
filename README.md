@@ -1105,7 +1105,12 @@ line under the new card's `## Notes`. When no card could be put under it, the ne
 card goes to the Trash the way Delete moves a card. A new card's id (New task,
 Take, Build together…, Notes' Move to the board, an automation's card and
 `herdr-ws-spec spec cards`) reads each card's `parent:` line, so it never reuses
-the id of a deleted card that others still name.
+the id of a deleted card that others still name. `herdr-ws-spec spec cards` for a spec not shaped
+from a card also makes the spec's own card in `tasks/` and adds a `parent:` line to
+that spec's slice cards that have none. Specs reads the board's card files and runs
+`herdr-ws-spec spec cards --plan` (which writes nothing) to count Build N slices…, and
+asks the board (shared state) to open its start dialog, whose Start runs
+`spec cards --adopt` (the spec's card and `parent:` lines only).
 
 `herdr-ws-browser` keeps `~/.herdr/browser/` (`0700`): `bin/lightpanda`, which
 `engine install` downloads from Lightpanda's GitHub releases (checked against

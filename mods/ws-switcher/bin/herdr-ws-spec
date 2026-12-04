@@ -576,7 +576,7 @@ function cards(w) {
     const first = (fm ? fm.body : text).split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
     out.push({ id: f("id") || n.replace(/\.md$/, ""), title: f("title") || first || n.replace(/\.md$/, ""), file: `${dir}/${n}`, status: f("status"),
       terminal: f("terminal"), tab: f("tab"), branch: f("branch"), worktree: f("worktree"), pr: f("pr"), adrs: F.cardAdrs(text),
-      spec: f("spec"), slice: f("slice") });
+      spec: f("spec"), slice: f("slice"), parent: F.boardField(text, "parent") });
   }
   return out;
 }
@@ -2200,36 +2200,63 @@ function cmdSpecAnswer(w, all, verb, id, flags) {
 
 // Slice cards: one card file per slice that has none, then the ids into the Slices table where Herdr
 // may write. One run at a time per workspace (a lock in tasks/), so a second finds the first's cards.
+// The slice cards sit under one card on the board (specfacts.js specParentPlan, in this order): --parent; else
+// the card they already sit under; else the card the spec was shaped from (passed over, said, when it can't hold
+// them); else the spec's own card (spec: and no slice:; one with a parent refuses the run); else one made here
+// when there are slice cards or some to make. Slice cards made before with no parent: are put under it, each
+// written over the text just read with only that line added; a card under another card is left there, and said.
+// --plan says what a run would do and writes nothing; --adopt (the person's) does only that card and the parent: lines.
 function cmdSpecCards(w, all, id, flags) {
   let s = resolveSpec(all, id, flags.at);
   if (s.sp.error) fail(`${s.sp.id} can't be read: ${s.sp.error}`, 2);
   if (s.sp.status !== "accepted") fail("Accept the spec first", 2, { ok: false, error: "not accepted", status: s.sp.status });
+  const plan = flags.plan === true; // --plan: what a run would do, nothing written (anyone may ask)
+  const adoptOnly = flags.adopt === true; // --adopt: the card the slice cards sit under only, no new slice cards
+  if (adoptOnly && !plan && !flags.me) fail("spec cards --adopt is the person's, from Build slices in Specs.", 2, { ok: false, error: "refused", why: "person" });
   // Accepted outside Herdr (the file says accepted, Herdr never recorded the person's Accept): only
   // the person makes its cards, from Specs.
-  if (s.sp.origin === "outside" && !flags.me) fail(`${s.sp.id} was accepted outside Herdr; the person accepts it and makes its cards in Specs.`, 2, { ok: false, error: "outside" });
-  // The card the spec was shaped from (its spec new ran in that card's terminal), else --parent.
-  // Checked before the lock: a refusal exits at once.
-  let parent = readSpecState(w)[s.sp.id]?.card ?? null;
+  if (!plan && s.sp.origin === "outside" && !flags.me) fail(`${s.sp.id} was accepted outside Herdr; the person accepts it and makes its cards in Specs.`, 2, { ok: false, error: "outside" });
+  // --parent, checked before anything is written (specfacts.js parentProblem): refused when it can't hold them.
+  // The card the spec was shaped from (its spec new ran in that card's terminal) goes to the rule apart: it comes
+  // after the card the slice cards already sit under, and one that can't hold them is said and passed over.
+  let given = null;
+  const shapedFrom = readSpecState(w)[s.sp.id]?.card ?? null;
   if (flags.parent !== undefined) {
     const want = String(flags.parent === true ? "" : flags.parent).toLowerCase();
     const k = cards(w).find((x) => x.id.toLowerCase() === want);
     if (!k) fail(`no card ${flags.parent} on ${w.name}'s board`, 2);
-    parent = k.id;
+    const why = F.parentProblem(k.id, { specId: s.sp.id, cards: cards(w) });
+    if (why) fail(why, 2, { ok: false, error: "parent", why });
+    given = k.id;
   }
-  const tasks = `${w.dir}/tasks`;
-  fs.mkdirSync(tasks, { recursive: true });
-  const lock = `${tasks}/.spec-cards.lock`;
-  let held = false;
-  for (let i = 0; i < 150 && !held; i++) {
-    try { fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }) + "\n", { flag: "wx" }); held = true; }
-    catch {
-      let age = 0;
-      try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; }
-      if (age > 60000) { fs.rmSync(lock, { force: true }); continue; }
-      sleep(100);
+  // Before anything is written: the spec's own card under another card refuses the run as --parent does; --adopt
+  // with no slice card of the spec has nothing to do (and makes no tasks folder).
+  {
+    const board0 = cards(w);
+    const pp0 = F.specParentPlan({ specId: s.sp.id, cards: board0, given, shaped: shapedFrom });
+    if (pp0.blocked && !plan) fail(pp0.note, 2, { ok: false, error: "parent", why: pp0.note, blocked: true });
+    if (adoptOnly && !board0.some((c) => F.isSliceCardOf(c, s.sp.id))) {
+      out({ ok: true, ...(plan ? { plan: true } : {}), adopt: true, made: [], skipped: [], parent: null, parentMade: null, adopted: [], left: [], elsewhere: [], blocked: false, wroteBack: false },
+        "No slice card to put under a card.");
+      return;
     }
   }
-  if (!held) fail("another run is making slice cards; try again", 1);
+  const tasks = `${w.dir}/tasks`;
+  const lock = `${tasks}/.spec-cards.lock`;
+  let held = false;
+  if (!plan) {
+    fs.mkdirSync(tasks, { recursive: true });
+    for (let i = 0; i < 150 && !held; i++) {
+      try { fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }) + "\n", { flag: "wx" }); held = true; }
+      catch {
+        let age = 0;
+        try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; }
+        if (age > 60000) { fs.rmSync(lock, { force: true }); continue; }
+        sleep(100);
+      }
+    }
+    if (!held) fail("another run is making slice cards; try again", 1);
+  }
   try {
     // Read again under the lock: a run that just finished made cards.
     const again = collectSpecs(w, { c: all.c });
@@ -2239,26 +2266,82 @@ function cmdSpecCards(w, all, id, flags) {
     const adrs = s.sp.decisions.filter((d) => d.status === "accepted").map((d) => d.id);
     const made = [], skipped = [];
     const cardOf = new Map(s.slices.filter((x) => x.card).map((x) => [x.id, x.card]));
-    for (const sl of s.slices) {
+    // The next free id, stepped over the ids cards name in parent: (a deleted parent's id isn't given to a new
+    // card). A plan counts the ids it would hand out as taken, so its answer names the ids a run would get.
+    const planned = [];
+    const nextId = () => {
+      const names = [...(listFiles(tasks) ?? []), ...planned.map((x) => `${x}.md`)];
+      const taken = names.filter((n) => n.endsWith(".md")).map((n) => F.boardField(read(`${tasks}/${n}`) ?? "", "parent")).filter(Boolean);
+      return F.nextCardId(names, again.board.prefix, taken);
+    };
+    // A new card file, never over one that exists: taken meanwhile, the next number. A plan only names it.
+    const makeCard = (textOf) => {
+      if (plan) { const cid = nextId(); planned.push(cid); return { card: cid, file: `${tasks}/${cid}.md` }; }
+      for (let i = 0; ; i++) {
+        const cid = nextId();
+        const file = `${tasks}/${cid}.md`;
+        try { fs.writeFileSync(file, textOf(cid), { flag: "wx" }); return { card: cid, file }; }
+        catch (e) { if (e.code !== "EEXIST" || i > 50) throw e; }
+      }
+    };
+    // What to make: a card per slice that has none and whose repo is one of the workspace's folders (none with --adopt).
+    const todo = [];
+    for (const sl of adoptOnly ? [] : s.slices) {
       if (sl.card) continue;
       const folder = raw.find((f) => F.repoName(f) === sl.repo);
       const repo = all.c.repos.find((r) => r.name === sl.repo);
       if (!sl.repo) { skipped.push({ slice: sl.id, why: `${sl.id} names no repo` }); continue; }
       if (!folder || !repo) { skipped.push({ slice: sl.id, why: `${sl.repo} isn't one of ${w.name}'s folders` }); continue; }
       if (!repo.ok) { skipped.push({ slice: sl.id, why: `${sl.repo} ${repo.why}` }); continue; }
+      todo.push({ sl, folder });
+    }
+    // The card they all sit under (decided before any slice card is made, so new ones are made under it).
+    const board = cards(w);
+    const pp = F.specParentPlan({ specId: s.sp.id, cards: board, given, shaped: shapedFrom, willMake: todo.length > 0 });
+    // Blocked meanwhile (the card's parent: written since the first look): refused, the lock let go first.
+    if (pp.blocked && !plan) { if (held) { fs.rmSync(lock, { force: true }); held = false; } fail(pp.note, 2, { ok: false, error: "parent", why: pp.note, blocked: true }); }
+    // A blocked plan: a run would refuse, so it makes nothing and says only the reason.
+    if (pp.blocked) { out({ ok: true, plan: true, ...(adoptOnly ? { adopt: true } : {}), made: [], skipped: [], parent: null, parentMade: null, adopted: [], left: [], elsewhere: pp.elsewhere, blocked: true, note: pp.note }, pp.note); return; }
+    let parent = pp.parent, parentMade = null;
+    if (pp.make) {
+      parentMade = makeCard((cid) => F.specCardText({ id: cid, specId: s.sp.id, specTitle: s.sp.title, specFile: s.sp.file, status }));
+      parent = parentMade.card;
+    }
+    for (const { sl, folder } of todo) {
       const criteria = s.parsed.criteria.filter((c) => sl.criteria.includes(c.n)).map((c) => ({ n: c.n, text: c.text }));
       const deps = sl.after.map((a) => ({ id: a, card: cardOf.get(a) ?? null }));
-      for (let i = 0; ; i++) {
-        // Stepped over the ids cards name in parent: (a deleted parent's id isn't given to a new card).
-        const names = listFiles(tasks) ?? [];
-        const taken = names.filter((n) => n.endsWith(".md")).map((n) => F.cardField(read(`${tasks}/${n}`) ?? "", "parent")).filter(Boolean);
-        const cid = F.nextCardId(names, again.board.prefix, taken);
-        const file = `${tasks}/${cid}.md`;
-        const text = F.sliceCardText({ id: cid, specId: s.sp.id, specTitle: s.sp.title, specFile: s.sp.file, slice: sl, status, folder, adrs, criteria, deps, parent });
-        try { fs.writeFileSync(file, text, { flag: "wx" }); made.push({ slice: sl.id, card: cid, file }); cardOf.set(sl.id, cid); break; }
-        catch (e) { if (e.code !== "EEXIST" || i > 50) throw e; } // taken meanwhile: the next number
+      const m = makeCard((cid) => F.sliceCardText({ id: cid, specId: s.sp.id, specTitle: s.sp.title, specFile: s.sp.file, slice: sl, status, folder, adrs, criteria, deps, parent: pp.blocked ? null : parent }));
+      made.push({ slice: sl.id, ...m });
+      cardOf.set(sl.id, m.card);
+    }
+    // Slice cards with no (or an empty) parent: line: under it, each over the text just read (a card that changed
+    // in between, or got a parent: meanwhile, is left as it is and said; the next run puts it under).
+    const adopted = [], left = [];
+    if (parent && !pp.blocked) {
+      for (const c of pp.adopt) {
+        if (plan) { adopted.push(c.id); continue; }
+        const text = read(c.file);
+        const next = text == null ? null : F.withCardParent(text, parent);
+        if (next == null) { left.push({ card: c.id, why: text == null ? "its file is gone" : F.boardField(text, "parent") ? "it names a parent already" : "its front matter can't be read" }); continue; }
+        if (read(c.file) !== text) { left.push({ card: c.id, why: "its file changed while it was read" }); continue; }
+        try { writeFile(c.file, next); adopted.push(c.id); }
+        catch (e) { left.push({ card: c.id, why: `it couldn't be written (${String(e?.message ?? e).split("\n")[0]})` }); }
       }
     }
+    const note = pp.note;
+    const base = { ok: true, ...(plan ? { plan: true } : {}), ...(adoptOnly ? { adopt: true } : {}), made, skipped, parent: pp.blocked ? null : parent, parentMade: parentMade ? parentMade.card : null,
+      adopted, left, elsewhere: pp.elsewhere, blocked: pp.blocked, ...(note ? { note } : {}) };
+    const words = (L) => {
+      if (parentMade) L.push(`${parentMade.card}: the card of this spec, in ${String(status).charAt(0).toUpperCase() + String(status).slice(1).replace(/[-_]+/g, " ")}; its slice cards sit under it.${plan ? " (would be made)" : ""}`);
+      for (const m of made) L.push(`${m.card}: ${m.slice}${parent && !pp.blocked ? `, under ${parent}` : ""}${plan ? " (would be made)" : ""}`);
+      if (adopted.length) L.push(plan ? `${adopted.join(", ")} would go under ${parent}.` : `${adopted.join(", ")} ${adopted.length === 1 ? "is" : "are"} now under ${parent}.`);
+      for (const k of left) L.push(`${k.card} isn't under ${parent}: ${k.why}. Run spec cards again to put it there.`);
+      for (const e of pp.elsewhere) L.push(`${e.card} is under ${e.parent}${e.self ? ", itself" : e.gone ? ", a card that isn't on the board" : ""}: left there.`);
+      if (note) L.push(note);
+      for (const k of skipped) L.push(`${k.slice} skipped: ${k.why}`);
+      return L;
+    };
+    if (plan) { out(base, words([]).join("\n") || `Nothing to do${parent ? `: the slice cards are under ${parent}` : ""}.`); return; }
     // The ids into the Slices table: the workspace's folder at once; a repo spec only on its own
     // unmerged branch, with a commit; nothing in a repo once the spec merged.
     const want = Object.fromEntries([...cardOf.entries()]);
@@ -2268,7 +2351,8 @@ function cmdSpecCards(w, all, id, flags) {
     const stale = {};
     for (const ps of s.parsed.slices) { const sl = s.slices.find((x) => x.id === ps.id); if (ps.card && sl && (sl.card ?? "").toLowerCase() !== ps.card.toLowerCase()) stale[ps.id] = ps.card; }
     let wroteBack = false, why = null;
-    if (s.sp.checkout === "workspace" || (s.sp.checkout === "worktree" && /^spec\//.test(String(s.sp.branch ?? "")))) {
+    if (adoptOnly) why = "--adopt: no slice cards made";
+    else if (s.sp.checkout === "workspace" || (s.sp.checkout === "worktree" && /^spec\//.test(String(s.sp.branch ?? "")))) {
       const text = read(s.sp.file) ?? "";
       const r = F.withSliceCards(text, want, stale);
       if (r.wrote.length) {
@@ -2277,12 +2361,10 @@ function cmdSpecCards(w, all, id, flags) {
         if (s.sp.checkout === "worktree") commitOnSpecBranch(s.sp.worktree, [s.sp.file], "Add slice cards to spec", { id: s.sp.id, title: "" });
       }
     } else why = s.sp.merged ? "merged: the cards name the spec and slice" : "its branch isn't a spec/ branch";
-    const json = { ok: true, made, skipped, wroteBack, parent, ...(why ? { why } : {}) };
-    const L = made.map((m) => `${m.card}: ${m.slice}`);
-    for (const k of skipped) L.push(`${k.slice} skipped: ${k.why}`);
-    if (!made.length && !skipped.length) L.push("Every slice has a card already.");
-    out(json, L.join("\n"));
-  } finally { fs.rmSync(lock, { force: true }); }
+    const L = words([]);
+    if (!L.length) L.push(`Every slice has a card already${parent && !pp.blocked ? `, under ${parent}` : ""}.`);
+    out({ ...base, wroteBack, ...(why ? { why } : {}) }, L.join("\n"));
+  } finally { if (held) fs.rmSync(lock, { force: true }); }
 }
 
 // The change a review is of: its pull request's branch (else this checkout's, not the default
@@ -2400,7 +2482,7 @@ const columnWord = (c) => (c ? c.charAt(0).toUpperCase() + c.slice(1) : null);
 // and the parent sits in the finish column, else null.
 function parentBack(w, card) {
   if (!backColumn(w, card.status)) return null;
-  const pid = F.cardField(read(card.file) ?? "", "parent");
+  const pid = F.boardField(read(card.file) ?? "", "parent");
   const pk = pid ? cards(w).find((x) => x.id.toLowerCase() === String(pid).toLowerCase()) : null;
   if (!pk) return null;
   const to = String(pk.status ?? "").toLowerCase() === finishColumn(w) ? backColumn(w, pk.status) : null;
@@ -2450,7 +2532,7 @@ function sendBack(w, sp, n, said, card) {
   const k = cards(w).find((x) => x.file === card.file) ?? card;
   // The parent, when it sits in the finish column: back to the start column (no note on it).
   let parent = null;
-  const pid = F.cardField(read(card.file) ?? "", "parent");
+  const pid = F.boardField(read(card.file) ?? "", "parent");
   const pk = pid ? cards(w).find((x) => x.id.toLowerCase() === String(pid).toLowerCase()) : null;
   if (pk && r.moved) {
     const finish = finishColumn(w);
@@ -2587,8 +2669,12 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                start a spec (status shaping), where "keep" says; prints
                                its id, then its file
   spec propose <id>            check it and, with no problems, set it proposed; then stop
-  spec cards <id> [--parent ID] make the cards for an accepted spec's slices; each gets parent: the
-                               card the spec was shaped from (or --parent), and the board folds them under it
+  spec cards <id> [--parent ID] [--plan] [--adopt]
+                               make the cards for an accepted spec's slices, all under one card the board folds
+                               them under: --parent, else the card they already sit under, else the card the spec
+                               was shaped from, else the spec's own card (made when it has none). --plan says what
+                               a run would do and writes nothing; --adopt (the person's, --me) makes or finds that
+                               card and puts the slice cards there are under it, no new slice cards
   spec review <id> <n> met|partly|differs|unchecked --said "…" [--seen run|report|code] [--except "<clause>"]...
                                [--card ID] [--pr N]
                                record a review's answer to criterion n, with the commit checked out and the

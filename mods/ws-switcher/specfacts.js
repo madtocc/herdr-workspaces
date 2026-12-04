@@ -1865,6 +1865,149 @@ export function nextCardId(names, prefix, taken = []) {
   return `${prefix}-${next}`;
 }
 
+// The spec's own card (a spec not shaped from a card): its slice cards sit under it on the board, and Build
+// slices on it starts one builder for them. Its title is the spec's, it names the spec with spec: and no
+// slice: (so it is never taken for a slice), it starts in the board's first column, and its text points to
+// the spec's file.
+export function specCardText({ id, specId, specTitle, specFile = null, status }) {
+  const head = ["---", `id: ${id}`, `title: ${JSON.stringify(String(specTitle || specId))}`, `status: ${status}`, `spec: ${specId}`, "---"];
+  const body = [`The card of the spec ${specTitle || specId}: its slice cards sit under it on the board, and Build slices on it builds them.`, ""];
+  if (specFile) body.push(`The spec: ${specFile}`, "");
+  body.push("## Notes", "");
+  return `${head.join("\n")}\n${body.join("\n")}`;
+}
+
+// A card's front matter line as the board reads it (ws-board/boardplan.js split, unquote and field, the same lines):
+// the first line that starts with `key:`, unquoted, a ` #` comment cut. herdr-ws-spec reads `parent:` with it, so the
+// command and the board never disagree on which card a card is under.
+export function boardField(text, key) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n?---[ \t]*(?:\r?\n|$)/.exec(String(text ?? ""));
+  if (!m) return null;
+  const head = m[1] ? m[1].split(/\r?\n/) : [];
+  const line = head.find((l) => l.startsWith(`${key}:`));
+  if (line === undefined) return null;
+  const v = line.slice(key.length + 1).trim();
+  if (v.startsWith('"')) { try { return JSON.parse(v); } catch { return v.slice(1, -1); } }
+  if (v.startsWith("'")) return v.slice(1, v.endsWith("'") ? -1 : undefined).replace(/''/g, "'");
+  const hash = v.search(/\s#/);
+  return (hash >= 0 ? v.slice(0, hash) : v).trim();
+}
+
+// A card's text with `parent: <id>` written where the board reads it (boardField): into its first `parent:` line
+// when that one is empty, else added as the last line of its front matter when it has none; everything else as it
+// was. null when it has no front matter or the board reads a parent there already (a card is never moved).
+export function withCardParent(text, parent) {
+  const s = String(text ?? "");
+  const open = /^---[ \t]*\r?\n/.exec(s);
+  const fm = splitFront(s);
+  if (!open || !fm || !String(parent ?? "").trim()) return null;
+  if (String(boardField(s, "parent") ?? "").trim()) return null;
+  const lines = fm.head.split(/\n/);
+  const at = lines.findIndex((l) => l.startsWith("parent:"));
+  if (at >= 0) {
+    lines[at] = `parent: ${parent}${lines[at].endsWith("\r") ? "\r" : ""}`;
+    return readsBack(s.slice(0, open[0].length) + lines.join("\n") + s.slice(open[0].length + fm.head.length), parent);
+  }
+  const nl = /\r\n/.test(fm.head) || /^---[ \t]*\r\n/.test(s) ? "\r\n" : "\n";
+  const head = fm.head.replace(/\r$/, "");
+  return readsBack(s.slice(0, open[0].length) + head + `${nl}parent: ${parent}` + s.slice(open[0].length + fm.head.length), parent);
+}
+// The written text only when the board reads the id just written back from it (a file whose front matter the board
+// doesn't read, `--- ` with a blank, is left: "its front matter can't be read").
+const readsBack = (text, parent) => (String(boardField(text, "parent") ?? "").trim() === String(parent).trim() ? text : null);
+
+// A slice card of this spec: spec: names it and slice: is set (as parentfacts.js isSliceCard, for one spec).
+export const isSliceCardOf = (c, specId) => Boolean(String(c?.slice ?? "").trim()) && String(c?.spec ?? "").trim().toLowerCase() === String(specId ?? "").trim().toLowerCase();
+
+// Why a card can't hold a spec's slice cards (ADR: a card has one parent, a parent has none), or null:
+// it isn't on the board, it names a parent itself, or it is one of this spec's slice cards.
+export function parentProblem(id, { specId, cards = [] } = {}) {
+  const low = (v) => String(v ?? "").trim().toLowerCase();
+  const c = (Array.isArray(cards) ? cards : []).find((x) => x && low(x.id) === low(id));
+  if (!c) return `${id} isn't on the board, so the slice cards can't go under it.`;
+  if (low(c.parent)) return `${c.id} is under ${String(c.parent).trim()} itself, so the slice cards can't go under it: a card has one parent, and a parent has none.`;
+  if (isSliceCardOf(c, specId)) return `${c.id} is a slice card of this spec, so the other slice cards can't go under it.`;
+  return null;
+}
+
+// The spec a parent card builds, as the board decides it (ws-board/buildfacts.js mainSpecOf, the same rule): the
+// spec most of the slice cards under it name (else most cards with spec:), a tie to the lowest card id's.
+export function cardSpecOf(parentId, cards = []) {
+  const low = (v) => String(v ?? "").trim().toLowerCase();
+  const pid = low(parentId);
+  if (!pid) return "";
+  const byCardId = (a, b) => String(a.id ?? "").localeCompare(String(b.id ?? ""), undefined, { numeric: true, sensitivity: "base" });
+  const withSpec = (Array.isArray(cards) ? cards : []).filter((c) => c && low(c.parent) === pid && low(c.id) !== pid && String(c.spec ?? "").trim());
+  const slices = withSpec.filter((c) => low(c.spec) && low(c.slice));
+  const named = (slices.length ? slices : withSpec).sort(byCardId);
+  const count = new Map();
+  for (const c of named) { const k = low(c.spec); count.set(k, (count.get(k) ?? 0) + 1); }
+  let best = null;
+  for (const c of named) if (!best || count.get(low(c.spec)) > count.get(low(best.spec))) best = c;
+  return best ? String(best.spec).trim() : "";
+}
+
+// What spec cards does about the card a spec's slice cards sit under: { parent, make, adopt, elsewhere, owns, note,
+// blocked }. cards: the board's ({ id, spec, slice, parent }, parent: as the board reads it). The rule, in order:
+// 1. given (--parent; the caller refuses one parentProblem names): that card.
+// 2. else the card the spec's slice cards already sit under, when it can hold them; under several, the one with
+//    most, counting first the cards whose own build is this spec's (cardSpecOf), then a tie to the lowest id.
+// 3. else shaped (the card the spec was shaped from): that card, or said in `note` and passed over when it can't.
+// 4. else the spec's own card (spec: with no slice:; the lowest id of several, said). One that names a parent
+//    itself can't hold them: blocked, said; the run is refused and nothing is written.
+// 5. else none: make one (make) when there are slice cards with no parent: or cards still to make (willMake).
+// adopt: the spec's slice cards with no (or an empty) parent:, put under it; never a card under its own id.
+// elsewhere: slice cards whose parent: names another card (gone, or the card itself, included): left there.
+export function specParentPlan({ specId, cards = [], given = null, shaped = null, willMake = false } = {}) {
+  const low = (v) => String(v ?? "").trim().toLowerCase();
+  const byId = (a, b) => String(a.id ?? "").localeCompare(String(b.id ?? ""), undefined, { numeric: true, sensitivity: "base" });
+  const list = (Array.isArray(cards) ? cards : []).filter((c) => c && typeof c === "object");
+  const ids = new Map(list.map((c) => [low(c.id), c]));
+  const mine = list.filter((c) => low(c.spec) && low(c.spec) === low(specId));
+  const slices = mine.filter((c) => low(c.slice)).sort(byId);
+  const owns = mine.filter((c) => !low(c.slice)).sort(byId);
+  const loose = slices.filter((c) => !low(c.parent));
+  let parent = given ? String(ids.get(low(given))?.id ?? given) : null, make = false, blocked = false;
+  const notes = [];
+  if (!parent) {
+    const count = new Map();
+    for (const c of slices) { const p = low(c.parent); if (p && !parentProblem(p, { specId, cards: list })) count.set(p, (count.get(p) ?? 0) + 1); }
+    const ours = (k) => (low(cardSpecOf(k, list)) === low(specId) ? 0 : 1);
+    const top = [...count.entries()].sort((a, b) => ours(a[0]) - ours(b[0]) || b[1] - a[1] || byId(ids.get(a[0]), ids.get(b[0])))[0];
+    if (top) parent = String(ids.get(top[0]).id);
+  }
+  // The shaped-from card passed over stays out of the spec's own cards: a card a group holds keeps its place,
+  // and a new card is made for the spec instead of refusing.
+  let passed = "";
+  if (!parent && shaped) {
+    const why = parentProblem(shaped, { specId, cards: list });
+    if (why) { notes.push(`${shaped}, the card the spec was shaped from, is passed over: ${why}`); passed = low(shaped); }
+    else parent = String(ids.get(low(shaped))?.id ?? shaped);
+  }
+  const ownsHere = owns.filter((c) => low(c.id) !== passed);
+  if (!parent) {
+    const owns = ownsHere;
+    const free = owns.filter((c) => !low(c.parent));
+    if (free.length) {
+      parent = String(free[0].id);
+      if (owns.length > 1) notes.push(`${owns.map((c) => c.id).join(", ").replace(/, ([^,]*)$/, " and $1")} are all cards of this spec; ${parent} is the one the slice cards go under.`);
+    } else if (owns.length) {
+      blocked = true;
+      notes.push(`${owns[0].id} is this spec's card but is under ${owns[0].parent} itself, so nothing can go under it: take its parent: line out, then run spec cards again.`);
+    } else make = loose.length > 0 || Boolean(willMake);
+  }
+  const target = low(parent);
+  // A card of the spec left holding none of its slice cards (they sit under another card): said.
+  // (Not when the parent is one of the spec's own cards: the note above names them already.)
+  if (parent && !blocked && !ownsHere.some((c) => low(c.id) === low(parent))) for (const c of ownsHere) {
+    if (low(c.id) !== target && !slices.some((x) => low(x.parent) === low(c.id))) notes.push(`${c.id} is this spec's card but holds none of its slice cards: they sit under ${parent}.`);
+  }
+  const adopt = blocked || (!parent && !make) ? [] : loose.filter((c) => low(c.id) !== target);
+  const elsewhere = slices.filter((c) => low(c.parent) && low(c.parent) !== target)
+    .map((c) => ({ card: String(c.id), parent: String(c.parent).trim(), gone: !ids.has(low(c.parent)), self: low(c.parent) === low(c.id) }));
+  return { parent: blocked ? null : parent, make, adopt, elsewhere, owns: owns.map((c) => String(c.id)), note: notes.join(" ") || null, blocked };
+}
+
 // A slice's card file, whole. criteria: [{ n, text }]; deps: [{ id, card }].
 export function sliceCardText({ id, specId, specTitle, specFile = null, slice, status, folder, adrs = [], criteria = [], deps = [], parent = null }) {
   const head = ["---", `id: ${id}`, `title: ${JSON.stringify(sliceCardTitle(slice))}`, `status: ${status}`];

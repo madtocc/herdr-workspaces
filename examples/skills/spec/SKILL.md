@@ -127,7 +127,8 @@ anything, don't create cards, and never run `spec accept`, `spec decline` or pas
 
 - **accepted**: you are done, unless the message asks you to create the slice cards; then run
   `herdr-ws-spec spec cards <id>` and say which cards it made. Each gets `parent:`, the card you shaped the spec from;
-  when you weren't started from that card, name it: `spec cards <id> --parent <card id>`.
+  when you weren't started from that card, name it: `spec cards <id> --parent <card id>`. A spec not shaped from a
+  card, with no `--parent`, gets a card of its own, and its slice cards go under that.
 - **changes asked**, with their sentence: revise the same file, run `spec propose` again, and stop.
 - **declined**: stop; don't build on it.
 
