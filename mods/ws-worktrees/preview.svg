@@ -94,7 +94,7 @@
   <rect x="383.69" y="157" width="86.19" height="26" rx="13" fill="none" stroke="#2f3137"/>
   <text x="395.69" y="174.5" fill="#a5a8ae" font-size="12.5">Finished</text><text x="450.44" y="174.5" fill="#7d8089" font-size="12">2</text>
   <rect x="477.88" y="157" width="113.44" height="26" rx="13" fill="none" stroke="#2f3137"/>
-  <text x="489.88" y="174.5" fill="#a5a8ae" font-size="12.5">Uncommitted</text><text x="571.88" y="174.5" fill="#7d8089" font-size="12">1</text>
+  <text x="489.88" y="174.5" fill="#a5a8ae" font-size="12.5">Uncommitted</text><text x="571.88" y="174.5" fill="#7d8089" font-size="12">0</text>
   <rect x="599.32" y="157" width="75.94" height="26" rx="13" fill="none" stroke="#2f3137"/>
   <text x="611.32" y="174.5" fill="#a5a8ae" font-size="12.5">In use</text><text x="655.82" y="174.5" fill="#7d8089" font-size="12">1</text>
   <rect x="683.26" y="157" width="137.94" height="26" rx="13" fill="none" stroke="#2f3137"/>
@@ -111,17 +111,21 @@
   <rect x="1129.38" y="248" width="46.52" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="1138.38" y="264.14" fill="#e8e9eb" font-size="11.5">Go to</text>
   <text x="1115.38" y="264" fill="#7d8089" font-size="12" text-anchor="end">2h</text>
   <rect x="1013.76" y="250" width="61.61" height="20" rx="5" fill="#2c2e34"/><text x="1020.76" y="264.14" fill="#d9a441" font-size="11.5">#12 open</text>
-  <rect x="941.765" y="250" width="66" height="20" rx="5" fill="#2c2e34"/><text x="948.765" y="264.14" fill="#8ab4f8" font-size="11.5">in a space</text>
-  <rect x="886.115" y="250" width="49.65" height="20" rx="5" fill="#2c2e34"/><text x="893.115" y="264.14" fill="#a5a8ae" font-size="11.5">ACM-3</text>
+  <!-- behind main: a muted chip; an open pull request's row has no Update -->
+  <rect x="916.36" y="250" width="91.4" height="20" rx="5" fill="#2c2e34"/><text x="923.36" y="264.14" fill="#a5a8ae" font-size="11.5">2 behind main</text>
+  <rect x="844.36" y="250" width="66" height="20" rx="5" fill="#2c2e34"/><text x="851.36" y="264.14" fill="#8ab4f8" font-size="11.5">in a space</text>
+  <rect x="788.71" y="250" width="49.65" height="20" rx="5" fill="#2c2e34"/><text x="795.71" y="264.14" fill="#a5a8ae" font-size="11.5">ACM-3</text>
   <rect x="324.5" y="293" width="15" height="15" rx="4" fill="none" stroke="#3a3c42"/>
   <text x="368" y="304.5" fill="#e8e9eb" font-size="13.5">fix/login-redirect</text>
   <text x="494.48" y="304.5" fill="#7d8089" font-size="11.5">~/.herdr/worktrees/api/login</text>
   <rect x="1181.89" y="288" width="67.105" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="1190.89" y="304.14" fill="#e5534b" font-size="11.5">Remove…</text>
   <rect x="1132.83" y="288" width="43.07" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="1141.83" y="304.14" fill="#e8e9eb" font-size="11.5">Open</text>
   <rect x="1054.83" y="288" width="72" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="1063.83" y="304.14" fill="#e8e9eb" font-size="11.5">Open PR…</text>
-  <text x="1040.83" y="304" fill="#7d8089" font-size="12" text-anchor="end">21h</text>
-  <rect x="895.745" y="290" width="105.08" height="20" rx="5" fill="#2c2e34"/><text x="902.745" y="304.14" fill="#e8e9eb" font-size="11.5">3 commits, no PR</text>
-  <rect x="797.315" y="290" width="92.43" height="20" rx="5" fill="#2c2e34"/><text x="804.315" y="304.14" fill="#e5534b" font-size="11.5">1 uncommitted</text>
+  <!-- behind main with no pull request: the chip and Update (fetch main, merge it in, push nothing) -->
+  <rect x="991.83" y="288" width="57" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="1000.83" y="304.14" fill="#e8e9eb" font-size="11.5">Update</text>
+  <text x="977.83" y="304" fill="#7d8089" font-size="12" text-anchor="end">21h</text>
+  <rect x="832.75" y="290" width="105.08" height="20" rx="5" fill="#2c2e34"/><text x="839.75" y="304.14" fill="#e8e9eb" font-size="11.5">3 commits, no PR</text>
+  <rect x="735.35" y="290" width="91.4" height="20" rx="5" fill="#2c2e34"/><text x="742.35" y="304.14" fill="#a5a8ae" font-size="11.5">4 behind main</text>
   <rect x="313" y="320" width="944" height="40" rx="6" fill="#26272c"/>
   <rect x="324" y="332.5" width="15" height="15" rx="4" fill="#8ab4f8"/><g transform="translate(326 334.5) scale(0.4583)" fill="none" stroke="#17181b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></g>
   <text x="368" y="344.5" fill="#e8e9eb" font-size="13.5">chore/bump-deps</text>
