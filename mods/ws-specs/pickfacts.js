@@ -240,8 +240,8 @@ export const OUT_LABEL = "Out of the repos";
 export function recordNote({ where, wsName, replaces = null }) {
   const out = where === "out";
   if (replaces) return out
-    ? `An agent reads ${replaces}, what is built on it and the code it covers, then writes the replacement as a Proposed decision in ${wsName}'s own folder. It waits for you, even where agents may accept new decisions.`
-    : `An agent reads ${replaces}, what is built on it and the code it covers, then writes the replacement as a Proposed decision on a branch of its own. It waits for you, even where agents may accept new decisions.`;
+    ? `An agent reads ${replaces}, what is built on it and the code it covers, then writes the replacement as a Proposed decision in ${wsName}'s own folder. It waits for you, even where agents accept their own proposals.`
+    : `An agent reads ${replaces}, what is built on it and the code it covers, then writes the replacement as a Proposed decision on a branch of its own. It waits for you, even where agents accept their own proposals.`;
   return out
     ? `An agent reads the decisions in force and the code this touches, then writes it as a Proposed decision in ${wsName}'s own folder. Nothing is in force until you accept it.`
     : "An agent reads the decisions in force and the code this touches, then writes it as a Proposed decision on a branch of its own. Nothing is in force until you accept it, and main gets it through a pull request.";

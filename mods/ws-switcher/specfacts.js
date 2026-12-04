@@ -178,6 +178,184 @@ export function withDecisionsBlock(text, { keep = "in" } = {}) {
   return { text: next };
 }
 
+// The members of the object whose { is at b[open] (b: blankComments' text): [{ key, keyAt, at, end }]
+// (at/end: the value's first index and one past its last), and close, the index of its }. null when
+// it isn't an object that reads to its end.
+export function objectMembers(b, open) {
+  if (b[open] !== "{") return null;
+  const skipWs = (i) => { while (i < b.length && /\s/.test(b[i])) i++; return i; };
+  const strEnd = (i) => { let j = i + 1; while (j < b.length && b[j] !== '"') j += b[j] === "\\" ? 2 : 1; return j < b.length ? j + 1 : -1; };
+  const valueEnd = (i) => {
+    if (b[i] === '"') return strEnd(i);
+    if (b[i] === "{" || b[i] === "[") {
+      let depth = 0;
+      for (let j = i; j < b.length; j++) {
+        if (b[j] === '"') { j = strEnd(j) - 1; if (j < 0) return -1; continue; }
+        if (b[j] === "{" || b[j] === "[") depth++;
+        else if (b[j] === "}" || b[j] === "]") { depth--; if (depth === 0) return j + 1; }
+      }
+      return -1;
+    }
+    let j = i;
+    while (j < b.length && !/[\s,}\]]/.test(b[j])) j++;
+    return j > i ? j : -1;
+  };
+  const out = [];
+  let i = skipWs(open + 1);
+  for (;;) {
+    if (b[i] === "}") return { members: out, close: i };
+    if (b[i] !== '"') return null;
+    const ke = strEnd(i);
+    if (ke < 0) return null;
+    let key;
+    try { key = JSON.parse(b.slice(i, ke)); } catch { return null; }
+    let j = skipWs(ke);
+    if (b[j] !== ":") return null;
+    j = skipWs(j + 1);
+    const end = valueEnd(j);
+    if (end < 0) return null;
+    out.push({ key, keyAt: i, at: j, end });
+    i = skipWs(end);
+    if (b[i] === ",") i = skipWs(i + 1);
+  }
+}
+
+// workspace.jsonc's text with one key of its "decisions" block set (the gear in Specs: "keep",
+// "accept"), the rest of the file as it was: comments, trailing commas, the other keys and the
+// block's other keys. A key that's there gets its value replaced where it stands; one that isn't is
+// added as the block's last. { text } (same text and already: true when it holds that value), or
+// { error } when it can't be done safely: the file doesn't parse, has no decisions block, the block
+// isn't an object, or the edit doesn't read back as exactly that one change.
+export function withBlockValue(text, key, value) {
+  const s = String(text ?? "");
+  let was;
+  try { was = parseJsonc(s); } catch (e) { return { error: `doesn't parse: ${e.message}` }; }
+  if (!was || typeof was !== "object" || Array.isArray(was)) return { error: "isn't an object" };
+  const blk = was.decisions;
+  if (blk === undefined) return { error: "has no decisions block", off: true };
+  if (!blk || typeof blk !== "object" || Array.isArray(blk)) return { error: "has a decisions block that isn't an object" };
+  if (blk[key] === value) return { text: s, already: true };
+  const b = blankComments(s);
+  const root = objectMembers(b, b.search(/\S/));
+  if (!root) return { error: "its structure couldn't be followed", unsafe: true };
+  const dm = root.members.filter((m) => m.key === "decisions").pop();
+  const block = dm ? objectMembers(b, dm.at) : null;
+  if (!block) return { error: "its decisions block couldn't be followed", unsafe: true };
+  // The file's own line ends (CRLF stays CRLF).
+  const eol = s.includes("\r\n") ? "\r\n" : "\n";
+  const v = JSON.stringify(value);
+  const hit = block.members.filter((m) => m.key === key).pop();
+  let next;
+  if (hit) next = s.slice(0, hit.at) + v + s.slice(hit.end);
+  else {
+    const open = dm.at, close = block.close;
+    const kv = `${JSON.stringify(key)}: ${v}`;
+    const oneLine = !s.slice(open, close).includes("\n");
+    // The last thing before the block's }: a value, a trailing comma, or the { itself.
+    let last = close - 1;
+    while (last > open && /\s/.test(b[last])) last--;
+    if (oneLine) {
+      if (b[last] === "{") next = s.slice(open + 1, close).trim() ? `${s.slice(0, open + 1)} ${kv},${s.slice(open + 1)}` : `${s.slice(0, open)}{ ${kv} }${s.slice(close + 1)}`;
+      else next = `${s.slice(0, last + 1)}${b[last] === "," ? "" : ","} ${kv}${b[last] === "," ? "," : ""}${s.slice(last + 1)}`;
+    } else {
+      // Indent as the block's first key is; else two more than the line its } is on.
+      const first = block.members[0];
+      const lineStart = (i) => s.lastIndexOf("\n", i - 1) + 1;
+      const ind = first ? s.slice(lineStart(first.keyAt), first.keyAt).replace(/\S.*$/, "") : `${s.slice(lineStart(close), close).replace(/\S.*$/, "")}  `;
+      if (b[last] === "{") next = `${s.slice(0, open + 1)}${eol}${ind}${kv}${s.slice(open + 1)}`;
+      else {
+        // After the rest of the last value's line when that rest is blank or a // comment, so the comment
+        // stays with its value; else (a /* comment */ that runs on) right after the value.
+        let nl = s.indexOf("\n", last);
+        if (nl > 0 && s[nl - 1] === "\r") nl--;
+        const rest = nl >= 0 && nl < close ? s.slice(last + 1, nl) : null;
+        const at = rest !== null && /^[\s,]*(\/\/.*)?$/.test(rest) ? nl : last + 1;
+        next = `${s.slice(0, last + 1)}${b[last] === "," ? "" : ","}${s.slice(last + 1, at)}${eol}${ind}${kv}${b[last] === "," ? "," : ""}${s.slice(at)}`;
+      }
+    }
+  }
+  let now;
+  try { now = parseJsonc(next); } catch { return { error: "the edit wouldn't read back", unsafe: true }; }
+  const { decisions: nd, ...rest } = now;
+  const { decisions: od, ...wasRest } = was;
+  const { [key]: got, ...ndRest } = nd ?? {};
+  const { [key]: _old, ...odRest } = od;
+  if (got !== value || JSON.stringify(rest) !== JSON.stringify(wasRest) || JSON.stringify(ndRest) !== JSON.stringify(odRest)) return { error: "the edit wouldn't read back", unsafe: true };
+  return { text: next };
+}
+
+// The first bare word standing where a value goes (after : , or [) that isn't true, false, null or a
+// number, in comments-blanked text: { word, line, at }, or null. A bare word before a : is a key (its
+// own message), not counted.
+function badValue(b) {
+  const t = b.replace(/"(?:[^"\\]|\\.)*"/g, (m) => `"${" ".repeat(m.length - 2)}"`);
+  const re = /([:,[]\s*)([^\s"{}[\],:]+)/g;
+  for (let m; (m = re.exec(t));) {
+    const word = m[2], at = m.index + m[1].length;
+    if (/^(true|false|null|-?\d+(\.\d+)?([eE][+-]?\d+)?)$/.test(word)) continue;
+    if (/^\s*:/.test(t.slice(at + word.length))) continue;
+    return { word: word.length > 30 ? `${word.slice(0, 29)}…` : word, line: t.slice(0, at).split("\n").length, at };
+  }
+  return null;
+}
+
+// Why a workspace.jsonc doesn't parse, in words: { line, what } (line: 1-based, or null), or null when
+// it parses. From JSON.parse's message on the text with its comments blanked (so positions are the
+// file's own), with the common mistakes said plainly: a missing comma names what it should follow.
+export function jsoncProblem(text) {
+  const s = String(text ?? "");
+  try { parseJsonc(s); return null; } catch (e) {
+    const msg = String(e?.message ?? e);
+    const b = blankComments(s);
+    let pos = null;
+    const p = /position (\d+)/.exec(msg);
+    if (p) pos = Number(p[1]);
+    else { const lc = /line (\d+) column (\d+)/.exec(msg); if (lc) { const lines = s.split("\n"); pos = lines.slice(0, Number(lc[1]) - 1).reduce((a, l) => a + l.length + 1, 0) + Number(lc[2]) - 1; } }
+    // parseJsonc drops trailing commas before parsing, so its positions can run short of the file's:
+    // map them back the same way it drops them.
+    if (pos !== null) {
+      const map = [];
+      for (let i = 0; i < b.length; i++) {
+        if (b[i] === '"') { let j = i + 1; while (j < b.length && b[j] !== '"') j += b[j] === "\\" ? 2 : 1; for (let k = i; k <= j && k < b.length; k++) map.push(k); i = j; continue; }
+        if (b[i] === ",") { let j = i + 1; while (j < b.length && /\s/.test(b[j])) j++; if (b[j] === "}" || b[j] === "]") continue; }
+        map.push(i);
+      }
+      pos = pos < map.length ? map[pos] : b.length;
+    }
+    const line = pos === null ? null : s.slice(0, pos).split("\n").length;
+    // What came last before the mistake: the last line with something on it, trimmed.
+    const before = pos === null ? "" : (b.slice(0, pos).split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? "").replace(/,$/, "");
+    const cut = (x) => (x.length > 40 ? `${x.slice(0, 39)}…` : x);
+    let what;
+    let at = line;
+    // The last character with something before pos, and the one before it (commas too many).
+    const prevAt = (i) => { let j = i - 1; while (j >= 0 && /\s/.test(b[j])) j--; return j; };
+    const p1 = pos === null ? -1 : prevAt(pos);
+    const lineOf = (i) => b.slice(0, i).split("\n").length;
+    // A value that isn't one (tru, a word without quotes): Node names no position, so look for it.
+    const bad = /Unexpected token|is not valid JSON/.test(msg) && !/property name/.test(msg) ? badValue(b) : null;
+    // A comma too many: ",," (parseJsonc drops the second as a trailing one, so Node then sees "," before } or a key).
+    const extra = /,\s*,/.exec(b.replace(/"(?:[^"\\]|\\.)*"/g, (m) => " ".repeat(m.length)));
+    if (/non-whitespace character after JSON/.test(msg)) what = "there's more after its last }: a } too many, or text after the end";
+    else if (extra && (pos === null || Math.abs(pos - extra.index) < 40 || /property name|Unexpected token ','/.test(msg))) {
+      what = "a comma too many";
+      at = lineOf(extra.index + extra[0].length - 1);
+      pos ??= extra.index;
+    } else if (bad) { what = `${bad.word} isn't a value: put text in "double quotes", or write true, false, null or a number`; at = bad.line; pos ??= bad.at; }
+    else if (pos !== null && pos >= b.trimEnd().length) what = "it ends too soon: a } or ] is missing";
+    else if (/Expected ',' or '[}\]]' after/.test(msg) && before) {
+      what = `a comma is missing after ${cut(before)}`;
+      // The comma goes on the line that thing ends on.
+      at = b.slice(0, pos).trimEnd().split("\n").length;
+    }
+    else if (/Unexpected end of JSON input|Unexpected end/.test(msg)) what = "it ends too soon: a } or ] is missing";
+    else if (/Unterminated string|Bad control character/.test(msg)) what = "a string isn't closed with its \"";
+    else if (/Expected double-quoted property name|property name/.test(msg)) what = "a key needs \"double quotes\"";
+    else what = msg.replace(/\s*(in JSON )?at position \d+.*$/, "").replace(/\s*\(line \d+ column \d+\)$/, "").replace(/^JSON\.parse: /, "") || "it can't be read";
+    return { line: pos === null ? null : at, what };
+  }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Which files, and their ids
 
@@ -935,8 +1113,10 @@ export function specifyLine(sp, { secretOk = false } = {}) {
 // readSpecify's answer, opts.secretOk whether its secret is there. In order: the decisions and the
 // check line (only when there are decisions: nothing to check otherwise), the spec line, the
 // Specify line. A workspace with no decisions yet still gets the last two: it is where features
-// get shaped.
-export function agentBlock(decisions, { skills = {}, specify = null, secretOk = false } = {}) {
+// get shaped. opts.accept: the block's "accept"; with "agent" the accept line comes after the decisions
+// (ACCEPT_LINE), with "you" nothing is said, as before.
+export const ACCEPT_LINE = "In this workspace you may accept a decision you proposed yourself, from this terminal, with `herdr-ws-spec accept <id>`, when it replaces nothing and isn't deferred. Everything else waits for the person: someone else's proposal, proposed paths, a replacement, a spec, declining and reopening.";
+export function agentBlock(decisions, { skills = {}, specify = null, secretOk = false, accept = "you" } = {}) {
   const rank = { accepted: 0, deferred: 1, proposed: 2 };
   const list = (decisions ?? []).filter((d) => !d.error && d.id && d.status in rank)
     .sort((a, b) => rank[a.status] - rank[b.status] || a.id.localeCompare(b.id, undefined, { numeric: true }));
@@ -946,6 +1126,7 @@ export function agentBlock(decisions, { skills = {}, specify = null, secretOk = 
     if (list.length > BLOCK_MAX) lines.push(`- and ${list.length - BLOCK_MAX} more: herdr-ws-spec list`);
     parts.push([`This workspace's architectural decisions (\`herdr-ws-spec show <id>\` reads one):`, ...lines, "", checkLine(skills)].join("\n"));
   }
+  if (accept === "agent") parts.push(ACCEPT_LINE);
   if (skills.spec) parts.push(specLine(skills.spec));
   const sl = specifyLine(specify, { secretOk });
   if (sl) parts.push(sl);

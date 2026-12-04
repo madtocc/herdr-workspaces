@@ -1039,7 +1039,8 @@ for `herdr-ws-spec new` (an agent's proposal), and otherwise only for Accept, De
 and Reopen (the status, and who and when; accepting a replacement also marks the one
 it retires as replaced), `.herdr.json`
 beside the decisions (paths and who accepted), `workspace.jsonc` for Turn on (only
-the `decisions` block added) and `automations/decisions-review.md` when its box is
+the `decisions` block added) and for the gear's Keep new decisions and Who accepts in
+Specs (`herdr-ws-spec set`: only that key of the block, comments kept) and `automations/decisions-review.md` when its box is
 ticked, and while `new` takes the next number a lock file beside the decisions
 (`.ADR-0008.lock`, gone once the file is written); its own state is
 `~/.herdr/workspaces/<id>/decisions/` (`reviews.jsonl`, `.seen.json`, and

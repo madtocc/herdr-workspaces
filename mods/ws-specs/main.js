@@ -23,6 +23,11 @@
 // in its folder, as that agent) and the ones its card names (state 5). The same mod drawn with
 // props { dialog } is one of its dialogs (dialogs.js, the dialogs' own file).
 //
+// The gear (beside + New on every tab) shows "Specs in <name>" in the detail pane, where a picked row
+// shows (narrow: in the list's place, with Back to the list): how Specs is set up for this workspace,
+// as herdr-ws-spec status reads it, each choice written at once with herdr-ws-spec set (spec
+// herdr/specs-gear). Esc, the gear again or a press on a row puts back what was there.
+//
 // Off: the "specs" experiment (Settings > Experimental) is the master (the view isn't offered at all); a workspace
 // without a "decisions" block shows the screen that turns it on (state 18, 28), which counts the
 // decision files already in the repos once when it opens (status --count), and reads nothing
@@ -59,6 +64,7 @@ import {
   docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes,
 } from "./viewfacts.js";
 import { trailLine, trailRows, handArgs, handSig, jsoncStep, sentWords } from "./viewfacts.js";
+import { gearTitle, gearLine, acceptLine, keepAfterLine, setArgs, setError, gearBroken, folderRows, writeArgs } from "./viewfacts.js";
 
 const bin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 const workspacesDir = () => `${home()}/.herdr/workspaces`;
@@ -86,7 +92,7 @@ async function cli(ws, args, opts = {}) {
   const r = await exec(bin(), [...args, ...(ws ? ["--workspace", ws] : []), "--json"], { timeout: 60000, ...opts }).catch((e) => ({ code: 1, stdout: "", stderr: message(e) }));
   let json = null;
   try { json = JSON.parse(String(r.stdout ?? "").trim() || "null"); } catch {}
-  return { code: r.code, json, error: cliError(r), r };
+  return { code: r.code, json, error: cliError(r, writeArgs(args)), r };
 }
 
 
@@ -106,12 +112,16 @@ export default class Specs extends View {
     this.dialog = props()?.dialog ?? null;
     if (this.dialog) { initDialog(this, props(), cx); return; }
     this.handle = cx.focus_handle();
+    this.gearHandle = cx.focus_handle(); // the gear's panel holds the keyboard while it shows (Esc)
     this.follow = Boolean(props()?.screen);
     this.beside = !this.follow && Boolean(props()?.beside);
     this.workspace = (this.follow ? null : props()?.workspace) ?? shared("workspaces.active") ?? null;
     this.showing = !this.follow;
     this.query = InputState.new({ value: "", placeholder: "Filter…" });
     this.query.on("change", (_e, cx) => cx.notify());
+    // Whether the Filter box holds the keyboard: the gear's panel gives it back there when it closes.
+    this.query.on("focus", () => { this.queryHad = true; });
+    this.query.on("blur", () => { this.queryHad = false; });
     // The floating editors it opens (openFile()): this copy's own id for their close stamp, and the last one seen.
     this.floatOwner = `specs-${Math.random().toString(36).slice(2, 10)}`;
     this.floatSeen = stampsStart(shared(FLOAT_STAMPS));
@@ -130,7 +140,10 @@ export default class Specs extends View {
         const under = (d) => (d && String(d).startsWith(home() + "/") ? String(d).replace(/\/+$/, "") : null);
         // The workspace's own decisions, specs and documents folders (Specs and Docs read them too).
         const owns = [this.status?.dir, this.status?.specsDir, this.status?.docsDir].map(under).filter(Boolean);
-        const ours = (p) => String(p).startsWith(`${dir}/decisions/`) || p === `${dir}/decisions` || p === `${dir}/workspace.jsonc` || owns.some((o) => p === o || String(p).startsWith(o + "/"));
+        // macOS names /tmp and /var by their real place (/private/tmp/…) in the watch's answer, while
+        // home() keeps the name it was given: compare without that prefix.
+        const priv = (x) => (String(home()).startsWith("/private/") ? String(x) : String(x).replace(/^\/private(?=\/(tmp|var)\/)/, ""));
+        const ours = (q) => { const p = priv(q); return p.startsWith(`${dir}/decisions/`) || p === `${dir}/decisions` || p === `${dir}/workspace.jsonc` || owns.some((o) => p === o || p.startsWith(o + "/")); };
         if (!this.workspace || !Array.isArray(paths) || !paths.some(ours)) continue;
         this.dirtyAt = Date.now();
       }
@@ -182,6 +195,8 @@ export default class Specs extends View {
     this.docPicked = false;
     this.made = {};          // spec id -> spec cards' answer and when (the box of state 30)
     this.sent = {};          // spec id -> It doesn't's sent, with the criterion and when ("Sent to ACM-23")
+    this.gear = false;       // the gear's panel shows in the detail pane
+    this.keepNote = null;    // { n }: Keep new decisions was just changed here (its second line)
     this.gen = (this.gen ?? 0) + 1;
     this.query?.set_value("");
   }
@@ -192,8 +207,12 @@ export default class Specs extends View {
     // Specs copy re-opened the window, the switcher). Read again: the file may be outside the watch.
     const st = stampsSeen(shared(FLOAT_STAMPS), this.floatSeen, { owner: this.floatOwner, wants: (p) => this.showsFile(p) });
     this.floatSeen = st.seen;
-    if (st.hits.some((h) => h.saved)) { if (this.beside) { this.besideKey = null; this.shows = {}; } else this.dirtyAt = Date.now() - 1000; }
-    if (this.beside) return this.besideTick(cx);
+    if (st.hits.some((h) => h.saved)) { if (this.beside) { this.besideKey = null; this.shows = {}; } this.dirtyAt = Date.now() - 1000; }
+    if (this.beside) {
+      // Its gear's panel follows workspace.jsonc as the other copies do (the watch, an editor's save).
+      if (this.gear && this.dirtyAt && !this.busy && Date.now() - this.dirtyAt > 300) { this.dirtyAt = 0; this.readStatus(cx); }
+      return this.besideTick(cx);
+    }
     const scr = shared("workspaces.screen") ?? null;
     const showing = !this.follow || (scr?.screen === "specs" && (scr.ws ?? null) === (shared("workspaces.active") ?? null));
     const back = showing && !this.showing;
@@ -258,9 +277,7 @@ export default class Specs extends View {
       const st = await cli(ws, ["status", ...(this.offCount === null ? ["--count"] : [])]);
       if (gen !== this.gen) return;
       // No answer (no Node, a timeout): a state of its own with Try again, never the off screen.
-      if (!st.json) { this.loadError = st.error ?? "herdr-ws-spec gave no answer"; cx.notify(); return; }
-      this.loadError = null;
-      this.status = st.json;
+      if (!this.takeStatus(st, cx)) return;
       // Turn on's "workspace.jsonc has a mistake" goes once the file reads right again (jsoncStep).
       if (this.jsoncMark) { this.jsoncMark = jsoncStep(this.jsoncMark, st.json); if (!this.jsoncMark && this.error === this.jsoncError) { this.error = null; cx.notify(); } }
       if (this.offCount === null) this.offCount = st.json.defaultCounts ?? [];
@@ -288,6 +305,45 @@ export default class Specs extends View {
       if (scan) this.scan(cx);
     });
   }
+
+  // workspace.jsonc doesn't parse or its decisions block has a mistake: every press that writes is off.
+  frozen() { return Boolean(this.status?.parseError || this.status?.configError); }
+
+  // status's answer taken: false when there's nothing more to read (no answer, or a workspace.jsonc
+  // that doesn't parse).
+  takeStatus(st, cx) {
+    if (!st.json) { this.loadError = st.error ?? "herdr-ws-spec gave no answer"; cx.notify(); return false; }
+    this.loadError = null;
+    // workspace.jsonc doesn't parse, and it had (or still shows) a decisions block: the view stays as
+    // it was, with what it last read, and says so (the gear's state 4a), rather than the off screen.
+    // What's on disk is read again once the file is saved (the folder watch).
+    if (st.json.parseError && (this.status?.on || st.json.blockSeen)) {
+      const was = this.status?.on ? this.status : st.json;
+      this.status = { ...was, on: true, configError: st.json.configError, parseError: true, problem: st.json.problem ?? null };
+      this.armed = null; // a drop asked once can't be answered now
+      cx.notify();
+      return false;
+    }
+    if (!st.json.on) { this.gear = false; this.keepNote = null; }
+    if (st.json.configError) this.armed = null;
+    this.status = st.json;
+    return true;
+  }
+
+  // The beside pane's gear: status alone (the pane reads no list of its own).
+  readStatus(cx) {
+    if (!this.workspace) return;
+    const gen = this.gen, ws = this.workspace;
+    this.loadedAt = Date.now();
+    cx.spawn(async (cx) => {
+      const st = await cli(ws, ["status"]);
+      if (gen !== this.gen) return;
+      this.takeStatus(st, cx);
+      cx.notify();
+    });
+  }
+  // Read again after a press or a change on disk: the beside pane its status, the rest everything.
+  reread(cx) { if (this.beside) this.readStatus(cx); else this.load(cx); }
 
   // spec list: the Specs tab's rows.
   async loadSpecs(cx, gen) {
@@ -455,6 +511,181 @@ export default class Specs extends View {
     this.notice = null;
     cx?.notify();
     return openFloating(path, { kind: "window", owner: this.floatOwner });
+  }
+
+  // The workspace's def, as the switcher has it; while its workspace.jsonc doesn't parse the switcher
+  // keeps it under its id alone, so the name is the one status last read.
+  liveDef() {
+    const d = defOf(this.workspace);
+    return d?.error && this.status?.parseError && this.status?.name ? { ...d, name: this.status.name } : d;
+  }
+
+  // --- the gear's panel ---
+
+  // The gear: open the panel (the keyboard on it, for Esc), or close it.
+  toggleGear(cx) {
+    if (this.gear) return this.closeGear(cx);
+    this.gear = true;
+    if (this.beside) this.readStatus(cx);
+    this.keepNote = null;
+    this.notice = null;
+    this.error = null;
+    this.armed = null;
+    this.gearFromQuery = Boolean(this.queryHad);
+    // On the panel once it's drawn: a handle focuses only an element that's on screen.
+    cx.timer.after(1, () => { try { this.gearHandle.focus(); } catch {} });
+    cx.notify();
+  }
+
+  // Close the panel: what was there shows again, the same tab and row. The keyboard goes back only while
+  // the panel still held it (a click in a terminal meanwhile keeps it there; it can't be handed back to
+  // one): to the Filter box if that had it when the gear was pressed, else to the layout's screen (its own
+  // handle) or, in a tab or pane, to the Filter box, the list's one place for keys. keyboard: false for a
+  // press on a row, which takes it itself.
+  closeGear(cx, keyboard = true) {
+    if (!this.gear) return;
+    let had = false;
+    try { had = this.gearHandle.is_focused(); } catch {}
+    this.gear = false;
+    this.keepNote = null;
+    this.error = null;
+    if (keyboard && had && !this.beside) {
+      const toQuery = this.gearFromQuery || !this.follow;
+      cx.timer.after(1, () => { try { if (toQuery) this.query.focus(); else this.handle.focus(); } catch {} });
+    }
+    cx.notify();
+  }
+
+  // Narrow: the list alone, nothing picked on the shown tab (the detail's "← Decisions" and the panel's Back).
+  toList(cx) {
+    if (this.tab === "specs") this.specSel = null; else if (this.tab === "docs") this.docSel = null; else this.sel = null;
+    this.picked = this.specPicked = this.docPicked = true;
+    this.listOnly = true;
+    this.armed = null;
+    cx.notify();
+  }
+
+  // A chip pressed: herdr-ws-spec set <key> <value> --me, over workspace.jsonc as it is now. The status
+  // line and the chips follow at once; then everything is read again.
+  setBlock(key, value, cx) {
+    const st = this.status;
+    if (!st?.on || st.configError || this.busy || st[key] === value) return;
+    const now = Date.now();
+    if (tooSoon(this.pressAt, now)) return;
+    this.pressAt = now;
+    const a = setArgs(key, value);
+    if (!a) return;
+    // Lit at once, and the status line with it; put back if herdr-ws-spec refuses.
+    const was = st[key];
+    this.status = { ...st, [key]: value };
+    this.busy = `set-${key}`;
+    this.error = null;
+    cx.notify();
+    const c = st.counts ?? {};
+    const ws = this.workspace, name = this.liveDef()?.name ?? ws, n = total(c) + (Number(c.unreadable) || 0);
+    cx.spawn(async (cx) => {
+      try {
+        const r = await cli(ws, a);
+        if (ws !== this.workspace) return;
+        if (r.json?.ok !== true) { this.error = setError(r.json, r.error, name); this.status = { ...this.status, [key]: was }; return; }
+        if (key === "keep" && r.json.changed) this.keepNote = { n };
+        setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
+      } finally {
+        this.busy = null;
+        this.reread(cx);
+        cx.notify();
+      }
+    });
+  }
+
+  // History's 28px icon button, as Refresh; raised with its border while the panel shows.
+  gearButton(t) {
+    const on = this.gear;
+    return h_flex().id("specs-gear").size(28).flex_none().items_center().justify_center().rounded(7).cursor_pointer()
+      .when(on, (el) => el.bg(t.raised).border_1().border_color(t.border).text_color(t.foreground))
+      .when(!on, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
+      .tooltip(gearTitle(this.liveDef()?.name ?? this.workspace ?? ""))
+      .on_click((_e, cx) => this.toggleGear(cx))
+      .child(svg("mods/workspace-chrome/settings.svg").size(14));
+  }
+
+  // A choice chip, as the off screen's: 26 tall, 13 corners; lit with the accent border. off: greyed,
+  // nothing lit, not pressable (a mistaken workspace.jsonc).
+  choiceChip(t, id, label, lit, fn, off = false) {
+    const on = lit && !off;
+    return h_flex().id(id).h(26).px(11).flex_none().items_center().rounded(13).text_size(12)
+      .border_1().border_color(on ? t.accent : t.input).bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted)
+      .when(off, (el) => el.opacity(0.5))
+      .when(!off && !on, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
+      .on_click((_e, cx) => { if (!off && !lit) fn(cx); })
+      .child(label);
+  }
+
+  // A row of the panel: its label, then its chips with their lines under them. Narrow: the label above.
+  settingRow(t, narrow, label, chips, lines) {
+    const right = v_flex().flex_1().min_w(0).gap(6)
+      .child(h_flex().flex_wrap().gap(6).children(chips))
+      .children(lines.filter(Boolean).map((x) => div().text_size(12).line_height("18px").text_color(x.tone ? t[x.tone] : t.dim).child(x.text)));
+    // The pane's width (this.dw): inside the scroll area a row has none of its own, and its lines would wrap early.
+    return (narrow
+      ? v_flex().flex_none().gap(6).child(div().text_size(12.5).font_medium().child(label)).child(right)
+      : h_flex().flex_none().gap(12).items_start().child(div().w(140).flex_none().pt(4).text_size(12.5).font_medium().child(label)).child(right))
+      .when(this.dw > 0, (el) => el.w(this.dw));
+  }
+
+  // "Specs in <name>": This workspace (Keep new decisions, Who accepts, where things are read from).
+  // The review switch, Turn Specs off and the Agents section come after the folder rows (S2, S3).
+  gearPane(t, def, narrow) {
+    this.dw = this.width > 0 ? Math.max(0, this.width - (narrow ? 0 : 290) - 44) : 0;
+    // Under 460 px of its own (narrow, or a view not much over NARROW), labels go above their chips.
+    const stack = narrow || (this.dw > 0 && this.dw < 460);
+    const st = this.status ?? {};
+    const name = def.name;
+    const broken = gearBroken(st, name);
+    const off = Boolean(broken);
+    const body = [];
+    if (narrow) body.push(div().id("specs-gear-back").flex_none().mb(10).text_size(12).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
+      // To the list itself, also when a row was picked before the pane was narrowed.
+      .on_click((_e, cx) => { this.closeGear(cx); if (narrow && !this.beside) this.toList(cx); }).child("← Back to the list"));
+    if (this.error) body.push(h_flex().flex_none().mb(12).px(12).py(8).gap(10).items_center().rounded(8).border_1().border_color(t.blocked).bg(t.surface).text_size(12)
+      .child(div().flex_1().min_w(0).child(this.error))
+      .child(this.button(t, "specs-gear-error-ok", "OK", (cx) => { this.error = null; cx.notify(); })));
+    body.push(v_flex().flex_none().gap(4)
+      .child(div().text_size(17).font_semibold().child(gearTitle(name)))
+      .child(div().text_size(12.5).text_color(t.muted).child(gearLine(name))));
+    body.push(div().flex_none().pt(16).pb(8).text_size(11.5).text_color(t.dim).child("This workspace"));
+    const v = v_flex().flex_none().gap(14);
+    if (broken) v.child(this.strip(t, "blocked", "specs-gear-broken", broken.title, broken.words,
+      [this.button(t, "specs-gear-open", "Open workspace.jsonc", (cx) => this.openFile(`${def.dir}/workspace.jsonc`, cx))]));
+    const keep = broken ? null : st.keep === "out" ? "out" : "in";
+    const accept = broken ? null : st.accept === "agent" ? "agent" : "you";
+    v.child(this.settingRow(t, stack, "Keep new decisions", [
+      this.choiceChip(t, "specs-gear-keep-in", "In the repos", keep === "in", (cx) => this.setBlock("keep", "in", cx), off),
+      this.choiceChip(t, "specs-gear-keep-out", `Out, in ${name}'s folder`, keep === "out", (cx) => this.setBlock("keep", "out", cx), off),
+    ], broken ? [] : [{ text: keepLine(keep, name) }, this.keepNote ? { text: keepAfterLine(this.keepNote.n), tone: "muted" } : null]));
+    v.child(this.settingRow(t, stack, "Who accepts", [
+      this.choiceChip(t, "specs-gear-accept-you", "You", accept === "you", (cx) => this.setBlock("accept", "you", cx), off),
+      this.choiceChip(t, "specs-gear-accept-agent", "The agent", accept === "agent", (cx) => this.setBlock("accept", "agent", cx), off),
+    ], broken ? [] : [{ text: acceptLine(accept) }]));
+    body.push(v);
+    // Where decisions, specs and documents are read from: Change folders opens workspace.jsonc in a
+    // floating window (ADR-0001); its save makes the view read again, so these rows follow.
+    const rows = broken ? [this.quiet(t, "Shown again once workspace.jsonc is fixed.")] : folderRows(st, this.decisions).map((r) => (stack
+      ? v_flex().flex_none().gap(2).py(2).text_size(12.5).when(this.dw > 0, (el) => el.w(this.dw))
+        .child(h_flex().gap(10).child(div().w(110).flex_none().truncate().child(r.name))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).when(!String(r.folder).startsWith("in "), (el) => el.font_family(mono()).text_size(12)).child(r.folder)))
+        .child(div().pl(120).truncate().text_color(r.bad ? t.blocked : t.muted).tooltip(r.what).child(r.what))
+      : h_flex().flex_none().gap(10).py(2).text_size(12.5).items_center().when(this.dw > 0, (el) => el.w(this.dw))
+        .child(div().w(130).flex_none().truncate().child(r.name))
+        .child(div().w(150).flex_none().truncate().text_color(t.muted).when(!String(r.folder).startsWith("in "), (el) => el.font_family(mono()).text_size(12)).child(r.folder))
+        .child(div().flex_1().min_w(0).truncate().text_color(r.bad ? t.blocked : t.muted).tooltip(r.what).child(r.what))));
+    // The pane's width, so a long title wraps rather than push Change folders out of sight.
+    body.push(this.section(t, "Where decisions, specs and documents are read from",
+      this.button(t, "specs-gear-folders", "Change folders", (cx) => this.openFile(`${def.dir}/workspace.jsonc`, cx), { quiet: true, tip: "Opens workspace.jsonc" }), rows)
+      .when(this.dw > 0, (el) => el.w(this.dw)));
+    return v_flex().id("specs-gear-pane").flex_1().min_w(0).min_h(0).overflow_y_scrollbar().px(22).py(18)
+      .track_focus(this.gearHandle)
+      .children(body);
   }
 
   // Read everything again, the scan too (the Refresh button of a tab, pane or beside copy).
@@ -779,9 +1010,22 @@ export default class Specs extends View {
     const shell = v_flex().id("specs").size_full().min_h(0).bg(t.canvas).text_size(13).text_color(t.foreground)
       .on_size_change((size, cx) => { const w = size.width / (Number(settings().zoom) > 0 ? Number(settings().zoom) : 1); if (w !== this.width) { this.width = w; cx.notify(); } })
       .when(this.follow, (el) => el.track_focus(this.handle));
-    if (this.beside) return shell.child(this.besidePane(t));
+    // Esc puts back what the gear's panel covered (see the main return below).
+    const esc = (e, cx) => {
+      if (this.armed) { this.disarm(cx); if (e.key === "escape") cx.stop_propagation(); return; }
+      if (e.key === "escape" && this.gear) { this.closeGear(cx); cx.stop_propagation(); }
+    };
+    if (this.beside) {
+      const bdef = this.liveDef();
+      if (!this.gear) return shell.child(this.besidePane(t));
+      return shell.on_key_down(esc).child(this.status?.on && bdef ? this.gearPane(t, bdef, true)
+        : v_flex().size_full().px(22).py(18).gap(10).track_focus(this.gearHandle)
+          .child(div().id("specs-gear-back").flex_none().text_size(12).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
+            .on_click((_e, cx) => this.closeGear(cx)).child("← Back to the list"))
+          .child(this.quiet(t, this.loadError ? `Specs can't be read: herdr-ws-spec answered: ${this.loadError}` : this.status && !this.status.on ? "Specs is off for this workspace." : "Reading…")));
+    }
     if (this.follow && (shared("workspaces.active") ?? null) !== this.workspace) return shell;
-    const def = defOf(this.workspace);
+    const def = this.liveDef();
     if (!def) return shell.items_center().justify_center().text_color(t.dim)
       .child(this.workspace ? "This workspace is gone." : "Specs belong to a workspace: choose one in the switcher to see its decisions.");
     if (!featureOn("specs")) return shell.items_center().justify_center().text_color(t.dim).child("Specs is off: it's experimental. Turn it on in Settings > Experimental.");
@@ -795,13 +1039,17 @@ export default class Specs extends View {
     if (!st) return shell.items_center().justify_center().text_color(t.dim).child("Reading…");
     if (!st.on) return shell.child(this.offScreen(t, def)).child(this.statusBar(t));
     const narrow = this.width > 0 && this.width < NARROW;
+    // Narrow, the gear's panel takes the list's place (Back to the list closes it).
+    const gearNarrow = narrow && this.gear;
     return shell
       // A drop asked once goes on any other click or key (the pair's own presses stop here).
       .on_mouse_down("left", (_e, cx) => this.disarm(cx))
-      .on_key_down((e, cx) => { if (!this.armed) return; this.disarm(cx); if (e.key === "escape") cx.stop_propagation(); })
+      // Esc puts back what the gear's panel covered: from the panel, or from the search box once it's
+      // empty (with text in it, its own Esc clears the text first and stops there).
+      .on_key_down(esc)
       .child(h_flex().flex_1().min_h(0).items_stretch()
-        .when(!narrow || !this.tabSel(), (el) => el.child(this.listPane(t, narrow)))
-        .when(!narrow || Boolean(this.tabSel()), (el) => el.child(this.detailPane(t, def, narrow))))
+        .when(!gearNarrow && (!narrow || !this.tabSel()), (el) => el.child(this.listPane(t, narrow)))
+        .when(gearNarrow || !narrow || Boolean(this.tabSel()), (el) => el.child(this.detailPane(t, def, narrow))))
       .child(this.statusBar(t));
   }
 
@@ -815,7 +1063,10 @@ export default class Specs extends View {
   }
 
   // A button: plain (bordered), quiet (no border), solid (the one filled), danger tone.
-  button(t, id, text, action, { solid = false, quiet = false, tip = null, off = false, tone = null } = {}) {
+  // act: it changes something (a write, a dialog or an agent that would): off, with why, while
+  // workspace.jsonc doesn't parse, as every write is refused then (the view stays on with what it last read).
+  button(t, id, text, action, { solid = false, quiet = false, tip = null, off = false, tone = null, act = false } = {}) {
+    if (act && this.frozen()) { off = true; tip = "Fix workspace.jsonc first: it has a mistake"; }
     const el = h_flex().id(id).h(28).px(11).gap(6).flex_none().items_center().rounded(7).text_size(12)
       .when(!off, (el) => el.cursor_pointer())
       .when(solid, (el) => el.bg(t.solid).text_color(t.solid_foreground).font_medium().when(!off, (x) => x.hover((s) => s.opacity(0.88))))
@@ -875,10 +1126,10 @@ export default class Specs extends View {
       .child(Input.new(this.query).flex_1().min_w(0).text_size(12).text_color(t.foreground));
     // + New is the tab's own: Record a decision, Start a spec, Add documents (copies files in).
     const add = this.tab === "specs"
-      ? this.button(t, "specs-new", "+ New", (cx) => this.startSpec(cx), { tip: "Start a spec: describe a feature, an agent shapes it with you" })
+      ? this.button(t, "specs-new", "+ New", (cx) => this.startSpec(cx), { act: true, tip: "Start a spec: describe a feature, an agent shapes it with you" })
       : this.tab === "docs"
-        ? this.button(t, "specs-new", this.busy === "add-docs" ? "+ Add…" : "+ Add", (cx) => this.addDocs(cx), { tip: "Add documents: copies the files you pick into the documents folder" })
-        : this.button(t, "specs-new", "+ New", (cx) => this.openDialog("record"), { tip: "Record a decision: describe it, an agent writes it as Proposed" });
+        ? this.button(t, "specs-new", this.busy === "add-docs" ? "+ Add…" : "+ Add", (cx) => this.addDocs(cx), { act: true, tip: "Add documents: copies the files you pick into the documents folder" })
+        : this.button(t, "specs-new", "+ New", (cx) => this.openDialog("record"), { act: true, tip: "Record a decision: describe it, an agent writes it as Proposed" });
     const tab = (k, title) => {
       const on = this.tab === k;
       return h_flex().id(`specs-tab-${k}`).h(26).px(10).gap(6).items_center().rounded(7).text_size(12.5).cursor_pointer()
@@ -893,6 +1144,7 @@ export default class Specs extends View {
       .child(h_flex().flex_none().px(10).pt(10).pb(6).gap(8).items_center()
         .child(search)
         .when(!this.follow, (el) => el.child(this.refreshButton(t)))
+        .child(this.gearButton(t))
         .child(add))
       .child(h_flex().flex_none().px(10).pb(4).gap(4).items_center().children(TABS.map((x) => tab(x.key, x.title))))
       .child(v_flex().id(`specs-list-${this.tab}`).flex_1().min_h(0).overflow_y_scrollbar().px(6).pb(10).gap(1).children(rows));
@@ -942,9 +1194,12 @@ export default class Specs extends View {
   // A list row: a dot, the title, then the id or home in mono and one fact.
   rowEl(t, id, title, r, on, pick) {
     const dot = { ok: green(t), work: t.working, err: t.blocked, idle: t.idle }[r.tone] ?? t.idle;
+    // While the gear's panel shows, the picked row goes quiet (surface), so it doesn't read as what's on
+    // the right; a press on any row closes the panel and shows that row.
+    const lit = on && !this.gear;
     return v_flex().id(id).flex_none().px(9).py(7).gap(2).rounded(7).cursor_pointer()
-      .when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)))
-      .on_click((_e, cx) => pick(cx))
+      .when(lit, (el) => el.bg(t.selected)).when(on && this.gear, (el) => el.bg(t.surface)).when(!lit, (el) => el.hover((s) => s.bg(t.hover)))
+      .on_click((_e, cx) => { if (this.gear) this.closeGear(cx, false); pick(cx); })
       .child(h_flex().gap(7).items_center()
         .child(div().size(7).flex_none().rounded(4).bg(dot))
         .child(div().flex_1().min_w(0).truncate().font_medium().child(title)))
@@ -976,7 +1231,7 @@ export default class Specs extends View {
   section(t, title, right, content) {
     return v_flex().flex_none().pt(14).mt(14).gap(8).border_t(1).border_color(t.border)
       .child(h_flex().gap(8).items_center().text_size(11.5).text_color(t.dim)
-        .child(div().flex_1().child(title)).when(Boolean(right), (el) => el.child(typeof right === "string" ? div().flex_none().child(right) : right)))
+        .child(div().flex_1().min_w(0).child(title)).when(Boolean(right), (el) => el.child(typeof right === "string" ? div().flex_none().child(right) : right)))
       .children(content);
   }
 
@@ -989,12 +1244,14 @@ export default class Specs extends View {
   detailPane(t, def, narrow) {
     // The pane's inner width, for strips and the head (22px padding each side).
     this.dw = this.width > 0 ? Math.max(0, this.width - (narrow ? 0 : 290) - 44) : 0;
+    if (this.gear) return this.gearPane(t, def, narrow);
     const body = [];
     if (this.error) body.push(h_flex().flex_none().mb(12).px(12).py(8).gap(10).items_center().rounded(8).border_1().border_color(t.blocked).bg(t.surface).text_size(12)
       .child(div().flex_1().min_w(0).child(this.error))
       .child(this.button(t, "specs-error-ok", "OK", (cx) => { this.error = null; cx.notify(); })));
-    if (this.status?.configError) body.push(this.strip(t, "working", "specs-config", `${def.name}'s decisions block has a mistake`,
-      `${this.status.configError}. Specs works with the defaults until it's fixed.`,
+    if (this.status?.configError) body.push(this.strip(t, "working", "specs-config", this.status.parseError ? `${def.name}'s workspace.jsonc has a mistake` : `${def.name}'s decisions block has a mistake`,
+      this.status.parseError ? `${gearBroken(this.status, def.name)?.words.replace(/ Nothing here.*$/, "") ?? ""} Agents started in ${def.name} get no decisions until it's fixed.`
+        : `${this.status.configError}. Specs works with the defaults until it's fixed, and its buttons that change something are off until then.`,
       [this.button(t, "specs-config-open", "Open workspace.jsonc", (cx) => this.openFile(`${def.dir}/workspace.jsonc`, cx))]));
     for (const h of this.list?.herdrJsonError ?? []) body.push(this.strip(t, "working", `specs-hj-${h.file}`, `${tilde(h.file)} can't be read`,
       `${h.why}. No paths from it are used, and nothing writes to it until it's fixed.`, [this.button(t, `specs-hj-open-${h.file}`, "Open file", (cx) => this.openFile(h.file, cx))]));
@@ -1043,7 +1300,7 @@ export default class Specs extends View {
   detail(t, def, d) {
     const s = this.shows[keyOf(d)] ?? null;
     const key = keyOf(d);
-    const B = (id, text, fn, o) => this.button(t, `specs-${id}-${key}`, this.busy === id ? `${text}…` : text, this.guarded(fn), o);
+    const B = (id, text, fn, o) => this.button(t, `specs-${id}-${key}`, this.busy === id ? `${text}…` : text, this.guarded(fn), { ...(o ?? {}), act: true });
     const openFile = () => this.button(t, `specs-open-${key}`, "Open file", (cx) => this.openFile(d.file, cx), { quiet: true, tip: tilde(d.file) });
     const out = [];
 
@@ -1080,7 +1337,7 @@ export default class Specs extends View {
     if (a) {
       const w = againstStrip(a, d);
       strips.push(this.strip(t, "blocked", "specs-against", w.title, `${w.body} ${w.tail}`, [
-        this.button(t, `specs-replace-${key}`, "Propose a replacement…", () => this.openDialog("replace", d)),
+        this.button(t, `specs-replace-${key}`, "Propose a replacement…", () => this.openDialog("replace", d), { act: true }),
         B("send-back", `Send back${sendTo ? ` to ${sendTo}` : ""}`, (cx) => this.act("send-back", { ...d, pr: a.pr, review: a }, cx), { solid: true, tip: "Typed into the prompt of the agent that made the change, once it's free" }),
       ]));
     }
@@ -1118,12 +1375,12 @@ export default class Specs extends View {
         const pair = (id, text, fn, el) => el.id(`specs-${id}-${key}`).h(28).px(11).flex_none().items_center().rounded(7).text_size(12).cursor_pointer()
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           // The second half of a double-click lands here: not an answer.
-          .on_click((_e, cx) => { if (!this.busy && !tooSoon(this.armed?.at)) fn(cx); }).child(text);
+          .on_click((_e, cx) => { if (!this.busy && !this.frozen() && !tooSoon(this.armed?.at)) fn(cx); }).child(text);
         if (armed) buttons.push(openFile(),
           pair("drop-cancel", "Cancel", (cx) => { this.armed = null; cx.notify(); }, h_flex().border_1().border_color(t.input).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground))),
           pair("drop-yes", this.busy === "drop" ? "Dropping…" : dropWords(n), (cx) => this.dropAll(d, cx), h_flex().bg(t.blocked).text_color(t.solid_foreground).font_medium().hover((x) => x.opacity(0.88))));
         else buttons.push(openFile(),
-          this.button(t, `specs-drop-${key}`, "Leave it uncovered", this.guarded((cx) => { this.armed = { kind: "uncover", key, at: Date.now() }; cx.notify(); }), { tip: "Drop every path proposed for it" }),
+          this.button(t, `specs-drop-${key}`, "Leave it uncovered", this.guarded((cx) => { this.armed = { kind: "uncover", key, at: Date.now() }; cx.notify(); }), { tip: "Drop every path proposed for it", act: true }),
           B("accept-paths", "Accept these paths", (cx) => this.act("accept-paths", d, cx), { solid: true }));
         break;
       }
@@ -1133,7 +1390,7 @@ export default class Specs extends View {
         break;
       case "waiting":
         buttons.push(B("decline", "Decline", (cx) => this.act("decline", d, cx), { quiet: true }),
-          this.button(t, `specs-ask-${key}`, "Ask for changes", () => this.openDialog("ask", d), { tip: `Keeps it Proposed; ${whoName(d.proposed_by) ?? "its agent"} is told what to change` }),
+          this.button(t, `specs-ask-${key}`, "Ask for changes", () => this.openDialog("ask", d), { act: true, tip: `Keeps it Proposed; ${whoName(d.proposed_by) ?? "its agent"} is told what to change` }),
           B("accept", "Accept decision", (cx) => this.act("accept", d, cx), { solid: filled && !revising && !gone }));
         break;
       case "branch":
@@ -1141,7 +1398,7 @@ export default class Specs extends View {
         break;
       case "inForce": case "deferred":
         buttons.push(openFile());
-        if (!a) buttons.push(this.button(t, `specs-replace-${key}`, "Replace…", () => this.openDialog("replace", d)));
+        if (!a) buttons.push(this.button(t, `specs-replace-${key}`, "Replace…", () => this.openDialog("replace", d), { act: true }));
         break;
       case "nothing":
         buttons.push(openFile(), B("covers", "Work out what these cover", (cx) => this.startStep("covers", cx)));
@@ -1175,7 +1432,7 @@ export default class Specs extends View {
     // Notes under the head.
     if (d.group === "agent") out.push(div().h(12), this.strip(t, "accent", "specs-agent-note", "Accepted without you",
       this.status?.accept === "agent"
-        ? `In ${def.name} the agent may accept a new decision that replaces nothing. Reopen puts it back to Proposed.`
+        ? `In ${def.name} an agent may accept a decision it proposed itself. Reopen puts it back to Proposed.`
         : `In ${def.name} you accept decisions, but ${whoName(d.accepted_by) ?? "an agent"} accepted this one itself. Reopen puts it back to Proposed.`));
     if (d.replaces && d.status !== "replaced" && (d.group === "waiting" || d.group === "paths")) {
       const old = this.decisions.find((x) => x.id === d.replaces);
@@ -1210,11 +1467,13 @@ export default class Specs extends View {
             .child(on
               ? div().id(`specs-dropone-${key}-${p.glob}`).flex_none().px(8).py(2).rounded(5).bg(t.blocked).text_color(t.solid_foreground).text_size(11.5).cursor_pointer()
                 .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                .on_click((_e, cx) => { if (!this.busy && !tooSoon(this.armed?.at)) this.act("drop-one", d, cx, ["covers", "--drop", d.id, p.glob, ...(d.file ? ["--at", d.file] : [])]); })
+                .on_click((_e, cx) => { if (!this.busy && !this.frozen() && !tooSoon(this.armed?.at)) this.act("drop-one", d, cx, ["covers", "--drop", d.id, p.glob, ...(d.file ? ["--at", d.file] : [])]); })
                 .child(this.busy === "drop-one" ? "Dropping…" : "Drop")
-              : div().id(`specs-drop-${key}-${p.glob}`).flex_none().px(6).rounded(5).text_color(t.dim).cursor_pointer().hover((x) => x.bg(t.hover).text_color(t.foreground))
-                .tooltip("Drop this path").on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                .on_click(this.guarded((cx) => { this.armed = { kind: "path", key, glob: p.glob, at: Date.now() }; cx.notify(); })).child("×"));
+              // Off, as the other writing buttons, while workspace.jsonc has a mistake.
+              : div().id(`specs-drop-${key}-${p.glob}`).flex_none().px(6).rounded(5).text_color(t.dim)
+                .when(this.frozen(), (x) => x.opacity(0.5)).when(!this.frozen(), (x) => x.cursor_pointer().hover((y) => y.bg(t.hover).text_color(t.foreground)))
+                .tooltip(this.frozen() ? "Fix workspace.jsonc first: it has a mistake" : "Drop this path").on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                .on_click(this.guarded((cx) => { if (this.frozen()) return; this.armed = { kind: "path", key, glob: p.glob, at: Date.now() }; cx.notify(); })).child("×"));
         }),
         this.quiet(t, "Agents changing these files will be shown this decision, and reviews will check changes to them against it."),
       ]));
@@ -1295,10 +1554,12 @@ export default class Specs extends View {
     const ctx = { name: def.name, agentThere: there, changedAt: doc?.changed_at ?? null, pr: s.id ? this.prs[s.id] ?? null : null, now: Date.now() };
     const { strips, head } = specActions(s, show, ctx);
     const GUARDED = new Set(["accept", "decline", "cards", "recheck", "carry-on", "go-to", "open-pr", "open-decision"]);
+    // The buttons that only open or show something stay on while workspace.jsonc has a mistake.
+    const READS = new Set(["open-file", "open-doc", "open-decision", "go-to", "open-pr"]);
     const btn = (b) => {
       const fn = (cx) => this.specPress(b, s, cx);
       return this.button(t, `specs-s-${b.act}-${key}`, this.busy === b.act ? `${b.text.replace(/…$/, "")}…` : b.text, GUARDED.has(b.act) ? this.guarded(fn) : fn,
-        { solid: b.solid, quiet: b.quiet, off: b.off, tip: b.act === "open-file" ? tilde(s.file) : b.act === "open-doc" ? tilde(b.arg) : b.tip });
+        { solid: b.solid, quiet: b.quiet, off: b.off, act: !READS.has(b.act), tip: b.act === "open-file" ? tilde(s.file) : b.act === "open-doc" ? tilde(b.arg) : b.tip });
     };
     const out = [];
     for (const st of strips) out.push(this.strip(t, st.tone, `specs-s-strip-${st.key}`, st.title, st.body, st.buttons.map(btn)), div().h(14));
@@ -1361,10 +1622,10 @@ export default class Specs extends View {
       .child(h_flex().flex_none().pt(6).gap(6)
         .child(this.button(t, `specs-hand-ok-${key}-${c.n}`, this.busy === `hand-${c.n}` ? "Checking…" : "Checked",
           this.guarded((cx) => this.specPress({ act: "hand-checked", arg: { n: c.n } }, s, cx)),
-          { tip: c.hand.length === 1 ? "Records that you checked it by hand" : `Records that you checked all ${c.hand.length} by hand` }))
+          { act: true, tip: c.hand.length === 1 ? "Records that you checked it by hand" : `Records that you checked all ${c.hand.length} by hand` }))
         .child(this.button(t, `specs-hand-no-${key}-${c.n}`, "It doesn't",
           this.guarded((cx) => this.specPress({ act: "hand-differs", arg: { n: c.n, text: c.text, card: c.card, cardStatus: c.cardStatus, backTo: c.cardBackTo, tells: c.cardTells, parent: c.parentBackTo, inSlice: !c.warn } }, s, cx)),
-          { tip: `Turns criterion ${c.n} to Differs with your sentence` })));
+          { act: true, tip: `Turns criterion ${c.n} to Differs with your sentence` })));
     this.trailOpen ??= new Set();
     const trailOf = (sc) => {
       const tl = trailLine(sc, key);
@@ -1462,7 +1723,7 @@ export default class Specs extends View {
       .child(div().text_size(13).line_height("20px").child("A spec shapes a new feature before it's built. An agent reads the decisions, the documents and the code, asks you the real choices in its terminal, and writes one spec with acceptance criteria and slices."))
       .child(div().text_size(13).line_height("20px").text_color(t.muted).child("Nothing is built from it until you accept it; then each slice becomes a card on the board."))
       .when(Boolean(this.specError), (el) => el.child(this.quiet(t, `herdr-ws-spec answered: ${this.specError}`)))
-      .child(h_flex().child(this.button(t, "specs-start-spec", "Start a spec…", (cx) => this.startSpec(cx), { solid: true })));
+      .child(h_flex().child(this.button(t, "specs-start-spec", "Start a spec…", (cx) => this.startSpec(cx), { solid: true, act: true })));
   }
 
   // --- a document (state 10) ---
@@ -1499,7 +1760,7 @@ export default class Specs extends View {
       .child(div().text_size(13).line_height("20px").child("Documents are what a spec rests on: a PRD, a brief, notes from a call. A spec quotes them word for word under its criteria, and Specs says when a quoted line is no longer there."))
       .child(div().text_size(13).line_height("20px").text_color(t.muted).child(`Add documents… copies the files you pick into ${folder || `${def.name}'s documents folder`}, so a later edit to the original doesn't change what a spec rests on.`))
       .when(Boolean(this.docError), (el) => el.child(this.quiet(t, `herdr-ws-spec answered: ${this.docError}`)))
-      .child(h_flex().child(this.button(t, "specs-add-docs", this.busy === "add-docs" ? "Adding…" : "Add documents…", (cx) => this.addDocs(cx), { solid: true })));
+      .child(h_flex().child(this.button(t, "specs-add-docs", this.busy === "add-docs" ? "Adding…" : "Add documents…", (cx) => this.addDocs(cx), { solid: true, act: true })));
   }
 
   fact(t, label, value) {
@@ -1539,11 +1800,11 @@ export default class Specs extends View {
       .child(div().text_size(13).line_height("20px").child(`A decision is a choice that rules out an alternative someone would reasonably pick later: one database, a generated client. Agents started in ${def.name} get every decision in force and are told to check them before planning.`))
       .child(div().text_size(13).line_height("20px").text_color(t.muted).child("Most projects have made some already, written down only in guides, rules and the code."))
       .child(h_flex().gap(8).items_center()
-        .child(this.button(t, "specs-find", this.busy === "find" ? "Starting…" : "Find the decisions already made", (cx) => this.startStep("find", cx), { solid: true, off: Boolean(this.busy) }))
+        .child(this.button(t, "specs-find", this.busy === "find" ? "Starting…" : "Find the decisions already made", (cx) => this.startStep("find", cx), { solid: true, off: Boolean(this.busy), act: true }))
         .child(this.pickerButton(t)))
       .child(this.quiet(t, startLine("find", this.status)))
       .child(this.whereSection(t, def))
-      .child(h_flex().pt(12).child(this.button(t, "specs-record", "Record a decision…", () => this.openDialog("record"))));
+      .child(h_flex().pt(12).child(this.button(t, "specs-record", "Record a decision…", () => this.openDialog("record"), { act: true })));
   }
 
   // State 19: decisions found, none (or few) say which files they cover.
@@ -1558,7 +1819,7 @@ export default class Specs extends View {
       .child(div().text_size(13).line_height("20px").child(`Read as they are from ${from}: ${countWords(c)}.${tmpl}`))
       .child(div().text_size(13).line_height("20px").text_color(t.muted).child(`${this.decisions.some((d) => (d.covers ?? []).length) ? "Most" : "None"} of them ${this.decisions.some((d) => (d.covers ?? []).length) ? "don't say" : "says"} which files ${this.decisions.some((d) => (d.covers ?? []).length) ? "they cover" : "it covers"}. Their titles already reach every agent started in ${def.name}, but herdr-ws-spec check never names them and no review checks a change against them.`))
       .child(h_flex().gap(8).items_center()
-        .child(this.button(t, "specs-covers", this.busy === "covers" ? "Starting…" : "Work out what each covers", (cx) => this.startStep("covers", cx), { solid: true, off: Boolean(this.busy) }))
+        .child(this.button(t, "specs-covers", this.busy === "covers" ? "Starting…" : "Work out what each covers", (cx) => this.startStep("covers", cx), { solid: true, off: Boolean(this.busy), act: true }))
         .child(this.pickerButton(t)))
       .child(this.quiet(t, startLine("covers", this.status, this.decisions)))
       .child(this.whereSection(t, def));
@@ -1669,6 +1930,8 @@ export default class Specs extends View {
     const head = (title, n) => h_flex().h(24).flex_none().items_center().text_size(11.5).text_color(t.dim).child(div().flex_1().child(title)).child(div().child(String(n)));
     const body = [];
     if (!this.check) body.push(this.quiet(t, "Reading…"));
+    // A workspace.jsonc that doesn't parse isn't "off": its words (the gear stays, for its strip).
+    else if (this.check.on === false && this.check.why === "jsonc") body.push(this.quiet(t, String(this.check.message ?? "Its workspace.jsonc has a mistake.")));
     else if (this.check.on === false) body.push(this.quiet(t, this.check.why === "master" ? "Specs is off: it's experimental. Turn it on in Settings > Experimental." : "Specs is off for this workspace."));
     else {
       body.push(head(`Cover what ${ag?.name ?? "the agent"} is changing`, rows.changing.length));
@@ -1681,6 +1944,8 @@ export default class Specs extends View {
       .child(h_flex().h(34).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border).text_size(12)
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`Decisions for ${ag?.name ?? "this agent"}`))
         .child(this.refreshButton(t))
+        // No gear where Specs is off (its off line shows instead), as the off screen has none.
+        .when(Boolean(this.check) && (this.check.on !== false || this.check.why === "jsonc"), (el) => el.child(this.gearButton(t)))
         .child(div().id("specs-all").flex_none().text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
           .on_click((_e, cx) => this.viaSwitcher(() => run(`ws-switcher.show/specs/${this.workspace}`, {}), cx)).child("All decisions")))
       .when(Boolean(this.notice), (el) => el.child(div().flex_none().px(12).pt(8).text_size(12).text_color(t.muted).child(this.notice)))

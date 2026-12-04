@@ -86,10 +86,11 @@
   <rect x="289" y="48" width="991" height="1" fill="#25272b"/>
   <rect x="289" y="49" width="991" height="751" fill="#111215"/>
   <g clip-path="url(#pane)">
-  <!-- the list: Filter and + New, the tabs (Decisions shown, Specs, Docs), the groups by what needs you -->
+  <!-- the list: Filter, the gear (Specs in Acme: this workspace's setup, in the detail pane) and + New, the tabs (Decisions shown, Specs, Docs), the groups by what needs you -->
   <rect x="579" y="49" width="1" height="697" fill="#25272b"/>
-  <rect x="299.5" y="59.5" width="208" height="27" rx="7" fill="#141518" stroke="#2f3137"/><g transform="translate(308 67) scale(0.5000)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></g>
+  <rect x="299.5" y="59.5" width="172" height="27" rx="7" fill="#141518" stroke="#2f3137"/><g transform="translate(308 67) scale(0.5000)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></g>
   <text x="327" y="77.5" fill="#7d8089" font-size="12">Filter…</text>
+  <g transform="translate(486.5 66) scale(0.583)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></g>
   <rect x="515.5" y="59.5" width="53" height="27" rx="7" fill="none" stroke="#2f3137"/>
   <text x="542" y="77.5" fill="#e8e9eb" font-size="12" text-anchor="middle">+ New</text>
   <rect x="299.5" y="95.5" width="84" height="25" rx="7" fill="#26272c" stroke="#2f3137"/>

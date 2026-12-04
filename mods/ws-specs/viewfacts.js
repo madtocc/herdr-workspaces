@@ -290,7 +290,8 @@ export function whereRows(status, list = []) {
     if (r.onBranches) parts.push(`${r.onBranches} on ${r.onBranches === 1 ? "a branch" : "branches"}`);
     rows.push({ name: r.name, folder: r.folder ?? "docs/adr", what: parts.join(" · ") || (r.folderExists === false || r.folderExists === undefined ? "no folder yet" : "none found"), bad: false, badPart: r.unreadable ? `${r.unreadable} can't be read` : null });
   }
-  const ws = list.filter((d) => d.checkout === "workspace" && d.group !== "unreadable").length;
+  // status' own count when it has one (the beside pane reads no list).
+  const ws = Number.isFinite(status?.dirFound) ? status.dirFound : list.filter((d) => d.checkout === "workspace" && d.group !== "unreadable").length;
   const wsBad = list.filter((d) => d.group === "unreadable" && d.home === status?.workspace && !d.repo).length;
   const folder = status?.dir ? shortDir(status.dir, status) : `in ${status?.name ?? "the workspace"}`;
   const what = status?.dirExists === false
@@ -303,7 +304,7 @@ export function whereRows(status, list = []) {
 // default (~/.herdr/workspaces/<id>/decisions), else the path with ~.
 export function shortDir(dir, status) {
   const d = String(dir ?? "");
-  if (/\/\.herdr\/workspaces\/[^/]+\/decisions\/?$/.test(d)) return `in ${status?.name ?? "the workspace"}`;
+  if (/\/\.herdr\/workspaces\/[^/]+\/(decisions|specs|docs)\/?$/.test(d)) return `in ${status?.name ?? "the workspace"}`;
   const root = String(status?.root ?? "").replace(/\/+$/, "");
   if (root && d.startsWith(`${root}/`)) return d.slice(root.length + 1);
   return d.replace(/^\/(Users|home)\/[^/]+/, "~");
@@ -328,8 +329,10 @@ export function statusLine(status, list = [], specs = 0) {
     if (paths) parts.push(`paths waiting for ${paths}`);
   }
   if (specs > 0) parts.push(`${specs} spec${specs === 1 ? "" : "s"}`);
+  // A workspace.jsonc that doesn't parse: who accepts isn't known until it's fixed (the gear's state 4a).
+  if (status.parseError) { parts.push("workspace.jsonc has a mistake"); return parts.join(" · "); }
   if (status.configError) parts.push("the decisions block has a mistake");
-  parts.push(status.accept === "agent" ? "Agents may accept new decisions" : "You accept decisions");
+  parts.push(status.accept === "agent" ? "Agents accept their own proposals" : "You accept decisions");
   return parts.join(" · ");
 }
 
@@ -348,6 +351,68 @@ export function keepLine(keep, name) {
     ? `In ${name}'s own folder, outside git: in force for every agent once you accept it, no branch, no commit.`
     : "Each on a branch of its own, reaching main through a pull request; Accept commits there.";
 }
+// --- The gear's panel, "Specs in <name>" (spec herdr/specs-gear, picked look C) ---
+
+export const gearTitle = (name) => `Specs in ${name}`;
+export const gearLine = (name) => `A press is saved at once in ${name}'s workspace.jsonc.`;
+// The muted line under Who accepts, for the lit chip.
+export function acceptLine(accept) {
+  return accept === "agent"
+    ? "An agent may accept a decision it proposed itself. Anyone else's proposal, proposed paths, replacing a decision, accepting a spec, declining and reopening still wait for you."
+    : "Every decision waits for you to accept it, whoever proposed it.";
+}
+// The second line under Keep new decisions, just after a press changed it: n decision files already written.
+export function keepAfterLine(n) {
+  const k = Number(n) || 0;
+  if (!k) return "From the next one.";
+  return `From the next one. The ${k} decision${k === 1 ? " already written stays where it is" : "s already written stay where they are"}.`;
+}
+// A press on a chip: herdr-ws-spec set <key> <value> --me (the person's, from the gear).
+export const setArgs = (key, value) => (["keep", "accept"].includes(key) ? ["set", key, String(value), "--me"] : null);
+// The refusal of a press, in words (set's json: { error: "jsonc" | "block" | "off" | "changed" | "refused" }).
+export function setError(json, fallback, name = "the workspace") {
+  switch (json?.error) {
+    case "jsonc": return `${name}'s workspace.jsonc has a mistake, so nothing was written.`;
+    case "block": return `${name}'s decisions block has a mistake, so nothing was written.`;
+    case "off": return `Specs is off for ${name}, so nothing was written.`;
+    case "changed": return `${name}'s workspace.jsonc kept changing while it was written; nothing was written. Press again.`;
+    case "unsafe": return `${name}'s workspace.jsonc couldn't be changed safely here, so nothing was written. Change it in the file: Change folders opens it.`;
+    case "busy": return `Another change to ${name}'s workspace.jsonc is being written; nothing was written. Try again.`;
+    case "write": return `${name}'s workspace.jsonc can't be written (its folder or the file is read-only), so nothing was changed.`;
+    case "refused": return "herdr-ws-spec refused it: only the person changes this.";
+    default: return fallback ?? "herdr-ws-spec didn't answer.";
+  }
+}
+// workspace.jsonc can't be used by the gear: null, or { kind: "parse" | "block", title, words }.
+// status: herdr-ws-spec status's answer (parseError and problem for a file that doesn't parse).
+export function gearBroken(status, name) {
+  if (!status) return null;
+  const tail = "Nothing here changes the file until it's fixed; this shows the fix as soon as it's saved.";
+  const title = `${name}'s workspace.jsonc has a mistake`;
+  if (status.parseError) {
+    const p = status.problem;
+    const raw = /doesn.?t parse: (.*)$/.exec(String(status.configError ?? ""))?.[1];
+    const what = p?.what ? `${p.line ? `Line ${p.line}: ` : ""}${p.what}.` : `It doesn't parse${raw ? `: ${raw}` : ""}.`;
+    return { kind: "parse", title, words: `${what.charAt(0).toUpperCase()}${what.slice(1)} ${tail}` };
+  }
+  if (status.configError) return { kind: "block", title, words: `In its decisions block, ${status.configError}. ${tail}` };
+  return null;
+}
+// The folder rows under "Where decisions, specs and documents are read from": whereRows' (a row per
+// repo, Out of the repos), then the workspace's own specs and documents folders. { name, folder, what, bad }.
+export function folderRows(status, list = []) {
+  const rows = whereRows(status, list);
+  const own = (name, dir, found, set) => {
+    const folder = dir ? shortDir(dir, status) : `in ${status?.name ?? "the workspace"}`;
+    const n = Number(found);
+    const what = found === null || found === undefined ? (set ? `${folder} isn't there` : "none yet") : n ? `${n} found` : "none yet";
+    return { name, folder, what, bad: (found === null || found === undefined) && Boolean(set) };
+  };
+  rows.push(own("Specs", status?.specsDir, status?.specsFound, status?.specsDirSet));
+  rows.push(own("Documents", status?.docsDir, status?.docsFound, status?.docsDirSet));
+  return rows;
+}
+
 // Turn on's arguments: on [--keep out] [--review].
 export function onArgs({ keep = "in", review = true, reviewedBy = null } = {}) {
   return ["on", ...(keep === "out" ? ["--keep", "out"] : []), ...(review && !reviewedBy ? ["--review"] : [])];
@@ -494,14 +559,26 @@ export function actionArgs(what, d) {
   }
 }
 
+// herdr-ws-spec arguments that change something (a decision, a spec, .herdr.json, told lines, the block).
+const WRITE_VERBS = new Set(["accept", "decline", "reopen", "seen", "covers", "send-back", "ask", "review", "new", "set", "on"]);
+const SPEC_WRITES = new Set(["accept", "decline", "ask", "cards", "review", "propose", "new"]);
+export function writeArgs(args) {
+  const a = Array.isArray(args) ? args.map(String) : [];
+  return a[0] === "spec" ? SPEC_WRITES.has(a[1]) : WRITE_VERBS.has(a[0]);
+}
 // What an answer from the CLI means for the screen: null (fine) or the words of what went wrong.
 // r: exec's { code, stdout, stderr }.
-export function cliError(r) {
+// write: the command changes something (writeArgs); its "Specs is off here" answer ({ on: false }, exit 0)
+// is then a refusal: nothing was done, and its message says why (a workspace.jsonc that doesn't parse
+// apart from no decisions block or the experiment off).
+export function cliError(r, write = false) {
   if (!r) return "herdr-ws-spec didn't answer.";
   let j = null;
   try { j = JSON.parse(String(r.stdout ?? "")); } catch {}
+  if (write && j && j.on === false) return String(j.message || (j.why === "jsonc" ? "workspace.jsonc doesn't parse, so nothing was done." : "Specs is off here, so nothing was done."));
   if (r.code === 0 && j && j.ok !== false && !j.error) return null;
-  const msg = j?.error && typeof j.error === "string" && j.error !== "jsonc" ? j.error : j?.why ?? j?.message ?? "";
+  // The refusal's sentence first (herdr-ws-spec adds it as "message"); else an error that is words, not a code.
+  const msg = j?.message || (j?.error && typeof j.error === "string" && j.error !== "jsonc" ? j.error : j?.why ?? "");
   return String(msg || String(r.stderr ?? "").trim().split("\n").pop() || String(r.stdout ?? "").trim().split("\n").pop() || `herdr-ws-spec stopped (exit ${r.code})`);
 }
 
