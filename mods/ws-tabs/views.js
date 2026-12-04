@@ -1,10 +1,10 @@
-// Views: the seven views the tab bar opens (its Views button and pills), and the rules of the Views
-// menu and the pills. No imports, so `node` can test it.
+// Views: the seven views the tab bar opens (its view tabs, and the Views menu the command palette's
+// Views… opens), and the rules of the menu and the view tabs. No imports, so `node` can test it.
 //
-// A view opens full size (it fills the work area, the layout's block `screen-<key>`, and gets a
-// pill before the tabs) or beside the shown tab's terminals as a pane. Changes and Files belong to
-// a space (their pills show only in the space they were opened in); Board, Notes, Worktrees, History
-// and Specs to a workspace (their pills show in every space of it). Specs is also switched per
+// A view opens full size (it fills the work area, the layout's block `screen-<key>`) or beside the
+// shown tab's terminals as a pane. Every view that's on and fits where you are has a tab of its own
+// before the terminals' tabs, always (barViews()): Changes and Files belong to the shown space; Board,
+// Notes, Worktrees, History and Specs to the shown workspace. Specs is also switched per
 // workspace (a "decisions" block in its workspace.jsonc): off there, the menu still lists it, muted,
 // "Off for <workspace>", and opening it shows the screen that turns it on. The switcher's sidebar copy does
 // the opening (shared "workspaces.view"); these rules only say what the bar and the menu show.
@@ -20,9 +20,6 @@ export const VIEWS = {
 };
 export const SPACE_VIEWS = ["changes", "files"];
 export const WORKSPACE_VIEWS = ["board", "notes", "worktrees", "history", "specs"];
-// The pills of All spaces (no workspace chosen: only History opens there) are kept under this key
-// of shared "workspaces.screens", which a workspace id can't be.
-export const ALL = "*";
 
 // The commands a key runs (keys.json): full size (again: back to the terminals), and beside.
 export const viewCommand = (key) => `ws-tabs.view/${key}`;
@@ -109,17 +106,17 @@ export function listWords(names) {
 //     no space (Herdr shows another's), so there's no "this space"
 //   on(key): the view's add-on is on (Settings > Features); panels: Herdr's shared "workspace.panels"
 //     (the panels its welcome turned on; Changes and Files go by it)
-//   pills: the keys with a pill here; panes: the keys open as a pane in the shown tab
+//   panes: the keys open as a pane in the shown tab
 //   keyOf(key): the label of its key ("" for none); tabName: what "beside <name>" says
-// Returns { groups: [{ id, title, sub, rows: [{ key, name, icon, keys, dot, pane, off }] }], note, split,
+// Returns { groups: [{ id, title, sub, rows: [{ key, name, icon, keys, pane, off }] }], note, split,
 // hint }: split says the rows have their split icon (beside can open), hint is the footer's words
 // after the icon ("or ⌥ opens it beside claude"), note a muted line under the groups (or null). A row
 // with off: true is on in Settings > Features but off for this workspace: its keys say so, and it has
 // no split icon (it opens full size, on the screen that turns it on).
-export function menu({ ws, space, covered, on = () => true, panels, pills = [], panes = [], keyOf = () => "", tabName = "the terminals", platform = "macos" }) {
+export function menu({ ws, space, covered, on = () => true, panels, panes = [], keyOf = () => "", tabName = "the terminals", platform = "macos" }) {
   const row = (key) => ({
     key, name: VIEWS[key].name, icon: VIEWS[key].icon, keys: keyOf(key) || "",
-    dot: pills.includes(key), pane: panes.includes(key), off: false,
+    pane: panes.includes(key), off: false,
   });
   // Specs off for this workspace: listed, muted, with why in its key's place.
   const offHere = (key) => key === "specs" && ws && ws.specs === false;
@@ -166,27 +163,38 @@ export function moveSel(rows, sel, dir) {
   return rows[(at + dir + rows.length) % rows.length].key;
 }
 
-// The bar's pills, in order: the workspace's (as they were opened, so they don't move when the
-// space changes), then this space's. wsOpen: shared "workspaces.screens"[ws]; spaceOpen: shared
-// "workspaces.screens.space"[space]; usable(key): the view is on and the layout has its block.
-export function pillKeys(wsOpen, spaceOpen, usable = () => true) {
-  const w = (wsOpen ?? []).filter((k) => isView(k) && !VIEWS[k].space && usable(k));
-  const s = (spaceOpen ?? []).filter((k) => isView(k) && VIEWS[k].space && usable(k));
-  return [...new Set([...w, ...s])];
+// The bar's view tabs, in their fixed order (they never move): the shown workspace's Board, Notes,
+// Worktrees (not in Scratch), History and Specs (where it's on for the workspace, or while it's the one
+// shown full size: the screen that turns it on), then the shown space's Changes and Files (as Herdr's
+// "workspace.panels" has them, or while it's the one shown full size: Open file, a Cmd-click, a remote
+// or tab-less space show Files so whatever the panels say; none while the workspace has no space of
+// its own, covered). All spaces (no workspace chosen): History, then the space's.
+//   ws: { scratch, specs } or null; space: the shown space or null; on(key): its add-on is on;
+//   has(key): the layout has its block (`screen-<key>`); shown: the key of the view shown full size
+//   here (its workspace's, or this space's), or null.
+// The switcher's screen() closes a view shown full size that has no tab here by the same rules
+// (ws-switcher/main.js viewFits(): change both).
+export function barViews({ ws = null, space = null, covered = false, on = () => true, has = () => true, panels, shown = null } = {}) {
+  const mine = ws
+    ? WORKSPACE_VIEWS.filter((k) => !(k === "worktrees" && ws.scratch) && !(k === "specs" && ws.specs !== true && shown !== "specs"))
+    : ["history"];
+  const enabled = Array.isArray(panels) ? panels : ["files", "changes"];
+  const spaceKeys = space && !covered ? SPACE_VIEWS.filter((k) => enabled.includes(k) || k === shown) : [];
+  return [...mine, ...spaceKeys].filter((k) => on(k) && has(k));
 }
 
-// A pill's tooltip: its name and what it belongs to ("Changes · api", "Notes · Acme").
+// A view tab's tooltip: its name and what it belongs to ("Changes · api", "Notes · Acme").
 export const pillTip = (key, owner) => { const name = isView(key) ? VIEWS[key].name : key; return owner ? `${name} · ${owner}` : name; };
 
-// How wide the bar's things are at full names, estimated (a mod can't measure text before drawing
-// it): a pill or tab is 2 border + 20 padding + a 14 icon + 7 gap + its text (12.8 px type: 6.9 px a
-// character on average) and, shown, 7 + a 12 close; a tab with an agent working or done adds 7 + 12.
-// The bar's own: 3 between items, 9 for the line between pills and tabs, 26 for +.
+// How wide the bar's things are at full names, estimated, for what hasn't been drawn yet (the bar
+// measures each view tab and tab once drawn, foldViews()): a view tab or tab is 2 border + 20 padding
+// + a 14 icon + 7 gap + its text (12.8 px type: 6.9 px a character on average) and, shown, 7 + a 12
+// close; a tab with an agent working or done adds 7 + 12.
 export const CHAR = 6.9;
 export const textWidth = (s) => Math.ceil(String(s ?? "").length * CHAR);
 export const itemWidth = (name, { close = false, mark = false, label = true } = {}) =>
   2 + 20 + 14 + (label ? 7 + textWidth(name) : 0) + (close ? 19 : 0) + (mark ? 19 : 0);
-// The Views and Beside buttons: 2 border + 20 padding + 14 icon (+ 6 gap and the words).
+// The Beside button: 2 border + 20 padding + 14 icon (+ 6 gap and the words).
 export const buttonWidth = (words, label = true) => 2 + 20 + 14 + (label ? 6 + textWidth(words) : 0);
 
 // The bell at the bar's right end (ws-notifications' list): 28 square bare; with its count, 2 border +
@@ -194,20 +202,25 @@ export const buttonWidth = (words, label = true) => 2 + 20 + 14 + (label ? 6 + t
 export const BELL_WIDTH = 28;
 export const bellWidth = (label) => (label ? 2 + 14 + 14 + 5 + Math.max(16, Math.ceil(10 + 6.5 * String(label).length)) : BELL_WIDTH);
 
-// Whether the inactive pills show only their icon: more than 3 pills, or the pills and tabs at full
-// names wouldn't fit `room` (the bar's width less its padding and the buttons at its right end).
-// pills: [{ name, shown }]; tabs: [{ name, shown, mark }].
-export function tight(pills, tabs, room) {
-  if (pills.length > 3) return true;
-  if (!(room > 0)) return false;
-  const items = [
-    ...pills.map((p) => itemWidth(p.name, { close: p.shown })),
-    ...tabs.map((c) => itemWidth(c.name, { close: c.shown, mark: c.mark })),
-  ];
-  const total = items.reduce((a, b) => a + b, 0) + 3 * items.length + (pills.length && tabs.length ? 9 : 0) + 26;
-  return total > room;
+// Whether the view tabs not shown go icon-only: only when every view tab with its name and every
+// terminal tab drawn wouldn't fit the strip they share (room, layout px), however many views there
+// are. views: each view tab's width with its name; tabs: each tab's width as drawn (layout px). The
+// strip puts 3 px between its items and 9 px for the line between the view tabs and the tabs. Each
+// view tab's width is the one with its name whether it's folded now or not, so folding never unfolds
+// it again by itself.
+export const STRIP_GAP = 3;
+export const DIVIDER = 9;
+export function stripWidth(views, tabs) {
+  const n = views.length + tabs.length + (views.length && tabs.length ? 1 : 0);
+  const sum = (xs) => xs.reduce((a, b) => a + (Number(b) || 0), 0);
+  return sum(views) + sum(tabs) + (views.length && tabs.length ? DIVIDER : 0) + STRIP_GAP * Math.max(0, n - 1);
+}
+export function foldViews(views, tabs, room) {
+  if (!views.length || !(room > 0)) return false;
+  // Half a pixel of slack: a measured width can be a fraction over what the strip was laid out at.
+  return stripWidth(views, tabs) > room + 0.5;
 }
 
-// Under this window width (layout px) Views and Beside show only their icon.
+// Under this window width (layout px) the Beside button shows only its icon.
 export const NARROW = 900;
 export const narrowWindow = (width) => width > 0 && width < NARROW;
