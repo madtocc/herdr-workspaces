@@ -153,7 +153,8 @@ tab bar's Views, full size or beside your terminals.
   unfold on the card, and its **Build N slices…** starts one agent for all of them. ⌘-click
   (Ctrl-click) selects any cards, and **Build together…** in the bar at the
   board's foot puts them under a new group card and starts one agent for them,
-  each card on its own branch.
+  each card on its own branch. A group card has no ticket number (a GROUP badge
+  where the id goes), and its cards are rows inside it, not cards in their columns.
 
 ### Your GitHub project board
 
@@ -1109,9 +1110,11 @@ for Build N slices… on a parent card. Its Start starts the picked agent in the
 workspace's root through the board's own Start, as the parent card's agent, and once
 that agent has started the board writes who was picked as `"build"` in
 `~/.herdr/settings.jsonc` (your comments kept). Build together… for cards
-selected on the board makes a new card in the workspace's `tasks/` (the board's
-next id, never over a file that exists) and writes `parent: <its id>` into each
-selected card's file, each over the text it just read; then it starts the picked
+selected on the board makes a new group card in the workspace's `tasks/`
+(`group-<slug>.md` with `kind: group`, named after the group, never over a file that
+exists, and no ticket id used) and writes `parent: <its id>` into each selected card's
+file, each over the text it just read (over a `parent:` naming a card that isn't on
+the board too); then it starts the picked
 agent the same way, as that new card's agent. A builder that didn't start adds a
 line under the new card's `## Notes`. When no card could be put under it, the new
 card goes to the Trash the way Delete moves a card. A new card's id (New task,

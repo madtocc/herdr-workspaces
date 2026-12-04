@@ -23,11 +23,12 @@
 // `kind` names what is built:
 // - "slices": a spec's slices: the rows of a spec card's Slices table (ADR: a spec is one board card; rowKids), or
 //   slice cards under their parent card, the way before it (Build N slices…).
-// - "group": the cards under a group card, a parent with no slice card under it (parentfacts.js
+// - "group": the cards under a group card (kind: group), or a parent with no slice card under it (parentfacts.js
 //   isSliceCard: spec: and slice:) (Build N cards…). Each card is built on its own branch, side by side; no
 //   order, no criteria.
 // - "loose": loose cards selected on the board, before their group card exists (Build together…):
-//   the group card's id and name come from the dialog; Start makes the card (groupCardText).
+//   the group card's name comes from the dialog and its id from the name (groupIdFrom: group-<slug>, never a
+//   ticket id); Start makes the card (groupCardText).
 // - "picked": a few cards selected under one parent (slices or a group's cards): that parent's plan cut
 //   to them, with the slices they wait for added (pickedPlan).
 
@@ -86,6 +87,8 @@ export function buildKindOf(parent, cards) {
   if (Array.isArray(parent?.rows) && parent.rows.length && String(parent.spec ?? "").trim()) return "slices";
   const kids = (cards ?? []).filter((c) => c && low(c.parent) === pid && low(c.id) !== pid);
   if (!kids.length) return null;
+  // A group card (kind: group, Build together…'s): its cards, whatever they are.
+  if (low(parent?.kind) === "group") return "group";
   return kids.some(isSliceCard) ? "slices" : "group";
 }
 
@@ -303,14 +306,19 @@ function cardsPlan({ kind, parent, cards: given = [], picked = [], columns = [],
     const id = String(c.id ?? "") || baseName(file).replace(/\.md$/i, "") || "?";
     const base = { key: `file:${file || low(id)}`, slice: id, title: String(c.title ?? ""), card: id, file: file || null, after: [], criteria: [], order: i };
     const no = (code, reason, why, extra = {}) => out.push({ ...base, ...extra, code, reason, why });
+    let replaces = null; // a loose card's parent: naming a card that isn't on the board
     if (c.gone) return no("gone", "Its card is gone", "its card is gone");
     if (loose) {
       const up = String(c.parent ?? "").trim();
       const upCard = up && low(up) !== low(id) ? ids.get(low(up)) : null;
       if (upCard) return no("parent", `It's under ${upCard.id}: build it from ${upCard.id}`, `it's under ${upCard.id}`, { under: String(upCard.id) });
-      // Start writes parent: only on a card with none (main.js makeGroup), so any line here leaves it out.
+      // Start writes parent: on a card with none, or over one naming a card that isn't on the board (a group card
+      // deleted, say): that card is built and its line replaced (main.js makeGroup); the dialog's row says so.
       if (up && low(up) === low(id)) return no("parentline", `Its card says parent: ${up}, its own id: take that line out to group it`, `its card says parent: ${up}, its own id`);
-      if (up) return no("parentline", `Its card says parent: ${up}, a card that isn't on the board: take that line out to group it`, `its card says parent: ${up}, a card that isn't on the board`);
+      if (up) replaces = up;
+      // A GROUP card isn't grouped again, and a spec card (spec: and a Slices table) builds its own rows.
+      if (low(c.kind) === "group") return no("haskids", "It's a group card: use its Build cards…", "it's a group card");
+      if (Array.isArray(c.rows) && c.rows.length && String(c.spec ?? "").trim()) return no("haskids", "It holds its slices as rows: use its Build slices…", "it's a spec card, its slices rows of its table");
       // A slice card (spec: and slice:) belongs to its spec; a card shaped into a spec (spec: alone) is a card.
       if (isSliceCard(c)) return no("otherspec", `A slice of ${String(c.spec).trim()}: build it from Specs or with its own Start`, `it's a slice of ${String(c.spec).trim()}`);
       const kids = kidsOf(c);
@@ -321,7 +329,7 @@ function cardsPlan({ kind, parent, cards: given = [], picked = [], columns = [],
     }
     const col = colOf(c), at = cols.indexOf(col);
     const repo = repoOf(c);
-    const entry = { ...base, repo: repo?.name ?? null, column: col, folder: c.folder ?? null, branch: taskBranch(c) };
+    const entry = { ...base, repo: repo?.name ?? null, column: col, folder: c.folder ?? null, branch: taskBranch(c), ...(replaces ? { replaces } : {}) };
     if (cols.length && at >= fin) {
       if (col === last) return no("done", "Done already", "done already", entry);
       return no("finished", `In ${colLabel(col)} already`, `in ${colLabel(col)} already`, entry);
@@ -425,13 +433,36 @@ function fmValue(v) {
 // A group's name as its card's title: one line, its spaces squeezed, at most 120 characters. "" when blank.
 export const groupName = (name) => String(name ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120).trim();
 
-// The group card Build together… makes: its id, the name as its title, in the start column, made
-// today, its text listing the cards under it. cards: [{ id, title, file }].
+// A group card's id (ADR: loose-card groups have no ticket id): group-<slug>, the name's letters and digits in
+// lower case (accents dropped) with - between words, cut to 40; group-cards for a name with none. taken: what the
+// tasks folder holds (groupTaken); a taken one gets -2, -3, …, so a group never overwrites another, and never takes
+// the id cards of a deleted group still name in parent: (they'd land in the new group).
+export function groupIdFrom(name, taken = new Set()) {
+  const slug = String(name ?? "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
+  const base = `group-${slug || "cards"}`;
+  const has = (x) => (taken instanceof Set ? taken.has(x) : (taken ?? []).map(low).includes(x));
+  if (!has(base)) return base;
+  let n = 2;
+  while (has(`${base}-${n}`)) n++;
+  return `${base}-${n}`;
+}
+
+// What a group's id must step over, lower case: the tasks folder's file names (without .md), and every card's id
+// and parent: line. names: the folder's file names; cards: the cards as read ({ id, parent }).
+export function groupTaken(names, cards) {
+  const out = new Set();
+  for (const n of Array.isArray(names) ? names : []) if (/\.md$/i.test(String(n))) out.add(low(String(n).replace(/\.md$/i, "")));
+  for (const c of Array.isArray(cards) ? cards : []) for (const v of [c?.id, c?.parent]) if (low(v)) out.add(low(v));
+  return out;
+}
+
+// The group card Build together… makes (tasks/<id>.md): its id, kind: group, the name as its title, in the start
+// column, made today, and a line naming the cards under it. cards: [{ id }]. No ticket id is used up.
 export function groupCardText({ id, name, status, created, cards = [] } = {}) {
-  const lines = ["---", `id: ${fmValue(id)}`, `title: ${fmValue(groupName(name) || id)}`, `status: ${fmValue(status)}`];
+  const lines = ["---", `id: ${fmValue(id)}`, "kind: group", `title: ${fmValue(groupName(name) || id)}`, `status: ${fmValue(status)}`];
   if (created) lines.push(`created: ${fmValue(created)}`);
-  lines.push("---", "", `Cards built together. Each card under this one says \`parent: ${id}\`; this card moves to the finish column once they are all done.`, "");
-  for (const c of cards) lines.push(`- ${c.id} ${String(c.title ?? "").trim()} (${shortFile(c.file)})`);
+  lines.push("---", `Cards built together: ${cards.map((c) => String(c.id)).join(", ")}.`, "", "## Notes");
   return `${lines.join("\n")}\n`;
 }
 
@@ -455,7 +486,9 @@ export function withNoteLine(text, line) {
 export function swapId(text, shown, made) {
   if (!shown || !made || shown === made) return String(text ?? "");
   const esc = String(shown).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return String(text ?? "").replace(new RegExp(`(?<![A-Za-z0-9-])${esc}(?![0-9A-Za-z])`, "g"), made);
+  // A group id (group-small) must not match inside a longer one (group-small-fixes): a - after it counts as more id.
+  const after = /^group-/i.test(String(shown)) ? "(?![0-9A-Za-z-])" : "(?![0-9A-Za-z])";
+  return String(text ?? "").replace(new RegExp(`(?<![A-Za-z0-9-])${esc}${after}`, "g"), made);
 }
 
 // The slices to build in order: each after the ones it depends on (among those built here), else in
@@ -488,8 +521,8 @@ export function buildLabel(kind, n) {
 // A row's second line in "Builds, in this order": "ACM-22 · web · after S1, done · criteria 3, 4".
 // What a slice waits for that isn't built here says where it stands.
 export function buildRowLine(row, plan) {
-  // A card built on its own (a group's): its repo, as the card's folder chip says it.
-  if (isCardsPlan(plan)) return row.repo ?? "";
+  // A card built on its own (a group's): its repo, as the card's folder chip says it, and the stale parent: Start replaces.
+  if (isCardsPlan(plan)) return [row.repo, row.replaces ? `replaces parent: ${row.replaces}, not on the board` : null].filter(Boolean).join(" · ");
   const inBuild = new Set(plan.build.map((x) => low(x.slice)));
   const after = row.after.map((a) => {
     if (inBuild.has(low(a))) return a;

@@ -114,40 +114,31 @@
   <rect x="331" y="452" width="76.2" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="340" y="468.14" fill="#e8e9eb" font-size="11.5">Start with…</text>
   <rect x="504" y="156" width="181" height="658" rx="10" fill="#17181b" stroke="#2a2c31"/>
   <text x="516" y="181" fill="#a5a8ae" font-size="12.5" font-weight="600">Todo</text>
-  <text x="552.25" y="181" fill="#7d8089" font-size="12">3</text>
+  <text x="552.25" y="181" fill="#7d8089" font-size="12">2</text>
   <g transform="translate(661 170) scale(0.5417)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /> <path d="M12 5v14" /></g>
-  <rect x="512" y="196" width="165" height="141" rx="8" fill="#202227" stroke="#2f3137"/>
-  <text x="522" y="219" fill="#7d8089" font-size="11.5">ACM-4</text>
-  <rect x="563.65" y="206" width="26.74" height="18" rx="5" fill="#2c2e34"/><text x="569.65" y="218.96" fill="#a5a8ae" font-size="11">api</text>
-  <text x="667" y="219" fill="#d9a441" font-size="11.5" text-anchor="end">medium</text>
-  <text x="522" y="244" fill="#e8e9eb" font-size="13.5">Search ignores accents</text>
-  <text x="522" y="263" fill="#7d8089" font-size="11.5">Part of ACM-12</text>
-  <rect x="522" y="273" width="49.05" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="531" y="289.14" fill="#e8e9eb" font-size="11.5">Start</text>
-  <rect x="577.05" y="273" width="68.14" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="586.05" y="289.14" fill="#e8e9eb" font-size="11.5">Worktree</text>
-  <rect x="522" y="303" width="76.2" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="531" y="319.14" fill="#e8e9eb" font-size="11.5">Start with…</text>
-  <rect x="512" y="345" width="165" height="167" rx="8" fill="#202227" stroke="#2f3137"/>
-  <text x="522" y="368" fill="#7d8089" font-size="11.5">ACM-2</text>
-  <rect x="563.65" y="355" width="31.36" height="18" rx="5" fill="#2c2e34"/><text x="569.65" y="367.96" fill="#a5a8ae" font-size="11">web</text>
-  <text x="667" y="368" fill="#7d8089" font-size="11.5" text-anchor="end">low</text>
-  <text x="522" y="393" fill="#e8e9eb" font-size="13.5">Empty state for the</text>
-  <text x="522" y="412" fill="#e8e9eb" font-size="13.5">reports page</text>
-  <rect x="522" y="422" width="80.46" height="20" rx="5" fill="#2c2e34"/><g transform="translate(528 426.5) scale(0.4583)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/></g><text x="543" y="435.96" fill="#a5a8ae" font-size="11">#201 Todo</text>
-  <rect x="522" y="448" width="49.05" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="531" y="464.14" fill="#e8e9eb" font-size="11.5">Start</text>
-  <rect x="577.05" y="448" width="68.14" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="586.05" y="464.14" fill="#e8e9eb" font-size="11.5">Worktree</text>
-  <rect x="522" y="478" width="76.2" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="531" y="494.14" fill="#e8e9eb" font-size="11.5">Start with…</text>
+  <rect x="512" y="196" width="165" height="167" rx="8" fill="#202227" stroke="#2f3137"/>
+  <text x="522" y="219" fill="#7d8089" font-size="11.5">ACM-2</text>
+  <rect x="563.65" y="206" width="31.36" height="18" rx="5" fill="#2c2e34"/><text x="569.65" y="218.96" fill="#a5a8ae" font-size="11">web</text>
+  <text x="667" y="219" fill="#7d8089" font-size="11.5" text-anchor="end">low</text>
+  <text x="522" y="244" fill="#e8e9eb" font-size="13.5">Empty state for the</text>
+  <text x="522" y="263" fill="#e8e9eb" font-size="13.5">reports page</text>
+  <rect x="522" y="273" width="80.46" height="20" rx="5" fill="#2c2e34"/><g transform="translate(528 277.5) scale(0.4583)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/></g><text x="543" y="286.96" fill="#a5a8ae" font-size="11">#201 Todo</text>
+  <rect x="522" y="299" width="49.05" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="531" y="315.14" fill="#e8e9eb" font-size="11.5">Start</text>
+  <rect x="577.05" y="299" width="68.14" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="586.05" y="315.14" fill="#e8e9eb" font-size="11.5">Worktree</text>
+  <rect x="522" y="329" width="76.2" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="531" y="345.14" fill="#e8e9eb" font-size="11.5">Start with…</text>
   <!-- a spec's card: its slices are the rows of its Slices table; unfolded (a narrow column: title, then id · repo · column), Build N slices… where Start would be -->
-  <rect x="512" y="520" width="165" height="236" rx="8" fill="#202227" stroke="#2f3137"/>
-  <text x="522" y="543" fill="#7d8089" font-size="11.5">ACM-11</text>
-  <text x="522" y="568" fill="#e8e9eb" font-size="13.5">Gift subscriptions</text>
-  <g transform="translate(520 576) scale(0.5)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g><text x="537" y="587" fill="#a5a8ae" font-size="12">3 slices · 1 in review</text>
-  <rect x="522" y="598" width="145" height="1" fill="#2f3137"/>
-  <text x="526" y="617" fill="#e8e9eb" font-size="12">Gift schema and POST…</text>
-  <text x="526" y="632" fill="#7d8089" font-size="11">S1 · api · Review</text>
-  <text x="526" y="653" fill="#e8e9eb" font-size="12">Buyer checkout</text>
-  <text x="526" y="668" fill="#7d8089" font-size="11">S2 · web · Backlog</text>
-  <text x="526" y="689" fill="#e8e9eb" font-size="12">Redeem screen</text>
-  <text x="526" y="704" fill="#7d8089" font-size="11">S3 · web · Backlog</text>
-  <rect x="522" y="718" width="104" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="531" y="734.14" fill="#e8e9eb" font-size="11.5">Build 2 slices…</text>
+  <rect x="512" y="371" width="165" height="236" rx="8" fill="#202227" stroke="#2f3137"/>
+  <text x="522" y="394" fill="#7d8089" font-size="11.5">ACM-11</text>
+  <text x="522" y="419" fill="#e8e9eb" font-size="13.5">Gift subscriptions</text>
+  <g transform="translate(520 427) scale(0.5)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g><text x="537" y="438" fill="#a5a8ae" font-size="12">3 slices · 1 in review</text>
+  <rect x="522" y="449" width="145" height="1" fill="#2f3137"/>
+  <text x="526" y="468" fill="#e8e9eb" font-size="12">Gift schema and POST…</text>
+  <text x="526" y="483" fill="#7d8089" font-size="11">S1 · api · Review</text>
+  <text x="526" y="504" fill="#e8e9eb" font-size="12">Buyer checkout</text>
+  <text x="526" y="519" fill="#7d8089" font-size="11">S2 · web · Backlog</text>
+  <text x="526" y="540" fill="#e8e9eb" font-size="12">Redeem screen</text>
+  <text x="526" y="555" fill="#7d8089" font-size="11">S3 · web · Backlog</text>
+  <rect x="522" y="569" width="104" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="531" y="585.14" fill="#e8e9eb" font-size="11.5">Build 2 slices…</text>
   <rect x="695" y="156" width="181" height="658" rx="10" fill="#17181b" stroke="#2a2c31"/>
   <text x="707" y="181" fill="#a5a8ae" font-size="12.5" font-weight="600">Doing</text>
   <text x="747" y="181" fill="#7d8089" font-size="12">3</text>
@@ -175,31 +166,24 @@
   <circle cx="716.5" cy="474" r="3.5" fill="#e5534b"/>
   <text x="726" y="478" fill="#a5a8ae" font-size="12">claude · needs you</text>
   <rect x="713" y="488" width="46.52" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="722" y="504.14" fill="#e8e9eb" font-size="11.5">Go to</text>
-  <!-- a group card (Build together… made it): a spec's parent's look in its own words; its builder ended, one card left to build -->
-  <rect x="703" y="530" width="165" height="157" rx="8" fill="#202227" stroke="#2f3137"/>
-  <text x="713" y="553" fill="#7d8089" font-size="11.5">ACM-12</text>
+  <!-- a GROUP card (Build together… made it: tasks/group-small-fixes.md, no ticket id): the GROUP badge where the id goes; its cards are rows of its fold, not cards in their columns; its builder ended, one card left to build -->
+  <rect x="703" y="530" width="165" height="208" rx="8" fill="#202227" stroke="#2f3137"/>
+  <rect x="713" y="541" width="45" height="17" rx="4" fill="#2c2e34"/><text x="719" y="553.5" fill="#a5a8ae" font-size="10.5" font-weight="600">GROUP</text>
   <text x="713" y="578" fill="#e8e9eb" font-size="13.5">Small fixes before</text>
   <text x="713" y="597" fill="#e8e9eb" font-size="13.5">launch</text>
-  <g transform="translate(711 608) scale(0.5)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></g><text x="728" y="619" fill="#a5a8ae" font-size="12">2 cards · 1 in review</text>
-  <text x="713" y="642" fill="#7d8089" font-size="11.5">Agent ended</text>
-  <rect x="713" y="652" width="92" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="722" y="668.14" fill="#e8e9eb" font-size="11.5">Build 1 card…</text>
+  <g transform="translate(711 608) scale(0.5)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g><text x="728" y="619" fill="#a5a8ae" font-size="12">2 cards · 1 in review</text>
+  <rect x="713" y="628" width="145" height="1" fill="#2f3137"/>
+  <text x="717" y="646" fill="#e8e9eb" font-size="12">Search ignores accents</text>
+  <text x="717" y="661" fill="#7d8089" font-size="11">ACM-4 · Todo</text>
+  <text x="717" y="681" fill="#e8e9eb" font-size="12">Add the billing page</text>
+  <text x="717" y="696" fill="#7d8089" font-size="11">ACM-5 · Review</text>
+  <g transform="translate(803 687.5) scale(0.4583)" fill="none" stroke="#57ab5a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M6 9v12"/></g><text x="817" y="696" fill="#57ab5a" font-size="11">#33</text>
+  <rect x="713" y="705" width="92" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="722" y="721.14" fill="#e8e9eb" font-size="11.5">Build 1 card…</text>
   <rect x="886" y="156" width="181" height="658" rx="10" fill="#17181b" stroke="#2a2c31"/>
   <text x="898" y="181" fill="#a5a8ae" font-size="12.5" font-weight="600">Review</text>
-  <text x="947" y="181" fill="#7d8089" font-size="12">1</text>
+  <text x="947" y="181" fill="#7d8089" font-size="12">0</text>
   <g transform="translate(1043 170) scale(0.5417)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /> <path d="M12 5v14" /></g>
-  <rect x="894" y="196" width="165" height="185" rx="8" fill="#202227" stroke="#2f3137"/>
-  <text x="904" y="219" fill="#7d8089" font-size="11.5">ACM-5</text>
-  <rect x="945.65" y="206" width="31.36" height="18" rx="5" fill="#2c2e34"/><text x="951.65" y="218.96" fill="#a5a8ae" font-size="11">web</text>
-  <g transform="translate(983.01 209) scale(0.5000)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6a9 9 0 0 0-9 9V3" /> <circle cx="18" cy="6" r="3" /> <circle cx="6" cy="18" r="3" /></g>
-  <text x="1049" y="219" fill="#e5534b" font-size="11.5" text-anchor="end">high</text>
-  <text x="904" y="244" fill="#e8e9eb" font-size="13.5">Add the billing page</text>
-  <text x="904" y="263" fill="#7d8089" font-size="11.5">Part of ACM-12</text>
-  <rect x="904" y="273" width="106.42" height="20" rx="5" fill="#2c2e34"/><g transform="translate(910 277.5) scale(0.4583)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/></g><text x="925" y="286.96" fill="#a5a8ae" font-size="11">#211 In review</text>
-  <rect x="904" y="299" width="105.54" height="20" rx="5" fill="#2c2e34"/><g transform="translate(910 303.5) scale(0.4583)" fill="none" stroke="#57ab5a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M6 9v12"/></g><text x="925" y="312.96" fill="#57ab5a" font-size="11">Ready to merge</text>
-  <text x="1015.54" y="313" fill="#a5a8ae" font-size="11">#33</text>
-  <circle cx="907.5" cy="333" r="3.5" fill="#57ab5a"/>
-  <text x="917" y="337" fill="#a5a8ae" font-size="12">claude · finished</text>
-  <rect x="904" y="347" width="46.52" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="913" y="363.14" fill="#e8e9eb" font-size="11.5">Go to</text>
+  <text x="898" y="214" fill="#7d8089" font-size="12">Empty</text>
   <rect x="1077" y="156" width="181" height="658" rx="10" fill="#17181b" stroke="#2a2c31"/>
   <text x="1089" y="181" fill="#a5a8ae" font-size="12.5" font-weight="600">Done</text>
   <text x="1125.25" y="181" fill="#7d8089" font-size="12">1</text>

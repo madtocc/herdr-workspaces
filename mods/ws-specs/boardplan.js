@@ -85,6 +85,8 @@ export function cardFromText(text, name, file) {
     spec: field(head, "spec"),
     slice: field(head, "slice"),
     parent: field(head, "parent"),
+    // A group card (Build together…: tasks/group-<slug>.md, no ticket id): "group"; else null.
+    kind: String(field(head, "kind") ?? "").trim().toLowerCase() || null,
     shape: shapeOf(field(head, "shape")),
     // A spec card's Slices table (slicetable.js): its rows, or null with no table.
     rows: sliceRows(text),
@@ -92,10 +94,11 @@ export function cardFromText(text, name, file) {
   };
 }
 
-// The board's order: priority, then the id's number, then the title.
+// The board's order: priority, then the id's number, then the title. A GROUP card's id has no ticket number (a
+// group-small-fixes-2 isn't the second card): it goes after the numbered cards, by its title.
 const PRIORITY = { high: 3, medium: 2, low: 1 };
 export function sortCards(tasks) {
-  const num = (t) => Number(/(\d+)$/.exec(t.id)?.[1] ?? Infinity);
+  const num = (t) => (t.kind === "group" ? Infinity : Number(/(\d+)$/.exec(t.id)?.[1] ?? Infinity));
   return [...tasks].sort((a, b) => (PRIORITY[b.priority] ?? 0) - (PRIORITY[a.priority] ?? 0) || num(a) - num(b) || a.title.localeCompare(b.title));
 }
 

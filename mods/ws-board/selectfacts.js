@@ -2,7 +2,7 @@
 // floating at the board's bottom while some are selected, as rules `node` can test (main.js keeps the
 // selection and draws). It imports only parentfacts.js, which has no imports.
 //
-// - A card in the last column, a card with cards under it and a card an agent is running on can't be
+// - A card in the last column, a card with cards under it, a GROUP card and a card an agent is running on can't be
 //   selected: refusal() says why, in the bar, for 4 seconds.
 // - The selection is either loose cards (no parent) or cards under one parent, never both (a card has
 //   one parent): barState() says how many, and why
@@ -24,13 +24,15 @@ export const selectsOnClick = (modifiers, platform) => Boolean(platform === "mac
 
 // Why a card can't be selected, in the design's words, or null when it can.
 // columns: the board's; kids: the cards under it on the board ([] for none); agent: the name of the
-// agent running on it, or null.
-export function refusal(card, { columns = [], kids = [], agent = null } = {}) {
+// agent running on it, or null. group: it's a GROUP card (kind: group), named by its title (it has no ticket id).
+export function refusal(card, { columns = [], kids = [], agent = null, group = false } = {}) {
   const cols = (columns ?? []).map(low);
   const last = cols[cols.length - 1];
   const col = cols.includes(low(card?.status)) ? low(card.status) : cols[0];
-  const id = String(card?.id ?? "");
+  const id = group && String(card?.title ?? "").trim() ? `“${String(card.title).trim()}”` : String(card?.id ?? "");
   if (cols.length && col === last) return `${id} is in ${colLabel(last)}: there's nothing left to build.`;
+  // A GROUP card: its cards are built with its Build cards…; a group doesn't go into another.
+  if (group) return `${id} is a group: use its Build cards….`;
   // A spec card: its slices are rows of its Slices table (slicefacts.js sliceView), not cards to select.
   if ((kids ?? []).some((k) => k?.row)) return `${id} holds its slices as rows: use its Build slices….`;
   if ((kids ?? []).length) {

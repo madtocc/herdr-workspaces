@@ -63,10 +63,11 @@
 // bottom (nothing on the board moves; the columns scroll further so no card hides under it) with the
 // count, a sentence and Build together… and Clear; Esc clears. Loose cards built together open the
 // start dialog with the group's name first (mode "loose"); its Start hands the board copy that opened it
-// the cards and the name, and that copy makes the group card (the board's next id, the name as title, in
-// the start column), writes `parent:` on each card and starts the builder as the group card's agent
-// (makeGroup). Cards under one parent open the dialog for just those (mode "picked"). From then a group
-// card is a parent like a spec's: "3 cards · 1 in review", "Part of ACM-41", Build N cards….
+// the cards and the name, and that copy makes the GROUP card (tasks/group-<slug>.md with kind: group, its id from
+// the name and never a ticket id, the name as title, in the start column), writes `parent:` on each card and starts
+// the builder as the group card's agent (makeGroup). Cards under one parent open the dialog for just those (mode
+// "picked"). From then a GROUP card holds its cards: a GROUP badge where the id goes, "3 cards · 1 in review",
+// Build N cards…, and its cards drawn only as rows of its fold, not in their columns (slicefacts.js boardCards).
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
@@ -81,11 +82,12 @@ import {
   boardOf, split, field, cardFromText, sortCards, expandPath, folderPath as folderPathOf, folderChoices, realOf, agentOf, rowAgentOf, planOf as planOfRule, specBuild, specInfoFrom, offersBuild,
 } from "./boardplan.js";
 // slicefacts.js imports parentfacts.js, a byte-for-byte copy of ws-switcher's (mods can't import across mods).
-import { sliceView, slicesFor, sliceOfLine, sliceOfTip, foldTip, offersStart, sliceRows, rowLines, foldKey, isSpecCard, closedRows, bodyToSave } from "./slicefacts.js";
+import { sliceView, slicesFor, sliceOfLine, sliceOfTip, foldTip, offersStart, sliceRows, rowLines, foldKey, isSpecCard, closedRows, bodyToSave, isGroupCard, boardCards } from "./slicefacts.js";
 import {
   buildPlan, buildKindOf, buildRowLine, orderNote, buildMessage, buildSays, startCheck, rowTitle, parseBuildPick, withBuildPick, firstBuildPick, buildPickOk, repoOfPlace, mainSpecOf,
   buildSourceFrom, buildChanged, buildNote, buildKeep, buildArgs, buildPickWords, specsExperimentOn,
   isCardsPlan, addedLine, andList, taskBranch, nextIdFrom, groupCardText, groupName, withNoteLine, swapId, oneLine,
+  groupIdFrom, groupTaken,
 } from "./buildfacts.js";
 import { refusal, barState, keptSelection, selectsOnClick, REFUSAL_MS, FLASH_MS } from "./selectfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
@@ -654,7 +656,7 @@ export default class Board extends View {
     const def = defOf(this.workspace);
     if (!def) return "";
     const a = agentOf(task, ag, tm);
-    return refusal(task, { columns: boardOf(def).columns, kids: slicesFor(this.slices, task)?.kids ?? [], agent: a?.live ? a.name : null });
+    return refusal(task, { columns: boardOf(def).columns, kids: slicesFor(this.slices, task)?.kids ?? [], agent: a?.live ? a.name : null, group: isGroupCard(task) });
   }
 
   // ⌘-click (Ctrl-click): selects the card, or unselects it; a card that can't be selected flashes amber
@@ -947,9 +949,10 @@ export default class Board extends View {
   }
 
   // Build together…'s Start for loose cards (the dialog hands this copy { files: every selected card, name, shownId } and the
-  // pick in `over`). The cards are read once more; the group card is made with the board's next id (read
-  // again: a card that took the id the dialog showed makes it the next one; the write refuses a file that
-  // exists), then `parent:` is written on each card over the text just read: a card that can't be written
+  // pick in `over`). The cards are read once more; the GROUP card is made as tasks/group-<slug>.md, its id from the
+  // name (buildfacts.js groupIdFrom: -2, -3 on a name taken, never a ticket id; read again: a group that took the id
+  // the dialog showed makes it the next one; the write refuses a file that exists), then `parent:` is written on each
+  // card over the text just read (over a parent: naming a card that isn't on the board too): a card that can't be written
   // is left out and named, the others go on, and the group card then lists only the cards under it. The
   // selection is cleared and the builder starts as the group card's agent in the workspace's root. A
   // builder that didn't start leaves a note on the group card; its Build cards… starts it again.
@@ -969,17 +972,19 @@ export default class Board extends View {
         const name = groupName(g.name);
         if (!name) throw new Error("The group has no name.");
         const tasks = await loadTasks(def.id);
-        id = await nextId(def.id, b.prefix, tasks);
+        // What a group's id steps over: the tasks folder's files as they are now, every card's id and parent: line.
+        const taken = async () => { let names = []; try { names = await fs.readdir(tasksDir(def.id)); } catch {} return groupTaken(names, tasks); };
+        id = groupIdFrom(name, await taken());
         const plan = planOf(def, { id, title: name, file: `${tasksDir(def.id)}/${id}.md` }, tasks, null, agents(), terminals(), { kind: "loose", picked: files });
         if (plan.count < 2) throw new Error(`${plan.count ? `Only ${plan.build[0].card} can` : "None of them can"} be built now: ${plan.out.map((o) => `${o.card}: ${o.why}`).join("; ")}. Building together needs two cards.`);
         // The group card first, so no card is ever under a group whose card doesn't exist.
         let text = "";
         for (let i = 0; ; i++) {
           file = `${tasksDir(def.id)}/${id}.md`;
-          text = groupCardText({ id, name, status: b.start, created: today(), cards: plan.build.map((r) => ({ id: r.card, title: r.title, file: r.file })) });
+          text = groupCardText({ id, name, status: b.start, created: today(), cards: plan.build.map((r) => ({ id: r.card })) });
           try { await writeTextFile(file, text, null); break; }
           catch (e) {
-            const next = await nextId(def.id, b.prefix, tasks);
+            const next = groupIdFrom(name, await taken());
             if (i >= 4 || next === id) throw new Error(`Couldn't make the group card ${id}: ${message(e)}`);
             id = next;
           }
@@ -995,7 +1000,9 @@ export default class Board extends View {
           const st = (field(head, "status") || "").toLowerCase();
           const up = field(head, "parent");
           const live = agentOf({ id: r.card, terminal: field(head, "terminal"), tab: field(head, "tab") }, agents(), terminals());
-          if (up) { failed.push({ ...r, why: up.toLowerCase() === String(r.card).toLowerCase() ? "its card says parent: its own id" : `it's under ${up} now` }); continue; }
+          // A parent: naming a card that was on the board at the read is kept; one naming none (a deleted group's) is replaced.
+          const own = up && up.toLowerCase() === String(r.card).toLowerCase();
+          if (own || (up && tasks.some((x) => String(x.id).toLowerCase() === up.toLowerCase()))) { failed.push({ ...r, why: own ? "its card says parent: its own id" : `it's under ${up} now` }); continue; }
           if (cols.includes(st) && cols.indexOf(st) >= cols.indexOf(b.finish)) { failed.push({ ...r, why: `it moved to ${label(st)}` }); continue; }
           if (live?.live) { failed.push({ ...r, why: `${live.name} is running on it` }); continue; }
           try { await writeTextFile(r.file, withFields(old, { parent: id }), old); under.push(r); grouped = true; }
@@ -1019,7 +1026,7 @@ export default class Board extends View {
         }
         if (failed.length) {
           const leftLine = `Left out at the start: ${named(failed)}.`;
-          const fixed = withNoteLine(groupCardText({ id, name, status: b.start, created: today(), cards: under.map((r) => ({ id: r.card, title: r.title, file: r.file })) }), leftLine);
+          const fixed = withNoteLine(groupCardText({ id, name, status: b.start, created: today(), cards: under.map((r) => ({ id: r.card })) }), leftLine);
           // When the list can't be written again (the card changed meanwhile), the left-outs still go into its notes.
           const ok = await writeTextFile(file, fixed, text).then(() => { text = fixed; return true; }, () => false);
           if (!ok) {
@@ -1039,7 +1046,7 @@ export default class Board extends View {
           ? swapId(String(over.text ?? ""), String(g.shownId ?? ""), id) + (failed.length ? `\n\nLeft out at the start (not under ${id}): ${named(failed)}.` : "")
           : buildMessage(real, { finish: label(b.finish), workspace: def.name, home: home(), worktrees: await worktreeRoot() });
         if (!first.trim()) first = buildMessage(real, { finish: label(b.finish), workspace: def.name, home: home(), worktrees: await worktreeRoot() });
-        const task = { file, id, title: name, status: b.start, folder: null, adrs: [], body: "" };
+        const task = { file, id, kind: "group", title: name, status: b.start, folder: null, adrs: [], body: "" };
         release();
         this.start(task, false, cx, { name: over.name, kind: over.kind, folder: def.root, text: first, build: true, keep: over.keep ?? "default" }, false, (why, started) => why && this.noteBuilderFailed(file, why, started));
       } catch (e) {
@@ -1151,7 +1158,8 @@ export default class Board extends View {
   columns(shell, header, b, def, t, ag, tm, columnOf) {
     // How wide each open column is, for the cards' Worktree button (agentArea()).
     this.colWidth = columnWidth({ width: this.width, columns: b.columns.length, folded: this.lastFolded, squeezed: this.squeezed(b), min: COL_MIN });
-    const shown = filterTasks(this.tasks, this.taskSearch?.value());
+    // A GROUP card's cards are rows of its fold, not cards in their columns (slicefacts.js boardCards).
+    const shown = boardCards(filterTasks(this.tasks, this.taskSearch?.value()), this.tasks, this.slices);
     // The selection's bar: drawn over the columns, which scroll BAR_ROOM further while it's there.
     const st = this.selState(new Set(shown.map((x) => x.file)));
     this.barUp = st.show;
@@ -1204,7 +1212,8 @@ export default class Board extends View {
       this.keep("folded", JSON.stringify([...next]));
       cx.notify();
     };
-    const shown = filterTasks(this.tasks, this.taskSearch?.value());
+    // A GROUP card's cards are rows of its fold, under its row (slicefacts.js boardCards).
+    const shown = boardCards(filterTasks(this.tasks, this.taskSearch?.value()), this.tasks, this.slices);
     // Not shown: hidden by the search or in a folded section.
     const st = this.selState(new Set(shown.filter((x) => !folded.has(columnOf(x))).map((x) => x.file)));
     this.barUp = st.show;
@@ -1273,10 +1282,10 @@ export default class Board extends View {
     const prColor = pr === "high" ? t.blocked : pr === "medium" ? t.working : t.dim;
     const pull = this.prChip(task, t, true);
     const hub = this.ghChip(task, t);
-    // A spec card (its slices are its Slices table's rows): the card's fold under its row, as on the board's card,
-    // the row and the fold sharing one border below.
+    // A spec card (its slices are its Slices table's rows) or a GROUP card (its cards): the card's fold under its row,
+    // as on the board's card, the row and the fold sharing one border below.
     const kids = slicesFor(this.slices, task);
-    const fold = kids?.rows ? this.sliceFold(task, kids, b, t, ag, tm, !compact) : null;
+    const fold = kids?.rows || kids?.nest ? this.sliceFold(task, kids, b, t, ag, tm, !compact) : null;
     // The fold sits under the title (left) and ends where the row's own columns start (right).
     const under = (el, left, right) => (fold ? v_flex().flex_none().border_b(1).border_color(t.border)
       .when(!compact && this.narrow(LIST_MIN + 40), (w) => w.min_w(LIST_MIN))
@@ -1287,7 +1296,7 @@ export default class Board extends View {
         .on_click((e, cx) => { if (this.cardClick(task, e, cx)) return; if (!this.dialogJustClosed()) { this.tipClicked(`row-title-${task.id}`, cx); this.openTask(task); } })
         .child(h_flex().gap(10).items_center()
           .when(Boolean(mark), (el) => el.child(mark))
-          .child(div().flex_none().text_size(11.5).text_color(t.dim).child(task.id))
+          .child(this.idSlot(task, t, div().flex_none().text_size(11.5).text_color(t.dim)))
           .child(this.tip(div().id(`row-title-${task.id}`).flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground), `row-title-${task.id}`, task.title).child(task.title))
           .when(Boolean(hub), (el) => el.child(hub))
           .when(Boolean(pull), (el) => el.child(pull)))
@@ -1299,7 +1308,7 @@ export default class Board extends View {
       .cursor_pointer().when(picked, (el) => el.bg(t.selected)).when(!picked, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click((e, cx) => { if (this.cardClick(task, e, cx)) return; if (!this.dialogJustClosed()) { this.tipClicked(`row-title-${task.id}`, cx); this.openTask(task); } })
       .child(h_flex().w(16).flex_none().items_center().child(mark ?? div()))
-      .child(div().w(64).flex_none().text_size(11.5).text_color(t.dim).child(task.id))
+      .child(this.idSlot(task, t, h_flex().w(64).flex_none().text_size(11.5).text_color(t.dim)))
       .child(this.tip(div().id(`row-title-${task.id}`).flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground), `row-title-${task.id}`, task.title).child(task.title))
       .when(Boolean(hub), (el) => el.child(hub))
       .when(Boolean(pull), (el) => el.child(pull))
@@ -1478,6 +1487,14 @@ export default class Board extends View {
       .child(opens(h_flex().id(`pr-number-${task.id}`).flex_none().h(20).items_center().text_size(11).child(number())));
   }
 
+  // The id's slot on a card or a list row: its id, or for a GROUP card (no ticket id) the GROUP badge, drawn as the
+  // card's folder chip (raised, 4px corners), its id in the tooltip.
+  idSlot(task, t, el) {
+    if (!isGroupCard(task)) return el.child(task.id);
+    return el.child(div().id(`group-badge-${task.id}`).flex_none().px(6).rounded(4).bg(t.raised).text_size(10.5).font_semibold().text_color(t.muted)
+      .tooltip(`A group of cards built together (${task.id})`).child("GROUP"));
+  }
+
   card(task, col, b, t, ag, tm) {
     const last = col === b.columns[b.columns.length - 1];
     const pr = task.priority && PRIORITY[task.priority] ? task.priority : null;
@@ -1500,7 +1517,7 @@ export default class Board extends View {
       .on_mouse_down("left", () => { this.drag = { id: task.id, from: col, moved: false }; this.over = col; })
       .on_click((e, cx) => { if (this.cardClick(task, e, cx)) return; if (Date.now() - this.dropped > 300 && !this.dialogJustClosed()) this.openTask(task); })
       .child(h_flex().gap(6).flex_wrap().items_center().text_size(11).text_color(t.dim)
-        .child(div().flex_none().child(task.id))
+        .child(this.idSlot(task, t, div().flex_none()))
         .when(Boolean(task.folder), (el) => el.child(div().flex_none().px(6).rounded(4).bg(t.raised).child(base(task.folder))))
         .when(Boolean(task.branch), (el) => el.child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none()))
         .when(Boolean(task.agent), (el) => el.child(div().flex_none().child(task.agent)))
@@ -1519,7 +1536,8 @@ export default class Board extends View {
   // column). Folded by default; a row's click does what a click on that slice's card does.
   // A spec card's slices are its Slices table's rows (kids.rows): a row also shows its repo when the spec's rows name
   // more than one, and its agent (a dot and its name) while its Terminal is live; its click opens the spec in Specs,
-  // or the card's dialog when Specs is off here. oneLine: the list's rows, which are wide.
+  // or the card's dialog when Specs is off here. A GROUP card's rows are its cards: each with its agent and its pull
+  // request's state, its click opens that card. oneLine: the list's rows, which are wide.
   sliceFold(task, kids, b, t, ag = agents(), tm = terminals(), oneLine = false) {
     const key = foldKey(this.workspace, task.id);
     const unfolded = SLICES_OPEN.has(key);
@@ -1545,19 +1563,26 @@ export default class Board extends View {
         // A row's agent: live while its Terminal cell's terminal is (boardplan.js rowAgentOf, the build plan's rule);
         // none on a row in the last column (Done: the slice is closed, whatever its terminal does now).
         const closed = kid?.status === b.columns[b.columns.length - 1];
-        const a = kids.rows && r.terminal && !closed ? rowAgentOf(r.terminal, ag, tm, r.started) : null;
-        const live = a?.live ? a : null;
+        // A GROUP card's row is a card of its own: its agent as its card would show it, and its pull request's state.
+        const a = kids.rows && r.terminal && !closed ? rowAgentOf(r.terminal, ag, tm, r.started)
+          : kids.nest && kid && !closed ? agentOf(kid, ag, tm) : null;
+        const live = a?.live ? { ...a, terminal: a.terminal ?? kid?.terminal } : null;
+        const pr = kids.nest && kid ? (shared("workspaces.prs") ?? {})[kid.file] ?? null : null;
         // The agent: its dot and name; a card's one-line row (narrow beside the title) has the dot alone, its name in
         // the row's tooltip. The name gives way first: the row's column word stays whole.
         const dotOnly = !two && !oneLine;
         const agentEl = live ? h_flex().gap(4).items_center().text_size(11).text_color(t.muted).when(dotOnly, (el) => el.flex_none()).when(!dotOnly, (el) => el.min_w(0))
           .child(div().size(7).flex_none().rounded_full().bg(live.status ? (t[live.status] ?? t.unknown) : t.unknown))
           .when(!dotOnly, (el) => el.child(div().min_w(0).truncate().child(live.name))) : null;
-        const tip = [r.id, r.title, r.repo, r.column, live ? `${live.name} · ${live.status ? STATUS_WORD[live.status] ?? live.status : "running"} in ${live.terminal}` : null].filter(Boolean).join(" · ");
+        // Its pull request: the PR icon in its state's colour (a list row and a two-line row add the number).
+        const prEl = pr && !pr.unread && pr.number ? h_flex().gap(3).flex_none().items_center().text_size(11).text_color(t[pr.tone] ?? t.muted)
+          .child(svg("mods/ws-board/pr.svg").size(11).flex_none()).when(!dotOnly, (el) => el.child(`#${pr.number}`)) : null;
+        const tip = [r.id, r.title, r.repo, r.column, live ? `${live.name} · ${live.status ? STATUS_WORD[live.status] ?? live.status : "running"} in ${live.terminal}` : null,
+          prEl ? `PR #${pr.number}${pr.label ? ` ${pr.label.toLowerCase()}` : ""}` : null].filter(Boolean).join(" · ");
         const row = (two ? v_flex().py(3).gap(1) : h_flex().h(24).gap(8).items_center())
           .id(`slice-${task.id}-${r.id}`).px(4).rounded(5).text_size(12)
           .cursor_pointer().hover((s) => s.bg(t.hover))
-          .tooltip(kids.rows ? `${tip}. ${task.specsOn === true ? "Click to open the spec in Specs" : "Click to open the card"}` : tip)
+          .tooltip(kids.rows ? `${tip}. ${task.specsOn === true ? "Click to open the spec in Specs" : "Click to open the card"}` : kids.nest ? `${tip}. Click to open the card` : tip)
           .on_mouse_down("left", stop)
           .on_click((_e, cx) => {
             cx.stop_propagation();
@@ -1569,11 +1594,14 @@ export default class Board extends View {
           return row.child(div().min_w(0).truncate().text_color(t.foreground).child(r.title))
             .child(h_flex().gap(6).items_center().min_w(0)
               .child(div().flex_none().text_size(11).text_color(t.dim).child([r.id, r.repo, r.column].filter(Boolean).join(" · ")))
+              .when(Boolean(prEl), (el) => el.child(prEl))
               .when(Boolean(agentEl), (el) => el.child(agentEl)));
         }
+        // The title keeps some room beside an agent's name or a pull request: the name gives way first.
         return row.child(div().flex_none().text_size(11).text_color(t.dim).child(r.id))
-          .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(r.title))
+          .child(div().flex_1().min_w(agentEl || prEl ? 72 : 0).truncate().text_color(t.foreground).child(r.title))
           .when(Boolean(r.repo), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(r.repo)))
+          .when(Boolean(prEl), (el) => el.child(prEl))
           .when(Boolean(agentEl), (el) => el.child(agentEl))
           .child(div().flex_none().text_size(11).text_color(t.dim).child(r.column));
       }))));
@@ -2600,16 +2628,17 @@ export default class Board extends View {
   // The cards as they are now, the parent's slices planned (planOf, the card's button's own rule):
   // { plan, specsOn, read, parentAgent }. read: "spec" (the spec read), "off" (Specs is off here) or
   // "cards" (Specs on, the spec not read): the last two from what the slice cards hold.
-  // read "group": a group's cards or loose ones, nothing of Specs. For loose cards the board's next id is
-  // read here too: the group card's, until Start reads it again.
+  // read "group": a group's cards or loose ones, nothing of Specs. For loose cards what a group's id steps over is
+  // read here too (bdTaken): the group card's id follows the name as it's typed (bdGroupParent), until Start reads it again.
   async bdRead() {
     const p = props();
     const def = defOf(p.workspace);
     const tasks = await loadTasks(def.id);
     if (this.bdMode === "loose") {
-      const id = await nextId(def.id, boardOf(def).prefix, tasks);
-      const parent = { id, title: groupName(this.bdName?.value()), file: `${tasksDir(def.id)}/${id}.md` };
-      return { plan: planOf(def, parent, tasks, null, agents(), terminals(), { kind: "loose", picked: this.bdPicked }), specsOn: false, read: "group", parentAgent: null };
+      let names = [];
+      try { names = await fs.readdir(tasksDir(def.id)); } catch {}
+      this.bdTaken = groupTaken(names, tasks);
+      return { plan: planOf(def, this.bdGroupParent(def), tasks, null, agents(), terminals(), { kind: "loose", picked: this.bdPicked }), specsOn: false, read: "group", parentAgent: null };
     }
     // From Specs: the card the spec's slice cards sit under, or the one herdr-ws-spec spec cards would make, as the
     // command's own plan says (--plan --adopt; boardplan.js specBuild reads it). Start runs it for real.
@@ -2640,14 +2669,22 @@ export default class Board extends View {
 
   bdEdited() { return this.bdText.value() !== this.bdGen; }
 
+  // Loose cards: the GROUP card the name typed now makes, { id, title, file } (buildfacts.js groupIdFrom over what the
+  // tasks folder held at the last read; group-cards while no name is typed).
+  bdGroupParent(def) {
+    const name = groupName(this.bdName?.value());
+    const id = groupIdFrom(name, this.bdTaken ?? new Set());
+    return { id, title: name, file: `${tasksDir(def.id)}/${id}.md` };
+  }
+
   // The message written again from the list, unless it was edited (then it's kept as it is).
   bdWrite(force = false) {
     const p = props();
     const def = defOf(p.workspace);
     if (!def || !this.bdPlan) return;
     const b = boardOf(def);
-    // Loose cards: the group's name as typed now is the new card's title the message names.
-    const plan = this.bdMode === "loose" ? { ...this.bdPlan.plan, parent: { ...this.bdPlan.plan.parent, title: groupName(this.bdName?.value()) } } : this.bdPlan.plan;
+    // Loose cards: the group's name as typed now is the new card's title, and its id, that the message names.
+    const plan = this.bdMode === "loose" ? { ...this.bdPlan.plan, parent: this.bdGroupParent(def) } : this.bdPlan.plan;
     const gen = buildMessage(plan, { finish: label(b.finish), workspace: def.name, home: home(), specsOn: this.bdPlan.read === "spec", worktrees: this.bdTrees });
     if (force || !this.bdEdited()) this.bdText.set_value(gen);
     this.bdGen = gen;
@@ -2725,7 +2762,7 @@ export default class Board extends View {
         // Loose cards: the board copy makes the group card (with the id it reads then), puts the cards under
         // it and starts the builder (makeGroup). The id shown here goes with it, for an edited message.
         if (loose) {
-          setShared(START_WITH, { owner: p.owner, group: { files: [...this.bdPicked], name: groupName(this.bdName.value()), shownId: fresh.plan.parent.id },
+          setShared(START_WITH, { owner: p.owner, group: { files: [...this.bdPicked], name: groupName(this.bdName.value()), shownId: this.bdGroupParent(def).id },
             over: { name: choice.name, kind: choice.kind, text: this.bdText.value(), edited: this.bdEdited(), keep }, at: Date.now() });
           closeOverlay(p.overlay);
           return;
@@ -2809,8 +2846,9 @@ export default class Board extends View {
     const blank = !this.bdText.value().trim();
     // A group's cards (or loose ones) are built each on its own branch: no order numbers, the repo as the line.
     const cards = plan ? isCardsPlan(plan) : loose;
-    const pid = plan?.parent?.id ?? task?.id ?? "";
     const name = loose ? groupName(this.bdName.value()) : "";
+    // Loose cards: the GROUP card's id follows the name (group-<slug>), shown once a name is typed.
+    const pid = loose ? (name ? this.bdGroupParent(def).id : "") : plan?.parent?.id ?? task?.id ?? "";
     const least = plan?.least ?? 1;
     const canStart = Boolean(pick && plan?.count && plan.count >= least && !st?.parentAgent && !busy && !blank && (!loose || name));
     const typed = () => this.bdChosen || this.bdEdited() || Boolean(this.bdName?.value().trim());
@@ -2835,7 +2873,7 @@ export default class Board extends View {
     const titleText = loose ? `Build ${plan ? n : this.bdPicked.length} ${(plan ? n : 2) === 1 ? "card" : "cards"} together`
       : mode === "picked" ? `Build ${n} of ${whose(plan?.specTitle || task.title)} ${plan?.base === "group" ? "cards" : "slices"}`
       : `Build ${plan?.specTitle || task.title}`;
-    const sub = loose ? (plan ? `a new group card, ${pid}` : "a new group card")
+    const sub = loose ? (pid ? `a new group card, ${pid}` : "a new group card")
       : !st ? task.id
       : mode === "picked" ? `${task.id} · you picked ${plan.picked}${plan.added?.length ? `, ${andList(plan.added)} added` : ""}`
       : st.read === "group" ? `${task.id} · a group card`
@@ -2849,7 +2887,7 @@ export default class Board extends View {
       .child(this.closeX(t, "bd-close", (cx) => { if (!busy) this.guardedClose(typed(), cx, "x"); }));
     // Loose cards: the group's name first, with the keyboard in it (the task dialog's title box).
     const nameBox = loose ? v_flex().flex_none()
-      .child(section("Name of the group", dim(plan ? `The new card ${pid}'s title` : "The new card's title")))
+      .child(section("Name of the group", dim(pid ? `The new card ${pid}'s title` : "The new card's title")))
       .child(Input.new(this.bdName).h(34).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(13).text_color(t.foreground)) : null;
 
     // Who builds: the chips Start with… draws, with where it runs at the right instead of a Folder row.
@@ -2857,7 +2895,7 @@ export default class Board extends View {
       ? { text: `Couldn't read who builds in ${def.name} (herdr-ws-spec status gave no answer); Start reads it again.`, tone: "blocked" }
       : buildNote(this.bdSrc, def.name, this.bdChosen);
     const who = v_flex().flex_none()
-      .child(section("Who builds", dim(`in ${def.name}'s root, as ${pid}'s agent`)))
+      .child(section("Who builds", dim(`in ${def.name}'s root, as ${pid || "the group card"}'s agent`)))
       .child(h_flex().flex_none().gap(6).flex_wrap().children(choices.map((c) => chip(`bd-${c.id}`, [this.choiceIcon(t, c, this.bdAgents ?? [], def), c.label ?? c.name], this.bdPick === c.id,
         () => { this.bdPick = c.id; this.bdChosen = true; }, c.tip))))
       .when(!choices.length, (el) => el.child(div().text_size(12).text_color(t.dim).child("Checking installed agents…")))

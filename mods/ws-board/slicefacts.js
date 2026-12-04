@@ -10,6 +10,11 @@
 //   stay in their own columns.
 // - A group card (loose cards built together, parentfacts.js isGroup) is drawn the same way, in its own
 //   words: "3 cards · 1 in review", and "Part of ACM-41" under each card under it.
+// - A GROUP card (kind: group, tasks/group-<slug>.md, Build together…'s; ADR: loose-card groups have no ticket id)
+//   holds its cards: a card whose parent: names one on the board isn't drawn in its column (Board and List), only
+//   as a row of the group's fold (boardCards). Its parent: taken out, or the group card deleted, it's back. Only a
+//   plain card is held (not a GROUP or spec card, nor one with cards of its own), and not while the GROUP card sits
+//   in the last column and the card doesn't.
 //
 // - A spec card (`spec:` and a `## Slices` table, slicetable.js; ADR: a spec is one board card) is drawn the
 //   same way from its rows: "4 slices · 1 in review", and unfolded a row per slice with its id, title, column,
@@ -37,8 +42,9 @@ export function columnOf(task, columns) {
 const byId = (a, b) => String(a.id ?? "").localeCompare(String(b.id ?? ""), undefined, { numeric: true, sensitivity: "base" });
 
 // tasks: every card on the board (not only the ones a search shows), columns: the board's.
-// Returns { parents: Map(parent id, lowercased → { kids, line, group, id, title }), parentOf: Map(slice id, lowercased
-// → the parent's id as its card has it) }. Only parents that are cards on this board count: a
+// Returns { parents: Map(parent id, lowercased → { kids, line, group, nest, id, title }), parentOf: Map(slice id, lowercased
+// → the parent's id as its card has it), nested: Map(a card's file → the GROUP card's id holding it) }. nest: a GROUP
+// card's entry (its cards are drawn only in its fold). Only parents that are cards on this board count: a
 // card naming a parent that isn't here is drawn as any other card. A slice counts with the column
 // it's drawn in, so the line agrees with the columns.
 export function sliceView(tasks, columns, finish = null) {
@@ -46,6 +52,7 @@ export function sliceView(tasks, columns, finish = null) {
   const cards = new Map(list.map((t) => [low(t.id), t]));
   const parents = new Map();
   const parentOf = new Map();
+  const nested = new Map(); // a card's file → the GROUP card's id it's drawn under (not in its column)
   // Spec cards first: their rows, as stand-ins the line and the rows read ({ row: true, id: the slice's, … }).
   for (const t of list) {
     if (!isSpecCard(t) || parents.has(low(t.id))) continue;
@@ -53,15 +60,51 @@ export function sliceView(tasks, columns, finish = null) {
       status: rowColumn(r, columns), repo: r.repo || null, terminal: r.terminal || null, started: r.started || null, branch: r.branch || null }));
     parents.set(low(t.id), { kids, line: slicesLine(kids, columns, finish), group: false, rows: true, id: String(t.id), title: String(t.title ?? "") });
   }
-  for (const [pid, kids] of slicesOf(list)) {
+  const owners = slicesOf(list);
+  const last = (columns ?? [])[(columns ?? []).length - 1];
+  for (const [pid, kids] of owners) {
     const parent = cards.get(pid);
     if (!parent || parents.get(pid)?.rows) continue;
     const sorted = [...kids].sort(byId);
     const counted = sorted.map((k) => ({ ...k, status: columnOf(k, columns) }));
-    parents.set(pid, { kids: sorted, line: slicesLine(counted, columns, finish), group: isGroup(sorted), id: String(parent.id), title: String(parent.title ?? "") });
-    for (const k of sorted) parentOf.set(low(k.id), String(parent.id));
+    const nest = isGroupCard(parent);
+    parents.set(pid, { kids: sorted, line: slicesLine(counted, columns, finish), group: nest || isGroup(sorted), nest, id: String(parent.id), title: String(parent.title ?? "") });
+    for (const k of sorted) {
+      parentOf.set(low(k.id), String(parent.id));
+      if (nest && heldBy(parent, k)) nested.set(String(k.file ?? ""), String(parent.id));
+    }
   }
-  return { parents, parentOf };
+  // A GROUP card with no card under it any more: its line says so; like any group it has no Start (its work is its cards).
+  for (const t of list) if (isGroupCard(t) && !parents.has(low(t.id))) parents.set(low(t.id), { kids: [], line: "No cards under it", group: true, nest: true, id: String(t.id), title: String(t.title ?? "") });
+  return { parents, parentOf, nested };
+
+  // Whether a GROUP card holds a card out of its column. Only a plain card is held: a GROUP card, a spec card or a
+  // card with cards of its own under another group (a parent: written by hand) stays in its column with "Part of …",
+  // so nothing is drawn twice or put out of reach. And a GROUP card dragged to the last column doesn't hide a card
+  // still before it: that card is back in its column until it's done too.
+  function heldBy(group, k) {
+    if (isGroupCard(k) || isSpecCard(k) || owners.has(low(k.id))) return false;
+    if (last && columnOf(group, columns) === last && columnOf(k, columns) !== last) return false;
+    return true;
+  }
+}
+
+// A GROUP card: kind: group in its front matter (Build together… writes it; the id is group-<slug>, no ticket id).
+export const isGroupCard = (t) => low(t?.kind) === "group";
+
+// The cards a column or the List draws: shown (every card, or those the search matches) without the cards held by a
+// GROUP card on the board (view.nested), which are rows of its fold. A search matching a held card shows its group
+// card, where the card's row is. all: every card, in the board's order (the result keeps it).
+export function boardCards(shown, all, view) {
+  const nested = view?.nested ?? new Map();
+  const keep = new Set();
+  for (const t of shown ?? []) {
+    const g = nested.get(String(t.file ?? ""));
+    if (g === undefined) { keep.add(String(t.file ?? "")); continue; }
+    const card = (all ?? []).find((x) => low(x.id) === low(g));
+    if (card) keep.add(String(card.file ?? ""));
+  }
+  return (all ?? []).filter((t) => keep.has(String(t.file ?? "")));
 }
 
 // A spec card: `spec:` and a Slices table with rows (a card with a table and no spec: is drawn as any other).
