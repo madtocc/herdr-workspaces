@@ -1040,8 +1040,11 @@ and Reopen (the status, and who and when; accepting a replacement also marks the
 it retires as replaced), `.herdr.json`
 beside the decisions (paths and who accepted), `workspace.jsonc` for Turn on (only
 the `decisions` block added) and for the gear's Keep new decisions and Who accepts in
-Specs (`herdr-ws-spec set`: only that key of the block, comments kept) and `automations/decisions-review.md` when its box is
-ticked, and while `new` takes the next number a lock file beside the decisions
+Specs (`herdr-ws-spec set`: only that key of the block, comments kept), `"on": false` in
+the block for Turn Specs off (`herdr-ws-spec off`), `automations/decisions-review.md` when its box is
+ticked or the gear's review switch adds it, and that file's `enabled:` line when the switch turns it off or on,
+a lock beside `workspace.jsonc` (`.workspace.jsonc.lock`) while one of these writes (and
+`.workspace.jsonc.lock.takeover` for a moment while a lock left by a killed write is taken back), and while `new` takes the next number a lock file beside the decisions
 (`.ADR-0008.lock`, gone once the file is written); its own state is
 `~/.herdr/workspaces/<id>/decisions/` (`reviews.jsonl`, `.seen.json`, and
 `told.jsonl`, the answers it appends for a waiting agent). It reaches the network only through `gh`. The Specs

@@ -368,7 +368,7 @@ export function keepAfterLine(n) {
   return `From the next one. The ${k} decision${k === 1 ? " already written stays where it is" : "s already written stay where they are"}.`;
 }
 // A press on a chip: herdr-ws-spec set <key> <value> --me (the person's, from the gear).
-export const setArgs = (key, value) => (["keep", "accept"].includes(key) ? ["set", key, String(value), "--me"] : null);
+export const setArgs = (key, value) => (["keep", "accept", "review"].includes(key) ? ["set", key, String(value), "--me"] : null);
 // The refusal of a press, in words (set's json: { error: "jsonc" | "block" | "off" | "changed" | "refused" }).
 export function setError(json, fallback, name = "the workspace") {
   switch (json?.error) {
@@ -377,6 +377,8 @@ export function setError(json, fallback, name = "the workspace") {
     case "off": return `Specs is off for ${name}, so nothing was written.`;
     case "changed": return `${name}'s workspace.jsonc kept changing while it was written; nothing was written. Press again.`;
     case "unsafe": return `${name}'s workspace.jsonc couldn't be changed safely here, so nothing was written. Change it in the file: Change folders opens it.`;
+    case "reviewed": return String(json.message ?? `Pull requests in ${name} are already reviewed against the decisions by another automation.`);
+    case "automation": return `${name}'s decisions-review automation can't be changed here: its file has no front matter. Change it in Automations.`;
     case "busy": return `Another change to ${name}'s workspace.jsonc is being written; nothing was written. Try again.`;
     case "write": return `${name}'s workspace.jsonc can't be written (its folder or the file is read-only), so nothing was changed.`;
     case "refused": return "herdr-ws-spec refused it: only the person changes this.";
@@ -398,6 +400,53 @@ export function gearBroken(status, name) {
   if (status.configError) return { kind: "block", title, words: `In its decisions block, ${status.configError}. ${tail}` };
   return null;
 }
+// The review row (criterion 5), from status: its own decisions-review as its file says (review: { exists,
+// enabled }), another automation that reviews (reviewedByOther), Automations on in Settings > Features.
+// note: { added, automations } just after a press here added it. { label, toggle (null: no switch), on,
+// lines: [{ text, tone }], open (offer Open Automations) }.
+export const REVIEW_LABEL = "Review each new pull request against the decisions";
+export function reviewRow(status, { name = "the workspace", note = null, broken = false } = {}) {
+  const r = status?.review ?? {};
+  const autoOn = status?.automations !== false;
+  if (broken) return { label: REVIEW_LABEL, toggle: true, on: false, off: true, lines: [], open: false };
+  if (!(r.exists && r.enabled) && status?.reviewedByOther) return { label: REVIEW_LABEL, toggle: null, on: false, lines: [{ text: `Pull requests in ${name} are already reviewed against the decisions by its automation ${status.reviewedByOther}, so no second review is added.` }], open: false };
+  if (r.exists && r.enabled) {
+    if (note?.added) return { label: REVIEW_LABEL, toggle: true, on: true, lines: [{ text: `Added decisions-review to ${name}'s Automations. ${autoOn ? "Its check must be allowed in Automations before it runs." : "It won't run until Automations is on in Settings > Features."}`, tone: "working" }], open: autoOn };
+    return { label: REVIEW_LABEL, toggle: true, on: true, lines: [{ text: `One reviewer for each pull request that changes files a decision covers. The same switch as decisions-review in Automations.${autoOn ? "" : " Automations is off in Settings > Features, so it doesn't run."}` }], open: false };
+  }
+  if (r.exists) return { label: REVIEW_LABEL, toggle: true, on: false, lines: [{ text: "decisions-review is switched off in Automations; it's kept there. On switches it on again." }], open: false };
+  return { label: REVIEW_LABEL, toggle: true, on: false, lines: [{ text: `On adds the automation decisions-review to ${name}'s Automations: one reviewer for each pull request that changes files a decision covers.` }], open: false };
+}
+
+// The agents still working in the workspace that Turn off doesn't stop: a spec being shaped by an agent
+// whose terminal is there, a decision proposed by one whose terminal is there. live: Herdr's terminal
+// addresses. [{ name, what }] ("claude", "shaping Gift subscriptions").
+export function runningAgents(specs = [], decisions = [], live = []) {
+  const there = new Set((live ?? []).map(String));
+  const out = [];
+  for (const s of specs ?? []) {
+    if (s?.status !== "shaping" && s?.group !== "shaping") continue;
+    const t = s?.agent?.terminal;
+    if (t ? !there.has(String(t)) : s?.agent?.there !== true) continue;
+    out.push({ name: s.agent?.name ? (who(s.agent.name)?.name ?? s.agent.name) : who(s.proposed_by)?.name ?? "an agent", what: `shaping ${s.title || s.id}` });
+  }
+  for (const d of decisions ?? []) {
+    if (d?.status !== "proposed") continue;
+    const w = who(d.proposed_by);
+    if (!w || w.you || !w.terminal || !there.has(w.terminal)) continue;
+    out.push({ name: w.name, what: `writing ${d.title || d.id}` });
+  }
+  return out;
+}
+// Turn off's question (criterion 7): { title, lead, rest }. counts: { decisions, specs, docs }.
+export function offWords(name, counts = {}, running = []) {
+  const n = (k, one) => { const v = Number(counts[k]) || 0; return `${v} ${one}${v === 1 ? "" : "s"}`; };
+  const like = running.slice(0, 2).map((a) => `${a.name} ${a.what}`);
+  const lead = `Agents started in ${name} from now get no decisions and no spec line.${like.length ? ` Ones already running, like ${like.join(" and ")}, keep what they were told.` : ""}`;
+  const rest = `Nothing is deleted: its ${n("decisions", "decision")}, ${n("specs", "spec")} and ${n("docs", "document")} stay where they are, and Turn on starts again with these same choices.`;
+  return { title: `Turn Specs off for ${name}?`, lead, rest };
+}
+
 // The folder rows under "Where decisions, specs and documents are read from": whereRows' (a row per
 // repo, Out of the repos), then the workspace's own specs and documents folders. { name, folder, what, bad }.
 export function folderRows(status, list = []) {
@@ -414,8 +463,20 @@ export function folderRows(status, list = []) {
 }
 
 // Turn on's arguments: on [--keep out] [--review].
+// --keep always: after Turn off the block keeps its Keep new decisions, and the chip says which to use.
+// --me: Turn on is the person's press (over a turned-off block, and switching decisions-review back on, the
+// command asks for it).
 export function onArgs({ keep = "in", review = true, reviewedBy = null } = {}) {
-  return ["on", ...(keep === "out" ? ["--keep", "out"] : []), ...(review && !reviewedBy ? ["--review"] : [])];
+  return ["on", "--me", "--keep", keep === "out" ? "out" : "in", ...(review && !reviewedBy ? ["--review"] : [])];
+}
+// The off screen's chip and box, as the block and decisions-review are, unless pressed there (picked:
+// { keep?, review? }): Keep is the block's own (kept by Turn off); the box is ticked unless the workspace's
+// own decisions-review is there and switched off (Turn on finds it as the person left it).
+export function offChoices(status, picked = {}) {
+  const keep = picked.keep ?? (status?.keep === "out" ? "out" : "in");
+  const r = status?.review;
+  const review = picked.review ?? !(r?.exists && !r.enabled);
+  return { keep, review };
 }
 
 // The detail's sub line under the title.

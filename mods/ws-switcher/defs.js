@@ -2,6 +2,7 @@
 // and what the automations runner starts. The switcher (main.js) and the
 // background runner (runner/main.js) both load these, so they agree.
 
+import { blockOn } from "./specfacts.js";
 import { home, readTextFile, window, shared } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
@@ -96,7 +97,8 @@ export async function loadDefs(saved) {
         group: typeof c.group === "string" && c.group.trim() ? c.group.trim().replace(/\s+/g, " ").slice(0, 40) : null, // its group in the menu
         // Specs' per-workspace switch: a "decisions" block is there (even a mistaken one, which
         // herdr-ws-spec status names). What the block says, the view asks herdr-ws-spec.
-        specs: Object.hasOwn(c, "decisions"),
+        // Off with the block kept ("on": false) counts as off, by the command's own rule (specfacts blockOn).
+        specs: blockOn(c),
       });
     } catch (e) {
       defs.push({ id, dir: at, name: id, color: null, root: "", folders: [], children: [], instructions: "", error: String(e?.message ?? e) });

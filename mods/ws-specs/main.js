@@ -64,7 +64,7 @@ import {
   docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes,
 } from "./viewfacts.js";
 import { trailLine, trailRows, handArgs, handSig, jsoncStep, sentWords } from "./viewfacts.js";
-import { gearTitle, gearLine, acceptLine, keepAfterLine, setArgs, setError, gearBroken, folderRows, writeArgs } from "./viewfacts.js";
+import { gearTitle, gearLine, acceptLine, keepAfterLine, setArgs, setError, gearBroken, folderRows, writeArgs, reviewRow, runningAgents, offWords, offChoices } from "./viewfacts.js";
 
 const bin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 const workspacesDir = () => `${home()}/.herdr/workspaces`;
@@ -143,7 +143,7 @@ export default class Specs extends View {
         // macOS names /tmp and /var by their real place (/private/tmp/…) in the watch's answer, while
         // home() keeps the name it was given: compare without that prefix.
         const priv = (x) => (String(home()).startsWith("/private/") ? String(x) : String(x).replace(/^\/private(?=\/(tmp|var)\/)/, ""));
-        const ours = (q) => { const p = priv(q); return p.startsWith(`${dir}/decisions/`) || p === `${dir}/decisions` || p === `${dir}/workspace.jsonc` || owns.some((o) => p === o || p.startsWith(o + "/")); };
+        const ours = (q) => { const p = priv(q); return p.startsWith(`${dir}/decisions/`) || p === `${dir}/decisions` || p === `${dir}/workspace.jsonc` || p.startsWith(`${dir}/automations/`) || owns.some((o) => p === o || p.startsWith(o + "/")); };
         if (!this.workspace || !Array.isArray(paths) || !paths.some(ours)) continue;
         this.dirtyAt = Date.now();
       }
@@ -171,8 +171,9 @@ export default class Specs extends View {
     this.pressAt = 0;        // the last press on a guarded button
     this.changedAt = 0;      // the detail last changed under the pointer
     this.screen = null;      // "first" | "found" | null: the starting step, with nothing selected
-    this.keep = null;        // the off screen's Keep new decisions chip ("in" | "out")
-    this.review = true;      // the off screen's review box
+    this.keep = null;        // the off screen's Keep new decisions chip ("in" | "out"), from the block (offChoices)
+    this.review = true;      // the off screen's review box, from decisions-review's file (offChoices)
+    this.offPicked = {};     // { keep?, review? }: pressed on the off screen, over what the block says
     this.offCount = null;    // status --count's answer, once per opening
     this.picker = null;      // the Agent picker beside a starting step (dialogs.js AgentPicker), made with a cx
     this.loadError = null;   // status or list couldn't be read: its words, with Try again
@@ -197,6 +198,7 @@ export default class Specs extends View {
     this.sent = {};          // spec id -> It doesn't's sent, with the criterion and when ("Sent to ACM-23")
     this.gear = false;       // the gear's panel shows in the detail pane
     this.keepNote = null;    // { n }: Keep new decisions was just changed here (its second line)
+    this.reviewNote = null;  // { added }: the review was just added by a press here (its amber line)
     this.gen = (this.gen ?? 0) + 1;
     this.query?.set_value("");
   }
@@ -281,7 +283,10 @@ export default class Specs extends View {
       // Turn on's "workspace.jsonc has a mistake" goes once the file reads right again (jsoncStep).
       if (this.jsoncMark) { this.jsoncMark = jsoncStep(this.jsoncMark, st.json); if (!this.jsoncMark && this.error === this.jsoncError) { this.error = null; cx.notify(); } }
       if (this.offCount === null) this.offCount = st.json.defaultCounts ?? [];
-      if (this.keep === null) this.keep = st.json.keep === "out" ? "out" : "in";
+      // The off screen's chip and box follow the block and decisions-review at every read, unless pressed there
+      // (a Keep changed in the gear, then Turn off, comes back as it was; a review switched off stays off).
+      if (st.json.on) this.offPicked = {};
+      ({ keep: this.keep, review: this.review } = offChoices(st.json, this.offPicked));
       if (!st.json.on) { this.list = null; this.decisions = []; cx.notify(); return; }
       const ls = await cli(ws, ["list"]);
       if (gen !== this.gen) return;
@@ -528,6 +533,7 @@ export default class Specs extends View {
     this.gear = true;
     if (this.beside) this.readStatus(cx);
     this.keepNote = null;
+    this.reviewNote = null;
     this.notice = null;
     this.error = null;
     this.armed = null;
@@ -548,6 +554,8 @@ export default class Specs extends View {
     try { had = this.gearHandle.is_focused(); } catch {}
     this.gear = false;
     this.keepNote = null;
+    this.reviewNote = null;
+    if (this.armed?.kind === "off") this.armed = null;
     this.error = null;
     if (keyboard && had && !this.beside) {
       const toQuery = this.gearFromQuery || !this.follow;
@@ -569,15 +577,19 @@ export default class Specs extends View {
   // line and the chips follow at once; then everything is read again.
   setBlock(key, value, cx) {
     const st = this.status;
-    if (!st?.on || st.configError || this.busy || st[key] === value) return;
+    // The review row's value is its automation's switch (status.review), the others the block's keys.
+    const isReview = key === "review";
+    const now0 = isReview ? (st?.review?.exists && st.review.enabled ? "on" : "off") : st?.[key];
+    if (!st?.on || st.configError || this.busy || now0 === value) return;
     const now = Date.now();
     if (tooSoon(this.pressAt, now)) return;
     this.pressAt = now;
     const a = setArgs(key, value);
     if (!a) return;
     // Lit at once, and the status line with it; put back if herdr-ws-spec refuses.
-    const was = st[key];
-    this.status = { ...st, [key]: value };
+    const was = isReview ? st.review : st[key];
+    this.status = isReview ? { ...st, review: { ...(st.review ?? {}), exists: true, enabled: value === "on" } } : { ...st, [key]: value };
+    if (isReview) this.reviewNote = null;
     this.busy = `set-${key}`;
     this.error = null;
     cx.notify();
@@ -587,8 +599,9 @@ export default class Specs extends View {
       try {
         const r = await cli(ws, a);
         if (ws !== this.workspace) return;
-        if (r.json?.ok !== true) { this.error = setError(r.json, r.error, name); this.status = { ...this.status, [key]: was }; return; }
+        if (r.json?.ok !== true) { this.error = setError(r.json, r.error, name); this.status = isReview ? { ...this.status, review: was } : { ...this.status, [key]: was }; return; }
         if (key === "keep" && r.json.changed) this.keepNote = { n };
+        if (isReview && r.json.added) this.reviewNote = { added: true };
         setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
       } finally {
         this.busy = null;
@@ -596,6 +609,44 @@ export default class Specs extends View {
         cx.notify();
       }
     });
+  }
+
+  // Turn Specs off for <name> (criterion 7), answered in its strip: herdr-ws-spec off --me, then the view
+  // reads again and shows the off screen. Nothing else is written.
+  turnOff(cx) {
+    if (this.busy || this.frozen()) return;
+    this.busy = "off";
+    this.armed = null;
+    this.error = null;
+    cx.notify();
+    const ws = this.workspace, name = this.liveDef()?.name ?? ws;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await cli(ws, ["off", "--me"]);
+        if (ws !== this.workspace) return; // another workspace is shown now: its view isn't this answer's
+        if (r.json?.ok !== true) { this.error = setError(r.json, r.error, name); return; }
+        setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
+      } finally {
+        this.busy = null;
+        this.offCount = null;
+        this.reread(cx);
+        cx.notify();
+      }
+    });
+  }
+
+  // Automations, open on decisions-review, as the sidebar's footer opens it.
+  openAutomations() {
+    openOverlay({ mod: "ws-automations", kind: "dialog", modal: true, width: 940, height: 680, props: { workspace: this.workspace, pick: { scope: "workspace", name: "decisions-review" } } });
+  }
+
+  // A switch, as Settings draws one (ws-settings/extras.js toggle): 36×20. off: greyed, no clicks.
+  toggleEl(t, id, on, onClick, off = false) {
+    return div().id(id).w(36).h(20).flex_none().rounded(10).p(2).flex()
+      .bg(on ? t.accent : t.hover).when(on, (el) => el.justify_end())
+      .when(off, (el) => el.opacity(0.4))
+      .when(!off, (el) => el.cursor_pointer().on_click((_e, cx) => onClick(cx)))
+      .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.muted));
   }
 
   // History's 28px icon button, as Refresh; raised with its border while the panel shows.
@@ -667,6 +718,14 @@ export default class Specs extends View {
       this.choiceChip(t, "specs-gear-accept-you", "You", accept === "you", (cx) => this.setBlock("accept", "you", cx), off),
       this.choiceChip(t, "specs-gear-accept-agent", "The agent", accept === "agent", (cx) => this.setBlock("accept", "agent", cx), off),
     ], broken ? [] : [{ text: acceptLine(accept) }]));
+    // Review each new pull request against the decisions: a switch tied to decisions-review's file.
+    const rv = reviewRow(st, { name, note: this.reviewNote, broken: Boolean(broken) });
+    v.child(h_flex().flex_none().gap(12).items_start().when(this.dw > 0, (el) => el.w(this.dw))
+      .child(v_flex().flex_1().min_w(0).gap(4)
+        .child(div().text_size(12.5).font_medium().child(rv.label))
+        .children(rv.lines.map((x) => div().text_size(12).line_height("18px").text_color(x.tone ? t[x.tone] : t.dim).child(x.text)))
+        .when(rv.open && featureOn("automations"), (el) => el.child(h_flex().child(this.button(t, "specs-gear-automations", "Open Automations", () => this.openAutomations(), { quiet: true })))))
+      .when(rv.toggle !== null, (el) => el.child(div().pt(1).child(this.toggleEl(t, "specs-gear-review", rv.on, (cx) => this.setBlock("review", rv.on ? "off" : "on", cx), rv.off || Boolean(this.busy))))));
     body.push(v);
     // Where decisions, specs and documents are read from: Change folders opens workspace.jsonc in a
     // floating window (ADR-0001); its save makes the view read again, so these rows follow.
@@ -683,6 +742,27 @@ export default class Specs extends View {
     body.push(this.section(t, "Where decisions, specs and documents are read from",
       this.button(t, "specs-gear-folders", "Change folders", (cx) => this.openFile(`${def.dir}/workspace.jsonc`, cx), { quiet: true, tip: "Opens workspace.jsonc" }), rows)
       .when(this.dw > 0, (el) => el.w(this.dw)));
+    // Turn Specs off for <name>: quiet and red, last in This workspace; it asks once in a strip in its place.
+    if (this.armed?.kind === "off" && !broken) {
+      const c = st.counts ?? {};
+      const words = offWords(name, { decisions: total(c) + (Number(c.unreadable) || 0), specs: this.specs.filter((x) => x.group !== "unreadable").length, docs: st.docsFound ?? 0 },
+        runningAgents(this.specs, this.decisions, terminals().map((x) => x.address)));
+      const pair = (id, text, fn, el) => el.id(id).h(28).px(11).flex_none().items_center().rounded(7).text_size(12).cursor_pointer()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        // The second half of a double-click lands here: not an answer.
+        .on_click((_e, cx) => { if (!this.busy && !tooSoon(this.armed?.at)) fn(cx); }).child(text);
+      body.push(div().h(14), this.strip(t, "blocked", "specs-gear-off-ask", words.title,
+        v_flex().gap(6).child(div().child(words.lead)).child(div().child(words.rest)),
+        [pair("specs-gear-off-yes", this.busy === "off" ? "Turning off…" : "Turn off", (cx) => this.turnOff(cx), h_flex().bg(t.blocked).text_color(t.solid_foreground).font_medium().hover((x) => x.opacity(0.88))),
+          pair("specs-gear-off-no", "Keep it on", (cx) => { this.armed = null; cx.notify(); }, h_flex().border_1().border_color(t.input).text_color(t.foreground).hover((x) => x.bg(t.hover)))]));
+    } else {
+      body.push(h_flex().flex_none().pt(14).child(div().id("specs-gear-off").flex_none().text_size(12.5).text_color(t.blocked)
+        .when(Boolean(broken), (el) => el.opacity(0.5))
+        .when(!broken, (el) => el.cursor_pointer().hover((x) => x.opacity(0.8)))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click(this.guarded((cx) => { if (broken) return; this.armed = { kind: "off", at: Date.now() }; cx.notify(); }))
+        .child(`Turn Specs off for ${name}`)));
+    }
     return v_flex().id("specs-gear-pane").flex_1().min_w(0).min_h(0).overflow_y_scrollbar().px(22).py(18)
       .track_focus(this.gearHandle)
       .children(body);
@@ -808,7 +888,9 @@ export default class Specs extends View {
     cx.spawn(async (cx) => {
       try {
         const r = await cli(ws, onArgs({ keep: this.keep ?? "in", review: this.review, reviewedBy: this.status?.reviewedBy ?? null }));
-        if (r.json?.error === "jsonc" || r.code === 3) {
+        // A file that doesn't parse (or can't take the block) opens in the editor; every other refusal (busy,
+        // changed, write, unsafe, refused) in setError's own words.
+        if (r.json?.error === "jsonc") {
           const file = r.json?.file ?? `${defOf(ws)?.dir}/workspace.jsonc`;
           const shown = Boolean(await this.openFile(file));
           this.error = `${defOf(ws)?.name ?? ws}'s workspace.jsonc has a mistake, so nothing was written. ${shown ? "It's open in a window" : `Fix ${tilde(file)}`}${shown ? ": fix it" : ""}, then press Turn on again.`;
@@ -819,7 +901,7 @@ export default class Specs extends View {
           this.jsoncMark = { workspace: ws, parse: why.json ? /doesn.?t parse/.test(String(why.json.configError ?? "")) : null, since: Date.now() };
           return;
         }
-        if (r.error) { this.error = `Couldn't turn Specs on: ${r.error}`; return; }
+        if (r.error || r.json?.ok === false) { this.error = r.json?.error ? setError(r.json, r.error, defOf(ws)?.name ?? ws) : `Couldn't turn Specs on: ${r.error}`; return; }
         setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
         notify({ title: `Specs is on for ${defOf(ws)?.name ?? ws}`, body: r.json?.wroteAutomation ? "decisions-review is in Automations. Allow its check when Herdr asks." : "Agents started from now get its decisions.", level: "success" });
       } finally { this.busy = null; this.offCount = null; this.load(cx); cx.notify(); }
@@ -1837,7 +1919,7 @@ export default class Specs extends View {
       .on_click((_e, cx) => { fn(); cx.notify(); }).child(label);
     const tick = h_flex().id("specs-review-box").size(16).flex_none().items_center().justify_center().rounded(4).border_1().cursor_pointer()
       .border_color(this.review ? t.accent : t.input).bg(this.review ? t.accent : t.background).text_color(t.accent_foreground).text_size(11)
-      .on_click((_e, cx) => { this.review = !this.review; cx.notify(); }).child(this.review ? "✓" : "");
+      .on_click((_e, cx) => { this.review = !this.review; this.offPicked = { ...this.offPicked, review: this.review }; cx.notify(); }).child(this.review ? "✓" : "");
     return v_flex().id("specs-off").flex_1().min_h(0).overflow_y_scrollbar().items_center().py(40).px(24)
       .child(v_flex().w_full().max_w(600).gap(14)
         .child(div().text_size(17).font_semibold().child(`Specs is off for ${def.name}`))
@@ -1848,22 +1930,26 @@ export default class Specs extends View {
           .child(h_flex().gap(12).items_center()
             .child(div().w(140).flex_none().text_size(12.5).child("Keep new decisions"))
             .child(h_flex().gap(6)
-              .child(chip("specs-keep-in", "In the repos", keep === "in", () => { this.keep = "in"; }))
-              .child(chip("specs-keep-out", `Out, in ${def.name}'s folder`, keep === "out", () => { this.keep = "out"; }))))
+              .child(chip("specs-keep-in", "In the repos", keep === "in", () => { this.keep = "in"; this.offPicked = { ...this.offPicked, keep: "in" }; }))
+              .child(chip("specs-keep-out", `Out, in ${def.name}'s folder`, keep === "out", () => { this.keep = "out"; this.offPicked = { ...this.offPicked, keep: "out" }; }))))
           .child(div().pl(152).child(this.quiet(t, keepLine(keep, def.name)))))
         .child(st?.reviewedBy
           ? this.quiet(t, `Pull requests in ${def.name} are already reviewed against decisions by its automation ${st.reviewedBy}, so no second review is added.`)
           : h_flex().gap(10).items_start().px(12).py(10).rounded(8).border_1().border_color(t.border).bg(t.surface)
             .child(tick)
             .child(v_flex().flex_1().min_w(0).gap(4)
-              .child(div().id("specs-review-label").font_semibold().text_size(12.5).cursor_pointer().on_click((_e, cx) => { this.review = !this.review; cx.notify(); })
+              .child(div().id("specs-review-label").font_semibold().text_size(12.5).cursor_pointer().on_click((_e, cx) => { this.review = !this.review; this.offPicked = { ...this.offPicked, review: this.review }; cx.notify(); })
                 .child("Also review each new pull request against the decisions"))
-              .child(this.quiet(t, `Adds the automation decisions-review to ${def.name}'s Automations, where it can be switched off. It costs one reviewer run for each pull request that changes files a decision covers; one that touches none starts nothing.`))
+              .child(this.quiet(t, st?.review?.exists
+                ? `Switches ${def.name}'s automation decisions-review on again (it's kept in Automations, switched off). It costs one reviewer run for each pull request that changes files a decision covers; one that touches none starts nothing.`
+                : `Adds the automation decisions-review to ${def.name}'s Automations, where it can be switched off. It costs one reviewer run for each pull request that changes files a decision covers; one that touches none starts nothing.`))
               .child(this.quiet(t, featureOn("automations")
                 ? "Herdr asks you to allow its check once it's added. Until you do, it doesn't run."
                 : "Automations are off in Settings > Features, so it won't run until they're on; Herdr then asks you to allow its check."))))
         .child(h_flex().child(this.button(t, "specs-turn-on", this.busy === "on" ? "Turning on…" : `Turn on for ${def.name}`, this.guarded((cx) => this.turnOn(cx)), { solid: true, off: Boolean(this.busy) })))
-        .child(this.quiet(t, `It adds a decisions block to ${def.name}'s workspace.jsonc. Settings > Experimental turns Specs off in every workspace.`)));
+        .child(this.quiet(t, st?.kept
+          ? `It turns ${def.name}'s decisions block back on, with the choices it had (Who accepts and the folders as before). Settings > Experimental turns Specs off in every workspace.`
+          : `It adds a decisions block to ${def.name}'s workspace.jsonc. Settings > Experimental turns Specs off in every workspace.`)));
   }
 
   // --- the pane beside a terminal (state 5) ---

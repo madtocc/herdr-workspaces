@@ -130,8 +130,21 @@ export function readBlock(cfg, at = {}) {
     if (typeof b[k] === "string" && b[k].trim()) extra[`${k}Dir`] = resolveDir(b[k].trim(), at);
     else errors.push(`"${k}" isn't a folder`);
   }
-  return { on: true, accept, keep, folders, dir, dirRaw, ...extra, ...(errors.length ? { configError: errors.join("; ") } : {}) };
+  // "on": false turns Specs off for the workspace with the block kept (Turn on brings the same choices back).
+  let on = true;
+  if (b.on !== undefined) {
+    if (typeof b.on === "boolean") on = b.on;
+    else if (/^(true|false)$/i.test(String(b.on).trim())) errors.push(`"on" is ${JSON.stringify(b.on)} in quotes: write "on": ${String(b.on).trim().toLowerCase()} without them${String(b.on).trim().toLowerCase() === "false" ? " to turn Specs off" : ""}`);
+    else errors.push(`"on" is ${JSON.stringify(b.on)}, not true or false`);
+  }
+  return { on, ...(on ? {} : { kept: true }), accept, keep, folders, dir, dirRaw, ...extra, ...(errors.length ? { configError: errors.join("; ") } : {}) };
 }
+
+// Is Specs on for a workspace, by its parsed workspace.jsonc: the one rule for the command, the switcher's
+// defs (the view, the tab bar, the bell, the telling) and so the launcher. A block that is there and not
+// "on": false; a mistaken block counts as on (with the defaults), as readBlock says.
+export const blockOn = (cfg) => readBlock(cfg).on === true;
+
 
 // "dir": ~ or absolute as written, else under the workspace's root.
 export function resolveDir(d, at = {}) {
