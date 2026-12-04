@@ -214,6 +214,12 @@ cmp -s "$src/mods/ws-new-menu/hidefacts.js" "$src/mods/ws-pane/hidefacts.js" || 
   exit 1
 }
 
+# An agent pane's header draws the Agents rows' compaction icon.
+cmp -s "$src/mods/ws-agents/compacted.svg" "$src/mods/ws-pane/compacted.svg" || {
+  echo "mods/ws-agents/compacted.svg and mods/ws-pane/compacted.svg differ: make them the same first" >&2
+  exit 1
+}
+
 mkdir -p "$dst/layouts"
 cp "$src/layouts/workspaces.json" "$dst/layouts/workspaces.json"
 
