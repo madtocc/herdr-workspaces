@@ -229,6 +229,15 @@ if [ -z "$mode" ]; then
   case $1 in -*) echo "herdr-ws-agent: unknown option $1" >&2; echo "$usage" >&2; exit 2 ;; esac
   agent=$1
   shift
+  # Printing: --raw and --workspace after the agent would be its own words, silently; refused.
+  if [ -n "$printing" ]; then
+    for w in "$@"; do
+      case "$w" in
+        --) break ;;
+        --raw | --workspace | --workspace=*) echo "herdr-ws-agent: ${w%%=*} goes before the agent: herdr-ws-agent --print-instructions ${w%%=*} … $agent" >&2; echo "$usage" >&2; exit 2 ;;
+      esac
+    done
+  fi
 fi
 # Continuing a conversation (a restart's resume, History's Resume) isn't a new start:
 # History's family tree (noteparent below) leaves it out.
@@ -442,7 +451,7 @@ wsword() { if [ -n "$ws" ]; then printf 'the workspace "%s"' "$ws"; else printf 
 tilde() {
   printf '%s' "$1" | H="$HOME/" awk 'BEGIN { h = ENVIRON["H"] }
     { out = ""; while (h != "/" && (i = index($0, h)) > 0) { out = out substr($0, 1, i - 1) "~/"; $0 = substr($0, i + length(h)) }
-      printf "%s%s", out, $0 }'
+      printf "%s%s%s", (NR > 1 ? "\n" : ""), out, $0 }'
 }
 
 # herdr-core's own folder (config, templates): %APPDATA%\herdr-core on Windows, as herdr-core has it.
@@ -484,11 +493,6 @@ fi
 
 if [ "$mode" = preset ]; then
   case "$pname" in */*|.*|'') echo "herdr-ws-agent: \"$pname\" is a preset's name, not a path" >&2; exit 2 ;; esac
-  file=
-  if [ -n "$ws" ] && [ -f "$wsdir/agents/$pname.md" ]; then file=$wsdir/agents/$pname.md
-  elif [ -f "$templates/$pname.md" ]; then file=$templates/$pname.md
-  else echo "herdr-ws-agent: there's no preset \"$pname\" here (herdr-ws-agent --presets lists them)" >&2; exit 1
-  fi
   task=$*
   # Printing: a word after the preset's name is the agent to print for, not a task.
   pagent=
@@ -505,6 +509,11 @@ if [ "$mode" = preset ]; then
     case "${1:-}" in -*) echo "herdr-ws-agent: unknown option $1" >&2; echo "$usage" >&2; exit 2 ;; esac
     [ $# -le 1 ] || { echo "herdr-ws-agent: --print-instructions --preset $pname takes one agent at most, not \"$*\"" >&2; echo "$usage" >&2; exit 2; }
     pagent=${1:-}
+  fi
+  file=
+  if [ -n "$ws" ] && [ -f "$wsdir/agents/$pname.md" ]; then file=$wsdir/agents/$pname.md
+  elif [ -f "$templates/$pname.md" ]; then file=$templates/$pname.md
+  else echo "herdr-ws-agent: there's no preset \"$pname\" here (herdr-ws-agent --presets lists them)" >&2; exit 1
   fi
   line=$(front "$file" command)
   [ -n "$line" ] || { echo "herdr-ws-agent: $file has no command" >&2; exit 1; }
