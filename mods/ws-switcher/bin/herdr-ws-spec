@@ -2148,7 +2148,8 @@ function cmdSpecShow(w, all, id, flags) {
   // The criteria are listed above with their checks and answers: the text doesn't print them again.
   let body = criteria.length ? F.replaceSection(json.text, "Acceptance criteria", "(Listed above as AC1, AC2, …)") : json.text;
   // The open round too: listed above with its why and options.
-  if (p.open.length) body = F.replaceSection(body, "Open questions", "(Listed above as Open Q…)");
+  // Only what parseOpen read: anything else in the section (a note, a pointer, a Round line in another form) stays.
+  if (p.open.length) body = F.replaceSection(body, "Open questions", (() => { const left = F.openLeft(json.text); return ["(Listed above as Open Q…)", ...(left.length ? ["", ...left] : [])].join("\n"); })());
   L.push("", sp.error ? json.lines.join("\n") : body);
   out(json, L.join("\n"));
 }
