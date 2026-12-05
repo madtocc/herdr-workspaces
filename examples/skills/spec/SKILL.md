@@ -61,8 +61,10 @@ The format, in `references/questions.md` with an example:
   2 to 4 options, each with its effect and its cost; exactly one marked `(Recommended)` with one line of why. Other answers
   are welcome.
 - Tell the person how to answer: `1=B, 3=A`, or in their own words.
-- Before you send a round, write its questions under `## Open questions` in the spec, one line each with its number and
-  your recommendation. Herdr's Specs view shows them there, and the file stays the record if the conversation is lost.
+- Before you send a round, write the whole round under `## Open questions` in the spec: each question's line with its
+  number and recommendation, its "Why it matters" line and its options, in the shape `references/questions.md` shows.
+  Herdr's Specs view shows them there, and the file stays the record if the conversation is lost. Never write a round
+  to `/tmp` or anywhere outside the spec's folder.
 - If your agent has a question tool, you may put the same questions through it, with the same numbers, options and
   recommendation. Otherwise the message is the round: send it and stop until the person answers.
 
@@ -76,13 +78,13 @@ Hearing the answers:
   person as your recommendation and wait. Either way only the person accepts the spec, in Specs; no agent answers that.
 - "Whatever you think" is asked again as a choice between two.
 - A question back ("what does B mean?") means explain first, then ask again.
-- After each round, write every answer into the spec at once: one line `- Q<n>: <question> → <answer>` under
-  `## Clarifications`, under today's date, take the question off `## Open questions`, and edit the section the answer
-  changes, removing what it contradicts. Then
+- After each round, write every answer into the spec at once: one line `- Q<n>: <question> → <answer> (<letter>)` under
+  `## Clarifications`, under today's date, take the question and its options off `## Open questions`, and edit the
+  section the answer changes, removing what it contradicts. Then
   show a short ledger in your reply: settled, still open.
 
 Stop asking when the spec can be written correctly: when you could predict the next answers. Twenty questions is a
-ceiling, not a goal. What is still open then goes under `## Open questions`, each with its recommendation.
+ceiling, not a goal. What is still open then stays under `## Open questions`, in the same shape.
 
 ## 4. Write the spec
 

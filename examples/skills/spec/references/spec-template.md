@@ -90,6 +90,9 @@ None.
   Criteria is a list of criterion numbers. No Card column: the spec goes on the board as one card, whose own `## Slices`
   table (written by `herdr-ws-spec spec cards`) holds each slice's status, branch and agent. An old spec's Card column is
   read and left alone.
-- **Clarifications.** One dated heading per day of questions, one line per answered question, with its number.
-- **Open questions.** While you ask: the round waiting for answers, one line each, `- Q5: <question> (Recommended: A,
-  <one line why>)`. At the end: what is still open, each with its options and your recommendation, or "None.".
+- **Clarifications.** One dated heading per day of questions, one line per answered question, with its number and the
+  letter chosen; the options are dropped.
+- **Open questions.** While you ask: the round waiting for answers, in the shape of `references/questions.md` (the
+  question's line `- Q5: <question> (Recommended: A, <one line why>)`, then its `Why it matters:` line and its options
+  `- A) …`, indented). At the end: what is still open, in the same shape, or "None.". Never keep a round anywhere
+  outside the spec's folder.

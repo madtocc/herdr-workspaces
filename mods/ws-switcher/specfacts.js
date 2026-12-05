@@ -1567,26 +1567,66 @@ export function parseSlices(lines) {
   return { slices, error: null };
 }
 
-// Open questions: "- Q5: <question> (Recommended: A, <why>)", with option lines indented under it.
+// Open questions, in the spec skill's shape (references/questions.md):
+//   - Q5: <question> (Recommended: A, <one line why>)
+//     Why it matters: <one line>
+//     - A) <option>. Effect: … Cost: …        (A to D; a line indented 4+ more joins the option above)
+// Returns [{ n, text, recommended, recommendedLetter, why, options: [{ letter, text }] }]. An old entry (one line,
+// free text, or an indented "Recommended: …" line) still reads: its headline and recommendation, options it can't
+// read left out. recommendedLetter: the letter that opens the recommendation ("A, because…"), or null.
 export function parseOpen(lines) {
   const out = [];
-  let cur = null;
+  let cur = null, last = null;
+  const letterOf = (rec) => { const m = /^\(?([A-Za-z])\)?(?=[\s,.;:)]|$)/.exec(String(rec ?? "").trim()); return m ? m[1].toUpperCase() : null; };
   for (const l of lines ?? []) {
     const m = /^\s{0,3}[-*]\s+(?:\*\*)?Q(\d+)(?:\*\*)?\s*[:.)]\s*(.*)$/i.exec(l);
     if (m) {
       let text = m[2].trim(), recommended = null;
-      const r = /\(?\s*Recommended:\s*([^)]*?)\s*\)?\s*$/i.exec(text);
-      if (r) { recommended = r[1].trim() || null; text = text.slice(0, r.index).trim(); }
-      cur = { n: Number(m[1]), text, recommended, options: [] };
+      const at = text.search(/\(\s*Recommended:/i);
+      const bare = at < 0 ? /\s*Recommended:\s*(.*)$/i.exec(text) : null;
+      if (at >= 0) { recommended = text.slice(at).replace(/^\(\s*Recommended:\s*/i, "").replace(/\)\s*$/, "").trim() || null; text = text.slice(0, at).trim(); }
+      else if (bare) { recommended = bare[1].trim() || null; text = text.slice(0, bare.index).trim(); }
+      cur = { n: Number(m[1]), text, recommended, recommendedLetter: letterOf(recommended), why: null, options: [] };
+      last = null;
       out.push(cur);
       continue;
     }
-    if (cur && /^\s{2,}\S/.test(l)) {
-      const o = l.trim().replace(/^[-*]\s+/, "");
-      const r = /^Recommended:\s*(.*)$/i.exec(o);
-      if (r && !cur.recommended) cur.recommended = r[1].trim();
-      else cur.options.push(o);
-    } else if (l.trim()) cur = null;
+    if (!cur) continue;
+    if (!l.trim()) { last = null; continue; }
+    const ind = /^\s*/.exec(l)[0].replace(/\t/g, "    ").length;
+    if (ind < 2) { cur = null; last = null; continue; }
+    const o = l.trim().replace(/^[-*]\s+/, "");
+    const opt = /^\(?([A-Da-d])\)\s*(.*)$/.exec(o);
+    const rec = /^(?:\*\*)?Recommended:(?:\*\*)?\s*(.*)$/i.exec(o);
+    const why = /^(?:\*\*)?Why it matters:(?:\*\*)?\s*(.*)$/i.exec(o);
+    if (opt) { last = { letter: opt[1].toUpperCase(), text: opt[2].trim() }; cur.options.push(last); }
+    else if (rec) { if (!cur.recommended) { cur.recommended = rec[1].trim() || null; cur.recommendedLetter = letterOf(cur.recommended); } last = null; }
+    else if (why) { if (cur.why == null) cur.why = why[1].trim() || null; last = null; }
+    else if (last && ind >= 4) last.text = `${last.text} ${l.trim()}`.trim();
+    else last = null; // a line it doesn't know ("Answer (in Specs, …): B", free text): left out, and it ends the option
+  }
+  return out;
+}
+
+// The line before a round's questions: "Round 2, sent 2026-12-05." → { round: 2, sent: "2026-12-05" }, or null.
+export function openRound(lines) {
+  for (const l of lines ?? []) {
+    const m = /^\s{0,3}(?:\*\*|_)?Round\s+(\d+)(?:,\s*sent\s+([^.]+?))?\s*\.?(?:\*\*|_)?\s*$/i.exec(l);
+    if (m) return { round: Number(m[1]), sent: m[2] ? m[2].trim() : null };
+  }
+  return null;
+}
+
+// Open questions that don't hold to their own shape, for spec check and propose to mention (never a problem
+// that stops a propose: an old spec's free text is still read). [{ where: "Q5", why }].
+export function openNotes(open) {
+  const out = [];
+  for (const q of open ?? []) {
+    if (!q.options?.length) continue;
+    const letters = q.options.map((o) => o.letter);
+    if (!q.recommendedLetter) out.push({ where: `Q${q.n}`, why: `Q${q.n} has options (${letters.join(", ")}) but its Recommended: doesn't start with one's letter` });
+    else if (!letters.includes(q.recommendedLetter)) out.push({ where: `Q${q.n}`, why: `Q${q.n} recommends ${q.recommendedLetter}, which isn't one of its options (${letters.join(", ")})` });
+    if (q.options.length === 1) out.push({ where: `Q${q.n}`, why: `Q${q.n} has one option; a question offers 2 to 4` });
   }
   return out;
 }
@@ -1623,7 +1663,7 @@ export function parseSpec(text) {
   const body = fm ? fm.body : s;
   const out = {
     title: "", status: null, statusText: "", proposed_by: null, proposed_at: null, accepted_by: null, accepted_at: null,
-    decisions: [], documents: [], criteria: [], slices: [], open: [], clarifications: [], headings: [],
+    decisions: [], documents: [], criteria: [], slices: [], open: [], openRound: null, clarifications: [], headings: [],
     buildsOnIds: [], proposesIds: null, error: null, errorKind: null,
   };
   const tl = titleLineOf(body);
@@ -1647,6 +1687,7 @@ export function parseSpec(text) {
   out.slices = sl.slices;
   if (sl.error && !out.error) { out.error = sl.error; out.errorKind = "slice"; }
   out.open = parseOpen(sectionOf(secs, "Open questions")?.lines);
+  out.openRound = out.open.length ? openRound(sectionOf(secs, "Open questions")?.lines) : null;
   out.clarifications = parseClarifications(sectionOf(secs, "Clarifications")?.lines);
   for (const l of sectionOf(secs, "Decisions")?.lines ?? []) {
     const m = /^\s*(?:[-*]\s+)?(?:\*\*|__)?(builds on|proposes)(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(.*)$/i.exec(l);

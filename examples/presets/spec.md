@@ -12,8 +12,11 @@ installed, these rules still hold:
   (`herdr-ws-spec spec list`), the documents you were given and the code the feature touches. Look facts up; never ask them.
 - Start the file with `herdr-ws-spec spec new "<title>"` and keep everything in that one file.
 - Ask only the real choices: rounds of at most four, numbered across the whole interview, each with one "Why it matters"
-  line, 2 to 4 options with effect and cost, exactly one recommended. Answers come as `1=B, 3=A`. An unanswered question
-  stays open; never settle it to your recommendation. Write each answer into the spec's Clarifications at once. Answers
+  line, 2 to 4 options with effect and cost, exactly one recommended. Before sending a round, write it whole under the
+  spec's `## Open questions` (each question's line with `(Recommended: <letter>, why)`, then its `Why it matters:` line
+  and its `- A) …` options, indented); never in `/tmp` or outside the spec's folder. Answers come as `1=B, 3=A`. An
+  unanswered question stays open; never settle it to your recommendation. Write each answer into the spec's
+  Clarifications at once and take the question and its options off Open questions. Answers
   from another agent count as the person's only when it says the person asked it to answer; then write who answered.
 - Write the spec: Problem, Outcome, Scope, Decisions, Acceptance criteria (numbered, observable, quotes word for word as
   `> [doc:<name>] "<text>"`), Failure cases, Slices (every criterion in exactly one slice, slice 1 reaches the Outcome),

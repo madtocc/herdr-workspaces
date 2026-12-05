@@ -19,6 +19,34 @@ Round 2. Answer by number, for example 5=B, 7=A, or in your own words.
    Recommended: A, because no document asks for buyer refunds and B can be added later.
 ```
 
+## The round in the spec
+
+Before you send it, write the round under `## Open questions` in the spec, in this shape, so it survives a lost
+conversation and Specs can show it:
+
+```markdown
+## Open questions
+
+Round 2, sent 2026-12-05.
+
+- Q5: Should a gift that ends turn into a paid subscription for the recipient? (Recommended: A, the document says a gift never auto-renews)
+  Why it matters: it decides whether the recipient's card is ever asked for. Today support's gifts renew silently.
+  - A) No, it just ends, and the recipient is invited to subscribe. Effect: no card stored for a gift. Cost: some recipients lapse.
+  - B) Yes, if the recipient adds a card when redeeming. Effect: smoother renewal. Cost: a second checkout in redeem.
+- Q6: Who can refund a gift? (Recommended: A, no document asks for buyer refunds and B can be added later)
+  Why it matters: it sets who sees the refund button and whether the buyer can do it alone.
+  - A) Staff only, from the order page. Effect: one place to build. Cost: buyers must write to support.
+  - B) Staff, and the buyer within 14 days. Effect: fewer support emails. Cost: a buyer-facing screen and its rules.
+```
+
+- The question's line starts the line with `- Q<n>:` and ends with `(Recommended: <letter>, <one line why>)`.
+- Under it, indented two spaces: one `Why it matters:` line, then each option as `- A) …` with its Effect and Cost on
+  the same line. A long option may go on over lines indented four spaces or more.
+- The recommended letter is one of the options' letters.
+- One line before the questions says which round is waiting: `Round 2, sent <date>.`. Nothing else goes between them.
+- The round lives only in the spec file (or a file beside it in the spec's folder): never in `/tmp`, never only in the
+  chat.
+
 ## The rules
 
 - At most four questions a round; fewer is fine. Only ask a question once the ones it depends on are settled.
@@ -35,7 +63,9 @@ Round 2. Answer by number, for example 5=B, 7=A, or in your own words.
 - A question not answered stays open. Ask it again in the next round, or list it under Open questions.
 - "Whatever you think" or "you decide": ask again as a choice between your recommendation and the next best one.
 - An answer that brings up something new may be a new question; give it the next number.
-- Write each answer into the spec before the next round: the Clarifications line and the section it changes.
+- Write each answer into the spec before the next round: the Clarifications line and the section it changes. The
+  question leaves Open questions with its options; under Clarifications it is one line,
+  `- Q5: Should a gift that ends turn into a paid subscription? → No, it just ends (A)`.
 
 ## The ledger
 
