@@ -1573,10 +1573,13 @@ export function parseSlices(lines) {
 //     - A) <option>. Effect: … Cost: …        (A to D, capitals)
 // A line indented deeper than the why or an option above it (4 spaces or more) goes on with that line, even when it
 // starts like an option ("a) …").
-// Returns [{ n, text, recommended, recommendedLetter, why, options: [{ letter, text }] }]. An old entry (one line,
-// free text, or an indented "Recommended: …" line) still reads: its headline and recommendation, options it can't
-// read left out; an indented line it doesn't know ("Answer (in Specs, …): B", free text) is left out and ends the
-// line above. recommendedLetter: the capital A to D that opens the recommendation ("A, because…"), or null.
+//     Answer (in Specs, 2026-12-05): B. Note: <one line>   (the person's, written by `spec answer`)
+// Returns [{ n, text, recommended, recommendedLetter, why, options: [{ letter, text }], answer }]. An old entry (one
+// line, free text, or an indented "Recommended: …" line) still reads: its headline and recommendation, options it
+// can't read left out; an indented line it doesn't know (free text) is left out and ends the line above.
+// recommendedLetter: the capital A to D that opens the recommendation ("A, because…"), or null. answer: the
+// question's Answer line from Specs ({ letter (null for an answer in the person's own words), note, date }; the
+// last one when there are several), or null.
 export const parseOpen = (lines) => readOpen(lines).open;
 
 // parseOpen's reading, with the indexes of the lines it took (questions, why, options, their wraps, an indented
@@ -1602,7 +1605,7 @@ function readOpen(lines) {
         recommended = (close < 0 ? inner.replace(/\)\s*$/, "") : inner).trim() || null;
         text = text.slice(0, at).trim();
       } else if (bare) { recommended = bare[1].trim() || null; text = text.slice(0, bare.index).trim(); }
-      cur = { n: Number(m[1]), text, recommended, recommendedLetter: letterOf(recommended), why: null, options: [] };
+      cur = { n: Number(m[1]), text, recommended, recommendedLetter: letterOf(recommended), why: null, options: [], answer: null };
       last = null;
       out.push(cur);
       used.add(idx);
@@ -1612,6 +1615,9 @@ function readOpen(lines) {
     if (!l.trim()) { last = null; continue; }
     const ind = /^\s*/.exec(l)[0].replace(/\t/g, "    ").length;
     if (ind < 2) { cur = null; last = null; continue; }
+    // The person's answer from Specs: never a wrap of the line above, however deep it sits.
+    const ans = answerOfLine(l);
+    if (ans) { cur.answer = ans; last = null; used.add(idx); continue; }
     // A bulleted capital option ("- A) …") is an option however deep it sits, never a wrap.
     if (last && ind >= 4 && ind > last.ind && !/^[-*]\s+\(?[A-D]\)/.test(l.trim())) { last.into[last.key] = `${last.into[last.key] ?? ""} ${l.trim()}`.trim(); used.add(idx); continue; }
     const o = l.trim().replace(/^[-*]\s+/, "");
@@ -1624,6 +1630,131 @@ function readOpen(lines) {
     else last = null;
   }
   return { open: out, used };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Answers given in Specs (`herdr-ws-spec spec answer`, the person's): one line under the question,
+//   "  Answer (in Specs, 2026-12-05): B. Note: only for a gift bought in the last 14 days"
+// "own words" in place of the letter when the note alone is the answer; ". Note: …" only with a note.
+
+const ANSWER_LINE = /^\s+(?:[-*]\s+)?Answer\s*\(in Specs(?:,\s*([^)]*?))?\s*\)\s*:\s*(.*)$/i;
+// An Answer line read: { letter, note, date }, or null for any other line.
+export function answerOfLine(line) {
+  const m = ANSWER_LINE.exec(String(line ?? ""));
+  if (!m) return null;
+  const rest = m[2].trim();
+  const r = /^(?:\(?([A-D])\)?|own words)\s*(?:\.\s*(?:Note:\s*([\s\S]*))?)?$/i.exec(rest);
+  if (r) return { letter: r[1] ? r[1].toUpperCase() : null, note: r[2] != null && r[2].trim() ? r[2].trim() : null, date: m[1] ? m[1].trim() : null };
+  // Words it can't read as a letter: kept as the note, so nothing the person wrote is lost.
+  return { letter: null, note: rest || null, date: m[1] ? m[1].trim() : null };
+}
+// A note as one line: no line breaks, no control characters, spaces run together.
+// C0, DEL and C1 (U+0080 to U+009F: NEL, the 8-bit CSI) as well as the Unicode line and paragraph separators.
+export const noteLine = (v) => String(v ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+// The line written under a question (two spaces in, as its why and options).
+export function answerLine({ letter = null, note = null, date }) {
+  const n = noteLine(note);
+  return `  Answer (in Specs, ${date}): ${letter ? String(letter).toUpperCase() : "own words"}${n ? `. Note: ${n}` : ""}`;
+}
+
+// spec answer's arguments checked against the spec as it is now: { ok: true, answers: [{ n, letter, note }] } in the
+// order given, or { ok: false, why, message } (nothing is written). In criterion 7's order: a spec not being shaped,
+// an answer that isn't <n>=<letter>, a question twice, a question not under Open questions, a letter that isn't one of
+// its options, a question given neither a letter nor a note. picks: ["5=A", …]; notes: ['6=only …', …].
+export function answerPlan({ id, status, open, picks = [], notes = [] }) {
+  const no = (why, message) => ({ ok: false, error: "answer", why, message });
+  if (status !== "shaping") return no("status", `${id} is ${status ?? "not read"}, not being shaped; nothing written. Answers go in while a spec is being shaped.`);
+  const by = new Map();
+  const order = [];
+  const take = (n) => { if (!by.has(n)) { by.set(n, { n, letter: null, note: null, given: { letter: false, note: false } }); order.push(n); } return by.get(n); };
+  for (const raw of picks) {
+    const m = /^\s*Q?(\d+)\s*=\s*([A-Za-z])\s*$/i.exec(String(raw));
+    if (!m) return no("argument", `"${String(raw).slice(0, 40)}" isn't an answer: give <question>=<letter>, as 5=A; nothing written.`);
+    const a = take(Number(m[1]));
+    if (a.given.letter) return no("twice", `Q${a.n} is given two letters; give it one; nothing written.`);
+    a.letter = m[2].toUpperCase(); a.given.letter = true;
+  }
+  for (const raw of notes) {
+    const m = /^\s*Q?(\d+)\s*=([\s\S]*)$/i.exec(String(raw));
+    if (!m) return no("argument", `--note takes <question>="…", as --note 6="only for gifts"; nothing written.`);
+    const a = take(Number(m[1]));
+    if (a.given.note) return no("twice", `Q${a.n} is given two notes; give it one; nothing written.`);
+    a.note = noteLine(m[2]) || null; a.given.note = true;
+  }
+  if (!order.length) return no("none", `spec answer needs an answer: <question>=<letter> (5=A), or --note <question>="…"; nothing written.`);
+  const qs = new Map((open ?? []).map((q) => [Number(q.n), q]));
+  for (const n of order) if (!qs.has(n)) return no("not-open", `Q${n} isn't under the spec's Open questions; nothing written.`);
+  for (const n of order) {
+    const a = by.get(n), q = qs.get(n);
+    const letters = (q.options ?? []).map((o) => o.letter);
+    if (a.letter && !letters.length) return no("no-options", `Q${n} has no options to pick; answer it in your own words with --note ${n}="…"; nothing written.`);
+    if (a.letter && !letters.includes(a.letter)) return no("letter", `Q${n} has no option ${a.letter} (its options are ${letters.join(", ")}); nothing written.`);
+    if (!a.letter && !a.note) return no("empty", `Q${n} is given neither a letter nor a note; nothing written.`);
+  }
+  return { ok: true, answers: order.map((n) => ({ n, letter: by.get(n).letter, note: by.get(n).note })) };
+}
+
+// The spec's text with each answer's line under its question in ## Open questions (an earlier Answer line there
+// taken out), nothing else changed: other lines, their line ends and a missing last newline kept. The line goes after
+// the question's last line (its why, options and their wraps). answers: [{ n, letter, note }]; null when a question
+// isn't there (spec answer checked it first, against the same text).
+export function withAnswers(text, answers, date) {
+  const s = String(text ?? "");
+  const parts = s.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const L = parts.map((p) => ({ text: p.replace(/\r?\n$/, ""), eol: /\r\n$/.test(p) ? "\r\n" : p.endsWith("\n") ? "\n" : "" }));
+  const eolOf = s.includes("\r\n") ? "\r\n" : "\n";
+  // The section: after its heading, to the next ## heading (code fences skipped, as specSections does).
+  let fence = false, start = -1, end = L.length;
+  for (let i = 0; i < L.length; i++) {
+    if (/^\s*(```|~~~)/.test(L[i].text)) fence = !fence;
+    const h = !fence && /^##\s+(.+?)\s*#*\s*$/.exec(L[i].text);
+    if (!h) continue;
+    if (start >= 0) { end = i; break; }
+    if (h[1].trim().toLowerCase() === "open questions") start = i + 1;
+  }
+  if (start < 0) return null;
+  const HEAD = /^\s{0,3}[-*]\s+(?:\*\*)?Q(\d+)(?:\*\*)?\s*[:.)]/i;
+  const indent = (t) => /^\s*/.exec(t)[0].replace(/\t/g, "    ").length;
+  let out = L.slice();
+  for (const a of answers ?? []) {
+    // Never a line inside a code fence (an example), as the section's heading isn't read there either.
+    let at = -1, inFence = false;
+    for (let i = start; i < end; i++) {
+      if (/^\s*(```|~~~)/.test(out[i].text)) { inFence = !inFence; continue; }
+      const m = !inFence && HEAD.exec(out[i].text);
+      if (m && Number(m[1]) === Number(a.n)) { at = i; break; }
+    }
+    if (at < 0) return null;
+    // The question's own lines: indented, up to the next question or a line at the left (blank lines between kept in).
+    let lastLine = at;
+    const old = [];
+    for (let i = at + 1; i < end; i++) {
+      const t = out[i].text;
+      if (!t.trim()) continue;
+      if (HEAD.test(t) || indent(t) < 2) break;
+      if (ANSWER_LINE.test(t)) old.push(i); else lastLine = i;
+    }
+    const line = { text: answerLine({ ...a, date }), eol: "" };
+    const next = out.slice();
+    // A last line with no newline gets one, and the new line ends the text as it did.
+    if (!next[lastLine].eol) { next[lastLine] = { ...next[lastLine], eol: eolOf }; line.eol = ""; }
+    else line.eol = next[lastLine].eol;
+    next.splice(lastLine + 1, 0, line);
+    const shift = (i) => (i > lastLine ? i + 1 : i);
+    for (const i of old.map(shift).sort((x, y) => y - x)) next.splice(i, 1);
+    end += 1 - old.length;
+    out = next;
+  }
+  return out.map((x) => x.text + x.eol).join("");
+}
+
+// What spec answer says it did: "acme/gift: 2 answers written under Open questions (Q5 A, Q6 B with a note); claude
+// t2a is told when its turn ends." tell: { to: "claude t2a" } when the shaping agent is told, else { nobody: why }.
+export function answerWords(id, answers, tell) {
+  const one = (a) => `Q${a.n} ${a.letter ? `${a.letter}${a.note ? " with a note" : ""}` : "in your own words"}`;
+  const n = (answers ?? []).length;
+  const tail = tell?.to ? `${tell.to} is told when its turn ends.` : `nobody is told: ${tell?.nobody ?? "no agent is shaping it"}.`;
+  return `${id}: ${n} answer${n === 1 ? "" : "s"} written under Open questions (${(answers ?? []).map(one).join(", ")}); ${tail}`;
 }
 
 // The line before a round's questions: "Round 2, sent 2026-12-05." → { round: 2, sent: "2026-12-05" }, or null. A
