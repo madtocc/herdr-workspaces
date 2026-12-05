@@ -1428,6 +1428,36 @@ export function replaceSection(text, name, line) {
   return [...lines.slice(0, i + 1), "", line, ...(j < lines.length ? [""] : []), ...lines.slice(j)].join("\n");
 }
 
+// A text whose "## Slices" table keeps only the rows of these slices (ids, any case); its header, its separator and the
+// rest of the text as they are. A table with no Slice column, or no Slices section: as is.
+export function slicesTableOnly(text, ids) {
+  const want = new Set((ids ?? []).map((x) => String(x).trim().toUpperCase()));
+  const lines = String(text ?? "").split("\n");
+  let inSlices = false, col = -1, fence = false;
+  const out = [];
+  for (const l of lines) {
+    if (/^\s*(```|~~~)/.test(l)) fence = !fence;
+    if (!fence && /^##?\s/.test(l)) { inSlices = /^##\s+slices\s*#*\s*$/i.test(l.trim()); col = -1; out.push(l); continue; }
+    if (!inSlices || fence || !/^\s*\|/.test(l)) { out.push(l); continue; }
+    const cells = tableCells(l);
+    if (col < 0) { col = cells.map((c) => plainCell(c).toLowerCase()).indexOf("slice"); if (col < 0) inSlices = false; out.push(l); continue; }
+    if (cells.every((c) => /^\s*:?-*:?\s*$/.test(c))) { out.push(l); continue; }
+    if (want.has(plainCell(cells[col]).toUpperCase())) out.push(l);
+  }
+  return out.join("\n");
+}
+
+// A text with its section ("## <name>" up to the next "# " or "## " heading) left out. No such section: as is.
+export function withoutSection(text, name) {
+  const lines = String(text ?? "").split("\n");
+  const want = String(name).toLowerCase();
+  const i = lines.findIndex((l) => /^##\s/.test(l) && l.replace(/^##\s+/, "").trim().toLowerCase() === want);
+  if (i < 0) return String(text ?? "");
+  let j = i + 1;
+  while (j < lines.length && !/^##?\s/.test(lines[j])) j++;
+  return [...lines.slice(0, i), ...lines.slice(j)].join("\n");
+}
+
 export const SPEC_HEADINGS = ["Problem", "Outcome", "Scope", "Decisions", "Acceptance criteria", "Failure cases to check", "Slices", "Clarifications", "Open questions"];
 
 // ---------------------------------------------------------------------------------------------
@@ -2146,9 +2176,11 @@ export function cardsWords(r) {
 
 // What spec start and spec done check first, in this order: an agent may build the spec (buildRefusal), it has the
 // slice, a slice in the last column is done (start), and (start only) the slices it waits for have rows in the board's
-// finish column or later, as Build slices… leaves a slice out.
+// finish column or later, as Build slices… leaves a slice out, or are started on this slice's branch in its repo
+// (chainProblem).
 // A refusal { ok: false, error, message, … } or { ok: true, slice, row } (row: the slice's, or null with none yet).
-function sliceFirst({ spec, slice: sliceId, slices = [], card = null, rows = null, board }, start) {
+function sliceFirst(ctx, start) {
+  const { spec, slice: sliceId, slices = [], card = null, rows = null, board } = ctx;
   const id = spec?.id ?? "";
   const no = buildRefusal(spec);
   if (no) return no;
@@ -2161,18 +2193,62 @@ function sliceFirst({ spec, slice: sliceId, slices = [], card = null, rows = nul
   const at = row ? columnAt(cols, row.status) : -1;
   if (start && row && at === cols.length - 1 && cols.indexOf(board.start) !== at) return { ok: false, error: "done", card: card.id, slice: sl.id, status: cols[at], message: `${card.id} (${sl.id}) is in ${columnLabel(cols[at])}: the slice is done. Nothing was written.` };
   if (start) {
-    const fin = cols.indexOf(board.finish);
-    const waiting = [];
+    const fin = cols.indexOf(board.finish), st = cols.indexOf(board.start);
+    const waiting = [], chained = [];
     for (const a of sl.after ?? []) {
       const r = rowOf(a);
-      if (!r || columnAt(cols, r.status) < fin) waiting.push({ slice: String(a), card: r ? card.id : null, status: r ? cols[columnAt(cols, r.status)] : null });
+      const ra = r ? columnAt(cols, r.status) : -1;
+      if (r && ra >= fin) continue;
+      // Started and not finished: built on in the same repo and on the same branch (chainProblem), else it waits.
+      if (r && st >= 0 && ra >= st) {
+        const why = chainProblem(ctx, sl, row, slices.find((x) => String(x.id).toUpperCase() === String(a).toUpperCase()) ?? { id: a }, r);
+        if (!why) { chained.push(String(a).toUpperCase()); continue; }
+        waiting.push({ slice: String(a), card: card.id, status: cols[ra], ...why });
+        continue;
+      }
+      waiting.push({ slice: String(a), card: r ? card.id : null, status: r ? cols[ra] : null });
     }
     if (waiting.length) {
-      const words = waiting.map((x) => `${x.slice} (${x.card ? `in ${columnLabel(x.status)}` : "not on a card yet"})`);
-      return { ok: false, error: "waits", slice: sl.id, waiting, message: `${sl.id} waits for ${andWords(words)}: build and review ${waiting.length > 1 ? "those" : "that"} first.` };
+      const plain = waiting.filter((x) => !x.why), told = waiting.filter((x) => x.why);
+      const words = plain.map((x) => `${x.slice} (${x.card ? `in ${columnLabel(x.status)}` : "not on a card yet"})`);
+      const L = plain.length ? [`${sl.id} waits for ${andWords(words)}: build and review ${plain.length > 1 ? "those" : "that"} first.`] : [];
+      for (const x of told) L.push(x.words);
+      if (told.length) L.push("Nothing was written.");
+      return { ok: false, error: "waits", slice: sl.id, waiting: waiting.map(({ words: _x, ...w }) => w), ...(told.length && !plain.length ? { why: told[0].why } : {}), message: L.join(" ") };
     }
+    return { ok: true, slice: sl, row, chained };
   }
   return { ok: true, slice: sl, row };
+}
+
+// A row's repo: its own Repo cell, else its slice's in the spec ("" for a spec in one repo).
+const repoKey = (row, slice) => String(row?.repo || slice?.repo || "").trim().toLowerCase();
+
+// Whether spec start may build a slice on a dependency that is started but not finished (its row from the start column
+// up to the finish column): one builder chaining slices in one repo, on one branch, one commit each. It may when the
+// two are in the same repo, the dependency's row has a branch and this slice's would be the same one (--branch, else
+// this folder's branch, else the row's own), and the dependency's Terminal is this terminal, empty, or an agent that
+// isn't live any more; another live agent's only with --chain (ctx.chain: a fresh helper taking over its branch).
+// ctx.agents: { [slice]: rowAgent's { live, name, unknown, why } } for the dependencies' terminals. null when it may,
+// else { why: "repo" | "branch" | "agent" | "unknown", words, … }.
+function chainProblem(ctx, sl, row, dep, depRow) {
+  const { board, who = {}, branch = {}, agents = {}, chain = false } = ctx;
+  const id = String(dep.id).toUpperCase();
+  const at = columnLabel(board.columns[columnAt(board.columns, depRow.status)]);
+  const mine = repoKey(row, sl), theirs = repoKey(depRow, dep);
+  if (mine !== theirs) return { why: "repo", repo: theirs || null, words: `${sl.id} waits for ${id}, in ${at} in ${theirs || "another repo"}: ${sl.id} is in ${mine || "another repo"}, so it can't be built on ${id}'s branch. Finish and review ${id} first.` };
+  const depBranch = String(depRow.branch ?? "").trim() || null;
+  const myBranch = branch.name ?? (String(row?.branch ?? "").trim() || null);
+  if (!depBranch) return { why: "branch", branch: null, words: `${sl.id} waits for ${id}, in ${at} with no branch on its row, so it can't tell it's building on the same branch. Finish and review ${id} first, or run spec start ${id} again from its branch.` };
+  if (myBranch !== depBranch) return { why: "branch", branch: depBranch, mine: myBranch, words: myBranch
+    ? `${sl.id} waits for ${id}, in ${at} on ${depBranch}: ${sl.id} would be on ${myBranch}. Build it on ${depBranch} (run this from that branch, or --branch ${depBranch}), or finish and review ${id} first.`
+    : `${sl.id} waits for ${id}, in ${at} on ${depBranch}: this folder has no branch of its own for ${sl.id}. Run this from ${depBranch}, or pass --branch ${depBranch}.` };
+  const term = String(depRow.terminal ?? "").trim();
+  if (!term || (who.terminal && term === who.terminal) || chain) return null;
+  const a = agents[id] ?? { unknown: true };
+  if (a.unknown) return { why: "unknown", terminal: term, words: `${sl.id} waits for ${id}, in ${at} on ${depBranch} with an agent in ${term}, and hc couldn't say whether it's still there. Try again from a Herdr terminal, or pass --chain to build on it anyway.` };
+  if (a.live) return { why: "agent", terminal: term, agent: { name: a.name, terminal: term }, words: `${sl.id} waits for ${id}, which ${a.name} in ${term} is building on ${depBranch} (in ${at}). Leave ${sl.id} to it, or pass --chain to take over from it on ${depBranch}.` };
+  return null;
 }
 
 // The rows as they are once `set` ({ S1: { status, … } }) is written.
@@ -2219,7 +2295,8 @@ export function sliceStart(ctx) {
   if (!first.ok) return first;
   const { slice: sl, row } = first;
   if (!row) return { ok: true, make: true, slice: sl.id };
-  const { card, board, who = {}, agent = null, branch = {}, today } = ctx;
+  const { card, board, who = {}, branch = {}, today } = ctx;
+  const agent = ctx.agent ?? ctx.agents?.[sl.id] ?? null;
   const cols = board.columns;
   const at = columnAt(cols, row.status), st = cols.indexOf(board.start), fin = cols.indexOf(board.finish);
   const rowTerm = String(row.terminal ?? "").trim();
@@ -2244,7 +2321,7 @@ export function sliceStart(ctx) {
   const after = rowsAfter(ctx.rows, { [sl.id]: { ...set, ...(rowBranch ? { branch: rowBranch } : {}) } });
   const fields = cardFieldsAfter("start", { card, rows: after, slices: ctx.slices, board, branch: rowBranch });
   return {
-    ok: true, card: card.id, slice: sl.id, from: row.status || null, status: already ? cols[at] : board.start, set: Object.keys(set).length ? { [sl.id]: set } : {}, fields, already,
+    ok: true, card: card.id, slice: sl.id, chained: first.chained ?? [], from: row.status || null, status: already ? cols[at] : board.start, set: Object.keys(set).length ? { [sl.id]: set } : {}, fields, already,
     back: !already && at >= fin, branch: rowBranch, branchWritten: "branch" in set, branchWas: "branch" in set && was ? was : null,
     branchWhy: rowBranch ? null : branch.why ?? null, branchBase: branch.base ?? null,
     terminal: who.terminal ?? null, program: who.terminal ? who.program ?? "agent" : null, cardMoved: fields.status ?? null,
@@ -2282,21 +2359,55 @@ export function sliceDone(ctx) {
   const was = String(row.branch ?? "").trim() || null;
   const already = at >= fin;
   const set = already ? {} : { status: board.finish };
-  // The branch by start's rule, on a row that has none yet (one never started, or started outside a branch).
-  if (!already && !was && branch.name) set.branch = branch.name;
+  // The branch by start's rule, on a row that has none yet (one never started, or started outside a branch), and only
+  // when the row is in this folder's repo (branch.repo), or in the repo of a row already on that branch: a branch of
+  // api never lands on a web row (spec done --all from api).
+  const rowRepo = repoKey(row, sl);
+  const sliceOf = (r) => (ctx.slices ?? []).find((x) => String(x.id).toUpperCase() === String(r.slice).toUpperCase());
+  const branchFits = !rowRepo || (branch.repo ? String(branch.repo).toLowerCase() === rowRepo
+    : (ctx.rows ?? []).some((r) => String(r.branch ?? "").trim() === branch.name && repoKey(r, sliceOf(r)) === rowRepo));
+  const otherRepo = !already && !was && branch.name && !branchFits;
+  if (!already && !was && branch.name && branchFits) set.branch = branch.name;
   const after = rowsAfter(ctx.rows, { [sl.id]: set });
   const fields = cardFieldsAfter("done", { card, rows: after, slices: ctx.slices, board });
   return {
     ok: true, card: card.id, slice: sl.id, from: row.status || null, status: already ? cols[at] : board.finish, set: Object.keys(set).length ? { [sl.id]: set } : {}, fields, already,
     neverStarted: !already && at < st && !String(row.started ?? "").trim(), answers,
-    branch: was ?? branch.name ?? null, branchWritten: "branch" in set, branchWhy: was || branch.name ? null : branch.why ?? null, branchBase: branch.base ?? null,
+    branch: was ?? (otherRepo ? null : branch.name ?? null), branchWritten: "branch" in set,
+    branchWhy: was ? null : otherRepo ? "repo" : branch.name ? null : branch.why ?? null, branchBase: branch.base ?? null,
+    ...(otherRepo ? { branchRepo: rowRepo, hereRepo: branch.repo ? String(branch.repo) : null } : {}),
     cardMoved: fields.status ?? null,
   };
 }
 
+// spec start and spec done for several slices at once (ctx.slice: their ids, in the order given; one id is the
+// one-slice case): each is decided on the rows and card as the ones before it leave them, so S2 after S1 sees S1
+// started on this branch by this terminal. The first refusal is the answer (nothing is written for any of them), as is
+// a slice with no row yet ({ ok: true, make: true }: spec cards writes the rows, then this is asked again). Else
+// { ok: true, card, set (every slice's cells), fields (the card's lines, the last step's over the first's), cardMoved,
+// results: [each slice's own answer, as sliceStart or sliceDone gives it] }.
+function slicesFold(ctx, one) {
+  const ids = [...new Set((Array.isArray(ctx.slice) ? ctx.slice : [ctx.slice]).map((x) => String(x ?? "").trim().toUpperCase()).filter(Boolean))];
+  let rows = ctx.rows, card = ctx.card;
+  const set = {}, fields = {}, results = [];
+  for (const id of ids) {
+    const r = one({ ...ctx, slice: id, rows, card });
+    if (!r.ok || r.make) return ids.length > 1 ? { ...r, slices: ids } : r;
+    for (const [k, v] of Object.entries(r.set ?? {})) set[k] = { ...(set[k] ?? {}), ...v };
+    Object.assign(fields, r.fields ?? {});
+    rows = rowsAfter(rows, r.set ?? {});
+    card = { ...card, ...(r.fields ?? {}) };
+    results.push(r);
+  }
+  return { ok: true, card: ctx.card?.id ?? null, set, fields, cardMoved: fields.status ?? null, results };
+}
+export const slicesStart = (ctx) => slicesFold(ctx, sliceStart);
+export const slicesDone = (ctx) => slicesFold(ctx, sliceDone);
+
 // The branch line's words when a row has no branch: after a start or a done.
 function noBranchWords(r) {
   if (r.branch || !r.branchWhy) return "";
+  if (r.branchWhy === "repo") return ` No branch on its row: it is in ${r.branchRepo}${r.hereRepo ? `, and this folder is in ${r.hereRepo}` : ", not this branch's repo"}. Run spec start for it from its own worktree when its work begins.`;
   const why = r.branchWhy === "default" ? `this folder is on ${r.branchBase ?? "the default branch"}${r.branchBase ? ", the default branch" : ""}`
     : r.branchWhy === "detached" ? "this folder has no branch checked out" : "this folder isn't in a git repository";
   return ` No branch on its row: ${why}. Run this again from the slice's worktree, or with --branch <name>.`;
@@ -2315,6 +2426,14 @@ export function startWords(r) {
   if (r.cardMoved) L.push(`${r.card} moved to ${columnLabel(r.cardMoved)}.`);
   return L.join("\n");
 }
+// The card's line after a done that moved it: "every slice is in Review", or "… in Review or later" when some are past
+// it. null when it didn't move.
+export function doneCardLine(card, moved, { board = null, rows = null } = {}) {
+  if (!moved) return null;
+  const fin = board ? board.columns.indexOf(board.finish) : -1;
+  const past = board && rows ? rows.some((x) => columnAt(board.columns, x.status) > fin) : false;
+  return `${card} moved to ${columnLabel(moved)}: every slice is in ${columnLabel(moved)}${past ? " or later" : ""}.`;
+}
 // spec done's answer: the row and each criterion's newest answer, then the card when it moved.
 export function doneWords(r, { board = null, rows = null } = {}) {
   const said = (a) => {
@@ -2322,10 +2441,7 @@ export function doneWords(r, { board = null, rows = null } = {}) {
     const hand = a.verdict === "met" && a.hand?.length ? `, with ${a.hand.length > 1 ? `${a.hand.length} checks` : "a check"} by hand waiting` : "";
     return `${v}${hand}`;
   };
-  // "every slice is in Review", or "… in Review or later" when some are past it.
-  const fin = board ? board.columns.indexOf(board.finish) : -1;
-  const past = board && rows ? rows.some((x) => columnAt(board.columns, x.status) > fin) : false;
-  const cardLine = r.cardMoved ? `${r.card} moved to ${columnLabel(r.cardMoved)}: every slice is in ${columnLabel(r.cardMoved)}${past ? " or later" : ""}.` : null;
+  const cardLine = doneCardLine(r.card, r.cardMoved, { board, rows });
   const crit = r.answers.map((a, i) => `${i ? "criterion" : "Criterion"} ${a.criterion}: ${said(a)}`).join("; ");
   if (r.already) return [`${r.card} (${r.slice}) is in ${columnLabel(r.status)} already${cardLine ? "" : "; nothing was written"}.${crit ? ` ${crit}.` : ""}`, cardLine].filter(Boolean).join("\n");
   let line = `${r.card} (${r.slice}) is in ${columnLabel(r.status)}${r.branchWritten ? `, on ${r.branch}` : ""}.${crit ? ` ${crit}.` : ""}`;
