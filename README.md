@@ -835,7 +835,9 @@ layout's file (`layouts/<name>.json`, at start, on a layout switch and every 30
 seconds) and sizes its own block with `layout.resize` (Herdr keeps that in
 `layouts/.state/`). The switcher reads Herdr's own Settings
 window (`frame/settings/main.js` in Herdr's folder) to write its copy,
-`mods/ws-settings/main.js`. Settings > Agents' Copy the shell line puts herdr-core's
+`mods/ws-settings/main.js`, which it first loads with `herdr-app check` from a
+moment's copy of `mods/ws-settings` in `data/ws-switcher/settings-check/` (a copy
+that doesn't load is replaced by the package's own Settings window). Settings > Agents' Copy the shell line puts herdr-core's
 shell line on the clipboard (`pbcopy`, `wl-copy` or `xclip`; PowerShell on Windows). With its experiment turned on, wiping an Antigravity
 agent also edits Antigravity's own index files and prompt history in
 `~/.gemini/antigravity-cli` (a copy of each, and what it removed, goes to

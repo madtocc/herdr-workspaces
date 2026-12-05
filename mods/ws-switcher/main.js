@@ -216,7 +216,7 @@ import { GhWatcher } from "./ghboard.js";
 import { Scratch, isScratch, scratchDef, scratchLabel, scratchWhen, scratchDeleteButton, scratchRoot, keepPending, commandFailTitle } from "./scratch.js";
 import { dir, expand, tilde, under, base, subdirs, parseJsonc, loadDefs, loadOrder, orderFile, templatesDir, loadPresetDir, presetsFor, presetLaunch, withTask, notesOnly } from "./defs.js";
 import { arrange, move as moveRow, groupOf, groupName, renamed, withGroup, orderText, workspaceTip, spacesCount } from "./arrange.js";
-import { buildSettings, hash, SOURCE as SETTINGS_SOURCE, TARGET as SETTINGS_TARGET } from "./settingsbuild.js";
+import { buildSettings, loadFallback, checkVerdict, CHECK_SH, COPY_SH, hash, SOURCE as SETTINGS_SOURCE, TARGET as SETTINGS_TARGET } from "./settingsbuild.js";
 import { SETTINGS_FILE, parseSettings, automationSetting, fileSetting } from "./settingsfacts.js";
 import { folderOpeners } from "./openwith.js";
 import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trusted, drainAsks } from "./beside.js";
@@ -937,7 +937,10 @@ export default class Workspaces extends View {
   // Agents and Experimental, built by settingsbuild.js. Rebuilt only when Herdr's file changed since the last
   // look and written only when the text differs, so writing it (which reloads ws-settings)
   // never loops. Not before ws-settings is installed (its extras.js is there), and never
-  // during a check (appHome() is then the person's own Herdr home).
+  // during a check (appHome() is then the person's own Herdr home). Each patched copy built (at start,
+  // and when Herdr's file changed) is loaded by `herdr-app check` first (settingsLoads()): one that doesn't load (a name only Herdr's own Settings
+  // can import, say) is written as the fallback, its header saying why; a check that can't say (no
+  // herdr-app, too slow) keeps the patched copy, with a line in Herdr's log.
   settingsCopy(cx) {
     if (checking() || this.settingsBusy) return;
     this.settingsBusy = true;
@@ -946,13 +949,21 @@ export default class Workspaces extends View {
         const source = await readTextFile(`${appHome()}/${SETTINGS_SOURCE}`).catch(() => null);
         const seen = source == null ? "none" : hash(source);
         if (seen !== this.settingsSeen && (await readTextFile(`${appHome()}/mods/ws-settings/extras.js`).catch(() => null)) != null) {
-          const r = buildSettings(source, { version: updates()?.app?.version });
+          const meta = { version: updates()?.app?.version };
+          let r = buildSettings(source, meta);
           const target = `${appHome()}/${SETTINGS_TARGET}`;
           const old = await readTextFile(target).catch(() => null);
+          // Checked even when it's the copy in place: one kept earlier, unchecked, may not load.
+          if (r.ok) {
+            const v = await this.settingsLoads(r.text);
+            if (v.ok === false) r = loadFallback(source, meta, v.why);
+            else if (v.ok === null) console.log(`ws-switcher: couldn't check the new ws-settings (${v.why}); keeping it as built`);
+          }
+          if (r.note) console.log(`ws-switcher: ${r.note}`);
           if (old !== r.text) {
             await writeTextFile(target, r.text, old ?? undefined);
             if (!r.ok) notify({ title: "Settings shows only the package's sections for now", level: "warning",
-              body: "Herdr's Settings changed in a way the package's copy can't follow yet: until the package is updated, the footer's Settings has only the package's own sections and a button to Herdr's own." });
+              body: "Herdr's Settings changed in a way the package's copy can't follow yet: until the package is updated, the footer's Settings has only the package's own sections, Updates among them, and a button to Herdr's own." });
           }
           this.settingsSeen = seen;
         }
@@ -1024,6 +1035,23 @@ export default class Workspaces extends View {
         this.updBusy = false;
       }
     });
+  }
+
+  // Whether a ws-settings main.js loads: a copy of the ws-settings folder with it, in the app home's
+  // data/ws-switcher/settings-check/, given to `herdr-app check` (CHECK_SH, at most 60 s), then removed.
+  // checkVerdict()'s { ok, why }: ok null when the check itself couldn't say.
+  async settingsLoads(text) {
+    const dir = `${appHome()}/data/ws-switcher/settings-check/ws-settings`;
+    try {
+      const c = await exec("sh", ["-c", COPY_SH, "sh", `${appHome()}/mods/ws-settings`, dir]);
+      if (c.code !== 0) return { ok: null, why: `couldn't copy ws-settings to check it: ${String(c.stderr || c.stdout).trim()}` };
+      await writeTextFile(`${dir}/main.js`, text);
+      return checkVerdict(await exec("sh", ["-c", CHECK_SH, "sh", dir, "60"]));
+    } catch (e) {
+      return { ok: null, why: String(e?.message ?? e) };
+    } finally {
+      await exec("rm", ["-rf", dir]).catch(() => {});
+    }
   }
 
   // This copy runs the automations and follows the pull requests itself (once it knows

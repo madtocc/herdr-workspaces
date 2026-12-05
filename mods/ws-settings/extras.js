@@ -49,7 +49,8 @@
 // - Experimental: the experiments in ~/.herdr/settings.jsonc (settingsfacts.js), each off until
 //   turned on, with what it does and why it's experimental.
 // - Updates (Herdr's own section): a Workspaces group under herdr-core (updatesBlock(), which
-//   settingsbuild.js adds to Herdr's updates(t)): the installed version and what the switcher's look
+//   settingsbuild.js adds to Herdr's updates(t); where it can't, and in the fallback window, the
+//   group is a section of its own, UPDATES_SECTION): the installed version and what the switcher's look
 //   found (shared "workspaces.updates", updatefacts.js rowOf()), What's new (the release's page),
 //   Copy update command with the installer's line under the row while a newer release is there,
 //   Check now (shared "workspaces.updates.check" { at }: the switcher's sidebar copy looks), and the
@@ -91,6 +92,11 @@ export const PACKAGE_SECTIONS = [
   { id: "browser", title: "Browser", icon: "mods/ws-settings/browser.svg" },
   { id: "experimental", title: "Experimental", icon: "mods/ws-settings/experimental.svg" },
 ];
+
+// Workspaces' updates as a section of their own, "Workspaces" (its refresh icon says what it is): in the
+// fallback window (titled "Updates" there), and
+// after Herdr's own sections when Herdr's Updates page is one settingsbuild.js can't add them to.
+export const UPDATES_SECTION = { id: "wsupdates", title: "Workspaces", icon: "mods/ws-settings/updates.svg" };
 
 // A section asked for by whoever opened the window (ws-switcher.settings/<section>): mod.open
 // passes no props, so it comes through shared state, for a moment. Taking it clears it, which
@@ -1476,5 +1482,5 @@ function browserPage(t, x, view) {
 export function packagePage(view) {
   const t = theme();
   const x = view.wsx ?? (view.wsx = { text: null, settings: parseSettings(null), resume: null, guide: null, known: [], hidden: [], busy: false, gen: 0, hiding: 0, loading: null, apps: null, appsLoading: false, quietFrom: null, quietTo: null, broker: newBroker(), browser: newBrowser() });
-  return view.section === "features" ? featuresPage(t, x) : view.section === "automations" ? automationsPage(t, x, view) : view.section === "files" ? filesPage(t, x, view) : view.section === "vault" ? vaultPage(t, x, view) : view.section === "browser" ? browserPage(t, x, view) : view.section === "experimental" ? experimentalPage(t, x) : view.section === "accounts" ? accountsPage(t, view) : view.section === "skills" ? skillsPage(t, view) : view.section === "appicon" ? appIconPage(t, view) : agentsPage(t, x);
+  return view.section === UPDATES_SECTION.id ? page(updatesBlock(view)) : view.section === "features" ? featuresPage(t, x) : view.section === "automations" ? automationsPage(t, x, view) : view.section === "files" ? filesPage(t, x, view) : view.section === "vault" ? vaultPage(t, x, view) : view.section === "browser" ? browserPage(t, x, view) : view.section === "experimental" ? experimentalPage(t, x) : view.section === "accounts" ? accountsPage(t, view) : view.section === "skills" ? skillsPage(t, view) : view.section === "appicon" ? appIconPage(t, view) : agentsPage(t, x);
 }

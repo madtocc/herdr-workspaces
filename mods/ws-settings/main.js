@@ -2,7 +2,7 @@
 // frame/settings/main.js) with the Workspaces package's Features, Agents and Experimental sections (extras.js).
 // Written by the ws-switcher mod (settingsbuild.js) from Herdr 0.1.20's file, source 8890659e.
 // Patches: stand-ins for what only Herdr's own Settings can import, icons by full path, Features, Agents and Experimental after Herdr's sections with a line between, a section asked through shared state, their pages, their init, Workspaces' updates under Herdr's Updates (and its dot), a list of sections that scrolls.
-import { packagePage, packageInit, askedSection, updatesBlock, updatesDot, PACKAGE_SECTIONS } from "./extras.js";
+import { packagePage, packageInit, askedSection, updatesBlock, updatesDot, UPDATES_SECTION, PACKAGE_SECTIONS } from "./extras.js";
 // App-owned settings mod. Writes changes immediately; no Save step.
 
 import { View, div, svg, image } from "gpui-kit";
@@ -12,6 +12,7 @@ const unavailableLayoutOptions = () => ({}); // ws-settings: only Herdr's own Se
 
 const I = (name) => (name.includes("/") ? name : `frame/settings/${name}.svg`);
 
+const WS_SECTIONS = PACKAGE_SECTIONS;
 const HERDR_SECTIONS = [
   { id: "look", title: "Look", icon: "palette" },
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
@@ -20,7 +21,7 @@ const HERDR_SECTIONS = [
   { id: "updates", title: "Updates", icon: "refresh" },
   { id: "privacy", title: "Privacy", icon: "shield" },
 ];
-const SECTIONS = [...HERDR_SECTIONS, ...PACKAGE_SECTIONS];
+const SECTIONS = [...HERDR_SECTIONS, ...WS_SECTIONS];
 
 const LOOKS = { main: "Herdr", terminals: "Terminals", win98: "Herdr 98" };
 const APPEARANCES = [
@@ -1121,7 +1122,7 @@ export default class Settings extends View {
       .children(
         SECTIONS.map((s) => {
           const on = s.id === this.section;
-          return h_flex().relative().when(s.id === PACKAGE_SECTIONS[0].id && HERDR_SECTIONS.length > 0, (el) => el.mt(11).child(div().absolute().top(-6).left(10).right(10).h(1).bg(t.border)))
+          return h_flex().relative().when(s.id === WS_SECTIONS[0].id && HERDR_SECTIONS.length > 0, (el) => el.mt(11).child(div().absolute().top(-6).left(10).right(10).h(1).bg(t.border)))
             .id(`st-s-${s.id}`)
             .gap(10)
             .px(10)
@@ -1207,7 +1208,7 @@ export default class Settings extends View {
                   .px(compact ? 14 : 28)
                   .py(compact ? 16 : 22)
                   .child(
-                    PACKAGE_SECTIONS.some((s) => s.id === this.section)
+                    WS_SECTIONS.some((s) => s.id === this.section)
                       ? packagePage(this)
                       : this.section === "look"
                       ? this.look(t, cx)
