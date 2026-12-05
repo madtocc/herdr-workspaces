@@ -186,6 +186,20 @@ export function toldTitle(entries) {
 }
 export const notedTitle = (e) => `${whoOf(e)} had ended; your words are on ${oneLine(e.card)}`;
 export const nobodyWhy = (e) => `${whoOf(e)} had ended and no card names it`;
+// A round's answers (spec-answers) whose agent had ended before it was told: they're in the spec already, so nothing
+// goes on a card; the toast says so and Specs offers Carry on with an agent… from them.
+export const endedTitle = (e) => `${whoOf(e)} had ended; your answers are in the spec`;
+export function endedToast(ws, e) {
+  const id = oneLine(e?.id);
+  const okId = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id);
+  return {
+    title: endedTitle(e), level: "info",
+    body: `${questionsWords(e?.answers ?? []) || "Your answers"} on ${oneLine(e?.title) || id}: Carry on with an agent… in Specs starts one from them.`,
+    ...(PLAIN.test(String(ws ?? "")) ? { action: { name: `ws-switcher.show/specs/${ws}${okId ? `/${id}` : ""}`, args: {} } } : {}),
+  };
+}
+// Its outcome in told-done.jsonl: a nobody, marked ended (Specs reads it as "the agent had ended; Carry on").
+export const endedOutcome = (e, at) => ({ key: e.key, nobody: endedTitle(e), ended: true, at });
 
 // One outcome line for told.jsonl (with its newline).
 export const outcomeLine = (o) => `${JSON.stringify(o)}\n`;
