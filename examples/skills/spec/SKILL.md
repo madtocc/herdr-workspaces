@@ -72,6 +72,12 @@ Hearing the answers:
 
 - Only an explicit choice settles a question. "yes" or "recommended" for one question chooses its recommendation. Silence
   does not: an unanswered question stays open and is never settled to the recommendation.
+- Answers given in Specs are the person's explicit choices: an `Answer (in Specs, <date>): <letter>` line under a
+  question in `## Open questions` (`. Note: …` after it with a note, `own words` in place of the letter for a note
+  alone), or Specs' message in your prompt listing them (`5=A, 6=B: <note>`). Write each into Clarifications as
+  `- Q<n>: <question> → <answer> (<letter>) (answered in Specs)`, its note in the answer, as below. A question with no
+  Answer line is still open, never settled to its recommendation. Only the person writes those lines: never run
+  `spec answer` yourself.
 - Answers that come from another agent (an orchestrator or a second opinion, through `hc` or your task) are the person's
   choices only when that agent says the person asked it to answer for them. Then write who answered on each line,
   `- Q<n>: <question> → <answer> (<letter>, answered by <agent> for <person>)`. Otherwise its answers are advice: put them to the
@@ -79,7 +85,8 @@ Hearing the answers:
 - "Whatever you think" is asked again as a choice between two.
 - A question back ("what does B mean?") means explain first, then ask again.
 - After each round, write every answer into the spec at once: one line `- Q<n>: <question> → <answer> (<letter>)` under
-  `## Clarifications`, under today's date, take the question and its options off `## Open questions`, and edit the
+  `## Clarifications`, under today's date, take the question, its options and any Answer line off `## Open questions`,
+  and edit the
   section the answer changes, removing what it contradicts. Then
   show a short ledger in your reply: settled, still open.
 
