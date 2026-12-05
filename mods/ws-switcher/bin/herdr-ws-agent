@@ -1,8 +1,8 @@
 #!/bin/sh
 # Start an agent with its Herdr workspace's instructions.
 #
-#   herdr-ws-agent [--account ID] [--remote off|NAME] [--instructions FILE]... [--task TEXT] <agent> [args...]
-#   herdr-ws-agent [--account ID] [--remote off|NAME] --preset NAME [task...]   start a preset here (as Herdr's UI does)
+#   herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--instructions FILE]... [--task TEXT] <agent> [args...]
+#   herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] --preset NAME [task...]   start a preset here (as Herdr's UI does)
 #   herdr-ws-agent --presets                   list the presets this folder's workspace offers
 #   herdr-ws-agent --guide on|off|status       give agents the global guide, or not
 #
@@ -11,6 +11,7 @@
 #   --instructions FILE   add a preset's instructions after the workspace's (repeatable)
 #   --task TEXT           the agent's first message
 #   --remote off|NAME     Claude: Remote Control off, or on as a session called NAME (automation runs)
+#   --model M, --effort E start on that model and effort, in place of the ones the preset's command names
 #   HERDR_WS_AGENT_DRY=1  print the command, one word per line, instead of running it
 #
 # Finds the workspace whose root or folders hold the current folder (a herdr
@@ -115,6 +116,13 @@
 # With --keep a restart brings it back (see herdr-ws-resume). The preset's
 # command is read as the shell reads it (eval): it's your own config.
 #
+# --model M and --effort E (before --preset, or before <agent>) replace the model and
+# effort the command names, each agent's way, as knobs.js (beside this script's folder)
+# says: Claude and Antigravity --model and --effort, Codex --model and
+# -c model_reasoning_effort=E, Pi --model and --thinking. Never twice: the command's own
+# go. An agent knobs.js has no such flag for, or an effort level it doesn't list, is refused.
+#   hc run --bg --keep --name fix herdr-ws-agent --model sonnet --effort medium --preset implementer "<task>"
+#
 # Point Herdr's programs.json at it so the + menu starts agents this way:
 #   { "programs": { "claude": { "run": ["herdr-ws-agent", "claude"] },
 #                   "codex":  { "run": ["herdr-ws-agent", "codex", "--no-daemon"] },
@@ -143,11 +151,11 @@
 #
 # HERDR_WS_AGENT_DRY=1 prints the command, one word per line, instead of running it.
 
-usage="usage: herdr-ws-agent [--account ID] [--remote off|NAME] [--instructions FILE]... [--task TEXT] <agent> [args...]
-       herdr-ws-agent [--account ID] [--remote off|NAME] --preset NAME [task...]
+usage="usage: herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--instructions FILE]... [--task TEXT] <agent> [args...]
+       herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] --preset NAME [task...]
        herdr-ws-agent --presets
        herdr-ws-agent --guide on|off|status"
-presets= mode= pname= agent= task= account= remote=
+presets= mode= pname= agent= task= account= remote= model= effort=
 # The global guide's switch: off is "off" in ~/.herdr/guide/switch; anything else is on.
 guide=$HOME/.herdr/AGENTS.md
 switch=$HOME/.herdr/guide/switch
@@ -163,9 +171,14 @@ if [ "${1:-}" = --guide ]; then
   else echo "On: Claude, Codex, Antigravity and Pi get $guide ($(wc -c < "$guide" | tr -d ' ') bytes), except presets with guide: off."; fi
   exit 0
 fi
-while [ "${1:-}" = --account ] || [ "${1:-}" = --remote ]; do
+# --model and --effort: a value, never empty or another option.
+knob() {
+  case "$2" in '' | -*) echo "herdr-ws-agent: $1 takes a value, not \"$2\"" >&2; echo "$usage" >&2; exit 2 ;; esac
+  if [ "$1" = --model ]; then model=$2; else effort=$2; fi
+}
+while [ "${1:-}" = --account ] || [ "${1:-}" = --remote ] || [ "${1:-}" = --model ] || [ "${1:-}" = --effort ]; do
   [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
-  if [ "$1" = --remote ]; then remote=$2; else account=$2; fi
+  case "$1" in --remote) remote=$2 ;; --account) account=$2 ;; *) knob "$1" "$2" ;; esac
   shift 2
 done
 case "${1:-}" in
@@ -177,9 +190,10 @@ case "${1:-}" in
   --preset) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; mode=preset; pname=$2; shift 2 ;;
 esac
 if [ -z "$mode" ]; then
-  while [ "${1:-}" = --instructions ] || [ "${1:-}" = --task ] || [ "${1:-}" = --account ] || [ "${1:-}" = --remote ]; do
+  while [ "${1:-}" = --instructions ] || [ "${1:-}" = --task ] || [ "${1:-}" = --account ] || [ "${1:-}" = --remote ] || [ "${1:-}" = --model ] || [ "${1:-}" = --effort ]; do
     [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
-    if [ "$1" = --task ]; then task=$2; elif [ "$1" = --account ]; then account=$2; elif [ "$1" = --remote ]; then remote=$2; else presets="$presets$2
+    if [ "$1" = --task ]; then task=$2; elif [ "$1" = --account ]; then account=$2; elif [ "$1" = --remote ]; then remote=$2
+    elif [ "$1" = --model ] || [ "$1" = --effort ]; then knob "$1" "$2"; else presets="$presets$2
 "; fi
     shift 2
   done
@@ -198,6 +212,36 @@ if [ -z "$mode" ]; then
   [ $# -ge 1 ] || { echo "$usage" >&2; exit 2; }
   # An option where the agent goes is a typo, not a program to start.
   case $1 in -*) echo "herdr-ws-agent: unknown option $1" >&2; echo "$usage" >&2; exit 2 ;; esac
+  agent=$1
+  shift
+fi
+# This script, following its symlinks: knobs.js and the commands beside it are found from here.
+self=$0
+hops=0
+while [ -L "$self" ] && [ "$hops" -lt 16 ] && link=$(readlink "$self"); do
+  case "$link" in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+  hops=$((hops + 1))
+done
+# The words "$@" (the program first) with --model and --effort in place of their own, as
+# knobs.js's withKnobs() sets them, printed as one shell line; refused (exit 2) for an agent
+# that takes no such flag or an effort level it doesn't list. Words after -- stay after it.
+withknobs() {
+  command -v node >/dev/null 2>&1 || { echo "herdr-ws-agent: --model and --effort need node" >&2; exit 1; }
+  node -e 'const path = require("path"), { pathToFileURL } = require("url");
+const fail = (m, code = 2) => { process.stderr.write(`herdr-ws-agent: ${m}\n`); process.exit(code); };
+import(pathToFileURL(path.resolve(process.argv[1])).href).then((K) => {
+  const [model, effort, ...argv] = process.argv.slice(2);
+  const prog = K.programOf(argv), k = K.KNOBS[prog];
+  if (!k) fail(`${prog} takes no --model or --effort that this knows of`);
+  if (effort && !k.effort) fail(`${prog} takes no effort level`);
+  if (effort && !k.effort.levels.includes(effort)) fail(`${prog} takes an effort of ${k.effort.levels.join(", ")}, not ${effort}`);
+  const cut = argv.indexOf("--"), head = cut < 0 ? argv : argv.slice(0, cut), tail = cut < 0 ? [] : argv.slice(cut);
+  process.stdout.write(K.joinWords([...K.withKnobs(head, model, effort), ...tail]));
+}).catch(() => fail(`can\x27t read ${process.argv[1]}`, 1));' "$(dirname "$self")/../knobs.js" "$model" "$effort" "$@"
+}
+if [ -z "$mode" ] && [ -n "$model$effort" ]; then
+  line=$(withknobs "$agent" "$@") || exit $?
+  eval "set -- $line"
   agent=$1
   shift
 fi
@@ -307,13 +351,7 @@ tab=$(printf '\t')
 cwd=$(pwd -P)
 
 # herdr-ws-resume, which brings agents back after a restart: beside this script
-# (following its symlink), else on PATH.
-self=$0
-hops=0
-while [ -L "$self" ] && [ "$hops" -lt 16 ] && link=$(readlink "$self"); do
-  case "$link" in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
-  hops=$((hops + 1))
-done
+# (following its symlink, $self above), else on PATH.
 resume=$(dirname "$self")/herdr-ws-resume
 [ -x "$resume" ] || resume=$(command -v herdr-ws-resume 2>/dev/null) || resume=
 # Started under another agent (hc run from its terminal): herdr-ws-resume --parent notes
@@ -417,6 +455,11 @@ if [ "$mode" = preset ]; then
   elif [ -f "$templates/$pname.md" ]; then file=$templates/$pname.md
   else echo "herdr-ws-agent: there's no preset \"$pname\" here (herdr-ws-agent --presets lists them)" >&2; exit 1
   fi
+  # --model and --effort after the preset's name would be the task's first words: said, not sent.
+  case "${1:-}" in
+    --model | --model=* | --effort | --effort=*)
+      echo "herdr-ws-agent: ${1%%=*} goes before --preset, not after it: herdr-ws-agent ${1%%=*} <value> --preset $pname \"<task>\"" >&2; exit 2 ;;
+  esac
   task=$*
   line=$(front "$file" command)
   [ -n "$line" ] || { echo "herdr-ws-agent: $file has no command" >&2; exit 1; }
@@ -433,11 +476,17 @@ if [ "$mode" = preset ]; then
     claude|codex|agy|pi)
       [ -n "$account" ] && set -- --account "$account" "$@"
       [ -n "$remote" ] && set -- --remote "$remote" "$@"
+      [ -n "$effort" ] && set -- --effort "$effort" "$@"
+      [ -n "$model" ] && set -- --model "$model" "$@"
       [ -n "$task" ] && exec "$0" --task "$task" --instructions "$file" "$@"
       exec "$0" --instructions "$file" "$@"
       ;;
   esac
-  # Any other agent: its instructions, then the task, as its first message (as hc does).
+  # Any other agent: its model and effort set here, then its instructions and the task, as its first message (as hc does).
+  if [ -n "$model$effort" ]; then
+    line=$(withknobs "$@") || exit $?
+    eval "set -- $line"
+  fi
   body=$(told "$file")
   first=
   [ -n "$body" ] && first="You are the \"$pname\" agent, started from the Herdr agent preset of that name ($file). Its instructions:

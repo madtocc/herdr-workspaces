@@ -133,7 +133,9 @@ anything, don't create cards, and never run `spec accept`, `spec decline` or pas
   chat), begin each slice with `herdr-ws-spec spec start <id> <slice>` (it puts the spec on the board first when it
   isn't), have each of its criteria answered with `herdr-ws-spec spec review`, and end it with
   `herdr-ws-spec spec done <id> <slice>`. Those two keep the slice's row and the card's `status:`; don't edit them by
-  hand.
+  hand. Slices in one repo can be built in order on one branch and reviewed together before `spec done`: answer all
+  their criteria with `herdr-ws-spec spec review <id> --batch <file>`, then end them with one
+  `herdr-ws-spec spec done <id> <slice>...`.
 - **changes asked**, with their sentence: revise the same file, run `spec propose` again, and stop.
 - **declined**: stop; don't build on it.
 

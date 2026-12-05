@@ -23,9 +23,19 @@ hc run --bg --keep --name <name> --cwd <folder> herdr-ws-agent --preset <preset>
 - `--keep` brings a helper back after a restart (a reboot, a logout), resumed in its terminal. A helper you stop doesn't come back.
 - `--cwd` is the repo the piece is in. This workspace's root holds several repos: give each helper the one it works in, not the root.
 - The task says exactly what to do and what to leave alone, that it must not start agents of its own, and how to report back to you. Run `echo $HC_TERMINAL_ID` once to learn your own address (say it prints `t12`), and end every task with it written out: `When you're done or stuck, run hc send t12 with your result in one line in single quotes, or the path of a file with the details.` Let the helper write its own result; don't put words in its report. Never leave `$HC_TERMINAL_ID` (escaped or not) in a helper's task: in the helper's shell it's the helper's own address, and its report would go to itself.
+- Fix rounds and routine follow-up slices don't need the strongest model: start the `fixer` preset (Claude on Sonnet, for numbered review findings), or put `--model sonnet` (and `--effort`, if you like) before `--preset`: `herdr-ws-agent --model sonnet --preset implementer "<task>"`. It replaces the preset's own model and effort.
+- Keep a task to 40 lines or fewer: the goal, the files, the criteria, what to leave alone, how to report. Point at files and docs instead of pasting them.
 - Two helpers never change the same files. For parallel changes in one repo, give each its own worktree and branch, `git -C <repo> worktree add ~/.herdr/worktrees/<repo>/<branch> -b <branch>`, and use that folder as its `--cwd`. Herdr keeps those worktrees in this workspace.
 - Start every helper whose piece doesn't depend on another's result before you wait for any of them.
 - If the launch says its first message wasn't sent (`first_message.sent: false`), the task didn't arrive. Read the helper's screen before you send it again, as the manual says.
+
+## Slices in one repo
+
+When the pieces are slices of one spec, or steps that build on each other, in the same repo:
+
+- Build them in order on one branch, by one implementer, one commit per slice. Parallel branches are for pieces in different repos, or ones that truly don't touch each other.
+- Review them together once, when the last slice is built: one reviewer over the branch, not one per slice.
+- Update the shared docs and drawings (README, RECIPE, CHANGELOG, pictures) once per branch, at the end, not in every slice.
 
 ## Wait, steer and collect
 
@@ -36,6 +46,7 @@ hc run --bg --keep --name <name> --cwd <folder> herdr-ws-agent --preset <preset>
   - The one exception is Claude's question whether to trust a folder, the first time it starts in one, for a folder inside this workspace: its root, one of its repos, or a worktree you made for a helper. Those are the person's own repos. Choose the option that trusts the folder (`hc read` shows which is selected; `hc keys <name> down` or `up` moves, `hc keys <name> enter` confirms), then read again to check the helper started. A folder anywhere else, or a question about approvals or permissions (Codex's "work in this folder without asking for approval" is one), goes to the person.
   - `error`: read why, then send it a fix or stop it.
 - `hc send <name> "<message>"` steers a helper. `hc interrupt <name>` stops its current turn.
+- Reuse a live helper for the next slice, a fix round or a second look: `hc send` it the next task rather than starting a new one, while its context is below 180K tokens. The person sees each helper's in Herdr's Agents list; you don't, so look (type Claude's `/context` into it, `hc keys <name> / c o n t e x t enter`, then `hc read` it), or rotate after a few slices or fix rounds. Above 150K to 180K, at a slice boundary, have it compact or rotate it. For Claude, compact with `hc keys <name> / c o m p a c t enter`: `hc send` would hand `/compact` over as a message, not as the command. Claude's command menu can catch that first Enter, so `hc read` its screen, and if `/compact` is still in its input, press `hc keys <name> enter` again. To rotate, stop it and start a fresh one with a short brief of where things stand.
 - Run slow commands (builds, test suites) in a terminal of their own, so you stay reachable: `hc run --bg --rm --no-notify --name build <command>`, then `hc wait build`.
 
 ## If another agent started you
