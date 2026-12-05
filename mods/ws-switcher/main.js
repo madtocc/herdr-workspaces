@@ -216,7 +216,7 @@ import { GhWatcher } from "./ghboard.js";
 import { Scratch, isScratch, scratchDef, scratchLabel, scratchWhen, scratchDeleteButton, scratchRoot, keepPending, commandFailTitle } from "./scratch.js";
 import { dir, expand, tilde, under, base, subdirs, parseJsonc, loadDefs, loadOrder, orderFile, templatesDir, loadPresetDir, presetsFor, presetLaunch, withTask, notesOnly } from "./defs.js";
 import { arrange, move as moveRow, groupOf, groupName, renamed, withGroup, orderText, workspaceTip, spacesCount } from "./arrange.js";
-import { buildSettings, loadFallback, checkVerdict, CHECK_SH, COPY_SH, hash, SOURCE as SETTINGS_SOURCE, TARGET as SETTINGS_TARGET } from "./settingsbuild.js";
+import { buildSettings, loadFallback, isLoadFallback, checkVerdict, CHECK_SH, COPY_SH, hash, SOURCE as SETTINGS_SOURCE, TARGET as SETTINGS_TARGET } from "./settingsbuild.js";
 import { SETTINGS_FILE, parseSettings, automationSetting, fileSetting } from "./settingsfacts.js";
 import { folderOpeners } from "./openwith.js";
 import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trusted, drainAsks } from "./beside.js";
@@ -227,7 +227,7 @@ import { SpecsTell } from "./specstell.js";
 import { ANSWERS_KEY, allowVerdict, screenLines, sameScreen, putAnswer, hcWhy, isMenuScreen, claimReply, MENU_NOTE, PLAIN_NAME, SCREEN_MAX, REPLY_MAX, TEXT_MAX } from "./notif.js";
 import { rulePath, wsFilePath, appendRule, ruleText, instructionsStarter, briefStarter, fileRows, ruleTargets, ruleWhere, ruleToast, fileCommand } from "./rulesfacts.js";
 import { openFloating, guideStarter } from "./floatfile.js";
-import { STATE_KEY as UPDATES_KEY, ASK_KEY as UPDATES_ASK, ASK_WAIT, LOOKUP_SH, parseVersion, parseLookup, readyOf, autoOn, lookDue, lookedLately } from "./updatefacts.js";
+import { STATE_KEY as UPDATES_KEY, ASK_KEY as UPDATES_ASK, ASK_WAIT, LOOKUP_SH, parseVersion, parseLookup, readyOf, readyWhileLooking, autoOn, lookDue, lookedLately } from "./updatefacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -940,7 +940,8 @@ export default class Workspaces extends View {
   // during a check (appHome() is then the person's own Herdr home). Each patched copy built (at start,
   // and when Herdr's file changed) is loaded by `herdr-app check` first (settingsLoads()): one that doesn't load (a name only Herdr's own Settings
   // can import, say) is written as the fallback, its header saying why; a check that can't say (no
-  // herdr-app, too slow) keeps the patched copy, with a line in Herdr's log.
+  // herdr-app, too slow) keeps the patched copy, with a line in Herdr's log, or the fallback already
+  // written for this Herdr file (isLoadFallback()), which is left alone.
   settingsCopy(cx) {
     if (checking() || this.settingsBusy) return;
     this.settingsBusy = true;
@@ -954,13 +955,20 @@ export default class Workspaces extends View {
           const target = `${appHome()}/${SETTINGS_TARGET}`;
           const old = await readTextFile(target).catch(() => null);
           // Checked even when it's the copy in place: one kept earlier, unchecked, may not load.
+          let keep = false;
           if (r.ok) {
             const v = await this.settingsLoads(r.text);
             if (v.ok === false) r = loadFallback(source, meta, v.why);
-            else if (v.ok === null) console.log(`ws-switcher: couldn't check the new ws-settings (${v.why}); keeping it as built`);
+            else if (v.ok === null) {
+              // The check can't say, so the patched copy is kept as built, unless the fallback this check wrote
+              // for this very source is in place: the patched copy is known not to load, so nothing is written
+              // (and no second toast later, when the check works again and writes that same fallback).
+              keep = isLoadFallback(old, source);
+              console.log(`ws-switcher: couldn't check the new ws-settings (${v.why}); keeping ${keep ? "the fallback in place" : "it as built"}`);
+            }
           }
           if (r.note) console.log(`ws-switcher: ${r.note}`);
-          if (old !== r.text) {
+          if (!keep && old !== r.text) {
             await writeTextFile(target, r.text, old ?? undefined);
             if (!r.ok) notify({ title: "Settings shows only the package's sections for now", level: "warning",
               body: "Herdr's Settings changed in a way the package's copy can't follow yet: until the package is updated, the footer's Settings has only the package's own sections, Updates among them, and a button to Herdr's own." });
@@ -1021,7 +1029,8 @@ export default class Workspaces extends View {
           setShared(UPDATES_KEY, { ...keep, installed: null, read: true, ready: null, checking: false, error: null, tried: Date.now() });
           return;
         }
-        setShared(UPDATES_KEY, { ...keep, installed, read: true, ready: null, checking: true, error: null, tried: was.tried ?? null });
+        // A release found before stays offered while this look runs (its dots and row stay); the look's end settles it.
+        setShared(UPDATES_KEY, { ...keep, installed, read: true, ready: readyWhileLooking(installed, was), checking: true, error: null, tried: was.tried ?? null });
         const r = await exec("sh", ["-c", LOOKUP_SH]).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
         const l = parseLookup(r), now = Date.now();
         if (l.error) console.log(`ws-switcher: couldn't look for a Workspaces update: ${l.error}`);

@@ -36,6 +36,11 @@ export function compareVersions(a, b) {
 // ahead of the latest release, or either one unknown: never a downgrade).
 export const readyOf = (installed, latest) => (compareVersions(latest, installed) === 1 ? parseVersion(latest) : null);
 
+// The version to keep offering while a look runs, from the state `was` before it (and the installed
+// version just read): the one an earlier look found, so the dots and the row stay lit until this look
+// ends (it clears them itself when it fails). After a failed look nothing is offered, as at start.
+export const readyWhileLooking = (installed, was) => (was?.error ? null : readyOf(installed, was?.latest));
+
 // A repo name as GitHub has it ("owner/name"), or null.
 export const okRepo = (repo) => (typeof repo === "string" && /^[A-Za-z0-9][\w.-]*\/[\w.-]+$/.test(repo) && !repo.includes("..") ? repo : null);
 
@@ -136,11 +141,12 @@ export function rowOf(u) {
 
 // Check now's look for the press at `asked` (ms; null: not pressed lately), the state u and the
 // time: "checking" (Checking…), "done" (✓ Up to date for SHOWN after an answer that found nothing
-// newer), or "button". An ask the switcher never answers stops waiting after ASK_WAIT.
+// newer; never when the installed version is unknown: that look asked nothing), or "button". An ask
+// the switcher never answers stops waiting after ASK_WAIT.
 export function checkNow(asked, u, now) {
   if (!asked || !(now - asked >= 0)) return "button";
   const answered = Number(u?.tried) >= asked && !u?.checking;
   if (!answered) return now - asked < ASK_WAIT ? "checking" : "button";
-  if (!u.error && !parseVersion(u.ready) && now - Number(u.tried) < SHOWN) return "done";
+  if (parseVersion(u.installed) && !u.error && !parseVersion(u.ready) && now - Number(u.tried) < SHOWN) return "done";
   return "button";
 }

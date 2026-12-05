@@ -31,6 +31,19 @@ const OURS = ["packagePage", "packageInit", "askedSection", "updatesBlock", "upd
 
 const count = (text, piece) => text.split(piece).length - 1;
 
+// Whether Herdr's updates(t) is the method the Updates patch wraps: the one line `  updates(t) {`, and
+// in its body (to the method's own closing brace) one `    return v_flex()…` chain, the page the wrapper
+// adds Workspaces' group to. Without that return the wrapper would hand back Herdr's page unchanged and
+// Settings > Updates would have no Workspaces group, so it counts as a changed Updates page.
+export function updatesPage(s) {
+  const heads = [...s.matchAll(/^ {2}updates\(t\) \{$/gm)];
+  if (heads.length !== 1) return false;
+  const rest = s.slice(heads[0].index + heads[0][0].length);
+  const end = /^ {2}\}$/m.exec(rest);
+  if (!end) return false;
+  return (rest.slice(0, end.index).match(/^ {4}return v_flex\(\)/gm) ?? []).length === 1;
+}
+
 function header(meta, from, note) {
   return `// GENERATED: don't edit. ws-settings is Herdr's Settings window (its bundled mod frame-settings,
 // ${SOURCE}) with the Workspaces package's Features, Agents and Experimental sections (extras.js).
@@ -55,10 +68,10 @@ function patch(source) {
   if (!frame.ok) return frame;
   s = frame.text;
 
-  // 4b's places, looked for first: when either is gone, Herdr's Updates page changed, and
+  // 4b's places, looked for first: when any is gone, Herdr's Updates page changed, and
   // Workspaces' updates are a section of ours instead (WS_SECTIONS), not the fallback.
   const dot = /s\.id === "updates" && waiting\b/g;
-  const updates = (s.match(dot) ?? []).length === 1 && (s.match(/^ {2}updates\(t\) \{$/gm) ?? []).length === 1;
+  const updates = (s.match(dot) ?? []).length === 1 && updatesPage(s);
 
   // 1. Icons: Herdr's stay frame/settings/<name>.svg; a full path (ours) is used as it is.
   const icon = "const I = (name) => `frame/settings/${name}.svg`;";
@@ -242,6 +255,15 @@ export function buildSettings(source, meta = {}) {
   return loadFallback(source, meta, r.why);
 }
 
+// Whether `text` (the ws-settings main.js in place) is the fallback written for this source because
+// `herdr-app check` couldn't load its patched copy: its header names the source's hash and that
+// reason. A check that can't say leaves such a copy in place rather than writing over it with the
+// patched one that is known not to load.
+export function isLoadFallback(text, source) {
+  if (typeof text !== "string" || typeof source !== "string" || !source.trim()) return false;
+  return text.includes(`, source ${hash(source)}.\n`) && text.includes(`\n// Fallback: ${LOAD_FAILED}`);
+}
+
 // The fallback for a source whose copy can't be used (`why`, one line), with why in its header.
 export function loadFallback(source, meta, why) {
   const from = typeof source === "string" && source.trim() ? `source ${hash(source)}` : "(none found)";
@@ -282,6 +304,9 @@ exit $code`;
 // written there as a new file (writeTextFile won't replace a file without its old text).
 export const COPY_SH = `rm -rf "$2" && mkdir -p "$2" && cp -R "$1"/. "$2"/ && rm -f "$2/main.js"`;
 
+// How a verdict's `why` starts when the copy didn't load (the fallback's header repeats it).
+const LOAD_FAILED = "herdr-app check couldn't load it";
+
 // What CHECK_SH's answer says about the copy: { ok: true } it loads; { ok: false, why } it doesn't
 // (Herdr's words for the first error, one line); { ok: null, why } the check itself couldn't say (no
 // herdr-app, too slow, a folder that wasn't there, anything else), so the copy is kept as built.
@@ -295,7 +320,7 @@ export function checkVerdict(r) {
   if (/\bcheck failed:/.test(out) && !/ does not exist\b/.test(out)) {
     const first = lines.find((l) => !/^check failed:/.test(l) && !/^at\s/.test(l) && !/^(WARN|INFO|DEBUG)\b/.test(l));
     const said = (first ?? "").replace(/\?[mv]=[0-9a-f]+/gi, "").replace(/\s+/g, " ").slice(0, 200);
-    return { ok: false, why: said ? `herdr-app check couldn't load it: ${said}` : "herdr-app check couldn't load it" };
+    return { ok: false, why: said ? `${LOAD_FAILED}: ${said}` : LOAD_FAILED };
   }
   return { ok: null, why: lines[0] ? lines[0].slice(0, 200) : `herdr-app check ended with ${Number.isFinite(code) ? `exit ${code}` : "no answer"}` };
 }

@@ -867,7 +867,8 @@ function copyUpdate(x, cx) {
 
 // The automatic looks' switch: only "check" in "updates" changes (withUpdatesCheck, comments kept), and
 // shared "workspaces.settings" gets the whole parse (the switcher and the dots follow at once). A file
-// that isn't valid JSONC is left as it is and the row says why. Turned on, the switcher looks at once.
+// that isn't valid JSONC is left as it is and the row says why. Turned on, the switcher looks at once
+// (with the sidebar away, nothing would: the row says "Show the sidebar to check for updates").
 function setUpdatesCheck(x, cx) {
   if (x.busy) return;
   x.busy = true;
@@ -888,7 +889,10 @@ function setUpdatesCheck(x, cx) {
       x.text = next;
       x.settings = parseSettings(next);
       setShared("workspaces.settings", x.settings);
-      if (on && switcherHere()) { x.updAsked = Date.now(); setShared(UPDATES_ASK, { at: x.updAsked }); }
+      if (on) {
+        if (switcherHere()) { x.updAway = false; x.updAsked = Date.now(); setShared(UPDATES_ASK, { at: x.updAsked }); }
+        else { x.updAway = true; watchAway(x, cx); } // nothing would look: the row says so, as Check now does
+      }
     } catch (e) {
       x.updError = errMsg(e);
     }
