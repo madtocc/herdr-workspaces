@@ -192,6 +192,13 @@
 //                        null: Herdr's own) at once, before its next read of ~/.herdr/app-icon/state
 // This block writes ws-settings' main.js: Herdr's Settings window with Features, Agents and Experimental
 // sections (settingsbuild.js), rebuilt when Herdr's own file changes (settingsCopy()).
+// It also looks for a newer Workspaces release (updateCheck(), updatefacts.js): shortly after it starts and
+// every 4 hours while "updates": { "check" } in ~/.herdr/settings.jsonc isn't false, and when Settings asks.
+//   workspaces.updates     { installed, latest, ready, checking, checked, error, tried, read, repo }: installed is
+//                        mods/ws-switcher/VERSION (null: none, or not x.y.z; read: it was looked at), latest
+//                        GitHub's latest release, ready the newer one to offer (null: up to date, unknown or
+//                        failed), checked when a look last worked and tried when one last ended (ms), error in words
+//   workspaces.updates.check  { at }: Settings > Updates' Check now (or its switch turned back on) asks for a look now
 //
 // A space joins a workspace once and stays: when its first terminal is under the
 // workspace's root or one of its folders (a herdr worktree goes by its repo's
@@ -220,6 +227,7 @@ import { SpecsTell } from "./specstell.js";
 import { ANSWERS_KEY, allowVerdict, screenLines, sameScreen, putAnswer, hcWhy, isMenuScreen, claimReply, MENU_NOTE, PLAIN_NAME, SCREEN_MAX, REPLY_MAX, TEXT_MAX } from "./notif.js";
 import { rulePath, wsFilePath, appendRule, ruleText, instructionsStarter, briefStarter, fileRows, ruleTargets, ruleWhere, ruleToast, fileCommand } from "./rulesfacts.js";
 import { openFloating, guideStarter } from "./floatfile.js";
+import { STATE_KEY as UPDATES_KEY, ASK_KEY as UPDATES_ASK, ASK_WAIT, LOOKUP_SH, parseVersion, parseLookup, readyOf, autoOn, lookDue, lookedLately } from "./updatefacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -721,6 +729,7 @@ export default class Workspaces extends View {
       if (shared("workspaces.screens.space") != null) setShared("workspaces.screens.space", null);
       setShared("workspaces.switcher.alive", { at: Date.now() });
       cx.timer.every(5000, () => setShared("workspaces.switcher.alive", { at: Date.now() }));
+      this.updateInit(cx);
     }
     cx.timer.every(500, (cx) => { this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } this.scratch.tick(cx); if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
   }
@@ -949,6 +958,71 @@ export default class Workspaces extends View {
         }
       } catch (e) { console.log(`ws-switcher: couldn't write ws-settings: ${e?.message ?? e}`); }
       this.settingsBusy = false;
+    });
+  }
+
+  // Workspaces' update check (updatefacts.js). At start: the installed VERSION published, a look left
+  // "checking" by a reload ended, and the first look FIRST from now unless one ended in the last AGAIN
+  // (a mod reload). Then updateTick() on the 500 ms tick.
+  updateInit(cx) {
+    const now = Date.now(), u = shared(UPDATES_KEY);
+    this.updStarted = now;
+    this.updTried = lookedLately(u?.tried, now) ? Number(u.tried) : 0;
+    this.updAsked = shared(UPDATES_ASK)?.at ?? null; // an ask from before this start isn't taken
+    this.updBusy = false;
+    cx.spawn(async () => {
+      const installed = await this.installedVersion();
+      const was = shared(UPDATES_KEY) ?? {};
+      setShared(UPDATES_KEY, { latest: null, checked: null, error: null, tried: null, repo: null, ...was,
+        installed, read: true, checking: false, ready: was.error ? null : readyOf(installed, was.latest) });
+    });
+    cx.timer.every(500, (cx) => this.updateTick(cx));
+  }
+  async installedVersion() {
+    return parseVersion(await readTextFile(`${appHome()}/mods/ws-switcher/VERSION`).catch(() => null));
+  }
+  // A look when Settings asks (Check now: whatever the switch says), or when one is due (the switch on).
+  updateTick(cx) {
+    if (checking()) return;
+    const now = Date.now(), ask = shared(UPDATES_ASK);
+    const at = typeof ask?.at === "number" ? ask.at : null;
+    if (at !== this.updAsked) {
+      this.updAsked = at;
+      if (at && now - at >= 0 && now - at < ASK_WAIT) return this.updateCheck(cx);
+    }
+    const auto = autoOn(shared("workspaces.settings") ?? this.settings);
+    if (lookDue({ now, tried: this.updTried, auto, installed: shared(UPDATES_KEY)?.installed, startedAt: this.updStarted })) this.updateCheck(cx);
+  }
+  // One look: VERSION read again, then GitHub's releases/latest redirect (LOOKUP_SH: a HEAD, no token),
+  // published as UPDATES_KEY. One at a time: a press or a tick during a look joins it. A failure is its
+  // words in `error`, with no version offered; no VERSION, no request.
+  updateCheck(cx) {
+    if (this.updBusy || checking()) return;
+    this.updBusy = true;
+    this.updTried = Date.now(); // a tick meanwhile doesn't count it due again
+    cx.spawn(async () => {
+      const was = shared(UPDATES_KEY) ?? {};
+      const keep = { latest: was.latest ?? null, checked: was.checked ?? null, repo: was.repo ?? null };
+      let installed = null;
+      try {
+        installed = await this.installedVersion();
+        if (!installed) {
+          setShared(UPDATES_KEY, { ...keep, installed: null, read: true, ready: null, checking: false, error: null, tried: Date.now() });
+          return;
+        }
+        setShared(UPDATES_KEY, { ...keep, installed, read: true, ready: null, checking: true, error: null, tried: was.tried ?? null });
+        const r = await exec("sh", ["-c", LOOKUP_SH]).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+        const l = parseLookup(r), now = Date.now();
+        if (l.error) console.log(`ws-switcher: couldn't look for a Workspaces update: ${l.error}`);
+        setShared(UPDATES_KEY, l.error
+          ? { ...keep, repo: l.repo, installed, read: true, ready: null, checking: false, error: l.error, tried: now }
+          : { latest: l.latest, checked: now, repo: l.repo, installed, read: true, ready: readyOf(installed, l.latest), checking: false, error: null, tried: now });
+      } catch (e) {
+        setShared(UPDATES_KEY, { ...keep, installed, read: true, ready: null, checking: false, error: String(e?.message ?? e), tried: Date.now() });
+      } finally {
+        this.updTried = Date.now();
+        this.updBusy = false;
+      }
     });
   }
 

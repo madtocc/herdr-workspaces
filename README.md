@@ -1185,7 +1185,7 @@ names with its host (`"secrets"`), and `profile list` reads `meta.json` for each
 link's state. The
 launcher looks for Lightpanda (`HERDR_BROWSER_BIN`, `~/.herdr/browser/bin/`,
 `PATH`) and, when `~/.herdr/settings.jsonc` names `"browser"`, reads it with `node`.
-Besides that, four things use the network: GitHub automations (`gh api` with your login, every
+Besides that, these use the network: GitHub automations (`gh api` with your login, every
 2 minutes per watched repo), cards with a `pr:` or `branch:` line (`gh pr view`
 with your login, every minute per open pull request), the board's GitHub view
 (`gh api graphql` and `gh project list` with your login: the linked project board
@@ -1197,7 +1197,15 @@ Automations' Drafter says, `codex exec` read-only and ephemeral, `agy -p` with a
 do-nothing browser shim, or `pi -p` with no tools or session, each with its own
 login). That sends that CLI's provider your words, the workspace's name, root,
 folder names, GitHub repos, presets and automation names, and, for a change, the
-automation as it stands.
+automation as it stands. And the update check: the switcher makes one
+read-only request to `https://github.com/madtocc/herdr-workspaces/releases/latest`
+with `curl` (a HEAD, no login, not following the redirect: its address names the
+latest release), shortly after Herdr starts and every 4 hours, and when you press
+Check now in Settings > Updates; it reads `mods/ws-switcher/VERSION` to compare.
+Turn the automatic look off with Settings > Updates' "Check for Workspaces
+updates automatically", which writes `"updates": { "check": false }` into
+`~/.herdr/settings.jsonc`. Copy update command there runs the clipboard command
+(`pbcopy`, `wl-copy`, `xclip` or PowerShell).
 
 Built for Herdr 0.1.14; `ws-spaces`, `ws-agents`, `ws-tabs`, `ws-new-menu` and
 `ws-chrome` are copies of that version's `spaces`, `agents`, `tabs`, `new-menu`
@@ -1210,8 +1218,12 @@ in a newer look than Herdr's own pages beside them.
 
 `CHANGELOG.md` lists what changed in each version, and your copy says which
 one you have in `~/.config/herdr-app/mods/ws-switcher/VERSION` (none: older
-than 0.1.0's notes, so read them all). To hear about new versions, watch the
-repo on GitHub for releases (Watch → Custom → Releases).
+than 0.1.0's notes, so read them all). Workspaces looks for a newer release by
+itself, shortly after Herdr starts and every 4 hours: when there is one, the
+sidebar's Settings gets a blue dot, and Settings > Updates shows it under
+Herdr's own, with What's new, Check now and Copy update command (the
+installer's one line, to run in a terminal). To hear about new versions by
+mail too, watch the repo on GitHub for releases (Watch → Custom → Releases).
 
 - **You used the installer:** run the same line again (see Install). It
   replaces what changed and adds what's new.

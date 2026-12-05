@@ -24,7 +24,7 @@ export function hash(text) {
 }
 
 // Names the patches add at the top level of Herdr's file: none may be there already.
-const OURS = ["packagePage", "packageInit", "askedSection", "PACKAGE_SECTIONS", "HERDR_SECTIONS"];
+const OURS = ["packagePage", "packageInit", "askedSection", "updatesBlock", "updatesDot", "PACKAGE_SECTIONS", "HERDR_SECTIONS"];
 
 const count = (text, piece) => text.split(piece).length - 1;
 
@@ -84,6 +84,14 @@ function patch(source) {
   if (pages.length !== 1) return fail("the body that picks a section's page isn't the one this copy knows");
   s = s.replace(/this\.section === "look"(\s*)\?/, (_m, ws) => `PACKAGE_SECTIONS.some((s) => s.id === this.section)${ws}? packagePage(this)${ws}: this.section === "look"${ws}?`);
 
+  // 4b. Updates: the Updates row's dot in the list also lights for a newer Workspaces release
+  // (extras.js updatesDot()), and Herdr's updates(t) page gets the Workspaces group under its own
+  // (updatesBlock(), added below with the init).
+  const dot = /s\.id === "updates" && waiting\b/g;
+  if ((s.match(dot) ?? []).length !== 1) return fail("the Updates row's dot in the list isn't drawn where this copy looks");
+  s = s.replace(dot, 's.id === "updates" && (waiting || updatesDot())');
+  if ((s.match(/^ {2}updates\(t\) \{$/gm) ?? []).length !== 1) return fail("its Updates page (updates(t)) isn't the one this copy knows");
+
   // 5. Our pages' state, set up after Herdr's init.
   const cls = s.match(/^export default class (\w+) extends View \{/gm) ?? [];
   if (cls.length !== 1) return fail("its window class isn't declared the way this copy knows");
@@ -98,10 +106,16 @@ function patch(source) {
     herdrInit.call(this, p, cx);
     packageInit(this, cx);
   };
+  // Workspaces' own updates under Herdr's and herdr-core's.
+  const herdrUpdates = ${name}.prototype.updates;
+  ${name}.prototype.updates = function (t) {
+    const page = herdrUpdates.call(this, t);
+    return page && typeof page.child === "function" ? page.child(updatesBlock(this)) : page;
+  };
 }
 `;
   s = scrollNav(s);
-  return { ok: true, text: `import { packagePage, packageInit, askedSection, PACKAGE_SECTIONS } from "${EXTRAS}";\n${s}` };
+  return { ok: true, text: `import { packagePage, packageInit, askedSection, updatesBlock, updatesDot, PACKAGE_SECTIONS } from "${EXTRAS}";\n${s}` };
 }
 
 // 0. What Herdr's "herdr" module gives only to frame-settings, with what the copy uses instead.
@@ -204,6 +218,6 @@ export function buildSettings(source, meta = {}) {
   }
   const from = `source ${hash(source)}`;
   const r = patch(source);
-  if (r.ok) return { ok: true, why: null, text: header(meta, from, "Patches: stand-ins for what only Herdr's own Settings can import, icons by full path, Features, Agents and Experimental after Herdr's sections with a line between, a section asked through shared state, their pages, their init, a list of sections that scrolls.") + r.text };
+  if (r.ok) return { ok: true, why: null, text: header(meta, from, "Patches: stand-ins for what only Herdr's own Settings can import, icons by full path, Features, Agents and Experimental after Herdr's sections with a line between, a section asked through shared state, their pages, their init, Workspaces' updates under Herdr's Updates (and its dot), a list of sections that scrolls.") + r.text };
   return { ok: false, why: r.why, text: header(meta, from, `Fallback: ${r.why}.`) + fallback() };
 }

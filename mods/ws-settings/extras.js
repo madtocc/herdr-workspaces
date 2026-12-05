@@ -48,6 +48,13 @@
 //   it added through shared "workspaces.browser.cookies" when it closes.
 // - Experimental: the experiments in ~/.herdr/settings.jsonc (settingsfacts.js), each off until
 //   turned on, with what it does and why it's experimental.
+// - Updates (Herdr's own section): a Workspaces group under herdr-core (updatesBlock(), which
+//   settingsbuild.js adds to Herdr's updates(t)): the installed version and what the switcher's look
+//   found (shared "workspaces.updates", updatefacts.js rowOf()), What's new (the release's page),
+//   Copy update command with the installer's line under the row while a newer release is there,
+//   Check now (shared "workspaces.updates.check" { at }: the switcher's sidebar copy looks), and the
+//   switch for automatic looks ("updates": { "check" } in ~/.herdr/settings.jsonc). updatesDot() is
+//   the Updates row's dot in the list for a newer release (with automatic looks on).
 // A switch or choice on Features, Files, Automations, Vault or Experimental rewrites only its value in the file
 // (comments kept) and sets shared "workspaces.settings" so the mods that read it follow at once.
 
@@ -56,12 +63,13 @@ import { v_flex, h_flex, Popup, InputState, Input } from "gpui-base";
 import { theme, shared, setShared, home, appHome, readTextFile, writeTextFile, notify, checking, knownAgents, props, closeOverlay, openOverlay, window } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
-import { SETTINGS_FILE, EXPERIMENTS, FEATURES, FILES_SETTINGS, EDITOR_CATALOG, LINUX_APPS_SH, parseLinuxApps, AUTOMATIONS_SETTINGS, VAULT_SETTINGS, TABS_SETTING, parseSettings, withExperiment, withTabsSetting, tabsSetting, withFeature, withFileSetting, withAutomationSetting, withVaultSetting, experimentOn, featureOn, fileSetting, automationSetting, vaultSetting, appChoices, appLabel, automationCount, automationsLine, platformWords } from "./settingsfacts.js";
+import { SETTINGS_FILE, EXPERIMENTS, FEATURES, FILES_SETTINGS, EDITOR_CATALOG, LINUX_APPS_SH, parseLinuxApps, AUTOMATIONS_SETTINGS, VAULT_SETTINGS, TABS_SETTING, UPDATES_SETTING, withUpdatesCheck, parseSettings, withExperiment, withTabsSetting, tabsSetting, withFeature, withFileSetting, withAutomationSetting, withVaultSetting, experimentOn, featureOn, fileSetting, automationSetting, vaultSetting, appChoices, appLabel, automationCount, automationsLine, platformWords } from "./settingsfacts.js";
 import { BROKER_OPS, STATUS_ARGS, parseBrokerStatus, actionError, brokerView, pressBroker } from "./brokerfacts.js";
 import { ENGINE_STATUS_ARGS, ENGINE_INSTALL_ARGS, ENGINE_UNINSTALL_ARGS, SESSIONS_ARGS, PROFILES_ARGS, CLOSE_ARGS, CLOSE_ALL_ARGS, RESET_PROFILE_ARGS, INTRO as BROWSER_INTRO, NO_SESSIONS, NO_PROFILES, BUSY as BROWSER_BUSY, parseEngineStatus, parseSessions, parseProfiles, browserActionError, browserEngineView, pressBrowser, keepConfirm, sessionsMoved, sessionRow, profileRow, sessionsHeading, profileKey, UNLINK_ARGS, linkRows, linksMoved, addCookiesButton, addedLine, unlinkedLine, AFTER_MS } from "./browserfacts.js";
 import { HIDDEN, hiddenFile, parseHidden, saveHidden, shownAgents, countLine, notInstalledLine } from "./hidefacts.js";
 import { DESK_TITLE, DESK_ABOUT, parseDeskStatus, deskLine } from "./deskfacts.js";
 import { resumeLine, COPY } from "./resumefacts.js";
+import { STATE_KEY as UPDATES_KEY, ASK_KEY as UPDATES_ASK, rowOf, checkNow, updateCommand, updateDot } from "./updatefacts.js";
 import { accountsInit, accountsShown, accountsPage } from "./accounts.js";
 import { skillsInit, skillsShown, skillsPage } from "./skills.js";
 import { openFloating, guideStarter } from "./floatfile.js";
@@ -117,8 +125,8 @@ function watchAway(x, cx) {
   if (x.awayWatch) return;
   x.awayWatch = true;
   const tick = (cx) => {
-    if ((x.runnerAway || x.openAway) && !switcherHere()) cx.timer.after(2000, tick);
-    else { x.awayWatch = false; x.runnerAway = null; x.openAway = null; }
+    if ((x.runnerAway || x.openAway || x.updAway) && !switcherHere()) cx.timer.after(2000, tick);
+    else { x.awayWatch = false; x.runnerAway = null; x.openAway = null; x.updAway = false; }
     cx.notify();
   };
   cx.timer.after(2000, tick);
@@ -259,6 +267,14 @@ export function packageInit(view, cx) {
       cx.timer.after(AFTER_MS + 50, (cx) => cx.notify());
     }
     cx.spawn(async (cx) => { await readBrowser(x, true); cx.notify(); });
+  });
+  // Updates' Workspaces group: redrawn while Check now waits for the switcher, a look runs, or Copied shows.
+  cx.timer.every(300, (cx) => {
+    const x = view.wsx;
+    if (!x.updAsked && !x.updCopiedAt && !shared(UPDATES_KEY)?.checking) return;
+    if (x.updAsked && checkNow(x.updAsked, shared(UPDATES_KEY), Date.now()) === "button") x.updAsked = null;
+    if (x.updCopiedAt && Date.now() - x.updCopiedAt >= 1500) x.updCopiedAt = null;
+    cx.notify();
   });
   let shownSection = view.section;
   cx.timer.every(250, (cx) => {
@@ -815,6 +831,110 @@ function flipAgent(x, key, cx) {
     }
     cx.notify();
   });
+}
+
+// --- Updates: Workspaces' group (updatefacts.js) ---
+
+// Whether the Updates row in the list gets its dot for Workspaces (Herdr's own ready update lights it too).
+export const updatesDot = () => updateDot(shared(UPDATES_KEY), shared("workspaces.settings"));
+const UPDATE_AWAY = "Show the sidebar to check for updates";
+
+// Check now: the switcher's sidebar copy looks (shared ASK); with it away nothing would, so the row says so.
+function askUpdateCheck(x, cx) {
+  if (!switcherHere()) { x.updAway = true; watchAway(x, cx); cx.notify(); return; }
+  x.updAway = false;
+  x.updAsked = Date.now();
+  setShared(UPDATES_ASK, { at: x.updAsked });
+  cx.notify();
+}
+
+// Copy update command: the installer's line for this platform on the clipboard (COPY, as Copy the shell
+// line); "Copied" on the button for 1.5 s, or the clipboard command's error as a toast.
+function copyUpdate(x, cx) {
+  cx.spawn(async (cx) => {
+    const r = await exec("sh", ["-c", COPY, "sh", updateCommand(window()?.platform ?? "macos")]).catch((e) => ({ code: 1, stdout: "", stderr: errMsg(e) }));
+    if (r.code === 0) x.updCopiedAt = Date.now();
+    else notify({ title: "Couldn't copy it", body: String(r.stderr || r.stdout || "").trim() || "The clipboard command failed.", level: "error" });
+    cx.notify();
+  });
+}
+
+// The automatic looks' switch: only "check" in "updates" changes (withUpdatesCheck, comments kept), and
+// shared "workspaces.settings" gets the whole parse (the switcher and the dots follow at once). A file
+// that isn't valid JSONC is left as it is and the row says why. Turned on, the switcher looks at once.
+function setUpdatesCheck(x, cx) {
+  if (x.busy) return;
+  x.busy = true;
+  x.gen = (x.gen ?? 0) + 1;
+  x.updError = null;
+  cx.spawn(async (cx) => {
+    try {
+      const old = await readTextFile(file()).catch(() => null);
+      const was = parseSettings(old);
+      const on = was.error ? !x.settings.updates?.check : !was.updates.check;
+      const next = withUpdatesCheck(old, on);
+      if (next == null) {
+        throw new Error(was.error
+          ? `${tilde(file())} isn't valid JSONC (${was.error}), so nothing was written: fix it in the file first.`
+          : `${tilde(file())} isn't in a shape this switch can change safely ("updates" or its "check" isn't true or false, or is written twice); change it in the file.`);
+      }
+      if (next !== old) await writeTextFile(file(), next, old ?? undefined);
+      x.text = next;
+      x.settings = parseSettings(next);
+      setShared("workspaces.settings", x.settings);
+      if (on && switcherHere()) { x.updAsked = Date.now(); setShared(UPDATES_ASK, { at: x.updAsked }); }
+    } catch (e) {
+      x.updError = errMsg(e);
+    }
+    x.gen += 1;
+    x.busy = false;
+    cx.notify();
+  });
+}
+
+// Settings > Updates' Workspaces group, under Herdr's and herdr-core's: drawn as their rows (title, what
+// the look found, What's new and the button beside it), then the switch for automatic looks.
+export function updatesBlock(view) {
+  const t = theme();
+  const x = view.wsx;
+  if (!x) return div();
+  const u = shared(UPDATES_KEY) ?? null;
+  const r = rowOf(u);
+  const away = x.updAway && !switcherHere();
+  const state = checkNow(x.updAsked, u, Date.now());
+  const quiet = (text, color) => div().px(12).py(5).text_size(13).text_color(color).child(text);
+  const check = state === "checking" ? quiet("Checking\u2026", t.dim)
+    : state === "done" ? quiet("\u2713 Up to date", t.ansi2)
+    : button(t, "wsx-u-check", "Check now", (_e, cx) => askUpdateCheck(x, cx));
+  // "Copy update command" always holds the width; "Copied" sits over it while it shows, so nothing moves.
+  const copied = Boolean(x.updCopiedAt) && Date.now() - x.updCopiedAt < 1500;
+  const copy = button(t, "wsx-u-copy", div().when(copied, (el) => el.text_color("#00000000")).child("Copy update command"), (_e, cx) => copyUpdate(x, cx))
+    .relative().when(copied, (el) => el.child(div().absolute().inset_0().flex().items_center().justify_center().child("Copied")));
+  const lines = [
+    r.kind !== "error" && { text: r.line, color: t.muted },
+    r.kind === "error" && { text: r.line, color: t.blocked },
+    away && { text: UPDATE_AWAY, color: t.muted },
+  ].filter(Boolean);
+  const head = h_flex().w_full().min_h(52).px(16).py(12).gap(12).items_center().flex_wrap()
+    .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(3)
+      .child(div().text_size(13.5).text_color(t.foreground).child(r.title))
+      .children(lines.map((l) => div().text_size(12).line_height("17px").text_color(l.color).child(l.text))))
+    .child(div().flex_none().max_w_full().child(h_flex().max_w_full().flex_wrap().gap(8)
+      .child(button(t, "wsx-u-whats-new", "What's new", (_e, cx) => cx.open_url(r.url)))
+      .when(Boolean(r.ready), (el) => el.child(copy))
+      .child(check)));
+  const command = updateCommand(window()?.platform ?? "macos");
+  const ws = v_flex().id("wsx-u-ws").w_full().child(head)
+    .when(Boolean(r.ready), (el) => el.child(div().w_full().px(16).pb(12).child(div().id("wsx-u-command").w_full().p(10).rounded(8)
+      .border_1().border_color(t.border).bg(t.background).font_family("JetBrains Mono").text_size(12).line_height("17px").text_color(t.foreground).child(command))));
+  const broken = x.settings.error;
+  const auto = x.settings.updates?.check !== false;
+  const autoLine = x.updError ?? (broken ? `${tilde(file())} isn't valid JSONC (${broken}): this stays on until it's fixed.` : auto ? "" : "Off: Workspaces looks only when you press Check now.");
+  const autoRow = row(t, "wsx-u-auto", UPDATES_SETTING.title, UPDATES_SETTING.what, autoLine,
+    toggle(t, "wsx-u-auto-switch", auto, (_e, cx) => setUpdatesCheck(x, cx), Boolean(broken) || x.busy),
+    Boolean(x.updError || broken));
+  return group(t, "Workspaces", [ws, autoRow],
+    "Run the update command in a terminal: it installs the latest release, replacing what changed and adding what's new. Your workspaces, tasks, presets and automations aren't touched.");
 }
 
 // --- drawn as Herdr's Settings window draws them (our own copies, so a change to Herdr's
