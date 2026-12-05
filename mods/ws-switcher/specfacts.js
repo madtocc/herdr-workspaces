@@ -1570,22 +1570,34 @@ export function parseSlices(lines) {
 // Open questions, in the spec skill's shape (references/questions.md):
 //   - Q5: <question> (Recommended: A, <one line why>)
 //     Why it matters: <one line>
-//     - A) <option>. Effect: … Cost: …        (A to D; a line indented 4+ more joins the option above)
+//     - A) <option>. Effect: … Cost: …        (A to D, capitals)
+// A line indented deeper than the why or an option above it (4 spaces or more) goes on with that line, even when it
+// starts like an option ("a) …").
 // Returns [{ n, text, recommended, recommendedLetter, why, options: [{ letter, text }] }]. An old entry (one line,
 // free text, or an indented "Recommended: …" line) still reads: its headline and recommendation, options it can't
-// read left out. recommendedLetter: the letter that opens the recommendation ("A, because…"), or null.
+// read left out; an indented line it doesn't know ("Answer (in Specs, …): B", free text) is left out and ends the
+// line above. recommendedLetter: the capital A to D that opens the recommendation ("A, because…"), or null.
 export function parseOpen(lines) {
   const out = [];
-  let cur = null, last = null;
-  const letterOf = (rec) => { const m = /^\(?([A-Za-z])\)?(?=[\s,.;:)]|$)/.exec(String(rec ?? "").trim()); return m ? m[1].toUpperCase() : null; };
+  let cur = null, last = null; // last: { into: an option or the question, key: "text" | "why", ind }
+  const letterOf = (rec) => { const m = /^\(?([A-D])\)?(?=[\s,.;:)]|$)/.exec(String(rec ?? "").trim()); return m ? m[1] : null; };
   for (const l of lines ?? []) {
     const m = /^\s{0,3}[-*]\s+(?:\*\*)?Q(\d+)(?:\*\*)?\s*[:.)]\s*(.*)$/i.exec(l);
     if (m) {
       let text = m[2].trim(), recommended = null;
       const at = text.search(/\(\s*Recommended:/i);
       const bare = at < 0 ? /\s*Recommended:\s*(.*)$/i.exec(text) : null;
-      if (at >= 0) { recommended = text.slice(at).replace(/^\(\s*Recommended:\s*/i, "").replace(/\)\s*$/, "").trim() || null; text = text.slice(0, at).trim(); }
-      else if (bare) { recommended = bare[1].trim() || null; text = text.slice(0, bare.index).trim(); }
+      if (at >= 0) {
+        // The recommendation ends at the parenthesis that closes "(Recommended:"; what follows it is left out.
+        let depth = 0, close = -1;
+        for (let i = at; i < text.length; i++) {
+          if (text[i] === "(") depth++;
+          else if (text[i] === ")" && --depth === 0) { close = i; break; }
+        }
+        const inner = text.slice(at + 1, close < 0 ? text.length : close).replace(/^\s*Recommended:\s*/i, "");
+        recommended = (close < 0 ? inner.replace(/\)\s*$/, "") : inner).trim() || null;
+        text = text.slice(0, at).trim();
+      } else if (bare) { recommended = bare[1].trim() || null; text = text.slice(0, bare.index).trim(); }
       cur = { n: Number(m[1]), text, recommended, recommendedLetter: letterOf(recommended), why: null, options: [] };
       last = null;
       out.push(cur);
@@ -1595,26 +1607,28 @@ export function parseOpen(lines) {
     if (!l.trim()) { last = null; continue; }
     const ind = /^\s*/.exec(l)[0].replace(/\t/g, "    ").length;
     if (ind < 2) { cur = null; last = null; continue; }
+    if (last && ind >= 4 && ind > last.ind) { last.into[last.key] = `${last.into[last.key] ?? ""} ${l.trim()}`.trim(); continue; }
     const o = l.trim().replace(/^[-*]\s+/, "");
-    const opt = /^\(?([A-Da-d])\)\s*(.*)$/.exec(o);
+    const opt = /^\(?([A-D])\)\s*(.*)$/.exec(o);
     const rec = /^(?:\*\*)?Recommended:(?:\*\*)?\s*(.*)$/i.exec(o);
     const why = /^(?:\*\*)?Why it matters:(?:\*\*)?\s*(.*)$/i.exec(o);
-    if (opt) { last = { letter: opt[1].toUpperCase(), text: opt[2].trim() }; cur.options.push(last); }
+    if (opt) { const op = { letter: opt[1], text: opt[2].trim() }; cur.options.push(op); last = { into: op, key: "text", ind }; }
     else if (rec) { if (!cur.recommended) { cur.recommended = rec[1].trim() || null; cur.recommendedLetter = letterOf(cur.recommended); } last = null; }
-    else if (why) { if (cur.why == null) cur.why = why[1].trim() || null; last = null; }
-    else if (last && ind >= 4) last.text = `${last.text} ${l.trim()}`.trim();
-    else last = null; // a line it doesn't know ("Answer (in Specs, …): B", free text): left out, and it ends the option
+    else if (why && cur.why == null) { cur.why = why[1].trim() || null; last = { into: cur, key: "why", ind }; }
+    else last = null;
   }
   return out;
 }
 
-// The line before a round's questions: "Round 2, sent 2026-12-05." → { round: 2, sent: "2026-12-05" }, or null.
+// The line before a round's questions: "Round 2, sent 2026-12-05." → { round: 2, sent: "2026-12-05" }, or null. A
+// new round replaces the line; when an old one was left above it, the last one counts.
 export function openRound(lines) {
+  let found = null;
   for (const l of lines ?? []) {
     const m = /^\s{0,3}(?:\*\*|_)?Round\s+(\d+)(?:,\s*sent\s+([^.]+?))?\s*\.?(?:\*\*|_)?\s*$/i.exec(l);
-    if (m) return { round: Number(m[1]), sent: m[2] ? m[2].trim() : null };
+    if (m) found = { round: Number(m[1]), sent: m[2] ? m[2].trim() : null };
   }
-  return null;
+  return found;
 }
 
 // Open questions that don't hold to their own shape, for spec check and propose to mention (never a problem
@@ -1627,6 +1641,9 @@ export function openNotes(open) {
     if (!q.recommendedLetter) out.push({ where: `Q${q.n}`, why: `Q${q.n} has options (${letters.join(", ")}) but its Recommended: doesn't start with one's letter` });
     else if (!letters.includes(q.recommendedLetter)) out.push({ where: `Q${q.n}`, why: `Q${q.n} recommends ${q.recommendedLetter}, which isn't one of its options (${letters.join(", ")})` });
     if (q.options.length === 1) out.push({ where: `Q${q.n}`, why: `Q${q.n} has one option; a question offers 2 to 4` });
+    const twice = letters.filter((x, i) => letters.indexOf(x) !== i);
+    if (twice.length) out.push({ where: `Q${q.n}`, why: `Q${q.n} has option ${[...new Set(twice)].join(", ")} twice` });
+    else if (letters.join("") !== "ABCD".slice(0, letters.length)) out.push({ where: `Q${q.n}`, why: `Q${q.n}'s options are ${letters.join(", ")}, not A, B, … in order` });
   }
   return out;
 }

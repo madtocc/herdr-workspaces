@@ -2139,13 +2139,16 @@ function cmdSpecShow(w, all, id, flags) {
     }
   }
   for (const sl of s.slices) L.push(`${sl.id} ${sl.what} (${sl.repo ?? "no repo"})${sl.after.length ? `, after ${sl.after.join(", ")}` : ""}: ${sl.card ? `${sl.card}${sl.cardStatus ? `, ${sl.cardStatus}` : ""}${sl.pr?.words ? `, ${sl.pr.words}` : ""}` : sl.repoWhy ?? "no card yet"}${sl.handChecks?.length ? `; waiting for a check by hand: AC${sl.handChecks.join(", AC")}` : ""}`);
+  if (p.openRound) L.push(`Open: round ${p.openRound.round}${p.openRound.sent ? `, sent ${p.openRound.sent}` : ""}`);
   for (const q of p.open) {
     L.push(`Open Q${q.n}: ${q.text}${q.recommended ? ` (Recommended: ${q.recommended})` : ""}`);
     if (q.why) L.push(`  Why it matters: ${q.why}`);
     for (const o of q.options) L.push(`  ${o.letter}) ${o.text}`);
   }
   // The criteria are listed above with their checks and answers: the text doesn't print them again.
-  const body = criteria.length ? F.replaceSection(json.text, "Acceptance criteria", "(Listed above as AC1, AC2, …)") : json.text;
+  let body = criteria.length ? F.replaceSection(json.text, "Acceptance criteria", "(Listed above as AC1, AC2, …)") : json.text;
+  // The open round too: listed above with its why and options.
+  if (p.open.length) body = F.replaceSection(body, "Open questions", "(Listed above as Open Q…)");
   L.push("", sp.error ? json.lines.join("\n") : body);
   out(json, L.join("\n"));
 }

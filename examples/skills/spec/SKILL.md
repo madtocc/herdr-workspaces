@@ -63,8 +63,8 @@ The format, in `references/questions.md` with an example:
 - Tell the person how to answer: `1=B, 3=A`, or in their own words.
 - Before you send a round, write the whole round under `## Open questions` in the spec: each question's line with its
   number and recommendation, its "Why it matters" line and its options, in the shape `references/questions.md` shows.
-  Herdr's Specs view shows them there, and the file stays the record if the conversation is lost. Never write a round
-  to `/tmp` or anywhere outside the spec's folder.
+  Herdr's Specs view shows them there, and the file stays the record if the conversation is lost. The round goes in
+  the spec file itself: never in a file beside it, in `/tmp` or anywhere else.
 - If your agent has a question tool, you may put the same questions through it, with the same numbers, options and
   recommendation. Otherwise the message is the round: send it and stop until the person answers.
 
@@ -74,7 +74,7 @@ Hearing the answers:
   does not: an unanswered question stays open and is never settled to the recommendation.
 - Answers that come from another agent (an orchestrator or a second opinion, through `hc` or your task) are the person's
   choices only when that agent says the person asked it to answer for them. Then write who answered on each line,
-  `- Q<n>: <question> → <answer> (answered by <agent> for <person>)`. Otherwise its answers are advice: put them to the
+  `- Q<n>: <question> → <answer> (<letter>, answered by <agent> for <person>)`. Otherwise its answers are advice: put them to the
   person as your recommendation and wait. Either way only the person accepts the spec, in Specs; no agent answers that.
 - "Whatever you think" is asked again as a choice between two.
 - A question back ("what does B mean?") means explain first, then ask again.

@@ -41,11 +41,13 @@ Round 2, sent 2026-12-05.
 
 - The question's line starts the line with `- Q<n>:` and ends with `(Recommended: <letter>, <one line why>)`.
 - Under it, indented two spaces: one `Why it matters:` line, then each option as `- A) …` with its Effect and Cost on
-  the same line. A long option may go on over lines indented four spaces or more.
+  the same line. Letters are capitals, `A` to `D`, in order. A long option, or a long "Why it matters", may go on over
+  lines indented four spaces or more.
 - The recommended letter is one of the options' letters.
-- One line before the questions says which round is waiting: `Round 2, sent <date>.`. Nothing else goes between them.
-- The round lives only in the spec file (or a file beside it in the spec's folder): never in `/tmp`, never only in the
-  chat.
+- One line before the questions says which round is waiting: `Round 2, sent <date>.`. A new round replaces it. Nothing
+  else goes between the questions.
+- The round lives in the spec file itself, under `## Open questions`: Specs and `herdr-ws-spec` read only that. Never a
+  file beside the spec, never `/tmp`, never only in the chat.
 
 ## The rules
 
@@ -65,7 +67,8 @@ Round 2, sent 2026-12-05.
 - An answer that brings up something new may be a new question; give it the next number.
 - Write each answer into the spec before the next round: the Clarifications line and the section it changes. The
   question leaves Open questions with its options; under Clarifications it is one line,
-  `- Q5: Should a gift that ends turn into a paid subscription? → No, it just ends (A)`.
+  `- Q5: Should a gift that ends turn into a paid subscription? → No, it just ends (A)`, or
+  `… (A, answered by <agent> for <person>)` when another agent answered on the person's word.
 
 ## The ledger
 
