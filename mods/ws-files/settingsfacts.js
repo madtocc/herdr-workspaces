@@ -11,6 +11,7 @@
 // and which tabs the tab bar shows (Settings > Agents, Tab bar: the top-level "tabs"),
 // and which plans and limits the status bar's Plan usage shows (the "usage" block, written by the
 // Plan usage limits panel's Customize in ws-status: only what someone turned on or off).
+// And whether Workspaces looks for its own updates by itself (Settings > Updates, the "updates" block).
 // Copied in ws-settings (the screen), ws-agents (which reads it into shared "workspaces.settings"
 // for the mods that only draw), ws-switcher (its runners, in the sidebar and the background
 // runner), ws-status (its timed usage asks, and Customize's "usage" block) and ws-files (Files and its Cmd-click handler read
@@ -341,6 +342,21 @@ const tabsLines = (value) => [
   `  "tabs": ${JSON.stringify(value)}`,
 ].join("\n");
 
+// Workspaces' update check (Settings > Updates, its Workspaces section): the top-level "updates"
+// block's "check", on unless the file says false. Off, the switcher no longer looks by itself and
+// lights no Settings dot for a newer release; Check now still looks (ws-switcher/updatefacts.js).
+export const UPDATES_SETTING = {
+  title: "Check for Workspaces updates automatically",
+  what: "Shortly after Herdr starts and every 4 hours, one read-only request to GitHub's releases page. A newer release lights the dot on Settings.",
+  comment: "true looks for a newer Workspaces release on GitHub (one read-only request) shortly after Herdr starts and every 4 hours; false only when you press Check now in Settings > Updates.",
+};
+const UPDATES_NOTE = ["  // Workspaces' update check (Settings > Updates)."];
+const updatesLines = (on) => [
+  ...wrap(`${UPDATES_SETTING.title}: ${UPDATES_SETTING.comment}`, "    // "),
+  `    "check": ${on !== false}`,
+].join("\n");
+const readUpdates = (raw) => ({ check: raw?.check !== false });
+
 // The comment above "files" in the file.
 // What the status bar's Plan usage shows (the "usage" block): "<plan>" (claude, agy, codex) false
 // leaves a whole plan out of the bar, "<plan>/<part>" turns one of its limits or pools on or off
@@ -397,8 +413,9 @@ const fileLines = (f, value) => [
 // The file as first written: every setting with what it does above it. values: the
 // experiments' (off unless true); features: the add-ons' (on unless false); files: Files'
 // defaults (each the default unless given); automations: how automations run (the same);
-// vault: Vault's defaults (the same); tabs: the tab bar's (the default unless given).
-export function starter(values = {}, features = {}, files = {}, automations = {}, vault = {}, tabs = undefined) {
+// vault: Vault's defaults (the same); tabs: the tab bar's (the default unless given); updates:
+// the update check's (on unless false).
+export function starter(values = {}, features = {}, files = {}, automations = {}, vault = {}, tabs = undefined, updates = {}) {
   const lines = EXPERIMENTS.map((e) => [
     ...wrap(`${e.title}: ${lowerFirst(e.what)}`, "    // "),
     ...wrap(`Experimental because ${lowerFirst(e.why)}`, "    // "),
@@ -417,8 +434,9 @@ export function starter(values = {}, features = {}, files = {}, automations = {}
   const vaultKeys = VAULT_SETTINGS.map((v) => vaultLines(v, vv[v.key]));
   const tv = tabsValue(tabs) ?? TABS_SETTING.default;
   return `// Workspaces settings: the package's own (Herdr's are in ~/.config/herdr-app/settings.json).
-// Settings > Features, Settings > Agents, Settings > Files, Settings > Automations, Settings > Vault
-// and Settings > Experimental (the sidebar footer's Settings) change them; you can edit them here too.
+// Settings > Features, Settings > Agents, Settings > Files, Settings > Automations,
+// Settings > Vault, Settings > Updates and Settings > Experimental (the sidebar footer's
+// Settings) change them; you can edit them here too.
 {
 ${tabsLines(tv)},
 
@@ -440,6 +458,11 @@ ${autoKeys.join(",\n\n")}
 ${VAULT_NOTE.join("\n")}
   "vault": {
 ${vaultKeys.join(",\n\n")}
+  },
+
+${UPDATES_NOTE.join("\n")}
+  "updates": {
+${updatesLines(updates?.check)}
   },
 
   // Off until you turn them on. Each says what it does and why it's experimental.
@@ -518,20 +541,20 @@ function stripJsonc(text) {
 // "no-agents" } with every
 // experiment present (off unless the file says true), every feature present (on unless the file
 // says false) and every Files, automations and Vault setting present (its default unless the file
-// gives one of its values),
+// gives one of its values), updates: { check: true|false } (on unless the file says false),
 // and `error` when the file can't be read as JSONC (then the experiments are off, the features
 // on and the other settings the defaults).
 export function parseSettings(text) {
   const experimental = Object.fromEntries(EXPERIMENTS.map((e) => [e.key, false]));
   const features = Object.fromEntries(FEATURE_KEYS.map((k) => [k, true]));
-  if (text == null || !String(text).trim()) return { experimental, features, files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default };
+  if (text == null || !String(text).trim()) return { experimental, features, files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default, updates: readUpdates(null) };
   try {
     const raw = JSON.parse(stripJsonc(String(text)));
     for (const e of EXPERIMENTS) experimental[e.key] = raw?.experimental?.[e.key] === true;
     for (const k of FEATURE_KEYS) features[k] = raw?.features?.[k] !== false;
-    return { experimental, features, files: readFiles(raw?.files), automations: readAutomations(raw?.automations), vault: readVault(raw?.vault), usage: readUsagePrefs(raw?.usage), tabs: tabsValue(raw?.tabs) ?? TABS_SETTING.default };
+    return { experimental, features, files: readFiles(raw?.files), automations: readAutomations(raw?.automations), vault: readVault(raw?.vault), usage: readUsagePrefs(raw?.usage), tabs: tabsValue(raw?.tabs) ?? TABS_SETTING.default, updates: readUpdates(raw?.updates) };
   } catch (err) {
-    return { experimental, features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default, error: String(err?.message ?? err) };
+    return { experimental, features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default, updates: readUpdates(null), error: String(err?.message ?? err) };
   }
 }
 
@@ -879,6 +902,53 @@ function editVaultSetting(text, key, value) {
   const vv = { ...VAULT_DEFAULTS, [key]: value };
   const empty = /^\s*\}/.test(b.slice(root + 1));
   return `${s.slice(0, root + 1)}\n${VAULT_NOTE.join("\n")}\n  "vault": {\n${VAULT_SETTINGS.map((x) => vaultLines(x, vv[x.key])).join(",\n\n")}\n  }${empty ? "\n" : ",\n"}${s.slice(root + 1)}`;
+}
+
+// The file's text with the update check turned on or off ("updates": { "check" }, Settings > Updates),
+// its comments kept, the same way as withVaultSetting(): only that value changes (on is written as
+// true, not taken out); a file without the key gets it (with its comment) at the top of "updates";
+// one without "updates" gets the block at the top; no file gets the starter. Null when the text
+// can't be changed safely (not JSONC, not an object, "updates" or "check" isn't a plain value, or the
+// edit wouldn't read back as asked with everything else as it was).
+export function withUpdatesCheck(text, on) {
+  on = on !== false;
+  const next = editUpdatesCheck(text, on);
+  if (next == null) return null;
+  const was = parseSettings(text), now = parseSettings(next);
+  if (now.error || now.updates.check !== on) return null;
+  if (!sameUsage(now, was)) return null;
+  if (now.tabs !== was.tabs) return null;
+  if (VAULT_KEYS.some((k) => now.vault[k] !== was.vault[k])) return null;
+  if (AUTOMATIONS_KEYS.some((k) => now.automations[k] !== was.automations[k])) return null;
+  if (FILES_KEYS.some((k) => now.files[k] !== was.files[k])) return null;
+  if (FEATURE_KEYS.some((k) => now.features[k] !== was.features[k])) return null;
+  if (EXPERIMENTS.some((e) => now.experimental[e.key] !== was.experimental[e.key])) return null;
+  return next;
+}
+
+// withUpdatesCheck()'s edit, before it's read back.
+function editUpdatesCheck(text, on) {
+  if (text == null || !String(text).trim()) return starter({}, {}, {}, {}, {}, undefined, { check: on });
+  const s = String(text);
+  if (parseSettings(s).error) return null;
+  const b = blankComments(s);
+  const root = b.search(/\S/);
+  if (root < 0 || b[root] !== "{") return null;
+  const block = topBlock(b, "updates");
+  if (block === "other") return null;
+  if (block) {
+    const [open, close] = block;
+    const has = directKey(b, open, close, "check");
+    if (has) {
+      if (has[2] === "{" || has[2] === "[") return null;
+      const at = open + 1 + has.index;
+      return s.slice(0, at) + has[1] + on + s.slice(at + has[0].length);
+    }
+    const empty = /^\s*\}/.test(b.slice(open + 1));
+    return `${s.slice(0, open + 1)}\n${updatesLines(on)}${empty ? "\n  " : ",\n"}${s.slice(open + 1)}`;
+  }
+  const empty = /^\s*\}/.test(b.slice(root + 1));
+  return `${s.slice(0, root + 1)}\n${UPDATES_NOTE.join("\n")}\n  "updates": {\n${updatesLines(on)}\n  }${empty ? "\n" : ",\n"}${s.slice(root + 1)}`;
 }
 
 // The file's text with one of Plan usage's parts turned on or off for the status bar (the panel's

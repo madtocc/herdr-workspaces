@@ -192,6 +192,13 @@
 //                        null: Herdr's own) at once, before its next read of ~/.herdr/app-icon/state
 // This block writes ws-settings' main.js: Herdr's Settings window with Features, Agents and Experimental
 // sections (settingsbuild.js), rebuilt when Herdr's own file changes (settingsCopy()).
+// It also looks for a newer Workspaces release (updateCheck(), updatefacts.js): shortly after it starts and
+// every 4 hours while "updates": { "check" } in ~/.herdr/settings.jsonc isn't false, and when Settings asks.
+//   workspaces.updates     { installed, latest, ready, checking, checked, error, tried, read, repo }: installed is
+//                        mods/ws-switcher/VERSION (null: none, or not x.y.z; read: it was looked at), latest
+//                        GitHub's latest release, ready the newer one to offer (null: up to date, unknown or
+//                        failed), checked when a look last worked and tried when one last ended (ms), error in words
+//   workspaces.updates.check  { at }: Settings > Updates' Check now (or its switch turned back on) asks for a look now
 //
 // A space joins a workspace once and stays: when its first terminal is under the
 // workspace's root or one of its folders (a herdr worktree goes by its repo's
@@ -209,7 +216,7 @@ import { GhWatcher } from "./ghboard.js";
 import { Scratch, isScratch, scratchDef, scratchLabel, scratchWhen, scratchDeleteButton, scratchRoot, keepPending, commandFailTitle } from "./scratch.js";
 import { dir, expand, tilde, under, base, subdirs, parseJsonc, loadDefs, loadOrder, orderFile, templatesDir, loadPresetDir, presetsFor, presetLaunch, withTask, notesOnly } from "./defs.js";
 import { arrange, move as moveRow, groupOf, groupName, renamed, withGroup, orderText, workspaceTip, spacesCount } from "./arrange.js";
-import { buildSettings, hash, SOURCE as SETTINGS_SOURCE, TARGET as SETTINGS_TARGET } from "./settingsbuild.js";
+import { buildSettings, loadFallback, isLoadFallback, checkVerdict, CHECK_SH, COPY_SH, hash, SOURCE as SETTINGS_SOURCE, TARGET as SETTINGS_TARGET } from "./settingsbuild.js";
 import { SETTINGS_FILE, parseSettings, automationSetting, fileSetting } from "./settingsfacts.js";
 import { folderOpeners } from "./openwith.js";
 import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trusted, drainAsks } from "./beside.js";
@@ -220,6 +227,7 @@ import { SpecsTell } from "./specstell.js";
 import { ANSWERS_KEY, allowVerdict, screenLines, sameScreen, putAnswer, hcWhy, isMenuScreen, claimReply, MENU_NOTE, PLAIN_NAME, SCREEN_MAX, REPLY_MAX, TEXT_MAX } from "./notif.js";
 import { rulePath, wsFilePath, appendRule, ruleText, instructionsStarter, briefStarter, fileRows, ruleTargets, ruleWhere, ruleToast, fileCommand } from "./rulesfacts.js";
 import { openFloating, guideStarter } from "./floatfile.js";
+import { STATE_KEY as UPDATES_KEY, ASK_KEY as UPDATES_ASK, ASK_WAIT, LOOKUP_SH, parseVersion, parseLookup, readyOf, readyWhileLooking, autoOn, lookDue, lookedLately } from "./updatefacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -721,6 +729,7 @@ export default class Workspaces extends View {
       if (shared("workspaces.screens.space") != null) setShared("workspaces.screens.space", null);
       setShared("workspaces.switcher.alive", { at: Date.now() });
       cx.timer.every(5000, () => setShared("workspaces.switcher.alive", { at: Date.now() }));
+      this.updateInit(cx);
     }
     cx.timer.every(500, (cx) => { this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } this.scratch.tick(cx); if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
   }
@@ -928,7 +937,11 @@ export default class Workspaces extends View {
   // Agents and Experimental, built by settingsbuild.js. Rebuilt only when Herdr's file changed since the last
   // look and written only when the text differs, so writing it (which reloads ws-settings)
   // never loops. Not before ws-settings is installed (its extras.js is there), and never
-  // during a check (appHome() is then the person's own Herdr home).
+  // during a check (appHome() is then the person's own Herdr home). Each patched copy built (at start,
+  // and when Herdr's file changed) is loaded by `herdr-app check` first (settingsLoads()): one that doesn't load (a name only Herdr's own Settings
+  // can import, say) is written as the fallback, its header saying why; a check that can't say (no
+  // herdr-app, too slow) keeps the patched copy, with a line in Herdr's log, or the fallback already
+  // written for this Herdr file (isLoadFallback()), which is left alone.
   settingsCopy(cx) {
     if (checking() || this.settingsBusy) return;
     this.settingsBusy = true;
@@ -937,19 +950,117 @@ export default class Workspaces extends View {
         const source = await readTextFile(`${appHome()}/${SETTINGS_SOURCE}`).catch(() => null);
         const seen = source == null ? "none" : hash(source);
         if (seen !== this.settingsSeen && (await readTextFile(`${appHome()}/mods/ws-settings/extras.js`).catch(() => null)) != null) {
-          const r = buildSettings(source, { version: updates()?.app?.version });
+          const meta = { version: updates()?.app?.version };
+          let r = buildSettings(source, meta);
           const target = `${appHome()}/${SETTINGS_TARGET}`;
           const old = await readTextFile(target).catch(() => null);
-          if (old !== r.text) {
+          // Checked even when it's the copy in place: one kept earlier, unchecked, may not load.
+          let keep = false;
+          if (r.ok) {
+            const v = await this.settingsLoads(r.text);
+            if (v.ok === false) r = loadFallback(source, meta, v.why);
+            else if (v.ok === null) {
+              // The check can't say, so the patched copy is kept as built, unless the fallback this check wrote
+              // for this very source is in place: the patched copy is known not to load, so nothing is written
+              // (and no second toast later, when the check works again and writes that same fallback).
+              keep = isLoadFallback(old, source);
+              console.log(`ws-switcher: couldn't check the new ws-settings (${v.why}); keeping ${keep ? "the fallback in place" : "it as built"}`);
+            }
+          }
+          if (r.note) console.log(`ws-switcher: ${r.note}`);
+          if (!keep && old !== r.text) {
             await writeTextFile(target, r.text, old ?? undefined);
             if (!r.ok) notify({ title: "Settings shows only the package's sections for now", level: "warning",
-              body: "Herdr's Settings changed in a way the package's copy can't follow yet: until the package is updated, the footer's Settings has only the package's own sections and a button to Herdr's own." });
+              body: "Herdr's Settings changed in a way the package's copy can't follow yet: until the package is updated, the footer's Settings has only the package's own sections, Updates among them, and a button to Herdr's own." });
           }
           this.settingsSeen = seen;
         }
       } catch (e) { console.log(`ws-switcher: couldn't write ws-settings: ${e?.message ?? e}`); }
       this.settingsBusy = false;
     });
+  }
+
+  // Workspaces' update check (updatefacts.js). At start: the installed VERSION published, a look left
+  // "checking" by a reload ended, and the first look FIRST from now unless one ended in the last AGAIN
+  // (a mod reload). Then updateTick() on the 500 ms tick.
+  updateInit(cx) {
+    const now = Date.now(), u = shared(UPDATES_KEY);
+    this.updStarted = now;
+    this.updTried = lookedLately(u?.tried, now) ? Number(u.tried) : 0;
+    this.updAsked = shared(UPDATES_ASK)?.at ?? null; // an ask from before this start isn't taken
+    this.updBusy = false;
+    cx.spawn(async () => {
+      const installed = await this.installedVersion();
+      const was = shared(UPDATES_KEY) ?? {};
+      setShared(UPDATES_KEY, { latest: null, checked: null, error: null, tried: null, repo: null, ...was,
+        installed, read: true, checking: false, ready: was.error ? null : readyOf(installed, was.latest) });
+    });
+    cx.timer.every(500, (cx) => this.updateTick(cx));
+  }
+  async installedVersion() {
+    return parseVersion(await readTextFile(`${appHome()}/mods/ws-switcher/VERSION`).catch(() => null));
+  }
+  // A look when Settings asks (Check now: whatever the switch says), or when one is due (the switch on).
+  updateTick(cx) {
+    if (checking()) return;
+    const now = Date.now(), ask = shared(UPDATES_ASK);
+    const at = typeof ask?.at === "number" ? ask.at : null;
+    if (at !== this.updAsked) {
+      this.updAsked = at;
+      if (at && now - at >= 0 && now - at < ASK_WAIT) return this.updateCheck(cx);
+    }
+    const auto = autoOn(shared("workspaces.settings") ?? this.settings);
+    if (lookDue({ now, tried: this.updTried, auto, installed: shared(UPDATES_KEY)?.installed, startedAt: this.updStarted })) this.updateCheck(cx);
+  }
+  // One look: VERSION read again, then GitHub's releases/latest redirect (LOOKUP_SH: a HEAD, no token),
+  // published as UPDATES_KEY. One at a time: a press or a tick during a look joins it. A failure is its
+  // words in `error`, with no version offered; no VERSION, no request.
+  updateCheck(cx) {
+    if (this.updBusy || checking()) return;
+    this.updBusy = true;
+    this.updTried = Date.now(); // a tick meanwhile doesn't count it due again
+    cx.spawn(async () => {
+      const was = shared(UPDATES_KEY) ?? {};
+      const keep = { latest: was.latest ?? null, checked: was.checked ?? null, repo: was.repo ?? null };
+      let installed = null;
+      try {
+        installed = await this.installedVersion();
+        if (!installed) {
+          setShared(UPDATES_KEY, { ...keep, installed: null, read: true, ready: null, checking: false, error: null, tried: Date.now() });
+          return;
+        }
+        // A release found before stays offered while this look runs (its dots and row stay); the look's end settles it.
+        setShared(UPDATES_KEY, { ...keep, installed, read: true, ready: readyWhileLooking(installed, was), checking: true, error: null, tried: was.tried ?? null });
+        const r = await exec("sh", ["-c", LOOKUP_SH]).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+        const l = parseLookup(r), now = Date.now();
+        if (l.error) console.log(`ws-switcher: couldn't look for a Workspaces update: ${l.error}`);
+        setShared(UPDATES_KEY, l.error
+          ? { ...keep, repo: l.repo, installed, read: true, ready: null, checking: false, error: l.error, tried: now }
+          : { latest: l.latest, checked: now, repo: l.repo, installed, read: true, ready: readyOf(installed, l.latest), checking: false, error: null, tried: now });
+      } catch (e) {
+        setShared(UPDATES_KEY, { ...keep, installed, read: true, ready: null, checking: false, error: String(e?.message ?? e), tried: Date.now() });
+      } finally {
+        this.updTried = Date.now();
+        this.updBusy = false;
+      }
+    });
+  }
+
+  // Whether a ws-settings main.js loads: a copy of the ws-settings folder with it, in the app home's
+  // data/ws-switcher/settings-check/, given to `herdr-app check` (CHECK_SH, at most 60 s), then removed.
+  // checkVerdict()'s { ok, why }: ok null when the check itself couldn't say.
+  async settingsLoads(text) {
+    const dir = `${appHome()}/data/ws-switcher/settings-check/ws-settings`;
+    try {
+      const c = await exec("sh", ["-c", COPY_SH, "sh", `${appHome()}/mods/ws-settings`, dir]);
+      if (c.code !== 0) return { ok: null, why: `couldn't copy ws-settings to check it: ${String(c.stderr || c.stdout).trim()}` };
+      await writeTextFile(`${dir}/main.js`, text);
+      return checkVerdict(await exec("sh", ["-c", CHECK_SH, "sh", dir, "60"]));
+    } catch (e) {
+      return { ok: null, why: String(e?.message ?? e) };
+    } finally {
+      await exec("rm", ["-rf", dir]).catch(() => {});
+    }
   }
 
   // This copy runs the automations and follows the pull requests itself (once it knows

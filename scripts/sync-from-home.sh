@@ -102,6 +102,14 @@ for f in "$src"/mods/ws-*/posix.js; do
   }
 done
 
+# The switcher's update check, Settings > Updates' Workspaces group and the footer's Settings dot follow the same rules.
+for mod in ws-settings ws-chrome; do
+  cmp -s "$src/mods/ws-switcher/updatefacts.js" "$src/mods/$mod/updatefacts.js" || {
+    echo "mods/ws-switcher/updatefacts.js and mods/$mod/updatefacts.js differ: make them the same first" >&2
+    exit 1
+  }
+done
+
 # Settings > Automations shows the Automations screen's own icon.
 cmp -s "$src/mods/ws-automations/automations.svg" "$src/mods/ws-settings/automations.svg" || {
   echo "mods/ws-automations/automations.svg and mods/ws-settings/automations.svg differ: make them the same first" >&2

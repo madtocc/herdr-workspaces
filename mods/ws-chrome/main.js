@@ -25,12 +25,16 @@
 // and records it in ~/.herdr/app-icon/state; a change made in Settings sets shared
 // "workspaces.appicon" { sidebar, pick, at }, drawn at once. The state file is read at start and
 // every 10 s (a change whose window closed before it answered); nothing picked: Herdr's own logo.
+// Settings' blue dot: Herdr's own ready update, as Herdr draws it, or a newer Workspaces release (shared
+// "workspaces.updates" ready, from the switcher's look) while "updates": { "check" } isn't false in
+// ~/.herdr/settings.jsonc (shared "workspaces.settings"): updatefacts.js updateDot(), a copy of the switcher's.
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, run, props, window, shared, setShared, updates, layout, openOverlay, appHome, home, checking, nextCommand } from "herdr";
 import * as fs from "fs/promises";
 import { ROWS, FOOTER, footerRows, footerPx, footerWant, keepDivider } from "./footer.js";
+import { updateDot } from "./updatefacts.js";
 
 const FADE = 120; // ms, the rows fading out before a fold and in after it
 
@@ -185,7 +189,7 @@ export default class WorkspaceChrome extends View {
           action: () => openOverlay({ mod: "ws-presets", kind: "dialog", modal: true, width: 900, height: 640, props: { workspace: workspace() } }) },
         shown.includes("vault") && { id: "vault", icon: "vault", label: "Secrets",
           action: () => openOverlay({ mod: "ws-vault", kind: "dialog", modal: true, width: 940, height: 680, props: { workspace: workspace() } }) },
-        { id: "settings", icon: "settings", label: "Settings", dot: Boolean(updates().app.ready), action: () => run("mod.open", { name: "ws-settings" }) },
+        { id: "settings", icon: "settings", label: "Settings", dot: Boolean(updates().app.ready) || updateDot(shared("workspaces.updates"), shared("workspaces.settings")), action: () => run("mod.open", { name: "ws-settings" }) },
         { id: "machine", icon: "plus", label: "Add machine", dim: true, action: () => run("mod.open", { name: "machine-add" }) },
       ].filter(Boolean);
       const canFold = !collapsed && Boolean(this.fileFooter);
