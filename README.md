@@ -364,11 +364,12 @@ workspace, managed in the Agent presets screen (open it from the sidebar
 footer), and they start from the tab bar's + menu, a card's Start or an
 automation.
 
-`examples/presets/` has eleven to start from. Five are the usual roles: an
-implementer, a reviewer, a watcher that can't push or write to GitHub (for
-automations that only look), an orchestrator that splits a task across helper
-agents with herdr-core's `hc`, and a foreman for when Claude's safety check
-keeps cutting its helpers' replies. A helper shows under its orchestrator or
+`examples/presets/` has twelve to start from. Six are the usual roles: an
+implementer, a reviewer, a fixer that applies a review's numbered findings on
+Sonnet, a watcher that can't push or write to GitHub (for automations that only
+look), an orchestrator that splits a task across helper agents with
+herdr-core's `hc`, and a foreman for when Claude's safety check keeps cutting
+its helpers' replies. A helper shows under its orchestrator or
 foreman in the Agents list, and a click on one opens it as a tab.
 
 A **foreman** runs on Pi with a non-Claude model (an uncensored one by default),
@@ -391,7 +392,7 @@ own, where you can't watch it or type to it:
 None of them changes code. With the starter guide (see Install), Claude and
 Codex start one of these where they'd use their own subagent.
 
-The eleventh, **second-opinion**, reads another agent's work without editing
+The twelfth, **second-opinion**, reads another agent's work without editing
 (Claude with the reviewer's guard) and sends it a short opinion with `hc send`.
 Hand off… in an agent's right-click menu starts it, or any agent you pick with
 its model and effort (another kind than the one you're on comes first, for a
@@ -971,7 +972,7 @@ worktree scripts (`~/.herdr/workspaces/<id>/worktrees.json`) are shell lines Her
 runs as you: setup in a new worktree the board makes, archive before a removal.
 Like a check, only a line you saved or allowed in the screen runs
 (`~/.herdr/workspaces/.worktree-scripts.json`). The launcher reads `~/.herdr/AGENTS.md`, your global guide, and `~/.herdr/guide/switch`, which Settings > Agents' guide switch writes; Write one there creates the guide from the starter and opens it in your editor. The launcher lets Claude, Codex and Antigravity read and edit
-the workspace's root, its folders elsewhere and its `tasks` and `notes` folders; Claude gets Herdr's own folders in that one session's `--settings`, and no settings file is written. For Antigravity it writes the instructions as a rules file under `~/.herdr/agy/`, gives Antigravity that folder, and removes the folders there that no launch has used for 90 days. Pi takes no folders, so the launcher names them in Pi's instructions, and passes your `~/.pi/agent/APPEND_SYSTEM.md`, when you have one, along with them. Automations watch the folders a files automation
+the workspace's root, its folders elsewhere and its `tasks` and `notes` folders; Claude gets Herdr's own folders in that one session's `--settings`, and no settings file is written. For Antigravity it writes the instructions as a rules file under `~/.herdr/agy/`, gives Antigravity that folder, and removes the folders there that no launch has used for 90 days. Pi takes no folders, so the launcher names them in Pi's instructions, and passes your `~/.pi/agent/APPEND_SYSTEM.md`, when you have one, along with them. Started with `--model` or `--effort` (`herdr-ws-agent --model sonnet --preset implementer "<task>"`), the launcher runs `node` on the switcher's `knobs.js` to put them in place of the command's own. Automations watch the folders a files automation
 names, read calls `herdr-ws-run` leaves in `~/.herdr/workspaces/.inbox` (and
 delete them), and close an automation's older run tabs once their agent is done.
 An automation's `check:` is a shell command Herdr runs by itself, as you, in the
@@ -1137,7 +1138,10 @@ a spec's slices as rows of one card's `## Slices` table (a card it finds, or a n
 in `tasks/`), never a card per slice. `herdr-ws-spec spec start` and `spec done`
 (run by the agent building a slice) write the slice's row (Status, Branch, Terminal,
 Started) and the spec card's `status:` and `branch:` lines, in one write over the
-text just read, under the same lock in `tasks/`; `spec start` runs `hc get` on the
+text just read, under the same lock in `tasks/`, also for several slices at once
+(`spec start <id> S1 S2`, `spec done <id> --all`), where one refused slice writes
+nothing; `spec review <id> --batch <file>` appends a review's answers to
+`reviews.jsonl` in one write; `spec start` runs `hc get` on the
 row's terminal to know whether its agent is still there, reads the folder's branch
 with `git`, and runs `spec cards`' own steps when the spec has no card or the slice
 no row yet. The board and its task dialog, moving a spec card to the last column,
@@ -1227,7 +1231,9 @@ Apache License 2.0. `ws-spaces`, `ws-agents`, `ws-tabs`, `ws-new-menu`,
 ## Working on it
 
 `AGENTS.md` is the checklist for a change (for you or your agent): what to update
-with it, the picture, what the mods share, how to test and release.
+with it, the picture, how to release. What the mods share (copied files, shared
+keys, dialog keys) is in `docs/dev/shared.md`, and how to test (the sandbox, the
+unit checks) in `docs/dev/testing.md`; AGENTS.md says when to read which.
 
 Edit the live files in `~/.config/herdr-app`, then copy them here with
 `scripts/sync-from-home.sh`.

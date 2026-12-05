@@ -13,7 +13,8 @@
 // - The order: a slice after the slices it depends on, else the spec's order; a cycle or a slice named
 //   that isn't there never hangs it.
 // - buildMessage() is the builder's first message, buildSays() the one sentence the dialog shows for
-//   it until Show and edit.
+//   it until Show and edit. Slices all in one repo are built in order on one branch and reviewed together
+//   (spec review --batch, then one spec done); in different repos, a branch per repo, side by side.
 // - parseBuildPick() and withBuildPick() read and write who was picked, `"build"` in
 //   ~/.herdr/settings.jsonc.
 // - buildSourceFrom() is the one rule for who builds in a workspace and where that pick lives: the Specs
@@ -724,6 +725,9 @@ export function buildMessage(plan, { finish = "Review", workspace = "", home = "
   // With the spec read, the slice's card is kept by the two commands (herdr-ws-spec spec start and spec done), in place
   // of writing branch: and moving the card by hand; from the cards alone (Specs off), as before.
   const id = plan.spec || plan.specTitle;
+  // Every slice in one repo: built in order on one branch, reviewed together, then one spec done for them all.
+  const repo = oneRepoOf(plan.build);
+  if (repo) return [...lines, "", "How:", ...oneRepoHow(plan, { id, repo, withSpec, specsOn, finish, workspace })].join("\n");
   const review = withSpec
     ? `Have a reviewer check each slice and record an answer for each of its criteria with herdr-ws-spec spec review. Then run herdr-ws-spec spec done ${id} <slice>: it moves ${plan.rows ? `the slice's row to ${finish} once every criterion is answered and none differs, and the card once every row is there` : `the card to ${finish} once every criterion is answered and none differs`}.`
     : plan.rows ? `Have a reviewer check each slice against what the spec asks of it (the card's Spec: line names the file). Set its row's Status to ${finish.toLowerCase()} only after that.`
@@ -742,6 +746,32 @@ export function buildMessage(plan, { finish = "Review", workspace = "", home = "
     `- If a slice can't be finished, don't start the slices that wait for it, carry on with the others, and say which and why in ${p.id}'s notes.`,
     `- Commit locally and stop with ${plan.rows ? "the rows" : "the cards"} in ${finish}. For pushing and pull requests, follow ${workspace ? `${workspace}'s` : "the workspace's"} own instructions.`);
   return lines.join("\n");
+}
+
+// The one repo every slice of a build is in (two slices or more), else null: such a build runs in order on one branch.
+export function oneRepoOf(build) {
+  const repos = [...new Set((build ?? []).map((r) => String(r.repo ?? "").trim()))];
+  return (build ?? []).length > 1 && repos.length === 1 && repos[0] ? repos[0] : null;
+}
+
+// buildMessage()'s How for slices all in one repo: in order on one branch, a commit each, one review of them
+// together (spec review --batch), then one spec done naming them all.
+function oneRepoHow(plan, { id, repo, withSpec, specsOn, finish, workspace }) {
+  const ids = plan.build.map((r) => r.slice);
+  const start = withSpec
+    ? `Before a slice's first change, run herdr-ws-spec spec start ${id} <slice> there: it ${plan.rows ? "moves the slice's row and writes its branch, agent and start" : "moves the card and writes its branch, agent and start"}. A slice can start while the ones it waits for are still in Doing on this branch.`
+    : plan.rows ? `Write each slice's Status, Branch, Terminal and Started in its row.${specsOn ? ` (The spec couldn't be read when this was written: if herdr-ws-spec spec start refuses ${id}, keep the rows by hand as said here.)` : ""}`
+    : `Write branch: on every slice card.${specsOn ? ` (The spec couldn't be read when this was written: if herdr-ws-spec spec start refuses ${id}, keep the cards by hand as said here.)` : ""}`;
+  const review = withSpec
+    ? `Once they're all built, have one reviewer check them together and record every criterion's answer in one go with herdr-ws-spec spec review ${id} --batch <file> (a JSON list of { criterion, verdict, said }). Then run herdr-ws-spec spec done ${id} ${ids.join(" ")}: it moves ${plan.rows ? `the rows to ${finish} once every criterion is answered and none differs, and the card once every row is there` : `the cards to ${finish} once every criterion is answered and none differs`}; nothing moves while one is left.`
+    : plan.rows ? `Once they're all built, have one reviewer check them together against what the spec asks of each (the card's Spec: line names the file). Set their rows' Status to ${finish.toLowerCase()} only after that.`
+    : `Once they're all built, have one reviewer check them together against the criteria each card lists. Move their cards to ${finish} only after that.`;
+  return [
+    `- All ${plan.build.length} slices are in ${repo}: build them in this order on one branch, in one worktree (if the spec has a worktree already, use it). Each slice is one commit. ${start}`,
+    `- ${review}`,
+    `- If a slice can't be finished, don't start the slices that wait for it, carry on with the others${withSpec ? ", name only the finished ones to spec done" : ""}, and say which and why in ${plan.parent.id}'s notes.`,
+    `- Commit locally and stop with ${plan.rows ? "the rows" : "the cards"} in ${finish}. For pushing and pull requests, follow ${workspace ? `${workspace}'s` : "the workspace's"} own instructions.`,
+  ];
 }
 
 // A row's title in the dialog's lists, as the message names it: "S2 Buyer checkout and email".
@@ -774,6 +804,13 @@ export function buildSays(plan, { who = null, finish = "Review", specsOn = true,
   const parts = [withSpec ? "the spec and its card" : "its card", n === 1 ? "the slice with its criteria" : `the ${n} slices in this order with their criteria`].filter((x) => n || !/slices in this order/.test(x));
   if (plan?.checks && plan.notIn?.length) parts.push(`${andList(plan.notIn)} not in this build`);
   if (left) parts.push(`the ${left} left out and why`);
+  if (oneRepoOf(plan?.build)) {
+    return [
+      { text: `Tells ${who || "the builder"} ${parts.join(", ")}, and how to work: ` },
+      { text: "in order on one branch, a commit per slice", bold: true },
+      { text: `, one review of them together, stop in ${finish}; ${pushes}` },
+    ];
+  }
   return [
     { text: `Tells ${who || "the builder"} ${parts.join(", ")}, and how to work: ` },
     { text: "one branch per repo, a commit per slice", bold: true },
