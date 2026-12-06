@@ -1,5 +1,6 @@
 {
   "id": "root",
+  "movable": false,
   "toast": "ws-toast",
   "link_handlers": [
     "ws-files"
