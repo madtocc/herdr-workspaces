@@ -757,6 +757,7 @@ function cmdStatus(w, flags) {
     // How a spec's slices in one repo are built here: the workspace's own ("buildStyle" in its block, "slices" unless it
     // says "together"), else every workspace's (~/.herdr/settings.jsonc's "specs", "slices" when it has none, an unknown
     // value or doesn't parse: buildStyleEveryError says why). buildStyleSet and buildStyleOdd are about the own value.
+    // buildStyleFrom is null while workspace.jsonc doesn't parse and its text holds a "buildStyle": its own can't be read.
     buildStyle: st.applies, buildStyleFrom: st.from, buildStyleEvery: st.every.style,
     ...(st.every.error ? { buildStyleEveryError: st.every.why } : {}), ...(st.every.odd ? { buildStyleEveryOdd: true } : {}),
     buildStyleSet: blockSet(w, "buildStyle"),
@@ -825,7 +826,7 @@ function cmdStatus(w, flags) {
   for (const d of json.defaultCounts ?? []) L.push(`${d.files} decision file${d.files === 1 ? " is" : "s are"} already in ${d.repo}'s ${d.folder}`);
   if (s.on) for (const k of ["spec", "decision"]) if (json.agents[k]) L.push(`${k === "spec" ? "Start a spec" : "Record"} starts ${pickWords(json.agents[k])}, only in ${w.name}.`);
   if (s.on && json.agents.build) L.push(`Builds cards together with ${buildWords(json.agents.build)}, only in ${w.name}.`);
-  if (s.on) L.push(`Build style: ${STYLE_SHORT[st.applies]}${st.from === "own" ? ` (${w.name}'s own choice; every other workspace: ${STYLE_SHORT[st.every.style]})` : " (every workspace's)"}.`);
+  if (s.on || st.from === null) L.push(st.from === null ? `Build style: ${w.name}'s own can't be read until its workspace.jsonc is fixed; every workspace's is ${STYLE_SHORT[st.every.style]}.` : `Build style: ${STYLE_SHORT[st.applies]}${st.from === "own" ? ` (${w.name}'s own choice; every other workspace: ${STYLE_SHORT[st.every.style]})` : " (every workspace's)"}.`);
   if (st.every.error) L.push(st.every.why);
   if (reviewer && s.on) L.push(`Pull requests are reviewed against decisions by the automation ${reviewer}.`);
   else if (s.on && json.review.exists) L.push(`${REVIEW_NAME} is switched off in Automations.`);
@@ -879,9 +880,12 @@ function everyStyle() {
   return r.error ? { ...r, why: `~/.herdr/settings.jsonc doesn't parse (${parseWords(text)}), so every workspace's build style reads as one slice at a time until it's fixed.` } : r;
 }
 // The style that applies in a workspace: its own ("buildStyle" in its decisions block, b: its block as read), else
-// every workspace's. { own (null: none), every, applies, from: "own" | "every" }.
+// every workspace's. { own (null: none), every, applies, from: "own" | "every" | null }. A workspace.jsonc that doesn't
+// parse but whose text holds a "buildStyle" key may have its own: from is null (can't be told until it's fixed), and
+// applies is every workspace's for want of knowing.
 function styleHere(w, b = w.block) {
   const every = everyStyle();
+  if (w.parseError && /"buildStyle"\s*:/.test(F.blankComments(w.text ?? ""))) return { own: null, every, applies: every.style, from: null };
   const own = blockSet(w, "buildStyle") ? (b?.buildStyle === "together" ? "together" : "slices") : null;
   return { own, every, applies: own ?? every.style, from: own ? "own" : "every" };
 }

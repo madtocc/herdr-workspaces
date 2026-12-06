@@ -68,7 +68,7 @@ import {
   docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes,
 } from "./viewfacts.js";
 import { trailLine, trailRows, handArgs, handSig, jsoncStep, sentWords } from "./viewfacts.js";
-import { gearTitle, gearLine, acceptLine, styleLine, styleOfStatus, styleNow, statusKey, keepAfterLine, setArgs, setError, gearBroken, folderRows, writeArgs, reviewRow, runningAgents, offWords, offChoices } from "./viewfacts.js";
+import { gearTitle, gearLine, acceptLine, styleRow, stylePress, styleError, styleReadTaken, STYLE_FIELDS, keepAfterLine, setArgs, setError, gearBroken, folderRows, writeArgs, reviewRow, runningAgents, offWords, offChoices } from "./viewfacts.js";
 import { agentRowLines } from "./pickfacts.js";
 import { roundView, takeRecommendations, withPick, keptPicks, answerArgs, questionKey, openRows as roundRows, agentEnded, agentThereFrom, changePicks, unchangedPicks, saveArgs, answeredNumbers } from "./viewfacts.js";
 import { buildRowLines } from "./buildfacts.js";
@@ -307,11 +307,12 @@ export default class Specs extends View {
     if (!this.workspace || !defOf(this.workspace)) return;
     const gen = this.gen, ws = this.workspace;
     this.loadedAt = Date.now();
+    const asked = Date.now();
     cx.spawn(async (cx) => {
       const st = await cli(ws, ["status", ...(this.offCount === null ? ["--count"] : [])]);
       if (gen !== this.gen) return;
       // No answer (no Node, a timeout): a state of its own with Try again, never the off screen.
-      if (!this.takeStatus(st, cx)) { this.reloadPicks(cx); return; }
+      if (!this.takeStatus(st, cx, asked)) { this.reloadPicks(cx); return; }
       this.reloadPicks(cx);
       // Turn on's "workspace.jsonc has a mistake" goes once the file reads right again (jsoncStep).
       if (this.jsoncMark) { this.jsoncMark = jsoncStep(this.jsoncMark, st.json); if (!this.jsoncMark && this.error === this.jsoncError) { this.error = null; cx.notify(); } }
@@ -350,20 +351,29 @@ export default class Specs extends View {
 
   // status's answer taken: false when there's nothing more to read (no answer, or a workspace.jsonc
   // that doesn't parse).
-  takeStatus(st, cx) {
+  // asked: when the read started. One that started before a Build style press had written (or while it ran) keeps the
+  // row as the press showed it: its answer may be from before the write, and the press's own re-read follows.
+  takeStatus(st, cx, asked = 0) {
     if (!st.json) { this.loadError = st.error ?? "herdr-ws-spec gave no answer"; cx.notify(); return false; }
     this.loadError = null;
+    st = { ...st, json: styleReadTaken(this.status, st.json, { asked, doneAt: this.styleDoneAt ?? 0, busy: this.busy === "set-style" }) };
     // workspace.jsonc doesn't parse, and it had (or still shows) a decisions block: the view stays as
     // it was, with what it last read, and says so (the gear's state 4a), rather than the off screen.
     // What's on disk is read again once the file is saved (the folder watch).
     if (st.json.parseError && (this.status?.on || st.json.blockSeen)) {
       const was = this.status?.on ? this.status : st.json;
-      this.status = { ...was, on: true, configError: st.json.configError, parseError: true, problem: st.json.problem ?? null };
+      // The build style is read fresh: every workspace's from ~/.herdr/settings.jsonc, and whether this one follows it
+      // from the broken file's text (buildStyleFrom null while it holds a "buildStyle": its own can't be told).
+      const style = { ...Object.fromEntries(STYLE_FIELDS.map((k) => [k, st.json[k]])), buildStyleEveryError: st.json.buildStyleEveryError };
+      if (this.status && style.buildStyleFrom !== this.status.buildStyleFrom) this.styleScopeAt = Date.now();
+      this.status = { ...was, ...style, on: true, configError: st.json.configError, parseError: true, problem: st.json.problem ?? null };
       this.armed = null; // a drop asked once can't be answered now
       cx.notify();
       return false;
     }
     if (!st.json.on) { this.gear = false; this.keepNote = null; }
+    // Only for <name> and Same as every workspace swapped (here or in another view): the one now there waits.
+    if (this.status && st.json.buildStyleFrom !== this.status.buildStyleFrom) this.styleScopeAt = Date.now();
     if (st.json.configError) this.armed = null;
     this.status = st.json;
     return true;
@@ -379,7 +389,8 @@ export default class Specs extends View {
     cx.spawn(async (cx) => {
       try {
         const text = await readTextFile(`${home()}/.herdr/settings.jsonc`).catch(() => null);
-        if (this.settingsText !== undefined && text !== this.settingsText) this.reloadPicks(cx);
+        // status too (it reloads the picks): every workspace's build style lives there as well.
+        if (this.settingsText !== undefined && text !== this.settingsText) { if (this.busy) this.reloadPicks(cx); else this.readStatus(cx); }
         this.settingsText = text;
       } finally { this.settingsLook = false; }
     });
@@ -398,10 +409,11 @@ export default class Specs extends View {
     if (!this.workspace) return;
     const gen = this.gen, ws = this.workspace;
     this.loadedAt = Date.now();
+    const asked = Date.now();
     cx.spawn(async (cx) => {
       const st = await cli(ws, ["status"]);
       if (gen !== this.gen) return;
-      this.takeStatus(st, cx);
+      this.takeStatus(st, cx, asked);
       this.reloadPicks(cx);
       cx.notify();
     });
@@ -602,7 +614,8 @@ export default class Specs extends View {
   toggleGear(cx) {
     if (this.gear) return this.closeGear(cx);
     this.gear = true;
-    if (this.beside) this.readStatus(cx);
+    // Read now: every workspace's build style may have changed in another workspace's gear meanwhile.
+    this.readStatus(cx);
     // The Agents rows' pickers, read now (what Start a spec and Record start with in this workspace).
     if (!this.gearPick || this.gearPick.spec.workspace !== this.workspace) this.gearPick = { spec: new AgentPicker(this.workspace, cx, { key: "spec", gear: true }), decision: new AgentPicker(this.workspace, cx, { key: "decision", gear: true }),
       build: new BuildPicker(this.workspace, cx) };
@@ -656,11 +669,11 @@ export default class Specs extends View {
   // line and the chips follow at once; then everything is read again.
   setBlock(key, value, cx) {
     const st = this.status;
-    // The review row's value is its automation's switch (status.review), the others the block's keys (style is the
-    // status's buildStyle, read as slices unless it says together).
+    // The review row's value is its automation's switch (status.review), the others the block's keys (Build style
+    // has its own press, setStyle).
     const isReview = key === "review";
-    const field = statusKey(key);
-    const now0 = isReview ? (st?.review?.exists && st.review.enabled ? "on" : "off") : key === "style" ? styleNow(st) : st?.[field];
+    const field = key;
+    const now0 = isReview ? (st?.review?.exists && st.review.enabled ? "on" : "off") : st?.[field];
     if (!st?.on || st.configError || this.busy || now0 === value) return;
     const now = Date.now();
     if (tooSoon(this.pressAt, now)) return;
@@ -669,7 +682,7 @@ export default class Specs extends View {
     if (!a) return;
     // Lit at once, and the status line with it; put back if herdr-ws-spec refuses.
     const was = isReview ? st.review : st[field];
-    this.status = isReview ? { ...st, review: { ...(st.review ?? {}), exists: true, enabled: value === "on" } } : { ...st, [field]: value, ...(key === "style" ? { buildStyleOdd: false } : {}) };
+    this.status = isReview ? { ...st, review: { ...(st.review ?? {}), exists: true, enabled: value === "on" } } : { ...st, [field]: value };
     if (isReview) this.reviewNote = null;
     this.busy = `set-${key}`;
     this.error = null;
@@ -680,7 +693,7 @@ export default class Specs extends View {
       try {
         const r = await cli(ws, a);
         if (ws !== this.workspace) return;
-        if (r.json?.ok !== true) { this.error = setError(r.json, r.error, name); this.status = isReview ? { ...this.status, review: was } : { ...this.status, [field]: was, ...(key === "style" ? { buildStyleOdd: st.buildStyleOdd } : {}) }; return; }
+        if (r.json?.ok !== true) { this.error = setError(r.json, r.error, name); this.status = isReview ? { ...this.status, review: was } : { ...this.status, [field]: was }; return; }
         if (key === "keep" && r.json.changed) this.keepNote = { n };
         if (isReview && r.json.added) this.reviewNote = { added: true };
         setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
@@ -691,6 +704,55 @@ export default class Specs extends View {
       }
     });
   }
+
+  // A press on the Build style row (viewfacts stylePress): a chip writes every workspace's style while the workspace
+  // follows it (set style <s> --every --me), else its own; Only for <name> keeps the shown style as its own, Same as
+  // every workspace takes its own out. Lit at once, put back if herdr-ws-spec refuses, then everything read again.
+  // Every workspace's chips work while workspace.jsonc has a mistake; the rest waits for it (styleRow's offs).
+  setStyle(press, cx) {
+    const st = this.status;
+    if (!st?.on || this.busy) return;
+    const now = Date.now();
+    if (tooSoon(this.pressAt, now)) return;
+    // Only for <name> and Same as every workspace take each other's place under the pointer: the newcomer waits.
+    if (press.scope && tooSoon(this.styleScopeAt, now)) return;
+    const p = stylePress(st, press);
+    if (!p) return;
+    if (this.frozen() && !(press.chip && st.buildStyleFrom !== "own")) return;
+    this.pressAt = now;
+    const was = Object.fromEntries(STYLE_FIELDS.map((k) => [k, st[k]]));
+    this.status = p.status;
+    if (p.status.buildStyleFrom !== st.buildStyleFrom) this.styleScopeAt = now;
+    this.busy = "set-style";
+    this.error = null;
+    cx.notify();
+    const ws = this.workspace, name = this.liveDef()?.name ?? ws;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await cli(ws, p.args);
+        if (ws !== this.workspace) return;
+        if (r.json?.ok !== true) {
+          this.error = styleError(r.json, r.error, name);
+          if (this.status?.buildStyleFrom !== was.buildStyleFrom) this.styleScopeAt = Date.now();
+          this.status = { ...this.status, ...was };
+          return;
+        }
+        setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
+      } finally {
+        this.busy = null;
+        this.styleDoneAt = Date.now();
+        this.reread(cx);
+        cx.notify();
+      }
+    });
+  }
+
+  // The tag a row wears while it holds this workspace's own choice, and the dim words while it follows every
+  // workspace: the Agents rows' and the Build style row's, drawn alike.
+  onlyInTag(t, name) {
+    return div().flex_none().px(7).py(1).rounded(5).border_1().border_color(t.accent).text_size(11.5).text_color(t.accent).child(`Only in ${name}`);
+  }
+  forEveryWords(t) { return div().text_size(12).text_color(t.dim).child("For every workspace"); }
 
   // Turn Specs off for <name> (criterion 7), answered in its strip: herdr-ws-spec off --me, then the view
   // reads again and shows the off screen. Nothing else is written.
@@ -724,9 +786,9 @@ export default class Specs extends View {
     const own = p?.from === "own";
     const right = !p?.src ? div()
       : own ? h_flex().gap(8).items_center()
-        .child(div().flex_none().px(7).py(1).rounded(5).border_1().border_color(t.accent).text_size(11.5).text_color(t.accent).child(`Only in ${name}`))
+        .child(this.onlyInTag(t, name))
         .child(this.button(t, `specs-gear-same-${key}`, "Same as every workspace", (cx) => p.scope("every", cx), { quiet: true, off: Boolean(p.scoping) || p.frozen, tip: p.frozen ? "Fix workspace.jsonc first: it has a mistake" : "Takes this workspace's own pick out" }))
-      : div().text_size(12).text_color(t.dim).child("For every workspace");
+      : this.forEveryWords(t);
     const lines = key === "build" ? buildRowLines(p?.src ?? null, name) : p?.src ? agentRowLines(key, p.src, p.own, name) : [{ text: "Reading…" }];
     if (p?.error) lines.push({ text: p.error, tone: "blocked" });
     const rightCol = v_flex().flex_1().min_w(0).gap(6)
@@ -777,9 +839,11 @@ export default class Specs extends View {
   }
 
   // A row of the panel: its label, then its chips with their lines under them. Narrow: the label above.
-  settingRow(t, narrow, label, chips, lines) {
+  // scope: a line under the chips (Build style's For every workspace or Only in <name>), when given.
+  settingRow(t, narrow, label, chips, lines, scope = null) {
     const right = v_flex().flex_1().min_w(0).gap(6)
       .child(h_flex().flex_wrap().gap(6).children(chips))
+      .when(Boolean(scope), (el) => el.child(scope))
       .children(lines.filter(Boolean).map((x) => div().text_size(12).line_height("18px").text_color(x.tone ? t[x.tone] : t.dim).child(x.text)));
     // The pane's width (this.dw): inside the scroll area a row has none of its own, and its lines would wrap early.
     return (narrow
@@ -834,12 +898,19 @@ export default class Specs extends View {
       this.choiceChip(t, "specs-gear-accept-you", "You", accept === "you", (cx) => this.setBlock("accept", "you", cx), off),
       this.choiceChip(t, "specs-gear-accept-agent", "The agent", accept === "agent", (cx) => this.setBlock("accept", "agent", cx), off),
     ], broken ? [] : [{ text: acceptLine(accept) }]));
-    // How Build slices… builds a spec's slices in one repo: "buildStyle", any value but together read as one slice at a time.
-    const style = broken ? null : styleOfStatus(st);
+    // How Build slices… builds a spec's slices in one repo: every workspace's style while this one follows it, or its
+    // own (viewfacts styleRow), with For every workspace / Only for <name> or Only in <name> / Same as every workspace
+    // under the chips, as the Agents rows.
+    const sr = styleRow(st, { name, frozen: off });
+    const sChip = (id, label, v) => this.choiceChip(t, id, label, sr.style === v && !sr.chipsOff, (cx) => this.setStyle({ chip: v }, cx), sr.chipsOff, sr.again && sr.style === v);
+    const sBtn = this.button(t, sr.own ? "specs-gear-style-same" : "specs-gear-style-only", sr.button, (cx) => this.setStyle({ scope: sr.own ? "same" : "own" }, cx),
+      { quiet: true, off: sr.buttonOff, tip: sr.buttonTip });
     v.child(this.settingRow(t, stack, "Build style", [
-      this.choiceChip(t, "specs-gear-style-slices", "One slice at a time", style === "slices", (cx) => this.setBlock("style", "slices", cx), off, Boolean(st.buildStyleOdd)),
-      this.choiceChip(t, "specs-gear-style-together", "Together on one branch", style === "together", (cx) => this.setBlock("style", "together", cx), off),
-    ], broken ? [] : [{ text: styleLine(style) }]));
+      sChip("specs-gear-style-slices", "One slice at a time", "slices"),
+      sChip("specs-gear-style-together", "Together on one branch", "together"),
+    ], sr.own && off ? [] : sr.lines,
+    h_flex().flex_wrap().gap(8).items_center()
+      .child(sr.own ? this.onlyInTag(t, name) : sr.unknown ? div().text_size(12).text_color(t.dim).child(sr.label) : this.forEveryWords(t)).child(sBtn)));
     // Review each new pull request against the decisions: a switch tied to decisions-review's file.
     const rv = reviewRow(st, { name, note: this.reviewNote, broken: Boolean(broken) });
     v.child(h_flex().flex_none().gap(12).items_start().when(this.dw > 0, (el) => el.w(this.dw))

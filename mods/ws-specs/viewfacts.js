@@ -354,33 +354,106 @@ export function keepLine(keep, name) {
 // --- The gear's panel, "Specs in <name>" (spec herdr/specs-gear, picked look C) ---
 
 export const gearTitle = (name) => `Specs in ${name}`;
-export const gearLine = (name) => `A press is saved at once in ${name}'s workspace.jsonc.`;
+export const gearLine = (name) => `A press is saved at once, in ${name}'s workspace.jsonc or, for every workspace, in ~/.herdr/settings.jsonc.`;
 // The muted line under Who accepts, for the lit chip.
 export function acceptLine(accept) {
   return accept === "agent"
     ? "An agent may accept a decision it proposed itself. Anyone else's proposal, proposed paths, replacing a decision, accepting a spec, declining and reopening still wait for you."
     : "Every decision waits for you to accept it, whoever proposed it.";
 }
-// The muted line under Build style, for the lit chip ("buildStyle": anything but "together" is one slice at a time).
+// The style that applies, as status gives it (buildStyle: the workspace's own, else every workspace's; anything but
+// "together" is one slice at a time).
 export const styleOfStatus = (st) => (st?.buildStyle === "together" ? "together" : "slices");
-// The value a press compares with: null while the block holds a buildStyle that is neither (status' buildStyleOdd), so
-// a press on the lit One slice at a time still writes "slices" over it.
-export const styleNow = (st) => (st?.buildStyleOdd ? null : styleOfStatus(st));
+const STYLE_SHORT = { slices: "one slice at a time", together: "together on one branch" };
+const FIX_WS = "Fix workspace.jsonc first: it has a mistake";
+// The muted line under Build style, for the lit chip.
 export function styleLine(style) {
   return style === "together"
     ? "Build slices… builds a spec's slices in one repo in order on one branch, then has them reviewed once, together. Slices in several repos are built one branch per repo either way."
     : "Build slices… builds each slice and has it reviewed before the slices that wait for it start. Slices in several repos are built one branch per repo either way.";
 }
+// The Build style row, as the Agents rows (sketch B): a workspace that follows every workspace (status' buildStyleFrom
+// "every") lights every workspace's style, says "For every workspace" and offers a quiet Only for <name>; one with its
+// own lights it, wears the tag "Only in <name>" and offers Same as every workspace. frozen: workspace.jsonc has a
+// mistake (the workspace's own can't be written: its chips, Only for and Same as are off; every workspace's chips
+// still work for a following workspace). ~/.herdr/settings.jsonc that doesn't parse (buildStyleEveryError) turns a
+// following workspace's chips off with its reason; Only for <name> still works. A workspace.jsonc that doesn't parse
+// but holds a "buildStyle" (status' buildStyleFrom null) may have its own: the row says it can't tell until the file is
+// fixed, with nothing lit and every press off.
+// { own, unknown, style, every, chipsOff, again (a press on the lit chip still writes: an odd value is written
+// over), tag, label, button, buttonOff, buttonTip, lines }.
+export function styleRow(st, { name = "the workspace", frozen = false } = {}) {
+  if (st && st.buildStyleFrom === null) {
+    const every = st.buildStyleEvery === "together" ? "together" : "slices";
+    return {
+      own: false, unknown: true, style: null, every, chipsOff: true, again: false, tag: null,
+      label: "Can't tell until workspace.jsonc is fixed", button: `Only for ${name}`, buttonOff: true, buttonTip: FIX_WS,
+      lines: [{ text: `${name}'s workspace.jsonc doesn't parse, so whether ${name} has a build style of its own can't be told until it's fixed. Every workspace that hasn't builds ${STYLE_SHORT[every]}.` }],
+    };
+  }
+  const own = st?.buildStyleFrom === "own";
+  const style = styleOfStatus(st);
+  const every = st?.buildStyleEvery === "together" ? "together" : "slices";
+  const broken = st?.buildStyleEveryError ? String(st.buildStyleEveryError) : null;
+  const chipsOff = own ? frozen : Boolean(broken);
+  const lines = [{ text: `${styleLine(style)}${own && style !== every ? ` Every other workspace builds ${STYLE_SHORT[every]}.` : ""}` }];
+  if (!own && broken) lines.push({ text: `${broken}${frozen ? "" : ` Only for ${name} still works.`}`, tone: "working" });
+  return {
+    own, unknown: false, style, every, chipsOff,
+    again: own ? Boolean(st?.buildStyleOdd) : Boolean(st?.buildStyleEveryOdd),
+    tag: own ? `Only in ${name}` : null, label: own ? null : "For every workspace",
+    button: own ? "Same as every workspace" : `Only for ${name}`, buttonOff: frozen,
+    buttonTip: frozen ? FIX_WS : own ? "Takes this workspace's own style out" : `Keeps ${STYLE_SHORT[style]} for ${name} alone`,
+    lines,
+  };
+}
+// A press on the Build style row: { args (herdr-ws-spec's, the person's: --me), status (what the row shows at once,
+// put back if refused) }, or null when it changes nothing. press: { chip: "slices" | "together" } or { scope: "own"
+// (Only for <name>: the shown style kept as the workspace's own) | "same" (Same as every workspace) }. A chip writes
+// every workspace's style while the workspace follows it, else only the workspace's own.
+export function stylePress(st, press) {
+  // Whether the workspace has its own can't be told (a broken workspace.jsonc holding a "buildStyle"): nothing to press.
+  if (!st || st.buildStyleFrom === null) return null;
+  const own = st.buildStyleFrom === "own";
+  const every = st.buildStyleEvery === "together" ? "together" : "slices";
+  if (press?.chip) {
+    const v = press.chip;
+    if (v !== "slices" && v !== "together") return null;
+    if (own) {
+      if (!st.buildStyleOdd && styleOfStatus(st) === v) return null;
+      return { args: ["set", "style", v, "--me"], status: { ...st, buildStyle: v, buildStyleOdd: false } };
+    }
+    if (!st.buildStyleEveryOdd && every === v) return null;
+    return { args: ["set", "style", v, "--every", "--me"], status: { ...st, buildStyle: v, buildStyleEvery: v, buildStyleEveryOdd: false } };
+  }
+  if (press?.scope === "own" && !own) return { args: ["set", "style", styleOfStatus(st), "--me"], status: { ...st, buildStyleFrom: "own", buildStyleSet: true, buildStyleOdd: false } };
+  if (press?.scope === "same" && own) return { args: ["set", "style", "same", "--me"], status: { ...st, buildStyle: every, buildStyleFrom: "every", buildStyleSet: false, buildStyleOdd: false } };
+  return null;
+}
+// The status fields a Build style press changes, to put back when it's refused.
+export const STYLE_FIELDS = ["buildStyle", "buildStyleFrom", "buildStyleEvery", "buildStyleEveryOdd", "buildStyleSet", "buildStyleOdd"];
+// A status read's answer, with the Build style row's fields kept as shown when the read started before a Build style
+// press's write ended (asked < doneAt) or while one runs (busy): its answer may be from before the write, and the
+// press's own re-read follows. prev: the status shown; json: the answer.
+export function styleReadTaken(prev, json, { asked = 0, doneAt = 0, busy = false } = {}) {
+  if (!prev || !json || !(busy || asked < doneAt)) return json;
+  return { ...json, ...Object.fromEntries([...STYLE_FIELDS, "buildStyleEveryError"].map((k) => [k, prev[k]])) };
+}
+// A Build style press refused, in words: one about ~/.herdr/settings.jsonc says so in herdr-ws-spec's own sentence;
+// one about workspace.jsonc as setError says it.
+export function styleError(json, fallback, name = "the workspace") {
+  if (/(^|\/)settings\.jsonc$/.test(String(json?.file ?? ""))) return String(json?.message ?? fallback ?? "~/.herdr/settings.jsonc couldn't be changed, so nothing was written.");
+  return setError(json, fallback, name);
+}
+
 // The second line under Keep new decisions, just after a press changed it: n decision files already written.
 export function keepAfterLine(n) {
   const k = Number(n) || 0;
   if (!k) return "From the next one.";
   return `From the next one. The ${k} decision${k === 1 ? " already written stays where it is" : "s already written stay where they are"}.`;
 }
-// A press on a chip: herdr-ws-spec set <key> <value> --me (the person's, from the gear). style is kept as the status's
-// buildStyle (statusKey).
-export const setArgs = (key, value) => (["keep", "accept", "style", "review"].includes(key) ? ["set", key, String(value), "--me"] : null);
-export const statusKey = (key) => (key === "style" ? "buildStyle" : key);
+// A press on a chip: herdr-ws-spec set <key> <value> --me (the person's, from the gear). Build style's: stylePress.
+export const setArgs = (key, value) => (["keep", "accept", "review"].includes(key) ? ["set", key, String(value), "--me"] : null);
 // The refusal of a press, in words (set's json: { error: "jsonc" | "block" | "off" | "changed" | "refused" }).
 export function setError(json, fallback, name = "the workspace") {
   switch (json?.error) {
