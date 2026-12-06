@@ -586,6 +586,7 @@ export function runState(r, now = {}) {
     case "failed": return r.check ? quiet(`check failed${times}`, "blocked") : { word: "failed to start", tone: "blocked", quiet: false, open: false };
     case "quiet": return quiet(`quiet${times}`);
     case "missed": return quiet("missed", "blocked");
+    case "needs_auth": return quiet(`needs sign-in${times}`, "blocked");
     case "waiting": return quiet(`check not allowed${times}`, "blocked");
     case "skipped": return quiet("skipped");
     default: return quiet(String(r.status ?? ""));
@@ -637,6 +638,7 @@ const RUN_TIPS = {
   quiet: "Its check printed nothing new, so the automation didn't start",
   "check not allowed": "Its check isn't allowed yet, so the automation didn't start: allow it in Automations",
   missed: "Its time came while Herdr was closed, too long ago to run late",
+  "needs sign-in": "The account it starts on is signed out (or gone), so it didn't start: sign in again in Settings > Accounts",
   skipped: "Skipped, so it didn't run; the line under its name says why",
 };
 export function runTip(st, kind = null) {

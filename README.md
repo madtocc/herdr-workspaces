@@ -1035,6 +1035,14 @@ Antigravity's sign-in or to read its start banner; the code you paste goes only 
 that terminal. Answering agy's trust question for an account's folder adds that
 folder to agy's trusted folders. Remove moves an account's folder to
 `~/.herdr/trash/`. These CLIs reach their own providers with that account's login.
+Before an automation starts Claude, Codex or Antigravity, the runner reads
+`~/.herdr/accounts.json`, the account folders and `~/.herdr/cache/accounts.json`, and
+when the cache says that account is signed out it runs `herdr-ws-account list <agent>`
+(the status commands above, no browser) once before holding the run (not for Codex, and
+not again for the same hold within 30 minutes; for Codex it looks whether its home has
+`auth.json` and its `config.toml`'s login store, never reading the login itself). The
+Automations and Presets screens run `herdr-ws-account list --cached` when they open (it
+reads those files only and asks no CLI), when `~/.herdr/accounts.json` is there.
 App icon (Settings > App icon, `herdr-ws-icon`) reads the installed Herdr's own icon
 (`Herdr.icns` in the app, or `herdr-app.svg` on Linux) to make its colours, keeps
 your pick in `~/.herdr/app-icon/` and its pictures under `~/.config/herdr-app/data/`
