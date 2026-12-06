@@ -1232,7 +1232,25 @@ export function shapedRight(show) {
   return [`${plural(n, "question")} in ${plural(rounds, "round")}`, open ? `${open} open` : "none open"].join(" · ");
 }
 // The round waiting: [{ n, text, recommended }].
-export const openRows = (show) => (Array.isArray(show?.open) ? show.open : []).map((q) => ({ n: q.n, text: plain(q.text ?? ""), recommended: q.recommended ? plain(q.recommended) : null }));
+// The round waiting, one row per question: the headline (question and recommendation), why it matters, and its
+// options, each its text with Effect and Cost apart, the recommended one marked. An old one-line entry has no
+// why and no options.
+export const openRows = (show) => (Array.isArray(show?.open) ? show.open : []).map((q) => ({
+  n: q.n, text: plain(q.text ?? ""), recommended: q.recommended ? plain(q.recommended) : null,
+  why: q.why ? plain(q.why) : null,
+  options: arr(q.options).filter((o) => o && o.letter).map((o) => ({ letter: o.letter, ...optionParts(plain(o.text ?? "")), recommended: Boolean(q.recommendedLetter) && o.letter === q.recommendedLetter })),
+}));
+
+// An option's text and its "Effect: … Cost: …" tail (from the first of the two), or more null.
+export function optionParts(text) {
+  const s = String(text ?? "").trim();
+  const at = s.search(/(^|\s)(Effect|Cost):/);
+  if (at <= 0) return { text: s, more: null };
+  return { text: s.slice(0, at).trim(), more: s.slice(at).trim() };
+}
+
+// The waiting round's label: the spec's "Round k, sent …" line, else one more than the days of Clarifications.
+export const roundLabel = (show) => `round ${show?.openRound?.round ?? arr(show?.clarifications).length + 1}`;
 
 // A section of the spec's text by its heading ("Outcome", "Problem"): its paragraphs.
 export function specSection(text, title) {
