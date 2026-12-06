@@ -1152,7 +1152,11 @@ nothing; `spec review <id> --batch <file>` appends a review's answers to
 `reviews.jsonl` in one write (a failure case's, `spec review <id> F<n>`, goes there too); `spec start` runs `hc get` on the
 row's terminal to know whether its agent is still there, reads the folder's branch
 with `git`, and runs `spec cards`' own steps when the spec has no card or the slice
-no row yet. The board and its task dialog, moving a spec card to the last column,
+no row yet. `herdr-ws-spec spec sync` (run by an agent or by you) reaches GitHub
+through `gh` (`gh pr list --head <branch> --state all` and `gh pr view`, in each
+row's repo folder, with your gh login), runs `git rev-list` there for commits after
+a merged head, and with `--apply` writes the card's rows and `status:` the same way,
+in one write under that lock; when GitHub can't be read it writes nothing. The board and its task dialog, moving a spec card to the last column,
 set its rows' Status there in the same write; the pull request watch, on a merge,
 sets only the finished rows on the merged branch, and the card once every row is
 there. A row's click on
