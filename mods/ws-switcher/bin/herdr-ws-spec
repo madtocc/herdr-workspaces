@@ -11,7 +11,8 @@
 //   herdr-ws-spec review <id> follows|against --said "<one sentence>" [--pr N]
 //   herdr-ws-spec send-back <id> --pr N
 //   herdr-ws-spec on [--keep in|out] [--review | --no-review]
-//   herdr-ws-spec set keep in|out | set accept you|agent | set style slices|together | set review on|off
+//   herdr-ws-spec set keep in|out | set accept you|agent | set style slices|together|same | set review on|off
+//   herdr-ws-spec set style slices|together --every   (every workspace's, in ~/.herdr/settings.jsonc)
 //   (the person's, from Specs' gear: --me)
 //   herdr-ws-spec off   (the person's: --me)
 //   herdr-ws-spec spec review <id> <n>|F<n> … | --batch   (a criterion's answer, or failure case n's)
@@ -23,6 +24,7 @@
 // The rules (reading files, ids, statuses, globs, rewrites) are in ../specfacts.js.
 
 import * as F from "../specfacts.js";
+import { specsBuildStyle, withSpecsBuildStyle } from "../settingsfacts.js";
 // An automation file's front matter as the runner and the Automations screen read and write it (one rule).
 import { splitFront as autoFront, fieldValue as autoField, withFrontFields } from "../autofacts.js";
 import { KNOBS } from "../knobs.js";
@@ -748,11 +750,17 @@ function cmdStatus(w, flags) {
   const master = F.masterOn(read(`${HOME}/.herdr/settings.jsonc`));
   // Off with its block kept: its choices, for Turn on.
   const b = w.block.on || w.block.kept ? w.block : F.readBlock({ decisions: {} }, { id: w.id, wsDir: w.dir, root: w.root, home: HOME });
+  const st = styleHere(w, b);
   const json = {
     on: s.on, ...(s.on ? {} : { why: s.why === "workspace" && w.parseError ? "jsonc" : s.why }), ...(s.broken ? { broken: true } : {}), master, workspace: w.id, name: w.name, root: w.root,
     accept: b.accept, keep: b.keep, dir: b.dir,
-    // How a spec's slices in one repo are built ("slices" unless the block says "together"), and whether the key is written.
-    buildStyle: b.buildStyle ?? "slices", buildStyleSet: blockSet(w, "buildStyle"),
+    // How a spec's slices in one repo are built here: the workspace's own ("buildStyle" in its block, "slices" unless it
+    // says "together"), else every workspace's (~/.herdr/settings.jsonc's "specs", "slices" when it has none, an unknown
+    // value or doesn't parse: buildStyleEveryError says why). buildStyleSet and buildStyleOdd are about the own value.
+    // buildStyleFrom is null while workspace.jsonc doesn't parse and its text holds a "buildStyle": its own can't be read.
+    buildStyle: st.applies, buildStyleFrom: st.from, buildStyleEvery: st.every.style,
+    ...(st.every.error ? { buildStyleEveryError: st.every.why } : {}), ...(st.every.odd ? { buildStyleEveryOdd: true } : {}),
+    buildStyleSet: blockSet(w, "buildStyle"),
     // A buildStyle written that is neither of the two (read as slices): the gear's One slice at a time writes over it.
     ...(blockSet(w, "buildStyle") && !F.BUILD_STYLES.includes(w.cfg.decisions.buildStyle) ? { buildStyleOdd: true } : {}), dirExists: isDir(b.dir), dirSet: Boolean(b.dirRaw),
     ...(w.parseError ? { configError: `workspace.jsonc doesn't parse: ${w.parseError}` } : w.block.configError ? { configError: w.block.configError } : {}),
@@ -818,6 +826,8 @@ function cmdStatus(w, flags) {
   for (const d of json.defaultCounts ?? []) L.push(`${d.files} decision file${d.files === 1 ? " is" : "s are"} already in ${d.repo}'s ${d.folder}`);
   if (s.on) for (const k of ["spec", "decision"]) if (json.agents[k]) L.push(`${k === "spec" ? "Start a spec" : "Record"} starts ${pickWords(json.agents[k])}, only in ${w.name}.`);
   if (s.on && json.agents.build) L.push(`Builds cards together with ${buildWords(json.agents.build)}, only in ${w.name}.`);
+  if (s.on || st.from === null) L.push(st.from === null ? `Build style: ${w.name}'s own can't be read until its workspace.jsonc is fixed; every workspace's is ${STYLE_SHORT[st.every.style]}.` : `Build style: ${STYLE_SHORT[st.applies]}${st.from === "own" ? ` (${w.name}'s own choice; every other workspace: ${STYLE_SHORT[st.every.style]})` : " (every workspace's)"}.`);
+  if (st.every.error) L.push(st.every.why);
   if (reviewer && s.on) L.push(`Pull requests are reviewed against decisions by the automation ${reviewer}.`);
   else if (s.on && json.review.exists) L.push(`${REVIEW_NAME} is switched off in Automations.`);
   out(json, L.join("\n"));
@@ -853,25 +863,48 @@ function parseWords(text) {
   return p ? `${p.line ? `line ${p.line}: ` : ""}${p.what}` : "it can't be read";
 }
 
-// set keep in|out, set accept you|agent, set style slices|together ("buildStyle"): one key of the decisions block, from Specs' gear (the
+// set keep in|out, set accept you|agent (set style: cmdSetStyle): one key of the decisions block, from Specs' gear (the
 // person's: --me). Read and written over the file as it is now, never a copy read earlier; the file's
 // comments and every other key stay as they were (F.withBlockValue). Refused, with nothing written,
 // when the file doesn't parse, has no block (Specs is off there) or its block has a mistake.
 const SET_KEYS = { keep: F.KEEP_MODES, accept: F.ACCEPT_MODES, style: F.BUILD_STYLES, review: ["on", "off"], agent: ["spec", "decision", "build"] };
-// The block's key for each set word (style is kept as "buildStyle", beside "agents").
-const BLOCK_KEY = { style: "buildStyle" };
-// What each build style means, in the gear's words.
-const STYLE_WORDS = {
-  slices: "one slice at a time (each slice built and reviewed before the ones that wait for it)",
-  together: "together on one branch (a spec's slices in one repo are built in order on one branch and reviewed once)",
-};
+// The build styles in words, as set style answers and status says them.
+const STYLE_SHORT = { slices: "one slice at a time", together: "together on one branch" };
+
+// Every workspace's build style (~/.herdr/settings.jsonc's "specs": { "buildStyle" }, settingsfacts' specsBuildStyle):
+// { style, set, odd, error, why }; a file that doesn't parse reads as "slices", and why says so in words.
+const settingsFile = () => `${HOME}/.herdr/settings.jsonc`;
+function everyStyle() {
+  const text = read(settingsFile());
+  const r = specsBuildStyle(text);
+  return r.error ? { ...r, why: `~/.herdr/settings.jsonc doesn't parse (${parseWords(text)}), so every workspace's build style reads as one slice at a time until it's fixed.` } : r;
+}
+// The style that applies in a workspace: its own ("buildStyle" in its decisions block, b: its block as read), else
+// every workspace's. { own (null: none), every, applies, from: "own" | "every" | null }. A workspace.jsonc that doesn't
+// parse but whose text holds a "buildStyle" key may have its own: from is null (can't be told until it's fixed), and
+// applies is every workspace's for want of knowing.
+function styleHere(w, b = w.block) {
+  const every = everyStyle();
+  if (w.parseError && /"buildStyle"\s*:/.test(F.blankComments(w.text ?? ""))) return { own: null, every, applies: every.style, from: null };
+  const own = blockSet(w, "buildStyle") ? (b?.buildStyle === "together" ? "together" : "slices") : null;
+  return { own, every, applies: own ?? every.style, from: own ? "own" : "every" };
+}
 
 // One write at a time per workspace (set, off, on and the review automation): two presses at the same moment
 // (two Specs views, a script) would each read the file before the other wrote it, and one would be lost.
 // The lock holds this process's pid and a token of its own; it goes on every way out (fail() and out() end
 // the process), but only while it is still this process's.
 function lockWorkspace(w) {
-  const lock = `${w.dir}/.workspace.jsonc.lock`;
+  lockAt(`${w.dir}/.workspace.jsonc.lock`, w.dir, w.file, `Another change to ${w.name}'s workspace.jsonc is being written; nothing was written. Try again.`);
+}
+// The same for ~/.herdr/settings.jsonc (set style --every): two presses in two workspaces' gears at once each read the
+// file again under the lock, so the last press wins and nothing else in the file is lost.
+function lockSettings() {
+  const dir = `${HOME}/.herdr`;
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+  lockAt(`${dir}/.settings.jsonc.lock`, dir, settingsFile(), "Another change to ~/.herdr/settings.jsonc is being written; nothing was written. Try again.");
+}
+function lockAt(lock, dir, file, busy) {
   const mine = JSON.stringify({ pid: process.pid, token: `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`, at: new Date().toISOString() }) + "\n";
   for (let i = 0; i < 150; i++) {
     try {
@@ -879,7 +912,7 @@ function lockWorkspace(w) {
       process.on("exit", () => { try { if (read(lock) === mine) fs.rmSync(lock, { force: true }); } catch {} });
       return;
     } catch (e) {
-      if (e?.code !== "EEXIST") fail(`Couldn't write in ${w.dir} (${e?.code === "EACCES" || e?.code === "EPERM" ? "permission denied" : e?.code ?? e}); nothing was changed.`, 3, { ok: false, error: "write", file: w.file });
+      if (e?.code !== "EEXIST") fail(`Couldn't write in ${dir} (${e?.code === "EACCES" || e?.code === "EPERM" ? "permission denied" : e?.code ?? e}); nothing was changed.`, 3, { ok: false, error: "write", file });
       // Left by a write that was killed (its pid is gone), or over a minute old: taken back at once.
       const seen = read(lock);
       if (seen === null) continue;
@@ -892,7 +925,7 @@ function lockWorkspace(w) {
       sleep(20);
     }
   }
-  fail(`Another change to ${w.name}'s workspace.jsonc is being written; nothing was written. Try again.`, 3, { ok: false, error: "busy", file: w.file });
+  fail(busy, 3, { ok: false, error: "busy", file });
 }
 // A leftover lock taken back, one at a time: only the holder of a second create-new file (the takeover,
 // held for a moment, so stale by its age alone after 5 s) may remove the lock, and only while it is still
@@ -1101,15 +1134,90 @@ function cmdOff(w, flags) {
     return;
   }
 }
+// set style slices|together: the workspace's own build style ("buildStyle" in its block, the gear's Only for <name>),
+// written even when every workspace's is the same, so it stays when every workspace's changes. set style same: the own
+// one taken out, so the workspace follows every workspace's again. Each answers with what now applies.
+function cmdSetStyle(w, value) {
+  lockWorkspace(w);
+  for (let tries = 0; ; tries++) {
+    const text = read(w.file);
+    if (text == null) fail(`no workspace ${w.id}`);
+    let cfg;
+    try { cfg = F.parseJsonc(text); } catch { fail(`${w.file} doesn't parse (${parseWords(text)}); nothing was written.`, 3, { ok: false, error: "jsonc", file: w.file }); }
+    if (!cfg || typeof cfg !== "object" || cfg.decisions === undefined) fail(`Specs is off for ${w.name}: its workspace.jsonc has no "decisions" block, so nothing was written. Turn it on in Specs, or with herdr-ws-spec on.`, 3, { ok: false, error: "off", file: w.file });
+    const blk = F.readBlock(cfg, { id: w.id, wsDir: w.dir, root: w.root, home: HOME, efforts: EFFORTS });
+    if (blk.configError) fail(`${w.file}'s decisions block has a mistake (${blk.configError}); nothing was written. Fix it first.`, 3, { ok: false, error: "block", file: w.file, why: blk.configError });
+    const raw = cfg.decisions.buildStyle;
+    const was = raw === undefined ? null : blk.buildStyle;
+    const every = everyStyle();
+    const broken = every.error ? " (~/.herdr/settings.jsonc doesn't parse, so it reads as that)" : "";
+    const answer = (own, changed) => ({ ok: true, key: "style", value, was, changed, buildStyle: own ?? every.style, buildStyleFrom: own ? "own" : "every", buildStyleEvery: every.style, ...(every.error ? { buildStyleEveryError: every.why } : {}) });
+    const same = value === "same";
+    // Already so: no own key to take out, or the own key holds exactly that value.
+    if (same ? raw === undefined : raw === value) {
+      out(answer(same ? null : value, false), same
+        ? `${w.name} already follows every workspace: ${STYLE_SHORT[every.style]}${broken}; workspace.jsonc wasn't changed.`
+        : `${w.name} already builds ${STYLE_SHORT[value]} (its own choice); workspace.jsonc wasn't changed.`);
+      return;
+    }
+    const r = same ? F.withoutBlockValue(text, "buildStyle") : F.withBlockValue(text, "buildStyle", value);
+    if (r.error) fail(r.unsafe ? `${w.file} couldn't be changed safely here (${r.error}); nothing was written. ${same ? 'Take "buildStyle" out of' : 'Change "buildStyle" in'} the file yourself.` : `${w.file} ${r.error}; nothing was written.`, 3, { ok: false, error: r.unsafe ? "unsafe" : "jsonc", file: w.file });
+    // Changed between the read and now (an editor's save, another Specs view): read it again.
+    if (read(w.file) !== text) { if (tries < 3) continue; fail(`${w.file} keeps changing; nothing was written. Try again.`, 3, { ok: false, error: "changed", file: w.file }); }
+    try { writeFile(w.file, r.text); }
+    catch (e) { fail(`Couldn't write ${w.file} (${e?.code === "EACCES" || e?.code === "EPERM" ? "permission denied" : e?.code ?? e?.message ?? e}); nothing was changed.`, 3, { ok: false, error: "write", file: w.file }); }
+    out(answer(same ? null : value, true), same
+      ? `${w.name} follows every workspace: ${STYLE_SHORT[every.style]}${broken}.`
+      : `${w.name} builds ${STYLE_SHORT[value]} (its own choice); every other workspace builds ${STYLE_SHORT[every.style]}${broken}.`);
+    return;
+  }
+}
+
+// set style slices|together --every: every workspace's build style ("specs": { "buildStyle" } in ~/.herdr/settings.jsonc,
+// settingsfacts' withSpecsBuildStyle: comments and every other key kept, the block or the file made when missing).
+// Refused, with nothing written, when the file doesn't parse or can't be changed safely. The file is read again under
+// the lock and just before the write, so two presses at once both land, the last one winning.
+function cmdSetEveryStyle(w, value) {
+  const file = settingsFile();
+  lockSettings();
+  // Whether this workspace follows it: its own read as status reads it (a workspace.jsonc that doesn't parse can't say).
+  const own = w.parseError ? undefined : blockSet(w, "buildStyle") ? (w.cfg.decisions.buildStyle === "together" ? "together" : "slices") : null;
+  const tail = own === undefined ? `${w.name}'s own choice can't be read: its workspace.jsonc doesn't parse`
+    : own ? `${w.name} keeps its own: ${STYLE_SHORT[own]}` : `${w.name} follows it`;
+  for (let tries = 0; ; tries++) {
+    const text = read(file);
+    const st = specsBuildStyle(text);
+    if (st.error) fail(`~/.herdr/settings.jsonc doesn't parse (${parseWords(text)}); nothing was written. Fix the file first.`, 3, { ok: false, error: "jsonc", file });
+    const answer = (changed) => ({ ok: true, key: "style", every: true, value, was: st.set && !st.odd ? st.style : null, changed, buildStyle: own || value, buildStyleFrom: own ? "own" : "every", buildStyleEvery: value });
+    // Already so: written as that value, or not written at all and that value is the default.
+    if (st.set ? !st.odd && st.style === value : value === "slices") {
+      out(answer(false), `Every workspace already builds ${STYLE_SHORT[value]}${st.set ? "" : " (the default)"}; ${tail}. ~/.herdr/settings.jsonc wasn't changed.`);
+      return;
+    }
+    const next = withSpecsBuildStyle(text, value);
+    if (next == null) fail(`~/.herdr/settings.jsonc couldn't be changed safely here; nothing was written. Write "specs": { "buildStyle": "${value}" } in it yourself.`, 3, { ok: false, error: "unsafe", file });
+    if (read(file) !== text) { if (tries < 3) continue; fail("~/.herdr/settings.jsonc keeps changing; nothing was written. Try again.", 3, { ok: false, error: "changed", file }); }
+    try { writeFile(file, next); }
+    catch (e) { fail(`Couldn't write ${file} (${e?.code === "EACCES" || e?.code === "EPERM" ? "permission denied" : e?.code ?? e?.message ?? e}); nothing was changed.`, 3, { ok: false, error: "write", file }); }
+    out(answer(true), `Every workspace builds ${STYLE_SHORT[value]}; ${tail}.`);
+    return;
+  }
+}
+
 function cmdSet(w, pos, flags) {
   const [key, value] = pos;
-  if (!SET_KEYS[key]) fail("set takes keep in|out, accept you|agent, style slices|together, review on|off, agent spec|decision <agent>|preset|every or agent build preset <name>|agent <key>|every", 2);
+  if (!SET_KEYS[key]) fail("set takes keep in|out, accept you|agent, style slices|together|same [--every], review on|off, agent spec|decision <agent>|preset|every or agent build preset <name>|agent <key>|every", 2);
   if (key !== "agent" && pos.length > 2) fail(`set ${key} takes one word after it`, 2);
   // set agent build preset|agent <name> takes four words; set agent spec|decision three.
   if (key === "agent" && value !== "build" && pos.length > 3) tooMany("set agent", pos.slice(1), { "set agent": 2 });
-  if (!SET_KEYS[key].includes(value)) fail(`${key} is ${SET_KEYS[key].map((x) => JSON.stringify(x)).join(" or ")}, not ${value === undefined ? "missing" : JSON.stringify(value)}`, 2);
+  // set style same: the workspace's own taken out, so it follows every workspace's again.
+  if (!SET_KEYS[key].includes(value) && !(key === "style" && value === "same")) fail(`${key} is ${SET_KEYS[key].map((x) => JSON.stringify(x)).join(" or ")}, not ${value === undefined ? "missing" : JSON.stringify(value)}${key === "style" ? ' ("same" follows every workspace\'s)' : ""}`, 2);
+  if (flags.every !== undefined && key !== "style") fail("--every is only for set style slices|together", 2);
+  if (flags.every !== undefined && value === "same") fail("set style same takes no --every: it makes this workspace follow every workspace's style", 2);
+  if (flags.every !== undefined && flags.every !== true) fail("--every takes no value", 2);
   if (!flags.me) fail(`Only the person changes how Specs works in ${w.name}, in Specs (its gear). Leave it as it is.`, 2, { ok: false, error: "refused", why: "person" });
   if (key === "review") return cmdSetReview(w, value);
+  if (key === "style") return flags.every ? cmdSetEveryStyle(w, value) : cmdSetStyle(w, value);
   if (key === "agent") return cmdSetAgent(w, value, pos[2], flags, pos[3]);
   lockWorkspace(w);
   for (let tries = 0; ; tries++) {
@@ -1120,25 +1228,20 @@ function cmdSet(w, pos, flags) {
     if (!cfg || typeof cfg !== "object" || cfg.decisions === undefined) fail(`Specs is off for ${w.name}: its workspace.jsonc has no "decisions" block, so nothing was written. Turn it on in Specs, or with herdr-ws-spec on.`, 3, { ok: false, error: "off", file: w.file });
     const blk = F.readBlock(cfg, { id: w.id, wsDir: w.dir, root: w.root, home: HOME, efforts: EFFORTS });
     if (blk.configError) fail(`${w.file}'s decisions block has a mistake (${blk.configError}); nothing was written. Fix it first.`, 3, { ok: false, error: "block", file: w.file, why: blk.configError });
-    const bk = BLOCK_KEY[key] ?? key;
-    const was = blk[bk];
-    // Already in force (written, or the default with the key left out): nothing to write. A build style the
-    // block holds that isn't one of the two reads as slices, but set style slices writes it over.
-    const raw = cfg.decisions[bk];
-    if (was === value && (key !== "style" || raw === value || raw === undefined)) {
-      out({ ok: true, key, value, was, changed: false }, key === "style"
-        ? `Build style in this workspace is already ${STYLE_WORDS[value]}${raw === undefined ? " (the default)" : ""}; workspace.jsonc wasn't changed.`
-        : `${w.name} already has ${key} ${value}${raw === undefined ? " (the default)" : ""}; workspace.jsonc wasn't changed.`);
+    const was = blk[key];
+    // Already in force (written, or the default with the key left out): nothing to write.
+    const raw = cfg.decisions[key];
+    if (was === value) {
+      out({ ok: true, key, value, was, changed: false }, `${w.name} already has ${key} ${value}${raw === undefined ? " (the default)" : ""}; workspace.jsonc wasn't changed.`);
       return;
     }
-    const r = F.withBlockValue(text, bk, value);
-    if (r.error) fail(r.unsafe ? `${w.file} couldn't be changed safely here (${r.error}); nothing was written. Change "${bk}" in the file itself.` : `${w.file} ${r.error}; nothing was written.`, 3, { ok: false, error: r.unsafe ? "unsafe" : "jsonc", file: w.file });
+    const r = F.withBlockValue(text, key, value);
+    if (r.error) fail(r.unsafe ? `${w.file} couldn't be changed safely here (${r.error}); nothing was written. Change "${key}" in the file itself.` : `${w.file} ${r.error}; nothing was written.`, 3, { ok: false, error: r.unsafe ? "unsafe" : "jsonc", file: w.file });
     // Changed between the read and now (an editor's save, another Specs view): read it again.
     if (read(w.file) !== text) { if (tries < 3) continue; fail(`${w.file} keeps changing; nothing was written. Try again.`, 3, { ok: false, error: "changed", file: w.file }); }
     try { writeFile(w.file, r.text); }
     catch (e) { fail(`Couldn't write ${w.file} (${e?.code === "EACCES" || e?.code === "EPERM" ? "permission denied" : e?.code ?? e?.message ?? e}); nothing was changed.`, 3, { ok: false, error: "write", file: w.file }); }
-    const words = key === "style" ? `Build style in this workspace: ${STYLE_WORDS[value]}.`
-      : key === "keep"
+    const words = key === "keep"
       ? `New decisions in ${w.name} are kept ${value === "out" ? `out of the repos, in ${blk.dir.replace(HOME, "~")}` : "in the repos, each on a branch of its own"}, from the next one. The ones already written stay where they are.`
       : value === "agent"
         ? `In ${w.name} an agent may now accept a decision it proposed itself. Anyone else's proposal, proposed paths, replacing a decision, accepting a spec, declining and reopening still wait for you.`
@@ -3203,12 +3306,17 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
   set accept you|agent         who accepts: you, or an agent too for a decision it proposed itself
                                from its own Herdr terminal (anyone else's proposal, proposed paths,
                                a replacement, spec accept, decline and reopen still wait for you)
-  set style slices|together    how a spec whose slices are all in one repo is built: one slice at a time,
-                               each reviewed before the ones that wait for it (slices, the default), or
-                               together on one branch, reviewed once ("buildStyle" in the block)
+  set style slices|together    how a spec whose slices are all in one repo is built in this workspace only:
+                               one slice at a time, each reviewed before the ones that wait for it
+                               (slices), or together on one branch, reviewed once ("buildStyle" in the block)
+  set style same               this workspace's own style taken out: it follows every workspace's again
+  set style slices|together --every
+                               every workspace's style, for each workspace without its own ("specs":
+                               { "buildStyle" } in ~/.herdr/settings.jsonc, comments and other keys kept;
+                               one slice at a time while it has none); refused while the file doesn't parse
                                set is the person's, from Specs' gear (--me); it changes only that key
-                               of workspace.jsonc's decisions block, comments and other keys kept; it
-                               works while the Specs experiment is off too, as on does
+                               of workspace.jsonc's decisions block (--every: of settings.jsonc), comments
+                               and other keys kept; it works while the Specs experiment is off too, as on does
   set agent spec|decision <claude|codex|agy|pi|preset> [--model M] [--effort E]
                                what Start a spec (spec) or Record (decision) starts in this workspace only;
                                set agent spec|decision every takes it out: the pick for every workspace (--me)

@@ -484,7 +484,8 @@ async function buildSource(workspace, agents = null) {
     try { status = r?.code === 0 ? JSON.parse(String(r.stdout)) : null; } catch {}
   }
   // presets null while the switcher hasn't published them: a pick of its own isn't said missing then.
-  // style: the workspace's build style (Specs' gear, "buildStyle"), "slices" unless the status says "together".
+  // style: the build style that applies in the workspace (status' buildStyle: its own from Specs' gear, else every
+  // workspace's from ~/.herdr/settings.jsonc), "slices" unless the status says "together".
   return { ...buildSourceFrom({ settingsText, status, presets: presetsOf(shared("workspaces.presets"), workspace), agents }), style: styleOf(status?.buildStyle) };
 }
 // The workspace's own pick of who builds, kept through herdr-ws-spec set agent build (the person's, --me).

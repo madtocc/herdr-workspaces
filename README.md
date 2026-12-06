@@ -302,7 +302,8 @@ each new pull request against the decisions.
   **Add to board** puts it on the board as one card with a row per slice;
   **Build N slices…** checks the slices to build (all, some or one) and starts
   one agent for them, one slice at a time or together on one branch (the
-  workspace's build style, set in Specs' gear, and changeable for one build), and
+  build style, set in Specs' gear for every workspace or only that one, and
+  changeable for one build), and
   the spec shows each slice's status, branch, pull request and the review's answer
   per criterion and per failure case; the last slice's done waits until every
   failure case has an answer. A quoted line that's no longer in its document is a bell Update and
@@ -1076,7 +1077,8 @@ and Reopen (the status, and who and when; accepting a replacement also marks the
 it retires as replaced), `.herdr.json`
 beside the decisions (paths and who accepted), `workspace.jsonc` for Turn on (only
 the `decisions` block added) and for the gear's Keep new decisions, Who accepts and Build style in
-Specs (`herdr-ws-spec set`, `"buildStyle"` for the last: only that key of the block, comments kept), a workspace's own agent picks
+Specs (`herdr-ws-spec set`, `"buildStyle"` for the last: only that key of the block, comments kept; Same as every workspace takes it out),
+`"specs": { "buildStyle" }` in `~/.herdr/settings.jsonc` for Build style for every workspace (`set style … --every`, comments and other keys kept), a workspace's own agent picks
 (`"agents"` in the block, `herdr-ws-spec set agent`), `"on": false` in
 the block for Turn Specs off (`herdr-ws-spec off`), `automations/decisions-review.md` when its box is
 ticked or the gear's review switch adds it, and that file's `enabled:` line when the switch turns it off or on,
