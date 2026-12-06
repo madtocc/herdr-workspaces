@@ -2051,7 +2051,9 @@ function problemsOf(w, all, s) {
   const names = all.c.repos.map((r) => r.name);
   const P = F.specProblems(s.parsed, body, { repos: names, decision: s.decision }).map((x) => ({ spec: s.sp.id, ...x }));
   const notChecked = s.parsed.criteria.flatMap((cr) => cr.quotes.filter((q) => q.found === null).map((q) => ({ spec: s.sp.id, where: `AC${cr.n}`, doc: q.doc, why: q.why })));
-  return { problems: P, notChecked };
+  // Open questions off their own shape: said, never counted as a problem (an old spec still proposes).
+  const notes = F.openNotes(s.parsed.open).map((x) => ({ spec: s.sp.id, ...x }));
+  return { problems: P, notChecked, notes };
 }
 
 // A commit on a spec's own branch (spec/…), as decisions are on theirs.
@@ -2138,7 +2140,7 @@ function cmdSpecShow(w, all, id, flags) {
   // With --slice the body leaves out Clarifications and the criteria (listed above, those of the slices only).
   const sliceBody = only ? F.slicesTableOnly(F.withoutSection(F.withoutSection(fullBody, "Clarifications"), "Acceptance criteria"), only) : fullBody;
   const json = {
-    ...sp, criteria, slices: s.slices.filter(keepSlice), open: p.open, clarifications: only ? null : p.clarifications, told,
+    ...sp, criteria, slices: s.slices.filter(keepSlice), open: p.open, openRound: p.openRound, clarifications: only ? null : p.clarifications, told,
     text: brief ? null : sliceBody, lines: s.entry.text.split("\n").slice(0, 12), ...(only ? { only } : {}), ...(brief ? { brief: true } : {}),
   };
   const L = [`${sp.id}: ${sp.title}`, `Status: ${sp.error ? `can't be read (${sp.error})` : SPEC_WORD[sp.status]}${specNote(sp) && !sp.error ? ` (${specNote(sp)})` : ""}`, `File: ${sp.file}`];
@@ -2159,10 +2161,18 @@ function cmdSpecShow(w, all, id, flags) {
     }
   }
   for (const sl of json.slices) L.push(`${sl.id} ${sl.what} (${sl.repo ?? "no repo"})${sl.after.length ? `, after ${sl.after.join(", ")}` : ""}: ${sl.card ? `${sl.card}${sl.cardStatus ? `, ${sl.cardStatus}` : ""}${sl.pr?.words ? `, ${sl.pr.words}` : ""}` : sl.repoWhy ?? "no card yet"}${sl.handChecks?.length ? `; waiting for a check by hand: AC${sl.handChecks.join(", AC")}` : ""}`);
-  for (const q of p.open) L.push(`Open Q${q.n}: ${q.text}${q.recommended ? ` (Recommended: ${q.recommended})` : ""}`);
+  if (p.openRound) L.push(`Open: round ${p.openRound.round}${p.openRound.sent ? `, sent ${p.openRound.sent}` : ""}`);
+  for (const q of p.open) {
+    L.push(`Open Q${q.n}: ${q.text}${q.recommended ? ` (Recommended: ${q.recommended})` : ""}`);
+    if (q.why) L.push(`  Why it matters: ${q.why}`);
+    for (const o of q.options) L.push(`  ${o.letter}) ${o.text}`);
+  }
   // The criteria are listed above with their checks and answers: the text doesn't print them again.
   if (!brief) {
-    const body = only || !criteria.length ? json.text : F.replaceSection(json.text, "Acceptance criteria", "(Listed above as AC1, AC2, …)");
+    let body = only || !criteria.length ? json.text : F.replaceSection(json.text, "Acceptance criteria", "(Listed above as AC1, AC2, …)");
+    // The open round too: listed above with its why and options.
+    // Only what parseOpen read: anything else in the section (a note, a pointer, a Round line in another form) stays.
+    if (p.open.length) body = F.replaceSection(body, "Open questions", (() => { const left = F.openLeft(json.text); return ["(Listed above as Open Q…)", ...(left.length ? ["", ...left] : [])].join("\n"); })());
     L.push("", sp.error ? json.lines.join("\n") : body);
   }
   out(json, L.join("\n"));
@@ -2170,11 +2180,12 @@ function cmdSpecShow(w, all, id, flags) {
 
 function cmdSpecCheck(w, all, id, flags) {
   const list = id || flags.at ? [resolveSpec(all, id, flags.at)] : all.specs;
-  const problems = [], notChecked = [];
-  for (const s of list) { const r = problemsOf(w, all, s); problems.push(...r.problems); notChecked.push(...r.notChecked); }
+  const problems = [], notChecked = [], notes = [];
+  for (const s of list) { const r = problemsOf(w, all, s); problems.push(...r.problems); notChecked.push(...r.notChecked); notes.push(...r.notes); }
   const L = problems.map((x) => `${x.spec} ${x.where}: ${x.why}`);
   for (const n of notChecked) L.push(`${n.spec} ${n.where}: ${n.why} (${n.doc}), not counted as gone`);
-  out({ ok: !problems.length, problems, notChecked }, L.length ? L.join("\n") : `No problems in ${list.length === 1 ? list[0].sp.id : `${list.length} specs`}.`);
+  for (const n of notes) L.push(`${n.spec} ${n.where}: ${n.why} (a note, not a problem)`);
+  out({ ok: !problems.length, problems, notChecked, notes }, L.length ? L.join("\n") : `No problems in ${list.length === 1 ? list[0].sp.id : `${list.length} specs`}.`);
   if (problems.length) process.exit(1);
 }
 
@@ -2240,9 +2251,9 @@ function cmdSpecNew(w, all, pos, flags) {
 
 function cmdSpecPropose(w, all, id, flags) {
   const s = resolveSpec(all, id, flags.at);
-  const { problems, notChecked } = problemsOf(w, all, s);
+  const { problems, notChecked, notes } = problemsOf(w, all, s);
   if (problems.length) {
-    out({ ok: false, id: s.sp.id, status: s.sp.status, problems, notChecked }, [`${s.sp.id} wasn't proposed; fix these first:`, ...problems.map((x) => `${x.where}: ${x.why}`)].join("\n"));
+    out({ ok: false, id: s.sp.id, status: s.sp.status, problems, notChecked, notes }, [`${s.sp.id} wasn't proposed; fix these first:`, ...problems.map((x) => `${x.where}: ${x.why}`)].join("\n"));
     process.exit(1);
   }
   const who = whoRuns(flags.me);
@@ -2259,8 +2270,8 @@ function cmdSpecPropose(w, all, id, flags) {
     ...(was === "accepted" ? { was_accepted_at: s.sp.accepted_at ?? now().slice(0, 10), accepted_ts: undefined, accepted_sum: undefined } : {}),
   });
   const committed = next !== s.entry.text && commitOnSpecBranch(checkoutOf(s.sp.file), [s.sp.file], "Propose spec", s.sp);
-  out({ ok: true, id: s.sp.id, file: s.sp.file, status: "proposed", problems: [], notChecked, committed },
-    `${s.sp.id} is proposed${committed ? " (committed on its branch)" : ""}. Stop here: the person accepts it in Specs.${notChecked.length ? `\nNot checked: ${notChecked.map((n) => `${n.where} (${n.doc})`).join(", ")}` : ""}`);
+  out({ ok: true, id: s.sp.id, file: s.sp.file, status: "proposed", problems: [], notChecked, notes, committed },
+    `${s.sp.id} is proposed${committed ? " (committed on its branch)" : ""}. Stop here: the person accepts it in Specs.${notChecked.length ? `\nNot checked: ${notChecked.map((n) => `${n.where} (${n.doc})`).join(", ")}` : ""}${notes.length ? `\nIn Open questions: ${notes.map((n) => n.why).join("; ")}` : ""}`);
 }
 
 // The agent waiting on a spec: the one that proposed it (spec new, or the latest spec propose).

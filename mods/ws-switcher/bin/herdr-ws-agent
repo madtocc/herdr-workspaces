@@ -5,6 +5,8 @@
 #   herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] --preset NAME [task...]   start a preset here (as Herdr's UI does)
 #   herdr-ws-agent --presets                   list the presets this folder's workspace offers
 #   herdr-ws-agent --guide on|off|status       give agents the global guide, or not
+#   herdr-ws-agent --print-instructions [--raw] [--workspace ID] [--preset NAME] [<agent> [args...]]
+#                                              what an agent started here would be told; starts nothing
 #
 # Options:
 #   --account ID          start Claude, Codex or Antigravity on that account (herdr-ws-account list)
@@ -150,11 +152,23 @@
 # note's words), which the Agents list reads. No accounts file and no --account: nothing changes.
 #
 # HERDR_WS_AGENT_DRY=1 prints the command, one word per line, instead of running it.
+#
+# --print-instructions prints the text a new agent would get here (Claude when no agent is
+# named, else the preset's own), block by block, each under a line naming where it came
+# from and its rough size (bytes / 4 tokens), then what was left out and why (the guide
+# switched off, Specs off for the workspace, Lightpanda not installed, no secrets...). It
+# builds the text the way a start does, through the same lines, and stops before anything
+# a start does: no account, no restart note, no History note, no Antigravity rules folder.
+# --workspace ID asks for that workspace instead of the one this folder is in (its id is its
+# folder's name in ~/.herdr/workspaces); --preset NAME for that preset's agent, or for the
+# <agent> named after it; --raw prints the text alone, as the agent gets it.
+#   herdr-ws-agent --print-instructions --workspace acme --preset reviewer
 
 usage="usage: herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--instructions FILE]... [--task TEXT] <agent> [args...]
        herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] --preset NAME [task...]
        herdr-ws-agent --presets
-       herdr-ws-agent --guide on|off|status"
+       herdr-ws-agent --guide on|off|status
+       herdr-ws-agent --print-instructions [--raw] [--workspace ID] [--preset NAME] [<agent> [args...]]"
 presets= mode= pname= agent= task= account= remote= model= effort=
 # The global guide's switch: off is "off" in ~/.herdr/guide/switch; anything else is on.
 guide=$HOME/.herdr/AGENTS.md
@@ -170,6 +184,19 @@ if [ "${1:-}" = --guide ]; then
   elif [ ! -s "$guide" ]; then echo "On, but there's no guide yet: write one in $guide."
   else echo "On: Claude, Codex, Antigravity and Pi get $guide ($(wc -c < "$guide" | tr -d ' ') bytes), except presets with guide: off."; fi
   exit 0
+fi
+# --print-instructions: the text a start here would give, printed instead of starting (below).
+printing= raw= pws=
+if [ "${1:-}" = --print-instructions ]; then
+  printing=1
+  shift
+  while [ "${1:-}" = --raw ] || [ "${1:-}" = --workspace ]; do
+    if [ "$1" = --raw ]; then raw=1; shift; continue; fi
+    [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
+    pws=$2
+    shift 2
+  done
+  case "${1:-}" in --presets | --guide | --account | --remote | --model | --effort | -h | --help) echo "$usage" >&2; exit 2 ;; esac
 fi
 # --model and --effort: a value, never empty or another option.
 knob() {
@@ -209,11 +236,22 @@ if [ -z "$mode" ]; then
     MINGW* | MSYS* | CYGWIN*) [ -z "$task" ] || task=$(printf '%s' "$task" | sed 's/\xe2\x80\xa8/\
 /g') ;;
   esac
+  # Printing what an agent is told: Claude's, when no agent is named.
+  [ -n "$printing" ] && [ $# -eq 0 ] && set -- claude
   [ $# -ge 1 ] || { echo "$usage" >&2; exit 2; }
   # An option where the agent goes is a typo, not a program to start.
   case $1 in -*) echo "herdr-ws-agent: unknown option $1" >&2; echo "$usage" >&2; exit 2 ;; esac
   agent=$1
   shift
+  # Printing: --raw and --workspace after the agent would be its own words, silently; refused.
+  if [ -n "$printing" ]; then
+    for w in "$@"; do
+      case "$w" in
+        --) break ;;
+        --raw | --workspace | --workspace=*) echo "herdr-ws-agent: ${w%%=*} goes before the agent: herdr-ws-agent --print-instructions ${w%%=*} … $agent" >&2; echo "$usage" >&2; exit 2 ;;
+      esac
+    done
+  fi
 fi
 # This script, following its symlinks: knobs.js and the commands beside it are found from here.
 self=$0
@@ -290,7 +328,8 @@ acct=$(dirname "$acct")/herdr-ws-account
 [ -x "$acct" ] || acct=$(command -v herdr-ws-account 2>/dev/null) || acct=
 case "${agent##*/}" in
   claude | codex | agy)
-    if [ -n "$account" ] || [ -f "$HOME/.herdr/accounts.json" ]; then
+    # (Not when only printing what it's told: the account changes none of it.)
+    if [ -z "$printing" ] && { [ -n "$account" ] || [ -f "$HOME/.herdr/accounts.json" ]; }; then
       if [ -z "$acct" ]; then
         [ -z "$account" ] || { echo "herdr-ws-agent: --account needs herdr-ws-account (it's beside this script in the ws-switcher mod)" >&2; exit 1; }
       elif out=$("$acct" env "${agent##*/}" "${account:-default}"); then
@@ -396,6 +435,16 @@ if [ -r "$index" ]; then
     done < "$index"
   fi
 fi
+# --print-instructions --workspace ID: that workspace, wherever this is run.
+if [ -n "$pws" ]; then
+  ws= root= instructions=
+  if [ -r "$index" ]; then
+    while IFS=$tab read -r kind id path file; do
+      if [ "$kind" = ws ] && [ "$id" = "$pws" ]; then ws=$id root=$path instructions=$file; break; fi
+    done < "$index"
+  fi
+  [ -n "$ws" ] || { echo "herdr-ws-agent: there's no workspace \"$pws\" (an id is a folder's name in ~/.herdr/workspaces, and Herdr must have run since it was made)" >&2; exit 1; }
+fi
 
 # A file's instructions: without front matter (--- lines at the top), without
 # <!-- comments -->, and without blank lines at either end.
@@ -409,6 +458,38 @@ told() {
            s = substr(s, 1, i - 1) (j ? substr(rest, j + 3) : "")
          }
          sub(/^[ \t\r\n]+/, "", s); sub(/[ \t\r\n]+$/, "", s); printf "%s", s }' "$1"
+}
+
+# The instructions are built a block at a time. addblock LABEL TEXT puts TEXT after what's
+# there, a blank line apart, which is all a start uses ($text). With --print-instructions it
+# also keeps TEXT under its label (showblock), and leftout WHY keeps a line on what wasn't given.
+text= blocks= skipped=
+addblock() {
+  [ -n "$2" ] || return 0
+  text=${text:+$text
+
+}$2
+  showblock "$1" "$2"
+}
+showblock() {
+  [ -n "$printing" ] || return 0
+  blocks="$blocks## $(tilde "$1") · ~$(toks "$2") tok
+
+$2
+
+"
+}
+leftout() { [ -z "$printing" ] || skipped="$skipped- $(tilde "$1")
+"; }
+# Rough tokens: bytes / 4.
+toks() { echo $(( $(printf '%s' "$1" | wc -c) / 4 )); }
+# Which workspace, for the printed heading.
+wsword() { if [ -n "$ws" ]; then printf 'the workspace "%s"' "$ws"; else printf 'no workspace'; fi; }
+# A label with ~ for the home folder wherever its paths start with it (only while printing).
+tilde() {
+  printf '%s' "$1" | H="$HOME/" awk 'BEGIN { h = ENVIRON["H"] }
+    { out = ""; while (h != "/" && (i = index($0, h)) > 0) { out = out substr($0, 1, i - 1) "~/"; $0 = substr($0, i + length(h)) }
+      printf "%s%s%s", (NR > 1 ? "\n" : ""), out, $0 }'
 }
 
 # herdr-core's own folder (config, templates): %APPDATA%\herdr-core on Windows, as herdr-core has it.
@@ -450,6 +531,23 @@ fi
 
 if [ "$mode" = preset ]; then
   case "$pname" in */*|.*|'') echo "herdr-ws-agent: \"$pname\" is a preset's name, not a path" >&2; exit 2 ;; esac
+  task=$*
+  # Printing: a word after the preset's name is the agent to print for, not a task.
+  pagent=
+  if [ -n "$printing" ]; then
+    task=
+    while [ "${1:-}" = --raw ] || [ "${1:-}" = --workspace ]; do
+      if [ "$1" = --raw ]; then raw=1; shift; continue; fi
+      [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
+      # The preset is looked up in that workspace: start again with it in front.
+      w=$2
+      shift 2
+      exec "$0" --print-instructions ${raw:+--raw} --workspace "$w" --preset "$pname" "$@"
+    done
+    case "${1:-}" in -*) echo "herdr-ws-agent: unknown option $1" >&2; echo "$usage" >&2; exit 2 ;; esac
+    [ $# -le 1 ] || { echo "herdr-ws-agent: --print-instructions --preset $pname takes one agent at most, not \"$*\"" >&2; echo "$usage" >&2; exit 2; }
+    pagent=${1:-}
+  fi
   file=
   if [ -n "$ws" ] && [ -f "$wsdir/agents/$pname.md" ]; then file=$wsdir/agents/$pname.md
   elif [ -f "$templates/$pname.md" ]; then file=$templates/$pname.md
@@ -460,7 +558,6 @@ if [ "$mode" = preset ]; then
     --model | --model=* | --effort | --effort=*)
       echo "herdr-ws-agent: ${1%%=*} goes before --preset, not after it: herdr-ws-agent ${1%%=*} <value> --preset $pname \"<task>\"" >&2; exit 2 ;;
   esac
-  task=$*
   line=$(front "$file" command)
   [ -n "$line" ] || { echo "herdr-ws-agent: $file has no command" >&2; exit 1; }
   eval "set -- $line"
@@ -472,8 +569,14 @@ if [ "$mode" = preset ]; then
   # The preset's own --account counts when this start named none.
   while [ "${1:-}" = --account ] && [ $# -ge 2 ]; do [ -n "$account" ] || account=$2; shift 2; done
   [ $# -ge 1 ] || { echo "herdr-ws-agent: $file's command names no program" >&2; exit 1; }
+  # Another agent than the preset's own: that program alone (the command's words are its).
+  [ -n "$pagent" ] && [ "${1##*/}" != "${pagent##*/}" ] && set -- "$pagent"
   case "${1##*/}" in
     claude|codex|agy|pi)
+      if [ -n "$printing" ]; then
+        if [ -n "$pws" ]; then exec "$0" --print-instructions ${raw:+--raw} --workspace "$pws" --instructions "$file" "$@"; fi
+        exec "$0" --print-instructions ${raw:+--raw} --instructions "$file" "$@"
+      fi
       [ -n "$account" ] && set -- --account "$account" "$@"
       [ -n "$remote" ] && set -- --remote "$remote" "$@"
       [ -n "$effort" ] && set -- --effort "$effort" "$@"
@@ -496,6 +599,15 @@ $body"
 
 }$task
   [ -n "$first" ] && set -- "$@" "$first"
+  if [ -n "$printing" ]; then
+    if [ -n "$raw" ]; then [ -z "$first" ] || printf '%s\n' "$first"; exit 0; fi
+    printf '# What %s gets in %s, started from the preset "%s"\n' "${1##*/}" "$(wsword)" "$pname"
+    printf '# %s takes no instructions from herdr-ws-agent: the preset'"'"'s text is its first message, as hc gives it.\n\n' "${1##*/}"
+    if [ -n "$first" ]; then
+      printf '## Preset "%s" (%s), as the first message · ~%s tok\n\n%s\n' "$pname" "$(tilde "$file")" "$(toks "$first")" "$first"
+    else printf '## Left out\n- Preset "%s" (%s): its body is empty\n' "$pname" "$(tilde "$file")"; fi
+    exit 0
+  fi
   if [ -n "${HERDR_WS_AGENT_DRY:-}" ]; then
     printf 'workspace: %s\n' "${ws:-none}"
     printf '%s\n' "$@"
@@ -652,10 +764,14 @@ specbin=$(dirname "$self")/herdr-ws-spec
 # parsed (by Settings' own settingsfacts.js, imported by its file URL so a relative or odd
 # path still works) when it names "browser"; one that isn't valid JSONC, or no answer at all
 # (settingsfacts.js missing), leaves it on, as Settings does.
+# $bwhy says why not, for --print-instructions.
 browser_on() {
+  bwhy="Node isn't installed (herdr-ws-browser runs on it)"
   command -v node >/dev/null 2>&1 || return 1
-  if [ -n "${HERDR_BROWSER_BIN:-}" ]; then [ -x "$HERDR_BROWSER_BIN" ] || return 1
+  bwhy="Lightpanda isn't installed (herdr-ws-browser engine install)"
+  if [ -n "${HERDR_BROWSER_BIN:-}" ]; then bwhy="HERDR_BROWSER_BIN ($HERDR_BROWSER_BIN) isn't a program"; [ -x "$HERDR_BROWSER_BIN" ] || return 1
   else [ -x "${HERDR_BROWSER_DIR:-$HOME/.herdr/browser}/bin/lightpanda" ] || command -v lightpanda >/dev/null 2>&1 || return 1; fi
+  bwhy=
   settings=$HOME/.herdr/settings.jsonc
   [ -r "$settings" ] && grep -q '"browser"' "$settings" 2>/dev/null || return 0
   said=$(node -e 'const fs = require("fs"), path = require("path"), { pathToFileURL } = require("url");
@@ -664,7 +780,9 @@ import(pathToFileURL(path.resolve(process.argv[1])).href).then((m) => {
   try { t = fs.readFileSync(process.argv[2], "utf8"); } catch {}
   process.stdout.write(m.featureOn(m.parseSettings(t), "browser") ? "on" : "off");
 }).catch(() => {});' "$(dirname "$self")/../settingsfacts.js" "$settings" 2>/dev/null)
-  [ "$said" != off ]
+  [ "$said" != off ] && return 0
+  bwhy="Browser is off in Settings > Features"
+  return 1
 }
 # The secrets an agent in workspace $1 can use, by name (the Available secrets section): the
 # ws-switcher mod's vault/catalog.js reads the vault's meta.json (metadata, never a value) and
@@ -675,6 +793,13 @@ secrets_known() {
   catalog=$(dirname "$self")/../vault/catalog.js
   [ -r "$catalog" ] || return 0
   node "$catalog" "$1" </dev/null 2>/dev/null || :
+}
+# Why secrets_known said nothing, for --print-instructions.
+secrets_why() {
+  if [ ! -s "${HERDR_VAULT_DIR:-$HOME/.herdr/vault}/meta.json" ]; then echo "none saved"
+  elif ! command -v node >/dev/null 2>&1; then echo "Node isn't installed"
+  elif [ ! -r "$(dirname "$self")/../vault/catalog.js" ]; then echo "no vault/catalog.js in the ws-switcher mod"
+  else echo "Secrets is off in Settings > Features, or none can be used in this workspace"; fi
 }
 pinc= piappend=
 if [ "$name" = pi ]; then
@@ -692,44 +817,48 @@ if [ "$name" = claude ] || [ "$name" = codex ] || [ "$name" = agy ] || [ "$name"
   # a blank line apart. A guide over 16 KB is only pointed at.
   # Left out while the switch is off, and for a preset with guide: off in its front
   # matter (a small job that doesn't need it).
-  text= guided= noguide=
-  guide_on || noguide=1
+  text= guided= noguide= nogwhy=
+  guide_on || { noguide=1; nogwhy="switched off (herdr-ws-agent --guide on gives it back)"; }
   while IFS= read -r file; do
-    [ -n "$file" ] && [ -r "$file" ] && [ "$(front "$file" guide)" = off ] && noguide=1
+    [ -n "$file" ] && [ -r "$file" ] && [ "$(front "$file" guide)" = off ] && noguide=1 && nogwhy=${nogwhy:-"the preset $file has guide: off"}
   done <<EOF
 $presets
 EOF
   if [ -z "$noguide" ] && [ -s "$guide" ] && [ -r "$guide" ] && [ -n "$(told "$guide")" ]; then
     guided=1
     # Pi started under ~/.herdr (a worktree, the Scratch root) reads the guide itself.
-    if pireads "$guide"; then :
-    elif [ "$(wc -c < "$guide")" -le 16384 ]; then text=$(told "$guide")
-    else text="How to work in Herdr (automations, hc helpers, the board) is in $guide. Read it before using any of them."; fi
+    if pireads "$guide"; then leftout "Global guide ($guide): Pi reads it itself, from a folder above this one"
+    elif [ "$(wc -c < "$guide")" -le 16384 ]; then addblock "Global guide ($guide)" "$(told "$guide")"
+    else addblock "Global guide, only pointed at: it's over 16 KB ($guide)" "How to work in Herdr (automations, hc helpers, the board) is in $guide. Read it before using any of them."; fi
+  elif [ -n "$noguide" ]; then leftout "Global guide ($guide): $nogwhy"
+  else leftout "Global guide: there's no $guide, or it says nothing"
   fi
   # herdr-ws-browser, right after the guide: only while it can run and Browser is on, and not
   # when the guide (read by Pi itself or not) already says how to use it.
+  bwhy=
   if [ -z "$noguide" ] && [ -r "$browserguide" ] && browser_on &&
     ! { [ -n "$guided" ] && told "$guide" | grep -q herdr-ws-browser; }; then
-    more=$(told "$browserguide")
-    [ -n "$more" ] && text=${text:+$text
-
-}$more
+    addblock "Browser guide (the ws-switcher mod's browser/guide.md)" "$(told "$browserguide")"
+  elif [ -n "$noguide" ]; then leftout "Browser guide: it goes with the global guide, which is left out"
+  elif [ ! -r "$browserguide" ]; then leftout "Browser guide: the ws-switcher mod has no browser/guide.md"
+  elif [ -n "$bwhy" ]; then leftout "Browser guide: $bwhy"
+  else leftout "Browser guide: the global guide already says how to use herdr-ws-browser"
   fi
-  [ -n "$ws" ] && [ -r "$instructions" ] && ! pireads "$instructions" && more=$(told "$instructions") && [ -n "$more" ] && text=${text:+$text
-
-}$more
+  if [ -z "$ws" ]; then leftout "Workspace: none holds $cwd, so no instructions, brief, Specs or secrets"
+  elif [ ! -r "$instructions" ]; then leftout "Workspace instructions: can't read ${instructions:-its file}"
+  elif pireads "$instructions"; then leftout "Workspace instructions ($instructions): Pi reads them itself, from this folder or one above it"
+  elif more=$(told "$instructions") && [ -n "$more" ]; then addblock "Workspace instructions ($instructions)" "$more"
+  else leftout "Workspace instructions ($instructions): empty"
+  fi
   while IFS= read -r file; do
     [ -n "$file" ] && [ -r "$file" ] || continue
     more=$(told "$file")
-    [ -n "$more" ] || continue
-    # Named, so the agent can say which preset it is.
     preset=${file##*/}
-    more="You are the \"${preset%.md}\" agent, started from the Herdr agent preset of that name ($file). Its instructions:
+    [ -n "$more" ] || { leftout "Preset \"${preset%.md}\" ($file): its body is empty"; continue; }
+    # Named, so the agent can say which preset it is.
+    addblock "Preset \"${preset%.md}\" ($file)" "You are the \"${preset%.md}\" agent, started from the Herdr agent preset of that name ($file). Its instructions:
 
 $more"
-    text=${text:+$text
-
-}$more
   done <<EOF
 $presets
 EOF
@@ -737,10 +866,20 @@ EOF
   # titles as this folder's checkout has them, and the line telling the agent to check before
   # planning. herdr-ws-spec prints nothing when Specs is off and never fails; nor does a start here.
   if [ -n "$ws" ] && [ -x "$specbin" ] && command -v node >/dev/null 2>&1; then
-    more=$("$specbin" agent-block --workspace "$ws" </dev/null 2>/dev/null) || more=
-    [ -n "$more" ] && text=${text:+$text
-
-}$more
+    more=$("$specbin" agent-block --workspace "$ws" </dev/null 2>/dev/null)
+    specrc=$?
+    [ "$specrc" -eq 0 ] || more=
+    if [ -n "$more" ]; then addblock "Specs and decisions (herdr-ws-spec agent-block)" "$more"
+    elif [ -n "$printing" ] && [ "$specrc" -ne 0 ]; then leftout "Specs and decisions: herdr-ws-spec agent-block failed (exit $specrc), so a start gets none"
+    elif [ -n "$printing" ]; then
+      said=$("$specbin" status --workspace "$ws" </dev/null 2>/dev/null | sed -n 1p)
+      case "$said" in
+        *" is on "*) leftout "Specs and decisions: Specs is on, but there's nothing to tell (no decision in force, deferred or proposed here, and no spec skill installed)" ;;
+        '') leftout "Specs and decisions: herdr-ws-spec said nothing" ;;
+        *) leftout "Specs and decisions: $said" ;;
+      esac
+    fi
+  elif [ -n "$ws" ]; then leftout "Specs and decisions: they need Node and herdr-ws-spec beside this script"
   fi
   # Where the workspace's work stands: its BRIEF.md, whole for an agent with no
   # preset, a pointer for a preset's agent (and for a brief too long to hand over).
@@ -748,33 +887,29 @@ EOF
   if [ -n "$ws" ] && [ -s "$brief" ] && [ -r "$brief" ]; then
     stands=
     if [ -z "$(printf '%s' "$presets" | tr -d ' \t\n')" ] && [ "$(wc -c < "$brief")" -le 16384 ]; then
-      stands=$(told "$brief")
+      stands=$(told "$brief") bl="Brief ($brief)"
     elif [ -n "$(told "$brief")" ]; then
       stands="Where the work in this workspace stands (what happened lately, what's open or waiting on someone) is kept in $brief. Read it when that would help with what you're asked."
+      bl="Brief, only pointed at: it's over 16 KB ($brief)"
+      [ -z "$printing" ] || [ -z "$(printf '%s' "$presets" | tr -d ' \t\n')" ] || bl="Brief, only pointed at: a preset's agent has a job of its own ($brief)"
     fi
-    [ -n "$stands" ] && text=${text:+$text
-
-}$stands
+    if [ -n "$stands" ]; then addblock "$bl" "$stands"; else leftout "Brief ($brief): it says nothing"; fi
+  elif [ -n "$ws" ]; then leftout "Brief: there's no $brief, or it's empty"
   fi
   # In a workspace, the agent can leave work for later: a Herdr automation. With a
   # guide, the guide says how; the agent is only told which workspace it's in.
   if [ -n "$ws" ] && [ -n "$guided" ]; then
-    later="You're working in the Herdr workspace \"$ws\" (its config, board cards and automations: $wsdir)."
-    text=${text:+$text
-
-}$later
+    addblock "Which workspace this is" "You're working in the Herdr workspace \"$ws\" (its config, board cards and automations: $wsdir)."
   elif [ -n "$ws" ] && command -v herdr-ws-run >/dev/null 2>&1; then
-    later="You're working in the Herdr workspace \"$ws\". When you're asked to do something later or on a schedule (\"tomorrow at 6, check X and if so do Y\"), set it up as a Herdr automation with herdr-ws-run --add; run herdr-ws-run --help first. It starts a new agent at that time, so its prompt must say everything that agent needs."
-    text=${text:+$text
-
-}$later
+    addblock "Which workspace this is, and herdr-ws-run (no guide)" "You're working in the Herdr workspace \"$ws\". When you're asked to do something later or on a schedule (\"tomorrow at 6, check X and if so do Y\"), set it up as a Herdr automation with herdr-ws-run --add; run herdr-ws-run --help first. It starts a new agent at that time, so its prompt must say everything that agent needs."
+  elif [ -n "$ws" ]; then leftout "Which workspace this is: no guide, and herdr-ws-run isn't on PATH"
   fi
   # The workspace's secrets and every workspace's, by name, note, hosts, commands and expiry.
   if [ -n "$ws" ]; then
     more=$(secrets_known "$ws")
-    [ -n "$more" ] && text=${text:+$text
-
-}$more
+    if [ -n "$more" ]; then addblock "Available secrets (the ws-switcher mod's vault/catalog.js)" "$more"
+    elif [ -n "$printing" ]; then leftout "Available secrets: $(secrets_why)"
+    fi
   fi
   # The whole workspace is the agent's to read and edit, and its folders that live elsewhere.
   if [ -n "$ws" ]; then
@@ -790,38 +925,32 @@ EOF
     # And its notes: an agent asked to note something for later writes it there.
     [ -d "$wsdir/notes" ] && give "$wsdir/notes"
   fi
+  how=
   if [ "$name" = pi ]; then
     # Pi takes no folders, so it's told them. And a folder's own .pi/APPEND_SYSTEM.md,
     # which Pi drops for a --append-system-prompt, is pointed at.
     if [ -n "$(printf '%s' "$added" | tr -d '\n')" ]; then
-      more="Besides your working folder ($cwd), these are yours to read and edit too:
+      addblock "The workspace's folders (Pi takes no --add-dir)" "Besides your working folder ($cwd), these are yours to read and edit too:
 $(printf '%s' "$added" | sed '/^$/d; s/^/- /')"
-      text=${text:+$text
-
-}$more
     fi
     if [ -z "$piappend" ] && [ -f "$cwd/.pi/APPEND_SYSTEM.md" ]; then
-      text=${text:+$text
-
-}"This folder's .pi/APPEND_SYSTEM.md isn't in your system prompt (Herdr adds its own instructions in its place). Read $cwd/.pi/APPEND_SYSTEM.md and follow it as if it were."
+      addblock "This folder's .pi/APPEND_SYSTEM.md, pointed at" "This folder's .pi/APPEND_SYSTEM.md isn't in your system prompt (Herdr adds its own instructions in its place). Read $cwd/.pi/APPEND_SYSTEM.md and follow it as if it were."
     fi
   fi
   if [ -n "$text" ]; then
     if [ "$name" = claude ]; then
       set -- "$@" --append-system-prompt "$text"
+      how="--append-system-prompt"
     elif [ "$name" = agy ]; then
       # agy runs a command in the first of its folders by path, not in the one it was
       # started in, so the text names that folder. Its rules folder is named after the
       # text's checksum: launches with the same text share one, and no launch changes
       # the text a running agy reads.
-      text="$text
-
-Your working folder is $cwd. Run every command there: give it as the working directory of each command you run, because the default is whichever of your folders comes first by name. Herdr's own commands (hc, herdr-ws-agent, herdr-ws-run, herdr-app) can't run inside your terminal sandbox (\"operation not permitted\"): run them outside it."
+      addblock "Working folder (Antigravity)" "Your working folder is $cwd. Run every command there: give it as the working directory of each command you run, because the default is whichever of your folders comes first by name. Herdr's own commands (hc, herdr-ws-agent, herdr-ws-run, herdr-app) can't run inside your terminal sandbox (\"operation not permitted\"): run them outside it."
       case "$ws" in ''|.*|*/*) wskey=_ ;; *) wskey=$ws ;; esac
       rules=$HOME/.herdr/agy/$wskey/$(printf '%s' "$text" | cksum | tr -s ' \t' '-' | sed 's/-*$//')
-      text="$text
-
-The folder $rules only holds these instructions: never run a command in it or keep files there."
+      addblock "Its rules folder (Antigravity)" "The folder $rules only holds these instructions: never run a command in it or keep files there."
+      how="AGENTS.md in $rules (past 22,000 bytes, .agents/rules/herdr-N.md there too), given with --add-dir"
       # Its hook for a restart: Antigravity runs the hooks in .agents/hooks.json of its
       # folders, and herdr-ws-resume notes the conversation for this terminal (where the
       # launcher noted no command, it does nothing). PreInvocation, before each model
@@ -832,17 +961,23 @@ The folder $rules only holds these instructions: never run a command in it or ke
         hook=$(json "'$resume' --hook >/dev/null 2>&1; printf '{}\\n'")
         agyhooks="{\"herdr-resume\":{\"PreInvocation\":[{\"type\":\"command\",\"command\":\"$hook\",\"timeout\":10}]}}"
       fi
-      if [ -n "${HERDR_WS_AGENT_DRY:-}" ] || agyrules "$rules" "$text" "$agyhooks"; then set -- "$@" --add-dir "$rules"; fi
+      # (Only printing what it's told: nothing is written.)
+      if [ -n "${HERDR_WS_AGENT_DRY:-}$printing" ] || agyrules "$rules" "$text" "$agyhooks"; then set -- "$@" --add-dir "$rules"; fi
     elif [ "$name" = pi ]; then
       # Pi reads a file named there, and takes anything else as the text itself. Its
       # own APPEND_SYSTEM.md, which a --append-system-prompt replaces, goes first.
       piown=${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/APPEND_SYSTEM.md
-      [ -z "$piappend" ] && [ ! -f "$cwd/.pi/APPEND_SYSTEM.md" ] && [ -f "$piown" ] && set -- "$@" --append-system-prompt "$piown"
+      if [ -z "$piappend" ] && [ ! -f "$cwd/.pi/APPEND_SYSTEM.md" ] && [ -f "$piown" ]; then
+        set -- "$@" --append-system-prompt "$piown"
+        how="--append-system-prompt $piown (Pi's own, which it reads itself), then --append-system-prompt with the text"
+      fi
       set -- "$@" --append-system-prompt "$text"
+      how=${how:-"--append-system-prompt"}
     else
       # A TOML string: backslashes and quotes escaped, lines joined with \n.
       toml=$(printf '%s\n' "$text" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\r$//' | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')
       set -- "$@" -c "developer_instructions=\"$toml\""
+      how="-c developer_instructions=\"...\" (the text as a TOML string)"
     fi
   fi
   # The folders found above, as --add-dir (Pi has none: its text names them). Codex
@@ -855,6 +990,21 @@ The folder $rules only holds these instructions: never run a command in it or ke
 $added
 EOF
   fi
+fi
+
+# --print-instructions: the text built above, under its blocks' labels, then what was left
+# out. Nothing below runs: no restart note, no History note, no account, no agent.
+if [ -n "$printing" ]; then
+  if [ -n "$raw" ]; then [ -z "$text" ] || printf '%s\n' "$text"; exit 0; fi
+  printf '# What %s gets in %s (started in %s)\n' "$name" "$(wsword)" "$(tilde "$cwd")"
+  case "$name" in
+    claude | codex | agy | pi)
+      if [ -n "$text" ]; then printf '# As %s: the blocks below, a blank line apart · ~%s tok in all\n\n%s' "$(tilde "$how")" "$(toks "$text")" "$blocks"
+      else printf '# Nothing: it starts with no instructions from herdr-ws-agent\n\n'; fi
+      [ -z "$skipped" ] || printf '## Left out\n%s' "$skipped" ;;
+    *) printf '# %s takes no instructions from herdr-ws-agent: it runs unchanged (a preset for it gives its text as the first message: --preset NAME %s)\n' "$name" "$name" ;;
+  esac
+  exit 0
 fi
 
 # Brought back after a restart (herdr-ws-resume): in a herdr-core terminal, Claude
