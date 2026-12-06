@@ -1734,7 +1734,8 @@ export function withAnswers(text, answers, date) {
       if (HEAD.test(t) || indent(t) < 2) break;
       if (ANSWER_LINE.test(t)) old.push(i); else lastLine = i;
     }
-    const line = { text: answerLine({ ...a, date }), eol: "" };
+    // One level under its question, which may itself be indented (up to 3, as readOpen takes it).
+    const line = { text: /^\s*/.exec(out[at].text)[0] + answerLine({ ...a, date }), eol: "" };
     const next = out.slice();
     // A last line with no newline gets one, and the new line ends the text as it did.
     if (!next[lastLine].eol) { next[lastLine] = { ...next[lastLine], eol: eolOf }; line.eol = ""; }
