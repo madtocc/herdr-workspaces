@@ -87,7 +87,7 @@ import {
   buildPlan, buildKindOf, buildRowLine, orderNote, buildMessage, buildSays, startCheck, rowTitle, parseBuildPick, withBuildPick, firstBuildPick, buildPickOk, repoOfPlace, mainSpecOf,
   buildSourceFrom, buildChanged, buildNote, buildKeep, buildArgs, buildPickWords, specsExperimentOn,
   isCardsPlan, addedLine, andList, taskBranch, nextIdFrom, groupCardText, groupName, withNoteLine, swapId, oneLine,
-  groupIdFrom, groupTaken,
+  groupIdFrom, groupTaken, styleOf, styleApplies, styleToShow,
 } from "./buildfacts.js";
 import { checksStart, checksToggle, checksKept, checkedPlan, droppedLine } from "./buildfacts.js";
 import { refusal, barState, keptSelection, selectsOnClick, REFUSAL_MS, FLASH_MS } from "./selectfacts.js";
@@ -412,6 +412,10 @@ async function adrTitles(workspace, ids) {
   return out;
 }
 
+// A build style in the dialog's words (the gear's chips, lower-cased).
+const STYLE_WORDS = { slices: "one slice at a time", together: "together on one branch" };
+const whose = (x) => (/s$/i.test(x) ? `${x}'` : `${x}'s`);
+
 const specBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 
 // Whether Specs is on for a workspace and the package's spec skill is installed (shapefacts.js
@@ -480,7 +484,8 @@ async function buildSource(workspace, agents = null) {
     try { status = r?.code === 0 ? JSON.parse(String(r.stdout)) : null; } catch {}
   }
   // presets null while the switcher hasn't published them: a pick of its own isn't said missing then.
-  return buildSourceFrom({ settingsText, status, presets: presetsOf(shared("workspaces.presets"), workspace), agents });
+  // style: the workspace's build style (Specs' gear, "buildStyle"), "slices" unless the status says "together".
+  return { ...buildSourceFrom({ settingsText, status, presets: presetsOf(shared("workspaces.presets"), workspace), agents }), style: styleOf(status?.buildStyle) };
 }
 // The workspace's own pick of who builds, kept through herdr-ws-spec set agent build (the person's, --me).
 // Returns what went wrong in words, or null.
@@ -1047,8 +1052,8 @@ export default class Board extends View {
         const real = { ...plan, parent: { id, title: name, file }, build: under, out: [...plan.out, ...failed.map((f) => ({ ...f, code: "write", reason: f.why }))], count: under.length };
         let first = over.edited
           ? swapId(String(over.text ?? ""), String(g.shownId ?? ""), id) + (failed.length ? `\n\nLeft out at the start (not under ${id}): ${named(failed)}.` : "")
-          : buildMessage(real, { finish: label(b.finish), workspace: def.name, home: home(), worktrees: await worktreeRoot() });
-        if (!first.trim()) first = buildMessage(real, { finish: label(b.finish), workspace: def.name, home: home(), worktrees: await worktreeRoot() });
+          : buildMessage(real, { finish: label(b.finish), workspace: def.name, home: home(), worktrees: await worktreeRoot(), style: over.style });
+        if (!first.trim()) first = buildMessage(real, { finish: label(b.finish), workspace: def.name, home: home(), worktrees: await worktreeRoot(), style: over.style });
         const task = { file, id, kind: "group", title: name, status: b.start, folder: null, adrs: [], body: "" };
         release();
         this.start(task, false, cx, { name: over.name, kind: over.kind, folder: def.root, text: first, build: true, keep: over.keep ?? "default" }, false, (why, started) => why && this.noteBuilderFailed(file, why, started));
@@ -2593,6 +2598,11 @@ export default class Board extends View {
     this.bdPick = def ? firstBuildPick(this.bdChoices(), null) : null;
     this.bdSrc = null; // buildSource's last readable answer: what builds here and from where (the Specs gear's row), read at opening and at Start
     this.bdUnread = false; // the last read couldn't read herdr-ws-spec status (bdSrc keeps the one before)
+    // The build style for this build (buildfacts.js styleApplies): the workspace's, read with who builds, until the
+    // person picks one here (bdSetStyle). Only this build's: workspace.jsonc isn't changed.
+    this.bdStyle = "slices";
+    this.bdStyleChosen = false;
+    this.bdTextStyle = null; // the style the box's text was last written for (bdWrite)
     this.bdPlan = null; // { plan, specsOn, read, parentAgent } once the cards are read
     this.bdChecks = null; // a spec's slices: which rows are checked (buildfacts.js checksStart / checksToggle), once read
     this.bdOpen = false; // the message shown in full (Show and edit)
@@ -2618,6 +2628,8 @@ export default class Board extends View {
       this.bdUnread = !src || Boolean(src.unread);
       if (!this.bdUnread) this.bdSrc = src;
       if (!this.bdChosen && !this.bdUnread) this.bdPick = src.start;
+      // The workspace's build style, only from a readable answer (an unread one says "slices" for want of knowing).
+      if (!this.bdStyleChosen && !this.bdUnread) { this.bdStyle = src.style; this.bdWrite(); }
       cx.notify();
     });
     cx.spawn(async (cx) => {
@@ -2697,6 +2709,16 @@ export default class Board extends View {
     this.bdWrite();
   }
 
+  // A press on a build style: the message (unless edited) follows, as for a checkbox; workspace.jsonc isn't changed.
+  bdSetStyle(style, cx) {
+    if (this.bdBusy) return;
+    this.bdStyle = styleOf(style);
+    this.bdStyleChosen = true;
+    this.bdNotice = null;
+    this.bdWrite();
+    cx?.notify();
+  }
+
   // The message written again from the list, unless it was edited (then it's kept as it is).
   bdWrite(force = false) {
     const p = props();
@@ -2705,8 +2727,9 @@ export default class Board extends View {
     const b = boardOf(def);
     // Loose cards: the group's name as typed now is the new card's title, and its id, that the message names.
     const plan = this.bdMode === "loose" ? { ...this.bdPlan.plan, parent: this.bdGroupParent(def) } : this.bdShown();
-    const gen = buildMessage(plan, { finish: label(b.finish), workspace: def.name, home: home(), specsOn: this.bdPlan.read === "spec", worktrees: this.bdTrees });
-    if (force || !this.bdEdited()) this.bdText.set_value(gen);
+    const gen = buildMessage(plan, { finish: label(b.finish), workspace: def.name, home: home(), specsOn: this.bdPlan.read === "spec", worktrees: this.bdTrees, style: this.bdStyle });
+    // bdTextStyle: the style the box's text was written for, so an edited box can say it no longer follows the chips.
+    if (force || !this.bdEdited()) { this.bdText.set_value(gen); this.bdTextStyle = this.bdStyle; }
     this.bdGen = gen;
   }
 
@@ -2767,10 +2790,16 @@ export default class Board extends View {
           : this.bdChosen && was && was.from !== src.from ? [{ text: "Where your pick is kept changed since the dialog opened", bold: true },
             { text: `: ${(buildNote(src, def.name, true)?.text ?? "for every workspace.").replace(/^K/, "k")} Press Start again to start it.` }]
           : null;
-        if (ask) {
+        // The build style, as who builds: with none picked here, a style that differs from the one shown (the opening's
+        // read failed, or the gear changed it meanwhile) is shown now, the message follows (unless edited), and Start asks again.
+        const styleNow = styleToShow(src, { chosen: this.bdStyleChosen, shown: this.bdStyle, plan: kept ? checkedPlan(fresh.plan, kept) : fresh.plan });
+        const styleAsk = styleNow ? [{ text: `${whose(def.name)} build style ${was ? "changed since the dialog opened" : "was read just now"}`, bold: true },
+            { text: `: ${STYLE_WORDS[styleNow]}${ask ? "." : " now. Press Start again to start it."}` }] : null;
+        if (ask || styleAsk) {
           this.bdSrc = src;
           if (!this.bdChosen) this.bdPick = src.start;
-          this.bdNotice = ask;
+          if (styleNow) { this.bdStyle = styleNow; this.bdWrite(); }
+          this.bdNotice = ask && styleAsk ? [...styleAsk, { text: " " }, ...ask] : ask ?? styleAsk;
           this.bdChangedAt = Date.now();
           this.bdBusy = false;
           cx.notify();
@@ -2788,7 +2817,7 @@ export default class Board extends View {
         // it and starts the builder (makeGroup). The id shown here goes with it, for an edited message.
         if (loose) {
           setShared(START_WITH, { owner: p.owner, group: { files: [...this.bdPicked], name: groupName(this.bdName.value()), shownId: this.bdGroupParent(def).id },
-            over: { name: choice.name, kind: choice.kind, text: this.bdText.value(), edited: this.bdEdited(), keep }, at: Date.now() });
+            over: { name: choice.name, kind: choice.kind, text: this.bdText.value(), edited: this.bdEdited(), keep, style: this.bdStyle }, at: Date.now() });
           closeOverlay(p.overlay);
           return;
         }
@@ -2849,7 +2878,6 @@ export default class Board extends View {
     const least = plan?.least ?? 1;
     const canStart = Boolean(pick && plan?.count && plan.count >= least && !st?.parentAgent && !busy && !blank && (!loose || name));
     const typed = () => this.bdChosen || this.bdEdited() || Boolean(this.bdName?.value().trim());
-    const whose = (x) => (/s$/i.test(x) ? `${x}'` : `${x}'s`);
     const dim = (text) => div().flex_none().text_size(11.5).text_color(t.dim).child(text);
     const link = (id, text, action) => div().id(id).flex_none().text_size(11.5).text_color(t.accent).cursor_pointer().hover((s) => s.opacity(0.8))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => { cx.stop_propagation(); action(cx); cx.notify(); }).child(text);
@@ -2944,6 +2972,19 @@ export default class Board extends View {
     const buildsRight = this.bdOpen && outs
       ? h_flex().flex_none().gap(4).items_center().child(dim(`${outs} left out ·`)).child(link("bd-out-toggle", this.bdShowOut ? "Hide them" : "Show them", () => { this.bdShowOut = !this.bdShowOut; }))
       : plan && orderNote(plan) ? dim(orderNote(plan)) : null;
+    // How it's built: only where the style changes the message (a spec's slices, two or more, in one repo), whether
+    // the spec was read or the slices come from the cards. A press is this build's only (workspace.jsonc isn't changed) and rewrites the message unless it
+    // was edited; then an amber line says what it still says.
+    const styleWords = STYLE_WORDS;
+    const styled = Boolean(plan && styleApplies(plan));
+    const styleStale = styled && this.bdEdited() && this.bdTextStyle && this.bdTextStyle !== this.bdStyle;
+    const how = styled ? v_flex().flex_none()
+      .child(section("How it's built", dim(`this build only · Specs' gear sets ${whose(def.name)} default`)))
+      .child(h_flex().flex_none().gap(6).flex_wrap()
+        .child(chip("bd-style-slices", ["One slice at a time"], this.bdStyle === "slices", () => this.bdSetStyle("slices")))
+        .child(chip("bd-style-together", ["Together on one branch"], this.bdStyle === "together", () => this.bdSetStyle("together"))))
+      .when(Boolean(styleStale), (el) => el.child(div().pt(8).text_size(11.5).line_height("17px").text_color(t.working)
+        .child(`You edited the message, so it still says ${styleWords[this.bdTextStyle]}. Write it again to follow this.`))) : null;
     const lists = v_flex().flex_none()
       .child(section(plan?.build.length && !cards ? "Builds, in this order" : "Builds", buildsRight))
       .children(builds)
@@ -2955,7 +2996,7 @@ export default class Board extends View {
     const folded = v_flex().flex_none()
       .child(section("First message"))
       .child(box().px(12).py(10).text_size(12.5).text_color(t.muted)
-        .child(plan ? this.prose(t, buildSays(plan, { who: pick ? pick.label ?? pick.name : null, finish, specsOn: st.read === "spec", workspace: def.name }), t.muted, showEdit) : div().child("")));
+        .child(plan ? this.prose(t, buildSays(plan, { who: pick ? pick.label ?? pick.name : null, finish, specsOn: st.read === "spec", workspace: def.name, style: this.bdStyle }), t.muted, showEdit) : div().child("")));
     const edited = this.bdEdited();
     const messageHead = section(pick?.kind === "preset" ? "First message: after the preset's instructions" : "First message",
       edited ? h_flex().flex_none().gap(4).items_center().child(dim("Edited ·")).child(link("bd-rewrite", "Write it again", () => { this.bdWrite(true); }))
@@ -2993,7 +3034,7 @@ export default class Board extends View {
       .when(Boolean(nameBox), (el) => el.child(nameBox))
       // Who and the list scroll; folded, the message's sentence stays under them, always in view. Open, the
       // message is a box of its own height at the end of the scroll area (the list scrolls away above it).
-      .child(v_flex().id("bd-body").flex_1().min_h(0).overflow_y_scrollbar().child(who).child(lists)
+      .child(v_flex().id("bd-body").flex_1().min_h(0).overflow_y_scrollbar().child(who).child(lists).when(Boolean(how), (el) => el.child(how))
         .when(this.bdOpen, (el) => el.child(messageHead).child(div().flex_none().h(340).child(opened))))
       .when(!this.bdOpen, (el) => el.child(folded))
       .when(Boolean(notice), (el) => el.child(notice))

@@ -176,6 +176,8 @@ export function specInfoFrom(j) {
   return {
     state: "found", id: j.id, title: typeof j.title === "string" ? j.title : "", file: typeof j.file === "string" ? j.file : "",
     criteria: (Array.isArray(j.criteria) ? j.criteria : []).filter((c) => c && c.n != null).map((c) => ({ n: Number(c.n), text: String(c.text ?? "").trim() })),
+    // The spec's failure cases (F1… as herdr-ws-spec numbers them): the build message asks the reviewer to answer each.
+    failures: (Array.isArray(j.failures) ? j.failures : []).filter((f) => f && f.n != null).map((f) => ({ n: Number(f.n), text: String(f.text ?? "").trim() })),
     // repo, after and card: for Build slices… (buildfacts.js), each slice's repo, what it waits for and its card.
     slices: (Array.isArray(j.slices) ? j.slices : []).filter((s) => s && s.id).map((s) => ({
       id: String(s.id), what: String(s.what ?? ""), criteria: (Array.isArray(s.criteria) ? s.criteria : []).map(Number),

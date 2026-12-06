@@ -107,7 +107,8 @@ One file, the sections of `references/spec-template.md`:
 - **Quotes**: where a criterion rests on a document, quote the line under it, word for word:
   `> [doc:checkout-prd.md] "the exact line"`. Copy it as the file has it, Markdown marks included; never paraphrase
   inside the quote. A PDF or Word file can't be checked: quote a text copy of it.
-- **Failure cases to check**: condition → what must happen.
+- **Failure cases to check**: one bullet each, condition → what must happen, or None. They are numbered F1, F2… in
+  their order, and every build's review answers each one.
 - **Slices**: a table, one row per piece of work that can be built and checked on its own: what it delivers, its repo,
   which slices it depends on, which criteria it meets. Every criterion belongs to exactly one slice. No cycles. Slice 1
   reaches the Outcome end to end. Slices that don't depend on each other can run side by side. The table has no Card
@@ -142,7 +143,11 @@ anything, don't create cards, and never run `spec accept`, `spec decline` or pas
   chat), begin each slice with `herdr-ws-spec spec start <id> <slice>` (it puts the spec on the board first when it
   isn't), have each of its criteria answered with `herdr-ws-spec spec review`, and end it with
   `herdr-ws-spec spec done <id> <slice>`. Those two keep the slice's row and the card's `status:`; don't edit them by
-  hand.
+  hand. Slices in one repo are built in the build style the build message's How names (`Build style: …`): one
+  slice at a time, each reviewed before the ones that wait for it, or together on one branch, reviewed once before
+  `spec done`; together, answer all their criteria with `herdr-ws-spec spec review <id> --batch <file>`, then end
+  them with one `herdr-ws-spec spec done <id> <slice>...`. The `spec done` that finishes the spec also waits for an
+  answer to each of its failure cases (`herdr-ws-spec spec review <id> F<n>`).
 - **changes asked**, with their sentence: revise the same file, run `spec propose` again, and stop.
 - **declined**: stop; don't build on it.
 

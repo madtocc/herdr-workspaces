@@ -301,8 +301,11 @@ each new pull request against the decisions.
   you (Accept spec, Decline, Ask for changes; the agent is told). Accepted,
   **Add to board** puts it on the board as one card with a row per slice;
   **Build N slices…** checks the slices to build (all, some or one) and starts
-  one agent for them, and the spec shows each slice's status, branch, pull
-  request and the review's answer per criterion. A quoted line that's no longer in its document is a bell Update and
+  one agent for them, one slice at a time or together on one branch (the
+  workspace's build style, set in Specs' gear, and changeable for one build), and
+  the spec shows each slice's status, branch, pull request and the review's answer
+  per criterion and per failure case; the last slice's done waits until every
+  failure case has an answer. A quoted line that's no longer in its document is a bell Update and
   **Recheck with an agent**.
 - **Docs, the tab**: the documents specs quote (**+ Add** copies files into the
   workspace's documents folder), which spec quotes what, and whether each quote
@@ -364,11 +367,12 @@ workspace, managed in the Agent presets screen (open it from the sidebar
 footer), and they start from the tab bar's + menu, a card's Start or an
 automation.
 
-`examples/presets/` has eleven to start from. Five are the usual roles: an
-implementer, a reviewer, a watcher that can't push or write to GitHub (for
-automations that only look), an orchestrator that splits a task across helper
-agents with herdr-core's `hc`, and a foreman for when Claude's safety check
-keeps cutting its helpers' replies. A helper shows under its orchestrator or
+`examples/presets/` has twelve to start from. Six are the usual roles: an
+implementer, a reviewer, a fixer that applies a review's numbered findings on
+Sonnet, a watcher that can't push or write to GitHub (for automations that only
+look), an orchestrator that splits a task across helper agents with
+herdr-core's `hc`, and a foreman for when Claude's safety check keeps cutting
+its helpers' replies. A helper shows under its orchestrator or
 foreman in the Agents list, and a click on one opens it as a tab.
 
 A **foreman** runs on Pi with a non-Claude model (an uncensored one by default),
@@ -391,7 +395,7 @@ own, where you can't watch it or type to it:
 None of them changes code. With the starter guide (see Install), Claude and
 Codex start one of these where they'd use their own subagent.
 
-The eleventh, **second-opinion**, reads another agent's work without editing
+The twelfth, **second-opinion**, reads another agent's work without editing
 (Claude with the reviewer's guard) and sends it a short opinion with `hc send`.
 Hand off… in an agent's right-click menu starts it, or any agent you pick with
 its model and effort (another kind than the one you're on comes first, for a
@@ -834,7 +838,9 @@ layout's file (`layouts/<name>.json`, at start, on a layout switch and every 30
 seconds) and sizes its own block with `layout.resize` (Herdr keeps that in
 `layouts/.state/`). The switcher reads Herdr's own Settings
 window (`frame/settings/main.js` in Herdr's folder) to write its copy,
-`mods/ws-settings/main.js`. Settings > Agents' Copy the shell line puts herdr-core's
+`mods/ws-settings/main.js`, which it first loads with `herdr-app check` from a
+moment's copy of `mods/ws-settings` in `data/ws-switcher/settings-check/` (a copy
+that doesn't load is replaced by the package's own Settings window). Settings > Agents' Copy the shell line puts herdr-core's
 shell line on the clipboard (`pbcopy`, `wl-copy` or `xclip`; PowerShell on Windows). With its experiment turned on, wiping an Antigravity
 agent also edits Antigravity's own index files and prompt history in
 `~/.gemini/antigravity-cli` (a copy of each, and what it removed, goes to
@@ -971,7 +977,7 @@ worktree scripts (`~/.herdr/workspaces/<id>/worktrees.json`) are shell lines Her
 runs as you: setup in a new worktree the board makes, archive before a removal.
 Like a check, only a line you saved or allowed in the screen runs
 (`~/.herdr/workspaces/.worktree-scripts.json`). The launcher reads `~/.herdr/AGENTS.md`, your global guide, and `~/.herdr/guide/switch`, which Settings > Agents' guide switch writes; Write one there creates the guide from the starter and opens it in your editor. The launcher lets Claude, Codex and Antigravity read and edit
-the workspace's root, its folders elsewhere and its `tasks` and `notes` folders; Claude gets Herdr's own folders in that one session's `--settings`, and no settings file is written. For Antigravity it writes the instructions as a rules file under `~/.herdr/agy/`, gives Antigravity that folder, and removes the folders there that no launch has used for 90 days. Pi takes no folders, so the launcher names them in Pi's instructions, and passes your `~/.pi/agent/APPEND_SYSTEM.md`, when you have one, along with them. Automations watch the folders a files automation
+the workspace's root, its folders elsewhere and its `tasks` and `notes` folders; Claude gets Herdr's own folders in that one session's `--settings`, and no settings file is written. For Antigravity it writes the instructions as a rules file under `~/.herdr/agy/`, gives Antigravity that folder, and removes the folders there that no launch has used for 90 days. Pi takes no folders, so the launcher names them in Pi's instructions, and passes your `~/.pi/agent/APPEND_SYSTEM.md`, when you have one, along with them. Started with `--model` or `--effort` (`herdr-ws-agent --model sonnet --preset implementer "<task>"`), the launcher runs `node` on the switcher's `knobs.js` to put them in place of the command's own. Automations watch the folders a files automation
 names, read calls `herdr-ws-run` leaves in `~/.herdr/workspaces/.inbox` (and
 delete them), and close an automation's older run tabs once their agent is done.
 An automation's `check:` is a shell command Herdr runs by itself, as you, in the
@@ -1069,8 +1075,8 @@ for `herdr-ws-spec new` (an agent's proposal), and otherwise only for Accept, De
 and Reopen (the status, and who and when; accepting a replacement also marks the one
 it retires as replaced), `.herdr.json`
 beside the decisions (paths and who accepted), `workspace.jsonc` for Turn on (only
-the `decisions` block added) and for the gear's Keep new decisions and Who accepts in
-Specs (`herdr-ws-spec set`: only that key of the block, comments kept), a workspace's own agent picks
+the `decisions` block added) and for the gear's Keep new decisions, Who accepts and Build style in
+Specs (`herdr-ws-spec set`, `"buildStyle"` for the last: only that key of the block, comments kept), a workspace's own agent picks
 (`"agents"` in the block, `herdr-ws-spec set agent`), `"on": false` in
 the block for Turn Specs off (`herdr-ws-spec off`), `automations/decisions-review.md` when its box is
 ticked or the gear's review switch adds it, and that file's `enabled:` line when the switch turns it off or on,
@@ -1138,7 +1144,10 @@ a spec's slices as rows of one card's `## Slices` table (a card it finds, or a n
 in `tasks/`), never a card per slice. `herdr-ws-spec spec start` and `spec done`
 (run by the agent building a slice) write the slice's row (Status, Branch, Terminal,
 Started) and the spec card's `status:` and `branch:` lines, in one write over the
-text just read, under the same lock in `tasks/`; `spec start` runs `hc get` on the
+text just read, under the same lock in `tasks/`, also for several slices at once
+(`spec start <id> S1 S2`, `spec done <id> --all`), where one refused slice writes
+nothing; `spec review <id> --batch <file>` appends a review's answers to
+`reviews.jsonl` in one write (a failure case's, `spec review <id> F<n>`, goes there too); `spec start` runs `hc get` on the
 row's terminal to know whether its agent is still there, reads the folder's branch
 with `git`, and runs `spec cards`' own steps when the spec has no card or the slice
 no row yet. The board and its task dialog, moving a spec card to the last column,
@@ -1182,7 +1191,7 @@ names with its host (`"secrets"`), and `profile list` reads `meta.json` for each
 link's state. The
 launcher looks for Lightpanda (`HERDR_BROWSER_BIN`, `~/.herdr/browser/bin/`,
 `PATH`) and, when `~/.herdr/settings.jsonc` names `"browser"`, reads it with `node`.
-Besides that, four things use the network: GitHub automations (`gh api` with your login, every
+Besides that, these use the network: GitHub automations (`gh api` with your login, every
 2 minutes per watched repo), cards with a `pr:` or `branch:` line (`gh pr view`
 with your login, every minute per open pull request), the board's GitHub view
 (`gh api graphql` and `gh project list` with your login: the linked project board
@@ -1194,7 +1203,15 @@ Automations' Drafter says, `codex exec` read-only and ephemeral, `agy -p` with a
 do-nothing browser shim, or `pi -p` with no tools or session, each with its own
 login). That sends that CLI's provider your words, the workspace's name, root,
 folder names, GitHub repos, presets and automation names, and, for a change, the
-automation as it stands.
+automation as it stands. And the update check: the switcher makes one
+read-only request to `https://github.com/madtocc/herdr-workspaces/releases/latest`
+with `curl` (a HEAD, no login, not following the redirect: its address names the
+latest release), shortly after Herdr starts and every 4 hours, and when you press
+Check now in Settings > Updates; it reads `mods/ws-switcher/VERSION` to compare.
+Turn the automatic look off with Settings > Updates' "Check for Workspaces
+updates automatically", which writes `"updates": { "check": false }` into
+`~/.herdr/settings.jsonc`. Copy update command there runs the clipboard command
+(`pbcopy`, `wl-copy`, `xclip` or PowerShell).
 
 Built for Herdr 0.1.14; `ws-spaces`, `ws-agents`, `ws-tabs`, `ws-new-menu` and
 `ws-chrome` are copies of that version's `spaces`, `agents`, `tabs`, `new-menu`
@@ -1207,8 +1224,12 @@ in a newer look than Herdr's own pages beside them.
 
 `CHANGELOG.md` lists what changed in each version, and your copy says which
 one you have in `~/.config/herdr-app/mods/ws-switcher/VERSION` (none: older
-than 0.1.0's notes, so read them all). To hear about new versions, watch the
-repo on GitHub for releases (Watch → Custom → Releases).
+than 0.1.0's notes, so read them all). Workspaces looks for a newer release by
+itself, shortly after Herdr starts and every 4 hours: when there is one, the
+sidebar's Settings gets a blue dot, and Settings > Updates shows it under
+Herdr's own, with What's new, Check now and Copy update command (the
+installer's one line, to run in a terminal). To hear about new versions by
+mail too, watch the repo on GitHub for releases (Watch → Custom → Releases).
 
 - **You used the installer:** run the same line again (see Install). It
   replaces what changed and adds what's new.
@@ -1228,7 +1249,9 @@ Apache License 2.0. `ws-spaces`, `ws-agents`, `ws-tabs`, `ws-new-menu`,
 ## Working on it
 
 `AGENTS.md` is the checklist for a change (for you or your agent): what to update
-with it, the picture, what the mods share, how to test and release.
+with it, the picture, how to release. What the mods share (copied files, shared
+keys, dialog keys) is in `docs/dev/shared.md`, and how to test (the sandbox, the
+unit checks) in `docs/dev/testing.md`; AGENTS.md says when to read which.
 
 Edit the live files in `~/.config/herdr-app`, then copy them here with
 `scripts/sync-from-home.sh`.
