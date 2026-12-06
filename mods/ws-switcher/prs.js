@@ -332,7 +332,8 @@ export class PrWatcher {
   // spec: line ("<home>/<slug>") was read, from its file in the workspace's specs folder when the home is the workspace, else
   // docs/specs in the workspace folder of that name (its main checkout), by herdr-ws-spec's own rules (specfacts.js
   // readBlock, parseSpec): ids are its slice ids, and every one needs a row in the last column. "unread": Specs is on and the
-  // spec can't be read (or workspace.jsonc can't), so the card stays where it is.
+  // spec can't be read (or workspace.jsonc can't), so the card stays where it is. "badhome": the spec: line names a home
+  // that is neither the workspace nor one of its folders (or isn't an id at all); the card stays and no spec sync is offered.
   async specSliceIds(t) {
     const unread = { mode: "unread", ids: null };
     const def = this.def(t.ws);
@@ -348,13 +349,17 @@ export class PrWatcher {
     if (!block.on || !masterOn(settings)) return { mode: "rows", ids: null };
     const at = spec.indexOf("/");
     const homeId = at > 0 ? spec.slice(0, at) : "", slug = at > 0 ? spec.slice(at + 1) : "";
-    if (!homeId || !SAFE_ID.test(slug) || !SAFE_ID.test(homeId)) return unread;
+    // A spec: line naming no home this workspace has (not the workspace, not one of its folders): spec sync can't find it
+    // either, so the toast says so instead of offering it; the card stays.
+    const badhome = { mode: "badhome", ids: null };
+    if (!homeId || !SAFE_ID.test(slug) || !SAFE_ID.test(homeId)) return badhome;
     let dir = null;
     if (low(homeId) === low(def.id)) dir = block.specsDir;
     else {
       const folders = def.folders?.length ? def.folders : (def.children ?? []).map((c) => `${def.root}/${c}`);
       const repo = folders.find((x) => low(baseOf(x)) === low(homeId));
-      dir = repo ? `${repo}/${REPO_SPECS}` : null;
+      if (!repo) return badhome;
+      dir = `${repo}/${REPO_SPECS}`;
     }
     const text = dir ? await readTextFile(`${dir}/${slug}/${SPEC_FILE}`) : null;
     if (text === null) return unread;
@@ -524,7 +529,7 @@ export class PrWatcher {
       });
       if (!ok) return;
       if (closes) { t.status = done; t.last = true; }
-      notify({ ...mergedToast({ name: t.name ?? t.id, number: f.number, moved, held, closes, done: label(done), spec: t.specId, unread: hold.mode === "unread", noSync: hold.mode === "rows" }), level: "success", ...cardAt(t) });
+      notify({ ...mergedToast({ name: t.name ?? t.id, number: f.number, moved, held, closes, done: label(done), spec: t.specId, unread: hold.mode === "unread", noSync: hold.mode === "rows", badSpec: hold.mode === "badhome" }), level: "success", ...cardAt(t) });
       return;
     }
     t.status = done;

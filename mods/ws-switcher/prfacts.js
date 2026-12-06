@@ -252,15 +252,22 @@ export function branchPr(raw) {
 // workspace, or the card names no spec: herdr-ws-spec spec sync refuses or has nothing to sync, so it is never offered) }.
 // A slice held back because the branch's pull requests weren't read (why "unread") gets the way out: run herdr-ws-spec
 // spec sync <spec>. The command is said once: an unread spec's line adds it only when no held slice has already.
-export function mergedToast({ name, number, moved = [], held = [], closes = false, done = "Done", spec = "", unread = false, noSync = false }) {
+export function mergedToast({ name, number, moved = [], held = [], closes = false, done = "Done", spec = "", unread = false, noSync = false, badSpec = false }) {
   const title = `${name}: pull request merged`;
   const did = moved.length ? `: ${list(moved, 8)} moved to ${done}` : "";
   const why = held.length ? ` ${held.map((h) => `${h.slice} held back: ${clean(h.held, 120)}.`).join(" ")}` : "";
   const sync = spec && SPEC_ID.test(spec) ? `herdr-ws-spec spec sync ${spec}` : "herdr-ws-spec spec sync <spec id>";
-  const said = !noSync && held.some((h) => h.why === "unread");
-  const way = said ? ` To catch them up, run ${sync}.` : "";
+  // Rows held because the branch's pull requests weren't read: spec sync catches them up, unless it can't run here (Specs
+  // off, no spec: line, or a spec: line naming no spec this workspace has); then the board is the way out.
+  const unreadRows = held.filter((h) => h.why === "unread").length;
+  const canSync = !noSync && !badSpec;
+  const said = canSync && unreadRows > 0;
+  const way = said ? ` To catch them up, run ${sync}.`
+    : unreadRows ? ` Move ${unreadRows === 1 ? "it" : "them"} on the board once ${unreadRows === 1 ? "it's" : "they're"} done.` : "";
   if (closes) return { title, body: `Pull request #${number} merged${did}, and every slice is done, so its card moved to ${done}.${why}${way}` };
-  const stays = unread && !noSync
+  const stays = badSpec
+    ? `Its card stays: its spec: line names ${clean(spec, 80) || "no spec"}, which isn't a spec this workspace has, so it can't tell whether every slice is done.`
+    : unread && canSync
     ? `Its card stays: the spec's slices couldn't be read, so it can't tell whether every one is done.${said ? "" : ` Run ${sync}.`}`
     : "Its card stays: some slices aren't done yet.";
   return { title, body: `Pull request #${number} merged${did}.${why}${way} ${stays}` };
