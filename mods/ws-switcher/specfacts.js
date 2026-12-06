@@ -84,6 +84,9 @@ export const MASTER_OFF = "Specs is off: it's experimental. Turn it on in Settin
 export const DEFAULT_FOLDER = "docs/adr";
 export const ACCEPT_MODES = ["you", "agent"];
 export const KEEP_MODES = ["in", "out"];
+// How a spec whose slices are all in one repo is built (the gear's Build style row, "buildStyle" in the block):
+// one slice at a time, each reviewed before the ones that wait for it (the default), or together on one branch.
+export const BUILD_STYLES = ["slices", "together"];
 
 // What workspace.jsonc says about Specs. cfg: the parsed file. at: { id, wsDir, root, home }.
 // No block: off. A block that isn't an object, or an accept/keep Herdr doesn't know: on with the
@@ -154,7 +157,9 @@ export function readBlock(cfg, at = {}) {
     else if (/^(true|false)$/i.test(String(b.on).trim())) errors.push(`"on" is ${JSON.stringify(b.on)} in quotes: write "on": ${String(b.on).trim().toLowerCase()} without them${String(b.on).trim().toLowerCase() === "false" ? " to turn Specs off" : ""}`);
     else errors.push(`"on" is ${JSON.stringify(b.on)}, not true or false`);
   }
-  return { on, ...(on ? {} : { kept: true }), accept, keep, folders, dir, dirRaw, ...extra, ...(errors.length ? { configError: errors.join("; ") } : {}) };
+  // "buildStyle": any other value, or none, reads as "slices" (never a mistake: the gear can always set it again).
+  const buildStyle = b.buildStyle === "together" ? "together" : "slices";
+  return { on, ...(on ? {} : { kept: true }), accept, keep, buildStyle, folders, dir, dirRaw, ...extra, ...(errors.length ? { configError: errors.join("; ") } : {}) };
 }
 
 // A workspace's own pick as the block holds it: { pick } or { error } (words after its key).
@@ -1262,7 +1267,7 @@ export function specLine(file) {
 }
 // How a spec is built, the one rule every agent is told (agent-block, the agent guide, the spec skill, Build slices…'
 // first message and the message after Accept say it in these words or point to the commands).
-export const BUILD_RULE = "A spec is built only once it is accepted: if it isn't, stop and say it waits for the person's Accept in Specs. A spec is one board card: its slices are rows of that card's `## Slices` table, never cards of their own. Whoever asked for the build (a card's Start, Build slices…, the person in chat), each slice begins with `herdr-ws-spec spec start <id> <slice>`, has each of its criteria answered with `herdr-ws-spec spec review`, and ends with `herdr-ws-spec spec done <id> <slice>`; those two keep the slice's row and the card's `status:`, so don't edit either by hand. Slices in one repo can be built in order on one branch and reviewed together before `spec done`: answer all their criteria with `herdr-ws-spec spec review <id> --batch <file>`, then end them with one `herdr-ws-spec spec done <id> <slice>...`.";
+export const BUILD_RULE = "A spec is built only once it is accepted: if it isn't, stop and say it waits for the person's Accept in Specs. A spec is one board card: its slices are rows of that card's `## Slices` table, never cards of their own. Whoever asked for the build (a card's Start, Build slices…, the person in chat), each slice begins with `herdr-ws-spec spec start <id> <slice>`, has each of its criteria answered with `herdr-ws-spec spec review`, and ends with `herdr-ws-spec spec done <id> <slice>`; those two keep the slice's row and the card's `status:`, so don't edit either by hand. Slices in one repo are built in the build style the build message's How names (`Build style: …`): one slice at a time, each reviewed before the ones that wait for it, or together on one branch, reviewed once before `spec done`; together, answer all their criteria with `herdr-ws-spec spec review <id> --batch <file>`, then end them with one `herdr-ws-spec spec done <id> <slice>...`.";
 
 // The workspace's Specify project (a top-level "specify" key beside "decisions" in workspace.jsonc):
 // { project, name, secret } or null. project is required; name shows it (the id when missing);

@@ -361,14 +361,26 @@ export function acceptLine(accept) {
     ? "An agent may accept a decision it proposed itself. Anyone else's proposal, proposed paths, replacing a decision, accepting a spec, declining and reopening still wait for you."
     : "Every decision waits for you to accept it, whoever proposed it.";
 }
+// The muted line under Build style, for the lit chip ("buildStyle": anything but "together" is one slice at a time).
+export const styleOfStatus = (st) => (st?.buildStyle === "together" ? "together" : "slices");
+// The value a press compares with: null while the block holds a buildStyle that is neither (status' buildStyleOdd), so
+// a press on the lit One slice at a time still writes "slices" over it.
+export const styleNow = (st) => (st?.buildStyleOdd ? null : styleOfStatus(st));
+export function styleLine(style) {
+  return style === "together"
+    ? "Build slices… builds a spec's slices in one repo in order on one branch, then has them reviewed once, together. Slices in several repos are built one branch per repo either way."
+    : "Build slices… builds each slice and has it reviewed before the slices that wait for it start. Slices in several repos are built one branch per repo either way.";
+}
 // The second line under Keep new decisions, just after a press changed it: n decision files already written.
 export function keepAfterLine(n) {
   const k = Number(n) || 0;
   if (!k) return "From the next one.";
   return `From the next one. The ${k} decision${k === 1 ? " already written stays where it is" : "s already written stay where they are"}.`;
 }
-// A press on a chip: herdr-ws-spec set <key> <value> --me (the person's, from the gear).
-export const setArgs = (key, value) => (["keep", "accept", "review"].includes(key) ? ["set", key, String(value), "--me"] : null);
+// A press on a chip: herdr-ws-spec set <key> <value> --me (the person's, from the gear). style is kept as the status's
+// buildStyle (statusKey).
+export const setArgs = (key, value) => (["keep", "accept", "style", "review"].includes(key) ? ["set", key, String(value), "--me"] : null);
+export const statusKey = (key) => (key === "style" ? "buildStyle" : key);
 // The refusal of a press, in words (set's json: { error: "jsonc" | "block" | "off" | "changed" | "refused" }).
 export function setError(json, fallback, name = "the workspace") {
   switch (json?.error) {

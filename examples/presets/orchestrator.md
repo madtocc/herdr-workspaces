@@ -31,11 +31,11 @@ hc run --bg --keep --name <name> --cwd <folder> herdr-ws-agent --preset <preset>
 
 ## Slices in one repo
 
-When the pieces are slices of one spec, or steps that build on each other, in the same repo:
+A spec's slices in one repo are built in the build style the first message names on the first line of its How (`Build style: …`). Follow that one; with no such line, build them one slice at a time.
 
-- Build them in order on one branch, by one implementer, one commit per slice. Parallel branches are for pieces in different repos, or ones that truly don't touch each other.
-- Review them together once, when the last slice is built: one reviewer over the branch, not one per slice.
-- Update the shared docs and drawings (README, RECIPE, CHANGELOG, pictures) once per branch, at the end, not in every slice.
+- **One slice at a time**: each slice its own implementer and its own commit, and a reviewer on each slice once it's built, with `spec done` for it when its review passes. Start a slice only once the slices it waits for are built and reviewed. No more than three helpers at once.
+- **Together on one branch**: build them in order on one branch, by one implementer, one commit per slice. Review them together once, when the last slice is built: one reviewer over the branch, not one per slice, answering every criterion with `spec review --batch`, then one `spec done` naming them all.
+- Either way, parallel branches are for pieces in different repos, or ones that truly don't touch each other, and the shared docs and drawings (README, RECIPE, CHANGELOG, pictures) are updated once per branch, at the end, not in every slice.
 
 ## Wait, steer and collect
 

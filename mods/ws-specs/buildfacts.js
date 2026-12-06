@@ -13,8 +13,10 @@
 // - The order: a slice after the slices it depends on, else the spec's order; a cycle or a slice named
 //   that isn't there never hangs it.
 // - buildMessage() is the builder's first message, buildSays() the one sentence the dialog shows for
-//   it until Show and edit. Slices all in one repo are built in order on one branch and reviewed together
-//   (spec review --batch, then one spec done); in different repos, a branch per repo, side by side.
+//   it until Show and edit. Slices all in one repo are built the workspace's build style (style, "buildStyle" in
+//   its decisions block): one slice at a time, each reviewed before the ones that wait for it ("slices", the
+//   default), or in order on one branch and reviewed together (spec review --batch, then one spec done:
+//   "together"); the How's first line names it. In different repos, a branch per repo, side by side.
 // - parseBuildPick() and withBuildPick() read and write who was picked, `"build"` in
 //   ~/.herdr/settings.jsonc.
 // - buildSourceFrom() is the one rule for who builds in a workspace and where that pick lives: the Specs
@@ -697,7 +699,7 @@ const shortFile = (file) => { const parts = String(file ?? "").split(/[\\/]/); r
 // left-outs, then how to work. specsOn false (or the spec not read): no spec file, no `spec review`.
 // finish: the finish column's name as the board writes it ("Review"); workspace: its name; home: to
 // write paths from ~.
-export function buildMessage(plan, { finish = "Review", workspace = "", home = "", specsOn = true, worktrees = "" } = {}) {
+export function buildMessage(plan, { finish = "Review", workspace = "", home = "", specsOn = true, worktrees = "", style = "slices" } = {}) {
   if (!plan?.parent) return "";
   if (isCardsPlan(plan)) return groupMessage(plan, { finish, workspace, home, worktrees });
   const withSpec = specsOn && plan.fromSpec;
@@ -725,9 +727,11 @@ export function buildMessage(plan, { finish = "Review", workspace = "", home = "
   // With the spec read, the slice's card is kept by the two commands (herdr-ws-spec spec start and spec done), in place
   // of writing branch: and moving the card by hand; from the cards alone (Specs off), as before.
   const id = plan.spec || plan.specTitle;
-  // Every slice in one repo: built in order on one branch, reviewed together, then one spec done for them all.
+  // Every slice in one repo: the build style decides. Together: in order on one branch, reviewed together, then one
+  // spec done for them all. One slice at a time: the How below, as in other builds, under a line naming the style.
   const repo = oneRepoOf(plan.build);
-  if (repo) return [...lines, "", "How:", ...oneRepoHow(plan, { id, repo, withSpec, specsOn, finish, workspace })].join("\n");
+  const together = repo && styleOf(style) === "together";
+  if (together) return [...lines, "", "How:", STYLE_LINE.together, ...oneRepoHow(plan, { id, repo, withSpec, specsOn, finish, workspace })].join("\n");
   const review = withSpec
     ? `Have a reviewer check each slice and record an answer for each of its criteria with herdr-ws-spec spec review. Then run herdr-ws-spec spec done ${id} <slice>: it moves ${plan.rows ? `the slice's row to ${finish} once every criterion is answered and none differs, and the card once every row is there` : `the card to ${finish} once every criterion is answered and none differs`}.`
     : plan.rows ? `Have a reviewer check each slice against what the spec asks of it (the card's Spec: line names the file). Set its row's Status to ${finish.toLowerCase()} only after that.`
@@ -738,7 +742,7 @@ export function buildMessage(plan, { finish = "Review", workspace = "", home = "
     ? `Before a slice's first change, run herdr-ws-spec spec start ${id} <slice> in its worktree (or have its helper run it there): it ${plan.rows ? "moves the slice's row and writes its branch, agent and start" : "moves the card and writes its branch, agent and start"}.`
     : plan.rows ? `Write each slice's Status, Branch, Terminal and Started in its row.${specsOn ? ` (The spec couldn't be read when this was written: if herdr-ws-spec spec start refuses ${id}, keep the rows by hand as said here.)` : ""}`
     : `Write branch: on every slice card.${specsOn ? ` (The spec couldn't be read when this was written: if herdr-ws-spec spec start refuses ${id}, keep the cards by hand as said here.)` : ""}`;
-  lines.push("", "How:",
+  lines.push("", "How:", ...(repo ? [STYLE_LINE.slices] : []),
     `- One worktree and one branch per repo for the whole spec; if the spec has a worktree already, use it. Each slice is one commit. ${where}`,
     `- Start a slice only once the slices it waits for are built and reviewed. Slices in different repos that don't wait for each other run side by side.`,
     `- ${review}`,
@@ -748,10 +752,30 @@ export function buildMessage(plan, { finish = "Review", workspace = "", home = "
   return lines.join("\n");
 }
 
-// The one repo every slice of a build is in (two slices or more), else null: such a build runs in order on one branch.
+// The one repo every slice of a build is in (two slices or more), else null: only such a build has a build style.
 export function oneRepoOf(build) {
   const repos = [...new Set((build ?? []).map((r) => String(r.repo ?? "").trim()))];
   return (build ?? []).length > 1 && repos.length === 1 && repos[0] ? repos[0] : null;
+}
+
+// The two build styles ("buildStyle" in a workspace's decisions block, herdr-ws-spec set style): "slices", one slice
+// at a time, each built and reviewed before the ones that wait for it (the default), and "together", in order on one
+// branch, reviewed once. Anything else, or nothing, is "slices".
+export const BUILD_STYLES = ["slices", "together"];
+export const styleOf = (style) => (style === "together" ? "together" : "slices");
+// The How's first line where the style counts, so a card's agent and a benchmark can tell which ran.
+const STYLE_LINE = { slices: "Build style: one slice at a time.", together: "Build style: together on one branch." };
+// Whether the style changes a plan's message: a spec's slices, two or more, all in one repo. A build over several
+// repos, a single slice and cards built together without a spec are written as they are whatever the style, so the
+// start dialog shows its style choice only where this is true.
+export const styleApplies = (plan) => Boolean(plan?.parent && !isCardsPlan(plan) && oneRepoOf(plan.build));
+// Start's read of who builds (buildSourceFrom's answer, with the workspace's style as src.style) against the style the
+// dialog shows: the style to show now, or null. Only a readable answer counts, only while nobody picked one in the
+// dialog (chosen) and only where the style changes the message; then Start shows it and asks again.
+export function styleToShow(src, { chosen = false, shown = "slices", plan = null } = {}) {
+  if (!src || src.unread || chosen || !styleApplies(plan)) return null;
+  const s = styleOf(src.style);
+  return s === styleOf(shown) ? null : s;
 }
 
 // buildMessage()'s How for slices all in one repo: in order on one branch, a commit each, one review of them
@@ -790,7 +814,7 @@ function stripSlice(title, slice) {
 // The one sentence the dialog shows for the message until Show and edit: [{ text, bold }] pieces,
 // the way of working the list doesn't show in bold. who: the picked preset's or agent's name, null
 // while nobody is picked ("the builder").
-export function buildSays(plan, { who = null, finish = "Review", specsOn = true, workspace = "" } = {}) {
+export function buildSays(plan, { who = null, finish = "Review", specsOn = true, workspace = "", style = "slices" } = {}) {
   const n = plan?.build?.length ?? 0, left = plan?.out?.length ?? 0;
   const pushes = `pushing follows ${workspace ? `${workspace}'s` : "the workspace's"} instructions.`;
   if (isCardsPlan(plan)) {
@@ -804,11 +828,19 @@ export function buildSays(plan, { who = null, finish = "Review", specsOn = true,
   const parts = [withSpec ? "the spec and its card" : "its card", n === 1 ? "the slice with its criteria" : `the ${n} slices in this order with their criteria`].filter((x) => n || !/slices in this order/.test(x));
   if (plan?.checks && plan.notIn?.length) parts.push(`${andList(plan.notIn)} not in this build`);
   if (left) parts.push(`the ${left} left out and why`);
-  if (oneRepoOf(plan?.build)) {
+  if (oneRepoOf(plan?.build) && styleOf(style) === "together") {
     return [
       { text: `Tells ${who || "the builder"} ${parts.join(", ")}, and how to work: ` },
       { text: "in order on one branch, a commit per slice", bold: true },
       { text: `, one review of them together, stop in ${finish}; ${pushes}` },
+    ];
+  }
+  // One repo, one slice at a time: each slice reviewed before the ones that wait for it.
+  if (oneRepoOf(plan?.build)) {
+    return [
+      { text: `Tells ${who || "the builder"} ${parts.join(", ")}, and how to work: ` },
+      { text: "one slice at a time, a commit and a reviewer for each", bold: true },
+      { text: `, at most ${MAX_HELPERS} helpers, stop in ${finish}; ${pushes}` },
     ];
   }
   return [
