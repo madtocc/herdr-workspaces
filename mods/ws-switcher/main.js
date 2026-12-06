@@ -157,7 +157,9 @@
 //                        says so), so the bell and its key close it
 //   workspaces.history.open  { ws, runId, at, taken? }: a notification asks History to show that run (ws-history);
 //                            { ws, conversation: { app, id }, at, taken? } that conversation ("history-at/…")
-//   workspaces.board.open    { ws, taskId, at, taken? }: a notification asks the board to open that card (ws-board)
+//   workspaces.board.open    { ws, taskId, at, taken?, mode? }: a notification asks the board to open that card (ws-board);
+//                        mode "reveal" (Specs' Open on board and its toast) shows it instead, with no dialog: the search
+//                        emptied when it hides the card, the card scrolled into view and its border lit (revealfacts.js)
 //
 //   workspaces.usage     { <plan>: { rows, at, from, tried } }: each plan's usage, read by ws-status's bar for its panel
 //   workspaces.usage.ask { at }: ws-status's panel asks the bar to read the usage again
@@ -654,7 +656,8 @@ export default class Workspaces extends View {
     // "ws-switcher.show/<screen>/<workspace>" only shows it (a toast's action: Notes' Move to the board);
     // "ws-switcher.settings" opens or closes our Settings window (ws-settings) and
     // "ws-switcher.settings/<section>" opens it on that section (features, agents, experimental, look, machines, …; extras is an alias for agents).
-    // "ws-switcher.show/board/<workspace>/<card>" also opens that card (a pull request's toast).
+    // "ws-switcher.show/board/<workspace>/<card>" also opens that card (a pull request's toast), and
+    // "ws-switcher.show/board/<workspace>/<card>/reveal" shows it lit, with no dialog (Specs' Open on board).
     // "ws-switcher.history-at/<app>/<id>[/<workspace>]" opens History at a conversation (a put-back wipe).
     // "ws-switcher.instructions/<workspace>", "ws-switcher.brief/<workspace>" and "ws-switcher.guide" open that
     // file floating in a window, made first when missing (Add rule's toast: openWsFile()).
@@ -2319,13 +2322,14 @@ export default class Workspaces extends View {
 
   // "show/<screen>/<workspace>": that workspace's screen, never back to the tabs.
   // "show/board/<workspace>/<card>": its board, with that card open (ws-board takes "workspaces.board.open").
+  // "show/board/<workspace>/<card>/reveal": its board with that card shown and lit, no dialog (Specs' Open on board).
   showScreen(c, cx) {
-    const [, key, ws, card] = c.split("/");
+    const [, key, ws, card, how] = c.split("/");
     const plain = (v) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(v ?? ""));
     if (!screenOf(key) || screenOf(key).space || !plain(ws)) return;
     if (!(shared("workspaces.defs") ?? []).some((d) => d.id === ws)) return;
     this.openScreen(ws, key, cx);
-    if (key === "board" && plain(card) && featureOn("board")) setShared("workspaces.board.open", { ws, taskId: card, at: Date.now() });
+    if (key === "board" && plain(card) && featureOn("board")) setShared("workspaces.board.open", { ws, taskId: card, at: Date.now(), ...(how === "reveal" ? { mode: "reveal" } : {}) });
     // show/specs/<workspace>/<home>/<slug>: Specs on that spec (the toast of answers an ended agent wasn't told).
     const spec = c.split("/").slice(3).join("/");
     if (key === "specs" && /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(spec)) setShared("workspaces.specs.open", { workspace: ws, spec, at: Date.now() });
