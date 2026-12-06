@@ -7,7 +7,9 @@
 //     on you (sub-agents too), an automation run waiting in its terminal, a check or a script nobody
 //     allowed, a check that failed or a run that didn't start, a shell run that failed or a run that
 //     timed out (while it's the automation's newest), a run missed while Herdr was closed, a card's
-//     pull request failing, with changes asked for or conflicting while no agent works on it.
+//     pull request failing, with changes asked for or conflicting while no agent works on it, and a run
+//     held because its account needs a sign-in ("needs_auth", while it's the automation's newest; its
+//     Open Accounts button opens Settings > Accounts: `button`).
 //   Updates (unread until clicked, Mark all read or 7 days; then dimmed until Clear read): an
 //     agent that used a Vault secret (quiet: logged here, never a toast; usageEvent), an agent that finished, an automation run that finished (not "nothing to do"; as the run's
 //     `notify` level allows: a shell run only with results or all, none of any with none), a card's pull
@@ -369,9 +371,11 @@ export function classifyToast(toast) {
   // later. Not one a live row already tells: Herdr's own "<agent> needs you" (level error, its action
   // agent.focus), the runner's toasts for a run that failed, stopped, timed out or didn't run (their
   // action opens the automation: ws-switcher.automation/<ws>/<name>, or mod.open of ws-automations),
-  // and its "<automation> didn't start" (no action; the run's own row says it).
+  // and its "<automation> didn't start" (no action; the run's own row says it), and "<automation> needs
+  // sign-in" (its action opens Settings > Accounts; the run's row says it, with Open Accounts).
   if (n.level === "error") {
     if (/ didn't start$/.test(title)) return null;
+    if (/ needs sign-in$/.test(title) && act?.name === ACCOUNTS_ACTION) return null;
     if (act && (act.name === "agent.focus" || act.name.startsWith("ws-switcher.automation/") || (act.name === "mod.open" && obj(act.args).name === "ws-automations"))) return null;
     const whole = body.replace(/\s+/g, " ").trim();
     return ev(`err:${hashOf(`${title}\n${whole}`)}`, {
@@ -390,6 +394,9 @@ function hashOf(s) {
 const firstSentence = (s) => trimDot(String(s ?? "").split(/(?<=\.)\s/)[0] ?? "");
 
 // --- the list ---
+
+// Settings > Accounts, the switcher's command: a held run's Open Accounts, and its toast's click.
+export const ACCOUNTS_ACTION = "ws-switcher.settings/accounts";
 
 const NEEDS_PR = { "Checks failing": "checks failing", "Changes requested": "changes requested", Conflicts: "conflicts with its base" };
 
@@ -549,6 +556,16 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
         continue;
       }
       if (now - (r.at ?? 0) >= EXPIRE_MS) continue;
+      // Held before it started: the account it would start on is signed out (or gone). Needs you until a
+      // run after it starts or it's 7 days old; a global one's once, for every workspace, per account.
+      if (r.status === "needs_auth") {
+        const key = `auth/${r.name}/${r.agent ?? ""}:${r.account ?? ""}`;
+        if (global) { if (once.has(key)) continue; once.add(key); }
+        add({ id: global ? `run:*/${r.name}:auth:${Math.floor((r.at ?? 0) / 60e3)}` : `run:${r.id}`, group: "needs", tone: "blocked", title: `${r.name} needs sign-in`,
+          detail: trimDot(r.note ?? `${r.accountLabel ?? "Its account"} is signed out`), ...every, at: r.at ?? now, target: everyGo,
+          button: { label: "Open Accounts", tip: "Sign in again in Settings > Accounts", target: { kind: "action", name: ACCOUNTS_ACTION, args: {} } } });
+        continue;
+      }
       if (r.status === "failed" && r.check) {
         add({ id: `run:${r.id}`, group: "needs", tone: "blocked", title: `${r.name}'s check failed`, detail: trimDot(r.what ?? r.note ?? ""), ...base, at: r.at ?? now, target: auto, investigate: { ws: r.ws, runId: r.id } });
       } else if (r.status === "failed") {
@@ -689,11 +706,11 @@ export function summaryOf(items) {
 // head: the title row with its padding; summary and scope: the lines under it; a row with a detail
 // line (row) or without (rowShort); foot: the key hints and Clear read; empty: the caught-up note.
 // undoRow: a row with an undo's button on its place line (20px, where the line is 16); a row with a Show,
-// Reply or Investigate button there is 4px taller too. open: the row opened in place ("allow" or "reply"; panelHeight).
+// Reply, Investigate or Open Accounts (`button`) there is 4px taller too. open: the row opened in place ("allow" or "reply"; panelHeight).
 export const SIZES = { width: 392, max: 556, head: 43, summary: 20, scope: 30, listPad: 12, section: 28, row: 72, rowShort: 53, undoRow: 76, foot: 35, empty: 196, frame: 2 };
 // noted: a note of the list's own stands in the detail's place (Investigate with the sidebar away), so a row
 // without a detail line gets one.
-export const rowHeight = (it, open = null, peek = null, noted = false) => (it.undo ? SIZES.undoRow : (it.detail || it.goneNote || noted ? SIZES.row : SIZES.rowShort) + (it.allow || it.reply || it.investigate ? 4 : 0))
+export const rowHeight = (it, open = null, peek = null, noted = false) => (it.undo ? SIZES.undoRow : (it.detail || it.goneNote || noted ? SIZES.row : SIZES.rowShort) + (it.allow || it.reply || it.investigate || it.button ? 4 : 0))
   + (open === "allow" && it.allow ? allowPanelHeight(it.allow) : open === "reply" && it.reply ? replyPanelHeight(peek) : 0);
 export const headHeight = ({ summary = false, multiWs = false } = {}) => SIZES.head + (summary ? SIZES.summary : 0) + (multiWs ? SIZES.scope : 0);
 // The popup's height for these items: header, sections and rows, footer; at most SIZES.max.

@@ -37,10 +37,17 @@
 // about one automation opens the screen on it (props.pick, from the switcher); opened with no
 // props (a toast about several, a key), it goes to an automation that's waiting to be allowed.
 // A shell run's Log opens History on it (through the bell's "open" ask, which the switcher drains).
+//
+// Account (Details, an agent run whose agent is Claude, Codex or Antigravity with more than one account in
+// Settings > Accounts, or one already chosen): Default (its preset's account, else the agent's default), then
+// each account (herdr-ws-account list --cached, read when the screen opens); writes `account:` (pinfacts.js).
+// A chosen account that's gone shows marked "not in Settings > Accounts"; a signed-out one says so. It's a
+// field like Model: Save writes it and allows only what Save always allows. A run held because its account
+// needs a sign-in shows "needs sign-in" with Open Accounts (Settings > Accounts, through the bell's "open" ask).
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, Popup, ScrollHandle } from "gpui-base";
-import { theme, shared, setShared, props, closeOverlay, home, appHome, readTextFile, writeTextFile, notify, agents, terminals, run, knownAgents, window } from "herdr";
+import { theme, shared, setShared, props, closeOverlay, home, appHome, checking, readTextFile, writeTextFile, notify, agents, terminals, run, knownAgents, window } from "herdr";
 import { exec } from "./posix.js";
 import { parseWhen, describe, nextAt, shortTime } from "./when.js";
 import { KNOBS, words, programOf, knobsIn, configModels, listable, keptModels, listModels, shownModels, knobsText, SHORT_LIST, typeahead, markSegments } from "./knobs.js";
@@ -48,6 +55,7 @@ import { runCheck, runShellScript, checkEnv } from "./check.js";
 import { splitFront, fieldValue, withFrontFields, normCheck, normScript, parseDuration, formatDuration, effectiveTimeout, effectiveNotify, SHELLS } from "./autofacts.js";
 import { DRAFTER_NAMES, DRAFT_MODEL, DRAFT_TIMEOUT, SCHEMA, GUIDE, buildDraftCommand, parseDraftOutput, pickDrafters } from "./drafter.js";
 import { automationSetting, parseSettings, SETTINGS_FILE, platformWords, featureOn } from "./settingsfacts.js";
+import { accountAgent, accountValue, accountChoices, showAccounts } from "./pinfacts.js";
 import { lookWord, noOutcome, soonAfter, tryLimit, scriptStops, followersLine, allowAsk, allowParts, carrySource, staleParts } from "./lookfacts.js";
 import * as fs from "fs/promises";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
@@ -171,9 +179,11 @@ function snapOf(entries) {
     terminal: mode === "shell" && yes(field(entries, "terminal")),
     timeout: String(field(entries, "timeout") ?? "").trim(), notify: low(field(entries, "notify")),
     missed: low(field(entries, "missed")), dedupe: low(field(entries, "dedupe")),
+    account: accountValue(field(entries, "account")),
   };
 }
-const SHELL_DEFAULTS = { run: "agent", shell: "bash", terminal: false, timeout: "", notify: "", missed: "", dedupe: "" };
+// The keys snapOf reads, as a new one has them (account: an agent run's, though it rides along here).
+const SHELL_DEFAULTS = { run: "agent", shell: "bash", terminal: false, timeout: "", notify: "", missed: "", dedupe: "", account: "" };
 const NOTIFY_WORDS = { problems: "notifies on problems only", results: "notifies on results", all: "notifies on everything", none: "silent" };
 const TIMEOUTS = [["", "Default"], ["none", "None"], ["2m", "2m"], ["5m", "5m"], ["20m", "20m"], ["1h", "1h"]];
 const NOTIFIES = [["problems", "Problems only"], ["results", "Results"], ["all", "Everything"], ["none", "Silent"]];
@@ -197,6 +207,7 @@ const fillIn = (text, vars) => String(text ?? "").replace(/\{\{\s*([\w.]+)\s*\}\
 function runState(r, ag, tm) {
   if (!r) return null;
   if (r.timedOut) return "timed out";
+  if (r.status === "needs_auth") return "needs sign-in";
   if (r.status !== "started") return r.status;
   // A script's run: how it ended (a tab one is followed like an agent's until it ends).
   if (r.kind === "shell" && r.closed) return r.outcome === "failed" ? (r.exitCode != null ? `exit ${r.exitCode}` : "failed") : r.outcome === "nothing to do" ? "nothing to do" : `exit ${r.exitCode ?? 0}`;
@@ -341,6 +352,15 @@ export default class Automations extends View {
     this.ghRepos = [];
     // Codex's models, from its config.
     this.codexModels = [];
+    // Settings > Accounts' accounts, per agent (herdr-ws-account list --cached: no CLI is asked), for the Account row.
+    // Not while Herdr checks the mod, and not without an accounts file (nothing to pick then), as ws-agents' lookAccounts.
+    this.accounts = null;
+    if (!checking()) cx.spawn(async (cx) => {
+      if ((await readTextFile(`${home()}/.herdr/accounts.json`).catch(() => null)) === null) return;
+      const r = await exec(`${appHome()}/mods/ws-switcher/bin/herdr-ws-account`, ["list", "--cached"], { timeout: 15000 }).catch(() => null);
+      try { this.accounts = r?.code === 0 ? JSON.parse(r.stdout).agents ?? null : null; } catch { this.accounts = null; }
+      cx.notify();
+    });
     cx.spawn(async (cx) => {
       this.codexModels = configModels(await readTextFile(`${home()}/.codex/config.toml`).catch(() => null));
       cx.notify();
@@ -507,10 +527,10 @@ export default class Automations extends View {
     // Like any other press, it takes back Delete's and Stop's question (not this one's, so a second click goes).
     this.confirming = false;
     this.stopping = null; this.overwriting = false; this.dropAsk = null;
-    if (kind === "log" && !switcherHere()) { this.awayNote = AWAY; cx.notify(); return; }
+    if ((kind === "log" || kind === "accounts") && !switcherHere()) { this.awayNote = AWAY; cx.notify(); return; }
     const key = `${kind}:${r.id}`;
     if (this.unsaved() && this.leaveAsk !== key) { this.leaveAsk = key; cx.notify(); return; }
-    if (kind === "log") this.openLog(r); else this.goTo(r);
+    if (kind === "log") this.openLog(r); else if (kind === "accounts") this.openAt({ kind: "action", name: "ws-switcher.settings/accounts", args: {} }); else this.goTo(r);
   }
 
   // Opens an automation (or a new one) in the editor; unsaved edits ask for a second click.
@@ -773,6 +793,8 @@ export default class Automations extends View {
       run: shell ? "shell" : "agent", shell: shell ? one(d.shell, SHELLS, "bash") : "bash", terminal: shell && d.terminal === true,
       timeout, notify: one(d.notify, ["", "problems", "results", "all", "none"], c.notify),
       missed: one(d.missed, ["", "run", "skip", "always"], c.missed), dedupe: one(d.dedupe, ["", "changed", "always"], c.dedupe),
+      // The drafter doesn't choose accounts: the one chosen stays while the draft runs the same agent program.
+      account: !shell && programOf(commandOf(def, okAgent).argv) === programOf(commandOf(def, c.agent).argv) ? c.account : "",
     };
   }
 
@@ -813,7 +835,7 @@ export default class Automations extends View {
     // A duplicate starts from its original's text (`base`), so lines this screen doesn't edit (secret_env) come along.
     const text = automationText(sel.isNew ? (this.snap?.base ?? null) : this.snap.text, {
       description: this.descIn.value(), when, run: shell ? "shell" : null, shell: shell ? c.shell : null, terminal: shell && c.terminal ? true : null,
-      agent: shell ? null : c.agent, model: shell ? null : c.model, effort: shell ? null : c.effort, folder: c.folder,
+      agent: shell ? null : c.agent, model: shell ? null : c.model, effort: shell ? null : c.effort, account: shell ? null : c.account || null, folder: c.folder,
       check, dedupe: c.dedupe, timeout: c.timeout, notify: c.notify, missed: c.missed,
       card: !shell && c.card ? true : null, keep: c.keep ? true : null, remote_control: remoteOn ? true : null, enabled: c.enabled ? null : false, ...(global ? { off: off.join(", ") } : {}),
     }, body);
@@ -863,7 +885,7 @@ export default class Automations extends View {
         }
         const record = {
           name, file, scope, description: oneLine(this.descIn.value()), when, trigger, summary: describe(trigger),
-          agent: shell ? null : c.agent || null, model: shell ? null : c.model || null, effort: shell ? null : c.effort || null, folder: c.folder || null, check: check || null,
+          agent: shell ? null : c.agent || null, model: shell ? null : c.model || null, effort: shell ? null : c.effort || null, account: shell ? null : c.account || null, folder: c.folder || null, check: check || null,
           card: !shell && c.card, keep: c.keep, remote: remoteOn, enabled: c.enabled,
           run: c.run, shell: shell ? c.shell : null, terminal: shell && c.terminal, timeout: c.timeout || null, notify: c.notify || null, missed: c.missed || "run", dedupe: c.dedupe || "changed",
           body: normScript(body), error: null, next: null, warning: null, ...flags,
@@ -1200,9 +1222,11 @@ export default class Automations extends View {
   }
 
   // Opens History on a run (the bell's "open" ask: the switcher opens History and shows the run).
-  openLog(r) {
+  openLog(r) { this.openAt({ kind: "history", ws: r.ws, runId: r.id }); }
+  // Asks the switcher to open a bell target (History on a run, Settings > Accounts), and closes.
+  openAt(target) {
     const now = Date.now(), q = shared("workspaces.notifications.act");
-    const ask = { action: "open", target: { kind: "history", ws: r.ws, runId: r.id }, id: `${now}-automations-${Math.random().toString(36).slice(2, 7)}`, at: now };
+    const ask = { action: "open", target, id: `${now}-automations-${Math.random().toString(36).slice(2, 7)}`, at: now };
     setShared("workspaces.notifications.act", [...(Array.isArray(q) ? q : []).filter((a) => a && typeof a === "object" && now - (a.at ?? 0) < 15000), ask].slice(-32));
     closeOverlay(props().overlay);
   }
@@ -1645,7 +1669,7 @@ export default class Automations extends View {
     const agentChoices = installedAgents().filter((a) => !presets.some((p) => p.name === a.key));
     // Another agent: a model or effort chosen for a different program doesn't carry over.
     const chooseAgent = (name) => {
-      if (programOf(commandOf(def, name).argv) !== programOf(commandOf(def, c.agent).argv)) { c.model = ""; c.effort = ""; }
+      if (programOf(commandOf(def, name).argv) !== programOf(commandOf(def, c.agent).argv)) { c.model = ""; c.effort = ""; c.account = ""; }
       c.agent = name;
       this.modelIn.set_value("");
       this.findSet("");
@@ -1661,6 +1685,12 @@ export default class Automations extends View {
     const { shown: shownList, more: moreModels } = shownModels(models, this.modelIn.value(), c.model || own.model);
     this.findModels = models;
     const model = c.model || own.model, effort = knobs?.effort ? c.effort || own.effort : null;
+    // The account it starts on (pinfacts.js): its own, else its preset's, else the agent's default.
+    const acctAgent = shell ? null : accountAgent(program);
+    const acctListed = acctAgent ? this.accounts?.[acctAgent] ?? null : null;
+    const acctChoices = acctAgent ? accountChoices(acctListed, acctAgent, c.account, { inherited: cmd.preset?.account ?? "" }) : [];
+    const acctChosen = acctChoices.find((x) => x.on && x.id) ?? null;
+    const acctShown = !shell && (Boolean(c.account) || (Boolean(acctAgent) && showAccounts(acctListed, c.account)));
     const who = `${c.agent || (global ? "each board's agent" : boardAgent)}${cmd.preset && program && program !== cmd.name ? ` (${program})` : ""}`;
     const knobText = [model && `on ${model}`, effort && `${effort} effort`].filter(Boolean).join(", ");
     const where = c.folder || (kind === "github" ? "its repo's folder" : global ? "each workspace's root" : "the root");
@@ -1674,7 +1704,7 @@ export default class Automations extends View {
     const notifyLabel = NOTIFY_WORDS[c.notify || (shell ? "problems" : "results")];
     const runsText = shell
       ? `Runs a ${c.shell || "bash"} script in ${where} (${c.terminal ? (c.keep ? "in a tab, kept open" : "in a tab") : "background"}${timeoutLabel ? `, ${timeoutLabel} timeout` : ""}) · ${notifyLabel}.`
-      : `Starts ${who}${knobText ? ` ${knobText}` : ""} in ${where}${timeoutLabel ? ` · ${timeoutLabel} timeout` : ""} · ${notifyLabel}${c.card ? " · with a board card" : ""}${c.remote && program === "claude" ? " · shown in the Claude app" : ""}.`;
+      : `Starts ${who}${knobText ? ` ${knobText}` : ""}${acctChosen ? ` on ${acctChosen.label}` : ""} in ${where}${timeoutLabel ? ` · ${timeoutLabel} timeout` : ""} · ${notifyLabel}${c.card ? " · with a board card" : ""}${c.remote && program === "claude" ? " · shown in the Claude app" : ""}.`;
     const noKnobs = !shell && ((!knobs && (c.model || c.effort)) || (Boolean(knobs) && !knobs.effort && c.effort));
     // Waiting to be allowed: the saved check or script, as it's still shown here.
     // What the strip names, and Allow allows (allowParts): a waiting part shown as the record has it. It's up
@@ -1694,7 +1724,7 @@ export default class Automations extends View {
     const took = (ms) => (ms < 1000 ? `${ms} ms` : ms < 60e3 ? `${(ms / 1000).toFixed(ms < 10e3 ? 1 : 0)} s` : `${Math.round(ms / 60e3)} min`);
     const runRow = (r) => {
       const state = runState(r, ag, tm);
-      const bad = state === "needs you" || state === "failed" || state === "no outcome" || state === "missed" || state === "waiting" || state === "timed out" || /^exit [1-9]/.test(state ?? "");
+      const bad = state === "needs you" || state === "needs sign-in" || state === "failed" || state === "no outcome" || state === "missed" || state === "waiting" || state === "timed out" || /^exit [1-9]/.test(state ?? "");
       const color = state === "working" || state === "running" ? t.working : bad ? t.blocked : r.kind === "shell" && /^exit 0$/.test(state ?? "") ? t.done : t.dim;
       const live = state !== "closed" && !r.closed && r.status === "started" && r.tab;
       const text = r.note ? `${r.why}. ${r.note}` : r.kind === "shell" && r.durationMs != null ? `${r.why} · ${took(r.durationMs)}` : r.why;
@@ -1724,6 +1754,12 @@ export default class Automations extends View {
         .when(Boolean(live) && !asking, (el) => el.child(div().id(`a-go-${r.id}`).flex_none().px(8).h(22).flex().items_center().rounded(6).border_1().border_color(t.input)
           .text_size(11.5).cursor_pointer().hover((st) => st.bg(t.hover)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => this.leaveFor("go", r, cx)).child("Go to")))
+        // Held because its account needs a sign-in: Settings > Accounts, where it's signed in again.
+        .when(r.status === "needs_auth", (el) => el.child(div().id(`a-accounts-${r.id}`).flex_none().px(8).h(22).flex().items_center().rounded(6).border_1().border_color(t.input)
+          .text_size(11.5).cursor_pointer().hover((st) => st.bg(t.hover))
+          .when(!switcherHere(), (el) => el.opacity(0.45)).tooltip(!switcherHere() ? AWAY : `Sign ${r.accountLabel ?? "its account"} in again in Settings > Accounts`)
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => this.leaveFor("accounts", r, cx)).child("Open Accounts")))
         // A run that ended (a script's or an agent's): what it printed, or its last message and outcome, is in History.
         .when((Boolean(r.closed) || state === "closed") && !live, (el) => el.child(div().id(`a-log-${r.id}`).flex_none().px(8).h(22).flex().items_center().rounded(6).border_1().border_color(t.input)
           .text_size(11.5).cursor_pointer().hover((st) => st.bg(t.hover))
@@ -1942,7 +1978,15 @@ export default class Automations extends View {
             .child(label_("Effort"))
             .child(h_flex().gap(6).flex_wrap()
               .child(pick("a-effort-default", own.effort ? `Default (${own.effort})` : "Default", !c.effort, () => { c.effort = ""; }))
-              .children((knobs.effort?.levels ?? []).map((l) => pick(`a-effort-${l}`, l, c.effort === l, () => { c.effort = l; })))))))
+              .children((knobs.effort?.levels ?? []).map((l) => pick(`a-effort-${l}`, l, c.effort === l, () => { c.effort = l; }))))))
+        // Account: which of Settings > Accounts' sign-ins it starts on. A gone one is marked, a signed-out one says so.
+        .when(acctShown, (el) => el
+          .child(label_(cmd.preset?.account ? `Account: Default is what ${cmd.name} sets` : "Account"))
+          .child(chips(...(acctAgent ? acctChoices : [{ id: "", label: "Default", on: false }, { id: c.account, label: c.account, on: true, missing: false }])
+            .map((x) => pick(`a-acct-${x.id || "default"}`, x.signedOut ? `${x.label} · signed out` : x.label, x.on, () => { c.account = x.id; }))))
+          .when(!acctAgent && Boolean(c.account), (el) => el.child(div().pt(6).text_size(11.5).text_color(t.working).child(`${who} doesn't start on an account, so account: ${c.account} is left out when it runs.`)))
+          .when(Boolean(acctAgent) && acctChoices.some((x) => x.on && x.missing), (el) => el.child(div().pt(6).text_size(11.5).text_color(t.blocked).child("That account isn't in Settings > Accounts any more: its runs won't start until you pick another or add it again.")))
+          .when(Boolean(acctAgent) && acctChoices.some((x) => x.on && x.signedOut), (el) => el.child(div().pt(6).text_size(11.5).text_color(t.working).child("Signed out: its runs won't start until it's signed in again in Settings > Accounts.")))))
       .child(label_(global ? "Folder: where it runs, in each workspace" : "Folder: where it runs"))
       .child(chips(pick("a-fo-root", kind === "github" ? "Its repo's folder" : "Root", !c.folder, () => { c.folder = ""; }),
         ...folders.map((f) => pick(`a-fo-${f}`, f, c.folder === f, () => { c.folder = f; })),

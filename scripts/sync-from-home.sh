@@ -17,6 +17,14 @@ for shared in when.js knobs.js check.js autofacts.js; do
   }
 done
 
+# An account pinned to an automation or a preset: the runner's look before a run and the two screens' Account chips (pinfacts.js).
+for m in ws-automations ws-presets; do
+  cmp -s "$src/mods/ws-switcher/pinfacts.js" "$src/mods/$m/pinfacts.js" || {
+    echo "mods/ws-switcher/pinfacts.js and mods/$m/pinfacts.js differ: make them the same first" >&2
+    exit 1
+  }
+done
+
 # The board runs a repo's setup script with the file the Worktrees tab writes them with.
 cmp -s "$src/mods/ws-worktrees/treescripts.js" "$src/mods/ws-board/treescripts.js" || {
   echo "mods/ws-worktrees/treescripts.js and mods/ws-board/treescripts.js differ: make them the same first" >&2

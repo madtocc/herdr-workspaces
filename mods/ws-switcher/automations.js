@@ -11,6 +11,12 @@
 //   agent: reviewer             a preset or a program; default: the board's agent
 //   model: haiku                its model, in place of the preset's (claude, codex, pi)
 //   effort: low                 its effort, the same way
+//   account: 2                  (Claude, Codex, Antigravity) the account it starts on, Settings >
+//                               Accounts' id; unset: its preset's account:, else the agent's default.
+//                               Before an agent starts, what's known about that account is looked
+//                               at: signed out (or gone), the run doesn't start; it's kept as
+//                               "needs_auth" with an error toast whose click opens Settings > Accounts
+//                               (pinfacts.js preflight; the bell's row has Open Accounts)
 //   folder: api                 where it runs, from the root; default: the root
 //   check: git log --oneline --since=yesterday    a shell command run first, in the
 //                               folder: no agent starts unless it prints something (check.js)
@@ -116,7 +122,8 @@ import { spaces, agents, terminals, focused, run, shared, setShared, home, appHo
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { parseWhen, describe, due, nextAt, shortTime } from "./when.js";
-import { withKnobs } from "./knobs.js";
+import { withKnobs, programOf } from "./knobs.js";
+import { accountAgent, accountValue, accountError, throughLauncher, withAccount, preflight, holdAgain, confirmDue } from "./pinfacts.js";
 import { runCheck, runShellScript, checkEnv, SCRIPT_MAX, secretArgv, toolFailure, secretProblem } from "./check.js";
 import { closeStep, helpersOf, lookingAt, providerOf, isTimedOut, countActive, terminalOf, withRemote } from "./runfacts.js";
 import {
@@ -191,6 +198,9 @@ export const globalDir = () => `${home()}/.herdr/automations`;
 // the command then (the switcher isn't loaded), so the click opens the screen as it is.
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SCREEN = { name: "mod.open", args: { name: "ws-automations" } };
+// Settings > Accounts (the switcher's command), for a run held on an account's sign-in; with the sidebar
+// hidden, a desktop notification's click opens Settings as it is.
+export const ACCOUNTS = { name: "ws-switcher.settings/accounts", args: {}, or: { name: "mod.open", args: { name: "ws-settings" } } };
 export const openAt = (ws, a) => ((ws === "*" || PLAIN.test(ws)) && PLAIN.test(a.name)
   ? { name: `ws-switcher.automation/${ws === "*" ? "-" : ws}/${a.name}`, args: {}, or: SCREEN } : SCREEN);
 
@@ -357,7 +367,7 @@ export function parseAutomation(name, file, text, scope = "workspace") {
   const mode = low("run") ?? "agent";
   const a = {
     name, file, scope, description: get("description") ?? "", when, trigger, summary: describe(trigger),
-    agent: get("agent") || null, model: get("model") || null, effort: get("effort") || null,
+    agent: get("agent") || null, model: get("model") || null, effort: get("effort") || null, account: accountValue(get("account")) || null,
     folder: get("folder") || null, check: normCheck(get("check")) || null,
     card: yes(get("card")), keep: yes(get("keep")), remote: yes(get("remote_control")), enabled: !no(get("enabled")),
     ...(scope === "global" ? { off: (get("off") ?? "").split(",").map((w) => w.trim()).filter(Boolean) } : {}),
@@ -367,7 +377,7 @@ export function parseAutomation(name, file, text, scope = "workspace") {
     error: trigger.kind === "error" ? trigger.error : null,
   };
   // A value the runner can't follow is the automation's error, as a `when:` it can't read is.
-  a.error ??= ["run", "shell", "timeout", "notify", "missed", "dedupe"].map((k) => optionError(k, get(k))).find(Boolean) ?? null;
+  a.error ??= ["run", "shell", "timeout", "notify", "missed", "dedupe"].map((k) => optionError(k, get(k))).find(Boolean) ?? accountError(get("account")) ?? null;
   // secret_env: VAR=name pairs (vaultfacts.js); whether Vault has each name is the Runner's to say (vaultIssue).
   const secrets = parseSecretEnv(get("secret_env") ?? "");
   a.secretEnv = secrets.pairs;
@@ -1459,6 +1469,19 @@ export class Runner {
         });
         return;
       }
+      // The account an agent run starts on (Claude, Codex, Antigravity): its own, else its preset's, else the
+      // agent's default. Looked at before a one-time schedule turns itself off and before the check runs (so a
+      // held run neither uses up a `once` nor makes its check's output count as seen): a run on a signed-out
+      // account would only sit at a sign-in in a tab nobody watches (pinfacts.js preflight). Never another account.
+      const preset = kind === "agent" ? this.h.presetsFor(ws).find((x) => x.name === name) : null;
+      const known = kind === "agent" ? await knownAgents().catch(() => []) : [];
+      const probe = preset ? this.h.presetLaunch(preset, "").argv : known.find((x) => x.key === name)?.run ?? [name];
+      const acctAgent = kind === "agent" ? accountAgent(programOf(probe)) : null;
+      const pinned = acctAgent ? a.account || preset?.account || "" : "";
+      if (acctAgent) {
+        const verdict = await this.authLook(ws, a, acctAgent, pinned, throughLauncher(probe), manual);
+        if (!verdict.go) { this.needsAuth(ws, a, at, why, verdict, manual); return; }
+      }
       // A one-time schedule has had its turn once its file, read above, agreed to this start and its text is
       // allowed (one that waits for you stays on): off from here, and a wait for a slot doesn't count as yours.
       if (!manual && a.trigger.kind === "once" && !extra.onceTurned) { this.turnOff(this.cx, a); extra = { ...extra, onceTurned: true }; }
@@ -1490,9 +1513,7 @@ export class Runner {
       if (all.check && !/\{\{\s*check\s*\}\}/.test(a.body)) prompt = [prompt, `Before you were started, Herdr ran this automation's check (\`${a.check}\`). It printed:\n${all.check}`].filter(Boolean).join("\n\n");
       const card = a.card ? await this.card(def, b, a, name, prompt, at, vars) : null;
       const task = card ? brief(card, b) : prompt;
-      const preset = this.h.presetsFor(ws).find((x) => x.name === name);
       let argv, first;
-      const known = await knownAgents().catch(() => []);
       if (preset) ({ argv, task: first } = this.h.presetLaunch(preset, withOutcome(task)));
       else {
         argv = known.find((x) => x.key === name)?.run ?? [name];
@@ -1507,6 +1528,8 @@ export class Runner {
       argv = withKnobs(argv, a.model, a.effort);
       // Remote Control: off for a run, unless the automation shows its runs in the Claude app.
       argv = withRemote(argv, a.remote ? a.name : "off");
+      // Its account, last (knobs.js finds the program past --instructions only).
+      if (pinned) argv = withAccount(argv, pinned);
       // Its secrets went to its check only: the agent's tab is started as it always is. Their names stay
       // on the run, so its report is redacted before it's kept.
       const secret = this.secretFor(ws, a);
@@ -1699,6 +1722,54 @@ export class Runner {
     const times = again ? (old.times ?? 1) + 1 : 1;
     this.log({ ws, name: a.name, at, why, status, check: true, cmd: a.check, what, times, note: note(times > 1 ? `, ${times} times in a row` : "") });
     return again;
+  }
+
+  // What's known about the account a run would start on (pinfacts.js preflight): Settings > Accounts' store,
+  // the account folders and the accounts cache (Settings > Accounts and the status bar's usage write it).
+  // Held on the cache alone: one fresh look first (herdr-ws-account list <agent>, which asks each CLI's
+  // status without opening a browser and writes the cache), in case it was signed in outside Herdr since.
+  // Codex: its cache can say signed out when app-server only didn't answer in time, so it's held only when
+  // its home has no auth.json and its config doesn't keep the login in the keyring (codexFiles); it's never
+  // asked again here (list would rewrite every Codex account's cache). The fresh look is skipped when this
+  // automation's newest run is the same hold, under 30 minutes old (confirmDue; Run now always looks).
+  async authLook(ws, a, agent, pinned, launcher, manual = false) {
+    const h = home();
+    const read = async (f) => { try { return JSON.parse((await readTextFile(f)) ?? "null"); } catch { return null; } };
+    const store = await read(`${h}/.herdr/accounts.json`);
+    let folders = null;
+    try { folders = (await fs.readdir(`${h}/.herdr/accounts/${agent}`)).filter((n) => !n.startsWith(".")); } catch { /* not known: no evidence from folders */ }
+    const codexFiles = async (id) => {
+      const dir = !id || id === "main" ? `${h}/.codex` : `${h}/.herdr/accounts/codex/${id}`;
+      const config = await readTextFile(`${dir}/config.toml`).catch(() => null);
+      return { authFile: await exists(`${dir}/auth.json`).catch(() => null), keyring: /^\s*cli_auth_credentials_store\s*=\s*"(keyring|auto)"/m.test(config ?? "") };
+    };
+    const look = async () => {
+      const cache = await read(`${h}/.herdr/cache/accounts.json`);
+      let v = preflight({ agent, pinned, store, folders, cache, launcher });
+      if (agent === "codex" && !v.go && v.why === "signed_out" && v.confirm) v = preflight({ agent, pinned, store, folders, cache, launcher, codex: await codexFiles(v.account) });
+      return v;
+    };
+    let v = await look();
+    const prev = this.state.runs.find((x) => x.ws === ws && x.name === a.name) ?? null;
+    if (!v.go && v.confirm && confirmDue(prev, v, manual, Date.now())) {
+      const r = await exec(`${appHome()}/mods/ws-switcher/bin/herdr-ws-account`, ["list", agent], { timeout: 45000 }).catch(() => null);
+      if (r?.code === 0) v = await look();
+    }
+    return v;
+  }
+
+  // A run held because its account needs a sign-in (or is gone): kept as "needs_auth", with the agent and
+  // the account, counted up while it stays so (holdAgain), and told once (Run now: every time) as an
+  // error whose click opens Settings > Accounts. Nothing was made: no tab, no card.
+  needsAuth(ws, a, at, why, v, manual) {
+    const prev = this.state.runs.find((x) => x.ws === ws && x.name === a.name) ?? null;
+    const { again, times } = holdAgain(prev, v);
+    if (again) this.state.runs.splice(this.state.runs.indexOf(prev), 1);
+    this.log({
+      ws, name: a.name, at, why, status: "needs_auth", agent: v.agent, account: v.account, accountLabel: v.label, authWhy: v.why, times,
+      note: `${v.note}${times > 1 ? ` (${times} times in a row)` : ""}`,
+    });
+    if (manual || !again) notify({ title: `${a.name} needs sign-in`, body: `${this.where(ws, a)}${v.note}`, level: "error", action: ACCOUNTS });
   }
 
   // A run into the runs (newest first); its id. History keeps RUNS_PER_AUTOMATION of each

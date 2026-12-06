@@ -10,6 +10,10 @@
 // `guide: off` leaves Herdr's global guide (~/.herdr/AGENTS.md) out for that
 // preset; the editor's "Herdr guide" choice writes it. The switches for every
 // agent live in Settings > Agents (ws-settings).
+// `account: <id>` starts its Claude, Codex or Antigravity on that account of Settings > Accounts
+// (pinfacts.js); the editor's Account chips write it (shown when the agent has more than one account,
+// or one is chosen). The launcher reads it from the preset's file, so it holds however the preset is
+// started; an automation's own account wins over it.
 //
 // The switcher loads presets into shared "workspaces.presets"; this writes the
 // files and updates that list at once, and the switcher's folder watch confirms
@@ -23,8 +27,9 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, Popup, ScrollHandle } from "gpui-base";
-import { theme, shared, setShared, props, openOverlay, closeOverlay, home, readTextFile, writeTextFile, notify, spaces, panes, focused, window, knownAgents } from "herdr";
+import { theme, shared, setShared, props, openOverlay, closeOverlay, home, appHome, checking, readTextFile, writeTextFile, notify, spaces, panes, focused, window, knownAgents } from "herdr";
 import { exec } from "./posix.js";
+import { ACCOUNT_AGENTS, accountValue, accountChoices, showAccounts } from "./pinfacts.js";
 import { KNOBS, words, joinWords, programOf, flagValue, configValue, withFlag, withEffort, swapProgram, configModels, listable, keptModels, listModels, shownModels, SHORT_LIST, typeahead, markSegments } from "./knobs.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
@@ -71,9 +76,9 @@ const field = (head, key) => {
   return line === undefined ? "" : line.slice(line.indexOf(":") + 1).trim();
 };
 // The file with description and command set (as written, one line) and the rest kept.
-function presetText(old, description, command, body, guide = true) {
+function presetText(old, description, command, body, guide = true, account = "") {
   const head = split(old).head;
-  for (const [key, value] of [["description", oneLine(description)], ["command", oneLine(command)], ["guide", guide ? "" : "off"]]) {
+  for (const [key, value] of [["description", oneLine(description)], ["command", oneLine(command)], ["guide", guide ? "" : "off"], ["account", accountValue(account)]]) {
     const i = head.findIndex((l) => l.split(":")[0].trim() === key);
     if (!value) { if (i >= 0) head.splice(i, 1); continue; }
     if (i >= 0) head[i] = `${key}: ${value}`;
@@ -156,6 +161,15 @@ export default class Presets extends View {
     }
     // Codex's models from its config: the default and any profile's.
     this.codexModels = [];
+    // Settings > Accounts' accounts, per agent (herdr-ws-account list --cached: no CLI is asked), for the Account row.
+    // Not while Herdr checks the mod, and not without an accounts file (nothing to pick then), as ws-agents' lookAccounts.
+    this.accounts = null;
+    if (!checking()) cx.spawn(async (cx) => {
+      if ((await readTextFile(`${home()}/.herdr/accounts.json`).catch(() => null)) === null) return;
+      const r = await exec(`${appHome()}/mods/ws-switcher/bin/herdr-ws-account`, ["list", "--cached"], { timeout: 15000 }).catch(() => null);
+      try { this.accounts = r?.code === 0 ? JSON.parse(r.stdout).agents ?? null : null; } catch { this.accounts = null; }
+      cx.notify();
+    });
     cx.spawn(async (cx) => {
       this.codexModels = configModels(await readTextFile(`${home()}/.codex/config.toml`).catch(() => null));
       cx.notify();
@@ -176,6 +190,7 @@ export default class Presets extends View {
     this.sel = null; // { scope, name, isNew }
     this.snap = null; // what was loaded: { text, file, description, command, body }
     this.guideIn = true; // the editor's choice: this preset gets the guide
+    this.accountIn = ""; // the editor's choice: the account it starts on ("" the agent's default)
     // The agents this computer has (the + menu's last list at once, then asked again), for icons and the Agent chips.
     this.known = shared("new-menu.agents")?.[""] ?? [];
     cx.spawn(async (cx) => {
@@ -255,6 +270,8 @@ export default class Presets extends View {
     const was = agentFor(this.known, before)?.name ?? before;
     const { argv, dropped } = swapProgram(words(this.cmdIn.value()), agent.run);
     this.cmdIn.set_value(joinWords(argv));
+    // Another agent's account ids aren't this one's.
+    if (programIn(this.cmdIn.value()) !== before) this.accountIn = "";
     this.modelIn.set_value("");
     this.findSet("");
     this.swapNote = dropped.length ? `Left out ${joinWords(dropped)}: ${was}'s, not ${agent.name}'s.` : null;
@@ -266,6 +283,7 @@ export default class Presets extends View {
     return (this.sel?.isNew && this.nameIn.value().trim() !== this.snap.name)
       || this.descIn.value() !== this.snap.description || this.cmdIn.value() !== this.snap.command
       || this.bodyIn.value().trim() !== this.snap.body || this.guideIn !== (this.snap.guide ?? true)
+      || this.accountIn !== (this.snap.account ?? "")
       || Boolean(this.typedModel()); // a model typed but not Enter'd yet: Save sets it
   }
 
@@ -292,6 +310,7 @@ export default class Presets extends View {
       this.cmdIn.set_value(snap.command);
       this.bodyIn.set_value(snap.body);
       this.guideIn = snap.guide ?? true;
+      this.accountIn = snap.account ?? "";
       this.modelIn.set_value(""); // a model half typed for the last one isn't this one's
       this.swapNote = null;
       cx.notify();
@@ -302,7 +321,7 @@ export default class Presets extends View {
       const text = await readTextFile(file);
       if (text === null) { this.error = `${tilde(file)} is gone.`; cx.notify(); return; }
       const { head, body } = split(text);
-      load({ text, file, name: sel.name, description: field(head, "description"), command: field(head, "command"), body, guide: field(head, "guide") !== "off" }, cx);
+      load({ text, file, name: sel.name, description: field(head, "description"), command: field(head, "command"), body, guide: field(head, "guide") !== "off", account: accountValue(field(head, "account")) }, cx);
     });
   }
 
@@ -315,7 +334,7 @@ export default class Presets extends View {
 
   copy(scope, name, cx) {
     this.pick({ scope, name, isNew: true }, {
-      name, description: this.descIn.value(), command: this.cmdIn.value(), body: this.bodyIn.value().trim(), guide: this.guideIn,
+      name, description: this.descIn.value(), command: this.cmdIn.value(), body: this.bodyIn.value().trim(), guide: this.guideIn, account: this.accountIn,
     }, cx);
   }
 
@@ -333,18 +352,18 @@ export default class Presets extends View {
     if (!oneLine(command)) { this.error = "A preset needs a command."; cx.notify(); return; }
     if (sel.scope === "workspace" && !this.def()) { this.error = "There's no workspace for a workspace preset."; cx.notify(); return; }
     const file = `${this.dirOf(sel.scope)}/${name}.md`;
-    const guide = this.guideIn;
-    const text = presetText(sel.isNew ? null : this.snap.text, description, command, body, guide);
+    const guide = this.guideIn, account = this.accountIn;
+    const text = presetText(sel.isNew ? null : this.snap.text, description, command, body, guide, account);
     this.busy = true;
     cx.spawn(async (cx) => {
       try {
         await writeTextFile(file, text, sel.isNew ? null : this.snap.text);
         updateShared(sel.scope, this.workspace, name, {
-          name, file, scope: sel.scope, description: oneLine(description), command: oneLine(command),
+          name, file, scope: sel.scope, description: oneLine(description), command: oneLine(command), account: accountValue(account),
           body: body.replace(/<!--[\s\S]*?-->/g, "").trim(), error: null,
         });
         this.sel = { scope: sel.scope, name, isNew: false };
-        this.snap = { text, file, name, description, command, body: body.trim(), guide };
+        this.snap = { text, file, name, description, command, body: body.trim(), guide, account };
         this.error = null;
         this.notice = "Saved.";
       } catch (e) {
@@ -652,6 +671,11 @@ export default class Presets extends View {
     const effort = knobs?.effort ? (knobs.effort.flag ? flagValue(cmdWords, [knobs.effort.flag]) : configValue(cmdWords, knobs.effort.config)) : null;
     const models = this.modelList().models;
     const { shown, more } = shownModels(models, this.modelIn.value(), model);
+    // Account (pinfacts.js): through the launcher only, which is what starts an agent on an account.
+    const acctAgent = launcher && ACCOUNT_AGENTS.includes(program) ? program : null;
+    const acctListed = acctAgent ? this.accounts?.[acctAgent] ?? null : null;
+    const acctChoices = acctAgent ? accountChoices(acctListed, acctAgent, this.accountIn) : [];
+    const acctShown = Boolean(this.accountIn) || (Boolean(acctAgent) && showAccounts(acctListed, this.accountIn));
     const agentIcon = (a) => !a.icon ? svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().text_color(t.muted)
       : (a.tint ? svg(a.icon).text_color(t.foreground) : image(a.icon)).size(13).flex_none().rounded(3);
     // A choice chip: highlighted when it's what the command says.
@@ -711,6 +735,18 @@ export default class Presets extends View {
           .child(h_flex().gap(6).flex_wrap()
             .child(pick("p-effort-default", "Default", effort === null, () => this.setEffort("")))
             .children((knobs.effort?.levels ?? []).map((l) => pick(`p-effort-${l}`, l, effort === l, () => this.setEffort(l)))))))
+      // Account: which of Settings > Accounts' sign-ins it starts on. A gone one is marked, a signed-out one says so.
+      .when(acctShown, (el) => el
+        .child(label("Account: the sign-in it starts on"))
+        .child(h_flex().gap(6).flex_wrap()
+          .children((acctAgent ? acctChoices : [{ id: "", label: "Default", on: false }, { id: this.accountIn, label: this.accountIn, on: true }])
+            .map((x) => pick(`p-acct-${x.id || "default"}`, x.signedOut ? `${x.label} · signed out` : x.label, x.on, () => { this.accountIn = x.id; }))))
+        .when(!acctAgent && Boolean(this.accountIn), (el) => el.child(div().pt(6).text_size(11.5).text_color(t.working)
+          .child(launcher ? `${current?.name ?? program} doesn't start on an account, so account: ${this.accountIn} is left out.` : `Only herdr-ws-agent starts an agent on an account, so account: ${this.accountIn} is left out.`)))
+        .when(acctChoices.some((x) => x.on && x.missing), (el) => el.child(div().pt(6).text_size(11.5).text_color(t.blocked)
+          .child("That account isn't in Settings > Accounts any more: pick another, or add it again.")))
+        .when(acctChoices.some((x) => x.on && x.signedOut), (el) => el.child(div().pt(6).text_size(11.5).text_color(t.working)
+          .child("Signed out: it starts at a sign-in until it's signed in again in Settings > Accounts."))))
       .when(system, (el) => el
         .child(label("Herdr guide: how to use automations, hc helpers and the board"))
         .child(h_flex().gap(6).flex_wrap()

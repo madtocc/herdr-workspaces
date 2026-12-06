@@ -13,6 +13,8 @@
 //   notify: problems       problems, results, all or none; default problems (shell), results (agent)
 //   missed: skip           run (12 hours back, the default), skip (never late) or always (once, however late)
 //   dedupe: always         changed (the default: on a schedule, a check printing the same is nothing new) or always
+//   account: 2             the account its Claude, Codex or Antigravity starts on (Settings > Accounts' id:
+//                          main, 2, …); unset, its preset's account, else the agent's default (pinfacts.js checks it)
 //   check: |               a check over several lines: a YAML block, indented
 //     git status --porcelain
 //   secret_env: A=x, B=y   Vault secrets as variables (or a `|` block, one A=x a line): handed on as
