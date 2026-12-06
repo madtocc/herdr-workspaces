@@ -267,6 +267,8 @@ function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], 
     kind, parent: { id: String(parent.id), file: parent.file ?? null, title: parent.title ?? "" },
     spec: specId || (fromSpec ? info.id : ""), specFile: fromSpec ? info.file || null : null,
     specTitle: (fromSpec && info.title) || parent.title || specId,
+    // How many failure cases the spec lists (0 when it wasn't read): the message's review asks for an answer to each.
+    failures: fromSpec ? (Array.isArray(info.failures) ? info.failures.length : 0) : 0,
     fromSpec, rows: byRows,
     build: ordered, out: out.sort(byOrder), count: n,
     label: buildLabel(kind, n),
@@ -746,6 +748,7 @@ export function buildMessage(plan, { finish = "Review", workspace = "", home = "
     `- One worktree and one branch per repo for the whole spec; if the spec has a worktree already, use it. Each slice is one commit. ${where}`,
     `- Start a slice only once the slices it waits for are built and reviewed. Slices in different repos that don't wait for each other run side by side.`,
     `- ${review}`,
+    ...reviewChecks(plan, { id, withSpec }),
     `- No more than ${["zero", "one", "two", "three", "four", "five"][MAX_HELPERS] ?? MAX_HELPERS} helpers at once.`,
     `- If a slice can't be finished, don't start the slices that wait for it, carry on with the others, and say which and why in ${p.id}'s notes.`,
     `- Commit locally and stop with ${plan.rows ? "the rows" : "the cards"} in ${finish}. For pushing and pull requests, follow ${workspace ? `${workspace}'s` : "the workspace's"} own instructions.`);
@@ -756,6 +759,21 @@ export function buildMessage(plan, { finish = "Review", workspace = "", home = "
 export function oneRepoOf(build) {
   const repos = [...new Set((build ?? []).map((r) => String(r.repo ?? "").trim()))];
   return (build ?? []).length > 1 && repos.length === 1 && repos[0] ? repos[0] : null;
+}
+
+// What every spec build's review checks besides the criteria, in both styles: each of the spec's failure cases
+// answered with spec review F<n> (only when the spec was read and lists some; the done that finishes the spec waits
+// for them), and every screen the change touches against the rules its repo's instructions name (the reviewer reads
+// them there: no examples, since they're the repo's own). together: one reviewer for every slice; else, with a reviewer
+// per slice, the last slice's answers the failure cases.
+function reviewChecks(plan, { id, withSpec, together = false }) {
+  const k = withSpec ? Number(plan?.failures) || 0 : 0;
+  const repos = [...new Set((plan?.build ?? []).map((r) => String(r.repo ?? "").trim()).filter(Boolean))];
+  const whose = repos.length === 1 ? `${repos[0]}'s instructions` : repos.length > 1 ? "each repo's instructions" : "the repo's instructions";
+  const L = [];
+  if (k) L.push(`- The spec lists ${k === 1 ? "one failure case" : `${k} failure cases`} to check (${k === 1 ? "F1" : `F1 to F${k}`}, its ## Failure cases to check, in order). Have ${together || (plan?.build ?? []).length < 2 ? "the reviewer" : "the last slice's reviewer (the review before the spec done that finishes the spec)"} record an answer to each with herdr-ws-spec spec review ${id} F<n> met|partly|differs|unchecked --said "…" (in a batch file: { "failure": n, "verdict": …, "said": … }); the spec done that finishes the spec waits for them.`);
+  L.push(`- Have the reviewer check every screen the change touches against the rules ${whose} name (its AGENTS.md or CLAUDE.md and the guides they point to).`);
+  return L;
 }
 
 // The two build styles ("buildStyle" in a workspace's decisions block, herdr-ws-spec set style): "slices", one slice
@@ -793,6 +811,7 @@ function oneRepoHow(plan, { id, repo, withSpec, specsOn, finish, workspace }) {
   return [
     `- All ${plan.build.length} slices are in ${repo}: build them in this order on one branch, in one worktree (if the spec has a worktree already, use it). Each slice is one commit. ${start}`,
     `- ${review}`,
+    ...reviewChecks(plan, { id, withSpec, together: true }),
     `- If a slice can't be finished, don't start the slices that wait for it, carry on with the others${withSpec ? ", name only the finished ones to spec done" : ""}, and say which and why in ${plan.parent.id}'s notes.`,
     `- Commit locally and stop with ${plan.rows ? "the rows" : "the cards"} in ${finish}. For pushing and pull requests, follow ${workspace ? `${workspace}'s` : "the workspace's"} own instructions.`,
   ];

@@ -301,8 +301,11 @@ each new pull request against the decisions.
   you (Accept spec, Decline, Ask for changes; the agent is told). Accepted,
   **Add to board** puts it on the board as one card with a row per slice;
   **Build N slices…** checks the slices to build (all, some or one) and starts
-  one agent for them, and the spec shows each slice's status, branch, pull
-  request and the review's answer per criterion. A quoted line that's no longer in its document is a bell Update and
+  one agent for them, one slice at a time or together on one branch (the
+  workspace's build style, set in Specs' gear, and changeable for one build), and
+  the spec shows each slice's status, branch, pull request and the review's answer
+  per criterion and per failure case; the last slice's done waits until every
+  failure case has an answer. A quoted line that's no longer in its document is a bell Update and
   **Recheck with an agent**.
 - **Docs, the tab**: the documents specs quote (**+ Add** copies files into the
   workspace's documents folder), which spec quotes what, and whether each quote
@@ -1070,8 +1073,8 @@ for `herdr-ws-spec new` (an agent's proposal), and otherwise only for Accept, De
 and Reopen (the status, and who and when; accepting a replacement also marks the one
 it retires as replaced), `.herdr.json`
 beside the decisions (paths and who accepted), `workspace.jsonc` for Turn on (only
-the `decisions` block added) and for the gear's Keep new decisions and Who accepts in
-Specs (`herdr-ws-spec set`: only that key of the block, comments kept), a workspace's own agent picks
+the `decisions` block added) and for the gear's Keep new decisions, Who accepts and Build style in
+Specs (`herdr-ws-spec set`, `"buildStyle"` for the last: only that key of the block, comments kept), a workspace's own agent picks
 (`"agents"` in the block, `herdr-ws-spec set agent`), `"on": false` in
 the block for Turn Specs off (`herdr-ws-spec off`), `automations/decisions-review.md` when its box is
 ticked or the gear's review switch adds it, and that file's `enabled:` line when the switch turns it off or on,
@@ -1141,7 +1144,7 @@ Started) and the spec card's `status:` and `branch:` lines, in one write over th
 text just read, under the same lock in `tasks/`, also for several slices at once
 (`spec start <id> S1 S2`, `spec done <id> --all`), where one refused slice writes
 nothing; `spec review <id> --batch <file>` appends a review's answers to
-`reviews.jsonl` in one write; `spec start` runs `hc get` on the
+`reviews.jsonl` in one write (a failure case's, `spec review <id> F<n>`, goes there too); `spec start` runs `hc get` on the
 row's terminal to know whether its agent is still there, reads the folder's branch
 with `git`, and runs `spec cards`' own steps when the spec has no card or the slice
 no row yet. The board and its task dialog, moving a spec card to the last column,
