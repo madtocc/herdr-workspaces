@@ -35,7 +35,7 @@ import { wsDir, tilde, message, exists, expand, boardOf, split, field, withField
 import { FIELDS, BRANCH_FIELDS, clean, parsePr, repoOfRemote, facts, chip, step, openColumn, mergeWakes, stillTrue, wakeText, wakeLines, rowAgent, branchPr, mergedToast } from "./prfacts.js";
 import { parentMoves } from "./parentfacts.js";
 // The spec a card names (its spec: line): where its file is and its slice ids, read as herdr-ws-spec reads them.
-import { parseJsonc, readBlock, parseSpec, SAFE_ID, SPEC_FILE, REPO_SPECS } from "./specfacts.js";
+import { parseJsonc, readBlock, masterOn, parseSpec, SAFE_ID, SPEC_FILE, REPO_SPECS } from "./specfacts.js";
 // A spec card's Slices table: a merge closes its rows by spec sync's rule, and the card once every row is closed
 // (slicetable.js rowsMergedSync); parentMoves leaves a spec card alone (its rows are its slices).
 import { sliceRows, rowsMergedSync, prUnits, withPrCells, terminalFits, prRef } from "./slicetable.js";
@@ -325,28 +325,41 @@ export class PrWatcher {
     return (this.repos[folder] = repo ? { repo, folder } : { error: `${tilde(folder)} has no GitHub remote called origin.`, at: Date.now() });
   }
 
-  // The slice ids of the spec a spec card names (its spec: line, "<home>/<slug>"), from the spec's file: in the workspace's
-  // specs folder when the home is the workspace, else docs/specs in the workspace folder of that name (its main checkout).
-  // Read by herdr-ws-spec's own rules (specfacts.js readBlock, parseSpec). null: it can't be read, so its card doesn't move.
+  // What the card's Done rule holds it to: { mode, ids }. "rows": nothing to hold it to beyond its rows (Specs is off for the
+  // workspace, by its own block or the master switch, or the card has a Slices table but no spec: line): the card finishes
+  // when every row is in the last column, the rule the watch had before spec sync, and no spec sync is offered (it refuses
+  // while Specs is off, and a card with no spec has none to sync). "spec": Specs is on and the spec named by the card's
+  // spec: line ("<home>/<slug>") was read, from its file in the workspace's specs folder when the home is the workspace, else
+  // docs/specs in the workspace folder of that name (its main checkout), by herdr-ws-spec's own rules (specfacts.js
+  // readBlock, parseSpec): ids are its slice ids, and every one needs a row in the last column. "unread": Specs is on and the
+  // spec can't be read (or workspace.jsonc can't), so the card stays where it is.
   async specSliceIds(t) {
+    const unread = { mode: "unread", ids: null };
     const def = this.def(t.ws);
-    const at = String(t.specId ?? "").trim().indexOf("/");
-    const homeId = at > 0 ? String(t.specId).trim().slice(0, at) : "", slug = at > 0 ? String(t.specId).trim().slice(at + 1) : "";
-    if (!def || !homeId || !SAFE_ID.test(slug) || !SAFE_ID.test(homeId)) return null;
+    const spec = String(t.specId ?? "").trim();
+    if (!def) return unread;
+    if (!spec) return { mode: "rows", ids: null };
+    const wsPath = def.dir ?? `${wsDir()}/${def.id}`;
+    const cfg = await readTextFile(`${wsPath}/workspace.jsonc`);
+    if (cfg === null) return unread;
+    let block;
+    try { block = readBlock(parseJsonc(cfg), { id: def.id, wsDir: wsPath, root: def.root, home: home() }); } catch { return unread; }
+    const settings = await readTextFile(`${home()}/.herdr/settings.jsonc`);
+    if (!block.on || !masterOn(settings)) return { mode: "rows", ids: null };
+    const at = spec.indexOf("/");
+    const homeId = at > 0 ? spec.slice(0, at) : "", slug = at > 0 ? spec.slice(at + 1) : "";
+    if (!homeId || !SAFE_ID.test(slug) || !SAFE_ID.test(homeId)) return unread;
     let dir = null;
-    if (low(homeId) === low(def.id)) {
-      const cfg = await readTextFile(`${def.dir ?? `${wsDir()}/${def.id}`}/workspace.jsonc`);
-      if (cfg === null) return null;
-      try { dir = readBlock(parseJsonc(cfg), { id: def.id, wsDir: def.dir ?? `${wsDir()}/${def.id}`, root: def.root, home: home() }).specsDir; } catch { return null; }
-    } else {
+    if (low(homeId) === low(def.id)) dir = block.specsDir;
+    else {
       const folders = def.folders?.length ? def.folders : (def.children ?? []).map((c) => `${def.root}/${c}`);
       const repo = folders.find((x) => low(baseOf(x)) === low(homeId));
       dir = repo ? `${repo}/${REPO_SPECS}` : null;
     }
     const text = dir ? await readTextFile(`${dir}/${slug}/${SPEC_FILE}`) : null;
-    if (text === null) return null;
+    if (text === null) return unread;
     const sp = parseSpec(text);
-    return sp.error || !sp.slices.length ? null : sp.slices.map((x) => x.id);
+    return sp.error || !sp.slices.length ? unread : { mode: "spec", ids: sp.slices.map((x) => x.id) };
   }
 
   // What spec sync's rule needs to judge a merge's rows (slicetable.js syncRow): every pull request on its branch
@@ -499,18 +512,19 @@ export class PrWatcher {
       const merged = branchPr(f);
       const bf = await this.branchFacts(t, f, merged);
       if (!merged.mergedAt) merged.mergedAt = bf.onBranch?.find((p) => p.number === merged.number)?.mergedAt ?? null;
-      // The card finishes only when every slice of the spec has a row in the last column (cardAfter's rule), so the
-      // spec's slice ids are read from its file; unreadable, the card stays where it is.
-      const sliceIds = await this.specSliceIds(t);
+      // With Specs on, the card finishes only when every slice of the spec has a row in the last column (cardAfter's rule),
+      // so the spec's slice ids are read from its file, and the card stays where it is when they can't be. With Specs off,
+      // or no spec: line, it finishes with every row in the last column (specSliceIds).
+      const hold = await this.specSliceIds(t);
       let closes = false, moved = [], held = [];
       const ok = await this.update(t, {}, (text) => {
-        const m = rowsMergedSync(text, { branch: f.branch, repo: t.repo, pr: f.url, home: t.home }, merged, bf, b, sliceIds);
+        const m = rowsMergedSync(text, { branch: f.branch, repo: t.repo, pr: f.url, home: t.home }, merged, bf, b, hold.ids, hold.mode === "rows");
         closes = m.rows && m.allDone; moved = m.moved; held = m.held;
         return closes ? withFields(m.text, { status: done }) : m.text;
       });
       if (!ok) return;
       if (closes) { t.status = done; t.last = true; }
-      notify({ ...mergedToast({ name: t.name ?? t.id, number: f.number, moved, held, closes, done: label(done), spec: t.specId, unread: sliceIds === null }), level: "success", ...cardAt(t) });
+      notify({ ...mergedToast({ name: t.name ?? t.id, number: f.number, moved, held, closes, done: label(done), spec: t.specId, unread: hold.mode === "unread", noSync: hold.mode === "rows" }), level: "success", ...cardAt(t) });
       return;
     }
     t.status = done;

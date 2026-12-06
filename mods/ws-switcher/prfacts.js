@@ -248,15 +248,20 @@ export function branchPr(raw) {
 // The toast for a spec card's merged pull request: the slices it moved, the ones held back and why, and the card.
 // { name (the card's id, with its repo when the rows name several), number, moved: [slice ids], held: [{ slice, held, why }],
 // closes (every slice of the spec has a row in the last column now: the card moved there), done (that column's label),
-// spec (the spec's id), unread (the spec's file couldn't be read, so the card can't be checked) }. A slice held back because
-// the branch's pull requests weren't read (why "unread") gets the way out: run herdr-ws-spec spec sync <spec>.
-export function mergedToast({ name, number, moved = [], held = [], closes = false, done = "Done", spec = "", unread = false }) {
+// spec (the spec's id), unread (the spec's file couldn't be read, so the card can't be checked), noSync (Specs is off for the
+// workspace, or the card names no spec: herdr-ws-spec spec sync refuses or has nothing to sync, so it is never offered) }.
+// A slice held back because the branch's pull requests weren't read (why "unread") gets the way out: run herdr-ws-spec
+// spec sync <spec>. The command is said once: an unread spec's line adds it only when no held slice has already.
+export function mergedToast({ name, number, moved = [], held = [], closes = false, done = "Done", spec = "", unread = false, noSync = false }) {
   const title = `${name}: pull request merged`;
   const did = moved.length ? `: ${list(moved, 8)} moved to ${done}` : "";
   const why = held.length ? ` ${held.map((h) => `${h.slice} held back: ${clean(h.held, 120)}.`).join(" ")}` : "";
   const sync = spec && SPEC_ID.test(spec) ? `herdr-ws-spec spec sync ${spec}` : "herdr-ws-spec spec sync <spec id>";
-  const way = held.some((h) => h.why === "unread") ? ` To catch them up, run ${sync}.` : "";
+  const said = !noSync && held.some((h) => h.why === "unread");
+  const way = said ? ` To catch them up, run ${sync}.` : "";
   if (closes) return { title, body: `Pull request #${number} merged${did}, and every slice is done, so its card moved to ${done}.${why}${way}` };
-  const stays = unread ? `Its card stays: the spec's slices couldn't be read, so it can't tell whether every one is done. Run ${sync}.` : "Its card stays: some slices aren't done yet.";
+  const stays = unread && !noSync
+    ? `Its card stays: the spec's slices couldn't be read, so it can't tell whether every one is done.${said ? "" : ` Run ${sync}.`}`
+    : "Its card stays: some slices aren't done yet.";
   return { title, body: `Pull request #${number} merged${did}.${why}${way} ${stays}` };
 }

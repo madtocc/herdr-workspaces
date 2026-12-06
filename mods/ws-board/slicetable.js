@@ -570,9 +570,11 @@ function inLastColumn(rows, cols, sliceIds) {
 // in a blank PR cell; one held back (criterion 4's rules) stays as it is. unit: { repo, branch, pr (its URL), home }.
 // merged: the pull request (syncRow's shape). facts: { onBranch, local } read for its branch. board: { columns,
 // finish }. sliceIds: the spec's slice ids (herdr-ws-spec reads them from the spec file; null when they can't be read).
+// rowsOnly: there is no spec to hold the card to (Specs is off for the workspace, or the card names no spec), so allDone is
+// the rows-only rule the watch had before spec sync: every row in the last column, sliceIds ignored.
 // { rows (the card has a table), text, moved: [slice ids], held: [{ slice, held, why }], allDone (every slice of the spec has
-// a row in the last column, as cardAfter asks; never when sliceIds isn't an array) }.
-export function rowsMergedSync(text, unit = {}, merged = null, facts = {}, board = {}, sliceIds = null) {
+// a row in the last column, as cardAfter asks; never when sliceIds isn't an array, unless rowsOnly) }.
+export function rowsMergedSync(text, unit = {}, merged = null, facts = {}, board = {}, sliceIds = null, rowsOnly = false) {
   const cols = (board.columns ?? []).map(low);
   const rows = sliceRows(text);
   if (!rows?.length || !cols.length || !merged) return { rows: false, text: String(text ?? ""), moved: [], held: [], allDone: false };
@@ -590,7 +592,8 @@ export function rowsMergedSync(text, unit = {}, merged = null, facts = {}, board
   }
   const w = withSliceRows(text, { set });
   const after = sliceRows(w.text) ?? [];
-  return { rows: true, text: w.text, moved, held, allDone: Array.isArray(sliceIds) && sliceIds.length > 0 && inLastColumn(after, cols, sliceIds) };
+  const allDone = rowsOnly ? inLastColumn(after, cols, []) : Array.isArray(sliceIds) && sliceIds.length > 0 && inLastColumn(after, cols, sliceIds);
+  return { rows: true, text: w.text, moved, held, allDone };
 }
 
 // The card's column after its rows changed (spec sync): the last column when every row is there, else the finish
