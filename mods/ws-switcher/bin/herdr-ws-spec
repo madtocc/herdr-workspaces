@@ -32,7 +32,7 @@ import { KNOBS } from "../knobs.js";
 const EFFORTS = Object.fromEntries(Object.entries(KNOBS).map(([k, v]) => [k, v?.effort?.levels ?? []]));
 import { withNote } from "../tellfacts.js";
 // A spec card's `## Slices` table (slicetable.js: the board and Specs hold byte copies).
-import { sliceRows, withSliceRows, rowColumn, sliceTableProblem, rowBack, terminalFits, rowOfPr, rowRepo, prUnits, samePr, prRef, syncRow, cardAfter, dayOf } from "../slicetable.js";
+import { sliceRows, withSliceRows, rowColumn, sliceTableProblem, rowBack, terminalFits, rowOfPr, rowRepo, prUnits, samePr, prRef, syncRow, siblingRows, cardAfter, dayOf } from "../slicetable.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -3288,11 +3288,12 @@ function syncFacts(w, card, rows, board, reviewedAt) {
       }
     }
     if (failed) { unread(`gh: ${failed}`); continue; }
-    // The pull request it is judged by: its head's later commits (a merged one, found by its branch), its commits' time
-    // (an open one on a row in the finish column or later, once its criteria have answers).
+    // The pull request it is judged by: its head's later commits (every merged one on its branch: a row found by its
+    // branch, or one before the finish column whose cell names the merge), its commits' time (an open one on a row in the
+    // finish column or later, once its criteria have answers).
     const list = branch ? facts.branch[bk] ?? [] : [];
-    const pr = cell ? facts.named[nk] : [...list].sort((a, b) => b.number - a.number)[0];
-    if (!cell) for (const m of list.filter((p) => p.state === "merged" && p.head)) {
+    const pr = cell ? facts.named[nk] : [...list].sort((a, b) => b.number - a.number).find((p) => p.state !== "closed") ?? [...list].sort((a, b) => b.number - a.number)[0];
+    for (const m of list.filter((p) => p.state === "merged" && p.head)) {
       const lk = `${folder}|${m.head}`;
       if (!(lk in facts.local)) facts.local[lk] = commitsAfter(folder, branch, m.head);
     }
@@ -3322,10 +3323,13 @@ function rowFacts(facts, r, reviewedAt) {
 // held, why, merged, unanswered }], set, fields, rowsAfter, cardTo }.
 function syncDecide({ card, rows, board, facts, reviewedAt, unanswered, branchFor, sliceIds }) {
   const set = {}, results = [];
+  const bwOf = (r0) => (branchFor[r0.slice] && !String(r0.branch ?? "").trim() ? branchFor[r0.slice] : null);
+  // The rows as they are once --branch is written: a row's siblings are the other rows on its branch.
+  const eff = rows.map((r0) => (bwOf(r0) ? { ...r0, branch: bwOf(r0) } : r0));
   for (const r0 of rows) {
-    const bw = branchFor[r0.slice] && !String(r0.branch ?? "").trim() ? branchFor[r0.slice] : null;
+    const bw = bwOf(r0);
     const r = bw ? { ...r0, branch: bw } : r0;
-    const v = syncRow(r, rowFacts(facts, r, reviewedAt), board);
+    const v = syncRow(r, { ...rowFacts(facts, r, reviewedAt), siblings: siblingRows(r, eff, card.home) }, board);
     const change = {};
     if (bw) change.branch = bw;
     if (v.to) change.status = v.to;
@@ -3469,7 +3473,8 @@ function cmdSpecSync(w, all, id, flags) {
     }
     if (missing.length) { if (!L.length) L.push(`${card.id} (${col}):`); L.push(`  ${missing.join(", ")}: no row on ${card.id}; run ${hint}`); }
     const n = changed();
-    const notDone = [...d.rowsAfter.filter((r) => rowColumn(r, board.columns) !== board.columns[board.columns.length - 1]).map((r) => r.slice), ...missing];
+    const notDone = [...d.rowsAfter.filter((r) => rowColumn(r, board.columns) !== board.columns[board.columns.length - 1]).map((r) => r.slice), ...missing]
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
     if (!n && !d.cardTo) L.push("Nothing to fix.");
     else {
       const cardWords = d.cardTo ? `the card moves to ${F.columnLabel(d.cardTo)}` : `the card stays in ${col}${notDone.length ? ` (${slicesWord(notDone)} ${notDone.length === 1 ? "isn't" : "aren't"} done)` : ""}`;

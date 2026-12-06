@@ -458,7 +458,12 @@ export class PrWatcher {
     const def = this.def(t.ws);
     if (!def) return;
     const b = boardOf(def), columns = b.columns, done = columns[columns.length - 1];
-    if (t.status === done) return;
+    if (t.status === done) {
+      // A spec card already in Done: nothing moves, but the merged link still goes into its finished rows' blank PR cells
+      // (withPrCells: rows in the finish column or later only), as learnt() did before the merge closed rows itself.
+      if (t.spec) await this.update(t, {}, (text) => withPrCells(text, { repo: t.repo, branch: t.branch, pr: f.url, home: t.home }, f.url, b).text);
+      return;
+    }
     // A spec card (its slices rows of its ## Slices table): the merge closes the pull request's rows (its PR cell, or
     // its head branch in its repo) by spec sync's rule, wherever they are (Review, Doing, Backlog), unless held back;
     // the card moves only once every row is closed (slicetable.js rowsMergedSync, read again at the write). The toast
