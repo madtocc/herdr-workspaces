@@ -43,7 +43,7 @@ const MAX_TREES = 20;
 // ---------------------------------------------------------------------------------------------
 // Arguments
 
-const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "branch", "note", "program", "tab"]);
+const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "branch", "note"]);
 // Flags that may be given more than once, each value kept; any other value flag given twice is refused.
 const REPEATABLE = new Set(["covers", "except", "note"]);
 function parseArgs(argv) {
@@ -1962,15 +1962,13 @@ function collectSpecs(w, opts = {}) {
     });
     const verdicts = F.answerVerdicts(answers);
     const quotes = p.criteria.flatMap((cr) => cr.quotes);
-    // The agent shaping it: whoever proposed it last, or the one Carry on with an agent… started after (shaperOf).
-    const shaper = F.shaperOf(p.proposed_by, st);
-    const by = F.splitBy(shaper.by);
+    const by = F.splitBy(p.proposed_by);
     let agent = null;
-    if (F.isAgent(shaper.by) && by.program) {
+    if (F.isAgent(p.proposed_by) && by.program) {
       let there = null;
       if (by.terminal && ["shaping", "proposed"].includes(p.status)) {
         const g = hcGet(by.terminal);
-        const since = Date.parse(shaper.at ?? "") || null;
+        const since = Date.parse(st.proposed_at ?? "") || null;
         there = Boolean(g) && (g.created_ms == null || since == null || Number(g.created_ms) <= since + 1000);
       }
       agent = { name: by.program, terminal: by.terminal, there };
@@ -2256,14 +2254,12 @@ function cmdSpecPropose(w, all, id, flags) {
 }
 
 // The agent waiting on a spec: the one that proposed it (spec new, or the latest spec propose).
-// (Or the one Carry on with an agent… started for the person since: shaperOf, the same one Specs shows.)
 function specWaiting(s, state) {
-  const st = state[s.sp.id] ?? {};
-  const who = F.shaperOf(s.sp.proposed_by, st);
-  if (!F.isAgent(who.by)) return null;
-  const b = F.splitBy(who.by);
+  if (!F.isAgent(s.sp.proposed_by)) return null;
+  const b = F.splitBy(s.sp.proposed_by);
   if (!b.terminal) return null;
-  return { to: b.program, terminal: b.terminal, tab: who.tab, card: st.card ?? null, proposed_at: who.at };
+  const st = state[s.sp.id] ?? {};
+  return { to: b.program, terminal: b.terminal, tab: st.proposed_tab ?? null, card: st.card ?? null, proposed_at: st.proposed_at ?? null };
 }
 function specToldLine(w, what, sp, extra) {
   const at = new Date().toISOString();
@@ -2314,8 +2310,9 @@ function cmdSpecAnswer(w, all, verb, id, flags) {
 // spec answer <id> <n>=<letter>… [--note <n>="…"]… --me: the person's answers to the round waiting, from Specs. Each
 // goes on one line under its question in ## Open questions (specfacts.js withAnswers; an earlier Answer line there
 // replaced), nothing else in the file changed and nothing committed (the shaping agent commits the spec). The question
-// stays open until the agent writes its Clarifications line. While the agent that shapes it is there, a pending
-// spec-answers line in told.jsonl: the switcher's tick types the answers to it once it is neither working nor asking.
+// stays open until the agent writes its Clarifications line. Unless --save, a pending spec-answers line in told.jsonl
+// for the agent that shapes it: the switcher's tick types the answers once it is neither working nor asking, or, the
+// agent gone, writes the ended outcome Specs shows.
 // Refused, nothing written, for an agent's call (no --me) and answerPlan's cases.
 function cmdSpecAnswers(w, all, pos, flags) {
   if (!flags.me) fail("spec answer is the person's (from Specs, --me); an agent writes its answers as the spec skill says.", 2, { ok: false, error: "refused", why: "person" });
@@ -2339,41 +2336,15 @@ function cmdSpecAnswers(w, all, pos, flags) {
   const next = F.withAnswers(text, plan.answers, date);
   if (next == null) fail(`${sp.id}'s Open questions changed while it was read; nothing written. Look at them again.`, 1, { ok: false, error: "changed", id: sp.id });
   if (next !== text) writeFile(sp.file, next);
-  // The agent shaping it, when it's still there (spec list's rule) or hc can't say (herdr-core away: the tick decides
-  // later, as for Specs' other answers): told through told.jsonl. --save (Specs' Save answers, the agent ended): the
-  // lines alone, nobody told and nothing in told.jsonl, whatever hc says now; Carry on with an agent… reads them.
+  // The agent that proposed it, with a terminal: a pending line in told.jsonl, as Specs' other answers write it. The
+  // CLI doesn't ask hc whether that agent is still there: the switcher's tick decides (typed when it's free; the gone
+  // or ended outcome when it isn't), so Specs and the CLI can't disagree. --save (Specs' Save answers, the agent ended
+  // as Specs saw it): the lines alone, nobody told and nothing in told.jsonl; Carry on with an agent… reads them.
   const save = flags.save === true;
-  const asked = !save && sp.agent?.terminal ? hcAsk(sp.agent.terminal).state : "gone";
-  const wt = !save && (sp.agent?.there === true || asked === "unknown") ? specWaiting(s, readSpecState(w)) : null;
+  const wt = save ? null : specWaiting(s, readSpecState(w));
   const told = wt ? specToldLine(w, "spec-answers", sp, { ...wt, answers: plan.answers, said: plan.answers.map((a) => `Q${a.n}${a.letter ? `=${a.letter}` : ""}${a.note ? `: ${a.note}` : ""}`).join("; ") }) : null;
-  const who = sp.agent ? `${sp.agent.name}${sp.agent.terminal ? ` ${sp.agent.terminal}` : ""}` : null;
-  const tell = wt ? { to: who } : { nobody: save ? "they're saved for the agent that carries on" : sp.agent ? `${who} has ended` : "no agent is shaping it" };
+  const tell = wt ? { to: `${wt.to} ${wt.terminal}` } : { nobody: save ? "they're saved for the agent that carries on" : "no agent is shaping it" };
   out({ ok: true, id: sp.id, file: sp.file, date, answers: plan.answers, ...(told ? { told } : { nobody: tell.nobody }) }, F.answerWords(sp.id, plan.answers, tell));
-}
-
-// spec carried <id> --terminal T [--program P] [--tab TAB] --me: Specs' Carry on with an agent… started this agent for a
-// spec being shaped (its old one ended). It is the agent shaping the spec now, with the terminal and the time, as spec new
-// records the first one (.specs.json carried_by / carried_at / carried_tab; specfacts.js shaperOf): Specs then shows it
-// there, Save answers gives way to Send answers and the answers are told to it. Until it proposes the spec itself, when
-// proposed_at moves past carried_at. The person's (--me): an agent can't name itself the one shaping a spec. Refused,
-// nothing written, for a spec that isn't being shaped and a terminal or program that isn't a plain word.
-function cmdSpecCarried(w, all, pos, flags) {
-  if (!flags.me) fail("spec carried is the person's (from Specs, --me): it names the agent Carry on with an agent… started.", 2, { ok: false, error: "refused", why: "person" });
-  const word = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-  const t = flags.terminal === undefined || flags.terminal === true ? "" : String(flags.terminal);
-  if (!word.test(t)) fail("--terminal takes the new agent's terminal (t5k); nothing recorded.", 2, { ok: false, error: "terminal" });
-  const given = flags.program === undefined ? "agent" : flags.program === true ? "" : String(flags.program);
-  if (!word.test(given)) fail("--program takes a program's name (claude, codex); nothing recorded.", 2, { ok: false, error: "program" });
-  const tab = flags.tab === undefined ? null : flags.tab === true ? "" : String(flags.tab);
-  if (tab !== null && !/^[^\s]{1,80}$/.test(tab)) fail("--tab takes the new agent's tab (one word); nothing recorded.", 2, { ok: false, error: "tab" });
-  const s = resolveSpec(all, pos[0], flags.at);
-  const sp = s.sp;
-  if (sp.error) fail(`${sp.id} can't be read: ${sp.error}; nothing recorded.`, 1, { ok: false, error: "unreadable", id: sp.id });
-  if (sp.status !== "shaping") fail(`${sp.id} is ${SPEC_WORD[sp.status]}, not being shaped; nothing recorded.`, 1, { ok: false, error: "status", id: sp.id, status: sp.status });
-  const program = F.programOf(given) ?? "agent";
-  const by = `${program} ${t}`;
-  setSpecState(w, sp.id, { carried_by: by, carried_at: new Date().toISOString(), carried_tab: tab ?? undefined });
-  out({ ok: true, id: sp.id, agent: by }, `${sp.id}: ${by} is shaping it now.`);
 }
 
 // spec cards <id> [--card ID] [--plan]: the spec's one card on the board (ADR: a spec is one board card, its slices are
@@ -2878,7 +2849,7 @@ function cmdDocs(w, name = null) {
 function cmdSpec(w, pos, flags) {
   const sub = pos.shift();
   if (!flags.help) tooMany(`spec ${sub}`, pos, SPEC_TAKES);
-  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, carried, cards, review, start or done", 2);
+  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, cards, review, start or done", 2);
   const all = collectSpecs(w);
   if (sub === "list") { noteSpecsSeen(w, all); return cmdSpecList(w, all); }
   if (sub === "show") return cmdSpecShow(w, all, pos[0], flags);
@@ -2887,7 +2858,6 @@ function cmdSpec(w, pos, flags) {
   if (sub === "propose") return cmdSpecPropose(w, all, pos[0], flags);
   if (sub === "accept" || sub === "decline" || sub === "ask") return cmdSpecAnswer(w, all, sub, pos[0], flags);
   if (sub === "answer") return cmdSpecAnswers(w, all, pos, flags);
-  if (sub === "carried") return cmdSpecCarried(w, all, pos, flags);
   if (sub === "cards") return cmdSpecCards(w, all, pos[0], flags);
   if (sub === "review") return cmdSpecReview(w, all, pos, flags);
   if (sub === "start") return cmdSpecStart(w, all, pos, flags);
@@ -2898,7 +2868,7 @@ function cmdSpec(w, pos, flags) {
 // How many words each command takes after its name (none listed: as many as given). One more is
 // refused, never dropped: a value whose flag didn't take it would otherwise vanish.
 const TAKES = { list: 0, show: 1, scan: 0, accept: 1, decline: 1, reopen: 1, seen: 1, ask: 1, "send-back": 1, review: 2, status: 0, on: 0, off: 0, set: 4, "agent-block": 0, docs: 1, help: 0 };
-const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec carried": 1, "spec cards": 1, "spec review": 3, "spec start": 2, "spec done": 2 };
+const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3, "spec start": 2, "spec done": 2 };
 function tooMany(cmd, rest, table) {
   if (!cmd || !(cmd in table) || rest.length <= table[cmd]) return;
   const extra = rest.slice(table[cmd]).map((x) => JSON.stringify(String(x).length > 60 ? String(x).slice(0, 57) + "…" : String(x))).join(", ");
@@ -2958,11 +2928,6 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                told, for an agent that has ended: Save answers in Specs). Refused, nothing
                                written: a question not under Open questions, a letter not among its options,
                                a question with neither, a spec not being shaped, and any call without --me
-  spec carried <id> --terminal T [--program P] [--tab TAB] --me
-                               Specs' Carry on with an agent… started this agent for a spec being shaped: it is
-                               the agent shaping it now (its terminal and the time are kept, as spec new keeps
-                               the first), until it proposes the spec itself. Refused, nothing written: a spec
-                               not being shaped, a terminal or program that isn't a plain word, a call without --me
   spec cards <id> [--card ID] [--plan]
                                the spec's one card on the board, its slices rows of its ## Slices table
                                (Slice, Title, Repo, Status, Branch, PR, Terminal, Started): --card (or --parent),
@@ -2994,7 +2959,7 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                criterion has no answer or its newest answer differs; partly, not checked and
                                checks by hand waiting go through and are said
   docs [<name>]                the documents folder and every document a spec quotes; one document's text
-  (spec accept, decline, ask, answer and carried are the person's, from Specs)
+  (spec accept, decline, ask and answer are the person's, from Specs)
 
 Every command takes --workspace ID and --json. Agents: never pass --me.`;
 

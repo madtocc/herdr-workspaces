@@ -1110,16 +1110,6 @@ export function splitBy(by) {
   const m = /^(\S+)(?:\s+(\S+))?$/.exec(String(by ?? "").trim());
   return m ? { program: m[1], terminal: m[2] ?? null } : { program: null, terminal: null };
 }
-// The agent shaping a spec: the one that proposed it (spec new, or the latest spec propose), unless Specs started
-// another for the person after that (Carry on with an agent…: spec carried writes carried_by "claude t5k",
-// carried_at and carried_tab into .specs.json). The newer of the two wins, so the carried-on agent's own spec propose
-// hands it back. { by, at (ISO), tab, carried }. proposedBy: the spec file's; st: its .specs.json entry.
-export function shaperOf(proposedBy, st) {
-  const c = st?.carried_by, ct = Date.parse(st?.carried_at ?? ""), pt = Date.parse(st?.proposed_at ?? "");
-  if (isAgent(c) && splitBy(c).terminal && Number.isFinite(ct) && (!Number.isFinite(pt) || ct > pt))
-    return { by: String(c).trim(), at: st.carried_at, tab: st.carried_tab ?? null, carried: true };
-  return { by: proposedBy ?? null, at: st?.proposed_at ?? null, tab: st?.proposed_tab ?? null, carried: false };
-}
 
 // ---------------------------------------------------------------------------------------------
 // Reviews: the latest answer per (id, pr), or per (id, branch) for a review with no pr.

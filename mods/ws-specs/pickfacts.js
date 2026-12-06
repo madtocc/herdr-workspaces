@@ -149,7 +149,6 @@ export function parsePreset(name, file, text) {
 // when it isn't the preset's own. With the launcher, Claude, Codex, Antigravity and Pi get the
 // instructions with --instructions and the task as --task (line breaks as U+2028 on Windows);
 // otherwise both go in the first message. Null when the preset has no command.
-// Returns { argv, task, agent } (agent: the program's name, "claude": Carry on records it as the agent shaping the spec).
 export function launchPlan({ preset, pick, run = null, launcher = false, task = "", windows = false }, k) {
   let argv = k.words(String(preset?.command ?? ""));
   if (argv[0] === "env") argv = argv.slice(1);
@@ -174,9 +173,9 @@ export function launchPlan({ preset, pick, run = null, launcher = false, task = 
   if (launcher && message) {
     const t = windows ? message.replace(/\r\n?|\n/g, "\u2028") : message;
     argv = [argv[0], "--task", t, ...argv.slice(1)];
-    return { argv: assigns.length ? ["env", ...assigns, ...argv] : argv, task: "", agent };
+    return { argv: assigns.length ? ["env", ...assigns, ...argv] : argv, task: "" };
   }
-  return { argv: assigns.length ? ["env", ...assigns, ...argv] : argv, task: message, agent };
+  return { argv: assigns.length ? ["env", ...assigns, ...argv] : argv, task: message };
 }
 
 // --- Where and Branch ---

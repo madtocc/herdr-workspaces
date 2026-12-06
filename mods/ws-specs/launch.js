@@ -268,7 +268,7 @@ async function runPreset({ workspace, folder, name, task, pick, inTree = false, 
     ? await herdr("tab.new", { space: space.id, name, folder, argv: plan.argv, ...extra })
     : await herdr("space.new", { folder, tab: name, argv: plan.argv, ...extra });
   setShared("workspaces.specs.changed", { workspace, at: Date.now() });
-  return { ...made, program: plan.agent ?? null };
+  return made;
 }
 
 const wsCheck = (workspace) => { if (!PLAIN.test(String(workspace ?? ""))) throw new Error("No workspace to record in."); };
@@ -457,37 +457,22 @@ export async function startRecheck({ workspace, spec, criterion = null, quote = 
   }
 }
 
-// Carry on with an agent… (a spec being shaped whose agent ended). answered: the open questions' numbers with an
-// Answer line saved in Specs (carryOnTask tells the agent they're the person's choices).
-// The agent it starts is recorded as the one shaping the spec now (herdr-ws-spec spec carried: its terminal and the
-// time), so Specs follows it: the strip stops offering Save answers and a second Carry on while it works, and answers
-// sent are told to it. Returns { branch, path, terminal, tab, space, recorded } (recorded: false when that failed: the agent
-// is running all the same, and Specs says so).
+// Carry on with an agent… (a spec being shaped whose agent ended): a fresh agent from the spec preset. answered: the
+// open questions' numbers with an Answer line saved in Specs (carryOnTask tells the agent they're the person's choices).
 export async function startCarryOn({ workspace, spec, pick = null, status = null, answered = [] }) {
   wsCheck(workspace);
   if (!spec || !okId(spec.id)) throw new Error("No spec to carry on with.");
   const st = status ?? await specStatus(workspace);
   pick = await specPick(pick, workspace, st);
   const place = await specPlace(st, spec);
-  let made;
   try {
     const task = carryOnTask({ workspace, wsName: st.name || workspace, spec, where: place.where, answered });
-    made = await runPreset({ workspace, status: st, folder: place.folder, name: tabName(spec.slug || String(spec.id).split("/").pop()), task, pick, inTree: place.inTree, presetName: "spec" });
+    const made = await runPreset({ workspace, status: st, folder: place.folder, name: tabName(spec.slug || String(spec.id).split("/").pop()), task, pick, inTree: place.inTree, presetName: "spec" });
+    return { branch: place.tree?.branch ?? null, path: place.folder, ...made };
   } catch (e) {
     await undoTree(place.tree).catch(() => {});
     throw e;
   }
-  // Outside the try: the agent runs now, so a failure here never undoes its worktree.
-  const recorded = Boolean(made?.terminal) && await recordCarried(workspace, spec, made);
-  return { branch: place.tree?.branch ?? null, path: place.folder, ...made, recorded };
-}
-// herdr-ws-spec spec carried: the new agent's terminal, tab and program. true when it was written.
-async function recordCarried(workspace, sp, made) {
-  try {
-    await spec(["spec", "carried", sp.id, "--terminal", String(made.terminal), ...(made.tab ? ["--tab", String(made.tab)] : []),
-      ...(made.program ? ["--program", String(made.program)] : []), "--me", ...(sp.file ? ["--at", sp.file] : []), "--workspace", workspace]);
-    return true;
-  } catch { return false; }
 }
 
 // The documents folder's files, as names relative to it (subfolders three deep, nothing hidden).

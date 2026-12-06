@@ -1236,13 +1236,10 @@ export default class Specs extends View {
         } else {
           // The questions answered in Specs (their Answer lines): the agent writes them into Clarifications first.
           const answered = answeredNumbers(this.specShows[specKey(s)] ?? null);
-          const made = await fn({ workspace: ws, spec: s, status, answered });
-          // The agent started is recorded as the one shaping the spec (launch.js startCarryOn); when that failed it still runs,
-          // but Specs may show the old one ended: said, since a second Carry on would start another.
-          const lost = made?.recorded === false ? " Specs couldn't note it as the agent shaping this spec, so the strip may still show the old one as ended: don't carry on twice." : "";
-          notify({ title: `Carrying on with ${s.title}`, body: (answered.length
+          await fn({ workspace: ws, spec: s, status, answered });
+          notify({ title: `Carrying on with ${s.title}`, body: answered.length
             ? `An agent writes your ${answered.length === 1 ? "answer" : `${answered.length} answers`} into the spec and asks what's still open in its terminal.`
-            : "An agent reads the spec and asks you its open questions in its terminal.") + lost, level: lost ? "warning" : "success" });
+            : "An agent reads the spec and asks you its open questions in its terminal.", level: "success" });
         }
         setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
       } catch (e) {
@@ -1329,8 +1326,8 @@ export default class Specs extends View {
     if (had && !this.beside) cx?.timer?.after(1, () => { try { if (this.follow) this.handle.focus(); else this.query.focus(); } catch {} });
   }
 
-  // Send answers: spec answer writes the picks under their questions (and, while the agent is there, a pending line
-  // in told.jsonl the switcher's tick types to it once it's free); then everything read again. A refusal keeps the
+  // Send answers: spec answer writes the picks under their questions and a pending line in told.jsonl, which the
+  // switcher's tick types to the agent once it's free (or, the agent gone, marks ended); then everything read again. A refusal keeps the
   // picks and says herdr-ws-spec's words in the red strip. Guarded (500 ms) like every write.
   // Save answers (save: the agent ended): the same lines with --save, nobody told; Change answers ends with it.
   sendAnswers(s, cx, { save = false } = {}) {
