@@ -125,7 +125,8 @@ export function sliceLines({ spec, slice, info, home = "", rows = null, columns 
 
 // What a spec card's agent is told about its card at the end of brief(), in place of changing its "status:" line by
 // hand: the two commands that keep the slice's row and the card (herdr-ws-spec spec start and spec done), per slice;
-// for a whole spec card, slices in one repo may be reviewed together (spec review --batch) before one spec done.
+// for a whole spec card, slices in one repo are built in the build message's style, and together they're reviewed
+// at once (spec review --batch) before one spec done.
 // Only with Specs on and the spec read; null otherwise, and the card's own status line stays as it was. file: the
 // card's path as shown; finish: the finish column as the board writes it ("Review"). A card made per slice before
 // (slice:) names its slice: the commands keep that slice's row on the spec's one card, not this file.
@@ -134,7 +135,7 @@ export function sliceCardLine({ on, spec, slice, info, file = "", finish = "Revi
   if (!on || !id || info?.state !== "found") return null;
   const which = sl || "<slice>";
   const where = sl ? `${sl}'s row on the spec's one board card (\`spec start\` makes it when there's none)` : `the slice's row in this card's \`## Slices\` table`;
-  return `This task is tracked in ${file}. ${sl ? "The slice" : "Each slice"} is kept by two commands: run \`herdr-ws-spec spec start ${id} ${which}\` in the folder you build in before ${sl ? "your" : "a slice's"} first change (it writes ${where} and the card's branch), have each of the slice's criteria answered with \`herdr-ws-spec spec review\`, then run \`herdr-ws-spec spec done ${id} ${which}\`: it moves the row to ${finish} once every criterion is answered and none differs, and the card once every row is there.${sl ? "" : ` Slices in one repo can be built in order on one branch and reviewed together before \`spec done\`: \`herdr-ws-spec spec review ${id} --batch <file>\` answers all their criteria, and one \`herdr-ws-spec spec done ${id} <slice>...\` ends them.`} Don't change the card's "status:" line or its rows by hand; if anything is left open, add it under a "## Notes" heading at the end.`;
+  return `This task is tracked in ${file}. ${sl ? "The slice" : "Each slice"} is kept by two commands: run \`herdr-ws-spec spec start ${id} ${which}\` in the folder you build in before ${sl ? "your" : "a slice's"} first change (it writes ${where} and the card's branch), have each of the slice's criteria answered with \`herdr-ws-spec spec review\`, then run \`herdr-ws-spec spec done ${id} ${which}\`: it moves the row to ${finish} once every criterion is answered and none differs, and the card once every row is there.${sl ? "" : ` Slices in one repo are built in the build style the build message's How names (\`Build style: …\`): one slice at a time, each reviewed before the ones that wait for it, or together on one branch, reviewed once before \`spec done\`: \`herdr-ws-spec spec review ${id} --batch <file>\` answers all their criteria, and one \`herdr-ws-spec spec done ${id} <slice>...\` ends them. The \`spec done\` that finishes the spec also waits for an answer to each of its failure cases: \`herdr-ws-spec spec review ${id} F<n>\`.`} Don't change the card's "status:" line or its rows by hand; if anything is left open, add it under a "## Notes" heading at the end.`;
 }
 
 // brief()'s closing line for any card: a spec's card's (sliceCardLine), else the card's own status line, as before.

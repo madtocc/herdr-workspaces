@@ -68,7 +68,7 @@ import {
   docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes,
 } from "./viewfacts.js";
 import { trailLine, trailRows, handArgs, handSig, jsoncStep, sentWords } from "./viewfacts.js";
-import { gearTitle, gearLine, acceptLine, keepAfterLine, setArgs, setError, gearBroken, folderRows, writeArgs, reviewRow, runningAgents, offWords, offChoices } from "./viewfacts.js";
+import { gearTitle, gearLine, acceptLine, styleLine, styleOfStatus, styleNow, statusKey, keepAfterLine, setArgs, setError, gearBroken, folderRows, writeArgs, reviewRow, runningAgents, offWords, offChoices } from "./viewfacts.js";
 import { agentRowLines } from "./pickfacts.js";
 import { buildRowLines } from "./buildfacts.js";
 
@@ -638,9 +638,11 @@ export default class Specs extends View {
   // line and the chips follow at once; then everything is read again.
   setBlock(key, value, cx) {
     const st = this.status;
-    // The review row's value is its automation's switch (status.review), the others the block's keys.
+    // The review row's value is its automation's switch (status.review), the others the block's keys (style is the
+    // status's buildStyle, read as slices unless it says together).
     const isReview = key === "review";
-    const now0 = isReview ? (st?.review?.exists && st.review.enabled ? "on" : "off") : st?.[key];
+    const field = statusKey(key);
+    const now0 = isReview ? (st?.review?.exists && st.review.enabled ? "on" : "off") : key === "style" ? styleNow(st) : st?.[field];
     if (!st?.on || st.configError || this.busy || now0 === value) return;
     const now = Date.now();
     if (tooSoon(this.pressAt, now)) return;
@@ -648,8 +650,8 @@ export default class Specs extends View {
     const a = setArgs(key, value);
     if (!a) return;
     // Lit at once, and the status line with it; put back if herdr-ws-spec refuses.
-    const was = isReview ? st.review : st[key];
-    this.status = isReview ? { ...st, review: { ...(st.review ?? {}), exists: true, enabled: value === "on" } } : { ...st, [key]: value };
+    const was = isReview ? st.review : st[field];
+    this.status = isReview ? { ...st, review: { ...(st.review ?? {}), exists: true, enabled: value === "on" } } : { ...st, [field]: value, ...(key === "style" ? { buildStyleOdd: false } : {}) };
     if (isReview) this.reviewNote = null;
     this.busy = `set-${key}`;
     this.error = null;
@@ -660,7 +662,7 @@ export default class Specs extends View {
       try {
         const r = await cli(ws, a);
         if (ws !== this.workspace) return;
-        if (r.json?.ok !== true) { this.error = setError(r.json, r.error, name); this.status = isReview ? { ...this.status, review: was } : { ...this.status, [key]: was }; return; }
+        if (r.json?.ok !== true) { this.error = setError(r.json, r.error, name); this.status = isReview ? { ...this.status, review: was } : { ...this.status, [field]: was, ...(key === "style" ? { buildStyleOdd: st.buildStyleOdd } : {}) }; return; }
         if (key === "keep" && r.json.changed) this.keepNote = { n };
         if (isReview && r.json.added) this.reviewNote = { added: true };
         setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
@@ -745,13 +747,14 @@ export default class Specs extends View {
 
   // A choice chip, as the off screen's: 26 tall, 13 corners; lit with the accent border. off: greyed,
   // nothing lit, not pressable (a mistaken workspace.jsonc).
-  choiceChip(t, id, label, lit, fn, off = false) {
+  // again: a press on the lit chip still counts (Build style's One slice at a time over a value that is neither).
+  choiceChip(t, id, label, lit, fn, off = false, again = false) {
     const on = lit && !off;
     return h_flex().id(id).h(26).px(11).flex_none().items_center().rounded(13).text_size(12)
       .border_1().border_color(on ? t.accent : t.input).bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted)
       .when(off, (el) => el.opacity(0.5))
-      .when(!off && !on, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
-      .on_click((_e, cx) => { if (!off && !lit) fn(cx); })
+      .when(!off && (!on || again), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
+      .on_click((_e, cx) => { if (!off && (!lit || again)) fn(cx); })
       .child(label);
   }
 
@@ -767,7 +770,7 @@ export default class Specs extends View {
       .when(this.dw > 0, (el) => el.w(this.dw));
   }
 
-  // "Specs in <name>": This workspace (Keep new decisions, Who accepts, where things are read from).
+  // "Specs in <name>": This workspace (Keep new decisions, Who accepts, Build style, where things are read from).
   // The review switch, Turn Specs off and the Agents section come after the folder rows (S2, S3).
   gearPane(t, def, narrow) {
     this.dw = this.width > 0 ? Math.max(0, this.width - (narrow ? 0 : 290) - 44) : 0;
@@ -813,6 +816,12 @@ export default class Specs extends View {
       this.choiceChip(t, "specs-gear-accept-you", "You", accept === "you", (cx) => this.setBlock("accept", "you", cx), off),
       this.choiceChip(t, "specs-gear-accept-agent", "The agent", accept === "agent", (cx) => this.setBlock("accept", "agent", cx), off),
     ], broken ? [] : [{ text: acceptLine(accept) }]));
+    // How Build slices… builds a spec's slices in one repo: "buildStyle", any value but together read as one slice at a time.
+    const style = broken ? null : styleOfStatus(st);
+    v.child(this.settingRow(t, stack, "Build style", [
+      this.choiceChip(t, "specs-gear-style-slices", "One slice at a time", style === "slices", (cx) => this.setBlock("style", "slices", cx), off, Boolean(st.buildStyleOdd)),
+      this.choiceChip(t, "specs-gear-style-together", "Together on one branch", style === "together", (cx) => this.setBlock("style", "together", cx), off),
+    ], broken ? [] : [{ text: styleLine(style) }]));
     // Review each new pull request against the decisions: a switch tied to decisions-review's file.
     const rv = reviewRow(st, { name, note: this.reviewNote, broken: Boolean(broken) });
     v.child(h_flex().flex_none().gap(12).items_start().when(this.dw > 0, (el) => el.w(this.dw))

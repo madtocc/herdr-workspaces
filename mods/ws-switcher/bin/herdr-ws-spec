@@ -11,8 +11,10 @@
 //   herdr-ws-spec review <id> follows|against --said "<one sentence>" [--pr N]
 //   herdr-ws-spec send-back <id> --pr N
 //   herdr-ws-spec on [--keep in|out] [--review | --no-review]
-//   herdr-ws-spec set keep in|out | set accept you|agent | set review on|off   (the person's, from Specs' gear: --me)
+//   herdr-ws-spec set keep in|out | set accept you|agent | set style slices|together | set review on|off
+//   (the person's, from Specs' gear: --me)
 //   herdr-ws-spec off   (the person's: --me)
+//   herdr-ws-spec spec review <id> <n>|F<n> … | --batch   (a criterion's answer, or failure case n's)
 //   herdr-ws-spec spec list|show|check|new|propose|cards|review|start|done …   (specs: see help; a spec is one board
 //   card, its slices rows of its ## Slices table: slicetable.js)
 //   herdr-ws-spec agent-block | titles <id>...
@@ -748,7 +750,11 @@ function cmdStatus(w, flags) {
   const b = w.block.on || w.block.kept ? w.block : F.readBlock({ decisions: {} }, { id: w.id, wsDir: w.dir, root: w.root, home: HOME });
   const json = {
     on: s.on, ...(s.on ? {} : { why: s.why === "workspace" && w.parseError ? "jsonc" : s.why }), ...(s.broken ? { broken: true } : {}), master, workspace: w.id, name: w.name, root: w.root,
-    accept: b.accept, keep: b.keep, dir: b.dir, dirExists: isDir(b.dir), dirSet: Boolean(b.dirRaw),
+    accept: b.accept, keep: b.keep, dir: b.dir,
+    // How a spec's slices in one repo are built ("slices" unless the block says "together"), and whether the key is written.
+    buildStyle: b.buildStyle ?? "slices", buildStyleSet: blockSet(w, "buildStyle"),
+    // A buildStyle written that is neither of the two (read as slices): the gear's One slice at a time writes over it.
+    ...(blockSet(w, "buildStyle") && !F.BUILD_STYLES.includes(w.cfg.decisions.buildStyle) ? { buildStyleOdd: true } : {}), dirExists: isDir(b.dir), dirSet: Boolean(b.dirRaw),
     ...(w.parseError ? { configError: `workspace.jsonc doesn't parse: ${w.parseError}` } : w.block.configError ? { configError: w.block.configError } : {}),
     // A file that doesn't parse: where and what in words (F.jsoncProblem), and whether it holds a
     // decisions block at all, so Specs' gear can keep saying so rather than show the off screen.
@@ -847,11 +853,18 @@ function parseWords(text) {
   return p ? `${p.line ? `line ${p.line}: ` : ""}${p.what}` : "it can't be read";
 }
 
-// set keep in|out, set accept you|agent: one key of the decisions block, from Specs' gear (the
+// set keep in|out, set accept you|agent, set style slices|together ("buildStyle"): one key of the decisions block, from Specs' gear (the
 // person's: --me). Read and written over the file as it is now, never a copy read earlier; the file's
 // comments and every other key stay as they were (F.withBlockValue). Refused, with nothing written,
 // when the file doesn't parse, has no block (Specs is off there) or its block has a mistake.
-const SET_KEYS = { keep: F.KEEP_MODES, accept: F.ACCEPT_MODES, review: ["on", "off"], agent: ["spec", "decision", "build"] };
+const SET_KEYS = { keep: F.KEEP_MODES, accept: F.ACCEPT_MODES, style: F.BUILD_STYLES, review: ["on", "off"], agent: ["spec", "decision", "build"] };
+// The block's key for each set word (style is kept as "buildStyle", beside "agents").
+const BLOCK_KEY = { style: "buildStyle" };
+// What each build style means, in the gear's words.
+const STYLE_WORDS = {
+  slices: "one slice at a time (each slice built and reviewed before the ones that wait for it)",
+  together: "together on one branch (a spec's slices in one repo are built in order on one branch and reviewed once)",
+};
 
 // One write at a time per workspace (set, off, on and the review automation): two presses at the same moment
 // (two Specs views, a script) would each read the file before the other wrote it, and one would be lost.
@@ -1090,7 +1103,7 @@ function cmdOff(w, flags) {
 }
 function cmdSet(w, pos, flags) {
   const [key, value] = pos;
-  if (!SET_KEYS[key]) fail("set takes keep in|out, accept you|agent, review on|off, agent spec|decision <agent>|preset|every or agent build preset <name>|agent <key>|every", 2);
+  if (!SET_KEYS[key]) fail("set takes keep in|out, accept you|agent, style slices|together, review on|off, agent spec|decision <agent>|preset|every or agent build preset <name>|agent <key>|every", 2);
   if (key !== "agent" && pos.length > 2) fail(`set ${key} takes one word after it`, 2);
   // set agent build preset|agent <name> takes four words; set agent spec|decision three.
   if (key === "agent" && value !== "build" && pos.length > 3) tooMany("set agent", pos.slice(1), { "set agent": 2 });
@@ -1107,16 +1120,25 @@ function cmdSet(w, pos, flags) {
     if (!cfg || typeof cfg !== "object" || cfg.decisions === undefined) fail(`Specs is off for ${w.name}: its workspace.jsonc has no "decisions" block, so nothing was written. Turn it on in Specs, or with herdr-ws-spec on.`, 3, { ok: false, error: "off", file: w.file });
     const blk = F.readBlock(cfg, { id: w.id, wsDir: w.dir, root: w.root, home: HOME, efforts: EFFORTS });
     if (blk.configError) fail(`${w.file}'s decisions block has a mistake (${blk.configError}); nothing was written. Fix it first.`, 3, { ok: false, error: "block", file: w.file, why: blk.configError });
-    const was = blk[key];
-    // Already in force (written, or the default with the key left out): nothing to write.
-    if (was === value) { out({ ok: true, key, value, was, changed: false }, `${w.name} already has ${key} ${value}${cfg.decisions[key] === undefined ? " (the default)" : ""}; workspace.jsonc wasn't changed.`); return; }
-    const r = F.withBlockValue(text, key, value);
-    if (r.error) fail(r.unsafe ? `${w.file} couldn't be changed safely here (${r.error}); nothing was written. Change "${key}" in the file itself.` : `${w.file} ${r.error}; nothing was written.`, 3, { ok: false, error: r.unsafe ? "unsafe" : "jsonc", file: w.file });
+    const bk = BLOCK_KEY[key] ?? key;
+    const was = blk[bk];
+    // Already in force (written, or the default with the key left out): nothing to write. A build style the
+    // block holds that isn't one of the two reads as slices, but set style slices writes it over.
+    const raw = cfg.decisions[bk];
+    if (was === value && (key !== "style" || raw === value || raw === undefined)) {
+      out({ ok: true, key, value, was, changed: false }, key === "style"
+        ? `Build style in this workspace is already ${STYLE_WORDS[value]}${raw === undefined ? " (the default)" : ""}; workspace.jsonc wasn't changed.`
+        : `${w.name} already has ${key} ${value}${raw === undefined ? " (the default)" : ""}; workspace.jsonc wasn't changed.`);
+      return;
+    }
+    const r = F.withBlockValue(text, bk, value);
+    if (r.error) fail(r.unsafe ? `${w.file} couldn't be changed safely here (${r.error}); nothing was written. Change "${bk}" in the file itself.` : `${w.file} ${r.error}; nothing was written.`, 3, { ok: false, error: r.unsafe ? "unsafe" : "jsonc", file: w.file });
     // Changed between the read and now (an editor's save, another Specs view): read it again.
     if (read(w.file) !== text) { if (tries < 3) continue; fail(`${w.file} keeps changing; nothing was written. Try again.`, 3, { ok: false, error: "changed", file: w.file }); }
     try { writeFile(w.file, r.text); }
     catch (e) { fail(`Couldn't write ${w.file} (${e?.code === "EACCES" || e?.code === "EPERM" ? "permission denied" : e?.code ?? e?.message ?? e}); nothing was changed.`, 3, { ok: false, error: "write", file: w.file }); }
-    const words = key === "keep"
+    const words = key === "style" ? `Build style in this workspace: ${STYLE_WORDS[value]}.`
+      : key === "keep"
       ? `New decisions in ${w.name} are kept ${value === "out" ? `out of the repos, in ${blk.dir.replace(HOME, "~")}` : "in the repos, each on a branch of its own"}, from the next one. The ones already written stay where they are.`
       : value === "agent"
         ? `In ${w.name} an agent may now accept a decision it proposed itself. Anyone else's proposal, proposed paths, replacing a decision, accepting a spec, declining and reopening still wait for you.`
@@ -2135,12 +2157,18 @@ function cmdSpecShow(w, all, id, flags) {
     quotes: cr.quotes.map((q) => ({ doc: q.doc, text: q.text, found: q.found, file: q.file ?? null, why: q.why ?? null })),
     ...answerFacts(F.criterionTrail(history, cr.n)),
   }));
+  // The failure cases (F1… in the section's order) with their answers, newest first, in --slice and --brief too: they
+  // belong to no slice, the last spec done waits for them, and they're a few lines a slice's reviewer may be asked to
+  // answer. Answers to a number the section no longer has are listed apart (gone) and never count.
+  const fhist = F.failureHistory(readReviews(w), sp.id);
+  const failures = (p.failures ?? []).map((f) => ({ n: f.n, text: f.text, ...answerFacts(F.criterionTrail(fhist, f.n, "failure")) }));
+  const gone = F.goneFailures(fhist, p.failures).map((n) => ({ n, ...answerFacts(F.criterionTrail(fhist, n, "failure")) }));
   const told = s.told.map((t) => { const x = toldShape(t); return x.card ? { ...x, cardFile: all.cards.find((k) => k.id === x.card)?.file ?? null } : x; });
   const fullBody = F.bodyText(s.entry.text);
   // With --slice the body leaves out Clarifications and the criteria (listed above, those of the slices only).
   const sliceBody = only ? F.slicesTableOnly(F.withoutSection(F.withoutSection(fullBody, "Clarifications"), "Acceptance criteria"), only) : fullBody;
   const json = {
-    ...sp, criteria, slices: s.slices.filter(keepSlice), open: p.open, openRound: p.openRound, clarifications: only ? null : p.clarifications, told,
+    ...sp, criteria, failures, ...(gone.length ? { failuresGone: gone } : {}), slices: s.slices.filter(keepSlice), open: p.open, openRound: p.openRound, clarifications: only ? null : p.clarifications, told,
     text: brief ? null : sliceBody, lines: s.entry.text.split("\n").slice(0, 12), ...(only ? { only } : {}), ...(brief ? { brief: true } : {}),
   };
   const L = [`${sp.id}: ${sp.title}`, `Status: ${sp.error ? `can't be read (${sp.error})` : SPEC_WORD[sp.status]}${specNote(sp) && !sp.error ? ` (${specNote(sp)})` : ""}`, `File: ${sp.file}`];
@@ -2160,6 +2188,18 @@ function cmdSpecShow(w, all, id, flags) {
       if (cr.answers.length > 1) L.push(`  ${cr.answers.length} answers: herdr-ws-spec spec show ${sp.id} --json has each`);
     }
   }
+  // F<n>: <text>, then its newest answer (verdict, who, when: said) or "no answer".
+  const fAnswer = (a, trail) => {
+    const where = [F.answerWho(a), a.card, a.at ? String(a.at).slice(0, 16).replace("T", " ") : null].filter(Boolean).join(" · ");
+    const before = (trail ?? []).slice(0, -1).map((v) => `${F.verdictWords({ verdict: v })} → `).join("");
+    return `${before}${F.verdictWords({ verdict: a.verdict })}${where ? ` (${where})` : ""}: ${a.said ?? ""}`;
+  };
+  for (const f of failures) {
+    L.push(`F${f.n}: ${f.text}`);
+    L.push(`  ${f.answers[0] ? fAnswer(f.answers[0], f.trail) : "no answer"}`);
+    if (f.checkByHand) for (const c of f.checkByHand) L.push(`    check by hand: ${c}`);
+  }
+  for (const g of gone) L.push(`F${g.n}: no longer in the spec (its answer doesn't count): ${fAnswer(g.answers[0], g.trail)}`);
   for (const sl of json.slices) L.push(`${sl.id} ${sl.what} (${sl.repo ?? "no repo"})${sl.after.length ? `, after ${sl.after.join(", ")}` : ""}: ${sl.card ? `${sl.card}${sl.cardStatus ? `, ${sl.cardStatus}` : ""}${sl.pr?.words ? `, ${sl.pr.words}` : ""}` : sl.repoWhy ?? "no card yet"}${sl.handChecks?.length ? `; waiting for a check by hand: AC${sl.handChecks.join(", AC")}` : ""}`);
   if (p.openRound) L.push(`Open: round ${p.openRound.round}${p.openRound.sent ? `, sent ${p.openRound.sent}` : ""}`);
   for (const q of p.open) {
@@ -2173,6 +2213,7 @@ function cmdSpecShow(w, all, id, flags) {
     // The open round too: listed above with its why and options.
     // Only what parseOpen read: anything else in the section (a note, a pointer, a Round line in another form) stays.
     if (p.open.length) body = F.replaceSection(body, "Open questions", (() => { const left = F.openLeft(json.text); return ["(Listed above as Open Q…)", ...(left.length ? ["", ...left] : [])].join("\n"); })());
+    if (failures.length) body = F.replaceSection(body, "Failure cases to check", "(Listed above as F1, F2, …)");
     L.push("", sp.error ? json.lines.join("\n") : body);
   }
   out(json, L.join("\n"));
@@ -2503,28 +2544,41 @@ function reviewContext(w, flags) {
 }
 
 // spec review <id> --batch [<file>|-] [--card ID] [--pr N]: a JSON array of { criterion, verdict, said, seen?, except? }
+// and { failure, verdict, said, seen?, except? } (a failure case's: F<n>)
 // from the file (or stdin: none, or -), every entry checked against the spec and spec review's own rules before
 // anything is written, the change (branch, commit, pull request, card) found once, and every answer appended in one
 // write, in order. Any entry wrong: exit 2, reviews.jsonl untouched. An agent's: --me is refused (the person's Checked
 // and It doesn't stay one criterion each, with what It doesn't sends back).
-const BATCH_KEYS = ["criterion", "verdict", "said", "seen", "except"];
+const BATCH_KEYS = ["criterion", "failure", "verdict", "said", "seen", "except"];
 function batchEntries(s, text) {
   let list;
   try { list = JSON.parse(text); } catch (e) { return { problems: [`it isn't JSON (${String(e?.message ?? e).split("\n")[0]})`] }; }
   if (!Array.isArray(list)) return { problems: ["it isn't a JSON array of answers"] };
   if (!list.length) return { problems: ["the array is empty: give at least one answer"] };
-  const problems = [], entries = [], seenN = new Set();
+  const problems = [], entries = [], seenN = new Set(), seenF = new Set();
   const have = new Set(s.parsed.criteria.map((c) => Number(c.n)));
+  const haveF = new Set((s.parsed.failures ?? []).map((f) => Number(f.n)));
+  const num = (v) => (typeof v === "number" ? v : /^\d+$/.test(String(v ?? "").trim()) ? Number(String(v).trim()) : /^F\d+$/i.test(String(v ?? "").trim()) ? Number(String(v).trim().slice(1)) : NaN);
   list.forEach((e, i) => {
     const at = `entry ${i + 1}`;
     if (!e || typeof e !== "object" || Array.isArray(e)) { problems.push(`${at} isn't an object`); return; }
     const extra = Object.keys(e).filter((k) => !BATCH_KEYS.includes(k));
     if (extra.length) problems.push(`${at} has ${extra.map((k) => JSON.stringify(k)).join(", ")}: an answer takes ${BATCH_KEYS.join(", ")}`);
-    const n = typeof e.criterion === "number" ? e.criterion : /^\d+$/.test(String(e.criterion ?? "").trim()) ? Number(String(e.criterion).trim()) : NaN;
-    if (!Number.isInteger(n)) problems.push(`${at}: criterion takes a criterion's number`);
-    else if (!have.has(n)) problems.push(`${at}: ${s.sp.id} has no criterion ${n}`);
-    else if (seenN.has(n)) problems.push(`${at}: criterion ${n} is answered twice; give it once`);
-    if (Number.isInteger(n)) seenN.add(n);
+    // { criterion: n } or { failure: n } (a failure case, F<n> also read), one of them.
+    const isF = e.failure != null;
+    if (isF && e.criterion != null) problems.push(`${at} has both criterion and failure: an answer is for one`);
+    const n = isF ? num(e.failure) : typeof e.criterion === "number" ? e.criterion : /^\d+$/.test(String(e.criterion ?? "").trim()) ? Number(String(e.criterion).trim()) : NaN;
+    if (isF) {
+      if (!Number.isInteger(n)) problems.push(`${at}: failure takes a failure case's number`);
+      else if (!haveF.has(n)) problems.push(`${at}: ${s.sp.id} has no failure case F${n}`);
+      else if (seenF.has(n)) problems.push(`${at}: failure case F${n} is answered twice; give it once`);
+      if (Number.isInteger(n)) seenF.add(n);
+    } else {
+      if (!Number.isInteger(n)) problems.push(`${at}: criterion takes a criterion's number`);
+      else if (!have.has(n)) problems.push(`${at}: ${s.sp.id} has no criterion ${n}`);
+      else if (seenN.has(n)) problems.push(`${at}: criterion ${n} is answered twice; give it once`);
+      if (Number.isInteger(n)) seenN.add(n);
+    }
     if (!F.SPEC_VERDICTS.includes(e.verdict)) problems.push(`${at}: verdict takes ${F.SPEC_VERDICTS.join(", ")}`);
     const said = typeof e.said === "string" ? e.said.trim() : "";
     if (!said) problems.push(`${at}: said takes why, in one sentence`);
@@ -2536,7 +2590,7 @@ function batchEntries(s, text) {
       except = raw.filter((x) => typeof x === "string").map((x) => x.trim()).filter(Boolean);
       if (raw.length && e.verdict !== "met") problems.push(`${at}: except goes with met: met but for a clause nobody could check`);
     }
-    entries.push({ n, verdict: e.verdict, said, seen: e.seen != null ? String(e.seen) : null, except });
+    entries.push({ n, failure: isF, verdict: e.verdict, said, seen: e.seen != null ? String(e.seen) : null, except });
   });
   return { problems, entries };
 }
@@ -2558,8 +2612,26 @@ function cmdSpecReviewBatch(w, all, pos, flags) {
   const who = whoRuns(false);
   const ctx = reviewContext(w, flags);
   let history = F.specHistory(readReviews(w), s.sp.id);
+  let fhistory = F.failureHistory(readReviews(w), s.sp.id);
+  const specCard = F.specCardOf(all.cards, s.sp.id);
   const lines = [], L = [];
   for (const e of entries) {
+    // A failure case's answer: the spec's card (failure cases belong to no slice), else --card or the change's.
+    if (e.failure) {
+      const card = flags.card !== undefined ? ctx.card : specCard ? { id: specCard.id } : ctx.card;
+      const line = {
+        spec: s.sp.id, failure: e.n, verdict: e.verdict, said: e.said, pr: ctx.pr, branch: ctx.branch, card: card?.id ?? null,
+        by: who.name ?? who.preset ?? who.program, ...(who.preset ? { preset: who.preset } : {}), program: who.program, terminal: who.terminal,
+        ...(ctx.commit ? { commit: ctx.commit, ...(ctx.dirty ? { dirty: true } : {}) } : {}),
+        ...(e.seen ? { seen: e.seen } : {}),
+        ...(e.except.length ? { except: F.exceptOf({ except: e.except }) } : {}),
+        at: now(),
+      };
+      fhistory = [...fhistory, line];
+      lines.push({ ...line, checkByHand: F.criterionTrail(fhistory, e.n, "failure").checkByHand ?? null });
+      L.push(`Recorded: ${s.sp.id} F${e.n} ${F.verdictWords(line)}${line.card ? ` (${line.card})` : ""}.`);
+      continue;
+    }
     const slice = s.slices.find((sl) => (sl.criteria ?? []).includes(e.n)) ?? null;
     const sliceCard = slice?.card ? all.cards.find((k) => k.id.toLowerCase() === String(slice.card).toLowerCase()) ?? { id: slice.card } : null;
     let card = ctx.card;
@@ -2598,10 +2670,14 @@ function cmdSpecReviewBatch(w, all, pos, flags) {
 
 function cmdSpecReview(w, all, pos, flags) {
   if (flags.batch !== undefined) return cmdSpecReviewBatch(w, all, pos, flags);
-  const [id, n, verdict] = pos;
-  const usage = 'spec review <id> <criterion> met|partly|differs|unchecked --said "<one sentence>" [--seen run|report|code] [--except "<clause>"]... [--card ID] [--pr N]';
+  const [id, nRaw, verdict] = pos;
+  const usage = 'spec review <id> <criterion>|F<n> met|partly|differs|unchecked --said "<one sentence>" [--seen run|report|code] [--except "<clause>"]... [--card ID] [--pr N]';
+  // F<n>: a failure case's answer (the spec's ## Failure cases to check, numbered in order), kept beside the criteria's.
+  const fm = /^F(\d+)$/i.exec(String(nRaw ?? ""));
+  const n = fm ? fm[1] : nRaw;
   if (!id || !/^\d+$/.test(String(n ?? "")) || !F.SPEC_VERDICTS.includes(verdict)) fail(usage, 2);
   if (!flags.said || flags.said === true) fail('say why in one sentence: --said "…"', 2);
+  if (fm) return reviewFailure(w, all, id, Number(n), verdict, flags);
   if (flags.seen !== undefined && !F.SEEN_WORDS.includes(String(flags.seen))) fail("--seen takes run (you ran it yourself and saw it work), report (a report says it ran) or code (you read the code)", 2);
   const except = (flags.except ?? []).map((x) => String(x).trim());
   if (except.some((x) => !x)) fail('--except takes the clause left to check by hand: --except "<clause>"', 2);
@@ -2657,6 +2733,43 @@ function cmdSpecReview(w, all, pos, flags) {
   if (sent?.error) notes.push(`Not noted on ${sent.card}: ${sent.error}${sent.detail ? ` (${sent.detail})` : ""}. Your answer is recorded; add it to the card by hand.`);
   else if (sent) notes.push(`Noted on ${sent.card}${sent.moved ? `, moved back to ${sent.moved}` : ""}${sent.parent ? `, and ${sent.parent.card} back to ${sent.parent.moved}` : ""}; ${sent.told ? "its agent will be told when it's free (if it has ended, the note waits on the card for its Start)" : "no agent to tell for sure: the note waits on the card for its Start"}.`);
   out({ ok: true, ...line, checkByHand: after ?? null, ...(sent ? { sent } : {}) }, [`Recorded: ${s.sp.id} AC${n} ${F.verdictWords(line)}${line.card ? ` (${line.card})` : ""}.`, ...notes].join("\n"));
+}
+
+// spec review <id> F<n> …: failure case n's answer, in reviews.jsonl as { spec, failure: n, … } (never a criterion, so
+// the two numberings don't meet). A number the spec doesn't have is refused, nothing written. The card is the spec's
+// own (failure cases belong to no slice), else what the change says, else --card. The person's (--me) is recorded the
+// same; nothing is sent back for it.
+function reviewFailure(w, all, id, n, verdict, flags) {
+  if (flags.seen !== undefined && !F.SEEN_WORDS.includes(String(flags.seen))) fail("--seen takes run (you ran it yourself and saw it work), report (a report says it ran) or code (you read the code)", 2);
+  const except = (flags.except ?? []).map((x) => String(x).trim());
+  if (except.some((x) => !x)) fail('--except takes the clause left to check by hand: --except "<clause>"', 2);
+  if (except.length && verdict !== "met") fail("--except goes with met: met but for a clause nobody could check", 2);
+  if (flags.pr !== undefined && !/^\d+$/.test(String(flags.pr))) fail("--pr takes a pull request's number", 2);
+  const s = resolveSpec(all, id, flags.at);
+  if (s.sp.error) fail(`${s.sp.id} can't be read: ${s.sp.error}`, 2, { ok: false, error: "unreadable" });
+  const fs_ = s.parsed.failures ?? [];
+  if (!fs_.some((f) => f.n === n)) fail(`${s.sp.id} has no failure case F${n}${fs_.length ? `; its failure cases are F1 to F${fs_.length}` : ": its Failure cases to check says None."}`, 2, { ok: false, error: "failure", failures: fs_.length });
+  const me = Boolean(flags.me);
+  const who = whoRuns(me);
+  if (me && flags.card !== undefined) fail("--card doesn't go with --me: your answer is about the failure case", 2);
+  const ctx = me ? { pr: flags.pr !== undefined ? Number(flags.pr) : null, branch: null, card: null, commit: null, dirty: false } : reviewContext(w, flags);
+  const from = me && process.env.HC_TERMINAL_ID ? (() => { const g = whoRuns(false); return g.terminal ? `${g.program} ${g.terminal}` : null; })() : null;
+  const history = F.failureHistory(readReviews(w), s.sp.id);
+  const before = F.criterionTrail(history, n, "failure").checkByHand;
+  if (me && verdict === "met" && !before && !flags.force) fail(`nothing waits for a check by hand on failure case F${n} of ${s.sp.id}; look again (--force records your met anyway)`, 2);
+  const specCard = F.specCardOf(all.cards, s.sp.id);
+  const card = flags.card !== undefined ? ctx.card : specCard ? { id: specCard.id } : ctx.card;
+  const line = {
+    spec: s.sp.id, failure: n, verdict, said: String(flags.said), pr: ctx.pr, branch: ctx.branch, card: card?.id ?? null,
+    by: me ? "you" : who.name ?? who.preset ?? who.program, ...(me ? { me: true, ...(from ? { from } : {}) } : {}), ...(!me && who.preset ? { preset: who.preset } : {}), program: who.program, terminal: who.terminal,
+    ...(ctx.commit && !me ? { commit: ctx.commit, ...(ctx.dirty ? { dirty: true } : {}) } : {}),
+    ...(flags.seen !== undefined ? { seen: String(flags.seen) } : {}),
+    ...(except.length ? { except: F.exceptOf({ except }) } : {}),
+    at: now(),
+  };
+  appendLine(`${stateDir(w)}/reviews.jsonl`, line);
+  const after = F.criterionTrail([...history, line], n, "failure").checkByHand;
+  out({ ok: true, ...line, checkByHand: after ?? null }, `${s.sp.id} F${n}: ${F.verdictWords(line).replace(/^./, (x) => x.toLowerCase())}.`);
 }
 
 // The column a slice card in this status goes back to on It doesn't (the board's start column,
@@ -2907,7 +3020,11 @@ function cmdSpecDone(w, all, pos, flags) {
   // The newest answer per criterion (criterionTrail's latest), with what waits for a check by hand.
   const history = F.specHistory(readReviews(w), s.sp.id);
   const trails = Object.fromEntries(s.parsed.criteria.map((c) => [c.n, F.criterionTrail(history, c.n)]));
-  const ask = (b) => F.slicesDone({ ...b, slice: ids, trails, branch });
+  // The spec's failure cases: the done that finishes the spec waits for an answer to each (specfacts slicesDone).
+  const fhist = F.failureHistory(readReviews(w), s.sp.id);
+  const failures = s.parsed.failures ?? [];
+  const failureTrails = Object.fromEntries(failures.map((f) => [f.n, F.criterionTrail(fhist, f.n, "failure")]));
+  const ask = (b) => F.slicesDone({ ...b, slice: ids, trails, branch, failures, failureTrails });
   let r = ask(base);
   if (!r.ok) refuse(r);
   r = writeCard(base.card.file, (k) => ask({ ...base, card: k, rows: k.rows }));
@@ -2922,13 +3039,15 @@ function cmdSpecDone(w, all, pos, flags) {
     const json = {
       ok: true, card: x.card, slice: x.slice, status: x.status, answers: x.answers, cardMoved: Boolean(x.cardMoved), ...(x.cardMoved ? { cardStatus: x.cardMoved } : {}),
       missing: [], differs: [], already: x.already, neverStarted: x.neverStarted, branch: x.branch, branchWritten: x.branchWritten, from: x.from,
+      ...(r.failures ? { failures: r.failures } : {}),
     };
-    out(json, F.doneWords(x, { board: base.board, rows }));
+    out(json, [F.doneWords(x, { board: base.board, rows }), F.doneFailuresLine(r.failures)].filter(Boolean).join("\n"));
     return;
   }
-  const json = { ok: true, card: base.card.id, slices: r.results.map(one), cardMoved: Boolean(r.cardMoved), ...(r.cardMoved ? { cardStatus: r.cardMoved } : {}) };
+  const json = { ok: true, card: base.card.id, slices: r.results.map(one), cardMoved: Boolean(r.cardMoved), ...(r.cardMoved ? { cardStatus: r.cardMoved } : {}), ...(r.failures ? { failures: r.failures } : {}) };
   const L = r.results.map((x) => F.doneWords({ ...x, cardMoved: null }, { board: base.board, rows }));
   if (r.cardMoved) L.push(F.doneCardLine(base.card.id, r.cardMoved, { board: base.board, rows }));
+  if (r.failures) L.push(F.doneFailuresLine(r.failures));
   out(json, L.join("\n"));
 }
 
@@ -3040,6 +3159,9 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
   set accept you|agent         who accepts: you, or an agent too for a decision it proposed itself
                                from its own Herdr terminal (anyone else's proposal, proposed paths,
                                a replacement, spec accept, decline and reopen still wait for you)
+  set style slices|together    how a spec whose slices are all in one repo is built: one slice at a time,
+                               each reviewed before the ones that wait for it (slices, the default), or
+                               together on one branch, reviewed once ("buildStyle" in the block)
                                set is the person's, from Specs' gear (--me); it changes only that key
                                of workspace.jsonc's decisions block, comments and other keys kept; it
                                works while the Specs experiment is off too, as on does
@@ -3057,7 +3179,9 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                --slice (any case, repeatable): the header, decisions and open questions with only
                                those slices' rows and criteria, and the body without Clarifications or Acceptance
                                criteria; --brief leaves the body out (text: null in --json). A slice the spec
-                               hasn't is refused (exit 2) with its slices
+                               hasn't is refused (exit 2) with its slices. The failure cases (F1, F2… in the
+                               order of ## Failure cases to check) follow the criteria, each with its newest
+                               answer or "no answer", with --slice and --brief too (failures: in --json)
   spec new "<title>" [--slug S] [--documents a.md,b.md] [--in-repo | --workspace-level]
                                start a spec (status shaping), where "keep" says; prints
                                its id, then its file
@@ -3079,12 +3203,16 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                but for what nobody here could check; it waits for a check by hand until an
                                answer with --seen run or the person's own (Checked in Specs: --me, never
                                from an agent; with nothing waiting it is refused unless --force)
+  spec review <id> F<n> met|partly|differs|unchecked --said "…" [--seen …] [--except "…"]... [--pr N]
+                               the same for failure case n (F1 is the section's first bullet), kept beside
+                               the criteria's answers with the spec's card; a number the spec hasn't: exit 2
   spec review <id> --batch [<file>|-] [--card ID] [--pr N]
                                several answers at once: a JSON array of { "criterion": 2, "verdict": "met",
                                "said": "…", "seen": "run", "except": ["…"] } from the file (or stdin), every entry
-                               checked first, the change found once, one Recorded: line each. Any entry wrong (not
-                               JSON, [], a criterion the spec hasn't, except without met, an empty said): exit 2,
-                               nothing recorded. Not with --me
+                               checked first, the change found once, one Recorded: line each; { "failure": 2, … }
+                               answers failure case F2. Any entry wrong (not JSON, [], a criterion or failure case
+                               the spec hasn't, except without met, an empty said): exit 2, nothing recorded.
+                               Not with --me
   spec start <id> <slice>... [--branch NAME] [--chain]
                                before a slice's first change: its row on the spec's card to the board's start
                                column, with its Branch (this folder's own branch, or --branch), this terminal and
@@ -3104,7 +3232,10 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                criterion has no answer or its newest answer differs; partly, not checked and
                                checks by hand waiting go through and are said. Several slices (--all: every
                                slice of the spec) are checked in order and written in one write, or none when
-                               any is refused; --json then answers { ok, card, slices: [...] }
+                               any is refused; --json then answers { ok, card, slices: [...] }. The done that
+                               brings the spec's last rows to the finish column also waits for every failure case
+                               (refused while one has no answer or its newest differs; partly and not checked are
+                               said); earlier slices' done doesn't
   docs [<name>]                the documents folder and every document a spec quotes; one document's text
   (spec accept, decline and ask are the person's, from Specs)
 

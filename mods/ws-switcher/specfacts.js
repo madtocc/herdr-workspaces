@@ -84,6 +84,9 @@ export const MASTER_OFF = "Specs is off: it's experimental. Turn it on in Settin
 export const DEFAULT_FOLDER = "docs/adr";
 export const ACCEPT_MODES = ["you", "agent"];
 export const KEEP_MODES = ["in", "out"];
+// How a spec whose slices are all in one repo is built (the gear's Build style row, "buildStyle" in the block):
+// one slice at a time, each reviewed before the ones that wait for it (the default), or together on one branch.
+export const BUILD_STYLES = ["slices", "together"];
 
 // What workspace.jsonc says about Specs. cfg: the parsed file. at: { id, wsDir, root, home }.
 // No block: off. A block that isn't an object, or an accept/keep Herdr doesn't know: on with the
@@ -154,7 +157,9 @@ export function readBlock(cfg, at = {}) {
     else if (/^(true|false)$/i.test(String(b.on).trim())) errors.push(`"on" is ${JSON.stringify(b.on)} in quotes: write "on": ${String(b.on).trim().toLowerCase()} without them${String(b.on).trim().toLowerCase() === "false" ? " to turn Specs off" : ""}`);
     else errors.push(`"on" is ${JSON.stringify(b.on)}, not true or false`);
   }
-  return { on, ...(on ? {} : { kept: true }), accept, keep, folders, dir, dirRaw, ...extra, ...(errors.length ? { configError: errors.join("; ") } : {}) };
+  // "buildStyle": any other value, or none, reads as "slices" (never a mistake: the gear can always set it again).
+  const buildStyle = b.buildStyle === "together" ? "together" : "slices";
+  return { on, ...(on ? {} : { kept: true }), accept, keep, buildStyle, folders, dir, dirRaw, ...extra, ...(errors.length ? { configError: errors.join("; ") } : {}) };
 }
 
 // A workspace's own pick as the block holds it: { pick } or { error } (words after its key).
@@ -1262,7 +1267,7 @@ export function specLine(file) {
 }
 // How a spec is built, the one rule every agent is told (agent-block, the agent guide, the spec skill, Build slices…'
 // first message and the message after Accept say it in these words or point to the commands).
-export const BUILD_RULE = "A spec is built only once it is accepted: if it isn't, stop and say it waits for the person's Accept in Specs. A spec is one board card: its slices are rows of that card's `## Slices` table, never cards of their own. Whoever asked for the build (a card's Start, Build slices…, the person in chat), each slice begins with `herdr-ws-spec spec start <id> <slice>`, has each of its criteria answered with `herdr-ws-spec spec review`, and ends with `herdr-ws-spec spec done <id> <slice>`; those two keep the slice's row and the card's `status:`, so don't edit either by hand. Slices in one repo can be built in order on one branch and reviewed together before `spec done`: answer all their criteria with `herdr-ws-spec spec review <id> --batch <file>`, then end them with one `herdr-ws-spec spec done <id> <slice>...`.";
+export const BUILD_RULE = "A spec is built only once it is accepted: if it isn't, stop and say it waits for the person's Accept in Specs. A spec is one board card: its slices are rows of that card's `## Slices` table, never cards of their own. Whoever asked for the build (a card's Start, Build slices…, the person in chat), each slice begins with `herdr-ws-spec spec start <id> <slice>`, has each of its criteria answered with `herdr-ws-spec spec review`, and ends with `herdr-ws-spec spec done <id> <slice>`; those two keep the slice's row and the card's `status:`, so don't edit either by hand. Slices in one repo are built in the build style the build message's How names (`Build style: …`): one slice at a time, each reviewed before the ones that wait for it, or together on one branch, reviewed once before `spec done`; together, answer all their criteria with `herdr-ws-spec spec review <id> --batch <file>`, then end them with one `herdr-ws-spec spec done <id> <slice>...`. The `spec done` that finishes the spec also waits for an answer to each of its failure cases: `herdr-ws-spec spec review <id> F<n>`.";
 
 // The workspace's Specify project (a top-level "specify" key beside "decisions" in workspace.jsonc):
 // { project, name, secret } or null. project is required; name shows it (the id when missing);
@@ -1537,6 +1542,21 @@ export function parseCriteria(lines) {
   return out;
 }
 
+// Failure cases to check: "- <text>" bullets at the line's start (one space at most), numbered F1, F2… in order; a line
+// indented under one goes on with it, an indented sub-bullet too (its marker dropped), so details never shift the numbers.
+// "None." (or no bullet) is none. [{ n, text }].
+export function parseFailures(lines) {
+  const out = [];
+  let cur = null;
+  for (const l of lines ?? []) {
+    const m = /^\s?[-*+]\s+(.*)$/.exec(l);
+    if (m) { cur = { n: out.length + 1, text: m[1].trim() }; out.push(cur); continue; }
+    if (!l.trim()) continue;
+    if (cur && /^\s+\S/.test(l)) cur.text += ` ${l.trim().replace(/^[-*+]\s+/, "")}`;
+  }
+  return out.filter((x) => x.text && !/^none\.?$/i.test(x.text)).map((x, i) => ({ n: i + 1, text: x.text }));
+}
+
 // A table row's cells, without the outer pipes.
 export function tableCells(row) {
   let r = String(row ?? "").trim();
@@ -1735,7 +1755,7 @@ export function parseSpec(text) {
   const body = fm ? fm.body : s;
   const out = {
     title: "", status: null, statusText: "", proposed_by: null, proposed_at: null, accepted_by: null, accepted_at: null,
-    decisions: [], documents: [], criteria: [], slices: [], open: [], openRound: null, clarifications: [], headings: [],
+    decisions: [], documents: [], criteria: [], failures: [], slices: [], open: [], openRound: null, clarifications: [], headings: [],
     buildsOnIds: [], proposesIds: null, error: null, errorKind: null,
   };
   const tl = titleLineOf(body);
@@ -1755,6 +1775,7 @@ export function parseSpec(text) {
   const secs = specSections(body);
   out.headings = secs.map((x) => x.name);
   out.criteria = parseCriteria(sectionOf(secs, "Acceptance criteria")?.lines);
+  out.failures = parseFailures(sectionOf(secs, "Failure cases to check")?.lines);
   const sl = parseSlices(sectionOf(secs, "Slices")?.lines);
   out.slices = sl.slices;
   if (sl.error && !out.error) { out.error = sl.error; out.errorKind = "slice"; }
@@ -2039,6 +2060,9 @@ export function prWords(f) {
 // decision readers skip them). The latest per (spec, criterion, pull request, else branch) counts.
 
 export const isCriterionReview = (r) => Boolean(r && r.spec && r.criterion != null && !r.id);
+// A failure case's answer: { spec, failure: n, verdict, said, … }, in the same file, never with a criterion (so a
+// criterion n and a failure case n don't meet, and every reader of criteria passes it by).
+export const isFailureReview = (r) => Boolean(r && r.spec && r.failure != null && r.criterion == null && !r.id);
 export const SPEC_VERDICTS = ["met", "partly", "differs", "unchecked"];
 export const specReviewKey = (r) => `${r.spec}|${r.criterion}|${r.pr != null ? `pr:${r.pr}` : `branch:${r.branch ?? ""}`}`;
 // A spec's answers that count, latest first: [{ criterion, verdict, said, pr, card, by, at }].
@@ -2051,6 +2075,17 @@ export function specAnswers(reviews, specId) {
 export function specHistory(reviews, specId) {
   return (reviews ?? []).filter((r) => isCriterionReview(r) && String(r.spec).toLowerCase() === String(specId).toLowerCase())
     .map((r, i) => ({ r, i })).sort((a, b) => (Date.parse(a.r.at) || 0) - (Date.parse(b.r.at) || 0) || a.i - b.i).map((x) => x.r);
+}
+
+// Every answer a spec's failure cases got, oldest first (criterionTrail(history, n, "failure") reads one).
+export function failureHistory(reviews, specId) {
+  return (reviews ?? []).filter((r) => isFailureReview(r) && String(r.spec).toLowerCase() === String(specId).toLowerCase())
+    .map((r, i) => ({ r, i })).sort((a, b) => (Date.parse(a.r.at) || 0) - (Date.parse(b.r.at) || 0) || a.i - b.i).map((x) => x.r);
+}
+// The failure case numbers answered that the spec no longer has (its section shortened since): shown, never counted.
+export function goneFailures(history, failures) {
+  const have = new Set((failures ?? []).map((f) => Number(f.n)));
+  return [...new Set((history ?? []).map((r) => Number(r.failure)).filter((n) => Number.isInteger(n) && !have.has(n)))].sort((a, b) => a - b);
 }
 
 // How a reviewer knew: run (ran it and saw it work), report (a report says it ran), code (read it).
@@ -2069,8 +2104,9 @@ export const settlesHand = (r) => r?.verdict === "met" && (r?.me === true || r?.
 // adds its clauses; they stay through later answers until one settles them (settlesHand): the
 // person's, or one that ran it (its own --except clauses then are what's left). Another agent's
 // code read doesn't clear them.
-export function criterionTrail(history, n) {
-  const mine = (history ?? []).filter((r) => Number(r.criterion) === Number(n));
+// key "failure": a failure case's, from failureHistory.
+export function criterionTrail(history, n, key = "criterion") {
+  const mine = (history ?? []).filter((r) => Number(r[key]) === Number(n));
   const trail = [];
   for (const r of mine) if (trail[trail.length - 1] !== r.verdict) trail.push(r.verdict);
   let hand = [];
@@ -2485,7 +2521,47 @@ function slicesFold(ctx, one) {
   return { ok: true, card: ctx.card?.id ?? null, set, fields, cardMoved: fields.status ?? null, results };
 }
 export const slicesStart = (ctx) => slicesFold(ctx, sliceStart);
-export const slicesDone = (ctx) => slicesFold(ctx, sliceDone);
+// spec done for slices: as each one's, and the done that finishes the spec, decided as the card's move is
+// (cardFieldsAfter: every one of the spec's slices has a row in the finish column or later after it, a row of a slice
+// the spec no longer has not counting), with a row moved now or the card moving now, also waits for the spec's failure cases (ctx.failures: [{ n, text }],
+// ctx.failureTrails: { [n]: criterionTrail(failureHistory, n, "failure") }): refused while one has no answer or its
+// newest answer differs, nothing written. Earlier slices' done never waits for them. A finishing answer has
+// failures: [{ n, verdict, hand }] (partly and not checked let it through, named as a criterion's are).
+export function slicesDone(ctx) {
+  const r = slicesFold(ctx, sliceDone);
+  if (!r.ok || r.make) return r;
+  const board = ctx.board;
+  const fin = board.columns.indexOf(board.finish);
+  const rows = rowsAfter(ctx.rows, r.set ?? {}) ?? [];
+  const slices = ctx.slices ?? [];
+  const every = slices.length > 0 && slices.every((sl) => { const x = rows.find((y) => String(y.slice).toUpperCase() === String(sl.id).toUpperCase()); return x && columnAt(board.columns, x.status) >= fin; });
+  const finishing = every && (r.results.some((x) => !x.already) || Boolean(r.cardMoved));
+  if (!finishing || !(ctx.failures ?? []).length) return r;
+  const trails = ctx.failureTrails ?? {};
+  const failures = ctx.failures.map((f) => {
+    const t = trails[f.n] ?? trails[String(f.n)] ?? null;
+    return { n: Number(f.n), verdict: t?.latest?.verdict ?? null, hand: t?.checkByHand ?? null };
+  });
+  const missing = failures.filter((a) => !a.verdict).map((a) => `F${a.n}`);
+  const differs = failures.filter((a) => a.verdict === "differs").map((a) => `F${a.n}`);
+  if (missing.length || differs.length) {
+    const id = ctx.spec?.id ?? "";
+    const which = andWords(r.results.map((x) => x.slice));
+    const bits = [];
+    if (missing.length) bits.push(`failure ${missing.length > 1 ? "cases" : "case"} ${andWords(missing)} ${missing.length > 1 ? "have" : "has"} no answer`);
+    if (differs.length) bits.push(`${missing.length ? "" : `failure ${differs.length > 1 ? "cases" : "case"} `}${andWords(differs)} ${differs.length > 1 ? "differ" : "differs"}`);
+    const n = missing.length + differs.length;
+    return { ok: false, error: "failures", card: r.card, slices: r.results.map((x) => x.slice), missingFailures: missing, differsFailures: differs, failures,
+      message: `${which} would finish ${id}: ${bits.join(", and ")}. Record ${n > 1 ? "them" : "it"} with herdr-ws-spec spec review ${id} F<n>, then run this again.` };
+  }
+  return { ...r, failures };
+}
+// The failure cases' line after a done that finished the spec: "Failure cases: F1 met; F2 partly; F3 not checked."
+export function doneFailuresLine(failures) {
+  if (!failures?.length) return null;
+  const v = (a) => ({ met: "met", partly: "partly", unchecked: "not checked" }[a.verdict] ?? String(a.verdict)) + (a.verdict === "met" && a.hand?.length ? `, with ${a.hand.length > 1 ? `${a.hand.length} checks` : "a check"} by hand waiting` : "");
+  return `Failure cases: ${failures.map((a) => `F${a.n} ${v(a)}`).join("; ")}.`;
+}
 
 // The branch line's words when a row has no branch: after a start or a done.
 function noBranchWords(r) {
