@@ -25,6 +25,13 @@
 //   just opened) shows its body's line beside Open on GitHub (solid) and Copy link (as wide as "Copied"
 //   from the start); a click on the rest of it opens the link too (cut.js linkOf). The platform's opener
 //   opens it (open, explorer.exe, xdg-open), as Worktrees opens a pull request's tag.
+// - It stands off the terminal under it (herdr-app#1808: `popover` is about 1.2:1 off the background in
+//   a dark theme and equal to it in a light one): filled `raised`, a 1px `input` edge inside Herdr's own
+//   frame (1px `border`, 8px corners, so 7px here), and a 3px strip down the left in the level's colour
+//   (`blocked` error, `working` warning, `done` success, `accent` info), drawn as a left border on its own
+//   layer so it curves with the corners. The strip replaces the 8px level dot (an `icon` still shows).
+//   The hover tints that layer, over `raised`. Copy and Copy link are outlined (1px `input`, `hover` fill)
+//   since `raised` is now the card's own fill. The × sits at top 24, centred inside the edge.
 //
 // How notifications look. Anything can post one with notify({ title, body,
 // level, icon, action }); replace this mod to restyle them all. Click to
@@ -114,11 +121,13 @@ export default class Toast extends View {
     // A link (a pull request just opened): Open on GitHub and Copy link beside the body's line.
     const link = !undo && !command ? linkOf(p.link) : null;
     const small = (id, text, solid, action) => h_flex().id(id).h(20).px(8).flex_none().rounded(4).items_center().justify_center()
-      .text_size(11.5).font_medium().cursor_pointer().hover((x) => x.opacity(0.88))
-      .when(solid, (b) => b.bg(t.solid).text_color(t.solid_foreground)).when(!solid, (b) => b.min_w(70).bg(t.raised).text_color(t.foreground))
+      .text_size(11.5).font_medium().cursor_pointer()
+      .when(solid, (b) => b.bg(t.solid).text_color(t.solid_foreground).hover((x) => x.opacity(0.88)))
+      .when(!solid, (b) => b.min_w(70).border_1().border_color(t.input).text_color(t.foreground).hover((x) => x.bg(t.hover).border_color(t.dim)))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); action(cx); })
       .child(text);
+    const level = t[DOT[p.level] ?? "accent"];
     return h_flex()
       .id("toast")
       .relative()
@@ -127,9 +136,16 @@ export default class Toast extends View {
       .pr(34)
       .gap(12)
       .items_center()
-      .bg(t.popover)
+      // Inside Herdr's frame (a 1px `border`, 8px corners): `raised` and a 1px `input` edge at 7px, so the
+      // card stands off the terminal under it in a dark and a light theme.
+      .bg(t.raised)
+      .border_1()
+      .border_color(t.input)
+      .rounded(7)
       .when(!undo, (el) => el.cursor_pointer())
-      .hover((s) => s.bg(t.hover))
+      // The level's 3px strip down the left, a left border on a layer of its own so it curves with the
+      // corners (GPUI clips children to a square), and the hover's tint over `raised` on the same layer.
+      .child(div().absolute().inset_0().rounded(6).border_l(3).border_color(level).hover((s) => s.bg(t.hover)))
       // A toast with an undo does nothing on a click: only Put it back and × act.
       .on_click(() => {
         if (undo) return;
@@ -137,7 +153,7 @@ export default class Toast extends View {
         else if (p.action?.name) run(p.action.name, p.action.args ?? {});
         closeOverlay(p.overlay);
       })
-      .child(p.icon ? image(p.icon).w(18).h(18).flex_none() : div().size(8).rounded(4).flex_none().bg(t[DOT[p.level] ?? "accent"]))
+      .when(Boolean(p.icon), (el) => el.child(image(p.icon).w(18).h(18).flex_none()))
       .child(
         v_flex()
           .id("toast-text")
@@ -162,14 +178,14 @@ export default class Toast extends View {
           .when(Boolean(command), (el) => el.child(h_flex().gap(8).items_center()
             .child(div().flex_1().min_w(0).truncate().tooltip(command).text_size(12).text_color(t.muted).child(command))
             // Copy keeps the width "Copied" needs from the start; its press and click aren't the toast's.
-            .child(h_flex().id("toast-login-copy").flex_none().min_w(54).justify_center().px(6).py(3).rounded(4).bg(t.raised)
-              .text_size(12).text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover))
+            .child(h_flex().id("toast-login-copy").flex_none().h(20).min_w(54).px(8).items_center().justify_center().rounded(4).border_1().border_color(t.input)
+              .text_size(11.5).font_medium().text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover).border_color(t.dim))
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(command); this.copied = true; cx.notify(); })
               .child(this.copied ? "Copied" : "Copy")))),
       )
       // The ×: closes the toast, its action not run.
-      .child(h_flex().id("toast-close").absolute().right(8).top(26).size(20).rounded(5).items_center().justify_center()
+      .child(h_flex().id("toast-close").absolute().right(8).top(24).size(20).rounded(5).items_center().justify_center()
         .text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Close")
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => { cx.stop_propagation(); closeOverlay(p.overlay); })

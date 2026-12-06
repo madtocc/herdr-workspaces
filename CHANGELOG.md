@@ -10,6 +10,10 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 ### New
 - **Open on board from Specs.** Add to board now says what it did in a toast at once, naming the card and its column ("Added ACM-11 in Backlog", "Linked ACM-7 in Todo", "Added S4 to ACM-11 in Todo"), and a click on it shows the card on the board. So does the head's **Open ACM-11 · Todo** button, whenever the spec has its card (one accepted on its branch and not merged too), which takes the card's id out of the head's line; the box under the head has **Open on board** while the head has none. Specs names columns as the board heads them everywhere ("Todo", not "To do"). The board opens no dialog for it: it empties a search that would hide the card, opens its folded column or List section, scrolls the card into view and lights its border in the accent for a moment. A pull request's toast, the bell and Notes still open the card's dialog. Existing installs: copy `mods/ws-specs` (`main.js`, `viewfacts.js`), `mods/ws-board` (`main.js` and the new `revealfacts.js`) and `mods/ws-switcher` (`main.js`).
 
+### Fixed
+- **Toasts stand off the terminal under them and show their level.** A toast was filled `popover`, about 1.2:1 off a dark terminal and the same colour as a light one (herdr-app#1808), and only an 8px dot told an error from a success. It is now filled `raised` with a 1px `input` edge, and a 3px strip down its left in the level's colour (red error, yellow warning, the theme's done colour for success, accent for info) takes the dot's place; an icon still shows. Copy and Copy link are outlined, since `raised` is now the card's own fill. Existing installs: copy `mods/ws-toast` (`main.js`).
+- **The Spaces list no longer polls.** It used to look at every space four times a second; now it looks only when Herdr's data changes, a repo's git folder changes, or once a minute while the window is in front, with less work per look in a sidebar with many spaces and terminals. Copy `mods/ws-spaces` again, including its new `spacefacts.js`.
+
 ## [0.41.0] - 2026-12-06
 
 ### New
