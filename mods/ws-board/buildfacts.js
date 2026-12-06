@@ -13,10 +13,11 @@
 // - The order: a slice after the slices it depends on, else the spec's order; a cycle or a slice named
 //   that isn't there never hangs it.
 // - buildMessage() is the builder's first message, buildSays() the one sentence the dialog shows for
-//   it until Show and edit. Slices all in one repo are built the workspace's build style (style, "buildStyle" in
-//   its decisions block): one slice at a time, each reviewed before the ones that wait for it ("slices", the
-//   default), or in order on one branch and reviewed together (spec review --batch, then one spec done:
-//   "together"); the How's first line names it. In different repos, a branch per repo, side by side.
+//   it until Show and edit. Slices all in one repo are built the build style that applies (style: the workspace's
+//   own, "buildStyle" in its decisions block, else every workspace's, ~/.herdr/settings.jsonc's "specs"): one
+//   slice at a time, each reviewed before the ones that wait for it ("slices", the default), or in order on one
+//   branch and reviewed together (spec review --batch, then one spec done: "together"); the How's first line names it.
+//   In different repos, a branch per repo, side by side.
 // - parseBuildPick() and withBuildPick() read and write who was picked, `"build"` in
 //   ~/.herdr/settings.jsonc.
 // - buildSourceFrom() is the one rule for who builds in a workspace and where that pick lives: the Specs
@@ -776,7 +777,8 @@ function reviewChecks(plan, { id, withSpec, together = false }) {
   return L;
 }
 
-// The two build styles ("buildStyle" in a workspace's decisions block, herdr-ws-spec set style): "slices", one slice
+// The two build styles ("buildStyle" in a workspace's decisions block or, for every workspace without one, in
+// ~/.herdr/settings.jsonc's "specs"; herdr-ws-spec set style [--every]): "slices", one slice
 // at a time, each built and reviewed before the ones that wait for it (the default), and "together", in order on one
 // branch, reviewed once. Anything else, or nothing, is "slices".
 export const BUILD_STYLES = ["slices", "together"];

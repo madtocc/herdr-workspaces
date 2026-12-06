@@ -360,6 +360,33 @@ export function withBlockValue(text, key, value, fmt = JSON.stringify) {
   return { text: next };
 }
 
+// workspace.jsonc's text with one key of its "decisions" block taken out (set style same: "buildStyle"), with its line
+// and the comment lines just above it only when they name the key (its own comment; a heading over the keys after it
+// stays), every other line as it was. { text } (same text and already: true when the
+// key isn't there), or { error } as withBlockValue's (unsafe: true when the edit wouldn't read back as that one change).
+export function withoutBlockValue(text, key) {
+  const s = String(text ?? "");
+  let was;
+  try { was = parseJsonc(s); } catch (e) { return { error: `doesn't parse: ${e.message}` }; }
+  if (!was || typeof was !== "object" || Array.isArray(was)) return { error: "isn't an object" };
+  const blk = was.decisions;
+  if (blk === undefined) return { error: "has no decisions block", off: true };
+  if (!blk || typeof blk !== "object" || Array.isArray(blk)) return { error: "has a decisions block that isn't an object" };
+  if (blk[key] === undefined) return { text: s, already: true };
+  const b = blankComments(s);
+  const root = objectMembers(b, b.search(/\S/));
+  const dm = root ? root.members.filter((m) => m.key === "decisions").pop() : null;
+  const block = dm ? objectMembers(b, dm.at) : null;
+  if (!block) return { error: "its decisions block couldn't be followed", unsafe: true };
+  const want = JSON.parse(JSON.stringify(was));
+  delete want.decisions[key];
+  const next = removeMember(s, b, block, key, (text) => text.includes(key));
+  let got;
+  try { got = parseJsonc(next); } catch { return { error: "the edit wouldn't read back", unsafe: true }; }
+  if (JSON.stringify(got) !== JSON.stringify(want)) return { error: "the edit wouldn't read back", unsafe: true };
+  return { text: next };
+}
+
 // A value written into workspace.jsonc on one line, as a person would: { "agent": "codex", "model": null }.
 export function jsonInline(v) {
   if (v && typeof v === "object" && !Array.isArray(v)) {
@@ -442,8 +469,9 @@ function setMember(s, b, open, obj, key, v) {
 
 // An object's member taken out (the last of that key), its comma with it: the one after it, or, for the
 // object's last member, the one before it. Standing alone on its line(s), the whole line goes, with a comment
-// at its end and the comment lines just above it (that pick's own). obj: objectMembers' answer.
-function removeMember(s, b, obj, key) {
+// at its end and the comment lines just above it (that pick's own). obj: objectMembers' answer. ownComment: when
+// given, those comment lines go only when they are the key's own (ownComment(their text) is true); else they stay.
+function removeMember(s, b, obj, key, ownComment = null) {
   const i = obj.members.map((m) => m.key).lastIndexOf(key);
   if (i < 0) return s;
   const hit = obj.members[i], prev = obj.members[i - 1] ?? null, last = i === obj.members.length - 1;
@@ -470,6 +498,8 @@ function removeMember(s, b, obj, key) {
       if (!/^\s*\/\/.*$/.test(s.slice(up, from - 1).replace(/\r$/, ""))) break;
       from = up;
     }
+    // Not the key's own (a heading over the keys after it too): the comment lines stay.
+    if (ownComment && from < lineStart(hit.keyAt) && !ownComment(s.slice(from, lineStart(hit.keyAt)))) from = lineStart(hit.keyAt);
   } else {
     while (to < s.length && s[to] === " ") to++;
   }

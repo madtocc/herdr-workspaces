@@ -12,6 +12,8 @@
 // and which plans and limits the status bar's Plan usage shows (the "usage" block, written by the
 // Plan usage limits panel's Customize in ws-status: only what someone turned on or off).
 // And whether Workspaces looks for its own updates by itself (Settings > Updates, the "updates" block).
+// And how every workspace that hasn't chosen its own builds a spec's slices in one repo (the "specs" block,
+// written by herdr-ws-spec set style --every, from Specs' gear).
 // Copied in ws-settings (the screen), ws-agents (which reads it into shared "workspaces.settings"
 // for the mods that only draw), ws-switcher (its runners, in the sidebar and the background
 // runner), ws-status (its timed usage asks, and Customize's "usage" block) and ws-files (Files and its Cmd-click handler read
@@ -998,6 +1000,100 @@ function editUsageSetting(s, key, on) {
   }
   const empty = /^\s*\}/.test(b.slice(root + 1));
   return `${s.slice(0, root + 1)}\n${USAGE_NOTE.join("\n")}\n  "usage": {\n    ${JSON.stringify(key)}: ${on}\n  }${empty ? "\n" : ",\n"}${s.slice(root + 1)}`;
+}
+
+// --- Specs: every workspace's build style ("specs": { "buildStyle" }, herdr-ws-spec set style --every) ---
+
+// How a spec whose slices are all in one repo is built in every workspace that hasn't chosen its own (Specs' gear,
+// "buildStyle" in its workspace.jsonc's decisions block): "slices", one slice at a time (the default), or "together".
+export const SPECS_BUILD_STYLES = ["slices", "together"];
+// The block's comment, written with it when the file has none.
+const SPECS_NOTE = [
+  "  // Specs: how a spec whose slices are all in one repo is built, in every workspace that hasn't chosen its own in",
+  "  // Specs' gear: \"slices\" (one slice at a time) or \"together\" (on one branch).",
+];
+
+// Every workspace's build style as the file says it: { style, set, odd, error }. style is "slices" unless the file
+// says "together"; set: the file has a "buildStyle" in "specs" (or a "specs" that isn't an object); odd: that value
+// is neither of the two (a number, "weird"), read as "slices"; error: the file doesn't parse, read as "slices" too.
+// No file, or an empty one: "slices".
+export function specsBuildStyle(text) {
+  if (text == null || !String(text).trim()) return { style: "slices", set: false };
+  let raw;
+  try { raw = JSON.parse(stripJsonc(String(text))); } catch (err) { return { style: "slices", set: false, error: String(err?.message ?? err) }; }
+  const specs = raw && typeof raw === "object" && !Array.isArray(raw) ? raw.specs : undefined;
+  if (specs === undefined) return { style: "slices", set: false };
+  if (!specs || typeof specs !== "object" || Array.isArray(specs)) return { style: "slices", set: true, odd: true };
+  const v = specs.buildStyle;
+  if (v === undefined) return { style: "slices", set: false };
+  return SPECS_BUILD_STYLES.includes(v) ? { style: v, set: true } : { style: "slices", set: true, odd: true };
+}
+
+// JSON with every object's keys in order, so two values compare whatever order their keys were written in.
+const sortedJson = (v) => JSON.stringify(v, (_, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
+
+// The file's text with every workspace's build style set, its comments kept: only that value changes (one that
+// isn't one of the two, a number or "weird", is written over); a "specs" block without the key gets it first; a
+// file without the block gets it, with its comment, at the top; a "specs" that isn't an object (true, null, a list)
+// is written over with the block, so Specs' gear can always set it; no file (or an empty one) gets the starter with
+// the block. Null when the value isn't one of the two, or the text can't be changed safely: not JSONC, not an object,
+// its "buildStyle" is an object or a list, or the edit wouldn't read back as only that change (a "specs" that's
+// there twice).
+export function withSpecsBuildStyle(text, value) {
+  if (!SPECS_BUILD_STYLES.includes(value)) return null;
+  const base = text == null || !String(text).trim() ? starter() : String(text);
+  const next = editSpecsBuildStyle(base, value);
+  if (next == null) return null;
+  let was, now;
+  try { was = JSON.parse(stripJsonc(base)); now = JSON.parse(stripJsonc(next)); } catch { return null; }
+  if (!was || typeof was !== "object" || Array.isArray(was)) return null;
+  const specs = was.specs && typeof was.specs === "object" && !Array.isArray(was.specs) ? was.specs : {};
+  return sortedJson(now) === sortedJson({ ...was, specs: { ...specs, buildStyle: value } }) ? next : null;
+}
+
+// withSpecsBuildStyle()'s edit, before it's read back.
+function editSpecsBuildStyle(s, value) {
+  if (parseSettings(s).error) return null;
+  const b = blankComments(s);
+  const root = b.search(/\S/);
+  if (root < 0 || b[root] !== "{") return null;
+  const v = JSON.stringify(value);
+  const block = topBlock(b, "specs");
+  if (block === "other") {
+    // A "specs" that isn't an object: its value (a word, a number, a string or a list) replaced by the block.
+    const close = closeOf(b, root);
+    const has = close < 0 ? null : directKey(b, root, close, "specs");
+    if (!has || has[2] === "{") return null;
+    const at = root + 1 + has.index + has[1].length;
+    const end = has[2] === "[" ? closeOf(b, at) + 1 : at + has[2].length;
+    if (end <= at) return null;
+    return `${s.slice(0, at)}{ "buildStyle": ${v} }${s.slice(end)}`;
+  }
+  if (block) {
+    const [open, close] = block;
+    const has = directKey(b, open, close, "buildStyle");
+    if (has) {
+      if (has[2] === "{" || has[2] === "[") return null;
+      const at = open + 1 + has.index;
+      return s.slice(0, at) + has[1] + v + s.slice(at + has[0].length);
+    }
+    if (!s.slice(open + 1, close).trim()) return `${s.slice(0, open)}{ "buildStyle": ${v} }${s.slice(close + 1)}`;
+    if (!b.slice(open + 1, close).includes("\n")) return `${s.slice(0, open + 1)} "buildStyle": ${v},${s.slice(open + 1)}`;
+    return `${s.slice(0, open + 1)}\n    "buildStyle": ${v},${s.slice(open + 1)}`;
+  }
+  const empty = /^\s*\}/.test(b.slice(root + 1));
+  return `${s.slice(0, root + 1)}\n${SPECS_NOTE.join("\n")}\n  "specs": { "buildStyle": ${v} }${empty ? "\n" : ",\n"}${s.slice(root + 1)}`;
+}
+
+// The index of the } or ] closing the object or list opened at b[open] (comment-blanked text), or -1.
+function closeOf(b, open) {
+  let d = 0;
+  for (let k = open; k < b.length; k++) {
+    if (b[k] === '"') { k++; while (k < b.length && b[k] !== '"') k += b[k] === "\\" ? 2 : 1; }
+    else if (b[k] === "{" || b[k] === "[") d++;
+    else if ((b[k] === "}" || b[k] === "]") && --d === 0) return k;
+  }
+  return -1;
 }
 
 // How deep `at` is inside nested objects and arrays of the (comment-blanked) text.
