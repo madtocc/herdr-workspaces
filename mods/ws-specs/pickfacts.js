@@ -532,13 +532,19 @@ export function recheckTask({ workspace, wsName, spec, gone = [], where }) {
   ].join("\n\n");
 }
 
-// Carry on with an agent… (state 32 with its agent ended): read the spec, go on from Open questions.
-export function carryOnTask({ workspace, wsName, spec, where }) {
+// Carry on with an agent… (state 32 with its agent ended): read the spec, go on from Open questions. answered: the
+// numbers of the open questions with an `Answer (in Specs, …)` line under them (the person's, saved in Specs): the
+// agent writes those into Clarifications first and asks only what is still open.
+export function carryOnTask({ workspace, wsName, spec, where, answered = [] }) {
   if (!okId(spec?.id)) throw new Error(`“${String(spec?.id ?? "").slice(0, 60)}” isn't an id herdr-ws-spec can take.`);
+  const ns = [...new Set((answered ?? []).map(Number).filter(Number.isInteger))].sort((a, b) => a - b).map((n) => `Q${n}`);
+  const qs = ns.length <= 1 ? ns[0] ?? "" : `${ns.slice(0, -1).join(", ")} and ${ns[ns.length - 1]}`;
   return [
     `Carry on shaping the spec ${spec.id} ${cutTitle(spec.title)} for ${wsName} with the spec skill. The agent that started it ended in the middle of the interview.`,
-    `Read it first: \`herdr-ws-spec spec show ${spec.id} --workspace ${workspace}\`. What is under Clarifications is settled. Its Open questions are what was still waiting: ask me those that are still open here, in this terminal, as the skill says, and never settle one to its recommendation. Write each answer into the spec at once.`,
+    `Read it first: \`herdr-ws-spec spec show ${spec.id} --workspace ${workspace}\`. What is under Clarifications is settled.`,
+    ns.length ? `I answered ${qs} in Specs: the \`Answer (in Specs, <date>)\` line under ${ns.length === 1 ? "that question" : "each of them"} in Open questions is my explicit choice. For each, first write it into \`## Clarifications\` as \`- Q<n>: <question> → <answer> (<letter>) (answered in Specs)\` (a note goes with its answer; a note alone is the answer, in my words: \`(own words)\` in place of the letter), edit the sections it changes, and take the question off \`## Open questions\`. Don't ask me those again.` : "",
+    `Its Open questions are what was still waiting: ask me ${ns.length ? "only those with no Answer line" : "those that are still open"} here, in this terminal, as the skill says, and never settle one to its recommendation. Write each answer into the spec at once.`,
     specWhere(where, wsName),
     `When it's written, run \`herdr-ws-spec spec propose ${spec.id} --workspace ${workspace}\` and stop: I accept it in Specs.`,
-  ].join("\n\n");
+  ].filter(Boolean).join("\n\n");
 }

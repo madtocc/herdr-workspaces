@@ -1106,7 +1106,8 @@ review's Goes against in the bell.
 For specs (the same switches): `herdr-ws-spec` reads `docs/specs/*/spec.md` in each
 repo's checkouts and the workspace's specs and documents folders (`specs` and `docs`
 beside its decisions folder unless the block says), and writes spec files (`spec new`,
-`propose`, your accept and decline), the spec's one card in the
+`propose`, your accept and decline, and your answers to a round, `spec answer`: one
+`Answer (in Specs, …)` line under each question, nothing else, never committed), the spec's one card in the
 workspace's `tasks/` (`spec cards`: its `spec:` line and its `## Slices` table), `decisions/.specs.json`, `told.jsonl` and
 `reviews.jsonl` in the workspace's folder, with `add`/`commit` only on a `spec/…`
 branch; it reads `~/.herdr/runner/prs.json` for the slices' pull requests.

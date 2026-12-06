@@ -127,7 +127,8 @@
 //                        It doesn't: { card, moved, told, spec, criterion }, for the view's "Sent to" line
 //   workspaces.specs.open     { workspace, id, at }: show Specs on that decision (the bell's Goes against entry sets it
 //                        before ws-switcher.show/specs/<workspace>; the view selects it and takes it); or { workspace,
-//                        spec, at }: on that spec, on the Specs tab (the bell's differs and quote gone entries)
+//                        spec, at }: on that spec, on the Specs tab (the bell's differs and quote gone entries; ws-switcher.show/specs/<ws>/<spec>,
+//                        the toast of a round's answers an ended agent wasn't told)
 //   workspaces.specs.quotes   { [workspace]: { gone, at } }: how many quotes are gone in each workspace's proposed and
 //                        accepted specs, by the quote watch (notiflog.js; tellfacts.js quotesShared); a workspace with
 //                        none isn't in it. Informational: the Docs and Specs tabs may draw a dot from it
@@ -2325,6 +2326,9 @@ export default class Workspaces extends View {
     if (!(shared("workspaces.defs") ?? []).some((d) => d.id === ws)) return;
     this.openScreen(ws, key, cx);
     if (key === "board" && plain(card) && featureOn("board")) setShared("workspaces.board.open", { ws, taskId: card, at: Date.now() });
+    // show/specs/<workspace>/<home>/<slug>: Specs on that spec (the toast of answers an ended agent wasn't told).
+    const spec = c.split("/").slice(3).join("/");
+    if (key === "specs" && /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(spec)) setShared("workspaces.specs.open", { workspace: ws, spec, at: Date.now() });
   }
 
   // "history-at/<app>/<conversation id>[/<workspace>]": History (that workspace's, else All spaces or the

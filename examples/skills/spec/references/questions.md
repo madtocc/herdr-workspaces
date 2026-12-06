@@ -45,7 +45,7 @@ Round 2, sent 2026-12-05.
   lines indented four spaces or more.
 - The recommended letter is one of the options' letters.
 - One line before the questions says which round is waiting: `Round 2, sent <date>.`. A new round replaces it. Nothing
-  else goes between the questions.
+  else goes between the questions, except the person's answers from Specs (below).
 - The round lives in the spec file itself, under `## Open questions`: Specs and `herdr-ws-spec` read only that. Never a
   file beside the spec, never `/tmp`, never only in the chat.
 
@@ -62,13 +62,29 @@ Round 2, sent 2026-12-05.
 ## Hearing the answers
 
 - `5=A, 6=B`, `5 a`, "A for the first", "yes" (for a single question) or "recommended" all choose.
-- A question not answered stays open. Ask it again in the next round, or list it under Open questions.
+- An answer given in Specs is an explicit choice too. Specs writes it under its question, indented two spaces, and
+  tells you in your prompt ("The person answered in Specs (they're in the spec under each question): 5=A, 6=B: …"):
+
+  ```markdown
+  - Q6: Who can refund a gift? (Recommended: A, no document asks for buyer refunds and B can be added later)
+    Why it matters: it sets who sees the refund button and whether the buyer can do it alone.
+    - A) Staff only, from the order page. Effect: one place to build. Cost: buyers must write to support.
+    - B) Staff, and the buyer within 14 days. Effect: fewer support emails. Cost: a buyer-facing screen and its rules.
+    Answer (in Specs, 2026-12-05): B. Note: only for a gift bought in the last 14 days
+  ```
+
+  `own words` in place of the letter means the note alone is the answer. Read the Answer lines in the file whether or
+  not the message reached you; a later Answer line under the same question replaces the earlier one. Only the person
+  writes them (`herdr-ws-spec spec answer … --me`, from Specs); never write or run one yourself.
+- A question not answered stays open, even with a recommendation and a round sent in part. Ask it again in the next round, or list it under Open questions.
 - "Whatever you think" or "you decide": ask again as a choice between your recommendation and the next best one.
 - An answer that brings up something new may be a new question; give it the next number.
 - Write each answer into the spec before the next round: the Clarifications line and the section it changes. The
   question leaves Open questions with its options; under Clarifications it is one line,
   `- Q5: Should a gift that ends turn into a paid subscription? → No, it just ends (A)`, or
-  `… (A, answered by <agent> for <person>)` when another agent answered on the person's word.
+  `… (A, answered by <agent> for <person>)` when another agent answered on the person's word, or
+  `- Q6: Who can refund a gift? → Staff, and the buyer within 14 days, only for a gift bought in the last 14 days (B) (answered in Specs)`
+  for an answer from Specs (`(own words)` in place of the letter for a note alone). Its Answer line goes with it.
 
 ## The ledger
 

@@ -457,15 +457,16 @@ export async function startRecheck({ workspace, spec, criterion = null, quote = 
   }
 }
 
-// Carry on with an agent… (a spec being shaped whose agent ended).
-export async function startCarryOn({ workspace, spec, pick = null, status = null }) {
+// Carry on with an agent… (a spec being shaped whose agent ended): a fresh agent from the spec preset. answered: the
+// open questions' numbers with an Answer line saved in Specs (carryOnTask tells the agent they're the person's choices).
+export async function startCarryOn({ workspace, spec, pick = null, status = null, answered = [] }) {
   wsCheck(workspace);
   if (!spec || !okId(spec.id)) throw new Error("No spec to carry on with.");
   const st = status ?? await specStatus(workspace);
   pick = await specPick(pick, workspace, st);
   const place = await specPlace(st, spec);
   try {
-    const task = carryOnTask({ workspace, wsName: st.name || workspace, spec, where: place.where });
+    const task = carryOnTask({ workspace, wsName: st.name || workspace, spec, where: place.where, answered });
     const made = await runPreset({ workspace, status: st, folder: place.folder, name: tabName(spec.slug || String(spec.id).split("/").pop()), task, pick, inTree: place.inTree, presetName: "spec" });
     return { branch: place.tree?.branch ?? null, path: place.folder, ...made };
   } catch (e) {
