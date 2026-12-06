@@ -64,7 +64,7 @@ import {
   toldNow, toldState, who, whoName, when, clock, ago, statusLine, whereRows, alreadyLine, keepLine, onArgs, startLine, countWords, total, listWords,
   ownBranch, byLatest, filePlace, prProps, switcherAway, AWAY, detailSig, branchStrip, prWords, sendBackError, dropWords, branchPr, prNumber, besideRows, besideMeta, tooSoon, actionArgs, cliError, againstStrip, shortDir,
   TABS, SPEC_GROUPS, DOC_GROUPS, specKey, specsOf, specRow, specGroupsOf, firstOf, specSub, specActions, specAgent, specToldNow, toldWords, goneQuotes, docBoxes, decisionBoxes, sliceBoxes,
-  criterionRows, criteriaRight, settledRows, shapedRight, openRows, specSection, madeWords, specActionArgs, specError, specSig, specPrProps, specWorktree, statusWords, noCard,
+  criterionRows, criteriaRight, settledRows, shapedRight, openRows, roundLabel, specSection, madeWords, specActionArgs, specError, specSig, specPrProps, specWorktree, statusWords, noCard,
   docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes,
 } from "./viewfacts.js";
 import { trailLine, trailRows, handArgs, handSig, jsoncStep, sentWords } from "./viewfacts.js";
@@ -1999,11 +1999,12 @@ export default class Specs extends View {
     const out = [];
     const open = openRows(show);
     const settled = settledRows(show);
-    const rounds = (show.clarifications ?? []).length;
-    out.push(this.section(t, "Waiting for your answer", open.length ? `round ${rounds + 1}` : null, open.length
+    out.push(this.section(t, "Waiting for your answer", open.length ? roundLabel(show) : null, open.length
       ? open.map((q) => v_flex().flex_none().gap(3).pb(4)
         .child(div().text_size(13).font_semibold().line_height("19px").child(`${q.n != null ? `${q.n}. ` : ""}${q.text}`))
-        .when(Boolean(q.recommended), (el) => el.child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(`Recommended: ${q.recommended}`))))
+        .when(Boolean(q.recommended), (el) => el.child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(`Recommended: ${q.recommended}`)))
+        .when(Boolean(q.why), (el) => el.child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(`Why it matters: ${q.why}`)))
+        .when(q.options.length > 0, (el) => el.child(v_flex().flex_none().gap(4).pt(5).children(q.options.map((o) => this.optionRow(t, o))))))
       : [this.quiet(t, `No question is waiting now; ${agent} is reading or writing.`)]));
     if (settled.length) out.push(this.section(t, "Settled so far", when(settled[settled.length - 1].date) || null, settled.map((r) => this.settledRow(t, r))));
     const outcome = specSection(show.text, "Outcome"), problem = specSection(show.text, "Problem");
@@ -2011,6 +2012,18 @@ export default class Specs extends View {
     if (so) out.push(this.section(t, "So far in the spec", so[0], so[1].slice(0, 3).map((p) => this.para(t, p, false))));
     out.push(div().pt(14).child(this.quiet(t, `Read from the spec's Open questions and Clarifications. Answers go in ${agent}'s terminal, not here.`)));
     return out;
+  }
+
+  // One option of a waiting question: its letter, its text, Effect and Cost dim under it; the recommended one on
+  // the quote block's surface with its accent edge, and the word at its right.
+  optionRow(t, o) {
+    return h_flex().flex_none().gap(9).items_start().pr(10).py(6).rounded(6)
+      .when(o.recommended, (el) => el.pl(10).border_l(2).border_color(t.accent).bg(t.surface)).when(!o.recommended, (el) => el.pl(12))
+      .child(div().flex_none().w(14).text_size(12.5).line_height("18px").font_semibold().text_color(o.recommended ? t.foreground : t.muted).child(o.letter))
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(div().text_size(12.5).line_height("18px").child(o.text))
+        .when(Boolean(o.more), (el) => el.child(div().text_size(11.5).line_height("16px").text_color(t.dim).child(o.more))))
+      .when(o.recommended, (el) => el.child(div().flex_none().text_size(11.5).line_height("18px").text_color(t.accent).child("recommended")));
   }
 
   settledRow(t, r) {
