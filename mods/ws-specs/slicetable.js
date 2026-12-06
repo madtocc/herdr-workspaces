@@ -468,9 +468,12 @@ export function siblingRows(row, rows, home = "") {
 //   request that wasn't closed, has commits after the merged head (locally or as origin/<branch>), or the head isn't in
 //   the local repo to check. A branch that's gone (deleted after the merge) holds nothing back. Those two checks are
 //   made for a row found by its branch (blank PR cell) and for a row before the finish column whose cell names the
-//   merge; a row in the finish column or later whose cell names it is trusted (its criteria were answered for it). They
-//   aren't made when another row of the spec on that branch was started after the merge's day, or names a newer pull
-//   request of it: that row accounts for the later work.
+//   merge; a row in the finish column or later whose cell names it is trusted (its criteria were answered for it), and so
+//   is a row whose cell names a merged pull request of another branch. They aren't made when another row of the spec on
+//   that branch names a newer pull request of it, or was started after the merge's day (on it too, when this row was
+//   started before it): that row accounts for the later work. A newer open pull request that holds a row back is linked
+//   into its blank cell only when the row was started on or after the merge's day (the slice that opened it), never into
+//   one started before it or with no Started.
 // - Closed without merging: left (why "closed"). Open, with the row in the finish column or later and commits after its
 //   criteria were answered: left (why "reopened"). Neither moves a row back.
 export function syncRow(row, facts = {}, board = {}) {
@@ -494,14 +497,16 @@ export function syncRow(row, facts = {}, board = {}) {
   }
   if (!pr) return res();
   if (pr.state === "closed") return res({ pr, held: `#${prNo(pr)} was closed without merging`, why: "closed" });
-  // Another row of the spec on this branch accounts for what came after a merge: it was started after the merge's day, or
-  // its PR cell names a newer pull request of the branch.
+  // Another row of the spec on this branch accounts for what came after a merge: its PR cell names a newer pull request
+  // of the branch, or it was started after the merge's day; when this row was started before that day (so its work is in
+  // the merge), one started ON the day counts too (a slice begun the day its predecessor merged).
   const sib = Array.isArray(facts.siblings) ? facts.siblings : [];
+  const startOf = (x) => { const s = String(x?.started ?? "").trim(); return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : ""; };
   const accounted = (m) => {
-    const day = dayOf(m.mergedAt);
+    const day = dayOf(m.mergedAt), mine = startOf(row), early = Boolean(day) && Boolean(mine) && mine < day;
     return sib.some((s) => {
-      const st = String(s?.started ?? "").trim();
-      return (Boolean(day) && /^\d{4}-\d{2}-\d{2}$/.test(st) && st > day)
+      const st = startOf(s);
+      return (Boolean(day) && Boolean(st) && (early ? st >= day : st > day))
         || (list ?? []).some((p) => prNo(p) > prNo(m) && p.state !== "closed" && samePr(s?.pr, p.url));
     });
   };
@@ -516,7 +521,13 @@ export function syncRow(row, facts = {}, board = {}) {
         return res({ pr, link, held: `open pull request #${prNo(pr)} has commits after its criteria were answered`, why: "reopened" });
       return res({ pr, link });
     }
-    if (at < lastAt && !accounted(older)) return res({ pr, link, merged: older, held: `#${prNo(pr)} on ${branch} is newer than #${prNo(older)}`, why: "newer" });
+    if (at < lastAt && !accounted(older)) {
+      // Held by a newer pull request: it is linked only into a row started on or after the merge's day (F2's S3, the one
+      // that opened it). A row started before it (S1, S2), or with no Started, has its work in the merge, not in #37.
+      const day = dayOf(older.mergedAt), mine = startOf(row);
+      const own = Boolean(day) && Boolean(mine) && mine >= day;
+      return res({ pr, link: own ? link : null, merged: older, held: `#${prNo(pr)} on ${branch} is newer than #${prNo(older)}`, why: "newer" });
+    }
     m = older;
   }
   const no = `#${prNo(m)}`;
@@ -544,13 +555,24 @@ export function syncRow(row, facts = {}, board = {}) {
   return res({ pr: m, to: cols[lastAt], link: blank ? m.url : null });
 }
 
+// Every row is in the last column, and every one of these slices (any case) has a row there: the card's Done rule (cardAfter,
+// rowsMergedSync), so a slice with no row never lets a card finish.
+function inLastColumn(rows, cols, sliceIds) {
+  const last = cols.length - 1;
+  const colOf = (r) => cols.indexOf(rowColumn(r, cols));
+  const ids = (sliceIds ?? []).map((x) => String(x).trim().toUpperCase());
+  return rows.every((r) => colOf(r) === last) && ids.every((id) => rows.some((r) => r.slice === id && colOf(r) === last));
+}
+
 // A pull request merged, as the pull request watch sees it: its rows (rowOfPr: its PR cell names it, or its branch in
 // its repo; a row whose cell names another pull request is that one's) judged by syncRow, rows in Doing or Backlog
 // too, so a merge train's or a hand squash's rows close without spec done. Each moves to the last column with the link
 // in a blank PR cell; one held back (criterion 4's rules) stays as it is. unit: { repo, branch, pr (its URL), home }.
 // merged: the pull request (syncRow's shape). facts: { onBranch, local } read for its branch. board: { columns,
-// finish }. { rows (the card has a table), text, moved: [slice ids], held: [{ slice, held }], allDone }.
-export function rowsMergedSync(text, unit = {}, merged = null, facts = {}, board = {}) {
+// finish }. sliceIds: the spec's slice ids (herdr-ws-spec reads them from the spec file; null when they can't be read).
+// { rows (the card has a table), text, moved: [slice ids], held: [{ slice, held, why }], allDone (every slice of the spec has
+// a row in the last column, as cardAfter asks; never when sliceIds isn't an array) }.
+export function rowsMergedSync(text, unit = {}, merged = null, facts = {}, board = {}, sliceIds = null) {
   const cols = (board.columns ?? []).map(low);
   const rows = sliceRows(text);
   if (!rows?.length || !cols.length || !merged) return { rows: false, text: String(text ?? ""), moved: [], held: [], allDone: false };
@@ -563,12 +585,12 @@ export function rowsMergedSync(text, unit = {}, merged = null, facts = {}, board
     const onBranch = !named || !low(r.branch) || low(r.branch) === low(unit.branch) ? facts.onBranch : [];
     const v = syncRow(r, { named: named ? merged : undefined, onBranch, local: facts.local, siblings: siblingRows(r, rows, unit.home) }, board);
     if (v.to) { set[r.slice] = { status: v.to, ...(v.link ? { pr: v.link } : {}) }; moved.push(r.slice); }
-    else if (v.held && v.why !== "none") held.push({ slice: r.slice, held: v.held });
+    else if (v.held && v.why !== "none") held.push({ slice: r.slice, held: v.held, why: v.why });
     else if (v.link && !v.held && rowColumn(r, cols) === cols[cols.length - 1]) set[r.slice] = { pr: v.link }; // closed already: its link
   }
   const w = withSliceRows(text, { set });
   const after = sliceRows(w.text) ?? [];
-  return { rows: true, text: w.text, moved, held, allDone: after.every((r) => rowColumn(r, cols) === cols[cols.length - 1]) };
+  return { rows: true, text: w.text, moved, held, allDone: Array.isArray(sliceIds) && sliceIds.length > 0 && inLastColumn(after, cols, sliceIds) };
 }
 
 // The card's column after its rows changed (spec sync): the last column when every row is there, else the finish
@@ -583,6 +605,6 @@ export function cardAfter(status, rows, board = {}, sliceIds = null) {
   const colOf = (r) => cols.indexOf(rowColumn(r, cols));
   const ids = sliceIds?.length ? sliceIds.map((x) => String(x).toUpperCase()) : rows.map((r) => r.slice);
   const has = (id, from, to) => { const r = rows.find((x) => x.slice === id); return Boolean(r) && colOf(r) >= from && colOf(r) <= to; };
-  if (rows.every((r) => colOf(r) === lastAt) && ids.every((id) => has(id, lastAt, lastAt))) return at < lastAt ? cols[lastAt] : null;
+  if (inLastColumn(rows, cols, ids)) return at < lastAt ? cols[lastAt] : null;
   return ids.every((id) => has(id, fin, lastAt)) && at < fin ? cols[fin] : null;
 }

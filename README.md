@@ -1160,7 +1160,8 @@ in one write under that lock; when GitHub can't be read it writes nothing. The b
 set its rows' Status there in the same write; the pull request watch, on a merge,
 reads the branch's pull requests with `gh pr list` and runs `git rev-list` in the
 row's repo, then sets the merged pull request's rows by `spec sync`'s rule (rows
-still in Doing too, unless held back), and the card once every row is there. A row's click on
+still in Doing too, unless held back), and the card once every slice of the spec has a row there (it
+reads the spec's file, `spec.md` in the workspace's specs folder or the repo's `docs/specs`, for its slice ids). A row's click on
 the board opens Specs on that spec (shared `workspaces.specs.open`). Specs reads the board's card files to count
 Build N slices… on the spec's card, runs `herdr-ws-spec spec cards --me` for Add to board, and
 asks the board (shared state) to open its start dialog on that card. With the Specs experiment on, the board's
