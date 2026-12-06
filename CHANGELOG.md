@@ -7,6 +7,10 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Spaces list no longer polls.** It used to look at every space four times a second; now it looks only when Herdr's data changes, a repo's git folder changes, or once a minute while the window is in front, with less work per look in a sidebar with many spaces and terminals. Copy `mods/ws-spaces` again, including its new `spacefacts.js`.
+
 ## [0.41.0] - 2026-12-06
 
 ### New
