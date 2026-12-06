@@ -70,7 +70,7 @@
 // Build N cards…, and its cards drawn only as rows of its fold, not in their columns (slicefacts.js boardCards).
 
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
+import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { spaces, panes, agents, terminals, run, theme, settings, shared, setShared, props, openOverlay, closeOverlay, window, home, appHome, watchFolder, readTextFile, writeTextFile, notify, knownAgents, checking } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
@@ -91,6 +91,8 @@ import {
 } from "./buildfacts.js";
 import { checksStart, checksToggle, checksKept, checkedPlan, droppedLine } from "./buildfacts.js";
 import { refusal, barState, keptSelection, selectsOnClick, REFUSAL_MS, FLASH_MS } from "./selectfacts.js";
+// Specs' Open on board: the card shown and its border lit for a moment (CARD_OPEN with mode "reveal").
+import { askStep, revealLit, revealTarget, cardIndex, listIndex, revealNeeds } from "./revealfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 import {
@@ -563,7 +565,7 @@ export default class Board extends View {
     // Start with…: its dialog's tasks end when it closes, so this copy starts what it asks for.
     this.copyId = Math.random().toString(36).slice(2, 10);
     this.startAsked = shared(START_WITH)?.at;
-    if (!checking()) cx.timer.every(400, (cx) => { this.startWithAsked(cx); this.cardAsked(); this.buildAsked(cx); this.pruneSel(cx); });
+    if (!checking()) cx.timer.every(400, (cx) => { this.startWithAsked(cx); this.cardAsked(cx); this.buildAsked(cx); this.revealBeat(cx); this.pruneSel(cx); });
   }
 
   // A card the bell asked for (CARD_OPEN): its task dialog. Gone since: nothing (the bell said so).
@@ -581,14 +583,63 @@ export default class Board extends View {
     if (!filterTasks([x], this.taskSearch.value()).length) { this.taskSearch.set_value(""); cx?.notify(); }
   }
 
-  cardAsked() {
+  // With mode "reveal" (Specs' Open on board and its toast): no dialog; the card is shown and lit (revealCard). A
+  // card Add to board made a moment ago may not be read yet: the ask waits a few seconds for it, untaken.
+  cardAsked(cx) {
     const ask = shared(CARD_OPEN) ?? null;
     if (!ask?.at || ask.taken || !this.loaded || ask.ws !== this.workspace) return;
     const age = Date.now() - ask.at;
     if (age > 15000 || (!this.follow && age < 1500)) return;
-    setShared(CARD_OPEN, { ...ask, taken: true });
     const task = this.tasks.find((x) => x.id === ask.taskId);
-    if (task) this.openTask(task);
+    const step = askStep(ask, Boolean(task));
+    if (step === "wait") return;
+    setShared(CARD_OPEN, { ...ask, taken: true });
+    if (step === "dialog") this.openTask(task);
+    else if (step === "reveal") this.revealCard(task, cx);
+  }
+
+  // Shows one card (revealfacts.js): the Tasks side (remembered, as its toggle does), the search emptied when it would
+  // hide the card, its folded column or section opened (for now, not remembered), the card scrolled into view and its
+  // border lit for REVEAL_MS. A card inside a GROUP card's fold is shown by that group card, by the fold read here from
+  // the cards (the last draw's may be missing or old). A fresh pair of scroll handles per reveal: one moved to another
+  // area would carry the last area's offset there. They stay on their areas until the next reveal or workspace (taken
+  // off, an area would jump back), and the old pair is released then.
+  revealCard(task, cx) {
+    const def = defOf(this.workspace);
+    if (!def || !task) return;
+    const b = boardOf(def);
+    const columnOf = (x) => (b.columns.includes(x.status) ? x.status : b.columns[0]);
+    if (this.source === "github") this.setSource("tasks", cx);
+    const q = this.taskSearch?.value();
+    const matches = !q || filterTasks([task], q).length > 0;
+    if (!matches) this.taskSearch.set_value("");
+    const folds = sliceView(this.tasks, b.columns, b.finish);
+    const shown = boardCards(filterTasks(this.tasks, this.taskSearch?.value()), this.tasks, folds);
+    const target = revealTarget(task, shown, folds?.nested);
+    if (!target) { cx?.notify(); return; }
+    const col = columnOf(target), last = col === b.columns[b.columns.length - 1];
+    const view = this.shownView();
+    const at = shown.filter((x) => columnOf(x) === col).findIndex((x) => x.id === target.id);
+    const need = revealNeeds({ matches: true, view, col, last, lastFolded: this.lastFolded, folded: this.folded, beyondLimit: at >= CARD_LIMIT });
+    if (need.unfoldLast) this.lastFolded = false;
+    if (need.showAll) this.showAll = true;
+    if (need.openSection) { const next = new Set(this.folded ?? [b.columns[b.columns.length - 1]]); next.delete(col); this.folded = next; }
+    this.dropReveal();
+    this.revealScroll = ScrollHandle.new();
+    this.revealCols = ScrollHandle.new();
+    this.revealed = { id: target.id, col, view, at: Date.now(), scrolled: false, lit: true };
+    cx?.notify();
+  }
+  // The last reveal's scroll handles, released (a released handle throws if used, so they're forgotten too).
+  dropReveal() {
+    for (const h of [this.revealScroll, this.revealCols]) if (h) h.release();
+    this.revealScroll = null;
+    this.revealCols = null;
+  }
+  // The lit border goes out on the 400 ms beat once REVEAL_MS is over.
+  revealBeat(cx) {
+    const rv = this.revealed;
+    if (rv?.lit && !revealLit(rv, rv.id)) { rv.lit = false; cx?.notify(); }
   }
 
   // Specs' Build N slices… (BUILD_ASK): this board's start dialog for that spec's one card (ask.file). The screen
@@ -808,6 +859,10 @@ export default class Board extends View {
     this.showAll = false;
     this.landed = new Set(); // ids that came into the last column while this board was open
     this.addedSeen = shared("workspaces.board.added")?.at ?? null; // the last added task already looked at (addedAsked())
+    // The card Open on board showed (revealCard): { id, col, view, at, scrolled, lit }, and the handles of the areas it
+    // scrolled (its column's list or the list, and the columns' row when they scroll sideways).
+    this.dropReveal();
+    this.revealed = null;
     // Tasks (this board) or GitHub (the workspace's GitHub project board).
     this.source = this.pref("source") === "github" ? "github" : "tasks";
   }
@@ -846,7 +901,7 @@ export default class Board extends View {
       }
       this.tasks = tasks;
       this.loaded = true;
-      this.cardAsked();
+      this.cardAsked(cx);
       this.addedAsked();
       cx.notify();
     });
@@ -1173,13 +1228,16 @@ export default class Board extends View {
     const st = this.selState(new Set(shown.map((x) => x.file)));
     this.barUp = st.show;
     const columns = b.columns.map((col) => this.column(col, shown.filter((x) => columnOf(x) === col), def, b, t, ag, tm));
+    // Open on board (revealCard): columns that scroll sideways bring the card's column into view, once.
+    const rv = this.revealed?.view === "board" && this.revealCols && this.squeezed(b) ? this.revealed : null;
+    if (rv && !rv.colsScrolled) { rv.colsScrolled = true; const i = b.columns.indexOf(rv.col); if (i >= 0) this.revealCols.scroll_to_item(i); }
     return shell
       .on_mouse_up("left", (_e, cx) => { if (this.drag) { this.drag = null; this.over = null; cx.notify(); } })
       .child(header)
       // min_w(0): the columns scroll sideways inside it, so it's never wider than the board (nor is the bar).
       .child(div().flex_1().min_h(0).min_w(0).relative().flex().flex_col()
         .child(h_flex().id("board-columns").flex_1().min_h(0).items_stretch().p(12).gap(10).children(columns)
-          .when(this.squeezed(b), (el) => el.overflow_x_scrollbar()))
+          .when(this.squeezed(b), (el) => el.overflow_x_scrollbar()).when(Boolean(rv), (el) => el.track_scroll(this.revealCols)))
         .when(st.show, (el) => el.child(this.selectionBar(st, t))));
   }
 
@@ -1244,9 +1302,17 @@ export default class Board extends View {
           .child(svg("mods/workspace-chrome/plus.svg").size(13)));
       return [head, ...(shut ? [] : tasks.map((task) => this.row(task, col === last, b, t, ag, tm)))];
     });
+    // Open on board (revealCard): the list scrolls the card's row into view, once.
+    const rv = this.revealed?.view === "list" && this.revealScroll ? this.revealed : null;
+    if (rv && !rv.scrolled) {
+      rv.scrolled = true;
+      const i = listIndex(b.columns.map((col) => ({ col, shut: folded.has(col), ids: shown.filter((x) => columnOf(x) === col).map((x) => x.id) })), rv.id);
+      if (i >= 0) this.revealScroll.scroll_to_item(i);
+    }
     // Narrow (a tab or a pane beside the terminals), the rows keep their width and the list scrolls sideways too.
     const wide = !this.narrow(LIST_MIN + 40);
     const list = v_flex().id("board-list").flex_1().min_h(0).when(wide, (el) => el.overflow_y_scrollbar()).when(!wide, (el) => el.overflow_scrollbar()).children(rows)
+      .when(Boolean(rv), (el) => el.track_scroll(this.revealScroll))
       .when(!this.tasks.length && this.loaded, (el) => el.child(div().px(16).py(12).text_size(12).text_color(t.dim).child("No tasks yet. New task adds one.")))
       .when(st.show, (el) => el.child(div().flex_none().h(BAR_ROOM)));
     return div().flex_1().min_h(0).min_w(0).relative().flex().flex_col().child(list).when(st.show, (el) => el.child(this.selectionBar(st, t)));
@@ -1283,6 +1349,12 @@ export default class Board extends View {
     return false;
   }
 
+  // Open on board in the list: the row ringed in the accent for a moment (drawn over it, so nothing in it moves).
+  litRing(el, task, t) {
+    if (!this.revealed?.lit || !revealLit(this.revealed, task.id)) return el;
+    return el.relative().child(div().absolute().inset_0().rounded(4).border_2().border_color(t.accent));
+  }
+
   row(task, last, b, t, ag, tm) {
     const compact = this.compact();
     const picked = this.sel.has(task.file);
@@ -1301,7 +1373,7 @@ export default class Board extends View {
       .child(el).child(div().pl(left).pr(right).pb(6).child(fold)) : el.border_b(1).border_color(t.border));
     if (compact) {
       const area = this.agentArea(task, last, b, t, ag, tm, true);
-      return under(v_flex().id(`row-${task.id}`).flex_none().pl(14).pr(10).py(7).gap(5).cursor_pointer().when(picked, (el) => el.bg(t.selected)).when(!picked, (el) => el.hover((s) => s.bg(t.hover)))
+      return under(this.litRing(v_flex().id(`row-${task.id}`), task, t).flex_none().pl(14).pr(10).py(7).gap(5).cursor_pointer().when(picked, (el) => el.bg(t.selected)).when(!picked, (el) => el.hover((s) => s.bg(t.hover)))
         .on_click((e, cx) => { if (this.cardClick(task, e, cx)) return; if (!this.dialogJustClosed()) { this.tipClicked(`row-title-${task.id}`, cx); this.openTask(task); } })
         .child(h_flex().gap(10).items_center()
           .when(Boolean(mark), (el) => el.child(mark))
@@ -1312,7 +1384,7 @@ export default class Board extends View {
         .when(Boolean(area), (el) => el.child(h_flex().justify_end().child(area))), 14, 10);
     }
     // The tick sits in the row's left gutter (8 + 16 + the gap's 12 = the 36 a row's id always started at).
-    return under(h_flex().id(`row-${task.id}`).h(40).flex_none().pl(8).pr(12).gap(12).items_center()
+    return under(this.litRing(h_flex().id(`row-${task.id}`), task, t).h(40).flex_none().pl(8).pr(12).gap(12).items_center()
       .when(this.narrow(LIST_MIN + 40), (el) => el.min_w(LIST_MIN))
       .cursor_pointer().when(picked, (el) => el.bg(t.selected)).when(!picked, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click((e, cx) => { if (this.cardClick(task, e, cx)) return; if (!this.dialogJustClosed()) { this.tipClicked(`row-title-${task.id}`, cx); this.openTask(task); } })
@@ -1369,6 +1441,9 @@ export default class Board extends View {
     }
     const all = !last || this.showAll || tasks.length <= CARD_LIMIT;
     const shown = shownCards(tasks, CARD_LIMIT, all, this.landed);
+    // Open on board (revealCard): this column's list scrolls the card into view, once.
+    const rv = this.revealed?.view === "board" && this.revealed.col === col && this.revealScroll ? this.revealed : null;
+    if (rv && !rv.scrolled) { rv.scrolled = true; const i = cardIndex(shown.map((x) => x.id), rv.id); if (i >= 0) this.revealScroll.scroll_to_item(i); }
     return this.dropOn(col, v_flex().id(`col-${col}`).when(squeezed, (el) => el.w(COL_MIN).flex_none()).when(!squeezed, (el) => el.flex_1().min_w(0)).min_h(0).rounded(10).bg(t.chrome).border_1()
       .border_color(dropping ? t.accent : t.border))
       .child(h_flex().id(`col-head-${col}`).h(38).flex_none().pl(12).pr(6).gap(6).items_center()
@@ -1382,6 +1457,7 @@ export default class Board extends View {
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => { cx.stop_propagation(); this.tipClicked(`col-new-${col}`, cx); this.openTask(null, col); }).child(svg("mods/workspace-chrome/plus.svg").size(13))))
       .child(v_flex().id(`col-list-${col}`).flex_1().min_h(0).px(8).pb(this.barUp ? 8 + BAR_ROOM : 8).gap(8).overflow_y_scrollbar()
+        .when(Boolean(rv), (el) => el.track_scroll(this.revealScroll))
         .children(shown.map((task) => this.card(task, col, b, t, ag, tm)))
         .when(!all, (el) => el.child(div().id(`col-more-${col}`).flex_none().px(4).py(6).text_size(12).text_color(t.muted).cursor_pointer()
           .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => { this.showAll = true; cx.notify(); })
@@ -1529,10 +1605,13 @@ export default class Board extends View {
     // background and the tick; a card that can't be selected flashes its border amber.
     const picked = this.sel.has(task.file), flash = !picked && this.flashing(task);
     const mark = this.selMark(task, t);
+    // Open on board: the card's border lit in the accent for a moment (2px inset, as a selected card's, without its fill).
+    const lit = !picked && Boolean(this.revealed?.lit) && revealLit(this.revealed, task.id);
 
     return v_flex().id(`card-${task.id}`).flex_none().gap(7).rounded(8)
       .when(picked, (el) => el.p(9).border_2().border_color(t.accent).bg(t.selected))
-      .when(!picked, (el) => el.p(10).border_1().bg(t.background).border_color(flash ? t.working : t.border).hover((s) => s.border_color(flash ? t.working : t.input)))
+      .when(lit, (el) => el.p(9).border_2().border_color(t.accent).bg(t.background))
+      .when(!picked && !lit, (el) => el.p(10).border_1().bg(t.background).border_color(flash ? t.working : t.border).hover((s) => s.border_color(flash ? t.working : t.input)))
       .cursor_pointer()
       .when(this.drag?.id === task.id && this.drag.moved, (el) => el.opacity(0.4))
       .on_mouse_down("left", () => { this.drag = { id: task.id, from: col, moved: false }; this.over = col; })
