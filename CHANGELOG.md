@@ -7,6 +7,9 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+### New
+- **Open on board from Specs.** Add to board now says what it did in a toast at once, naming the card and its column ("Added ACM-11 in Backlog", "Linked ACM-7 in Todo", "Added S4 to ACM-11 in Todo"), and a click on it shows the card on the board. So does the head's **Open ACM-11 · Todo** button, whenever the spec has its card (one accepted on its branch and not merged too), which takes the card's id out of the head's line; the box under the head has **Open on board** while the head has none. Specs names columns as the board heads them everywhere ("Todo", not "To do"). The board opens no dialog for it: it empties a search that would hide the card, opens its folded column or List section, scrolls the card into view and lights its border in the accent for a moment. A pull request's toast, the bell and Notes still open the card's dialog. Existing installs: copy `mods/ws-specs` (`main.js`, `viewfacts.js`), `mods/ws-board` (`main.js` and the new `revealfacts.js`) and `mods/ws-switcher` (`main.js`).
+
 ## [0.41.0] - 2026-12-06
 
 ### New
