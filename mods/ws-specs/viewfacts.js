@@ -361,14 +361,26 @@ export function acceptLine(accept) {
     ? "An agent may accept a decision it proposed itself. Anyone else's proposal, proposed paths, replacing a decision, accepting a spec, declining and reopening still wait for you."
     : "Every decision waits for you to accept it, whoever proposed it.";
 }
+// The muted line under Build style, for the lit chip ("buildStyle": anything but "together" is one slice at a time).
+export const styleOfStatus = (st) => (st?.buildStyle === "together" ? "together" : "slices");
+// The value a press compares with: null while the block holds a buildStyle that is neither (status' buildStyleOdd), so
+// a press on the lit One slice at a time still writes "slices" over it.
+export const styleNow = (st) => (st?.buildStyleOdd ? null : styleOfStatus(st));
+export function styleLine(style) {
+  return style === "together"
+    ? "Build slices… builds a spec's slices in one repo in order on one branch, then has them reviewed once, together. Slices in several repos are built one branch per repo either way."
+    : "Build slices… builds each slice and has it reviewed before the slices that wait for it start. Slices in several repos are built one branch per repo either way.";
+}
 // The second line under Keep new decisions, just after a press changed it: n decision files already written.
 export function keepAfterLine(n) {
   const k = Number(n) || 0;
   if (!k) return "From the next one.";
   return `From the next one. The ${k} decision${k === 1 ? " already written stays where it is" : "s already written stay where they are"}.`;
 }
-// A press on a chip: herdr-ws-spec set <key> <value> --me (the person's, from the gear).
-export const setArgs = (key, value) => (["keep", "accept", "review"].includes(key) ? ["set", key, String(value), "--me"] : null);
+// A press on a chip: herdr-ws-spec set <key> <value> --me (the person's, from the gear). style is kept as the status's
+// buildStyle (statusKey).
+export const setArgs = (key, value) => (["keep", "accept", "style", "review"].includes(key) ? ["set", key, String(value), "--me"] : null);
+export const statusKey = (key) => (key === "style" ? "buildStyle" : key);
 // The refusal of a press, in words (set's json: { error: "jsonc" | "block" | "off" | "changed" | "refused" }).
 export function setError(json, fallback, name = "the workspace") {
   switch (json?.error) {
@@ -622,7 +634,7 @@ export function actionArgs(what, d) {
 
 // herdr-ws-spec arguments that change something (a decision, a spec, .herdr.json, told lines, the block).
 const WRITE_VERBS = new Set(["accept", "decline", "reopen", "seen", "covers", "send-back", "ask", "review", "new", "set", "on"]);
-const SPEC_WRITES = new Set(["accept", "decline", "ask", "cards", "review", "propose", "new"]);
+const SPEC_WRITES = new Set(["accept", "decline", "ask", "answer", "cards", "review", "propose", "new"]);
 export function writeArgs(args) {
   const a = Array.isArray(args) ? args.map(String) : [];
   return a[0] === "spec" ? SPEC_WRITES.has(a[1]) : WRITE_VERBS.has(a[0]);
@@ -740,8 +752,14 @@ const specFolderName = (f) => { const p = String(f ?? "").split(/[\\/]/); return
 export const openCount = (open) => (Array.isArray(open) ? open.length : Number.isFinite(Number(open)) ? Number(open) : 0);
 // The agent's short name ("claude"), from the Spec's agent or its proposer.
 export const specAgent = (s) => s?.agent?.name ? (who(s.agent.name)?.name ?? s.agent.name) : whoName(s?.proposed_by) ?? "the agent";
-// Slices without a card: what Create N slice cards makes.
+// Slices without a row on the spec's card (ADR: a spec is one board card, its slices are rows of its Slices table).
 export const noCard = (s) => Math.max(0, Number(s?.slices?.total ?? 0) - Number(s?.slices?.withCard ?? 0));
+// Whether the spec has its card on the board yet: one of its slices has a row there. Without it, Add to board
+// (herdr-ws-spec spec cards) makes it, or writes the table into the card it was shaped from.
+export const onBoard = (s) => Number(s?.slices?.withCard ?? 0) > 0;
+const needsBoard = (s) => Number(s?.slices?.total ?? 0) > 0 && !onBoard(s);
+// Slices done: rows in the board's last column (a merge or a drop on Done), what the head and the row count.
+const doneOf = (sl) => Number(sl?.done ?? sl?.merged ?? 0);
 const gone = (s) => Number(s?.quotes?.gone ?? 0);
 
 // The answers given to the waiting agent about the spec as it is now (since it was last proposed),
@@ -786,7 +804,7 @@ function specRow0(s, ctx = {}) {
   const line = s.repo ?? s.home ?? "";
   const agent = specAgent(s);
   const sl = s.slices ?? {};
-  const slicesWords = Number(sl.total) ? `${sl.merged ?? 0} of ${plural(Number(sl.total), "slice")} merged` : "no slices";
+  const slicesWords = Number(sl.total) ? `${doneOf(sl)} of ${plural(Number(sl.total), "slice")} done` : "no slices";
   switch (s.group) {
     case "unreadable": return { line, meta: s.why ?? "Can't be read", tone: "work" };
     case "waiting": {
@@ -819,7 +837,7 @@ function specRow0(s, ctx = {}) {
       const differs = Number(s.criteria?.differs ?? 0);
       if (differs) parts.push(`${plural(differs, "criterion", "criteria")} differ${differs === 1 ? "s" : ""}`);
       parts.push(slicesWords);
-      if (noCard(s) && !gone(s)) parts.push(`${noCard(s)} without a card`);
+      if (needsBoard(s) && !gone(s)) parts.push("not on the board yet");
       return { line, meta: parts.join(" · "), tone: "work" };
     }
     case "done": return { line, meta: gone(s) ? `${plural(gone(s), "quote")} gone · ${slicesWords}` : slicesWords, tone: gone(s) ? "work" : "ok" };
@@ -855,7 +873,8 @@ export function firstOf(items, groups, groupOf, key, before) {
   return null;
 }
 
-// The spec's head line: "acme/gift-subscriptions · Accepted by you 28 Nov · 1 of 4 slices merged · in Acme's own folder".
+// The spec's head line: "acme/gift-subscriptions · Accepted by you 28 Nov · ACM-11 · 1 of 4 slices done · in Acme's own folder".
+// ctx.build.parentId: the spec's one card, once it's on the board.
 export function specSub(s, ctx = {}) {
   const now = ctx.now ?? Date.now();
   const agent = specAgent(s);
@@ -881,7 +900,8 @@ export function specSub(s, ctx = {}) {
       break;
     case "building": case "done":
       parts.push(accepted);
-      if (Number(sl.total)) parts.push(`${sl.merged ?? 0} of ${plural(Number(sl.total), "slice")} merged`);
+      if (ctx.build?.parentId) parts.push(ctx.build.parentId);
+      if (Number(sl.total)) parts.push(`${doneOf(sl)} of ${plural(Number(sl.total), "slice")} done`);
       if (Number(s.criteria?.handChecks)) parts.push(`${plural(Number(s.criteria.handChecks), "hand check")} waiting`);
       if (where) parts.push(where);
       break;
@@ -947,11 +967,10 @@ export function goneStrip(show, { changedAt = null, now = Date.now() } = {}) {
 // Which strips and buttons a spec shows, and which one is filled (at most one): { strips: [{ key,
 // tone, title, body, buttons }], head: [button] }. A button: { act, text, solid, quiet, off, tip, arg }.
 // show: spec show's JSON; ctx: { name, agentThere (bool|null), changedAt, pr, made, now }.
-// ctx.build (building and done specs, main.js from boardplan.js and spec cards --plan --adopt): { count, label,
-// builder: { name, status } | null, needsCard, makes, puts, parentId }: what Build slices… would do here, as the
-// board counts it; { blocked } when no card can hold the slice cards (the command's reason); { other: { card,
-// spec } } when the card they sit under builds another spec; { unread: why } when spec cards --plan failed or
-// timed out (said, not a silently missing button).
+// ctx.build (building and done specs, main.js from boardplan.js specBuildFor): { count, label, builder: { name,
+// status } | null, parentId, parentFile }: what Build slices… on the spec's one card would do, as the board counts
+// it; null while the spec isn't on the board (Add to board then).
+const ADD_TIP = "Puts the spec on the board as one card, with a row per slice in its Slices table";
 export function specActions(s, show, ctx = {}) {
   const strips = [], head = [];
   const agent = specAgent(s);
@@ -970,20 +989,94 @@ export function specActions(s, show, ctx = {}) {
     strips.push({ key: "bad", tone: "working", title: "This file can't be read as a spec", body: `${s.why ?? "It doesn't parse"}. Specs skips it and agents aren't pointed at it until it's fixed; every other spec still works.`, buttons: [B("open-file", "Open file", { solid: true })] });
   } else if (g === "shaping") {
     const n = openCount(show?.open ?? s.open);
-    const nums = (Array.isArray(show?.open) ? show.open : []).map((q) => q.n).filter((x) => x != null).slice(0, 2);
-    const example = nums.length ? nums.map((x, i) => `${x}=${"AB"[i]}`).join(", ") : "1=A";
-    if (ctx.agentThere === false || !s.agent) {
+    const ended = agentEnded(s, show, ctx.agentThere);
+    const rvEnded = ended ? ctx.round ?? roundView(show, {}, { there: true, changing: ctx.changing }) : null;
+    if (ended && !rvEnded.rows.length) {
       strips.push({ key: "ended", tone: "accent", title: s.agent ? `${agent} has ended` : "No agent is shaping it now",
         body: `The spec stays Being shaped${n ? `, with ${plural(n, "question")} open` : ""}. Carry on with an agent… starts the spec preset, told to read the spec and carry on from its Open questions.`,
         buttons: [B("carry-on", "Carry on with an agent…", { solid: true })] });
+    } else if (ended) {
+      // The agent ended (S2): the round is answered here all the same, and Save answers keeps the picks in the spec
+      // (spec answer --save: nobody told). Once saved, Carry on with an agent… starts one that writes them into
+      // Clarifications and asks only what's still open; Change answers makes the answered rows take presses again.
+      const rv = rvEnded;
+      const was = s.agent ? `${agent} has ended` : "No agent is shaping it now";
+      const take = B("take-recs", "Take the recommendations", { off: !rv.takeable, tip: rv.takeable ? "Picks each question's recommended option; saves nothing" : "Every recommendation is picked already" });
+      const save = B("save-answers", saveLabel(rv.count), { solid: true, off: !rv.count, widths: SAVE_WIDTHS, tip: "Writes them under their questions in the spec; nobody is told" });
+      // Picks not saved yet would be lost to the agent: it reads only the spec.
+      const carry = (solid) => B("carry-on", "Carry on with an agent…", rv.count
+        ? { off: true, tip: "Save your answers first: the agent reads only what's in the spec" }
+        : { solid, tip: "Starts the spec preset: it writes your answers into Clarifications and asks only what's still open" });
+      const inSpec = rv.rows.filter((r) => r.inSpec);
+      const left = rv.rows.filter((r) => !r.inSpec).map((r) => `Q${r.n}`);
+      const leftWords = left.length ? ` ${listWords(left)} ${left.length === 1 ? "stays" : "stay"} open: pick ${left.length === 1 ? "it" : "them"} and save, or let the agent ask.` : "";
+      const foot = !rv.count ? "Pick an answer first" : null;
+      if (ctx.answerError) {
+        strips.push({ key: "answer-error", tone: "blocked", title: "Your answers weren't saved", body: `${answerErrorWords(ctx.answerError)} Look at the questions again, then save.`,
+          buttons: rv.count ? [B("save-answers", saveLabel(rv.count), { solid: true, widths: SAVE_WIDTHS })] : [] });
+      } else if (ctx.changing) {
+        strips.push({ key: "ended-changing", tone: "accent", title: was,
+          body: "Change the picks, then save: a new Save replaces their Answer lines in the spec. Cancel keeps them as they are.",
+          buttons: [B("keep-answers", "Cancel", { quiet: true }), take, save], foot });
+      } else if (inSpec.length) {
+        // Saved, or sent before the agent ended and never told (the tick's ended outcome, or a reboot): the same.
+        const states = answerStates(show);
+        const untold = inSpec.some((r) => ["pending", "nobody", "noted"].includes(states.get(Number(r.n))?.state));
+        strips.push({ key: "answers-saved", tone: "accent", title: `Your ${plural(inSpec.length, "answer")} ${inSpec.length === 1 ? "is" : "are"} in the spec`,
+          body: `${untold && s.agent ? `${agent} had ended before it was told ${inSpec.length === 1 ? "it" : "them"}. ` : ""}Carry on with an agent… starts the spec preset, told they're your choices: it writes them into Clarifications and asks only what's still open.${leftWords}`,
+          buttons: [B("change-answers", "Change answers", { tip: "Makes the answered questions take presses again; Save replaces their lines" }), ...(rv.count ? [save] : []), carry(!rv.count)] });
+      } else {
+        strips.push({ key: "ended-asking", tone: "accent", title: was,
+          body: "Pick an option for each question, or take the recommendations. Save answers keeps them in the spec for the agent that carries on; nobody is told now. A question you leave stays open.",
+          buttons: [take, save, carry(false)], foot });
+      }
     } else {
-      strips.push({ key: "asking", tone: "accent",
-        title: n ? `${agent} is asking you ${plural(n, "question")} in its terminal` : `${agent} is shaping this spec in its terminal`,
-        body: n ? `Answer there, by number, for example ${example}, or in your own words. ${agent} writes each answer into this spec as soon as it has it.`
-          : `It asks you its questions there and writes each answer into this spec.`,
-        buttons: [B("go-to", `Go to ${agent}`, { solid: true })] });
+      // The agent is there: the round is answered here (S1). Take the recommendations only picks; Send answers writes
+      // the picks under their questions and tells the agent when its turn ends. Go to <agent> is quiet in the head.
+      const rv = ctx.round ?? roundView(show, {}, { there: true });
+      const take = B("take-recs", "Take the recommendations", { off: !rv.takeable, tip: rv.takeable ? "Picks each question's recommended option; sends nothing" : "Every recommendation is picked already" });
+      // Send keeps its widest label's width, so Take the recommendations never moves as the count changes.
+      const send = B("send-answers", sendLabel(rv.count), { solid: true, off: !rv.count, widths: SEND_WIDTHS });
+      const pickButtons = rv.pickable ? [take, send] : [];
+      const foot = rv.pickable && !rv.count ? "Pick an answer first" : null;
+      const left = rv.rows.filter((r) => r.pickable).map((r) => `Q${r.n}`);
+      const leftWords = left.length ? `${listWords(left)} ${left.length === 1 ? "stays" : "stay"} open: pick ${left.length === 1 ? "it" : "them"} and send again, or answer later.` : "";
+      // The answers in the spec, by what became of telling them (the newest spec-answers line naming each question).
+      const states = answerStates(show);
+      const inSpec = rv.rows.filter((r) => r.inSpec);
+      const by = (st) => inSpec.filter((r) => states.get(Number(r.n))?.state === st);
+      const waiting = by("pending"), toldRows = by("told"), untold = inSpec.filter((r) => ["noted", "nobody"].includes(states.get(Number(r.n))?.state));
+      const qs = (rows) => listWords(rows.map((r) => `Q${r.n}`));
+      if (ctx.answerError) {
+        strips.push({ key: "answer-error", tone: "blocked", title: "Your answers weren't saved", body: `${answerErrorWords(ctx.answerError)} Look at the questions again, then send.`,
+          buttons: rv.count ? [B("send-answers", sendLabel(rv.count), { solid: true, widths: SEND_WIDTHS })] : [] });
+      } else if (waiting.length) {
+        strips.push({ key: "answers-waiting", tone: "accent", title: `Your ${plural(waiting.length, "answer")} ${waiting.length === 1 ? "is" : "are"} in the spec; ${agent} hears ${waiting.length === 1 ? "it" : "them"} when its turn ends`,
+          body: `${toldRows.length ? `It was told ${qs(toldRows)} already. ` : ""}${leftWords || `They're typed to ${agent} once it's neither working nor asking.`}`, buttons: pickButtons, foot });
+      } else if (toldRows.length) {
+        const last = toldRows.map((r) => states.get(Number(r.n)).line).sort((a, b) => (Date.parse(a.told_at) || 0) - (Date.parse(b.told_at) || 0)).pop();
+        strips.push({ key: "answers-told", tone: "accent", title: `Told ${agent} your answers to ${qs(toldRows)} at ${clock(last.told_at)}`,
+          body: `It's writing them into the spec.${left.length ? ` ${listWords(left)} ${left.length === 1 ? "is" : "are"} still open.` : ""}`, buttons: pickButtons, foot });
+      } else if (untold.length) {
+        // An older outcome: put on the card, or nobody told (an ended agent's now goes to the ended strip: agentEnded).
+        const told = states.get(Number(untold[0].n)).line;
+        strips.push({ key: "answers-untold", tone: "accent", title: `Your ${plural(untold.length, "answer")} ${untold.length === 1 ? "is" : "are"} in the spec; ${told.to ?? agent} wasn't told`,
+          body: `${toldState(told) === "noted" ? `${told.to ?? agent} had ended, so they went on ${told.card}.` : `Nobody was told: ${told.nobody}.`}${left.length ? ` ${leftWords}` : ""}`, buttons: pickButtons, foot });
+      } else if (inSpec.length) {
+        // Answer lines no told line names (written by hand, or while nobody could be told).
+        strips.push({ key: "answers-in-spec", tone: "accent", title: `Your ${plural(inSpec.length, "answer")} ${inSpec.length === 1 ? "is" : "are"} in the spec`,
+          body: leftWords || `${agent} reads ${inSpec.length === 1 ? "it" : "them"} there.`, buttons: pickButtons, foot });
+      } else if (rv.rows.length) {
+        strips.push({ key: "asking", tone: "accent", title: `${agent} is waiting for your answers`,
+          body: `Pick an option for each question, or take the recommendations. Send answers keeps them in the spec and types them to ${agent} when its turn ends. A question you leave stays open.`,
+          buttons: pickButtons, foot });
+      } else {
+        strips.push({ key: "asking", tone: "accent", title: `${agent} is shaping this spec in its terminal`,
+          body: "Its questions show here when it writes a round into the spec's Open questions.", buttons: [] });
+      }
     }
     head.push(openFile);
+    if (s.agent && !ended) head.push(B("go-to", `Go to ${agent}`, { quiet: true }));
   } else if (g === "waiting") {
     const waitIds = (s.proposes ?? []).filter(Boolean);
     const declined = (s.decisions ?? []).filter((d) => d.status === "declined").map((d) => d.id);
@@ -1013,9 +1106,9 @@ export function specActions(s, show, ctx = {}) {
     if (s.untracked) strips.push({ key: "pr", tone: "accent", title: "In main's checkout, not committed", body: "Commit it on a spec/ branch to open its pull request. Until then only this checkout has it.", buttons: [] });
     else strips.push({ key: "pr", tone: "accent", title, body, buttons: !merged && !open && tree ? [B("open-pr", "Open a pull request…", { solid: true })] : [] });
     head.push(openFile);
-    if (noCard(s)) head.push(B("cards", `Create ${plural(noCard(s), "slice card")}`));
+    if (needsBoard(s)) head.push(B("cards", "Add to board", { tip: ADD_TIP }));
     // Build slices waits for the merge: an agent started from main (where builders start) doesn't have the spec yet.
-    if (Number(s.slices?.withCard ?? 0) > 0 && !merged) strips.push({ key: "build-later", tone: "accent", title: "Build its slices once its branch is merged",
+    if (onBoard(s) && !merged) strips.push({ key: "build-later", tone: "accent", title: "Build its slices once its branch is merged",
       body: "Builders start on main, where this spec isn't yet: Build slices shows here when the pull request has merged.", buttons: [] });
   } else if (g === "building" || g === "done") {
     if (gStrip) strips.push(gStrip);
@@ -1023,29 +1116,14 @@ export function specActions(s, show, ctx = {}) {
       body: `The file changed${s.changed_at ? ` ${when(s.changed_at, ctx.now ?? Date.now())}` : ""} without being proposed again, so what you accepted isn't what it says now. Ask for changes to have it proposed again, or open the file to look.`,
       buttons: [B("ask", "Ask for changes", { solid: true })] });
     head.push(openFile);
-    if (noCard(s)) head.push(B("cards", `Create ${plural(noCard(s), "slice card")}`, { solid: true }));
-    // Build N slices… (the board's own count, boardplan.js), or Go to the builder while its agent runs. With
-    // slice cards still to make, Create stays the filled one and Build is the plain one beside it.
+    if (needsBoard(s)) head.push(B("cards", "Add to board", { solid: true, tip: ADD_TIP }));
+    // Build N slices… (the board's own count, boardplan.js specBuildFor), or Go to the builder while its agent runs.
     const bd = ctx.build;
-    if (bd?.unread) {
-      strips.push({ key: "parent-card", tone: "working", title: "The slice cards couldn't be read", body: `${bd.unread} Build slices shows once they can be: they're read again when a card changes or the spec is picked again.`, buttons: [] });
-    } else if (bd?.blocked) {
-      strips.push({ key: "parent-card", tone: "working", title: "Build slices can't start from here", body: bd.blocked, buttons: [] });
-    } else if (bd?.other) {
-      strips.push({ key: "parent-card", tone: "accent", title: `Its slices sit under ${bd.other.card}, which builds ${bd.other.spec}`,
-        body: `Build slices on ${bd.other.card} builds ${bd.other.spec}'s slices. To build this spec's, put its slice cards under a card of its own (their parent: line).`, buttons: [] });
-    } else if (bd?.builder) {
+    if (bd?.builder) {
       head.push(B("go-builder", "Go to the builder", { dot: bd.builder.status ?? "unknown", tip: `${bd.builder.name} builds the slices as ${bd.parentId}'s agent` }));
     } else if (bd?.count) {
-      head.push(B("build", bd.label, { solid: true, tip: "Pick who builds, see the order, then start one agent for them all" }));
-      if (bd.needsCard) strips.push({ key: "parent-card", tone: "accent",
-        title: bd.makes ? "Its slice cards aren't under a card of the spec yet." : `${plural(bd.puts, "slice card")} ${bd.puts === 1 ? "isn't" : "aren't"} under ${bd.parentId} yet.`,
-        body: bd.makes ? `Build slices makes one (${bd.parentId}) and puts them under it.` : `Build slices puts ${bd.puts === 1 ? "it" : "them"} under it first.`, buttons: [] });
+      head.push(B("build", bd.label, { solid: true, tip: "Check the slices to build, pick who builds, then start one agent for them" }));
     }
-    // Slice cards under another card (gone, or naming themselves): left there and left out, said.
-    const away = Array.isArray(bd?.elsewhere) ? bd.elsewhere : [];
-    if (away.length && !bd?.blocked) strips.push({ key: "elsewhere", tone: "working", title: `${listWords(away.map((x) => x.card))} ${away.length === 1 ? "isn't" : "aren't"} built from here`,
-      body: away.map((x) => `${x.card} is under ${x.parent}${x.self ? ", itself" : x.gone ? ", a card that isn't on the board" : ""}.`).join(" ") + " Fix its parent: line to build it with the others." + (bd?.note ? ` ${bd.note}` : ""), buttons: [] });
   } else {
     head.push(openFile);
   }
@@ -1088,23 +1166,25 @@ export function decisionBoxes(s) {
     return { id: d.id, title: d.title ?? d.id, note, warn: own ? st === "proposed" || st === "declined" || !st : st !== "accepted" && st !== "deferred" };
   });
 }
-// Slices: [{ id, title, parts: [{ text, warn }], border: "ok" | "work" | "dashed" | "plain" }].
+// Slices: [{ id, title, parts: [{ text, warn }], border: "ok" | "work" | "dashed" | "plain" }]. Each slice's row on
+// the spec's one card (the head names the card): its repo, status, branch and pull request, then its review answers.
 export function sliceBoxes(show) {
+  const card = arr(show?.slices).find((x) => x.card)?.card ?? null;
   return arr(show?.slices).map((sl) => {
     const pr = sl.pr ?? null;
-    const merged = sl.merged === true || /^merged$/i.test(String(pr?.words ?? "")) || (!pr && /^done$/i.test(String(sl.cardStatus ?? "")));
+    const done = sl.done === true || sl.merged === true || /^merged$/i.test(String(pr?.words ?? "")) || (!pr && /^done$/i.test(String(sl.cardStatus ?? "")));
     const parts = [];
     if (sl.repo) parts.push({ text: sl.repo });
-    if (sl.card) parts.push({ text: sl.card });
+    if (sl.card && sl.cardStatus) parts.push({ text: statusWords(sl.cardStatus) });
+    if (sl.row?.branch) parts.push({ text: sl.row.branch });
     if (pr) parts.push({ text: prPart(pr), warn: /fail|closed/i.test(String(pr.words ?? "")) });
-    else if (sl.card && sl.cardStatus) parts.push({ text: statusWords(sl.cardStatus) });
-    if ((sl.after ?? []).length && !merged) parts.push({ text: `after ${listWords(sl.after)}` });
-    if (!sl.card) parts.push({ text: sl.repoWhy ? `can't get a card: ${sl.repoWhy}` : "no card yet", warn: Boolean(sl.repoWhy) });
+    if ((sl.after ?? []).length && !done) parts.push({ text: `after ${listWords(sl.after)}` });
+    if (!sl.card) parts.push({ text: sl.repoWhy ? `can't be built here: ${sl.repoWhy}` : card ? `no row on ${card} yet` : "not on the board yet", warn: Boolean(sl.repoWhy) });
     // A met criterion still waiting for a check by hand (handChecks) says so, in the warn colour.
     const waits = new Set((sl.handChecks ?? []).map(Number));
     for (const [n, v] of Object.entries(sl.answers ?? {})) parts.push(v === "met" && waits.has(Number(n)) ? { text: `AC${n} waits for a check by hand`, warn: true }
       : { text: `AC${n} ${v === "unchecked" ? "not checked" : v}`, warn: v === "differs" || v === "partly" });
-    const border = merged ? "ok" : pr && !/closed/i.test(String(pr.words ?? "")) ? "work" : !sl.card ? "dashed" : "plain";
+    const border = done ? "ok" : pr && !/closed/i.test(String(pr.words ?? "")) ? "work" : !sl.card ? "dashed" : "plain";
     return { id: sl.id, title: `${sl.id} ${sl.what ?? ""}`.trim(), parts, border };
   });
 }
@@ -1118,10 +1198,10 @@ export function criterionRows(s, show) {
     let right;
     if (!sl) right = "in no slice";
     else if (s?.group === "waiting" || s?.group === "shaping") right = sl.id;
-    else if (a) right = `${sl.id}${a.pr != null ? ` · PR #${a.pr}` : sl.card ? ` · ${sl.card}` : ""}`;
-    else if (!sl.card) right = `${sl.id} · no card yet`;
+    else if (a) right = `${sl.id}${a.pr != null ? ` · PR #${a.pr}` : sl.card && sl.cardStatus ? ` · ${statusWords(sl.cardStatus)}` : ""}`;
+    else if (!sl.card) right = `${sl.id} · not on the board yet`;
     else if (sl.pr) right = `${sl.id} · not reviewed yet`;
-    else right = `${sl.id} · ${sl.card}`;
+    else right = `${sl.id} · ${statusWords(sl.cardStatus) || sl.card}`;
     const tag = a ? VERDICT_TAG[a.verdict] ?? null : null;
     // hand: the clauses still to check by hand while the latest is met (states 35, 36), one per
     // line, or null; the view then draws no chip at the right but Checked and It doesn't.
@@ -1238,7 +1318,161 @@ export function shapedRight(show) {
   return [`${plural(n, "question")} in ${plural(rounds, "round")}`, open ? `${open} open` : "none open"].join(" · ");
 }
 // The round waiting: [{ n, text, recommended }].
-export const openRows = (show) => (Array.isArray(show?.open) ? show.open : []).map((q) => ({ n: q.n, text: plain(q.text ?? ""), recommended: q.recommended ? plain(q.recommended) : null }));
+// The round waiting, one row per question: the headline (question and recommendation), why it matters, and its
+// options, each its text with Effect and Cost apart, the recommended one marked. An old one-line entry has no
+// why and no options.
+// answer: the question's Answer line from Specs ({ letter, note, date }), or null.
+export const openRows = (show) => (Array.isArray(show?.open) ? show.open : []).map((q) => ({
+  n: q.n, text: plain(q.text ?? ""), recommended: q.recommended ? plain(q.recommended) : null,
+  why: q.why ? plain(q.why) : null,
+  options: arr(q.options).filter((o) => o && o.letter).map((o) => ({ letter: o.letter, ...optionParts(plain(o.text ?? "")), recommended: Boolean(q.recommendedLetter) && o.letter === q.recommendedLetter })),
+  answer: q.answer && typeof q.answer === "object" ? { letter: /^[A-D]$/.test(String(q.answer.letter ?? "")) ? q.answer.letter : null, note: q.answer.note ? String(q.answer.note) : null, date: q.answer.date ?? null } : null,
+}));
+
+// --- Answering a round in Specs (spec answer-a-spec-s-questions, S1) ---
+// The person's picks, kept per spec by main.js: { [n]: { key, letter, note, noteOpen } } (note: the box's text; key:
+// questionKey of the question it was made for, so a number the agent reuses for another question starts empty).
+
+// A question's key: its number, text and options, hashed. Rewritten (another question under that number, options
+// reworded or reordered), it's another key.
+export function questionKey(q) {
+  const s = [q?.n, q?.text ?? "", ...arr(q?.options).map((o) => `${o.letter})${o.text ?? ""}${o.more ? ` ${o.more}` : ""}`)].join("\u0001");
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+  return `${q?.n}-${h.toString(36)}`;
+}
+// A pick made for this question (one with no key is taken as made for it).
+const pickFor = (q, p) => (p && (!p.key || p.key === questionKey(q)) ? p : {});
+
+// The round as Specs draws it with the picks. there: the shaping agent is there (only then a row takes a press).
+// { rows, count (answers Send would send), picked (questions picked or noted), pickable, answered (questions with an
+// Answer line, still open), takeable (questions Take the recommendations would change) }. A row: openRows' row, and
+// pick { letter, note, noteOpen }, inSpec (an Answer line is under it), pickable, noteBox (its one-line box shows: a
+// question without options always), right { text, tone: "ok" | "accent" | "dim" }, edge (the recommended row's
+// surface and accent edge: only while nothing is picked there), options[].picked.
+export function roundView(show, picks = {}, { there = true, changing = false } = {}) {
+  const rows = openRows(show).map((q) => {
+    const p = pickFor(q, picks?.[q.n]);
+    const letters = q.options.map((o) => o.letter);
+    const inSpec = Boolean(q.answer);
+    // changing (Change answers, the agent ended): an answered question takes presses again; a new Save replaces its line.
+    const pickable = Boolean(there) && (!inSpec || Boolean(changing));
+    const letter = pickable && letters.includes(p.letter) ? p.letter : null;
+    const note = pickable ? String(p.note ?? "").replace(/\s+/g, " ").trim() : "";
+    const chosen = letter ?? (inSpec && !(pickable && note) ? q.answer.letter : null);
+    const right = letter ? { text: `${letter} picked`, tone: "accent" } : note ? { text: "note written", tone: "accent" }
+      : inSpec ? { text: `${q.answer.letter ?? "own words"} · in the spec`, tone: "ok" } : { text: "not answered", tone: "dim" };
+    const rec = q.options.find((o) => o.recommended)?.letter ?? null;
+    return {
+      // keeps: an answered question while changing: its Answer line can't be taken back, so a press on its picked row
+      // keeps the pick (another letter changes it; Cancel puts back what was saved).
+      ...q, key: questionKey(q), pick: { letter, note, noteOpen: Boolean(p.noteOpen) }, inSpec, pickable, keeps: pickable && inSpec, right,
+      noteBox: pickable && (!q.options.length || Boolean(p.noteOpen) || Boolean(String(p.note ?? "").length)),
+      options: q.options.map((o) => ({ ...o, picked: Boolean(chosen) && o.letter === chosen, edge: o.recommended && !chosen })),
+      takes: pickable && rec && letter !== rec ? rec : null,
+    };
+  });
+  const goes = rows.filter((r) => r.pickable && (r.pick.letter || r.pick.note));
+  return { rows, count: goes.length, picked: goes.length, pickable: rows.filter((r) => r.pickable).length,
+    answered: rows.filter((r) => r.inSpec).length, takeable: rows.filter((r) => r.takes).length };
+}
+
+// Take the recommendations: each pickable question's recommended option, when it is one of its options; the others,
+// and every note, as they were. Sends nothing.
+export function takeRecommendations(picks, view) {
+  const out = { ...(picks ?? {}) };
+  for (const r of view?.rows ?? []) if (r.takes) out[r.n] = { ...(out[r.n]?.key === r.key ? out[r.n] : {}), key: r.key, letter: r.takes };
+  return out;
+}
+// A press on an option row: picks it; a press on the row already picked takes the pick back, so a question can be
+// left open again (after Take the recommendations, or a press by mistake). key: the question's (questionKey).
+// keep (a row's `keeps`: an answered question under Change answers): the pick stays, since its Answer line stays.
+export function withPick(picks, n, letter, key = null, { keep = false } = {}) {
+  const was = picks?.[n] && (!key || !picks[n].key || picks[n].key === key) ? picks[n] : {};
+  return { ...(picks ?? {}), [n]: { ...was, ...(key ? { key } : {}), letter: !keep && was.letter === letter ? null : letter } };
+}
+// The picks kept after the spec was read again: only for questions still open, the same question (its key) and no
+// Answer line under it (with one, while changing: Change answers' picks).
+export function keptPicks(picks, show, { changing = false } = {}) {
+  const open = new Map(openRows(show).filter((q) => !q.answer || changing).map((q) => [String(q.n), questionKey(q)]));
+  return Object.fromEntries(Object.entries(picks ?? {}).filter(([n, p]) => open.has(String(n)) && (!p?.key || p.key === open.get(String(n)))));
+}
+// Change answers (the agent ended): each answered question's Answer line as its pick (letter and note, the note's box
+// open), so a new Save sends them again and replaces their lines. Other picks are kept.
+export function changePicks(picks, show) {
+  const out = { ...(picks ?? {}) };
+  for (const q of openRows(show)) if (q.answer) {
+    const note = String(q.answer.note ?? "");
+    out[q.n] = { key: questionKey(q), letter: q.answer.letter ?? null, note, noteOpen: Boolean(note) };
+  }
+  return out;
+}
+// Cancel on Change answers: the picks of answered questions go (their lines stay as they are).
+export function unchangedPicks(picks, show) {
+  const answered = new Set(openRows(show).filter((q) => q.answer).map((q) => String(q.n)));
+  return Object.fromEntries(Object.entries(picks ?? {}).filter(([n]) => !answered.has(String(n))));
+}
+// Is the shaping agent still there? Its terminal among Herdr's (true/false); not known (null) while Herdr's look has no
+// terminal at all (herdr-core away or restarting: nothing is gone then, nothing can be told ended); else what the CLI said.
+export function agentThereFrom(agent, terms) {
+  if (!agent) return null;
+  if (agent.terminal) {
+    const list = arr(terms);
+    return list.length ? list.some((x) => x?.address === agent.terminal) : null;
+  }
+  return typeof agent.there === "boolean" ? agent.there : null;
+}
+// The shaping agent counts as ended (S2): none recorded, its terminal gone (agentThere false, from a look that shows
+// terminals: agentThereFrom), or the tick found it gone before it could type the round's answers (the newest
+// spec-answers line, for its terminal, ended). Not known (null) is never ended: the answer waits, as Send's does.
+export function agentEnded(s, show, agentThere) {
+  if (!s?.agent || agentThere === false) return true;
+  const last = arr(show?.told).filter((x) => x?.what === "spec-answers").sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0)).pop();
+  return Boolean(last?.ended && (!last.terminal || !s.agent.terminal || last.terminal === s.agent.terminal));
+}
+
+// Which questions' Answer lines were told, per the newest spec-answers line naming each: n -> { state, line }
+// (state: toldState's pending, told, noted or nobody).
+export function answerStates(show) {
+  const out = new Map();
+  const lines = arr(show?.told).filter((x) => x?.what === "spec-answers").sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
+  for (const l of lines) for (const a of arr(l.answers)) if (Number.isInteger(Number(a?.n))) out.set(Number(a.n), { state: toldState(l), line: l });
+  return out;
+}
+// Send answers' arguments: spec answer <id> <n>=<letter>… [--note <n>=…]… --me (--at the file). null with nothing to send.
+export function answerArgs(s, view) {
+  const goes = (view?.rows ?? []).filter((r) => r.pickable && (r.pick.letter || r.pick.note));
+  if (!s?.id || !goes.length) return null;
+  return ["spec", "answer", s.id, ...goes.filter((r) => r.pick.letter).map((r) => `${r.n}=${r.pick.letter}`),
+    ...goes.filter((r) => r.pick.note).flatMap((r) => ["--note", `${r.n}=${r.pick.note}`]), "--me", ...(s.file ? ["--at", s.file] : [])];
+}
+// Every label Send answers can show, so the button keeps the widest from the start (AGENTS.md).
+export const SEND_WIDTHS = ["Send answers", "Send 99 answers", "Send 99 answers…"];
+// Send answers' label: "Send 2 answers", "Send 1 answer", "Send answers" with none.
+export const sendLabel = (n) => (n > 0 ? `Send ${n} answer${n === 1 ? "" : "s"}` : "Send answers");
+// Save answers (the agent ended): its labels and widths, as Send's.
+export const SAVE_WIDTHS = ["Save answers", "Save 99 answers", "Save 99 answers…"];
+export const saveLabel = (n) => (n > 0 ? `Save ${n} answer${n === 1 ? "" : "s"}` : "Save answers");
+// Save answers' arguments: Send's, with --save (the lines alone, nobody told: nothing in told.jsonl).
+export function saveArgs(s, view) {
+  const a = answerArgs(s, view);
+  return a ? [...a.slice(0, a.indexOf("--me")), "--save", ...a.slice(a.indexOf("--me"))] : null;
+}
+// The open questions with an Answer line (Carry on tells the agent they're the person's): their numbers.
+export const answeredNumbers = (show) => openRows(show).filter((q) => q.answer).map((q) => Number(q.n)).filter(Number.isInteger);
+// The words a refused spec answer shows in its red strip: herdr-ws-spec's own.
+export const answerErrorWords = (msg) => { const m = String(msg ?? "").trim() || "it gave no answer."; return /^herdr-ws-spec\b/.test(m) ? m : `herdr-ws-spec: ${m}`; };
+
+// An option's text and its "Effect: … Cost: …" tail (from the first of the two), or more null.
+export function optionParts(text) {
+  const s = String(text ?? "").trim();
+  const at = s.search(/(^|\s)(Effect|Cost):/);
+  if (at <= 0) return { text: s, more: null };
+  return { text: s.slice(0, at).trim(), more: s.slice(at).trim() };
+}
+
+// The waiting round's label: the spec's "Round k, sent …" line, else one more than the days of Clarifications.
+export const roundLabel = (show) => `round ${show?.openRound?.round ?? arr(show?.clarifications).length + 1}`;
 
 // A section of the spec's text by its heading ("Outcome", "Problem"): its paragraphs.
 export function specSection(text, title) {
@@ -1246,22 +1480,18 @@ export function specSection(text, title) {
   return (p?.paras ?? []).filter((x) => !/^<.*>$/.test(String(x.text).trim()));
 }
 
-// The box after Create N slice cards (state 30): { lead, body } or null. r: spec cards' JSON plus at.
-export function madeWords(r, { name = "the workspace", column = "", spec = null } = {}) {
-  if (!r) return null;
-  const made = r.made ?? [], skipped = r.skipped ?? [], adopted = r.adopted ?? [], left = r.left ?? [], elsewhere = r.elsewhere ?? [];
-  const lead = made.length ? `Made ${listWords(made.map((m) => m.card))} at ${clock(r.at)}.` : r.parentMade ? `Made ${r.parentMade} for this spec at ${clock(r.at)}.` : "No card was made.";
-  const where = made.length
-    ? `${made.length === 1 ? "It is" : "They are"}${column ? ` in ${column}` : ""} on ${name}'s board, each with its slice's criteria${r.wroteBack ? ", and the spec's Slices table has their ids" : spec?.merged === true && spec?.repo ? "; the spec has merged, so Specs joins them to their slices by the cards' spec: and slice:" : ""}.`
-    : skipped.length || r.parentMade || adopted.length ? "" : "Every slice already has a card.";
-  // The card they sit under (spec cards: the spec's own card, made with them, or the one they were under).
-  const under = r.parent ? (r.parentMade && made.length ? `${r.parentMade} is this spec's card and they sit under it.` : r.parentMade ? `${r.parentMade} is this spec's card: the slice cards sit under it.` : made.length ? `They sit under ${r.parent}.` : "") : "";
-  const moved = adopted.length ? `${listWords(adopted)} ${adopted.length === 1 ? "is" : "are"} now under ${r.parent} too.` : "";
-  const notMoved = left.map((x) => `${x.card} isn't under ${r.parent}: ${x.why}; Create slice cards again puts it there.`).join(" ");
-  const there = elsewhere.map((x) => `${x.card} is under ${x.parent}${x.self ? ", itself" : x.gone ? ", a card that isn't on the board" : ""}, and stays there.`).join(" ");
-  const skip = skipped.map((x) => `${x.slice} was skipped: ${x.why}.`).join(" ");
-  const next = r.parent && (made.length || adopted.length || r.parentMade) ? "Build slices starts one agent for them." : made.length ? "Start them from the board." : "";
-  return { lead, body: [where, under, moved, notMoved, there, r.note ?? "", skip, next].filter(Boolean).join(" ") };
+// The box after Add to board (state 30): { lead, body } or null. r: spec cards' JSON ({ card, cardMade, tableMade,
+// status, slices, added }) plus at. column: the card's column in words.
+export function madeWords(r, { name = "the workspace", column = "" } = {}) {
+  if (!r?.card) return null;
+  const slices = arr(r.slices), added = arr(r.added);
+  const where = column ? ` in ${column}` : "";
+  const lead = r.cardMade ? `Made ${r.card} for this spec at ${clock(r.at)}.`
+    : r.tableMade ? `Put this spec on ${r.card} at ${clock(r.at)}.`
+    : added.length ? `Added ${listWords(added)} to ${r.card} at ${clock(r.at)}.`
+    : `${r.card} holds every slice already.`;
+  const body = `${r.card} is${where} on ${name}'s board, with a row per slice in its Slices table (${listWords(slices) || "none yet"}).${slices.length ? " Build slices… on it starts one agent for the slices you check." : ""}`;
+  return { lead, body: [body, r.note ?? ""].filter(Boolean).join(" ") };
 }
 
 // The CLI's arguments for a press on a spec (the file it shows).
@@ -1280,7 +1510,7 @@ export function specError(json, fallback) {
     const ids = json.ids ?? [];
     return `Accept or decline ${listWords(ids)} first: the slices build on ${ids.length === 1 ? "it" : "them"}.`;
   }
-  if (json?.error === "not accepted") return "Accept the spec first: slice cards come from an accepted spec.";
+  if (json?.error === "not accepted") return "Accept the spec first: its board card comes from an accepted spec.";
   if (json?.error === "refused") return "herdr-ws-spec refused it: only you answer a spec, from here.";
   return fallback;
 }
@@ -1291,9 +1521,11 @@ export function specSig(s, show, ctx = {}) {
   const last = specToldNow(s, show?.told).pop();
   return JSON.stringify([s.id ?? s.file, s.group, s.status, s.proposes ?? [], goneQuotes(show).length, noCard(s), openCount(show?.open ?? s.open),
     last ? `${last.what}|${toldState(last)}` : null, ctx.agentThere ?? null, ctx.pr?.state ?? null, Boolean(show),
+    // A round answered in Specs: which questions have an Answer line, and whether the agent was told (they move the strip's buttons).
+    arr(show?.open).filter((q) => q?.answer).map((q) => q.n).join(","), [...answerStates(show)].map(([n, x]) => `${n}:${x.state}`).join(","),
+    agentEnded(s, show, ctx.agentThere ?? null), Boolean(ctx.changing),
     // Build slices…: its count, the builder, the line above the head (they move the head's buttons).
-    ctx.build ? [ctx.build.count ?? null, Boolean(ctx.build.builder), Boolean(ctx.build.needsCard), Boolean(ctx.build.blocked), ctx.build.other?.card ?? null,
-      Array.isArray(ctx.build.elsewhere) ? ctx.build.elsewhere.length : 0, Boolean(ctx.build.unread)] : null]);
+    ctx.build ? [ctx.build.count ?? null, Boolean(ctx.build.builder), ctx.build.parentId ?? null] : null]);
 }
 
 // The pull request dialog's props for a spec accepted on its own branch (as prProps for a decision).

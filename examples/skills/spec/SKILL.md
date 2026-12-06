@@ -61,8 +61,10 @@ The format, in `references/questions.md` with an example:
   2 to 4 options, each with its effect and its cost; exactly one marked `(Recommended)` with one line of why. Other answers
   are welcome.
 - Tell the person how to answer: `1=B, 3=A`, or in their own words.
-- Before you send a round, write its questions under `## Open questions` in the spec, one line each with its number and
-  your recommendation. Herdr's Specs view shows them there, and the file stays the record if the conversation is lost.
+- Before you send a round, write the whole round under `## Open questions` in the spec: each question's line with its
+  number and recommendation, its "Why it matters" line and its options, in the shape `references/questions.md` shows.
+  Herdr's Specs view shows them there, and the file stays the record if the conversation is lost. The round goes in
+  the spec file itself: never in a file beside it, in `/tmp` or anywhere else.
 - If your agent has a question tool, you may put the same questions through it, with the same numbers, options and
   recommendation. Otherwise the message is the round: send it and stop until the person answers.
 
@@ -70,19 +72,26 @@ Hearing the answers:
 
 - Only an explicit choice settles a question. "yes" or "recommended" for one question chooses its recommendation. Silence
   does not: an unanswered question stays open and is never settled to the recommendation.
+- Answers given in Specs are the person's explicit choices: an `Answer (in Specs, <date>): <letter>` line under a
+  question in `## Open questions` (`. Note: …` after it with a note, `own words` in place of the letter for a note
+  alone), or Specs' message in your prompt listing them (`5=A, 6=B: <note>`). Write each into Clarifications as
+  `- Q<n>: <question> → <answer> (<letter>) (answered in Specs)`, its note in the answer, as below. A question with no
+  Answer line is still open, never settled to its recommendation. Only the person writes those lines: never run
+  `spec answer` yourself.
 - Answers that come from another agent (an orchestrator or a second opinion, through `hc` or your task) are the person's
   choices only when that agent says the person asked it to answer for them. Then write who answered on each line,
-  `- Q<n>: <question> → <answer> (answered by <agent> for <person>)`. Otherwise its answers are advice: put them to the
+  `- Q<n>: <question> → <answer> (<letter>, answered by <agent> for <person>)`. Otherwise its answers are advice: put them to the
   person as your recommendation and wait. Either way only the person accepts the spec, in Specs; no agent answers that.
 - "Whatever you think" is asked again as a choice between two.
 - A question back ("what does B mean?") means explain first, then ask again.
-- After each round, write every answer into the spec at once: one line `- Q<n>: <question> → <answer>` under
-  `## Clarifications`, under today's date, take the question off `## Open questions`, and edit the section the answer
-  changes, removing what it contradicts. Then
+- After each round, write every answer into the spec at once: one line `- Q<n>: <question> → <answer> (<letter>)` under
+  `## Clarifications`, under today's date, take the question, its options and any Answer line off `## Open questions`,
+  and edit the
+  section the answer changes, removing what it contradicts. Then
   show a short ledger in your reply: settled, still open.
 
 Stop asking when the spec can be written correctly: when you could predict the next answers. Twenty questions is a
-ceiling, not a goal. What is still open then goes under `## Open questions`, each with its recommendation.
+ceiling, not a goal. What is still open then stays under `## Open questions`, in the same shape.
 
 ## 4. Write the spec
 
@@ -98,10 +107,12 @@ One file, the sections of `references/spec-template.md`:
 - **Quotes**: where a criterion rests on a document, quote the line under it, word for word:
   `> [doc:checkout-prd.md] "the exact line"`. Copy it as the file has it, Markdown marks included; never paraphrase
   inside the quote. A PDF or Word file can't be checked: quote a text copy of it.
-- **Failure cases to check**: condition → what must happen.
+- **Failure cases to check**: one bullet each, condition → what must happen, or None. They are numbered F1, F2… in
+  their order, and every build's review answers each one.
 - **Slices**: a table, one row per piece of work that can be built and checked on its own: what it delivers, its repo,
   which slices it depends on, which criteria it meets. Every criterion belongs to exactly one slice. No cycles. Slice 1
-  reaches the Outcome end to end. Slices that don't depend on each other can run side by side. Leave the Card column empty.
+  reaches the Outcome end to end. Slices that don't depend on each other can run side by side. The table has no Card
+  column: a spec goes on the board as one card, and each slice's progress is a row of that card's `## Slices` table.
 - **Surface**, only when the feature adds a command, a file format or an API others call: show it as if shipped, each
   example with its output.
 
@@ -125,13 +136,18 @@ is proposed) and that no vague word ("fast", "simple", "as needed") is left in a
 Then stop. Say what you wrote (the spec's id, the decisions you proposed, the open questions) and wait. Don't build
 anything, don't create cards, and never run `spec accept`, `spec decline` or pass `--me`. The person answers in Specs:
 
-- **accepted**: you are done, unless the message asks you to create the slice cards; then run
-  `herdr-ws-spec spec cards <id>` and say which cards it made. Each gets `parent:`, the card you shaped the spec from;
-  when you weren't started from that card, name it: `spec cards <id> --parent <card id>`. A spec not shaped from a
-  card, with no `--parent`, gets a card of its own, and its slice cards go under that. If you're asked to build it
-  (a card's Start, Build slices…, the person in chat), begin each slice with `herdr-ws-spec spec start <id> <slice>`
-  (it makes the slice cards first when there are none), have each of its criteria answered with
-  `herdr-ws-spec spec review`, and end it with `herdr-ws-spec spec done <id> <slice>`.
+- **accepted**: you are done, unless the message asks you to put it on the board; then run
+  `herdr-ws-spec spec cards <id>` and say which card it used. A spec is one board card, never a card per slice: the
+  card you shaped the spec from gets a `## Slices` table with a row per slice (name another with `--card <card id>`;
+  a spec not shaped from a card gets a new one). If you're asked to build it (its card's Build slices…, the person in
+  chat), begin each slice with `herdr-ws-spec spec start <id> <slice>` (it puts the spec on the board first when it
+  isn't), have each of its criteria answered with `herdr-ws-spec spec review`, and end it with
+  `herdr-ws-spec spec done <id> <slice>`. Those two keep the slice's row and the card's `status:`; don't edit them by
+  hand. Slices in one repo are built in the build style the build message's How names (`Build style: …`): one
+  slice at a time, each reviewed before the ones that wait for it, or together on one branch, reviewed once before
+  `spec done`; together, answer all their criteria with `herdr-ws-spec spec review <id> --batch <file>`, then end
+  them with one `herdr-ws-spec spec done <id> <slice>...`. The `spec done` that finishes the spec also waits for an
+  answer to each of its failure cases (`herdr-ws-spec spec review <id> F<n>`).
 - **changes asked**, with their sentence: revise the same file, run `spec propose` again, and stop.
 - **declined**: stop; don't build on it.
 

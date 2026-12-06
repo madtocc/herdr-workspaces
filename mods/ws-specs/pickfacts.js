@@ -329,12 +329,13 @@ export function agentName(by) {
 // tells: false when the card names no agent surely (spec show's slices[].cardTells); parent: { card, to }
 // when its parent goes back too (slices[].parentBackTo).
 export function handDiffersNote({ n, card = null, status = null, backTo = undefined, tells = undefined, parent = null, agent = null, inSlice = true } = {}) {
-  if (!card) return `Recorded as yours: criterion ${n ?? ""} turns to Differs with this sentence, here and in spec show. ${inSlice ? "Its slice has no card" : "It is in no slice"}, so nobody is sent it.`;
+  if (!card) return `Recorded as yours: criterion ${n ?? ""} turns to Differs with this sentence, here and in spec show. ${inSlice ? "Its slice has no row on a board card" : "It is in no slice"}, so nobody is sent it.`;
   const who = agent || "its agent";
   const to = backTo !== undefined ? backTo : /^(review|done)$/i.test(String(status ?? "").trim()) ? "Doing" : null;
-  const back = to ? ` and the card back to ${to}${parent?.card ? ` (with ${parent.card} back to ${parent.to})` : ""}` : "";
-  if (tells === false) return `Goes to the slice's card ${card}: a dated line under the card's Notes${back}. No agent can be told for sure, so your words wait on the card for its Start.`;
-  return `Goes to the slice's card ${card} and its agent: a dated line under the card's Notes${back}, then typed into ${who}'s prompt once it's free, as Send a message does. If ${who} has ended by then, your words wait on the card for its Start.`;
+  // A spec is one card (ADR): the slice's row goes back with the card.
+  const back = to ? ` and the slice's row and the card back to ${to}${parent?.card ? ` (with ${parent.card} back to ${parent.to})` : ""}` : "";
+  if (tells === false) return `Goes to the spec's card ${card}: a dated line under the card's Notes${back}. No agent can be told for sure, so your words wait on the card for its Start.`;
+  return `Goes to the spec's card ${card} and its agent: a dated line under the card's Notes${back}, then typed into ${who}'s prompt once it's free, as Send a message does. If ${who} has ended by then, your words wait on the card for its Start.`;
 }
 export function askDelivery({ to, card, kind = "decision" }) {
   const who = to || "the agent";
@@ -531,13 +532,19 @@ export function recheckTask({ workspace, wsName, spec, gone = [], where }) {
   ].join("\n\n");
 }
 
-// Carry on with an agent… (state 32 with its agent ended): read the spec, go on from Open questions.
-export function carryOnTask({ workspace, wsName, spec, where }) {
+// Carry on with an agent… (state 32 with its agent ended): read the spec, go on from Open questions. answered: the
+// numbers of the open questions with an `Answer (in Specs, …)` line under them (the person's, saved in Specs): the
+// agent writes those into Clarifications first and asks only what is still open.
+export function carryOnTask({ workspace, wsName, spec, where, answered = [] }) {
   if (!okId(spec?.id)) throw new Error(`“${String(spec?.id ?? "").slice(0, 60)}” isn't an id herdr-ws-spec can take.`);
+  const ns = [...new Set((answered ?? []).map(Number).filter(Number.isInteger))].sort((a, b) => a - b).map((n) => `Q${n}`);
+  const qs = ns.length <= 1 ? ns[0] ?? "" : `${ns.slice(0, -1).join(", ")} and ${ns[ns.length - 1]}`;
   return [
     `Carry on shaping the spec ${spec.id} ${cutTitle(spec.title)} for ${wsName} with the spec skill. The agent that started it ended in the middle of the interview.`,
-    `Read it first: \`herdr-ws-spec spec show ${spec.id} --workspace ${workspace}\`. What is under Clarifications is settled. Its Open questions are what was still waiting: ask me those that are still open here, in this terminal, as the skill says, and never settle one to its recommendation. Write each answer into the spec at once.`,
+    `Read it first: \`herdr-ws-spec spec show ${spec.id} --workspace ${workspace}\`. What is under Clarifications is settled.`,
+    ns.length ? `I answered ${qs} in Specs: the \`Answer (in Specs, <date>)\` line under ${ns.length === 1 ? "that question" : "each of them"} in Open questions is my explicit choice. For each, first write it into \`## Clarifications\` as \`- Q<n>: <question> → <answer> (<letter>) (answered in Specs)\` (a note goes with its answer; a note alone is the answer, in my words: \`(own words)\` in place of the letter), edit the sections it changes, and take the question off \`## Open questions\`. Don't ask me those again.` : "",
+    `Its Open questions are what was still waiting: ask me ${ns.length ? "only those with no Answer line" : "those that are still open"} here, in this terminal, as the skill says, and never settle one to its recommendation. Write each answer into the spec at once.`,
     specWhere(where, wsName),
     `When it's written, run \`herdr-ws-spec spec propose ${spec.id} --workspace ${workspace}\` and stop: I accept it in Specs.`,
-  ].join("\n\n");
+  ].filter(Boolean).join("\n\n");
 }

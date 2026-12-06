@@ -53,12 +53,12 @@ A buyer pays once for a 3, 6 or 12 month gift and the recipient gets an email wi
 
 ## Slices
 
-| Slice | What it delivers | Repo | Depends on | Criteria | Card |
-|---|---|---|---|---|---|
-| S1 | Gift schema and POST /v1/gifts, charged once | api | | 1 | |
-| S2 | Buyer checkout and the email | web | S1 | 2 | |
-| S3 | Recipient redeem screen | web | S1 | 3 | |
-| S4 | Unclaimed gift reminder and refund | worker | S1 | 4 | |
+| Slice | What it delivers | Repo | Depends on | Criteria |
+|---|---|---|---|---|
+| S1 | Gift schema and POST /v1/gifts, charged once | api | | 1 |
+| S2 | Buyer checkout and the email | web | S1 | 2 |
+| S3 | Recipient redeem screen | web | S1 | 3 |
+| S4 | Unclaimed gift reminder and refund | worker | S1 | 4 |
 
 ## Clarifications
 
@@ -87,8 +87,13 @@ None.
   counted as one space. Case counts: copy the text exactly as the file has it, Markdown marks (`**`, `_`) included. A
   quote from a file that isn't text (a PDF, a Word file) can't be checked: quote a text copy of it instead.
 - **Slices.** `S1`, `S2`, … in order. Repo is one of the workspace's repos by name. Depends on is a list of slice ids.
-  Criteria is a list of criterion numbers. Card is left empty: Herdr writes the card id there when the person creates the
-  slice cards.
-- **Clarifications.** One dated heading per day of questions, one line per answered question, with its number.
-- **Open questions.** While you ask: the round waiting for answers, one line each, `- Q5: <question> (Recommended: A,
-  <one line why>)`. At the end: what is still open, each with its options and your recommendation, or "None.".
+  Criteria is a list of criterion numbers. No Card column: the spec goes on the board as one card, whose own `## Slices`
+  table (written by `herdr-ws-spec spec cards`) holds each slice's status, branch and agent. An old spec's Card column is
+  read and left alone.
+- **Clarifications.** One dated heading per day of questions, one line per answered question, with its number and the
+  letter chosen (`(B, answered by <agent> for <person>)` when another agent answered on the person's word); the options
+  are dropped.
+- **Open questions.** While you ask: the round waiting for answers, in the shape of `references/questions.md` (the
+  question's line `- Q5: <question> (Recommended: A, <one line why>)`, then its `Why it matters:` line and its options
+  `- A) …`, indented). At the end: what is still open, in the same shape, or "None.". The round is kept here, in the
+  spec file itself: never in a file beside it or anywhere else.

@@ -64,12 +64,13 @@ import {
   toldNow, toldState, who, whoName, when, clock, ago, statusLine, whereRows, alreadyLine, keepLine, onArgs, startLine, countWords, total, listWords,
   ownBranch, byLatest, filePlace, prProps, switcherAway, AWAY, detailSig, branchStrip, prWords, sendBackError, dropWords, branchPr, prNumber, besideRows, besideMeta, tooSoon, actionArgs, cliError, againstStrip, shortDir,
   TABS, SPEC_GROUPS, DOC_GROUPS, specKey, specsOf, specRow, specGroupsOf, firstOf, specSub, specActions, specAgent, specToldNow, toldWords, goneQuotes, docBoxes, decisionBoxes, sliceBoxes,
-  criterionRows, criteriaRight, settledRows, shapedRight, openRows, specSection, madeWords, specActionArgs, specError, specSig, specPrProps, specWorktree, statusWords, noCard,
+  criterionRows, criteriaRight, settledRows, shapedRight, openRows, roundLabel, specSection, madeWords, specActionArgs, specError, specSig, specPrProps, specWorktree, statusWords, noCard,
   docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes,
 } from "./viewfacts.js";
 import { trailLine, trailRows, handArgs, handSig, jsoncStep, sentWords } from "./viewfacts.js";
-import { gearTitle, gearLine, acceptLine, keepAfterLine, setArgs, setError, gearBroken, folderRows, writeArgs, reviewRow, runningAgents, offWords, offChoices } from "./viewfacts.js";
+import { gearTitle, gearLine, acceptLine, styleLine, styleOfStatus, styleNow, statusKey, keepAfterLine, setArgs, setError, gearBroken, folderRows, writeArgs, reviewRow, runningAgents, offWords, offChoices } from "./viewfacts.js";
 import { agentRowLines } from "./pickfacts.js";
+import { roundView, takeRecommendations, withPick, keptPicks, answerArgs, questionKey, openRows as roundRows, agentEnded, agentThereFrom, changePicks, unchangedPicks, saveArgs, answeredNumbers } from "./viewfacts.js";
 import { buildRowLines } from "./buildfacts.js";
 
 const bin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
@@ -174,8 +175,6 @@ export default class Specs extends View {
     this.cards = {};         // card id -> title
     this.boardCards = null;  // the board's cards as the board reads them (boardplan.js cardFromText), for Build slices…
     this.cardsAt = 0;        // the tasks folder changed: read the cards again
-    this.cardPlans = {};     // spec key -> spec cards --plan --adopt's answer: where its slice cards sit (the command's rule)
-    this.cardPlanSeq = {};   // spec key -> the last fetch's number: an older answer never replaces a newer one
     this.builderSeen = null; // the shown spec's builder as last drawn, to redraw when it starts or ends
     this.scanned = null;     // scan's notReviewed
     this.prs = {};           // id -> { number, state } for a decision's own branch
@@ -197,6 +196,11 @@ export default class Specs extends View {
     this.armed = null;       // { kind: "uncover" | "path", key, glob?, at }: a drop asked once
     this.listOnly = false;   // narrow: "← Decisions" was pressed; the list stays until a row is picked
     this.sig = "";           // detailSig of the selected decision as last drawn
+    this.picks = {};         // spec id -> { [n]: { letter, note, noteOpen } }: a round's answers picked here, not sent yet
+    this.noteIns = {};       // "<spec id>|<question key>" -> the note box's InputState (questionKey: a reused number gets a new box)
+    this.noteHas = null;     // the noteIns key whose box holds the keyboard (its focus and blur), to give it back when it goes
+    this.answerError = {};   // spec id -> herdr-ws-spec's words when spec answer refused (the red strip)
+    this.changing = {};      // spec id -> true: Change answers pressed (the agent ended): answered questions take presses again
     this.check = null;       // the beside pane's check answer
     this.besideSel = null;
     this.tab = this.tab ?? "decisions"; // the tab shown: "decisions" | "specs" | "docs" (kept across workspaces)
@@ -240,7 +244,7 @@ export default class Specs extends View {
     const ws = this.follow ? shared("workspaces.active") ?? null : this.workspace;
     if (ws !== this.workspace) { this.workspace = ws; this.reset(); if (showing) this.load(cx, { scan: true }); cx.notify(); return; }
     if (!showing || !this.workspace) return;
-    if (this.cardsAt && Date.now() - this.cardsAt > 300 && this.tab === "specs") { this.cardsAt = 0; cx.spawn(async (cx) => { await this.readBoardCards(cx); await this.fetchCardPlan(cx); }); }
+    if (this.cardsAt && Date.now() - this.cardsAt > 300 && this.tab === "specs") { this.cardsAt = 0; cx.spawn(async (cx) => { await this.readBoardCards(cx); }); }
     // The shown spec's builder started or ended (no file changes then): the head is drawn again, and a press on the
     // button that moved waits its half second.
     if (this.tab === "specs") {
@@ -332,7 +336,7 @@ export default class Specs extends View {
       cx.notify();
       // The specs every time (the status line counts them); the rest for the tab shown.
       await this.loadSpecs(cx, gen);
-      if (this.tab === "specs") { await this.readBoardCards(cx); await this.fetchCardPlan(cx); }
+      if (this.tab === "specs") await this.readBoardCards(cx);
       if (gen !== this.gen) return;
       if (this.tab === "specs") await this.fetchSpecShow(cx, gen);
       else if (this.tab === "docs") { await this.loadDocs(cx, gen); await this.fetchDocShows(cx, gen); }
@@ -429,6 +433,18 @@ export default class Specs extends View {
     const r = await cli(this.workspace, ["spec", "show", s.id, ...(s.file ? ["--at", s.file] : [])]);
     if (gen !== this.gen) return;
     if (r.json) this.specShows[specKey(s)] = r.json;
+    // Picks for questions gone from Open questions, or answered in the spec since, are dropped.
+    // While changing (Change answers), the answered ones' picks stay.
+    const changing = r.json ? this.isChanging(s, r.json) : false;
+    if (r.json && this.picks[s.id]) this.picks[s.id] = keptPicks(this.picks[s.id], r.json, { changing });
+    if (r.json) {
+      // Boxes of questions gone, answered or rewritten go with their picks; a question without options shows its box
+      // at once: made here, never while drawing.
+      const rows = s.group === "shaping" ? roundRows(r.json) : [];
+      const live = new Set(rows.filter((q) => !q.answer || changing).map((q) => `${s.id}|${questionKey(q)}`));
+      this.dropNotes(Object.keys(this.noteIns).filter((k) => k.startsWith(`${s.id}|`) && !live.has(k)), cx);
+      for (const q of rows) if (!q.answer && !q.options.length) this.noteIn(s, q);
+    }
     if (goneQuotes(r.json).length) await this.loadDocs(cx, gen);
     if (s.group === "branch" && s.branch) await this.fetchPr({ id: s.id, branch: s.branch, worktree: s.worktree ?? specWorktree(s), repo: s.repo });
     this.noteChange();
@@ -539,7 +555,7 @@ export default class Specs extends View {
     if (this.tab === "specs") {
       const sp = this.selectedSpec();
       const show = sp ? this.specShows[specKey(sp)] : null;
-      sig = `s:${specSig(sp, show, { agentThere: this.agentThere(sp), pr: sp?.id ? this.prs[sp.id] : null, build: sp ? this.specBuildCtx(sp) : null })}|${handSig(show)}`;
+      sig = `s:${specSig(sp, show, { agentThere: this.agentThere(sp), pr: sp?.id ? this.prs[sp.id] : null, build: sp ? this.specBuildCtx(sp) : null, changing: sp ? this.isChanging(sp, show) : false })}|${handSig(show)}`;
     } else {
       const d = this.selected();
       const s = d ? this.shows[keyOf(d)] ?? (d.id ? this.extra[d.id] : null) : null;
@@ -640,9 +656,11 @@ export default class Specs extends View {
   // line and the chips follow at once; then everything is read again.
   setBlock(key, value, cx) {
     const st = this.status;
-    // The review row's value is its automation's switch (status.review), the others the block's keys.
+    // The review row's value is its automation's switch (status.review), the others the block's keys (style is the
+    // status's buildStyle, read as slices unless it says together).
     const isReview = key === "review";
-    const now0 = isReview ? (st?.review?.exists && st.review.enabled ? "on" : "off") : st?.[key];
+    const field = statusKey(key);
+    const now0 = isReview ? (st?.review?.exists && st.review.enabled ? "on" : "off") : key === "style" ? styleNow(st) : st?.[field];
     if (!st?.on || st.configError || this.busy || now0 === value) return;
     const now = Date.now();
     if (tooSoon(this.pressAt, now)) return;
@@ -650,8 +668,8 @@ export default class Specs extends View {
     const a = setArgs(key, value);
     if (!a) return;
     // Lit at once, and the status line with it; put back if herdr-ws-spec refuses.
-    const was = isReview ? st.review : st[key];
-    this.status = isReview ? { ...st, review: { ...(st.review ?? {}), exists: true, enabled: value === "on" } } : { ...st, [key]: value };
+    const was = isReview ? st.review : st[field];
+    this.status = isReview ? { ...st, review: { ...(st.review ?? {}), exists: true, enabled: value === "on" } } : { ...st, [field]: value, ...(key === "style" ? { buildStyleOdd: false } : {}) };
     if (isReview) this.reviewNote = null;
     this.busy = `set-${key}`;
     this.error = null;
@@ -662,7 +680,7 @@ export default class Specs extends View {
       try {
         const r = await cli(ws, a);
         if (ws !== this.workspace) return;
-        if (r.json?.ok !== true) { this.error = setError(r.json, r.error, name); this.status = isReview ? { ...this.status, review: was } : { ...this.status, [key]: was }; return; }
+        if (r.json?.ok !== true) { this.error = setError(r.json, r.error, name); this.status = isReview ? { ...this.status, review: was } : { ...this.status, [field]: was, ...(key === "style" ? { buildStyleOdd: st.buildStyleOdd } : {}) }; return; }
         if (key === "keep" && r.json.changed) this.keepNote = { n };
         if (isReview && r.json.added) this.reviewNote = { added: true };
         setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
@@ -747,13 +765,14 @@ export default class Specs extends View {
 
   // A choice chip, as the off screen's: 26 tall, 13 corners; lit with the accent border. off: greyed,
   // nothing lit, not pressable (a mistaken workspace.jsonc).
-  choiceChip(t, id, label, lit, fn, off = false) {
+  // again: a press on the lit chip still counts (Build style's One slice at a time over a value that is neither).
+  choiceChip(t, id, label, lit, fn, off = false, again = false) {
     const on = lit && !off;
     return h_flex().id(id).h(26).px(11).flex_none().items_center().rounded(13).text_size(12)
       .border_1().border_color(on ? t.accent : t.input).bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted)
       .when(off, (el) => el.opacity(0.5))
-      .when(!off && !on, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
-      .on_click((_e, cx) => { if (!off && !lit) fn(cx); })
+      .when(!off && (!on || again), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
+      .on_click((_e, cx) => { if (!off && (!lit || again)) fn(cx); })
       .child(label);
   }
 
@@ -769,7 +788,7 @@ export default class Specs extends View {
       .when(this.dw > 0, (el) => el.w(this.dw));
   }
 
-  // "Specs in <name>": This workspace (Keep new decisions, Who accepts, where things are read from).
+  // "Specs in <name>": This workspace (Keep new decisions, Who accepts, Build style, where things are read from).
   // The review switch, Turn Specs off and the Agents section come after the folder rows (S2, S3).
   gearPane(t, def, narrow) {
     this.dw = this.width > 0 ? Math.max(0, this.width - (narrow ? 0 : 290) - 44) : 0;
@@ -815,6 +834,12 @@ export default class Specs extends View {
       this.choiceChip(t, "specs-gear-accept-you", "You", accept === "you", (cx) => this.setBlock("accept", "you", cx), off),
       this.choiceChip(t, "specs-gear-accept-agent", "The agent", accept === "agent", (cx) => this.setBlock("accept", "agent", cx), off),
     ], broken ? [] : [{ text: acceptLine(accept) }]));
+    // How Build slices… builds a spec's slices in one repo: "buildStyle", any value but together read as one slice at a time.
+    const style = broken ? null : styleOfStatus(st);
+    v.child(this.settingRow(t, stack, "Build style", [
+      this.choiceChip(t, "specs-gear-style-slices", "One slice at a time", style === "slices", (cx) => this.setBlock("style", "slices", cx), off, Boolean(st.buildStyleOdd)),
+      this.choiceChip(t, "specs-gear-style-together", "Together on one branch", style === "together", (cx) => this.setBlock("style", "together", cx), off),
+    ], broken ? [] : [{ text: styleLine(style) }]));
     // Review each new pull request against the decisions: a switch tied to decisions-review's file.
     const rv = reviewRow(st, { name, note: this.reviewNote, broken: Boolean(broken) });
     v.child(h_flex().flex_none().gap(12).items_start().when(this.dw > 0, (el) => el.w(this.dw))
@@ -1050,50 +1075,31 @@ export default class Specs extends View {
     cx.notify();
   }
 
-  // Where the shown accepted spec's slice cards sit, as herdr-ws-spec spec cards says it would do it (--plan
-  // --adopt: what Build slices would make or put under a card, nothing written). Specs never reads that itself.
-  async fetchCardPlan(cx) {
-    const s = this.selectedSpec(), ws = this.workspace;
-    if (!s?.id || (s.group !== "building" && s.group !== "done")) return;
-    const key = specKey(s);
-    const seq = (this.cardPlanSeq[key] ?? 0) + 1;
-    this.cardPlanSeq[key] = seq;
-    const r = await cli(ws, ["spec", "cards", s.id, "--plan", "--adopt", ...(s.file ? ["--at", s.file] : [])]);
-    if (ws !== this.workspace || this.cardPlanSeq[key] !== seq) return;
-    // A failure or a timeout is kept as what it says, so the head says the cards couldn't be read.
-    this.cardPlans[key] = r.json && r.json.ok !== false ? r.json
-      : { unread: String(r.json?.message ?? r.error ?? "herdr-ws-spec spec cards didn't answer.").replace(/\s+/g, " ").trim() };
-    this.noteChange();
-    cx.notify();
-  }
-
   // What Build slices… would do for an accepted spec (viewfacts specActions' ctx.build), counted as the
-  // board's own button counts it: the card the command says its slice cards sit under (or the one it would
-  // make), the plan for it, and whether its agent runs. { blocked } when no card can hold them, { other } when
-  // that card builds another spec (its button is that spec's), null when there's nothing to build or nothing
-  // read yet. Never throws while drawing.
+  // board's own button counts it (boardplan.js specBuildFor): the spec's one card, the card spec show names for its
+  // slices' rows, the plan for it, and whether its agent runs; null while no card holds its rows (Add to board then)
+  // or nothing is read yet. Never throws while drawing.
   specBuildCtx(s) {
     if (!s?.id || (s.group !== "building" && s.group !== "done")) return null;
     const def = defOf(this.workspace);
     if (!def || !this.boardCards) return null;
     try {
-      const ans = this.cardPlans[specKey(s)] ?? null;
-      if (ans?.unread) return { unread: /[.!?]$/.test(ans.unread) ? ans.unread : `${ans.unread}.`, elsewhere: [] };
-      return specBuildFor(def, s, this.cardPlans[specKey(s)] ?? null, this.boardCards, specInfoFrom(this.specShows[specKey(s)] ?? null), agents(), terminals(), home());
+      const show = this.specShows[specKey(s)] ?? null;
+      const cardFile = (Array.isArray(show?.slices) ? show.slices : []).find((x) => x?.cardFile)?.cardFile ?? null;
+      return specBuildFor(def, s, cardFile, this.boardCards, specInfoFrom(show), agents(), terminals(), home());
     } catch (e) { console.error(`ws-specs: Build slices for ${s.id}: ${message(e)}`); return null; }
   }
 
-  // Build N slices…: the board's own start dialog, for that spec's card. The board's copy for this workspace
-  // opens it (shared "workspaces.board.build", taken once); when none has taken it a moment later, the board
-  // is shown, and its screen takes it as it loads. While the slice cards aren't under a card yet, the
-  // dialog's Start puts them under one (herdr-ws-spec spec cards --adopt) and says so before.
+  // Build N slices…: the board's own start dialog, with its checkboxes, for the spec's one card. The board's copy
+  // for this workspace opens it (shared "workspaces.board.build", taken once); when none has taken it a moment
+  // later, the board is shown, and its screen takes it as it loads.
   buildSpec(s, cx) {
     const ws = this.workspace;
     const bd = this.specBuildCtx(s);
-    if (!bd?.count || bd.builder || bd.blocked || bd.other) return;
+    if (!bd?.count || bd.builder || !bd.parentFile) return;
     const at = Date.now();
     this.viaSwitcher(() => {
-      setShared("workspaces.board.build", { ws, file: bd.needsCard ? null : bd.parentFile, spec: { id: s.id, title: s.title, file: s.file }, at });
+      setShared("workspaces.board.build", { ws, file: bd.parentFile, spec: { id: s.id, title: s.title, file: s.file }, at });
       cx.timer.after(1500, () => {
         const ask = shared("workspaces.board.build") ?? null;
         if (ask?.at === at && !ask.taken) run(`ws-switcher.show/board/${ws}`, {});
@@ -1142,7 +1148,7 @@ export default class Specs extends View {
     this.error = null;
     this.changedAt = Date.now();
     const gen = this.gen;
-    cx.spawn(async (cx) => { await this.fetchSpecShow(cx, gen); await this.fetchCardPlan(cx); });
+    cx.spawn(async (cx) => { await this.fetchSpecShow(cx, gen); });
     cx.notify();
   }
 
@@ -1160,12 +1166,9 @@ export default class Specs extends View {
 
   // Is the spec's shaping agent still there? Its terminal among Herdr's (true/false), else what the
   // CLI said, else not known (null).
-  agentThere(s) {
-    const a = s?.agent;
-    if (!a) return null;
-    if (a.terminal) return terminals().some((x) => x.address === a.terminal);
-    return typeof a.there === "boolean" ? a.there : null;
-  }
+  // Herdr's look with no terminal at all (herdr-core away or restarting) is not known (null), never "gone": Specs then
+  // keeps Send answers for the agent and nothing is called ended (viewfacts agentThereFrom).
+  agentThere(s) { return agentThereFrom(s?.agent, terminals()); }
 
   // A dialogs.js or launch.js function this copy doesn't have yet: said in place.
   missing(what, cx) { this.error = `${what} isn't in this copy of Specs yet.`; cx?.notify(); }
@@ -1184,6 +1187,11 @@ export default class Specs extends View {
       case "recheck": return this.specLaunch("recheck", s, cx);
       case "carry-on": return this.specLaunch("carry-on", s, cx);
       case "go-to": return this.goTo(s, cx);
+      case "take-recs": return this.takeRecs(s, cx);
+      case "send-answers": return this.sendAnswers(s, cx);
+      case "save-answers": return this.sendAnswers(s, cx, { save: true });
+      case "change-answers": return this.changeAnswers(s, cx);
+      case "keep-answers": return this.keepAnswers(s, cx);
       case "build": return this.buildSpec(s, cx);
       case "go-builder": return this.goToBuilder(s, cx);
       case "open-pr": {
@@ -1195,7 +1203,7 @@ export default class Specs extends View {
     }
   }
 
-  // Accept spec, Decline, Create N slice cards: through herdr-ws-spec, then everything read again.
+  // Accept spec, Decline, Add to board: through herdr-ws-spec, then everything read again.
   specAct(what, s, cx, args = null) {
     const a = args ?? specActionArgs(what, s);
     if (!a) return;
@@ -1235,13 +1243,128 @@ export default class Specs extends View {
           await fn({ workspace: ws, spec: s, criterion: g[0]?.criterion ?? null, quote: g[0]?.quote ?? null, gone: g.map((x) => ({ criterion: x.criterion, text: x.text, doc: x.doc })), status });
           notify({ title: `Rechecking ${s.title}`, body: `An agent reads ${g[0]?.doc ?? "the document"} again and brings the spec in line. It comes back to Waiting for you.`, level: "success" });
         } else {
-          await fn({ workspace: ws, spec: s, status });
-          notify({ title: `Carrying on with ${s.title}`, body: "An agent reads the spec and asks you its open questions in its terminal.", level: "success" });
+          // The questions answered in Specs (their Answer lines): the agent writes them into Clarifications first.
+          const answered = answeredNumbers(this.specShows[specKey(s)] ?? null);
+          await fn({ workspace: ws, spec: s, status, answered });
+          notify({ title: `Carrying on with ${s.title}`, body: answered.length
+            ? `An agent writes your ${answered.length === 1 ? "answer" : `${answered.length} answers`} into the spec and asks what's still open in its terminal.`
+            : "An agent reads the spec and asks you its open questions in its terminal.", level: "success" });
         }
         setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
       } catch (e) {
         this.error = `Couldn't start the agent: ${message(e)}`;
       } finally { this.busy = null; this.changedAt = Date.now(); this.load(cx); cx.notify(); }
+    });
+  }
+
+  // --- answering a round (state 32, agent there) ---
+
+  // The round as drawn, with this spec's picks (roundView).
+  // With the agent ended the round is picked the same (S2): Save answers keeps the picks in the spec.
+  roundOf(s, show) { return roundView(show, this.picks[s.id] ?? {}, { there: true, changing: this.isChanging(s, show) }); }
+  // Change answers is pressed and still holds: only while the agent is ended (Specs offers it then alone).
+  isChanging(s, show) { return Boolean(s?.id && this.changing[s.id]) && agentEnded(s, show, this.agentThere(s)); }
+
+  // Change answers (the agent ended, answers saved): each Answer line becomes its question's pick again, so the rows take
+  // presses and a new Save replaces the lines. Cancel: back as saved, the lines untouched.
+  changeAnswers(s, cx) {
+    const show = this.specShows[specKey(s)] ?? null;
+    if (!show) return;
+    this.picks[s.id] = changePicks(this.picks[s.id], show);
+    this.changing[s.id] = true;
+    this.answerError[s.id] = null;
+    // The notes' boxes are made in the press, never while drawing.
+    for (const q of roundRows(show)) if (q.answer && (q.answer.note || !q.options.length)) this.noteIn(s, { ...q, key: questionKey(q) });
+    this.changedAt = Date.now();
+    cx.notify();
+  }
+  keepAnswers(s, cx) {
+    const show = this.specShows[specKey(s)] ?? null;
+    this.picks[s.id] = unchangedPicks(this.picks[s.id], show);
+    this.changing[s.id] = false;
+    this.answerError[s.id] = null;
+    const answered = new Set(roundRows(show).filter((q) => q.answer).map((q) => `${s.id}|${questionKey(q)}`));
+    this.dropNotes(Object.keys(this.noteIns).filter((k) => answered.has(k)), cx);
+    this.changedAt = Date.now();
+    cx.notify();
+  }
+
+  // A press on an option row: picks it; on the row already picked, takes the pick back (the question stays open).
+  // Take the recommendations: each recommended option picked, nothing sent.
+  // An answered question under Change answers (q.keeps) keeps its pick: its Answer line can't be taken back.
+  pick(s, q, letter, cx) { this.picks[s.id] = withPick(this.picks[s.id], q.n, letter, q.key, { keep: Boolean(q.keeps) }); this.answerError[s.id] = null; cx.notify(); }
+  takeRecs(s, cx) {
+    const show = this.specShows[specKey(s)] ?? null;
+    this.picks[s.id] = takeRecommendations(this.picks[s.id], this.roundOf(s, show));
+    this.answerError[s.id] = null;
+    cx.notify();
+  }
+  // + Add a note: the question's one-line box (made once, kept with the picks). Made in a press or when a show
+  // arrives, never while drawing (InputState can't be made there): render only reads noteIns.
+  // Keyed by the question (questionKey), so a number the agent reuses for another question never shows the old text.
+  noteIn(s, q) {
+    const key = q.key ?? questionKey(q), n = q.n;
+    const k = `${s.id}|${key}`;
+    if (!this.noteIns[k]) {
+      const was = this.picks[s.id]?.[n];
+      const st = InputState.new({ value: was?.key === key ? was.note ?? "" : "", placeholder: "Note, or your own answer (optional)" });
+      st.on("change", (_e, cx) => {
+        const p = this.picks[s.id] ?? {};
+        const mine = p[n]?.key === key || !p[n]?.key ? p[n] ?? {} : {};
+        this.picks[s.id] = { ...p, [n]: { ...mine, key, note: st.value() } };
+        cx.notify();
+      });
+      st.on("focus", () => { this.noteHas = k; });
+      st.on("blur", () => { if (this.noteHas === k) this.noteHas = null; });
+      this.noteIns[k] = st;
+    }
+    return this.noteIns[k];
+  }
+  openNote(s, q, cx) {
+    this.noteIn(s, q);
+    const p = this.picks[s.id] ?? {};
+    const mine = p[q.n]?.key === q.key || !p[q.n]?.key ? p[q.n] ?? {} : {};
+    this.picks[s.id] = { ...p, [q.n]: { ...mine, key: q.key, noteOpen: true } };
+    cx.notify();
+  }
+  // Note boxes that go away (sent, or their question gone or rewritten). The one holding the keyboard gives it back
+  // where the gear's panel does (the view's own handle on the screen, the Filter box in a tab), only while it had it.
+  dropNotes(keys, cx) {
+    let had = false;
+    for (const k of keys) { if (this.noteHas === k) { had = true; this.noteHas = null; } delete this.noteIns[k]; }
+    if (had && !this.beside) cx?.timer?.after(1, () => { try { if (this.follow) this.handle.focus(); else this.query.focus(); } catch {} });
+  }
+
+  // Send answers: spec answer writes the picks under their questions and a pending line in told.jsonl, which the
+  // switcher's tick types to the agent once it's free (or, the agent gone, marks ended); then everything read again. A refusal keeps the
+  // picks and says herdr-ws-spec's words in the red strip. Guarded (500 ms) like every write.
+  // Save answers (save: the agent ended): the same lines with --save, nobody told; Change answers ends with it.
+  sendAnswers(s, cx, { save = false } = {}) {
+    const show = this.specShows[specKey(s)] ?? null;
+    const rv = this.roundOf(s, show);
+    const args = save ? saveArgs(s, rv) : answerArgs(s, rv);
+    if (!args || this.busy) return;
+    this.busy = save ? "save-answers" : "send-answers";
+    this.answerError[s.id] = null;
+    cx.notify();
+    const ws = this.workspace, sent = rv.rows.filter((r) => r.pickable && (r.pick.letter || r.pick.note)).map((r) => ({ n: r.n, key: r.key }));
+    cx.spawn(async (cx) => {
+      try {
+        const r = await cli(ws, args);
+        if (r.error || r.json?.ok === false) { this.answerError[s.id] = r.json?.message ?? r.error ?? "it refused them."; return; }
+        // The answers are in the spec now: their picks and boxes go (the rows show "A · in the spec").
+        const p = { ...(this.picks[s.id] ?? {}) };
+        for (const x of sent) delete p[x.n];
+        this.dropNotes(sent.map((x) => `${s.id}|${x.key}`), cx);
+        this.picks[s.id] = p;
+        if (save) this.changing[s.id] = false;
+        setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
+      } finally {
+        this.busy = null;
+        this.changedAt = Date.now();
+        this.load(cx);
+        cx.notify();
+      }
     });
   }
 
@@ -1343,7 +1466,8 @@ export default class Specs extends View {
   // act: it changes something (a write, a dialog or an agent that would): off, with why, while
   // workspace.jsonc doesn't parse, as every write is refused then (the view stays on with what it last read).
   // dot: a status (working, blocked, done, idle) drawn as the 7px dot an agent's row has, before the text.
-  button(t, id, text, action, { solid = false, quiet = false, tip = null, off = false, tone = null, act = false, dot = null } = {}) {
+  // widths: every label it can show, laid out unseen so it keeps the widest (a label that changes never moves its neighbour).
+  button(t, id, text, action, { solid = false, quiet = false, tip = null, off = false, tone = null, act = false, dot = null, widths = null } = {}) {
     if (act && this.frozen()) { off = true; tip = "Fix workspace.jsonc first: it has a mistake"; }
     const el = h_flex().id(id).h(28).px(11).gap(6).flex_none().items_center().rounded(7).text_size(12)
       .when(!off, (el) => el.cursor_pointer())
@@ -1354,8 +1478,11 @@ export default class Specs extends View {
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .on_click((_e, cx) => { if (!off) action(cx); })
       .when(Boolean(dot), (el) => el.child(div().size(7).flex_none().rounded_full().bg(t[dot] ?? t.unknown ?? t.dim)))
-      .child(text);
-    el.estW = 24 + Math.ceil(String(text).length * 7) + (dot ? 13 : 0); // its rough width, for strip() and head()
+      .when(!widths?.length, (el) => el.child(text))
+      .when(Boolean(widths?.length), (el) => el.justify_center().child(v_flex().items_center().child(div().child(text))
+        .children(widths.filter((w) => w !== text).map((w) => div().h(0).overflow_hidden().invisible().child(w)))));
+    const widest = [text, ...(widths ?? [])].reduce((a, w) => Math.max(a, String(w).length), 0);
+    el.estW = 24 + Math.ceil(widest * 7) + (dot ? 13 : 0); // its rough width, for strip() and head()
     return el;
   }
 
@@ -1883,36 +2010,43 @@ export default class Specs extends View {
     const there = this.agentThere(s);
     const gone = goneQuotes(show);
     const doc = gone.length ? (this.docs ?? []).find((x) => x.name === gone[0].doc) : null;
-    const ctx = { name: def.name, agentThere: there, changedAt: doc?.changed_at ?? null, pr: s.id ? this.prs[s.id] ?? null : null, now: Date.now(), build: this.specBuildCtx(s) };
+    const round = s.group === "shaping" && show ? this.roundOf(s, show) : null;
+    const ctx = { name: def.name, agentThere: there, changedAt: doc?.changed_at ?? null, pr: s.id ? this.prs[s.id] ?? null : null, now: Date.now(), build: this.specBuildCtx(s),
+      round, answerError: s.id ? this.answerError[s.id] ?? null : null, changing: show ? this.isChanging(s, show) : false };
     const { strips, head } = specActions(s, show, ctx);
-    const GUARDED = new Set(["accept", "decline", "cards", "build", "recheck", "carry-on", "go-to", "go-builder", "open-pr", "open-decision"]);
-    // The buttons that only open or show something stay on while workspace.jsonc has a mistake.
-    const READS = new Set(["open-file", "open-doc", "open-decision", "go-to", "go-builder", "open-pr"]);
+    const GUARDED = new Set(["accept", "decline", "cards", "build", "recheck", "carry-on", "go-to", "go-builder", "open-pr", "open-decision", "send-answers", "save-answers", "change-answers", "keep-answers"]);
+    // The buttons that only open or show something stay on while workspace.jsonc has a mistake (Take the
+    // recommendations only picks).
+    const READS = new Set(["open-file", "open-doc", "open-decision", "go-to", "go-builder", "open-pr", "take-recs", "change-answers", "keep-answers"]);
     const btn = (b) => {
       const fn = (cx) => this.specPress(b, s, cx);
       return this.button(t, `specs-s-${b.act}-${key}`, this.busy === b.act ? `${b.text.replace(/…$/, "")}…` : b.text, GUARDED.has(b.act) ? this.guarded(fn) : fn,
-        { solid: b.solid, quiet: b.quiet, off: b.off, tone: b.tone ?? null, act: !READS.has(b.act), dot: b.dot ?? null, tip: b.act === "open-file" ? tilde(s.file) : b.act === "open-doc" ? tilde(b.arg) : b.tip });
+        { solid: b.solid, quiet: b.quiet, off: b.off, tone: b.tone ?? null, act: !READS.has(b.act), dot: b.dot ?? null, widths: b.widths ?? null, tip: b.act === "open-file" ? tilde(s.file) : b.act === "open-doc" ? tilde(b.arg) : b.tip });
     };
     const out = [];
-    for (const st of strips) out.push(this.strip(t, st.tone, `specs-s-strip-${st.key}`, st.title, st.body, st.buttons.map(btn)), div().h(14));
+    for (const st of strips) {
+      out.push(this.strip(t, st.tone, `specs-s-strip-${st.key}`, st.title, st.body, st.buttons.map(btn)));
+      // Why the main button is off, under it (Send answers: "Pick an answer first").
+      if (st.foot) out.push(h_flex().flex_none().pt(5).justify_end().when(this.dw > 0, (el) => el.w(this.dw)).child(div().text_size(11.5).text_color(t.dim).child(st.foot)));
+      out.push(div().h(14));
+    }
     out.push(this.head(t, s.title || key, specSub(s, ctx), head.map(btn)));
     out.pinned = out.length; // the head (the last thing before this) stays put; the strips above it scroll (detailPane)
     if (s.group === "unreadable") { out.push(div().pt(12).child(this.quiet(t, "Every other spec is read as usual."))); return out; }
     if (!show) { out.push(div().pt(14).child(this.quiet(t, "Reading…"))); return out; }
 
-    // What was answered and where it went (the told line), and the cards just made (state 30).
+    // What was answered and where it went (the told line), and the card Add to board made or filled (state 30).
     const tw = toldWords(specToldNow(s, show.told), specToldNow(s, show.told).pop()?.to ?? agent, s.status);
     if (tw) out.push(this.toldBox(t, tw.lead, tw.asks, tw.tail));
     const made = this.made[s.id];
     if (made) {
-      const card = (show.slices ?? []).find((x) => x.card && (made.made ?? []).some((m) => m.card === x.card));
-      const w = madeWords(made, { name: def.name, column: statusWords(card?.cardStatus), spec: s });
+      const w = madeWords(made, { name: def.name, column: statusWords(made.status) });
       if (w) out.push(this.toldBox(t, w.lead, [], w.body));
     }
     const sw = sentWords(this.sent[s.id]);
     if (sw) out.push(this.toldBox(t, sw.lead, [], sw.body));
 
-    if (s.group === "shaping") { out.push(...this.shapingBody(t, s, show, agent)); return out; }
+    if (s.group === "shaping") { out.push(...this.shapingBody(t, s, show, agent, round)); return out; }
 
     // The Outcome, in one paragraph or two.
     const outcome = specSection(show.text, "Outcome");
@@ -1996,7 +2130,7 @@ export default class Specs extends View {
         ...(settled.length > 2 ? [this.quiet(t, `and ${settled.length - 2} more in the spec's Clarifications`)] : []),
       ]));
       const n = noCard(s);
-      const after = n ? ` Once you accept it, Create ${n} slice card${n === 1 ? "" : "s"} puts the slices on the board.` : "";
+      const after = n ? ` Once you accept it, Add to board puts it on the board: one card, with a row per slice.` : "";
       out.push(this.section(t, "Waiting on it", null, [
         this.fact(t, "Agent", there === false ? `${agent} has ended` : `${agent}, in its terminal${s.repo ? ` on ${s.repo}` : ""}${s.branch ? ` · ${s.branch}` : ""}`),
         this.quiet(t, there === false
@@ -2007,23 +2141,59 @@ export default class Specs extends View {
     return out;
   }
 
-  // State 32: the round waiting, what's settled, what the spec says so far. Read only.
-  shapingBody(t, s, show, agent) {
+  // State 32: the round waiting, what's settled, what the spec says so far. With the agent there, each question is
+  // answered here (roundView): a press on an option row picks it, + Add a note opens its one-line box (shown at once
+  // for a question without options); a question answered in the spec says so and its rows take no press.
+  shapingBody(t, s, show, agent, round = null) {
     const out = [];
-    const open = openRows(show);
+    const rv = round ?? roundView(show, {}, { there: false });
+    const open = rv.rows;
     const settled = settledRows(show);
-    const rounds = (show.clarifications ?? []).length;
-    out.push(this.section(t, "Waiting for your answer", open.length ? `round ${rounds + 1}` : null, open.length
+    const tone = { ok: green(t), accent: t.accent, dim: t.dim };
+    const label = open.length ? `${roundLabel(show)}${rv.pickable && rv.picked ? ` · ${rv.picked} of ${rv.pickable} picked` : ""}` : null;
+    out.push(this.section(t, "Waiting for your answer", label, open.length
       ? open.map((q) => v_flex().flex_none().gap(3).pb(4)
-        .child(div().text_size(13).font_semibold().line_height("19px").child(`${q.n != null ? `${q.n}. ` : ""}${q.text}`))
-        .when(Boolean(q.recommended), (el) => el.child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(`Recommended: ${q.recommended}`))))
+        .child(h_flex().flex_none().gap(10).items_start()
+          .child(div().flex_1().min_w(0).text_size(13).font_semibold().line_height("19px").child(`${q.n != null ? `${q.n}. ` : ""}${q.text}`))
+          .when(q.pickable || q.inSpec, (el) => el.child(div().flex_none().text_size(11.5).line_height("19px").text_color(tone[q.right.tone] ?? t.dim).child(q.right.text))))
+        .when(Boolean(q.recommended), (el) => el.child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(`Recommended: ${q.recommended}`)))
+        .when(Boolean(q.why), (el) => el.child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(`Why it matters: ${q.why}`)))
+        .when(q.options.length > 0, (el) => el.child(v_flex().flex_none().gap(4).pt(5).children(q.options.map((o) => this.optionRow(t, o, q, s)))))
+        .when(q.inSpec && !q.pickable && Boolean(q.answer?.note), (el) => el.child(h_flex().flex_none().pt(3).pl(12).gap(4).text_size(12).line_height("17px")
+          .child(div().flex_none().text_color(t.muted).child(q.answer.letter ? "Your note:" : "Your answer:")).child(div().flex_1().min_w(0).child(q.answer.note))))
+        .when(q.pickable && !q.noteBox, (el) => el.child(div().id(`specs-note-add-${q.n}`).flex_none().pt(3).pl(12).text_size(12).text_color(t.muted).cursor_pointer()
+          .hover((x) => x.text_color(t.foreground)).on_click((_e, cx) => this.openNote(s, q, cx)).child("+ Add a note")))
+        .when(q.noteBox && Boolean(this.noteIns[`${s.id}|${q.key}`]), (el) => el.child(h_flex().flex_none().mt(4).h(28).px(9).items_center().rounded(6).border_1().border_color(t.input).bg(t.background)
+          .child(Input.new(this.noteIns[`${s.id}|${q.key}`]).flex_1().min_w(0).text_size(12).text_color(t.foreground)))))
       : [this.quiet(t, `No question is waiting now; ${agent} is reading or writing.`)]));
     if (settled.length) out.push(this.section(t, "Settled so far", when(settled[settled.length - 1].date) || null, settled.map((r) => this.settledRow(t, r))));
     const outcome = specSection(show.text, "Outcome"), problem = specSection(show.text, "Problem");
     const so = outcome.length ? ["Outcome", outcome] : problem.length ? ["Problem", problem] : null;
     if (so) out.push(this.section(t, "So far in the spec", so[0], so[1].slice(0, 3).map((p) => this.para(t, p, false))));
-    out.push(div().pt(14).child(this.quiet(t, `Read from the spec's Open questions and Clarifications. Answers go in ${agent}'s terminal, not here.`)));
+    out.push(div().pt(14).child(this.quiet(t, "Read from the spec's Open questions and Clarifications.")));
     return out;
+  }
+
+  // One option of a waiting question: a radio dot (pickable rows), its letter, its text, Effect and Cost dim under it.
+  // Picked: the selected fill and an accent border. The recommended one, while nothing is picked there, on the quote
+  // block's surface with its accent edge; its "recommended" word stays at its right. A press picks it (pickable rows).
+  optionRow(t, o, q = null, s = null) {
+    const press = Boolean(q?.pickable && s);
+    const radio = q && (q.pickable || q.inSpec);
+    const el = h_flex().id(`specs-opt-${q?.n ?? "x"}-${o.letter}`).flex_none().gap(9).items_start().pr(10).py(6).rounded(6)
+      .when(o.picked, (x) => x.pl(11).border_1().border_color(t.accent).bg(t.selected ?? t.surface))
+      .when(!o.picked && (o.edge ?? o.recommended), (x) => x.pl(10).border_l(2).border_color(t.accent).bg(t.surface))
+      .when(!o.picked && !(o.edge ?? o.recommended), (x) => x.pl(12))
+      .when(press, (x) => x.cursor_pointer().when(o.picked && !q.keeps, (y) => y.tooltip("Press again to leave it open")).when(!o.picked, (y) => y.hover((z) => z.bg(t.hover))).on_click((_e, cx) => this.pick(s, q, o.letter, cx)))
+      .when(Boolean(radio), (x) => x.child(h_flex().mt(2).size(14).flex_none().rounded_full().border_1().items_center().justify_center()
+        .border_color(o.picked ? t.accent : t.input).when(q?.inSpec && !q?.pickable && !o.picked, (y) => y.opacity(0.5))
+        .when(o.picked, (y) => y.child(div().size(6).rounded_full().bg(t.accent)))))
+      .child(div().flex_none().w(14).text_size(12.5).line_height("18px").font_semibold().text_color(o.picked || o.recommended ? t.foreground : t.muted).child(o.letter))
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(div().text_size(12.5).line_height("18px").text_color(q?.inSpec && !q?.pickable && !o.picked ? t.muted : t.foreground).child(o.text))
+        .when(Boolean(o.more), (x) => x.child(div().text_size(11.5).line_height("16px").text_color(t.dim).child(o.more))))
+      .when(o.recommended, (x) => x.child(div().flex_none().text_size(11.5).line_height("18px").text_color(t.accent).child("recommended")));
+    return el;
   }
 
   settledRow(t, r) {

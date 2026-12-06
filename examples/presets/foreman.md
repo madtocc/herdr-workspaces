@@ -59,4 +59,4 @@ Keep worker replies short by how you ask: "one line", "the failing assert only",
 - Run the check for the whole task yourself and look at the final diff.
 - Report what changed, how each step was proved, which steps needed a rescue and how many times, and what is left. Keep it short.
 - Clean up: `hc kill <name>; hc rm <name>` for every helper you started, and delete the plan file. Only stop terminals you started.
-- If the work is a board card, set its `status:` (a spec's slice: through `herdr-ws-spec spec start` and `spec done`) and keep its notes current, as the guide says.
+- If the work is a board card, set its `status:` (a spec's card and its slice rows: through `herdr-ws-spec spec start` and `spec done`) and keep its notes current, as the guide says.

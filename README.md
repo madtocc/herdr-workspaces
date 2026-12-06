@@ -46,11 +46,14 @@ bar's bell (below), not on the switcher.
 
 ### Views
 
-![The Views menu, with Changes open beside an agent](previews/views.png)
+![Every view's tab in the tab bar, the Views menu open, with Changes beside an agent](previews/views.png)
 
-The tab bar's Views button opens the space's Changes and Files and the
-workspace's Board, Notes, Worktrees, History and Specs, each full size in place of the
-terminals (a pill before the tabs brings it back) or beside them as a pane.
+Every view has its own tab before your tabs, always: the workspace's Board,
+Notes, Worktrees, History and Specs, then the space's Changes and Files. A click
+shows it full size in place of the terminals, and a click on the one shown goes
+back; ⌥-click (or its right-click's Open beside) opens it beside them as a pane.
+The tabs keep their names while they fit and fold to icons only when they don't.
+Views… in the command palette still opens the menu of them with their keys.
 Changes and Files follow the terminal you were using. Files edits text, code,
 Markdown and SVG in place (Save, never on its own), previews Markdown, SVG and
 images (Source | Preview | Split), searches the folder, and opens a file in the
@@ -68,8 +71,8 @@ RECIPE's Open file section has the line for `keys.json`.
 
 A pane's Split right and Split down open a small picker under the button: a
 plain Terminal (Enter), a view, an agent or preset, or another tab of the space
-moved in as a pane (⌥-click still splits a shell at once). Drag a tab or a view
-pill along the tab bar to reorder it; drag a tab, a pill, a pane's header or an
+moved in as a pane (⌥-click still splits a shell at once). Drag a tab along the
+tab bar to reorder it; drag a tab, a view tab, a pane's header or an
 agent from the sidebar onto a pane to put it on that side (a pane onto another of
 its tab's middle swaps them), or a pane onto the tab bar to give it a tab of its
 own. A running terminal keeps running through the move. Pop out, beside Zoom on a
@@ -135,9 +138,9 @@ needs you and blue for unread updates only.
 
 Each workspace has a board, as columns or as a list. A task is one markdown
 file, so agents can read and write them too. The board belongs to the workspace,
-not to one space: once opened, it's a pill before the tabs of every space of the
-workspace, and it opens even when the workspace has no spaces. Open it from the
-tab bar's Views, full size or beside your terminals.
+not to one space: its tab is before the tabs of every space of the workspace,
+and it opens even when the workspace has no spaces, full size or beside your
+terminals.
 
 - **Start** on a card starts an agent on its task, in the repo or in a fresh git
   worktree, with the preset you pick. The card then shows that agent's live
@@ -148,12 +151,14 @@ tab bar's Views, full size or beside your terminals.
 - **A card follows its pull request.** It shows whether checks fail, changes are
   requested, it conflicts or it's ready to merge, tells the card's agent when a
   check fails or a review arrives, and moves to the last column when it merges.
-  A card still in Todo when its pull request opens moves to Review.
-- **Build cards together.** A spec's slice cards fold under the card they came
-  from, whose **Build N slices…** starts one agent for all of them. ⌘-click
+  A card still in Todo when its pull request opens moves to Review. A spec card
+  follows each repo's pull request its slice rows name, one status per repo.
+- **Build cards together.** A spec is one card, its slices rows inside it that
+  unfold on the card, and its **Build N slices…** starts one agent for all of them. ⌘-click
   (Ctrl-click) selects any cards, and **Build together…** in the bar at the
   board's foot puts them under a new group card and starts one agent for them,
-  each card on its own branch.
+  each card on its own branch. A group card has no ticket number (a GROUP badge
+  where the id goes), and its cards are rows inside it, not cards in their columns.
 
 ### Your GitHub project board
 
@@ -178,9 +183,9 @@ with its own status columns, or as a list with a section per status.
 
 ![The Worktrees tab](previews/worktrees.png)
 
-Worktrees in the tab bar's Views lists every git worktree of the
+Worktrees in the tab bar lists every git worktree of the
 workspace's repos, wherever it was made. Like the board it belongs to the
-workspace: a pill in the tab bar of each of its spaces.
+workspace: a tab in the tab bar of each of its spaces.
 
 - **Where each one stands**: merged, a pull request open, commits with no pull
   request, uncommitted changes, and whether a card, a space or a terminal is in it.
@@ -200,10 +205,10 @@ workspace: a pill in the tab bar of each of its spaces.
 
 ![The History screen](previews/history.png)
 
-**History** in the tab bar's Views
+**History** in the tab bar
 lists the conversations your agents saved, newest first, whichever agent it
 was: Claude Code, Codex, Pi, Grok, OpenCode and Antigravity. Like the board it belongs to
-the workspace: a pill in the tab bar of each of its spaces.
+the workspace: a tab in the tab bar of each of its spaces.
 
 - **Resume** continues a conversation in a new tab, in the folder it ran in.
   One started from a preset comes back as that preset.
@@ -226,10 +231,10 @@ the workspace: a pill in the tab bar of each of its spaces.
 
 ![The Notes screen](previews/notes.png)
 
-**Notes** in the tab bar's Views keeps a
+**Notes** in the tab bar keeps a
 workspace's rough ideas, the ones you don't want to start yet. A note is just
 writing: its first line is its title, and it's saved as you type, one markdown
-file each in the workspace's `notes/` folder. Like the board it's a pill in the
+file each in the workspace's `notes/` folder. Like the board it's a tab in the
 tab bar of each of the workspace's spaces.
 
 - **Move to the board** when it's ready to be work: it becomes a card in the
@@ -243,7 +248,7 @@ tab bar of each of the workspace's spaces.
 
 ![The Specs screen](previews/specs.png)
 
-**Specs** in the tab bar's Views keeps a workspace's architectural decisions
+**Specs** in the tab bar keeps a workspace's architectural decisions
 (one database, a generated client: choices that rule out an alternative someone
 would reasonably pick later) where its agents are pointed at them.
 
@@ -255,8 +260,9 @@ request against a spec haven't run against GitHub yet; only an agent's own rules
 stop it accepting or checking in your name; and Maps isn't built. While it's off,
 nothing of Specs shows or runs, and agents are told nothing about it.
 
-Once it's on, it's still off until you turn it on for a workspace: Views lists it as "Off for Acme", and
-opening it offers **Turn on for Acme**, which adds a `decisions` block to the
+Once it's on, it's still off until you turn it on for a workspace: the switcher's
+menu has **Turn Specs on for Acme…** (and Views lists it as "Off for Acme"), which
+offers **Turn on for Acme**, which adds a `decisions` block to the
 workspace's `workspace.jsonc` and, ticked by default, an automation that reviews
 each new pull request against the decisions.
 
@@ -273,7 +279,7 @@ each new pull request against the decisions.
   spec first. Agents are pointed at them only in a workspace with Specs on.
 - **Reviews answer per decision**: the `reviewer` preset (and the automation)
   records Follows or Goes against with a sentence. A Goes against puts a red dot
-  on the Specs pill and an entry in the bell, and **Send back to codex** hands
+  on the Specs tab and an entry in the bell, and **Send back to codex** hands
   the change back to the agent that made it.
 - **Proposals wait for you**: Accept, Decline or Ask for changes, and the agent
   that proposed it is told in its prompt (or on its card if it has ended).
@@ -293,9 +299,13 @@ each new pull request against the decisions.
   scope, numbered acceptance criteria resting on quotes from your documents, and
   slices. Specs shows what it's asking (Go to claude), then the spec waiting for
   you (Accept spec, Decline, Ask for changes; the agent is told). Accepted,
-  **Create N slice cards** puts each slice on the board with its criteria, and
-  the spec shows each slice's card, pull request and the review's answer per
-  criterion. A quoted line that's no longer in its document is a bell Update and
+  **Add to board** puts it on the board as one card with a row per slice;
+  **Build N slices…** checks the slices to build (all, some or one) and starts
+  one agent for them, one slice at a time or together on one branch (the
+  workspace's build style, set in Specs' gear, and changeable for one build), and
+  the spec shows each slice's status, branch, pull request and the review's answer
+  per criterion and per failure case; the last slice's done waits until every
+  failure case has an answer. A quoted line that's no longer in its document is a bell Update and
   **Recheck with an agent**.
 - **Docs, the tab**: the documents specs quote (**+ Add** copies files into the
   workspace's documents folder), which spec quotes what, and whether each quote
@@ -357,11 +367,12 @@ workspace, managed in the Agent presets screen (open it from the sidebar
 footer), and they start from the tab bar's + menu, a card's Start or an
 automation.
 
-`examples/presets/` has eleven to start from. Five are the usual roles: an
-implementer, a reviewer, a watcher that can't push or write to GitHub (for
-automations that only look), an orchestrator that splits a task across helper
-agents with herdr-core's `hc`, and a foreman for when Claude's safety check
-keeps cutting its helpers' replies. A helper shows under its orchestrator or
+`examples/presets/` has twelve to start from. Six are the usual roles: an
+implementer, a reviewer, a fixer that applies a review's numbered findings on
+Sonnet, a watcher that can't push or write to GitHub (for automations that only
+look), an orchestrator that splits a task across helper agents with
+herdr-core's `hc`, and a foreman for when Claude's safety check keeps cutting
+its helpers' replies. A helper shows under its orchestrator or
 foreman in the Agents list, and a click on one opens it as a tab.
 
 A **foreman** runs on Pi with a non-Claude model (an uncensored one by default),
@@ -384,7 +395,7 @@ own, where you can't watch it or type to it:
 None of them changes code. With the starter guide (see Install), Claude and
 Codex start one of these where they'd use their own subagent.
 
-The eleventh, **second-opinion**, reads another agent's work without editing
+The twelfth, **second-opinion**, reads another agent's work without editing
 (Claude with the reviewer's guard) and sends it a short opinion with `hc send`.
 Hand off… in an agent's right-click menu starts it, or any agent you pick with
 its model and effort (another kind than the one you're on comes first, for a
@@ -680,8 +691,8 @@ says how), or by hand:
    ```
 4. Switch to it: `herdr-app do layout.switch '{"name":"workspaces"}'`
    (`ctrl-shift-l` cycles back).
-5. Open the switcher and pick **New workspace from a folder…**. Views, at the
-   right of the tab bar, opens the workspace's board.
+5. Open the switcher and pick **New workspace from a folder…**. The Board tab, at
+   the left of the tab bar, opens the workspace's board.
 6. To start from the examples, copy them where Herdr reads them:
    - presets for every workspace: `examples/presets/*.md` to
      `~/.config/herdr-core/templates/` (where `hc run <name>` finds them too);
@@ -785,7 +796,8 @@ task files in `~/.herdr/workspaces/<id>/tasks/` and automation files in
 ones for every workspace; from the Automations screen, a ready-made one
 included, from
 `herdr-ws-run --add`, `--off` and `--on`, and `enabled: false` after a one-time
-one runs). Following a card's pull request writes `pr:` into its task and, when
+one runs). Following a card's pull request writes `pr:` into its task (a spec card's
+link into its slice rows' PR cells too) and, when
 it opens on a card still before the start column or merges, its `status:`, and types a message into the card's agent with
 `hc send` when a check fails, a review arrives or it conflicts. With Keep running
 on, that work is done by a Node process herdr-core holds as the terminal
@@ -826,7 +838,9 @@ layout's file (`layouts/<name>.json`, at start, on a layout switch and every 30
 seconds) and sizes its own block with `layout.resize` (Herdr keeps that in
 `layouts/.state/`). The switcher reads Herdr's own Settings
 window (`frame/settings/main.js` in Herdr's folder) to write its copy,
-`mods/ws-settings/main.js`. Settings > Agents' Copy the shell line puts herdr-core's
+`mods/ws-settings/main.js`, which it first loads with `herdr-app check` from a
+moment's copy of `mods/ws-settings` in `data/ws-switcher/settings-check/` (a copy
+that doesn't load is replaced by the package's own Settings window). Settings > Agents' Copy the shell line puts herdr-core's
 shell line on the clipboard (`pbcopy`, `wl-copy` or `xclip`; PowerShell on Windows). With its experiment turned on, wiping an Antigravity
 agent also edits Antigravity's own index files and prompt history in
 `~/.gemini/antigravity-cli` (a copy of each, and what it removed, goes to
@@ -883,7 +897,12 @@ shared state (`workspaces.files.recent`, `~/.config/herdr-app/shared.json`: up t
 200 paths). The Worktrees tab reads git in the workspace's repos and
 their worktrees (`worktree list`, `for-each-ref`, `status`) and each repo's pull
 requests with `gh pr list`, when it opens, on Refresh, and every 5 minutes while
-it's shown full size in a window you can see. Removing a worktree there (after a confirmation)
+it's shown full size in a window you can see. It also runs `git fetch` for each repo's base
+branch, which reaches the repo's remote: on Refresh, when a tab or pane of it opens, and at most
+every 5 minutes per repo while it's shown full size. Update on a row fetches the base and runs
+`git merge --no-edit` in that worktree (`git merge --abort` when it conflicts); it never pushes.
+Hand to agent types a message into the agent in that worktree with `hc send`, or starts your
+board's agent there. Removing a worktree there (after a confirmation)
 deletes its folder with `git worktree remove`; the branch stays. On a branch with commits its
 base lacks, Changes reads `origin`'s default branch and the count (`git remote`, `symbolic-ref`,
 `rev-list`) and asks `gh pr list --head` with your login whether it has a pull request: when the
@@ -958,7 +977,7 @@ worktree scripts (`~/.herdr/workspaces/<id>/worktrees.json`) are shell lines Her
 runs as you: setup in a new worktree the board makes, archive before a removal.
 Like a check, only a line you saved or allowed in the screen runs
 (`~/.herdr/workspaces/.worktree-scripts.json`). The launcher reads `~/.herdr/AGENTS.md`, your global guide, and `~/.herdr/guide/switch`, which Settings > Agents' guide switch writes; Write one there creates the guide from the starter and opens it in your editor. The launcher lets Claude, Codex and Antigravity read and edit
-the workspace's root, its folders elsewhere and its `tasks` and `notes` folders; Claude gets Herdr's own folders in that one session's `--settings`, and no settings file is written. For Antigravity it writes the instructions as a rules file under `~/.herdr/agy/`, gives Antigravity that folder, and removes the folders there that no launch has used for 90 days. Pi takes no folders, so the launcher names them in Pi's instructions, and passes your `~/.pi/agent/APPEND_SYSTEM.md`, when you have one, along with them. Automations watch the folders a files automation
+the workspace's root, its folders elsewhere and its `tasks` and `notes` folders; Claude gets Herdr's own folders in that one session's `--settings`, and no settings file is written. For Antigravity it writes the instructions as a rules file under `~/.herdr/agy/`, gives Antigravity that folder, and removes the folders there that no launch has used for 90 days. Pi takes no folders, so the launcher names them in Pi's instructions, and passes your `~/.pi/agent/APPEND_SYSTEM.md`, when you have one, along with them. Started with `--model` or `--effort` (`herdr-ws-agent --model sonnet --preset implementer "<task>"`), the launcher runs `node` on the switcher's `knobs.js` to put them in place of the command's own. Automations watch the folders a files automation
 names, read calls `herdr-ws-run` leaves in `~/.herdr/workspaces/.inbox` (and
 delete them), and close an automation's older run tabs once their agent is done.
 An automation's `check:` is a shell command Herdr runs by itself, as you, in the
@@ -1056,8 +1075,8 @@ for `herdr-ws-spec new` (an agent's proposal), and otherwise only for Accept, De
 and Reopen (the status, and who and when; accepting a replacement also marks the one
 it retires as replaced), `.herdr.json`
 beside the decisions (paths and who accepted), `workspace.jsonc` for Turn on (only
-the `decisions` block added) and for the gear's Keep new decisions and Who accepts in
-Specs (`herdr-ws-spec set`: only that key of the block, comments kept), a workspace's own agent picks
+the `decisions` block added) and for the gear's Keep new decisions, Who accepts and Build style in
+Specs (`herdr-ws-spec set`, `"buildStyle"` for the last: only that key of the block, comments kept), a workspace's own agent picks
 (`"agents"` in the block, `herdr-ws-spec set agent`), `"on": false` in
 the block for Turn Specs off (`herdr-ws-spec off`), `automations/decisions-review.md` when its box is
 ticked or the gear's review switch adds it, and that file's `enabled:` line when the switch turns it off or on,
@@ -1087,8 +1106,9 @@ review's Goes against in the bell.
 For specs (the same switches): `herdr-ws-spec` reads `docs/specs/*/spec.md` in each
 repo's checkouts and the workspace's specs and documents folders (`specs` and `docs`
 beside its decisions folder unless the block says), and writes spec files (`spec new`,
-`propose`, your accept and decline, card ids in the Slices table), card files in the
-workspace's `tasks/` (`spec cards`), `decisions/.specs.json`, `told.jsonl` and
+`propose`, your accept and decline, and your answers to a round, `spec answer`: one
+`Answer (in Specs, …)` line under each question, nothing else, never committed), the spec's one card in the
+workspace's `tasks/` (`spec cards`: its `spec:` line and its `## Slices` table), `decisions/.specs.json`, `told.jsonl` and
 `reviews.jsonl` in the workspace's folder, with `add`/`commit` only on a `spec/…`
 branch; it reads `~/.herdr/runner/prs.json` for the slices' pull requests.
 `agent-block` also reads `~/.agents/skills/spec/SKILL.md` or
@@ -1109,26 +1129,34 @@ for Build N slices… on a parent card. Its Start starts the picked agent in the
 workspace's root through the board's own Start, as the parent card's agent, and once
 that agent has started the board writes who was picked as `"build"` in
 `~/.herdr/settings.jsonc` (your comments kept). Build together… for cards
-selected on the board makes a new card in the workspace's `tasks/` (the board's
-next id, never over a file that exists) and writes `parent: <its id>` into each
-selected card's file, each over the text it just read; then it starts the picked
+selected on the board makes a new group card in the workspace's `tasks/`
+(`group-<slug>.md` with `kind: group`, named after the group, never over a file that
+exists, and no ticket id used) and writes `parent: <its id>` into each selected card's
+file, each over the text it just read (over a `parent:` naming a card that isn't on
+the board too); then it starts the picked
 agent the same way, as that new card's agent. A builder that didn't start adds a
 line under the new card's `## Notes`. When no card could be put under it, the new
 card goes to the Trash the way Delete moves a card. A new card's id (New task,
 Take, Build together…, Notes' Move to the board, an automation's card and
 `herdr-ws-spec spec cards`) reads each card's `parent:` line, so it never reuses
-the id of a deleted card that others still name. `herdr-ws-spec spec cards` for a spec not shaped
-from a card also makes the spec's own card in `tasks/` and adds a `parent:` line to
-that spec's slice cards that have none. `herdr-ws-spec spec start` and `spec done`
-(run by the agent building a slice) write a slice card's `status:`, `branch:`,
-`terminal:`, `tab:` and `started:` lines and the `status:` of the card its slices sit
-under, each over the text just read, under the same lock in `tasks/`; `spec start`
-runs `hc get` on the card's terminal to know whether its agent is still there, reads
-the folder's branch with `git`, and runs `spec cards`' own steps when the slice has
-no card yet. Specs reads the board's card files and runs
-`herdr-ws-spec spec cards --plan` (which writes nothing) to count Build N slices…, and
-asks the board (shared state) to open its start dialog, whose Start runs
-`spec cards --adopt` (the spec's card and `parent:` lines only). With the Specs experiment on, the board's
+the id of a deleted card that others still name. `herdr-ws-spec spec cards` writes
+a spec's slices as rows of one card's `## Slices` table (a card it finds, or a new one
+in `tasks/`), never a card per slice. `herdr-ws-spec spec start` and `spec done`
+(run by the agent building a slice) write the slice's row (Status, Branch, Terminal,
+Started) and the spec card's `status:` and `branch:` lines, in one write over the
+text just read, under the same lock in `tasks/`, also for several slices at once
+(`spec start <id> S1 S2`, `spec done <id> --all`), where one refused slice writes
+nothing; `spec review <id> --batch <file>` appends a review's answers to
+`reviews.jsonl` in one write (a failure case's, `spec review <id> F<n>`, goes there too); `spec start` runs `hc get` on the
+row's terminal to know whether its agent is still there, reads the folder's branch
+with `git`, and runs `spec cards`' own steps when the spec has no card or the slice
+no row yet. The board and its task dialog, moving a spec card to the last column,
+set its rows' Status there in the same write; the pull request watch, on a merge,
+sets only the finished rows on the merged branch, and the card once every row is
+there. A row's click on
+the board opens Specs on that spec (shared `workspaces.specs.open`). Specs reads the board's card files to count
+Build N slices… on the spec's card, runs `herdr-ws-spec spec cards --me` for Add to board, and
+asks the board (shared state) to open its start dialog on that card. With the Specs experiment on, the board's
 start dialog also runs `herdr-ws-spec status` (when it opens and at Start) to read
 a workspace's own pick of who builds, and saves one made there with
 `herdr-ws-spec set agent build`, which writes `"agents": { "build": … }` in that
@@ -1163,7 +1191,7 @@ names with its host (`"secrets"`), and `profile list` reads `meta.json` for each
 link's state. The
 launcher looks for Lightpanda (`HERDR_BROWSER_BIN`, `~/.herdr/browser/bin/`,
 `PATH`) and, when `~/.herdr/settings.jsonc` names `"browser"`, reads it with `node`.
-Besides that, four things use the network: GitHub automations (`gh api` with your login, every
+Besides that, these use the network: GitHub automations (`gh api` with your login, every
 2 minutes per watched repo), cards with a `pr:` or `branch:` line (`gh pr view`
 with your login, every minute per open pull request), the board's GitHub view
 (`gh api graphql` and `gh project list` with your login: the linked project board
@@ -1175,7 +1203,15 @@ Automations' Drafter says, `codex exec` read-only and ephemeral, `agy -p` with a
 do-nothing browser shim, or `pi -p` with no tools or session, each with its own
 login). That sends that CLI's provider your words, the workspace's name, root,
 folder names, GitHub repos, presets and automation names, and, for a change, the
-automation as it stands.
+automation as it stands. And the update check: the switcher makes one
+read-only request to `https://github.com/madtocc/herdr-workspaces/releases/latest`
+with `curl` (a HEAD, no login, not following the redirect: its address names the
+latest release), shortly after Herdr starts and every 4 hours, and when you press
+Check now in Settings > Updates; it reads `mods/ws-switcher/VERSION` to compare.
+Turn the automatic look off with Settings > Updates' "Check for Workspaces
+updates automatically", which writes `"updates": { "check": false }` into
+`~/.herdr/settings.jsonc`. Copy update command there runs the clipboard command
+(`pbcopy`, `wl-copy`, `xclip` or PowerShell).
 
 Built for Herdr 0.1.14; `ws-spaces`, `ws-agents`, `ws-tabs`, `ws-new-menu` and
 `ws-chrome` are copies of that version's `spaces`, `agents`, `tabs`, `new-menu`
@@ -1188,8 +1224,12 @@ in a newer look than Herdr's own pages beside them.
 
 `CHANGELOG.md` lists what changed in each version, and your copy says which
 one you have in `~/.config/herdr-app/mods/ws-switcher/VERSION` (none: older
-than 0.1.0's notes, so read them all). To hear about new versions, watch the
-repo on GitHub for releases (Watch → Custom → Releases).
+than 0.1.0's notes, so read them all). Workspaces looks for a newer release by
+itself, shortly after Herdr starts and every 4 hours: when there is one, the
+sidebar's Settings gets a blue dot, and Settings > Updates shows it under
+Herdr's own, with What's new, Check now and Copy update command (the
+installer's one line, to run in a terminal). To hear about new versions by
+mail too, watch the repo on GitHub for releases (Watch → Custom → Releases).
 
 - **You used the installer:** run the same line again (see Install). It
   replaces what changed and adds what's new.
@@ -1209,7 +1249,9 @@ Apache License 2.0. `ws-spaces`, `ws-agents`, `ws-tabs`, `ws-new-menu`,
 ## Working on it
 
 `AGENTS.md` is the checklist for a change (for you or your agent): what to update
-with it, the picture, what the mods share, how to test and release.
+with it, the picture, how to release. What the mods share (copied files, shared
+keys, dialog keys) is in `docs/dev/shared.md`, and how to test (the sandbox, the
+unit checks) in `docs/dev/testing.md`; AGENTS.md says when to read which.
 
 Edit the live files in `~/.config/herdr-app`, then copy them here with
 `scripts/sync-from-home.sh`.

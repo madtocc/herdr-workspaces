@@ -11,9 +11,12 @@
 //   herdr-ws-spec review <id> follows|against --said "<one sentence>" [--pr N]
 //   herdr-ws-spec send-back <id> --pr N
 //   herdr-ws-spec on [--keep in|out] [--review | --no-review]
-//   herdr-ws-spec set keep in|out | set accept you|agent | set review on|off   (the person's, from Specs' gear: --me)
+//   herdr-ws-spec set keep in|out | set accept you|agent | set style slices|together | set review on|off
+//   (the person's, from Specs' gear: --me)
 //   herdr-ws-spec off   (the person's: --me)
-//   herdr-ws-spec spec list|show|check|new|propose|cards|review|start|done …   (specs: see help)
+//   herdr-ws-spec spec review <id> <n>|F<n> … | --batch   (a criterion's answer, or failure case n's)
+//   herdr-ws-spec spec list|show|check|new|propose|answer|cards|review|start|done …   (specs: see help; a spec is one board
+//   card, its slices rows of its ## Slices table: slicetable.js)
 //   herdr-ws-spec agent-block | titles <id>...
 //
 // Every command takes --workspace ID (else the workspace of the current folder) and --json.
@@ -26,6 +29,8 @@ import { KNOBS } from "../knobs.js";
 // Each agent's effort levels, for the picks a workspace keeps ("agents" in its decisions block).
 const EFFORTS = Object.fromEntries(Object.entries(KNOBS).map(([k, v]) => [k, v?.effort?.levels ?? []]));
 import { withNote } from "../tellfacts.js";
+// A spec card's `## Slices` table (slicetable.js: the board and Specs hold byte copies).
+import { sliceRows, withSliceRows, rowColumn, sliceTableProblem, rowBack, terminalFits, rowOfPr, rowRepo, prUnits, samePr } from "../slicetable.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -40,9 +45,9 @@ const MAX_TREES = 20;
 // ---------------------------------------------------------------------------------------------
 // Arguments
 
-const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "branch"]);
+const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "branch", "slice", "note"]);
 // Flags that may be given more than once, each value kept; any other value flag given twice is refused.
-const REPEATABLE = new Set(["covers", "except"]);
+const REPEATABLE = new Set(["covers", "except", "slice", "note"]);
 function parseArgs(argv) {
   const pos = [], flags = { covers: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -576,7 +581,10 @@ function cards(w) {
   const out = [];
   for (const n of listFiles(dir) ?? []) {
     if (!n.endsWith(".md") || n.startsWith(".")) continue;
-    out.push(cardFrom(read(`${dir}/${n}`) ?? "", `${dir}/${n}`));
+    const k = cardFrom(read(`${dir}/${n}`) ?? "", `${dir}/${n}`);
+    // The folder a blank Repo cell in its Slices table stands for (slicetable.js rowRepo), as the watch reads it.
+    k.home = k.folder || w.root || "";
+    out.push(k);
   }
   return out;
 }
@@ -588,7 +596,7 @@ function cardFrom(text, file) {
   const first = (fm ? fm.body : text).split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
   return { id: f("id") || n.replace(/\.md$/, ""), title: f("title") || first || n.replace(/\.md$/, ""), file, status: f("status"),
     terminal: f("terminal"), tab: f("tab"), branch: f("branch"), worktree: f("worktree"), pr: f("pr"), adrs: F.cardAdrs(text),
-    spec: f("spec"), slice: f("slice"), parent: F.boardField(text, "parent"), started: f("started") };
+    spec: f("spec"), slice: f("slice"), parent: F.boardField(text, "parent"), started: f("started"), rows: sliceRows(text), folder: f("folder") };
 }
 // A card's pr: (a URL or a number) as its number.
 const prNumber = (v) => { const m = /(?:\/pull\/|^#?)(\d+)\s*$/.exec(String(v ?? "").trim()); return m ? m[1] : null; };
@@ -742,7 +750,11 @@ function cmdStatus(w, flags) {
   const b = w.block.on || w.block.kept ? w.block : F.readBlock({ decisions: {} }, { id: w.id, wsDir: w.dir, root: w.root, home: HOME });
   const json = {
     on: s.on, ...(s.on ? {} : { why: s.why === "workspace" && w.parseError ? "jsonc" : s.why }), ...(s.broken ? { broken: true } : {}), master, workspace: w.id, name: w.name, root: w.root,
-    accept: b.accept, keep: b.keep, dir: b.dir, dirExists: isDir(b.dir), dirSet: Boolean(b.dirRaw),
+    accept: b.accept, keep: b.keep, dir: b.dir,
+    // How a spec's slices in one repo are built ("slices" unless the block says "together"), and whether the key is written.
+    buildStyle: b.buildStyle ?? "slices", buildStyleSet: blockSet(w, "buildStyle"),
+    // A buildStyle written that is neither of the two (read as slices): the gear's One slice at a time writes over it.
+    ...(blockSet(w, "buildStyle") && !F.BUILD_STYLES.includes(w.cfg.decisions.buildStyle) ? { buildStyleOdd: true } : {}), dirExists: isDir(b.dir), dirSet: Boolean(b.dirRaw),
     ...(w.parseError ? { configError: `workspace.jsonc doesn't parse: ${w.parseError}` } : w.block.configError ? { configError: w.block.configError } : {}),
     // A file that doesn't parse: where and what in words (F.jsoncProblem), and whether it holds a
     // decisions block at all, so Specs' gear can keep saying so rather than show the off screen.
@@ -841,11 +853,18 @@ function parseWords(text) {
   return p ? `${p.line ? `line ${p.line}: ` : ""}${p.what}` : "it can't be read";
 }
 
-// set keep in|out, set accept you|agent: one key of the decisions block, from Specs' gear (the
+// set keep in|out, set accept you|agent, set style slices|together ("buildStyle"): one key of the decisions block, from Specs' gear (the
 // person's: --me). Read and written over the file as it is now, never a copy read earlier; the file's
 // comments and every other key stay as they were (F.withBlockValue). Refused, with nothing written,
 // when the file doesn't parse, has no block (Specs is off there) or its block has a mistake.
-const SET_KEYS = { keep: F.KEEP_MODES, accept: F.ACCEPT_MODES, review: ["on", "off"], agent: ["spec", "decision", "build"] };
+const SET_KEYS = { keep: F.KEEP_MODES, accept: F.ACCEPT_MODES, style: F.BUILD_STYLES, review: ["on", "off"], agent: ["spec", "decision", "build"] };
+// The block's key for each set word (style is kept as "buildStyle", beside "agents").
+const BLOCK_KEY = { style: "buildStyle" };
+// What each build style means, in the gear's words.
+const STYLE_WORDS = {
+  slices: "one slice at a time (each slice built and reviewed before the ones that wait for it)",
+  together: "together on one branch (a spec's slices in one repo are built in order on one branch and reviewed once)",
+};
 
 // One write at a time per workspace (set, off, on and the review automation): two presses at the same moment
 // (two Specs views, a script) would each read the file before the other wrote it, and one would be lost.
@@ -930,7 +949,7 @@ function lockTasks(w) {
     }
   }
   if (made) { try { fs.rmdirSync(tasks); } catch {} }
-  fail("another run is making slice cards or moving a slice's card; try again", 1, { ok: false, error: "busy" });
+  fail("another run is writing a spec's card; try again", 1, { ok: false, error: "busy" });
 }
 
 // The workspace's own review automation (decisions-review): on with none there adds it (the one text,
@@ -1084,7 +1103,7 @@ function cmdOff(w, flags) {
 }
 function cmdSet(w, pos, flags) {
   const [key, value] = pos;
-  if (!SET_KEYS[key]) fail("set takes keep in|out, accept you|agent, review on|off, agent spec|decision <agent>|preset|every or agent build preset <name>|agent <key>|every", 2);
+  if (!SET_KEYS[key]) fail("set takes keep in|out, accept you|agent, style slices|together, review on|off, agent spec|decision <agent>|preset|every or agent build preset <name>|agent <key>|every", 2);
   if (key !== "agent" && pos.length > 2) fail(`set ${key} takes one word after it`, 2);
   // set agent build preset|agent <name> takes four words; set agent spec|decision three.
   if (key === "agent" && value !== "build" && pos.length > 3) tooMany("set agent", pos.slice(1), { "set agent": 2 });
@@ -1101,16 +1120,25 @@ function cmdSet(w, pos, flags) {
     if (!cfg || typeof cfg !== "object" || cfg.decisions === undefined) fail(`Specs is off for ${w.name}: its workspace.jsonc has no "decisions" block, so nothing was written. Turn it on in Specs, or with herdr-ws-spec on.`, 3, { ok: false, error: "off", file: w.file });
     const blk = F.readBlock(cfg, { id: w.id, wsDir: w.dir, root: w.root, home: HOME, efforts: EFFORTS });
     if (blk.configError) fail(`${w.file}'s decisions block has a mistake (${blk.configError}); nothing was written. Fix it first.`, 3, { ok: false, error: "block", file: w.file, why: blk.configError });
-    const was = blk[key];
-    // Already in force (written, or the default with the key left out): nothing to write.
-    if (was === value) { out({ ok: true, key, value, was, changed: false }, `${w.name} already has ${key} ${value}${cfg.decisions[key] === undefined ? " (the default)" : ""}; workspace.jsonc wasn't changed.`); return; }
-    const r = F.withBlockValue(text, key, value);
-    if (r.error) fail(r.unsafe ? `${w.file} couldn't be changed safely here (${r.error}); nothing was written. Change "${key}" in the file itself.` : `${w.file} ${r.error}; nothing was written.`, 3, { ok: false, error: r.unsafe ? "unsafe" : "jsonc", file: w.file });
+    const bk = BLOCK_KEY[key] ?? key;
+    const was = blk[bk];
+    // Already in force (written, or the default with the key left out): nothing to write. A build style the
+    // block holds that isn't one of the two reads as slices, but set style slices writes it over.
+    const raw = cfg.decisions[bk];
+    if (was === value && (key !== "style" || raw === value || raw === undefined)) {
+      out({ ok: true, key, value, was, changed: false }, key === "style"
+        ? `Build style in this workspace is already ${STYLE_WORDS[value]}${raw === undefined ? " (the default)" : ""}; workspace.jsonc wasn't changed.`
+        : `${w.name} already has ${key} ${value}${raw === undefined ? " (the default)" : ""}; workspace.jsonc wasn't changed.`);
+      return;
+    }
+    const r = F.withBlockValue(text, bk, value);
+    if (r.error) fail(r.unsafe ? `${w.file} couldn't be changed safely here (${r.error}); nothing was written. Change "${bk}" in the file itself.` : `${w.file} ${r.error}; nothing was written.`, 3, { ok: false, error: r.unsafe ? "unsafe" : "jsonc", file: w.file });
     // Changed between the read and now (an editor's save, another Specs view): read it again.
     if (read(w.file) !== text) { if (tries < 3) continue; fail(`${w.file} keeps changing; nothing was written. Try again.`, 3, { ok: false, error: "changed", file: w.file }); }
     try { writeFile(w.file, r.text); }
     catch (e) { fail(`Couldn't write ${w.file} (${e?.code === "EACCES" || e?.code === "EPERM" ? "permission denied" : e?.code ?? e?.message ?? e}); nothing was changed.`, 3, { ok: false, error: "write", file: w.file }); }
-    const words = key === "keep"
+    const words = key === "style" ? `Build style in this workspace: ${STYLE_WORDS[value]}.`
+      : key === "keep"
       ? `New decisions in ${w.name} are kept ${value === "out" ? `out of the repos, in ${blk.dir.replace(HOME, "~")}` : "in the repos, each on a branch of its own"}, from the next one. The ones already written stay where they are.`
       : value === "agent"
         ? `In ${w.name} an agent may now accept a decision it proposed itself. Anyone else's proposal, proposed paths, replacing a decision, accepting a spec, declining and reopening still wait for you.`
@@ -1654,7 +1682,8 @@ function cmdReview(w, c, pos, flags) {
   // The change's card: the one whose pr: is this pull request, else the one on its branch. Not the
   // reviewer's own card.
   const cs = cards(w);
-  const card = (pr != null ? cs.find((k) => prNumber(k.pr) === String(pr)) : null) ?? (branch ? cs.find((k) => k.branch === branch) : null) ?? null;
+  const here = hereRepo();
+  const card = (pr != null ? cs.find((k) => prOfCard(k, pr, null, here)) : null) ?? (branch ? cs.find((k) => branchOfCard(k, branch, here)) : null) ?? null;
   const line = { id: d.id, verdict, said: String(flags.said), pr, branch, card: card?.id ?? null, by: who.program, terminal: who.terminal, at: now() };
   appendLine(`${stateDir(w)}/reviews.jsonl`, line);
   out({ ok: true, ...line }, `Recorded: ${d.id} ${verdict === "against" ? "goes against" : "follows"}.`);
@@ -1910,29 +1939,44 @@ function collectSpecs(w, opts = {}) {
     }
     const roles = F.specRoles(p, decision);
     const st = state[e.id] ?? {};
-    // Slices and their cards: a card whose spec: and slice: name it, else the table's card if it's
-    // there and is that slice's (F.tableCardOk: not another spec's or slice's, not an id spec cards
-    // made for this slice and the board has since given to another card).
     const answers = F.specAnswers(reviews, e.id);
     // Criteria met but waiting for a check by hand (criterionTrail's rule).
     const history = F.specHistory(reviews, e.id);
     const hand = p.criteria.filter((cr) => F.criterionTrail(history, cr.n).checkByHand).map((cr) => cr.n);
+    // The spec's one card (specfacts.js specCardOf: spec: names it, no slice:, one holding a Slices table first) and
+    // each slice's row in its table (slicetable.js). A slice with no row has no card yet. Slice cards (the old way,
+    // spec: and slice:) aren't read: ADR, a spec is one board card.
+    const sc = F.specCardOf(cs, e.id);
     const slices = p.slices.map((s) => {
-      const card = cs.find((k) => k.spec && k.spec.toLowerCase() === e.id.toLowerCase() && String(k.slice ?? "").toUpperCase() === s.id)
-        ?? (s.card ? cs.find((k) => k.id.toLowerCase() === s.card.toLowerCase() && F.tableCardOk(k, e.id, s.id, st.made)) : null) ?? null;
-      const f = card ? prs[card.file]?.f ?? null : null;
-      const num = card ? prNumber(card.pr) : null;
+      const row = sc && Array.isArray(sc.rows) ? sc.rows.find((r) => r.slice === s.id) ?? null : null;
+      const card = row ? sc : null;
+      // The row's column: a status the board hasn't reads as its first column, as the board draws it.
+      const col = row ? rowColumn(row, board.columns) : null;
+      // The pull request watch's facts for the row's own pull request (one per repo and branch a spec card's rows name,
+      // slicetable.js prUnits), and its number from its cell, else its unit's; a row with no unit (no Branch, no PR)
+      // has the card's only while the rows name one repo: another repo's pull request is never a slice's. A row whose PR
+      // cell names another pull request than the one its unit follows now (an older one on a branch that went on to a
+      // newer: prs.js) gets its own number with no words.
+      const units = card ? prUnits({ ...card, folder: card.home }) : [], u = units.find((x) => x.slices.includes(row?.slice));
+      const one = card && !u && new Set((card.rows ?? []).map((r) => String(r.repo ?? "").trim().toLowerCase()).filter(Boolean)).size < 2;
+      const seen = !card ? null : u ? prs[u.key]?.f ?? null : one ? prs[card.file]?.f ?? null : null;
+      const f = seen && (!row.pr || samePr(row.pr, seen.url)) ? seen : null;
+      const num = !card ? null : prNumber(row.pr || (u ? u.pr : one ? card.pr : null));
       const repo = s.repo ? repos.find((r) => r.name === s.repo) : null;
       return {
         id: s.id, what: s.what, repo: s.repo, after: s.after, criteria: s.criteria,
-        card: card?.id ?? null, cardTitle: card?.title ?? null, cardStatus: card?.status ?? null, cardFile: card?.file ?? null,
-        // Where It doesn't would send its card back (the board's start column), or null.
-        cardBackTo: card ? columnWord(backColumn(w, card.status)) : null,
-        // Whether It doesn't can tell the card's agent (terminal: and tab:), and where the parent would go.
+        card: card?.id ?? null, cardTitle: row?.title || null, cardStatus: col, cardFile: card?.file ?? null,
+        row: row ? { status: col, branch: row.branch || null, terminal: row.terminal || null, started: row.started || null, pr: row.pr || null } : null,
+        // Where It doesn't would send its row back (the board's start column), or null.
+        cardBackTo: card ? columnWord(backColumn(w, col)) : null,
+        // Whether It doesn't can tell the card's agent (terminal: and tab:); the card has no parent now.
         cardTells: Boolean(card?.terminal && card?.tab),
-        parentBackTo: card ? parentBack(w, card) : null,
+        parentBackTo: null,
         pr: f ? { number: f.number ?? (num ? Number(num) : null), words: F.prWords(f) } : num ? { number: Number(num), words: null } : null,
-        merged: Boolean(card) && (f?.state === "merged" || String(card.status ?? "").toLowerCase() === last),
+        // done: its row in the board's last column (a merge closes it, so does a drop on Done); merged: done by its
+        // card's pull request merging. Specs counts done: a row dropped on Done isn't merged.
+        done: Boolean(card) && col === last,
+        merged: Boolean(card) && col === last && f?.state === "merged",
         answers: F.answerVerdicts(answers, s.criteria),
         handChecks: (s.criteria ?? []).filter((n) => hand.includes(n)),
         ...(s.repo && !repo ? { repoWhy: `${s.repo} isn't one of ${w.name}'s folders` } : repo && !repo.ok ? { repoWhy: `${s.repo} ${repo.why}` } : {}),
@@ -1965,7 +2009,7 @@ function collectSpecs(w, opts = {}) {
       }),
       proposes: roles.proposes.filter((id) => decision(id)?.status === "proposed"),
       documents: p.documents,
-      slices: { total: slices.length, withCard: slices.filter((s) => s.card).length, merged: slices.filter((s) => s.merged).length },
+      slices: { total: slices.length, withCard: slices.filter((s) => s.card).length, done: slices.filter((s) => s.done).length, merged: slices.filter((s) => s.merged).length },
       // met: those with nothing left to check by hand; handChecks: met but waiting for one.
       criteria: { total: p.criteria.length, met: Object.entries(verdicts).filter(([n, v]) => v === "met" && !hand.includes(Number(n))).length, differs: Object.values(verdicts).filter((v) => v === "differs").length, handChecks: hand.length },
       quotes: { total: quotes.length, found: quotes.filter((q) => q.found === true).length, gone: quotes.filter((q) => q.found === false).length, unchecked: quotes.filter((q) => q.found === null).length },
@@ -2029,7 +2073,9 @@ function problemsOf(w, all, s) {
   const names = all.c.repos.map((r) => r.name);
   const P = F.specProblems(s.parsed, body, { repos: names, decision: s.decision }).map((x) => ({ spec: s.sp.id, ...x }));
   const notChecked = s.parsed.criteria.flatMap((cr) => cr.quotes.filter((q) => q.found === null).map((q) => ({ spec: s.sp.id, where: `AC${cr.n}`, doc: q.doc, why: q.why })));
-  return { problems: P, notChecked };
+  // Open questions off their own shape: said, never counted as a problem (an old spec still proposes).
+  const notes = F.openNotes(s.parsed.open).map((x) => ({ spec: s.sp.id, ...x }));
+  return { problems: P, notChecked, notes };
 }
 
 // A commit on a spec's own branch (spec/…), as decisions are on theirs.
@@ -2057,7 +2103,7 @@ function specNote(sp) {
   if (sp.agent && sp.agent.there === false) bits.push(`${sp.agent.name} has ended`);
   if (sp.open) bits.push(`${sp.open} open question${sp.open > 1 ? "s" : ""}`);
   if (sp.proposes.length) bits.push(`waits for ${sp.proposes.join(", ")}`);
-  if (sp.slices.total) bits.push(`${sp.slices.merged} of ${sp.slices.total} slices merged`);
+  if (sp.slices.total) bits.push(`${sp.slices.done} of ${sp.slices.total} slices done`);
   if (sp.criteria?.handChecks) bits.push(`${sp.criteria.handChecks} hand check${sp.criteria.handChecks > 1 ? "s" : ""} waiting`);
   if (sp.quotes.gone) bits.push(`${sp.quotes.gone} quote${sp.quotes.gone > 1 ? "s" : ""} gone`);
   return bits.join("; ");
@@ -2071,8 +2117,10 @@ function cmdSpecList(w, all) {
 }
 
 function toldShape(t) {
-  const { key, what, said, to, at, told_at, noted_at, card, nobody } = t;
-  return { key, what, said: said ?? null, to: to ?? null, at, ...(told_at ? { told_at } : {}), ...(noted_at ? { noted_at } : {}), ...(card ? { card } : {}), ...(nobody ? { nobody } : {}) };
+  const { key, what, said, to, terminal, at, told_at, noted_at, card, nobody, ended, answers } = t;
+  return { key, what, said: said ?? null, to: to ?? null, ...(terminal ? { terminal } : {}), at, ...(told_at ? { told_at } : {}), ...(noted_at ? { noted_at } : {}), ...(card ? { card } : {}), ...(nobody ? { nobody } : {}),
+    ...(ended === true ? { ended: true } : {}),
+    ...(Array.isArray(answers) ? { answers } : {}) };
 }
 
 // A criterion's answers as spec show gives them: every answer, newest first, its trail and what's
@@ -2083,19 +2131,47 @@ function answerFacts(t) {
   return { answers: t.answers.map(one), trail: t.trail, checkByHand: t.checkByHand };
 }
 
+// spec show's --slice: the slices asked for (repeatable, comma-separated, any case), each once in the spec's order,
+// or null without it. A slice the spec hasn't is refused with the spec's slices.
+function shownSlices(s, flags) {
+  if (flags.slice === undefined) return null;
+  const asked = [...new Set((Array.isArray(flags.slice) ? flags.slice : [flags.slice]).flatMap((v) => String(v === true ? "" : v).split(",")).map((x) => x.trim().toUpperCase()).filter(Boolean))];
+  const ids = s.parsed.slices.map((x) => String(x.id).toUpperCase());
+  if (!asked.length) fail(`--slice takes a slice's id (${ids.join(", ") || "the spec has none"})`, 2, { ok: false, error: "slice", slices: ids });
+  const unknown = asked.filter((x) => !ids.includes(x));
+  if (unknown.length) fail(`${s.sp.id} has no slice ${unknown.join(", ")}; its slices are ${ids.join(", ") || "none"}.`, 2, { ok: false, error: "slice", unknown, slices: ids });
+  return ids.filter((x) => asked.includes(x));
+}
+
+// spec show <id> [--slice S[,S]...]... [--brief]: --slice keeps the header, decisions, open questions, and only those
+// slices' rows and criteria, and the body without Clarifications or Acceptance criteria; --brief leaves the body out.
 function cmdSpecShow(w, all, id, flags) {
   const s = resolveSpec(all, id, flags.at);
   const { sp, parsed: p } = s;
+  if (sp.error && flags.slice !== undefined) fail(`${sp.id} can't be read: ${sp.error}`, 2, { ok: false, error: "unreadable" });
+  const only = sp.error ? null : shownSlices(s, flags);
+  const brief = flags.brief !== undefined;
+  const keepSlice = (sl) => !only || only.includes(String(sl.id).toUpperCase());
+  const theirCriteria = only ? new Set(p.slices.filter(keepSlice).flatMap((x) => (x.criteria ?? []).map(Number))) : null;
   const history = F.specHistory(readReviews(w), sp.id);
-  const criteria = p.criteria.map((cr) => ({
+  const criteria = p.criteria.filter((cr) => !theirCriteria || theirCriteria.has(Number(cr.n))).map((cr) => ({
     n: cr.n, text: cr.text, priority: cr.priority,
     quotes: cr.quotes.map((q) => ({ doc: q.doc, text: q.text, found: q.found, file: q.file ?? null, why: q.why ?? null })),
     ...answerFacts(F.criterionTrail(history, cr.n)),
   }));
+  // The failure cases (F1… in the section's order) with their answers, newest first, in --slice and --brief too: they
+  // belong to no slice, the last spec done waits for them, and they're a few lines a slice's reviewer may be asked to
+  // answer. Answers to a number the section no longer has are listed apart (gone) and never count.
+  const fhist = F.failureHistory(readReviews(w), sp.id);
+  const failures = (p.failures ?? []).map((f) => ({ n: f.n, text: f.text, ...answerFacts(F.criterionTrail(fhist, f.n, "failure")) }));
+  const gone = F.goneFailures(fhist, p.failures).map((n) => ({ n, ...answerFacts(F.criterionTrail(fhist, n, "failure")) }));
   const told = s.told.map((t) => { const x = toldShape(t); return x.card ? { ...x, cardFile: all.cards.find((k) => k.id === x.card)?.file ?? null } : x; });
+  const fullBody = F.bodyText(s.entry.text);
+  // With --slice the body leaves out Clarifications and the criteria (listed above, those of the slices only).
+  const sliceBody = only ? F.slicesTableOnly(F.withoutSection(F.withoutSection(fullBody, "Clarifications"), "Acceptance criteria"), only) : fullBody;
   const json = {
-    ...sp, criteria, slices: s.slices, open: p.open, clarifications: p.clarifications, told,
-    text: F.bodyText(s.entry.text), lines: s.entry.text.split("\n").slice(0, 12),
+    ...sp, criteria, failures, ...(gone.length ? { failuresGone: gone } : {}), slices: s.slices.filter(keepSlice), open: p.open, openRound: p.openRound, clarifications: only ? null : p.clarifications, told,
+    text: brief ? null : sliceBody, lines: s.entry.text.split("\n").slice(0, 12), ...(only ? { only } : {}), ...(brief ? { brief: true } : {}),
   };
   const L = [`${sp.id}: ${sp.title}`, `Status: ${sp.error ? `can't be read (${sp.error})` : SPEC_WORD[sp.status]}${specNote(sp) && !sp.error ? ` (${specNote(sp)})` : ""}`, `File: ${sp.file}`];
   if (sp.decisions.length) L.push(`Decisions: ${sp.decisions.map((d) => `${d.id}${d.title ? ` ${d.title}` : ""} (${d.status ?? "not found"}${d.own ? ", proposed by this spec" : ""})`).join("; ")}`);
@@ -2114,21 +2190,46 @@ function cmdSpecShow(w, all, id, flags) {
       if (cr.answers.length > 1) L.push(`  ${cr.answers.length} answers: herdr-ws-spec spec show ${sp.id} --json has each`);
     }
   }
-  for (const sl of s.slices) L.push(`${sl.id} ${sl.what} (${sl.repo ?? "no repo"})${sl.after.length ? `, after ${sl.after.join(", ")}` : ""}: ${sl.card ? `${sl.card}${sl.cardStatus ? `, ${sl.cardStatus}` : ""}${sl.pr?.words ? `, ${sl.pr.words}` : ""}` : sl.repoWhy ?? "no card yet"}${sl.handChecks?.length ? `; waiting for a check by hand: AC${sl.handChecks.join(", AC")}` : ""}`);
-  for (const q of p.open) L.push(`Open Q${q.n}: ${q.text}${q.recommended ? ` (Recommended: ${q.recommended})` : ""}`);
+  // F<n>: <text>, then its newest answer (verdict, who, when: said) or "no answer".
+  const fAnswer = (a, trail) => {
+    const where = [F.answerWho(a), a.card, a.at ? String(a.at).slice(0, 16).replace("T", " ") : null].filter(Boolean).join(" · ");
+    const before = (trail ?? []).slice(0, -1).map((v) => `${F.verdictWords({ verdict: v })} → `).join("");
+    return `${before}${F.verdictWords({ verdict: a.verdict })}${where ? ` (${where})` : ""}: ${a.said ?? ""}`;
+  };
+  for (const f of failures) {
+    L.push(`F${f.n}: ${f.text}`);
+    L.push(`  ${f.answers[0] ? fAnswer(f.answers[0], f.trail) : "no answer"}`);
+    if (f.checkByHand) for (const c of f.checkByHand) L.push(`    check by hand: ${c}`);
+  }
+  for (const g of gone) L.push(`F${g.n}: no longer in the spec (its answer doesn't count): ${fAnswer(g.answers[0], g.trail)}`);
+  for (const sl of json.slices) L.push(`${sl.id} ${sl.what} (${sl.repo ?? "no repo"})${sl.after.length ? `, after ${sl.after.join(", ")}` : ""}: ${sl.card ? `${sl.card}${sl.cardStatus ? `, ${sl.cardStatus}` : ""}${sl.pr?.words ? `, ${sl.pr.words}` : ""}` : sl.repoWhy ?? "no card yet"}${sl.handChecks?.length ? `; waiting for a check by hand: AC${sl.handChecks.join(", AC")}` : ""}`);
+  if (p.openRound) L.push(`Open: round ${p.openRound.round}${p.openRound.sent ? `, sent ${p.openRound.sent}` : ""}`);
+  for (const q of p.open) {
+    L.push(`Open Q${q.n}: ${q.text}${q.recommended ? ` (Recommended: ${q.recommended})` : ""}`);
+    if (q.why) L.push(`  Why it matters: ${q.why}`);
+    for (const o of q.options) L.push(`  ${o.letter}) ${o.text}`);
+    if (q.answer) L.push(F.answerLine(q.answer));
+  }
   // The criteria are listed above with their checks and answers: the text doesn't print them again.
-  const body = criteria.length ? F.replaceSection(json.text, "Acceptance criteria", "(Listed above as AC1, AC2, …)") : json.text;
-  L.push("", sp.error ? json.lines.join("\n") : body);
+  if (!brief) {
+    let body = only || !criteria.length ? json.text : F.replaceSection(json.text, "Acceptance criteria", "(Listed above as AC1, AC2, …)");
+    // The open round too: listed above with its why and options.
+    // Only what parseOpen read: anything else in the section (a note, a pointer, a Round line in another form) stays.
+    if (p.open.length) body = F.replaceSection(body, "Open questions", (() => { const left = F.openLeft(json.text); return ["(Listed above as Open Q…)", ...(left.length ? ["", ...left] : [])].join("\n"); })());
+    if (failures.length) body = F.replaceSection(body, "Failure cases to check", "(Listed above as F1, F2, …)");
+    L.push("", sp.error ? json.lines.join("\n") : body);
+  }
   out(json, L.join("\n"));
 }
 
 function cmdSpecCheck(w, all, id, flags) {
   const list = id || flags.at ? [resolveSpec(all, id, flags.at)] : all.specs;
-  const problems = [], notChecked = [];
-  for (const s of list) { const r = problemsOf(w, all, s); problems.push(...r.problems); notChecked.push(...r.notChecked); }
+  const problems = [], notChecked = [], notes = [];
+  for (const s of list) { const r = problemsOf(w, all, s); problems.push(...r.problems); notChecked.push(...r.notChecked); notes.push(...r.notes); }
   const L = problems.map((x) => `${x.spec} ${x.where}: ${x.why}`);
   for (const n of notChecked) L.push(`${n.spec} ${n.where}: ${n.why} (${n.doc}), not counted as gone`);
-  out({ ok: !problems.length, problems, notChecked }, L.length ? L.join("\n") : `No problems in ${list.length === 1 ? list[0].sp.id : `${list.length} specs`}.`);
+  for (const n of notes) L.push(`${n.spec} ${n.where}: ${n.why} (a note, not a problem)`);
+  out({ ok: !problems.length, problems, notChecked, notes }, L.length ? L.join("\n") : `No problems in ${list.length === 1 ? list[0].sp.id : `${list.length} specs`}.`);
   if (problems.length) process.exit(1);
 }
 
@@ -2194,9 +2295,9 @@ function cmdSpecNew(w, all, pos, flags) {
 
 function cmdSpecPropose(w, all, id, flags) {
   const s = resolveSpec(all, id, flags.at);
-  const { problems, notChecked } = problemsOf(w, all, s);
+  const { problems, notChecked, notes } = problemsOf(w, all, s);
   if (problems.length) {
-    out({ ok: false, id: s.sp.id, status: s.sp.status, problems, notChecked }, [`${s.sp.id} wasn't proposed; fix these first:`, ...problems.map((x) => `${x.where}: ${x.why}`)].join("\n"));
+    out({ ok: false, id: s.sp.id, status: s.sp.status, problems, notChecked, notes }, [`${s.sp.id} wasn't proposed; fix these first:`, ...problems.map((x) => `${x.where}: ${x.why}`)].join("\n"));
     process.exit(1);
   }
   const who = whoRuns(flags.me);
@@ -2213,8 +2314,8 @@ function cmdSpecPropose(w, all, id, flags) {
     ...(was === "accepted" ? { was_accepted_at: s.sp.accepted_at ?? now().slice(0, 10), accepted_ts: undefined, accepted_sum: undefined } : {}),
   });
   const committed = next !== s.entry.text && commitOnSpecBranch(checkoutOf(s.sp.file), [s.sp.file], "Propose spec", s.sp);
-  out({ ok: true, id: s.sp.id, file: s.sp.file, status: "proposed", problems: [], notChecked, committed },
-    `${s.sp.id} is proposed${committed ? " (committed on its branch)" : ""}. Stop here: the person accepts it in Specs.${notChecked.length ? `\nNot checked: ${notChecked.map((n) => `${n.where} (${n.doc})`).join(", ")}` : ""}`);
+  out({ ok: true, id: s.sp.id, file: s.sp.file, status: "proposed", problems: [], notChecked, notes, committed },
+    `${s.sp.id} is proposed${committed ? " (committed on its branch)" : ""}. Stop here: the person accepts it in Specs.${notChecked.length ? `\nNot checked: ${notChecked.map((n) => `${n.where} (${n.doc})`).join(", ")}` : ""}${notes.length ? `\nIn Open questions: ${notes.map((n) => n.why).join("; ")}` : ""}`);
 }
 
 // The agent waiting on a spec: the one that proposed it (spec new, or the latest spec propose).
@@ -2228,7 +2329,7 @@ function specWaiting(s, state) {
 function specToldLine(w, what, sp, extra) {
   const at = new Date().toISOString();
   const line = { key: `${sp.id}|${what}|${at}`, spec: sp.id, id: sp.id, what, said: extra.said ?? null, title: sp.title, to: extra.to, terminal: extra.terminal,
-    tab: extra.tab ?? null, card: extra.card ?? null, proposed_at: extra.proposed_at ?? null, at };
+    tab: extra.tab ?? null, card: extra.card ?? null, proposed_at: extra.proposed_at ?? null, ...(extra.answers ? { answers: extra.answers } : {}), at };
   appendLine(`${stateDir(w)}/told.jsonl`, line);
   return { key: line.key };
 }
@@ -2271,37 +2372,69 @@ function cmdSpecAnswer(w, all, verb, id, flags) {
     `${sp.id} is ${fields.status}${committed ? " (committed on its branch)" : ""}.`);
 }
 
-// Slice cards: one card file per slice that has none, then the ids into the Slices table where Herdr
-// may write. One run at a time per workspace (a lock in tasks/), so a second finds the first's cards.
-// The slice cards sit under one card on the board (specfacts.js specParentPlan, in this order): --parent; else
-// the card they already sit under; else the card the spec was shaped from (passed over, said, when it can't hold
-// them); else the spec's own card (spec: and no slice:; one with a parent refuses the run); else one made here
-// when there are slice cards or some to make. Slice cards made before with no parent: are put under it, each
-// written over the text just read with only that line added; a card under another card is left there, and said.
-// --plan says what a run would do and writes nothing; --adopt (the person's) does only that card and the parent: lines.
+// spec answer <id> <n>=<letter>… [--note <n>="…"]… --me: the person's answers to the round waiting, from Specs. Each
+// goes on one line under its question in ## Open questions (specfacts.js withAnswers; an earlier Answer line there
+// replaced), nothing else in the file changed and nothing committed (the shaping agent commits the spec). The question
+// stays open until the agent writes its Clarifications line. Unless --save, a pending spec-answers line in told.jsonl
+// for the agent that shapes it: the switcher's tick types the answers once it is neither working nor asking, or, the
+// agent gone, writes the ended outcome Specs shows.
+// Refused, nothing written, for an agent's call (no --me) and answerPlan's cases.
+function cmdSpecAnswers(w, all, pos, flags) {
+  if (!flags.me) fail("spec answer is the person's (from Specs, --me); an agent writes its answers as the spec skill says.", 2, { ok: false, error: "refused", why: "person" });
+  // --save takes no value: --save=yes would otherwise count as a plain Send (the agent told) with nothing saying it was ignored.
+  if (flags.save !== undefined && flags.save !== true) fail(`--save takes no value (got --save=${JSON.stringify(String(flags.save).length > 40 ? `${String(flags.save).slice(0, 37)}…` : String(flags.save))}); give it alone. Nothing written.`, 2, { ok: false, error: "flag", flag: "save" });
+  const s = resolveSpec(all, pos[0], flags.at);
+  const sp = s.sp;
+  if (sp.error) fail(`${sp.id} can't be read: ${sp.error}; nothing written.`, 1, { ok: false, error: "unreadable", id: sp.id });
+  const notes = Array.isArray(flags.note) ? flags.note : [];
+  const plan = F.answerPlan({ id: sp.id, status: sp.status, open: s.parsed.open, picks: pos.slice(1), notes });
+  if (!plan.ok) fail(plan.message, 2, { ...plan, id: sp.id });
+  // Written over the text just read: a file that changed since (the agent writing) is read again first.
+  const d = new Date(), pad = (n) => String(n).padStart(2, "0");
+  const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const text = read(sp.file);
+  if (text == null) fail(`${sp.file} can't be read; nothing written.`, 1, { ok: false, error: "unreadable", id: sp.id });
+  if (text !== s.entry.text) {
+    const again = F.answerPlan({ id: sp.id, status: F.parseSpec(text).status, open: F.parseSpec(text).open, picks: pos.slice(1), notes });
+    if (!again.ok) fail(again.message, 2, { ...again, id: sp.id });
+  }
+  const next = F.withAnswers(text, plan.answers, date);
+  if (next == null) fail(`${sp.id}'s Open questions changed while it was read; nothing written. Look at them again.`, 1, { ok: false, error: "changed", id: sp.id });
+  if (next !== text) writeFile(sp.file, next);
+  // The agent that proposed it, with a terminal: a pending line in told.jsonl, as Specs' other answers write it. The
+  // CLI doesn't ask hc whether that agent is still there: the switcher's tick decides (typed when it's free; the gone
+  // or ended outcome when it isn't), so Specs and the CLI can't disagree. --save (Specs' Save answers, the agent ended
+  // as Specs saw it): the lines alone, nobody told and nothing in told.jsonl; Carry on with an agent… reads them.
+  const save = flags.save === true;
+  const wt = save ? null : specWaiting(s, readSpecState(w));
+  const told = wt ? specToldLine(w, "spec-answers", sp, { ...wt, answers: plan.answers, said: plan.answers.map((a) => `Q${a.n}${a.letter ? `=${a.letter}` : ""}${a.note ? `: ${a.note}` : ""}`).join("; ") }) : null;
+  const tell = wt ? { to: `${wt.to} ${wt.terminal}` } : { nobody: save ? "they're saved for the agent that carries on" : "no agent is shaping it" };
+  out({ ok: true, id: sp.id, file: sp.file, date, answers: plan.answers, ...(told ? { told } : { nobody: tell.nobody }) }, F.answerWords(sp.id, plan.answers, tell));
+}
+
+// spec cards <id> [--card ID] [--plan]: the spec's one card on the board (ADR: a spec is one board card, its slices are
+// rows of its `## Slices` table). The card, in criterion 1's order (specfacts.js specCardPlan): --card (or --parent),
+// else the spec's card that holds its table already, else the card the spec was shaped from, else the spec's card
+// (spec:, no table yet), else a new card with the board's next id in its first column. Its table gets a row for each
+// slice it hasn't, in the board's first column; rows there are kept as they are. Never a card per slice. The card
+// written over the text just read, under the tasks/ lock; spec: written on a card that hasn't it. --plan says what a
+// run would do and writes nothing.
 function cmdSpecCards(w, all, id, flags) {
   const s = resolveSpec(all, id, flags.at);
   if (s.sp.error) fail(`${s.sp.id} can't be read: ${s.sp.error}`, 2);
-  if (s.sp.status !== "accepted") fail("Accept the spec first", 2, { ok: false, error: "not accepted", status: s.sp.status });
+  const no = s.sp.status !== "accepted" ? F.buildRefusal({ id: s.sp.id, status: s.sp.status, origin: s.sp.origin }) : null;
+  if (no) fail(no.message, 2, no);
   const plan = flags.plan === true; // --plan: what a run would do, nothing written (anyone may ask)
-  const adoptOnly = flags.adopt === true; // --adopt: the card the slice cards sit under only, no new slice cards
-  if (adoptOnly && !plan && !flags.me) fail("spec cards --adopt is the person's, from Build slices in Specs.", 2, { ok: false, error: "refused", why: "person" });
   outsideCheck(s, plan, Boolean(flags.me));
-  // --parent, checked before anything is written (specfacts.js parentProblem): refused when it can't hold them.
-  let given = null;
-  if (flags.parent !== undefined) {
-    const want = String(flags.parent === true ? "" : flags.parent).toLowerCase();
-    const k = cards(w).find((x) => x.id.toLowerCase() === want);
-    if (!k) fail(`no card ${flags.parent} on ${w.name}'s board`, 2);
-    const why = F.parentProblem(k.id, { specId: s.sp.id, cards: cards(w) });
-    if (why) fail(why, 2, { ok: false, error: "parent", why });
-    given = k.id;
-  }
-  const r = specCardsRun(w, all, s, { plan, adoptOnly, given, me: Boolean(flags.me) });
+  if (flags.card !== undefined && flags.parent !== undefined) fail("--card and --parent are the same; give one", 2);
+  const g = flags.card ?? flags.parent;
+  const given = g === undefined ? null : String(g === true ? "" : g).trim();
+  if (given === "") fail("--card takes a card's id (ACM-24)", 2);
+  const r = specCardsRun(w, all, s, { plan, given, me: Boolean(flags.me) });
   out(r.json, r.text);
 }
 // Accepted outside Herdr (the file says accepted, Herdr never recorded the person's Accept): only the person makes
-// its cards, from Specs.
+// its card, from Specs.
 // The one rule spec start and spec done ask too (specfacts.js buildRefusal); the person's own run (--me) and a plan pass.
 function outsideCheck(s, plan, me) {
   if (plan || me) return;
@@ -2310,135 +2443,87 @@ function outsideCheck(s, plan, me) {
 }
 
 // spec cards' run, for an accepted spec (the caller checked): { json, text }, its answer, or a refusal (fail()).
-// spec start asks it too, for a slice with no card: first as a plan, then for real under the tasks/ lock it holds
-// (held), so its cards are the ones spec cards would make. The card the spec was shaped from (its spec new ran in
-// that card's terminal) goes to the rule apart: it comes after the card the slice cards already sit under, and one
-// that can't hold them is said and passed over.
-function specCardsRun(w, all, s, { plan = false, adoptOnly = false, given = null, me = false, held = false } = {}) {
+// spec start asks it too, when the spec has no card or the card no row for the slice: first as a plan, then for
+// real under the tasks/ lock it holds (held), so its card is the one spec cards would make.
+// json: { ok, plan?, card, file, cardMade (a new card), tableMade (its table written now), status (the card's column),
+// slices (every row's slice), added (rows added), spec, note?, specLine (spec: written) }.
+function specCardsRun(w, all, s, { plan = false, given = null, me = false, held = false } = {}) {
   outsideCheck(s, plan, me);
-  const shapedFrom = readSpecState(w)[s.sp.id]?.card ?? null;
-  // Before anything is written: the spec's own card under another card refuses the run as --parent does; --adopt
-  // with no slice card of the spec has nothing to do (and makes no tasks folder).
+  const shaped = readSpecState(w)[s.sp.id]?.card ?? null;
+  // Before anything is written: a --card that can't hold the spec refuses the run.
   {
-    const board0 = cards(w);
-    const pp0 = F.specParentPlan({ specId: s.sp.id, cards: board0, given, shaped: shapedFrom });
-    if (pp0.blocked && !plan) fail(pp0.note, 2, { ok: false, error: "parent", why: pp0.note, blocked: true });
-    if (adoptOnly && !board0.some((c) => F.isSliceCardOf(c, s.sp.id))) {
-      return { json: { ok: true, ...(plan ? { plan: true } : {}), adopt: true, made: [], skipped: [], parent: null, parentMade: null, adopted: [], left: [], elsewhere: [], blocked: false, wroteBack: false },
-        text: "No slice card to put under a card." };
-    }
+    const p0 = F.specCardPlan({ specId: s.sp.id, cards: cards(w), given, shaped });
+    if (p0.ok === false) fail(p0.message, 2, p0);
   }
   const tasks = `${w.dir}/tasks`;
   const release = !plan && !held ? lockTasks(w) : null;
   try {
-    // Read again under the lock: a run that just finished made cards.
+    // Read again under the lock: a run that just finished may have made the card.
     const again = collectSpecs(w, { c: all.c });
     s = again.specs.find((x) => x.sp.file === s.sp.file) ?? s;
-    // The folders reposOf() counts: the listed ones, else the root alone.
-    const listed = Array.isArray(w.cfg?.folders) ? w.cfg.folders.map(String) : [];
-    const raw = listed.length ? listed : (w.cfg?.root ? [String(w.cfg.root)] : []);
-    const status = again.board.columns[0];
-    const adrs = s.sp.decisions.filter((d) => d.status === "accepted").map((d) => d.id);
-    const made = [], skipped = [];
-    const cardOf = new Map(s.slices.filter((x) => x.card).map((x) => [x.id, x.card]));
-    // The next free id, stepped over the ids cards name in parent: (a deleted parent's id isn't given to a new
-    // card). A plan counts the ids it would hand out as taken, so its answer names the ids a run would get.
-    const planned = [];
-    const nextId = () => {
-      const names = [...(listFiles(tasks) ?? []), ...planned.map((x) => `${x}.md`)];
-      const taken = names.filter((n) => n.endsWith(".md")).map((n) => F.boardField(read(`${tasks}/${n}`) ?? "", "parent")).filter(Boolean);
-      return F.nextCardId(names, again.board.prefix, taken);
-    };
-    // A new card file, never over one that exists: taken meanwhile, the next number. A plan only names it.
-    const makeCard = (textOf) => {
-      if (plan) { const cid = nextId(); planned.push(cid); return { card: cid, file: `${tasks}/${cid}.md` }; }
+    const first = again.board.columns[0];
+    const board = cards(w);
+    const pc = F.specCardPlan({ specId: s.sp.id, cards: board, given, shaped });
+    if (pc.ok === false) fail(pc.message, 2, pc);
+    let card = pc.card ? board.find((c) => c.id.toLowerCase() === pc.card.toLowerCase()) : null;
+    let file = card?.file ?? null;
+    if (card && read(card.file) == null) fail(`${card.id}'s file is gone; nothing was written.`, 2, { ok: false, error: "gone" });
+    // A table whose rows can't be told apart: nothing is written to it.
+    if (card && sliceTableProblem(read(card.file)) === "slice") fail(`${card.id}'s ## Slices table has no Slice column: fix its header row, then run this again. Nothing was written.`, 2, { ok: false, error: "table", card: card.id });
+    const add0 = F.missingRows(s.parsed.slices, card?.rows ?? null, first);
+    const status0 = card ? (again.board.columns.includes(String(card.status ?? "").toLowerCase()) ? String(card.status).toLowerCase() : first) : first;
+    const ids = (rows) => rows.map((r) => r.slice);
+    if (plan) {
+      const id = card?.id ?? (() => {
+        const names = listFiles(tasks) ?? [];
+        const taken = names.filter((n) => n.endsWith(".md")).map((n) => F.boardField(read(`${tasks}/${n}`) ?? "", "parent")).filter(Boolean);
+        return F.nextCardId(names, again.board.prefix, taken);
+      })();
+      const all = [...ids(card?.rows ?? []), ...ids(add0)];
+      const json = { ok: true, plan: true, card: id, file: card?.file ?? `${tasks}/${id}.md`, cardMade: !card, tableMade: Boolean(card) && !Array.isArray(card.rows), status: status0,
+        slices: all, added: ids(add0), spec: s.sp.id, ...(pc.note ? { note: pc.note } : {}) };
+      return { json, text: [F.cardsWords({ ...json, specId: s.sp.id, made: !card, plan: true }), pc.note].filter(Boolean).join("\n") };
+    }
+    // A new card: the board's next id, never over a file that exists (taken meanwhile: the next number).
+    if (!card) {
+      const base = F.specCardText({ id: "@", specId: s.sp.id, specTitle: s.sp.title, specFile: s.sp.file, status: first });
       for (let i = 0; ; i++) {
-        const cid = nextId();
-        const file = `${tasks}/${cid}.md`;
-        try { fs.writeFileSync(file, textOf(cid), { flag: "wx" }); return { card: cid, file }; }
+        const names = listFiles(tasks) ?? [];
+        const taken = names.filter((n) => n.endsWith(".md")).map((n) => F.boardField(read(`${tasks}/${n}`) ?? "", "parent")).filter(Boolean);
+        const cid = F.nextCardId(names, again.board.prefix, taken);
+        const body = withSliceRows(base.replace(/^id: @$/m, `id: ${cid}`), { add: F.missingRows(s.parsed.slices, null, first) }).text;
+        try { fs.writeFileSync(`${tasks}/${cid}.md`, body, { flag: "wx" }); file = `${tasks}/${cid}.md`; break; }
         catch (e) { if (e.code !== "EEXIST" || i > 50) throw e; }
       }
-    };
-    // What to make: a card per slice that has none and whose repo is one of the workspace's folders (none with --adopt).
-    const todo = [];
-    for (const sl of adoptOnly ? [] : s.slices) {
-      if (sl.card) continue;
-      const folder = raw.find((f) => F.repoName(f) === sl.repo);
-      const repo = all.c.repos.find((r) => r.name === sl.repo);
-      if (!sl.repo) { skipped.push({ slice: sl.id, why: `${sl.id} names no repo` }); continue; }
-      if (!folder || !repo) { skipped.push({ slice: sl.id, why: `${sl.repo} isn't one of ${w.name}'s folders` }); continue; }
-      if (!repo.ok) { skipped.push({ slice: sl.id, why: `${sl.repo} ${repo.why}` }); continue; }
-      todo.push({ sl, folder });
+      card = cardFrom(read(file) ?? "", file);
+      const json = { ok: true, card: card.id, file, cardMade: true, tableMade: true, status: first, slices: ids(card.rows ?? []), added: ids(card.rows ?? []), spec: s.sp.id, ...(pc.note ? { note: pc.note } : {}) };
+      return { json, text: [F.cardsWords({ ...json, specId: s.sp.id, made: json.cardMade }), pc.note].filter(Boolean).join("\n") };
     }
-    // The card they all sit under (decided before any slice card is made, so new ones are made under it).
-    const board = cards(w);
-    const pp = F.specParentPlan({ specId: s.sp.id, cards: board, given, shaped: shapedFrom, willMake: todo.length > 0 });
-    // Blocked meanwhile (the card's parent: written since the first look): refused (the lock goes as the process ends).
-    if (pp.blocked && !plan) fail(pp.note, 2, { ok: false, error: "parent", why: pp.note, blocked: true });
-    // A blocked plan: a run would refuse, so it makes nothing and says only the reason.
-    if (pp.blocked) return { json: { ok: true, plan: true, ...(adoptOnly ? { adopt: true } : {}), made: [], skipped: [], parent: null, parentMade: null, adopted: [], left: [], elsewhere: pp.elsewhere, blocked: true, note: pp.note }, text: pp.note };
-    let parent = pp.parent, parentMade = null;
-    if (pp.make) {
-      parentMade = makeCard((cid) => F.specCardText({ id: cid, specId: s.sp.id, specTitle: s.sp.title, specFile: s.sp.file, status }));
-      parent = parentMade.card;
-    }
-    for (const { sl, folder } of todo) {
-      const criteria = s.parsed.criteria.filter((c) => sl.criteria.includes(c.n)).map((c) => ({ n: c.n, text: c.text }));
-      const deps = sl.after.map((a) => ({ id: a, card: cardOf.get(a) ?? null }));
-      const m = makeCard((cid) => F.sliceCardText({ id: cid, specId: s.sp.id, specTitle: s.sp.title, specFile: s.sp.file, slice: sl, status, folder, adrs, criteria, deps, parent: pp.blocked ? null : parent }));
-      made.push({ slice: sl.id, ...m });
-      cardOf.set(sl.id, m.card);
-    }
-    // Slice cards with no (or an empty) parent: line: under it, each over the text just read (a card that changed
-    // in between, or got a parent: meanwhile, is left as it is and said; the next run puts it under).
-    const adopted = [], left = [];
-    if (parent && !pp.blocked) {
-      for (const c of pp.adopt) {
-        if (plan) { adopted.push(c.id); continue; }
-        const text = read(c.file);
-        const next = text == null ? null : F.withCardParent(text, parent);
-        if (next == null) { left.push({ card: c.id, why: text == null ? "its file is gone" : F.boardField(text, "parent") ? "it names a parent already" : "its front matter can't be read" }); continue; }
-        if (read(c.file) !== text) { left.push({ card: c.id, why: "its file changed while it was read" }); continue; }
-        try { writeFile(c.file, next); adopted.push(c.id); }
-        catch (e) { left.push({ card: c.id, why: `it couldn't be written (${String(e?.message ?? e).split("\n")[0]})` }); }
+    // The card there: its rows added and spec: written, over the text just read (read again when it changed).
+    let r = null;
+    for (let i = 0; i < 5 && !r; i++) {
+      const old = read(file);
+      if (old == null) fail(`${card.id}'s file is gone; nothing was written.`, 2, { ok: false, error: "gone" });
+      const k = cardFrom(old, file);
+      if (sliceTableProblem(old) === "slice") fail(`${card.id}'s ## Slices table has no Slice column: fix its header row, then run this again. Nothing was written.`, 2, { ok: false, error: "table", card: card.id });
+      const w = withSliceRows(old, { add: F.missingRows(s.parsed.slices, k.rows, first) });
+      // The rows really added (not the ones asked for).
+      const add = w.added.map((id) => ({ slice: id }));
+      let next = w.text;
+      const specLine = !String(k.spec ?? "").trim();
+      if (specLine) next = F.withCardFields(next, { spec: s.sp.id });
+      if (next == null) fail(`${card.id}'s front matter can't be read; nothing was written.`, 2, { ok: false, error: "front", card: card.id });
+      if (next !== old) {
+        if (read(file) !== old) continue;
+        try { writeFile(file, next); } catch (e) { fail(`${card.id} couldn't be written (${String(e?.message ?? e).split("\n")[0]}).`, 3, { ok: false, error: "write", card: card.id }); }
       }
+      r = { k: cardFrom(next, file), add, tableMade: !Array.isArray(k.rows) && add.length > 0, specLine };
     }
-    const note = pp.note;
-    const base = { ok: true, ...(plan ? { plan: true } : {}), ...(adoptOnly ? { adopt: true } : {}), made, skipped, parent: pp.blocked ? null : parent, parentMade: parentMade ? parentMade.card : null,
-      adopted, left, elsewhere: pp.elsewhere, blocked: pp.blocked, ...(note ? { note } : {}) };
-    const words = (L) => {
-      if (parentMade) L.push(`${parentMade.card}: the card of this spec, in ${String(status).charAt(0).toUpperCase() + String(status).slice(1).replace(/[-_]+/g, " ")}; its slice cards sit under it.${plan ? " (would be made)" : ""}`);
-      for (const m of made) L.push(`${m.card}: ${m.slice}${parent && !pp.blocked ? `, under ${parent}` : ""}${plan ? " (would be made)" : ""}`);
-      if (adopted.length) L.push(plan ? `${adopted.join(", ")} would go under ${parent}.` : `${adopted.join(", ")} ${adopted.length === 1 ? "is" : "are"} now under ${parent}.`);
-      for (const k of left) L.push(`${k.card} isn't under ${parent}: ${k.why}. Run spec cards again to put it there.`);
-      for (const e of pp.elsewhere) L.push(`${e.card} is under ${e.parent}${e.self ? ", itself" : e.gone ? ", a card that isn't on the board" : ""}: left there.`);
-      if (note) L.push(note);
-      for (const k of skipped) L.push(`${k.slice} skipped: ${k.why}`);
-      return L;
-    };
-    if (plan) return { json: base, text: words([]).join("\n") || `Nothing to do${parent ? `: the slice cards are under ${parent}` : ""}.` };
-    // The ids into the Slices table: the workspace's folder at once; a repo spec only on its own
-    // unmerged branch, with a commit; nothing in a repo once the spec merged.
-    const want = Object.fromEntries([...cardOf.entries()]);
-    // Which ids spec cards made for which slice (so a later card given the same id isn't taken for it).
-    if (made.length) setSpecState(w, s.sp.id, { made: { ...(readSpecState(w)[s.sp.id]?.made ?? {}), ...Object.fromEntries(made.map((m) => [m.slice, m.card])) } });
-    // A Card cell naming a card that isn't this slice's (gone, or its id reused) may be written over.
-    const stale = {};
-    for (const ps of s.parsed.slices) { const sl = s.slices.find((x) => x.id === ps.id); if (ps.card && sl && (sl.card ?? "").toLowerCase() !== ps.card.toLowerCase()) stale[ps.id] = ps.card; }
-    let wroteBack = false, why = null;
-    if (adoptOnly) why = "--adopt: no slice cards made";
-    else if (s.sp.checkout === "workspace" || (s.sp.checkout === "worktree" && /^spec\//.test(String(s.sp.branch ?? "")))) {
-      const text = read(s.sp.file) ?? "";
-      const r = F.withSliceCards(text, want, stale);
-      if (r.wrote.length) {
-        writeFile(s.sp.file, r.text);
-        wroteBack = true;
-        if (s.sp.checkout === "worktree") commitOnSpecBranch(s.sp.worktree, [s.sp.file], "Add slice cards to spec", { id: s.sp.id, title: "" });
-      }
-    } else why = s.sp.merged ? "merged: the cards name the spec and slice" : "its branch isn't a spec/ branch";
-    const L = words([]);
-    if (!L.length) L.push(`Every slice has a card already${parent && !pp.blocked ? `, under ${parent}` : ""}.`);
-    return { json: { ...base, wroteBack, ...(why ? { why } : {}) }, text: L.join("\n") };
+    if (!r) fail(`${card.id} kept changing while it was written; nothing was written to it. Try again.`, 1, { ok: false, error: "changing", card: card.id });
+    const status = again.board.columns.includes(String(r.k.status ?? "").toLowerCase()) ? String(r.k.status).toLowerCase() : first;
+    const json = { ok: true, card: r.k.id, file, cardMade: false, tableMade: r.tableMade, status, slices: ids(r.k.rows ?? []), added: ids(r.add), spec: s.sp.id, specLine: r.specLine,
+      ...(pc.note ? { note: pc.note } : {}) };
+    return { json, text: [F.cardsWords({ ...json, specId: s.sp.id, made: json.cardMade }), pc.note].filter(Boolean).join("\n") };
   } finally { release?.(); }
 }
 
@@ -2455,13 +2540,28 @@ function hereBranch() {
   const dflt = here ? defaultBranch(process.cwd()) : null;
   return { top, here, dflt, own: here && here !== "HEAD" && here !== dflt?.base ? here : null };
 }
+// The card a change is: a spec card's rows count as its own pr: and branch: do (slicetable.js rowOfPr, the pull request
+// watch's rule): a row whose PR cell is the pull request (url, else its number in this checkout's repo), or a row on the
+// branch in this checkout's repo. here: the checkout's repo by its folder's name (a worktree's main checkout), or null.
+// A blank Repo cell in a table naming several repos is the card's home (cards()), as the watch reads it.
+function prOfCard(k, pr, url, here) {
+  if (prNumber(k.pr) === String(pr)) return true;
+  const rows = k.rows ?? [];
+  return rows.some((r) => rowOfPr(r, rows, { pr: url || `#${pr}`, repo: here, home: k.home }) && (url || !here || !rowRepo(r, rows, k.home) || rowRepo(r, rows, k.home).toLowerCase() === here.toLowerCase()));
+}
+const branchOfCard = (k, branch, here) => k.branch === branch || (k.rows ?? []).some((r) => rowOfPr(r, k.rows, { repo: here, branch, home: k.home }));
+// This checkout's repo as a workspace folder's name: its main checkout's folder (a worktree's too), or null.
+function hereRepo() {
+  const common = gitOk(process.cwd(), ["rev-parse", "--path-format=absolute", "--git-common-dir"], 3000);
+  return common ? path.basename(path.dirname(common)) || null : null;
+}
 function reviewContext(w, flags) {
   if (flags.pr !== undefined && !/^\d+$/.test(String(flags.pr))) fail("--pr takes a pull request's number");
   const pr = flags.pr !== undefined ? Number(flags.pr) : null;
-  let branch = null, commit = null, dirty = false;
+  let branch = null, commit = null, dirty = false, url = null;
   if (pr != null) {
-    const r = spawnSync("gh", ["pr", "view", String(pr), "--json", "headRefName,headRefOid"], { cwd: process.cwd(), encoding: "utf8", timeout: 20000 });
-    try { const j = r.status === 0 ? JSON.parse(r.stdout) : {}; branch = j.headRefName || null; commit = /^[0-9a-f]{7,64}$/.test(j.headRefOid ?? "") ? j.headRefOid : null; } catch {}
+    const r = spawnSync("gh", ["pr", "view", String(pr), "--json", "headRefName,headRefOid,url"], { cwd: process.cwd(), encoding: "utf8", timeout: 20000 });
+    try { const j = r.status === 0 ? JSON.parse(r.stdout) : {}; branch = j.headRefName || null; commit = /^[0-9a-f]{7,64}$/.test(j.headRefOid ?? "") ? j.headRefOid : null; url = typeof j.url === "string" ? j.url : null; } catch {}
   }
   const { top, own: ownBranch } = hereBranch();
   if (!branch && pr == null) branch = ownBranch;
@@ -2472,8 +2572,9 @@ function reviewContext(w, flags) {
     card = cs.find((x) => x.id.toLowerCase() === want) ?? null;
     if (!card) fail(`no card ${flags.card} on ${w.name}'s board`, 2);
   } else {
-    card = (pr != null ? pickCard(w, (k) => prNumber(k.pr) === String(pr), cs) : null)
-      ?? (branch ? pickCard(w, (k) => k.branch === branch, cs) : null)
+    const here = hereRepo();
+    card = (pr != null ? pickCard(w, (k) => prOfCard(k, pr, url, here), cs) : null)
+      ?? (branch ? pickCard(w, (k) => branchOfCard(k, branch, here), cs) : null)
       ?? (pr == null && top ? pickCard(w, (k) => k.worktree && real(expand(k.worktree)) === real(top), cs) : null);
   }
   // This checkout's HEAD only when this checkout is the change: on its branch, or the card's worktree.
@@ -2485,11 +2586,141 @@ function reviewContext(w, flags) {
   return { pr, branch, card, commit, dirty };
 }
 
+// spec review <id> --batch [<file>|-] [--card ID] [--pr N]: a JSON array of { criterion, verdict, said, seen?, except? }
+// and { failure, verdict, said, seen?, except? } (a failure case's: F<n>)
+// from the file (or stdin: none, or -), every entry checked against the spec and spec review's own rules before
+// anything is written, the change (branch, commit, pull request, card) found once, and every answer appended in one
+// write, in order. Any entry wrong: exit 2, reviews.jsonl untouched. An agent's: --me is refused (the person's Checked
+// and It doesn't stay one criterion each, with what It doesn't sends back).
+const BATCH_KEYS = ["criterion", "failure", "verdict", "said", "seen", "except"];
+function batchEntries(s, text) {
+  let list;
+  try { list = JSON.parse(text); } catch (e) { return { problems: [`it isn't JSON (${String(e?.message ?? e).split("\n")[0]})`] }; }
+  if (!Array.isArray(list)) return { problems: ["it isn't a JSON array of answers"] };
+  if (!list.length) return { problems: ["the array is empty: give at least one answer"] };
+  const problems = [], entries = [], seenN = new Set(), seenF = new Set();
+  const have = new Set(s.parsed.criteria.map((c) => Number(c.n)));
+  const haveF = new Set((s.parsed.failures ?? []).map((f) => Number(f.n)));
+  const num = (v) => (typeof v === "number" ? v : /^\d+$/.test(String(v ?? "").trim()) ? Number(String(v).trim()) : /^F\d+$/i.test(String(v ?? "").trim()) ? Number(String(v).trim().slice(1)) : NaN);
+  list.forEach((e, i) => {
+    const at = `entry ${i + 1}`;
+    if (!e || typeof e !== "object" || Array.isArray(e)) { problems.push(`${at} isn't an object`); return; }
+    const extra = Object.keys(e).filter((k) => !BATCH_KEYS.includes(k));
+    if (extra.length) problems.push(`${at} has ${extra.map((k) => JSON.stringify(k)).join(", ")}: an answer takes ${BATCH_KEYS.join(", ")}`);
+    // { criterion: n } or { failure: n } (a failure case, F<n> also read), one of them.
+    const isF = e.failure != null;
+    if (isF && e.criterion != null) problems.push(`${at} has both criterion and failure: an answer is for one`);
+    const n = isF ? num(e.failure) : typeof e.criterion === "number" ? e.criterion : /^\d+$/.test(String(e.criterion ?? "").trim()) ? Number(String(e.criterion).trim()) : NaN;
+    if (isF) {
+      if (!Number.isInteger(n)) problems.push(`${at}: failure takes a failure case's number`);
+      else if (!haveF.has(n)) problems.push(`${at}: ${s.sp.id} has no failure case F${n}`);
+      else if (seenF.has(n)) problems.push(`${at}: failure case F${n} is answered twice; give it once`);
+      if (Number.isInteger(n)) seenF.add(n);
+    } else {
+      if (!Number.isInteger(n)) problems.push(`${at}: criterion takes a criterion's number`);
+      else if (!have.has(n)) problems.push(`${at}: ${s.sp.id} has no criterion ${n}`);
+      else if (seenN.has(n)) problems.push(`${at}: criterion ${n} is answered twice; give it once`);
+      if (Number.isInteger(n)) seenN.add(n);
+    }
+    if (!F.SPEC_VERDICTS.includes(e.verdict)) problems.push(`${at}: verdict takes ${F.SPEC_VERDICTS.join(", ")}`);
+    const said = typeof e.said === "string" ? e.said.trim() : "";
+    if (!said) problems.push(`${at}: said takes why, in one sentence`);
+    if (e.seen != null && !F.SEEN_WORDS.includes(String(e.seen))) problems.push(`${at}: seen takes run, report or code`);
+    let except = [];
+    if (e.except != null) {
+      const raw = Array.isArray(e.except) ? e.except : [e.except];
+      if (raw.some((x) => typeof x !== "string" || !x.trim())) problems.push(`${at}: except takes the clauses left to check by hand, as text`);
+      except = raw.filter((x) => typeof x === "string").map((x) => x.trim()).filter(Boolean);
+      if (raw.length && e.verdict !== "met") problems.push(`${at}: except goes with met: met but for a clause nobody could check`);
+    }
+    entries.push({ n, failure: isF, verdict: e.verdict, said, seen: e.seen != null ? String(e.seen) : null, except });
+  });
+  return { problems, entries };
+}
+function cmdSpecReviewBatch(w, all, pos, flags) {
+  const usage = "spec review <id> --batch [<file>|-] [--card ID] [--pr N]";
+  if (flags.me) fail("spec review --batch is for an agent's review; the person's answers (--me) are one criterion each, from Specs.", 2, { ok: false, error: "refused", why: "me" });
+  const id = pos[0];
+  const given = flags.batch !== true ? String(flags.batch) : pos[1];
+  if (!id || (flags.batch !== true && pos.length > 1)) fail(usage, 2);
+  for (const k of ["said", "seen", "except", "force"]) if (k === "except" ? (flags.except ?? []).length : flags[k] !== undefined) fail(`--${k} doesn't go with --batch: each answer in the file has its own`, 2);
+  if (flags.pr !== undefined && !/^\d+$/.test(String(flags.pr))) fail("--pr takes a pull request's number", 2);
+  let text;
+  try { text = !given || given === "-" ? fs.readFileSync(0, "utf8") : fs.readFileSync(path.resolve(given), "utf8"); }
+  catch (e) { fail(`${!given || given === "-" ? "stdin" : given} can't be read (${String(e?.message ?? e).split("\n")[0]}); nothing was recorded.`, 2, { ok: false, error: "batch", problems: ["unreadable"] }); }
+  const s = resolveSpec(all, id, flags.at);
+  if (s.sp.error) fail(`${s.sp.id} can't be read: ${s.sp.error}`, 2, { ok: false, error: "unreadable" });
+  const { problems, entries } = batchEntries(s, text);
+  if (problems.length) fail(`nothing was recorded: ${problems.join("; ")}.`, 2, { ok: false, error: "batch", problems });
+  const who = whoRuns(false);
+  const ctx = reviewContext(w, flags);
+  let history = F.specHistory(readReviews(w), s.sp.id);
+  let fhistory = F.failureHistory(readReviews(w), s.sp.id);
+  const specCard = F.specCardOf(all.cards, s.sp.id);
+  const lines = [], L = [];
+  for (const e of entries) {
+    // A failure case's answer: the spec's card (failure cases belong to no slice), else --card or the change's.
+    if (e.failure) {
+      const card = flags.card !== undefined ? ctx.card : specCard ? { id: specCard.id } : ctx.card;
+      const line = {
+        spec: s.sp.id, failure: e.n, verdict: e.verdict, said: e.said, pr: ctx.pr, branch: ctx.branch, card: card?.id ?? null,
+        by: who.name ?? who.preset ?? who.program, ...(who.preset ? { preset: who.preset } : {}), program: who.program, terminal: who.terminal,
+        ...(ctx.commit ? { commit: ctx.commit, ...(ctx.dirty ? { dirty: true } : {}) } : {}),
+        ...(e.seen ? { seen: e.seen } : {}),
+        ...(e.except.length ? { except: F.exceptOf({ except: e.except }) } : {}),
+        at: now(),
+      };
+      fhistory = [...fhistory, line];
+      lines.push({ ...line, checkByHand: F.criterionTrail(fhistory, e.n, "failure").checkByHand ?? null });
+      L.push(`Recorded: ${s.sp.id} F${e.n} ${F.verdictWords(line)}${line.card ? ` (${line.card})` : ""}.`);
+      continue;
+    }
+    const slice = s.slices.find((sl) => (sl.criteria ?? []).includes(e.n)) ?? null;
+    const sliceCard = slice?.card ? all.cards.find((k) => k.id.toLowerCase() === String(slice.card).toLowerCase()) ?? { id: slice.card } : null;
+    let card = ctx.card;
+    if (flags.card !== undefined) {
+      if (sliceCard && card && card.id.toLowerCase() !== sliceCard.id.toLowerCase()) process.stderr.write(`herdr-ws-spec: ${card.id} isn't ${slice.id}'s card (${sliceCard.id}), which criterion ${e.n} belongs to; recorded with ${card.id}\n`);
+    } else if (sliceCard) card = sliceCard;
+    // The slice's pull request (its row's PR cell, else the card's pr:) against --pr, as one answer warns.
+    const slicePr = sliceCard?.rows?.length ? slice?.row?.pr ?? null : sliceCard?.pr;
+    if (flags.card === undefined && ctx.pr != null && slicePr && prNumber(slicePr) && prNumber(slicePr) !== String(ctx.pr)) process.stderr.write(`herdr-ws-spec: pull request #${ctx.pr} isn't ${slice.id}'s (${sliceCard.id} has #${prNumber(slicePr)}); recorded with both\n`);
+    const before = F.criterionTrail(history, e.n).checkByHand;
+    const line = {
+      spec: s.sp.id, criterion: e.n, verdict: e.verdict, said: e.said, pr: ctx.pr, branch: ctx.branch, card: card?.id ?? null,
+      by: who.name ?? who.preset ?? who.program, ...(who.preset ? { preset: who.preset } : {}), program: who.program, terminal: who.terminal,
+      ...(ctx.commit ? { commit: ctx.commit, ...(ctx.dirty ? { dirty: true } : {}) } : {}),
+      ...(e.seen ? { seen: e.seen } : {}),
+      ...(e.except.length ? { except: F.exceptOf({ except: e.except }) } : {}),
+      at: now(),
+    };
+    history = [...history, line];
+    const after = F.criterionTrail(history, e.n).checkByHand;
+    const notes = [];
+    if (e.verdict === "met") {
+      const gone = (before ?? []).filter((c) => !(after ?? []).includes(c));
+      if (gone.length) notes.push(`  This clears the check by hand: ${gone.join("; ")}. Give except again to keep it.`);
+      const left = (after ?? []).filter((c) => !F.exceptOf(line).includes(c));
+      if (left.length) notes.push(`  Still waiting for a check by hand: ${left.join("; ")}.`);
+    } else if (before?.length) notes.push(`  ${before.join("; ")} waits for a check by hand again once it's met.`);
+    lines.push({ ...line, checkByHand: after ?? null });
+    L.push(`Recorded: ${s.sp.id} AC${e.n} ${F.verdictWords(line)}${line.card ? ` (${line.card})` : ""}.`, ...notes);
+  }
+  const file = `${stateDir(w)}/reviews.jsonl`;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, lines.map(({ checkByHand: _c, ...x }) => JSON.stringify(x) + "\n").join(""));
+  out({ ok: true, count: lines.length, entries: lines }, L.join("\n"));
+}
+
 function cmdSpecReview(w, all, pos, flags) {
-  const [id, n, verdict] = pos;
-  const usage = 'spec review <id> <criterion> met|partly|differs|unchecked --said "<one sentence>" [--seen run|report|code] [--except "<clause>"]... [--card ID] [--pr N]';
+  if (flags.batch !== undefined) return cmdSpecReviewBatch(w, all, pos, flags);
+  const [id, nRaw, verdict] = pos;
+  const usage = 'spec review <id> <criterion>|F<n> met|partly|differs|unchecked --said "<one sentence>" [--seen run|report|code] [--except "<clause>"]... [--card ID] [--pr N]';
+  // F<n>: a failure case's answer (the spec's ## Failure cases to check, numbered in order), kept beside the criteria's.
+  const fm = /^F(\d+)$/i.exec(String(nRaw ?? ""));
+  const n = fm ? fm[1] : nRaw;
   if (!id || !/^\d+$/.test(String(n ?? "")) || !F.SPEC_VERDICTS.includes(verdict)) fail(usage, 2);
   if (!flags.said || flags.said === true) fail('say why in one sentence: --said "…"', 2);
+  if (fm) return reviewFailure(w, all, id, Number(n), verdict, flags);
   if (flags.seen !== undefined && !F.SEEN_WORDS.includes(String(flags.seen))) fail("--seen takes run (you ran it yourself and saw it work), report (a report says it ran) or code (you read the code)", 2);
   const except = (flags.except ?? []).map((x) => String(x).trim());
   if (except.some((x) => !x)) fail('--except takes the clause left to check by hand: --except "<clause>"', 2);
@@ -2517,7 +2748,9 @@ function cmdSpecReview(w, all, pos, flags) {
   if (flags.card !== undefined) {
     if (sliceCard && card && card.id.toLowerCase() !== sliceCard.id.toLowerCase()) process.stderr.write(`herdr-ws-spec: ${card.id} isn't ${slice.id}'s card (${sliceCard.id}), which criterion ${n} belongs to; recorded with ${card.id}\n`);
   } else if (sliceCard) card = sliceCard;
-  if (!me && flags.card === undefined && ctx.pr != null && sliceCard?.pr && prNumber(sliceCard.pr) && prNumber(sliceCard.pr) !== String(ctx.pr)) process.stderr.write(`herdr-ws-spec: pull request #${ctx.pr} isn't ${slice.id}'s (${sliceCard.id} has #${prNumber(sliceCard.pr)}); recorded with both\n`);
+  // The slice's pull request: its row's PR cell on a spec card (each repo has its own), else the card's pr:.
+  const slicePr = sliceCard?.rows?.length ? slice?.row?.pr ?? null : sliceCard?.pr;
+  if (!me && flags.card === undefined && ctx.pr != null && slicePr && prNumber(slicePr) && prNumber(slicePr) !== String(ctx.pr)) process.stderr.write(`herdr-ws-spec: pull request #${ctx.pr} isn't ${slice.id}'s (${sliceCard.id} has #${prNumber(slicePr)}); recorded with both\n`);
   const line = {
     spec: s.sp.id, criterion: Number(n), verdict, said: String(flags.said), pr: ctx.pr, branch: ctx.branch, card: card?.id ?? null,
     by: me ? "you" : who.name ?? who.preset ?? who.program, ...(me ? { me: true, ...(from ? { from } : {}) } : {}), ...(!me && who.preset ? { preset: who.preset } : {}), program: who.program, terminal: who.terminal,
@@ -2529,7 +2762,7 @@ function cmdSpecReview(w, all, pos, flags) {
   appendLine(`${stateDir(w)}/reviews.jsonl`, line);
   // The person's It doesn't goes to whoever fixes it: the slice card's Notes, the card back to
   // where work happens, and its agent told (specstell.js, as Ask for changes is).
-  const sent = me && verdict === "differs" && sliceCard?.file ? sendBack(w, s.sp, Number(n), String(flags.said), sliceCard) : null;
+  const sent = me && verdict === "differs" && sliceCard?.file ? sendBack(w, s.sp, Number(n), String(flags.said), sliceCard, slice?.id ?? null) : null;
   // What this does to a check by hand, said on record: cleared, or still waiting.
   const after = F.criterionTrail([...history, line], n).checkByHand;
   const gone = (before ?? []).filter((c) => !(after ?? []).includes(c));
@@ -2545,6 +2778,43 @@ function cmdSpecReview(w, all, pos, flags) {
   out({ ok: true, ...line, checkByHand: after ?? null, ...(sent ? { sent } : {}) }, [`Recorded: ${s.sp.id} AC${n} ${F.verdictWords(line)}${line.card ? ` (${line.card})` : ""}.`, ...notes].join("\n"));
 }
 
+// spec review <id> F<n> …: failure case n's answer, in reviews.jsonl as { spec, failure: n, … } (never a criterion, so
+// the two numberings don't meet). A number the spec doesn't have is refused, nothing written. The card is the spec's
+// own (failure cases belong to no slice), else what the change says, else --card. The person's (--me) is recorded the
+// same; nothing is sent back for it.
+function reviewFailure(w, all, id, n, verdict, flags) {
+  if (flags.seen !== undefined && !F.SEEN_WORDS.includes(String(flags.seen))) fail("--seen takes run (you ran it yourself and saw it work), report (a report says it ran) or code (you read the code)", 2);
+  const except = (flags.except ?? []).map((x) => String(x).trim());
+  if (except.some((x) => !x)) fail('--except takes the clause left to check by hand: --except "<clause>"', 2);
+  if (except.length && verdict !== "met") fail("--except goes with met: met but for a clause nobody could check", 2);
+  if (flags.pr !== undefined && !/^\d+$/.test(String(flags.pr))) fail("--pr takes a pull request's number", 2);
+  const s = resolveSpec(all, id, flags.at);
+  if (s.sp.error) fail(`${s.sp.id} can't be read: ${s.sp.error}`, 2, { ok: false, error: "unreadable" });
+  const fs_ = s.parsed.failures ?? [];
+  if (!fs_.some((f) => f.n === n)) fail(`${s.sp.id} has no failure case F${n}${fs_.length ? `; its failure cases are F1 to F${fs_.length}` : ": its Failure cases to check says None."}`, 2, { ok: false, error: "failure", failures: fs_.length });
+  const me = Boolean(flags.me);
+  const who = whoRuns(me);
+  if (me && flags.card !== undefined) fail("--card doesn't go with --me: your answer is about the failure case", 2);
+  const ctx = me ? { pr: flags.pr !== undefined ? Number(flags.pr) : null, branch: null, card: null, commit: null, dirty: false } : reviewContext(w, flags);
+  const from = me && process.env.HC_TERMINAL_ID ? (() => { const g = whoRuns(false); return g.terminal ? `${g.program} ${g.terminal}` : null; })() : null;
+  const history = F.failureHistory(readReviews(w), s.sp.id);
+  const before = F.criterionTrail(history, n, "failure").checkByHand;
+  if (me && verdict === "met" && !before && !flags.force) fail(`nothing waits for a check by hand on failure case F${n} of ${s.sp.id}; look again (--force records your met anyway)`, 2);
+  const specCard = F.specCardOf(all.cards, s.sp.id);
+  const card = flags.card !== undefined ? ctx.card : specCard ? { id: specCard.id } : ctx.card;
+  const line = {
+    spec: s.sp.id, failure: n, verdict, said: String(flags.said), pr: ctx.pr, branch: ctx.branch, card: card?.id ?? null,
+    by: me ? "you" : who.name ?? who.preset ?? who.program, ...(me ? { me: true, ...(from ? { from } : {}) } : {}), ...(!me && who.preset ? { preset: who.preset } : {}), program: who.program, terminal: who.terminal,
+    ...(ctx.commit && !me ? { commit: ctx.commit, ...(ctx.dirty ? { dirty: true } : {}) } : {}),
+    ...(flags.seen !== undefined ? { seen: String(flags.seen) } : {}),
+    ...(except.length ? { except: F.exceptOf({ except }) } : {}),
+    at: now(),
+  };
+  appendLine(`${stateDir(w)}/reviews.jsonl`, line);
+  const after = F.criterionTrail([...history, line], n, "failure").checkByHand;
+  out({ ok: true, ...line, checkByHand: after ?? null }, `${s.sp.id} F${n}: ${F.verdictWords(line).replace(/^./, (x) => x.toLowerCase())}.`);
+}
+
 // The column a slice card in this status goes back to on It doesn't (the board's start column,
 // when the card is in its finish column or after it), else null.
 function backColumn(w, status) {
@@ -2555,19 +2825,11 @@ function backColumn(w, status) {
 }
 const columnWord = (c) => (c ? c.charAt(0).toUpperCase() + c.slice(1) : null);
 
-// Where a slice card's parent would go on It doesn't: { card, to } when the card itself moves back
-// and the parent sits in the finish column, else null.
-function parentBack(w, card) {
-  if (!backColumn(w, card.status)) return null;
-  const pid = F.boardField(read(card.file) ?? "", "parent");
-  const pk = pid ? cards(w).find((x) => x.id.toLowerCase() === String(pid).toLowerCase()) : null;
-  if (!pk) return null;
-  const to = String(pk.status ?? "").toLowerCase() === finishColumn(w) ? backColumn(w, pk.status) : null;
-  return to ? { card: pk.id, to: columnWord(to) } : null;
-}
 const finishColumn = (w) => F.boardColumns(w.cfg, w.id).finish;
 
-// The person's It doesn't on criterion n, sent to the slice card it belongs to: a dated Notes line
+// The person's It doesn't on criterion n, sent to the spec's card its slice's row is on (sliceId: that row, which
+// goes back to the start column as the card does). Written for slice cards first; the rest holds for the card:
+// a dated Notes line
 // with the criterion and the sentence; the card moved back to the board's start column (Doing)
 // when it is in the finish column or after it, never further back; its parent card, when the PR
 // watch had moved it to the finish column (Review), back to the start column too, since a slice
@@ -2576,17 +2838,19 @@ const finishColumn = (w) => F.boardColumns(w.cfg, w.id).finish;
 // card with both terminal: and tab: names its agent surely; without a tab nobody is told (an address
 // can come back for another agent), and the note waits on the card for its Start.
 // { card, moved, told, parent } or { card, error } when the card couldn't be written.
-function sendBack(w, sp, n, said, card) {
+function sendBack(w, sp, n, said, card, sliceId = null) {
   const d = new Date();
   const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const note = `- ${date}: AC${n} of ${sp.id} doesn't hold; you checked it by hand: "${said.replace(/\s+/g, " ").trim()}"`;
   // One card: the note (when given) and the move back, written over what was read, tried again when
   // it changed meanwhile. { written, moved }.
-  const edit = (file, line, from) => {
+  const edit = (file, line, from, row = null) => {
     for (let i = 0; i < 3; i++) {
       const old = read(file);
       if (old == null) return { written: false, moved: null };
       let next = line ? withNote(old, line) : old;
+      // The slice's row back to the start column when it is in the finish column or after it (slicetable.js rowBack).
+      if (row) next = rowBack(next, row, F.boardColumns(w.cfg, w.id)).text;
       const to = from(F.cardField(old, "status"));
       let moved = null;
       if (to) {
@@ -2600,7 +2864,7 @@ function sendBack(w, sp, n, said, card) {
     }
     return { written: false, moved: null, error: "the card kept changing" };
   };
-  const r = edit(card.file, note, (st) => backColumn(w, st));
+  const r = edit(card.file, note, (st) => backColumn(w, st), sliceId);
   if (!r.written) return { card: card.id, moved: null, told: false, error: r.error ?? "the card couldn't be written", ...(r.detail ? { detail: r.detail } : {}) };
   const k = cards(w).find((x) => x.file === card.file) ?? card;
   // The parent, when it sits in the finish column: back to the start column (no note on it).
@@ -2617,7 +2881,7 @@ function sendBack(w, sp, n, said, card) {
   if (k.terminal && k.tab) {
     const at = new Date().toISOString();
     appendLine(`${stateDir(w)}/told.jsonl`, { key: `${sp.id}|criterion-differs|${n}|${at}`, spec: sp.id, id: sp.id, what: "criterion-differs", criterion: n, said, title: sp.title,
-      to: agent, terminal: k.terminal, tab: k.tab, card: k.id, slice: k.slice ?? null, column: r.moved ?? null, noted: true, proposed_at: null, at });
+      to: agent, terminal: k.terminal, tab: k.tab, card: k.id, slice: sliceId ?? k.slice ?? null, column: r.moved ?? null, noted: true, proposed_at: null, at });
     told = true;
   }
   return { card: k.id, moved: r.moved, told, ...(parent ? { parent } : {}) };
@@ -2625,9 +2889,10 @@ function sendBack(w, sp, n, said, card) {
 
 // ---------------------------------------------------------------------------------------------
 // spec start and spec done: the agent building a slice runs one when its work begins and one when its criteria
-// are answered, so the slice's card shows where it is (its column, branch, agent and started date) and the card its
-// slices sit under follows. specfacts.js decides (sliceStart, sliceDone, parentMove, withCardFields); these read,
-// ask and write, under the tasks/ lock spec cards takes, each card over the text just read. Agents' (no --me).
+// are answered, so the slice's row on the spec's card shows where it is (its column, branch, agent and started
+// date) and the card follows. specfacts.js decides (sliceStart, sliceDone, cardFieldsAfter, withCardFields);
+// slicetable.js reads and writes the row; these read, ask and write, under the tasks/ lock spec cards takes, the
+// card over the text just read, in one write. Agents' (no --me).
 
 const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 function agentOnly(verb, flags) {
@@ -2636,7 +2901,7 @@ function agentOnly(verb, flags) {
 // A refusal from specfacts.js, as it is: exit 2, nothing written.
 const refuse = (r) => fail(r.message, 2, r);
 
-// The branch a slice's card gets: --branch, else the branch of the folder this runs in when it is its own (none on
+// The branch a slice's row gets: --branch, else the branch of the folder this runs in when it is its own (none on
 // the default branch, with no branch checked out, or outside git: { name: null, why }).
 function sliceBranch(flags) {
   if (flags.branch !== undefined) {
@@ -2651,44 +2916,46 @@ function sliceBranch(flags) {
   return { name: null, why: "default", base: h.dflt.base };
 }
 
-// Whether the agent a card names is live, as the board decides it (boardplan.js agentOf), from what hc can tell
-// outside Herdr: its terminal is there and live, and in the card's tab when the card names one (an address can
-// come back for another terminal; a tab's id can't). Gone only when hc says so (no such terminal, a state that
-// isn't live, another tab); unknown when hc didn't answer. { live, name, unknown }, or null with no terminal: on it.
-function cardAgent(card) {
-  if (!card?.terminal) return null;
-  const a = hcAsk(card.terminal);
+// Whether the agent a row's Terminal cell names is live, from what hc can tell outside Herdr: its terminal is there
+// and live (a row has no tab: the board counts it live the same way). Gone only when hc says so (no such terminal, a
+// state that isn't live); unknown when hc didn't answer. { live, name, unknown, why }, or null with no terminal.
+// The terminal also has to have been made on or before the row's Started day (slicetable.js terminalFits, the board's
+// rule too): an address handed to another terminal later isn't the row's agent.
+function rowAgent(terminal, started = null) {
+  const t = String(terminal ?? "").trim();
+  if (!t) return null;
+  const a = hcAsk(t);
   if (a.state === "unknown") return { live: false, unknown: true, why: a.why, name: "an agent" };
   const g = a.j ?? null;
-  const tab = g?.labels?.["herdr.tab"] ?? null;
-  const live = Boolean(g) && (g.state == null || g.state === "live") && (!card.tab || F.sameTab(card.tab, tab));
+  const live = Boolean(g) && (g.state == null || g.state === "live") && terminalFits(started, g.created_ms);
   const name = F.programOf(g?.status?.app) ?? F.programOf(path.basename(g?.foreground?.argv?.[0] ?? "")) ?? "an agent";
   return { live, name };
 }
 
-// The spec, its slices and the board read again (under the lock), as sliceStart and sliceDone take them.
+// The spec, its slices, its card (specfacts.js specCardOf, as Specs finds it) and the board read again (under the
+// lock), as sliceStart and sliceDone take them.
 function sliceCtx(w, all, file) {
   const fresh = collectSpecs(w, { c: all.c });
   const s = fresh.specs.find((x) => x.sp.file === file);
   if (!s) fail(`${file} isn't there any more; nothing was written.`, 2, { ok: false, error: "gone" });
-  const base = { spec: { id: s.sp.id, status: s.sp.status, origin: s.sp.origin }, slices: s.slices.map((x) => ({ id: x.id, after: x.after, card: x.card, criteria: x.criteria })), cards: fresh.cards, board: F.boardColumns(w.cfg, w.id) };
+  const card = F.specCardOf(fresh.cards, s.sp.id);
+  const base = { spec: { id: s.sp.id, status: s.sp.status, origin: s.sp.origin }, slices: s.parsed.slices.map((x) => ({ id: x.id, after: x.after, criteria: x.criteria, repo: x.repo })),
+    card, rows: card?.rows ?? null, board: F.boardColumns(w.cfg, w.id) };
   return { fresh, s, base };
 }
-const sliceCard = (base, sliceId) => {
-  const sl = base.slices.find((x) => String(x.id).toUpperCase() === String(sliceId).trim().toUpperCase());
-  return sl?.card ? base.cards.find((c) => c.id.toLowerCase() === String(sl.card).toLowerCase()) ?? null : null;
-};
 
-// One card's lines written over the text just read; when the file changed in between, it is read and decided again
-// (decide(card read now) gives specfacts.js' answer: a refusal is returned as it is). Up to five looks.
+// The card's row cells and lines written over the text just read; when the file changed in between, it is read and
+// decided again (decide(card read now) gives specfacts.js' answer, with set: the rows' cells and fields: the card's
+// lines; a refusal is returned as it is). Up to five looks.
 function writeCard(file, decide) {
   const name = path.basename(file).replace(/\.md$/, "");
   for (let i = 0; i < 5; i++) {
     const text = read(file);
     if (text == null) return { ok: false, error: "gone", message: `${name}'s file is gone; nothing was written to it.` };
     const r = decide(cardFrom(text, file));
-    if (!r.ok || !Object.keys(r.fields ?? {}).length) return r;
-    const next = F.withCardFields(text, r.fields);
+    if (!r.ok || (!Object.keys(r.fields ?? {}).length && !Object.keys(r.set ?? {}).length)) return r;
+    let next = withSliceRows(text, { set: r.set ?? {} }).text;
+    if (Object.keys(r.fields ?? {}).length) next = F.withCardFields(next, r.fields);
     if (next == null) return { ok: false, error: "front", card: r.card, message: `${r.card}'s front matter can't be read; nothing was written to it.` };
     if (read(file) !== text) continue;
     try { writeFile(file, next); } catch (e) { return { ok: false, error: "write", card: r.card, message: `${r.card} couldn't be written (${String(e?.message ?? e).split("\n")[0]}).` }; }
@@ -2697,105 +2964,134 @@ function writeCard(file, decide) {
   return { ok: false, error: "changing", message: `${name} kept changing while it was written; nothing was written to it. Try again.` };
 }
 
-// The card a slice card sits under (its parent:, as the board reads it) moved where parentMove says, read after the
-// slice card's write and written over the text just read. { parent, moved }: its id (null with none), the column.
-// slices: the spec's slices [{ id, card }] (done: every one needs a card in the finish column or later too).
-function moveParent(w, kind, sliceFile, board, slices = null) {
-  const pid = String(F.boardField(read(sliceFile) ?? "", "parent") ?? "").trim();
-  if (!pid) return { parent: null, moved: null };
-  for (let i = 0; i < 5; i++) {
-    const all = cards(w);
-    const pk = all.find((c) => c.id.toLowerCase() === pid.toLowerCase());
-    if (!pk) return { parent: pid, moved: null };
-    const text = read(pk.file);
-    if (text == null) return { parent: pk.id, moved: null };
-    const p = cardFrom(text, pk.file);
-    const kids = all.filter((c) => String(c.parent ?? "").trim().toLowerCase() === p.id.toLowerCase() && c.id.toLowerCase() !== p.id.toLowerCase());
-    const to = F.parentMove(kind, { parent: p, kids, board, slices, cards: all });
-    const next = to ? F.withCardFields(text, { status: to }) : null;
-    if (next == null) return { parent: p.id, moved: null };
-    if (read(pk.file) !== text) continue;
-    try { writeFile(pk.file, next); } catch { return { parent: p.id, moved: null }; }
-    return { parent: p.id, moved: to };
+// The slices a spec start or spec done names, as typed after its id (upper case, each once, in order), or every slice
+// of the spec for spec done --all. A slice the spec hasn't is left in: specfacts.js refuses it with the spec's list.
+function targetSlices(verb, s, ids, flags) {
+  if (flags.all !== undefined && verb !== "done") fail("--all goes with spec done: every slice of the spec", 2);
+  if (flags.all !== undefined) {
+    if (ids.length) fail(`spec done --all takes no slices after the id; not ${ids.join(", ")}`, 2);
+    return s.parsed.slices.map((x) => String(x.id).toUpperCase());
   }
-  return { parent: pid, moved: null };
+  return [...new Set(ids.map((x) => String(x).trim().toUpperCase()).filter(Boolean))];
+}
+// What hc says of each terminal a row names (rowAgent), for the target slices' rows and their dependencies' rows; a
+// row in this terminal, or with none, isn't asked about.
+function agentsFor(rows, ids, slices, who) {
+  const want = new Set(ids);
+  for (const id of ids) for (const a of slices.find((x) => String(x.id).toUpperCase() === id)?.after ?? []) want.add(String(a).toUpperCase());
+  const out = {};
+  for (const r of rows ?? []) {
+    const id = String(r.slice).toUpperCase(), t = String(r.terminal ?? "").trim();
+    if (want.has(id) && t && t !== who.terminal) out[id] = rowAgent(t, r.started);
+  }
+  return out;
 }
 
-// spec start <id> <slice> [--branch NAME]: the slice's card to the board's start column with its branch, this
-// terminal and today; the spec's missing slice cards made first (spec cards' own run) when the slice has none.
+// spec start <id> <slice>... [--branch NAME] [--chain]: each slice's row to the board's start column with its branch,
+// this terminal and today; the card to the start column when it sits before it. Several slices are decided in order,
+// each on the rows as the ones before leave them (specfacts.js slicesStart), and written in one write, or none when
+// any is refused. With no card for the spec, or no row for a slice, spec cards' own run writes them first, once every
+// slice has been decided on the rows it would add.
 function cmdSpecStart(w, all, pos, flags) {
   agentOnly("start", flags);
-  const [id, sliceId] = pos;
-  if (!id || !sliceId) fail("spec start <id> <slice> [--branch <name>]", 2);
+  const [id, ...sliceIds] = pos;
+  if (!id || !sliceIds.length) fail("spec start <id> <slice>... [--branch <name>] [--chain]", 2);
   const branch = sliceBranch(flags);
   const who = whoRuns(false);
-  // hc didn't answer for this terminal: its tab isn't known (sliceStart keeps the card's, and says so).
-  if (who.terminal) { const a = hcAsk(who.terminal); who.unknown = a.state === "unknown"; who.why = a.why ?? null; }
   const s0 = resolveSpec(all, id, flags.at);
   if (s0.sp.error) fail(`${s0.sp.id} can't be read: ${s0.sp.error}`, 2, { ok: false, error: "unreadable" });
+  const ids = targetSlices("start", s0, sliceIds, flags);
   lockTasks(w);
   let { fresh, s, base } = sliceCtx(w, all, s0.sp.file);
   const today = localToday();
-  const ask = (b, k) => F.sliceStart({ ...b, slice: sliceId, who, agent: cardAgent(k), branch, today });
-  let r = ask(base, sliceCard(base, sliceId));
+  const ask = (b) => F.slicesStart({ ...b, slice: ids, who, agents: agentsFor(b.rows, ids, b.slices, who), branch, today, chain: Boolean(flags.chain) });
+  let r = ask(base);
   if (!r.ok) refuse(r);
   let made = null;
   if (r.make) {
-    // spec cards' plan first: a run that would refuse, or make no card for this slice, writes nothing.
-    const plan = specCardsRun(w, fresh, s, { plan: true, held: true }).json;
-    if (plan.blocked) fail(plan.note, 2, { ok: false, error: "parent", why: plan.note, blocked: true });
-    const skip = plan.skipped.find((k) => k.slice === r.slice);
-    if (skip || !plan.made.some((m) => m.slice === r.slice)) {
-      const why = skip?.why ?? "spec cards makes no card for it";
-      fail(`${r.slice} has no card, and spec cards can't make one: ${why}. Nothing was written.`, 2, { ok: false, error: "cards", slice: r.slice, why });
-    }
+    // Decided first on the rows spec cards would add (the board's first column, a new card there when there's none),
+    // so a refusal writes nothing at all; then spec cards' run and everything read again.
+    const first = base.board.columns[0];
+    const card = base.card ?? { id: "the spec's card", status: first, branch: null };
+    const rows = [...(base.card?.rows ?? []), ...F.missingRows(s.parsed.slices, base.card?.rows ?? null, first)];
+    const sim = ask({ ...base, card, rows });
+    if (!sim.ok) refuse(sim);
     made = specCardsRun(w, fresh, s, { held: true });
     ({ fresh, s, base } = sliceCtx(w, all, s0.sp.file));
+    const lost = ids.filter((x) => !base.rows?.some((row) => row.slice === x));
+    if (!base.card || lost.length) fail(`${lost.join(", ") || ids.join(", ")} has no row on a card even after spec cards; nothing more was written.`, 2, { ok: false, error: "cards", slice: lost[0] ?? ids[0] });
   }
-  const k = sliceCard(base, sliceId);
-  if (!k) fail(`${r.slice} has no card${made ? " even after spec cards" : ""}; nothing more was written.`, 2, { ok: false, error: "cards", slice: r.slice });
-  r = writeCard(k.file, (card) => ask({ ...base, cards: base.cards.map((c) => (c.file === card.file ? card : c)) }, card));
+  r = writeCard(base.card.file, (k) => ask({ ...base, card: k, rows: k.rows }));
   if (!r.ok) refuse(r);
-  const p = moveParent(w, "start", k.file, base.board);
-  const json = {
-    ok: true, card: r.card, slice: r.slice, status: r.status, branch: r.branch, terminal: r.terminal,
-    parent: p.parent, parentMoved: Boolean(p.moved), ...(p.moved ? { parentStatus: p.moved } : {}),
-    made: made ? made.json.made.map((m) => ({ slice: m.slice, card: m.card })) : [], ...(made ? { parentMade: made.json.parentMade } : {}),
-    already: r.already, waiting: [], from: r.from, back: r.back, branchWritten: r.branchWritten, branchWas: r.branchWas ?? null,
-    ...(r.hcUnknown ? { hcUnknown: true } : {}),
-  };
-  out(json, [made ? made.text : null, F.startWords(r, { parent: p.parent, parentMoved: p.moved })].filter(Boolean).join("\n"));
+  if (r.make) fail(`${r.slice} has no row on ${base.card.id} any more; nothing was written.`, 2, { ok: false, error: "cards", slice: r.slice });
+  const madeJson = made ? { cardMade: Boolean(made.json.cardMade), added: made.json.added } : {};
+  const one = (x) => ({
+    slice: x.slice, status: x.status, branch: x.branch, terminal: x.terminal, already: x.already, waiting: [], chained: x.chained ?? [],
+    from: x.from, back: x.back, branchWritten: x.branchWritten, branchWas: x.branchWas ?? null,
+  });
+  if (r.results.length === 1) {
+    const x = r.results[0];
+    const json = {
+      ok: true, card: x.card, slice: x.slice, status: x.status, branch: x.branch, terminal: x.terminal,
+      cardMoved: Boolean(x.cardMoved), ...(x.cardMoved ? { cardStatus: x.cardMoved } : {}), ...madeJson,
+      already: x.already, waiting: [], from: x.from, back: x.back, branchWritten: x.branchWritten, branchWas: x.branchWas ?? null,
+    };
+    out(json, [made ? made.text : null, F.startWords(x)].filter(Boolean).join("\n"));
+    return;
+  }
+  const json = { ok: true, card: base.card.id, slices: r.results.map(one), cardMoved: Boolean(r.cardMoved), ...(r.cardMoved ? { cardStatus: r.cardMoved } : {}), ...madeJson };
+  const L = [made ? made.text : null, ...r.results.map((x) => F.startWords({ ...x, cardMoved: null })), r.cardMoved ? `${base.card.id} moved to ${F.columnLabel(r.cardMoved)}.` : null];
+  out(json, L.filter(Boolean).join("\n"));
 }
 
-// spec done <id> <slice> [--branch NAME]: the slice's card to the board's finish column once every criterion of
-// the slice has an answer and none of the newest differs; the card its slices sit under follows once all are there.
+// spec done <id> <slice>... | --all [--branch NAME]: each slice's row to the board's finish column once every
+// criterion of it has an answer and none of the newest differs; the card follows once every slice's row is there.
+// Several slices (or --all, every slice of the spec) are checked in order and written in one write, or none when any
+// is refused.
 function cmdSpecDone(w, all, pos, flags) {
   agentOnly("done", flags);
-  const [id, sliceId] = pos;
-  if (!id || !sliceId) fail("spec done <id> <slice> [--branch <name>]", 2);
-  const branch = sliceBranch(flags);
+  const [id, ...sliceIds] = pos;
+  if (!id || (!sliceIds.length && flags.all === undefined)) fail("spec done <id> <slice>... | --all [--branch <name>]", 2);
+  // The branch, and the repo this folder is in: done writes the branch only on rows in that repo.
+  const branch = { ...sliceBranch(flags), repo: hereRepo() };
   const s0 = resolveSpec(all, id, flags.at);
   if (s0.sp.error) fail(`${s0.sp.id} can't be read: ${s0.sp.error}`, 2, { ok: false, error: "unreadable" });
+  const ids = targetSlices("done", s0, sliceIds, flags);
+  if (!ids.length) fail(`${s0.sp.id} has no slices: its Slices table is empty.`, 2, { ok: false, error: "slice", slices: [] });
   lockTasks(w);
   const { s, base } = sliceCtx(w, all, s0.sp.file);
   // The newest answer per criterion (criterionTrail's latest), with what waits for a check by hand.
   const history = F.specHistory(readReviews(w), s.sp.id);
   const trails = Object.fromEntries(s.parsed.criteria.map((c) => [c.n, F.criterionTrail(history, c.n)]));
-  const ask = (b) => F.sliceDone({ ...b, slice: sliceId, trails, branch });
+  // The spec's failure cases: the done that finishes the spec waits for an answer to each (specfacts slicesDone).
+  const fhist = F.failureHistory(readReviews(w), s.sp.id);
+  const failures = s.parsed.failures ?? [];
+  const failureTrails = Object.fromEntries(failures.map((f) => [f.n, F.criterionTrail(fhist, f.n, "failure")]));
+  const ask = (b) => F.slicesDone({ ...b, slice: ids, trails, branch, failures, failureTrails });
   let r = ask(base);
   if (!r.ok) refuse(r);
-  const k = sliceCard(base, sliceId);
-  if (!r.already) {
-    r = writeCard(k.file, (card) => ask({ ...base, cards: base.cards.map((c) => (c.file === card.file ? card : c)) }));
-    if (!r.ok) refuse(r);
+  r = writeCard(base.card.file, (k) => ask({ ...base, card: k, rows: k.rows }));
+  if (!r.ok) refuse(r);
+  const rows = sliceRows(read(base.card.file) ?? "") ?? [];
+  const one = (x) => ({
+    slice: x.slice, status: x.status, answers: x.answers, missing: [], differs: [], already: x.already, neverStarted: x.neverStarted,
+    branch: x.branch, branchWritten: x.branchWritten, from: x.from,
+  });
+  if (r.results.length === 1 && flags.all === undefined) {
+    const x = r.results[0];
+    const json = {
+      ok: true, card: x.card, slice: x.slice, status: x.status, answers: x.answers, cardMoved: Boolean(x.cardMoved), ...(x.cardMoved ? { cardStatus: x.cardMoved } : {}),
+      missing: [], differs: [], already: x.already, neverStarted: x.neverStarted, branch: x.branch, branchWritten: x.branchWritten, from: x.from,
+      ...(r.failures ? { failures: r.failures } : {}),
+    };
+    out(json, [F.doneWords(x, { board: base.board, rows }), F.doneFailuresLine(r.failures)].filter(Boolean).join("\n"));
+    return;
   }
-  // Already in the finish column (moved by hand, or a done cut short): the card its slices sit under still follows.
-  const p = moveParent(w, "done", k.file, base.board, base.slices);
-  const json = {
-    ok: true, card: r.card, slice: r.slice, status: r.status, answers: r.answers, parent: p.parent, parentMoved: Boolean(p.moved), ...(p.moved ? { parentStatus: p.moved } : {}),
-    missing: [], differs: [], already: r.already, neverStarted: r.neverStarted, branch: r.branch, branchWritten: r.branchWritten, from: r.from,
-  };
-  out(json, F.doneWords(r, { parent: p.parent, parentMoved: p.moved }));
+  const json = { ok: true, card: base.card.id, slices: r.results.map(one), cardMoved: Boolean(r.cardMoved), ...(r.cardMoved ? { cardStatus: r.cardMoved } : {}), ...(r.failures ? { failures: r.failures } : {}) };
+  const L = r.results.map((x) => F.doneWords({ ...x, cardMoved: null }, { board: base.board, rows }));
+  if (r.cardMoved) L.push(F.doneCardLine(base.card.id, r.cardMoved, { board: base.board, rows }));
+  if (r.failures) L.push(F.doneFailuresLine(r.failures));
+  out(json, L.join("\n"));
 }
 
 // The documents folder's files (subfolders too), and every document a spec quotes from elsewhere.
@@ -2851,8 +3147,8 @@ function cmdDocs(w, name = null) {
 
 function cmdSpec(w, pos, flags) {
   const sub = pos.shift();
-  if (!flags.help) tooMany(`spec ${sub}`, pos, SPEC_TAKES);
-  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, cards, review, start or done", 2);
+  if (!flags.help) tooMany(`spec ${sub}`, pos, sub === "review" && flags.batch !== undefined ? { "spec review": flags.batch === true ? 2 : 1 } : SPEC_TAKES);
+  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, cards, review, start or done", 2);
   const all = collectSpecs(w);
   if (sub === "list") { noteSpecsSeen(w, all); return cmdSpecList(w, all); }
   if (sub === "show") return cmdSpecShow(w, all, pos[0], flags);
@@ -2860,6 +3156,7 @@ function cmdSpec(w, pos, flags) {
   if (sub === "new") return cmdSpecNew(w, all, pos, flags);
   if (sub === "propose") return cmdSpecPropose(w, all, pos[0], flags);
   if (sub === "accept" || sub === "decline" || sub === "ask") return cmdSpecAnswer(w, all, sub, pos[0], flags);
+  if (sub === "answer") return cmdSpecAnswers(w, all, pos, flags);
   if (sub === "cards") return cmdSpecCards(w, all, pos[0], flags);
   if (sub === "review") return cmdSpecReview(w, all, pos, flags);
   if (sub === "start") return cmdSpecStart(w, all, pos, flags);
@@ -2868,9 +3165,10 @@ function cmdSpec(w, pos, flags) {
 }
 
 // How many words each command takes after its name (none listed: as many as given). One more is
-// refused, never dropped: a value whose flag didn't take it would otherwise vanish.
+// refused, never dropped: a value whose flag didn't take it would otherwise vanish. spec start and spec done take any
+// number of slices (one the spec hasn't is refused by name); spec review --batch takes the id and the file.
 const TAKES = { list: 0, show: 1, scan: 0, accept: 1, decline: 1, reopen: 1, seen: 1, ask: 1, "send-back": 1, review: 2, status: 0, on: 0, off: 0, set: 4, "agent-block": 0, docs: 1, help: 0 };
-const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3, "spec start": 2, "spec done": 2 };
+const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3 };
 function tooMany(cmd, rest, table) {
   if (!cmd || !(cmd in table) || rest.length <= table[cmd]) return;
   const extra = rest.slice(table[cmd]).map((x) => JSON.stringify(String(x).length > 60 ? String(x).slice(0, 57) + "…" : String(x))).join(", ");
@@ -2905,6 +3203,9 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
   set accept you|agent         who accepts: you, or an agent too for a decision it proposed itself
                                from its own Herdr terminal (anyone else's proposal, proposed paths,
                                a replacement, spec accept, decline and reopen still wait for you)
+  set style slices|together    how a spec whose slices are all in one repo is built: one slice at a time,
+                               each reviewed before the ones that wait for it (slices, the default), or
+                               together on one branch, reviewed once ("buildStyle" in the block)
                                set is the person's, from Specs' gear (--me); it changes only that key
                                of workspace.jsonc's decisions block, comments and other keys kept; it
                                works while the Specs experiment is off too, as on does
@@ -2918,16 +3219,32 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                again), off switches it off and keeps it (--me)
 
   spec list | show <id> | check [<id>]   the workspace's specs, one in full, what keeps one from being proposed
+  spec show <id> [--slice S[,S]...]... [--brief]
+                               --slice (any case, repeatable): the header, decisions and open questions with only
+                               those slices' rows and criteria, and the body without Clarifications or Acceptance
+                               criteria; --brief leaves the body out (text: null in --json). A slice the spec
+                               hasn't is refused (exit 2) with its slices. The failure cases (F1, F2… in the
+                               order of ## Failure cases to check) follow the criteria, each with its newest
+                               answer or "no answer", with --slice and --brief too (failures: in --json)
   spec new "<title>" [--slug S] [--documents a.md,b.md] [--in-repo | --workspace-level]
                                start a spec (status shaping), where "keep" says; prints
                                its id, then its file
   spec propose <id>            check it and, with no problems, set it proposed; then stop
-  spec cards <id> [--parent ID] [--plan] [--adopt]
-                               make the cards for an accepted spec's slices, all under one card the board folds
-                               them under: --parent, else the card they already sit under, else the card the spec
-                               was shaped from, else the spec's own card (made when it has none). --plan says what
-                               a run would do and writes nothing; --adopt (the person's, --me) makes or finds that
-                               card and puts the slice cards there are under it, no new slice cards
+  spec answer <id> <n>=<letter>... [--note <n>="…"]... [--save] --me
+                               the person's answers to a spec being shaped, from Specs: one line under each
+                               question in ## Open questions, "Answer (in Specs, <date>): B. Note: …" ("own
+                               words" for a note alone), an earlier one replaced, nothing else changed; the
+                               shaping agent, while it's there, is told when its turn ends (--save: nobody is
+                               told, for an agent that has ended: Save answers in Specs). Refused, nothing
+                               written: a question not under Open questions, a letter not among its options,
+                               a question with neither, a spec not being shaped, and any call without --me
+  spec cards <id> [--card ID] [--plan]
+                               the spec's one card on the board, its slices rows of its ## Slices table
+                               (Slice, Title, Repo, Status, Branch, PR, Terminal, Started): --card (or --parent),
+                               else the card that holds its table, else the card the spec was shaped from, else
+                               a card with spec: <id>, else a new card in the board's first column. Run again, it
+                               adds rows only for slices the table hasn't; no card per slice. --plan says what a
+                               run would do and writes nothing
   spec review <id> <n> met|partly|differs|unchecked --said "…" [--seen run|report|code] [--except "<clause>"]...
                                [--card ID] [--pr N]
                                record a review's answer to criterion n, with the commit checked out and the
@@ -2938,21 +3255,41 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                but for what nobody here could check; it waits for a check by hand until an
                                answer with --seen run or the person's own (Checked in Specs: --me, never
                                from an agent; with nothing waiting it is refused unless --force)
-  spec start <id> <slice> [--branch NAME]
-                               before a slice's first change: its card to the board's start column, with
-                               branch: (this folder's own branch, or --branch), this terminal and today as
-                               started:; the card its slices sit under to the start column too when it sits
-                               before it. With no card for the slice, the spec's missing slice cards are made
-                               first, as spec cards makes them. Refused (exit 2, nothing written) for a spec
-                               that isn't accepted, a slice it hasn't, a slice that waits for one not in the
-                               finish column yet, a card in the last column, or another live agent on the card
-  spec done <id> <slice> [--branch NAME]
-                               once the slice's criteria are answered (spec review): its card to the finish
-                               column, and the card its slices sit under too once every card under it is there.
-                               Refused while a criterion has no answer or its newest answer differs; partly,
-                               not checked and checks by hand waiting go through and are said
+  spec review <id> F<n> met|partly|differs|unchecked --said "…" [--seen …] [--except "…"]... [--pr N]
+                               the same for failure case n (F1 is the section's first bullet), kept beside
+                               the criteria's answers with the spec's card; a number the spec hasn't: exit 2
+  spec review <id> --batch [<file>|-] [--card ID] [--pr N]
+                               several answers at once: a JSON array of { "criterion": 2, "verdict": "met",
+                               "said": "…", "seen": "run", "except": ["…"] } from the file (or stdin), every entry
+                               checked first, the change found once, one Recorded: line each; { "failure": 2, … }
+                               answers failure case F2. Any entry wrong (not JSON, [], a criterion or failure case
+                               the spec hasn't, except without met, an empty said): exit 2, nothing recorded.
+                               Not with --me
+  spec start <id> <slice>... [--branch NAME] [--chain]
+                               before a slice's first change: its row on the spec's card to the board's start
+                               column, with its Branch (this folder's own branch, or --branch), this terminal and
+                               today as Started; the card to the start column when it sits before it, and its
+                               branch: when every started row is in one repo. With no card or no row, spec cards
+                               writes them first. Refused (exit 2, nothing written) for a spec that isn't
+                               accepted, a slice it hasn't, a slice that waits for one not in the finish column
+                               yet, a row in the last column, or another live agent in the row's Terminal.
+                               A slice may wait for one in the start column (or after it, before the finish
+                               column) in the same repo and on the same branch: when that one was started in this
+                               terminal, has no live agent in another, or with --chain (a fresh agent taking the
+                               branch over from a live one). Several slices are decided in order, each seeing the
+                               ones before it started, and written in one write, or none when any is refused
+  spec done <id> <slice>... | --all [--branch NAME]
+                               once the slice's criteria are answered (spec review): its row to the finish
+                               column, and the card too once every slice's row is there. Refused while a
+                               criterion has no answer or its newest answer differs; partly, not checked and
+                               checks by hand waiting go through and are said. Several slices (--all: every
+                               slice of the spec) are checked in order and written in one write, or none when
+                               any is refused; --json then answers { ok, card, slices: [...] }. The done that
+                               brings the spec's last rows to the finish column also waits for every failure case
+                               (refused while one has no answer or its newest differs; partly and not checked are
+                               said); earlier slices' done doesn't
   docs [<name>]                the documents folder and every document a spec quotes; one document's text
-  (spec accept, decline and ask are the person's, from Specs)
+  (spec accept, decline, ask and answer are the person's, from Specs)
 
 Every command takes --workspace ID and --json. Agents: never pass --me.`;
 

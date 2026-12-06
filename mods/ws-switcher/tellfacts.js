@@ -15,8 +15,10 @@
 // accept, decline, changes (Ask for changes) and reopen answer a proposal; against is Send back: a review
 // said the agent's change Goes against a decision (CONTRACT Changes, "Send back"). spec-accept,
 // spec-decline and spec-changes are the same three answers on a spec (Build 2 CONTRACT, Told lines).
-// criterion-differs: the person's It doesn't, sent to the slice card's agent (round 5).
-export const WHATS = ["accept", "decline", "changes", "reopen", "against", "spec-accept", "spec-decline", "spec-changes", "criterion-differs"];
+// criterion-differs: the person's It doesn't, sent to the spec card's agent (round 5). spec-answers: the person's
+// answers to a shaping agent's round, picked in Specs and already written under the questions (herdr-ws-spec spec
+// answer), with answers: [{ n, letter, note }].
+export const WHATS = ["accept", "decline", "changes", "reopen", "against", "spec-accept", "spec-decline", "spec-changes", "criterion-differs", "spec-answers"];
 export const RESEND_MS = 15e3;      // a message hc couldn't put in is tried again after this
 export const SETTLE_MS = 5e3;       // after a send, the agent's next message waits at least this long
 export const LOOK_MS = 2000;        // how often told.jsonl is read (and at once on workspaces.specs.changed)
@@ -29,8 +31,8 @@ export const OPEN_KEY = "workspaces.specs.open";
 const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : null);
 const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));
 const time = (v) => { const t = typeof v === "number" ? v : Date.parse(str(v)); return Number.isFinite(t) ? t : null; };
-// One line of text, for a message or a note: no line breaks, no control characters.
-export const oneLine = (v) => str(v).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+// One line of text, for a message or a note: no line breaks, no control characters (C0, DEL, C1, U+2028/2029).
+export const oneLine = (v) => str(v).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
 export const TITLE_MAX = 120; // a decision's title in a message is cut to this (a file's title line is any length)
 const cut = (v, n) => { const t = oneLine(v); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 
@@ -84,13 +86,15 @@ export function messageOf(e, title = "") {
     case "changes": return `Changes asked for ${name}: "${oneLine(e.said)}". Revise that file; it stays proposed. Stop when it's done.`;
     case "reopen": return `${name} was reopened in Herdr. It's proposed again, not in force; don't build more on it until it's accepted.`;
     // A spec's: the brief's three (Build 2, Statuses and who approves).
-    case "spec-accept": return `Spec ${name} was accepted in Herdr. If you're asked to build it, begin each slice with herdr-ws-spec spec start ${oneLine(e.id)} <slice>, have each of its criteria answered with herdr-ws-spec spec review, and end it with herdr-ws-spec spec done ${oneLine(e.id)} <slice>. Otherwise you're done: the person creates its slice cards in Specs.`;
+    case "spec-accept": return `Spec ${name} was accepted in Herdr. If you're asked to build it, begin each slice with herdr-ws-spec spec start ${oneLine(e.id)} <slice>, have each of its criteria answered with herdr-ws-spec spec review, and end it with herdr-ws-spec spec done ${oneLine(e.id)} <slice>; slices in one repo are built in the build style the build message names: one slice at a time, or in order on one branch, reviewed together (spec review --batch) and ended with one spec done naming them all; the spec done that finishes it also waits for an answer to each failure case (herdr-ws-spec spec review ${oneLine(e.id)} F<n>). Otherwise you're done: the person puts it on the board from Specs (Add to board), as one card with a row per slice in its ## Slices table, which those two commands keep.`;
     case "spec-decline": return `Spec ${name} was declined in Herdr. Don't build on it; stop.`;
     case "spec-changes": return `Changes asked for spec ${name}: "${oneLine(e.said)}". Revise that file, run herdr-ws-spec spec propose ${oneLine(e.id)}, and stop.`;
-    // The person's It doesn't on a criterion, sent to the slice card's agent (herdr-ws-spec sendBack).
+    // The answers are in the spec already; the agent writes them into Clarifications (the spec skill's rule).
+    case "spec-answers": return `${PERSON} answered in Specs (they're in the spec under each question): ${answersText(e.answers)}. Write them into Clarifications as the spec skill says, then carry on.`;
+    // The person's It doesn't on a criterion, sent to the spec card's agent (herdr-ws-spec sendBack), the slice's row moved back.
     case "criterion-differs": {
       const n = oneLine(e.criterion);
-      return `Criterion ${n} of spec ${name} doesn't hold: the person checked it by hand: "${oneLine(e.said)}". ${oneLine(e.card) ? `Your card ${oneLine(e.card)} ${oneLine(e.column) ? `is back in ${oneLine(e.column)}` : "has it under its Notes"}. ` : ""}Fix it, then ask for a review of criterion ${n}, and once it's answered run herdr-ws-spec spec done ${oneLine(e.id)} ${oneLine(e.slice) || "<slice>"}; herdr-ws-spec spec show ${oneLine(e.id)} has the criterion.`;
+      return `Criterion ${n} of spec ${name} doesn't hold: the person checked it by hand: "${oneLine(e.said)}". ${oneLine(e.card) ? `Your card ${oneLine(e.card)} ${oneLine(e.column) ? `is back in ${oneLine(e.column)}${oneLine(e.slice) ? `, with ${oneLine(e.slice)}'s row` : ""}` : "has it under its Notes"}. ` : ""}Fix it, then ask for a review of criterion ${n}, and once it's answered run herdr-ws-spec spec done ${oneLine(e.id)} ${oneLine(e.slice) || "<slice>"}; herdr-ws-spec spec show ${oneLine(e.id)} has the criterion.`;
     }
     case "against": {
       const pr = oneLine(e.pr).replace(/^#/, "");
@@ -101,8 +105,44 @@ export function messageOf(e, title = "") {
   }
 }
 
-// Several answers for one agent, in order, as one message (each on a line of its own).
-export const messagesOf = (entries, titles = {}) => (entries ?? []).map((e) => messageOf(e, titles[e.id] ?? e.title ?? "")).join("\n");
+// Several answers for one agent, in order, as one message (each on a line of its own). Answers sent twice for one
+// spec before the agent was free go as one line, a later answer to a question taking an earlier one's place.
+export const messagesOf = (entries, titles = {}) => mergedAnswers(entries).map((e) => messageOf(e, titles[e.id] ?? e.title ?? "")).join("\n");
+
+// Who answers in Specs, in the agent's message (Herdr has no name of the person).
+export const PERSON = "The person";
+// The answers given (a pending spec-answers line's answers), one per question, in question order: a later one for
+// a question replaces an earlier one. [{ n, letter, note }].
+export function answersOf(list) {
+  const by = new Map();
+  for (const a of Array.isArray(list) ? list : []) {
+    const n = Number(a?.n);
+    if (!Number.isInteger(n) || n < 0) continue;
+    const letter = /^[A-D]$/.test(str(a.letter)) ? str(a.letter) : null;
+    const note = oneLine(a.note) || null;
+    if (letter || note) by.set(n, { n, letter, note });
+  }
+  return [...by.values()].sort((x, y) => x.n - y.n);
+}
+// "5=A, 6=B: only for a gift bought in the last 14 days, 8 (own words): …"
+export const answersText = (list) => answersOf(list).map((a) => `${a.n}${a.letter ? `=${a.letter}` : " (own words)"}${a.note ? `: ${a.note}` : ""}`).join(", ");
+// The pending lines with each spec's spec-answers run together (in the place of the first of them).
+export function mergedAnswers(entries) {
+  const out = [], at = new Map();
+  for (const e of entries ?? []) {
+    if (e?.what !== "spec-answers") { out.push(e); continue; }
+    const k = oneLine(e.id);
+    if (!at.has(k)) { at.set(k, out.length); out.push({ ...e, answers: answersOf(e.answers) }); continue; }
+    const i = at.get(k);
+    out[i] = { ...out[i], answers: answersOf([...out[i].answers, ...answersOf(e.answers)]) };
+  }
+  return out;
+}
+// "Q5 and Q6", "Q5, Q6 and Q8".
+export function questionsWords(list) {
+  const qs = answersOf(list).map((a) => `Q${a.n}`);
+  return qs.length <= 1 ? qs[0] ?? "" : `${qs.slice(0, -1).join(", ")} and ${qs[qs.length - 1]}`;
+}
 
 // When the agent wrote what's being answered: proposed_at (for a reopen, when it accepted), else
 // when the answer was given.
@@ -139,11 +179,27 @@ export const whoOf = (e) => oneLine(e?.to) || "its agent";
 
 // The words of a told toast: "Told codex about api/ADR-0006" (and more ids: "…, api/ADR-0007").
 export function toldTitle(entries) {
+  // Answers to a round alone: "Told claude your answers to Q5 and Q6".
+  if ((entries ?? []).length && entries.every((e) => e?.what === "spec-answers")) return `Told ${whoOf(entries[0])} your answers to ${questionsWords(entries.flatMap((e) => e.answers ?? []))}`;
   const ids = [...new Set((entries ?? []).map((e) => oneLine(e.id)))];
   return `Told ${whoOf(entries?.[0])} about ${ids.join(", ")}`;
 }
 export const notedTitle = (e) => `${whoOf(e)} had ended; your words are on ${oneLine(e.card)}`;
 export const nobodyWhy = (e) => `${whoOf(e)} had ended and no card names it`;
+// A round's answers (spec-answers) whose agent had ended before it was told: they're in the spec already, so nothing
+// goes on a card; the toast says so and Specs offers Carry on with an agent… from them.
+export const endedTitle = (e) => `${whoOf(e)} had ended; your answers are in the spec`;
+export function endedToast(ws, e) {
+  const id = oneLine(e?.id);
+  const okId = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id);
+  return {
+    title: endedTitle(e), level: "info",
+    body: `${questionsWords(e?.answers ?? []) || "Your answers"} on ${oneLine(e?.title) || id}: Carry on with an agent… in Specs starts one from them.`,
+    ...(PLAIN.test(String(ws ?? "")) ? { action: { name: `ws-switcher.show/specs/${ws}${okId ? `/${id}` : ""}`, args: {} } } : {}),
+  };
+}
+// Its outcome in told-done.jsonl: a nobody, marked ended (Specs reads it as "the agent had ended; Carry on").
+export const endedOutcome = (e, at) => ({ key: e.key, nobody: endedTitle(e), ended: true, at });
 
 // One outcome line for told.jsonl (with its newline).
 export const outcomeLine = (o) => `${JSON.stringify(o)}\n`;

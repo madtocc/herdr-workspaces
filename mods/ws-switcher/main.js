@@ -39,6 +39,7 @@
 //   workspaces.agents.alive  { at }: ws-agents' list copies are there to take a Put it back press (refreshed every 5 s)
 //   workspaces.agents.undrawn  [address]: the shown workspace's agents ws-agents draws no row for now (a folded group or parent), so the tab bar keeps their tabs with Hide agent tabs (written when it changes)
 //   workspaces.agents.titles  { [address]: title }: this computer's Antigravity agents' conversation titles (ws-agents' stats.js: Antigravity's own title, else the first thing asked), for their rows and tabs while nobody named the tab (written when they change)
+//   workspaces.agents.stats  { [address]: { app, name, effort, used, size, pct, compactions, detail } }: this computer's agents' model and context numbers (ws-agents, from its stats.js reads), for each agent pane's header (ws-pane); {} while Agent numbers is off (written when they change)
 //   workspaces.folder.open  { path, at }: the switcher menu's "Edit … settings" asks this sidebar copy to open a workspace's folder
 //   workspaces.wsfile.open  { ws, which: "instructions" | "brief", at }: the switcher menu's Instructions and Brief rows ask
 //                        this sidebar copy to open that workspace's AGENTS.md or BRIEF.md floating, in a window over
@@ -47,22 +48,20 @@
 //                        copy that opened it (owner) to start a card with another agent, folder or first message
 //   workspaces.board.added  { ws, id, at }: ws-board's task dialog added that card; the board empties a search that would hide it
 //   workspaces.board.closed <ms>: ws-board's task dialog just saved or deleted; the board ignores a click under it for 500 ms
-//   Views (ws-tabs' Views menu): Changes and Files belong to a space, Board, Notes, Worktrees and History
-//   to a workspace. Each opens full size (the layout's block `screen-<view>`, in place of the terminals,
-//   with a pill in the tab bar) or beside the shown tab's terminals as a pane.
-//   workspaces.screens   workspace id -> its views open full size ("board", "worktrees", "history", "notes"), in
-//                        the order opened: the pills ws-tabs draws before the tabs of every space of it ("*": All
-//                        spaces, where History opens)
-//   workspaces.screens.space  space id -> its views open full size ("changes", "files"): pills in that space only
+//   Views (ws-tabs' view tabs, always in the bar, and its Views menu): Changes and Files belong to a space,
+//   Board, Notes, Worktrees, History and Specs to a workspace. Each opens full size (the layout's block
+//   `screen-<view>`, in place of the terminals) or beside the shown tab's terminals as a pane.
+//   workspaces.screens, workspaces.screens.space: gone (the views opened full size before, the tab bar's
+//                        pins); this block clears what an older build left there once when it starts
 //   workspaces.screen    { ws, space?, screen, at } or null: the view shown in place of the tabs (space: a space's
 //                        view's space). Anyone sets it (ws-tabs' pills; null from ws-spaces and ws-agents when a
 //                        space or agent is clicked); this block shows it (coverWork())
 //   workspaces.covered   true while the shown space isn't the shown workspace's (it has none)
-//   workspaces.view      [{ id, key, beside, toggle, move, at }]: the tab bar (its Views menu, keys, Beside button, a
-//                        pill's right-click) asks this block to open a view in the shown space and workspace (openView();
+//   workspaces.view      [{ id, key, beside, toggle, move, at }]: the tab bar (its view tabs and their right-click,
+//                        its Views menu, keys, Beside button) asks this block to open a view in the shown space and workspace (openView();
 //                        a short list, each id done once: beside.js drainAsks, ws-tabs' views.js pushAsk):
-//                        full size (toggle: back to the terminals when it's the one shown) or beside (move: its pill
-//                        closes; it does too when it's the one shown). A drop or a pane header's split picker also
+//                        full size (toggle: back to the terminals when it's the one shown) or beside (move: the one
+//                        shown full size goes back to the terminals once it's a pane; so does any shown one). A drop or a pane header's split picker also
 //                        says where: targetPane with edge ("left" | "right" | "top" | "bottom") or direction, targetTab,
 //                        closePane (a view pane dragged there closes once the new one is open); popout: full size, and
 //                        closePane closes (a view pane's Pop out)
@@ -111,7 +110,8 @@
 //   workspaces.arrange   { order?, folded?, scratchFolded?, groups?: { id: group or null }, at }: the menu asks this block to
 //                        save a drag, a fold or a workspace's group (applyArrange())
 //
-//   workspaces.prs       task file -> its pull request's one status (prs.js), drawn by ws-board
+//   workspaces.prs       task file -> its pull request's one status (prs.js), drawn by ws-board; a spec card's other
+//                        pull requests (its rows' other repos and branches) under "<task file>#<repo>|<branch>", with repo
 //   workspaces.pr.opened { at, root, on, branch, url }: ws-changes' Open a pull request dialog just opened one (or found
 //                        it open); Changes and Worktrees read again, so Push & PR… and Open PR… go
 //   workspaces.github    task file -> its GitHub board item's status (ghboard.js), drawn by ws-board
@@ -127,7 +127,8 @@
 //                        It doesn't: { card, moved, told, spec, criterion }, for the view's "Sent to" line
 //   workspaces.specs.open     { workspace, id, at }: show Specs on that decision (the bell's Goes against entry sets it
 //                        before ws-switcher.show/specs/<workspace>; the view selects it and takes it); or { workspace,
-//                        spec, at }: on that spec, on the Specs tab (the bell's differs and quote gone entries)
+//                        spec, at }: on that spec, on the Specs tab (the bell's differs and quote gone entries; ws-switcher.show/specs/<ws>/<spec>,
+//                        the toast of a round's answers an ended agent wasn't told)
 //   workspaces.specs.quotes   { [workspace]: { gone, at } }: how many quotes are gone in each workspace's proposed and
 //                        accepted specs, by the quote watch (notiflog.js; tellfacts.js quotesShared); a workspace with
 //                        none isn't in it. Informational: the Docs and Specs tabs may draw a dot from it
@@ -180,7 +181,7 @@
 //                        Settings > Features: an add-on that's off is hidden here and does nothing.
 //                        Board, Notes, Worktrees, History off: no button, no menu row, and nothing
 //                        opens it (the commands, the asks above, a Board tab taken in); shown now,
-//                        the tabs come back. workspaces.screens keeps its pin for when it's on again.
+//                        the tabs come back; on again, its view tab is back.
 //                        Board off also stops prs.js and ghboard.js; Automations off, the runs
 //                        (automations.js), and the toasts' ways into the Automations screen. The
 //                        runners here read the file first (featuregate.js) and follow this for flips.
@@ -192,6 +193,13 @@
 //                        null: Herdr's own) at once, before its next read of ~/.herdr/app-icon/state
 // This block writes ws-settings' main.js: Herdr's Settings window with Features, Agents and Experimental
 // sections (settingsbuild.js), rebuilt when Herdr's own file changes (settingsCopy()).
+// It also looks for a newer Workspaces release (updateCheck(), updatefacts.js): shortly after it starts and
+// every 4 hours while "updates": { "check" } in ~/.herdr/settings.jsonc isn't false, and when Settings asks.
+//   workspaces.updates     { installed, latest, ready, checking, checked, error, tried, read, repo }: installed is
+//                        mods/ws-switcher/VERSION (null: none, or not x.y.z; read: it was looked at), latest
+//                        GitHub's latest release, ready the newer one to offer (null: up to date, unknown or
+//                        failed), checked when a look last worked and tried when one last ended (ms), error in words
+//   workspaces.updates.check  { at }: Settings > Updates' Check now (or its switch turned back on) asks for a look now
 //
 // A space joins a workspace once and stays: when its first terminal is under the
 // workspace's root or one of its folders (a herdr worktree goes by its repo's
@@ -209,7 +217,7 @@ import { GhWatcher } from "./ghboard.js";
 import { Scratch, isScratch, scratchDef, scratchLabel, scratchWhen, scratchDeleteButton, scratchRoot, keepPending, commandFailTitle } from "./scratch.js";
 import { dir, expand, tilde, under, base, subdirs, parseJsonc, loadDefs, loadOrder, orderFile, templatesDir, loadPresetDir, presetsFor, presetLaunch, withTask, notesOnly } from "./defs.js";
 import { arrange, move as moveRow, groupOf, groupName, renamed, withGroup, orderText, workspaceTip, spacesCount } from "./arrange.js";
-import { buildSettings, hash, SOURCE as SETTINGS_SOURCE, TARGET as SETTINGS_TARGET } from "./settingsbuild.js";
+import { buildSettings, loadFallback, isLoadFallback, checkVerdict, CHECK_SH, COPY_SH, hash, SOURCE as SETTINGS_SOURCE, TARGET as SETTINGS_TARGET } from "./settingsbuild.js";
 import { SETTINGS_FILE, parseSettings, automationSetting, fileSetting } from "./settingsfacts.js";
 import { folderOpeners } from "./openwith.js";
 import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trusted, drainAsks } from "./beside.js";
@@ -220,6 +228,7 @@ import { SpecsTell } from "./specstell.js";
 import { ANSWERS_KEY, allowVerdict, screenLines, sameScreen, putAnswer, hcWhy, isMenuScreen, claimReply, MENU_NOTE, PLAIN_NAME, SCREEN_MAX, REPLY_MAX, TEXT_MAX } from "./notif.js";
 import { rulePath, wsFilePath, appendRule, ruleText, instructionsStarter, briefStarter, fileRows, ruleTargets, ruleWhere, ruleToast, fileCommand } from "./rulesfacts.js";
 import { openFloating, guideStarter } from "./floatfile.js";
+import { STATE_KEY as UPDATES_KEY, ASK_KEY as UPDATES_ASK, ASK_WAIT, LOOKUP_SH, parseVersion, parseLookup, readyOf, readyWhileLooking, autoOn, lookDue, lookedLately } from "./updatefacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -233,10 +242,21 @@ const SCREENS = {
   specs: { mod: "ws-specs", name: "Specs" }, // also off per workspace: it then opens on the screen that turns it on
   changes: { mod: "ws-changes", name: "Changes", space: true }, files: { mod: "ws-files", name: "Files", space: true },
 };
-// The pills of All spaces (History, with no workspace chosen) in "workspaces.screens" (views.js: ALL).
-const ALL = "*";
 // A view by its key, or null: only SCREENS' own keys ("constructor" in a command's text isn't one).
 const screenOf = (key) => (typeof key === "string" && Object.hasOwn(SCREENS, key) ? SCREENS[key] : null);
+// Whether a view has its tab in the bar for workspace `ws` (null: All spaces), as ws-tabs' views.js
+// barViews() says (change both): no Worktrees in Scratch, a space's view only where Herdr's
+// "workspace.panels" has it, only History with no workspace. Specs off for the workspace still fits:
+// shown, it's the screen that turns it on. So does Changes or Files while it's the one shown full size
+// (shown): Open file, a Cmd-click, a remote or tab-less space show Files full size whatever the
+// panels say, and it keeps its tab while it's up. A view shown full size that doesn't fit goes back.
+function viewFits(key, ws, shown = false) {
+  const v = screenOf(key);
+  if (!v) return false;
+  if (v.space) { const panels = shared("workspace.panels"); return shown || (Array.isArray(panels) ? panels : ["files", "changes"]).includes(key); }
+  if (!ws) return key === "history";
+  return !(key === "worktrees" && (shared("workspaces.defs") ?? []).find((d) => d.id === ws)?.scratch);
+}
 const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 // The spaces list's avatar colors, so a workspace mark matches.
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
@@ -705,8 +725,12 @@ export default class Workspaces extends View {
     // Says this sidebar copy is running, for the screens that ask it to do things (History, Settings,
     // Files' Cmd-click): they treat it as away when this is missing or older than 15 s.
     if (!checking()) {
+      // The tab bar's pins of an older build (its view tabs are always there now): nothing reads them.
+      if (shared("workspaces.screens") != null) setShared("workspaces.screens", null);
+      if (shared("workspaces.screens.space") != null) setShared("workspaces.screens.space", null);
       setShared("workspaces.switcher.alive", { at: Date.now() });
       cx.timer.every(5000, () => setShared("workspaces.switcher.alive", { at: Date.now() }));
+      this.updateInit(cx);
     }
     cx.timer.every(500, (cx) => { this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } this.scratch.tick(cx); if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
   }
@@ -914,7 +938,11 @@ export default class Workspaces extends View {
   // Agents and Experimental, built by settingsbuild.js. Rebuilt only when Herdr's file changed since the last
   // look and written only when the text differs, so writing it (which reloads ws-settings)
   // never loops. Not before ws-settings is installed (its extras.js is there), and never
-  // during a check (appHome() is then the person's own Herdr home).
+  // during a check (appHome() is then the person's own Herdr home). Each patched copy built (at start,
+  // and when Herdr's file changed) is loaded by `herdr-app check` first (settingsLoads()): one that doesn't load (a name only Herdr's own Settings
+  // can import, say) is written as the fallback, its header saying why; a check that can't say (no
+  // herdr-app, too slow) keeps the patched copy, with a line in Herdr's log, or the fallback already
+  // written for this Herdr file (isLoadFallback()), which is left alone.
   settingsCopy(cx) {
     if (checking() || this.settingsBusy) return;
     this.settingsBusy = true;
@@ -923,19 +951,117 @@ export default class Workspaces extends View {
         const source = await readTextFile(`${appHome()}/${SETTINGS_SOURCE}`).catch(() => null);
         const seen = source == null ? "none" : hash(source);
         if (seen !== this.settingsSeen && (await readTextFile(`${appHome()}/mods/ws-settings/extras.js`).catch(() => null)) != null) {
-          const r = buildSettings(source, { version: updates()?.app?.version });
+          const meta = { version: updates()?.app?.version };
+          let r = buildSettings(source, meta);
           const target = `${appHome()}/${SETTINGS_TARGET}`;
           const old = await readTextFile(target).catch(() => null);
-          if (old !== r.text) {
+          // Checked even when it's the copy in place: one kept earlier, unchecked, may not load.
+          let keep = false;
+          if (r.ok) {
+            const v = await this.settingsLoads(r.text);
+            if (v.ok === false) r = loadFallback(source, meta, v.why);
+            else if (v.ok === null) {
+              // The check can't say, so the patched copy is kept as built, unless the fallback this check wrote
+              // for this very source is in place: the patched copy is known not to load, so nothing is written
+              // (and no second toast later, when the check works again and writes that same fallback).
+              keep = isLoadFallback(old, source);
+              console.log(`ws-switcher: couldn't check the new ws-settings (${v.why}); keeping ${keep ? "the fallback in place" : "it as built"}`);
+            }
+          }
+          if (r.note) console.log(`ws-switcher: ${r.note}`);
+          if (!keep && old !== r.text) {
             await writeTextFile(target, r.text, old ?? undefined);
             if (!r.ok) notify({ title: "Settings shows only the package's sections for now", level: "warning",
-              body: "Herdr's Settings changed in a way the package's copy can't follow yet: until the package is updated, the footer's Settings has only the package's own sections and a button to Herdr's own." });
+              body: "Herdr's Settings changed in a way the package's copy can't follow yet: until the package is updated, the footer's Settings has only the package's own sections, Updates among them, and a button to Herdr's own." });
           }
           this.settingsSeen = seen;
         }
       } catch (e) { console.log(`ws-switcher: couldn't write ws-settings: ${e?.message ?? e}`); }
       this.settingsBusy = false;
     });
+  }
+
+  // Workspaces' update check (updatefacts.js). At start: the installed VERSION published, a look left
+  // "checking" by a reload ended, and the first look FIRST from now unless one ended in the last AGAIN
+  // (a mod reload). Then updateTick() on the 500 ms tick.
+  updateInit(cx) {
+    const now = Date.now(), u = shared(UPDATES_KEY);
+    this.updStarted = now;
+    this.updTried = lookedLately(u?.tried, now) ? Number(u.tried) : 0;
+    this.updAsked = shared(UPDATES_ASK)?.at ?? null; // an ask from before this start isn't taken
+    this.updBusy = false;
+    cx.spawn(async () => {
+      const installed = await this.installedVersion();
+      const was = shared(UPDATES_KEY) ?? {};
+      setShared(UPDATES_KEY, { latest: null, checked: null, error: null, tried: null, repo: null, ...was,
+        installed, read: true, checking: false, ready: was.error ? null : readyOf(installed, was.latest) });
+    });
+    cx.timer.every(500, (cx) => this.updateTick(cx));
+  }
+  async installedVersion() {
+    return parseVersion(await readTextFile(`${appHome()}/mods/ws-switcher/VERSION`).catch(() => null));
+  }
+  // A look when Settings asks (Check now: whatever the switch says), or when one is due (the switch on).
+  updateTick(cx) {
+    if (checking()) return;
+    const now = Date.now(), ask = shared(UPDATES_ASK);
+    const at = typeof ask?.at === "number" ? ask.at : null;
+    if (at !== this.updAsked) {
+      this.updAsked = at;
+      if (at && now - at >= 0 && now - at < ASK_WAIT) return this.updateCheck(cx);
+    }
+    const auto = autoOn(shared("workspaces.settings") ?? this.settings);
+    if (lookDue({ now, tried: this.updTried, auto, installed: shared(UPDATES_KEY)?.installed, startedAt: this.updStarted })) this.updateCheck(cx);
+  }
+  // One look: VERSION read again, then GitHub's releases/latest redirect (LOOKUP_SH: a HEAD, no token),
+  // published as UPDATES_KEY. One at a time: a press or a tick during a look joins it. A failure is its
+  // words in `error`, with no version offered; no VERSION, no request.
+  updateCheck(cx) {
+    if (this.updBusy || checking()) return;
+    this.updBusy = true;
+    this.updTried = Date.now(); // a tick meanwhile doesn't count it due again
+    cx.spawn(async () => {
+      const was = shared(UPDATES_KEY) ?? {};
+      const keep = { latest: was.latest ?? null, checked: was.checked ?? null, repo: was.repo ?? null };
+      let installed = null;
+      try {
+        installed = await this.installedVersion();
+        if (!installed) {
+          setShared(UPDATES_KEY, { ...keep, installed: null, read: true, ready: null, checking: false, error: null, tried: Date.now() });
+          return;
+        }
+        // A release found before stays offered while this look runs (its dots and row stay); the look's end settles it.
+        setShared(UPDATES_KEY, { ...keep, installed, read: true, ready: readyWhileLooking(installed, was), checking: true, error: null, tried: was.tried ?? null });
+        const r = await exec("sh", ["-c", LOOKUP_SH]).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+        const l = parseLookup(r), now = Date.now();
+        if (l.error) console.log(`ws-switcher: couldn't look for a Workspaces update: ${l.error}`);
+        setShared(UPDATES_KEY, l.error
+          ? { ...keep, repo: l.repo, installed, read: true, ready: null, checking: false, error: l.error, tried: now }
+          : { latest: l.latest, checked: now, repo: l.repo, installed, read: true, ready: readyOf(installed, l.latest), checking: false, error: null, tried: now });
+      } catch (e) {
+        setShared(UPDATES_KEY, { ...keep, installed, read: true, ready: null, checking: false, error: String(e?.message ?? e), tried: Date.now() });
+      } finally {
+        this.updTried = Date.now();
+        this.updBusy = false;
+      }
+    });
+  }
+
+  // Whether a ws-settings main.js loads: a copy of the ws-settings folder with it, in the app home's
+  // data/ws-switcher/settings-check/, given to `herdr-app check` (CHECK_SH, at most 60 s), then removed.
+  // checkVerdict()'s { ok, why }: ok null when the check itself couldn't say.
+  async settingsLoads(text) {
+    const dir = `${appHome()}/data/ws-switcher/settings-check/ws-settings`;
+    try {
+      const c = await exec("sh", ["-c", COPY_SH, "sh", `${appHome()}/mods/ws-settings`, dir]);
+      if (c.code !== 0) return { ok: null, why: `couldn't copy ws-settings to check it: ${String(c.stderr || c.stdout).trim()}` };
+      await writeTextFile(`${dir}/main.js`, text);
+      return checkVerdict(await exec("sh", ["-c", CHECK_SH, "sh", dir, "60"]));
+    } catch (e) {
+      return { ok: null, why: String(e?.message ?? e) };
+    } finally {
+      await exec("rm", ["-rf", dir]).catch(() => {});
+    }
   }
 
   // This copy runs the automations and follows the pull requests itself (once it knows
@@ -1152,10 +1278,6 @@ export default class Workspaces extends View {
     if (machines().every((m) => m.layout === "ready")) {
       const live = new Set(sp.map((s) => s.id));
       for (const id of Object.keys(assigned)) if (!live.has(id)) { delete assigned[id]; changed = true; }
-      // And their Changes and Files pills.
-      const pills = shared("workspaces.screens.space") ?? {};
-      const gone = Object.keys(pills).filter((id) => !live.has(id));
-      if (gone.length && sp.length) setShared("workspaces.screens.space", Object.fromEntries(Object.entries(pills).filter(([id]) => live.has(id))));
     }
     if (changed) setShared("workspaces.assigned", assigned);
 
@@ -1204,14 +1326,13 @@ export default class Workspaces extends View {
     const scr = shared("workspaces.screen") ?? null;
     if (!scr) { this.screenKey = null; return null; }
     if (!this.loaded) return screenOf(scr.screen) && featureOn(scr.screen) ? scr.screen : null;
-    // A space's view belongs to its space (its pills there), a workspace's to the workspace.
+    // A space's view belongs to its space, a workspace's to the workspace.
     const space = screenOf(scr.screen)?.space;
-    const open = space ? (shared("workspaces.screens.space") ?? {})[scr.space] ?? [] : (shared("workspaces.screens") ?? {})[scr.ws ?? ALL] ?? [];
     const key = `${scr.ws}/${scr.space}/${scr.screen}/${scr.at}`;
     // Just shown (or Herdr just started): where the view is now is where it stays.
     if (this.screenKey !== key || now - (scr.at ?? 0) < 800) { this.screenKey = key; this.screenView = view; }
-    // Its feature turned off (Settings > Features): the tabs again; its pin stays for when it's back.
-    if (!screenOf(scr.screen) || !featureOn(scr.screen) || (scr.ws ?? null) !== active || !open.includes(scr.screen) || view !== this.screenView
+    // Its feature turned off (Settings > Features), or it has no view tab here (viewFits()): the tabs again.
+    if (!screenOf(scr.screen) || !featureOn(scr.screen) || (scr.ws ?? null) !== active || !viewFits(scr.screen, active, true) || view !== this.screenView
       || (space && (!scr.space || !view.startsWith(`${scr.space}/`)))) {
       setShared("workspaces.screen", null);
       this.screenKey = null;
@@ -1241,7 +1362,7 @@ export default class Workspaces extends View {
   }
 
   // The empty block: the shown workspace has no spaces. What still opens (the workspace's views,
-  // from the tab bar's Views), and a "New space in <workspace>" button that starts one (as the Spaces
+  // from their tabs in the tab bar), and a "New space in <workspace>" button that starts one (as the Spaces
   // + does; Scratch: names one first), in both layouts.
   empty(t) {
     const ws = (shared("workspaces.defs") ?? []).find((d) => d.id === shared("workspaces.active")) ?? null;
@@ -1249,13 +1370,13 @@ export default class Workspaces extends View {
       if (ws?.scratch) askScratch();
       else run("space.new", ws?.root ? { folder: ws.root } : {});
     };
-    const bar = !find(layout(), "screens-tabs"); // one tab bar over everything, with + and Views
+    const bar = !find(layout(), "screens-tabs"); // one tab bar over everything, with the view tabs and +
     // Specs only where the workspace has turned it on (its decisions block).
     const views = ["board", "notes", "worktrees", "history", "specs"].filter((k) => featureOn(k) && !(k === "worktrees" && ws?.scratch) && !(k === "specs" && ws?.specs !== true)).map((k) => SCREENS[k].name);
     const list = views.length <= 1 ? views[0] ?? "" : `${views.slice(0, -1).join(", ")} and ${views[views.length - 1]}`;
     return v_flex().size_full().items_center().justify_center().gap(4).px(24).text_size(12.8).text_color(t.muted)
       .when(Boolean(ws), (el) => el.child(div().font_medium().text_size(14).text_color(t.foreground).child(`${ws.name} has no spaces yet`))
-        .when(Boolean(list) && bar, (el) => el.child(div().text_center().child(`${list} still ${views.length === 1 ? "opens" : "open"} from Views.`)))
+        .when(Boolean(list) && bar, (el) => el.child(div().text_center().child(`${list} still ${views.length === 1 ? "opens" : "open"} from the tab bar.`)))
         .child(div().text_center().child(`Start a ${ws.scratch ? "scratch space" : "space"} to work beside an agent.`))
         .child(div().id("empty-new").mt(8).px(10).py(5).rounded(7).cursor_pointer().text_color(t.muted)
           .border(1).border_color(t.border).hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -1933,8 +2054,6 @@ export default class Workspaces extends View {
     const active = shared("workspaces.active") ?? null;
     const tab = (ask.tab ? (space.tabs ?? []).find((c) => c.id === ask.tab) : null) ?? (space.tabs ?? []).find((c) => c.active) ?? (space.tabs ?? [])[0] ?? null;
     if (ask.placement === "full" || space.machine || !tab) {
-      const pins = shared("workspaces.screens.space") ?? {};
-      if (!(pins[space.id] ?? []).includes("files")) setShared("workspaces.screens.space", { ...pins, [space.id]: [...(pins[space.id] ?? []), "files"] });
       if (!space.active) run("space.select", { id: space.id });
       // An ask that says where (on: null is this computer, as Settings' guide is) keeps it; else the space's machine.
       setShared("workspaces.files.target", { ...asked, scope: "screen", space: space.id, on: "on" in ask ? ask.on ?? null : space.machine ?? null });
@@ -1952,10 +2071,10 @@ export default class Workspaces extends View {
   }
 
   // A view asked for from the tab bar (shared "workspaces.view"): in the shown space and workspace.
-  // Full size: shown in place of the tabs with a pill (toggle: back to the tabs when it's the one
-  // shown). Beside: as a pane in the shown tab; when it's the one shown full size, that's a move
-  // (its pill closes), as it is when asked to (move: the Beside button, a pill's Move beside).
-  // A workspace's view needs a workspace (History doesn't: All spaces); a space's view, a space.
+  // Full size: shown in place of the tabs (toggle: back to the tabs when it's the one shown). Beside:
+  // as a pane in the shown tab; when it's the one shown full size, that's a move (back to the tabs once
+  // it's a pane), as it is when asked to (move: the Beside button, a drag). A workspace's view needs a
+  // workspace (History doesn't: All spaces); a space's view, a space; Worktrees isn't Scratch's.
   openView(ask, cx) {
     const key = ask.key, v = screenOf(key);
     if (!v || !featureOn(key)) return;
@@ -1970,18 +2089,23 @@ export default class Workspaces extends View {
       return;
     }
     const shown = Boolean(scr) && scr.screen === key && (v.space ? scr.space === space.id : (scr.ws ?? null) === active);
+    // One that has no tab in the bar here (viewFits()) isn't opened: the switcher would close it at once.
+    // Changes or Files shown full size has its tab, and a pane's Pop out shows it full size, where it then fits.
+    if (!viewFits(key, active, shown || Boolean(ask.popout))) {
+      notify(v.space ? { title: `${v.name} is off`, body: "It's off in Herdr's welcome, where its panel is picked.", level: "info" }
+        : { title: `Scratch has no ${v.name}`, body: "Its spaces aren't in a repository's worktrees.", level: "info" });
+      return;
+    }
     // A drop or the split picker says where: that pane, that edge or direction, that tab; a view pane
     // dragged there closes once its new pane is open (closePane).
     const place = { targetPane: ask.targetPane ?? null, edge: ask.edge ?? null, direction: ask.direction ?? null, targetTab: ask.targetTab ?? null, closePane: ask.closePane ?? null };
     if (ask.beside) return this.openBeside({ key, ws: active, space, move: Boolean(ask.move) || shown, ...place }, cx);
-    // A view pane's Pop out (or a drop on the tab bar): full size, with its pill, and its pane closes.
+    // A view pane's Pop out (or a drop on the tab bar): full size, and its pane closes.
     if (ask.popout) {
       // An older layout has no block for a space's view: it stays a pane.
       if (v.space && !find(layout(), "screens-body")?.children?.some((c) => c.id === `screen-${key}`)) return;
       if (ask.closePane) this.closeViewPane(ask.closePane, space);
       if (!v.space) return key === "history" ? this.openHistory(active, cx) : this.openScreen(active, key, cx);
-      const pins = shared("workspaces.screens.space") ?? {};
-      if (!(pins[space.id] ?? []).includes(key)) setShared("workspaces.screens.space", { ...pins, [space.id]: [...(pins[space.id] ?? []), key] });
       setShared("workspaces.screen", { ws: active, space: space.id, screen: key, at: Date.now() });
       return;
     }
@@ -1989,15 +2113,12 @@ export default class Workspaces extends View {
     if (!v.space) return key === "history" ? this.openHistory(active, cx) : this.openScreen(active, key, cx);
     // A space's view: an older layout has no block for it, so it opens beside.
     if (!find(layout(), "screens-body")?.children?.some((c) => c.id === `screen-${key}`)) return this.openBeside({ key, ws: active, space }, cx);
-    const all = shared("workspaces.screens.space") ?? {};
-    if (!(all[space.id] ?? []).includes(key)) setShared("workspaces.screens.space", { ...all, [space.id]: [...(all[space.id] ?? []), key] });
     setShared("workspaces.screen", { ws: active, space: space.id, screen: key, at: Date.now() });
   }
 
   // A view as a pane in the shown tab, beside its terminals (beside.js says where). One already a pane
   // in this tab is shown instead of a second (another tab's doesn't count, and the tab doesn't change).
-  // A view shown full size gives way, so the pane is seen; move: its pill closes too, once the pane is
-  // there. Only in a space of this computer's (a mod pane can't join a tab on another machine) that has
+  // A view shown full size gives way, so the pane is seen (move: the Beside button, a drag: the same). Only in a space of this computer's (a mod pane can't join a tab on another machine) that has
   // a tab. One split per tab at a time: an ask while one is under way waits for it (nextBeside()), so
   // the second view stacks under the first. Returns true when a pane is focused, split or waiting.
   // A drop or the split picker says where (beside.js besideTarget): targetPane split right or down by
@@ -2006,7 +2127,7 @@ export default class Workspaces extends View {
   openBeside({ key, ws, space, move = false, targetPane = null, edge = null, direction = null, targetTab = null, closePane = null }, cx) {
     const s = screenOf(key);
     // A key can still ask on another machine's space (the menu has no split icons there): say why not.
-    if (s && space?.machine) notify({ title: `${s.name} can't open beside a terminal on another machine`, body: "Open it full size from Views instead.", level: "info" });
+    if (s && space?.machine) notify({ title: `${s.name} can't open beside a terminal on another machine`, body: "Click its tab in the tab bar to open it full size instead.", level: "info" });
     if (!s || !space || space.machine || !(space.tabs ?? []).length || shared("workspaces.covered")) return;
     const asked = targetTab ? space.tabs.find((c) => c.id === targetTab) : null;
     const tab = asked ?? space.tabs.find((c) => c.active) ?? space.tabs[0];
@@ -2019,7 +2140,6 @@ export default class Workspaces extends View {
     // The pane being dragged doesn't count as the one already open: it's the one that moves.
     const open = found && found.pane !== closePane ? found : null;
     if (open) {
-      if (move) this.unpinView(key, ws, space);
       if (shared("workspaces.screen")) setShared("workspaces.screen", null);
       const zoomed = ps.find((p) => p.tab === tab.id && p.zoomed && p.pane !== open.pane);
       if (zoomed) run("pane.zoom", { pane: zoomed.pane }); // on the zoomed pane, it unzooms
@@ -2044,8 +2164,6 @@ export default class Workspaces extends View {
         setShared(LEDGER, { ...(shared(LEDGER) ?? {}), [pane]: { ws: ws ?? null, screen: key } });
         run("pane.rename", { pane, name: s.name });
         if (at.swap) run("pane.swap", { pane, target: at.pane });
-        // Moved: the pill closes now the pane is there (a failed split leaves the pill).
-        if (move) this.unpinView(key, ws, space);
         // A view pane dragged here: its old pane closes now the new one is open.
         if (closePane) this.closeViewPane(closePane, space);
       } catch (e) {
@@ -2081,17 +2199,6 @@ export default class Workspaces extends View {
     const sp = spaces().find((x) => (x.tabs ?? []).some((c) => c.id === p.tab)) ?? space;
     if (sp && sp.tabs.length === 1 && panes().filter((x) => x.tab === p.tab).length === 1) return;
     run("pane.close", { pane });
-  }
-
-  // A view's pill closed (its view moved into a pane).
-  unpinView(key, ws, space) {
-    if (screenOf(key)?.space) {
-      const all = shared("workspaces.screens.space") ?? {};
-      if ((all[space.id] ?? []).includes(key)) setShared("workspaces.screens.space", { ...all, [space.id]: all[space.id].filter((k) => k !== key) });
-    } else {
-      const all = shared("workspaces.screens") ?? {}, at = ws ?? ALL;
-      if ((all[at] ?? []).includes(key)) setShared("workspaces.screens", { ...all, [at]: all[at].filter((k) => k !== key) });
-    }
   }
 
   // The views opened as panes: closed in every space when the view's add-on is turned off
@@ -2185,7 +2292,6 @@ export default class Workspaces extends View {
       if (!ws || !defs.some((d) => d.id === ws) || space.tabs.length < 2 || ps.filter((x) => x.tab === p.tab).length !== 1) continue;
       this.taken.add(p.pane);
       const front = space.active && space.tabs.find((c) => c.id === p.tab)?.active && shared("workspaces.active") === ws;
-      this.pin(ws, key);
       run("tab.close", { id: p.tab, confirmed: true });
       if (front) setShared("workspaces.screen", { ws, screen: key, at: Date.now() });
     }
@@ -2198,7 +2304,7 @@ export default class Workspaces extends View {
   }
 
   // History is the one workspace view that also works with no workspace chosen (All spaces): full
-  // size, every conversation, its pill kept under "*". An older layout with no block for it: a dialog.
+  // size, every conversation. An older layout with no block for it: a dialog.
   openHistory(id, cx) {
     if (!featureOn("history")) return;
     // A workspace's (one not known, or not known yet: nothing, as openScreen does; never All spaces).
@@ -2208,7 +2314,6 @@ export default class Workspaces extends View {
       return;
     }
     if (shared("workspaces.active")) choose(null);
-    this.pin(ALL, "history");
     setShared("workspaces.screen", { ws: null, screen: "history", at: Date.now() });
   }
 
@@ -2221,6 +2326,9 @@ export default class Workspaces extends View {
     if (!(shared("workspaces.defs") ?? []).some((d) => d.id === ws)) return;
     this.openScreen(ws, key, cx);
     if (key === "board" && plain(card) && featureOn("board")) setShared("workspaces.board.open", { ws, taskId: card, at: Date.now() });
+    // show/specs/<workspace>/<home>/<slug>: Specs on that spec (the toast of answers an ended agent wasn't told).
+    const spec = c.split("/").slice(3).join("/");
+    if (key === "specs" && /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(spec)) setShared("workspaces.specs.open", { workspace: ws, spec, at: Date.now() });
   }
 
   // "history-at/<app>/<conversation id>[/<workspace>]": History (that workspace's, else All spaces or the
@@ -2236,20 +2344,14 @@ export default class Workspaces extends View {
     setShared("workspaces.history.open", { ws, conversation: { app, id: cid }, at: Date.now() });
   }
 
-  pin(ws, key) {
-    const all = shared("workspaces.screens") ?? {};
-    if (!(all[ws] ?? []).includes(key)) setShared("workspaces.screens", { ...all, [ws]: [...(all[ws] ?? []), key] });
-  }
-
   // Shows one of a workspace's screens (its board, its worktrees) in place of the
-  // tabs, and pins it in the tab bar of every space of the workspace. With an older
-  // copy of the layout, which has no place for screens, it's a tab in one space.
+  // tabs (its view tab in the bar is lit). With an older copy of the layout, which
+  // has no place for screens, it's a tab in one space.
   openScreen(id, key, cx) {
     if (!featureOn(key)) return;
     if (!screenOf(key)) return;
     if (!find(layout(), "screens-body")?.children?.some((c) => c.id === `screen-${key}`)) return this.openBoard(id, cx, screenOf(key));
     if (!(shared("workspaces.defs") ?? []).some((d) => d.id === id)) return;
-    this.pin(id, key);
     if (shared("workspaces.active") !== id) choose(id);
     setShared("workspaces.screen", { ws: id, screen: key, at: Date.now() });
   }
@@ -2595,7 +2697,7 @@ export default class Workspaces extends View {
 
     // The actions before the folders: a workspace can have many folders.
     items.push(line());
-    // The workspace's views (Board, Notes, Worktrees, History) open from the tab bar's Views menu.
+    // The workspace's views (Board, Notes, Worktrees, History) open from their tabs in the tab bar.
     if (shown && defs.length) {
       items.push(row("ws-move", icon("layers"), `Move “${shown.name}” to…`, hint("›"),
         (cx) => { this.moving = true; cx.notify(); }, { keep: true }));
@@ -2604,6 +2706,17 @@ export default class Workspaces extends View {
     items.push(editRow("ws-edit", active ? `Edit ${active.name}'s settings` : "Open the workspaces folder", target, active ? folderTip(target) : tilde(target)));
     if (active) {
       items.push(...fileRowsOf(active, "ws"));
+      // Specs on in Settings > Experimental and off here (no "decisions" block): the way to turn it on, the
+      // Specs view's own screen for that, shown full size (the sidebar copy shows it; while it isn't
+      // running the row says so, dim). Not Scratch's, nor a workspace whose file doesn't parse.
+      if (shared("workspaces.settings")?.experimental?.specs === true && active.specs !== true && !active.scratch && !active.error
+        && find(layout(), "screens-body")?.children?.some((c) => c.id === "screen-specs")) {
+        const label = `Turn Specs on for ${active.name}…`, tip = `Specs is off for ${active.name}: decisions and specs for its agents`;
+        items.push(switcherAway()
+          ? row("ws-specs-on", svg("mods/ws-specs/specs.svg").size(14).flex_none().text_color(t.muted), label, hint("Show the sidebar to do this"), () => {}, { dim: true, keep: true, tip })
+          : row("ws-specs-on", svg("mods/ws-specs/specs.svg").size(14).flex_none().text_color(t.muted), label, div(),
+            () => setShared("workspaces.screen", { ws: active.id, screen: "specs", at: Date.now() }), { tip }));
+      }
       const ask = (dialog, height) => askFor(dialog, height, active.id);
       items.push(row("ws-rename", icon("square-pen"), `Rename ${active.name}…`, div(), () => ask("rename", 236)));
       if (!active.scratch && !active.error) {

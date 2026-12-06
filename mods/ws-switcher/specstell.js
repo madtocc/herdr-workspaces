@@ -15,6 +15,8 @@
 //   - the agent is gone and there is a card: one dated line under the card's `## Notes`, a toast
 //     "codex had ended; your words are on ACM-12" that opens the card, and { key, noted_at, card }.
 //   - gone with no card: a toast saying nobody was told, and { key, nobody, at }.
+//   - gone, for a round's answers (spec-answers): they're in the spec already, so never a card note; a toast
+//     "claude had ended; your answers are in the spec" that shows Specs on the spec, and { key, nobody, ended, at }.
 //
 // With herdr-core away (no terminal at all in Herdr's look, as when it's restarting) nothing is
 // decided: an answer isn't written off as gone because no agent could be seen.
@@ -31,6 +33,7 @@ import * as fs from "fs/promises";
 import {
   LOOK_MS, RESEND_MS, SETTLE_MS, CHANGED_KEY, parseLines, foldTold, byAgent, agentThere, isFree, createdOf, messagesOf,
   toldTitle, notedTitle, nobodyWhy, outcomeLine, appended, noteLine, messageOf, withNote, cardIdOf, oneLine,
+  mergedAnswers, endedToast, endedOutcome,
 } from "./tellfacts.js";
 
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -150,8 +153,14 @@ export class SpecsTell {
   // The agent has ended (or its address is another agent's now): the card gets the words, else
   // nobody does.
   async gone(def, entries) {
-    const titles = await this.titlesOf(def, entries);
     const out = [];
+    // A round's answers are in the spec already: no card note, one toast per spec (Specs offers Carry on).
+    const rounds = mergedAnswers(entries.filter((e) => e.what === "spec-answers"));
+    for (const e of entries) if (e.what === "spec-answers") out.push(endedOutcome(e, new Date().toISOString()));
+    for (const e of rounds) notify(endedToast(def.id, e));
+    entries = entries.filter((e) => e.what !== "spec-answers");
+    if (!entries.length) return this.write(def, out);
+    const titles = await this.titlesOf(def, entries);
     const byCard = new Map();
     for (const e of entries) {
       const card = oneLine(e.card);
@@ -175,7 +184,7 @@ export class SpecsTell {
         for (const e of list) out.push({ key: e.key, nobody: `${nobodyWhy(e).replace(/ and no card names it$/, "")} and its card ${card} isn't there`, at });
       }
     }
-    const nobody = out.filter((o) => "nobody" in o);
+    const nobody = out.filter((o) => "nobody" in o && !o.ended);
     if (nobody.length) {
       const ids = [...new Set(entries.filter((e) => nobody.some((o) => o.key === e.key)).map((e) => oneLine(e.id)))];
       notify({ title: `Nobody was told about ${ids.join(", ")}`, body: `${nobody[0].nobody}.`, level: "warning" });

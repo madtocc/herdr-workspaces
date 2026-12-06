@@ -106,6 +106,11 @@
 // something); the row's tooltip has it whole. The titles are published for the tab bar (shared
 // "workspaces.agents.titles", written only when they change: publishTitles()). With Agent numbers
 // off, stats.js still reads the Antigravity agents alone, for their titles (pollAgents()).
+//
+// Also (pane headers, 2026-12-04): each agent's numbers are published for ws-pane, which draws them
+// in the agent's pane header (shared "workspaces.agents.stats": { address: { app, name, effort, used,
+// size, pct, compactions, detail } }, `detail` the rows' tooltip, statDetail()), written only when they
+// change and emptied while Agent numbers is off: publishStats(), after a read and on the 5 s tick.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup, ScrollHandle } from "gpui-base";
@@ -379,6 +384,7 @@ const UNDO_TIMEOUT = 600000;
 const RESTORES = "workspaces.agents.restores"; // { [backup folder name]: { state: running | done | failed, why, again, title, at } }
 const UNDRAWN = "workspaces.agents.undrawn"; // [address], the shown workspace's agents with no row drawn (a folded group or parent): their tabs stay in the bar
 const TITLES = "workspaces.agents.titles"; // { [address]: title }, this computer's Antigravity agents' conversation titles (stats.js), for the rows and the tab bar
+const STATS = "workspaces.agents.stats"; // { [address]: { app, name, effort, used, size, pct, compactions, detail } }, this computer's agents' numbers while Agent numbers is on (empty while off), for the pane headers (ws-pane)
 const ALIVE = "workspaces.agents.alive"; // { at }, every 5 s from the list copies: whether ws-agents.restore/… can run
 // Switch account's asks, for the list copy that runs them (doSwitch()): { [id]: { f, to, label, state: asked | running, at } }.
 const SWITCHES = "workspaces.agents.switches";
@@ -492,6 +498,7 @@ export default class Agents extends View {
       const list = this.pollAgents();
       // Numbers off and no Antigravity here: nothing to read, and no title stays behind.
       // The last output is forgotten too, so the next read publishes its titles even when it's the same.
+      this.publishStats();
       if (!numbersOn() && !list.length) { this.publishTitles({}); this.statsFor = ""; this.statsRaw = ""; return; }
       const key = list.map((a) => a.address).join(" ");
       const wait = list.some((a) => a.status === "working") ? STATS_WORKING : STATS_IDLE;
@@ -636,6 +643,18 @@ export default class Agents extends View {
     if (!sameTitles(now, next)) setShared(TITLES, next);
   }
 
+  // The numbers for the pane headers (shared STATS): what they draw and the rows' tooltip, for every
+  // agent read, while Agent numbers is on; empty while it's off. Written only when they change.
+  publishStats() {
+    const next = {};
+    if (numbersOn()) for (const [address, s] of Object.entries(this.stats ?? {})) {
+      if (!s || typeof s !== "object") continue;
+      next[address] = { app: s.app ?? null, name: s.name ?? null, effort: s.effort ?? null, used: s.used ?? null, size: s.size ?? null,
+        pct: s.pct ?? null, compactions: s.compactions ?? 0, detail: statDetail(s) };
+    }
+    if (JSON.stringify(next) !== JSON.stringify(shared(STATS) ?? {})) setShared(STATS, next);
+  }
+
   // Reads every agent's numbers (stats.js), or only `only`'s (a list of agents: the
   // right-click's read, which waits for a read already going instead of being skipped).
   // Redraws only when something changed.
@@ -677,6 +696,7 @@ export default class Agents extends View {
       this.statsRaw = r.stdout;
       this.stats = data.agents ?? {};
       this.publishTitles(data.titles ?? {}, only ? list.map((a) => a.address) : null);
+      if (!only) this.publishStats();
       cx.notify();
     } finally {
       this.statsBusy = false;

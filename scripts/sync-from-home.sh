@@ -35,9 +35,15 @@ cmp -s "$src/mods/ws-switcher/parentfacts.js" "$src/mods/ws-board/parentfacts.js
   exit 1
 }
 
+# A spec card's Slices table: herdr-ws-spec writes it, the PR watch closes its rows, the board draws them (slicetable.js).
+cmp -s "$src/mods/ws-switcher/slicetable.js" "$src/mods/ws-board/slicetable.js" || {
+  echo "mods/ws-switcher/slicetable.js and mods/ws-board/slicetable.js differ: make them the same first" >&2
+  exit 1
+}
+
 # Specs counts Build N slices… by the board's own rule, and its gear's Builds cards together row asks the board's rule for
 # who builds (buildfacts.js buildSourceFrom): its plan and what that imports are byte copies of ws-board's.
-for f in boardplan.js buildfacts.js parentfacts.js idfacts.js startfacts.js; do
+for f in boardplan.js buildfacts.js parentfacts.js idfacts.js startfacts.js slicetable.js; do
   cmp -s "$src/mods/ws-board/$f" "$src/mods/ws-specs/$f" || {
     echo "mods/ws-board/$f and mods/ws-specs/$f differ: make them the same first" >&2
     exit 1
@@ -92,6 +98,14 @@ done
 for f in "$src"/mods/ws-*/posix.js; do
   cmp -s "$src/mods/ws-switcher/posix.js" "$f" || {
     echo "mods/ws-switcher/posix.js and ${f#"$src"/} differ: make them the same first" >&2
+    exit 1
+  }
+done
+
+# The switcher's update check, Settings > Updates' Workspaces group and the footer's Settings dot follow the same rules.
+for mod in ws-settings ws-chrome; do
+  cmp -s "$src/mods/ws-switcher/updatefacts.js" "$src/mods/$mod/updatefacts.js" || {
+    echo "mods/ws-switcher/updatefacts.js and mods/$mod/updatefacts.js differ: make them the same first" >&2
     exit 1
   }
 done
@@ -205,6 +219,12 @@ cmp -s "$src/mods/ws-pane/splitfacts.js" "$src/mods/ws-switcher/splitfacts.js" |
 # The split picker offers the agents the + menu shows.
 cmp -s "$src/mods/ws-new-menu/hidefacts.js" "$src/mods/ws-pane/hidefacts.js" || {
   echo "mods/ws-new-menu/hidefacts.js and mods/ws-pane/hidefacts.js differ: make them the same first" >&2
+  exit 1
+}
+
+# An agent pane's header draws the Agents rows' compaction icon.
+cmp -s "$src/mods/ws-agents/compacted.svg" "$src/mods/ws-pane/compacted.svg" || {
+  echo "mods/ws-agents/compacted.svg and mods/ws-pane/compacted.svg differ: make them the same first" >&2
   exit 1
 }
 

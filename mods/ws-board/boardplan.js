@@ -1,16 +1,16 @@
 // boardplan.js: how the board reads its cards and plans a build, as rules `node` can test, so the board
 // (ws-board) and Specs (ws-specs) count "Build N slices…" by one rule. ws-specs holds a byte copy, with
 // copies of the files this imports (buildfacts.js, parentfacts.js, idfacts.js); the sync script checks them.
-// It imports only those; `home` is passed in where a path needs it.
+// It imports only those and slicetable.js (a spec card's Slices table); `home` is passed in where a path needs it.
 //
 // - cardFromText(): a card file as the board reads it (front matter `key: value` lines and a body).
 // - boardOf(): a workspace's columns, prefix, agent and start and finish columns.
 // - agentOf(): whether a card's agent is live, as the card shows it.
 // - planOf(): the build plan for a parent card (buildfacts.js buildPlan), fed every card and the agents.
-// - specBuild(): for a spec, the card its slice cards sit under, and what Build slices would do there.
+// - specBuildFor(): for a spec in Specs, what Build slices… on its one card would do.
 
-import { buildPlan, buildKindOf, repoOfPlace, mainSpecOf } from "./buildfacts.js";
-import { isSliceCard } from "./parentfacts.js";
+import { buildPlan, buildKindOf, repoOfPlace } from "./buildfacts.js";
+import { sliceRows, terminalFits } from "./slicetable.js";
 
 export const COLUMNS = ["backlog", "todo", "doing", "review", "done"];
 
@@ -84,15 +84,20 @@ export function cardFromText(text, name, file) {
     spec: field(head, "spec"),
     slice: field(head, "slice"),
     parent: field(head, "parent"),
+    // A group card (Build together…: tasks/group-<slug>.md, no ticket id): "group"; else null.
+    kind: String(field(head, "kind") ?? "").trim().toLowerCase() || null,
     shape: shapeOf(field(head, "shape")),
+    // A spec card's Slices table (slicetable.js): its rows, or null with no table.
+    rows: sliceRows(text),
     body: body.trim(),
   };
 }
 
-// The board's order: priority, then the id's number, then the title.
+// The board's order: priority, then the id's number, then the title. A GROUP card's id has no ticket number (a
+// group-small-fixes-2 isn't the second card): it goes after the numbered cards, by its title.
 const PRIORITY = { high: 3, medium: 2, low: 1 };
 export function sortCards(tasks) {
-  const num = (t) => Number(/(\d+)$/.exec(t.id)?.[1] ?? Infinity);
+  const num = (t) => (t.kind === "group" ? Infinity : Number(/(\d+)$/.exec(t.id)?.[1] ?? Infinity));
   return [...tasks].sort((a, b) => (PRIORITY[b.priority] ?? 0) - (PRIORITY[a.priority] ?? 0) || num(a) - num(b) || a.title.localeCompare(b.title));
 }
 
@@ -134,6 +139,20 @@ export function agentOf(task, ag, tm) {
   return { live: false };
 }
 
+// A row's agent on a spec card (its Terminal cell): live while that terminal is an agent's or a live terminal, as
+// the card shows it, and made on or before the row's Started day (slicetable.js terminalFits, herdr-ws-spec's rule
+// too: an address handed to another terminal later isn't the row's). { live, status, name, terminal }, or null.
+export function rowAgentOf(terminal, ag, tm, started = null) {
+  const t = String(terminal ?? "").trim();
+  if (!t) return null;
+  const rec = (tm ?? []).find((x) => x.address === t);
+  if (rec && !terminalFits(started, rec.created_ms)) return { live: false, terminal: t };
+  const a = (ag ?? []).find((x) => x.address === t);
+  if (a) return { live: true, status: a.status, name: a.program?.name ?? "Agent", terminal: t };
+  if (rec && rec.state === "live") return { live: true, status: null, name: rec.program?.name ?? "Terminal", terminal: t };
+  return { live: false, terminal: t };
+}
+
 // --- the plan ---
 
 // Build slices… (buildfacts.js): the plan for a parent card, from every card on the board and the agents
@@ -144,8 +163,9 @@ export function planOf(def, parent, tasks, info, ag, tm, extra = {}, home = "") 
   const folders = folderChoices(def).flatMap((f) => [f, realOf(def, f)]).filter(Boolean);
   return buildPlan({
     kind: buildKindOf(parent, tasks) ?? "", ...extra, parent, cards: tasks, columns: b.columns, finish: b.finish, info, workspace: def.name,
-    agentOf: (c) => { const a = agentOf(c, ag, tm); return a?.live ? a.name : null; },
-    repoOf: (c) => repoOfPlace(c.folder ? folderPath(def, c.folder, home) : null, folders),
+    // A spec card's row (buildfacts.js rowKids): its Terminal cell's agent, and its repo by name among the folders.
+    agentOf: (c) => { const a = c.row ? rowAgentOf(c.terminal, ag, tm, c.started) : agentOf(c, ag, tm); return a?.live ? a.name : null; },
+    repoOf: (c) => (c.row ? (c.repoName ? { name: c.repoName, ok: folders.some((f) => baseOf(f) === c.repoName) } : null) : repoOfPlace(c.folder ? folderPath(def, c.folder, home) : null, folders)),
   });
 }
 
@@ -156,6 +176,8 @@ export function specInfoFrom(j) {
   return {
     state: "found", id: j.id, title: typeof j.title === "string" ? j.title : "", file: typeof j.file === "string" ? j.file : "",
     criteria: (Array.isArray(j.criteria) ? j.criteria : []).filter((c) => c && c.n != null).map((c) => ({ n: Number(c.n), text: String(c.text ?? "").trim() })),
+    // The spec's failure cases (F1… as herdr-ws-spec numbers them): the build message asks the reviewer to answer each.
+    failures: (Array.isArray(j.failures) ? j.failures : []).filter((f) => f && f.n != null).map((f) => ({ n: Number(f.n), text: String(f.text ?? "").trim() })),
     // repo, after and card: for Build slices… (buildfacts.js), each slice's repo, what it waits for and its card.
     slices: (Array.isArray(j.slices) ? j.slices : []).filter((s) => s && s.id).map((s) => ({
       id: String(s.id), what: String(s.what ?? ""), criteria: (Array.isArray(s.criteria) ? s.criteria : []).map(Number),
@@ -165,29 +187,7 @@ export function specInfoFrom(j) {
 }
 
 const low = (v) => String(v ?? "").trim().toLowerCase();
-
-// For a spec, from `herdr-ws-spec spec cards <id> --plan --adopt --json`, which owns where a spec's slice cards
-// sit (Specs and the board's dialog show what it says it would do, never a reading of their own):
-// { parentId, parent, makes, adopt, elsewhere, blocked, note, cards, needsCard }, or null for no answer.
-// - parentId: the card they sit under, or the id of the one it would make (makes); parent: that card on the board.
-// - adopt: slice cards it would put under it; cards: every card, with those shown under parentId, so the plan
-//   counts what the build would hold once that's done; needsCard: Build slices first runs spec cards --adopt.
-// - blocked: why no card can hold them (the command's note); then nothing is built from Specs.
-export function specBuild(answer, cards) {
-  if (!answer || typeof answer !== "object" || answer.ok === false || answer.on === false) return null;
-  const list = (Array.isArray(cards) ? cards : []).filter((c) => c && typeof c === "object");
-  const ids = new Map(list.map((c) => [low(c.id), c]));
-  const elsewhere = Array.isArray(answer.elsewhere) ? answer.elsewhere : [];
-  const note = typeof answer.note === "string" && answer.note ? answer.note : null;
-  if (answer.blocked) return { parentId: null, parent: null, makes: false, adopt: [], elsewhere, blocked: note ?? "No card can hold this spec's slice cards.", note, cards: list, needsCard: false };
-  const parentId = answer.parent ? String(answer.parent) : null;
-  const makes = Boolean(answer.parentMade);
-  const parent = parentId && !makes ? ids.get(low(parentId)) ?? null : null;
-  const adopt = (Array.isArray(answer.adopted) ? answer.adopted : []).map(String);
-  const put = new Set(adopt.map(low));
-  const shown = parentId ? list.map((c) => (put.has(low(c.id)) ? { ...c, parent: parentId } : c)) : list;
-  return { parentId, parent, makes, adopt, elsewhere, blocked: null, note, cards: shown, needsCard: makes || adopt.length > 0 };
-}
+const baseOf = (p) => String(p ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
 
 // Whether a parent card offers Build slices… (Build N cards… on a group): when its plan has something left to
 // build, in any column. A card in the last column whose spec got a slice since offers it too, on the board and in
@@ -195,23 +195,18 @@ export function specBuild(answer, cards) {
 export const offersBuild = (plan) => Boolean(plan && Number(plan.count) > 0);
 
 // What Build slices… shows under an accepted spec's head in Specs (viewfacts specActions' ctx.build), counted
-// as the board's own button counts it: the card the command says the slice cards sit under (or the one it
-// would make), planOf for it, and whether its agent runs. { blocked, elsewhere: [] } when no card can hold
-// them; { other: { card, spec } } when that card builds another spec (its button is that spec's); null when
-// the spec has no slice card on the board or there's no answer yet. spec: { id, title }; info: specInfoFrom.
-export function specBuildFor(def, spec, answer, cards, info, ag, tm, home = "") {
+// as the board's own button counts it: the spec's one card (ADR: a spec is one board card), planOf for it, and
+// whether its agent runs. { count, label, builder: { name, status, terminal } | null, parentId, parentFile }, or
+// null while no card holds the spec's rows (Specs shows Add to board then) or nothing is read yet. cardFile: the
+// card herdr-ws-spec spec show names for the spec's rows (specfacts.js specCardOf: one rule for which card it is).
+// spec: { id, title }; info: specInfoFrom.
+export function specBuildFor(def, spec, cardFile, cards, info, ag, tm, home = "") {
   const list = (Array.isArray(cards) ? cards : []).filter((c) => c && typeof c === "object");
-  if (!spec?.id || !list.some((c) => isSliceCard(c) && low(c.spec) === low(spec.id))) return null;
-  const sb = specBuild(answer, list);
-  if (!sb) return null;
-  if (sb.blocked) return { blocked: sb.blocked, elsewhere: [] };
-  // No card holds them (every slice card under a card that's gone, or one that can't hold them): said, no Build.
-  if (!sb.parentId) return sb.elsewhere.length ? { count: 0, builder: null, elsewhere: sb.elsewhere, note: sb.note } : null;
-  const parent = sb.parent ?? { id: sb.parentId, title: String(spec.title || spec.id), file: null };
-  const main = sb.parent ? mainSpecOf(parent, sb.cards) : "";
-  if (main && low(main) !== low(spec.id)) return { other: { card: String(parent.id), spec: main } };
-  const live = sb.parent ? agentOf(sb.parent, ag ?? [], tm ?? []) : null;
-  const plan = planOf(def, parent, sb.cards, info, ag ?? [], tm ?? [], {}, home);
-  return { count: offersBuild(plan) ? plan.count : 0, label: plan.label, builder: live?.live ? { name: live.name, status: live.status, terminal: sb.parent.terminal } : null,
-    needsCard: sb.needsCard, makes: sb.makes, puts: sb.adopt.length, parentId: String(parent.id), parentFile: sb.parent?.file ?? null, elsewhere: sb.elsewhere };
+  if (!spec?.id || !cardFile) return null;
+  const card = list.find((c) => c.file === cardFile) ?? null;
+  if (!card || low(card.spec) !== low(spec.id) || !Array.isArray(card.rows) || !card.rows.length) return null;
+  const live = agentOf(card, ag ?? [], tm ?? []);
+  const plan = planOf(def, card, list, info, ag ?? [], tm ?? [], {}, home);
+  return { count: offersBuild(plan) ? plan.count : 0, label: plan.label, builder: live?.live ? { name: live.name, status: live.status, terminal: card.terminal } : null,
+    parentId: String(card.id), parentFile: card.file ?? null };
 }
