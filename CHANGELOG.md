@@ -9,6 +9,7 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ### Fixed
 - **Toasts stand off the terminal under them and show their level.** A toast was filled `popover`, about 1.2:1 off a dark terminal and the same colour as a light one (herdr-app#1808), and only an 8px dot told an error from a success. It is now filled `raised` with a 1px `input` edge, and a 3px strip down its left in the level's colour (red error, yellow warning, the theme's done colour for success, accent for info) takes the dot's place; an icon still shows. Copy and Copy link are outlined, since `raised` is now the card's own fill. Existing installs: copy `mods/ws-toast` (`main.js`).
+- **The Spaces list no longer polls.** It used to look at every space four times a second; now it looks only when Herdr's data changes, a repo's git folder changes, or once a minute while the window is in front, with less work per look in a sidebar with many spaces and terminals. Copy `mods/ws-spaces` again, including its new `spacefacts.js`.
 
 ## [0.41.0] - 2026-12-06
 
