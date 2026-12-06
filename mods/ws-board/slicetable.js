@@ -506,6 +506,31 @@ export function syncRow(row, facts = {}, board = {}) {
   return res({ pr, to: cols[lastAt], link: blank ? pr.url : null });
 }
 
+// A pull request merged, as the pull request watch sees it: its rows (rowOfPr: its PR cell names it, or its branch in
+// its repo; a row whose cell names another pull request is that one's) judged by syncRow, rows in Doing or Backlog
+// too, so a merge train's or a hand squash's rows close without spec done. Each moves to the last column with the link
+// in a blank PR cell; one held back (criterion 4's rules) stays as it is. unit: { repo, branch, pr (its URL), home }.
+// merged: the pull request (syncRow's shape). facts: { onBranch, local } read for its branch. board: { columns,
+// finish }. { rows (the card has a table), text, moved: [slice ids], held: [{ slice, held }], allDone }.
+export function rowsMergedSync(text, unit = {}, merged = null, facts = {}, board = {}) {
+  const cols = (board.columns ?? []).map(low);
+  const rows = sliceRows(text);
+  if (!rows?.length || !cols.length || !merged) return { rows: false, text: String(text ?? ""), moved: [], held: [], allDone: false };
+  const set = {}, moved = [], held = [];
+  for (const r of rows) {
+    if (!rowOfPr(r, rows, unit)) continue;
+    const named = prRef(r.pr) ? samePr(r.pr, unit.pr ?? merged.url) : false;
+    if (prRef(r.pr) && !named) continue;
+    const v = syncRow(r, { named: named ? merged : undefined, onBranch: facts.onBranch, local: facts.local }, board);
+    if (v.to) { set[r.slice] = { status: v.to, ...(v.link ? { pr: v.link } : {}) }; moved.push(r.slice); }
+    else if (v.held && v.why !== "none") held.push({ slice: r.slice, held: v.held });
+    else if (v.link && !v.held && rowColumn(r, cols) === cols[cols.length - 1]) set[r.slice] = { pr: v.link }; // closed already: its link
+  }
+  const w = withSliceRows(text, { set });
+  const after = sliceRows(w.text) ?? [];
+  return { rows: true, text: w.text, moved, held, allDone: after.every((r) => rowColumn(r, cols) === cols[cols.length - 1]) };
+}
+
 // The card's column after its rows changed (spec sync): the last column when every row is there, else the finish
 // column when every slice (sliceIds; none given: every row) has a row in it or later and the card sits before it;
 // never back. null: it stays.

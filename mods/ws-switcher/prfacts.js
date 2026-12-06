@@ -4,7 +4,10 @@
 // the sending and the files. The wake rules follow Compozy's pull request monitors.
 
 // What prs.js asks gh for.
-export const FIELDS = "number,url,title,state,isDraft,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,headRefOid,headRefName,baseRefName,reviews";
+export const FIELDS = "number,url,title,state,isDraft,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,headRefOid,headRefName,baseRefName,reviews,mergedAt";
+// What it asks for a merged spec card's branch (`gh pr list --head <branch> --state all`): every pull request on it, so
+// a newer one holds the merge's rows back (slicetable.js syncRow).
+export const BRANCH_FIELDS = "number,url,state,mergedAt,headRefOid,headRefName";
 
 export const QUIET = 120e3; // new reviews wait for this much quiet, so a burst is one message
 export const HOLD = 300e3;  // … but never longer than this
@@ -61,6 +64,7 @@ export function facts(raw) {
     state: raw.state === "MERGED" ? "merged" : raw.state === "CLOSED" ? "closed" : "open",
     draft: Boolean(raw.isDraft),
     head: raw.headRefOid ?? "", branch: clean(raw.headRefName ?? ""), base: clean(raw.baseRefName ?? ""),
+    mergedAt: raw.mergedAt ?? null,
     // null: GitHub hasn't worked it out yet.
     mergeable: raw.mergeable === "MERGEABLE" ? true : raw.mergeable === "CONFLICTING" ? false : null,
     merge: raw.mergeStateStatus ?? "",
@@ -228,4 +232,24 @@ export function rowAgent(rows, ag, tm, last, fits = () => true) {
     return a;
   }
   return null;
+}
+
+// --- A spec card's merge: its rows judged by slicetable.js syncRow (rowsMergedSync), the person told what moved ---
+
+// One of `gh pr list --json BRANCH_FIELDS`' pull requests (or facts()' answer) as syncRow takes it.
+export function branchPr(raw) {
+  const st = String(raw?.state ?? "").toLowerCase();
+  return { number: Number(raw?.number) || 0, url: String(raw?.url ?? ""), state: st === "merged" ? "merged" : st === "closed" ? "closed" : "open",
+    mergedAt: raw?.mergedAt ?? null, head: String(raw?.headRefOid ?? raw?.head ?? "") };
+}
+
+// The toast for a spec card's merged pull request: the slices it moved, the ones held back and why, and the card.
+// { name (the card's id, with its repo when the rows name several), number, moved: [slice ids], held: [{ slice, held }],
+// closes (every row is in the last column now: the card moved there), done (that column's label) }.
+export function mergedToast({ name, number, moved = [], held = [], closes = false, done = "Done" }) {
+  const title = `${name}: pull request merged`;
+  const did = moved.length ? `: ${list(moved, 8)} moved to ${done}` : "";
+  const why = held.length ? ` ${held.map((h) => `${h.slice} held back: ${clean(h.held, 120)}.`).join(" ")}` : "";
+  if (closes) return { title, body: `Pull request #${number} merged${did}, and every slice is done, so its card moved to ${done}.${why}` };
+  return { title, body: `Pull request #${number} merged${did}.${why} Its card stays: some slices aren't done yet.` };
 }
