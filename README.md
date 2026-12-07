@@ -142,8 +142,9 @@ needs you and blue for unread updates only.
 
 **Open full list** at the top of the bell's list (or **Show Needs you** in the
 command palette) shows everything waiting on you, full size, in five sections
-with their counts: blocked agents and failed runs, checks and scripts to allow,
-specs and decisions waiting for you, cards in Review with their unchecked
+with their counts: blocked agents and failed runs (a run that failed, ended
+without an outcome or didn't start stays until you've read it in the bell),
+checks and scripts to allow, specs and decisions waiting for you, cards in Review with their unchecked
 To try steps, and pull requests needing attention. **This workspace |
 Everywhere** picks the scope.
 

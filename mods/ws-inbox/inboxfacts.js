@@ -5,7 +5,9 @@
 // The sections, in order:
 //   blocked  Blocked agents & failed runs: the bell's own Needs you rows (notif.js buildItems) that are
 //            an agent or a helper waiting on you, or an automation run that needs you, failed, timed
-//            out, needs a sign-in or whose check failed (bellSections)
+//            out, needs a sign-in or whose check failed; and, while unread, the red updates of a run
+//            that ended badly (failed, no outcome, didn't start, didn't run), which the bell files
+//            under Updates (bellSections)
 //   allow    Checks & scripts to allow: the bell's rows that carry an Allow (a check or a script nobody
 //            allowed)
 //   specs    Specs & decisions waiting for you: a proposed decision or spec (Accept or Decline), a spec
@@ -56,22 +58,29 @@ function runOfRow(id, runs) {
 function runStatus(it, r) {
   const id = String(it.id ?? "");
   if (id.endsWith(":needs") || id.endsWith(":asked")) return "needs_you";
-  if (!r) return /:auth:/.test(id) ? "needs_auth" : "failed";
+  if (!r) return /:auth:/.test(id) ? "needs_auth" : /:missed:/.test(id) ? "missed" : "failed";
   if (r.status === "needs_auth") return "needs_auth";
   if (r.status === "failed" && r.check) return "check_failed";
   if (r.timedOut) return "timed_out";
+  // Its tab closed and its agent never said how it went (the bell's "<name>: no outcome").
+  if (r.status === "started" && r.closed && !r.outcome && r.kind !== "shell" && r.reports) return "no_outcome";
   return r.status === "started" ? "failed" : String(r.status ?? "failed");
 }
 
-// The bell's list (buildItems' items) into blocked, allow and prs: its Needs you rows only (an update is
-// news, not something waiting). runs: the runs buildItems was given; prs: workspaces.prs (keyed by the
-// card's file), for a pull request's number, link and title. Each item keeps the row (`bell`) for the
-// screen: its target, Reply, Investigate and Allow.
+// The bell's list (buildItems' items) into blocked, allow and prs: its Needs you rows, and the red updates
+// of a run that ended badly while they're unread (failed, no outcome, didn't start, didn't run: the bell
+// files an agent run's failure under Updates in the blocked colour and counts it as "failed" until it's
+// read; once read it's news like any other update, and a dismissed one isn't in the list at all). Other
+// updates are news, not something waiting. runs: the runs buildItems was given; prs: workspaces.prs (keyed
+// by the card's file), for a pull request's number, link and title. Each item keeps the row (`bell`) for
+// the screen: its target, Reply, Investigate and Allow.
 export function bellSections(items, { runs = [], prs = {} } = {}) {
   const out = { blocked: [], allow: [], prs: [] };
   for (const it of arr(items)) {
-    if (!it || it.group !== "needs") continue;
+    if (!it) continue;
     const id = String(it.id ?? "");
+    const failedRun = it.group === "updates" && it.tone === "blocked" && it.unread === true && id.startsWith("run:");
+    if (it.group !== "needs" && !failedRun) continue;
     const base = { key: id, workspace: it.ws ?? null, wsName: it.wsName ?? "", wsColor: it.wsColor ?? null, at: it.at ?? null, bell: it };
     if (it.allow) {
       out.allow.push({ ...base, name: it.allow.name, part: it.allow.part, global: it.allow.ws === "*", text: `${it.allow.part} waiting for approval`, detail: it.detail ?? "" });
@@ -100,6 +109,41 @@ export function bellSections(items, { runs = [], prs = {} } = {}) {
     }
   }
   return out;
+}
+
+// --- what hc knows (herdr-ws-inbox: no Herdr window to ask) ---
+
+// The bell keys an agent's row by its tab (agent:<address>:<tab>:blocked) and so its dismissal; hc ls doesn't
+// know a terminal's tab, so herdr-ws-inbox's rows are agent:<address>:null:<status>. A dismissal of an agent
+// counts for it whatever its tab was: the dismissed marks with each agent's tab-less twin added.
+export function agentDismissals(dismissed) {
+  const out = { ...obj(dismissed) };
+  for (const [id, at] of Object.entries(obj(dismissed))) {
+    const m = /^agent:([^:]+):.*:(blocked|done)$/.exec(id);
+    if (m) out[`agent:${m[1]}:null:${m[2]}`] = at;
+  }
+  return out;
+}
+
+// hc ls --json's terminals as buildItems takes them: agents (live, with a status, in a pane; each in its
+// folder's workspace through workspaceOf, a run's terminal taking its run's tab through runTabs, address ->
+// tab) and terminals (every live one, with its parent), so the helpers without a pane that wait on you or
+// stopped with an error (the bell's sub: rows) are built too. hc's `where` (space / tab) is there only for a
+// terminal in a pane: a helper (one with a parent) without it has none, and is no agent of buildItems'.
+export function hcHelpers(list, { workspaceOf = () => null, runTabs = new Map() } = {}) {
+  const live = arr(list).filter((t) => t && t.state === "live" && t.address != null);
+  const paneless = (t) => !t.where && Boolean(t.parent);
+  const name = (t) => t.name || t.agent || "An agent";
+  return {
+    agents: live.filter((t) => t.status && !paneless(t)).map((t) => ({
+      address: String(t.address), status: t.status, tab: runTabs.get(String(t.address)) ?? null, space: workspaceOf(t.cwd) ?? "", space_name: t.where ?? "",
+      program: { name: name(t), key: t.agent }, title: "",
+    })),
+    terminals: live.map((t) => ({
+      address: String(t.address), state: "live", parent: t.parent ? String(t.parent) : null, status: t.status ?? null,
+      program: { name: name(t), key: t.agent }, name: t.name ?? null, labels: {},
+    })),
+  };
 }
 
 // --- specs and decisions ---

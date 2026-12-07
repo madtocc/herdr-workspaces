@@ -9,14 +9,16 @@
 //   --json                         { scope, workspaces, total, counts, sections } for scripts and agents
 //
 // Where it looks (the rules are ../inboxfacts.js, the bell's ../notif.js):
-//   agents: `hc ls --json` (a terminal's workspace by its folder, as herdr-ws-agent finds it)
+//   agents: `hc ls --json` (a terminal's workspace by its folder, as herdr-ws-agent finds it; a helper with
+//     no pane, which hc lists without a "where", is the bell's sub: row: waiting on you or stopped with an error)
 //   automation runs, what's allowed and cards' pull requests: the background runner's
 //     ~/.herdr/runner/state.json while it runs, else what Herdr's switcher last published (shared.json in
 //     Herdr's home), else the runners' own memory (~/.herdr/runner/automations.json, prs.json)
 //   specs and decisions: `herdr-ws-spec list --json` and `spec list --json` (Specs off, or the command
 //     missing: none)
 //   cards in Review: each workspace's tasks/*.md in the board's finish column, with ## To try
-// A row dismissed in the bell (~/.herdr/notifications.json) is left out, as the bell leaves it out.
+// A row dismissed in the bell (~/.herdr/notifications.json) is left out, as the bell leaves it out; a run's red
+// update (failed, no outcome, didn't start, didn't run) counts while it's unread there.
 // Settings > Features: Automations off leaves runs out, Board off cards and pull requests. Notifications
 // off changes nothing here: it only hides the bell and the screen.
 
@@ -54,16 +56,23 @@ function fail(msg, code, json) {
 
 // --- arguments ---
 
+// Every flag is read before a mistake is reported, so `--bogus --json` still answers in JSON. bad: the first
+// word it doesn't know; missing: a --workspace with no id after it (an id never starts with "-": the next flag
+// is not its value). Both are usage errors (exit 2).
 function parseArgs(argv) {
-  const o = { all: false, workspace: null, json: false, help: false };
+  const o = { all: false, workspace: null, json: false, help: false, bad: null, missing: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--all") o.all = true;
     else if (a === "--json") o.json = true;
     else if (a === "--help" || a === "-h" || a === "help") o.help = true;
-    else if (a === "--workspace") { o.workspace = argv[++i] ?? ""; }
-    else if (a.startsWith("--workspace=")) o.workspace = a.slice(12);
-    else return { ...o, bad: a };
+    else if (a === "--workspace") {
+      if (argv[i + 1] != null && !argv[i + 1].startsWith("-")) o.workspace = argv[++i];
+      else o.missing = true;
+    } else if (a.startsWith("--workspace=")) {
+      if (a.length > 12) o.workspace = a.slice(12);
+      else o.missing = true;
+    } else o.bad ??= a;
   }
   return o;
 }
@@ -160,20 +169,18 @@ function runnerState(notes) {
   return { runs: Array.isArray(mem?.runs) ? mem.runs : [], automations: {}, global: [], prs: prs?.items ?? {} };
 }
 
-// Agents as hc lists them: the live terminals that report a status, each in its folder's workspace. A run's
-// terminal takes its run's tab, so the bell's rule finds the run's agent.
-function hcAgents(runs, notes) {
+// Agents and terminals as hc lists them (inboxfacts.js hcHelpers): the live terminals in a pane that report a
+// status, each in its folder's workspace, and every live terminal with its parent, for the helpers without a
+// pane. A run's terminal takes its run's tab, so the bell's rule finds the run's agent.
+function hcTerminals(runs, notes) {
+  const none = { agents: [], terminals: [] };
   const r = spawnSync("hc", ["ls", "--json"], { encoding: "utf8", timeout: 8000 });
-  if (r.error || r.status !== 0) { notes.push("hc didn't answer, so agents aren't listed."); return []; }
+  if (r.error || r.status !== 0) { notes.push("hc didn't answer, so agents aren't listed."); return none; }
   let list = [];
-  try { list = JSON.parse(r.stdout)?.terminals ?? []; } catch { notes.push("hc's answer couldn't be read, so agents aren't listed."); return []; }
-  const runTab = new Map();
-  for (const x of runs ?? []) if (x?.terminal && x.status === "started" && !x.closed) runTab.set(String(x.terminal), x.tab ?? null);
-  return list.filter((t) => t && t.state === "live" && t.status).map((t) => {
-    const ws = workspaceOf(t.cwd);
-    return { address: String(t.address), status: t.status, tab: runTab.get(String(t.address)) ?? null, space: ws ?? "", space_name: t.where ?? "",
-      program: { name: t.name || t.agent || "An agent", key: t.agent }, title: "" };
-  });
+  try { list = JSON.parse(r.stdout)?.terminals ?? []; } catch { notes.push("hc's answer couldn't be read, so agents aren't listed."); return none; }
+  const runTabs = new Map();
+  for (const x of runs ?? []) if (x?.terminal && x.status === "started" && !x.closed) runTabs.set(String(x.terminal), x.tab ?? null);
+  return I.hcHelpers(list, { workspaceOf, runTabs });
 }
 
 // A workspace's waiting specs and decisions, through herdr-ws-spec (beside this file). Off or missing: none.
@@ -204,13 +211,14 @@ function main() {
   const o = parseArgs(process.argv.slice(2));
   if (o.help) { process.stdout.write(USAGE + "\n"); return; }
   if (o.bad) fail(`${o.bad}? ${USAGE}`, 2, o.json);
+  if (o.missing) fail(`--workspace needs a workspace id. ${USAGE}`, 2, o.json);
   if (o.all && o.workspace != null) fail("--all and --workspace go one at a time", 2, o.json);
   const known = listWorkspaces();
   let ids;
   if (o.all) ids = known;
   else if (o.workspace != null) {
-    if (!o.workspace || !PLAIN.test(o.workspace) || !known.includes(o.workspace)) {
-      fail(`there's no workspace ${o.workspace ? `"${o.workspace}"` : "with no name"}${known.length ? ` (there are: ${known.join(", ")})` : ""}`, 1, o.json);
+    if (!PLAIN.test(o.workspace) || !known.includes(o.workspace)) {
+      fail(`there's no workspace "${o.workspace}"${known.length ? ` (there are: ${known.join(", ")})` : ""}`, 1, o.json);
     }
     ids = [o.workspace];
   } else {
@@ -224,11 +232,13 @@ function main() {
   const defsAll = known.map(loadWorkspace).filter(Boolean);
   const defs = defsAll.map((w) => ({ id: w.id, name: w.name, color: w.color, root: w.root }));
   const st = runnerState(notes);
-  const agents = hcAgents(st.runs, notes);
+  const { agents, terminals } = hcTerminals(st.runs, notes);
   const assigned = Object.fromEntries(defs.map((d) => [d.id, d.id]));
-  // The bell's log: a row dismissed there is left out here too, so the two agree.
-  const store = parseStore(read(`${HOME}/${NOTIF_FILE}`));
-  const items = buildItems({ agents, terminals: [], spaces: [], defs, assigned, runs: st.runs, automations: st.automations, prs: st.prs, store, features: f });
+  // The bell's log: a row dismissed there is left out here too, so the two agree. An agent's dismissal is
+  // keyed by its tab, which hc doesn't know: it counts for the agent whatever its tab.
+  const parsed = parseStore(read(`${HOME}/${NOTIF_FILE}`));
+  const store = { ...parsed, dismissed: I.agentDismissals(parsed.dismissed) };
+  const items = buildItems({ agents, terminals, spaces: [], defs, assigned, runs: st.runs, automations: st.automations, prs: st.prs, store, features: f });
   const sections = { ...I.emptySections(), ...I.bellSections(items, { runs: st.runs, prs: st.prs }) };
   const names = Object.fromEntries(defs.map((d) => [d.id, d.name]));
   for (const id of ids) {

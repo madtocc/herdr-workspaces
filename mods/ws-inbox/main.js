@@ -7,7 +7,8 @@
 // The sections (inboxfacts.js has the rules, a copy of ws-switcher's):
 //   Blocked agents & failed runs, Checks & scripts to allow, Pull requests needing attention: the bell's own
 //     Needs you rows (notif.js buildItems, from live state, a copy of the bell's), so the two never disagree;
-//     a row dismissed in the bell is left out here too
+//     a row dismissed in the bell is left out here too. Blocked also takes the red updates of a run that ended
+//     badly (failed, no outcome, didn't start, didn't run) while they're unread, as the bell counts them
 //   Specs & decisions waiting for you: herdr-ws-spec list and spec list --json, for each workspace where Specs is
 //     on (a proposed decision or spec, a spec with open questions, one with checks by hand waiting); read when the
 //     screen shows, every minute while it's seen and when Specs changes something (workspaces.specs.changed)
@@ -24,7 +25,8 @@
 // reviewer told about the run); a run held for a sign-in has Open Accounts. A card in Review shows its ## To try
 // steps with a box each: a click ticks it or takes the tick off in the card's file, only when the file is still the
 // text the row was drawn from (and written with writeTextFile's compare-and-swap); changed on disk, nothing is
-// written, the row says so and shows the card as it is now. Accept, Decline and Checked stay in Specs.
+// written, the row says so and shows the card as it is now. Accept, Decline and Checked stay in Specs. While a
+// Reply or a Show is open, Esc closes it (overlay.close, as in the bell's list).
 //
 // A row's click goes to its thing: an agent's terminal (its workspace shown first), a run that waits on you
 // to its tab, any other run and a check or script to allow to the automation in Automations, a spec or a
@@ -78,11 +80,12 @@ const openLink = (url) => {
 };
 
 let asked = 0;
-// An ask for the switcher's sidebar copy (the bell's: it opens a row's thing).
+// An ask for the switcher's sidebar copy (the bell's: it opens a row's thing). `from` says whose it is: the
+// switcher toasts a failed Allow or Reply unless the place it came from shows the answer (main.js bellAct).
 const ask = (action, fields = {}) => {
   const now = Date.now();
   const id = `${now}-${++asked}-${Math.random().toString(36).slice(2, 7)}`;
-  setShared(ACT_KEY, pushQueue(shared(ACT_KEY), { action, ...fields }, now, id));
+  setShared(ACT_KEY, pushQueue(shared(ACT_KEY), { action, ...fields, from: "inbox" }, now, id));
   return id;
 };
 // The scope, kept while Herdr runs (module code outlives a reload of the view): "here" or "all".
@@ -452,14 +455,17 @@ export default class Inbox extends View {
       run("agent.focus", { terminal: String(it.terminal) });
       return;
     }
+    // A run's red update (failed, no outcome, didn't start) is read by the click, as the bell's click reads it,
+    // so it leaves this list once it's been looked at; the rest stay while they wait.
+    const group = it.bell?.group === "updates" ? "updates" : "needs";
     if (sec === "blocked" && it.status === "needs_you" && it.bell?.target) {
       toWorkspace();
-      ask("open", { item: it.key, target: it.bell.target, pinned: true, group: "needs" });
+      ask("open", { item: it.key, target: it.bell.target, pinned: true, group });
       return;
     }
     if (sec === "blocked" || sec === "allow") {
       if (!it.name) return;
-      ask("open", { item: it.key, target: { kind: "automation", ws: it.global || !it.workspace ? "*" : it.workspace, name: it.name }, pinned: true, group: "needs" });
+      ask("open", { item: it.key, target: { kind: "automation", ws: it.global || !it.workspace ? "*" : it.workspace, name: it.name }, pinned: true, group });
       return;
     }
     if (sec === "specs" && PLAIN.test(String(it.workspace ?? ""))) {
@@ -475,7 +481,10 @@ export default class Inbox extends View {
 
   render() {
     const t = theme();
-    const shell = v_flex().id("inbox").track_focus(this.handle).size_full().min_h(0).bg(t.canvas).text_size(13).text_color(t.foreground);
+    // While a row is open in place, Esc closes that row (as in the bell's list), not the screen. Only Esc
+    // (overlay.close): Cmd/Ctrl+W (tab.close, pane.close) keeps closing the tab, since this is a screen.
+    const shell = v_flex().id("inbox").track_focus(this.handle).size_full().min_h(0).bg(t.canvas).text_size(13).text_color(t.foreground)
+      .when(Boolean(this.open), (el) => el.on_action("overlay.close", (_e, cx) => { cx.stop_propagation(); this.collapse(cx); }));
     if (!featureOn("notifications")) {
       return shell.items_center().justify_center().text_size(12.5).text_color(t.dim).child("Needs you is off with Notifications, in Settings > Features.");
     }

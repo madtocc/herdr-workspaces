@@ -850,13 +850,15 @@ export default class Workspaces extends View {
 
   // An Allow or a Reply from a row of the bell's list opened in place, or of Needs you's (ws-inbox), which asks the
   // same way (notiflog.js passes them on). Each is answered by its ask's id in ANSWERS_KEY; a refusal also says so
-  // as a toast while neither the list nor Needs you is up to show it.
+  // as a toast unless the place it was asked from is up to show it: Needs you's asks (from: "inbox") by Needs you
+  // being the screen shown, the bell's by its list being open (Needs you shows only answers to its own asks).
   bellAct(ask, cx) {
     const id = String(ask?.id ?? "");
     if (!id) return;
     const answer = (entry) => {
       setShared(ANSWERS_KEY, putAnswer(shared(ANSWERS_KEY), id, entry, Date.now()));
-      if (entry.state === "failed" && !shared("workspaces.notifications.open")?.overlay && shared("workspaces.screen")?.screen !== "inbox") {
+      const shown = ask.from === "inbox" ? shared("workspaces.screen")?.screen === "inbox" : Boolean(shared("workspaces.notifications.open")?.overlay);
+      if (entry.state === "failed" && !shown) {
         notify({ title: entry.kind === "allow" ? `Didn't allow ${String(ask.name ?? "it")}'s ${ask.part === "script" ? "script" : "check"}` : "Didn't send your reply", body: entry.why, level: "warning" });
       }
     };
