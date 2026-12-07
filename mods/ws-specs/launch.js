@@ -17,6 +17,10 @@
 // agent (spec/<slug>-recheck from the default branch, or the spec's own unmerged branch, or the
 // root) and Carry on with an agent… (where the spec is). Add documents… copies picked files into
 // the workspace's documents folder.
+//
+// Maps (spec herdr/maps): Make a map… and Update map start the spec preset's command with the "spec" pick, its
+// instructions left out (the task says everything: where Archify is, where the map goes). In a repo the agent works
+// on a maps/… branch in a worktree of its own (main's checkout never changes); in the workspace's maps folder, in place.
 
 import { shared, setShared, readTextFile, home, appHome, window, knownAgents, spaces, pickFiles, notify } from "herdr";
 import { exec } from "./posix.js";
@@ -27,6 +31,7 @@ import { buildSourceFrom } from "./buildfacts.js";
 import { presetsOf } from "./startfacts.js";
 import { parsePreset, usableRepo, stepBranchPlan, okId, launchPlan, herdrKey, takenBranches, defaultBranch, freeBranch, branchProblem, recordTask, findTask, coversTask, treeSlug,
   specTask, recheckTask, carryOnTask, recheckBranch, freeDocName, okDocName, addedToast, mkdirCommand, copyCommand, pickSource, pickKey } from "./pickfacts.js";
+import { makeMapPlan, updateMapPlan, makeMapTask, updateMapTask, mapBranch, mapTabName, mapStem } from "./mapviewfacts.js";
 
 export const PICK_KEY = "decision";
 export const SPEC_KEY = "spec";
@@ -250,8 +255,9 @@ function spaceAt(workspace, folder) {
 // Starts the decision preset with the pick: { terminal, tab, space }. inTree: a new space in that
 // worktree (as the board's Worktree starts a card); else a new tab in the workspace's space for
 // `folder`, or a new space there.
-async function runPreset({ workspace, folder, name, task, pick, inTree = false, presetName = "decision", status = null }) {
-  const preset = await presetNamed(presetName, workspace);
+// preset: the preset to start instead of presetName's (Make a map: the spec preset's command without its instructions).
+async function runPreset({ workspace, folder, name, task, pick, inTree = false, presetName = "decision", status = null, preset = null }) {
+  preset = preset ?? await presetNamed(presetName, workspace);
   // No pick handed over (an untouched picker, Recheck, Carry on): what this workspace starts with, read now
   // (the caller's status when a fresh one can't be read; refused in words with neither).
   if (!pick) pick = await startingPick(workspace, presetName === "spec" ? SPEC_KEY : PICK_KEY, status);
@@ -473,6 +479,71 @@ export async function startCarryOn({ workspace, spec, pick = null, status = null
     await undoTree(place.tree).catch(() => {});
     throw e;
   }
+}
+
+// --- Maps ---
+
+// The spec preset's command alone, for a map agent: the workspace's spec pick (agent, model, effort) starts it, and
+// the task says everything (the preset's own instructions are for shaping a spec, not for drawing a map).
+const mapPreset = async (workspace) => ({ ...(await specPreset(workspace)), body: "", name: "map" });
+
+// Make a map… (Archify installed, no map yet). archify: the engine's folder (map engine status' path); mapsDir: the
+// workspace's maps folder (map list's). Keep "in": a fresh maps/architecture worktree per repo Specs can read and one
+// agent at the workspace's root, told which folder each map goes to (main's checkouts never change); keep "out" (or
+// no repo): no worktree, the agent writes every map in the maps folder. Returns { trees, terminal, tab, space }.
+export async function startMakeMap({ workspace, archify, mapsDir, maps = [], pick = null, status = null }) {
+  wsCheck(workspace);
+  if (!archify) throw new Error("Archify isn't installed: install it first.");
+  if (!mapsDir) throw new Error("The maps folder isn't known yet: press Refresh, then try again.");
+  const st = status ?? await specStatus(workspace);
+  const wsName = st.name || workspace;
+  if (!st.root) throw new Error(`${wsName} has no root folder to start the agent in.`);
+  pick = await specPick(pick, workspace, st);
+  const plan = makeMapPlan(st);
+  const added = [];
+  try {
+    for (const r of plan.out ? [] : plan.repos) added.push(await makeTree(r.path, mapBranch("make"), { fresh: true }));
+    const trees = added.map((t) => ({ repo: t.repo, path: tilde(t.path), branch: t.branch, base: t.base }));
+    const task = makeMapTask({ workspace, wsName, archify: tilde(archify), mapsDir: tilde(mapsDir), trees, out: plan.out, repos: plan.repos, existing: (maps ?? []).map((m) => ({ id: m.id, file: tilde(m.file) })) });
+    const made = await runPreset({ workspace, status: st, folder: st.root, name: mapTabName("make"), task, pick, presetName: "spec", preset: await mapPreset(workspace) });
+    return { trees, ...made };
+  } catch (e) {
+    for (const t of added.reverse()) await undoTree(t).catch(() => {});
+    throw e;
+  }
+}
+
+// Update map (a picked map): a map in a repo's docs/maps on a fresh maps/<stem>-update branch in a worktree, the agent
+// started in it; one in the workspace's folder edited in place, the agent at the root. map: the list's map.
+export async function startUpdateMap({ workspace, archify, map, pick = null, status = null }) {
+  wsCheck(workspace);
+  if (!archify) throw new Error("Archify isn't installed: install it first.");
+  if (!map?.id || !map.file) throw new Error("No map to update.");
+  const st = status ?? await specStatus(workspace);
+  const wsName = st.name || workspace;
+  pick = await specPick(pick, workspace, st);
+  const plan = updateMapPlan(map, st);
+  if (plan.kind === "none") throw new Error(plan.why);
+  const stem = mapStem(map.file);
+  const preset = await mapPreset(workspace);
+  if (plan.kind === "repo") {
+    const wt = await makeTree(plan.repo.path, mapBranch("update", stem), { fresh: true });
+    try {
+      // A repo's maps are read from <repo>/docs/maps alone (herdr-ws-spec map list): the same place in the worktree.
+      const file = `docs/maps/${base(map.file)}`;
+      const task = updateMapTask({ workspace, wsName, archify: tilde(archify), map, where: { kind: "repo", repo: plan.repo.name, path: tilde(wt.path), branch: wt.branch, base: wt.base, file, mainFile: tilde(map.file) } });
+      const made = await runPreset({ workspace, status: st, folder: wt.path, name: mapTabName("update", stem), task, pick, inTree: true, presetName: "spec", preset });
+      return { branch: wt.branch, path: wt.path, ...made };
+    } catch (e) {
+      await undoTree(wt).catch(() => {});
+      throw e;
+    }
+  }
+  if (!st.root) throw new Error(`${wsName} has no root folder to start the agent in.`);
+  const repoPath = map.repo ? (st.repos ?? []).find((r) => r.name === map.repo)?.path ?? null : null;
+  const task = updateMapTask({ workspace, wsName, archify: tilde(archify), map: { ...map, file: tilde(map.file) }, where: { kind: "folder", repoPath: repoPath ? tilde(repoPath) : null } });
+  const made = await runPreset({ workspace, status: st, folder: st.root, name: mapTabName("update", stem), task, pick, presetName: "spec", preset });
+  return { branch: null, path: st.root, ...made };
 }
 
 // The documents folder's files, as names relative to it (subfolders three deep, nothing hidden).
