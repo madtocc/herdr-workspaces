@@ -4,8 +4,8 @@
 //
 // A row is one click to its thing: an agent, a run's tab (or the run in History once its tab
 // closed), the card on its board, the automation. A click on a Needs you row goes there and leaves
-// it; on an update it also marks it read. Mark all read marks every update read (the gear before it
-// opens Settings on Features) and Clear read (N) takes the read ones away. Open full list, at the top,
+// it; on an update it also marks it read. Mark all read marks every update read and Clear read (N)
+// takes the read ones away. Open full list, at the top,
 // shows Needs you (ws-inbox) full size: the same Needs you rows with the cards in Review and the specs and
 // decisions waiting for you, which this list leaves out. Every row has a quiet ×
 // (Backspace or Delete on the selected row does the same): an update, a gone row or a failure goes; a waiting agent, helper or failing pull request is
@@ -96,7 +96,6 @@ export default class Notifications extends View {
     // What was clicked here, shown at once (the switcher writes the log a moment later).
     this.read = new Set();
     this.dismissed = new Set();
-    this.away = false; // the gear was pressed with the switcher away
     this.fullAway = false; // Open full list was pressed with the switcher away
     this.undoPress = {}; // undo key -> when Put it back was pressed here
     this.undoAway = null; // the undo key whose press found ws-agents away
@@ -363,23 +362,6 @@ export default class Notifications extends View {
   render() {
     const t = theme();
     const head = (children, h) => v_flex().id("n-head").h(h).flex_none().px(14).pt(12).border_b(1).border_color(t.border).children(children);
-    // The gear before Mark all read: Settings on Features, where the bell is switched (through the
-    // switcher, as a row's click goes; the list closes, so its tooltip goes with it). Pressed with the
-    // switcher away, the list stays and "Show the sidebar to do this" (`muted`) stands in the gear's
-    // place until the switcher is back.
-    const awayNote = this.away && !switcherHere()
-      ? div().id("n-settings-away").flex_none().px(6).text_size(11.5).text_color(t.muted).child("Show the sidebar to do this") : null;
-    if (this.away && !awayNote) this.away = false;
-    const gear = awayNote ?? h_flex().id("n-settings").size(20).flex_none().rounded(5).items_center().justify_center().cursor_pointer()
-      .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Notification settings")
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        if (!switcherHere()) { this.away = true; cx.notify(); return; }
-        ask("open", { target: { kind: "action", name: "ws-switcher.settings/features" } });
-        this.shut();
-      })
-      .child(svg("mods/ws-notifications/settings.svg").size(13));
     const link = (id, text, go) => div().id(id).flex_none().px(6).py(3).rounded(5).text_size(11.5).text_color(t.muted).cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -387,7 +369,7 @@ export default class Notifications extends View {
       .child(text);
     // Open full list: Needs you (ws-inbox), full size, through the switcher (it has the cards in Review and
     // the specs waiting too, which the list leaves out); the list closes. With the switcher away, "Show the
-    // sidebar to do this" stands in its place, as for the gear. Off with Notifications (not drawn then).
+    // sidebar to do this" stands in its place. Off with Notifications (not drawn then).
     const fullAway = this.fullAway && !switcherHere();
     if (this.fullAway && !fullAway) this.fullAway = false;
     const full = fullAway ? div().id("n-full-away").flex_none().px(6).text_size(11.5).text_color(t.muted).child("Show the sidebar to do this")
@@ -398,7 +380,7 @@ export default class Notifications extends View {
       }).tooltip("Needs you: everything waiting on you, cards in Review and specs included");
     const titleRow = (right, withFull = true) => h_flex().h(20).flex_none().items_center().gap(8)
       .child(div().flex_1().min_w(0).text_size(13.5).font_semibold().text_color(t.foreground).child("Notifications"))
-      .child(h_flex().flex_none().items_center().gap(2).when(withFull, (el) => el.child(full)).child(gear).when(Boolean(right), (el) => el.child(right)));
+      .child(h_flex().flex_none().items_center().gap(2).when(withFull, (el) => el.child(full)).when(Boolean(right), (el) => el.child(right)));
     // The root's own height: a popup fits what it draws (ws-tabs opens it at the list's most).
     // While a row is open, Esc (and Cmd/Ctrl+W) closes that row, not the list.
     const onEsc = (_e, cx) => { cx.stop_propagation(); this.collapse(cx); };
