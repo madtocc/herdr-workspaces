@@ -55,6 +55,12 @@
       "words": "view specs decisions adr architecture"
     },
     {
+      "title": "Show Needs you",
+      "command": "ws-tabs.inbox",
+      "group": "Workspaces",
+      "words": "inbox needs you waiting blocked review to try notifications"
+    },
+    {
       "title": "Show Changes",
       "command": "ws-tabs.view/changes",
       "group": "Workspaces",

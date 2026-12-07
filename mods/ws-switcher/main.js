@@ -244,11 +244,15 @@ const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Tra
 const SETTLE = 1500; // ms a new space's first terminal takes to report its folder
 // The views: a workspace's (Board, Worktrees, History, Notes, Specs) and a space's (Changes, Files: space).
 // The layout holds each once, as the block `screen-<key>` in the `screens` column of `center`.
-// (ws-tabs' views.js has the same seven for the tab bar and its menu.)
+// (ws-tabs' views.js has the same seven for the tab bar and its menu.) Needs you (inbox, ws-inbox) is a
+// screen too, with no view tab: the bell's Open full list and the palette's Show Needs you open it, for
+// the shown workspace or none (its own This workspace | Everywhere chips), and it goes with Notifications
+// in Settings > Features.
 const SCREENS = {
   board: { mod: "ws-board", name: "Board" }, worktrees: { mod: "ws-worktrees", name: "Worktrees" },
   history: { mod: "ws-history", name: "History" }, notes: { mod: "ws-notes", name: "Notes" },
   specs: { mod: "ws-specs", name: "Specs" }, // also off per workspace: it then opens on the screen that turns it on
+  inbox: { mod: "ws-inbox", name: "Needs you" },
   changes: { mod: "ws-changes", name: "Changes", space: true }, files: { mod: "ws-files", name: "Files", space: true },
 };
 // A view by its key, or null: only SCREENS' own keys ("constructor" in a command's text isn't one).
@@ -263,6 +267,7 @@ function viewFits(key, ws, shown = false) {
   const v = screenOf(key);
   if (!v) return false;
   if (v.space) { const panels = shared("workspace.panels"); return shown || (Array.isArray(panels) ? panels : ["files", "changes"]).includes(key); }
+  if (key === "inbox") return true;
   if (!ws) return key === "history";
   return !(key === "worktrees" && (shared("workspaces.defs") ?? []).find((d) => d.id === ws)?.scratch);
 }
@@ -287,7 +292,8 @@ const pressAt = (e) => {
 const pointKey = (p) => (p && Number.isFinite(p.x) && Number.isFinite(p.y) ? `${p.x},${p.y}` : undefined);
 // Settings > Features, for what's drawn and opened (the runners go by this.features).
 // Specs answers to its experiment (Settings > Experimental, off unless true); nothing known yet is on.
-const featureOn = (key) => { const s = shared("workspaces.settings"); return key === "specs" ? !s || s.experimental?.specs === true : s?.features?.[key] !== false; };
+// Needs you (inbox) goes with Notifications.
+const featureOn = (key) => { const s = shared("workspaces.settings"); return key === "specs" ? !s || s.experimental?.specs === true : s?.features?.[key === "inbox" ? "notifications" : key] !== false; };
 // The views opened as panes (beside.js).
 const LEDGER = "workspaces.beside.panes";
 
@@ -2133,11 +2139,13 @@ export default class Workspaces extends View {
       notify({ title: `${v.name} belongs to a space`, body: "Start a space with + first.", level: "info" });
       return;
     }
-    if (!v.space && !active && key !== "history") {
+    if (!v.space && !active && key !== "history" && key !== "inbox") {
       notify({ title: `${v.name} belongs to a workspace`, body: "Choose a workspace in the switcher first.", level: "info" });
       return;
     }
     const shown = Boolean(scr) && scr.screen === key && (v.space ? scr.space === space.id : (scr.ws ?? null) === active);
+    // Needs you: full size only, with the shown workspace or none.
+    if (key === "inbox") { if (ask.toggle && shown) setShared("workspaces.screen", null); else this.openInbox(); return; }
     // One that has no tab in the bar here (viewFits()) isn't opened: the switcher would close it at once.
     // Changes or Files shown full size has its tab, and a pane's Pop out shows it full size, where it then fits.
     if (!viewFits(key, active, shown || Boolean(ask.popout))) {
@@ -2371,12 +2379,22 @@ export default class Workspaces extends View {
     setShared("workspaces.screen", { ws: null, screen: "history", at: Date.now() });
   }
 
+  // Needs you, full size, for the shown workspace (or none: All spaces); never back to the tabs. An older
+  // layout with no block for it: nothing.
+  openInbox() {
+    if (!featureOn("inbox") || !find(layout(), "screens-body")?.children?.some((c) => c.id === "screen-inbox")) return;
+    setShared("workspaces.screen", { ws: shared("workspaces.active") ?? null, screen: "inbox", at: Date.now() });
+  }
+
+  // "show/inbox": Needs you (openInbox).
   // "show/<screen>/<workspace>": that workspace's screen, never back to the tabs.
   // "show/board/<workspace>/<card>": its board, with that card open (ws-board takes "workspaces.board.open").
   // "show/board/<workspace>/<card>/reveal": its board with that card shown and lit, no dialog (Specs' Open on board).
   showScreen(c, cx) {
     const [, key, ws, card, how] = c.split("/");
     const plain = (v) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(v ?? ""));
+    // "show/inbox": Needs you, over whatever workspace is shown (the bell's Open full list).
+    if (key === "inbox") return this.openInbox();
     if (!screenOf(key) || screenOf(key).space || !plain(ws)) return;
     if (!(shared("workspaces.defs") ?? []).some((d) => d.id === ws)) return;
     this.openScreen(ws, key, cx);

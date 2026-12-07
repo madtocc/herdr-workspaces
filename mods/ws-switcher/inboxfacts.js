@@ -194,6 +194,17 @@ export function withToTry(text, n, checked) {
   return lines.join("\n");
 }
 
+// The board's finish column (where a card waits for you) from workspace.jsonc's "board": its "finish" when the
+// board has that column, else "review" when it has one, else its last column. The same rule as specfacts.js
+// boardColumns' finish and ws-board's boardOf (unchecked copies: change them together).
+const BOARD_COLUMNS = ["backlog", "todo", "doing", "review", "done"];
+export function finishOf(board) {
+  const b = obj(board);
+  const columns = (Array.isArray(b.columns) && b.columns.length ? b.columns : BOARD_COLUMNS).map((c) => String(c).toLowerCase());
+  const want = String(b.finish ?? "review").toLowerCase();
+  return columns.includes(want) ? want : columns[columns.length - 1];
+}
+
 // One card file as a Review item, or null when it isn't in the finish column. name: the file's name
 // (ACM-11.md); finish: the board's finish column (specfacts.js boardColumns' finish).
 export function reviewItem(ws, name, file, text, finish = "review", { wsName = "", wsColor = null } = {}) {

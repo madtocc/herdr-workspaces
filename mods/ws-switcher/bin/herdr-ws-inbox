@@ -22,7 +22,7 @@
 
 import * as I from "../inboxfacts.js";
 import { buildItems, parseStore, NOTIF_FILE } from "../notif.js";
-import { parseJsonc, boardColumns } from "../specfacts.js";
+import { parseJsonc } from "../specfacts.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -187,8 +187,7 @@ function reviewCards(w) {
   const dir = `${w.dir}/tasks`;
   let names = [];
   try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".md")).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })); } catch { return []; }
-  let finish = "review";
-  try { finish = boardColumns(w.cfg, w.id).finish; } catch {}
+  const finish = I.finishOf(w.cfg.board);
   const out = [];
   for (const n of names) {
     try {
