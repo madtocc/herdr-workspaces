@@ -4,8 +4,9 @@
 // orders them (members of a folded group too, since a query doesn't care what's folded), Scratch itself,
 // its open spaces and its kept folders. Group headers aren't kept: they fold, they don't switch. A query
 // matches a row whose name holds it, ignoring case; digits are matched like any other letter (a name
-// like "4D" or "folio11"), never read as a row's number. Each row keeps what it was made from (def,
-// space, folder) for main.js to draw and run; a row with `hidden` (S3) is kept and marked the same way.
+// like "Area 51" or "web3"), never read as a row's number. Each row keeps what it was made from (def,
+// space, folder) for main.js to draw and run. A hidden workspace (hiddenwsfacts.js) is kept too, folded under
+// Hidden (N) or not, its row marked `hidden: true`.
 
 // The query as matched: trimmed, lower case. "" is no filter.
 export function queryOf(text) {
@@ -20,15 +21,18 @@ export function nameMatches(name, query) {
 
 // tree: arrange()'s items ({ ws } | { group, members } | { pinned, ws }). scratch: { def, open, kept }, its
 // open spaces ({ id, name }) and kept folders ({ folder, name }); def null when Scratch is gone.
-// allName: the All spaces row's words. Returns [{ key, kind, name, def?, group?, space?, folder? }].
-export function filterRows(text, { tree = [], scratch = null, allName = "All spaces" } = {}) {
+// allName: the All spaces row's words. hidden: the hidden workspaces' ids.
+// Returns [{ key, kind, name, def?, group?, hidden?, space?, folder? }].
+export function filterRows(text, { tree = [], scratch = null, allName = "All spaces", hidden = [] } = {}) {
   const q = queryOf(text);
   if (!q) return [];
+  const hid = new Set(Array.isArray(hidden) || hidden instanceof Set ? hidden : []);
+  const ws = (d, group) => ({ key: `w:${d.id}`, kind: "ws", name: d.name, def: d, ...(group ? { group } : {}), ...(hid.has(d.id) ? { hidden: true } : {}) });
   const rows = [{ key: "ws-all", kind: "all", name: allName }];
   for (const it of Array.isArray(tree) ? tree : []) {
     if (!it || it.pinned) continue;
-    if (it.group) for (const d of it.members ?? []) rows.push({ key: `w:${d.id}`, kind: "ws", name: d.name, def: d, group: it.group });
-    else if (it.ws) rows.push({ key: `w:${it.ws.id}`, kind: "ws", name: it.ws.name, def: it.ws });
+    if (it.group) for (const d of it.members ?? []) rows.push(ws(d, it.group));
+    else if (it.ws) rows.push(ws(it.ws, null));
   }
   if (scratch?.def) rows.push({ key: "s:", kind: "scratch", name: scratch.def.name, def: scratch.def });
   for (const s of scratch?.open ?? []) rows.push({ key: `s:${s.id}`, kind: "scratch-space", name: s.name, space: s });

@@ -110,9 +110,10 @@
 //                        from its own run record (runfacts.js investigateTask; word: what History showed, used only
 //                        where the record has no outcome) and starts it in the run's workspace (investigate(); one
 //                        start per run within 5 s)
-//   workspaces.order     { order, folded, scratchFolded }: the menu's order and folded groups (arrange.js, ~/.herdr/workspaces/.order.json)
-//   workspaces.arrange   { order?, folded?, scratchFolded?, groups?: { id: group or null }, at }: the menu asks this block to
-//                        save a drag, a fold or a workspace's group (applyArrange())
+//   workspaces.order     { order, folded, scratchFolded, hidden, hiddenFolded }: the menu's order, folded groups and hidden
+//                        workspaces (arrange.js, hiddenwsfacts.js, ~/.herdr/workspaces/.order.json)
+//   workspaces.arrange   { order?, folded?, scratchFolded?, hidden?, hiddenFolded?, groups?: { id: group or null }, at }: the
+//                        menu asks this block to save a drag, a fold, a Hide or Unhide or a workspace's group (applyArrange())
 //
 //   workspaces.prs       task file -> its pull request's one status (prs.js), drawn by ws-board; a spec card's other
 //                        pull requests (its rows' other repos and branches) under "<task file>#<repo>|<branch>", with repo
@@ -227,6 +228,7 @@ import { buildSettings, loadFallback, isLoadFallback, checkVerdict, CHECK_SH, CO
 import { SETTINGS_FILE, parseSettings, automationSetting, fileSetting } from "./settingsfacts.js";
 import { folderOpeners } from "./openwith.js";
 import { filterRows, queryOf } from "./filterfacts.js";
+import { cleanHidden, withHidden, hiddenShut, splitHidden, hiddenTitle } from "./hiddenwsfacts.js";
 import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trusted, drainAsks } from "./beside.js";
 import { splitArgv } from "./splitfacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
@@ -2291,8 +2293,13 @@ export default class Workspaces extends View {
     if (ask.folded) saved.folded = ask.folded;
     if ("scratchFolded" in ask) saved.scratchFolded = Boolean(ask.scratchFolded);
     saved.scratchFolded = Boolean(saved.scratchFolded);
+    if (Array.isArray(ask.hidden)) saved.hidden = ask.hidden;
+    if ("hiddenFolded" in ask) saved.hiddenFolded = ask.hiddenFolded !== false;
     const groups = ask.groups ?? {};
     const was = shared("workspaces.defs") ?? [];
+    // A hidden id no workspace has any more (deleted, renamed) goes with this save; Scratch is never hidden.
+    saved.hidden = cleanHidden(saved.hidden, was.length ? was.map((d) => d.id) : null, was.find((d) => d.scratch)?.id ?? null);
+    saved.hiddenFolded = saved.hiddenFolded !== false;
     const defs = was.map((d) => (d.id in groups ? { ...d, group: groups[d.id] } : d));
     setShared("workspaces.order", saved);
     setShared("workspaces.defs", arrange(defs, saved).flatMap((it) => (it.group ? it.members : [it.ws])));
@@ -2541,6 +2548,13 @@ export default class Workspaces extends View {
     };
     const askFor = (dialog, height, id) => openOverlay({ mod: "ws-switcher", kind: "dialog", modal: true, width: 420, height, props: { dialog, id } });
     const trashIcon = () => svg("mods/workspace-chrome/archive.svg").size(14).flex_none().text_color(t.blocked);
+    // Hide or Unhide a workspace (never Scratch): out of the switcher's list into Hidden (N), or back.
+    const hideRow = (id, d) => {
+      const on = cleanHidden(shared("workspaces.order")?.hidden).includes(d.id);
+      return row(id, svg(`mods/ws-switcher/${on ? "eye" : "eye-off"}.svg`).size(14).flex_none().text_color(t.muted), `${on ? "Unhide" : "Hide"} ${d.name}`, div(),
+        () => this.setHidden(d.id, !on), { tip: on ? "Back in its place in the switcher's list"
+          : "Out of the switcher's list, under Hidden (N) at the bottom, while it's not the shown workspace and has no space open. The filter still finds it; nothing else changes." });
+    };
 
     // "Move to…": where the shown space goes. Its new workspace is then shown.
     if (this.moving && shown) {
@@ -2599,6 +2613,7 @@ export default class Workspaces extends View {
         ...(owner.scratch || owner.error ? [] : [row("ws-m-group", icon("layers"), now ? `Change ${owner.name}'s group…` : `Put ${owner.name} in a group…`, hint(now ?? "", "›"),
           (cx) => { this.grouping = owner.id; this.newGroupIn.set_value(""); this.newGroupIn.focus(); cx.notify(); },
           { keep: true, tip: "Workspaces in the same group sit together in this list, under a header that folds" })]),
+        ...(owner.scratch ? [] : [hideRow("ws-m-hide", owner)]),
         line(),
         row("ws-m-delete", trashIcon(), `Delete ${owner.name}…`, div(), () => askFor("delete", owner.scratch ? 256 : 226, owner.id), { danger: true })]);
     }
@@ -2618,7 +2633,7 @@ export default class Workspaces extends View {
           () => openOverlay({ mod: "ws-switcher", kind: "dialog", modal: true, width: 420, height: 200, props: { dialog: "scratch-trash", folder: fm } }), { danger: true })]);
     }
 
-    if (this.gear) return frame(this.gearItems(t, { defs, active, shown, sp, ps, row, line, head, hint, icon, editRow, fileRowsOf, askFor, trashIcon }));
+    if (this.gear) return frame(this.gearItems(t, { defs, active, shown, sp, ps, row, line, head, hint, icon, editRow, fileRowsOf, askFor, trashIcon, hideRow }));
 
     // The switcher: only the workspaces, to switch. A scratch space is made from the + on the Scratch
     // group's header, below; a workspace from the row pinned under the list.
@@ -2744,6 +2759,17 @@ export default class Workspaces extends View {
         items.push(div().h(30).pl(51).flex().items_center().flex_none().text_size(12).text_color(t.dim).child("No scratch spaces yet"));
         continue;
       }
+      if (r.kind === "hidden") {
+        // Hidden (N): a group header's fold row (no drag, no right-click menu). Its rows have no space open.
+        height += 28;
+        items.push(drag(h_flex().id("ws-hidden-head").h(28).px(8).gap(6).rounded(7).items_center().flex_none().cursor_pointer()
+          .tooltip(`${r.shut ? "Click to open" : "Click to fold"}. Hidden from this list until you unhide them (right-click one); the filter still finds them.`)
+          .child(svg(`mods/workspace-chrome/chevron-${r.shut ? "right" : "down"}.svg`).size(10).flex_none().text_color(t.dim))
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_medium().text_color(t.muted).child(hiddenTitle(r.n)))
+          .child(hint(div().w(13))),
+          r, () => this.foldHidden(), () => {}));
+        continue;
+      }
       if (r.kind === "group") {
         height += 28;
         const members = new Set(r.item.members.map((d) => d.id));
@@ -2762,13 +2788,16 @@ export default class Workspaces extends View {
       const mine = sp.filter((s) => assigned[s.id] === d.id);
       const status = urgent(mine);
       height += 30;
-      items.push(drag(h_flex().id(`ws-def-${d.id}`).h(30).px(8).when(Boolean(r.group), (el) => el.pl(24)).gap(9).rounded(7).items_center().flex_none().cursor_pointer()
+      // Hidden but active or with a space open: in its place, "Hidden" dim beside it. Under Hidden (N): indented
+      // as a group's rows, its group's name dim beside it.
+      const tag = r.hidden ? "Hidden" : r.under && r.group ? r.group : null;
+      items.push(drag(h_flex().id(`ws-def-${d.id}`).h(30).px(8).when(Boolean(r.group) || Boolean(r.under), (el) => el.pl(24)).gap(9).rounded(7).items_center().flex_none().cursor_pointer()
         .text_color(d.error ? t.dim : t.foreground)
         .tooltip(d.error ? `workspace.jsonc: ${d.error} · right-click for more` : workspaceTip(tilde(d.root), mine.length, status))
         .child(mark(d, defs, t, 18)).child(div().flex_1().min_w(0).truncate().child(d.name))
         // A workspace.jsonc that doesn't read: "config error" in red where its count is (the tooltip says why).
-        .child(d.error ? hint(div().text_color(t.blocked).child("config error"), check(active?.id === d.id))
-          : hint(statusMark(status, t), String(mine.length), check(active?.id === d.id))),
+        .child(d.error ? hint(...(tag ? [tag] : []), div().text_color(t.blocked).child("config error"), check(active?.id === d.id))
+          : hint(...(tag ? [tag] : []), statusMark(status, t), String(mine.length), check(active?.id === d.id))),
         r, () => { closeOverlay(props().overlay); choose(d.id); },
         (cx) => { this.wsMenu = d.id; this.handle.focus(); cx.notify(); }));
     }
@@ -2782,7 +2811,8 @@ export default class Workspaces extends View {
   filtered(t, { defs, active, assigned, sp, ps, tree, row, hint, check, icon, grow }) {
     const scratch = this.scratchParts(tree);
     const found = filterRows(this.query, { tree, scratch: { def: scratch.def, open: scratch.open,
-      kept: scratch.kept.map((f) => ({ folder: f, name: scratchLabel(f) ?? base(f) })) } });
+      kept: scratch.kept.map((f) => ({ folder: f, name: scratchLabel(f) ?? base(f) })) },
+      hidden: splitHidden(tree, shared("workspaces.order")?.hidden).hidden });
     const items = [];
     for (const r of found) {
       if (r.kind === "all") { items.push(row("ws-all", mark(null, defs, t, 18), "All spaces", hint(String(sp.length), check(!active)), () => choose(null))); continue; }
@@ -2807,9 +2837,11 @@ export default class Workspaces extends View {
       const d = r.def;
       const mine = sp.filter((s) => assigned[s.id] === d.id);
       const status = urgent(mine);
+      // A hidden one is found too (Hidden (N) folded or not), "Hidden" dim beside it; choosing it doesn't unhide it.
+      const tags = [[r.group, r.hidden && "Hidden"].filter(Boolean).join(" · ")].filter(Boolean);
       items.push(row(r.key, mark(d, defs, t, 18), d.name,
-        d.error ? hint(div().text_color(t.blocked).child("config error"), check(active?.id === d.id))
-          : hint(r.group ?? "", statusMark(status, t), String(mine.length), check(active?.id === d.id)),
+        d.error ? hint(...tags, div().text_color(t.blocked).child("config error"), check(active?.id === d.id))
+          : hint(...tags, statusMark(status, t), String(mine.length), check(active?.id === d.id)),
         () => choose(d.id),
         { dim: Boolean(d.error), tip: d.error ? `workspace.jsonc: ${d.error} · right-click for more` : workspaceTip(tilde(d.root), mine.length, status),
           menu: (cx) => { this.wsMenu = d.id; this.handle.focus(); cx.notify(); } }));
@@ -2856,7 +2888,7 @@ export default class Workspaces extends View {
   // the workspaces folder. Its submenus (Move to, the group) are menu()'s, with ‹ Back and Esc.
   // A workspace that goes away while it's open (deleted, its folder gone): the menu is All spaces' from
   // the next draw, and a group submenu for it closes (menu()'s checks).
-  gearItems(t, { defs, active, shown, sp, ps, row, line, head, hint, icon, editRow, fileRowsOf, askFor, trashIcon }) {
+  gearItems(t, { defs, active, shown, sp, ps, row, line, head, hint, icon, editRow, fileRowsOf, askFor, trashIcon, hideRow }) {
     const items = [];
     if (active) items.push(...fileRowsOf(active, "ws"));
     // The workspace's views (Board, Notes, Worktrees, History) open from their tabs in the tab bar.
@@ -2888,6 +2920,7 @@ export default class Workspaces extends View {
         (cx) => { this.grouping = active.id; this.newGroupIn.set_value(""); this.newGroupIn.focus(); cx.notify(); },
         { keep: true, tip: "Workspaces in the same group sit together in the switcher, under a header that folds" }));
     }
+    if (!active.scratch) items.push(hideRow("ws-hide", active));
     items.push(line(), row("ws-delete", trashIcon(), `Delete ${active.name}…`, div(),
       () => ask("delete", active.scratch ? 256 : 226), { danger: true }));
 
@@ -2911,17 +2944,31 @@ export default class Workspaces extends View {
   // spaces ("scratch-space", in Herdr's order), the folders kept with files but no space
   // ("scratch-folder", newest first) or "scratch-none". The header is there even with
   // Scratch gone: its + brings it back.
+  // A hidden workspace (hiddenwsfacts.js) that's the active one or has an open space keeps its place, marked
+  // `hidden`; the others leave it (a group left with none loses its header too) and go under one "hidden"
+  // row (n, shut) after the last workspace, before Scratch: rows "ws" with `under` when it's open.
   rowsOf(tree, active) {
     const saved = shared("workspaces.order") ?? {};
     const folded = new Set(saved.folded ?? []);
+    const assigned = shared("workspaces.assigned") ?? {};
+    const busy = new Set(spaces().map((s) => assigned[s.id]).filter(Boolean));
+    const { buried, surfaced } = splitHidden(tree, saved.hidden, (d) => d.id === active?.id || busy.has(d.id));
+    const gone = new Set(buried.map((b) => b.def.id));
     const rows = [];
     tree.forEach((it, top) => {
       if (it.pinned) return;
-      if (!it.group) { rows.push({ key: `w:${it.ws.id}`, kind: "ws", def: it.ws, top }); return; }
+      if (!it.group) { if (!gone.has(it.ws.id)) rows.push({ key: `w:${it.ws.id}`, kind: "ws", def: it.ws, top, hidden: surfaced.has(it.ws.id) }); return; }
+      const shown = it.members.filter((d) => !gone.has(d.id));
+      if (!shown.length) return;
       const shut = folded.has(it.group);
       rows.push({ key: `g:${it.group}`, kind: "group", name: it.group, item: it, top, shut });
-      for (const d of it.members) if (!shut || d.id === active?.id) rows.push({ key: `w:${d.id}`, kind: "ws", def: d, group: it.group, top });
+      for (const d of shown) if (!shut || d.id === active?.id) rows.push({ key: `w:${d.id}`, kind: "ws", def: d, group: it.group, top, hidden: surfaced.has(d.id) });
     });
+    if (buried.length) {
+      const shut = hiddenShut(saved);
+      rows.push({ key: "h:", kind: "hidden", n: buried.length, top: tree.length, shut });
+      if (!shut) for (const b of buried) rows.push({ key: `w:${b.def.id}`, kind: "ws", def: b.def, group: b.group, top: tree.length, under: true });
+    }
     const top = tree.length, shut = Boolean(saved.scratchFolded);
     const { def: scratch, open, kept } = this.scratchParts(tree);
     rows.push({ key: "s:", kind: "scratch", def: scratch, top, shut, open });
@@ -2966,6 +3013,19 @@ export default class Workspaces extends View {
     cx?.notify();
   }
 
+  // The Hidden (N) row clicked: folded, or open again.
+  foldHidden() {
+    setShared("workspaces.arrange", { hiddenFolded: !hiddenShut(shared("workspaces.order")), at: Date.now() });
+  }
+
+  // Hide or Unhide (a workspace's right-click, the gear): its id put in or taken out of "hidden" (.order.json),
+  // nothing else. Never Scratch.
+  setHidden(id, on) {
+    const def = (shared("workspaces.defs") ?? []).find((d) => d.id === id);
+    if (!def || def.scratch) return;
+    setShared("workspaces.arrange", { hidden: withHidden(shared("workspaces.order")?.hidden, id, on), at: Date.now() });
+  }
+
   // The Scratch header clicked: its group folded, or open again.
   foldScratch() {
     setShared("workspaces.arrange", { scratchFolded: !shared("workspaces.order")?.scratchFolded, at: Date.now() });
@@ -2978,6 +3038,8 @@ export default class Workspaces extends View {
   dropAt(rows) {
     const from = rows.find((r) => r.key === this.dragFrom), over = rows.find((r) => r.key === this.dragOver);
     if (!from || !over || from === over || from.kind.startsWith("scratch")) return null;
+    // Hidden (N) and the rows under it aren't in the order you see: nothing drags from or onto them.
+    if (from.kind === "hidden" || from.under || over.kind === "hidden" || over.under) return null;
     const upper = (this.dragY ?? 0.5) < 0.5;
     const src = from.kind === "group" ? { kind: "group", name: from.name } : { kind: "ws", id: from.def.id };
     if (over.kind.startsWith("scratch")) return { key: "s:", edge: "top", src, to: { kind: "end" } };

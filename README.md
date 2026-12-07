@@ -15,19 +15,23 @@ describes everything in full: it's the brief an agent builds it from.
 ### Workspaces
 
 A workspace is a folder of repos with its own agent instructions; it groups
-Herdr's spaces. The switcher at the top of the sidebar picks one, and the spaces
-and agents lists show only what's in it. What needs you elsewhere is in the tab
-bar's bell (below), not on the switcher.
+Herdr's spaces. The switcher at the top of the sidebar picks one (type to filter
+the list), and the spaces and agents lists show only what's in it. The gear beside
+it opens the workspace menu: its instructions, brief, settings and folders. What
+needs you elsewhere is in the tab bar's bell (below), not on the switcher.
 
 - **New space**: a click on the Spaces + makes one in the workspace's root. Hold
   it (or right-click) to name the space and choose its folder.
 - **Scratch**, always last in the switcher, holds throwaway spaces for ideas that
   belong to no project. You name each one as you make it, and it gets a fresh
   folder carrying that name, tidied away when you're done unless you keep it.
+- **Hide** a workspace you don't use now (its right-click, or the gear): it moves
+  under a folded Hidden (N) at the bottom of the switcher, and comes back in its
+  place while it's shown or has a space open. The filter still finds it.
 - **Instructions**: a workspace's `AGENTS.md` goes to the agents you start
   there (Claude Code, Codex, Antigravity and Pi). A `BRIEF.md` beside it, where the work stands today, goes with it, and
-  `~/.herdr/AGENTS.md` is a guide for the agents of every workspace. The switcher
-  menu opens a workspace's `AGENTS.md` and `BRIEF.md` in a window floating over your tabs, and its Add rule…
+  `~/.herdr/AGENTS.md` is a guide for the agents of every workspace. The workspace
+  menu (the gear) opens a workspace's `AGENTS.md` and `BRIEF.md` in a window floating over your tabs, and its Add rule…
   writes one rule into either `AGENTS.md` without opening anything.
 - **Agent numbers**: a Claude Code, Pi or Antigravity agent's row in the Agents
   list also shows its model, how full its context is and how many times it was
@@ -260,8 +264,8 @@ request against a spec haven't run against GitHub yet; only an agent's own rules
 stop it accepting or checking in your name; and Maps isn't built. While it's off,
 nothing of Specs shows or runs, and agents are told nothing about it.
 
-Once it's on, it's still off until you turn it on for a workspace: the switcher's
-menu has **Turn Specs on for Acme…** (and Views lists it as "Off for Acme"), which
+Once it's on, it's still off until you turn it on for a workspace: the workspace
+menu (the gear) has **Turn Specs on for Acme…** (and Views lists it as "Off for Acme"), which
 offers **Turn on for Acme**, which adds a `decisions` block to the
 workspace's `workspace.jsonc` and, ticked by default, an automation that reviews
 each new pull request against the decisions.
@@ -787,10 +791,10 @@ automations (`issue-to-pr`, `main-is-red`) tell their agent to make git worktree
 folders, and `morning-review`'s also runs `git fetch` in each repo. It writes `~/.herdr/workspaces/.index`, a new
 workspace's files when you make one, its `workspace.jsonc` when you rename it
 or change its group, its `AGENTS.md` or `BRIEF.md` when you open one that isn't
-there yet from the switcher menu (a starter comment), its `AGENTS.md` or
+there yet from the workspace menu (a starter comment), its `AGENTS.md` or
 `~/.herdr/AGENTS.md` when you add a rule (one list item; the guide is first made from
-its starter when there is none), `~/.herdr/workspaces/.order.json` when you drag or fold in
-the switcher menu, `~/.herdr/agent-menu.json` (the agents you hide from the +
+its starter when there is none), `~/.herdr/workspaces/.order.json` when you drag, fold, hide or unhide in
+the switcher, `~/.herdr/agent-menu.json` (the agents you hide from the +
 menu) when you hide one or bring it back,
 task files in `~/.herdr/workspaces/<id>/tasks/` and automation files in
 `~/.herdr/workspaces/<id>/automations/` and `~/.herdr/automations/` (the
@@ -872,7 +876,7 @@ image's size), links images it previews under `~/.config/herdr-app/data/ws-files
 `xdg-mime` and the `.desktop` files), looks for known editors with `command -v`,
 starts the app you pick (`open`; on Linux the editor's command, `gio launch` or
 `xdg-open`), or reveals it (`open -R`, `xdg-open` on its folder), and remembers the pick in `~/.herdr/files-prefs.json`.
-The same editor floats in a window for the switcher's Instructions, Brief and Herdr guide, and as a dialog over
+The same editor floats in a window for the workspace menu's Instructions, Brief and Herdr guide, and as a dialog over
 Settings for the guide, a broken `settings.jsonc` and a skill's `SKILL.md`; each window notes which file it shows in
 Herdr's shared state (`workspaces.files.floating`, in `~/.config/herdr-app/shared.json`), so asking for that file
 again brings it forward, and each save and close in the editor is noted there too (`workspaces.files.stamps`), so the dialog that asked takes the keyboard back and Settings or Specs read the saved file again.
@@ -971,7 +975,7 @@ Move to the board; that and Delete move the note to the Trash. On its first run 
 the Scratch workspace (`~/.herdr/workspaces/scratch/`); New scratch space makes folders in
 `~/.herdr/scratch/`, and there it deletes empty ones nobody is in (`rmdir`) and moves ones
 with files to the Trash after 7 days unused, unless they have a `.keep` file. Keep on a
-folder's row in the switcher menu writes that `.keep` (Don't keep takes it out), and its
+folder's row in the switcher writes that `.keep` (Don't keep takes it out), and its
 Move to Trash… moves the folder to the Trash when you confirm. It looks at nothing else there. Deleting Scratch closes its spaces and moves `~/.herdr/scratch`, kept
 folders included, to the Trash with it. A repo's two
 worktree scripts (`~/.herdr/workspaces/<id>/worktrees.json`) are shell lines Herdr
