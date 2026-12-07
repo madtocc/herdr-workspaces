@@ -3,12 +3,14 @@
 // under a header that folds. The order, and which groups are folded, is
 // ~/.herdr/workspaces/.order.json, written when you drag a row or fold a group:
 //
-//   { "order": ["blog", { "group": "Work" }, "acme", "globex"], "folded": ["Work"], "scratchFolded": true }
+//   { "order": ["blog", { "group": "Work" }, "acme", "globex"], "folded": ["Work"], "scratchFolded": true,
+//     "hidden": ["old-client"], "hiddenFolded": true }
 //
 // "order" is the menu from top to bottom with every group open. A workspace or group
 // it doesn't name goes after the ones it does (a new group: where its first workspace
 // was). The Scratch workspace has no group and is always last, drawn as a group of
-// its own scratch spaces ("scratchFolded": that group is folded).
+// its own scratch spaces ("scratchFolded": that group is folded). "hidden": workspaces left out of the
+// list, under its Hidden (N) row ("hiddenFolded": that row is folded, the default); hiddenwsfacts.js.
 // No imports, so node can test it.
 
 // The note written above a "group" line.
@@ -22,10 +24,13 @@ export function readOrder(text) {
   try { o = text ? JSON.parse(text) : {}; } catch {}
   const order = Array.isArray(o?.order) ? o.order.filter((e) => typeof e === "string" || typeof e?.group === "string") : [];
   const folded = Array.isArray(o?.folded) ? o.folded.filter((s) => typeof s === "string") : [];
-  return { order, folded, scratchFolded: o?.scratchFolded === true };
+  // Not a list, or not a boolean: as if it weren't there (nothing hidden; the Hidden row folded).
+  const hidden = Array.isArray(o?.hidden) ? [...new Set(o.hidden.filter((s) => typeof s === "string" && s))] : [];
+  return { order, folded, scratchFolded: o?.scratchFolded === true, hidden, hiddenFolded: o?.hiddenFolded !== false };
 }
 export const orderText = (saved) => JSON.stringify({
   order: saved.order ?? [], folded: saved.folded ?? [], ...(saved.scratchFolded ? { scratchFolded: true } : {}),
+  ...(saved.hidden?.length ? { hidden: saved.hidden, hiddenFolded: saved.hiddenFolded !== false } : {}),
 }, null, 2) + "\n";
 
 // A group's key in the order can't be a workspace's id: no folder name holds a NUL.
