@@ -660,7 +660,8 @@ says how), or by hand:
    secrets, `herdr-ws-account` keeps each agent's accounts (Settings > Accounts),
    `herdr-ws-skills` shares skills between agents (Settings > Skills),
    `herdr-ws-icon` changes Herdr's icon (Settings > App icon),
-   `herdr-ws-spec` lists, checks and records a workspace's decisions (Specs) and
+   `herdr-ws-spec` lists, checks and records a workspace's decisions (Specs),
+   `herdr-ws-inbox` lists what's waiting for you (`--all` for every workspace) and
    `herdr-ws-browser` is their headless browser (all but `herdr-ws-icon` need Node 20 or newer;
    the browser also `herdr-ws-browser engine install` once):
    ```sh
@@ -674,6 +675,7 @@ says how), or by hand:
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-icon ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-browser ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-spec ~/.local/bin/
+   ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-inbox ~/.local/bin/
    ```
    ```json
    { "programs": { "claude": { "run": ["herdr-ws-agent", "claude"] },

@@ -37,6 +37,10 @@ To hand work to another agent, use the hc skill (or read `hc --skill`, hc's own 
 - A workspace's `BRIEF.md` (next to its `AGENTS.md`) says where its work stands. Read it when that helps.
 - When the person says to note something for later, write it as a markdown file in the workspace config folder's `notes/` (next to `tasks/`), named `<YYYY-MM-DD-HHMM>-<a-few-words>.md`: the first line is its title, then plain markdown, no front matter. It shows in the workspace's Notes screen, where they can move it to the board when it's ready to be work.
 
+## What's waiting for the person
+
+When you're asked what is waiting for them, what needs them or what's left to look at ("what is waiting for me?"), run `herdr-ws-inbox --all` (`herdr-ws-inbox` alone: this workspace; `--json` for the fields) and answer from it: blocked agents and failed runs, checks and scripts to allow, specs and decisions waiting for them, cards in Review with their unchecked `## To try` steps, and pull requests needing attention. It only reads; accepting, declining and allowing stay theirs, in Herdr.
+
 ## Always
 
 - Don't open Herdr tabs, panes or helper agents unasked just because the work could run in parallel.
