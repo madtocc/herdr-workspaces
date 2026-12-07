@@ -27,6 +27,7 @@ import { parseMeta, exampleFor, lastUsedLabel, expiryDetail, TTL_CHOICES } from 
 import { vaultSetting, featureOn } from "./settingsfacts.js";
 import { cookiesInit, cookiesRender, cookiesClose } from "./cookies.js";
 import { VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_WORDS, LINE_BREAK_CMD, VALUE_FORMAT_HINT, NOTE_SUB, agentPreview, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, valueEye, scopeName, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks } from "./vaultview.js";
+import { withAlpha } from "./alphafacts.js";
 
 const vaultDir = () => `${home()}/${VAULT_DIR}`;
 const secretBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-secret`;
@@ -802,7 +803,7 @@ export default class Vault extends View {
     const pill = (text, color, bg, icon = null) => h_flex().h(22).px(8).gap(5).items_center().rounded(11).bg(bg).text_size(11.5).text_color(color)
       .when(Boolean(icon), (el) => el.child(svg(ICON(icon)).size(12))).child(text);
     const notice = (kind, title, words, action) => h_flex().mt(12).px(12).py(9).gap(9).items_start().rounded(8).border_1()
-      .border_color(kind === "err" ? t.blocked + "73" : t.working + "73").bg(kind === "err" ? t.blocked + "17" : t.working + "14")
+      .border_color(kind === "err" ? withAlpha(t.blocked, "73") : withAlpha(t.working, "73")).bg(kind === "err" ? withAlpha(t.blocked, "17") : withAlpha(t.working, "14"))
       .child(svg(ICON("warn")).size(14).mt(1).flex_none().text_color(kind === "err" ? t.blocked : t.working))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().text_size(12.5).font_medium().text_color(t.foreground).child(title))
@@ -819,8 +820,8 @@ export default class Vault extends View {
         : off ? "macOS only" : needs ? "Needs setup" : chosen ? "Selected" : "";
       const warnLook = chosen && needs;
       return v_flex().id(`v-tier-${tier}`).flex_1().min_w(0).px(12).py(10).gap(3).rounded(8).border_1()
-        .border_color(warnLook ? t.working + "8c" : chosen ? t.accent : t.input)
-        .bg(warnLook ? t.working + "0f" : chosen ? t.selected : t.background)
+        .border_color(warnLook ? withAlpha(t.working, "8c") : chosen ? t.accent : t.input)
+        .bg(warnLook ? withAlpha(t.working, "0f") : chosen ? t.selected : t.background)
         .when(off, (el) => el.opacity(0.5))
         .when(!off && !chosen && !this.busy, (el) => el.cursor_pointer().hover((s) => s.border_color(t.accent))
           .on_click((_e, cx) => { this.form = withTier(this.fv(), tier); this.said = null; this.calm(); cx.notify(); }))
@@ -848,8 +849,8 @@ export default class Vault extends View {
       .when(!f.isNew, (el) => el.items_start().child(div().text_size(14.5).line_height("22px").font_semibold().font_family("JetBrains Mono").child(f.name))
         .child(v_flex().flex_none().items_start().gap(3).child(pill(scopeLabel, t.muted, t.raised))
           .child(div().id("v-scope-fixed").text_size(11).text_color(t.dim).whitespace_nowrap().child("Fixed when made")))
-        .child(expired ? pill(expiryDetail(e, now), t.blocked, t.blocked + "24")
-          : e.tier === "protected" ? pill("Protected", t.accent, t.accent + "21", "shield") : pill("Standard", t.muted, t.raised, "vault"))
+        .child(expired ? pill(expiryDetail(e, now), t.blocked, withAlpha(t.blocked, "24"))
+          : e.tier === "protected" ? pill("Protected", t.accent, withAlpha(t.accent, "21"), "shield") : pill("Standard", t.muted, t.raised, "vault"))
         .when(dirty, (el) => el.child(div().text_size(11.5).line_height("22px").text_color(t.working).child("Unsaved")))
         .child(div().flex_1()));
 

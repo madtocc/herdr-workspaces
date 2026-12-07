@@ -37,6 +37,7 @@ import {
   identifyDue, withIdentity, signinUrlFile, signinUrlOf, signinAskFile, askOf, codeView,
 } from "./accountfacts.js";
 import { group, page as pageOf, stateRow } from "./look.js";
+import { withAlpha } from "./alphafacts.js";
 
 const WAITING = "workspaces.accounts.waiting";
 const ADD_PICK = "wsx-acc-add";
@@ -579,7 +580,7 @@ function accountRow(t, view, g, a, sep, waiting) {
     ? removeWords(g.agent, v.title, asking.on, nextDefault(g, a.id))
     : signoutWords(v.title, asking.on, Boolean(a.main));
   return v_flex().w_full().child(line)
-    .child(h_flex().id(`wsx-acc-ask-${k}`).mx(16).mb(10).px(12).py(10).gap(12).items_center().rounded(8).bg(t.blocked + "1a")
+    .child(h_flex().id(`wsx-acc-ask-${k}`).mx(16).mb(10).px(12).py(10).gap(12).items_center().rounded(8).bg(withAlpha(t.blocked, "1a"))
       .child(div().flex_1().min_w(0).text_size(12.5).line_height("18px").text_color(t.foreground).child(askWords))
       .child(link(t, `wsx-acc-ask-cancel-${k}`, "Cancel", (_e, cx) => { acc.ask = null; closePicking(view, cx); }))
       .child(button(t, `wsx-acc-ask-go-${k}`, asking.op === "remove" ? "Remove" : "Sign out", (_e, cx) => confirmAsk(view, cx), "danger")));
