@@ -923,6 +923,36 @@ export function askState(answer, pressedAt, now, wait) {
   return { state: "failed", why: "Nothing came back. Show the sidebar, then try again." };
 }
 
+// Whether a press of Allow on an open row goes to the switcher, for the bell's list and Needs you (ws-inbox)
+// alike: { go: true }, or { go: false, note } where note ({ text, tone }) is what the row says, or null for a
+// press that doesn't count and says nothing. pending: askState of an Allow already asked (null: none); drawn:
+// { text, part, at } (the text the panel shows, since when); fresh: the row's allow as a fresh look has it
+// (allowOf); slidAt: when rows last moved; here: the switcher's sidebar copy is running. In order: one on its way
+// or done; within 500 ms of rows moving or of the text changing on screen; the text drawn isn't the text now;
+// the switcher away.
+export const SIDEBAR_NOTE = "Show the sidebar to do this";
+export function allowPress({ pending = null, drawn = null, fresh = null, slidAt = 0, here = true, now = Date.now() } = {}) {
+  if (pending && pending.state !== "failed") return { go: false, note: null };
+  if (tooSoon(slidAt, now) || tooSoon(drawn?.at, now)) return { go: false, note: null };
+  if (!drawn || !fresh || fresh.text !== drawn.text || fresh.part !== drawn.part) return { go: false, note: { text: "It changed: read it again.", tone: "blocked" } };
+  if (!here) return { go: false, note: { text: SIDEBAR_NOTE, tone: "muted" } };
+  return { go: true, note: null };
+}
+
+// The same for Send (or Enter) on an open Reply. pending: askState of a reply already asked; text: what's typed,
+// trimmed; peek: the screen drawn ({ address, ok, lines, at }); address: the row's agent. In order: one on its
+// way; nothing typed, no screen read or another agent's; within 500 ms of rows moving or of the screen changing;
+// a menu on it (hc's Enter would pick its lit option: never from here); too long; the switcher away.
+export function replyPress({ pending = null, text = "", peek = null, address = null, slidAt = 0, here = true, now = Date.now() } = {}) {
+  if (pending?.state === "busy") return { go: false, note: null };
+  if (!text || !peek?.ok || peek.address !== address) return { go: false, note: null };
+  if (tooSoon(slidAt, now) || tooSoon(peek.at, now)) return { go: false, note: null };
+  if (isMenuScreen(peek.lines)) return { go: false, note: { text: MENU_NOTE, tone: "muted" } };
+  if (text.length > REPLY_MAX) return { go: false, note: { text: "That's long for a reply: use Send a message in the Agents list.", tone: "blocked" } };
+  if (!here) return { go: false, note: { text: SIDEBAR_NOTE, tone: "muted" } };
+  return { go: true, note: null };
+}
+
 // The answers with this one added, those older than ANSWERS_KEEP_MS gone, at most 20.
 export function putAnswer(answers, id, entry, now) {
   const kept = Object.entries(obj(answers)).filter(([, v]) => v && now - (v.at ?? 0) < ANSWERS_KEEP_MS).sort((x, y) => (y[1].at ?? 0) - (x[1].at ?? 0)).slice(0, 19);

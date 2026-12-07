@@ -17,6 +17,15 @@
 // chips pick the scope (Everywhere only, while no workspace is shown); Everywhere labels each row with its
 // workspace's mark and name.
 //
+// Inline, as in the bell's list and through the same guards (notif.js allowPress and replyPress) and the same
+// switcher (main.js bellAllow and bellReply, which check again before they act): a check or a script to allow has
+// Show (its exact text, where it runs, Allow); an agent waiting on you has Reply (its whole screen, read again
+// every 2 s, a box and Send; a menu on it is never typed into); a run that ended badly has Investigate (a
+// reviewer told about the run); a run held for a sign-in has Open Accounts. A card in Review shows its ## To try
+// steps with a box each: a click ticks it or takes the tick off in the card's file, only when the file is still the
+// text the row was drawn from (and written with writeTextFile's compare-and-swap); changed on disk, nothing is
+// written, the row says so and shows the card as it is now. Accept, Decline and Checked stay in Specs.
+//
 // A row's click goes to its thing: an agent's terminal (its workspace shown first), a run that waits on you
 // to its tab, any other run and a check or script to allow to the automation in Automations, a spec or a
 // decision to Specs on it (nothing is accepted, declined or checked here), a card to the board with it shown
@@ -25,11 +34,15 @@
 // row says "Show the sidebar to do this" in place and nothing is asked.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { agents, terminals, spaces, shared, setShared, theme, checking, window, run, home, appHome } from "herdr";
+import { v_flex, h_flex, ScrollHandle, InputState, Input } from "gpui-base";
+import { agents, terminals, spaces, shared, setShared, theme, checking, window, run, home, appHome, hc, readTextFile, writeTextFile } from "herdr";
 import { exec } from "./posix.js";
-import { ACT_KEY, STORE_KEY, RESTORES_KEY, buildItems, wsColorOf, ago, stamp, pushQueue } from "./notif.js";
-import { SECTIONS, EMPTY_WORDS, bellSections, specItems, reviewItem, finishOf, scoped, totalOf, emptySections } from "./inboxfacts.js";
+import {
+  ACT_KEY, STORE_KEY, RESTORES_KEY, buildItems, wsColorOf, ago, stamp, pushQueue,
+  ANSWERS_KEY, askState, tooSoon, screenLines, sameScreen, hcWhy, codeBoxHeight, peekBoxHeight, CODE_LINE, PEEK_LINE, PEEK_EVERY,
+  ALLOW_WAIT_MS, REPLY_WAIT_MS, isMenuScreen, MENU_NOTE, allowPress, replyPress, SIDEBAR_NOTE,
+} from "./notif.js";
+import { SECTIONS, EMPTY_WORDS, bellSections, specItems, reviewItem, finishOf, withToTry, scoped, totalOf, emptySections } from "./inboxfacts.js";
 
 const settings = () => shared("workspaces.settings") ?? null;
 const featureOn = (key) => settings()?.features?.[key] !== false;
@@ -43,7 +56,18 @@ const specBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const CARDS_EVERY = 20000;
 const SPECS_EVERY = 60000;
-const AWAY_WORDS = "Show the sidebar to do this";
+const AWAY_WORDS = SIDEBAR_NOTE;
+const tilde = (p) => { const h = home(); return p === h ? "~" : String(p).startsWith(`${h}/`) ? `~${String(p).slice(h.length)}` : String(p); };
+// What's typed in a Reply, per agent (its terminal), while Herdr runs (as the bell keeps its own): gone once
+// sent, after an hour, or past 20 agents.
+const DRAFTS = new Map();
+const draftOf = (address) => { const d = DRAFTS.get(address); return d && Date.now() - d.at < 3600e3 ? d.text : ""; };
+const setDraft = (address, text) => {
+  if (!address) return;
+  DRAFTS.delete(address);
+  if (String(text ?? "").trim()) DRAFTS.set(address, { text: String(text), at: Date.now() });
+  while (DRAFTS.size > 20) DRAFTS.delete(DRAFTS.keys().next().value);
+};
 // Each card file's name and text, one workspace's tasks/ at once: a record separator (\036) before each name
 // and after it, then the text.
 const CARDS_SH = `cd "$1" 2>/dev/null || exit 0
@@ -75,9 +99,24 @@ export default class Inbox extends View {
     this.hover = null;    // the row under the pointer (its key)
     this.away = null;     // the row whose press found the switcher away (its key)
     this.showing = false;
+    this.slidAt = 0;      // when rows last came, went or moved (a button may have slid under the pointer)
+    this.open = null;     // the row opened in place: { key, kind: "allow" | "reply" }
+    this.toggledAt = 0;
+    this.drawn = {};      // row key -> { text, part, at }: the text its Allow panel shows, since when
+    this.asks = {};       // row key -> { id, at, kind, address?, seen }: an Allow or a Send asked of the switcher
+    this.notes = {};      // row key -> { text, tone }: the row's own word under its panel or in its detail's place
+    this.peek = null;     // the open Reply's screen: { address, lines, ok, err, busy, readAt, at (changed) }
+    this.replyIn = null;  // its box (one at a time)
+    this.peekScroll = ScrollHandle.new();
+    this.replyFocused = false;
+    this.tryNotes = {};   // card key -> { text, tone }: a To try tick that wasn't written, and why
+    this.trying = new Set(); // cards whose tick is being written
+    this.cardGen = {};    // workspace -> a count bumped by each tick written, so an older read doesn't undo it
     if (checking()) return;
     // On a timer, not in render: a task started while rendering never gets to run.
     cx.timer.every(500, (cx) => this.tick(cx));
+    // Answers, rows that went and the open Reply's screen, a few times a second while a row is open.
+    cx.timer.every(250, (cx) => this.housekeep(cx));
   }
 
   // The workspaces in scope: the shown one, or every one (Everywhere, or no workspace shown).
@@ -90,7 +129,9 @@ export default class Inbox extends View {
   tick(cx) {
     const showing = shared("workspaces.screen")?.screen === "inbox" && featureOn("notifications");
     const back = showing && !this.showing;
+    const left = !showing && this.showing;
     this.showing = showing;
+    if (left) this.collapse(cx);
     if (!showing) return;
     if (back) { this.handle.focus(); this.away = null; }
     const now = Date.now();
@@ -155,10 +196,10 @@ export default class Inbox extends View {
     if (!def || !featureOn("board")) { this.cards[id] = []; return; }
     this.busy.cards.add(id);
     const dir = `${home()}/.herdr/workspaces/${id}/tasks`;
+    const gen = this.cardGen[id] ?? 0;
     cx.spawn(async (cx) => {
       const r = await exec("sh", ["-c", CARDS_SH, "sh", dir], { timeout: 15000 }).catch(() => null);
-      this.busy.cards.delete(id);
-      if (!r || r.code !== 0) { cx.notify(); return; }
+      if (!r || r.code !== 0) { this.busy.cards.delete(id); cx.notify(); return; }
       const parts = String(r.stdout ?? "").split("\u001e");
       const finish = finishOf(def.board);
       const wsColor = wsColorOf(def, shared("workspaces.defs") ?? []);
@@ -167,14 +208,214 @@ export default class Inbox extends View {
         const name = parts[i];
         if (!name.endsWith(".md")) continue;
         try {
-          const it = reviewItem(id, name, `${dir}/${name}`, parts[i + 1], finish, { wsName: def.name, wsColor });
+          if (!reviewItem(id, name, `${dir}/${name}`, parts[i + 1], finish)) continue;
+          // A card in review: its text as Herdr reads the file (what a tick compares and swaps against).
+          const raw = await readTextFile(`${dir}/${name}`).catch(() => null);
+          const it = this.cardItem(id, name, raw, def);
           if (it) list.push(it);
         } catch {}
       }
+      this.busy.cards.delete(id);
+      // A tick written meanwhile: this read may be from before it; the next one counts.
+      if ((this.cardGen[id] ?? 0) !== gen) { this.readAt.cards[id] = 0; return; }
       list.sort((a, b) => String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
       this.cards[id] = list;
       cx.notify();
     });
+  }
+
+  // A card file's Review item with the text it was read from (raw), or null when it isn't in review.
+  cardItem(id, name, raw, def = defOf(id)) {
+    if (typeof raw !== "string" || !def) return null;
+    const it = reviewItem(id, name, `${home()}/.herdr/workspaces/${id}/tasks/${name}`, raw, finishOf(def.board), { wsName: def.name, wsColor: wsColorOf(def, shared("workspaces.defs") ?? []) });
+    return it ? { ...it, name, raw } : null;
+  }
+  // A card as it is now in the list (text: its file's text now; null or not in review: it leaves the list).
+  putCard(it, text) {
+    const list = this.cards[it.workspace] ?? [];
+    const next = typeof text === "string" ? this.cardItem(it.workspace, it.name, text) : null;
+    this.cards[it.workspace] = list.flatMap((x) => (x.key === it.key ? (next ? [next] : []) : [x]));
+  }
+
+  // A To try box clicked: tick it, or take the tick off, in the card's file. Only when the file is still the
+  // text the row was drawn from, and written with compare-and-swap (writeTextFile replaces it only while it is
+  // that text). Changed on disk (or gone): nothing is written, the row says so and shows the card as it is now.
+  toggleTry(it, n, cx) {
+    const step = it?.toTryItems?.[n];
+    if (!step || this.trying.has(it.key)) return;
+    this.trying.add(it.key);
+    this.cardGen[it.workspace] = (this.cardGen[it.workspace] ?? 0) + 1;
+    cx.spawn(async (cx) => {
+      try {
+        const cur = await readTextFile(it.file).catch(() => null);
+        const refuse = (text, why) => { this.tryNotes[it.key] = { text: why, tone: "blocked" }; this.putCard(it, text); };
+        if (cur == null) return refuse(null, "Its file isn't there any more.");
+        if (cur !== it.raw) return refuse(cur, "It changed on disk: this is how it is now. Nothing was ticked.");
+        const next = withToTry(cur, n, !step.checked);
+        if (next == null) return refuse(cur, "Its To try changed: this is how it is now. Nothing was ticked.");
+        try { await writeTextFile(it.file, next, cur); }
+        catch {
+          const now = await readTextFile(it.file).catch(() => null);
+          return refuse(now, "It changed on disk as it was written: this is how it is now. Nothing was ticked.");
+        }
+        delete this.tryNotes[it.key];
+        this.putCard(it, next);
+      } finally {
+        this.trying.delete(it.key);
+        cx.notify();
+      }
+    });
+  }
+
+  // Opens a row in place (kind "allow" or "reply"), or closes it when it's the open one; a second press within
+  // 400 ms (the rest of a double-click) doesn't count. The bell's toggle.
+  toggle(it, kind, cx) {
+    const now = Date.now();
+    if (!it || tooSoon(this.toggledAt, now, 400)) return;
+    this.toggledAt = now;
+    const was = this.open;
+    this.collapse(null);
+    if (was?.key === it.key && was.kind === kind) { cx.notify(); return; }
+    this.open = { key: it.key, kind };
+    if (kind === "reply") this.openReply(it, cx);
+    cx.notify();
+  }
+  // Closes the open row; a Reply's text stays in DRAFTS, and the screen takes the keyboard back from its box.
+  collapse(cx) {
+    if (!this.open) return;
+    if (this.open.kind === "reply" && this.replyIn) {
+      const box = this.replyIn;
+      setDraft(this.peek?.address, box.value());
+      if (this.replyFocused) { box.blur(); this.replyFocused = false; this.handle.focus(); }
+      this.replyIn = null;
+      box.release();
+    }
+    this.open = null;
+    this.peek = null;
+    this.slidAt = Date.now();
+    cx?.notify();
+  }
+  // A Reply opens: a box of its own (with what was typed for that agent before), its screen read at once.
+  openReply(it, cx) {
+    const r = it.bell?.reply;
+    if (!r) return;
+    if (this.replyIn) { setDraft(this.peek?.address, this.replyIn.value()); this.replyIn.release(); this.replyIn = null; }
+    const box = InputState.new({ placeholder: `Reply to ${r.name}`, value: draftOf(r.address) });
+    this.replyIn = box;
+    box.on("change", (_e, cx) => {
+      if (this.replyIn !== box) return;
+      setDraft(r.address, box.value());
+      if (this.open) delete this.notes[this.open.key];
+      cx.notify();
+    });
+    box.on("submit", (_e, cx) => {
+      if (this.replyIn !== box) return;
+      const cur = this.bell().blocked.find((x) => x.key === this.open?.key);
+      if (cur?.bell?.reply) this.sendReply(cur, cx);
+    });
+    box.on("focus", (_e, cx) => { if (this.replyIn === box) { this.replyFocused = true; cx.notify(); } });
+    box.on("blur", (_e, cx) => { if (this.replyIn === box) { this.replyFocused = false; cx.notify(); } });
+    this.peek = { address: r.address, lines: [], ok: false, err: null, busy: false, readAt: 0, at: 0 };
+    box.focus();
+    cx.timer.after(150, () => { if (this.replyIn === box && this.open?.kind === "reply") box.focus(); });
+    this.readPeek(cx);
+  }
+  // The open Reply's screen, read again (hc read --lines 0): the lines change only when the screen did.
+  readPeek(cx) {
+    const p = this.peek;
+    if (!p || p.busy || checking()) return;
+    p.busy = true;
+    const address = p.address;
+    cx.spawn(async (cx) => {
+      const r = await hc(["read", "--lines", "0", "--", address]).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+      const q = this.peek;
+      if (!q || q.address !== address) return;
+      q.busy = false;
+      q.readAt = Date.now();
+      let changed = false;
+      if (r.code !== 0) { changed = q.ok || q.err !== hcWhy(r); q.ok = false; q.err = hcWhy(r); }
+      else {
+        const lines = screenLines(r.stdout);
+        if (!q.ok || !sameScreen(lines, q.lines)) { q.lines = lines; q.at = Date.now(); changed = true; if (lines.length) this.peekScroll.scroll_to_item(lines.length - 1); }
+        q.ok = true;
+        q.err = null;
+      }
+      if (changed) cx.notify();
+    });
+  }
+  // A few times a second while shown: the open row gone closes; an answer that came in is taken (a Reply sent
+  // forgets its text and closes; one refused because the screen changed shows the new screen); the open Reply's
+  // screen is read again every PEEK_EVERY.
+  housekeep(cx) {
+    if (!this.showing || (!this.open && !Object.keys(this.asks).length)) return;
+    const now = Date.now();
+    let changed = false;
+    const b = this.bell();
+    if (this.open && ![...b.blocked, ...b.allow].some((x) => x.key === this.open.key)) { this.collapse(null); changed = true; }
+    const answers = shared(ANSWERS_KEY) ?? {};
+    for (const [key, p] of Object.entries(this.asks)) {
+      const a = answers[p.id];
+      if (!a || p.seen) continue;
+      p.seen = true;
+      changed = true;
+      if (p.kind !== "reply") continue;
+      if (a.state === "done") {
+        setDraft(p.address, "");
+        if (this.open?.key === key) { this.replyIn?.set_value(""); this.collapse(null); }
+        delete this.asks[key];
+      } else if (Array.isArray(a.screen) && this.open?.key === key && this.peek?.address === p.address && !sameScreen(a.screen, this.peek.lines)) {
+        this.peek.lines = a.screen; this.peek.ok = true; this.peek.err = null; this.peek.at = now;
+        if (a.screen.length) this.peekScroll.scroll_to_item(a.screen.length - 1);
+      }
+    }
+    if (this.open?.kind === "reply" && this.peek && !this.peek.busy && now - this.peek.readAt >= PEEK_EVERY) this.readPeek(cx);
+    if (changed) cx.notify();
+  }
+  // Allow on an open row: notif.js allowPress decides (the bell's guards), then the switcher reads the file
+  // again and allows only that exact text.
+  pressAllow(it, cx) {
+    const now = Date.now();
+    const pend = this.asks[it.key];
+    const d = this.drawn[it.key];
+    const fresh = this.bell().allow.find((x) => x.key === it.key)?.bell?.allow ?? null;
+    const v = allowPress({ pending: pend ? askState((shared(ANSWERS_KEY) ?? {})[pend.id], pend.at, now, ALLOW_WAIT_MS) : null, drawn: d, fresh, slidAt: this.slidAt, here: switcherHere(), now });
+    if (!v.go) { if (v.note) { this.notes[it.key] = v.note; cx.notify(); } return; }
+    delete this.notes[it.key];
+    const id = ask("allow", { item: it.key, workspace: fresh.ws, name: fresh.name, part: fresh.part, text: d.text });
+    this.asks[it.key] = { id, at: now, kind: "allow", seen: false };
+    cx.timer.after(ALLOW_WAIT_MS + 100, (cx) => cx.notify());
+    cx.notify();
+  }
+  // Send (or Enter) on an open Reply: notif.js replyPress decides, then the switcher reads the screen again and
+  // types it in only while it's unchanged.
+  sendReply(it, cx) {
+    const now = Date.now();
+    const p = this.peek, text = String(this.replyIn?.value() ?? "").trim();
+    const pend = this.asks[it.key];
+    const v = replyPress({ pending: pend ? askState((shared(ANSWERS_KEY) ?? {})[pend.id], pend.at, now, REPLY_WAIT_MS) : null, text, peek: p, address: it.bell?.reply?.address, slidAt: this.slidAt, here: switcherHere(), now });
+    if (!v.go) { if (v.note) { this.notes[it.key] = v.note; cx.notify(); } return; }
+    delete this.notes[it.key];
+    const id = ask("reply", { item: it.key, address: p.address, text, screen: p.lines });
+    this.asks[it.key] = { id, at: now, kind: "reply", address: p.address, seen: false };
+    cx.timer.after(REPLY_WAIT_MS + 100, (cx) => cx.notify());
+    cx.notify();
+  }
+  // A failed run's Investigate: the switcher starts the reviewer preset in the run's workspace, told about the run
+  // (the bell's). Not within 500 ms of rows moving; with the switcher away, the row says so.
+  pressInvestigate(it, cx) {
+    const inv = it.bell?.investigate;
+    if (!inv || tooSoon(this.slidAt, Date.now())) return;
+    if (!switcherHere()) { this.notes[it.key] = { text: AWAY_WORDS, tone: "muted" }; cx.notify(); return; }
+    setShared("workspaces.launch", { workspace: inv.ws, name: "reviewer", run: { id: inv.runId }, at: Date.now() });
+    this.notes[it.key] = { text: "A reviewer is starting: it says why, changing nothing.", tone: "muted" };
+    cx.notify();
+  }
+  // A row's own button (Open Accounts on a run held for a sign-in): its target, through the switcher.
+  pressButton(it, cx) {
+    const b = it.bell?.button;
+    if (!b?.target || tooSoon(this.slidAt, Date.now())) return;
+    if (!switcherHere()) { this.notes[it.key] = { text: AWAY_WORDS, tone: "muted" }; cx.notify(); return; }
+    ask("open", { target: b.target });
   }
 
   // What the screen shows now: the scope's workspaces and the five sections kept for it.
@@ -286,13 +527,119 @@ export default class Inbox extends View {
     const detailOf = (it, sec) => (sec === "specs" ? it.text.replace(/^.*? — /, "") + (it.title ? ` · ${it.id}` : "")
       : sec === "review" ? (it.toTryTotal ? `${it.toTryUnchecked} of ${it.toTryTotal} To try unchecked` : "No To try steps")
       : sec === "prs" ? it.reason : it.bell?.detail ?? "");
+    // Rows that came, went or moved: a button may have slid under the pointer (no press for 500 ms).
+    const ids2 = SECTIONS.flatMap((x) => (shown[x.key] ?? []).map((it) => it.key)).join("\n");
+    if (this.lastIds !== undefined && this.lastIds !== ids2) this.slidAt = now;
+    this.lastIds = ids2;
+    const answers = shared(ANSWERS_KEY) ?? {};
+    const stop = (_e, cx) => cx.stop_propagation();
+    // A quiet button on a row's place line (the bell's: Show, Reply, Investigate, Open Accounts); "Hide" while it's open.
+    const smallBtn = (id, label, on, go) => h_flex().id(id).h(20).min_w(52).px(8).flex_none().rounded(4).items_center().justify_center()
+      .text_size(11.5).border(1).border_color(on ? t.accent : t.input).bg(on ? t.selected : t.canvas).text_color(on ? t.foreground : t.muted)
+      .cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", stop)
+      .on_click((_e, cx) => { cx.stop_propagation(); go(cx); })
+      .child(on ? "Hide" : label);
+    // A panel's buttons, as a dialog's footer draws them: the quiet one, then the main one (solid) at the right.
+    const panelBtn = (id, label, main, enabled, go, why = null) => h_flex().id(id).h(26).px(12).flex_none().rounded(6).items_center().justify_center()
+      .text_size(12).font_medium().border(1).border_color(main ? t.solid : t.input).bg(main ? t.solid : t.raised).text_color(main ? t.solid_foreground : t.foreground)
+      .when(!enabled, (el) => el.opacity(0.45))
+      .when(enabled, (el) => el.cursor_pointer().hover((st) => st.opacity(0.88)))
+      .when(!enabled && Boolean(why), (el) => el.tooltip(why))
+      .on_mouse_down("left", stop)
+      .on_click((_e, cx) => { cx.stop_propagation(); if (enabled) go(cx); })
+      .child(label);
+    const noteLine = (id, note, hint) => div().id(id).flex_1().min_w(0).truncate().text_size(11.5)
+      .text_color(note ? (note.tone === "blocked" ? t.blocked : t.muted) : t.dim)
+      .when(Boolean(note?.text ?? hint), (el) => el.tooltip(note?.text ?? hint)).child(note?.text ?? hint ?? "");
+    // An Allow row opened: the exact text (every line, the box scrolls when it's long), where it runs, Allow.
+    const allowPanel = (it, id) => {
+      const a = it.bell.allow;
+      if (this.drawn[it.key]?.text !== a.text || this.drawn[it.key]?.part !== a.part) {
+        const was = this.drawn[it.key];
+        this.drawn[it.key] = { text: a.text, part: a.part, at: now };
+        delete this.asks[it.key];
+        delete this.notes[it.key];
+        if (was && was.part === a.part) this.notes[it.key] = { text: "It changed on disk: read it again.", tone: "blocked" };
+      }
+      const pend = this.asks[it.key];
+      const st = pend ? askState(answers[pend.id], pend.at, now, ALLOW_WAIT_MS) : null;
+      const note = this.notes[it.key] ?? (st?.state === "busy" ? { text: "Allowing…", tone: "muted" } : st?.state === "done" ? { text: "Allowed. It runs from its next start.", tone: "muted" }
+        : st?.state === "failed" ? { text: st.why, tone: "blocked" } : null);
+      const folder = /^[/~]/.test(a.folder) ? tilde(a.folder) : a.folder.charAt(0).toLowerCase() + a.folder.slice(1);
+      const runsIn = folder ? `Runs in ${folder}${a.part === "script" ? `, with ${a.shell}` : ""}` : a.part === "script" ? `Runs with ${a.shell}` : "";
+      return v_flex().id(`${id}-panel`).mt(8).flex_none().min_w(0).on_mouse_down("left", stop).on_click(stop)
+        .child(v_flex().id(`${id}-code`).h(codeBoxHeight(a.text)).flex_none().overflow_y_scrollbar().px(10).py(8).rounded(6).bg(t.raised)
+          .font_family("JetBrains Mono").text_size(11.5).line_height(`${CODE_LINE}px`).text_color(t.foreground)
+          .children(a.text.split("\n").map((line) => div().w_full().child(line || " "))))
+        .child(div().id(`${id}-folder`).h(18).mt(6).flex_none().min_w(0).truncate().text_size(11.5).text_color(t.muted)
+          .when(Boolean(runsIn), (el) => el.tooltip(runsIn)).child(runsIn))
+        .child(h_flex().h(26).mt(8).flex_none().gap(6).items_center()
+          .child(noteLine(`${id}-note`, note, null))
+          .child(panelBtn(`${id}-open`, "Open", false, true, (cx) => this.jump(it, "allow", cx)))
+          .child(panelBtn(`${id}-allow`, "Allow", true, !st || st.state === "failed", (cx) => this.pressAllow(it, cx), st?.state === "done" ? "Allowed" : "Allowing…")));
+    };
+    // The open Reply's lines as drawn (one line while it reads or can't).
+    const peekShown = () => {
+      const p = this.peek;
+      if (!p?.ok) return { lines: [p?.err ? `Couldn't read its screen: ${p.err}` : "Reading its screen…"], dim: true };
+      return p.lines.length ? { lines: p.lines, dim: false } : { lines: ["(Its screen is empty.)"], dim: true };
+    };
+    // A Reply opened: the agent's whole screen, a box and Send.
+    const replyPanel = (it, id) => {
+      const shownPeek = peekShown();
+      const pend = this.asks[it.key];
+      const st = pend ? askState(answers[pend.id], pend.at, now, REPLY_WAIT_MS) : null;
+      const busy = st?.state === "busy";
+      const typed = String(this.replyIn?.value() ?? "").trim();
+      const menu = Boolean(this.peek?.ok) && isMenuScreen(this.peek.lines);
+      const canSend = Boolean(this.peek?.ok) && Boolean(typed) && !busy && !menu;
+      const why = busy ? "Sending…" : !this.peek?.ok ? "Its screen shows here first" : menu ? MENU_NOTE : !typed ? "Type a reply first" : null;
+      const note = (menu ? { text: MENU_NOTE, tone: "muted" } : null) ?? this.notes[it.key]
+        ?? (busy ? { text: "Sending…", tone: "muted" } : st?.state === "failed" ? { text: st.why, tone: "blocked" } : null);
+      return v_flex().id(`${id}-panel`).mt(8).flex_none().min_w(0).on_mouse_down("left", stop).on_click(stop)
+        .child(v_flex().id(`${id}-screen`).h(peekBoxHeight(shownPeek)).flex_none().overflow_y_scrollbar().track_scroll(this.peekScroll)
+          .px(10).py(6).rounded(6).bg(t.raised)
+          .font_family("JetBrains Mono").text_size(11).line_height(`${PEEK_LINE}px`).text_color(shownPeek.dim ? t.dim : t.muted)
+          .children(shownPeek.lines.map((line) => div().w_full().child(line || " "))))
+        .child(h_flex().h(28).mt(8).flex_none().gap(6).items_center()
+          .child(h_flex().id(`${id}-box`).flex_1().min_w(0).h(28).px(8).items_center().rounded(6).border_1()
+            .border_color(this.replyFocused ? t.accent : t.input).bg(t.background).cursor_text()
+            .child(this.replyIn ? Input.new(this.replyIn).w_full().text_size(12).text_color(t.foreground) : null))
+          .child(panelBtn(`${id}-send`, "Send", true, canSend, (cx) => this.sendReply(it, cx), why)))
+        .child(h_flex().h(16).mt(6).flex_none().min_w(0)
+          .child(noteLine(`${id}-note`, note, "Enter sends it · it answers what its screen shows")));
+    };
+    // A card's To try steps, a box each (Worktrees' checkbox look); a click ticks it in the card's file.
+    const tryList = (it, id) => v_flex().id(`${id}-try`).mt(6).flex_none().min_w(0).gap(2)
+      .children(it.toTryItems.map((x, n) => h_flex().id(`${id}-try-${n}`).h(24).flex_none().min_w(0).gap(8).items_center().px(4).rounded(5)
+        .cursor_pointer().hover((st) => st.bg(t.hover))
+        .when(this.trying.has(it.key), (el) => el.opacity(0.6))
+        .tooltip(x.checked ? "Take the tick off, in the card's file" : "Tick it, in the card's file")
+        .on_mouse_down("left", stop)
+        .on_click((_e, cx) => { cx.stop_propagation(); this.toggleTry(it, n, cx); })
+        .child(h_flex().size(15).flex_none().rounded(4).border_1().items_center().justify_center()
+          .border_color(x.checked ? t.accent : t.input).when(x.checked, (el) => el.bg(t.accent).text_color(t.accent_foreground)
+            .child(svg("mods/workspace-chrome/check.svg").size(11))))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(x.checked ? t.dim : t.foreground).child(x.text))))
+      .when(Boolean(this.tryNotes[it.key]), (el) => el.child(div().id(`${id}-try-note`).mt(2).min_w(0).text_size(11.5).text_color(t.blocked).child(this.tryNotes[it.key].text)));
     const row = (it, sec, i) => {
       const id = `inbox-${sec}-${i}`;
       const hovered = this.hover === it.key;
       const awayNote = this.away === it.key && !switcherHere() ? AWAY_WORDS : null;
-      const detail = awayNote ?? detailOf(it, sec);
+      const open = this.open?.key === it.key ? this.open.kind : null;
+      // A note of the row's own (Investigate's, a refusal) stands in the detail's place while no panel is open.
+      // ("Show the sidebar to do this" only while the switcher is still away.)
+      const own = this.notes[it.key];
+      const ownNote = !open && own && (it.bell?.investigate || it.bell?.button) && !(own.text === AWAY_WORDS && switcherHere()) ? own : null;
+      const detail = awayNote ?? ownNote?.text ?? (open === "allow" && it.bell?.allow?.part === "check" ? "Waiting for approval" : detailOf(it, sec));
       const place = where(it, sec);
       const at = it.at ?? it.bell?.at ?? null;
+      const b = it.bell ?? {};
+      const opener = b.allow ? smallBtn(`${id}-show`, "Show", open === "allow", (cx) => this.toggle(it, "allow", cx))
+        : b.reply ? smallBtn(`${id}-reply`, "Reply", open === "reply", (cx) => this.toggle(it, "reply", cx))
+        : b.investigate ? smallBtn(`${id}-investigate`, "Investigate", false, (cx) => this.pressInvestigate(it, cx)).tooltip("Start a reviewer that says why it failed, changing nothing")
+        : b.button ? smallBtn(`${id}-button`, b.button.label, false, (cx) => this.pressButton(it, cx)).when(Boolean(b.button.tip), (el) => el.tooltip(b.button.tip)) : null;
       return h_flex().id(id).flex_none().px(16).pt(9).pb(8).gap(10).items_start().border_b(1).border_color(t.border)
         .bg(hovered ? t.hover : t.canvas).cursor_pointer()
         .on_hover((h, cx) => { if (h && this.hover !== it.key) { this.hover = it.key; cx.notify(); } else if (!h && this.hover === it.key) { this.hover = null; cx.notify(); } })
@@ -303,10 +650,15 @@ export default class Inbox extends View {
             .child(div().id(`${id}-title`).flex_1().min_w(0).truncate().tooltip(titleOf(it, sec)).text_size(12.8).font_medium().text_color(t.foreground).child(titleOf(it, sec)))
             .when(Boolean(at), (el) => el.child(div().id(`${id}-time`).flex_none().text_size(11).text_color(t.dim).tooltip(stamp(at, now)).child(ago(at, now)))))
           .when(Boolean(detail), (el) => el.child(div().id(`${id}-detail`).h(17).mt(2).flex_none().min_w(0).truncate().tooltip(detail).text_size(11.8)
-            .text_color(awayNote ? t.foreground : t.muted).child(detail)))
-          .child(h_flex().h(16).mt(3).flex_none().min_w(0).gap(5).items_center().text_size(11).text_color(t.dim)
+            .text_color(awayNote || ownNote ? t.foreground : t.muted).child(detail)))
+          .child(h_flex().h(opener ? 20 : 16).mt(3).flex_none().min_w(0).gap(5).items_center().text_size(11).text_color(t.dim)
             .when(all && Boolean(it.wsName), (el) => el.child(markOf(it.wsName, it.wsColor, 12)))
-            .child(div().id(`${id}-where`).flex_1().min_w(0).truncate().when(Boolean(place), (el) => el.tooltip(place)).child(place))));
+            .child(div().id(`${id}-where`).flex_1().min_w(0).truncate().when(Boolean(place), (el) => el.tooltip(place)).child(place))
+            .when(Boolean(opener), (el) => el.child(opener)))
+          .when(sec === "review" && it.toTryItems?.length > 0, (el) => el.child(tryList(it, id)))
+          .when(sec === "review" && !it.toTryItems?.length && Boolean(this.tryNotes[it.key]), (el) => el.child(div().id(`${id}-try-note`).mt(4).text_size(11.5).text_color(t.blocked).child(this.tryNotes[it.key].text)))
+          .when(open === "allow" && Boolean(b.allow), (el) => el.child(allowPanel(it, id)))
+          .when(open === "reply" && Boolean(b.reply), (el) => el.child(replyPanel(it, id))));
     };
     const list = [];
     for (const s of SECTIONS) {

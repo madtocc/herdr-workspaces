@@ -136,6 +136,29 @@ needs you and blue for unread updates only.
 - **It remembers** across restarts, the background runner's news from while
   Herdr was closed included.
 
+### Needs you
+
+![Needs you, everything waiting on you in five sections](previews/inbox.png)
+
+**Open full list** at the top of the bell's list (or **Show Needs you** in the
+command palette) shows everything waiting on you, full size, in five sections
+with their counts: blocked agents and failed runs, checks and scripts to allow,
+specs and decisions waiting for you, cards in Review with their unchecked
+To try steps, and pull requests needing attention. **This workspace |
+Everywhere** picks the scope.
+
+- **One click goes there**: the agent's terminal, the automation, Specs on the
+  spec or decision, the card lit on its board, the pull request's page.
+- **Answer in place**, with the bell's own checks: Show & Allow, Reply,
+  Investigate. Accept and Decline stay in Specs.
+- **Tick To try steps**: a card's checklist is right there, and a click ticks
+  the step in the card's file, never over a change made meanwhile.
+- **From a terminal or an agent**: `herdr-ws-inbox` prints the same sections
+  (`--all` for every workspace, `--json` for scripts), so an agent can answer
+  "what is waiting for me?".
+
+The bell keeps its own two groups and its count as they were.
+
 ### A task board
 
 ![The task board](previews/board.png)
@@ -650,7 +673,7 @@ that copy.
 Or ask your agent to add this layout (Herdr's own guide, `~/.config/herdr-app/AGENTS.md`,
 says how), or by hand:
 
-1. Copy `layouts/workspaces.json` to `~/.config/herdr-app/layouts/` and the twenty-two
+1. Copy `layouts/workspaces.json` to `~/.config/herdr-app/layouts/` and the twenty-three
    folders in `mods/` to `~/.config/herdr-app/mods/` (rename them if a name is taken).
 2. For agent instructions from the + menu, put the launcher on your `PATH` and
    point Herdr's `~/.config/herdr-app/programs.json` at it. `herdr-ws-run` starts automations from other
@@ -828,7 +851,13 @@ go into the run's record, for the bell). The bell keeps its log, what you read o
 and the news only a notification said, in `~/.herdr/notifications.json`. Its Allow reads the
 automation's file again before it allows; its Reply reads the agent's screen with `hc read`
 while it's open and types your answer in with `hc send --force` (after reading the screen
-again: nothing is typed if it changed or shows a menu). Deleting a workspace, a task or an
+again: nothing is typed if it changed or shows a menu). Needs you does the same through the
+same checks, and while it's shown reads each workspace's `tasks/` folder (one `sh` listing the cards
+with their text) every 20 seconds and runs `herdr-ws-spec list` and `spec list` where Specs is on
+every minute; a click on a To try step writes that one line of the card's file, only while the
+file is the text it read. `herdr-ws-inbox` only reads: `hc ls`, `~/.herdr/runner/` (`state.json`,
+`automations.json`, `prs.json`), Herdr's `shared.json`, `~/.herdr/notifications.json`, the
+workspaces' task files, and `herdr-ws-spec`. Deleting a workspace, a task or an
 automation (after a confirmation) moves it to the Trash, and so does wiping an
 agent from the Agents list's right-click menu: that Claude Code or Pi
 conversation's transcript and the folders Claude keeps for it under
@@ -1250,7 +1279,7 @@ mail too, watch the repo on GitHub for releases (Watch → Custom → Releases).
 - **You used the installer:** run the same line again (see Install). It
   replaces what changed and adds what's new.
 - **You copied the files as they are:** copy `layouts/workspaces.json` and the
-  twenty-two folders in `mods/` again, and do what the new versions' notes say
+  twenty-three folders in `mods/` again, and do what the new versions' notes say
   (a new script to link, say). Your workspaces, tasks, presets and automations
   live elsewhere and aren't touched.
 - **You or your agent changed them:** tell your agent "apply what's in this

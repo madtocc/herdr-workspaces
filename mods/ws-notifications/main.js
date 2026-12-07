@@ -51,7 +51,7 @@ import {
   ACT_KEY, STORE_KEY, SIZES, buildItems, hasMultiWs, filterScope, summaryOf, headHeight, rowHeight, ago, stamp, moveSel, pushQueue,
   RESTORES_KEY, AGENTS_ALIVE_KEY, undoState, PRESS_WAIT_MS,
   ANSWERS_KEY, askState, tooSoon, screenLines, sameScreen, hcWhy, codeBoxHeight, peekBoxHeight, CODE_LINE, PEEK_LINE, PEEK_EVERY,
-  ALLOW_WAIT_MS, REPLY_WAIT_MS, REPLY_MAX, isMenuScreen, MENU_NOTE,
+  ALLOW_WAIT_MS, REPLY_WAIT_MS, isMenuScreen, MENU_NOTE, allowPress, replyPress,
 } from "./notif.js";
 
 export const OPEN_KEY = "workspaces.notifications.open";
@@ -285,19 +285,14 @@ export default class Notifications extends View {
   // Allow on an open row: the text drawn, if a fresh look still has it (else the row says it changed), asked of
   // the switcher's sidebar copy, which checks the file on disk. Not while one is on its way or done, not within
   // 500 ms of rows moving or of the text changing on screen, not with the switcher away.
+  // The guards are notif.js allowPress, which Needs you (ws-inbox) presses through too.
   pressAllow(it, cx) {
     const now = Date.now();
     const pend = this.asks[it.id];
-    if (pend && askState((shared(ANSWERS_KEY) ?? {})[pend.id], pend.at, now, ALLOW_WAIT_MS).state !== "failed") return;
     const d = this.drawn[it.id];
-    if (tooSoon(this.slidAt, now) || tooSoon(d?.at, now)) return;
     const fresh = this.items().find((x) => x.id === it.id)?.allow ?? null;
-    if (!d || !fresh || fresh.text !== d.text || fresh.part !== d.part) {
-      this.notes[it.id] = { text: "It changed: read it again.", tone: "blocked" };
-      cx.notify();
-      return;
-    }
-    if (!switcherHere()) { this.notes[it.id] = { text: "Show the sidebar to do this", tone: "muted" }; cx.notify(); return; }
+    const v = allowPress({ pending: pend ? askState((shared(ANSWERS_KEY) ?? {})[pend.id], pend.at, now, ALLOW_WAIT_MS) : null, drawn: d, fresh, slidAt: this.slidAt, here: switcherHere(), now });
+    if (!v.go) { if (v.note) { this.notes[it.id] = v.note; cx.notify(); } return; }
     delete this.notes[it.id];
     const id = ask("allow", { item: it.id, workspace: fresh.ws, name: fresh.name, part: fresh.part, text: d.text });
     this.asks[it.id] = { id, at: now, kind: "allow", seen: false };
@@ -309,17 +304,13 @@ export default class Notifications extends View {
   // copy (it reads the screen again and types it in only while it's unchanged). Not while one is on its way,
   // not without text or a screen read, not within 500 ms of the screen changing or rows moving, not with the
   // switcher away.
+  // The guards are notif.js replyPress (a menu on the screen is never typed into), shared with Needs you.
   sendReply(it, cx) {
     const now = Date.now();
     const p = this.peek, text = String(this.replyIn?.value() ?? "").trim();
     const pend = this.asks[it.id];
-    if (pend && askState((shared(ANSWERS_KEY) ?? {})[pend.id], pend.at, now, REPLY_WAIT_MS).state === "busy") return;
-    if (!text || !p?.ok || p.address !== it.reply?.address) return;
-    if (tooSoon(this.slidAt, now) || tooSoon(p.at, now)) return;
-    // A menu takes hc's Enter as a pick of its lit option, whatever was typed: never from here.
-    if (isMenuScreen(p.lines)) { this.notes[it.id] = { text: MENU_NOTE, tone: "muted" }; cx.notify(); return; }
-    if (text.length > REPLY_MAX) { this.notes[it.id] = { text: "That's long for a reply: use Send a message in the Agents list.", tone: "blocked" }; cx.notify(); return; }
-    if (!switcherHere()) { this.notes[it.id] = { text: "Show the sidebar to do this", tone: "muted" }; cx.notify(); return; }
+    const v = replyPress({ pending: pend ? askState((shared(ANSWERS_KEY) ?? {})[pend.id], pend.at, now, REPLY_WAIT_MS) : null, text, peek: p, address: it.reply?.address, slidAt: this.slidAt, here: switcherHere(), now });
+    if (!v.go) { if (v.note) { this.notes[it.id] = v.note; cx.notify(); } return; }
     delete this.notes[it.id];
     const id = ask("reply", { item: it.id, address: p.address, text, screen: p.lines });
     this.asks[it.id] = { id, at: now, kind: "reply", address: p.address, seen: false };
