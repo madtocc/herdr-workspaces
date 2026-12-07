@@ -422,7 +422,7 @@ add_presets() {
     [ -e "$dest/$name" ] && continue
     # The foreman runs pi and starts the two hands, so those three come only with pi.
     case $name in
-      foreman.md | hand.md | hand-strong.md) if ! have pi || ! have claude; then continue; fi ;;
+      foreman.md | hand.md) if ! have pi || ! have claude; then continue; fi ;;
       *) have claude || continue ;;
     esac
     echo "$name" >> "$tmp/presets"

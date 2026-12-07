@@ -409,8 +409,8 @@ cuts the work into steps of one or two tool calls, and gives each to a fresh
 **hand** worker. It reads every stop, resumes the smallest missing step, halves
 it if it is stopped again, and does it itself after a third. It also takes
 Claude's "switch to Opus" offer for you. A **hand** works in Sonnet at low
-effort and keeps its answer to a line or two; **hand-strong** is the same on Opus
-at high effort, for a step Sonnet got wrong.
+effort and keeps its answer to a line or two (escalating with
+`--model opus --effort high --preset hand` when Sonnet gets a step wrong).
 
 The other three are for what an agent would otherwise hand to a subagent of its
 own, where you can't watch it or type to it:

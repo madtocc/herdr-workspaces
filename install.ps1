@@ -526,7 +526,7 @@ if (Test-Path $examples) {
     foreach ($f in Get-ChildItem $examples -Filter "*.md") {
         if (Test-Path (Join-Path $templates $f.Name)) { continue }
         # The foreman runs pi and starts the two hands, so those three come only with pi.
-        if (@("foreman.md", "hand.md", "hand-strong.md") -contains $f.Name) { if (-not (Have pi) -or -not (Have claude)) { continue } }
+        if (@("foreman.md", "hand.md") -contains $f.Name) { if (-not (Have pi) -or -not (Have claude)) { continue } }
         elseif (-not (Have claude)) { continue }
         $toAdd += $f
     }
