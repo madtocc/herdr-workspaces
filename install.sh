@@ -53,7 +53,7 @@ main() {
   state=$HOME/.herdr/install
   stamp=$(date +%Y%m%d-%H%M%S)
   backup=$state/backup/$stamp
-  commands="herdr-ws-agent herdr-ws-run herdr-ws-runner herdr-ws-notify herdr-ws-secret herdr-ws-account herdr-ws-skills herdr-ws-icon herdr-ws-resume herdr-ws-browser herdr-ws-spec"
+  commands="herdr-ws-agent herdr-ws-run herdr-ws-runner herdr-ws-notify herdr-ws-secret herdr-ws-account herdr-ws-skills herdr-ws-icon herdr-ws-resume herdr-ws-browser herdr-ws-spec herdr-ws-inbox"
 
   yes=0 herdr=ask resume=ask presets=ask skills=ask settingskey=ask switch=1 version='' from='' dry=0 uninstall=0
   while [ $# -gt 0 ]; do

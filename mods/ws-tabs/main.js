@@ -23,6 +23,7 @@
 //   "ws-tabs.beside/<view>" opens it beside (views.js: viewCommand, besideCommand); "ws-tabs.views"
 //   opens the Views menu, and closes it when it's open; "ws-tabs.switcher" opens the switcher's menu,
 //   "ws-tabs.workspace-menu" its workspace menu (the gear's popup), and closes it when it's open,
+//   "ws-tabs.inbox" shows Needs you (ws-inbox) full size, and goes back to the terminals when it's shown,
 //   "ws-tabs.scratch-new" the New scratch space dialog, "ws-tabs.add-rule" the switcher's Add rule dialog for
 //   the shown workspace, "ws-tabs.settings/<section>" our Settings on that
 //   section (these and the views are the command palette's entries, mod.json). A view whose add-on is
@@ -366,6 +367,9 @@ export default class Tabs extends View {
           });
           continue;
         }
+        // The palette's Show Needs you: the switcher shows it full size (again: back to the terminals); with
+        // Notifications off, or the switcher not running, a toast says so (ask()).
+        if (text === "inbox") { if (once(text)) ask("inbox", { toggle: true }); continue; }
         const c = parseCommand(text);
         if (c) ask(c.key, { beside: c.beside, toggle: !c.beside });
       }
