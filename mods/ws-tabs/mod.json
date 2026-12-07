@@ -13,6 +13,12 @@
       "words": "workspace switcher menu"
     },
     {
+      "title": "Workspace menu…",
+      "command": "ws-tabs.workspace-menu",
+      "group": "Workspaces",
+      "words": "workspace gear settings instructions brief folders rename delete move"
+    },
+    {
       "title": "New scratch space…",
       "command": "ws-tabs.scratch-new",
       "group": "Workspaces",

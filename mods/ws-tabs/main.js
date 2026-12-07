@@ -22,6 +22,7 @@
 //   "ws-tabs.view/<view>" shows it full size, and goes back to the terminals when it's the one shown;
 //   "ws-tabs.beside/<view>" opens it beside (views.js: viewCommand, besideCommand); "ws-tabs.views"
 //   opens the Views menu, and closes it when it's open; "ws-tabs.switcher" opens the switcher's menu,
+//   "ws-tabs.workspace-menu" its workspace menu (the gear's popup), and closes it when it's open,
 //   "ws-tabs.scratch-new" the New scratch space dialog, "ws-tabs.add-rule" the switcher's Add rule dialog for
 //   the shown workspace, "ws-tabs.settings/<section>" our Settings on that
 //   section (these and the views are the command palette's entries, mod.json). A view whose add-on is
@@ -319,13 +320,15 @@ export default class Tabs extends View {
           });
           continue;
         }
-        // The palette's (or a key's) Switch workspace… and New scratch space…: the switcher's menu and
-        // dialog, opened from here; with the switcher not running, a toast says to show the sidebar.
-        if (text === "switcher" || text === "scratch-new") {
+        // The palette's (or a key's) Switch workspace…, Workspace menu… and New scratch space…: the
+        // switcher's menus and dialog, opened from here; with the switcher not running, a toast says to
+        // show the sidebar.
+        if (text === "switcher" || text === "workspace-menu" || text === "scratch-new") {
           if (!once(text)) continue;
           const blocked = askBlocker(text, { alive: shared(ALIVE), now: Date.now() });
           if (blocked) tell(blocked);
           else if (text === "switcher") this.openSwitcher();
+          else if (text === "workspace-menu") this.openSwitcher(true);
           else openOverlay({ mod: "ws-switcher", kind: "dialog", modal: true, width: 460, height: 260,
             props: { dialog: "new-space", id: (shared("workspaces.defs") ?? []).find((d) => d.scratch && !d.error)?.id ?? null, scratch: true } });
           continue;
@@ -721,12 +724,22 @@ export default class Tabs extends View {
 
   // The switcher's menu (a ws-switcher popup), where a click on the switcher opens it: under its block,
   // the sidebar's `workspace-switcher` below `brand`. A popup's `at` is in the window's points; the
-  // layout's px are those over the zoom.
-  openSwitcher() {
+  // layout's px are those over the zoom. gear: its workspace menu, at the same place, which closes
+  // when it's the one open (a toggle). One at a time: the other one open closes first (shared
+  // "workspaces.switcher.menu" says which is: which "switcher" or "gear").
+  openSwitcher(gear = false) {
+    const m = shared("workspaces.switcher.menu"), which = gear ? "gear" : "switcher";
+    const up = Boolean(m?.overlay) && (m.at ?? 0) >= this.startedAt;
+    if (up && gear && (m.which ?? "switcher") === which) {
+      closeOverlay(m.overlay);
+      setShared("workspaces.switcher.menu", { overlay: null, closedAt: Date.now(), which });
+      return;
+    }
+    if (up) closeOverlay(m.overlay);
     const root = layout(), zoom = settings().zoom || 1, sidebar = find(root, "sidebar");
     const top = (find(root, "brand")?.size?.px ?? 46) + (find(root, "workspace-switcher")?.size?.px ?? 44);
     const rail = sidebar && !sidebar.hidden && (sidebar.size?.px ?? Infinity) < 160;
-    openOverlay({ mod: "ws-switcher", kind: "popup", width: 288, height: 600, at: { x: (rail ? 4 : 8) * zoom, y: (top - 4) * zoom }, props: { popup: true } });
+    openOverlay({ mod: "ws-switcher", kind: "popup", width: 288, height: 600, at: { x: (rail ? 4 : 8) * zoom, y: (top - 4) * zoom }, props: { popup: true, ...(gear ? { gear: true } : {}) } });
   }
 
   // The bell's list, under the bell, its right edge on the bell's (as the Views menu); as tall as what

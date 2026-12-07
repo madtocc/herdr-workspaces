@@ -1,4 +1,4 @@
-// What opens a workspace's folder (the switcher menu's "Edit … settings"): Settings >
+// What opens a workspace's folder (the workspace menu's "Edit … settings"): Settings >
 // Files' Default external app first, then the code editors in turn, then the system's opener. Pure (it
 // imports only settingsfacts.js, which is pure too), so a unit check can load it.
 import { EDITOR_CATALOG } from "./settingsfacts.js";

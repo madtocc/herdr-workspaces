@@ -19,7 +19,7 @@
 // fatal; only git's own "not a git repository" forgets a place's repo; a repo kept as project/.bare
 // is named after the project; a leading emoji is the whole avatar. The rail's cells have the space's
 // name as a tooltip, the + and the + menu's New space say where they start, and the empty
-// workspace's list says how many folders it leaves to the switcher menu.
+// workspace's list says how many folders it leaves to the workspace menu (the gear).
 // The New space dialog's size counts the root's folders when the workspace has no "folders" list.
 // From Herdr 0.1.18's spaces: a red ⚠ on the header of a machine that stops its agents when you
 // disconnect (keeps_running_after_logout false), opening Herdr's machine-add dialog with the fix.
@@ -615,7 +615,7 @@ export default class Spaces extends View {
     return [
       div().px(8).pt(4).pb(6).text_size(12).text_color(t.dim).child(`No spaces in ${ws.name} yet.`),
       ...folders.slice(0, 12).map((f) => { const name = ws.scratch ? scratchName(f) : null; return open(`ws-open-${f}`, name ?? base(f), f, tildePath(f), name); }),
-      ...(folders.length > 12 ? [div().px(8).pt(4).text_size(12).text_color(t.dim).child(`${folders.length - 12} more in the switcher menu`)] : []),
+      ...(folders.length > 12 ? [div().px(8).pt(4).text_size(12).text_color(t.dim).child(`${folders.length - 12} more in the workspace menu`)] : []),
     ];
   }
 
