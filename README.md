@@ -15,19 +15,23 @@ describes everything in full: it's the brief an agent builds it from.
 ### Workspaces
 
 A workspace is a folder of repos with its own agent instructions; it groups
-Herdr's spaces. The switcher at the top of the sidebar picks one, and the spaces
-and agents lists show only what's in it. What needs you elsewhere is in the tab
-bar's bell (below), not on the switcher.
+Herdr's spaces. The switcher at the top of the sidebar picks one (type to filter
+the list), and the spaces and agents lists show only what's in it. The gear beside
+it opens the workspace menu: its instructions, brief, settings and folders. What
+needs you elsewhere is in the tab bar's bell (below), not on the switcher.
 
 - **New space**: a click on the Spaces + makes one in the workspace's root. Hold
   it (or right-click) to name the space and choose its folder.
 - **Scratch**, always last in the switcher, holds throwaway spaces for ideas that
   belong to no project. You name each one as you make it, and it gets a fresh
   folder carrying that name, tidied away when you're done unless you keep it.
+- **Hide** a workspace you don't use now (its right-click, or the gear): it moves
+  under a folded Hidden (N) at the bottom of the switcher, and comes back in its
+  place while it's shown or has a space open. The filter still finds it.
 - **Instructions**: a workspace's `AGENTS.md` goes to the agents you start
   there (Claude Code, Codex, Antigravity and Pi). A `BRIEF.md` beside it, where the work stands today, goes with it, and
-  `~/.herdr/AGENTS.md` is a guide for the agents of every workspace. The switcher
-  menu opens a workspace's `AGENTS.md` and `BRIEF.md` in a window floating over your tabs, and its Add rule…
+  `~/.herdr/AGENTS.md` is a guide for the agents of every workspace. The workspace
+  menu (the gear) opens a workspace's `AGENTS.md` and `BRIEF.md` in a window floating over your tabs, and its Add rule…
   writes one rule into either `AGENTS.md` without opening anything.
 - **Agent numbers**: a Claude Code, Pi or Antigravity agent's row in the Agents
   list also shows its model, how full its context is and how many times it was
@@ -131,6 +135,30 @@ needs you and blue for unread updates only.
   (or Backspace) closes it; what still waits on you comes back the next time.
 - **It remembers** across restarts, the background runner's news from while
   Herdr was closed included.
+
+### Needs you
+
+![Needs you, everything waiting on you in five sections](previews/inbox.png)
+
+**Open full list** at the top of the bell's list (or **Show Needs you** in the
+command palette) shows everything waiting on you, full size, in five sections
+with their counts: blocked agents and failed runs (a run that failed, ended
+without an outcome or didn't start stays until you've read it in the bell),
+checks and scripts to allow, specs and decisions waiting for you, cards in Review with their unchecked
+To try steps, and pull requests needing attention. **This workspace |
+Everywhere** picks the scope.
+
+- **One click goes there**: the agent's terminal, the automation, Specs on the
+  spec or decision, the card lit on its board, the pull request's page.
+- **Answer in place**, with the bell's own checks: Show & Allow, Reply,
+  Investigate. Accept and Decline stay in Specs.
+- **Tick To try steps**: a card's checklist is right there, and a click ticks
+  the step in the card's file, never over a change made meanwhile.
+- **From a terminal or an agent**: `herdr-ws-inbox` prints the same sections
+  (`--all` for every workspace, `--json` for scripts), so an agent can answer
+  "what is waiting for me?".
+
+The bell keeps its own two groups and its count as they were.
 
 ### A task board
 
@@ -260,8 +288,8 @@ request against a spec haven't run against GitHub yet; only an agent's own rules
 stop it accepting or checking in your name; and Maps isn't built. While it's off,
 nothing of Specs shows or runs, and agents are told nothing about it.
 
-Once it's on, it's still off until you turn it on for a workspace: the switcher's
-menu has **Turn Specs on for Acme…** (and Views lists it as "Off for Acme"), which
+Once it's on, it's still off until you turn it on for a workspace: the workspace
+menu (the gear) has **Turn Specs on for Acme…** (and Views lists it as "Off for Acme"), which
 offers **Turn on for Acme**, which adds a `decisions` block to the
 workspace's `workspace.jsonc` and, ticked by default, an automation that reviews
 each new pull request against the decisions.
@@ -381,8 +409,8 @@ cuts the work into steps of one or two tool calls, and gives each to a fresh
 **hand** worker. It reads every stop, resumes the smallest missing step, halves
 it if it is stopped again, and does it itself after a third. It also takes
 Claude's "switch to Opus" offer for you. A **hand** works in Sonnet at low
-effort and keeps its answer to a line or two; **hand-strong** is the same on Opus
-at high effort, for a step Sonnet got wrong.
+effort and keeps its answer to a line or two (escalating with
+`--model opus --effort high --preset hand` when Sonnet gets a step wrong).
 
 The other three are for what an agent would otherwise hand to a subagent of its
 own, where you can't watch it or type to it:
@@ -646,7 +674,7 @@ that copy.
 Or ask your agent to add this layout (Herdr's own guide, `~/.config/herdr-app/AGENTS.md`,
 says how), or by hand:
 
-1. Copy `layouts/workspaces.json` to `~/.config/herdr-app/layouts/` and the twenty-two
+1. Copy `layouts/workspaces.json` to `~/.config/herdr-app/layouts/` and the twenty-three
    folders in `mods/` to `~/.config/herdr-app/mods/` (rename them if a name is taken).
 2. For agent instructions from the + menu, put the launcher on your `PATH` and
    point Herdr's `~/.config/herdr-app/programs.json` at it. `herdr-ws-run` starts automations from other
@@ -656,7 +684,8 @@ says how), or by hand:
    secrets, `herdr-ws-account` keeps each agent's accounts (Settings > Accounts),
    `herdr-ws-skills` shares skills between agents (Settings > Skills),
    `herdr-ws-icon` changes Herdr's icon (Settings > App icon),
-   `herdr-ws-spec` lists, checks and records a workspace's decisions (Specs) and
+   `herdr-ws-spec` lists, checks and records a workspace's decisions (Specs),
+   `herdr-ws-inbox` lists what's waiting for you (`--all` for every workspace) and
    `herdr-ws-browser` is their headless browser (all but `herdr-ws-icon` need Node 20 or newer;
    the browser also `herdr-ws-browser engine install` once):
    ```sh
@@ -670,6 +699,7 @@ says how), or by hand:
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-icon ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-browser ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-spec ~/.local/bin/
+   ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-inbox ~/.local/bin/
    ```
    ```json
    { "programs": { "claude": { "run": ["herdr-ws-agent", "claude"] },
@@ -787,10 +817,10 @@ automations (`issue-to-pr`, `main-is-red`) tell their agent to make git worktree
 folders, and `morning-review`'s also runs `git fetch` in each repo. It writes `~/.herdr/workspaces/.index`, a new
 workspace's files when you make one, its `workspace.jsonc` when you rename it
 or change its group, its `AGENTS.md` or `BRIEF.md` when you open one that isn't
-there yet from the switcher menu (a starter comment), its `AGENTS.md` or
+there yet from the workspace menu (a starter comment), its `AGENTS.md` or
 `~/.herdr/AGENTS.md` when you add a rule (one list item; the guide is first made from
-its starter when there is none), `~/.herdr/workspaces/.order.json` when you drag or fold in
-the switcher menu, `~/.herdr/agent-menu.json` (the agents you hide from the +
+its starter when there is none), `~/.herdr/workspaces/.order.json` when you drag, fold, hide or unhide in
+the switcher, `~/.herdr/agent-menu.json` (the agents you hide from the +
 menu) when you hide one or bring it back,
 task files in `~/.herdr/workspaces/<id>/tasks/` and automation files in
 `~/.herdr/workspaces/<id>/automations/` and `~/.herdr/automations/` (the
@@ -822,7 +852,13 @@ go into the run's record, for the bell). The bell keeps its log, what you read o
 and the news only a notification said, in `~/.herdr/notifications.json`. Its Allow reads the
 automation's file again before it allows; its Reply reads the agent's screen with `hc read`
 while it's open and types your answer in with `hc send --force` (after reading the screen
-again: nothing is typed if it changed or shows a menu). Deleting a workspace, a task or an
+again: nothing is typed if it changed or shows a menu). Needs you does the same through the
+same checks, and while it's shown reads each workspace's `tasks/` folder (one `sh` listing the cards
+with their text) every 20 seconds and runs `herdr-ws-spec list` and `spec list` where Specs is on
+every minute; a click on a To try step writes that one line of the card's file, only while the
+file is the text it read. `herdr-ws-inbox` only reads: `hc ls`, `~/.herdr/runner/` (`state.json`,
+`automations.json`, `prs.json`), Herdr's `shared.json`, `~/.herdr/notifications.json`, the
+workspaces' task files, and `herdr-ws-spec`. Deleting a workspace, a task or an
 automation (after a confirmation) moves it to the Trash, and so does wiping an
 agent from the Agents list's right-click menu: that Claude Code or Pi
 conversation's transcript and the folders Claude keeps for it under
@@ -872,7 +908,7 @@ image's size), links images it previews under `~/.config/herdr-app/data/ws-files
 `xdg-mime` and the `.desktop` files), looks for known editors with `command -v`,
 starts the app you pick (`open`; on Linux the editor's command, `gio launch` or
 `xdg-open`), or reveals it (`open -R`, `xdg-open` on its folder), and remembers the pick in `~/.herdr/files-prefs.json`.
-The same editor floats in a window for the switcher's Instructions, Brief and Herdr guide, and as a dialog over
+The same editor floats in a window for the workspace menu's Instructions, Brief and Herdr guide, and as a dialog over
 Settings for the guide, a broken `settings.jsonc` and a skill's `SKILL.md`; each window notes which file it shows in
 Herdr's shared state (`workspaces.files.floating`, in `~/.config/herdr-app/shared.json`), so asking for that file
 again brings it forward, and each save and close in the editor is noted there too (`workspaces.files.stamps`), so the dialog that asked takes the keyboard back and Settings or Specs read the saved file again.
@@ -971,7 +1007,7 @@ Move to the board; that and Delete move the note to the Trash. On its first run 
 the Scratch workspace (`~/.herdr/workspaces/scratch/`); New scratch space makes folders in
 `~/.herdr/scratch/`, and there it deletes empty ones nobody is in (`rmdir`) and moves ones
 with files to the Trash after 7 days unused, unless they have a `.keep` file. Keep on a
-folder's row in the switcher menu writes that `.keep` (Don't keep takes it out), and its
+folder's row in the switcher writes that `.keep` (Don't keep takes it out), and its
 Move to Trash… moves the folder to the Trash when you confirm. It looks at nothing else there. Deleting Scratch closes its spaces and moves `~/.herdr/scratch`, kept
 folders included, to the Trash with it. A repo's two
 worktree scripts (`~/.herdr/workspaces/<id>/worktrees.json`) are shell lines Herdr
@@ -1035,6 +1071,14 @@ Antigravity's sign-in or to read its start banner; the code you paste goes only 
 that terminal. Answering agy's trust question for an account's folder adds that
 folder to agy's trusted folders. Remove moves an account's folder to
 `~/.herdr/trash/`. These CLIs reach their own providers with that account's login.
+Before an automation starts Claude, Codex or Antigravity, the runner reads
+`~/.herdr/accounts.json`, the account folders and `~/.herdr/cache/accounts.json`, and
+when the cache says that account is signed out it runs `herdr-ws-account list <agent>`
+(the status commands above, no browser) once before holding the run (not for Codex, and
+not again for the same hold within 30 minutes; for Codex it looks whether its home has
+`auth.json` and its `config.toml`'s login store, never reading the login itself). The
+Automations and Presets screens run `herdr-ws-account list --cached` when they open (it
+reads those files only and asks no CLI), when `~/.herdr/accounts.json` is there.
 App icon (Settings > App icon, `herdr-ws-icon`) reads the installed Herdr's own icon
 (`Herdr.icns` in the app, or `herdr-app.svg` on Linux) to make its colours, keeps
 your pick in `~/.herdr/app-icon/` and its pictures under `~/.config/herdr-app/data/`
@@ -1243,7 +1287,7 @@ mail too, watch the repo on GitHub for releases (Watch → Custom → Releases).
 - **You used the installer:** run the same line again (see Install). It
   replaces what changed and adds what's new.
 - **You copied the files as they are:** copy `layouts/workspaces.json` and the
-  twenty-two folders in `mods/` again, and do what the new versions' notes say
+  twenty-three folders in `mods/` again, and do what the new versions' notes say
   (a new script to link, say). Your workspaces, tasks, presets and automations
   live elsewhere and aren't touched.
 - **You or your agent changed them:** tell your agent "apply what's in this

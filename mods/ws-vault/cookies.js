@@ -19,6 +19,7 @@ import { parseMeta } from "./vaultfacts.js";
 import { vaultSetting } from "./settingsfacts.js";
 import { answerOf, valueEye, UNFINISHED } from "./vaultview.js";
 import { readCookiePaste, cookiesSub, readAddress, proposeFreeName, shadowsGlobal, lostHosts, askW, unlinkedRecord, takenState, sentence, refusals, saveRequest, LINK_ARGS, profileHolder, inUseLine, busyLine, linkFailWords, workspaceChoices, TTLS, TTL_LABEL, BEFORE_WORDS, HINT, PASTE_TIP, EXPIRES_HINT, FOOT_HINT, SAVED_NOTE, PASTE_SH, ASK_ESC, ASK_X, ADDED_KEY } from "./cookiefacts.js";
+import { withAlpha } from "./alphafacts.js";
 
 const vaultDir = () => `${home()}/.herdr/vault`;
 const bin = (name) => `${appHome()}/mods/ws-switcher/bin/${name}`;
@@ -408,7 +409,7 @@ export function cookiesRender(view) {
     .when(ck.change, (el) => el.child(fields));
 
   const notice = ck.said ? h_flex().mx(20).mb(10).px(12).py(9).gap(9).items_start().rounded(8).border_1()
-    .border_color(t.blocked + "73").bg(t.blocked + "17")
+    .border_color(withAlpha(t.blocked, "73")).bg(withAlpha(t.blocked, "17"))
     .child(svg(ICON("warn")).size(14).mt(1).flex_none().text_color(t.blocked))
     .child(v_flex().flex_1().min_w(0).gap(2)
       .child(div().text_size(12.5).font_medium().text_color(t.foreground).child(ck.said.title))

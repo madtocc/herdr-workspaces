@@ -326,6 +326,46 @@ acct=$0
 [ -L "$acct" ] && link=$(readlink "$acct") && case "$link" in /*) acct=$link ;; *) acct=$(dirname "$acct")/$link ;; esac
 acct=$(dirname "$acct")/herdr-ws-account
 [ -x "$acct" ] || acct=$(command -v herdr-ws-account 2>/dev/null) || acct=
+# A preset's own account (`account: <id>` in the file handed with the first --instructions) counts when
+# this start named none, and only when its command runs this agent (another agent's ids aren't these).
+# So a preset pinned in the Presets screen starts on its account however it's started (the + menu, the
+# board's Start, herdr-ws-agent --preset); an automation's own account comes as --account and wins.
+if [ -z "$account" ] && [ -n "$presets" ]; then
+  pfile=$(printf '%s\n' "$presets" | sed -n 1p)
+  pfront() { awk -v k="$2" 'NR == 1 && /^---[ \t\r]*$/ { h = 1; next } h && /^---[ \t\r]*$/ { exit }
+    h && index($0, k ":") == 1 { v = substr($0, length(k) + 2); sub(/^[ \t]+/, "", v); sub(/[ \t\r]+$/, "", v); print v; exit }' "$1" 2>/dev/null; }
+  pacct=$(pfront "$pfile" account)
+  if [ -n "$pacct" ] && [ "$pacct" != default ]; then
+    pline=$(pfront "$pfile" command)
+    # The program its command runs: past env, VAR=x, the launcher and the launcher's own options. Its words
+    # are split here as sh would quote them, never run (no eval: a $(…) in the line stays text).
+    pprog=$(printf '%s\n' "$pline" | awk '{
+      s = $0; n = 0; w = ""; q = ""; on = 0
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (q != "") {
+          if (c == q) q = ""
+          else if (c == "\\" && q == "\"" && i < length(s)) { i++; w = w substr(s, i, 1) }
+          else w = w c
+          continue
+        }
+        if (c == "\047" || c == "\"") { q = c; on = 1; continue }
+        if (c == " " || c == "\t") { if (on) { a[++n] = w; w = ""; on = 0 } continue }
+        if (c == "\\" && i < length(s)) { i++; w = w substr(s, i, 1); on = 1; continue }
+        w = w c; on = 1
+      }
+      if (on) a[++n] = w
+      k = 1
+      if (a[k] == "env") k++
+      while (k <= n && a[k] ~ /^[A-Za-z_][A-Za-z0-9_]*=/) k++
+      b = a[k]; sub(/.*\//, "", b)
+      if (b == "herdr-ws-agent") k++
+      while (k < n && a[k] ~ /^--(account|remote|model|effort|instructions|task)$/) k += 2
+      b = a[k]; sub(/.*\//, "", b); print b
+    }')
+    [ "$pprog" = "${agent##*/}" ] && account=$pacct
+  fi
+fi
 case "${agent##*/}" in
   claude | codex | agy)
     # (Not when only printing what it's told: the account changes none of it.)
@@ -446,13 +486,54 @@ if [ -n "$pws" ]; then
   [ -n "$ws" ] || { echo "herdr-ws-agent: there's no workspace \"$pws\" (an id is a folder's name in ~/.herdr/workspaces, and Herdr must have run since it was made)" >&2; exit 1; }
 fi
 
+# Whether the package's skill NAME is installed, where herdr-ws-spec looks (installedSkills, by
+# specfacts.js skillOk): a SKILL.md in ~/.agents/skills/NAME or ~/.claude/skills/NAME whose front
+# matter's (last) name: is NAME and whose body speaks of herdr-ws-spec.
+skill_installed() {
+  for f in "$HOME/.agents/skills/$1/SKILL.md" "$HOME/.claude/skills/$1/SKILL.md"; do
+    [ -r "$f" ] || continue
+    awk -v want="$1" 'NR == 1 { if ($0 !~ /^---[ \t\r]*$/) exit 1; head = 1; next }
+      head && /^---[ \t\r]*$/ { head = 0; body = 1; next }
+      head && /^name[ \t]*:/ { v = $0; sub(/^name[ \t]*:[ \t]*/, "", v); sub(/[ \t\r]+#.*$/, "", v); sub(/[ \t\r]+$/, "", v)
+        q = sprintf("%c", 39); f1 = substr(v, 1, 1)
+        if (length(v) > 1 && (f1 == "\"" || f1 == q) && substr(v, length(v)) == f1) v = substr(v, 2, length(v) - 2)
+        name = v; next }
+      body && /herdr-ws-spec/ { found = 1 }
+      END { exit !(body && name == want && found) }' "$f" && return 0
+  done
+  return 1
+}
+
 # A file's instructions: without front matter (--- lines at the top), without
-# <!-- comments -->, and without blank lines at either end.
+# <!-- comments -->, and without blank lines at either end. A preset's fallback for a skill,
+# between <!-- fallback:NAME --> and <!-- /fallback --> (or <!-- /fallback:NAME -->), is left
+# out when that skill is installed (skill_installed), and kept without its markers when it isn't.
 told() {
-  awk 'NR == 1 && /^---[ \t\r]*$/ { head = 1; next }
+  fbhave=" "
+  for fbn in $(grep -o '<!--[ 	]*fallback:[A-Za-z0-9._-]*' "$1" 2>/dev/null | sed 's/.*fallback://' | sort -u); do
+    skill_installed "$fbn" && fbhave="$fbhave$fbn "
+  done
+  awk -v have="$fbhave" 'NR == 1 && /^---[ \t\r]*$/ { head = 1; next }
        head && /^---[ \t\r]*$/ { head = 0; next }
        !head { s = s $0 "\n" }
+       # A marker alone on its line takes its line end with it.
+       function eol(t) { if (match(t, /^[ \t\r]*\n/)) return substr(t, RLENGTH + 1); return t }
        END {
+         while (match(s, /<!--[ \t]*fallback:[A-Za-z0-9._-]+[ \t]*-->/)) {
+           pre = substr(s, 1, RSTART - 1); mk = substr(s, RSTART, RLENGTH); after = substr(s, RSTART + RLENGTH)
+           name = mk; sub(/^<!--[ \t]*fallback:/, "", name); sub(/[ \t]*-->$/, "", name)
+           if (pre == "" || pre ~ /\n$/) after = eol(after)
+           closed = match(after, /<!--[ \t]*\/fallback(:[A-Za-z0-9._-]+)?[ \t]*-->/)
+           if (closed) {
+             inner = substr(after, 1, RSTART - 1); tail = substr(after, RSTART + RLENGTH)
+             if (inner == "" || inner ~ /\n$/) tail = eol(tail)
+           } else { inner = after; tail = "" } # never closed: kept, as if not installed
+           if (closed && index(have, " " name " ")) {
+             # Dropped: no run of blank lines left where it was.
+             if (pre == "" || pre ~ /\n\n$/) sub(/^\n+/, "", tail)
+             s = pre tail
+           } else s = pre inner tail
+         }
          while ((i = index(s, "<!--")) > 0) {
            rest = substr(s, i + 4); j = index(rest, "-->")
            s = substr(s, 1, i - 1) (j ? substr(rest, j + 3) : "")

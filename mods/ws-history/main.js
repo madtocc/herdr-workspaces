@@ -77,9 +77,9 @@ const PAGE = 120; // rows drawn at first, and more with each "Show more"
 const REPORT_LINES = 60; // lines of a run's report shown when it's opened
 // What a day's heading counts among its runs, and in which color (null: the heading's own).
 // A run that needs a look is counted in the blocked color (needs you, no outcome, failures,
-// a check that failed or isn't allowed, a miss), the same rule as Automations and the bell.
+// a check that failed or isn't allowed, a miss, a sign-in needed), the same rule as Automations and the bell.
 const LOOK = [["needs you", "blocked"], ["no outcome", "blocked"], ["failed", "blocked"], ["failed to start", "blocked"], ["timed out", "blocked"], ["stuck", "blocked"],
-  ["check failed", "blocked"], ["check not allowed", "blocked"], ["missed", "blocked"], ["running", "working"], ["queued", null]];
+  ["check failed", "blocked"], ["check not allowed", "blocked"], ["missed", "blocked"], ["needs sign-in", "blocked"], ["running", "working"], ["queued", null]];
 // What an open conversation's agent is doing, in words, by Herdr's status (the open tag's tooltip).
 const DOING = { working: "it's working", blocked: "it's waiting on you", done: "it has finished" };
 const LOG_LINES = 25; // lines of a script run's log shown when it's opened

@@ -48,6 +48,7 @@ import { DRAG, BOUNDS, MOVE, toBox, toPoint, boxChanged, farEnough, nextBounds, 
 import { pickerModel, pickerRows, pickerHeight, moveSel, numberRow, movableTabs, programOf, wrapAgentArgv, VIEWS } from "./splitfacts.js";
 import { HIDDEN, hiddenFile, parseHidden, shownAgents } from "./hidefacts.js";
 import { paneTitle, titleTip, statOf, statParts, partsWidth, statStep, titleCut, fullnessKey, HEAD, TITLE_MAX, STAT_TEXT, STAT_GAP, METER_W } from "./headfacts.js";
+import { withAlpha } from "./alphafacts.js";
 
 // The picker open ({ overlay, which: "<pane>:<direction>", at }) or just closed ({ overlay: null, which, closedAt }).
 const PANE_MENU = "workspaces.pane.menu";
@@ -362,7 +363,7 @@ export default class Pane extends View {
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(folder(p.cwd)))
       .when(Boolean(parts), (el) => el.child(this.stats(t, pane, parts, stat.pct, tipsOn ? stat.detail : null)))
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-      .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
+      .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(withAlpha(t.blocked, "26")).text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
       .when(buttonsShown, el => el
         .child(this.button(t, `ph-r-${pane}`, "split-right", (e) => this.split(pane, "right", e), open("right") ? null : `Split right (${alt}click: a shell)`)

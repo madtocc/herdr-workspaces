@@ -49,7 +49,7 @@ import { theme, settings, shared, setShared, props, home, appHome, watchFolder, 
 import * as fsp from "fs/promises";
 // Build slices… counts as the board's own button does: boardplan.js and what it imports (buildfacts.js,
 // parentfacts.js, idfacts.js) are byte copies of ws-board's, checked by the sync script.
-import { cardFromText, specBuildFor, specInfoFrom } from "./boardplan.js";
+import { cardFromText, specBuildFor, specInfoFrom, boardOf } from "./boardplan.js";
 import { openFloating } from "./floatfile.js";
 import { FLOAT_STAMPS, stampsSeen, stampsStart } from "./floatfacts.js";
 import { exec } from "./posix.js";
@@ -64,10 +64,11 @@ import {
   toldNow, toldState, who, whoName, when, clock, ago, statusLine, whereRows, alreadyLine, keepLine, onArgs, startLine, countWords, total, listWords,
   ownBranch, byLatest, filePlace, prProps, switcherAway, AWAY, detailSig, branchStrip, prWords, sendBackError, dropWords, branchPr, prNumber, besideRows, besideMeta, tooSoon, actionArgs, cliError, againstStrip, shortDir,
   TABS, SPEC_GROUPS, DOC_GROUPS, specKey, specsOf, specRow, specGroupsOf, firstOf, specSub, specActions, specAgent, specToldNow, toldWords, goneQuotes, docBoxes, decisionBoxes, sliceBoxes,
-  criterionRows, criteriaRight, settledRows, shapedRight, openRows, roundLabel, specSection, madeWords, specActionArgs, specError, specSig, specPrProps, specWorktree, statusWords, noCard,
+  criterionRows, criteriaRight, settledRows, shapedRight, openRows, roundLabel, specSection, madeWords, specActionArgs, specError, specSig, specPrProps, specWorktree, noCard,
   docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes,
 } from "./viewfacts.js";
 import { trailLine, trailRows, handArgs, handSig, jsoncStep, sentWords } from "./viewfacts.js";
+import { boardColumnWords, revealCommand, openCardLabel, madeToast, specCardId } from "./viewfacts.js";
 import { gearTitle, gearLine, acceptLine, styleRow, stylePress, styleError, styleReadTaken, STYLE_FIELDS, keepAfterLine, setArgs, setError, gearBroken, folderRows, writeArgs, reviewRow, runningAgents, offWords, offChoices } from "./viewfacts.js";
 import { agentRowLines } from "./pickfacts.js";
 import { roundView, takeRecommendations, withPick, keptPicks, answerArgs, questionKey, openRows as roundRows, agentEnded, agentThereFrom, changePicks, unchangedPicks, saveArgs, answeredNumbers } from "./viewfacts.js";
@@ -1179,6 +1180,26 @@ export default class Specs extends View {
     cx.notify();
   }
 
+  // Open on board (the head's Open ACM-11 · Todo, the Add to board box's Open on board): the board shown with that
+  // card scrolled into view and its border lit, no dialog over it (ws-switcher "show/board/<ws>/<card>/reveal").
+  openOnBoard(card, cx) {
+    const go = revealCommand(this.workspace, card);
+    if (!go) return;
+    this.viaSwitcher(() => run(go, {}), cx);
+    cx?.notify();
+  }
+  // A card's column as the board heads it: its status as last read from its file (boardCards), else the one given.
+  cardColumn(card, status = null, ws = this.workspace) {
+    const c = card && ws === this.workspace ? (this.boardCards ?? []).find((x) => x.id === card) : null;
+    return boardColumnWords(c?.status ?? status, this.boardColumns(ws));
+  }
+  // The workspace's board columns (boardplan.js boardOf), or none when its def isn't there: every column Specs names
+  // is named by them, as the board heads it (viewfacts boardColumnWords).
+  boardColumns(ws = this.workspace) {
+    const def = defOf(ws);
+    try { return def ? boardOf(def).columns : []; } catch { return []; }
+  }
+
   // Go to the builder: the spec card's agent, shown (the terminals take a screen's place, as Go to does).
   goToBuilder(s, cx) {
     const term = this.specBuildCtx(s)?.builder?.terminal;
@@ -1265,6 +1286,7 @@ export default class Specs extends View {
       case "keep-answers": return this.keepAnswers(s, cx);
       case "build": return this.buildSpec(s, cx);
       case "go-builder": return this.goToBuilder(s, cx);
+      case "open-card": return this.openOnBoard(b.arg, cx);
       case "open-pr": {
         const show = this.specShows[specKey(s)] ?? null;
         openOverlay({ mod: "ws-changes", kind: "dialog", width: 640, height: 620, modal: true, props: specPrProps(s, show, ws) });
@@ -1286,7 +1308,13 @@ export default class Specs extends View {
       try {
         const r = await cli(ws, a);
         if (r.error || r.json?.ok === false) { this.error = specError(r.json, r.error ?? "herdr-ws-spec refused it."); return; }
-        if (what === "cards") this.made[s.id] = { ...(r.json ?? {}), at: Date.now() };
+        if (what === "cards") {
+          this.made[s.id] = { ...(r.json ?? {}), at: Date.now() };
+          // Said at once, naming the card and its column; a click shows the card on the board, lit.
+          const w = madeToast(r.json, this.cardColumn(r.json?.card, r.json?.status, ws));
+          const go = revealCommand(ws, r.json?.card);
+          if (w) notify({ title: w.title, body: w.body, level: "success", ...(go ? { action: { name: go, args: {} } } : {}) });
+        }
         setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
       } finally {
         this.busy = null;
@@ -2082,13 +2110,15 @@ export default class Specs extends View {
     const gone = goneQuotes(show);
     const doc = gone.length ? (this.docs ?? []).find((x) => x.name === gone[0].doc) : null;
     const round = s.group === "shaping" && show ? this.roundOf(s, show) : null;
-    const ctx = { name: def.name, agentThere: there, changedAt: doc?.changed_at ?? null, pr: s.id ? this.prs[s.id] ?? null : null, now: Date.now(), build: this.specBuildCtx(s),
+    const build = this.specBuildCtx(s);
+    const ctx = { name: def.name, agentThere: there, changedAt: doc?.changed_at ?? null, pr: s.id ? this.prs[s.id] ?? null : null, now: Date.now(), build,
+      cardColumn: (() => { const id = specCardId(s, show, build); return id ? this.cardColumn(id) : ""; })(),
       round, answerError: s.id ? this.answerError[s.id] ?? null : null, changing: show ? this.isChanging(s, show) : false };
     const { strips, head } = specActions(s, show, ctx);
-    const GUARDED = new Set(["accept", "decline", "cards", "build", "recheck", "carry-on", "go-to", "go-builder", "open-pr", "open-decision", "send-answers", "save-answers", "change-answers", "keep-answers"]);
+    const GUARDED = new Set(["accept", "decline", "cards", "build", "recheck", "carry-on", "go-to", "go-builder", "open-card", "open-pr", "open-decision", "send-answers", "save-answers", "change-answers", "keep-answers"]);
     // The buttons that only open or show something stay on while workspace.jsonc has a mistake (Take the
     // recommendations only picks).
-    const READS = new Set(["open-file", "open-doc", "open-decision", "go-to", "go-builder", "open-pr", "take-recs", "change-answers", "keep-answers"]);
+    const READS = new Set(["open-file", "open-doc", "open-decision", "go-to", "go-builder", "open-card", "open-pr", "take-recs", "change-answers", "keep-answers"]);
     const btn = (b) => {
       const fn = (cx) => this.specPress(b, s, cx);
       return this.button(t, `specs-s-${b.act}-${key}`, this.busy === b.act ? `${b.text.replace(/…$/, "")}…` : b.text, GUARDED.has(b.act) ? this.guarded(fn) : fn,
@@ -2111,8 +2141,13 @@ export default class Specs extends View {
     if (tw) out.push(this.toldBox(t, tw.lead, tw.asks, tw.tail));
     const made = this.made[s.id];
     if (made) {
-      const w = madeWords(made, { name: def.name, column: statusWords(made.status) });
-      if (w) out.push(this.toldBox(t, w.lead, [], w.body));
+      const column = this.cardColumn(made.card, made.status);
+      const w = madeWords(made, { name: def.name, column });
+      // Its own Open on board only while the head has no Open <card> · <column> (one button for one jump).
+      const go = revealCommand(this.workspace, made.card) && !head.some((b) => b.act === "open-card")
+        ? this.button(t, `specs-made-open-${key}`, "Open on board", this.guarded((cx) => this.openOnBoard(made.card, cx)), { tip: `Show ${made.card} on the board, in ${column || "its column"}` })
+        : null;
+      if (w) out.push(this.toldBox(t, w.lead, [], w.body, go));
     }
     const sw = sentWords(this.sent[s.id]);
     if (sw) out.push(this.toldBox(t, sw.lead, [], sw.body));
@@ -2137,7 +2172,7 @@ export default class Specs extends View {
     const decs = decisionBoxes(s).map((d) => box(`specs-sdec-${key}-${d.id}`, d.title,
       v_flex().gap(1).text_size(11.5).text_color(d.warn ? t.working : t.muted).child(div().font_family(mono()).text_size(11).child(d.id)).when(Boolean(d.note), (el) => el.child(div().child(d.note)))));
     // One line of facts, wrapping as words do; in the warn colour when one of them is a warning.
-    const slices = sliceBoxes(show).map((x) => box(`specs-ssl-${key}-${x.id}`, x.title,
+    const slices = sliceBoxes(show, this.boardColumns()).map((x) => box(`specs-ssl-${key}-${x.id}`, x.title,
       div().text_size(11.5).line_height("16px").text_color(x.parts.some((p) => p.warn) ? t.working : t.muted).child(x.parts.map((p) => p.text).join(" · ")),
       { border: x.border === "ok" ? alpha(green(t), "aa") : x.border === "work" ? alpha(t.working, "aa") : t.border, dashed: x.border === "dashed" }));
     out.push(h_flex().flex_none().pt(16).gap(12).items_start()
@@ -2148,7 +2183,7 @@ export default class Specs extends View {
     // Acceptance criteria, each with its quotes and, at its right, its slice and the review's answer.
     // Under its text: what's left to check by hand (state 35), and when it was answered more than once
     // a trail line that unfolds into every answer (state 34; folded at first, kept for the session).
-    const crit = criterionRows(s, show);
+    const crit = criterionRows(s, show, this.boardColumns());
     const tone = (x) => (x === "ok" ? green(t) : x === "warn" ? t.working : t.dim);
     const chip = (tag, tn, said) => div().flex_none().px(6).py(1).rounded(5).border_1().text_size(11.5).border_color(alpha(tone(tn), "88")).text_color(tone(tn))
       .when(Boolean(said), (x) => x.tooltip(said)).child(tag);
@@ -2282,11 +2317,13 @@ export default class Specs extends View {
   }
 
   // The told line's box (and the cards-made box): a bold first sentence, the person's words, the rest muted.
-  toldBox(t, lead, asks = [], tail = "") {
+  // button: one under the words (the cards-made box's Open on board).
+  toldBox(t, lead, asks = [], tail = "", button = null) {
     return v_flex().flex_none().mt(12).px(12).py(9).rounded(8).bg(t.surface).border_1().border_color(t.border).gap(4).text_size(12.5).line_height("18px")
       .child(div().font_semibold().child(lead))
       .children(asks.map((x) => div().text_color(t.foreground).child(`“${x}”`)))
-      .when(Boolean(tail), (el) => el.child(div().text_color(t.muted).child(tail)));
+      .when(Boolean(tail), (el) => el.child(div().text_color(t.muted).child(tail)))
+      .when(Boolean(button), (el) => el.child(h_flex().pt(4).child(button)));
   }
 
   // No specs yet.

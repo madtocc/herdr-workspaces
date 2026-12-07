@@ -1,7 +1,7 @@
 // Views beside the terminals: a view (Changes, Files; the workspace's Board, Notes, Worktrees,
 // History) as a pane in the shown tab, beside its terminals. No imports, so `node` can test it.
 //
-// The switcher's sidebar copy opens them (the tab bar's Views menu, its keys and its Beside button
+// The switcher's sidebar copy opens them (the tab bar's Views menu, its keys, a view tab's right-click
 // ask, shared "workspaces.view") and keeps a ledger of the panes it opened (shared
 // "workspaces.beside.panes", pane id -> { ws, screen }): nothing else tells them from a pane someone
 // split in by hand. Panes this ledger lists stay ordinary panes: only a view's add-on turned off in

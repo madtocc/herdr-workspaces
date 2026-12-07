@@ -13,6 +13,12 @@
       "words": "workspace switcher menu"
     },
     {
+      "title": "Workspace menu…",
+      "command": "ws-tabs.workspace-menu",
+      "group": "Workspaces",
+      "words": "workspace gear settings instructions brief folders rename delete move"
+    },
+    {
       "title": "New scratch space…",
       "command": "ws-tabs.scratch-new",
       "group": "Workspaces",
@@ -47,6 +53,12 @@
       "command": "ws-tabs.view/specs",
       "group": "Workspaces",
       "words": "view specs decisions adr architecture"
+    },
+    {
+      "title": "Show Needs you",
+      "command": "ws-tabs.inbox",
+      "group": "Workspaces",
+      "words": "inbox needs you waiting blocked review to try notifications"
     },
     {
       "title": "Show Changes",

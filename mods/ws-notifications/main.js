@@ -4,8 +4,10 @@
 //
 // A row is one click to its thing: an agent, a run's tab (or the run in History once its tab
 // closed), the card on its board, the automation. A click on a Needs you row goes there and leaves
-// it; on an update it also marks it read. Mark all read marks every update read (the gear before it
-// opens Settings on Features) and Clear read (N) takes the read ones away. Every row has a quiet ×
+// it; on an update it also marks it read. Mark all read marks every update read and Clear read (N)
+// takes the read ones away. Open full list, at the top,
+// shows Needs you (ws-inbox) full size: the same Needs you rows with the cards in Review and the specs and
+// decisions waiting for you, which this list leaves out. Every row has a quiet ×
 // (Backspace or Delete on the selected row does the same): an update, a gone row or a failure goes; a waiting agent, helper or failing pull request is
 // hidden until it's over (notif.js forgetEpisodes) and is a row again the next time. ↑ ↓ move, Enter
 // opens, Esc closes. A row's time ("4m", "3d") has the date and hour as its tooltip. A row from a toast
@@ -15,7 +17,9 @@
 // into "Put back “…”" once it's done (notif.js undoState, buildItems). A run that ended badly (failed, timed
 // out, no outcome, its check failed) has a quiet Investigate there, drawn as Reply is: the list closes and the
 // switcher's sidebar copy starts the reviewer preset in the run's workspace, told about the run
-// (pressInvestigate; switcher away: "Show the sidebar to do this." in the detail's place). With items in more than one workspace
+// (pressInvestigate; switcher away: "Show the sidebar to do this." in the detail's place). A run held because its
+// account needs a sign-in has a quiet Open Accounts there, drawn the same way: the list closes and Settings opens
+// on Accounts (pressButton, a row's `button`; switcher away: the same note). With items in more than one workspace
 // (and one shown), All workspaces | <shown> chips filter the list.
 //
 // Two kinds of Needs you row open in place, one at a time (a second press, Esc, or the row going closes it):
@@ -47,7 +51,7 @@ import {
   ACT_KEY, STORE_KEY, SIZES, buildItems, hasMultiWs, filterScope, summaryOf, headHeight, rowHeight, ago, stamp, moveSel, pushQueue,
   RESTORES_KEY, AGENTS_ALIVE_KEY, undoState, PRESS_WAIT_MS,
   ANSWERS_KEY, askState, tooSoon, screenLines, sameScreen, hcWhy, codeBoxHeight, peekBoxHeight, CODE_LINE, PEEK_LINE, PEEK_EVERY,
-  ALLOW_WAIT_MS, REPLY_WAIT_MS, REPLY_MAX, isMenuScreen, MENU_NOTE,
+  ALLOW_WAIT_MS, REPLY_WAIT_MS, isMenuScreen, MENU_NOTE, allowPress, replyPress,
 } from "./notif.js";
 
 export const OPEN_KEY = "workspaces.notifications.open";
@@ -92,10 +96,10 @@ export default class Notifications extends View {
     // What was clicked here, shown at once (the switcher writes the log a moment later).
     this.read = new Set();
     this.dismissed = new Set();
-    this.away = false; // the gear was pressed with the switcher away
+    this.fullAway = false; // Open full list was pressed with the switcher away
     this.undoPress = {}; // undo key -> when Put it back was pressed here
     this.undoAway = null; // the undo key whose press found ws-agents away
-    this.invAway = null; // the row whose Investigate found the switcher away
+    this.invAway = null; // the row whose Investigate (or Open Accounts) found the switcher away
     this.slidAt = 0; // when a row last went (the rows under it slid up), or one opened or closed in place
     this.open = null;     // the row opened in place: { id, kind: "allow" | "reply" }
     this.toggledAt = 0;   // when one last opened or closed (a double-click opens it once)
@@ -142,6 +146,18 @@ export default class Notifications extends View {
     if (!switcherHere()) { this.invAway = it.id; cx.notify(); return; }
     this.invAway = null;
     setShared("workspaces.launch", { workspace: inv.ws, name: "reviewer", run: { id: inv.runId }, at: Date.now() });
+    this.shut();
+  }
+
+  // A row's own button (Open Accounts on a run held for a sign-in): its target opened through the switcher,
+  // as a row's click is, and the list closes. The same guards as Investigate: not within 500 ms of rows
+  // moving, and with the switcher away the row says so and nothing is asked.
+  pressButton(it, cx) {
+    const b = it?.button;
+    if (!b?.target || tooSoon(this.slidAt, Date.now())) return;
+    if (!switcherHere()) { this.invAway = it.id; cx.notify(); return; }
+    this.invAway = null;
+    ask("open", { target: b.target });
     this.shut();
   }
 
@@ -268,19 +284,14 @@ export default class Notifications extends View {
   // Allow on an open row: the text drawn, if a fresh look still has it (else the row says it changed), asked of
   // the switcher's sidebar copy, which checks the file on disk. Not while one is on its way or done, not within
   // 500 ms of rows moving or of the text changing on screen, not with the switcher away.
+  // The guards are notif.js allowPress, which Needs you (ws-inbox) presses through too.
   pressAllow(it, cx) {
     const now = Date.now();
     const pend = this.asks[it.id];
-    if (pend && askState((shared(ANSWERS_KEY) ?? {})[pend.id], pend.at, now, ALLOW_WAIT_MS).state !== "failed") return;
     const d = this.drawn[it.id];
-    if (tooSoon(this.slidAt, now) || tooSoon(d?.at, now)) return;
     const fresh = this.items().find((x) => x.id === it.id)?.allow ?? null;
-    if (!d || !fresh || fresh.text !== d.text || fresh.part !== d.part) {
-      this.notes[it.id] = { text: "It changed: read it again.", tone: "blocked" };
-      cx.notify();
-      return;
-    }
-    if (!switcherHere()) { this.notes[it.id] = { text: "Show the sidebar to do this", tone: "muted" }; cx.notify(); return; }
+    const v = allowPress({ pending: pend ? askState((shared(ANSWERS_KEY) ?? {})[pend.id], pend.at, now, ALLOW_WAIT_MS) : null, drawn: d, fresh, slidAt: this.slidAt, here: switcherHere(), now });
+    if (!v.go) { if (v.note) { this.notes[it.id] = v.note; cx.notify(); } return; }
     delete this.notes[it.id];
     const id = ask("allow", { item: it.id, workspace: fresh.ws, name: fresh.name, part: fresh.part, text: d.text });
     this.asks[it.id] = { id, at: now, kind: "allow", seen: false };
@@ -292,17 +303,13 @@ export default class Notifications extends View {
   // copy (it reads the screen again and types it in only while it's unchanged). Not while one is on its way,
   // not without text or a screen read, not within 500 ms of the screen changing or rows moving, not with the
   // switcher away.
+  // The guards are notif.js replyPress (a menu on the screen is never typed into), shared with Needs you.
   sendReply(it, cx) {
     const now = Date.now();
     const p = this.peek, text = String(this.replyIn?.value() ?? "").trim();
     const pend = this.asks[it.id];
-    if (pend && askState((shared(ANSWERS_KEY) ?? {})[pend.id], pend.at, now, REPLY_WAIT_MS).state === "busy") return;
-    if (!text || !p?.ok || p.address !== it.reply?.address) return;
-    if (tooSoon(this.slidAt, now) || tooSoon(p.at, now)) return;
-    // A menu takes hc's Enter as a pick of its lit option, whatever was typed: never from here.
-    if (isMenuScreen(p.lines)) { this.notes[it.id] = { text: MENU_NOTE, tone: "muted" }; cx.notify(); return; }
-    if (text.length > REPLY_MAX) { this.notes[it.id] = { text: "That's long for a reply: use Send a message in the Agents list.", tone: "blocked" }; cx.notify(); return; }
-    if (!switcherHere()) { this.notes[it.id] = { text: "Show the sidebar to do this", tone: "muted" }; cx.notify(); return; }
+    const v = replyPress({ pending: pend ? askState((shared(ANSWERS_KEY) ?? {})[pend.id], pend.at, now, REPLY_WAIT_MS) : null, text, peek: p, address: it.reply?.address, slidAt: this.slidAt, here: switcherHere(), now });
+    if (!v.go) { if (v.note) { this.notes[it.id] = v.note; cx.notify(); } return; }
     delete this.notes[it.id];
     const id = ask("reply", { item: it.id, address: p.address, text, screen: p.lines });
     this.asks[it.id] = { id, at: now, kind: "reply", address: p.address, seen: false };
@@ -355,31 +362,25 @@ export default class Notifications extends View {
   render() {
     const t = theme();
     const head = (children, h) => v_flex().id("n-head").h(h).flex_none().px(14).pt(12).border_b(1).border_color(t.border).children(children);
-    // The gear before Mark all read: Settings on Features, where the bell is switched (through the
-    // switcher, as a row's click goes; the list closes, so its tooltip goes with it). Pressed with the
-    // switcher away, the list stays and "Show the sidebar to do this" (`muted`) stands in the gear's
-    // place until the switcher is back.
-    const awayNote = this.away && !switcherHere()
-      ? div().id("n-settings-away").flex_none().px(6).text_size(11.5).text_color(t.muted).child("Show the sidebar to do this") : null;
-    if (this.away && !awayNote) this.away = false;
-    const gear = awayNote ?? h_flex().id("n-settings").size(20).flex_none().rounded(5).items_center().justify_center().cursor_pointer()
-      .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Notification settings")
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        if (!switcherHere()) { this.away = true; cx.notify(); return; }
-        ask("open", { target: { kind: "action", name: "ws-switcher.settings/features" } });
-        this.shut();
-      })
-      .child(svg("mods/ws-notifications/settings.svg").size(13));
-    const titleRow = (right) => h_flex().h(20).flex_none().items_center().gap(8)
-      .child(div().flex_1().min_w(0).text_size(13.5).font_semibold().text_color(t.foreground).child("Notifications"))
-      .child(h_flex().flex_none().items_center().gap(2).child(gear).when(Boolean(right), (el) => el.child(right)));
     const link = (id, text, go) => div().id(id).flex_none().px(6).py(3).rounded(5).text_size(11.5).text_color(t.muted).cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); go(cx); })
       .child(text);
+    // Open full list: Needs you (ws-inbox), full size, through the switcher (it has the cards in Review and
+    // the specs waiting too, which the list leaves out); the list closes. With the switcher away, "Show the
+    // sidebar to do this" stands in its place. Off with Notifications (not drawn then).
+    const fullAway = this.fullAway && !switcherHere();
+    if (this.fullAway && !fullAway) this.fullAway = false;
+    const full = fullAway ? div().id("n-full-away").flex_none().px(6).text_size(11.5).text_color(t.muted).child("Show the sidebar to do this")
+      : link("n-full", "Open full list", (cx) => {
+        if (!switcherHere()) { this.fullAway = true; cx.notify(); return; }
+        ask("open", { target: { kind: "action", name: "ws-switcher.show/inbox" } });
+        this.shut();
+      }).tooltip("Needs you: everything waiting on you, cards in Review and specs included");
+    const titleRow = (right, withFull = true) => h_flex().h(20).flex_none().items_center().gap(8)
+      .child(div().flex_1().min_w(0).text_size(13.5).font_semibold().text_color(t.foreground).child("Notifications"))
+      .child(h_flex().flex_none().items_center().gap(2).when(withFull, (el) => el.child(full)).when(Boolean(right), (el) => el.child(right)));
     // The root's own height: a popup fits what it draws (ws-tabs opens it at the list's most).
     // While a row is open, Esc (and Cmd/Ctrl+W) closes that row, not the list.
     const onEsc = (_e, cx) => { cx.stop_propagation(); this.collapse(cx); };
@@ -389,7 +390,7 @@ export default class Notifications extends View {
       .children(children);
 
     if (!featureOn("notifications")) {
-      return root([head([titleRow(null)], SIZES.head),
+      return root([head([titleRow(null, false)], SIZES.head),
         div().h(48).flex_none().px(14).py(16).text_size(12).text_color(t.dim).child("Notifications are off in Settings > Features.")], SIZES.head + 48);
     }
 
@@ -451,7 +452,7 @@ export default class Notifications extends View {
     const answers = shared(ANSWERS_KEY) ?? {};
     const openKind = (it) => (this.open?.id === it.id ? this.open.kind : null);
     // Investigate pressed with the switcher away: its note stands in the detail's place (a line of its own).
-    const invNoted = (it) => Boolean(it.investigate) && this.invAway === it.id && !switcherHere();
+    const invNoted = (it) => Boolean(it.investigate || it.button) && this.invAway === it.id && !switcherHere();
     // The open Reply's lines as drawn (one line while it reads or can't), for its box and its height.
     const peekShown = () => {
       const p = this.peek;
@@ -554,7 +555,7 @@ export default class Notifications extends View {
       // sidebar note stands in the detail's place.
       const ust = it.undo ? undoState((shared(RESTORES_KEY) ?? {})[it.undo.key], this.undoPress[it.undo.key] ?? null, now) : null;
       const unote = it.undo && this.undoAway === it.undo.key && !agentsHere() ? "Show the sidebar to do this."
-        : it.investigate && this.invAway === it.id && !switcherHere() ? "Show the sidebar to do this." : ust?.why ?? null;
+        : (it.investigate || it.button) && this.invAway === it.id && !switcherHere() ? "Show the sidebar to do this." : ust?.why ?? null;
       const ubutton = it.undo && ust.state !== "said"
         ? h_flex().id(`n-row-${i}-undo`).h(20).min_w(90).px(8).flex_none().rounded(4).items_center().justify_center()
           .text_size(11.5).font_medium().bg(t.solid).text_color(t.solid_foreground)
@@ -578,7 +579,10 @@ export default class Notifications extends View {
         : it.reply ? smallBtn(`n-row-${i}-reply`, "Reply", open === "reply", (cx) => this.toggle(it, "reply", cx))
         // A failed run's Investigate: drawn as Show and Reply are, but it starts something (it never shows "Hide").
         : it.investigate ? smallBtn(`n-row-${i}-investigate`, "Investigate", false, (cx) => this.pressInvestigate(it, cx))
-          .tooltip("Start a reviewer that says why it failed, changing nothing") : null;
+          .tooltip("Start a reviewer that says why it failed, changing nothing")
+        // A row's own button (Open Accounts): drawn as Investigate is.
+        : it.button ? smallBtn(`n-row-${i}-button`, it.button.label, false, (cx) => this.pressButton(it, cx))
+          .when(Boolean(it.button.tip), (el) => el.tooltip(it.button.tip)) : null;
       return h_flex().id(`n-row-${i}`).h(rowHeight(it, open, open === "reply" ? peekShown() : null, invNoted(it))).flex_none().px(14).pt(9).gap(10).items_start()
         .border_b(1).border_color(t.border)
         .bg(on || hovered ? t.hover : t.popover)

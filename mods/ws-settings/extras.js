@@ -78,6 +78,7 @@ import { FLOAT_STAMPS, stampsSeen, stampsStart } from "./floatfacts.js";
 import { appIconInit, appIconShown, appIconPage } from "./appicon.js";
 import { USAGE_AGE } from "./accountfacts.js";
 import { row, group, page, cell, stateRow } from "./look.js";
+import { withAlpha } from "./alphafacts.js";
 
 // Our sections in the window's list, after Herdr's.
 export const PACKAGE_SECTIONS = [
@@ -981,7 +982,7 @@ function offLine(t, view, title) {
 
 // The red box of a settings file that isn't valid JSONC, with Open the file at its right.
 function badFile(t, x, words, top, bottom) {
-  return h_flex().id("wsx-bad-file").mt(top).mb(bottom).p(10).gap(10).items_start().rounded(8).bg(t.blocked + "1f")
+  return h_flex().id("wsx-bad-file").mt(top).mb(bottom).p(10).gap(10).items_start().rounded(8).bg(withAlpha(t.blocked, "1f"))
     .child(v_flex().flex_1().min_w(0).gap(4)
       .child(div().text_size(12.5).line_height("18px").text_color(t.blocked).child(words)))
     .child(button(t, "wsx-bad-file-open", "Open the file", (_e, cx) => { editStacked(x, file(), cx); }, `Edit ${tilde(file())} over Settings`));
@@ -1301,7 +1302,7 @@ function vaultPage(t, x, view) {
   const v = brokerView(b.status, { mac: isMac(), busy: b.busy, error: b.error, readError: b.readError, confirm: b.confirm, home: home() });
   const tone = (c) => (c.tone === "ok" ? t.done : c.tone === "warn" ? t.working : t.muted);
   const chip = (c) => div().flex_none().h(20).px(7).rounded(10).flex().items_center().text_size(11.5)
-    .bg(c.tone === "dim" ? t.raised : tone(c) + "24").text_color(tone(c)).child(c.label);
+    .bg(c.tone === "dim" ? t.raised : withAlpha(tone(c), "24")).text_color(tone(c)).child(c.label);
   // A row of its card, as look.js' row(): the chip beside the title, its facts, note and error under it.
   const brokerRow = h_flex().id("wsx-v-broker").w_full().min_h(52).px(16).py(12).gap(12).items_center()
     .child(v_flex().flex_1().min_w(0).gap(3)
@@ -1371,7 +1372,7 @@ function browserPage(t, x, view) {
   const v = browserEngineView(b.status, { featureOn: !off_, guideOn: x.guide?.on !== false, sessions: b.sessions.length, platform: window()?.platform ?? "macos", busy: engineOp, error: engineFail, readError: b.readError, confirm: b.confirm?.op === "uninstall", home: home() });
   const tone = (c) => (c.tone === "ok" ? t.done : c.tone === "warn" ? t.working : t.muted);
   const chip = (c) => div().flex_none().h(20).px(7).rounded(10).flex().items_center().text_size(11.5)
-    .bg(c.tone === "dim" ? t.raised : tone(c) + "24").text_color(tone(c)).child(c.label);
+    .bg(c.tone === "dim" ? t.raised : withAlpha(tone(c), "24")).text_color(tone(c)).child(c.label);
   const errLine = (text) => div().text_size(12).line_height("17px").text_color(t.blocked).child(text);
   const asking = Boolean(b.confirm) && !b.busy;
   const engineRow = h_flex().id("wsx-b-engine").w_full().min_h(52).px(16).py(12).gap(12).items_center()

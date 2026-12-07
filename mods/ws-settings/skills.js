@@ -44,6 +44,7 @@ import {
   removeFailText, toggleChosen, removePrimary, removeWhyOf, writeArgs,
 } from "./skillsfacts.js";
 import { heading, caption } from "./look.js";
+import { withAlpha } from "./alphafacts.js";
 
 // A Repos-scope write whose repo folder came out empty would run without --repo, on the Mac's
 // skills of the same name (REVIEW-remove L1): refused before it runs.
@@ -495,7 +496,7 @@ function cell(t, id, s, a) {
 }
 
 const pill = (t, text, warn = false) => div().flex_none().h(20).px(7).rounded(10).flex().items_center().text_size(11)
-  .bg(warn ? t.working + "24" : t.raised).text_color(warn ? t.working : t.muted).child(text);
+  .bg(warn ? withAlpha(t.working, "24") : t.raised).text_color(warn ? t.working : t.muted).child(text);
 
 // A tick box (choose mode): empty, or the accent with a check.
 const tickBox = (t, on) => div().flex_none().w(15).h(15).rounded(4).border_1().flex().items_center().justify_center()
@@ -701,7 +702,7 @@ function chooseBlock(t, view, chosen, dir, where) {
   const n = chosen.length;
   const busy = sk.busy?.op === "remove";
   if (sk.confirm?.from === "choose" && n) {
-    return h_flex().id("wsx-sk-choose-confirm").w_full().mb(14).px(12).py(10).gap(10).items_center().rounded(8).bg(t.blocked + "1f")
+    return h_flex().id("wsx-sk-choose-confirm").w_full().mb(14).px(12).py(10).gap(10).items_center().rounded(8).bg(withAlpha(t.blocked, "1f"))
       .child(v_flex().flex_1().min_w(0)
         .child(div().text_size(13).text_color(t.foreground).child(removeQuestion(chosen, dir ? where : "")))
         .child(div().pt(1).text_size(12).line_height("17px").text_color(t.dim).child(removeSub(chosen))))
@@ -736,7 +737,7 @@ function skeleton(t) {
 function doneLine(t, view) {
   const sk = view.wsx.sk;
   const canUndo = sk.done.undo && Boolean(sk.list?.undo);
-  return h_flex().id("wsx-sk-done").w_full().mb(14).px(12).py(9).gap(10).items_center().rounded(8).bg(t.ansi2 + "1f")
+  return h_flex().id("wsx-sk-done").w_full().mb(14).px(12).py(9).gap(10).items_center().rounded(8).bg(withAlpha(t.ansi2, "1f"))
     .child(div().flex_1().min_w(0).text_size(12.5).line_height("18px").text_color(t.foreground).child(sk.done.text))
     .when(canUndo, (el) => el.child(sk.busy?.op === "undo" ? div().flex_none().text_size(12).text_color(t.muted).child("Undoing…")
       : link(t, "wsx-sk-undo", "Undo", (_e, cx) => { if (!sk.busy) undo(view, cx); })));

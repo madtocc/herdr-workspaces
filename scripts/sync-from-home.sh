@@ -17,6 +17,14 @@ for shared in when.js knobs.js check.js autofacts.js; do
   }
 done
 
+# An account pinned to an automation or a preset: the runner's look before a run and the two screens' Account chips (pinfacts.js).
+for m in ws-automations ws-presets; do
+  cmp -s "$src/mods/ws-switcher/pinfacts.js" "$src/mods/$m/pinfacts.js" || {
+    echo "mods/ws-switcher/pinfacts.js and mods/$m/pinfacts.js differ: make them the same first" >&2
+    exit 1
+  }
+done
+
 # The board runs a repo's setup script with the file the Worktrees tab writes them with.
 cmp -s "$src/mods/ws-worktrees/treescripts.js" "$src/mods/ws-board/treescripts.js" || {
   echo "mods/ws-worktrees/treescripts.js and mods/ws-board/treescripts.js differ: make them the same first" >&2
@@ -80,6 +88,14 @@ for mod in ws-agents ws-switcher ws-status ws-files ws-automations ws-vault; do
   }
 done
 
+# A theme colour at an alpha (withAlpha): the same file in every mod that tints one.
+for mod in ws-pane ws-changes ws-settings ws-vault; do
+  cmp -s "$src/mods/ws-agents/alphafacts.js" "$src/mods/$mod/alphafacts.js" || {
+    echo "mods/ws-agents/alphafacts.js and mods/$mod/alphafacts.js differ: make them the same first" >&2
+    exit 1
+  }
+done
+
 # Specs' Agent picker keeps its pick in settings.jsonc by the pull request picker's rules.
 cmp -s "$src/mods/ws-changes/prdrafter.js" "$src/mods/ws-specs/prdrafter.js" || {
   echo "mods/ws-changes/prdrafter.js and mods/ws-specs/prdrafter.js differ: make them the same first" >&2
@@ -136,10 +152,12 @@ cmp -s "$src/mods/ws-vault/copy.svg" "$src/mods/ws-settings/copy.svg" || {
   exit 1
 }
 for icon in eye.svg eye-off.svg; do
-  cmp -s "$src/mods/ws-files/$icon" "$src/mods/ws-vault/$icon" || {
-    echo "mods/ws-files/$icon and mods/ws-vault/$icon differ: make them the same first" >&2
-    exit 1
-  }
+  for mod in ws-vault ws-switcher; do
+    cmp -s "$src/mods/ws-files/$icon" "$src/mods/$mod/$icon" || {
+      echo "mods/ws-files/$icon and mods/$mod/$icon differ: make them the same first" >&2
+      exit 1
+    }
+  done
 done
 
 # History's Wipe moves the same files to the Trash as the Agents list's (wipeTargets()) and draws its menu the same size.
@@ -190,9 +208,17 @@ cmp -s "$src/mods/ws-files/filesfacts.js" "$src/mods/ws-open/filesfacts.js" || {
   exit 1
 }
 
-# The bell's rules: the switcher keeps its log and count, ws-notifications draws its list.
-cmp -s "$src/mods/ws-switcher/notif.js" "$src/mods/ws-notifications/notif.js" || {
-  echo "mods/ws-switcher/notif.js and mods/ws-notifications/notif.js differ: make them the same first" >&2
+# The bell's rules: the switcher keeps its log and count, ws-notifications draws its list, ws-inbox (Needs you)
+# sorts its Needs you rows into sections.
+for mod in ws-notifications ws-inbox; do
+  cmp -s "$src/mods/ws-switcher/notif.js" "$src/mods/$mod/notif.js" || {
+    echo "mods/ws-switcher/notif.js and mods/$mod/notif.js differ: make them the same first" >&2
+    exit 1
+  }
+done
+# Needs you's sections: herdr-ws-inbox (ws-switcher) and the Needs you screen (ws-inbox) read by the same rules.
+cmp -s "$src/mods/ws-switcher/inboxfacts.js" "$src/mods/ws-inbox/inboxfacts.js" || {
+  echo "mods/ws-switcher/inboxfacts.js and mods/ws-inbox/inboxfacts.js differ: make them the same first" >&2
   exit 1
 }
 
@@ -231,7 +257,7 @@ cmp -s "$src/mods/ws-agents/compacted.svg" "$src/mods/ws-pane/compacted.svg" || 
 mkdir -p "$dst/layouts"
 cp "$src/layouts/workspaces.json" "$dst/layouts/workspaces.json"
 
-for mod in ws-switcher ws-spaces ws-agents ws-board ws-worktrees ws-history ws-notes ws-presets ws-chrome ws-automations ws-tabs ws-pane ws-new-menu ws-toast ws-status ws-settings ws-changes ws-files ws-open ws-notifications ws-vault ws-specs; do
+for mod in ws-switcher ws-spaces ws-agents ws-board ws-worktrees ws-history ws-notes ws-presets ws-chrome ws-automations ws-tabs ws-pane ws-new-menu ws-toast ws-status ws-settings ws-changes ws-files ws-open ws-notifications ws-vault ws-specs ws-inbox; do
   rm -rf "$dst/mods/$mod"
   mkdir -p "$dst/mods/$mod"
   (cd "$src/mods/$mod" && find . -type f ! -name jsconfig.json ! -name gpui-kit.d.ts ! -name '.*' ! -name '*.error') |

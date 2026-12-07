@@ -126,6 +126,7 @@ export async function loadDefs(saved) {
 // one too); a workspace's own are ~/.herdr/workspaces/<id>/agents/<name>.md and
 // win by name. Same format as hc's: front matter `description` and `command` (a
 // shell line, values taken as written), instructions as the body.
+// `account: <id>` (optional) pins the account it starts on (pinfacts.js).
 // herdr-core's own folder (templates, config.toml): %APPDATA%\herdr-core on Windows.
 const coreDir = () => window()?.platform === "windows" ? `${home()}/AppData/Roaming/herdr-core` : `${home()}/.config/herdr-core`;
 export const templatesDir = () => `${coreDir()}/templates`;
@@ -140,7 +141,10 @@ export function parsePreset(name, file, text, scope) {
     if (i > 0) fields[line.slice(0, i).trim()] = line.slice(i + 1).trim();
   }
   const body = t.slice(end + 4).replace(/^\n/, "").replace(/<!--[\s\S]*?-->/g, "").trim();
-  return { name, file, scope, description: fields.description ?? "", command: fields.command ?? "", body, error: fields.command ? null : "no command" };
+  // account: the account its Claude, Codex or Antigravity starts on (Settings > Accounts' id); the launcher
+  // reads it from the file it's handed with --instructions, and an automation's own account: wins over it.
+  const account = fields.account && fields.account !== "default" ? fields.account : "";
+  return { name, file, scope, description: fields.description ?? "", command: fields.command ?? "", account, body, error: fields.command ? null : "no command" };
 }
 
 export async function loadPresetDir(path, scope) {
