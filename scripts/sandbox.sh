@@ -29,7 +29,7 @@ path=$PATH
 export HOME="$root/home"
 export HC_SESSION=ws-sandbox HERDR_APP_HOME="$HOME/.config/herdr-app" HERDR_APP_NO_SOUND=1
 export PATH="$HERDR_APP_HOME/mods/ws-switcher/bin:$path"
-unset XDG_CONFIG_HOME XDG_STATE_HOME HC_SOCKET HERDR_ENV
+unset XDG_CONFIG_HOME XDG_STATE_HOME HC_SOCKET HERDR_ENV CLAUDECODE
 
 running() { herdr-app status >/dev/null 2>&1; }
 
