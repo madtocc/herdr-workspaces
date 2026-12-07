@@ -194,8 +194,6 @@ export const CHAR = 6.9;
 export const textWidth = (s) => Math.ceil(String(s ?? "").length * CHAR);
 export const itemWidth = (name, { close = false, mark = false, label = true } = {}) =>
   2 + 20 + 14 + (label ? 7 + textWidth(name) : 0) + (close ? 19 : 0) + (mark ? 19 : 0);
-// The Beside button: 2 border + 20 padding + 14 icon (+ 6 gap and the words).
-export const buttonWidth = (words, label = true) => 2 + 20 + 14 + (label ? 6 + textWidth(words) : 0);
 
 // The bell at the bar's right end (ws-notifications' list): 28 square bare; with its count, 2 border +
 // 14 padding + a 14 icon + 5 gap + the badge (10 padding + 6.5 a digit, at least 16).
@@ -220,7 +218,3 @@ export function foldViews(views, tabs, room) {
   // Half a pixel of slack: a measured width can be a fraction over what the strip was laid out at.
   return stripWidth(views, tabs) > room + 0.5;
 }
-
-// Under this window width (layout px) the Beside button shows only its icon.
-export const NARROW = 900;
-export const narrowWindow = (width) => width > 0 && width < NARROW;

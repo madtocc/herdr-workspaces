@@ -82,9 +82,6 @@
   <text x="972.0" y="29.0" fill="#a5a8ae" font-size="13">zsh</text>
   <!-- Hide agent tabs: the implementer helper's tab isn't drawn (its Agents row is) -->
   <g transform="translate(1030 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /> <path d="M12 5v14" /></g>
-  <!-- Beside (while a view is shown full size): moves it into a pane beside the tab's terminals -->
-  <g transform="translate(1065 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/></g>
-  <text x="1085" y="28.5" fill="#a5a8ae" font-size="12.5">Beside Claude Code</text>
   <!-- the bell (ws-notifications, at the bar's right end): what needs you and what finished; red count while anything needs you -->
   <g transform="translate(1222 17) scale(0.5833)" fill="none" stroke="#e8e9eb" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></g>
   <rect x="1242" y="16" width="17" height="16" rx="8" fill="#e5534b"/>
