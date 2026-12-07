@@ -1262,10 +1262,9 @@ Apache License 2.0. `ws-spaces`, `ws-agents`, `ws-tabs`, `ws-new-menu`,
 
 ## Working on it
 
-`AGENTS.md` is the checklist for a change (for you or your agent): what to update
-with it, the picture, how to release. What the mods share (copied files, shared
-keys, dialog keys) is in `docs/dev/shared.md`, and how to test (the sandbox, the
-unit checks) in `docs/dev/testing.md`; AGENTS.md says when to read which.
+`AGENTS.md` is the short checklist for a change (for you or your agent), and
+`sh scripts/check.sh` checks copied files (`scripts/copies.txt`), shared keys,
+syntax, pure modules, examples and drawings offline.
 
 Edit the live files in `~/.config/herdr-app`, then copy them here with
 `scripts/sync-from-home.sh`.

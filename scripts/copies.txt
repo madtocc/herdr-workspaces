@@ -1,0 +1,120 @@
+# Files copied byte for byte between mods. One rule per line:
+#
+#   <file> <source-mod> <copy-mod> ...    each copy-mod's <file> equals the source's
+#   <file> <source-mod> *                 every mods/ws-*/<file> equals the source's
+#   = <path> <repo-path>                  two files by path from the package root
+#
+# scripts/check.sh (check-copies.mjs) compares them in this repo. scripts/sync-from-home.sh compares them
+# in your Herdr home before copying (an `=` line: <path> in the home, <repo-path> in this repo).
+# A mod that starts carrying a copy is added to its line here; a new copied file gets a line.
+# Edit the source and copy it over every copy; never edit one copy alone.
+
+# The runner and the Automations screen read `when:`, `model:` and `effort:`, the front matter, and run a `check:`, with the same files.
+when.js ws-switcher ws-automations
+knobs.js ws-switcher ws-automations
+check.js ws-switcher ws-automations
+autofacts.js ws-switcher ws-automations
+
+# An account pinned to an automation or a preset: the runner's look before a run and the two screens' Account chips.
+pinfacts.js ws-switcher ws-automations ws-presets
+
+# The board runs a repo's setup script with the file the Worktrees tab writes them with.
+treescripts.js ws-worktrees ws-board
+
+# The board's GitHub view and the watcher of taken cards read GitHub by the same rules.
+ghfacts.js ws-switcher ws-board
+
+# Slice cards and their parent: the PR watch moves the parent, the board folds the slices.
+parentfacts.js ws-switcher ws-board
+
+# A spec card's Slices table: herdr-ws-spec writes it, the PR watch closes its rows, the board draws them.
+slicetable.js ws-switcher ws-board
+
+# Specs counts Build N slices… by the board's own rule, and its gear's Builds cards together row asks the board's rule for
+# who builds (buildfacts.js buildSourceFrom): its plan and what that imports are byte copies of ws-board's.
+boardplan.js ws-board ws-specs
+buildfacts.js ws-board ws-specs
+parentfacts.js ws-board ws-specs
+idfacts.js ws-board ws-specs
+startfacts.js ws-board ws-specs
+slicetable.js ws-board ws-specs
+
+# Every maker of cards picks the next id by one rule (the board, Notes' Move to the board, an automation's card).
+idfacts.js ws-board ws-notes ws-switcher
+
+# The + menu, Settings > Agents and the split picker hide agents by the same rules.
+hidefacts.js ws-new-menu ws-settings ws-pane
+
+# The Presets screen, the Agents list's Hand off dialog, the pull request dialog's Generate picker and Specs' Agent picker
+# offer each agent's models and efforts from the same table.
+knobs.js ws-switcher ws-presets ws-agents ws-changes ws-specs
+
+# Settings, the Agents list, the switcher's runners, the status bar, Files, the Automations screen and Vault read the
+# package's settings (~/.herdr/settings.jsonc) by the same rules.
+settingsfacts.js ws-settings ws-agents ws-switcher ws-status ws-files ws-automations ws-vault
+
+# A theme colour at an alpha (withAlpha): the same file in every mod that tints one.
+alphafacts.js ws-agents ws-pane ws-changes ws-settings ws-vault
+
+# Specs' Agent picker keeps its pick in settings.jsonc by the pull request picker's rules.
+prdrafter.js ws-changes ws-specs
+
+# Specs starts its own copy of the decision and spec presets when none of that name is installed.
+= mods/ws-specs/decision.md examples/presets/decision.md
+= mods/ws-specs/spec.md examples/presets/spec.md
+
+# Every mod that runs commands reaches Windows' tools (Git's sh) the same way.
+posix.js ws-switcher *
+
+# The switcher's update check, Settings > Updates' Workspaces group and the footer's Settings dot follow the same rules.
+updatefacts.js ws-switcher ws-settings ws-chrome
+
+# Settings > Automations shows the Automations screen's own icon.
+automations.svg ws-automations ws-settings
+
+# Vault's screen and herdr-ws-secret (the switcher's) hold a secret to the same rules.
+vaultfacts.js ws-switcher ws-vault
+
+# The sidebar's Vault row, Settings > Vault and the Vault screen draw the same key.
+vault.svg ws-chrome ws-settings ws-vault
+
+# Secrets' Copy example and Settings > Agents' Copy the shell line draw the same copy icon.
+copy.svg ws-vault ws-settings
+eye.svg ws-files ws-vault ws-switcher
+eye-off.svg ws-files ws-vault ws-switcher
+
+# History's Wipe moves the same files to the Trash as the Agents list's (wipeTargets()) and draws its menu the same size.
+menufacts.js ws-agents ws-history
+
+# Push & PR (Changes) and Open PR (Worktrees) show by the same rule.
+prcreatefacts.js ws-changes ws-worktrees
+
+# Changes and Files follow the same terminal, by the same rules.
+follow.js ws-changes ws-files
+
+# A file floating over what you're doing (Files' one-file editor): the mods that open one and ws-files itself keep the
+# same rules (floatfacts.js), and the openers the same opener (floatfile.js). A mod that starts opening floating files
+# (imports ./floatfile.js) is added to both lines; check-copies.mjs fails until it is.
+floatfacts.js ws-switcher ws-files ws-settings ws-specs ws-changes
+floatfile.js ws-switcher ws-settings ws-specs ws-changes
+
+# Changes, Files and Open file share one git status per repo, and its brake.
+gitscan.js ws-changes ws-files ws-open
+
+# Open file lists, matches and opens files by Files' rules (the matcher lives in filesfacts.js).
+filesfacts.js ws-files ws-open
+
+# The bell's rules: the switcher keeps its log and count, ws-notifications draws its list.
+notif.js ws-switcher ws-notifications
+
+# Drag and drop: the tab bar's overlay, a pane's header and the Agents list start and judge drags by the same rules.
+dragfacts.js ws-tabs ws-pane ws-agents
+
+# Hide agent tabs: the tab bar and the Agents list tell which tabs are left out by the same rules.
+tabfacts.js ws-tabs ws-agents
+
+# The split picker and a preset started into a split wrap an agent's command the same way.
+splitfacts.js ws-pane ws-switcher
+
+# An agent pane's header and History draw the Agents rows' compaction icon.
+compacted.svg ws-agents ws-pane ws-history
