@@ -88,6 +88,14 @@ for mod in ws-agents ws-switcher ws-status ws-files ws-automations ws-vault; do
   }
 done
 
+# A theme colour at an alpha (withAlpha): the same file in every mod that tints one.
+for mod in ws-pane ws-changes ws-settings ws-vault; do
+  cmp -s "$src/mods/ws-agents/alphafacts.js" "$src/mods/$mod/alphafacts.js" || {
+    echo "mods/ws-agents/alphafacts.js and mods/$mod/alphafacts.js differ: make them the same first" >&2
+    exit 1
+  }
+done
+
 # Specs' Agent picker keeps its pick in settings.jsonc by the pull request picker's rules.
 cmp -s "$src/mods/ws-changes/prdrafter.js" "$src/mods/ws-specs/prdrafter.js" || {
   echo "mods/ws-changes/prdrafter.js and mods/ws-specs/prdrafter.js differ: make them the same first" >&2

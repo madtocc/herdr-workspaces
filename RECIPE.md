@@ -1621,6 +1621,7 @@ Otherwise they're Herdr's: Changes runs `git` reads (status through `gitscan.js`
 
 ## Watch out
 
+- A theme colour can be `#rgb`, `#rrggbb` or `#rrggbbaa`, so a tint is never built as `color + "26"`: with an eight-digit colour that is ten digits, Herdr refuses the literal and the whole view shows "This view could not be rendered" (herdr-app#1840). Every tint goes through `withAlpha(color, "26")` from the mod's `alphafacts.js` (the same file in `ws-agents`, `ws-pane`, `ws-changes`, `ws-settings` and `ws-vault`; the sync script compares them), which keeps a colour's own alpha, multiplied by the tint's. A mod that starts tinting a colour copies the file and is added to that check.
 - The look before a run goes by what Herdr already knows: an account whose sign-in expired since Settings > Accounts or the status bar last looked still starts, and stops at the agent's own sign-in in its tab as before. Opening Settings > Accounts (or the status bar's next usage look, every 10 minutes) refreshes it. A Codex login that expired while its `auth.json` stays is never held either: only a home with no login kept at all is.
 - A preset's `account:` is read by the launcher from the file it's given with `--instructions`, which it gets only when the preset has instructions: a preset with an empty body started from the + menu or the board starts on the agent's default. An automation that runs it still adds its account itself.
 
