@@ -62,7 +62,7 @@
 //                        space or agent is clicked); this block shows it (coverWork())
 //   workspaces.covered   true while the shown space isn't the shown workspace's (it has none)
 //   workspaces.view      [{ id, key, beside, toggle, move, at }]: the tab bar (its view tabs and their right-click,
-//                        its Views menu, keys, Beside button) asks this block to open a view in the shown space and workspace (openView();
+//                        its Views menu, keys, a view tab's right-click) asks this block to open a view in the shown space and workspace (openView();
 //                        a short list, each id done once: beside.js drainAsks, ws-tabs' views.js pushAsk):
 //                        full size (toggle: back to the terminals when it's the one shown) or beside (move: the one
 //                        shown full size goes back to the terminals once it's a pane; so does any shown one). A drop or a pane header's split picker also
@@ -2122,7 +2122,7 @@ export default class Workspaces extends View {
   // A view asked for from the tab bar (shared "workspaces.view"): in the shown space and workspace.
   // Full size: shown in place of the tabs (toggle: back to the tabs when it's the one shown). Beside:
   // as a pane in the shown tab; when it's the one shown full size, that's a move (back to the tabs once
-  // it's a pane), as it is when asked to (move: the Beside button, a drag). A workspace's view needs a
+  // it's a pane), as it is when asked to (move: a view tab's right-click, a drag). A workspace's view needs a
   // workspace (History doesn't: All spaces); a space's view, a space; Worktrees isn't Scratch's.
   openView(ask, cx) {
     const key = ask.key, v = screenOf(key);
@@ -2167,7 +2167,7 @@ export default class Workspaces extends View {
 
   // A view as a pane in the shown tab, beside its terminals (beside.js says where). One already a pane
   // in this tab is shown instead of a second (another tab's doesn't count, and the tab doesn't change).
-  // A view shown full size gives way, so the pane is seen (move: the Beside button, a drag: the same). Only in a space of this computer's (a mod pane can't join a tab on another machine) that has
+  // A view shown full size gives way, so the pane is seen (move: a view tab's right-click, a drag: the same). Only in a space of this computer's (a mod pane can't join a tab on another machine) that has
   // a tab. One split per tab at a time: an ask while one is under way waits for it (nextBeside()), so
   // the second view stacks under the first. Returns true when a pane is focused, split or waiting.
   // A drop or the split picker says where (beside.js besideTarget): targetPane split right or down by
