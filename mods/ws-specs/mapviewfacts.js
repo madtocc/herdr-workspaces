@@ -234,3 +234,71 @@ export function updateMapTask({ workspace, wsName, archify, map, where }) {
     `Then stop and say what changed. The person looks at it in Specs > Maps.`,
   ].filter(Boolean).join("\n\n");
 }
+
+// --- A spec's Visual changes (S3): its Archify diagrams beside spec.md (spec list's `diagrams`) ---
+
+// "2 added · 1 modified · 1 removed", or what a diagram without change marks is.
+export function changeWords(counts) {
+  const n = counts ?? {};
+  const bits = ["added", "modified", "removed"].filter((k) => n[k] > 0).map((k) => `${n[k]} ${k}`);
+  return bits.length ? bits.join(" · ") : "No change marks";
+}
+// The section's rows: each diagram (title; its type and changes; its file's name in mono; the branch it's on when it
+// isn't merged yet), then each file named like a diagram that isn't one (Can't be read, with why).
+export function diagramRows(spec) {
+  const rows = arr(spec?.diagrams).map((d) => ({
+    key: `${d.branch ?? ""}:${d.name}`, name: d.name, title: d.title || d.name, type: d.diagram_type, file: d.file,
+    line: [d.diagram_type, changeWords(d.counts)].join(" · "), branch: d.branch ?? null, html: d.html ?? null, current: d.current === true,
+  }));
+  const bad = arr(spec?.diagramProblems).map((x) => ({ key: `bad:${x.branch ?? ""}:${x.name}`, name: x.name, title: x.name, file: x.file, problem: true,
+    line: `Can't be read: ${x.why ?? "not an Archify diagram"}`, branch: x.branch ?? null }));
+  return [...rows, ...bad];
+}
+// Who may start an agent on a spec's diagrams: one waiting for the person, or accepted and not done. Being shaped, its
+// own agent draws them (the spec skill); declined or done, nothing is left to draw.
+export const VISUAL_GROUPS = ["waiting", "branch", "building"];
+// What the section shows. es: engineState(…). { kind: "list" | "none" | "missing" | "installing" | "unknown",
+// rows, right, draw (Visualize changes / Refresh visual diff may start an agent), text }.
+export function visualState(spec, es) {
+  const rows = diagramRows(spec);
+  const draw = VISUAL_GROUPS.includes(spec?.group);
+  const n = rows.filter((r) => !r.problem).length;
+  const right = n ? plural(n, "diagram") : "";
+  if (rows.length) return { kind: "list", rows, right, draw, text: "" };
+  const state = es?.state ?? "unknown";
+  if (state === "installed") return { kind: "none", rows, right, draw,
+    text: draw ? "No diagrams yet. An agent can draw what this spec changes, marked added, modified and removed, beside its spec.md." : "No diagrams beside its spec.md." };
+  if (state === "installing") return { kind: "installing", rows, right, draw: false, text: "Archify is being installed. Diagrams can be drawn once it's in." };
+  if (state === "unknown") return { kind: "unknown", rows, right, draw: false, text: "" };
+  return { kind: "missing", rows, right, draw: false, text: "Diagrams of what a spec changes need Archify. Install it in Maps." };
+}
+
+// The branch a merged repo spec's diagrams are drawn on (its main checkout untouched), and the agent's tab.
+export const visualBranch = (s) => `spec/${slug(s)}-visual`;
+export const visualTabName = (kind, s) => `${kind === "refresh" ? "Refresh" : "Visualize"} ${slug(s)}`.slice(0, 40);
+
+// Visualize changes / Refresh visual diff. spec: the list's spec ({ id, title, file, diagrams }); where: specPlace's
+// ({ kind: "out", file } | { kind: "repo", repo, path, branch, base, fresh, file }); maps: [{ id, file }] the baseline
+// maps (map list's); refresh: bring the diagrams there up to date instead of drawing new ones.
+export function visualTask({ workspace, wsName, archify, spec, where, maps = [], refresh = false }) {
+  const ds = arr(spec?.diagrams);
+  const dir = where.kind === "repo" ? `${where.path}/${String(where.file).replace(/\/spec\.md$/, "")}` : String(where.file ?? spec.file).replace(/\/spec\.md$/, "");
+  const place = where.kind === "repo"
+    ? `Where: the repo ${where.repo}, in a worktree ${where.fresh ? "made for this" : "of that branch"}, ${where.path}, on ${where.fresh ? `the new branch ${where.branch} from ${where.base}` : `its branch ${where.branch}`}. Write the diagrams in ${dir}, beside the spec's spec.md, and commit them on that branch; don't push.${where.fresh ? " Main's checkout doesn't change: the person brings them in with a pull request, and Specs lists them from this branch until then." : ""}`
+    : `Where: ${dir}, beside the spec's spec.md, in ${wsName}'s own folder, out of the repos and not in git: no branch, no commit.`;
+  return [
+    refresh
+      ? `Bring the diagrams of the spec ${spec.id} ("${spec.title ?? spec.id}") up to date with the spec as it is now and with the workspace's maps: ${ds.map((d) => d.name).join(", ")}.`
+      : `Draw what the spec ${spec.id} ("${spec.title ?? spec.id}") changes in ${wsName}, as Archify diagrams beside its spec.md, so the person sees it before and while it's built.`,
+    `Read the spec first: \`herdr-ws-spec spec show ${spec.id} --workspace ${workspace}\`. Don't change spec.md itself${spec.status === "accepted" ? " (it's accepted: a change shows as changed since it was accepted)" : ""}; the diagrams are files of their own.`,
+    maps.length
+      ? `The workspace's maps (baseline): ${maps.map((m) => `${m.id} (${m.file})`).join(", ")}. Reuse their component ids for the parts that are already there, so Specs > Maps lists this spec under each component it marks.`
+      : `${wsName} has no map yet: name components with short, stable ids (\`api\`, \`worker\`), as a map of it would.`,
+    `Archify is at ${archify}: read ${archify}/SKILL.md, ${archify}/references/pr-review.md (its "Merged superset with one hop of context" is how a change diagram is drawn) and the schema of the type you draw in ${archify}/schemas/. Run it with \`node ${archify}/bin/archify.mjs\`; don't install it anywhere else and don't run npm or npx.`,
+    `Each diagram is one JSON file named <name>.<type>.json (changes.architecture.json, checkout.sequence.json): \`schema_version: 1\`, its \`diagram_type\`, \`meta.title\` saying what it shows, \`meta.output\` <name>.html, \`meta.feedback_links: false\`. Draw before and after in one diagram: mark each element the spec adds, changes or removes with \`change: "added" | "modified" | "removed"\` (removed ones stay where they were), keep the unchanged neighbours that make it readable, one hop, and nothing more. An architecture diagram for the parts; a sequence, workflow, dataflow, lifecycle or erd one only where the spec changes a flow, a state machine or a schema. One to three diagrams; none for a change of words or looks only.`,
+    refresh ? `Keep each file's name and the ids still right; add, change or drop marks to match the spec. Draw a new diagram only where the spec now changes something none of them shows.` : "",
+    `Check each with \`herdr-ws-spec map render --spec ${spec.id} <file name> --workspace ${workspace}\` until it prints the page's path: Herdr renders it in its own folder. Don't write HTML beside the spec.`,
+    place,
+    `Then stop and say which diagrams you wrote. The person opens them from the spec in Specs (Visual changes).`,
+  ].filter(Boolean).join("\n\n");
+}

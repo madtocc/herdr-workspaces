@@ -25,6 +25,12 @@ installed, these rules still hold:
 - Write the spec: Problem, Outcome, Scope, Decisions, Acceptance criteria (numbered, observable, quotes word for word as
   `> [doc:<name>] "<text>"`), Failure cases, Slices (every criterion in exactly one slice, slice 1 reaches the Outcome),
   Clarifications, Open questions.
+- When the feature changes the architecture, a flow, a state machine or a schema and Archify is there
+  (`herdr-ws-spec map engine status --json` gives its `path`), you may draw one to three change-marked Archify diagrams
+  beside `spec.md` before `spec propose`: `<name>.<type>.json` with `change: added | modified | removed` on what the spec
+  adds, changes or removes, `meta.feedback_links: false`, the component ids of the workspace's maps
+  (`herdr-ws-spec map list`) reused. Check each with `herdr-ws-spec map render --spec <id> <file>`. Skip them for a small
+  or copy-only change; never install Archify or run npm or npx. A spec proposes without them.
 - Propose a decision (`herdr-ws-spec new`) only for a choice that rules out an alternative someone would reasonably pick
   later.
 - Run `herdr-ws-spec spec propose <id>` until it prints no problem. Never run `spec accept` or `spec decline`, never pass

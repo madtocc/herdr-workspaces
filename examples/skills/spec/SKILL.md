@@ -118,7 +118,29 @@ One file, the sections of `references/spec-template.md`:
 
 Technical design beyond that belongs to the agent that builds each slice, not to the spec.
 
-## 5. Propose the decisions it needs
+## 5. Draw what it changes (optional)
+
+When the feature changes the system's architecture, a flow, a state machine or a schema, you may draw that before you
+propose, so the person sees it beside the text: one to three Archify diagrams beside `spec.md`. Skip them for a small
+change or a change of words or looks only. A spec without diagrams proposes as usual, and so does one in a workspace
+without Archify.
+
+- Where Archify is: `herdr-ws-spec map engine status --json` gives its folder (`path`) once it's installed. When it
+  isn't, skip the diagrams: don't install it (the person does, in Specs > Maps), and don't run npm or npx.
+- Read its `SKILL.md`, its `references/pr-review.md` (how one diagram shows before and after) and the schema of the
+  type you draw in its `schemas/`. Run it with `node <path>/bin/archify.mjs`.
+- The workspace's maps are the baseline: `herdr-ws-spec map list`, then `map show <id>`. Reuse their component ids for
+  the parts already there, so Specs > Maps lists the spec under each component it marks.
+- Each diagram is one file beside `spec.md`, named `<name>.<type>.json` (`changes.architecture.json`,
+  `checkout.sequence.json`): `schema_version: 1`, its `diagram_type`, `meta.title`, `meta.output` `<name>.html` and
+  `meta.feedback_links: false`. Mark each element the spec adds, changes or removes with
+  `change: "added" | "modified" | "removed"` (removed ones stay where they were), and keep only the unchanged
+  neighbours that make it readable, one hop. An architecture diagram for the parts; a sequence, workflow, dataflow,
+  lifecycle or erd one only where a flow, a state machine or a schema changes.
+- Check each with `herdr-ws-spec map render --spec <id> <file>` until it prints the page's path. Don't write HTML beside
+  the spec: Herdr renders it in its own folder. The diagrams go with the spec (in a repo, committed on its branch).
+
+## 6. Propose the decisions it needs
 
 For each choice in the spec that rules out an alternative someone would reasonably pick later, propose a decision with the
 `decision` skill (`herdr-ws-spec new`), and put its full id on the `- Proposes:` line under the spec's `## Decisions`
@@ -126,7 +148,7 @@ For each choice in the spec that rules out an alternative someone would reasonab
 proposed. A routine choice goes on `- Settled here:` with its one-line reason. If the spec narrows the Problem the person gave you, say so in Clarifications
 with their answer.
 
-## 6. Check, then stop
+## 7. Check, then stop
 
 Run `herdr-ws-spec spec propose <id>`. It checks that every quote is found in its document, that every criterion is in
 exactly one slice, that the slices have no cycle and that no placeholder is left; then it sets the spec to `proposed`. If it

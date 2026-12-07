@@ -31,7 +31,7 @@ import { buildSourceFrom } from "./buildfacts.js";
 import { presetsOf } from "./startfacts.js";
 import { parsePreset, usableRepo, stepBranchPlan, okId, launchPlan, herdrKey, takenBranches, defaultBranch, freeBranch, branchProblem, recordTask, findTask, coversTask, treeSlug,
   specTask, recheckTask, carryOnTask, recheckBranch, freeDocName, okDocName, addedToast, mkdirCommand, copyCommand, pickSource, pickKey } from "./pickfacts.js";
-import { makeMapPlan, updateMapPlan, makeMapTask, updateMapTask, mapBranch, mapTabName, mapStem } from "./mapviewfacts.js";
+import { makeMapPlan, updateMapPlan, makeMapTask, updateMapTask, mapBranch, mapTabName, mapStem, visualTask, visualBranch, visualTabName } from "./mapviewfacts.js";
 
 export const PICK_KEY = "decision";
 export const SPEC_KEY = "spec";
@@ -419,8 +419,9 @@ export async function startSpec({ workspace, text, where, branch = "", documents
 
 // Where a spec agent works on an existing spec: a repo spec on its own unmerged branch, in that
 // branch's worktree; a merged repo spec (Recheck only), a fresh spec/<slug>-recheck from the default
-// branch; one in the workspace's folder, the root. { tree, where, folder, inTree }.
-async function specPlace(st, spec, { recheck = false } = {}) {
+// branch (fresh: another branch's name, Visualize changes' spec/<slug>-visual); one in the workspace's folder, the
+// root. { tree, where, folder, inTree }.
+async function specPlace(st, spec, { recheck = false, fresh = null } = {}) {
   const wsName = st.name || "";
   const slug = spec.slug || String(spec.id).split("/").pop();
   if (!spec.repo) {
@@ -437,8 +438,8 @@ async function specPlace(st, spec, { recheck = false } = {}) {
   // Only in main's checkout, never committed (a hand-written file): no branch has it, so no worktree would.
   if (spec.untracked === true || (spec.merged === false && !spec.branch))
     throw new Error(`${spec.id} isn't committed: commit it on a spec/ branch, then try again.`);
-  if (!recheck) throw new Error(`${spec.id} is merged; carry on from a branch of its own with Recheck, or ask for changes.`);
-  const wt = await makeTree(repo.path, recheckBranch(slug), { fresh: true });
+  if (!recheck && !fresh) throw new Error(`${spec.id} is merged; carry on from a branch of its own with Recheck, or ask for changes.`);
+  const wt = await makeTree(repo.path, fresh ?? recheckBranch(slug), { fresh: true });
   return { tree: wt, folder: wt.path, inTree: true, where: { kind: "repo", repo: repo.name, path: tilde(wt.path), branch: wt.branch, base: wt.base, fresh: true, file: rel } };
 }
 
@@ -474,6 +475,37 @@ export async function startCarryOn({ workspace, spec, pick = null, status = null
   try {
     const task = carryOnTask({ workspace, wsName: st.name || workspace, spec, where: place.where, answered });
     const made = await runPreset({ workspace, status: st, folder: place.folder, name: tabName(spec.slug || String(spec.id).split("/").pop()), task, pick, inTree: place.inTree, presetName: "spec" });
+    return { branch: place.tree?.branch ?? null, path: place.folder, ...made };
+  } catch (e) {
+    await undoTree(place.tree).catch(() => {});
+    throw e;
+  }
+}
+
+// Visualize changes / Refresh visual diff (a spec's Visual changes, herdr/maps S3): an agent from the workspace's spec
+// pick draws (or brings up to date) the spec's Archify diagrams beside its spec.md. Where, as specPlace says: the
+// workspace's folder in place; a spec on its own unmerged branch in that branch's worktree; a merged repo spec on a
+// fresh spec/<slug>-visual branch in a worktree (main's checkout untouched). archify: the engine's folder; maps: the
+// baseline maps ([{ id, file }]). Returns { branch, path, terminal, tab, space }.
+export async function startVisualize({ workspace, archify, spec, maps = [], refresh = false, pick = null, status = null }) {
+  wsCheck(workspace);
+  if (!archify) throw new Error("Archify isn't installed: install it in Maps first.");
+  if (!spec || !okId(spec.id)) throw new Error("No spec to draw.");
+  const st = status ?? await specStatus(workspace);
+  pick = await specPick(pick, workspace, st);
+  const slug = spec.slug || String(spec.id).split("/").pop();
+  // Diagrams still on a spec/<slug>-visual branch of their own (drawn there, not merged): refreshed on that branch.
+  const drawnOn = spec.repo ? (spec.diagrams ?? []).find((d) => d.branch)?.branch ?? null : null;
+  const repo = drawnOn ? repoOf(st, spec.repo) : null;
+  let place;
+  if (drawnOn && repo) {
+    const wt = await openTree(repo.path, drawnOn);
+    place = { tree: wt, folder: wt.path, inTree: true, where: { kind: "repo", repo: repo.name, path: tilde(wt.path), branch: wt.branch, base: wt.base, fresh: false, file: `docs/specs/${slug}/spec.md` } };
+  } else place = await specPlace(st, spec, { fresh: visualBranch(slug) });
+  try {
+    const task = visualTask({ workspace, wsName: st.name || workspace, archify: tilde(archify), spec: { ...spec, file: tilde(spec.file) },
+      where: place.where, maps: (maps ?? []).map((m) => ({ id: m.id, file: tilde(m.file) })), refresh });
+    const made = await runPreset({ workspace, status: st, folder: place.folder, name: visualTabName(refresh ? "refresh" : "make", slug), task, pick, inTree: place.inTree, presetName: "spec", preset: await mapPreset(workspace) });
     return { branch: place.tree?.branch ?? null, path: place.folder, ...made };
   } catch (e) {
     await undoTree(place.tree).catch(() => {});

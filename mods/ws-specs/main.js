@@ -76,7 +76,7 @@ import { gearTitle, gearLine, acceptLine, styleRow, stylePress, styleError, styl
 import { agentRowLines } from "./pickfacts.js";
 import { roundView, takeRecommendations, withPick, keptPicks, answerArgs, questionKey, openRows as roundRows, agentEnded, agentThereFrom, changePicks, unchangedPicks, saveArgs, answeredNumbers } from "./viewfacts.js";
 import { buildRowLines } from "./buildfacts.js";
-import { mapsOf, mapKey, mapRow, mapGroupsOf, firstMap, mapSub, componentRows, componentsRight, drillRows, engineState, engineNote, engineError, openAnswer, makeMapPlan, updateMapPlan, mapBranch, mapStem } from "./mapviewfacts.js";
+import { mapsOf, mapKey, mapRow, mapGroupsOf, firstMap, mapSub, componentRows, componentsRight, drillRows, engineState, engineNote, engineError, openAnswer, makeMapPlan, updateMapPlan, mapBranch, mapStem, visualState, visualBranch } from "./mapviewfacts.js";
 
 const bin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 const workspacesDir = () => `${home()}/.herdr/workspaces`;
@@ -232,6 +232,7 @@ export default class Specs extends View {
     this.mapSel = null;      // the selected map's key (mapKey)
     this.mapPicked = false;
     this.mapMsg = {};        // map key -> openAnswer of its last Open in browser / Open plain that wasn't plain sailing
+    this.diagramMsg = {};    // "<spec key>|<diagram row key>" -> openAnswer of a spec diagram's last Open in browser (Visual changes)
     this.engine = null;      // map engine status' answer (Archify: for every workspace, read again per workspace)
     this.engineAt = 0;       // when it was last read
     this.engineErr = null;   // Install Archify's failure, in words (the setup screen's Try again, the gear's row)
@@ -303,7 +304,7 @@ export default class Specs extends View {
     if (this.busy) return;
     // Archify being installed by another copy or the CLI (map engine status' installing): looked at every 2 s while
     // Maps or the gear shows it, and the maps read again once it's in.
-    if (this.engine?.installing && (this.tab === "maps" || this.gear) && this.status?.on && featureOn("specs") && seen && Date.now() - this.engineAt > 2000) { this.readEngine(cx, { then: true }); return; }
+    if (this.engine?.installing && (this.tab === "maps" || this.tab === "specs" || this.gear) && this.status?.on && featureOn("specs") && seen && Date.now() - this.engineAt > 2000) { this.readEngine(cx, { then: true }); return; }
     // A change in the decisions folder or workspace.jsonc: read again, while the window is seen.
     if (this.dirtyAt && seen && Date.now() - this.dirtyAt > 300) { this.dirtyAt = 0; this.load(cx); return; }
     // Turn on's "has a mistake" shows: status read again every 2 s until it reads right (jsoncStep),
@@ -357,7 +358,12 @@ export default class Specs extends View {
       await this.loadSpecs(cx, gen);
       if (this.tab === "specs") await this.readBoardCards(cx);
       if (gen !== this.gen) return;
-      if (this.tab === "specs") await this.fetchSpecShow(cx, gen);
+      if (this.tab === "specs") {
+        await this.fetchSpecShow(cx, gen);
+        // Visual changes says what Archify allows (Visualize changes, or Open Maps to install it): its state, read
+        // when not known yet, on Refresh and on coming back to the view, and at most once a minute after.
+        if (gen === this.gen && (scan || !this.engine || Date.now() - (this.engineAt ?? 0) > 60000)) await this.readEngineNow(cx);
+      }
       else if (this.tab === "docs") { await this.loadDocs(cx, gen); await this.fetchDocShows(cx, gen); }
       else if (this.tab === "maps") await this.loadMaps(cx, gen);
       else { await this.fetchShow(cx, gen); await this.fetchExtra(cx, gen); }
@@ -586,7 +592,9 @@ export default class Specs extends View {
     if (this.tab === "specs") {
       const sp = this.selectedSpec();
       const show = sp ? this.specShows[specKey(sp)] : null;
-      sig = `s:${specSig(sp, show, { agentThere: this.agentThere(sp), pr: sp?.id ? this.prs[sp.id] : null, build: sp ? this.specBuildCtx(sp) : null, changing: sp ? this.isChanging(sp, show) : false })}|${handSig(show)}`;
+      sig = `s:${specSig(sp, show, { agentThere: this.agentThere(sp), pr: sp?.id ? this.prs[sp.id] : null, build: sp ? this.specBuildCtx(sp) : null, changing: sp ? this.isChanging(sp, show) : false })}|${handSig(show)}`
+        // Its Visual changes buttons follow the diagrams, Archify's state and the last Open's answer.
+        + `|${sp ? JSON.stringify([(sp.diagrams ?? []).map((d) => [d.name, d.branch ?? ""]), engineState(this.engine, { busy: this.busy === "install" }).state, Object.entries(this.diagramMsg).filter(([k, v]) => v && k.startsWith(`${specKey(sp)}|`))]) : ""}`;
     } else if (this.tab === "maps") {
       // A map's head and strip follow Archify's state and the last Open's answer.
       const m = this.selectedMap();
@@ -605,7 +613,8 @@ export default class Specs extends View {
     if (!path || !this.workspace) return false;
     if (path === `${defOf(this.workspace)?.dir}/workspace.jsonc`) return true;
     return (this.decisions ?? []).some((d) => d.file === path) || (this.specs ?? []).some((s) => s.file === path)
-      || (this.docs ?? []).some((d) => d.file === path) || (this.maps ?? []).some((m) => m.file === path);
+      || (this.docs ?? []).some((d) => d.file === path) || (this.maps ?? []).some((m) => m.file === path)
+      || (this.specs ?? []).some((s) => (s.diagrams ?? []).some((d) => d.file === path));
   }
 
   // A button that needs the switcher's sidebar copy: done when it's there, else said in place.
@@ -1682,6 +1691,61 @@ export default class Specs extends View {
   openMapDecision(id, cx) { this.setTab("decisions", cx); this.picked = true; this.select(id, cx); }
   openMapSpec(id, cx) { this.setTab("specs", cx, false); this.specSel = String(id); this.specPicked = true; this.load(cx); }
 
+  // A spec's Visual changes (herdr/maps S3). Open in browser on one of its diagrams: map open --spec <id> <file>
+  // renders it (when its page is missing or older than the JSON) and opens it. Archify missing: the section offers
+  // Open Maps (F5); Archify refusing it: its words with Open JSON, the last page kept (F6).
+  openDiagram(s, d, cx) {
+    if (this.busy || !s?.id) return;
+    const k = `${specKey(s)}|${d.key}`, ws = this.workspace;
+    this.busy = `diagram:${d.key}`;
+    this.diagramMsg[k] = null;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await cli(ws, ["map", "open", "--spec", s.id, d.name], { timeout: 300000 });
+        if (ws !== this.workspace || r.json?.on === false) return;
+        const a = openAnswer(r);
+        if (!a.ok || a.warnings.length) this.diagramMsg[k] = a;
+        if (a.missing) await this.readEngineNow(cx);
+      } finally {
+        this.busy = null;
+        this.changedAt = Date.now();
+        this.noteChange();
+        cx.notify();
+      }
+    });
+  }
+
+  // Visualize changes… (no diagram yet) and Refresh visual diff: an agent with the workspace's spec pick draws the
+  // spec's change-marked diagrams beside its spec.md, told Archify's folder and the baseline maps (launch.js
+  // startVisualize: a merged repo spec on a new spec/<slug>-visual branch in a worktree, main untouched).
+  visualLaunch(s, refresh, cx) {
+    const fn = launch.startVisualize;
+    if (typeof fn !== "function") return this.missing(refresh ? "Refresh visual diff" : "Visualize changes", cx);
+    if (this.busy || !this.status?.on) return;
+    const archify = engineState(this.engine).state === "installed" ? this.engine.path : null;
+    if (!archify) return;
+    this.busy = refresh ? "visual-refresh" : "visual-make";
+    this.error = null;
+    cx.notify();
+    const ws = this.workspace, status = this.status;
+    cx.spawn(async (cx) => {
+      try {
+        // The baseline maps, for their component ids: the Maps tab's list, else read now.
+        let list = this.mapList?.maps ? this.mapList : null;
+        if (!list) { const r = await cli(ws, ["map", "list"]); list = Array.isArray(r.json?.maps) ? r.json : null; }
+        const maps = list ? mapsOf(list).filter((x) => x.group !== "unreadable") : [];
+        const r = await fn({ workspace: ws, archify, spec: s, maps, refresh, status });
+        const what = refresh ? "brings its diagrams up to date" : "draws what it changes";
+        notify({ title: refresh ? `Refreshing ${s.title}'s diagrams` : `Visualizing ${s.title}`, level: "success",
+          body: r?.branch ? `An agent ${what} on ${r.branch}, in a worktree; main's checkout doesn't change. They list under Visual changes as they're written.` : `An agent ${what} beside its spec.md; they list under Visual changes as they're written.` });
+      } catch (e) {
+        this.error = `Couldn't start the agent: ${message(e)}`;
+      } finally { this.busy = null; this.changedAt = Date.now(); cx.notify(); }
+    });
+  }
+
   // --- drawing ---
 
   render(cx) {
@@ -2356,7 +2420,12 @@ export default class Specs extends View {
     const sw = sentWords(this.sent[s.id]);
     if (sw) out.push(this.toldBox(t, sw.lead, [], sw.body));
 
-    if (s.group === "shaping") { out.push(...this.shapingBody(t, s, show, agent, round)); return out; }
+    if (s.group === "shaping") {
+      out.push(...this.shapingBody(t, s, show, agent, round));
+      // Being shaped, its agent draws the diagrams (the spec skill): listed once there are some, nothing started here.
+      if ((s.diagrams ?? []).length || (s.diagramProblems ?? []).length) out.push(this.visualSection(t, s, key));
+      return out;
+    }
 
     // The Outcome, in one paragraph or two.
     const outcome = specSection(show.text, "Outcome");
@@ -2383,6 +2452,10 @@ export default class Specs extends View {
       .child(col("Documents", docs, "No documents"))
       .child(col(s.group === "waiting" ? "Decisions" : "Decisions it builds on", decs, "None"))
       .child(col("Slices", slices, "No slices yet")));
+
+    // Visual changes: its Archify diagrams beside spec.md (criterion 11 of herdr/maps).
+    const vis = this.visualSection(t, s, key);
+    if (vis) out.push(vis);
 
     // Acceptance criteria, each with its quotes and, at its right, its slice and the review's answer.
     // Under its text: what's left to check by hand (state 35), and when it was answered more than once
@@ -2654,6 +2727,56 @@ export default class Specs extends View {
       .children(c.decisions.map((d) => link(`specs-m-c-${key}-${c.id}-d-${d.id}`, `Open ${d.id} in Decisions`, (cx) => this.openMapDecision(d.id, cx), tone(d.tone), d.id,
         `${d.title}${d.words ? ` · ${d.words}` : ""}`, d.tone === "err" ? t.blocked : null)))
       .children(c.specs.map((s) => link(`specs-m-c-${key}-${c.id}-s-${s.id}`, `Open ${s.id} in Specs`, (cx) => this.openMapSpec(s.id, cx), t.accent, s.id, `spec · ${s.words}`)));
+  }
+
+  // A spec's Visual changes section (criterion 11): each diagram beside its spec.md (title; type and what it marks;
+  // its file, and the branch it's on until merged) with Open in browser, Refresh visual diff at the section's right;
+  // none yet: Visualize changes…; Archify not installed: Open Maps, where it's installed. Null while Archify's state
+  // isn't known and there's nothing to list.
+  visualSection(t, s, key) {
+    const es = engineState(this.engine, { busy: this.busy === "install" });
+    const v = visualState(s, es);
+    if (v.kind === "unknown") return null;
+    const ready = es.state === "installed";
+    const busy = Boolean(this.busy);
+    const quietBtn = (id, label, busyLabel, fn, tip, off = false) => this.button(t, id, busyLabel ?? label, this.guarded(fn), { quiet: true, act: true, off: busy || off, widths: [label, "Starting…"], tip });
+    const branch = s.repo && s.merged !== false && !(s.diagrams ?? []).some((d) => d.branch) ? visualBranch(s.slug || String(s.id).split("/").pop()) : null;
+    const where = branch ? ` on a new ${branch} branch in a worktree` : s.repo ? ` on ${(s.diagrams ?? []).find((d) => d.branch)?.branch ?? s.branch ?? "its branch"}` : " beside its spec.md";
+    let right = v.right;
+    if (v.kind === "list" && v.draw && ready) right = quietBtn(`specs-vis-refresh-${key}`, "Refresh visual diff", this.busy === "visual-refresh" ? "Starting…" : null, (cx) => this.visualLaunch(s, true, cx),
+      `Starts an agent that brings these diagrams up to date with the spec${where}`);
+    else if (v.kind === "missing" || v.kind === "installing" || (v.kind === "list" && !ready)) right = quietBtn(`specs-vis-maps-${key}`, "Open Maps", null, (cx) => this.setTab("maps", cx), "Maps installs Archify");
+    const content = v.rows.map((r, i) => this.diagramEl(t, s, key, r, i, ready));
+    if (v.kind === "none") content.push(v_flex().flex_none().gap(8).child(this.quiet(t, v.text))
+      .when(v.draw, (el) => el.child(h_flex().child(this.button(t, `specs-vis-make-${key}`, this.busy === "visual-make" ? "Starting…" : "Visualize changes…", this.guarded((cx) => this.visualLaunch(s, false, cx)),
+        { act: true, off: busy, widths: ["Visualize changes…", "Starting…"], tip: `Starts an agent (what Start a spec starts with) that draws them${where}` })))));
+    else if (v.kind !== "list") content.push(this.quiet(t, v.text));
+    else if (!ready) content.push(this.quiet(t, es.state === "installing" ? "Archify is being installed: they open once it's in." : "Opening them needs Archify: Open Maps installs it."));
+    return this.section(t, "Visual changes", right, content);
+  }
+
+  // One diagram: its title with Open in browser at the right, its type and marks, its file (and branch); after an
+  // Open that Archify refused, its words in a red strip with Open JSON (F6). A file that isn't a diagram: why, Open JSON.
+  diagramEl(t, s, key, r, i, ready) {
+    const msg = this.diagramMsg[`${key}|${r.key}`] ?? null;
+    const openJson = (id) => this.button(t, id, "Open JSON", (cx) => this.openFile(r.file, cx), { tip: tilde(r.file) });
+    const opening = this.busy === `diagram:${r.key}`;
+    const btn = r.problem ? openJson(`specs-vis-bad-${key}-${i}`)
+      : this.button(t, `specs-vis-open-${key}-${i}`, opening ? "Opening…" : "Open in browser", this.guarded((cx) => this.openDiagram(s, r, cx)),
+        { off: !ready || Boolean(this.busy), widths: ["Open in browser", "Opening…"], tip: ready ? `Renders it with Archify and opens it in your browser` : "Install Archify in Maps first" });
+    return v_flex().id(`specs-vis-${key}-${i}`).flex_none().gap(6).py(8).when(i > 0, (el) => el.border_t(1).border_color(t.border))
+      .when(this.dw > 0, (el) => el.w(this.dw))
+      .child(h_flex().gap(10).items_center()
+        .child(v_flex().flex_1().min_w(0).gap(2)
+          .child(div().text_size(13).font_medium().truncate().child(r.title))
+          .child(div().text_size(12).text_color(r.problem ? t.blocked : t.muted).child(r.line))
+          .child(h_flex().gap(8).items_center()
+            .child(div().flex_none().font_family(mono()).text_size(11.5).text_color(t.dim).child(r.name))
+            .when(Boolean(r.branch), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.working).child(`on ${r.branch}, not merged`)))))
+        .child(btn))
+      .when(Boolean(msg && !msg.ok && msg.missing), (el) => el.child(this.strip(t, "working", `specs-vis-miss-${key}-${i}`, "Archify isn't installed", "Open Maps to install it, then open the diagram again.", [this.button(t, `specs-vis-miss-maps-${key}-${i}`, "Open Maps", (cx) => this.setTab("maps", cx))])))
+      .when(Boolean(msg && !msg.ok && !msg.missing), (el) => el.child(this.strip(t, "blocked", `specs-vis-err-${key}-${i}`, `Archify couldn't render ${r.title}`, `${msg.text}${r.html ? " The page drawn before stays as it was." : ""}`, [openJson(`specs-vis-errjson-${key}-${i}`)])))
+      .when(Boolean(msg?.ok && msg.warnings?.length), (el) => el.child(v_flex().gap(2).children(msg.warnings.map((w) => this.quiet(t, `Note: ${w}`)))));
   }
 
   // Archify can't open a map now: why, and Install Archify (filled) where that helps.

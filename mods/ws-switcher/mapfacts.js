@@ -315,15 +315,81 @@ export const DIAGRAM_TYPES = ["architecture", "workflow", "sequence", "dataflow"
 export const isDiagram = (j) => Boolean(j) && typeof j === "object" && j.schema_version === 1 && DIAGRAM_TYPES.includes(j.diagram_type);
 const CHANGES = ["added", "modified", "removed"];
 // The ids a diagram marks: { added: [], modified: [], removed: [] }, from every top-level list of
-// elements (components, connections, participants…) whose items carry an id and a change mark.
+// elements (components, connections, participants…) whose items carry an id and a change mark, and
+// the members inside them (an ERD entity's or a class's attributes and methods, named by name) as
+// <element>.<member>; a line with no id (connection, edge, flow, message) as <from>-><to>.
 export function diagramChanges(j) {
   const out = { added: [], modified: [], removed: [] };
   if (!isDiagram(j)) return out;
+  const mark = (id, change) => { if (CHANGES.includes(change) && !out[change].includes(id)) out[change].push(id); };
   for (const v of Object.values(j)) {
     if (!Array.isArray(v)) continue;
-    for (const x of v) if (x && typeof x.id === "string" && CHANGES.includes(x.change) && !out[x.change].includes(x.id)) out[x.change].push(x.id);
+    for (const x of v) {
+      if (!x || typeof x !== "object") continue;
+      // A line without an id of its own (a connection, edge, flow or message) by its ends: from->to.
+      if (typeof x.id !== "string") { if (typeof x.from === "string" && typeof x.to === "string") mark(`${x.from}->${x.to}`, x.change); continue; }
+      mark(x.id, x.change);
+      for (const inner of Object.values(x)) {
+        if (!Array.isArray(inner)) continue;
+        for (const y of inner) if (y && typeof y === "object" && typeof (y.id ?? y.name) === "string") mark(`${x.id}.${y.id ?? y.name}`, y.change);
+      }
+    }
   }
   return out;
+}
+
+// A spec's diagram file beside spec.md: its name without .json and, when it repeats it, its type
+// (changes.architecture.json → changes, flow.sequence.json → flow).
+export function diagramStem(name, type = null) {
+  const s = String(name).replace(/\.json$/i, "");
+  return type && s.endsWith(`.${type}`) && s.length > type.length + 1 ? s.slice(0, -(type.length + 1)) : s;
+}
+// The branch Visualize changes draws a merged repo spec's diagrams on: spec/<slug>-visual (-2, -3 … when taken).
+export const isVisualBranch = (branch, slug) => new RegExp(`^spec/${String(slug).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-visual(?:-\\d+)?$`).test(String(branch ?? ""));
+// What spec list|show say of one diagram. j: the parsed file (isDiagram).
+export function diagramFacts(name, j) {
+  const changes = diagramChanges(j);
+  return {
+    name, stem: diagramStem(name, j.diagram_type), diagram_type: j.diagram_type,
+    title: typeof j.meta?.title === "string" && j.meta.title.trim() ? j.meta.title.trim() : diagramStem(name, j.diagram_type),
+    changes, counts: { added: changes.added.length, modified: changes.modified.length, removed: changes.removed.length },
+  };
+}
+// The rendered page's name for a spec's diagram (spec--acme--gift--changes); two diagrams of one
+// spec with one stem (flow.sequence.json, flow.workflow.json) keep their whole names.
+export function specRenderName(specId, d, all = []) {
+  const twin = all.some((o) => o !== d && o.name !== d.name && o.stem === d.stem);
+  return renderName(`spec/${specId}/${twin ? diagramStem(d.name) : d.stem}`);
+}
+// The diagram `map open --spec <id> [diagram]` means: by file name or stem (any case), the only
+// one when none is named. { d } or { error, names }.
+export function pickDiagram(diagrams, want) {
+  const ds = diagrams ?? [];
+  if (!ds.length) return { error: "none", names: [] };
+  const names = ds.map((d) => d.name);
+  if (want == null || want === "") return ds.length === 1 ? { d: ds[0] } : { error: "which", names };
+  const k = String(want).toLowerCase();
+  const hit = ds.filter((d) => d.name.toLowerCase() === k || d.stem.toLowerCase() === k || diagramStem(d.name).toLowerCase() === k);
+  return hit.length === 1 ? { d: hit[0] } : { error: hit.length ? "which" : "unknown", names };
+}
+// The copy of a spec's diagram Archify renders: no feedback footer, our page's name, and without
+// its source evidence when there's no checkout to check it against (strip).
+export function diagramCopy(j, { output = null, strip = false } = {}) {
+  const c = JSON.parse(JSON.stringify(j));
+  c.meta = c.meta && typeof c.meta === "object" ? c.meta : {};
+  c.meta.feedback_links = false;
+  if (output) c.meta.output = output;
+  if (strip) {
+    delete c.meta.repository;
+    for (const k of Object.keys(c)) if (Array.isArray(c[k])) for (const x of c[k]) if (x && typeof x === "object" && "sources" in x) delete x.sources;
+  }
+  return c;
+}
+// One line per diagram for spec show: "changes.architecture.json  architecture  Gift flow  2 added · 1 modified".
+export function diagramLine(d) {
+  const n = d.counts, bits = [];
+  for (const k of CHANGES) if (n[k]) bits.push(`${n[k]} ${k}`);
+  return `${d.name}  ${d.diagram_type}  ${d.title}  ${bits.join(" · ") || "no change marks"}${d.html ? "" : "  (not rendered yet)"}`;
 }
 // The specs whose diagrams mark a component: diagrams [{ spec, status, file, changes }], only
 // specs accepted, proposed or being shaped. [{ id, status, change, file }], one per spec.
