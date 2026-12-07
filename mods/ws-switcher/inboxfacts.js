@@ -83,7 +83,7 @@ export function bellSections(items, { runs = [], prs = {} } = {}) {
     if (it.group !== "needs" && !failedRun) continue;
     const base = { key: id, workspace: it.ws ?? null, wsName: it.wsName ?? "", wsColor: it.wsColor ?? null, at: it.at ?? null, bell: it };
     if (it.allow) {
-      out.allow.push({ ...base, name: it.allow.name, part: it.allow.part, global: it.allow.ws === "*", text: `${it.allow.part} waiting for approval`, detail: it.detail ?? "" });
+      out.allow.push({ ...base, name: it.allow.name, part: it.allow.part, global: it.allow.ws === "*", text: `${it.allow.name} — ${it.allow.part} waiting for approval`, detail: it.detail ?? "" });
     } else if (id.startsWith("prn:")) {
       // prn:<card file>:<label>:<number>: the file is everything up to the last two parts.
       const parts = id.slice(4).split(":");
@@ -130,10 +130,14 @@ export function agentDismissals(dismissed) {
 // tab) and terminals (every live one, with its parent), so the helpers without a pane that wait on you or
 // stopped with an error (the bell's sub: rows) are built too. hc's `where` (space / tab) is there only for a
 // terminal in a pane: a helper (one with a parent) without it has none, and is no agent of buildItems'.
+// hc's agent keys as people read them (the bell gets these names from Herdr; herdr-ws-inbox only has hc).
+const AGENT_NAMES = { "claude-code": "Claude Code", claude: "Claude Code", codex: "Codex", pi: "Pi", antigravity: "Antigravity", agy: "Antigravity",
+  grok: "Grok", opencode: "OpenCode", cursor: "Cursor", gemini: "Gemini" };
+
 export function hcHelpers(list, { workspaceOf = () => null, runTabs = new Map() } = {}) {
   const live = arr(list).filter((t) => t && t.state === "live" && t.address != null);
   const paneless = (t) => !t.where && Boolean(t.parent);
-  const name = (t) => t.name || t.agent || "An agent";
+  const name = (t) => t.name || AGENT_NAMES[t.agent] || t.agent || "An agent";
   return {
     agents: live.filter((t) => t.status && !paneless(t)).map((t) => ({
       address: String(t.address), status: t.status, tab: runTabs.get(String(t.address)) ?? null, space: workspaceOf(t.cwd) ?? "", space_name: t.where ?? "",
