@@ -2131,23 +2131,7 @@ function collectSpecs(w, opts = {}) {
       ...(p.error ? { error: p.error } : {}),
     };
     // Its Archify diagrams beside spec.md (criterion 10 of herdr/maps): listed whether or not Archify is installed.
-    const dg = diagramsIn(w, e.id, e.dir);
-    // A repo spec in main's checkout: diagrams drawn on its spec/<slug>-visual branch (Visualize changes) show
-    // before that branch is merged, each with its branch; one there with a name main has stands in for main's.
-    if (e.checkout === "main" && e.repo) {
-      const r = repos.find((x) => x.name === e.repo && x.ok);
-      if (r && !treesBy.has(r.name)) treesBy.set(r.name, worktreesOf(r));
-      for (const t of r ? treesBy.get(r.name) : []) {
-        if (!M.isVisualBranch(t.branch, e.slug)) continue;
-        const there = diagramsIn(w, e.id, `${t.path}/${F.REPO_SPECS}/${e.slug}`);
-        for (const d of there.diagrams) {
-          if (dg.diagrams.some((x) => x.name === d.name && read(x.file) === read(d.file))) continue;
-          dg.diagrams = dg.diagrams.filter((x) => x.name !== d.name);
-          dg.diagrams.push({ ...d, branch: t.branch, worktree: t.path });
-        }
-        dg.problems.push(...there.problems.map((x) => ({ ...x, branch: t.branch })));
-      }
-    }
+    const dg = specDiagramsOf(w, e, repos, treesBy);
     sp.diagrams = dg.diagrams;
     if (dg.problems.length) sp.diagramProblems = dg.problems;
     sp.origin = F.specOriginOf({ status: sp.status, accepted_by: sp.accepted_by, proposed_by: sp.proposed_by }, st, { committed: e.checkout === "main" && e.committed === true });
@@ -3311,7 +3295,7 @@ function originOf(top) {
 // start with the repo's name.
 function mapFiles(w, repos) {
   const ok = repos.filter((r) => r.ok);
-  const places = [{ home: "workspace", prefix: w.id, repo: null, dir: w.block.mapsDir }];
+  const places = [{ home: "workspace", prefix: M.workspaceMapHome(w.id, repos.map((r) => r.name)), repo: null, dir: w.block.mapsDir }];
   for (const r of ok) places.push({ home: r.name, prefix: r.name, repo: r, dir: `${r.top ?? r.path}/docs/maps` });
   const maps = [], unreadable = [];
   for (const pl of places) {
@@ -3361,13 +3345,35 @@ function diagramsIn(w, specId, dir) {
 }
 const mtimeOf = (p) => { try { return fs.statSync(p).mtimeMs; } catch { return 0; } };
 
-// Each spec's change-marked diagrams beside its spec.md, for the maps' components (specsTouching).
+// A spec's diagrams (diagramsIn), and for a repo spec in main's checkout those drawn on its spec/<slug>-visual
+// branch (Visualize changes), which show before that branch is merged, each with its branch; one there with a
+// name main has stands in for main's. treesBy: a Map of each repo's worktrees, read once per run.
+function specDiagramsOf(w, e, repos, treesBy = new Map()) {
+  const dg = diagramsIn(w, e.id, e.dir);
+  if (e.checkout !== "main" || !e.repo) return dg;
+  const r = repos.find((x) => x.name === e.repo && x.ok);
+  if (r && !treesBy.has(r.name)) treesBy.set(r.name, worktreesOf(r));
+  for (const t of r ? treesBy.get(r.name) : []) {
+    if (!M.isVisualBranch(t.branch, e.slug)) continue;
+    const there = diagramsIn(w, e.id, `${t.path}/${F.REPO_SPECS}/${e.slug}`);
+    for (const d of there.diagrams) {
+      if (dg.diagrams.some((x) => x.name === d.name && read(x.file) === read(d.file))) continue;
+      dg.diagrams = dg.diagrams.filter((x) => x.name !== d.name);
+      dg.diagrams.push({ ...d, branch: t.branch, worktree: t.path });
+    }
+    dg.problems.push(...there.problems.map((x) => ({ ...x, branch: t.branch })));
+  }
+  return dg;
+}
+
+// Each spec's change-marked diagrams, for the maps' components (specsTouching): those beside its spec.md
+// and those on its spec/<slug>-visual branch, as spec list has them.
 function specDiagrams(w, repos) {
-  const out = [];
+  const out = [], treesBy = new Map();
   for (const e of specFiles(w, repos)) {
     const status = F.parseSpec(e.text).status;
     if (!M.TOUCHING_STATUSES.includes(status)) continue;
-    for (const d of diagramsIn(w, e.id, e.dir).diagrams) out.push({ spec: e.id, status, file: d.file, changes: d.changes });
+    for (const d of specDiagramsOf(w, e, repos, treesBy).diagrams) out.push({ spec: e.id, status, file: d.file, changes: d.changes, ...(d.branch ? { branch: d.branch } : {}) });
   }
   return out;
 }
@@ -3384,7 +3390,8 @@ function freshnessOf(m) {
 
 // Every map with its components, the decisions covering each, freshness and drilldowns.
 function collectMaps(w) {
-  const c = collect(w);
+  // With the worktrees: a repo's decision proposed on its own branch covers components too.
+  const c = collect(w, { trees: true });
   const ok = c.repos.filter((r) => r.ok);
   const { maps, unreadable } = mapFiles(w, c.repos);
   const verdicts = M.latestVerdicts(readReviews(w));

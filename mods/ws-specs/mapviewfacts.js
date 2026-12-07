@@ -75,14 +75,14 @@ export function mapSub(m, { name = "the workspace", now = Date.now() } = {}) {
 // A decision's status and its latest review, as a component's line says them.
 const STATUS = { accepted: "In force", proposed: "Proposed", deferred: "Deferred", shaping: "Being shaped" };
 export function decisionLine(d) {
-  const words = [STATUS[d.status] ?? d.status, d.verdict === "against" ? "Goes against" : d.verdict === "follows" ? "Follows" : ""].filter(Boolean);
+  const words = [`${STATUS[d.status] ?? d.status}${d.branch ? ` on ${d.branch}` : ""}`, d.verdict === "against" ? "Goes against" : d.verdict === "follows" ? "Follows" : ""].filter(Boolean);
   return { id: d.id, title: d.title ?? "", words: words.join(" · "), tone: d.verdict === "against" ? "err" : d.status === "accepted" ? "ok" : "work" };
 }
 const CHANGE = { added: "adds it", modified: "changes it", removed: "removes it" };
 const SPEC_STATUS = { accepted: "accepted", proposed: "waiting for you", shaping: "being shaped" };
 // A spec whose change diagram marks the component: "acme/gift changes it · accepted".
 export function specLine(s) {
-  return { id: s.id, words: [CHANGE[s.change] ?? "names it", SPEC_STATUS[s.status] ?? s.status].filter(Boolean).join(" · ") };
+  return { id: s.id, words: [CHANGE[s.change] ?? "names it", SPEC_STATUS[s.status] ?? s.status, s.branch ? `on ${s.branch}` : ""].filter(Boolean).join(" · ") };
 }
 
 // A map's components as the detail draws them: { id, label, sub, sources, unmatched, decisions, specs, against }.
@@ -204,7 +204,9 @@ export function makeMapTask({ workspace, wsName, archify, mapsDir, trees = [], o
   const where = out
     ? `Where: ${wsName}'s maps folder, ${mapsDir}, out of the repos and not in git (no branch, no commit). Write one map per repo as <repo>.architecture.json there, its \`meta.repository.url\` that repo's origin so Herdr counts it as that repo's map${names.length > 1 ? `, and an overview, overview.architecture.json, whose components are the repos (sources \`<repo>/<path>\`) with \`drilldowns: [{ "href": "<repo>.html", "label": "…" }]\` down to each repo's map` : ""}.`
     : `Where: each repo's docs/maps folder, on a branch made for this in a worktree of its own (main's checkout doesn't change; the person brings the map in with a pull request):\n${list(trees.map((t) => `${t.repo}: ${t.path}, on the new branch ${t.branch} from ${t.base}. Write docs/maps/architecture.json there and commit it on that branch; don't push.`))}${names.length > 1 ? `\nThen an overview of the whole workspace in ${wsName}'s maps folder, ${mapsDir}/overview.architecture.json (not in git): the repos as components, sources \`<repo>/<path>\`, and \`drilldowns: [{ "href": "<repo>--architecture.html", "label": "…" }]\` down to each repo's map.` : ""}`;
-  const overview = names.length > 1 ? `Check the overview with \`herdr-ws-spec map render ${workspace}/overview --workspace ${workspace}\` until it prints the page's path (Herdr leaves the overview's sources out for Archify, which can't check paths across repos).` : "";
+  // The workspace folder's maps are "<id>-workspace/…" when a repo has the workspace's name (mapfacts' workspaceMapHome).
+  const home = names.some((n) => String(n).toLowerCase() === String(workspace).toLowerCase()) ? `${workspace}-workspace` : workspace;
+  const overview = names.length > 1 ? `Check the overview with \`herdr-ws-spec map render ${home}/overview --workspace ${workspace}\` until it prints the page's path (Herdr leaves the overview's sources out for Archify, which can't check paths across repos).` : "";
   return [
     `Make the architecture map of ${wsName} for Herdr's Maps: the parts of the system${names.length ? ` (${names.join(", ")})` : ""}, how they talk to each other, and which code each part is.`,
     `Read first: ${wsName}'s AGENTS.md and rules, the decisions (\`herdr-ws-spec list --workspace ${workspace}\`), and the code. Map what is there now, at the level a new teammate needs: services, apps, workers, stores and outside services, usually 5 to 15 components per map. Look facts up in the code; don't invent parts.`,

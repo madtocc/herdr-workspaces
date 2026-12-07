@@ -71,6 +71,10 @@ export const isMapFile = (name) => /^(?:architecture|[^/\\]+\.architecture)\.jso
 // "system.architecture.json" → "system"; "architecture.json" → "architecture".
 export const mapStem = (name) => String(name).replace(/\.json$/, "").replace(/\.architecture$/, "");
 export const mapId = (home, name) => `${home}/${mapStem(name)}`;
+// The prefix of the workspace folder's map ids: the workspace's id, or "<id>-workspace" when one of its
+// repos has that name (a one-repo workspace named after its repo), so the two maps' ids never meet.
+export const workspaceMapHome = (wsId, repoNames = []) =>
+  repoNames.some((n) => String(n).toLowerCase() === String(wsId).toLowerCase()) ? `${wsId}-workspace` : String(wsId);
 // The rendered file's name in maps/.rendered/: herdr-workspaces/system → herdr-workspaces--system(.plain).html
 export const renderName = (id, plain = false) => `${String(id).replace(/[^A-Za-z0-9._-]+/g, "--")}${plain ? ".plain" : ""}`;
 
@@ -179,10 +183,13 @@ export function latestVerdicts(reviews) {
 // sourceCandidates); covers(d, repo, rel): specfacts' glob rule. Sorted by id.
 export function componentDecisions(targets, decisions, covers, verdicts = {}) {
   const hit = [];
-  for (const d of decisions) {
-    if (!mapDecision(d)) continue;
+  // A decision only on a branch (a repo's proposal on its worktree) counts, with its branch; one id
+  // both in main and on a branch is listed once, as main has it.
+  const merged = (d) => d.merged !== false;
+  for (const d of [...decisions].sort((a, b) => Number(merged(b)) - Number(merged(a)))) {
+    if (!mapDecision(d) || hit.some((h) => h.id === d.id)) continue;
     if (targets.some((t) => t.candidates.some((p) => covers(d, t.repo, p)))) {
-      hit.push({ id: d.id, title: d.title, status: d.status, verdict: verdicts[d.id] ?? null, file: d.file ?? null });
+      hit.push({ id: d.id, title: d.title, status: d.status, verdict: verdicts[d.id] ?? null, file: d.file ?? null, branch: merged(d) ? null : d.branch ?? null });
     }
   }
   return hit.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
@@ -192,7 +199,8 @@ const STATUS_WORD = { accepted: "in force", deferred: "deferred", proposed: "pro
 // "herdr/ADR-0001 follows" / "herdr/ADR-0004 goes against" / "herdr/ADR-0006 (proposed)".
 export function decisionWord(d) {
   const v = d.verdict === "against" ? " goes against" : d.verdict === "follows" ? " follows" : "";
-  return `${d.id}${v}${d.status !== "accepted" ? ` (${STATUS_WORD[d.status] ?? d.status})` : ""}`;
+  const st = d.status !== "accepted" ? `${STATUS_WORD[d.status] ?? d.status}${d.branch ? ` on ${d.branch}` : ""}` : d.branch ? `on ${d.branch}` : "";
+  return `${d.id}${v}${st ? ` (${st})` : ""}`;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -299,7 +307,11 @@ export function archifyError(receipt, stderr = "") {
   const add = (s) => { const t = String(s ?? "").trim(); if (t && !seen.has(t)) { seen.add(t); lines.push(t); } };
   if (receipt && typeof receipt === "object") {
     add(receipt.error);
-    for (const d of Array.isArray(receipt.diagnostics) ? receipt.diagnostics : []) if (d?.severity !== "warning") add(d?.message);
+    // receipt.error usually lists every diagnostic already (with its detail): each is said once.
+    const said = String(receipt.error ?? "");
+    for (const d of Array.isArray(receipt.diagnostics) ? receipt.diagnostics : []) {
+      if (d?.severity !== "warning" && !said.includes(String(d?.message ?? "").trim())) add(d?.message);
+    }
   }
   if (!lines.length) add(String(stderr ?? "").split("\n").filter((l) => l.trim()).slice(-3).join(" "));
   return lines.join(" ") || "Archify failed without saying why";
@@ -399,7 +411,7 @@ export function specsTouching(diagrams, componentId) {
   for (const d of diagrams ?? []) {
     if (!TOUCHING_STATUSES.includes(d.status) || out.some((o) => o.id === d.spec)) continue;
     const change = CHANGES.find((k) => (d.changes?.[k] ?? []).includes(componentId));
-    if (change) out.push({ id: d.spec, status: d.status, change, file: d.file ?? null });
+    if (change) out.push({ id: d.spec, status: d.status, change, file: d.file ?? null, ...(d.branch ? { branch: d.branch } : {}) });
   }
   return out;
 }
