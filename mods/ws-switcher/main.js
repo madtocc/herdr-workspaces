@@ -257,7 +257,7 @@ import { SETTINGS_FILE, parseSettings, automationSetting, fileSetting } from "./
 import { folderOpeners } from "./openwith.js";
 import { filterRows, queryOf } from "./filterfacts.js";
 import { cleanHidden, withHidden, hiddenShut, splitHidden, hiddenTitle, surfaces } from "./hiddenwsfacts.js";
-import { activeRows, activeKey, withVisit, cleanRecent } from "./activefacts.js";
+import { activeRows, activeKey, withVisit, cleanRecent, quietRow } from "./activefacts.js";
 import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trusted, drainAsks } from "./beside.js";
 import { splitArgv } from "./splitfacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
@@ -2905,10 +2905,14 @@ export default class Workspaces extends View {
       // Under Hidden (N): indented as a group's rows, its group's name dim beside it, then its spaces' count and
       // ring as anywhere else.
       const tag = r.under && r.group ? r.group : null;
+      // No space open (and not the shown one, its file reads): quiet, its name muted and its mark faded as a
+      // moved row's is, so the ones with spaces stand out (activefacts.js quietRow()). Folds don't change. While
+      // it's being moved the whole row is at 0.5 already: the mark doesn't fade twice.
+      const quiet = quietRow({ count: mine.length, error: d.error, shown: active?.id === d.id });
       items.push(drag(h_flex().id(`ws-def-${d.id}`).h(30).px(8).when(Boolean(r.group) || Boolean(r.under), (el) => el.pl(24)).gap(9).rounded(7).items_center().flex_none().cursor_pointer()
-        .text_color(d.error ? t.dim : t.foreground)
+        .text_color(d.error ? t.dim : quiet ? t.muted : t.foreground)
         .tooltip(d.error ? `workspace.jsonc: ${d.error} · right-click for more` : workspaceTip(tilde(d.root), mine.length, status))
-        .child(mark(d, defs, t, 18)).child(div().flex_1().min_w(0).truncate().child(d.name))
+        .child(mark(d, defs, t, 18).when(quiet && !moving(r), (el) => el.opacity(0.5))).child(div().flex_1().min_w(0).truncate().child(d.name))
         // A workspace.jsonc that doesn't read: "config error" in red where its count is (the tooltip says why).
         .child(d.error ? hint(...(tag ? [tag] : []), div().text_color(t.blocked).child("config error"), check(active?.id === d.id))
           : hint(...(tag ? [tag] : []), statusMark(status, t), String(mine.length), check(active?.id === d.id))),
@@ -2926,7 +2930,9 @@ export default class Workspaces extends View {
     const scratch = this.scratchParts(tree);
     const found = filterRows(this.query, { tree, scratch: { def: scratch.def, open: scratch.open,
       kept: scratch.kept.map((f) => ({ folder: f, name: scratchLabel(f) ?? base(f) })) },
-      hidden: splitHidden(tree, shared("workspaces.order")?.hidden).hidden });
+      hidden: splitHidden(tree, shared("workspaces.order")?.hidden).hidden,
+      // Ranked busiest first (filterfacts.js): live agents, the shown and visited ones, the rest, the buried hidden.
+      status: (id) => urgent(sp.filter((s) => assigned[s.id] === id)), active: active?.id ?? null, recent: shared("workspaces.order")?.recent });
     const items = [];
     for (const r of found) {
       if (r.kind === "all") { items.push(row("ws-all", mark(null, defs, t, 18), "All spaces", hint(String(sp.length), check(!active)), () => choose(null))); continue; }

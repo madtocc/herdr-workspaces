@@ -55,9 +55,11 @@ function inOrder(tree) {
 // Active's rows: [{ def, group, hidden, live }] (group: the one it's in, or null; hidden: its id is hidden;
 // live: its agent's status when that put it there, else null). tree: arrange()'s; hidden: the hidden ids;
 // status(id): the most urgent status of the workspace's spaces ("blocked", "done", "working" or null);
-// active: the shown workspace's id (null in All spaces); recent: the visits, newest first.
-export function activeRows({ tree = [], hidden = [], status = () => null, active = null, recent = [] } = {}) {
+// active: the shown workspace's id (null in All spaces); recent: the visits, newest first; many: how many
+// visited ones it adds after the shown one (the filter box's ranking, filterfacts.js, takes them all).
+export function activeRows({ tree = [], hidden = [], status = () => null, active = null, recent = [], many = ACTIVE_RECENT } = {}) {
   const hid = new Set(Array.isArray(hidden) || hidden instanceof Set ? hidden : []);
+  const statusOf = typeof status === "function" ? status : () => null;
   const all = inOrder(tree);
   const visits = cleanRecent(recent, all.map((x) => x.def.id), Infinity);
   const visited = (id) => { const i = visits.indexOf(id); return i < 0 ? Infinity : i; };
@@ -67,7 +69,7 @@ export function activeRows({ tree = [], hidden = [], status = () => null, active
 
   const live = [];
   all.forEach((x, at) => {
-    const s = status(x.def.id);
+    const s = statusOf(x.def.id);
     if (!(s in TIER)) return;
     if (hid.has(x.def.id) && s === "working") return; // a hidden one surfaces only while blocked or done
     live.push({ x, s, at });
@@ -80,13 +82,19 @@ export function activeRows({ tree = [], hidden = [], status = () => null, active
 
   let more = 0;
   for (const id of visits) {
-    if (more >= ACTIVE_RECENT) break;
+    if (more >= many) break;
     if (listed.has(id) || hid.has(id)) continue;
     add(all.find((x) => x.def.id === id), null);
     more++;
   }
   return rows;
 }
+
+// Whether a workspace's row in the list below Active (in its group, at the top level or under Hidden (N)) is
+// drawn quiet: muted name, faded mark. It has no space open, its workspace.jsonc reads, and it isn't the
+// shown one. Active's own rows never are. count: its open spaces; error: its config error; shown: it's the
+// shown workspace.
+export const quietRow = ({ count = 0, error = null, shown = false } = {}) => !error && !shown && !(count > 0);
 
 // The key of a workspace's row in Active: never the same as its row below (`w:<id>`), so the arrows walk
 // both and a drag below still finds its own row.
