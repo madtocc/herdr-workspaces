@@ -242,6 +242,16 @@
                           "screen": true
                         }
                       }
+                    },
+                    {
+                      "id": "screen-inbox",
+                      "type": "block",
+                      "content": {
+                        "mod": "ws-inbox",
+                        "props": {
+                          "screen": true
+                        }
+                      }
                     }
                   ]
                 }

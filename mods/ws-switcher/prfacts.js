@@ -4,7 +4,10 @@
 // the sending and the files. The wake rules follow Compozy's pull request monitors.
 
 // What prs.js asks gh for.
-export const FIELDS = "number,url,title,state,isDraft,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,headRefOid,headRefName,baseRefName,reviews";
+export const FIELDS = "number,url,title,state,isDraft,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,headRefOid,headRefName,baseRefName,reviews,mergedAt";
+// What it asks for a merged spec card's branch (`gh pr list --head <branch> --state all`): every pull request on it, so
+// a newer one holds the merge's rows back (slicetable.js syncRow).
+export const BRANCH_FIELDS = "number,url,state,mergedAt,headRefOid,headRefName";
 
 export const QUIET = 120e3; // new reviews wait for this much quiet, so a burst is one message
 export const HOLD = 300e3;  // … but never longer than this
@@ -20,6 +23,8 @@ export const clean = (s, max = 60) => {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 };
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+// A spec's id as a command takes it: <home>/<slug>.
+const SPEC_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const list = (names, max = 4) => (names.length > max ? `${names.slice(0, max).join(", ")} and ${names.length - max} more` : names.join(", "));
 
 // A `pr:` line: a GitHub URL, or a number ("12", "#12") in the task folder's repo.
@@ -61,6 +66,7 @@ export function facts(raw) {
     state: raw.state === "MERGED" ? "merged" : raw.state === "CLOSED" ? "closed" : "open",
     draft: Boolean(raw.isDraft),
     head: raw.headRefOid ?? "", branch: clean(raw.headRefName ?? ""), base: clean(raw.baseRefName ?? ""),
+    mergedAt: raw.mergedAt ?? null,
     // null: GitHub hasn't worked it out yet.
     mergeable: raw.mergeable === "MERGEABLE" ? true : raw.mergeable === "CONFLICTING" ? false : null,
     merge: raw.mergeStateStatus ?? "",
@@ -79,8 +85,8 @@ export function ready(f) {
     && (f.decision === "" || f.decision === "APPROVED") && !["BLOCKED", "BEHIND", "DIRTY", "UNKNOWN", "DRAFT"].includes(f.merge);
 }
 
-// The one status a card shows: { number, url, label, tone, tip }. `tone` is a
-// theme color's name. `stale`: why GitHub couldn't be read for a while; then
+// The one status a card shows: { number, url, label, tone, tip, draft }. `tone` is a
+// theme color's name; `draft`: open and a draft, whatever the label says (the board's Mark ready). `stale`: why GitHub couldn't be read for a while; then
 // there's no status, because the last one may no longer be true.
 export function chip(f, stale) {
   const c = f.checks;
@@ -88,7 +94,7 @@ export function chip(f, stale) {
     : [c.failed.length && `${c.failed.length} failed`, c.pending.length && `${c.pending.length} running`, `${c.passed} passed`].filter(Boolean).join(", ");
   const review = { APPROVED: "Approved", CHANGES_REQUESTED: "Changes requested", REVIEW_REQUIRED: "Needs a review" }[f.decision];
   const tip = [`#${f.number} ${f.title}`, `${f.branch} → ${f.base}`, checks, c.failed.length && `Failed: ${list(c.failed, 6)}`, review, "Click opens it on GitHub"].filter(Boolean).join("\n");
-  const as = (label, tone) => ({ number: f.number, url: f.url, label, tone, tip });
+  const as = (label, tone) => ({ number: f.number, url: f.url, label, tone, tip, draft: f.state === "open" && Boolean(f.draft) });
   if (f.state === "merged") return as("Merged", "done");
   if (f.state === "closed") return as("Closed", "dim");
   if (stale) return { number: f.number, url: f.url, label: "", tone: "dim", tip: `#${f.number} ${f.title}\n${stale}` };
@@ -228,4 +234,41 @@ export function rowAgent(rows, ag, tm, last, fits = () => true) {
     return a;
   }
   return null;
+}
+
+// --- A spec card's merge: its rows judged by slicetable.js syncRow (rowsMergedSync), the person told what moved ---
+
+// One of `gh pr list --json BRANCH_FIELDS`' pull requests (or facts()' answer) as syncRow takes it.
+export function branchPr(raw) {
+  const st = String(raw?.state ?? "").toLowerCase();
+  return { number: Number(raw?.number) || 0, url: String(raw?.url ?? ""), state: st === "merged" ? "merged" : st === "closed" ? "closed" : "open",
+    mergedAt: raw?.mergedAt ?? null, head: String(raw?.headRefOid ?? raw?.head ?? "") };
+}
+
+// The toast for a spec card's merged pull request: the slices it moved, the ones held back and why, and the card.
+// { name (the card's id, with its repo when the rows name several), number, moved: [slice ids], held: [{ slice, held, why }],
+// closes (every slice of the spec has a row in the last column now: the card moved there), done (that column's label),
+// spec (the spec's id), unread (the spec's file couldn't be read, so the card can't be checked), noSync (Specs is off for the
+// workspace, or the card names no spec: herdr-ws-spec spec sync refuses or has nothing to sync, so it is never offered) }.
+// A slice held back because the branch's pull requests weren't read (why "unread") gets the way out: run herdr-ws-spec
+// spec sync <spec>. The command is said once: an unread spec's line adds it only when no held slice has already.
+export function mergedToast({ name, number, moved = [], held = [], closes = false, done = "Done", spec = "", unread = false, noSync = false, badSpec = false }) {
+  const title = `${name}: pull request merged`;
+  const did = moved.length ? `: ${list(moved, 8)} moved to ${done}` : "";
+  const why = held.length ? ` ${held.map((h) => `${h.slice} held back: ${clean(h.held, 120)}.`).join(" ")}` : "";
+  const sync = spec && SPEC_ID.test(spec) ? `herdr-ws-spec spec sync ${spec}` : "herdr-ws-spec spec sync <spec id>";
+  // Rows held because the branch's pull requests weren't read: spec sync catches them up, unless it can't run here (Specs
+  // off, no spec: line, or a spec: line naming no spec this workspace has); then the board is the way out.
+  const unreadRows = held.filter((h) => h.why === "unread").length;
+  const canSync = !noSync && !badSpec;
+  const said = canSync && unreadRows > 0;
+  const way = said ? ` To catch them up, run ${sync}.`
+    : unreadRows ? ` Move ${unreadRows === 1 ? "it" : "them"} on the board once ${unreadRows === 1 ? "it's" : "they're"} done.` : "";
+  if (closes) return { title, body: `Pull request #${number} merged${did}, and every slice is done, so its card moved to ${done}.${why}${way}` };
+  const stays = badSpec
+    ? `Its card stays: its spec: line names ${clean(spec, 80) || "no spec"}, which isn't a spec this workspace has, so it can't tell whether every slice is done.`
+    : unread && canSync
+    ? `Its card stays: the spec's slices couldn't be read, so it can't tell whether every one is done.${said ? "" : ` Run ${sync}.`}`
+    : "Its card stays: some slices aren't done yet.";
+  return { title, body: `Pull request #${number} merged${did}.${why}${way} ${stays}` };
 }

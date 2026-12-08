@@ -208,9 +208,17 @@ cmp -s "$src/mods/ws-files/filesfacts.js" "$src/mods/ws-open/filesfacts.js" || {
   exit 1
 }
 
-# The bell's rules: the switcher keeps its log and count, ws-notifications draws its list.
-cmp -s "$src/mods/ws-switcher/notif.js" "$src/mods/ws-notifications/notif.js" || {
-  echo "mods/ws-switcher/notif.js and mods/ws-notifications/notif.js differ: make them the same first" >&2
+# The bell's rules: the switcher keeps its log and count, ws-notifications draws its list, ws-inbox (Needs you)
+# sorts its Needs you rows into sections.
+for mod in ws-notifications ws-inbox; do
+  cmp -s "$src/mods/ws-switcher/notif.js" "$src/mods/$mod/notif.js" || {
+    echo "mods/ws-switcher/notif.js and mods/$mod/notif.js differ: make them the same first" >&2
+    exit 1
+  }
+done
+# Needs you's sections: herdr-ws-inbox (ws-switcher) and the Needs you screen (ws-inbox) read by the same rules.
+cmp -s "$src/mods/ws-switcher/inboxfacts.js" "$src/mods/ws-inbox/inboxfacts.js" || {
+  echo "mods/ws-switcher/inboxfacts.js and mods/ws-inbox/inboxfacts.js differ: make them the same first" >&2
   exit 1
 }
 
@@ -249,7 +257,7 @@ cmp -s "$src/mods/ws-agents/compacted.svg" "$src/mods/ws-pane/compacted.svg" || 
 mkdir -p "$dst/layouts"
 cp "$src/layouts/workspaces.json" "$dst/layouts/workspaces.json"
 
-for mod in ws-switcher ws-spaces ws-agents ws-board ws-worktrees ws-history ws-notes ws-presets ws-chrome ws-automations ws-tabs ws-pane ws-new-menu ws-toast ws-status ws-settings ws-changes ws-files ws-open ws-notifications ws-vault ws-specs; do
+for mod in ws-switcher ws-spaces ws-agents ws-board ws-worktrees ws-history ws-notes ws-presets ws-chrome ws-automations ws-tabs ws-pane ws-new-menu ws-toast ws-status ws-settings ws-changes ws-files ws-open ws-notifications ws-vault ws-specs ws-inbox; do
   rm -rf "$dst/mods/$mod"
   mkdir -p "$dst/mods/$mod"
   (cd "$src/mods/$mod" && find . -type f ! -name jsconfig.json ! -name gpui-kit.d.ts ! -name '.*' ! -name '*.error') |
