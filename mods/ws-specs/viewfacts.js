@@ -794,7 +794,10 @@ export const SPEC_GROUPS = [
   { key: "waiting", title: "Waiting for you" },
   { key: "shaping", title: "Being shaped" },
   { key: "branch", title: "Not merged yet" },
+  // An accepted, merged spec's build state (spec list's sp.build), in the board's order.
+  { key: "not-started", title: "Not started" },
   { key: "building", title: "Building" },
+  { key: "in-review", title: "In review" },
   { key: "done", title: "Done" },
   { key: "declined", title: "Declined" },
 ];
@@ -816,9 +819,7 @@ export function specsOf(list) {
   const files = new Set(ss.map((s) => s.file));
   const bad = (Array.isArray(list?.unreadable) ? list.unreadable : []).filter((u) => !files.has(u.file))
     .map((u) => ({ id: null, title: specFolderName(u.file), group: "unreadable", file: u.file, home: u.home ?? null, repo: u.repo ?? null, why: u.why ?? null }));
-  return [...bad, ...ss.map((s) => (s.group === "unreadable" ? { ...s, title: s.title || specFolderName(s.file) }
-    // Not started and In review stay under Building here until Specs draws those groups of its own.
-    : s.group === "not-started" || s.group === "in-review" ? { ...s, group: "building" } : s))];
+  return [...bad, ...ss.map((s) => (s.group === "unreadable" ? { ...s, title: s.title || specFolderName(s.file) } : s))];
 }
 // "gift-refunds/spec.md" names its folder: "gift-refunds".
 const specFolderName = (f) => { const p = String(f ?? "").split(/[\\/]/); return p[p.length - 1] === "spec.md" && p.length > 1 ? p[p.length - 2] : p[p.length - 1]; };
@@ -836,6 +837,45 @@ const needsBoard = (s) => Number(s?.slices?.total ?? 0) > 0 && !onBoard(s);
 // Slices done: rows in the board's last column (a merge or a drop on Done), what the head and the row count.
 const doneOf = (sl) => Number(sl?.done ?? sl?.merged ?? 0);
 const gone = (s) => Number(s?.quotes?.gone ?? 0);
+// The groups of an accepted, merged spec: its build state (spec list's sp.build.state, specfacts.js specBuildOf).
+// They share the head's buttons and strips (Open file, its card, Build N slices…, Go to the builder, Add to board).
+export const BUILT = ["not-started", "building", "in-review", "done"];
+export const isBuilt = (g) => BUILT.includes(g);
+// Specs reads spec list again once the board's cards were quiet this long after a change (main.js's watch): at: the
+// last change seen under tasks/ (0: none waiting).
+export const CARDS_WAIT = 1500;
+export const cardsSettled = (at, now, wait = CARDS_WAIT) => Boolean(at) && now - at >= wait;
+// Where a not started, building or in review spec's slices are, read from sp.build as spec list gives it (never worked
+// out again here): { pieces, head } or null (no build, done). pieces: the row's words after its warnings, joined by
+// " · " ("1 of 3 slices in Doing", "1 in review", "S3 not started"); head: the head line's ("Building: 1 of 3 slices
+// in Doing, 1 in review, S3 not started", "In review: 3 of 3 slices", "Not started: card in Todo"). Columns before the
+// finish one are named as the board heads them (sp.build's words); rows in the finish column or after it, short of the
+// last, are "in review"; rows in the last, "done".
+export function buildFact(s) {
+  const b = s?.build;
+  if (!b || !isBuilt(s.group) || s.group === "done") return null;
+  const n = Number(b.total ?? 0);
+  const of = `of ${plural(n, "slice")}`;
+  if (s.group === "not-started") {
+    const why = b.why ?? (!n ? "no slices" : b.card?.words ? `card in ${b.card.words}` : "not on the board yet");
+    return { pieces: ["Not started", why], head: `Not started: ${why}` };
+  }
+  const inReview = Number(b.inReview ?? 0), done = Number(b.done ?? 0);
+  if (s.group === "in-review") {
+    return { pieces: [`${inReview} ${of} in review`, ...(done ? [`${done} done`] : [])], head: `In review: ${inReview} ${of}${done ? `, ${done} done` : ""}` };
+  }
+  // Building: rows per column past the start, then in review, done, and the slices not started.
+  const counts = arr(b.columns).filter((c) => c.stage === "building" && Number(c.count)).map((c) => [Number(c.count), `in ${c.words || statusWords(c.column)}`]);
+  if (inReview) counts.push([inReview, "in review"]);
+  if (done) counts.push([done, "done"]);
+  const pieces = counts.map(([k, w], i) => (i ? `${k} ${w}` : `${k} ${of} ${w}`));
+  const left = arr(b.notStarted);
+  if (!Number(b.started ?? 0)) {
+    // Nothing past the start column yet: the card's agent is what makes it Building.
+    pieces.push("an agent is on it", b.onBoard === false ? "not on the board yet" : `no slice in ${b.startWords || "Doing"} yet`);
+  } else if (left.length) pieces.push(`${listWords(left)} not started`);
+  return { pieces, head: `Building: ${pieces.join(", ")}` };
+}
 
 // The answers given to the waiting agent about the spec as it is now (since it was last proposed),
 // oldest first. told: show's told.
@@ -905,15 +945,21 @@ function specRow0(s, ctx = {}) {
       const tail = pr?.state === "OPEN" ? ` · PR #${pr.number} open` : pr?.state === "MERGED" ? ` · PR #${pr.number} merged` : pr?.state === "CLOSED" ? ` · PR #${pr.number} closed, not merged` : " · no pull request yet";
       return { line, meta: `${s.status === "accepted" ? "Accepted" : cap(s.status ?? "")} on ${s.branch ?? "a branch"}${tail}`, tone: gone(s) ? "work" : "ok" };
     }
-    case "building": {
+    case "not-started": case "building": case "in-review": {
       const parts = [];
       if (gone(s)) parts.push(`${plural(gone(s), "quote")} gone`);
       if (s.changedAfterAccept) parts.push("changed since you accepted it");
       const differs = Number(s.criteria?.differs ?? 0);
       if (differs) parts.push(`${plural(differs, "criterion", "criteria")} differ${differs === 1 ? "s" : ""}`);
-      parts.push(slicesWords);
-      if (needsBoard(s) && !gone(s)) parts.push("not on the board yet");
-      return { line, meta: parts.join(" · "), tone: "work" };
+      const warned = parts.length > 0;
+      const fact = buildFact(s);
+      if (fact) parts.push(...fact.pieces.map((p, i) => (i === 0 && warned && p === "Not started" ? "not started" : p)));
+      else {
+        // A spec list without the build state (an older herdr-ws-spec): slices done, as before.
+        parts.push(slicesWords);
+        if (needsBoard(s) && !gone(s)) parts.push("not on the board yet");
+      }
+      return { line, meta: parts.join(" · "), tone: warned || s.group !== "not-started" ? "work" : "idle" };
     }
     case "done": return { line, meta: gone(s) ? `${plural(gone(s), "quote")} gone · ${slicesWords}` : slicesWords, tone: gone(s) ? "work" : "ok" };
     case "declined": return { line, meta: `Declined${s.accepted_at ? ` · ${when(s.accepted_at, now)}` : ""}`, tone: "idle" };
@@ -949,7 +995,8 @@ export function firstOf(items, groups, groupOf, key, before) {
 }
 
 // The spec's head line: "acme/gift-subscriptions · Accepted by you 28 Nov · 1 of 4 slices done · in Acme's own folder".
-// The spec's one card isn't in it: it's the head's Open ACM-11 · Todo button (specActions).
+// The spec's one card is the head's Open ACM-11 · Todo button (specActions); a not started spec's state names its
+// column all the same ("Not started: card in Todo"), as its row does.
 export function specSub(s, ctx = {}) {
   const now = ctx.now ?? Date.now();
   const agent = specAgent(s);
@@ -973,12 +1020,16 @@ export function specSub(s, ctx = {}) {
       parts.push(`${accepted} on ${s.branch ?? "its branch"}`);
       if (s.proposed_by) parts.push(`proposed by ${agent}`);
       break;
-    case "building": case "done":
+    case "not-started": case "building": case "in-review": case "done": {
       parts.push(accepted);
-      if (Number(sl.total)) parts.push(`${doneOf(sl)} of ${plural(Number(sl.total), "slice")} done`);
+      // The same state as its row (buildFact): "In review: 3 of 3 slices"; done, or no build state, slices done.
+      const fact = buildFact(s);
+      if (fact) parts.push(fact.head);
+      else if (Number(sl.total)) parts.push(`${doneOf(sl)} of ${plural(Number(sl.total), "slice")} done`);
       if (Number(s.criteria?.handChecks)) parts.push(`${plural(Number(s.criteria.handChecks), "hand check")} waiting`);
       if (where) parts.push(where);
       break;
+    }
     case "declined": parts.push(`Declined${s.accepted_at ? ` ${when(s.accepted_at, now)}` : ""}`); break;
     default: if (s.status) parts.push(cap(s.status));
   }
@@ -1041,7 +1092,7 @@ export function goneStrip(show, { changedAt = null, now = Date.now() } = {}) {
 // Which strips and buttons a spec shows, and which one is filled (at most one): { strips: [{ key,
 // tone, title, body, buttons }], head: [button] }. A button: { act, text, solid, quiet, off, tip, arg }.
 // show: spec show's JSON; ctx: { name, agentThere (bool|null), changedAt, pr, made, now }.
-// ctx.build (building and done specs, main.js from boardplan.js specBuildFor): { count, label, builder: { name,
+// ctx.build (accepted, merged specs: not started, building, in review, done; main.js from boardplan.js specBuildFor): { count, label, builder: { name,
 // status } | null, parentId, parentFile }: what Build slices… on the spec's one card would do, as the board counts
 // it; null while the spec isn't on the board (Add to board then).
 const ADD_TIP = "Puts the spec on the board as one card, with a row per slice in its Slices table";
@@ -1060,7 +1111,7 @@ export function specActions(s, show, ctx = {}) {
   const last = told[told.length - 1];
   const revising = g === "waiting" && last?.what === "spec-changes";
   const gs = g === "unreadable" ? null : goneStrip(show, { changedAt: ctx.changedAt, now: ctx.now });
-  const gStrip = gs && ["waiting", "branch", "building", "done"].includes(g)
+  const gStrip = gs && (g === "waiting" || g === "branch" || isBuilt(g))
     ? { key: "gone", tone: "working", title: gs.title, body: gs.body, buttons: [B("open-doc", "Open document", { arg: gs.file }), B("recheck", "Recheck with an agent", { solid: true, tip: "Starts the spec preset to bring the spec in line with the document" })] }
     : null;
 
@@ -1190,7 +1241,7 @@ export function specActions(s, show, ctx = {}) {
     // Build slices waits for the merge: an agent started from main (where builders start) doesn't have the spec yet.
     if (onBoard(s) && !merged) strips.push({ key: "build-later", tone: "accent", title: "Build its slices once its branch is merged",
       body: "Builders start on main, where this spec isn't yet: Build slices shows here when the pull request has merged.", buttons: [] });
-  } else if (g === "building" || g === "done") {
+  } else if (isBuilt(g)) {
     if (gStrip) strips.push(gStrip);
     if (s.changedAfterAccept) strips.push({ key: "changed", tone: "working", title: "Changed since you accepted it",
       body: `The file changed${s.changed_at ? ` ${when(s.changed_at, ctx.now ?? Date.now())}` : ""} without being proposed again, so what you accepted isn't what it says now. Ask for changes to have it proposed again, or open the file to look.`,

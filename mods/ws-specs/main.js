@@ -68,7 +68,7 @@ import {
   docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes,
 } from "./viewfacts.js";
 import { trailLine, trailRows, handArgs, handSig, jsoncStep, sentWords } from "./viewfacts.js";
-import { boardColumnWords, revealCommand, openCardLabel, madeToast, specCardId } from "./viewfacts.js";
+import { boardColumnWords, revealCommand, openCardLabel, madeToast, specCardId, isBuilt, cardsSettled } from "./viewfacts.js";
 import { gearTitle, gearLine, acceptLine, styleRow, stylePress, styleError, styleReadTaken, STYLE_FIELDS, keepAfterLine, setArgs, setError, gearBroken, folderRows, writeArgs, reviewRow, runningAgents, offWords, offChoices } from "./viewfacts.js";
 import { agentRowLines } from "./pickfacts.js";
 import { roundView, takeRecommendations, withPick, keptPicks, answerArgs, questionKey, openRows as roundRows, agentEnded, agentThereFrom, changePicks, unchangedPicks, saveArgs, answeredNumbers } from "./viewfacts.js";
@@ -140,7 +140,8 @@ export default class Specs extends View {
       for (;;) {
         // Only what Specs reads in the workspace's folder: decisions/ (reviews.jsonl, told.jsonl,
         // .seen.json and, by default, its decisions) and workspace.jsonc (the block). Cards, notes,
-        // runs and the brief change all day and aren't Specs' business.
+        // runs and the brief change all day and are only Specs' business for Build slices… and the spec list's
+        // build state (below).
         let paths;
         const root = this.follow ? workspacesDir() : `${workspacesDir()}/${this.workspace}`;
         try { paths = await watchFolder(root); }
@@ -155,8 +156,10 @@ export default class Specs extends View {
         const ours = (q) => { const p = priv(q); return p.startsWith(`${dir}/decisions/`) || p === `${dir}/decisions` || p === `${dir}/workspace.jsonc` || p.startsWith(`${dir}/automations/`) || owns.some((o) => p === o || p.startsWith(o + "/")); };
         // The watched root itself means refresh everything: Herdr dropped the paths past its bound.
         const isRoot = (p) => priv(p).replace(/\/+$/, "") === priv(root).replace(/\/+$/, "");
-        // The board's cards: only read again for Build slices… (no herdr-ws-spec run for them).
-        if (this.workspace && Array.isArray(paths) && paths.some((q) => isRoot(q) || priv(q).startsWith(`${dir}/tasks/`))) this.cardsAt = Date.now();
+        // The board's cards: read again for Build slices…, and the spec list once they settle (cardsSettled): a spec's
+        // group and row (not started, building, in review) come from its card's Slices rows, which spec start, spec
+        // done and the board change without touching anything else.
+        if (this.workspace && Array.isArray(paths) && paths.some((q) => isRoot(q) || priv(q).startsWith(`${dir}/tasks/`))) this.cardsAt = this.specCardsAt = Date.now();
         if (!this.workspace || !Array.isArray(paths) || !paths.some((p) => isRoot(p) || ours(p))) continue;
         this.dirtyAt = Date.now();
       }
@@ -176,6 +179,7 @@ export default class Specs extends View {
     this.cards = {};         // card id -> title
     this.boardCards = null;  // the board's cards as the board reads them (boardplan.js cardFromText), for Build slices…
     this.cardsAt = 0;        // the tasks folder changed: read the cards again
+    this.specCardsAt = 0;    // the tasks folder changed: read spec list again once it settles (cardsSettled)
     this.builderSeen = null; // the shown spec's builder as last drawn, to redraw when it starts or ends
     this.scanned = null;     // scan's notReviewed
     this.prs = {};           // id -> { number, state } for a decision's own branch
@@ -287,6 +291,14 @@ export default class Specs extends View {
     const on = defOf(this.workspace)?.specs === true;
     if (on !== this.specsOn) { const first = this.specsOn === undefined; this.specsOn = on; if (!first) { this.offCount = null; this.load(cx, { scan: true }); return; } }
     if (this.busy) return;
+    // A card changed and Specs is shown: spec list, then the selected spec's show, once the cards were quiet a moment
+    // (an agent writing notes into a card doesn't run spec list on every save).
+    if (this.tab === "specs" && seen && cardsSettled(this.specCardsAt, Date.now())) {
+      this.specCardsAt = 0;
+      const gen = this.gen;
+      cx.spawn(async (cx) => { await this.loadSpecs(cx, gen); await this.fetchSpecShow(cx, gen); });
+      return;
+    }
     // A change in the decisions folder or workspace.jsonc: read again, while the window is seen.
     if (this.dirtyAt && seen && Date.now() - this.dirtyAt > 300) { this.dirtyAt = 0; this.load(cx); return; }
     // Turn on's "has a mistake" shows: status read again every 2 s until it reads right (jsoncStep),
@@ -1152,7 +1164,7 @@ export default class Specs extends View {
   // slices' rows, the plan for it, and whether its agent runs; null while no card holds its rows (Add to board then)
   // or nothing is read yet. Never throws while drawing.
   specBuildCtx(s) {
-    if (!s?.id || (s.group !== "building" && s.group !== "done")) return null;
+    if (!s?.id || !isBuilt(s.group)) return null;
     const def = defOf(this.workspace);
     if (!def || !this.boardCards) return null;
     try {
