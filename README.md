@@ -939,7 +939,9 @@ branch, which reaches the repo's remote: on Refresh, when a tab or pane of it op
 every 5 minutes per repo while it's shown full size. Update on a row fetches the base and runs
 `git merge --no-edit` in that worktree (`git merge --abort` when it conflicts); it never pushes.
 Hand to agent types a message into the agent in that worktree with `hc send`, or starts your
-board's agent there. Removing a worktree there (after a confirmation)
+board's agent there. Mark ready on a row whose pull request is a draft (or Mark N ready on
+the ticked ones) runs `gh pr ready <number>` in its repo with your login, which changes that
+pull request on GitHub; only on that click. Removing a worktree there (after a confirmation)
 deletes its folder with `git worktree remove`; the branch stays. On a branch with commits its
 base lacks, Changes reads `origin`'s default branch and the count (`git remote`, `symbolic-ref`,
 `rev-list`) and asks `gh pr list --head` with your login whether it has a pull request: when the
@@ -1239,7 +1241,8 @@ launcher looks for Lightpanda (`HERDR_BROWSER_BIN`, `~/.herdr/browser/bin/`,
 `PATH`) and, when `~/.herdr/settings.jsonc` names `"browser"`, reads it with `node`.
 Besides that, these use the network: GitHub automations (`gh api` with your login, every
 2 minutes per watched repo), cards with a `pr:` or `branch:` line (`gh pr view`
-with your login, every minute per open pull request), the board's GitHub view
+with your login, every minute per open pull request; Mark ready on a card or in its task dialog, on a click,
+runs `gh pr ready <its link>`, which takes it out of draft on GitHub), the board's GitHub view
 (`gh api graphql` and `gh project list` with your login: the linked project board
 when its last read is over 10 minutes old and the view is open, and the items you
 took every 5 minutes; it only reads, writes the board's link into `workspace.jsonc`

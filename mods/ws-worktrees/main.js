@@ -40,7 +40,7 @@ import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { spaces, panes, terminals, agents, knownAgents, hc, run, theme, settings, shared, setShared, props, openOverlay, closeOverlay, home, readTextFile, writeTextFile, notify, checking, window } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
-import { parseList, parseRefs, parsePrs, kindOf, labelOf, finished, ago, inside, unsaved, dotTip, removeLabel, removeReserve, readAgo, readAgain, opensLink, repoInfo, repoName, lockedReason,
+import { parseList, parseRefs, parsePrs, kindOf, labelOf, canMarkReady, readyArgs, markLabel, MARK_TIP, markBarTip, markReserve, keepReadied, markFailed, finished, ago, inside, unsaved, dotTip, removeLabel, removeReserve, readAgo, readAgain, opensLink, repoInfo, repoName, lockedReason,
   baseOf, fetchDue, behindChip, baseShort, updateButton, DIRTY_WHY, firstLine, mergeOutcome, unmergedOf, conflictTip, failLine, conflictStale } from "./facts.js";
 import { loadScripts, saveScripts, allowScripts, runScript, markSetUp } from "./treescripts.js";
 import { canOpenPr, baseName as prBase } from "./prcreatefacts.js";
@@ -342,6 +342,9 @@ export default class Worktrees extends View {
     // worktree path -> { kind: "conflict", files, at } | { kind: "failed", line, at }.
     this.upd = {};
     this.movedAt = {}; // worktree path -> when its buttons last changed under the pointer (act() waits 500 ms)
+    this.marking = new Set(); // worktree paths whose Mark ready (gh pr ready) is running
+    this.readied = new Map(); // worktree path -> { number, at }: the pull request Mark ready took out of draft (facts.js keepReadied)
+    this.markedAt = 0; // when a Mark ready last started or ended (the bar's button changes its words or goes, Remove N selected… slides)
     this.selected = new Set(); // the paths ticked for Remove selected
     this.anchor = null; // the row ticked or unticked last, and which of the two: a shift-click runs from it
     this.tipGone = null; // the id of a clicked button whose tooltip is held back (tip())
@@ -399,11 +402,13 @@ export default class Worktrees extends View {
           cx.notify();
         });
         await Promise.all([...fetches, ...repos.filter((r) => r.trees.length).map(async (r) => {
-          const out = await exec("gh", ["pr", "list", "--state", "all", "--limit", "300", "--json", "headRefName,state,number,url,headRefOid,isCrossRepository,title"], { cwd: r.main, timeout: 30000 })
+          const out = await exec("gh", ["pr", "list", "--state", "all", "--limit", "300", "--json", "headRefName,state,number,url,headRefOid,isCrossRepository,title,isDraft"], { cwd: r.main, timeout: 30000 })
             .catch(() => ({ code: 1 }));
           if (turn !== this.turn) return;
           r.prs = out.code === 0 ? parsePrs(out.stdout) : null; // null: gh couldn't say
           for (const x of r.trees) x.pr = r.prs?.get(x.branch) ?? null;
+          // A row Mark ready said "ready" for keeps it until a read begun after the mark (facts.js keepReadied).
+          for (const x of r.trees) if (this.readied.has(x.path) && !keepReadied(this.readied.get(x.path), x.pr, started)) this.readied.delete(x.path);
           cx.notify();
         })]);
         const all = repos.flatMap((r) => r.trees);
@@ -597,6 +602,38 @@ export default class Worktrees extends View {
     });
   }
 
+  // Mark ready: `gh pr ready <number>` in each one's repo, one after another, then one read. Only on a
+  // click (it changes the pull request on GitHub). Each row says "Marking…" meanwhile, then "#n ready" until
+  // the read says it's open; a failure is a toast with gh's words.
+  markReady(trees, cx) {
+    const todo = trees.filter((x) => canMarkReady(x, this.readiedNo(x)) && !this.marking.has(x.path))
+      .map((x) => ({ path: x.path, number: x.pr.number, main: this.repos.find((r) => r.trees.some((y) => y.path === x.path))?.main }))
+      .filter((x) => x.main);
+    if (!todo.length) return;
+    // A button's words change now (and the row's buttons may move): presses wait 500 ms, as when it ends.
+    for (const x of todo) { this.marking.add(x.path); this.movedAt[x.path] = Date.now(); }
+    this.markedAt = Date.now();
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const fails = [];
+      for (const x of todo) {
+        const out = await exec("gh", readyArgs(x.number), { cwd: x.main, timeout: 30000 })
+          .catch((e) => ({ code: 1, stderr: /ENOENT|not found/i.test(message(e)) ? "gh (GitHub's command line) isn't installed" : message(e) }));
+        this.marking.delete(x.path);
+        this.movedAt[x.path] = Date.now();
+        if (out.code === 0) this.readied.set(x.path, { number: x.number, at: Date.now() });
+        else fails.push({ number: x.number, err: out.stderr || out.stdout });
+        cx.notify();
+      }
+      this.markedAt = Date.now();
+      if (fails.length) notify({ ...markFailed(fails), level: "error" });
+      this.load(cx);
+    });
+  }
+
+  // The number of the pull request Mark ready just took out of draft on this row (labelOf, canMarkReady), or null.
+  readiedNo(x) { return this.readied.get(x.path)?.number ?? null; }
+
   // `picked`: the ticked rows, whatever state they're in (else: the finished ones).
   remove(trees, live, picked = false) {
     const def = defOf(this.workspace);
@@ -605,7 +642,7 @@ export default class Worktrees extends View {
       props: {
         dialog: "remove", workspace: this.workspace, name: def?.name ?? "", picked,
         trees: trees.map((x) => ({
-          path: x.path, branch: x.branch, repo: x.repo, label: labelOf(x), dirty: x.dirty ?? 0, merged: ["merged", "empty"].includes(kindOf(x)),
+          path: x.path, branch: x.branch, repo: x.repo, label: labelOf(x, this.readiedNo(x)), dirty: x.dirty ?? 0, merged: ["merged", "empty"].includes(kindOf(x)),
           spaces: (live.get(x.path)?.spaces ?? []).map((s) => s.id), terminals: live.get(x.path)?.terminals ?? 0,
         })),
       },
@@ -701,14 +738,19 @@ export default class Worktrees extends View {
     const show = tests[this.filter] ?? tests.all;
     const shown = all.filter(show);
     const picked = all.filter((x) => this.selected.has(x.path));
+    // The ticked open drafts; Mark N ready counts those not being marked, and is off only while all of them are.
+    const drafts = picked.filter((x) => canMarkReady(x, this.readiedNo(x)));
+    const toMark = drafts.filter((x) => !this.marking.has(x.path));
     const allPicked = shown.length > 0 && shown.every((x) => this.selected.has(x.path));
 
-    const button = (id, text, action, { solid = false, tip = null, danger = false } = {}) => div().id(id).h(26).px(10).flex().flex_none().items_center().rounded(7)
-      .text_size(12).cursor_pointer()
-      .when(solid, (el) => el.bg(t.solid).text_color(t.solid_foreground).font_medium().hover((s) => s.opacity(0.88)))
-      .when(!solid, (el) => el.border_1().border_color(t.input).text_color(danger ? t.blocked : t.muted).hover((s) => s.bg(t.hover).text_color(danger ? t.blocked : t.foreground)))
+    const button = (id, text, action, { solid = false, tip = null, danger = false, off = false, widths = [] } = {}) => h_flex().id(id).h(26).px(10).flex_none().items_center().justify_center().rounded(7)
+      .text_size(12).when(!off, (el) => el.cursor_pointer()).when(off, (el) => el.opacity(0.45))
+      .when(solid, (el) => el.bg(t.solid).text_color(t.solid_foreground).font_medium().when(!off, (x) => x.hover((s) => s.opacity(0.88))))
+      .when(!solid, (el) => el.border_1().border_color(t.input).text_color(danger ? t.blocked : t.muted).when(!off, (x) => x.hover((s) => s.bg(t.hover).text_color(danger ? t.blocked : t.foreground))))
       .when(Boolean(tip), (el) => this.tip(el, id, tip))
-      .on_click((_e, cx) => { this.tipGone = id; action(cx); cx.notify(); }).child(text);
+      .on_click((_e, cx) => { if (off) return; this.tipGone = id; action(cx); cx.notify(); })
+      .child(!widths.length ? div().child(text) : v_flex().items_center().child(div().child(text))
+        .children(widths.filter((w) => w !== text).map((w) => div().h(0).overflow_hidden().invisible().child(w))));
     const chip = ([key, text]) => {
       const n = all.filter(tests[key]).length, on = this.filter === key;
       return h_flex().id(`f-${key}`).h(26).px(10).gap(6).flex_none().items_center().rounded(13).border_1().cursor_pointer().text_size(12)
@@ -734,7 +776,12 @@ export default class Worktrees extends View {
       .child(button("wt-refresh", "Refresh", (cx) => this.load(cx, { fetch: true }), { tip: "Fetch each repo's base, and read git and GitHub again" }))
       .when(picked.length > 0, (el) => el
         .child(button("wt-unpick", "Clear", (cx) => { this.selected.clear(); cx.notify(); }, { tip: "Untick every row" }))
-        .child(button("wt-picked", `Remove ${picked.length} selected…`, () => this.remove(picked, live, true),
+        // A press within 500 ms of a mark starting or ending doesn't count (its words changed, or it went).
+        .when(drafts.length > 0, (el) => el.child(button("wt-mark", markLabel(toMark.length || drafts.length, !toMark.length),
+          (cx) => { const d = Date.now() - this.markedAt; if (!(d >= 0 && d < 500)) this.markReady(toMark, cx); },
+          { tip: markBarTip(toMark.length || drafts.length), off: !toMark.length, widths: markReserve(drafts.length) })))
+        // Mark N ready just went and this slid into its place: a press within 500 ms doesn't count.
+        .child(button("wt-picked", `Remove ${picked.length} selected…`, () => { const d = Date.now() - this.markedAt; if (!(d >= 0 && d < 500)) this.remove(picked, live, true); },
           { solid: true, tip: "The ticked rows, after a confirmation that says what would be lost" })))
       .when(!picked.length && done.length > 0, (el) => el.child(button("wt-clean", `Remove ${done.length} finished…`, () => this.remove(done, live),
         { solid: true, tip: "Merged, nothing uncommitted, and nothing open or running in them" })));
@@ -805,7 +852,9 @@ export default class Worktrees extends View {
 
   row(x, r, on, t) {
     const kind = kindOf(x);
-    const color = { merged: t.done, open: t.working, closed: t.muted, empty: t.dim, work: t.foreground, detached: t.muted }[kind];
+    // An open draft is `dim`, as the board's "Draft" chip (prfacts.js chip()); marked ready, `working` as open.
+    const color = kind === "open" && x.pr?.draft && !this.readiedNo(x) ? t.dim
+      : { merged: t.done, open: t.working, closed: t.muted, empty: t.dim, work: t.foreground, detached: t.muted }[kind];
     const inUse = Boolean(on && (on.spaces.length || on.terminals));
     const card = this.cards.get(x.path);
     const setup = this.scripts?.scriptOf(r.name, "setup");
@@ -826,7 +875,8 @@ export default class Worktrees extends View {
     const switcherHere = Date.now() - (shared("workspaces.switcher.alive")?.at ?? 0) < 15000;
     // A press within 500 ms of the row's buttons changing (an Update just ended, and Hand to agent, Update
     // or the button beside it slid under the pointer) doesn't count. `off`: greyed, its tooltip says why.
-    const act = (id, text, action, tip, danger, off = false) => div().id(id).h(24).px(8).flex().flex_none().items_center().rounded(6).border_1().border_color(t.input)
+    // `widths`: every word it can come to show, laid out unseen inside it, so it never changes width.
+    const act = (id, text, action, tip, danger, off = false, widths = []) => h_flex().id(id).h(24).px(8).flex_none().items_center().justify_center().rounded(6).border_1().border_color(t.input)
       .text_size(11.5).text_color(danger ? t.blocked : t.muted)
       .when(!off, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(danger ? t.blocked : t.foreground)))
       .when(off, (el) => el.opacity(0.45))
@@ -834,7 +884,8 @@ export default class Worktrees extends View {
         const d = Date.now() - (this.movedAt[x.path] ?? 0);
         if (off || (d >= 0 && d < 500)) return;
         this.tipGone = id; action(cx); cx.notify();
-      }).child(text);
+      }).child(!widths.length ? div().child(text) : v_flex().items_center().child(div().child(text))
+        .children(widths.filter((w) => w !== text).map((w) => div().h(0).overflow_hidden().invisible().child(w))));
     const ticked = this.selected.has(x.path);
     const line = h_flex().id(`wt-${x.path}`).h(38).px(6).gap(8).items_center().flex_none().rounded(7).hover((s) => s.bg(t.hover))
       .when(!this.follow || (this.width > 0 && this.width < WIDE_MIN), (el) => el.min_w(ROW_MIN))
@@ -861,8 +912,8 @@ export default class Worktrees extends View {
       .when(!conflict && Boolean(behind), (el) => el.child(tag(behind.text, t.muted, behind.tip)))
       // Until GitHub has answered the first time (r.prs undefined), "…": not "no PR", which may be untrue.
       .child(r.prs === undefined ? tag("…", t.dim, "Asking GitHub about its pull request")
-        : opensLink(x.pr?.url) ? link(`wt-pr-${x.path}`, labelOf(x), color, `#${x.pr.number}${x.pr.title ? ` ${x.pr.title}` : ""} · click opens it`, () => openLink(x.pr.url))
-        : tag(labelOf(x), color, r.prs === null ? "Pull requests couldn't be read for this repo" : null))
+        : opensLink(x.pr?.url) ? link(`wt-pr-${x.path}`, labelOf(x, this.readiedNo(x)), color, `#${x.pr.number}${x.pr.title ? ` ${x.pr.title}` : ""} · click opens it`, () => openLink(x.pr.url))
+        : tag(labelOf(x, this.readiedNo(x)), color, r.prs === null ? "Pull requests couldn't be read for this repo" : null))
       .child(div().w(34).flex_none().text_size(11.5).text_color(t.dim).child(ago(x.at)))
       .when(Boolean(setup?.line && setup.allowed && !x.setUp), (el) => el.child(busy === "setup"
         ? div().w(52).flex_none().text_size(11.5).text_color(t.dim).child("Setting up…")
@@ -877,6 +928,9 @@ export default class Worktrees extends View {
       // Commits with no pull request, once GitHub has answered for the repo (r.prs a Map).
       .when(kind === "work" && canOpenPr({ branch: x.branch, base: r.base, ahead: x.ahead, pr: x.pr, head: x.head, known: typeof r.prs?.get === "function" }),
         (el) => el.child(act(`pr-${x.path}`, "Open PR…", () => this.openPr(x, r), `Push ${x.branch} and open a pull request into ${prBase(r.base) || "its base"}`)))
+      // An open draft: Mark ready ("Marking…" and off while gh runs; gone once marked).
+      .when(canMarkReady(x, this.readiedNo(x)), (el) => el.child(act(`mr-${x.path}`, markLabel(1, this.marking.has(x.path)),
+        (cx) => this.markReady([x], cx), MARK_TIP, false, this.marking.has(x.path), markReserve(1))))
       .child(act(`op-${x.path}`, on?.spaces.length ? "Go to" : "Open", () => this.open(x, on ?? { spaces: [] }), on?.spaces.length ? "Show its space" : "Open it as a space"))
       .child(act(`rm-${x.path}`, "Remove…", () => this.remove([x], new Map([[x.path, on]])), "Delete the folder; the branch stays", true));
     // A failed Update (or Hand to agent): its first line under the row, in red, until the next press or read.
