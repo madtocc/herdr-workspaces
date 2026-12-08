@@ -486,13 +486,54 @@ if [ -n "$pws" ]; then
   [ -n "$ws" ] || { echo "herdr-ws-agent: there's no workspace \"$pws\" (an id is a folder's name in ~/.herdr/workspaces, and Herdr must have run since it was made)" >&2; exit 1; }
 fi
 
+# Whether the package's skill NAME is installed, where herdr-ws-spec looks (installedSkills, by
+# specfacts.js skillOk): a SKILL.md in ~/.agents/skills/NAME or ~/.claude/skills/NAME whose front
+# matter's (last) name: is NAME and whose body speaks of herdr-ws-spec.
+skill_installed() {
+  for f in "$HOME/.agents/skills/$1/SKILL.md" "$HOME/.claude/skills/$1/SKILL.md"; do
+    [ -r "$f" ] || continue
+    awk -v want="$1" 'NR == 1 { if ($0 !~ /^---[ \t\r]*$/) exit 1; head = 1; next }
+      head && /^---[ \t\r]*$/ { head = 0; body = 1; next }
+      head && /^name[ \t]*:/ { v = $0; sub(/^name[ \t]*:[ \t]*/, "", v); sub(/[ \t\r]+#.*$/, "", v); sub(/[ \t\r]+$/, "", v)
+        q = sprintf("%c", 39); f1 = substr(v, 1, 1)
+        if (length(v) > 1 && (f1 == "\"" || f1 == q) && substr(v, length(v)) == f1) v = substr(v, 2, length(v) - 2)
+        name = v; next }
+      body && /herdr-ws-spec/ { found = 1 }
+      END { exit !(body && name == want && found) }' "$f" && return 0
+  done
+  return 1
+}
+
 # A file's instructions: without front matter (--- lines at the top), without
-# <!-- comments -->, and without blank lines at either end.
+# <!-- comments -->, and without blank lines at either end. A preset's fallback for a skill,
+# between <!-- fallback:NAME --> and <!-- /fallback --> (or <!-- /fallback:NAME -->), is left
+# out when that skill is installed (skill_installed), and kept without its markers when it isn't.
 told() {
-  awk 'NR == 1 && /^---[ \t\r]*$/ { head = 1; next }
+  fbhave=" "
+  for fbn in $(grep -o '<!--[ 	]*fallback:[A-Za-z0-9._-]*' "$1" 2>/dev/null | sed 's/.*fallback://' | sort -u); do
+    skill_installed "$fbn" && fbhave="$fbhave$fbn "
+  done
+  awk -v have="$fbhave" 'NR == 1 && /^---[ \t\r]*$/ { head = 1; next }
        head && /^---[ \t\r]*$/ { head = 0; next }
        !head { s = s $0 "\n" }
+       # A marker alone on its line takes its line end with it.
+       function eol(t) { if (match(t, /^[ \t\r]*\n/)) return substr(t, RLENGTH + 1); return t }
        END {
+         while (match(s, /<!--[ \t]*fallback:[A-Za-z0-9._-]+[ \t]*-->/)) {
+           pre = substr(s, 1, RSTART - 1); mk = substr(s, RSTART, RLENGTH); after = substr(s, RSTART + RLENGTH)
+           name = mk; sub(/^<!--[ \t]*fallback:/, "", name); sub(/[ \t]*-->$/, "", name)
+           if (pre == "" || pre ~ /\n$/) after = eol(after)
+           closed = match(after, /<!--[ \t]*\/fallback(:[A-Za-z0-9._-]+)?[ \t]*-->/)
+           if (closed) {
+             inner = substr(after, 1, RSTART - 1); tail = substr(after, RSTART + RLENGTH)
+             if (inner == "" || inner ~ /\n$/) tail = eol(tail)
+           } else { inner = after; tail = "" } # never closed: kept, as if not installed
+           if (closed && index(have, " " name " ")) {
+             # Dropped: no run of blank lines left where it was.
+             if (pre == "" || pre ~ /\n\n$/) sub(/^\n+/, "", tail)
+             s = pre tail
+           } else s = pre inner tail
+         }
          while ((i = index(s, "<!--")) > 0) {
            rest = substr(s, i + 4); j = index(rest, "-->")
            s = substr(s, 1, i - 1) (j ? substr(rest, j + 3) : "")

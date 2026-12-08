@@ -1140,6 +1140,28 @@ export function programOf(app) {
   return a.split(/[\s/]/).pop();
 }
 export const isAgent = (by) => Boolean(by) && String(by).trim() !== "you";
+
+// --me is the person's (Specs passes it, or the person typing in a shell). Refused only when the caller is surely an
+// agent: its Herdr terminal's foreground program is one (hcInfo: `hc get <HC_TERMINAL_ID> --json`), Claude Code's
+// own CLAUDECODE is set, or, outside a Herdr terminal, the program that ran it is one (parentProg: its command
+// name). A shell, node or Herdr itself (Specs: no HC_TERMINAL_ID, no CLAUDECODE, run by the app) is never refused.
+// The refusal's sentence, or null.
+const AGENT_PROGRAMS = ["claude", "codex", "agy", "pi"];
+export function meRefusal({ env = {}, hcInfo = null, parentProg = null } = {}) {
+  const t = env?.HC_TERMINAL_ID || null;
+  let who = null;
+  if (t) {
+    const argv0 = String(hcInfo?.foreground?.argv?.[0] ?? "").split("/").pop();
+    const prog = programOf(hcInfo?.status?.app) ?? programOf(argv0);
+    if (AGENT_PROGRAMS.includes(prog)) who = `${prog} ${t}`;
+  }
+  if (!who && ["1", "true"].includes(String(env?.CLAUDECODE ?? "").toLowerCase())) who = t ? `claude ${t}` : "claude";
+  if (!who && !t) {
+    const p = programOf(String(parentProg ?? "").split("/").pop());
+    if (AGENT_PROGRAMS.includes(p)) who = p;
+  }
+  return who ? `--me is for the person, never an agent (running inside ${who}).` : null;
+}
 // "claude t2a": { program: "claude", terminal: "t2a" }.
 export function splitBy(by) {
   const m = /^(\S+)(?:\s+(\S+))?$/.exec(String(by ?? "").trim());
@@ -1870,8 +1892,27 @@ export function openLeft(body) {
 
 // Open questions that don't hold to their own shape, for spec check and propose to mention (never a problem
 // that stops a propose: an old spec's free text is still read). [{ where: "Q5", why }].
-export function openNotes(open) {
+// The round's own rules (references/questions.md) are checked on its questions with options (an old one-line entry or
+// a free-text question is left alone): at most 4 of them, each with a Why it matters line, numbered on from the
+// questions Clarifications settled and rising through the round. clarifications: parseClarifications's.
+export function openNotes(open, { clarifications = [] } = {}) {
   const out = [];
+  const round = (open ?? []).filter((q) => q.options?.length);
+  if (round.length > 4) out.push({ where: "Open questions", why: `round has ${round.length} questions (keep a round to 4 or fewer)` });
+  for (const q of round) if (q.why == null) out.push({ where: `Q${q.n}`, why: `Q${q.n} has no 'Why it matters:' line` });
+  const settled = new Set();
+  for (const c of clarifications ?? []) for (const l of c.lines ?? []) {
+    const m = /^(?:\*\*)?Q(\d+)(?:\*\*)?\s*[:.)]/i.exec(l);
+    if (m) settled.add(Number(m[1]));
+  }
+  let next = settled.size ? Math.max(...settled) + 1 : 1, prev = null;
+  for (const q of round) {
+    if (settled.has(q.n)) out.push({ where: `Q${q.n}`, why: `Q${q.n} restarts numbering: Q${q.n} is settled under Clarifications (continue from Q${next})` });
+    else if (prev != null && q.n === prev) out.push({ where: `Q${q.n}`, why: `Q${q.n} is in the round twice (continue from Q${next})` });
+    else if (prev != null && q.n < prev) out.push({ where: `Q${q.n}`, why: `Q${q.n} restarts numbering after Q${prev} (continue from Q${next})` });
+    prev = prev == null ? q.n : Math.max(prev, q.n);
+    next = Math.max(next, q.n + 1);
+  }
   for (const q of open ?? []) {
     if (!q.options?.length) continue;
     const letters = q.options.map((o) => o.letter);
@@ -2046,6 +2087,21 @@ export function specProblems(spec, body, ctx = {}) {
     else if (d.status !== "accepted") add("decision", id, `It ${mine ? "proposes" : "builds on"} ${id}, which is ${d.status}, not in force`);
   }
   return P;
+}
+
+// Acceptance criteria that lean on a word nobody can check ("fast", "simple", "easy", "as needed", "etc."): notes for
+// spec check and propose, never a problem (a word can be fine in context). Code spans and quoted words ("Fast mode")
+// are left out, and so is a word joined to another (fast-forward, simple-git, fast.js). criteria: parseCriteria's.
+// [{ where: "AC3", why }].
+const VAGUE = /(?<![\w./-])(fast|simple|easy|as needed|etc)(?![\w-]|\.\w)/gi;
+export function vagueCriteriaNotes(criteria) {
+  const out = [];
+  for (const c of criteria ?? []) {
+    const plain = String(c.text ?? "").replace(/`[^`]*`/g, " ").replace(/"[^"]*"|“[^”]*”/g, " ");
+    const words = [...new Set([...plain.matchAll(VAGUE)].map((m) => m[1].toLowerCase()))];
+    if (words.length) out.push({ where: `AC${c.n}`, why: `AC${c.n} says ${words.map((x) => `"${x === "etc" ? "etc." : x}"`).join(", ")}: say what it means as something a check can show (a number, a list, a step)` });
+  }
+  return out;
 }
 
 // The list's group. sp: { error, status, merged, slices: { total, done } }: done once every slice's row is in the

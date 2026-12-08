@@ -104,8 +104,12 @@ gitscan.js ws-changes ws-files ws-open
 # Open file lists, matches and opens files by Files' rules (the matcher lives in filesfacts.js).
 filesfacts.js ws-files ws-open
 
-# The bell's rules: the switcher keeps its log and count, ws-notifications draws its list.
-notif.js ws-switcher ws-notifications
+# The bell's rules: the switcher keeps its log and count, ws-notifications draws its list, ws-inbox (Needs you)
+# sorts its Needs you rows into sections.
+notif.js ws-switcher ws-notifications ws-inbox
+
+# Needs you's sections: herdr-ws-inbox (ws-switcher) and the Needs you screen (ws-inbox) read by the same rules.
+inboxfacts.js ws-switcher ws-inbox
 
 # Drag and drop: the tab bar's overlay, a pane's header and the Agents list start and judge drags by the same rules.
 dragfacts.js ws-tabs ws-pane ws-agents

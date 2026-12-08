@@ -33,11 +33,13 @@ export const isView = (key) => typeof key === "string" && Object.hasOwn(VIEWS, k
 // every 5 s; missing or older than ALIVE_MS, the switcher isn't running (a sidebar hidden since Herdr
 // started) and an ask that needs it would wait unseen. needsSwitcher: false for what the bar does itself.
 export const ALIVE_MS = 15000;
-const SWITCHED = { board: "board", notes: "notes", worktrees: "worktrees", history: "history", specs: "specs", notifications: "notifications" };
+// Needs you (inbox: ws-inbox, the bell's full list) goes with Notifications.
+const SWITCHED = { board: "board", notes: "notes", worktrees: "worktrees", history: "history", specs: "specs", notifications: "notifications", inbox: "notifications" };
 export const switcherAway = (alive, now) => !alive || !(now - Number(alive.at) <= ALIVE_MS);
 export const AWAY = { title: "Show the sidebar to do this", body: "Its switcher isn't running. Click to show it.", action: { name: "layout.show", args: { id: "sidebar" } } };
 export function askBlocker(key, { on = () => true, alive = null, now = Date.now(), needsSwitcher = true } = {}) {
   if (Object.hasOwn(SWITCHED, key) && !on(SWITCHED[key])) {
+    if (key === "inbox") return { title: "Notifications are off", body: "Needs you goes with them: turn them on in Settings > Features. Click to open it.", action: { name: "ws-tabs.settings/features" } };
     const name = key === "notifications" ? "Notifications" : VIEWS[key].name;
     if (key === "specs") return { title: "Specs is off", body: "It's experimental: turn it on in Settings > Experimental. Click to open it.", action: { name: "ws-tabs.settings/experimental" } };
     return { title: `${name} ${key === "notifications" ? "are" : "is"} off`, body: "Turn it on in Settings > Features. Click to open it.", action: { name: "ws-tabs.settings/features" } };
@@ -194,8 +196,6 @@ export const CHAR = 6.9;
 export const textWidth = (s) => Math.ceil(String(s ?? "").length * CHAR);
 export const itemWidth = (name, { close = false, mark = false, label = true } = {}) =>
   2 + 20 + 14 + (label ? 7 + textWidth(name) : 0) + (close ? 19 : 0) + (mark ? 19 : 0);
-// The Beside button: 2 border + 20 padding + 14 icon (+ 6 gap and the words).
-export const buttonWidth = (words, label = true) => 2 + 20 + 14 + (label ? 6 + textWidth(words) : 0);
 
 // The bell at the bar's right end (ws-notifications' list): 28 square bare; with its count, 2 border +
 // 14 padding + a 14 icon + 5 gap + the badge (10 padding + 6.5 a digit, at least 16).
@@ -220,7 +220,3 @@ export function foldViews(views, tabs, room) {
   // Half a pixel of slack: a measured width can be a fraction over what the strip was laid out at.
   return stripWidth(views, tabs) > room + 0.5;
 }
-
-// Under this window width (layout px) the Beside button shows only its icon.
-export const NARROW = 900;
-export const narrowWindow = (width) => width > 0 && width < NARROW;

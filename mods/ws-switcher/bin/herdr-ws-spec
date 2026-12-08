@@ -571,10 +571,21 @@ function whoRuns(me) {
     return { by: `${prog} ${t}`, program: prog, terminal: t, tab: g?.labels?.["herdr.tab"] ?? null, name, preset };
   }
   // No Herdr terminal: the program that ran it, when it's an agent.
-  const r = spawnSync("ps", ["-o", "comm=", "-p", String(process.ppid)], { encoding: "utf8", timeout: 2000 });
-  const p = F.programOf(path.basename(String(r.stdout ?? "").trim()));
+  const p = F.programOf(parentProgram());
   const known = ["claude", "codex", "agy", "pi"].includes(p) ? p : "agent";
   return { by: known, program: known, terminal: null, tab: null };
+}
+// The command name of the program that ran this one ("zsh", "Herdr"), or "".
+function parentProgram() {
+  const r = spawnSync("ps", ["-o", "comm=", "-p", String(process.ppid)], { encoding: "utf8", timeout: 2000 });
+  return path.basename(String(r.stdout ?? "").trim());
+}
+// --me is the person's: refused (exit 2) when an agent passes it (F.meRefusal says when that's sure).
+function guardMe(flags) {
+  if (!flags.me) return;
+  const t = process.env.HC_TERMINAL_ID || null;
+  const why = F.meRefusal({ env: process.env, hcInfo: t ? hcGet(t) : null, parentProg: t ? null : parentProgram() });
+  if (why) fail(why, 2, { ok: false, error: "refused", why: "agent-me" });
 }
 
 // The workspace's cards: { id, title, file, status, terminal, tab, branch, worktree, adrs }.
@@ -2176,8 +2187,12 @@ function problemsOf(w, all, s) {
   const names = all.c.repos.map((r) => r.name);
   const P = F.specProblems(s.parsed, body, { repos: names, decision: s.decision }).map((x) => ({ spec: s.sp.id, ...x }));
   const notChecked = s.parsed.criteria.flatMap((cr) => cr.quotes.filter((q) => q.found === null).map((q) => ({ spec: s.sp.id, where: `AC${cr.n}`, doc: q.doc, why: q.why })));
-  // Open questions off their own shape: said, never counted as a problem (an old spec still proposes).
-  const notes = F.openNotes(s.parsed.open).map((x) => ({ spec: s.sp.id, ...x }));
+  // Open questions off their own shape, and criteria leaning on a word nobody can check: said, never counted as a
+  // problem (an old spec still proposes). kind: "open" or "criteria".
+  const notes = [
+    ...F.openNotes(s.parsed.open, { clarifications: s.parsed.clarifications }).map((x) => ({ spec: s.sp.id, kind: "open", ...x })),
+    ...F.vagueCriteriaNotes(s.parsed.criteria).map((x) => ({ spec: s.sp.id, kind: "criteria", ...x })),
+  ];
   return { problems: P, notChecked, notes };
 }
 
@@ -2418,7 +2433,7 @@ function cmdSpecPropose(w, all, id, flags) {
   });
   const committed = next !== s.entry.text && commitOnSpecBranch(checkoutOf(s.sp.file), [s.sp.file], "Propose spec", s.sp);
   out({ ok: true, id: s.sp.id, file: s.sp.file, status: "proposed", problems: [], notChecked, notes, committed },
-    `${s.sp.id} is proposed${committed ? " (committed on its branch)" : ""}. Stop here: the person accepts it in Specs.${notChecked.length ? `\nNot checked: ${notChecked.map((n) => `${n.where} (${n.doc})`).join(", ")}` : ""}${notes.length ? `\nIn Open questions: ${notes.map((n) => n.why).join("; ")}` : ""}`);
+    `${s.sp.id} is proposed${committed ? " (committed on its branch)" : ""}. Stop here: the person accepts it in Specs.${notChecked.length ? `\nNot checked: ${notChecked.map((n) => `${n.where} (${n.doc})`).join(", ")}` : ""}${notes.some((n) => n.kind === "open") ? `\nIn Open questions: ${notes.filter((n) => n.kind === "open").map((n) => n.why).join("; ")}` : ""}${notes.some((n) => n.kind === "criteria") ? `\nIn Acceptance criteria: ${notes.filter((n) => n.kind === "criteria").map((n) => n.why).join("; ")}` : ""}`);
 }
 
 // The agent waiting on a spec: the one that proposed it (spec new, or the latest spec propose).
@@ -3409,6 +3424,7 @@ function main() {
   JSON_OUT = Boolean(flags.json);
   const cmd = pos.shift();
   if (!cmd || cmd === "help" || flags.help) { process.stdout.write(HELP + "\n"); return; }
+  guardMe(flags);
   const silent = cmd === "agent-block" || cmd === "titles" || (cmd === "check" && flags.pr !== undefined);
   const id = flags.workspace && flags.workspace !== true ? String(flags.workspace) : workspaceOf(process.cwd());
   if (!id || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) { if (silent) process.exit(0); fail("this folder isn't in a Herdr workspace; pass --workspace ID"); }

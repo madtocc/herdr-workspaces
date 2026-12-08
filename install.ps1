@@ -13,7 +13,8 @@
 #   3. Copies layouts\workspaces.json and the mods\ws-* folders into Herdr's
 #      folder (%USERPROFILE%\.config\herdr-app). A file you changed is kept in
 #      %USERPROFILE%\.herdr\install\backup\<time>\ before the new one takes its place.
-#   4. Adds mods\ws-switcher\bin (the herdr-ws-* commands) to your user Path.
+#   4. Adds mods\ws-switcher\bin (the herdr-ws-* commands, each with its .cmd:
+#      herdr-ws-run, herdr-ws-spec, herdr-ws-inbox and the others) to your user Path.
 #   5. Adds the agents you have (claude, codex, agy, pi) to Herdr's programs.json,
 #      so they start through the launcher and get each workspace's instructions.
 #   6. Asks: bring agents back after a restart (one line in herdr-core's
@@ -525,7 +526,7 @@ if (Test-Path $examples) {
     foreach ($f in Get-ChildItem $examples -Filter "*.md") {
         if (Test-Path (Join-Path $templates $f.Name)) { continue }
         # The foreman runs pi and starts the two hands, so those three come only with pi.
-        if (@("foreman.md", "hand.md", "hand-strong.md") -contains $f.Name) { if (-not (Have pi) -or -not (Have claude)) { continue } }
+        if (@("foreman.md", "hand.md") -contains $f.Name) { if (-not (Have pi) -or -not (Have claude)) { continue } }
         elseif (-not (Have claude)) { continue }
         $toAdd += $f
     }

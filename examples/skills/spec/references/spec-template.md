@@ -74,26 +74,8 @@ None.
 
 ## Rules for each part
 
-- **Front matter.** `spec new` writes `title`, `status: shaping`, `proposed_by`. You keep `decisions` and `documents`
-  current. Never write `accepted`, `declined`, `accepted_by` or `accepted_at`: Herdr writes them when the person answers.
-- **Ids.** A spec's id is its home and its folder name: `acme/gift-subscriptions` (kept in the workspace's own folder) or
-  `api/gift-subscriptions` (kept in the repo `api`). Decisions are always named by their full id.
-- **Acceptance criteria.** Keep the exact heading `## Acceptance criteria` and the numbering: reviewers and checkers find
-  the criteria by that heading and cite them by number (AC3 is criterion 3). Don't renumber after the spec is proposed;
-  add new ones at the end.
-- **Quotes.** One line, `> [doc:<name>] "<exact text>"`, under the criterion it backs. `<name>` is a document's name as
-  `herdr-ws-spec docs` lists it (a file in the workspace's documents folder), a path next to the spec's own file, or a repo
-  file as `api:docs/prd.md`. A quote is found when the document holds the same text, with line breaks and runs of spaces
-  counted as one space. Case counts: copy the text exactly as the file has it, Markdown marks (`**`, `_`) included. A
-  quote from a file that isn't text (a PDF, a Word file) can't be checked: quote a text copy of it instead.
-- **Slices.** `S1`, `S2`, … in order. Repo is one of the workspace's repos by name. Depends on is a list of slice ids.
-  Criteria is a list of criterion numbers. No Card column: the spec goes on the board as one card, whose own `## Slices`
-  table (written by `herdr-ws-spec spec cards`) holds each slice's status, branch and agent. An old spec's Card column is
-  read and left alone.
-- **Clarifications.** One dated heading per day of questions, one line per answered question, with its number and the
-  letter chosen (`(B, answered by <agent> for <person>)` when another agent answered on the person's word); the options
-  are dropped.
-- **Open questions.** While you ask: the round waiting for answers, in the shape of `references/questions.md` (the
-  question's line `- Q5: <question> (Recommended: A, <one line why>)`, then its `Why it matters:` line and its options
-  `- A) …`, indented). At the end: what is still open, in the same shape, or "None.". The round is kept here, in the
-  spec file itself: never in a file beside it or anywhere else.
+- **Ids & front matter.** Keep `decisions` and `documents` current using full decision ids. A spec's id is `<home>/<folder>`. Never write `accepted*` or `declined` fields (Herdr writes them).
+- **Acceptance criteria.** Keep the exact heading `## Acceptance criteria` and numbering (`1.`, `2.`); never renumber after proposing (append new ones at the end).
+- **Quotes.** Copy verbatim (`> [doc:<name>] "<exact text>"`, case and Markdown marks included); quote text copies for PDFs/Word docs.
+- **Slices.** `S1`, `S2`, … with no `Card` column (board progress lives on the spec's one card).
+- **Clarifications & Open questions.** Record settled answers under dated headings in `## Clarifications` (drop their options); keep any waiting round in `## Open questions` in `references/questions.md` format (in the spec file itself, never in a side file).

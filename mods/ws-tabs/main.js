@@ -10,10 +10,10 @@
 //   terminals; ⌥ (Alt) with the click opens it beside the shown tab's terminals as a pane. Its
 //   right-click (a popup of this mod, props.pillMenu): Open beside <tab>, only where a view can open
 //   beside. Dragged onto a pane or a tab, it opens beside there; dropped in the bar, nothing (the order
-//   is fixed). The bar only asks: the switcher's sidebar copy opens (shared "workspaces.view"). While one
-//   is shown full size, a "Beside <tab>" button moves it into a pane. The view tabs not shown are only
+//   is fixed). The bar only asks: the switcher's sidebar copy opens (shared "workspaces.view"). There's
+//   no Beside button: a view shown full size moves into a pane by its right-click or a drag. The view tabs not shown are only
 //   their icon only when all of them with their names and the tabs drawn wouldn't fit (each measured
-//   once drawn: views.js foldViews()); in a window under 900 px, Beside is only its icon. There's no
+//   once drawn: views.js foldViews()). There's no
 //   Views button: "ws-tabs.views" (the palette's Views…) opens the Views menu (a popup of this mod,
 //   props.viewsMenu) near the bar's right end, its rows as before (views.js menu()). The pins of
 //   before (shared "workspaces.screens" and "workspaces.screens.space") are gone: the switcher clears
@@ -23,6 +23,7 @@
 //   "ws-tabs.beside/<view>" opens it beside (views.js: viewCommand, besideCommand); "ws-tabs.views"
 //   opens the Views menu, and closes it when it's open; "ws-tabs.switcher" opens the switcher's menu,
 //   "ws-tabs.workspace-menu" its workspace menu (the gear's popup), and closes it when it's open,
+//   "ws-tabs.inbox" shows Needs you (ws-inbox) full size, and goes back to the terminals when it's shown,
 //   "ws-tabs.scratch-new" the New scratch space dialog, "ws-tabs.add-rule" the switcher's Add rule dialog for
 //   the shown workspace, "ws-tabs.settings/<section>" our Settings on that
 //   section (these and the views are the command palette's entries, mod.json). A view whose add-on is
@@ -92,7 +93,7 @@ import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, terminals, agents, focused, exec, run, openOverlay, closeOverlay, theme, window, shared, setShared, props, layout, settings, keys, checking, nextCommand, notify } from "herdr";
 import { DRAG, MOVE, BOUNDS, GAP, toBox, toPoint, farEnough, workBody, paneRects, paneAt, dropZone, zoneBox, stripSlot, itemAt, verdict, drainMoves, splitOf, swapsAfter, machineOf, lastOfSpace, paneName, ghostAt, ghostWidth } from "./dragfacts.js";
 import { tabsMode, agentsListShown, hiddenTabs, isAgyAgent, isGenericAgyTitle, withConversation } from "./tabfacts.js";
-import { askBlocker, VIEWS, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, barViews, pillTip, itemWidth, buttonWidth, bellWidth, foldViews, narrowWindow } from "./views.js";
+import { askBlocker, VIEWS, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, barViews, pillTip, itemWidth, bellWidth, foldViews } from "./views.js";
 
 // Whether an add-on is on in Settings > Features (nothing known yet counts as on).
 // Specs answers to its experiment (Settings > Experimental, off unless true); nothing known yet is on.
@@ -178,7 +179,7 @@ const isShown = (scr, key, ws, space) => Boolean(scr) && scr.screen === key
 const specsHere = (ws) => (shared("workspaces.defs") ?? []).find((d) => d.id === ws)?.specs === true;
 // Whether a view can never open beside in workspace `ws`: Specs while it's off there (its tab is the
 // screen that turns it on, full size; asked beside, ask() would only toggle it closed). So its tab has
-// no Beside button, no right-click menu, ⌥-click is a plain click and a drag of it drops nowhere.
+// no right-click menu, ⌥-click is a plain click and a drag of it drops nowhere.
 const fullOnly = (key, ws) => key === "specs" && !specsHere(ws);
 // The red dot on the Specs pill: a review's Goes against that is still the latest for its pull request
 // (shared "workspaces.specs.alert", set by the switcher's tick).
@@ -366,6 +367,9 @@ export default class Tabs extends View {
           });
           continue;
         }
+        // The palette's Show Needs you: the switcher shows it full size (again: back to the terminals); with
+        // Notifications off, or the switcher not running, a toast says so (ask()).
+        if (text === "inbox") { if (once(text)) ask("inbox", { toggle: true }); continue; }
         const c = parseCommand(text);
         if (c) ask(c.key, { beside: c.beside, toggle: !c.beside });
       }
@@ -874,8 +878,6 @@ export default class Tabs extends View {
     const drag = shared(DRAG) ?? null;
     const sidebar = find(root, "sidebar"), w = window();
     const barWidth = (this.width ?? 0) / zoom;
-    const narrow = narrowWindow(barWidth + (sidebar && !sidebar.hidden ? sidebar.size?.px ?? 0 : 0));
-    const tabName = backName(tab, panes());
     const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(action).child(label);
     // The shown tab's place in the strip (the view tabs and the divider come first): scrolled into view
@@ -946,10 +948,8 @@ export default class Tabs extends View {
         .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).bg(t[c.status])))
         .when(on, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
     };
-    // Beside: while a view is shown full size, where it can open as a pane.
+    // The view shown full size, lit in the strip.
     const shownKey = over && scr && pinned.includes(scr.screen) && isShown(scr, scr.screen, ws, space) ? scr.screen : null;
-    // Not for Specs while it's off for the workspace: it's the screen that turns it on, which opens only full size.
-    const beside = Boolean(shownKey) && canBeside(space, covered) && !fullOnly(shownKey, ws);
     // The bell: Notifications on, with the switcher's count.
     const bell = featureOn("notifications");
     const badge = bell ? shared(BADGE) ?? null : null;
@@ -960,7 +960,7 @@ export default class Tabs extends View {
     const menuUp = (which) => Boolean(tabsMenu?.overlay) && tabsMenu.which === which && (tabsMenu.at ?? 0) >= (this.startedAt ?? 0);
     // The buttons at the right end (only until the strip has been measured), then whether the view
     // tabs not shown go icon-only: only when they and the tabs at their drawn widths don't fit the strip.
-    const right = 8 + (beside ? 3 + buttonWidth(`Beside ${tabName}`, !narrow) : 0) + (bell ? 3 + bellWidth(count) : 0) + (w?.buttons ? 3 * 29 : 0);
+    const right = 8 + (bell ? 3 + bellWidth(count) : 0) + (w?.buttons ? 3 * 29 : 0);
     const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
       ? Math.max(10, (root.traffic_lights[0] + 64) / zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
@@ -1007,7 +1007,7 @@ export default class Tabs extends View {
       .on_window_mouse_move((e) => this.pressMove(e, zoom))
       .on_window_mouse_up("left", (_e, cx) => this.pressUp(cx))
       .on_scroll_wheel(e => { if (!covered) this.wheel(e); })
-      // The view tabs and tabs scroll when they don't fit; +, Beside and the bell stay at the end (+ where
+      // The view tabs and tabs scroll when they don't fit; + and the bell stay at the end (+ where
       // Herdr's own bar has it, so it's never scrolled away).
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
         .on_size_change((size, cx) => { measure("strip", size, cx); reveal(size, cx); })
@@ -1016,13 +1016,6 @@ export default class Tabs extends View {
         .when(pinned.length > 0 && shown.length > 0, el => el.child(div().w(1).h(16).mx(4).flex_none().bg(t.border)))
         .children(shown.map(item)))
       .child(button("tab-new", "+", plus).when(covered, el => el.tooltip(def?.scratch ? "New scratch space" : `New space in ${def?.name ?? "this workspace"}`)))
-      .when(beside, el => el.child(h_flex().id("view-beside").h(28).px(10).gap(6).flex_none().items_center().rounded(7).text_size(12)
-        .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
-        .tooltip(`Move ${VIEWS[shownKey].name} into a pane beside ${tabName}`)
-        .on_mouse_down("left", stop)
-        .on_click(() => ask(shownKey, { beside: true, move: true }))
-        .child(svg("mods/ws-tabs/beside.svg").size(14).flex_none())
-        .when(!narrow, el => el.child(div().max_w(180).truncate().child(`Beside ${tabName}`)))))
       .when(bell, el => el.child(h_flex().id("notifications").h(28).min_w(28).px(count ? 7 : 0).gap(5).flex_none().items_center().justify_center().rounded(7)
         .border(1).border_color(bellOpen ? t.border : t.chrome).bg(bellOpen ? t.raised : t.chrome)
         .text_color(count || bellOpen ? t.foreground : t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
