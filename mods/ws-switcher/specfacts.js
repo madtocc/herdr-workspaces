@@ -1470,8 +1470,8 @@ export const REPO_SPECS = "docs/specs";
 export const SLICE_COLUMNS = ["Slice", "What it delivers", "Repo", "Depends on", "Criteria"];
 // A spec's Slices table may still have a Card column (a card per slice, written before a spec was one card): read
 // when it's there, never needed, never written. The slices' progress is on the spec's card (slicetable.js).
-// The list's groups, in its order.
-export const SPEC_GROUPS = ["unreadable", "waiting", "shaping", "branch", "building", "done", "declined"];
+// The list's groups, in its order: an accepted, merged spec's in the board's (BUILD_STATES, specBuildOf).
+export const SPEC_GROUPS = ["unreadable", "waiting", "shaping", "branch", "not-started", "building", "in-review", "done", "declined"];
 // The headings a new spec gets, in order (the spec skill's references/spec-template.md).
 // A text's section (from its "## <name>" heading to the next "## ") replaced with one line, so a
 // listing that shows the section's parts above it doesn't print them twice. No such section: as is.
@@ -2104,16 +2104,114 @@ export function vagueCriteriaNotes(criteria) {
   return out;
 }
 
-// The list's group. sp: { error, status, merged, slices: { total, done } }: done once every slice's row is in the
-// board's last column.
+// The list's group. sp: { error, status, merged, slices: { total, done }, build }: an accepted, merged spec's is its
+// build state (specBuildOf); without one, done once every slice's row is in the board's last column, else building.
 export function specGroupOf(sp) {
   if (sp.error) return "unreadable";
   if (sp.status === "declined") return "declined";
   if (sp.status === "shaping") return "shaping";
   if (sp.status === "proposed") return "waiting";
   if (!sp.merged) return "branch";
+  if (BUILD_STATES.includes(sp.build?.state)) return sp.build.state;
   if (sp.slices?.total && (sp.slices.done ?? sp.slices.merged) >= sp.slices.total) return "done";
   return "building";
+}
+
+// An accepted, merged spec's build state, in the board's order (Specs' groups, spec list's group).
+export const BUILD_STATES = ["not-started", "building", "in-review", "done"];
+
+// Where an accepted, merged spec's build stands, read from its one card's Slices rows (ADR-0004: the card holds the
+// build state) and the board's columns (boardColumns: start and finish as the board names them, Doing and Review on
+// a board as it comes; a column is worded as the board heads it, columnLabel).
+//   slices: the spec's [{ id }]; card: its card { id, status, terminal, started, rows } or null (none, or deleted);
+//   board: boardColumns(); live(terminal, started): whether an agent runs in that terminal (hc says it's live), asked
+//   only when it is the one thing that makes the spec Building: nothing started and a row before the finish column.
+// A slice counts as not started with no row, with a status the board hasn't (a typo, a column removed), or before the
+// start column. The state:
+//   done: every row in the last column; in-review: every row in the finish column or after it, not all done (an agent
+//   still running doesn't change it); building: a row before the finish column and one at or past the start column
+//   (stopped partway, nobody on it, is building too), or an agent on the card; not-started: the rest, and a spec with
+//   no slices or no slice rows (not on the board yet, card or no card) unless the card's agent runs. No board: a
+//   board as it comes (boardColumns({})).
+// Returns { state, total, started, inReview, done, notStarted: [slice ids], unknown: [slice ids whose row's status
+// the board hasn't], columns: [{ column, words, count, stage }] (rows per board column, the board's order; stage: what
+// a row there counts as, not-started, building, in-review or done), start, finish, startWords, finishWords, card: { id, column, words } | null,
+// onBoard, agent: { terminal } | null, why: not-started's reason ("no slices", "not on the board yet", "card in Todo") }.
+export function specBuildOf({ slices = [], card = null, board = null, live = () => false } = {}) {
+  // No board given: a board as it comes (Doing and Review), never every row counted as started.
+  if (!board || !Array.isArray(board.columns) || !board.columns.length) board = boardColumns({});
+  const cols = (board?.columns ?? BOARD_COLUMNS).map((c) => String(c).toLowerCase());
+  const last = cols.length - 1, iStart = cols.indexOf(board?.start), iFin = cols.indexOf(board?.finish);
+  const rows = Array.isArray(card?.rows) ? card.rows : [];
+  const stageOf = (i) => (i === last ? "done" : iFin >= 0 && i >= iFin && i >= iStart ? "in-review" : i >= iStart && iStart >= 0 ? "building" : "not-started");
+  const counts = {}, notStarted = [], unknown = [], mine = [];
+  let started = 0, inReview = 0, done = 0;
+  for (const s of Array.isArray(slices) ? slices : []) {
+    const row = rows.find((r) => lowId(r?.slice) === lowId(s?.id)) ?? null;
+    if (row) mine.push(row);
+    const st = String(row?.status ?? "").trim().toLowerCase();
+    const i = row ? cols.indexOf(st) : -1;
+    if (i >= 0) counts[st] = (counts[st] ?? 0) + 1;
+    else if (row) unknown.push(s.id);
+    if (i < 0 || i < iStart) { notStarted.push(s.id); continue; }
+    started++;
+    if (i === last) done++;
+    else if (iFin >= 0 && i >= iFin) inReview++;
+  }
+  const total = Array.isArray(slices) ? slices.length : 0;
+  const cardCol = card ? (cols.includes(String(card.status ?? "").trim().toLowerCase()) ? String(card.status).trim().toLowerCase() : cols[0] ?? "") : null;
+  const out = {
+    state: null, total, started, inReview, done, notStarted, unknown,
+    columns: cols.filter((c) => counts[c]).map((c) => ({ column: c, words: columnLabel(c), count: counts[c], stage: stageOf(cols.indexOf(c)) })),
+    start: board?.start ?? null, finish: board?.finish ?? null, startWords: columnLabel(board?.start), finishWords: columnLabel(board?.finish),
+    card: card ? { id: card.id ?? null, column: cardCol, words: columnLabel(cardCol) } : null,
+    onBoard: mine.length > 0, agent: null, why: null,
+  };
+  // The first live agent on the card (its terminal:, then a row's Terminal), asked in that order, or null.
+  const agentOn = () => {
+    const seen = new Set();
+    for (const [t, at] of [[card?.terminal, card?.started], ...mine.map((r) => [r.terminal, r.started])]) {
+      const k = String(t ?? "").trim();
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      let on = false;
+      try { on = live(k, at || null) === true; } catch { on = false; }
+      if (on) return { terminal: k };
+    }
+    return null;
+  };
+  if (!total) return { ...out, state: "not-started", why: "no slices" };
+  if (done === total) return { ...out, state: "done" };
+  if (!mine.length) {
+    // No slice rows ("not on the board yet": Add to board writes them), but a card whose agent runs (between its
+    // Start and the builder's spec start) is building.
+    const a = card ? agentOn() : null;
+    return a ? { ...out, state: "building", agent: a } : { ...out, state: "not-started", why: "not on the board yet" };
+  }
+  if (inReview + done === total) return { ...out, state: "in-review" };
+  if (started) return { ...out, state: "building" };
+  // Nothing started: an agent on the card makes it building.
+  const a = agentOn();
+  if (a) return { ...out, state: "building", agent: a };
+  return { ...out, state: "not-started", why: `card in ${out.card.words}` };
+}
+
+// The build state first in spec list's note: "not started: card in Todo", "building: 1 of 3 slices in Doing, S3 not
+// started", "in review: 3 of 3 slices"; null for done (its "2 of 2 slices done" already says it) or no state.
+export function buildNote(b) {
+  if (!b?.state || b.state === "done") return null;
+  if (b.state === "not-started") return `not started: ${b.why ?? "nothing begun"}`;
+  const of = `of ${b.total} slice${b.total === 1 ? "" : "s"}`;
+  if (b.state === "in-review") return `in review: ${b.inReview} ${of}`;
+  const parts = [];
+  // Rows at or past the start column, short of the last (the note's "slices done" counts those).
+  for (const c of Array.isArray(b.columns) ? b.columns : []) {
+    if (c.stage !== "building" && c.stage !== "in-review") continue;
+    parts.push(parts.length ? `${c.count} in ${c.words}` : `${c.count} ${of} in ${c.words}`);
+  }
+  if (b.agent && !b.started) parts.push(`agent in ${b.agent.terminal}`);
+  if (b.notStarted?.length) parts.push(`${andWords(b.notStarted)} not started`);
+  return `building: ${parts.join(", ")}`;
 }
 
 // ---------------------------------------------------------------------------------------------

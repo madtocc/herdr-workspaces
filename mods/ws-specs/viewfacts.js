@@ -816,7 +816,9 @@ export function specsOf(list) {
   const files = new Set(ss.map((s) => s.file));
   const bad = (Array.isArray(list?.unreadable) ? list.unreadable : []).filter((u) => !files.has(u.file))
     .map((u) => ({ id: null, title: specFolderName(u.file), group: "unreadable", file: u.file, home: u.home ?? null, repo: u.repo ?? null, why: u.why ?? null }));
-  return [...bad, ...ss.map((s) => (s.group === "unreadable" ? { ...s, title: s.title || specFolderName(s.file) } : s))];
+  return [...bad, ...ss.map((s) => (s.group === "unreadable" ? { ...s, title: s.title || specFolderName(s.file) }
+    // Not started and In review stay under Building here until Specs draws those groups of its own.
+    : s.group === "not-started" || s.group === "in-review" ? { ...s, group: "building" } : s))];
 }
 // "gift-refunds/spec.md" names its folder: "gift-refunds".
 const specFolderName = (f) => { const p = String(f ?? "").split(/[\\/]/); return p[p.length - 1] === "spec.md" && p.length > 1 ? p[p.length - 2] : p[p.length - 1]; };
