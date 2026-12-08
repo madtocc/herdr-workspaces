@@ -130,6 +130,8 @@
 //                        ~/.herdr/workspaces/.order.json); this block puts the shown workspace first in recent (recordVisit())
 //   workspaces.arrange   { order?, folded?, scratchFolded?, hidden?, hiddenFolded?, groups?: { id: group or null }, at }: the
 //                        menu asks this block to save a drag, a fold, a Hide or Unhide or a workspace's group (applyArrange())
+//   workspaces.quick     [{ key: "prev" | "next-active", id, at }]: ws-tabs' Previous workspace and Next active workspace ask
+//                        this block to switch (a short list, newest last, each id done once: quickSwitch())
 //
 //   workspaces.prs       task file -> its pull request's one status (prs.js), drawn by ws-board; a spec card's other
 //                        pull requests (its rows' other repos and branches) under "<task file>#<repo>|<branch>", with repo
@@ -257,7 +259,7 @@ import { SETTINGS_FILE, parseSettings, automationSetting, fileSetting } from "./
 import { folderOpeners } from "./openwith.js";
 import { filterRows, queryOf } from "./filterfacts.js";
 import { cleanHidden, withHidden, hiddenShut, splitHidden, hiddenTitle, surfaces } from "./hiddenwsfacts.js";
-import { activeRows, activeKey, withVisit, cleanRecent, quietRow } from "./activefacts.js";
+import { activeRows, activeKey, withVisit, cleanRecent, quietRow, previousOf, nextActiveOf } from "./activefacts.js";
 import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trusted, drainAsks } from "./beside.js";
 import { splitArgv } from "./splitfacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
@@ -675,6 +677,9 @@ export default class Workspaces extends View {
     // The same for the files asked for (workspaces.files.open).
     this.filesSeen = drainAsks(shared("workspaces.files.open"), [], Date.now()).seen;
     { const q = shared("workspaces.files.open"); this.filesLast = Array.isArray(q) && q.length ? q[q.length - 1]?.id : null; }
+    // The same for Previous workspace and Next active workspace (workspaces.quick): a reload never switches again.
+    this.quickSeen = drainAsks(shared("workspaces.quick"), [], Date.now()).seen;
+    { const q = shared("workspaces.quick"); this.quickLast = Array.isArray(q) && q.length ? q[q.length - 1]?.id : null; }
     this.runAsked = shared("workspaces.automation.run")?.at;
     this.scratchAsked = shared("workspaces.scratch")?.at;
     // The rows' Keep asks already there at start were for an earlier run: none is done again.
@@ -2078,6 +2083,15 @@ export default class Workspaces extends View {
       if (arrangeAsk && Date.now() - arrangeAsk.at < 15000) this.applyArrange(arrangeAsk, cx);
     }
     this.recordVisit(cx);
+    // Previous workspace and Next active workspace (ws-tabs' commands): each ask once, in order.
+    const quick = shared("workspaces.quick");
+    const lastQuick = Array.isArray(quick) && quick.length ? quick[quick.length - 1]?.id : null;
+    if (lastQuick !== this.quickLast) {
+      this.quickLast = lastQuick;
+      const asks = drainAsks(quick, this.quickSeen, Date.now(), (k) => k === "prev" || k === "next-active");
+      this.quickSeen = asks.seen;
+      for (const a of asks.run) this.quickSwitch(a.key, cx);
+    }
     // The bell's list's asks and the toasts shown since (notiflog.js).
     this.notif?.drain(cx);
     const queue = shared("workspaces.view");
@@ -2338,6 +2352,38 @@ export default class Workspaces extends View {
     if (!id || !(shared("workspaces.defs") ?? []).some((d) => d.id === id)) return;
     const recent = shared("workspaces.order").recent ?? [];
     if (recent[0] !== id) this.applyArrange({ recent: withVisit(recent, id) }, cx);
+  }
+
+  // Previous workspace ("prev") or Next active workspace ("next-active"), asked by ws-tabs' commands (shared
+  // "workspaces.quick"): the workspace activefacts.js picks is shown as a click on its row would show it, and goes
+  // first in recent at once, so a second ask right after sees it. None: the view stays and an info toast says why.
+  // Here, in the sidebar copy, because it's what knows the visits; it runs with the sidebar collapsed or hidden.
+  quickSwitch(key, cx) {
+    try {
+      const defs = shared("workspaces.defs") ?? [], order = shared("workspaces.order") ?? {};
+      const active = shared("workspaces.active") ?? null;
+      let id;
+      if (key === "prev") id = previousOf({ ids: defs.map((d) => d.id), active, recent: order.recent });
+      else {
+        const assigned = shared("workspaces.assigned") ?? {}, sp = spaces();
+        id = nextActiveOf({ tree: arrange(defs, order), hidden: cleanHidden(order.hidden), active,
+          status: (w) => urgent(sp.filter((s) => assigned[s.id] === w)) });
+      }
+      if (!id) {
+        notify(key === "prev"
+          ? { title: "No workspace to go back to", body: "Previous workspace goes to the one you visited before this one.", level: "info" }
+          : { title: "No agent at work", body: "No workspace in Active has an agent that needs you, is done or is working.", level: "info" });
+        return;
+      }
+      if (id === active) {
+        notify({ title: "No other agent at work", body: `Only ${defs.find((d) => d.id === id)?.name ?? id} has an agent at work.`, level: "info" });
+        return;
+      }
+      choose(id);
+      this.recordVisit(cx);
+    } catch (e) {
+      notify({ title: key === "prev" ? "Couldn't go to the previous workspace" : "Couldn't go to the next active workspace", body: String(e?.message ?? e), level: "error" });
+    }
   }
 
   // The menu's drag, fold or group change: shown at once, then written to .order.json

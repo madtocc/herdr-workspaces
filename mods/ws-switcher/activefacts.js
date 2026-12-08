@@ -90,6 +90,27 @@ export function activeRows({ tree = [], hidden = [], status = () => null, active
   return rows;
 }
 
+// The quick switches, ws-tabs' Previous workspace and Next active workspace (done by the switcher's sidebar copy:
+// main.js quickSwitch()). Each gives the id of the workspace to show, or null: none, the view stays.
+//
+// Previous: the workspace visited last that still exists and isn't the shown one, so twice goes back and forth;
+// from All spaces, the one visited last. ids: every workspace's id. Hidden ones and Scratch count here (unlike
+// Active's visited rows): it goes back where you were.
+export function previousOf({ ids = [], active = null, recent = [] } = {}) {
+  return cleanRecent(recent, ids, Infinity).find((id) => id !== active) ?? null;
+}
+
+// Next active: the workspaces with a live agent, as Active lists them (blocked, then done, then working; a hidden
+// one only while blocked or done; never Scratch): from one of them the next, after the last the first; from any
+// other workspace or All spaces the first. Ties go by the switcher's order, not by the last visit: each switch is a
+// visit, and the visits would reorder the cycle under it (two working workspaces would swap and a third never come).
+// Same arguments as activeRows(), recent left out.
+export function nextActiveOf({ tree = [], hidden = [], status = () => null, active = null } = {}) {
+  const live = activeRows({ tree, hidden, status, active, recent: [], many: 0 }).filter((r) => r.live).map((r) => r.def.id);
+  if (!live.length) return null;
+  return live[(live.indexOf(active) + 1) % live.length];
+}
+
 // Whether a workspace's row in the list below Active (in its group, at the top level or under Hidden (N)) is
 // drawn quiet: muted name, faded mark. It has no space open, its workspace.jsonc reads, and it isn't the
 // shown one. Active's own rows never are. count: its open spaces; error: its config error; shown: it's the
