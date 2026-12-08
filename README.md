@@ -1196,10 +1196,17 @@ nothing; `spec review <id> --batch <file>` appends a review's answers to
 `reviews.jsonl` in one write (a failure case's, `spec review <id> F<n>`, goes there too); `spec start` runs `hc get` on the
 row's terminal to know whether its agent is still there, reads the folder's branch
 with `git`, and runs `spec cards`' own steps when the spec has no card or the slice
-no row yet. The board and its task dialog, moving a spec card to the last column,
+no row yet. `herdr-ws-spec spec sync` (run by an agent or by you) reaches GitHub
+through `gh` (`gh pr list --head <branch> --state all` and `gh pr view`, in each
+row's repo folder, with your gh login), runs `git rev-list` there for commits after
+a merged head, and with `--apply` writes the card's rows and `status:` the same way,
+in one write under that lock; when GitHub can't be read it writes nothing. The board and its task dialog, moving a spec card to the last column,
 set its rows' Status there in the same write; the pull request watch, on a merge,
-sets only the finished rows on the merged branch, and the card once every row is
-there. A row's click on
+reads the branch's pull requests with `gh pr list` and runs `git rev-list` in the
+row's repo, then sets the merged pull request's rows by `spec sync`'s rule (rows
+still in Doing too, unless held back), and the card once every slice of the spec has a row there (it
+reads the spec's file, `spec.md` in the workspace's specs folder or the repo's `docs/specs`, for its slice ids;
+with Specs off, which it reads from `workspace.jsonc` and `~/.herdr/settings.jsonc`, or no `spec:` line, once every row is there). A row's click on
 the board opens Specs on that spec (shared `workspaces.specs.open`). Specs reads the board's card files to count
 Build N slices… on the spec's card, runs `herdr-ws-spec spec cards --me` for Add to board, and
 asks the board (shared state) to open its start dialog on that card. With the Specs experiment on, the board's
