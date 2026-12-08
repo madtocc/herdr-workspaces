@@ -426,3 +426,188 @@ export function withPrCells(text, unit, url, board = null) {
   const w = withSliceRows(text, { set });
   return { text: w.text, wrote: w.wrote };
 }
+
+// --- A row against GitHub (herdr-ws-spec spec sync, and the pull request watch when it sees a merge) ---
+//
+// One rule for where a row stands once its pull request is known (syncRow), so sync and the watch can't disagree.
+// GitHub's pull request state is the only sign a slice merged (the repo squash-merges, so git can't tell); local git
+// only says whether work came after a merge. A pull request as read: { number, url, state ("open" | "merged" |
+// "closed"), mergedAt (ISO), head (its head commit), at (its head commit's time, ISO, when read) }.
+
+const prNo = (p) => Number(p?.number) || 0;
+// A time's local day, "2026-12-04" ("" when it isn't one).
+export function dayOf(iso) {
+  const d = new Date(String(iso ?? ""));
+  if (!iso || Number.isNaN(d.getTime())) return "";
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// The other rows of the spec on a row's branch, in its repo: the ones that may account for work after a merge on it
+// (syncRow's facts.siblings). home: the card's folder (rowRepo).
+export function siblingRows(row, rows, home = "") {
+  const branch = low(row?.branch), repo = low(rowRepo(row, rows, home));
+  if (!branch) return [];
+  return (rows ?? []).filter((s) => s.slice !== row.slice && low(s.branch) === branch && low(rowRepo(s, rows, home)) === repo);
+}
+
+// What GitHub says of one row: { pr (the pull request it is judged by, or null), to (the board's last column when the
+// row moves there, else null), link (a URL for its blank PR cell, or null), held (why it is left, in words, or null),
+// why (that reason's code), merged (the merged pull request a hold-back is about) }. Never a move back.
+//   row: sliceRows' row. facts: { named (the pull request its PR cell names, as GitHub has it; null: GitHub hasn't it;
+//   undefined: not read), onBranch (its branch's pull requests, any order; undefined: not read), local ({ [head]: {
+//   gone (the branch is neither local nor origin/<branch>), missing (that head isn't in the local repo), after (commits
+//   on the branch after it) } }), reviewedAt (when its slice's criteria were last answered, ISO), siblings (the spec's
+//   other rows on its branch in its repo: siblingRows) }. board: { columns, finish }.
+// - No Branch and no PR cell: left, can't tell (why "none"); nothing to say of one in the last column already.
+// - The PR cell names a pull request: it is the row's. Else the newest on its branch that wasn't closed without
+//   merging (one that was is nobody's), linked into the blank cell when it is open, or merged and the row closes (a merge
+//   that doesn't close the row isn't tied to it). A row already in the last column gets the newest merged one linked, never
+//   an open one (that is another slice's).
+// - Merged, and the row before the last column: to the last column (Done), from Review, Doing or Backlog, unless held
+//   back: its Started day is after the merge's day; or its work may not be in the merge: the branch has a newer pull
+//   request that wasn't closed, has commits after the merged head (locally or as origin/<branch>), or the head isn't in
+//   the local repo to check. A branch that's gone (deleted after the merge) holds nothing back. Those two checks are
+//   made for a row found by its branch (blank PR cell) and for a row before the finish column whose cell names the
+//   merge; a row in the finish column or later whose cell names it is trusted (its criteria were answered for it), and so
+//   is a row whose cell names a merged pull request of another branch. They aren't made when another row of the spec on
+//   that branch names a newer pull request of it, or was started after the merge's day (on it too, when this row was
+//   started before it): that row accounts for the later work. A newer open pull request that holds a row back is linked
+//   into its blank cell only when the row was started on or after the merge's day (the slice that opened it), never into
+//   one started before it or with no Started.
+// - Closed without merging: left (why "closed"). Open, with the row in the finish column or later and commits after its
+//   criteria were answered: left (why "reopened"). Neither moves a row back.
+export function syncRow(row, facts = {}, board = {}) {
+  const cols = (board.columns ?? []).map(low);
+  const lastAt = cols.length - 1;
+  const fin = cols.includes(low(board.finish)) ? cols.indexOf(low(board.finish)) : lastAt;
+  const at = cols.indexOf(rowColumn(row, cols));
+  const cell = prRef(row?.pr), branch = String(row?.branch ?? "").trim();
+  const res = (o = {}) => ({ pr: null, to: null, link: null, held: null, why: null, merged: null, ...o });
+  if (!cell && !branch) return at === lastAt ? res() : res({ held: "no branch or pull request recorded; can't tell", why: "none" });
+  const list = Array.isArray(facts.onBranch) ? [...facts.onBranch].sort((a, b) => prNo(b) - prNo(a)) : null;
+  const blank = !cell;
+  let pr;
+  if (cell) {
+    if (facts.named === undefined) return res({ held: `${String(row.pr).trim()} wasn't read`, why: "unread" });
+    if (facts.named === null) return res({ held: `${cell.slice(cell.lastIndexOf("#"))} isn't on GitHub`, why: "gone" });
+    pr = facts.named;
+  } else {
+    if (!list) return res({ held: `${branch}'s pull requests weren't read`, why: "unread" });
+    pr = list.find((p) => p.state !== "closed") ?? list[0] ?? null;
+  }
+  if (!pr) return res();
+  if (pr.state === "closed") return res({ pr, held: `#${prNo(pr)} was closed without merging`, why: "closed" });
+  // Another row of the spec on this branch accounts for what came after a merge: its PR cell names a newer pull request
+  // of the branch, or it was started after the merge's day; when this row was started before that day (so its work is in
+  // the merge), one started ON the day counts too (a slice begun the day its predecessor merged).
+  const sib = Array.isArray(facts.siblings) ? facts.siblings : [];
+  const startOf = (x) => { const s = String(x?.started ?? "").trim(); return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : ""; };
+  const accounted = (m) => {
+    const day = dayOf(m.mergedAt), mine = startOf(row), early = Boolean(day) && Boolean(mine) && mine < day;
+    return sib.some((s) => {
+      const st = startOf(s);
+      return (Boolean(day) && Boolean(st) && (early ? st >= day : st > day))
+        || (list ?? []).some((p) => prNo(p) > prNo(m) && p.state !== "closed" && samePr(s?.pr, p.url));
+    });
+  };
+  let m = pr.state === "merged" ? pr : null, link = null;
+  if (!m) {
+    // The newest on its branch isn't merged. An older one is: a slice after that merge, or this row's work isn't in it,
+    // unless a row that accounts for the newer one is there.
+    const older = blank ? list.find((p) => p.state === "merged") : null;
+    link = blank && pr.state === "open" && at < lastAt ? pr.url : null;
+    if (!older) {
+      if (pr.state === "open" && at >= fin && facts.reviewedAt && pr.at && Date.parse(pr.at) > Date.parse(facts.reviewedAt))
+        return res({ pr, link, held: `open pull request #${prNo(pr)} has commits after its criteria were answered`, why: "reopened" });
+      return res({ pr, link });
+    }
+    if (at < lastAt && !accounted(older)) {
+      // Held by a newer pull request: it is linked only into a row started on or after the merge's day (F2's S3, the one
+      // that opened it). A row started before it (S1, S2), or with no Started, has its work in the merge, not in #37.
+      const day = dayOf(older.mergedAt), mine = startOf(row);
+      const own = Boolean(day) && Boolean(mine) && mine >= day;
+      return res({ pr, link: own ? link : null, merged: older, held: `#${prNo(pr)} on ${branch} is newer than #${prNo(older)}`, why: "newer" });
+    }
+    m = older;
+  }
+  const no = `#${prNo(m)}`;
+  if (at === lastAt) return res({ pr: m, link: blank ? m.url : null });
+  const day = dayOf(m.mergedAt);
+  const held = (why, words) => res({ pr: m, merged: m, held: words, why });
+  const started = String(row?.started ?? "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(started) && day && started > day) return held("started", `started ${started}, after ${no} merged ${day}`);
+  // Later work on its branch: for a row found by its branch, and a row before the finish column named by the merge.
+  if (blank || (branch && at < fin)) {
+    if (!blank && !list) return held("unread", `${branch}'s pull requests weren't read`);
+    // A cell naming a pull request that isn't on the row's branch has nothing to check there.
+    if (blank || list.some((p) => prNo(p) === prNo(m))) {
+      const newer = list.find((p) => prNo(p) > prNo(m) && p.state !== "closed");
+      const free = accounted(m);
+      if (newer && !free) return held("newer", `#${prNo(newer)} on ${branch} is newer than ${no}`);
+      if (!free) {
+        const l = facts.local?.[m.head] ?? null;
+        if (!l) return held("unchecked", `later commits on ${branch} weren't checked`);
+        if (!l.gone && l.missing) return held("missing", `${no}'s head isn't in the local repo, so later commits on ${branch} can't be checked (git fetch)`);
+        if (!l.gone && Number(l.after) > 0) return held("after", `${branch} has ${l.after} ${Number(l.after) === 1 ? "commit" : "commits"} after ${no}'s head`);
+      }
+    }
+  }
+  return res({ pr: m, to: cols[lastAt], link: blank ? m.url : null });
+}
+
+// Every row is in the last column, and every one of these slices (any case) has a row there: the card's Done rule (cardAfter,
+// rowsMergedSync), so a slice with no row never lets a card finish.
+function inLastColumn(rows, cols, sliceIds) {
+  const last = cols.length - 1;
+  const colOf = (r) => cols.indexOf(rowColumn(r, cols));
+  const ids = (sliceIds ?? []).map((x) => String(x).trim().toUpperCase());
+  return rows.every((r) => colOf(r) === last) && ids.every((id) => rows.some((r) => r.slice === id && colOf(r) === last));
+}
+
+// A pull request merged, as the pull request watch sees it: its rows (rowOfPr: its PR cell names it, or its branch in
+// its repo; a row whose cell names another pull request is that one's) judged by syncRow, rows in Doing or Backlog
+// too, so a merge train's or a hand squash's rows close without spec done. Each moves to the last column with the link
+// in a blank PR cell; one held back (criterion 4's rules) stays as it is. unit: { repo, branch, pr (its URL), home }.
+// merged: the pull request (syncRow's shape). facts: { onBranch, local } read for its branch. board: { columns,
+// finish }. sliceIds: the spec's slice ids (herdr-ws-spec reads them from the spec file; null when they can't be read).
+// rowsOnly: there is no spec to hold the card to (Specs is off for the workspace, or the card names no spec), so allDone is
+// the rows-only rule the watch had before spec sync: every row in the last column, sliceIds ignored.
+// { rows (the card has a table), text, moved: [slice ids], held: [{ slice, held, why }], allDone (every slice of the spec has
+// a row in the last column, as cardAfter asks; never when sliceIds isn't an array, unless rowsOnly) }.
+export function rowsMergedSync(text, unit = {}, merged = null, facts = {}, board = {}, sliceIds = null, rowsOnly = false) {
+  const cols = (board.columns ?? []).map(low);
+  const rows = sliceRows(text);
+  if (!rows?.length || !cols.length || !merged) return { rows: false, text: String(text ?? ""), moved: [], held: [], allDone: false };
+  const set = {}, moved = [], held = [];
+  for (const r of rows) {
+    if (!rowOfPr(r, rows, unit)) continue;
+    const named = prRef(r.pr) ? samePr(r.pr, unit.pr ?? merged.url) : false;
+    if (prRef(r.pr) && !named) continue;
+    // A row whose cell names the merge but sits on another branch isn't judged by this branch's pull requests.
+    const onBranch = !named || !low(r.branch) || low(r.branch) === low(unit.branch) ? facts.onBranch : [];
+    const v = syncRow(r, { named: named ? merged : undefined, onBranch, local: facts.local, siblings: siblingRows(r, rows, unit.home) }, board);
+    if (v.to) { set[r.slice] = { status: v.to, ...(v.link ? { pr: v.link } : {}) }; moved.push(r.slice); }
+    else if (v.held && v.why !== "none") held.push({ slice: r.slice, held: v.held, why: v.why });
+    else if (v.link && !v.held && rowColumn(r, cols) === cols[cols.length - 1]) set[r.slice] = { pr: v.link }; // closed already: its link
+  }
+  const w = withSliceRows(text, { set });
+  const after = sliceRows(w.text) ?? [];
+  const allDone = rowsOnly ? inLastColumn(after, cols, []) : Array.isArray(sliceIds) && sliceIds.length > 0 && inLastColumn(after, cols, sliceIds);
+  return { rows: true, text: w.text, moved, held, allDone };
+}
+
+// The card's column after its rows changed (spec sync): the last column when every row is there, else the finish
+// column when every slice (sliceIds; none given: every row) has a row in it or later and the card sits before it;
+// never back. null: it stays.
+export function cardAfter(status, rows, board = {}, sliceIds = null) {
+  const cols = (board.columns ?? []).map(low);
+  const lastAt = cols.length - 1;
+  if (!cols.length || !rows?.length) return null;
+  const fin = cols.includes(low(board.finish)) ? cols.indexOf(low(board.finish)) : lastAt;
+  const at = cols.includes(low(status)) ? cols.indexOf(low(status)) : 0;
+  const colOf = (r) => cols.indexOf(rowColumn(r, cols));
+  const ids = sliceIds?.length ? sliceIds.map((x) => String(x).toUpperCase()) : rows.map((r) => r.slice);
+  const has = (id, from, to) => { const r = rows.find((x) => x.slice === id); return Boolean(r) && colOf(r) >= from && colOf(r) <= to; };
+  if (inLastColumn(rows, cols, ids)) return at < lastAt ? cols[lastAt] : null;
+  return ids.every((id) => has(id, fin, lastAt)) && at < fin ? cols[fin] : null;
+}
