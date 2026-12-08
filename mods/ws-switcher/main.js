@@ -56,6 +56,9 @@
 //                        workspace's board to open its start dialog on the spec's one card (file); the board copy
 //                        that takes it marks it taken (ws-board buildAsked(), within 15 s)
 //   workspaces.worktrees.changed <ms>: Worktrees just removed worktrees; every Worktrees copy reads again
+//   workspaces.board.mark   { [url]: { state: "ask"|"marking"|"ready"|"failed", at, owner?, number?, seen? } }: ws-board's Mark ready
+//                        marks (markfacts.js): the task dialog asks its board copy (owner) to run gh pr ready; "ready" says
+//                        "Ready" on the pull request's chip until the switcher's next read of it, 3 minutes at most
 //   Views (ws-tabs' view tabs, always in the bar, and its Views menu): Changes and Files belong to a space,
 //   Board, Notes, Worktrees, History and Specs to a workspace. Each opens full size (the layout's block
 //   `screen-<view>`, in place of the terminals) or beside the shown tab's terminals as a pane.

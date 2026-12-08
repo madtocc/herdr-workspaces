@@ -939,7 +939,9 @@ branch, which reaches the repo's remote: on Refresh, when a tab or pane of it op
 every 5 minutes per repo while it's shown full size. Update on a row fetches the base and runs
 `git merge --no-edit` in that worktree (`git merge --abort` when it conflicts); it never pushes.
 Hand to agent types a message into the agent in that worktree with `hc send`, or starts your
-board's agent there. Removing a worktree there (after a confirmation)
+board's agent there. Mark ready on a row whose pull request is a draft (or Mark N ready on
+the ticked ones) runs `gh pr ready <number>` in its repo with your login, which changes that
+pull request on GitHub; only on that click. Removing a worktree there (after a confirmation)
 deletes its folder with `git worktree remove`; the branch stays. On a branch with commits its
 base lacks, Changes reads `origin`'s default branch and the count (`git remote`, `symbolic-ref`,
 `rev-list`) and asks `gh pr list --head` with your login whether it has a pull request: when the
@@ -1196,10 +1198,17 @@ nothing; `spec review <id> --batch <file>` appends a review's answers to
 `reviews.jsonl` in one write (a failure case's, `spec review <id> F<n>`, goes there too); `spec start` runs `hc get` on the
 row's terminal to know whether its agent is still there, reads the folder's branch
 with `git`, and runs `spec cards`' own steps when the spec has no card or the slice
-no row yet. The board and its task dialog, moving a spec card to the last column,
+no row yet. `herdr-ws-spec spec sync` (run by an agent or by you) reaches GitHub
+through `gh` (`gh pr list --head <branch> --state all` and `gh pr view`, in each
+row's repo folder, with your gh login), runs `git rev-list` there for commits after
+a merged head, and with `--apply` writes the card's rows and `status:` the same way,
+in one write under that lock; when GitHub can't be read it writes nothing. The board and its task dialog, moving a spec card to the last column,
 set its rows' Status there in the same write; the pull request watch, on a merge,
-sets only the finished rows on the merged branch, and the card once every row is
-there. A row's click on
+reads the branch's pull requests with `gh pr list` and runs `git rev-list` in the
+row's repo, then sets the merged pull request's rows by `spec sync`'s rule (rows
+still in Doing too, unless held back), and the card once every slice of the spec has a row there (it
+reads the spec's file, `spec.md` in the workspace's specs folder or the repo's `docs/specs`, for its slice ids;
+with Specs off, which it reads from `workspace.jsonc` and `~/.herdr/settings.jsonc`, or no `spec:` line, once every row is there). A row's click on
 the board opens Specs on that spec (shared `workspaces.specs.open`). Specs reads the board's card files to count
 Build N slices… on the spec's card, runs `herdr-ws-spec spec cards --me` for Add to board, and
 asks the board (shared state) to open its start dialog on that card. With the Specs experiment on, the board's
@@ -1239,7 +1248,8 @@ launcher looks for Lightpanda (`HERDR_BROWSER_BIN`, `~/.herdr/browser/bin/`,
 `PATH`) and, when `~/.herdr/settings.jsonc` names `"browser"`, reads it with `node`.
 Besides that, these use the network: GitHub automations (`gh api` with your login, every
 2 minutes per watched repo), cards with a `pr:` or `branch:` line (`gh pr view`
-with your login, every minute per open pull request), the board's GitHub view
+with your login, every minute per open pull request; Mark ready on a card or in its task dialog, on a click,
+runs `gh pr ready <its link>`, which takes it out of draft on GitHub), the board's GitHub view
 (`gh api graphql` and `gh project list` with your login: the linked project board
 when its last read is over 10 minutes old and the view is open, and the items you
 took every 5 minutes; it only reads, writes the board's link into `workspace.jsonc`

@@ -124,7 +124,7 @@ export function conflictTip(base, files) {
 // The line under a row after a failed Update.
 export const failLine = (line) => (line === DIRTY_WHY ? DIRTY_WHY : `Couldn't update: ${line}`);
 
-// `gh pr list --json headRefName,state,number,url,headRefOid,isCrossRepository`:
+// `gh pr list --json headRefName,state,number,url,headRefOid,isCrossRepository,title,isDraft`:
 // branch -> its newest pull request from this repo (gh lists newest first).
 export function parsePrs(text) {
   const map = new Map();
@@ -132,7 +132,7 @@ export function parsePrs(text) {
   try { list = JSON.parse(text); } catch { return map; }
   for (const p of Array.isArray(list) ? list : []) {
     if (p.isCrossRepository || !p.headRefName || map.has(p.headRefName)) continue;
-    map.set(p.headRefName, { state: p.state, number: p.number, url: p.url, head: p.headRefOid ?? null, title: String(p.title ?? "") });
+    map.set(p.headRefName, { state: p.state, number: p.number, url: p.url, head: p.headRefOid ?? null, title: String(p.title ?? ""), draft: Boolean(p.isDraft) });
   }
   return map;
 }
@@ -154,11 +154,12 @@ export function kindOf(tree) {
   return "work";
 }
 
-export function labelOf(tree) {
+// `readied`: the number of the pull request Mark ready just took out of draft, until a read says so.
+export function labelOf(tree, readied = null) {
   const pr = tree.pr, n = tree.ahead;
   switch (kindOf(tree)) {
     case "merged": return `Merged #${pr.number}`;
-    case "open": return `#${pr.number} open`;
+    case "open": return !pr.draft ? `#${pr.number} open` : readied === pr.number ? `#${pr.number} ready` : `#${pr.number} draft`;
     case "closed": return `#${pr.number} closed`;
     case "empty": return "Nothing to merge";
     case "detached": return "No branch";
@@ -166,6 +167,26 @@ export function labelOf(tree) {
       if (pr?.state === "MERGED") return `Changed since #${pr.number} merged`;
       return n ? `${n} commit${n === 1 ? "" : "s"}, no PR` : "No PR";
   }
+}
+
+// Mark ready (`gh pr ready`): on an open draft, until it was marked (`readied`, as labelOf's).
+export const canMarkReady = (tree, readied = null) => kindOf(tree) === "open" && Boolean(tree.pr?.draft) && readied !== tree.pr.number;
+export const readyArgs = (number) => ["pr", "ready", String(number)];
+export const markLabel = (count, working) => (working ? "Marking…" : count === 1 ? "Mark ready" : `Mark ${count} ready`);
+export const MARK_TIP = "Mark the pull request ready for review on GitHub, so the merge train (pr-merge) takes it";
+export const markBarTip = (n) => n === 1 ? `${MARK_TIP}: the ticked draft` : `Mark the ${n} ticked draft pull requests ready for review on GitHub, so the merge train (pr-merge) takes them`;
+// Every word the button can come to show, laid out unseen inside it, so it never changes width.
+export const markReserve = (count) => [markLabel(count, false), markLabel(count, true)];
+// The "#12 ready" note ({ number, at }) after Mark ready: kept through reads that began before it, dropped by the
+// first one that began after it (the one Mark ready starts), or as soon as a read says it's no longer that draft.
+export const keepReadied = (note, pr, readStarted) => Boolean(note && pr?.draft && pr.number === note.number && note.at > readStarted);
+// What a Mark ready that failed says: its pull requests and gh's first line for each.
+export function markFailed(fails) {
+  const nums = fails.map((f) => `#${f.number}`);
+  return {
+    title: `Couldn't mark ${nums.length === 1 ? nums[0] : `${nums.slice(0, -1).join(", ")} and ${nums[nums.length - 1]}`} ready`,
+    body: fails.map((f) => `${fails.length > 1 ? `#${f.number}: ` : ""}${firstLine(f.err) || "gh gave no answer."}`).join("\n"),
+  };
 }
 
 // Safe to remove without looking: merged, nothing uncommitted (and read: null

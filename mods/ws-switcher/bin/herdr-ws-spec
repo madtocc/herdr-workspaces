@@ -32,7 +32,7 @@ import { KNOBS } from "../knobs.js";
 const EFFORTS = Object.fromEntries(Object.entries(KNOBS).map(([k, v]) => [k, v?.effort?.levels ?? []]));
 import { withNote } from "../tellfacts.js";
 // A spec card's `## Slices` table (slicetable.js: the board and Specs hold byte copies).
-import { sliceRows, withSliceRows, rowColumn, sliceTableProblem, rowBack, terminalFits, rowOfPr, rowRepo, prUnits, samePr } from "../slicetable.js";
+import { sliceRows, withSliceRows, rowColumn, sliceTableProblem, rowBack, terminalFits, rowOfPr, rowRepo, prUnits, samePr, prRef, syncRow, siblingRows, cardAfter, dayOf } from "../slicetable.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -3212,6 +3212,314 @@ function cmdSpecDone(w, all, pos, flags) {
   out(json, L.join("\n"));
 }
 
+// ---------------------------------------------------------------------------------------------
+// spec sync: the spec card's rows against GitHub. Each row's branch and pull request are read with gh in the row's
+// repo folder (GitHub's pull request state is the only sign a slice merged: the repo squash-merges); local git only
+// for commits after a merged head. slicetable.js syncRow is the rule (the pull request watch's too). Without --apply
+// it says what differs and writes nothing; with it, one write of the card over the text just read (writeCard).
+
+const firstLine = (s) => String(s ?? "").trim().split("\n")[0].trim();
+// gh's JSON answer, run in a repo's folder: { json } or { error (gh's reason), missing (GitHub hasn't that pull request) }.
+function ghJson(folder, args) {
+  const r = spawnSync("gh", args, { cwd: folder, encoding: "utf8", timeout: 60000, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1" } });
+  if (r.error) return { error: r.error.code === "ENOENT" ? "gh isn't installed" : r.error.code === "ETIMEDOUT" ? "gh took longer than a minute" : String(r.error.message ?? r.error) };
+  if (r.status !== 0) {
+    const why = firstLine(r.stderr) || firstLine(r.stdout) || `gh exited ${r.status}`;
+    return { error: why, missing: /could not resolve to a pullrequest|no pull requests? found|not found/i.test(why) };
+  }
+  try { return { json: JSON.parse(r.stdout) }; } catch { return { error: "gh's answer couldn't be read" }; }
+}
+const PR_JSON = "number,url,state,mergedAt,headRefOid,headRefName";
+// gh's pull request as syncRow takes it.
+const prOf = (raw) => ({ number: Number(raw?.number) || 0, url: String(raw?.url ?? ""), state: raw?.state === "MERGED" ? "merged" : raw?.state === "CLOSED" ? "closed" : "open",
+  mergedAt: raw?.mergedAt || null, head: String(raw?.headRefOid ?? ""), branch: String(raw?.headRefName ?? "") });
+const githubRepo = (url) => /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(String(url ?? "").trim())?.[1] ?? null;
+
+// The folder a row's repo is (slicetable.js rowRepo's name): one of the workspace's folders by its name (a folder of
+// its root when it lists none), else the card's folder: (a blank cell's home), else why not. { folder, name } or { error }.
+function syncFolder(w, card, name) {
+  const fp = card.folder ? expand(card.folder) : "";
+  const home = fp ? (fp.startsWith("/") ? fp : `${w.root}/${fp}`) : w.root;
+  const want = String(name ?? "").trim().toLowerCase();
+  if (!want) return home && isDir(home) ? { folder: home, name: F.repoName(home) } : { error: "the card has no folder" };
+  const hit = reposOf(w).find((r) => r.name.toLowerCase() === want)?.path
+    ?? (!w.folders.length && w.root && isDir(`${w.root}/${name}`) ? `${w.root}/${name}` : null)
+    ?? (home && F.repoName(home).toLowerCase() === want ? home : null);
+  if (!hit) return { error: `${name} isn't one of ${w.name}'s folders` };
+  if (!isDir(hit)) return { error: `${tildeOf(hit)} isn't there` };
+  return { folder: hit, name: F.repoName(hit) };
+}
+const tildeOf = (p) => (p && under(p, HOME) ? `~${p.slice(HOME.length)}` : p);
+
+// Commits after a merged head on a branch, locally and as origin/<branch>: { gone, missing, after } (syncRow's local).
+function commitsAfter(folder, branch, head) {
+  const refs = [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`].filter((ref) => git(folder, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]).code === 0);
+  if (!refs.length) return { gone: true, missing: false, after: 0 };
+  if (!head || git(folder, ["cat-file", "-e", `${head}^{commit}`]).code !== 0) return { gone: false, missing: true, after: 0 };
+  let after = 0;
+  for (const ref of refs) after = Math.max(after, Number(gitOk(folder, ["rev-list", "--count", `${head}..${ref}`])) || 0);
+  return { gone: false, missing: false, after };
+}
+
+// Everything GitHub and git say for the rows: per repo folder, its GitHub repo, each branch's pull requests, each PR
+// cell's pull request, the local commits after each merged head; or the repo's reason it couldn't be read. Keys:
+// "<folder>|<branch>", "<folder>|<prRef>", "<folder>|<head>". unreadable: [{ repo, why, slices }].
+function syncFacts(w, card, rows, board, reviewedAt) {
+  const facts = { where: {}, branch: {}, named: {}, local: {}, unreadable: [] };
+  const bad = new Map(); // repo name -> { repo, why, slices }
+  const cols = board.columns, fin = cols.indexOf(board.finish);
+  for (const r of rows) {
+    const cell = prRef(r.pr), branch = String(r.branch ?? "").trim();
+    if (!cell && !branch) continue;
+    const name = rowRepo(r, rows, card.home);
+    const at = syncFolder(w, card, name);
+    const label = name || at.name || "the card's folder";
+    const unread = (why) => { const k = label.toLowerCase(); if (!bad.has(k)) bad.set(k, { repo: label, why, slices: [] }); bad.get(k).slices.push(r.slice); };
+    if (at.error) { unread(at.error); continue; }
+    const folder = at.folder;
+    facts.where[r.slice] = { folder, repo: at.name };
+    if (bad.has(label.toLowerCase())) { bad.get(label.toLowerCase()).slices.push(r.slice); continue; }
+    let gh = facts.where[`repo:${folder}`];
+    if (gh === undefined) {
+      const url = gitOk(folder, ["remote", "get-url", "origin"]);
+      gh = facts.where[`repo:${folder}`] = githubRepo(url);
+    }
+    if (!gh) { unread(`${tildeOf(folder)} has no GitHub remote called origin`); continue; }
+    let failed = null;
+    const bk = `${folder}|${branch.toLowerCase()}`;
+    if (branch && !(bk in facts.branch)) {
+      const a = ghJson(folder, ["pr", "list", "--repo", gh, "--head", branch, "--state", "all", "--limit", "50", "--json", PR_JSON]);
+      if (a.error) failed = a.error; else facts.branch[bk] = (Array.isArray(a.json) ? a.json : []).map(prOf);
+    }
+    const nk = `${folder}|${cell}`;
+    if (!failed && cell && !(nk in facts.named)) {
+      const n = cell.slice(cell.lastIndexOf("#") + 1);
+      const repo = cell.startsWith("#") ? gh : cell.slice(0, cell.lastIndexOf("#"));
+      const known = cell.startsWith("#") || repo.toLowerCase() === gh.toLowerCase() ? (facts.branch[bk] ?? []).find((p) => String(p.number) === n) : null;
+      if (known) facts.named[nk] = known;
+      else {
+        const a = ghJson(folder, ["pr", "view", n, "--repo", repo, "--json", PR_JSON]);
+        if (a.error && !a.missing) failed = a.error; else facts.named[nk] = a.missing ? null : prOf(a.json);
+      }
+    }
+    if (failed) { unread(`gh: ${failed}`); continue; }
+    // The pull request it is judged by: its head's later commits (every merged one on its branch: a row found by its
+    // branch, or one before the finish column whose cell names the merge), its commits' time (an open one on a row in the
+    // finish column or later, once its criteria have answers).
+    const list = branch ? facts.branch[bk] ?? [] : [];
+    const pr = cell ? facts.named[nk] : [...list].sort((a, b) => b.number - a.number).find((p) => p.state !== "closed") ?? [...list].sort((a, b) => b.number - a.number)[0];
+    for (const m of list.filter((p) => p.state === "merged" && p.head)) {
+      const lk = `${folder}|${m.head}`;
+      if (!(lk in facts.local)) facts.local[lk] = commitsAfter(folder, branch, m.head);
+    }
+    if (pr && pr.state === "open" && reviewedAt[r.slice] && cols.indexOf(rowColumn(r, cols)) >= fin && pr.at === undefined) {
+      const repo = pr.url ? githubRepo(pr.url.replace(/\/pull\/\d+.*$/, "")) ?? gh : gh;
+      const a = ghJson(folder, ["pr", "view", String(pr.number), "--repo", repo, "--json", "commits"]);
+      const c = a.json?.commits ?? [];
+      pr.at = c.length ? c[c.length - 1].committedDate ?? null : null;
+    }
+  }
+  facts.unreadable = [...bad.values()];
+  return facts;
+}
+
+// syncRow's facts for one row, from syncFacts' (a row read again with a branch or PR cell nobody read: not read).
+function rowFacts(facts, r, reviewedAt) {
+  const at = facts.where[r.slice];
+  if (!at) return { reviewedAt: reviewedAt[r.slice] ?? null };
+  const cell = prRef(r.pr), branch = String(r.branch ?? "").trim();
+  const bk = `${at.folder}|${branch.toLowerCase()}`, nk = `${at.folder}|${cell}`;
+  const local = {};
+  for (const [k, v] of Object.entries(facts.local)) if (k.startsWith(`${at.folder}|`)) local[k.slice(at.folder.length + 1)] = v;
+  return { named: cell ? (nk in facts.named ? facts.named[nk] : undefined) : undefined, onBranch: branch ? facts.branch[bk] : undefined, local, reviewedAt: reviewedAt[r.slice] ?? null };
+}
+
+// Each row judged (slicetable.js syncRow), with what --branch writes. { results: [{ slice, repo, now, github, change,
+// held, why, merged, unanswered }], set, fields, rowsAfter, cardTo }.
+function syncDecide({ card, rows, board, facts, reviewedAt, unanswered, branchFor, sliceIds }) {
+  const set = {}, results = [];
+  const bwOf = (r0) => (branchFor[r0.slice] && !String(r0.branch ?? "").trim() ? branchFor[r0.slice] : null);
+  // The rows as they are once --branch is written: a row's siblings are the other rows on its branch.
+  const eff = rows.map((r0) => (bwOf(r0) ? { ...r0, branch: bwOf(r0) } : r0));
+  for (const r0 of rows) {
+    const bw = bwOf(r0);
+    const r = bw ? { ...r0, branch: bw } : r0;
+    const v = syncRow(r, { ...rowFacts(facts, r, reviewedAt), siblings: siblingRows(r, eff, card.home) }, board);
+    const change = {};
+    if (bw) change.branch = bw;
+    if (v.to) change.status = v.to;
+    if (v.link) change.pr = v.link;
+    if (Object.keys(change).length) set[r.slice] = change;
+    const gp = v.pr ? { number: v.pr.number, url: v.pr.url, state: v.pr.state, mergedAt: v.pr.mergedAt ?? null } : null;
+    results.push({ slice: r.slice, repo: facts.where[r.slice]?.repo ?? (rowRepo(r, rows, card.home) || null), now: { status: rowColumn(r0, board.columns), branch: r0.branch || null, pr: r0.pr || null },
+      github: gp, change: Object.keys(change).length ? change : null, held: v.held, why: v.why,
+      merged: v.merged ? { number: v.merged.number, url: v.merged.url, mergedAt: v.merged.mergedAt ?? null } : null,
+      unanswered: v.to ? unanswered[r.slice] ?? [] : [] });
+  }
+  const rowsAfter = rows.map((r) => ({ ...r, status: set[r.slice]?.status ?? r.status }));
+  const cardTo = cardAfter(card.status, rowsAfter, board, sliceIds);
+  return { results, set, fields: cardTo ? { status: cardTo } : {}, rowsAfter, cardTo };
+}
+
+const critWords = (ns) => (ns.length ? ` (${ns.length === 1 ? `criterion ${ns[0]} has` : `criteria ${ns.join(", ")} have`} no answer)` : "");
+const slicesWord = (ids) => ids.join(", ");
+// Rows with the same words, one line: [{ ids, text, crit }].
+function groupLines(items) {
+  const out = [];
+  for (const it of items) {
+    const g = out.find((x) => x.text === it.text && x.key === it.key);
+    if (g) { g.ids.push(it.id); for (const n of it.crit) if (!g.crit.includes(n)) g.crit.push(n); }
+    else out.push({ ids: [it.id], text: it.text, key: it.key, crit: [...it.crit] });
+  }
+  for (const g of out) g.crit.sort((a, b) => a - b);
+  return out;
+}
+// One row's report line (without its slice), or null when GitHub and the row agree.
+function syncLine(x, board) {
+  const col = F.columnLabel(x.now.status);
+  const on = x.change?.branch ? `on ${x.change.branch}: ` : "";
+  const no = (p) => `#${p.number}`;
+  const merged = (p) => `${no(p)} merged${dayOf(p.mergedAt) ? ` ${dayOf(p.mergedAt)}` : ""}`;
+  const link = x.change?.pr ? (x.github?.state === "open" ? `open pull request ${no(x.github)}${x.now.branch || x.change?.branch ? ` on ${x.change?.branch ?? x.now.branch}` : ""} not linked → link` : `${no(x.github)} not linked → link`) : null;
+  if (x.change?.status) return `${on}${merged(x.github)}; marked ${col} → ${F.columnLabel(x.change.status)}`;
+  if (x.held && x.merged) return `${on}${merged(x.merged)}, held back: ${x.held}${link ? `; ${link}` : ""}`;
+  if (x.held && (x.why === "closed" || x.why === "reopened")) return `${on}${x.held}; left in ${col}`;
+  if (x.held) return `${on}${x.held}`;
+  if (link) return `${on}${link}`;
+  if (on) return `${on}no pull request yet; Branch written`;
+  return null;
+}
+// One row's sentence after --apply, or null.
+function syncDoneLine(x) {
+  const on = x.change?.branch ? ` on ${x.change.branch}` : "";
+  const linked = x.change?.pr ? ` linked to #${x.github.number}` : "";
+  if (x.change?.status) {
+    const day = dayOf(x.github.mergedAt) ? ` ${dayOf(x.github.mergedAt)}` : "";
+    return `${on ? `${on}: #${x.github.number} merged${day} ` : " "}→ ${F.columnLabel(x.change.status)}${linked ? `,${linked}` : ""}`;
+  }
+  const head = on && linked ? `${on},${linked}` : on || linked;
+  if (x.held) return `${head}${head ? "; " : " "}${x.merged ? "held back" : "left"}: ${x.held}`;
+  if (head) return head;
+  return null;
+}
+
+// spec sync <id> [--apply] [--branch <name> --slice S,…] [--json].
+function cmdSpecSync(w, all, id, flags) {
+  if (flags.me) fail("spec sync takes no --me: it writes only what GitHub shows, whoever runs it.", 2, { ok: false, error: "refused", why: "me" });
+  if (!id) fail("spec sync <id> [--apply] [--branch <name> --slice S,…]", 2);
+  const apply = flags.apply !== undefined;
+  const s = resolveSpec(all, id, flags.at);
+  if (s.sp.error) fail(`${s.sp.id} can't be read: ${s.sp.error}`, 2, { ok: false, error: "unreadable" });
+  const sid = s.sp.id;
+  const hint = `herdr-ws-spec spec cards ${sid}`;
+  const no = F.buildRefusal({ id: sid, status: s.sp.status, origin: s.sp.origin });
+  if (no?.error === "not accepted") fail(`${sid} isn't accepted yet, so it has no card to sync.`, 2, { ...no, message: `${sid} isn't accepted yet, so it has no card to sync.` });
+  if (no) fail(no.message, 2, no);
+  // --branch and --slice go together, each slice the spec's.
+  const sliceIds = s.parsed.slices.map((x) => String(x.id).toUpperCase());
+  const named = [...new Set((flags.slice ?? []).flatMap((v) => String(v === true ? "" : v).split(",")).map((x) => x.trim().toUpperCase()).filter(Boolean))];
+  if (flags.branch !== undefined && !named.length) fail("--branch goes with --slice: which slices are on it (--slice S2,S3)", 2, { ok: false, error: "slice" });
+  if (named.length && flags.branch === undefined) fail("--slice goes with --branch: the branch those slices were built on", 2, { ok: false, error: "branch" });
+  const strange = named.filter((x) => !sliceIds.includes(x));
+  if (strange.length) fail(`${sid} has no slice ${strange.join(", ")}; its slices are ${sliceIds.join(", ") || "none"}. Nothing was written.`, 2, { ok: false, error: "slice", slices: sliceIds });
+  let branchName = null;
+  if (flags.branch !== undefined) {
+    branchName = String(flags.branch === true ? "" : flags.branch).trim();
+    if (!F.okBranchName(branchName)) fail(`--branch takes a branch's name (feat/gift-checkout), not ${JSON.stringify(branchName)}`, 2, { ok: false, error: "branch" });
+  }
+  // The card and its table.
+  const board = F.boardColumns(w.cfg, w.id);
+  const card = F.specCardOf(cards(w), sid);
+  if (!card) fail(`${sid} has no card yet; run ${hint} to make it. Nothing was written.`, 2, { ok: false, error: "card" });
+  const text0 = read(card.file) ?? "";
+  if (!card.rows || sliceTableProblem(text0)) fail(`${card.id} has no ## Slices table with a Slice column; run ${hint} to write its rows. Nothing was written.`, 2, { ok: false, error: "table", card: card.id });
+  const rows = card.rows;
+  const missing = sliceIds.filter((x) => !rows.some((r) => r.slice === x));
+  const branchFor = {};
+  if (branchName) {
+    const noRow = named.filter((x) => missing.includes(x));
+    if (noRow.length) fail(`${noRow.join(", ")} has no row on ${card.id}; run ${hint} first. Nothing was written.`, 2, { ok: false, error: "row", slices: noRow });
+    const other = named.map((x) => rows.find((r) => r.slice === x)).filter((r) => String(r.branch ?? "").trim() && r.branch.trim().toLowerCase() !== branchName.toLowerCase());
+    if (other.length) fail(`${other.map((r) => `${r.slice} is on ${r.branch.trim()}`).join(", ")}, not ${branchName}; nothing was written.`, 2, { ok: false, error: "branch", slices: other.map((r) => ({ slice: r.slice, branch: r.branch.trim() })) });
+    for (const x of named) branchFor[x] = branchName;
+  }
+  // The answers: a slice's criteria with none (named when it moves), and when they were last answered (criterion 7).
+  const history = F.specHistory(readReviews(w), sid);
+  const unanswered = {}, reviewedAt = {};
+  for (const sl of s.parsed.slices) {
+    const ns = (sl.criteria ?? []).map(Number);
+    const k = String(sl.id).toUpperCase();
+    unanswered[k] = ns.filter((n) => !F.criterionTrail(history, n).latest);
+    const ats = history.filter((h) => ns.includes(Number(h.criterion))).map((h) => h.at).filter(Boolean).sort();
+    reviewedAt[k] = ats[ats.length - 1] ?? null;
+  }
+  const judged = rows.map((r) => (branchFor[r.slice] && !String(r.branch ?? "").trim() ? { ...r, branch: branchFor[r.slice] } : r));
+  const facts = syncFacts(w, card, judged, board, reviewedAt);
+  const ctx = { board, facts, reviewedAt, unanswered, branchFor, sliceIds };
+  let d = syncDecide({ ...ctx, card, rows });
+  const missingJson = missing.map((x) => ({ slice: x, now: null, github: null, change: null, held: `no row on ${card.id}; run ${hint}`, why: "row" }));
+  const jsonRows = (list) => [...list.map(({ unanswered: u, ...x }) => ({ ...x, ...(u.length ? { unanswered: u } : {}) })), ...missingJson];
+  const col = F.columnLabel(rowColumn({ status: card.status }, board.columns));
+  // GitHub couldn't be read for a repo: its reason, the table as it stands, nothing written (exit 3).
+  if (facts.unreadable.length) {
+    const msg = facts.unreadable.map((u) => `couldn't read GitHub for ${u.repo} (${u.why}); nothing was written.`);
+    const why = Object.fromEntries(facts.unreadable.flatMap((u) => u.slices.map((x) => [x, `couldn't read GitHub for ${u.repo} (${u.why})`])));
+    const list = d.results.map((x) => (why[x.slice] ? { ...x, github: null, change: null, held: why[x.slice], why: "unreadable", merged: null, unanswered: [] } : x));
+    const json = { ok: false, error: "unreadable", card: card.id, rows: jsonRows(list), applied: false, cardMoved: false, unreadable: facts.unreadable, message: msg.join(" ") };
+    if (JSON_OUT) { process.stdout.write(JSON.stringify(json) + "\n"); process.exit(3); }
+    process.stderr.write(msg.map((m) => `herdr-ws-spec: ${m}\n`).join(""));
+    process.stdout.write(`${rows.map((r) => [r.slice, F.columnLabel(rowColumn(r, board.columns)), r.branch, r.pr ? (prRef(r.pr).startsWith("#") ? prRef(r.pr) : `#${prRef(r.pr).split("#").pop()}`) : ""].filter(Boolean).join(" ")).join(", ")}.\n`);
+    process.exit(3);
+  }
+  const changed = () => Object.keys(d.set).length;
+  if (!apply) {
+    const groups = new Map();
+    for (const x of d.results) {
+      const t = syncLine(x, board);
+      if (!t) continue;
+      const repo = x.repo ?? "";
+      if (!groups.has(repo)) groups.set(repo, []);
+      groups.get(repo).push({ id: x.slice, text: t, key: x.change?.status ? "move" : "", crit: x.unanswered });
+    }
+    const L = [];
+    for (const [repo, items] of groups) {
+      L.push(`${card.id} (${col})${repo ? `, ${repo}` : ""}:`);
+      for (const g of groupLines(items)) L.push(`  ${slicesWord(g.ids)}: ${g.text}${critWords(g.crit)}`);
+    }
+    if (missing.length) { if (!L.length) L.push(`${card.id} (${col}):`); L.push(`  ${missing.join(", ")}: no row on ${card.id}; run ${hint}`); }
+    const n = changed();
+    const notDone = [...d.rowsAfter.filter((r) => rowColumn(r, board.columns) !== board.columns[board.columns.length - 1]).map((r) => r.slice), ...missing]
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    if (!n && !d.cardTo) L.push("Nothing to fix.");
+    else {
+      const cardWords = d.cardTo ? `the card moves to ${F.columnLabel(d.cardTo)}` : `the card stays in ${col}${notDone.length ? ` (${slicesWord(notDone)} ${notDone.length === 1 ? "isn't" : "aren't"} done)` : ""}`;
+      L.push(n ? `--apply would change ${n} ${n === 1 ? "row" : "rows"}; ${cardWords}.` : `--apply would move the card to ${F.columnLabel(d.cardTo)}.`);
+    }
+    out({ ok: true, card: card.id, rows: jsonRows(d.results), applied: false, cardMoved: false, cardTo: d.cardTo ?? null, unreadable: [] }, L.join("\n"));
+    return;
+  }
+  // --apply: under the tasks/ lock, one write over the text just read; read and decided again when it changed.
+  if (changed() || d.cardTo) {
+    lockTasks(w);
+    const r = writeCard(card.file, (k) => {
+      if (!k.rows) return { ok: false, error: "table", card: card.id, message: `${card.id} has no ## Slices table any more; nothing was written.` };
+      d = syncDecide({ ...ctx, card: { ...card, status: k.status }, rows: k.rows });
+      return { ok: true, card: card.id, set: d.set, fields: d.fields };
+    });
+    if (!r.ok) fail(r.message, 2, r);
+  }
+  const groups = [];
+  for (const x of d.results) {
+    const t = syncDoneLine(x);
+    if (t) groups.push({ id: x.slice, text: t, key: "", crit: x.unanswered });
+  }
+  const L = groupLines(groups).map((g) => `${slicesWord(g.ids)}${g.text}${critWords(g.crit)}.`);
+  if (missing.length) L.push(`${slicesWord(missing)}: no row on ${card.id}; run ${hint}.`);
+  if (d.cardTo) L.push(`${card.id} moved to ${F.columnLabel(d.cardTo)}.`);
+  if (!changed() && !d.cardTo) L.push("Nothing to fix.");
+  out({ ok: true, card: card.id, rows: jsonRows(d.results), applied: Boolean(changed() || d.cardTo), cardMoved: Boolean(d.cardTo), ...(d.cardTo ? { cardStatus: d.cardTo } : {}), unreadable: [] }, L.join(" "));
+}
+
 // The documents folder's files (subfolders too), and every document a spec quotes from elsewhere.
 function cmdDocs(w, name = null) {
   const all = collectSpecs(w);
@@ -3266,7 +3574,7 @@ function cmdDocs(w, name = null) {
 function cmdSpec(w, pos, flags) {
   const sub = pos.shift();
   if (!flags.help) tooMany(`spec ${sub}`, pos, sub === "review" && flags.batch !== undefined ? { "spec review": flags.batch === true ? 2 : 1 } : SPEC_TAKES);
-  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, cards, review, start or done", 2);
+  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, cards, review, start, done or sync", 2);
   const all = collectSpecs(w);
   if (sub === "list") { noteSpecsSeen(w, all); return cmdSpecList(w, all); }
   if (sub === "show") return cmdSpecShow(w, all, pos[0], flags);
@@ -3279,6 +3587,7 @@ function cmdSpec(w, pos, flags) {
   if (sub === "review") return cmdSpecReview(w, all, pos, flags);
   if (sub === "start") return cmdSpecStart(w, all, pos, flags);
   if (sub === "done") return cmdSpecDone(w, all, pos, flags);
+  if (sub === "sync") return cmdSpecSync(w, all, pos[0], flags);
   fail(`no command spec ${sub} (herdr-ws-spec help lists them)`, 2);
 }
 
@@ -3286,7 +3595,7 @@ function cmdSpec(w, pos, flags) {
 // refused, never dropped: a value whose flag didn't take it would otherwise vanish. spec start and spec done take any
 // number of slices (one the spec hasn't is refused by name); spec review --batch takes the id and the file.
 const TAKES = { list: 0, show: 1, scan: 0, accept: 1, decline: 1, reopen: 1, seen: 1, ask: 1, "send-back": 1, review: 2, status: 0, on: 0, off: 0, set: 4, "agent-block": 0, docs: 1, help: 0 };
-const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3 };
+const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3, "spec sync": 1 };
 function tooMany(cmd, rest, table) {
   if (!cmd || !(cmd in table) || rest.length <= table[cmd]) return;
   const extra = rest.slice(table[cmd]).map((x) => JSON.stringify(String(x).length > 60 ? String(x).slice(0, 57) + "…" : String(x))).join(", ");
@@ -3411,6 +3720,17 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                brings the spec's last rows to the finish column also waits for every failure case
                                (refused while one has no answer or its newest differs; partly and not checked are
                                said); earlier slices' done doesn't
+  spec sync <id> [--apply] [--branch NAME --slice S[,S]...]
+                               each slice row's branch and pull request read on GitHub (gh, in the row's repo):
+                               what differs, one line per row, and how many rows --apply would change, or
+                               "Nothing to fix.". --apply writes them and the card's status: in one write: a
+                               merged pull request's rows to the last column (its link into a blank PR cell),
+                               an open one's link; held back, with the reason, when the branch has a newer
+                               pull request or commits after the merged head, or the row was started after the
+                               merge. Never moves a row back. --branch --slice writes NAME into those rows'
+                               blank Branch cells first (a row on another branch: refused). GitHub unreadable
+                               for a row's repo: its reason, nothing written, exit 3. --json answers { ok, card,
+                               rows: [{ slice, now, github, change, held }], applied, cardMoved, unreadable }
   docs [<name>]                the documents folder and every document a spec quotes; one document's text
   (spec accept, decline, ask and answer are the person's, from Specs)
 
