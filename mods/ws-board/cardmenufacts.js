@@ -1,0 +1,77 @@
+// cardmenufacts.js: what a card offers, column by column, as rules `node` can test (main.js draws them).
+// It has no imports (columnName is slicefacts.js' columnLabel, written again so it stands alone).
+//
+// A card shows only its next step under its title, and its ⋯ (on hover, at the right of its id line) and its
+// right-click open one menu with the rest:
+// - before the board's start column (Backlog, Todo): Start and Worktree (Worktree left out when it has its
+//   worktree already: Start runs there); the menu has Start with….
+// - from the start column to before the finish column (Doing): the same while it never had an agent; once its
+//   agent ended, Continue (Start again, in its worktree when it has one) and "Agent ended"; the menu has Start with….
+// - from the finish column to before the last (Review): no buttons and no "Agent ended" (its agent finished and
+//   handed it over); the menu has Continue with review notes… (Start with…, on its branch).
+// - the last column (Done): no buttons.
+// - a live agent on it: its status and Go to, as before; the menu has Go to.
+// - a parent card with slices or a group card's cards: its Build button, as before (main.js); the menu has only the
+//   moves and Open card, since Start isn't offered there.
+// Every menu then has a move to the column before and the one after the card's, and Open card, last.
+
+const low = (v) => String(v ?? "").trim().toLowerCase();
+export const columnName = (c) => { const s = String(c ?? ""); return s.charAt(0).toUpperCase() + s.slice(1).replace(/[-_]+/g, " "); };
+
+// Where a column sits: "before" the start column, "doing" (start up to finish), "review" (finish up to the last),
+// "done" (the last). A column the board doesn't list counts as its first. Without a start column, the board's
+// third (as boardOf picks it); without a finish column, the last.
+export function phaseOf(column, columns = [], start = null, finish = null) {
+  const cols = (columns ?? []).map(low);
+  if (!cols.length) return "before";
+  const at = Math.max(0, cols.indexOf(low(column)));
+  const last = cols.length - 1;
+  const s = cols.includes(low(start)) ? cols.indexOf(low(start)) : Math.min(2, last);
+  const f = cols.includes(low(finish)) ? cols.indexOf(low(finish)) : last;
+  if (at === last) return "done";
+  if (at >= f) return "review";
+  if (at >= s) return "doing";
+  return "before";
+}
+
+// What the card shows and its menu has. card: { column, live (an agent runs on it), ended (it had one, gone now),
+// tree (its worktree is there), parent (it builds slices or cards instead of starting) }; board: { columns, start,
+// finish }. → { phase, buttons: ["start", "worktree"] | ["continue"] | [], ended: whether "Agent ended" shows,
+// menu: [{ id, label, column?, sep? }] }.
+export function cardActions(card = {}, board = {}) {
+  const columns = (board.columns ?? []).map(low);
+  const phase = phaseOf(card.column, columns, board.start, board.finish);
+  const live = Boolean(card.live), ended = !live && Boolean(card.ended), parent = Boolean(card.parent);
+  let buttons = [];
+  const menu = [];
+  if (live) {
+    menu.push({ id: "goto", label: "Go to its agent" });
+  } else if (!parent) {
+    if (phase === "before" || (phase === "doing" && !ended)) {
+      buttons = card.tree ? ["start"] : ["start", "worktree"];
+      menu.push({ id: "startwith", label: "Start with…" });
+    } else if (phase === "doing") {
+      buttons = ["continue"];
+      menu.push({ id: "startwith", label: "Start with…" });
+    } else if (phase === "review") {
+      menu.push({ id: "startwith", label: "Continue with review notes…" });
+    }
+  }
+  // The neighbours: the column before the card's and the one after (none past the ends).
+  const at = Math.max(0, columns.indexOf(low(card.column)));
+  const moves = [at - 1, at + 1].filter((i) => i >= 0 && i < columns.length)
+    .map((i) => ({ id: `move:${columns[i]}`, label: `Move to ${columnName(columns[i])}`, column: columns[i] }));
+  moves.forEach((m, i) => menu.push(i === 0 && menu.length ? { ...m, sep: true } : m));
+  menu.push({ id: "open", label: "Open card", sep: menu.length > 0 });
+  return { phase, buttons, ended: ended && (phase === "before" || phase === "doing"), menu };
+}
+
+// The menu's height in the popup (5px padding top and bottom, its title line, 31px a row, 9px a separator).
+export const cardMenuHeight = (menu = []) => 10 + 25 + menu.length * 31 + menu.filter((m) => m.sep).length * 9;
+
+// Where the ⋯'s menu goes: under the button, in window points (the press's bounds), or null (at the pointer).
+export function menuAt(bounds) {
+  if (!bounds) return null;
+  const x = bounds.origin?.x ?? bounds.x, y = bounds.origin?.y ?? bounds.y, h = bounds.size?.height ?? bounds.height;
+  return [x, y, h].every((n) => typeof n === "number" && isFinite(n)) ? { x: Math.max(0, x), y: y + h + 4 } : null;
+}
