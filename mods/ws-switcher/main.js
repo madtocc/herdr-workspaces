@@ -52,6 +52,10 @@
 //                        copy that opened it (owner) to start a card with another agent, folder or first message
 //   workspaces.board.added  { ws, id, at }: ws-board's task dialog added that card; the board empties a search that would hide it
 //   workspaces.board.closed <ms>: ws-board's task dialog just saved or deleted; the board ignores a click under it for 500 ms
+//   workspaces.board.build  { ws, file, spec: { id, title, file }, at, taken? }: Specs' Build N slices… asks that
+//                        workspace's board to open its start dialog on the spec's one card (file); the board copy
+//                        that takes it marks it taken (ws-board buildAsked(), within 15 s)
+//   workspaces.worktrees.changed <ms>: Worktrees just removed worktrees; every Worktrees copy reads again
 //   workspaces.board.mark   { [url]: { state: "ask"|"marking"|"ready"|"failed", at, owner?, number?, seen? } }: ws-board's Mark ready
 //                        marks (markfacts.js): the task dialog asks its board copy (owner) to run gh pr ready; "ready" says
 //                        "Ready" on the pull request's chip until the switcher's next read of it, 3 minutes at most
@@ -60,6 +64,8 @@
 //   `screen-<view>`, in place of the terminals) or beside the shown tab's terminals as a pane.
 //   workspaces.screens, workspaces.screens.space: gone (the views opened full size before, the tab bar's
 //                        pins); this block clears what an older build left there once when it starts
+//   workspaces.panel, workspaces.beside: gone (the old Expand's state and an older beside ask); ws-tabs clears
+//                        what an older build left there (undoPanel())
 //   workspaces.screen    { ws, space?, screen, at } or null: the view shown in place of the tabs (space: a space's
 //                        view's space). Anyone sets it (ws-tabs' pills; null from ws-spaces and ws-agents when a
 //                        space or agent is clicked); this block shows it (coverWork())
@@ -92,6 +98,8 @@
 //   workspaces.files.recent  [{ path, on, root, at }], newest first: the files Files opened lately (20 per folder it
 //                        showed, 200 in all; filesfacts.js rememberRecent), which Open file lists while its box is empty
 //   workspaces.files.prefs   { byExt, last }: Files' Open with… memory (~/.herdr/files-prefs.json), so every copy follows a pick
+//   workspaces.files.changed  { id, kind: "rename" | "trash", from, to?, on, at, by }: a Files copy renamed, moved or
+//                        trashed a file; every other copy's open file follows it (followChange(); a trashed one closes)
 //   workspaces.beside.panes  pane id -> { ws, screen }: the views this block opened as panes (nothing else tells them
 //                        from a pane split in by hand; beside.js). Closed when the view's add-on is turned off;
 //                        an entry goes once its pane has been gone a while (followBeside())
@@ -113,6 +121,10 @@
 //                        from its own run record (runfacts.js investigateTask; word: what History showed, used only
 //                        where the record has no outcome) and starts it in the run's workspace (investigate(); one
 //                        start per run within 5 s)
+//   workspaces.presets   { global: [...], workspaces: { id: [...] } }: the agent presets this block (or the background
+//                        runner) read from the templates folder and each workspace's agents/ folder (loadPresets()),
+//                        for ws-presets, ws-agents, ws-new-menu and the board's Start dialogs
+//   workspaces.launcher  true when herdr-ws-agent is on PATH (loadPresets()): presets and Hand off start through it
 //   workspaces.order     { order, folded, scratchFolded, hidden, hiddenFolded }: the menu's order, folded groups and hidden
 //                        workspaces (arrange.js, hiddenwsfacts.js, ~/.herdr/workspaces/.order.json)
 //   workspaces.arrange   { order?, folded?, scratchFolded?, hidden?, hiddenFolded?, groups?: { id: group or null }, at }: the
@@ -185,6 +197,18 @@
 //                        screens: via "launchd" or "systemd" (started at login) or "hc" (a terminal herdr-core
 //                        holds), login: it starts at login (its LaunchAgent or systemd unit file, plist, is there)
 //   workspaces.runner.set  { on?, login?, at }: a screen asks to turn it, or Start at login, on or off
+//   workspaces.automations  { [workspace]: [automation] }: each workspace's automations as the runner reads them, with
+//                        whether their check and script are allowed and any warning (automations.js, its header has
+//                        the fields; the background runner's state.json copied in), for the Automations screen,
+//                        Settings and the bell
+//   workspaces.automations.global  [automation]: the global automations, the same way
+//   workspaces.automation.runs  [run]: the runner's runs, newest first (automations.js), for the Automations screen,
+//                        History and the bell
+//   workspaces.automation.run     { workspace, name, text?, at }: Run now (the Automations screen, History) asks the
+//                        runner to run that automation (text: the {{text}} Run now's box filled in)
+//   workspaces.automation.allow   { workspace ("*": global), name, check?, script?, at }: the Automations screen asks
+//                        the runner to allow that exact check or script text
+//   workspaces.automation.cancel  { workspace, name, id, at }: the Automations screen's Cancel on a queued run
 // Not this block's: the package's own settings, ~/.herdr/settings.jsonc, as ws-agents
 // reads it (and our Settings window, ws-settings, sets it when you change one; settingsfacts.js).
 //   workspaces.settings    { experimental: { <key>: true|false }, features: { <key>: true|false } }
