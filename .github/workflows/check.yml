@@ -1,0 +1,22 @@
+# Runs the package's checks (scripts/check.sh: byte copies between mods, the installers, the lists the
+# README and the scripts keep, the drawings, personal paths and emails, every script parsing) on each
+# pull request and each push to main. Offline and a few seconds; it needs only sh, git and Node.
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: sh scripts/check.sh
