@@ -582,7 +582,7 @@ export default class Files extends View {
       const q = this.finder.value().trim();
       if (q.length >= 2 || !q) this.runSearch(cx);
     }
-    if (this.copiedAt && now - this.copiedAt >= 1200) { this.copiedAt = 0; cx.notify(); }
+    if (this.copiedAt && now - this.copiedAt >= 1200) { this.copiedAt = 0; this.copied = null; cx.notify(); }
     // A close waiting for Esc's key-up that never came (finishClose()): UP_CLOSE_WAIT after the last Esc.
     if (this.closeOnUp && upCloseDue(this.closeKeyAt, now)) this.closeWaited(cx);
     if (this.savedAt && !(now - this.savedAt >= 0 && now - this.savedAt < SAVED_MS)) { this.savedAt = 0; cx.notify(); }
@@ -839,6 +839,7 @@ export default class Files extends View {
     this.code?.release(); this.code = null; this.discardArmed = 0;
     this.file = null; this.fk = null; this.fileError = null; this.fileGone = false; this.fileSize = null; this.loadingFile = false;
     this.truncated = false; this.snapshot = null; this.dirty = false; this.conflict = false; this.saveError = null; this.saving = false; this.savedAt = 0;
+    this.copiedAt = 0; this.copied = null; // Copied speaks for the file that was copied, not the next one
     this.mdText = ""; this.img = null; this.withOpen = false; this.apps = null; this.pendingSwitch = null; this.editedAt = 0;
     this.recovery = null; this.draftDue = 0; this.offerWait = false; this.letGoDraft();
     this.codeFocused = false; // a released editor sends no blur: a swap mustn't take the keyboard back
@@ -1762,6 +1763,17 @@ export default class Files extends View {
     if (!this.file) return;
     cx.write_to_clipboard(nativePath(`${this.root}/${this.file}`, window()?.platform));
     this.copiedAt = Date.now();
+    this.copied = "path";
+    cx.notify();
+  }
+
+  // Copy text: the whole file as it's shown (the bar offers it only while it's clean and not cut
+  // short, so that's the file on disk), for a draft an agent wrote to be pasted where it goes.
+  copyWhole(cx) {
+    if (!this.file || !this.code) return;
+    cx.write_to_clipboard(this.code.value());
+    this.copiedAt = Date.now();
+    this.copied = "text";
     cx.notify();
   }
 
@@ -2731,10 +2743,12 @@ export default class Files extends View {
       .text_color(this.mode === mode ? t.foreground : t.muted).when(this.mode === mode, (s) => s.bg(t.selected).font_medium()).hover((s) => s.text_color(t.foreground))
       .when(mode !== "split", (s) => s.tooltip(`${window()?.platform === "macos" ? "⌘⇧V" : "Ctrl+Shift+V"} switches Source and Preview`))
       .on_click((_e, cx) => this.setMode(mode, cx)).child(label);
-    const copied = Boolean(this.copiedAt);
+    // Which of the two copy buttons says Copied (its check) for a moment.
+    const copied = this.copiedAt ? this.copied : null;
     // The clean bar's buttons slide in where Discard and Save were: they wait out calm() after a discard.
     const calmly = (fn) => (cx) => { if (!this.calm()) fn(cx); };
-    const copy = this.iconButton(t, "ws-files-copy", copied ? "check" : "copy", copied ? "Copied" : `Copy path`, calmly((cx) => this.copyPath(cx)));
+    const copy = this.iconButton(t, "ws-files-copy", copied === "path" ? "check" : "copy", copied === "path" ? "Copied" : `Copy path`, calmly((cx) => this.copyPath(cx)));
+    const copyText = this.iconButton(t, "ws-files-copy-text", copied === "text" ? "check" : "clipboard-copy", copied === "text" ? "Copied" : "Copy text", calmly((cx) => this.copyWhole(cx)));
     const save = window()?.platform === "macos" ? "⌘S" : "Ctrl+S";
     // Find in file: text only, not while a strip asks; narrow over a draft it gives Discard and Save the room (⌘F stays).
     const find = !this.pendingSwitch && st === "text" && Boolean(this.code) && !(narrow && (this.dirty || failed))
@@ -2754,7 +2768,7 @@ export default class Files extends View {
       // The one-file editor has no tree to reveal in, and its title bar's Open in Files leads to Open in ▾ (20).
       if (!this.on && !this.single) actions.push(this.openIn(t, "ws-files-open", "solid", narrow));
     } else {
-      actions.push(copy);
+      actions.push(copy, copyText);
       if (!narrow && !this.single) actions.push(this.iconButton(t, "ws-files-reveal", "reveal", "Reveal in tree", calmly((cx) => this.revealInTree(cx))));
       if (!narrow) actions.push(this.iconButton(t, "ws-files-refresh", "refresh", "Reload from disk", calmly((cx) => this.recheck(cx))));
       if (!this.on && !this.single) actions.push(this.openIn(t, "ws-files-open", "outline", narrow));
