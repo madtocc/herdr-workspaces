@@ -187,11 +187,14 @@ const tabOf = (world, tab) => {
 const paneOf = (world, pane) => (world?.panes ?? []).find((p) => p.pane === pane) ?? null;
 const panesIn = (world, tab) => (world?.panes ?? []).filter((p) => p.tab === tab);
 
-// The pane is its space's last: closing it (or moving it out) would close the space.
+// The space's holder (ws-empty-space's hidden tab, holderfacts.js's rule: all its panes are that mod's).
+const isHolder = (world, tab) => { const ps = panesIn(world, tab); return ps.length > 0 && ps.every((p) => p.mod === "ws-empty-space"); };
+
+// The pane is its space's last (its holder left out): closing it (or moving it out) would empty the space.
 export function lastOfSpace(world, pane) {
   const p = paneOf(world, pane);
   const at = p && tabOf(world, p.tab);
-  return Boolean(at) && (at.space.tabs ?? []).length === 1 && panesIn(world, p.tab).length === 1;
+  return Boolean(at) && (at.space.tabs ?? []).filter((c) => !isHolder(world, c.id)).length === 1 && panesIn(world, p.tab).length === 1;
 }
 
 // What a drag is, from its payload and the world now: { terminal, pane, tab, space, machine, view, panes }.

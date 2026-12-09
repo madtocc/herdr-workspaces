@@ -681,12 +681,54 @@ finish() {
 
 # ---- --uninstall ---------------------------------------------------------------
 
+# The holders: each space keeps one hidden tab (mod ws-empty-space) so it never closes with its last
+# terminal. With Herdr running and the workspaces layout switched away (nothing makes them again), the
+# ones in a space that has other tabs close, before the mods go, so no space keeps a tab for a mod that's
+# gone. One alone in its space stays (closing it would close the space). Read off Herdr's saved layout
+# (herdr-core's "herdr-app" document, `hc connect`).
+close_holders() {
+  have node && have hc || return 0
+  ids=$(node -e '
+    const { spawn } = require("child_process");
+    const c = spawn("hc", ["connect"], { stdio: ["pipe", "pipe", "ignore"] });
+    let buf = "";
+    const stop = setTimeout(() => c.kill(), 10000);
+    c.on("error", () => {});
+    c.stdout.on("data", (d) => {
+      buf += d;
+      const i = buf.indexOf("\n");
+      if (i < 0) return;
+      clearTimeout(stop); c.kill();
+      let doc = {};
+      try { doc = JSON.parse(buf.slice(0, i)).result?.value ?? {}; } catch {}
+      const holder = (tab) => {
+        const blocks = [];
+        const walk = (n) => { if (!n || typeof n !== "object") return; if (Array.isArray(n.children)) n.children.forEach(walk); else if (n.content) blocks.push(n.content); };
+        walk(tab?.root);
+        return blocks.length > 0 && blocks.every((b) => b?.mod === "ws-empty-space");
+      };
+      for (const s of doc.spaces ?? []) {
+        const tabs = s.tabs ?? [], h = tabs.filter(holder);
+        if (h.length < tabs.length) for (const t of h) console.log(t.id);
+      }
+    });
+    c.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "doc.get", params: { name: "herdr-app" } }) + "\n");
+  ' 2>/dev/null) || return 0
+  n=0
+  for id in $ids; do
+    "$(app)" "do" tab.close "{\"id\":\"$id\",\"confirmed\":true}" >/dev/null 2>&1 && n=$((n + 1))
+  done
+  [ "$n" -gt 0 ] && step "spaces: closed their $n hidden empty-space tabs"
+  return 0
+}
+
 uninstall() {
   [ -d "$home/mods/ws-switcher" ] || fail "Workspaces isn't installed in $home"
   say "Taking Workspaces out of $home"
   bins=$home/mods/ws-switcher/bin
   if [ "$dry" = 1 ]; then
     step "would: stop the background runner and Start at login, uninstall the Protected broker, close the browser sessions,"
+    step "       close the spaces' hidden empty-space tabs (where a space has other tabs),"
     step "       move layouts/workspaces.json and mods/ws-* to $backup,"
     step "       remove the herdr-ws-* links, the launcher's lines in programs.json and the shell line in config.toml,"
     step "       move the agent skills it added and you haven't changed (with their Claude links) to $backup,"
@@ -699,7 +741,10 @@ uninstall() {
     if [ "$(uname -s)" = Darwin ]; then "$bins/herdr-ws-secret" broker uninstall >/dev/null 2>&1 || true; fi
     "$bins/herdr-ws-browser" close --all --everywhere >/dev/null 2>&1 || true
   fi
-  if app_running; then "$(app)" "do" layout.switch '{"name":"main"}' >/dev/null 2>&1 || true; fi
+  if app_running; then
+    "$(app)" "do" layout.switch '{"name":"main"}' >/dev/null 2>&1 || true
+    close_holders
+  fi
 
   mkdir -p "$backup/mods" "$backup/layouts"
   for d in "$home"/mods/ws-*; do

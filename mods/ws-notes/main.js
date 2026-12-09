@@ -15,7 +15,8 @@
 // Notes start nothing themselves: work goes through the board. Move to the board
 // writes a card from the note (the board's writer: nextId, withFields, copied from
 // ws-board) in the board's first column, then moves the note to the Trash, so the idea
-// waits in one place. Delete moves a note to the Trash. While the Board add-on is off in
+// waits in one place. Delete moves a note to the Trash. Copy text puts the whole note on
+// the clipboard (an agent's draft, pasted where it goes); its icon turns to a check for a moment. While the Board add-on is off in
 // Settings > Features (shared "workspaces.settings"), Move to the board isn't offered (the
 // button and moveToBoard() itself), and the empty note's hint doesn't name the board.
 //
@@ -212,6 +213,7 @@ export default class Notes extends View {
   reset() {
     this.st.reset(this.workspace, this.workspace ? notesDir(this.workspace) : null);
     this.confirming = false; // Delete asked once
+    this.copiedAt = 0; // Copy text pressed (it says Copied for a moment)
     this.busy = null; // "move" | "delete" | "switch"
     this.error = null; // what went wrong last, under the bar
     this.setEditor("");
@@ -252,6 +254,7 @@ export default class Notes extends View {
     }
     if (this.again) { this.again = false; this.load(cx); }
     if (st.dirty && !st.saving && st.conflict === null && Date.now() - st.typedAt > QUIET) this.save(cx);
+    if (this.copiedAt && !(Date.now() - this.copiedAt >= 0 && Date.now() - this.copiedAt < 1200)) { this.copiedAt = 0; cx.notify(); }
     // "5m" and the like stay true.
     if (Date.now() - (this.drawnAt ?? 0) > 30000) { this.drawnAt = Date.now(); cx.notify(); }
   }
@@ -312,6 +315,7 @@ export default class Notes extends View {
       this.st.openNote(n);
       this.keep("open", n.name);
       this.confirming = false;
+      this.copiedAt = 0;
       this.page = "note";
       this.editor.focus();
     });
@@ -321,6 +325,7 @@ export default class Notes extends View {
     this.leave(cx, () => {
       this.st.draft();
       this.confirming = false;
+      this.copiedAt = 0;
       this.page = "note";
       this.editor.focus();
     });
@@ -329,6 +334,7 @@ export default class Notes extends View {
   // The next note after one left, else a new one.
   openNext() {
     const next = this.shownNotes()[0] ?? this.st.notes[0] ?? null;
+    this.copiedAt = 0;
     if (next) { this.st.openNote(next); this.keep("open", next.name); } else this.st.draft();
   }
 
@@ -387,6 +393,15 @@ export default class Notes extends View {
   disarm(cx) {
     if (!this.confirming || this.busy === "delete") return;
     this.confirming = false;
+    cx.notify();
+  }
+
+  // Copy text: the whole note as it is in the editor, typed or not yet saved.
+  copyText(cx) {
+    const text = this.editor.value();
+    if (!text.trim()) return;
+    cx.write_to_clipboard(text);
+    this.copiedAt = Date.now();
     cx.notify();
   }
 
@@ -526,6 +541,8 @@ export default class Notes extends View {
     // Delete asked once: the bar holds only the question. Delete sits at the right here, so
     // Cancel takes its place and the named delete steps in on the inner side.
     const armed = this.confirming;
+    // Copy text pressed less than 1.2 s ago (decided here, so a screen that was away doesn't show a stale check).
+    const copied = Boolean(this.copiedAt) && Date.now() - this.copiedAt >= 0 && Date.now() - this.copiedAt < 1200;
     const deleting = this.busy === "delete";
     const name = titleOf(this.editor.value()) || open?.title || "";
     const named = name ? `Delete “${name}”` : "Delete this note";
@@ -546,6 +563,13 @@ export default class Notes extends View {
       : [
         ...(featureOn("board") ? [button("note-move", this.busy === "move" ? "Moving…" : "Move to the board", (cx) => this.moveToBoard(cx),
           { solid: has, off: !has, tip: has ? `Make it a card in ${label(first)} and take it out of Notes` : "Write something first", icon: "mods/ws-board/board.svg" })] : []),
+        // An icon, as Files' Copy text: the bar's labelled buttons already fill a narrow pane, and its
+        // check (tooltip "Copied") keeps the width, so nothing beside it moves.
+        ...(has ? [h_flex().id("note-copy").size(28).flex_none().items_center().justify_center().rounded(7).cursor_pointer()
+          .border_1().border_color(t.input).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(copied ? "Copied" : "Copy text")
+          .on_click((_e, cx) => { const d = Date.now() - (this.deletedAt ?? 0); if (d < 0 || d >= 500) this.copyText(cx); })
+          .child(svg(copied ? "mods/ws-notes/check.svg" : "mods/ws-notes/clipboard-copy.svg").size(13))] : []),
         ...(open?.file || has ? [button("note-delete", "Delete", (cx) => this.remove(cx), { tip: open?.file ? `Move it to the ${trashName()}` : "Throw away this new note", icon: "mods/ws-notes/trash.svg" })] : []),
       ];
     const bar = h_flex().h(narrow ? 36 : 48).flex_none().px(narrow ? 10 : 16).gap(8).items_center().border_b(1).border_color(t.border)

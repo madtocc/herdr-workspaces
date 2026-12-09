@@ -1,5 +1,5 @@
 // Views: the seven views the tab bar opens (its view tabs, and the Views menu the command palette's
-// Views… opens), and the rules of the menu and the view tabs. No imports, so `node` can test it.
+// Views… opens), and the rules of the menu and the view tabs. Its one import (holderfacts.js) has none, so `node` can test it.
 //
 // A view opens full size (it fills the work area, the layout's block `screen-<key>`) or beside the
 // shown tab's terminals as a pane. Every view that's on and fits where you are has a tab of its own
@@ -8,6 +8,8 @@
 // workspace (a "decisions" block in its workspace.jsonc): off there, the menu still lists it, muted,
 // "Off for <workspace>", and opening it shows the screen that turns it on. The switcher's sidebar copy does
 // the opening (shared "workspaces.view"); these rules only say what the bar and the menu show.
+
+import { holderTabIds } from "./holderfacts.js";
 
 export const VIEWS = {
   changes: { name: "Changes", space: true, icon: "mods/ws-changes/changes.svg" },
@@ -72,9 +74,11 @@ export function backName(tab, panes) {
 
 // Whether a view can open beside the terminals here: a shown space of this computer's (a mod pane
 // can't join a tab on another machine) that has a tab, and not covered (the shown workspace has no
-// space: Herdr still shows another's).
-export function canBeside(space, covered) {
-  return Boolean(space) && !covered && !space.machine && (space.tabs ?? []).length > 0;
+// space: Herdr still shows another's). panes: panes(), to leave out the space's holder (ws-empty-space's
+// hidden tab, holderfacts.js's rule): a space showing its empty screen has no tab to open beside.
+export function canBeside(space, covered, panes = []) {
+  const holders = holderTabIds(panes);
+  return Boolean(space) && !covered && !space.machine && (space.tabs ?? []).some((c) => !holders.has(c.id));
 }
 
 // The key bound to a command, as a label ("⌘⇧G" on macOS, "Ctrl+Shift+G" elsewhere), or "".
@@ -108,14 +112,14 @@ export function listWords(names) {
 //     no space (Herdr shows another's), so there's no "this space"
 //   on(key): the view's add-on is on (Settings > Features); panels: Herdr's shared "workspace.panels"
 //     (the panels its welcome turned on; Changes and Files go by it)
-//   panes: the keys open as a pane in the shown tab
+//   panes: the keys open as a pane in the shown tab; livePanes: panes(), for canBeside (the holder)
 //   keyOf(key): the label of its key ("" for none); tabName: what "beside <name>" says
 // Returns { groups: [{ id, title, sub, rows: [{ key, name, icon, keys, pane, off }] }], note, split,
 // hint }: split says the rows have their split icon (beside can open), hint is the footer's words
 // after the icon ("or ⌥ opens it beside claude"), note a muted line under the groups (or null). A row
 // with off: true is on in Settings > Features but off for this workspace: its keys say so, and it has
 // no split icon (it opens full size, on the screen that turns it on).
-export function menu({ ws, space, covered, on = () => true, panels, panes = [], keyOf = () => "", tabName = "the terminals", platform = "macos" }) {
+export function menu({ ws, space, covered, on = () => true, panels, panes = [], livePanes = [], keyOf = () => "", tabName = "the terminals", platform = "macos" }) {
   const row = (key) => ({
     key, name: VIEWS[key].name, icon: VIEWS[key].icon, keys: keyOf(key) || "",
     pane: panes.includes(key), off: false,
@@ -139,7 +143,7 @@ export function menu({ ws, space, covered, on = () => true, panels, panes = [], 
     const need = ["board", "notes", "worktrees"].filter((k) => on(k)).map((k) => VIEWS[k].name);
     if (need.length) note = `Choose a workspace for ${listWords(need)}.`;
   }
-  const split = canBeside(here, covered) && groups.length > 0;
+  const split = canBeside(here, covered, livePanes) && groups.length > 0;
   const hint = split ? `or ${platform === "macos" ? "⌥" : "Alt"} opens it beside ${tabName}` : null;
   return { groups, note, split, hint };
 }

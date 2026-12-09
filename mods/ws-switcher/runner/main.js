@@ -33,7 +33,7 @@ import * as nfs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, onShared, refresh, terminals, spaces, runnerDir, hex, windowOpen, setQuietHours,
+  home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, onShared, refresh, terminals, spaces, docAt, runnerDir, hex, windowOpen, setQuietHours,
 } from "./herdr.js";
 import { Runner, globalDir } from "../automations.js";
 import { terminalOf } from "../runfacts.js";
@@ -90,10 +90,12 @@ async function open(ws, name, folder, argv, task, { bare = false } = {}) {
   const cmd = [...argv, ...(task?.trim() ? [task.trim()] : [])];
   await refresh(true).catch(() => {});
   const assigned = shared("workspaces.assigned") ?? {};
+  // runner.state.spaces: the one it made for the workspace (made again under the same id once it has
+  // closed). A space it finds by name that it didn't make (someone's own "Automations") is used, not
+  // noted: only its own close when empty (closeSpace()).
   const known = spaces().find((s) => s.named && s.name === SPACE && assigned[s.id] === ws)?.id;
   const space = known ?? runner.state.spaces[ws] ?? `sp${hex(32)}`;
-  runner.state.spaces[ws] = space;
-  runner.save();
+  if (!known || known === runner.state.spaces[ws]) { runner.state.spaces[ws] = space; runner.save(); }
   const tab = `tb${hex(32)}`;
   const r = await exec("hc", ["run", "--json", "--bg", "--keep", "--no-parent", "--cwd", folder,
     "--label", `herdr.space=${space}`, "--label", `herdr.tab=${tab}`, "--label", "herdr.seen=0", "--", ...(bare ? cmd : agentArgv(cmd))], { timeout: 60000 });
@@ -118,6 +120,20 @@ async function close(r) {
   if (!terminalOf(r, terminals())) { log(`left ${r.ws}/${r.name} at ${r.terminal}: that terminal isn't its run's any more`); return; }
   await exec("hc", ["kill", r.terminal]).catch(() => {});
   log(`closed ${r.ws}/${r.name} at ${r.terminal}`);
+}
+
+// The spaces left with nothing but their holder (ws-empty-space, holderfacts.js), as Herdr's saved
+// document has them; none while the window is closed (it's the window that closes them).
+const idleSpaces = () => (windowOpen() ? spaces().filter((s) => s.tabs.length > 0 && s.tabs.every((t) => t.holder)).map((s) => s.id) : []);
+
+// An Automations space this runner made, left empty after its last run's terminal ended (automations.js
+// closeIdleSpaces()): the window closes it, with no question. Herdr no longer does that itself (the holder).
+// Only if a fresh read of the document still has it empty: a terminal someone opened there since stays.
+async function closeSpace(id) {
+  await refresh(true).catch(() => {});
+  if (!idleSpaces().includes(id)) { log(`left its Automations space ${id}: something opened in it`); return; }
+  const r = await exec("herdr-app", ["do", "space.close", JSON.stringify({ id, confirmed: true })], { timeout: 20000 }).catch((e) => ({ code: 1, stderr: said(e) }));
+  log(r.code === 0 ? `closed its empty Automations space ${id}` : `couldn't close its empty Automations space ${id}: ${String(r.stderr || r.stdout || "").trim()}`);
 }
 
 // --- what the window shows: state.json, and alive ---
@@ -186,7 +202,7 @@ async function main() {
   await refresh(true).catch((e) => log("herdr-core:", said(e)));
   await readFeatures();
   runner = new Runner({
-    presetsFor, presetLaunch, withTask, claim() {}, open, tidy, close, windowOpen, away: "while Herdr's runner wasn't running",
+    presetsFor, presetLaunch, withTask, claim() {}, open, tidy, close, idleSpaces, idleRead: docAt, closeSpace, windowOpen, away: "while Herdr's runner wasn't running",
     featureOn: (k) => features.on(k), automationSetting: (k) => automationSetting(settings, k), startWhy: "Herdr's background runner started",
     // Vault's folder as herdr-ws-secret finds it (HERDR_VAULT_DIR, else ~/.herdr/vault): meta.json, for secret_env.
     vaultDir: () => process.env.HERDR_VAULT_DIR || `${home()}/.herdr/vault`,

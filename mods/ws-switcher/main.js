@@ -262,6 +262,7 @@ import { cleanHidden, withHidden, hiddenShut, splitHidden, surfaces } from "./hi
 import { activeRows, activeKey, scratchKey, withVisit, cleanRecent, quietRow, previousOf, nextActiveOf, shownFirst, homeKey, helperStatus, withHelpers } from "./activefacts.js";
 import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trusted, drainAsks } from "./beside.js";
 import { splitArgv } from "./splitfacts.js";
+import { holderTabIds, realTabs, holderOnly } from "./holderfacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
 import { NotifLog } from "./notiflog.js";
 import { SpecsTell } from "./specstell.js";
@@ -711,6 +712,8 @@ export default class Workspaces extends View {
         this.known.add(space);
         setShared("workspaces.assigned", { ...(shared("workspaces.assigned") ?? {}), [space]: ws });
       },
+      // The spaces left with nothing but their holder (holderfacts.js), once this computer's layout is read.
+      idleSpaces: () => (machines().find((m) => m.name == null)?.layout === "ready" ? holderOnly(spaces(), panes()) : []),
     };
     this.runner = new Runner(this.hooks);
     this.prs = new PrWatcher();
@@ -1412,6 +1415,15 @@ export default class Workspaces extends View {
     const key = `${scr.ws}/${scr.space}/${scr.screen}/${scr.at}`;
     // Just shown (or Herdr just started): where the view is now is where it stays.
     if (this.screenKey !== key || now - (scr.at ?? 0) < 800) { this.screenKey = key; this.screenView = view; }
+    // Not someone asking for the tabs: the space's last terminal ending under the screen hands Herdr's
+    // selection to the space's holder (holderfacts.js), and a holder shown beside other tabs gives way to
+    // one of them (ws-tabs). A new tab (Cmd+T on an empty space) still shows the tabs.
+    const [s0, t0] = String(this.screenView ?? "").split("/"), [s1, t1] = String(view).split("/");
+    if (view !== this.screenView && s0 === s1 && t0 !== t1) {
+      const holders = holderTabIds(panes());
+      if (holders.has(t1) || (holders.has(t0) && this.screenTabs?.has(t1))) this.screenView = view;
+    }
+    this.screenTabs = new Set((spaces().find((x) => x.id === s1)?.tabs ?? []).map((c) => c.id));
     // Its feature turned off (Settings > Features), or it has no view tab here (viewFits()): the tabs again.
     if (!screenOf(scr.screen) || !featureOn(scr.screen) || (scr.ws ?? null) !== active || !viewFits(scr.screen, active, true) || view !== this.screenView
       || (space && (!scr.space || !view.startsWith(`${scr.space}/`)))) {
@@ -2163,7 +2175,9 @@ export default class Workspaces extends View {
       return;
     }
     const active = shared("workspaces.active") ?? null;
-    const tab = (ask.tab ? (space.tabs ?? []).find((c) => c.id === ask.tab) : null) ?? (space.tabs ?? []).find((c) => c.active) ?? (space.tabs ?? [])[0] ?? null;
+    // Never into the space's holder (holderfacts.js): a space showing its empty screen gets Files full size.
+    const real = realTabs(space, panes());
+    const tab = (ask.tab ? real.find((c) => c.id === ask.tab) : null) ?? real.find((c) => c.active) ?? real[0] ?? null;
     if (ask.placement === "full" || space.machine || !tab) {
       if (!space.active) run("space.select", { id: space.id });
       // An ask that says where (on: null is this computer, as Settings' guide is) keeps it; else the space's machine.
@@ -2241,9 +2255,11 @@ export default class Workspaces extends View {
     const s = screenOf(key);
     // A key can still ask on another machine's space (the menu has no split icons there): say why not.
     if (s && space?.machine) notify({ title: `${s.name} can't open beside a terminal on another machine`, body: "Click its tab in the tab bar to open it full size instead.", level: "info" });
-    if (!s || !space || space.machine || !(space.tabs ?? []).length || shared("workspaces.covered")) return;
-    const asked = targetTab ? space.tabs.find((c) => c.id === targetTab) : null;
-    const tab = asked ?? space.tabs.find((c) => c.active) ?? space.tabs[0];
+    // Its holder (holderfacts.js) isn't a tab to open beside: a space showing its empty screen has none.
+    const real = space ? realTabs(space, panes()) : [];
+    if (!s || !space || space.machine || !real.length || shared("workspaces.covered")) return;
+    const asked = targetTab ? real.find((c) => c.id === targetTab) : null;
+    const tab = asked ?? real.find((c) => c.active) ?? real[0];
     if (asked && !asked.active) run("tab.select", { id: asked.id });
     this.besideBusy ??= new Set();
     this.besideWaiting ??= [];
@@ -2310,7 +2326,8 @@ export default class Workspaces extends View {
     const p = panes().find((x) => x.pane === pane);
     if (!p) return;
     const sp = spaces().find((x) => (x.tabs ?? []).some((c) => c.id === p.tab)) ?? space;
-    if (sp && sp.tabs.length === 1 && panes().filter((x) => x.tab === p.tab).length === 1) return;
+    // Its space's holder (holderfacts.js) doesn't count: the last real tab's last pane stays.
+    if (sp && realTabs(sp, panes()).length === 1 && panes().filter((x) => x.tab === p.tab).length === 1) return;
     run("pane.close", { pane });
   }
 
@@ -2464,7 +2481,7 @@ export default class Workspaces extends View {
       if (!key || !featureOn(key) || p.terminal || this.taken.has(p.pane) || beside[p.pane]) continue;
       const space = spaces().find((s) => (s.tabs ?? []).some((c) => c.id === p.tab));
       const ws = space && !space.machine ? assigned[space.id] : null;
-      if (!ws || !defs.some((d) => d.id === ws) || space.tabs.length < 2 || ps.filter((x) => x.tab === p.tab).length !== 1) continue;
+      if (!ws || !defs.some((d) => d.id === ws) || realTabs(space, ps).length < 2 || ps.filter((x) => x.tab === p.tab).length !== 1) continue;
       this.taken.add(p.pane);
       const front = space.active && space.tabs.find((c) => c.id === p.tab)?.active && shared("workspaces.active") === ws;
       run("tab.close", { id: p.tab, confirmed: true });
