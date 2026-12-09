@@ -41,10 +41,11 @@ import { spaces, panes, terminals, agents, knownAgents, hc, run, theme, settings
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { parseList, parseRefs, parsePrs, kindOf, labelOf, canMarkReady, readyArgs, markLabel, MARK_TIP, markBarTip, markReserve, keepReadied, markFailed, finished, ago, inside, unsaved, dotTip, removeLabel, removeReserve, readAgo, readAgain, opensLink, repoInfo, repoName, lockedReason,
-  baseOf, fetchDue, behindChip, baseShort, updateButton, DIRTY_WHY, firstLine, mergeOutcome, unmergedOf, conflictTip, failLine, conflictStale } from "./facts.js";
+  baseOf, fetchDue, behindChip, baseShort, updateButton, DIRTY_WHY, firstLine, mergeOutcome, unmergedOf, conflictTip, failLine, conflictStale,
+  prConflictChip, prHandButton, prHandState, prHandRefusal, realCwd, prBase as prBaseOf, prBaseRef, prHandBlock, sharedPrHand, sharedLine } from "./facts.js";
 import { loadScripts, saveScripts, allowScripts, runScript, markSetUp } from "./treescripts.js";
 import { canOpenPr, baseName as prBase } from "./prcreatefacts.js";
-import { handMessage, agentHere, atShell, handPlan, presetsOf, startPlan } from "./handfacts.js";
+import { handMessage, prHandMessage, porcelainFiles, agentHere, atShell, handPlan, presetsOf, startPlan, defaultAgent, pendingAgent, sendGuard } from "./handfacts.js";
 
 const io = { home, readTextFile, writeTextFile, exec };
 const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
@@ -149,6 +150,12 @@ async function herdrDo(command, args) {
 // The worktrees an Update is running in, for every copy of the screen: two presses, in one copy or
 // two, make one merge.
 const UPDATING = new Set();
+
+// Hand to agent on rows with an open pull request, for every copy of the screen: worktree path -> its hand (facts.js
+// prHandState). Two presses, in one copy or two, hand it once; the second says it's already handed (F4).
+const PR_HANDS = new Map();
+const PR_HANDING = new Set(); // the paths whose press is under way
+const PR_PRESSED_AGAIN = new Set(); // the paths pressed again while their press was under way
 
 // Update on a row: the base fetched, then merged into the worktree's branch with `git merge --no-edit`,
 // never a rebase, and nothing pushed. Refused when the worktree has uncommitted files now (they may have
@@ -316,9 +323,10 @@ export default class Worktrees extends View {
         // Seen, with a repo's base due a fetch (5 minutes since its last, whoever fetched): read now, so what
         // merged on GitHub shows within 5 minutes. Not within 10 s of the last read, should a read fail early.
         || (!this.reading && this.seen() && Date.now() - this.readAt > 10e3 && this.repos.some((r) => r.trees.length && r.fetch && fetchDue({ seen: true, last: FETCHED.get(r.main), now: Date.now() })))) { this.changed = changed; this.load(cx); }
-      // "Read 4m ago" moves on by itself.
+      // "Read 4m ago" moves on by itself, and so does a pull request row's hand ("Starting claude…", then "Handed to claude · t8").
       const said = readAgo(this.readAt, Date.now());
-      if (said !== this.said) { this.said = said; cx.notify(); }
+      const hands = (PR_HANDS.size ? JSON.stringify([...PR_HANDS.keys()].map((p) => this.prHand(p).state)) : "") + JSON.stringify(shared("workspaces.prs.hands") ?? null);
+      if (said !== this.said || hands !== this.handsSaid) { this.said = said; this.handsSaid = hands; cx.notify(); }
     });
   }
 
@@ -402,7 +410,7 @@ export default class Worktrees extends View {
           cx.notify();
         });
         await Promise.all([...fetches, ...repos.filter((r) => r.trees.length).map(async (r) => {
-          const out = await exec("gh", ["pr", "list", "--state", "all", "--limit", "300", "--json", "headRefName,state,number,url,headRefOid,isCrossRepository,title,isDraft"], { cwd: r.main, timeout: 30000 })
+          const out = await exec("gh", ["pr", "list", "--state", "all", "--limit", "300", "--json", "headRefName,state,number,url,headRefOid,isCrossRepository,title,isDraft,mergeable,baseRefName"], { cwd: r.main, timeout: 30000 })
             .catch(() => ({ code: 1 }));
           if (turn !== this.turn) return;
           r.prs = out.code === 0 ? parsePrs(out.stdout) : null; // null: gh couldn't say
@@ -441,6 +449,16 @@ export default class Worktrees extends View {
       else if (u.fail && !(u.failAt > started)) delete u.fail; // a failed hand-over, as a failed Update
 
     }
+    // A pull request row's hand goes once a read finds the row no longer wants one (merged in, no conflict any more,
+    // the pull request not open) or its worktree gone; its failure or note line at the next read, as a failed
+    // Update's. Only rows of repos this copy read (another copy may show another workspace), their pull requests known.
+    for (const [path, h] of PR_HANDS) {
+      if (h.at > started || (h.failAt ?? 0) > started || PR_HANDING.has(path)) continue;
+      const [x, r] = trees.get(path) ?? [];
+      if (!x) { if (this.repos.some((q) => q.main === h.repo && typeof q.prs?.get === "function")) PR_HANDS.delete(path); continue; }
+      if (typeof r.prs?.get !== "function") continue;
+      if (!prHandButton(x, r.base, true) || h.fail || !h.terminal) PR_HANDS.delete(path);
+    }
   }
 
   // Update on a row (updateTree). One at a time per worktree; the row says "Updating…" meanwhile.
@@ -477,9 +495,132 @@ export default class Worktrees extends View {
   // among Herdr's agents: once seen and then gone, it's a shell again and never typed into.
   markHanded() {
     const waiting = Object.values(this.upd ?? {}).filter((u) => u.handed && !u.handed.seen);
-    if (!waiting.length) return;
-    const listed = new Set(agents().map((a) => String(a.address)));
+    const hands = [...PR_HANDS.values()].filter((h) => h.terminal && !h.fail);
+    if (!waiting.length && !hands.length) return;
+    const ag = agents();
+    const listed = new Set(ag.map((a) => String(a.address)));
     for (const u of waiting) if (listed.has(u.handed.terminal)) u.handed.seen = true;
+    // A pull request row's hand: its started agent seen as one, and its agent seen working (then, stopped, the hand is off).
+    for (const h of hands) {
+      if (h.handed && !h.handed.seen && listed.has(h.handed.terminal)) h.handed.seen = true;
+      if (!h.worked && ag.some((a) => String(a.address) === h.terminal && a.status === "working")) h.worked = true;
+    }
+  }
+
+  // What a pull request row's Hand to agent finds in its worktree now: the agent it would tell (handfacts.js agentHere,
+  // never one back at its shell), the board's agent it would start, the bell's hand on the same pull request, and why
+  // a press would hand nothing (facts.js prHandBlock: that hand, an agent working or asking there, one starting).
+  prLook(tree) {
+    const all = terminals(), shells = all.filter(atShell).map((x) => String(x.address));
+    const here = this.termsIn(all, tree.path);
+    const ag = agents().filter((x) => !shells.includes(String(x.address)));
+    const agent = agentHere(here, ag);
+    const start = defaultAgent(defOf(this.workspace));
+    const bell = sharedPrHand(shared("workspaces.prs.hands"), shared("workspaces.prs"), { ws: this.workspace, number: tree.pr?.number, url: tree.pr?.url });
+    const pending = agent ? null : pendingAgent(here, { agents: ag.map((x) => String(x.address)), shells, names: [start] });
+    return { all, ag, shells, agent, start, bell, blocked: prHandBlock({ shared: bell, agent, pending }) };
+  }
+
+  // The terminals of this computer in a worktree, by their folder as git names it (facts.js realCwd).
+  termsIn(all, path) {
+    const real = defOf(this.workspace)?.real;
+    return all.filter((x) => x.cwd && !String(x.address ?? "").includes("/") && inside(realCwd(x.cwd, real), path));
+  }
+
+  // A pull request row's hand as it stands now (facts.js prHandState).
+  prHand(path) {
+    const h = PR_HANDS.get(path) ?? null;
+    if (!h) return { hand: null, state: prHandState(null) };
+    const all = terminals();
+    const shells = all.filter(atShell).map((x) => String(x.address));
+    return { hand: h, state: prHandState(h, { agents: agents().filter((a) => !shells.includes(String(a.address))), live: all.filter((x) => x.state === "live").map((x) => String(x.address)), shells, now: Date.now() }) };
+  }
+
+  // Hand to agent on a row with an open pull request that is behind its base or conflicts with it (facts.js
+  // prHandButton): one message (handfacts.js prHandMessage: check first, merge the pull request's base in, settle the
+  // conflicts, keep the uncommitted files, push to its branch without asking) to the free agent in the worktree, typed
+  // with hc send; with none there, the board's agent starts there the way the conflict's Hand to agent starts it.
+  // Nothing is typed into a turn, a question or a shell, and nothing starts beside an agent that's starting there or
+  // the bell's hand on the same pull request (prLook): the press says why instead (F4, F5). The row then says who
+  // took it until its agent has worked and stopped or ended.
+  handPr(tree, repo, on, cx) {
+    const path = tree.path, branch = tree.branch, pr = tree.pr;
+    if (this.busy[path] || !pr) return;
+    const { hand, state } = this.prHand(path);
+    const no = PR_HANDING.has(path) ? "Already handing it over." : prHandRefusal(hand, state) ?? this.prLook(tree).blocked;
+    if (no) {
+      // Pressed again while the first press is under way: said once that one lands (it knows who took it).
+      if (PR_HANDING.has(path)) PR_PRESSED_AGAIN.add(path);
+      else if (hand && state.on) Object.assign(hand, { note: no, noteAt: Date.now() });
+      else PR_HANDS.set(path, { note: no, noteAt: Date.now(), at: Date.now(), repo: repo.main });
+      return cx.notify();
+    }
+    // Taken before anything waits: a second press, in this copy or another, is refused above.
+    PR_HANDING.add(path);
+    const def = defOf(this.workspace);
+    const name = prBaseOf(pr, repo.base).name;
+    const ref = prBaseRef(pr, repo.base, repo.behindRef, repo.fetch?.remote);
+    this.busy[path] = "hand";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let next = null;
+      const now = () => Date.now();
+      try {
+        // The uncommitted files now, which the message names (F1); null: couldn't be read, so it says there may be some.
+        const st = await git(path, ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "status", "--porcelain"], 60000);
+        const text = prHandMessage({ ref, base: name, branch, path, number: pr.number, url: pr.url, conflicts: Boolean(pr.conflicts), behind: tree.behind ?? 0, dirty: st.ok ? porcelainFiles(st.out) : null });
+        // Looked at again right before sending (F5): typed only into a free agent, never a shell, a turn or a question.
+        const look = this.prLook(tree);
+        const shells = new Set(look.shells);
+        const plan = look.blocked ? null : handPlan({ agent: look.agent, handed: hand?.handed ?? null, agents: look.ag.map((x) => String(x.address)),
+          live: look.all.filter((x) => x.state === "live" && !shells.has(String(x.address))).map((x) => String(x.address)), now: now() });
+        const sendTo = plan?.send ? look.ag.find((x) => String(x.address) === plan.send) ?? null : null;
+        const busyNow = sendTo ? prHandBlock({ agent: sendTo }) : null;
+        if (!plan || busyNow) next = { note: look.blocked ?? busyNow, noteAt: now(), at: now() };
+        else if (plan.wait) next = { ...hand, note: `Already handed: ${hand?.agent || "an agent"} is starting.`, noteAt: now() };
+        else if (plan.send) {
+          const who = sendTo?.app || (hand?.agent ?? "its agent");
+          // hc's own guard from the core's word for it (handfacts.js sendGuard: --if idle only when that is "idle"; Herdr's
+          // "idle" may be the core's "done"), else the look just above.
+          const only = sendGuard(look.all.find((x) => String(x.address) === plan.send));
+          const r = await hc(["send", ...only, "--", plan.send, text]).catch((e) => ({ code: 1, stderr: message(e) }));
+          if (r.code !== 0) next = { fail: `Couldn't hand it over: ${firstLine(r.stderr, r.stdout) || "hc send failed"}`, failAt: now(), at: now() };
+          else {
+            next = { agent: who, terminal: plan.send, how: "sent", at: now(), worked: false };
+            notify({ title: `Asked ${who} to bring ${name} into #${pr.number}`, body: `${branch}${pr.title ? ` · ${pr.title}` : ""}`, level: "info",
+              action: { name: "agent.focus", args: { terminal: plan.send } } });
+          }
+        } else {
+          const launch = startPlan({ def, presets: presetsOf(shared("workspaces.presets"), def?.id) ?? [], known: await knownAgents().catch(() => []),
+            text, launcher: shared("workspaces.launcher") === true, platform: window()?.platform });
+          const task = launch.task ? { task: launch.task } : {};
+          const space = on?.spaces?.[0] ?? null;
+          const tab = `Merge ${name}`;
+          // focus false: the list stays in front, its row saying who took it (the toast's click shows the agent).
+          const made = space
+            ? await herdrDo("tab.new", { space: space.id, name: tab, folder: path, argv: launch.argv, focus: false, ...task })
+            : await herdrDo("space.new", { folder: path, tab, argv: launch.argv, focus: false, ...task });
+          const t = made?.terminal ? String(made.terminal) : null;
+          // No terminal back: nothing to follow, so it failed and the button is back (as the bell's start, F3).
+          if (!t) next = { fail: `${launch.name} didn't start: Herdr didn't say which terminal it made.`, failAt: now(), at: now() };
+          else {
+            next = { agent: launch.name, terminal: t, how: "started", at: now(), worked: false, handed: { terminal: t, at: now(), seen: false } };
+            notify({ title: `Started ${launch.name} to bring ${name} into #${pr.number}`, body: `${branch}${pr.title ? ` · ${pr.title}` : ""}`, level: "info",
+              action: { name: "agent.focus", args: { terminal: t } } });
+          }
+        }
+      } catch (e) { next = { fail: `Couldn't start an agent: ${firstLine(message(e))}`, failAt: now(), at: now() }; }
+      if (next && PR_PRESSED_AGAIN.has(path)) {
+        const again = next.terminal ? prHandRefusal(next, { on: true, starting: next.how === "started" }) : null;
+        if (again) Object.assign(next, { note: again, noteAt: now() });
+      }
+      if (next) PR_HANDS.set(path, { ...next, repo: repo.main });
+      PR_PRESSED_AGAIN.delete(path);
+      PR_HANDING.delete(path);
+      delete this.busy[path];
+      this.movedAt[path] = now();
+      cx.notify();
+    });
   }
 
   // Hand to agent, on a row whose Update conflicted: one message (handfacts.js handMessage) to the agent
@@ -865,6 +1006,14 @@ export default class Worktrees extends View {
     const conflict = upd?.kind === "conflict" ? upd : null;
     const failed = upd?.kind === "failed" ? upd : null;
     const updBtn = updateButton(x, r.base, known);
+    // An open pull request behind its base or conflicting: Hand to agent in Update's place, gone while its hand stands.
+    const prChip = conflict ? null : prConflictChip(x, r.base);
+    const prWants = !conflict && Boolean(prHandButton(x, r.base, known));
+    const prh = prWants || PR_HANDS.has(x.path) ? this.prHand(x.path) : null;
+    // The bell's hand on the same pull request hides it too, and says who took it; an agent working, asking or starting
+    // in the worktree greys it, its tooltip saying why (facts.js prHandBlock).
+    const look = prWants && !prh.state.on ? this.prLook(x) : null;
+    const prBtn = look && !look.bell ? prHandButton(x, r.base, known, { agent: look.agent ? { app: look.agent.app, address: String(look.agent.address) } : null, start: look.start, blocked: look.blocked }) : null;
     const tag = (text, c, tip) => div().flex_none().h(20).px(6).flex().items_center().rounded(5).bg(t.raised).text_size(11.5).text_color(c)
       .when(Boolean(tip), (el) => el.tooltip(tip)).child(text);
     // A tag that opens what it names: the pull request on GitHub, the card on the board.
@@ -909,7 +1058,8 @@ export default class Worktrees extends View {
       // How many commits of its base it lacks (once GitHub has said whether it's merged), or that
       // the last Update's merge conflicted and was taken back.
       .when(Boolean(conflict), (el) => el.child(tag(`Conflicts with ${baseShort(r.base) || "the base"}`, t.blocked, conflict ? conflictTip(r.base, conflict.files) : null)))
-      .when(!conflict && Boolean(behind), (el) => el.child(tag(behind.text, t.muted, behind.tip)))
+      .when(Boolean(prChip), (el) => el.child(tag(prChip.text, t.blocked, prChip.tip)))
+      .when(!conflict && !prChip && Boolean(behind), (el) => el.child(tag(behind.text, t.muted, behind.tip)))
       // Until GitHub has answered the first time (r.prs undefined), "…": not "no PR", which may be untrue.
       .child(r.prs === undefined ? tag("…", t.dim, "Asking GitHub about its pull request")
         : opensLink(x.pr?.url) ? link(`wt-pr-${x.path}`, labelOf(x, this.readiedNo(x)), color, `#${x.pr.number}${x.pr.title ? ` ${x.pr.title}` : ""} · click opens it`, () => openLink(x.pr.url))
@@ -924,6 +1074,7 @@ export default class Worktrees extends View {
       .when(busy === "hand", (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child("Handing over…")))
       .when(!busy && Boolean(conflict), (el) => el.child(act(`ha-${x.path}`, "Hand to agent", (cx) => this.hand(x, r, on, cx),
         `Ask an agent in this worktree to merge ${baseShort(r.base) || "the base"} and resolve the conflicts`)))
+      .when(!busy && Boolean(prBtn), (el) => el.child(act(`hp-${x.path}`, "Hand to agent", (cx) => this.handPr(x, r, on, cx), prBtn.tip, false, prBtn.off)))
       .when(!busy && !conflict && Boolean(updBtn), (el) => el.child(act(`up-${x.path}`, "Update", (cx) => this.update(x, r, cx), updBtn.tip, false, updBtn.off)))
       // Commits with no pull request, once GitHub has answered for the repo (r.prs a Map).
       .when(kind === "work" && canOpenPr({ branch: x.branch, base: r.base, ahead: x.ahead, pr: x.pr, head: x.head, known: typeof r.prs?.get === "function" }),
@@ -933,11 +1084,13 @@ export default class Worktrees extends View {
         (cx) => this.markReady([x], cx), MARK_TIP, false, this.marking.has(x.path), markReserve(1))))
       .child(act(`op-${x.path}`, on?.spaces.length ? "Go to" : "Open", () => this.open(x, on ?? { spaces: [] }), on?.spaces.length ? "Show its space" : "Open it as a space"))
       .child(act(`rm-${x.path}`, "Remove…", () => this.remove([x], new Map([[x.path, on]])), "Delete the folder; the branch stays", true));
-    // A failed Update (or Hand to agent): its first line under the row, in red, until the next press or read.
-    const said = failed ? failLine(failed.line) : conflict?.fail ?? null;
-    if (!said) return line;
+    // A failed Update (or Hand to agent): its first line under the row, in red, until the next press or read. A pull
+    // request row's hand: who took it ("Handed to claude · t8"), in dim, or what went wrong, in red.
+    const failSaid = failed ? failLine(failed.line) : conflict?.fail ?? null;
+    const under = failSaid ? { text: failSaid, tone: "blocked" } : prh?.state.line ?? sharedLine(look?.bell ?? null);
+    if (!under) return line;
     return v_flex().flex_none().child(line)
-      .child(div().flex_none().pl(55).pr(6).pb(6).min_w(0).truncate().text_size(11.5).text_color(t.blocked).tooltip(said).child(said));
+      .child(div().flex_none().pl(55).pr(6).pb(6).min_w(0).truncate().text_size(11.5).text_color(under.tone === "blocked" ? t.blocked : t.dim).tooltip(under.text).child(under.text));
   }
 
   // A button's tooltip goes once it's clicked (it would stay up over the dialog it opened),

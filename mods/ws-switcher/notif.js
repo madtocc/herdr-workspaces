@@ -400,6 +400,34 @@ export const ACCOUNTS_ACTION = "ws-switcher.settings/accounts";
 
 const NEEDS_PR = { "Checks failing": "checks failing", "Changes requested": "changes requested", Conflicts: "conflicts with its base" };
 
+// Hand to agent on a card's pull request row (the bell and Needs you): the switcher's sidebar copy puts an agent on it
+// (ws-switcher/prhands.js) and keeps each hand in shared HANDS_KEY, { [handKeyOf(key, number)]: hand }, where key is
+// the pull request's key in workspaces.prs (the card's file, or "<file>#<repo>|<branch>") and a hand is
+//   { key, number, ws, taskId, state, agent, terminal, tab, why, at, asking? }
+// state: "starting" (its worktree or agent on the way; asking: its agent is asking something in its tab), "handed" (a new agent took it), "sent" (the card's open
+// agent was told), "waiting" (that agent is in a turn or asking something: told at its prompt), "failed" (why).
+// One per card and pull request at a time; the row reads it for its detail line, and has no button while it's on.
+export const HANDS_KEY = "workspaces.prs.hands";
+export const handKeyOf = (key, number) => `${key}@${number ?? ""}`;
+export const HAND_ON = new Set(["starting", "handed", "sent", "waiting"]);
+export const handOn = (h) => Boolean(h && typeof h === "object" && HAND_ON.has(h.state));
+// The workspace's board agent (its board's `agent`, else claude): who a press starts (ws-worktrees/handfacts.js defaultAgent).
+export const boardAgent = (def) => String((def?.board && typeof def.board === "object" && def.board.agent) || "claude");
+// An agent's name as a row says it ("claude"), from Herdr's agents().
+export const agentWord = (a) => String(a?.program?.key || a?.program?.name || "its agent");
+// A hand's line, in its row's detail place: { text, tone } ("muted", or "blocked" for a failure), or null.
+export function handNote(h) {
+  if (!h || typeof h !== "object") return null;
+  const who = String(h.agent || "an agent"), at = h.terminal ? ` · ${h.terminal}` : "";
+  if (h.state === "starting" && h.asking) return { text: `${who} is asking something in its tab`, tone: "blocked" };
+  if (h.state === "starting") return { text: `Starting ${who} in its worktree…`, tone: "muted" };
+  if (h.state === "handed") return { text: `Handed to ${who}${at}`, tone: "muted" };
+  if (h.state === "sent") return { text: `Sent to ${who}${at}`, tone: "muted" };
+  if (h.state === "waiting") return { text: `Waiting for ${who}'s prompt to tell it`, tone: "muted" };
+  if (h.state === "failed") return { text: String(h.why || "It didn't work."), tone: "blocked" };
+  return null;
+}
+
 // A workspace's mark color: its own (a theme color's name or "#hex"), else its place in the list's.
 export function wsColorOf(def, defs) {
   if (!def) return null;
@@ -427,16 +455,18 @@ function cardOf(file, e) {
 // workspaces.automations, prs: workspaces.prs), the log (store, with `live`: id -> when first seen) and
 // features (Settings > Features; a missing key is on). Each item:
 //   { id, group: "needs"|"updates", tone, title, detail, ws, wsName, wsColor, place, at, unread, pinned,
-//     gone, goneNote, fallbackLabel, target, allow?, reply?, investigate? }
+//     gone, goneNote, fallbackLabel, target, allow?, reply?, investigate?, hand?, handNote? }
 // allow (a check or a script nobody allowed): { ws, name, part, text, shell, folder } (allowOf); reply (an
 // agent waiting on you): { address, name } (replyOf). The list opens either in place on its row.
 // investigate (a run that ended badly: failed, timed out, no outcome, its check failed; its tab closed):
 // { ws, runId }, for its Investigate button (a reviewer told about the run, started by the switcher).
+// hand (a card's pull request that needs someone, no hand on for it): { key, number, label, ws, taskId, tip }, for its
+// Hand to agent button; handNote ({ text, tone }): the hand that's on or failed, as its detail says it (handNote()).
 // target: { kind: "agent", terminal } | { kind: "tab", tab } | { kind: "history", ws, runId }
 //   | { kind: "board", ws, taskId } | { kind: "automation", ws, name } | { kind: "vault", ws } | { kind: "action", name, args }
 //   | null. goneNote: what's no longer there ("Tab closed"); with a fallbackLabel a click does that
 // ("Open in History"), else the row is gone (gone: true) and a click does nothing.
-export function buildItems({ agents = [], terminals = [], spaces = [], defs = [], assigned = {}, runs = [], automations = {}, prs = null, store = null, restores = null, features = {}, now = Date.now() } = {}) {
+export function buildItems({ agents = [], terminals = [], spaces = [], defs = [], assigned = {}, runs = [], automations = {}, prs = null, hands = null, store = null, restores = null, features = {}, now = Date.now() } = {}) {
   const on = (k) => obj(features)[k] !== false;
   if (!on("notifications")) return [];
   const s = store ?? emptyStore();
@@ -611,7 +641,10 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
     });
   }
 
-  // Cards' pull requests that need someone while no agent works on them.
+  // Cards' pull requests that need someone while no agent works on them. Each has Hand to agent (`hand`) while no
+  // hand is on for it (hands: HANDS_KEY): the board agent started in its worktree, or its open agent told again.
+  // A hand that's on stands in the detail's place (handNote), and while the agent it handed to works, the row
+  // leaves the list as a working card agent's does.
   const needsCard = new Set();
   if (on("board") && prs && typeof prs === "object") {
     for (const [file, e] of Object.entries(prs)) {
@@ -620,12 +653,21 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
       const { ws, taskId } = cardOf(file, e);
       const ag = e.terminal ? (agents ?? []).find((x) => x.address === e.terminal && (!e.tab || x.tab === e.tab)) : null;
       if (ag?.status === "working") continue;
+      const h = obj(hands)[handKeyOf(file, e.number)] ?? null;
+      const handing = handOn(h);
+      if (handing && h.terminal && (agents ?? []).some((x) => x.address === h.terminal && (!h.tab || x.tab === h.tab) && x.status === "working")) continue;
       needsCard.add(`${ws}/${taskId}`);
       const id = `prn:${file}:${e.label}:${e.number ?? ""}`;
+      const note = handNote(h);
+      const who = ag ? agentWord(ag) : boardAgent(defOf(ws));
       add({
         id, group: "needs", tone: "blocked", title: `${taskId}: ${NEEDS_PR[e.label]}`,
-        detail: ag ? "Its agent isn't working on it" : "Nobody is working on it", ...wsInfo(ws), place: `Board · PR #${e.number}`,
-        at: seen(id), target: ag ? { kind: "agent", terminal: ag.address } : { kind: "board", ws, taskId },
+        detail: note?.text ?? (ag ? "Its agent isn't working on it" : "Nobody is working on it"), ...(note ? { handNote: note } : {}),
+        ...wsInfo(ws), place: `Board · PR #${e.number}`,
+        // An agent the hand started that's asking something: a click goes to its tab, to answer it.
+        at: seen(id), target: handing && h.asking && h.tab ? { kind: "tab", tab: h.tab } : ag ? { kind: "agent", terminal: ag.address } : { kind: "board", ws, taskId },
+        ...(handing || e.number == null ? {} : { hand: { key: file, number: e.number, label: e.label, ws, taskId,
+          tip: ag ? `Tell ${who} (${ag.address}) again to fix it and push` : `Start ${who} in its worktree to fix it and push` } }),
       });
     }
   }
@@ -706,11 +748,11 @@ export function summaryOf(items) {
 // head: the title row with its padding; summary and scope: the lines under it; a row with a detail
 // line (row) or without (rowShort); foot: the key hints and Clear read; empty: the caught-up note.
 // undoRow: a row with an undo's button on its place line (20px, where the line is 16); a row with a Show,
-// Reply, Investigate or Open Accounts (`button`) there is 4px taller too. open: the row opened in place ("allow" or "reply"; panelHeight).
+// Reply, Investigate, Open Accounts (`button`) or Hand to agent (`hand`) there is 4px taller too. open: the row opened in place ("allow" or "reply"; panelHeight).
 export const SIZES = { width: 392, max: 556, head: 43, summary: 20, scope: 30, listPad: 12, section: 28, row: 72, rowShort: 53, undoRow: 76, foot: 35, empty: 196, frame: 2 };
 // noted: a note of the list's own stands in the detail's place (Investigate with the sidebar away), so a row
 // without a detail line gets one.
-export const rowHeight = (it, open = null, peek = null, noted = false) => (it.undo ? SIZES.undoRow : (it.detail || it.goneNote || noted ? SIZES.row : SIZES.rowShort) + (it.allow || it.reply || it.investigate || it.button ? 4 : 0))
+export const rowHeight = (it, open = null, peek = null, noted = false) => (it.undo ? SIZES.undoRow : (it.detail || it.goneNote || noted ? SIZES.row : SIZES.rowShort) + (it.allow || it.reply || it.investigate || it.button || it.hand ? 4 : 0))
   + (open === "allow" && it.allow ? allowPanelHeight(it.allow) : open === "reply" && it.reply ? replyPanelHeight(peek) : 0);
 export const headHeight = ({ summary = false, multiWs = false } = {}) => SIZES.head + (summary ? SIZES.summary : 0) + (multiWs ? SIZES.scope : 0);
 // The popup's height for these items: header, sections and rows, footer; at most SIZES.max.
@@ -951,6 +993,27 @@ export function replyPress({ pending = null, text = "", peek = null, address = n
   if (text.length > REPLY_MAX) return { go: false, note: { text: "That's long for a reply: use Send a message in the Agents list.", tone: "blocked" } };
   if (!here) return { go: false, note: { text: SIDEBAR_NOTE, tone: "muted" } };
   return { go: true, note: null };
+}
+
+// The same for Hand to agent on a pull request row (the bell's and Needs you's). pending: askState of a hand already
+// asked from this view (null: none). In order: one on its way; within 500 ms of rows moving; the switcher away. A
+// second press while a hand is on can't happen here (the row has no button then); one from the other view within the
+// same second is the switcher's to refuse (prhands.js: "Already handed to …").
+export const HAND_WAIT_MS = 15000;  // a Hand to agent with no answer by then failed (the switcher went)
+export const HAND_NOTE_MS = 10000;  // how long a refused hand's why stands in the row's detail
+export function handPress({ pending = null, slidAt = 0, here = true, now = Date.now() } = {}) {
+  if (pending?.state === "busy") return { go: false, note: null };
+  if (tooSoon(slidAt, now)) return { go: false, note: null };
+  if (!here) return { go: false, note: { text: SIDEBAR_NOTE, tone: "muted" } };
+  return { go: true, note: null };
+}
+// What a hand row says in its detail's place: the view's own note (the switcher away; a refusal, for HAND_NOTE_MS
+// after it came, { text, tone, at }), then its ask still on its way (st: askState; "Handing it to an agent…" while
+// the switcher hasn't put a hand up yet), then the hand (handNote), else null (the row's own detail).
+export function handDetail({ note = null, st = null, handNote: hn = null, now = Date.now() } = {}) {
+  if (note && (note.at == null || now - note.at < HAND_NOTE_MS)) return { text: note.text, tone: note.tone ?? "muted" };
+  if (st?.state === "busy" && !hn) return { text: "Handing it to an agent…", tone: "muted" };
+  return hn ?? null;
 }
 
 // The answers with this one added, those older than ANSWERS_KEEP_MS gone, at most 20.

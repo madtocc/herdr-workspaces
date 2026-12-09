@@ -1,9 +1,10 @@
 // A repo's worktree scripts: one line of shell to run in a new worktree
 // ("setup": install, copy .env) and one to run before a worktree is removed
 // ("archive": stop what setup started). The Worktrees screen (ws-worktrees)
-// writes them; the board (ws-board) runs setup for the worktrees it makes.
-// The same file is copied into both mods: a mod can't import from another's
-// folder. scripts/sync-from-home.sh refuses to sync when the copies differ.
+// writes them; the board (ws-board) runs setup for the worktrees it makes, and
+// so does the switcher's Hand to agent on a pull request row (prhands.js).
+// The same file is copied into those mods: a mod can't import from another's
+// folder (scripts/copies.txt; sync-from-home.sh refuses when the copies differ).
 //
 // Files:
 //   ~/.herdr/workspaces/<ws>/worktrees.json     { "<repo>": { "setup": "…", "archive": "…" } }

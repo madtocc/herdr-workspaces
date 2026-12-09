@@ -42,7 +42,7 @@ import { exec } from "./posix.js";
 import {
   NOTIF_FILE, ACT_KEY, PUSH_KEY, STORE_KEY, BADGE_KEY, emptyStore, parseStore, pruneStore, mergeStore, markRead, markAllRead,
   dismissItem, clearRead, appendEvent, forgetEpisodes, classifyToast, buildItems, badgeOf, hasMultiWs, panelHeight, drainQueue,
-  newUsage, usageEvent, appendUsage, markRestored, RESTORES_KEY,
+  newUsage, usageEvent, appendUsage, markRestored, RESTORES_KEY, HANDS_KEY,
 } from "./notif.js";
 import { parseUsage, usageNote } from "./vaultfacts.js";
 import {
@@ -64,8 +64,8 @@ const usageLevel = () => shared("workspaces.settings")?.vault?.notify ?? "protec
 export const USAGE_EVERY = 3000; // how often usage.jsonl is looked at
 
 export class NotifLog {
-  // open(target, cx): goes to an item's thing (main.js openNotification()); act(ask, cx): an Allow or a
-  // Reply from the list (main.js bellAct()).
+  // open(target, cx): goes to an item's thing (main.js openNotification()); act(ask, cx): an Allow, a
+  // Reply or a Hand to agent from the list (main.js bellAct()).
   constructor(open, act = null) {
     this.open = open;
     this.act = act;
@@ -272,7 +272,7 @@ export class NotifLog {
       agents: agents(), terminals: terminals(), spaces: spaces(),
       defs: shared("workspaces.defs") ?? [], assigned: shared("workspaces.assigned") ?? {},
       runs: shared("workspaces.automation.runs") ?? [], automations: shared("workspaces.automations") ?? {},
-      prs: shared("workspaces.prs") ?? null, store: { ...this.store, live: this.live }, restores: shared(RESTORES_KEY) ?? null,
+      prs: shared("workspaces.prs") ?? null, hands: shared(HANDS_KEY) ?? null, store: { ...this.store, live: this.live }, restores: shared(RESTORES_KEY) ?? null,
       features: { ...(shared("workspaces.settings")?.features ?? {}), specs: specsOn() }, now,
     });
   }
@@ -298,7 +298,7 @@ export class NotifLog {
       else if (a.action === "markAllRead") s = markAllRead(s, ids, now);
       else if (a.action === "dismiss" && typeof a.item === "string") s = dismissItem(s, a.item, now);
       else if (a.action === "clearRead") s = clearRead(s, ids, now);
-      else if ((a.action === "allow" || a.action === "reply") && this.act) {
+      else if ((a.action === "allow" || a.action === "reply" || a.action === "hand") && this.act) {
         try { this.act(a, cx); } catch (e) { console.log(`ws-switcher: couldn't do the bell's ${a.action}: ${e?.message ?? e}`); }
       }
     }
