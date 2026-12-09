@@ -259,7 +259,8 @@ the workspace: a tab in the tab bar of each of its spaces.
 - **Automations**, the header's other side: each automation run with what its
   agent said at the end and how it went (running, needs you, done, failed,
   nothing to do), the whole report a click away, Go to while its tab is open
-  and Resume once it's closed. A shell script's run shows its exit code, how
+  and Resume once it's closed. A path the report names opens in Files on a
+  click, and so does the run's folder. A shell script's run shows its exit code, how
   long it took and its output, with Run again and Open log in Files.
 - It only reads what the agents already keep; nothing is copied or changed.
   It needs Node 20.6 or newer.
@@ -987,7 +988,9 @@ Pi's and Antigravity's transcripts the lines that record a compaction (the whole
 only what it gained), never the rest, and it changes nothing there.
 It runs `node` (and `sqlite3` when Node is older than 22.13) to read them, keeps what it read in
 `~/.herdr/cache/history/index.json`, and starts your agent with its resume command when you click
-Resume. With restart resume on, the launcher's hook also notes each Claude session's start command
+Resume. When you open an automation run it runs `sh` once to see which of the paths its report names
+are there (a test for each, nothing read), and a click on one asks Files to show it (with Cmd or
+Ctrl held it runs `open`, `explorer` or `xdg-open` on it instead). With restart resume on, the launcher's hook also notes each Claude session's start command
 in `~/.herdr/resume/started`. For which conversation started which, it reads Claude's sub-agent
 files (`<session>/subagents/*.meta.json`) and finds the `hc run` calls in Claude transcripts in
 that same reading; and the launcher, starting an agent in an hc terminal, asks `hc ls` in the

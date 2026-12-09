@@ -788,3 +788,68 @@ export function ranText(r, st, s, now = Date.now()) {
 export function modelLabel(id) {
   return String(id ?? "").replace(/^claude-/, "").replace(/-\d{8}$/, "").replace(/\[.*\]$/, "");
 }
+
+// The paths a piece of a report names, in order: [{ start, end, raw, line }]. A path is a run
+// of characters with a "/" in it ("docs/a.md", "~/x", "/tmp/y", "docs/"), or one name with an
+// extension ("README.md"), without the full stop or dots a sentence ends on; `:12` after it is
+// the line it means (`end` is past it). An address ("https://…") is no path. Whether one is
+// there is asked of the disk (main.js), so a branch ("feat/x") or "and/or" is found here and
+// dropped there.
+const PATH_RUN = /[^\s"'`<>()[\]{}|*?,;:!]+/g;
+export function pathsIn(text) {
+  const s = String(text ?? ""), out = [];
+  for (const m of s.matchAll(PATH_RUN)) {
+    const raw = m[0].replace(/[.…]+$/, ""), start = m.index;
+    if (!raw || raw.length > 400 || raw.startsWith("//") || s[start - 1] === ":" || /^[\\/.~-]+$/.test(raw) || raw.includes("\\")) continue;
+    if (!raw.includes("/") && !/^[^.]+(\.[^.]+)*\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(raw)) continue;
+    let end = start + raw.length;
+    const at = /^:(\d{1,7})(?::\d{1,7})?(?![\w/])/.exec(s.slice(end, end + 18));
+    if (at) end += at[0].length;
+    out.push({ start, end, raw, line: at ? Number(at[1]) : null });
+  }
+  return out;
+}
+
+// Where a path a report names is: "~/x" under home, "/x" as it is, anything else under the
+// folder the run ran in (null without one), "." and ".." worked out.
+export function reportPath(raw, folder, homeDir) {
+  const p = String(raw ?? "");
+  const whole = p === "~" || p.startsWith("~/") ? (homeDir ? homeDir + p.slice(1) : null) : p.startsWith("/") ? p : folder ? `${String(folder).replace(/\/+$/, "")}/${p}` : null;
+  if (!whole) return null;
+  const head = /^[A-Za-z]:/.exec(whole)?.[0] ?? "", parts = [];
+  for (const seg of whole.slice(head.length).split("/")) {
+    if (seg === "..") parts.pop();
+    else if (seg && seg !== ".") parts.push(seg);
+  }
+  return `${head}/${parts.join("/")}`;
+}
+
+// One line of a report as Markdown whose only markup is its links: every other character
+// that could mean something to Markdown is escaped (a line starting "1." stays a line, not a
+// list), leading spaces are kept as they are, and each path `linkOf(raw)` gives an address
+// for is a link on the path's own words. null when the line has no link: it stays plain text.
+const mdPlain = (s) => String(s).replace(/[!-\/:-@[-`{-~]/g, "\\$&");
+export function linkedLine(text, linkOf) {
+  const s = String(text ?? "");
+  let md = "", at = 0, any = false;
+  for (const p of pathsIn(s)) {
+    const url = linkOf(p.raw, p.line);
+    if (!url) continue;
+    md += `${mdPlain(s.slice(at, p.start))}[${mdPlain(s.slice(p.start, p.end))}](${url})`;
+    at = p.end; any = true;
+  }
+  if (!any) return null;
+  md += mdPlain(s.slice(at));
+  return md.replace(/^[ \t]+/, (w) => " ".repeat(w.replace(/\t/g, "  ").length));
+}
+
+// The command that shows a path in the system's file manager: a folder opened, a file shown
+// picked out in its folder (Linux: its folder, opened).
+export function revealCommand(path, isDir, platform = "macos") {
+  const p = String(path ?? "");
+  if (platform === "macos") return { cmd: "open", args: isDir ? [p] : ["-R", p] };
+  if (platform === "windows") return { cmd: "explorer", args: [isDir ? p : `/select,${p}`] };
+  return { cmd: "xdg-open", args: [isDir ? p : p.replace(/\/+[^/]*$/, "") || "/"] };
+}
+// That file manager's name, for a tooltip.
+export const fileManager = (platform) => (platform === "macos" ? "Finder" : platform === "windows" ? "Explorer" : "the file manager");
