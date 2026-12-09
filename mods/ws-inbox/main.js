@@ -22,7 +22,9 @@
 // switcher (main.js bellAllow and bellReply, which check again before they act): a check or a script to allow has
 // Show (its exact text, where it runs, Allow); an agent waiting on you has Reply (its whole screen, read again
 // every 2 s, a box and Send; a menu on it is never typed into); a run that ended badly has Investigate (a
-// reviewer told about the run); a run held for a sign-in has Open Accounts. A card in Review shows its ## To try
+// reviewer told about the run); a run held for a sign-in has Open Accounts; a card's pull request that needs someone has
+// Hand to agent (the switcher starts the board agent in its worktree or tells its open agent again, and the row's
+// detail follows the hand in shared "workspaces.prs.hands", as the bell's does). A card in Review shows its ## To try
 // steps with a box each: a click ticks it or takes the tick off in the card's file, only when the file is still the
 // text the row was drawn from (and written with writeTextFile's compare-and-swap); changed on disk, nothing is
 // written, the row says so and shows the card as it is now. Accept, Decline and Checked stay in Specs. While a
@@ -43,6 +45,7 @@ import {
   ACT_KEY, STORE_KEY, RESTORES_KEY, buildItems, wsColorOf, ago, stamp, pushQueue,
   ANSWERS_KEY, askState, tooSoon, screenLines, sameScreen, hcWhy, codeBoxHeight, peekBoxHeight, CODE_LINE, PEEK_LINE, PEEK_EVERY,
   ALLOW_WAIT_MS, REPLY_WAIT_MS, isMenuScreen, MENU_NOTE, allowPress, replyPress, SIDEBAR_NOTE,
+  HANDS_KEY, HAND_WAIT_MS, HAND_NOTE_MS, handPress, handDetail,
 } from "./notif.js";
 import { SECTIONS, EMPTY_WORDS, bellSections, specItems, reviewItem, finishOf, withToTry, scoped, totalOf, emptySections } from "./inboxfacts.js";
 
@@ -160,14 +163,15 @@ export default class Inbox extends View {
     const items = buildItems({
       agents: agents(), terminals: terminals(), spaces: spaces(),
       defs: shared("workspaces.defs") ?? [], assigned: shared("workspaces.assigned") ?? {},
-      runs, automations: shared("workspaces.automations") ?? {}, prs, store: shared(STORE_KEY) ?? null,
+      runs, automations: shared("workspaces.automations") ?? {}, prs, hands: shared(HANDS_KEY) ?? null, store: shared(STORE_KEY) ?? null,
       restores: shared(RESTORES_KEY) ?? null, features: { ...(settings()?.features ?? {}), notifications: true, specs: specsOn() }, now: Date.now(),
     });
     return bellSections(items, { runs, prs: prs ?? {} });
   }
   bellSig() {
     const b = this.bell();
-    return [...b.blocked, ...b.allow, ...b.prs].map((x) => `${x.key}|${x.text}|${x.detail ?? ""}`).join("\n");
+    // A pull request row's hand (its line, its button) counts too.
+    return [...b.blocked, ...b.allow, ...b.prs].map((x) => `${x.key}|${x.text}|${x.detail ?? ""}|${x.bell?.handNote?.text ?? ""}|${x.bell?.hand ? 1 : 0}`).join("\n");
   }
 
   // A workspace's waiting specs and decisions (Specs off, for it or everywhere: none, and nothing is run).
@@ -361,6 +365,11 @@ export default class Inbox extends View {
       if (!a || p.seen) continue;
       p.seen = true;
       changed = true;
+      // A hand the switcher refused (already handed, it doesn't need anyone now): its why, for a while.
+      if (p.kind === "hand") {
+        if (a.state === "failed") { this.notes[key] = { text: a.why, tone: "blocked", at: now }; cx.timer.after(HAND_NOTE_MS + 100, (cx) => cx.notify()); }
+        continue;
+      }
       if (p.kind !== "reply") continue;
       if (a.state === "done") {
         setDraft(p.address, "");
@@ -411,6 +420,21 @@ export default class Inbox extends View {
     if (!switcherHere()) { this.notes[it.key] = { text: AWAY_WORDS, tone: "muted" }; cx.notify(); return; }
     setShared("workspaces.launch", { workspace: inv.ws, name: "reviewer", run: { id: inv.runId }, at: Date.now() });
     this.notes[it.key] = { text: "A reviewer is starting: it says why, changing nothing.", tone: "muted" };
+    cx.notify();
+  }
+  // Hand to agent on a pull request row (the bell's): the switcher puts an agent on it, and the row's detail says how
+  // it goes. The same guards as the bell's (notif.js handPress); a refusal shows for a while.
+  pressHand(it, cx) {
+    const h = it.bell?.hand;
+    if (!h) return;
+    const now = Date.now();
+    const pend = this.asks[it.key]?.kind === "hand" ? this.asks[it.key] : null;
+    const v = handPress({ pending: pend ? askState((shared(ANSWERS_KEY) ?? {})[pend.id], pend.at, now, HAND_WAIT_MS) : null, slidAt: this.slidAt, here: switcherHere(), now });
+    if (!v.go) { if (v.note) { this.notes[it.key] = v.note; cx.notify(); } return; }
+    delete this.notes[it.key];
+    const id = ask("hand", { item: it.key, key: h.key, number: h.number });
+    this.asks[it.key] = { id, at: now, kind: "hand", seen: false };
+    cx.timer.after(HAND_WAIT_MS + 100, (cx) => cx.notify());
     cx.notify();
   }
   // A row's own button (Open Accounts on a run held for a sign-in): its target, through the switcher.
@@ -641,14 +665,21 @@ export default class Inbox extends View {
       // ("Show the sidebar to do this" only while the switcher is still away.)
       const own = this.notes[it.key];
       const ownNote = !open && own && (it.bell?.investigate || it.bell?.button) && !(own.text === AWAY_WORDS && switcherHere()) ? own : null;
-      const detail = awayNote ?? ownNote?.text ?? (open === "allow" && it.bell?.allow?.part === "check" ? "Waiting for approval" : detailOf(it, sec));
+      // A pull request row's hand (notif.js handDetail): a failure alone, in the blocked colour; the rest after what's
+      // wrong ("conflicts with its base · Handed to claude · t3x9").
+      const hpend = sec === "prs" && this.asks[it.key]?.kind === "hand" ? this.asks[it.key] : null;
+      const hn = sec === "prs" && (it.bell?.hand || it.bell?.handNote)
+        ? handDetail({ note: own && !(own.text === AWAY_WORDS && switcherHere()) ? own : null, st: hpend ? askState(answers[hpend.id], hpend.at, now, HAND_WAIT_MS) : null, handNote: it.bell?.handNote ?? null, now }) : null;
+      const handText = hn ? (hn.tone === "blocked" ? hn.text : [it.reason, hn.text].filter(Boolean).join(" · ")) : null;
+      const detail = awayNote ?? ownNote?.text ?? handText ?? (open === "allow" && it.bell?.allow?.part === "check" ? "Waiting for approval" : detailOf(it, sec));
       const place = where(it, sec);
       const at = it.at ?? it.bell?.at ?? null;
       const b = it.bell ?? {};
       const opener = b.allow ? smallBtn(`${id}-show`, "Show", open === "allow", (cx) => this.toggle(it, "allow", cx))
         : b.reply ? smallBtn(`${id}-reply`, "Reply", open === "reply", (cx) => this.toggle(it, "reply", cx))
         : b.investigate ? smallBtn(`${id}-investigate`, "Investigate", false, (cx) => this.pressInvestigate(it, cx)).tooltip("Start a reviewer that says why it failed, changing nothing")
-        : b.button ? smallBtn(`${id}-button`, b.button.label, false, (cx) => this.pressButton(it, cx)).when(Boolean(b.button.tip), (el) => el.tooltip(b.button.tip)) : null;
+        : b.button ? smallBtn(`${id}-button`, b.button.label, false, (cx) => this.pressButton(it, cx)).when(Boolean(b.button.tip), (el) => el.tooltip(b.button.tip))
+        : sec === "prs" && b.hand ? smallBtn(`${id}-hand`, "Hand to agent", false, (cx) => this.pressHand(it, cx)).tooltip(b.hand.tip) : null;
       return h_flex().id(id).flex_none().px(16).pt(9).pb(8).gap(10).items_start().border_b(1).border_color(t.border)
         .bg(hovered ? t.hover : t.canvas).cursor_pointer()
         .on_hover((h, cx) => { if (h && this.hover !== it.key) { this.hover = it.key; cx.notify(); } else if (!h && this.hover === it.key) { this.hover = null; cx.notify(); } })
@@ -659,7 +690,7 @@ export default class Inbox extends View {
             .child(div().id(`${id}-title`).flex_1().min_w(0).truncate().tooltip(titleOf(it, sec)).text_size(12.8).font_medium().text_color(t.foreground).child(titleOf(it, sec)))
             .when(Boolean(at), (el) => el.child(div().id(`${id}-time`).flex_none().text_size(11).text_color(t.dim).tooltip(stamp(at, now)).child(ago(at, now)))))
           .when(Boolean(detail), (el) => el.child(div().id(`${id}-detail`).h(17).mt(2).flex_none().min_w(0).truncate().tooltip(detail).text_size(11.8)
-            .text_color(awayNote || ownNote ? t.foreground : t.muted).child(detail)))
+            .text_color(awayNote || ownNote ? t.foreground : hn?.tone === "blocked" && detail === handText ? t.blocked : t.muted).child(detail)))
           .child(h_flex().h(opener ? 20 : 16).mt(3).flex_none().min_w(0).gap(5).items_center().text_size(11).text_color(t.dim)
             .when(all && Boolean(it.wsName), (el) => el.child(markOf(it.wsName, it.wsColor, 12)))
             .child(div().id(`${id}-where`).flex_1().min_w(0).truncate().when(Boolean(place), (el) => el.tooltip(place)).child(place))
