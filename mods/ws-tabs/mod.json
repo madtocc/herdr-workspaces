@@ -19,6 +19,18 @@
       "words": "workspace gear settings instructions brief folders rename delete move"
     },
     {
+      "title": "Previous workspace",
+      "command": "ws-tabs.workspace-prev",
+      "group": "Workspaces",
+      "words": "workspace back last recent switch toggle"
+    },
+    {
+      "title": "Next active workspace",
+      "command": "ws-tabs.workspace-next-active",
+      "group": "Workspaces",
+      "words": "workspace agent working blocked done busy cycle switch"
+    },
+    {
       "title": "New scratch space…",
       "command": "ws-tabs.scratch-new",
       "group": "Workspaces",

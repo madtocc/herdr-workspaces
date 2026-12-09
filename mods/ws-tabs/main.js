@@ -23,6 +23,8 @@
 //   "ws-tabs.beside/<view>" opens it beside (views.js: viewCommand, besideCommand); "ws-tabs.views"
 //   opens the Views menu, and closes it when it's open; "ws-tabs.switcher" opens the switcher's menu,
 //   "ws-tabs.workspace-menu" its workspace menu (the gear's popup), and closes it when it's open,
+//   "ws-tabs.workspace-prev" and "ws-tabs.workspace-next-active" ask the switcher to show the workspace
+//   visited before, or the next one with a live agent (shared "workspaces.quick"),
 //   "ws-tabs.inbox" shows Needs you (ws-inbox) full size, and goes back to the terminals when it's shown,
 //   "ws-tabs.scratch-new" the New scratch space dialog, "ws-tabs.add-rule" the switcher's Add rule dialog for
 //   the shown workspace, "ws-tabs.settings/<section>" our Settings on that
@@ -208,9 +210,10 @@ const tell = (b) => {
   notify({ title: b.title, body: b.body, level: "info", ...(b.action ? { action: b.action } : {}) });
 };
 // A command this bar does itself (the palette's Switch workspace…, New scratch space…, a Settings
-// section): done once, though every shown copy of the bar gets it.
+// section): done once, though every shown copy of the bar gets it. within: how long the copies' copies of it
+// count as the same press (Previous and Next active workspace take 50 ms, so a quick second press still counts).
 const doneAt = {};
-const once = (text) => { if (Date.now() - (doneAt[text] ?? 0) < 300) return false; doneAt[text] = Date.now(); return true; };
+const once = (text, within = 300) => { if (Date.now() - (doneAt[text] ?? 0) < within) return false; doneAt[text] = Date.now(); return true; };
 const ALIVE = "workspaces.switcher.alive";
 
 // An ask for the switcher's sidebar copy, which opens views (a popup's tasks end when it closes).
@@ -332,6 +335,17 @@ export default class Tabs extends View {
           else if (text === "workspace-menu") this.openSwitcher(true);
           else openOverlay({ mod: "ws-switcher", kind: "dialog", modal: true, width: 460, height: 260,
             props: { dialog: "new-space", id: (shared("workspaces.defs") ?? []).find((d) => d.scratch && !d.error)?.id ?? null, scratch: true } });
+          continue;
+        }
+        // The palette's (or a key's) Previous workspace and Next active workspace: an ask for the switcher's
+        // sidebar copy, which knows the visits and picks the workspace (shared "workspaces.quick", its
+        // quickSwitch()); with the switcher not running, the same toast as Switch workspace….
+        if (text === "workspace-prev" || text === "workspace-next-active") {
+          if (!once(text, 50)) continue;
+          const now = Date.now(), blocked = askBlocker(text, { alive: shared(ALIVE), now });
+          if (blocked) { tell(blocked); continue; }
+          setShared("workspaces.quick", pushAsk(shared("workspaces.quick"), { key: text === "workspace-prev" ? "prev" : "next-active" },
+            now, `${now}-${++asked}-${Math.random().toString(36).slice(2, 7)}`));
           continue;
         }
         // The palette's Add workspace rule…: the switcher's Add rule dialog for the shown workspace (All

@@ -22,12 +22,21 @@ needs you elsewhere is in the tab bar's bell (below), not on the switcher.
 
 - **New space**: a click on the Spaces + makes one in the workspace's root. Hold
   it (or right-click) to name the space and choose its folder.
-- **Scratch**, always last in the switcher, holds throwaway spaces for ideas that
+- **Active**, at the top of the switcher, lists the one you're in first, then the
+  workspaces where an agent is blocked, done or working and the last three you
+  visited, and they aren't drawn again in their groups below (in Scratch, the
+  scratch space you're in is the first row instead). The switcher opens
+  on the row after yours, so Enter goes where you're needed; the rest of the
+  list stays as you arranged it, the ones with no space open quieter. Typing in the filter puts the busiest matches first.
+  Previous workspace and Next active workspace in the command palette switch
+  without opening it (back and forth, or round the ones with an agent at work).
+- **Scratch**, a link at the foot of the switcher (its + makes one), holds throwaway spaces for ideas that
   belong to no project. You name each one as you make it, and it gets a fresh
   folder carrying that name, tidied away when you're done unless you keep it.
 - **Hide** a workspace you don't use now (its right-click, or the gear): it moves
-  under a folded Hidden (N) at the bottom of the switcher, and comes back in its
-  place while it's shown or has a space open. The filter still finds it.
+  under Hidden, a link at the foot of the switcher, even with spaces open,
+  and shows in Active only while it's shown or an agent in it is blocked or done.
+  The filter still finds it.
 - **Instructions**: a workspace's `AGENTS.md` goes to the agents you start
   there (Claude Code, Codex, Antigravity and Pi). A `BRIEF.md` beside it, where the work stands today, goes with it, and
   `~/.herdr/AGENTS.md` is a guide for the agents of every workspace. The workspace
@@ -735,7 +744,7 @@ says how), or by hand:
    ```
 4. Switch to it: `herdr-app do layout.switch '{"name":"workspaces"}'`
    (`ctrl-shift-l` cycles back).
-5. Open the switcher and pick **New workspace from a folder…**. The Board tab, at
+5. Open the switcher and pick **New workspace…** at its foot. The Board tab, at
    the left of the tab bar, opens the workspace's board.
 6. To start from the examples, copy them where Herdr reads them:
    - presets for every workspace: `examples/presets/*.md` to
@@ -833,7 +842,7 @@ or change its group, its `AGENTS.md` or `BRIEF.md` when you open one that isn't
 there yet from the workspace menu (a starter comment), its `AGENTS.md` or
 `~/.herdr/AGENTS.md` when you add a rule (one list item; the guide is first made from
 its starter when there is none), `~/.herdr/workspaces/.order.json` when you drag, fold, hide or unhide in
-the switcher, `~/.herdr/agent-menu.json` (the agents you hide from the +
+the switcher and each time you switch workspace (`recent`: the ones visited last), `~/.herdr/agent-menu.json` (the agents you hide from the +
 menu) when you hide one or bring it back,
 task files in `~/.herdr/workspaces/<id>/tasks/` and automation files in
 `~/.herdr/workspaces/<id>/automations/` and `~/.herdr/automations/` (the
