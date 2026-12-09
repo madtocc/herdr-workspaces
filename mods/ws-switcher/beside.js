@@ -1,5 +1,5 @@
 // Views beside the terminals: a view (Changes, Files; the workspace's Board, Notes, Worktrees,
-// History) as a pane in the shown tab, beside its terminals. No imports, so `node` can test it.
+// History) as a pane in the shown tab, beside its terminals. Its one import (holderfacts.js) has none, so `node` can test it.
 //
 // The switcher's sidebar copy opens them (the tab bar's Views menu, its keys, a view tab's right-click
 // ask, shared "workspaces.view") and keeps a ledger of the panes it opened (shared
@@ -7,6 +7,8 @@
 // split in by hand. Panes this ledger lists stay ordinary panes: only a view's add-on turned off in
 // Settings > Features closes them (follow()).
 // panes: panes() (pane, tab, mod, focused, zoomed); a space: spaces()' (id, tabs).
+
+import { holderTabIds, realTabs } from "./holderfacts.js";
 
 // ms a ledger pane must be missing, with this computer's layout read, before it's forgotten.
 export const GONE = 3000;
@@ -101,10 +103,11 @@ export function follow({ ledger, panes, spaces, sure, ready, missing = {}, closi
 export const RETRY = 3000;
 
 // pane.close refuses a space's last pane. Turning an add-on off never closes a space, so such a pane
-// stays, as an ordinary pane.
+// stays, as an ordinary pane. The space's holder (ws-empty-space's hidden tab, holderfacts.js's rule)
+// doesn't count.
 function lastOfSpace(p, panes, spaces) {
   const space = (spaces ?? []).find((s) => (s.tabs ?? []).some((c) => c.id === p.tab));
-  return Boolean(space) && space.tabs.length === 1 && (panes ?? []).filter((x) => x.tab === p.tab).length === 1;
+  return Boolean(space) && realTabs(space, holderTabIds(panes)).length === 1 && (panes ?? []).filter((x) => x.tab === p.tab).length === 1;
 }
 
 // The tab bar's asks (shared "workspaces.view", a list ws-tabs' views.js pushAsk() keeps): the ones to

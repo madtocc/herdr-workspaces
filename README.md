@@ -687,7 +687,7 @@ that copy.
 Or ask your agent to add this layout (Herdr's own guide, `~/.config/herdr-app/AGENTS.md`,
 says how), or by hand:
 
-1. Copy `layouts/workspaces.json` to `~/.config/herdr-app/layouts/` and the twenty-three
+1. Copy `layouts/workspaces.json` to `~/.config/herdr-app/layouts/` and the twenty-four
    folders in `mods/` to `~/.config/herdr-app/mods/` (rename them if a name is taken).
 2. For agent instructions from the + menu, put the launcher on your `PATH` and
    point Herdr's `~/.config/herdr-app/programs.json` at it. `herdr-ws-run` starts automations from other
@@ -1124,6 +1124,17 @@ leaves a folder in a skills repo alone, and takes the skill's entry out of the
 (skills marked Claude only), `~/.herdr/skills-undo.json` (what Undo puts back) and
 `~/.herdr/skills.lock` while it writes.
 
+Empty spaces: so a space never closes with its last terminal, the tab bar adds one
+hidden tab (`ws-empty-space`) to each space of this computer. It's saved with the
+space in Herdr's layout like any tab, so in another layout (Herdr's `main`, or a
+second window on another one) each space shows one more blank "Empty space" tab.
+The runner closes the Automations space it made for a workspace's runs once that
+holds nothing but this tab, and never a space you made. `install.sh --uninstall`
+closes these tabs, with Herdr running, in every space that has other tabs (the
+Windows uninstall, `install.ps1 -Uninstall`, doesn't yet); a space
+left with nothing but its hidden tab keeps it until you close the space. Taking the
+mods out by hand leaves them all.
+
 Specs, only in a workspace whose `workspace.jsonc` has a `decisions` block (and
 while Specs is on in Settings > Experimental): `herdr-ws-spec` reads the decision files
 in each repo's decisions folder (`docs/adr` unless `decisions.folders` says) and in
@@ -1321,7 +1332,7 @@ mail too, watch the repo on GitHub for releases (Watch → Custom → Releases).
 - **You used the installer:** run the same line again (see Install). It
   replaces what changed and adds what's new.
 - **You copied the files as they are:** copy `layouts/workspaces.json` and the
-  twenty-three folders in `mods/` again, and do what the new versions' notes say
+  twenty-four folders in `mods/` again, and do what the new versions' notes say
   (a new script to link, say). Your workspaces, tasks, presets and automations
   live elsewhere and aren't touched.
 - **You or your agent changed them:** tell your agent "apply what's in this

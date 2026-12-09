@@ -112,7 +112,12 @@ notif.js ws-switcher ws-notifications ws-inbox
 inboxfacts.js ws-switcher ws-inbox
 
 # Drag and drop: the tab bar's overlay, a pane's header and the Agents list start and judge drags by the same rules.
+# Its isHolder (a tab whose panes are all ws-empty-space's) follows holderfacts.js's holderTabIds below; keep them alike.
 dragfacts.js ws-tabs ws-pane ws-agents
+
+# The holder (ws-empty-space's hidden tab in every space): the tab bar keeps one per space; it, the switcher (counts, the
+# runner's Automations spaces) and pane headers leave it out, by the same marker.
+holderfacts.js ws-empty-space ws-switcher ws-tabs ws-pane
 
 # Hide agent tabs: the tab bar and the Agents list tell which tabs are left out by the same rules.
 tabfacts.js ws-tabs ws-agents

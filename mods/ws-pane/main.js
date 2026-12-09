@@ -47,6 +47,7 @@ import { panes, spaces, props, run, theme, home, layout, settings, shared, setSh
 import { DRAG, BOUNDS, MOVE, toBox, toPoint, boxChanged, farEnough, nextBounds, pushMove, edgeOf, paneName } from "./dragfacts.js";
 import { pickerModel, pickerRows, pickerHeight, moveSel, numberRow, movableTabs, programOf, wrapAgentArgv, VIEWS } from "./splitfacts.js";
 import { HIDDEN, hiddenFile, parseHidden, shownAgents } from "./hidefacts.js";
+import { HOLDER } from "./holderfacts.js";
 import { paneTitle, titleTip, statOf, statParts, partsWidth, statStep, titleCut, fullnessKey, HEAD, TITLE_MAX, STAT_TEXT, STAT_GAP, METER_W } from "./headfacts.js";
 import { withAlpha } from "./alphafacts.js";
 
@@ -310,6 +311,8 @@ export default class Pane extends View {
     const t = theme();
     const p = this.me();
     if (!p) return div();
+    // The space's holder (ws-empty-space, holderfacts.js): no header, only the pane's own background.
+    if (p.mod === HOLDER) return div().size_full().bg(t.background);
     const pic = icon(p.program, 14, t.dim);
     const st = p.status;
     const pane = p.pane;

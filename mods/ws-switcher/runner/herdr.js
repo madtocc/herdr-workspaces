@@ -18,6 +18,7 @@ import { createInterface } from "node:readline";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { inQuietHours } from "../autofacts.js";
+import { docTabIsHolder } from "../holderfacts.js";
 
 export const home = () => os.homedir();
 export const appHome = () => process.env.HERDR_APP_HOME || `${home()}/.config/herdr-app`;
@@ -254,7 +255,7 @@ function knock(at) {
   });
 }
 
-const core = { child: null, next: 1, calls: new Map(), terminals: [], doc: { spaces: [] }, docAt: 0, view: null, open: false, viewAt: 0 };
+const core = { child: null, next: 1, calls: new Map(), terminals: [], doc: { spaces: [] }, docAt: 0, docRead: 0, view: null, open: false, viewAt: 0 };
 
 function connect() {
   if (core.child) return;
@@ -300,7 +301,7 @@ export async function refresh(docNow = false) {
   core.terminals = r?.terminals ?? [];
   if (docNow || Date.now() - core.docAt > 5000) {
     const d = await call("doc.get", { name: "herdr-app" }).catch(() => null);
-    if (d?.value?.spaces) core.doc = d.value;
+    if (d?.value?.spaces) { core.doc = d.value; core.docRead = Date.now(); }
     core.docAt = Date.now();
   }
 }
@@ -332,8 +333,10 @@ async function look() {
 }
 
 export const terminals = () => core.terminals;
+// When the app's document (spaces(): its spaces and tabs) was last read, and came.
+export const docAt = () => core.docRead;
 export function spaces() {
-  return (core.doc.spaces ?? []).map((s) => ({ id: s.id, name: s.name || "", named: Boolean(s.name), machine: null, folder: s.folder ?? "", tabs: (s.tabs ?? []).map((t) => ({ id: t.id, name: t.name || "" })) }));
+  return (core.doc.spaces ?? []).map((s) => ({ id: s.id, name: s.name || "", named: Boolean(s.name), machine: null, folder: s.folder ?? "", tabs: (s.tabs ?? []).map((t) => ({ id: t.id, name: t.name || "", holder: docTabIsHolder(t) })) }));
 }
 // As the app's agents(): the terminals whose program reports a status. The core
 // has no "done" of its own for us to tell from "idle"; either means finished.
