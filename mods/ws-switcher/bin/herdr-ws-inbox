@@ -44,9 +44,13 @@ const USAGE = `usage: herdr-ws-inbox [--all | --workspace ID] [--json]
 
 const read = (p) => { try { return fs.readFileSync(p, "utf8"); } catch { return null; } };
 const readJson = (p) => { try { return JSON.parse(read(p) ?? "null"); } catch { return null; } };
-const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
-const under = (p, d) => Boolean(p && d) && (p === d || p.startsWith(d === "/" ? d : d + "/"));
-const expand = (p) => String(p ?? "").replace(/^~(?=$|\/)/, HOME);
+// Every path compared here goes through real(), which writes it with "/" (Windows answers with "\"), so under() and
+// the split("/")s below hold there too.
+const slash = (p) => String(p ?? "").replace(/\\/g, "/");
+const real = (p) => { try { return slash(fs.realpathSync(p)); } catch { return slash(p); } };
+const under = (p, d) => Boolean(p && d) && (p === d || p.startsWith(d.endsWith("/") ? d : d + "/"));
+const expand = (p) => String(p ?? "").replace(/^~(?=$|[\\/])/, HOME);
+const absolute = (p) => /^(\/|[A-Za-z]:[\\/])/.test(p);
 
 function fail(msg, code, json) {
   if (json) process.stdout.write(JSON.stringify({ ok: false, error: msg }) + "\n");
@@ -113,7 +117,7 @@ function workspaceOf(cwd) {
         if (w?.root) INDEX.dirs.push([id, real(w.root), true]);
         for (const f of Array.isArray(w?.cfg?.folders) ? w.cfg.folders : []) {
           const e = expand(f);
-          INDEX.dirs.push([id, real(e.startsWith("/") ? e : `${w.root}/${e}`), false]);
+          INDEX.dirs.push([id, real(absolute(e) ? e : `${w.root}/${e}`), false]);
         }
       }
     }

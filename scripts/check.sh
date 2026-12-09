@@ -184,7 +184,7 @@ syntax() {
   f=0
   # One file per node, read as a module from stdin: `node --check a.js b.js` checks only a.js, and Node 22 lets a
   # .js file with imports and a syntax error pass --check when no package.json says "type": "module".
-  out=$( { git ls-files -co --exclude-standard '*.js' '*.mjs'; echo mods/ws-switcher/bin/herdr-ws-spec; } |
+  out=$( { git ls-files -co --exclude-standard '*.js' '*.mjs'; grep -l '^#!/usr/bin/env node' mods/ws-switcher/bin/* 2>/dev/null; } |
     xargs -P 8 -n 1 sh -c 'node --input-type=module --check < "$1" >/dev/null 2>&1 || echo "$1"' _)
   for l in $out; do bad "$l doesn't parse" "node --input-type=module --check < $l"; f=1; done
   for s in scripts/*.sh install.sh $(grep -l '^#!/bin/sh' mods/ws-switcher/bin/* 2>/dev/null); do

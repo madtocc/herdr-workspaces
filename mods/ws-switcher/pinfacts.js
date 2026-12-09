@@ -170,11 +170,13 @@ export function preflight({ agent, pinned = "", store = null, folders = null, ca
 
 // Whether a hold that rests on the cache alone is worth the fresh look (herdr-ws-account list <agent>, every
 // account's CLI status): always by hand (Run now), else not when the automation's newest run is that same hold
-// and under `within` old, so a schedule held every few minutes doesn't sweep the CLIs each time.
+// and its last fresh look is under `within` old, so a schedule held every few minutes doesn't sweep the CLIs each
+// time. Timed from that look (lookedAt, carried over each repeat), not the newest repeat: held more often than
+// `within`, it still looks again once that long has passed.
 export function confirmDue(prev, verdict, manual = false, now = Date.now(), within = 30 * 60e3) {
   if (manual) return true;
   if (!holdAgain(prev, verdict).again) return true;
-  const d = now - Number(prev.at ?? 0);
+  const d = now - Number(prev.lookedAt ?? prev.at ?? 0);
   return !(d >= 0 && d < within);
 }
 
