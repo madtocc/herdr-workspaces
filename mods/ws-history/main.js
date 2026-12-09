@@ -58,10 +58,10 @@
 // to the Agents list's own Wipe dialog (agywipe.js), only while that experiment is on.
 
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, v_flex, InputState, Input, ScrollHandle } from "gpui-base";
+import { h_flex, v_flex, InputState, Input, ScrollHandle, TextView } from "gpui-base";
 import { spaces, panes, terminals, run, theme, shared, setShared, props, openOverlay, closeOverlay, home, appHome, notify, checking, knownAgents, readTextFile, window } from "herdr";
 import { exec } from "./posix.js";
-import { PROVIDERS, inWorkspace, whereOf, liveOf, openAt, keyOf, titleOf, matches, dayLabel, ago, span, modelLabel, resumeArgv, presetOf, tokens, compactionText, compactionsTip, runState, runTip, investigable, behindChip, autoChip, autoKeys, quietChip, onlyQuietLine, copyWords, pasteLine, agentLine, saidStart, runMatches, runSessions, clock, ranText, READS } from "./histfacts.js";
+import { PROVIDERS, inWorkspace, whereOf, liveOf, openAt, keyOf, titleOf, matches, dayLabel, ago, span, modelLabel, resumeArgv, presetOf, tokens, compactionText, compactionsTip, runState, runTip, investigable, behindChip, autoChip, autoKeys, quietChip, onlyQuietLine, copyWords, pasteLine, agentLine, saidStart, runMatches, runSessions, clock, ranText, READS, inside, pathsIn, reportPath, linkedLine, revealCommand, fileManager } from "./histfacts.js";
 import { forest, treeRows, foldClick, askedRow, chipText, kidNames, indent, historyMenu, wipeCheck, openWords, agyHold, wipeLooksAgain, tooSoon, manyStatus, wipeManyHeight, drawnSigs, sigsDiffer, holdState, liveUnder, helpersOf } from "./treefacts.js";
 import { menuHeight, wipeTargets, agyDir } from "./menufacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
@@ -75,6 +75,12 @@ const KNOWN = "new-menu.agents"; // the agents ws-new-menu last found installed:
 const RESUMED = "workspaces.history.resumed";
 const PAGE = 120; // rows drawn at first, and more with each "Show more"
 const REPORT_LINES = 60; // lines of a run's report shown when it's opened
+// A report's links: the address a path it names gets as a Markdown link (LINK and its place
+// among that drawing's links), and how many of one report's paths are asked of the disk.
+const LINK = "ws-history://path/";
+const LINK_PATHS = 80;
+// A short word for a text, for the id of the TextView that draws it (it keeps drawing what it first parsed).
+const wordOf = (text) => { let h = 5381; for (let i = 0; i < text.length; i++) h = (h * 33 + text.charCodeAt(i)) >>> 0; return h.toString(36); };
 // What a day's heading counts among its runs, and in which color (null: the heading's own).
 // A run that needs a look is counted in the blocked color (needs you, no outcome, failures,
 // a check that failed or isn't allowed, a miss, a sign-in needed), the same rule as Automations and the bell.
@@ -339,6 +345,11 @@ export default class History extends View {
     this.runQuery.on("change", (_e, cx) => { this.max = PAGE; this.hi = 0; this.listScroll.scroll_to_item(0); cx.notify(); });
     this.runQuery.on("submit", (_e, cx) => { const x = this.picked(); if (x) this.runAct(x.r, x.st, cx); });
     this.away = null; // the run whose "Open the automation" found the switcher away
+    // Which of the paths an opened run's report names are there, by run id (linkRun()):
+    // { sig, found: path as written -> { path, isDir }, folder: whether its folder is there }.
+    this.links = new Map();
+    this.awayOpen = null; // { id, at: "report" | "folder" }: the press on a path that found the switcher away
+    this.linkMods = null; // the keys held at the last press on a report's line (a link's own click doesn't say)
     if (checking()) return;
     // A tab or dialog takes the keyboard for its search; a pane beside the terminals only when
     // it's the focused pane (just opened), not when its tab comes back after a start.
@@ -400,6 +411,7 @@ export default class History extends View {
     this.open = `run:${want.runId}`;
     this.scrollRun = r && at >= 0 ? r.id : null; // brought into view when it's next drawn (render())
     if (r) this.loadLog(r, cx);
+    this.linkOpen(cx);
     this.input().focus();
     cx.notify();
   }
@@ -464,6 +476,7 @@ export default class History extends View {
     if (r.code === 0) { try { data = JSON.parse(r.stdout); } catch { data = null; } }
     if (data?.sessions) {
       this.rows = data.sessions; this.notes = data.notes ?? []; this.error = null; this.core = data.core || "default";
+      this.linkOpen(cx);
       this.limit = Number(data.limit) || 1200; this.left = Number(data.left) || 0;
       this.keys = new Set(this.rows.map(keyOf));
       if (this.provider && !this.rows.some((s) => s.provider === this.provider)) this.provider = null;
@@ -592,9 +605,10 @@ export default class History extends View {
   toggleRun(r, s, cx) {
     const id = `run:${r.id}`;
     this.open = this.open === id ? null : id;
-    this.away = null;
+    this.away = null; this.awayOpen = null;
     if (this.open && s && !s.stub && s.saidMore && s.file && READS.has(s.provider)) this.readReport(s, cx);
     if (this.open) this.loadLog(r, cx);
+    if (this.open) this.linkRun(r, s, cx);
     cx.notify();
   }
 
@@ -651,6 +665,93 @@ export default class History extends View {
     if (this.dialog) closeOverlay(props().overlay);
   }
 
+  // What a run's agent said last, as its opened row shows it: whole once read, else its start.
+  saidOf(s) {
+    const found = Boolean(s) && !s.stub;
+    const whole = found && s.file ? this.reports.get(s.file) : null;
+    return whole && whole !== "reading" && whole.said ? whole.said : found ? s.said ?? null : null;
+  }
+
+  // The open run's links (linkRun()), from wherever a run opens or its report changes.
+  linkOpen(cx) {
+    if (!String(this.open ?? "").startsWith("run:")) return;
+    const runs = shared("workspaces.automation.runs") ?? [];
+    const r = runs.find((x) => `run:${x.id}` === this.open);
+    if (r) this.linkRun(r, runSessions(runs, this.rows.filter((s) => !s.readonly)).get(r.id) ?? null, cx);
+  }
+
+  // Which of the paths a run's report names are there, and whether its folder is: asked of the
+  // disk once per report (`sig`), in one command. A path is looked for as written: under home
+  // ("~/…"), from the root ("/…"), else under the folder the run ran in (histfacts.js reportPath).
+  // What was found before stays up while the next answer is on its way.
+  linkRun(r, s, cx) {
+    const win = window()?.platform === "windows", unix = (p) => (win && p ? String(p).replace(/\\/g, "/") : p);
+    const folder = unix(r.folder || (s && !s.stub ? s.cwd : null) || null), said = this.saidOf(s) ?? "";
+    const sig = `${folder ?? ""}\n${said}`, had = this.links.get(r.id);
+    if (had?.sig === sig) return;
+    const asked = new Map(); // as written -> where it would be
+    for (const p of pathsIn(said.split("\n").slice(0, REPORT_LINES).join("\n"))) {
+      if (asked.size >= LINK_PATHS) break;
+      const whole = asked.has(p.raw) ? null : reportPath(p.raw, folder, unix(home()));
+      if (whole) asked.set(p.raw, whole);
+    }
+    this.links.set(r.id, { sig, found: had?.found ?? new Map(), folder: had?.folder ?? null });
+    if (!folder && !asked.size) return;
+    cx.spawn(async (cx) => {
+      const script = 'for p in "$@"; do if [ -d "$p" ]; then echo d; elif [ -f "$p" ]; then echo f; else echo -; fi; done';
+      const res = await exec("sh", ["-c", script, "sh", folder ?? "", ...asked.values()], { timeout: 10000 }).catch(() => null);
+      if (this.links.get(r.id)?.sig !== sig) return; // its report changed meanwhile: that one's answer counts
+      const kinds = String(res?.stdout ?? "").split("\n").map((k) => k.trim());
+      const found = new Map();
+      [...asked].forEach(([raw, whole], i) => {
+        if (kinds[i + 1] === "d" || kinds[i + 1] === "f") found.set(raw, { path: win ? whole.replace(/\//g, "\\") : whole, isDir: kinds[i + 1] === "d" });
+      });
+      this.links.set(r.id, { sig, found, folder: folder ? kinds[0] === "d" : null });
+      cx.notify();
+    });
+  }
+
+  // A path pressed in an opened row (a link in a run's report, a Folder line): in Files, full
+  // size, as Open log in Files (shared "workspaces.files.open", which the switcher drains). While
+  // the sidebar is hidden nobody would open it: the row says so where the press was (`awayOpen`).
+  // root: the folder Files shows it in when it's under it. With Cmd held (Ctrl elsewhere) it's shown
+  // in the system's file manager instead (histfacts.js revealCommand), which needs no sidebar.
+  openPath(id, at, { path, isDir, line = null, root = null }, cx, mods = null) {
+    if (mods?.platform || mods?.control) {
+      const c = revealCommand(path, Boolean(isDir), window()?.platform);
+      this.awayOpen = null;
+      exec(c.cmd, c.args, { timeout: 10000 }).catch(() => notify({ title: `Couldn't show it in ${fileManager(window()?.platform)}`, body: tilde(path), level: "info" }));
+      cx.notify();
+      return;
+    }
+    if (!switcherHere()) { this.awayOpen = { id, at }; cx.notify(); return; }
+    this.awayOpen = null;
+    const now = Date.now(), queue = shared("workspaces.files.open");
+    const ask = { path, isDir: Boolean(isDir), line: isDir ? null : line, on: null, space: null, tab: null, placement: "full", root: root && inside(path, root) && path !== root ? root : null, id: `${now}-history-${Math.random().toString(36).slice(2, 8)}`, at: now };
+    setShared("workspaces.files.open", [...(Array.isArray(queue) ? queue : []).filter((a) => a && typeof a === "object" && now - (a.at ?? 0) < 15000), ask].slice(-64));
+    if (this.dialog) closeOverlay(props().overlay);
+    else cx.notify();
+  }
+
+  // A link pressed in a run's report: `urls` is that drawing's links, in order (runDetails()).
+  openLink(r, urls, url, root, cx) {
+    const m = /^ws-history:\/\/path\/(\d+)\/?$/.exec(String(url ?? ""));
+    const to = m ? urls[Number(m[1])] : null;
+    const mods = this.linkMods; this.linkMods = null;
+    if (to) this.openPath(r.id, "report", { ...to, root }, cx, mods);
+  }
+
+  // A folder that opens in Files on a press: its path in the foreground color, an arrow after it.
+  // action(cx, mods): `mods` the keys held (openPath()).
+  pathLink(id, text, t, action) {
+    return h_flex().id(id).min_w(0).gap(5).items_center().rounded(4).cursor_pointer().text_color(t.foreground)
+      .hover((x) => x.text_decoration_1())
+      .tooltip(`Open in Files. ${window()?.platform === "macos" ? "Cmd" : "Ctrl"}-click: ${fileManager(window()?.platform)}`).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((e, cx) => { cx.stop_propagation(); action(cx, e?.modifiers ?? null); })
+      .child(div().min_w(0).child(text))
+      .child(svg("mods/ws-files/external-link.svg").size(11).flex_none().text_color(t.dim));
+  }
+
   readReport(s, cx) {
     const had = this.reports.get(s.file);
     if (had === "reading" || (had && had.at === s.updated && !had.failed)) return;
@@ -660,6 +761,7 @@ export default class History extends View {
       let data = null;
       if (r.code === 0) { try { data = JSON.parse(r.stdout); } catch { data = null; } }
       this.reports.set(s.file, data ? { at: s.updated, said: data.said ?? null, outcome: data.outcome ?? null } : { at: s.updated, said: null, failed: true });
+      this.linkOpen(cx);
       cx.notify();
     });
   }
@@ -1066,7 +1168,7 @@ export default class History extends View {
           else if (!s.readonly && WIPES.has(s.provider) && this.canWipe(s, at, x.maybe ?? null)) this.ticked.set(key, { s, at, maybe: x.maybe ?? null });
           return cx.notify();
         }
-        this.open = this.open === key ? null : key; cx.notify();
+        this.open = this.open === key ? null : key; this.awayOpen = null; cx.notify();
       })
       .on_hover((over, cx) => { if (!over && this.tipOff === `h-${key}`) { this.tipOff = null; cx.notify(); } })
       .when(!s.readonly, (el) => el.on_mouse_down("right", (e, cx) => { cx.stop_propagation(); this.tipOff = `h-${key}`; cx.notify(); this.openMenu(s, at, x.maybe ?? null, e?.position ?? null, cx); }));
@@ -1209,9 +1311,25 @@ export default class History extends View {
     const cut = found && s.saidMore && !(whole && !reading && whole.said);
     // A report's paragraphs and list items as lines of their own, at most REPORT_LINES.
     const paras = said ? said.split("\n") : [];
+    // A line that names a path that's there (linkRun()) is drawn as Markdown, its paths as links
+    // that open in Files (with Cmd or Ctrl held, in the file manager); every other line stays plain text.
+    const lk = this.links.get(r.id) ?? null, urls = [];
+    const linkOf = (raw, at) => { const f = lk.found.get(raw); if (!f) return null; urls.push({ ...f, line: at }); return `${LINK}${urls.length - 1}`; };
+    const para = (p, i) => {
+      if (!p.trim()) return div().h(5);
+      const md = lk?.found.size ? linkedLine(p, linkOf) : null;
+      return md ? div().on_mouse_down("left", (e) => { this.linkMods = e?.modifiers ?? null; }).child(TextView.markdown(`rp-${r.id}-${i}-${wordOf(md)}`, md).scrollable(false).on_link_click((url, cx) => this.openLink(r, urls, url, r.folder, cx))) : div().child(p);
+    };
+    const awayAt = this.awayOpen?.id === r.id ? this.awayOpen.at : null;
     const report = v_flex().flex_1().min_w(0).gap(2).text_color(t.foreground)
-      .children(paras.slice(0, REPORT_LINES).map((p) => (p.trim() ? div().child(p) : div().h(5))))
-      .when(paras.length > REPORT_LINES || cut, (el) => el.child(div().text_color(t.dim).child(reading ? "Reading the rest…" : paras.length > REPORT_LINES ? "… the rest is in its conversation" : "…")));
+      .children(paras.slice(0, REPORT_LINES).map(para))
+      .when(paras.length > REPORT_LINES || cut, (el) => el.child(div().text_color(t.dim).child(reading ? "Reading the rest…" : paras.length > REPORT_LINES ? "… the rest is in its conversation" : "…")))
+      .when(awayAt === "report", (el) => el.child(div().text_color(t.muted).child("Show the sidebar to open it")));
+    // Its folder, which opens in Files while it's there (plain words until that's known, and when it's gone).
+    const folderLine = h_flex().flex_1().min_w(0).gap(10).items_start()
+      .child(lk?.folder ? this.pathLink(`rfo-${r.id}`, tilde(r.folder), t, (cx, mods) => this.openPath(r.id, "folder", { path: r.folder, isDir: true }, cx, mods))
+        : div().min_w(0).text_color(t.muted).child(`${tilde(r.folder)}${lk?.folder === false ? "  ·  gone" : ""}`))
+      .when(awayAt === "folder", (el) => el.child(div().flex_none().text_color(t.muted).child("Show the sidebar to open it")));
     // Its buttons: Run again (the one solid button for a script's run), Investigate (a run that ended badly),
     // Open log in Files, Open the automation, Copy report.
     const btn = (id, text, tip, action, solid) => div().id(id).h(24).px(9).flex().flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
@@ -1244,7 +1362,7 @@ export default class History extends View {
       .when(shellRun && !r.logFile && Boolean(r.closed), (el) => el.child(line("Output", r.summary || "It printed nothing.")))
       .child(line(r.status === "started" || r.status === "running" ? "Ran" : "When", ranText(r, st, s, now)))
       .when(Boolean(r.cmd), (el) => el.child(line("Check", r.cmd)))
-      .when(Boolean(r.folder), (el) => el.child(line("Folder", tilde(r.folder))))
+      .when(Boolean(r.folder), (el) => el.child(line("Folder", folderLine)))
       .when(featureOn("automations"), (el) => el.child(h_flex().gap(8).child(div().w(84).flex_none())
         .when(ended && (shellRun || st.ran !== false), (el) => el.child(again))
         .when(investigable(st, r), (el) => el.child(investigateBtn))
@@ -1295,7 +1413,13 @@ export default class History extends View {
       .when(Boolean(said), (el) => el.child(h_flex().gap(10).items_start()
         .child(div().w(84).flex_none().text_color(t.dim).child("It said"))
         .child(div().flex_1().min_w(0).text_color(t.foreground).child(said))))
-      .child(line("Folder", `${tilde(s.cwd)}${s.branch ? `  (${s.branch})` : ""}${s.gone ? "  ·  gone" : ""}`))
+      // Its folder opens in Files while it's there; its branch stays words.
+      .child(s.gone || !s.cwd ? line("Folder", `${tilde(s.cwd)}${s.branch ? `  (${s.branch})` : ""}${s.gone ? "  ·  gone" : ""}`)
+        : h_flex().gap(10).items_start().child(div().w(84).flex_none().text_color(t.dim).child("Folder"))
+          .child(h_flex().flex_1().min_w(0).gap(10).items_start()
+            .child(this.pathLink(`cfo-${keyOf(s)}`, tilde(s.cwd), t, (cx, mods) => this.openPath(keyOf(s), "folder", { path: s.cwd, isDir: true }, cx, mods)))
+            .when(Boolean(s.branch), (el) => el.child(div().flex_none().text_color(t.muted).child(`(${s.branch})`)))
+            .when(this.awayOpen?.id === keyOf(s), (el) => el.child(div().flex_none().text_color(t.muted).child("Show the sidebar to open it")))))
       .child(line("When", span(s.started, s.updated)))
       .when(s.context != null && featureOn("numbers"), (el) => el.child(line("Context", `${tokens(s.context)} tokens at the end`)))
       .when(s.compactions > 0 && featureOn("numbers"), (el) => el.child(h_flex().gap(10).items_start()
