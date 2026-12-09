@@ -4,13 +4,17 @@
 // ~/.herdr/workspaces/.order.json, written when you drag a row or fold a group:
 //
 //   { "order": ["blog", { "group": "Work" }, "acme", "globex"], "folded": ["Work"], "scratchFolded": true,
-//     "hidden": ["old-client"], "hiddenFolded": true }
+//     "hidden": ["old-client"], "hiddenFolded": true, "recent": ["acme", "blog"] }
 //
 // "order" is the menu from top to bottom with every group open. A workspace or group
 // it doesn't name goes after the ones it does (a new group: where its first workspace
 // was). The Scratch workspace has no group and is always last, drawn as a group of
-// its own scratch spaces ("scratchFolded": that group is folded). "hidden": workspaces left out of the
-// list, under its Hidden (N) row ("hiddenFolded": that row is folded, the default); hiddenwsfacts.js.
+// its own scratch spaces ("scratchFolded": that group is folded, the default; false: open, from the
+// switcher's footer). "hidden": workspaces left out of the
+// list, under the Hidden header at its end ("hiddenFolded": folded, the default, from the switcher's footer link
+// Hidden <n>); hiddenwsfacts.js.
+// "recent": the workspaces visited last, newest first, 10 at most (written when the shown workspace
+// changes; activefacts.js).
 // No imports, so node can test it.
 
 // The note written above a "group" line.
@@ -26,11 +30,13 @@ export function readOrder(text) {
   const folded = Array.isArray(o?.folded) ? o.folded.filter((s) => typeof s === "string") : [];
   // Not a list, or not a boolean: as if it weren't there (nothing hidden; the Hidden row folded).
   const hidden = Array.isArray(o?.hidden) ? [...new Set(o.hidden.filter((s) => typeof s === "string" && s))] : [];
-  return { order, folded, scratchFolded: o?.scratchFolded === true, hidden, hiddenFolded: o?.hiddenFolded !== false };
+  const recent = Array.isArray(o?.recent) ? [...new Set(o.recent.filter((s) => typeof s === "string" && s))].slice(0, 10) : [];
+  return { order, folded, scratchFolded: o?.scratchFolded !== false, hidden, hiddenFolded: o?.hiddenFolded !== false, recent };
 }
 export const orderText = (saved) => JSON.stringify({
-  order: saved.order ?? [], folded: saved.folded ?? [], ...(saved.scratchFolded ? { scratchFolded: true } : {}),
+  order: saved.order ?? [], folded: saved.folded ?? [], scratchFolded: saved.scratchFolded !== false,
   ...(saved.hidden?.length ? { hidden: saved.hidden, hiddenFolded: saved.hiddenFolded !== false } : {}),
+  ...(saved.recent?.length ? { recent: saved.recent } : {}),
 }, null, 2) + "\n";
 
 // A group's key in the order can't be a workspace's id: no folder name holds a NUL.
@@ -84,8 +90,8 @@ export function sortDefs(defs, saved) {
 }
 
 // A drag in the menu: `from` dropped on `to`. Rows are { kind: "ws", id } or
-// { kind: "group", name }; `to` can also be { kind: "end" } (the Scratch row: after
-// everything) or, for a workspace, { kind: "before", name } (just above that group,
+// { kind: "group", name }; `to` can also be { kind: "end" } (the line under the list, or
+// the open Scratch's header: after everything) or, for a workspace, { kind: "before", name } (just above that group,
 // in none). `after`: below the row, else above it. A workspace dropped on a
 // workspace takes that one's place and group; on a group's header it goes in, first.
 // A group dropped on a group or workspace goes before or after that whole item.
@@ -242,6 +248,7 @@ export function withGroup(text, group) {
 // urgent of its spaces ("blocked", "done", "working", or null), as the dot or ring shows it.
 export const spacesCount = (n) => (n === 0 ? "no spaces" : n === 1 ? "1 space" : `${n} spaces`);
 const STATUS_WORDS = { blocked: "an agent needs you", done: "an agent is done", working: "an agent is working" };
-export function workspaceTip(where, n, status) {
-  return [where, spacesCount(n), STATUS_WORDS[status], "drag to reorder, right-click for more"].filter(Boolean).join(" · ");
+// drag: false for a row that doesn't drag (the switcher's Active rows).
+export function workspaceTip(where, n, status, drag = true) {
+  return [where, spacesCount(n), STATUS_WORDS[status], drag ? "drag to reorder, right-click for more" : "right-click for more"].filter(Boolean).join(" · ");
 }
