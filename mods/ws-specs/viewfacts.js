@@ -785,8 +785,8 @@ export const dropWords = (n) => `Drop ${n} path${n === 1 ? "" : "s"}`;
 // The Specs tab (Build 2): a workspace's specs from `herdr-ws-spec spec list|show --json`, and the
 // Docs tab from `herdr-ws-spec docs --json` (BRIEF "The CLI's spec commands"). Words and order only.
 
-// The tabs inside the view (Maps comes with Build 3).
-export const TABS = [{ key: "decisions", title: "Decisions" }, { key: "specs", title: "Specs" }, { key: "docs", title: "Docs" }];
+// The tabs inside the view (Maps: spec herdr/maps, its rules in mapviewfacts.js).
+export const TABS = [{ key: "decisions", title: "Decisions" }, { key: "specs", title: "Specs" }, { key: "docs", title: "Docs" }, { key: "maps", title: "Maps" }];
 
 // The Specs list's groups, in the order they're drawn (a Spec's group, as the CLI gives it).
 export const SPEC_GROUPS = [

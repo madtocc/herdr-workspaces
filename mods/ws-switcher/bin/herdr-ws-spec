@@ -19,6 +19,9 @@
 //   herdr-ws-spec spec list|show|check|new|propose|answer|cards|review|start|done …   (specs: see help; a spec is one board
 //   card, its slices rows of its ## Slices table: slicetable.js)
 //   herdr-ws-spec agent-block | titles <id>...
+//   herdr-ws-spec map engine status|install|uninstall | map list | map show <id> | map render|open <id> [--plain]
+//   herdr-ws-spec map render|open --spec <spec-id> [<diagram>]   (a spec's Archify diagram beside its spec.md)
+//   (Maps: Archify architecture maps with the decisions over their components; ../mapfacts.js, ../maps/engine.js)
 //
 // Every command takes --workspace ID (else the workspace of the current folder) and --json.
 // The rules (reading files, ids, statuses, globs, rewrites) are in ../specfacts.js.
@@ -33,9 +36,14 @@ const EFFORTS = Object.fromEntries(Object.entries(KNOBS).map(([k, v]) => [k, v?.
 import { withNote } from "../tellfacts.js";
 // A spec card's `## Slices` table (slicetable.js: the board and Specs hold byte copies).
 import { sliceRows, withSliceRows, rowColumn, sliceTableProblem, rowBack, terminalFits, rowOfPr, rowRepo, prUnits, samePr, prRef, syncRow, siblingRows, cardAfter, dayOf } from "../slicetable.js";
+// Maps: Archify architecture maps and the decisions over their components (../mapfacts.js), and
+// the Archify engine itself, installed, run and opened by ../maps/engine.js.
+import * as M from "../mapfacts.js";
+import * as E from "../maps/engine.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 
 const HOME = os.homedir();
@@ -47,7 +55,7 @@ const MAX_TREES = 20;
 // ---------------------------------------------------------------------------------------------
 // Arguments
 
-const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "branch", "slice", "note"]);
+const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "branch", "slice", "note", "spec"]);
 // Flags that may be given more than once, each value kept; any other value flag given twice is refused.
 const REPEATABLE = new Set(["covers", "except", "slice", "note"]);
 function parseArgs(argv) {
@@ -2054,6 +2062,7 @@ function collectSpecs(w, opts = {}) {
   const docCache = new Map();
   const docText = (file) => { if (!docCache.has(file)) docCache.set(file, readText(file)); return docCache.get(file); };
   const specs = [];
+  const treesBy = new Map();
   for (const e of specFiles(w, repos)) {
     const p = F.parseSpec(e.text);
     // A decision as this spec's checkout sees it: its own branch's copy first, then main's, then any.
@@ -2153,6 +2162,10 @@ function collectSpecs(w, opts = {}) {
       wasAcceptedAt: p.status === "proposed" ? st.was_accepted_at ?? null : null,
       ...(p.error ? { error: p.error } : {}),
     };
+    // Its Archify diagrams beside spec.md (criterion 10 of herdr/maps): listed whether or not Archify is installed.
+    const dg = specDiagramsOf(w, e, repos, treesBy);
+    sp.diagrams = dg.diagrams;
+    if (dg.problems.length) sp.diagramProblems = dg.problems;
     sp.origin = F.specOriginOf({ status: sp.status, accepted_by: sp.accepted_by, proposed_by: sp.proposed_by }, st, { committed: e.checkout === "main" && e.committed === true });
     if (e.alsoIn) sp.alsoIn = e.alsoIn;
     sp.seen = Boolean(state[e.id]);
@@ -2250,6 +2263,7 @@ function specNote(sp) {
   if (sp.slices.total) bits.push(`${sp.slices.done} of ${sp.slices.total} slices done`);
   if (sp.criteria?.handChecks) bits.push(`${sp.criteria.handChecks} hand check${sp.criteria.handChecks > 1 ? "s" : ""} waiting`);
   if (sp.quotes.gone) bits.push(`${sp.quotes.gone} quote${sp.quotes.gone > 1 ? "s" : ""} gone`);
+  if (sp.diagrams?.length) bits.push(`${sp.diagrams.length} diagram${sp.diagrams.length > 1 ? "s" : ""}`);
   return bits.join("; ");
 }
 
@@ -2319,6 +2333,9 @@ function cmdSpecShow(w, all, id, flags) {
   };
   const L = [`${sp.id}: ${sp.title}`, `Status: ${sp.error ? `can't be read (${sp.error})` : SPEC_WORD[sp.status]}${specNote(sp) && !sp.error ? ` (${specNote(sp)})` : ""}`, `File: ${sp.file}`];
   if (sp.decisions.length) L.push(`Decisions: ${sp.decisions.map((d) => `${d.id}${d.title ? ` ${d.title}` : ""} (${d.status ?? "not found"}${d.own ? ", proposed by this spec" : ""})`).join("; ")}`);
+  // Its Archify diagrams beside spec.md: herdr-ws-spec map open --spec <id> <name> opens one.
+  if (sp.diagrams?.length) L.push("Diagrams:", ...sp.diagrams.map((d) => `  ${M.diagramLine(d)}`));
+  for (const x of sp.diagramProblems ?? []) L.push(`  ${x.name} can't be read: ${x.why}`);
   for (const cr of criteria) {
     L.push(`AC${cr.n}${cr.priority ? ` (${cr.priority})` : ""}: ${cr.text}`);
     for (const q of cr.quotes) L.push(`  [doc:${q.doc}] ${q.found === true ? "found" : q.found === null ? "can't check" : `gone: ${q.why}`}`);
@@ -3597,6 +3614,411 @@ function cmdDocs(w, name = null) {
   out({ on: true, folder, folderExists: isDir(folder), documents }, L.join("\n"));
 }
 
+// ---------------------------------------------------------------------------------------------
+// Maps: the workspace's Archify architecture maps, the decisions over their components, rendered
+
+// Rendered copies: always in the workspace's own folder, so a repo's checkout is never dirtied.
+const renderedDir = (w) => `${w.dir}/maps/.rendered`;
+const msDay = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const fileDay = (p) => { try { return msDay(fs.statSync(p).mtimeMs); } catch { return null; } };
+
+// A checkout's tracked files, once each (a folder source is matched by the files under it).
+const lsCache = new Map();
+function trackedFiles(top) {
+  if (!lsCache.has(top)) {
+    const r = spawnSync("git", ["-C", top, "ls-files", "-z"], { encoding: "utf8", timeout: 15000, maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+    lsCache.set(top, r.status === 0 ? String(r.stdout).split("\0").filter(Boolean) : []);
+  }
+  return lsCache.get(top);
+}
+const originCache = new Map();
+function originOf(top) {
+  if (!originCache.has(top)) originCache.set(top, gitOk(top, ["remote", "get-url", "origin"], 3000));
+  return originCache.get(top);
+}
+
+// The map files: the workspace's maps folder, then each repo's docs/maps in its main checkout.
+// { maps: [{ id, name, file, home, repo, top, map }], unreadable: [{ id, file, home, why }] }.
+// A map in the workspace folder whose meta.repository names one of the workspace's repos (by its
+// origin) is that repo's map ("keep": "out" keeps them there); else it's an overview whose sources
+// start with the repo's name.
+function mapFiles(w, repos) {
+  const ok = repos.filter((r) => r.ok);
+  const places = [{ home: "workspace", prefix: M.workspaceMapHome(w.id, repos.map((r) => r.name)), repo: null, dir: w.block.mapsDir }];
+  for (const r of ok) places.push({ home: r.name, prefix: r.name, repo: r, dir: `${r.top ?? r.path}/docs/maps` });
+  const maps = [], unreadable = [];
+  for (const pl of places) {
+    for (const name of (listFiles(pl.dir) ?? []).filter(M.isMapFile)) {
+      const file = `${pl.dir}/${name}`;
+      const id = M.mapId(pl.prefix, name);
+      const r = M.readMap(read(file));
+      if (r.error) { unreadable.push({ id, file, home: pl.home, why: r.error }); continue; }
+      let repo = pl.repo;
+      const url = r.map.meta?.repository?.url;
+      if (!repo && url) repo = ok.find((x) => M.sameRepo(originOf(x.top ?? x.path), url)) ?? null;
+      maps.push({ id, name, file, home: pl.home, repo: repo?.name ?? null, top: repo ? repo.top ?? repo.path : null, map: r.map });
+    }
+  }
+  return { maps, unreadable };
+}
+
+// A spec's Archify diagrams beside its spec.md: every *.json with schema_version 1 and an Archify
+// diagram_type. { diagrams: [{ name, stem, diagram_type, title, changes, counts, file, render, html,
+// current }], problems: [{ name, file, why }] } (problems: a file named like a diagram, <x>.<type>.json,
+// that isn't one). html: its page in maps/.rendered when there is one; current: not older than the JSON.
+function diagramsIn(w, specId, dir) {
+  const diagrams = [], problems = [];
+  for (const name of (listFiles(dir) ?? []).filter((x) => /\.json$/i.test(x) && !x.startsWith(".")).sort()) {
+    const file = `${dir}/${name}`;
+    const named = M.DIAGRAM_TYPES.some((t) => name.toLowerCase().endsWith(`.${t}.json`));
+    let j;
+    try { j = JSON.parse(read(file) ?? ""); }
+    catch (e) { if (named) problems.push({ name, file, why: `isn't JSON (${String(e.message).split("\n")[0]})` }); continue; }
+    if (!M.isDiagram(j)) {
+      if (named || j?.schema_version === 1 && j?.diagram_type) problems.push({ name, file, why: j?.schema_version !== 1 ? "has no schema_version 1" : `diagram_type ${JSON.stringify(j?.diagram_type ?? null)} isn't one of Archify's` });
+      continue;
+    }
+    diagrams.push({ ...M.diagramFacts(name, j), file });
+  }
+  for (const d of diagrams) {
+    d.render = M.specRenderName(specId, d, diagrams);
+    const html = `${renderedDir(w)}/${d.render}.html`;
+    const hm = mtimeOf(html), jm = mtimeOf(d.file);
+    d.html = hm ? html : null;
+    // Not older than the JSON, or rendered from it as it is now (a JSON dated ahead of the clock).
+    let k = null;
+    if (hm && hm < jm) { try { k = JSON.parse(read(`${renderedDir(w)}/${d.render}.key`) ?? "null"); } catch {} }
+    d.current = Boolean(hm) && (hm >= jm || (k?.mtime === jm && k?.source === d.file));
+  }
+  return { diagrams, problems };
+}
+const mtimeOf = (p) => { try { return fs.statSync(p).mtimeMs; } catch { return 0; } };
+
+// A spec's diagrams (diagramsIn), and for a repo spec in main's checkout those drawn on its spec/<slug>-visual
+// branch (Visualize changes), which show before that branch is merged, each with its branch; one there with a
+// name main has stands in for main's. treesBy: a Map of each repo's worktrees, read once per run.
+function specDiagramsOf(w, e, repos, treesBy = new Map()) {
+  const dg = diagramsIn(w, e.id, e.dir);
+  if (e.checkout !== "main" || !e.repo) return dg;
+  const r = repos.find((x) => x.name === e.repo && x.ok);
+  if (r && !treesBy.has(r.name)) treesBy.set(r.name, worktreesOf(r));
+  for (const t of r ? treesBy.get(r.name) : []) {
+    if (!M.isVisualBranch(t.branch, e.slug)) continue;
+    const there = diagramsIn(w, e.id, `${t.path}/${F.REPO_SPECS}/${e.slug}`);
+    for (const d of there.diagrams) {
+      if (dg.diagrams.some((x) => x.name === d.name && read(x.file) === read(d.file))) continue;
+      dg.diagrams = dg.diagrams.filter((x) => x.name !== d.name);
+      dg.diagrams.push({ ...d, branch: t.branch, worktree: t.path });
+    }
+    dg.problems.push(...there.problems.map((x) => ({ ...x, branch: t.branch })));
+  }
+  return dg;
+}
+
+// Each spec's change-marked diagrams, for the maps' components (specsTouching): those beside its spec.md
+// and those on its spec/<slug>-visual branch, as spec list has them.
+function specDiagrams(w, repos) {
+  const out = [], treesBy = new Map();
+  for (const e of specFiles(w, repos)) {
+    const status = F.parseSpec(e.text).status;
+    if (!M.TOUCHING_STATUSES.includes(status)) continue;
+    for (const d of specDiagramsOf(w, e, repos, treesBy).diagrams) out.push({ spec: e.id, status, file: d.file, changes: d.changes, ...(d.branch ? { branch: d.branch } : {}) });
+  }
+  return out;
+}
+
+function freshnessOf(m) {
+  const rev = M.pinnedRevision(m.map);
+  if (rev && m.top) {
+    if (git(m.top, ["cat-file", "-e", `${rev}^{commit}`], 4000).code !== 0) return M.freshness({ revision: rev, missing: true });
+    const n = gitOk(m.top, ["rev-list", "--count", `${rev}..HEAD`], 8000);
+    if (n != null && /^\d+$/.test(n)) return M.freshness({ revision: rev, ahead: Number(n) });
+  }
+  return M.freshness({ modified: fileDay(m.file) });
+}
+
+// Every map with its components, the decisions covering each, freshness and drilldowns.
+function collectMaps(w) {
+  // With the worktrees: a repo's decision proposed on its own branch covers components too.
+  const c = collect(w, { trees: true });
+  const ok = c.repos.filter((r) => r.ok);
+  const { maps, unreadable } = mapFiles(w, c.repos);
+  const verdicts = M.latestVerdicts(readReviews(w));
+  const diagrams = maps.length ? specDiagrams(w, c.repos) : [];
+  const names = ok.map((r) => r.name);
+  for (const m of maps) {
+    m.title = m.map.meta.title;
+    m.freshness = freshnessOf(m);
+    m.drilldowns = M.drilldownsOf(m, maps);
+    m.components = m.map.components.map((comp) => {
+      const sources = M.sourcePaths(comp);
+      const targets = [], unmatched = [];
+      for (const p of sources) {
+        const t = M.sourceTarget(p, { repo: m.repo, repos: names });
+        const r = t && ok.find((x) => x.name === t.repo);
+        if (!r) { unmatched.push(p); continue; }
+        targets.push({ ...t, candidates: M.sourceCandidates(t.rel, trackedFiles(r.top ?? r.path)) });
+      }
+      const decisions = M.componentDecisions(targets, c.decisions, F.covers, verdicts);
+      return {
+        id: comp.id, label: comp.label, sublabel: comp.sublabel ?? null, type: comp.type, sources,
+        ...(unmatched.length ? { unmatched } : {}),
+        decisions, against: decisions.some((d) => d.verdict === "against"), specs: M.specsTouching(diagrams, comp.id),
+      };
+    });
+    const ids = [...new Set(m.components.flatMap((x) => x.decisions.map((d) => d.id)))];
+    m.decisionIds = ids;
+    m.decisionCount = ids.length;
+    m.against = m.components.some((x) => x.against);
+    const html = (plain) => { const p = `${renderedDir(w)}/${M.renderName(m.id, plain)}.html`; return isFile(p) ? p : null; };
+    m.rendered = { html: html(false), plain: html(true) };
+  }
+  // The workspace's maps first, then each repo's, as the folders were read.
+  return { maps, unreadable };
+}
+
+const mapJson = (m) => ({
+  id: m.id, title: m.title, home: m.home, repo: m.repo, file: m.file, freshness: m.freshness, drilldowns: m.drilldowns,
+  components: m.components, decisions: m.decisionIds, decisionCount: m.decisionCount, against: m.against, rendered: m.rendered,
+});
+
+// A map by id (any case), or by its name alone when only one map has it.
+function resolveMap(all, id) {
+  if (!id) fail("which map? Give its id (herdr-ws-spec map list lists them)", 2);
+  const k = String(id).toLowerCase();
+  const every = [...all.maps, ...all.unreadable];
+  let hit = every.filter((m) => m.id.toLowerCase() === k);
+  if (!hit.length && !k.includes("/")) hit = every.filter((m) => m.id.toLowerCase().split("/").pop() === k);
+  if (hit.length > 1) fail(`${id} names ${hit.length} maps: ${hit.map((m) => m.id).join(", ")}; give the full id`, 2);
+  if (!hit.length) fail(`no map ${id} in this workspace (herdr-ws-spec map list lists them)`, 1, { ok: false, error: "not_found", id });
+  const m = hit[0];
+  if (m.why) fail(`${m.id} can't be read: ${m.file} ${m.why}`, 1, { ok: false, error: "unreadable", id: m.id, file: m.file, why: m.why });
+  return m;
+}
+
+function cmdMapList(w, all) {
+  const st = E.engineStatus({ home: HOME });
+  const json = {
+    on: true, workspace: w.id, mapsDir: w.block.mapsDir, renderedDir: renderedDir(w),
+    engine: { installed: st.installed, source: st.source, version: st.version, path: st.path },
+    maps: all.maps.map(mapJson), unreadable: all.unreadable,
+  };
+  const L = all.maps.map((m) => M.listLine(m));
+  if (!all.maps.length && !all.unreadable.length) L.push(`No maps in ${w.name} yet: an Archify architecture.json or <name>.architecture.json in ${w.block.mapsDir} or a repo's docs/maps.`);
+  if (all.unreadable.length) L.push("Can't be read:", ...all.unreadable.map((u) => `  ${u.id}  ${u.file}: ${u.why}`));
+  out(json, L.join("\n"));
+}
+
+function cmdMapShow(w, all, id) {
+  const m = resolveMap(all, id);
+  const widths = { id: Math.max(11, ...m.components.map((c) => c.id.length + 2)), label: Math.max(16, ...m.components.map((c) => c.label.length + 2)) };
+  const L = [`${m.id}: ${m.title} (${m.home} · ${m.freshness.text})`, `File: ${m.file}`];
+  L.push(...m.components.map((c) => M.componentLine(c, widths)));
+  for (const c of m.components) if (c.unmatched) L.push(`  ${c.id}: ${c.unmatched.join(", ")} ${c.unmatched.length === 1 ? "names" : "name"} no repo of ${w.name}`);
+  for (const d of m.drilldowns) L.push(`Drills down from ${d.component} to ${d.target ?? `${d.href} (no map here renders to it)`}`);
+  out({ on: true, workspace: w.id, ...mapJson(m) }, L.join("\n"));
+}
+
+// Renders a map (and the maps its drilldowns open, so their links work) into maps/.rendered.
+// cached: reuse a rendering made from the same stamped copy by the same Archify. Returns
+// { id, html, cached, warnings, also: [{ id, html, cached }] }; refuses when Archify isn't installed
+// or can't render the map itself.
+function renderMaps(w, all, m, { plain = false, cached = false } = {}) {
+  let engine;
+  try { engine = E.requireEngine({ home: HOME }); }
+  catch (e) { fail(e.message, 1, { ok: false, error: "engine_missing", message: e.message }); }
+  const dir = renderedDir(w);
+  fs.mkdirSync(dir, { recursive: true });
+  const done = new Map();
+  const warnings = [];
+  const one = (mm, reuse) => {
+    if (done.has(mm.id)) return done.get(mm.id);
+    done.set(mm.id, null);
+    const r = renderOne(w, engine, mm, all.maps, { plain, reuse });
+    done.set(mm.id, r);
+    if (r.warning) warnings.push(`${mm.id}: ${r.warning}`);
+    for (const d of mm.drilldowns) {
+      const t = d.target && all.maps.find((x) => x.id === d.target);
+      if (!t || done.has(t.id)) continue;
+      try { one(t, true); } catch (e) { warnings.push(`${t.id} (a drilldown of ${mm.id}) wasn't rendered: ${e.message}`); }
+    }
+    return r;
+  };
+  let main;
+  try { main = one(m, cached); }
+  catch (e) { fail(e.message, 1, { ok: false, error: e.code ?? "archify", id: m.id, message: e.message }); }
+  const also = [...done.values()].filter((r) => r && r.id !== m.id).map(({ id, html, cached: c }) => ({ id, html, cached: c }));
+  return { id: m.id, html: main.html, plain, cached: main.cached, warnings, also };
+}
+
+function renderOne(w, engine, m, maps, { plain, reuse }) {
+  const dir = renderedDir(w);
+  const name = M.renderName(m.id, plain);
+  const html = `${dir}/${name}.html`, keyFile = `${dir}/${name}.key`, input = `${dir}/${name}.json`;
+  const facts = Object.fromEntries(m.components.map((c) => [c.id, { decisions: c.decisions }]));
+  // An overview's sources name several repos: Archify checks sources against one, so they're left out.
+  const strip = !m.repo;
+  const stamped = M.overlayMap(m, facts, { plain, maps, strip, output: `${name}.html` });
+  const text = JSON.stringify(stamped, null, 2) + "\n";
+  const key = crypto.createHash("sha256").update(`${engine.dir}\n${engine.version}\n${m.top ?? ""}\n${text}`).digest("hex");
+  if (reuse && isFile(html)) {
+    let k = null;
+    try { k = JSON.parse(read(keyFile) ?? "null"); } catch {}
+    if (k?.key === key) return { id: m.id, html, cached: true, warning: k.warning ?? null };
+  }
+  const tmp = `.${name}.${process.pid}`;
+  const run = (body, root) => {
+    writeFile(`${dir}/${tmp}.json`, body);
+    const args = ["deliver", "architecture", `${dir}/${tmp}.json`, `${dir}/${tmp}.html`, "--no-update-notice"];
+    if (root) args.push("--repo-root", root);
+    return E.runArchify(engine, args, { cwd: dir });
+  };
+  const okRun = (r) => r.code === 0 && r.receipt?.ok !== false && isFile(`${dir}/${tmp}.html`);
+  let warning = null;
+  let r = run(text, strip ? null : m.top);
+  // Sources Archify can't check (no origin, a pinned commit not here, a path gone): rendered without them.
+  if (!okRun(r) && !strip && M.evidenceOnly(r.receipt)) {
+    warning = `rendered without source links (${M.archifyError(r.receipt)})`;
+    r = run(JSON.stringify(M.overlayMap(m, facts, { plain, maps, strip: true, output: `${name}.html` }), null, 2) + "\n", null);
+  }
+  // Archify's receipts for the temporary page (.delivery.json, .delivery-pending.json) go with it.
+  const sweep = (keep) => { for (const n of listFiles(dir) ?? []) if (n.startsWith(`${tmp}.`) && n !== keep) { try { fs.unlinkSync(`${dir}/${n}`); } catch {} } };
+  if (!okRun(r)) {
+    sweep(null);
+    const e = new Error(`Archify couldn't render ${m.id} (${m.file}): ${M.archifyError(r.receipt, r.stderr)}`);
+    e.code = "archify";
+    throw e;
+  }
+  // Into place in one rename, so a reader never sees half a page and a failure leaves the last one.
+  fs.renameSync(`${dir}/${tmp}.html`, html);
+  fs.renameSync(`${dir}/${tmp}.json`, input);
+  sweep(null);
+  writeFile(keyFile, JSON.stringify({ key, warning, at: now(), source: m.file, archify: engine.version }) + "\n");
+  return { id: m.id, html, cached: false, warning };
+}
+
+function cmdMapRender(w, all, id, flags, open) {
+  const m = resolveMap(all, id);
+  const r = renderMaps(w, all, m, { plain: Boolean(flags.plain), cached: open });
+  const L = r.warnings.map((x) => `Note: ${x}`);
+  if (!open) { out({ ok: true, ...r }, [r.html, ...L].join("\n")); return; }
+  const o = E.openInBrowser(r.html);
+  if (!o.ok) fail(`rendered ${r.html}, but couldn't open it: ${o.error}`, 1, { ok: false, error: "open", ...r, message: o.error });
+  out({ ok: true, opened: r.html, ...r }, [`Opened ${r.html}`, ...L].join("\n"));
+}
+
+// A spec's diagram beside its spec.md, rendered by unmodified Archify into maps/.rendered (never
+// beside the spec: a repo's checkout stays clean) and, for open, shown in the browser. Rendered
+// again only when its page is missing, older than the JSON or made by another Archify; a diagram
+// Archify refuses leaves the page it had (F6).
+function cmdMapSpec(w, specId, want, flags, open) {
+  const all = collectSpecs(w);
+  const s = resolveSpec(all, specId, flags.at);
+  const sp = s.sp;
+  const pick = M.pickDiagram(sp.diagrams, want);
+  if (pick.error === "none") fail(`${sp.id} has no Archify diagrams beside its spec.md (${path.dirname(sp.file)})`, 1, { ok: false, error: "no_diagrams", spec: sp.id });
+  if (pick.error === "which") fail(`which of ${sp.id}'s diagrams? ${pick.names.join(", ")}`, 2, { ok: false, error: "which", spec: sp.id, names: pick.names });
+  if (pick.error) fail(`${sp.id} has no diagram ${want}; its diagrams are ${pick.names.join(", ")}`, 1, { ok: false, error: "not_found", spec: sp.id, names: pick.names });
+  const d = pick.d;
+  let engine;
+  try { engine = E.requireEngine({ home: HOME }); }
+  catch (e) { fail(e.message, 1, { ok: false, error: "engine_missing", message: e.message }); }
+  const dir = renderedDir(w);
+  fs.mkdirSync(dir, { recursive: true });
+  const html = `${dir}/${d.render}.html`, keyFile = `${dir}/${d.render}.key`;
+  let key = null;
+  try { key = JSON.parse(read(keyFile) ?? "null"); } catch {}
+  const cached = open && d.current && key?.archify === engine.version && key?.dir === engine.dir;
+  let warning = cached ? key?.warning ?? null : null;
+  if (!cached) {
+    const j = JSON.parse(read(d.file));
+    // Its sources are checked against the checkout it's in (a repo's spec), or the repo its
+    // meta.repository names; with neither, it's rendered without them.
+    const repos = all.c.repos.filter((r) => r.ok);
+    const url = j.meta?.repository?.url;
+    const root = d.worktree ?? s.entry.checkoutPath ?? (url ? (repos.find((r) => M.sameRepo(originOf(r.top ?? r.path), url))?.top ?? null) : null);
+    const tmp = `.${d.render}.${process.pid}`;
+    const sweep = () => { for (const n of listFiles(dir) ?? []) if (n.startsWith(`${tmp}.`)) { try { fs.unlinkSync(`${dir}/${n}`); } catch {} } };
+    const run = (strip, r0) => {
+      writeFile(`${dir}/${tmp}.json`, JSON.stringify(M.diagramCopy(j, { output: `${d.render}.html`, strip }), null, 2) + "\n");
+      const args = ["deliver", d.diagram_type, `${dir}/${tmp}.json`, `${dir}/${tmp}.html`, "--no-update-notice"];
+      if (r0) args.push("--repo-root", r0);
+      return E.runArchify(engine, args, { cwd: dir });
+    };
+    const okRun = (r) => r.code === 0 && r.receipt?.ok !== false && isFile(`${dir}/${tmp}.html`);
+    let r = run(!root, root);
+    if (!okRun(r) && root && M.evidenceOnly(r.receipt)) {
+      warning = `rendered without source links (${M.archifyError(r.receipt)})`;
+      r = run(true, null);
+    }
+    if (!okRun(r)) {
+      sweep();
+      fail(`Archify couldn't render ${sp.id}'s ${d.name} (${d.file}): ${M.archifyError(r.receipt, r.stderr)}`, 1,
+        { ok: false, error: "archify", spec: sp.id, diagram: d.name, file: d.file, html: d.html, message: M.archifyError(r.receipt, r.stderr) });
+    }
+    fs.renameSync(`${dir}/${tmp}.html`, html);
+    sweep();
+    writeFile(keyFile, JSON.stringify({ archify: engine.version, dir: engine.dir, warning, at: now(), source: d.file, mtime: mtimeOf(d.file) }) + "\n");
+  }
+  const res = { spec: sp.id, diagram: d.name, diagram_type: d.diagram_type, title: d.title, file: d.file, html, cached: Boolean(cached), warnings: warning ? [warning] : [] };
+  const L = warning ? [`Note: ${warning}`] : [];
+  if (!open) { out({ ok: true, ...res }, [html, ...L].join("\n")); return; }
+  const o = E.openInBrowser(html);
+  if (!o.ok) fail(`rendered ${html}, but couldn't open it: ${o.error}`, 1, { ok: false, error: "open", ...res, message: o.error });
+  out({ ok: true, opened: html, ...res }, [`Opened ${html}`, ...L].join("\n"));
+}
+
+function engineLine(st) {
+  if (st.installed) return `archify  installed (${st.source})  v${st.version ?? "?"}  ${st.path}${st.installing ? `  (an install is running, pid ${st.installing.pid})` : ""}`;
+  return `archify  not installed${st.note ? `  (${st.note})` : ""}${st.installing ? `  (being installed, pid ${st.installing.pid})` : "  (herdr-ws-spec map engine install)"}`;
+}
+
+async function cmdMapEngine(w, pos, flags) {
+  const sub = pos[0];
+  if (sub === "status" || !sub) { const st = E.engineStatus({ home: HOME }); out({ on: true, ...st }, engineLine(st)); return; }
+  if (sub === "install") {
+    const log = JSON_OUT ? () => {} : (l) => process.stderr.write(l + "\n");
+    let r;
+    try { r = await E.installEngine({ home: HOME, log }); }
+    catch (e) { fail(e.message, 1, { ok: false, error: e.code ?? "failed", message: e.message }); }
+    if (r.busy) { out({ ok: true, busy: true, pid: r.busy, message: `Archify is already being installed (pid ${r.busy}); this run left it to that one.` }, `Archify is already being installed (pid ${r.busy}); this run left it to that one.`); return; }
+    const st = E.engineStatus({ home: HOME });
+    const L = [`Installed Archify v${r.version ?? "?"} to ${r.path}`];
+    if (st.source === "env") L.push(`HERDR_ARCHIFY_DIR (${st.path}) is still used first while it's set.`);
+    out({ ok: true, ...r, status: st }, L.join("\n"));
+    return;
+  }
+  if (sub === "uninstall") {
+    let r;
+    try { r = E.uninstallEngine({ home: HOME }); }
+    catch (e) { fail(e.message, 1, { ok: false, error: e.code ?? "failed", message: e.message }); }
+    const st = E.engineStatus({ home: HOME });
+    const L = [r.removed ? `Removed Archify from ${r.path}` : `Herdr's own Archify isn't installed (${r.path}): nothing was removed.`];
+    if (st.installed) L.push(`Archify at ${st.path} (${st.sourceWords}) stays: it isn't Herdr's to remove.`);
+    out({ ok: true, ...r, status: st }, L.join("\n"));
+    return;
+  }
+  fail(`no command map engine ${sub}: status, install or uninstall`, 2);
+}
+
+const MAP_TAKES = { "map engine": 1, "map list": 0, "map show": 1, "map render": 1, "map open": 1 };
+function cmdMap(w, pos, flags) {
+  const sub = pos.shift();
+  if (!sub) fail("map what? engine, list, show, render or open", 2);
+  tooMany(`map ${sub}`, pos, MAP_TAKES);
+  if (sub === "engine") return cmdMapEngine(w, pos, flags);
+  if (!(`map ${sub}` in MAP_TAKES)) fail(`no command map ${sub} (herdr-ws-spec help lists them)`, 2);
+  if (flags.spec !== undefined) {
+    if (sub !== "open" && sub !== "render") fail(`--spec goes with map open or map render, not map ${sub}`, 2);
+    return cmdMapSpec(w, flags.spec, pos[0], flags, sub === "open");
+  }
+  const all = collectMaps(w);
+  if (sub === "list") return cmdMapList(w, all);
+  if (sub === "show") return cmdMapShow(w, all, pos[0]);
+  if (sub === "render") return cmdMapRender(w, all, pos[0], flags, false);
+  if (sub === "open") return cmdMapRender(w, all, pos[0], flags, true);
+}
+
 function cmdSpec(w, pos, flags) {
   const sub = pos.shift();
   if (!flags.help) tooMany(`spec ${sub}`, pos, sub === "review" && flags.batch !== undefined ? { "spec review": flags.batch === true ? 2 : 1 } : SPEC_TAKES);
@@ -3685,6 +4107,9 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                hasn't is refused (exit 2) with its slices. The failure cases (F1, F2… in the
                                order of ## Failure cases to check) follow the criteria, each with its newest
                                answer or "no answer", with --slice and --brief too (failures: in --json)
+                               Both list the Archify diagrams beside spec.md (any *.json with schema_version 1
+                               and an Archify diagram_type): file, type, title, the ids marked added, modified
+                               and removed, and the rendered page if any (diagrams: in --json)
   spec new "<title>" [--slug S] [--documents a.md,b.md] [--in-repo | --workspace-level]
                                start a spec (status shaping), where "keep" says; prints
                                its id, then its file
@@ -3761,6 +4186,30 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
   docs [<name>]                the documents folder and every document a spec quotes; one document's text
   (spec accept, decline, ask and answer are the person's, from Specs)
 
+  map engine status            where Archify (github.com/tt-a1i/archify, Apache-2.0) is found, in order:
+                               HERDR_ARCHIFY_DIR, Herdr's own copy (~/.herdr/maps/archify), then a skill in
+                               ~/.agents/skills/archify or ~/.claude/skills/archify; its source and version
+  map engine install           download the latest release's archify.zip from GitHub into ~/.herdr/maps/archify
+                               (checked, unpacked in a staging folder, moved into place; no npm, nothing written
+                               to a skills folder); while one runs, another leaves it to that one
+  map engine uninstall         remove Herdr's own copy; a skill folder or HERDR_ARCHIFY_DIR stays
+  map list                     the workspace's architecture maps (architecture.json, <name>.architecture.json) in
+                               its maps folder ("maps" in the block; default the workspace folder's maps/) and
+                               each repo's docs/maps: components, decisions, freshness (commits since the
+                               pinned meta.repository.revision, or the file's date); and the ones that can't be read
+  map show <id>                one map's components: the decisions in force, deferred or proposed whose covers
+                               match each one's sources, each one's newest review, and the specs whose
+                               change-marked diagrams mark it
+  map render <id> [--plain]    render the map with the decisions stamped on its components (tag, explanation,
+                               emphasis for a Goes against) through Archify, into the workspace's maps/.rendered/;
+                               --plain without them. The map's own file is never changed. Prints the page's path
+  map open <id> [--plain]      render (reusing the last page when nothing changed) and open it in the browser
+  map render|open --spec <spec-id> [<diagram>]
+                               a spec's Archify diagram beside its spec.md (spec show lists them; the only one
+                               when none is named): rendered into maps/.rendered/ by unmodified Archify when its
+                               page is missing or older than the JSON (render: always), and opened. A diagram
+                               Archify refuses exits 1 with Archify's words; the last page stays
+
 Every command takes --workspace ID and --json. Agents: never pass --me.`;
 
 function main() {
@@ -3802,6 +4251,7 @@ function main() {
   if (cmd === "spec") return cmdSpec(w, pos, flags);
   if (cmd === "docs") return cmdDocs(w, pos[0] ?? null);
   if (cmd === "titles") return cmdTitles(w, pos);
+  if (cmd === "map") return cmdMap(w, pos, flags);
   // Everything but a new decision looks in the worktrees too: a proposal on its own branch is answered there.
   const c = collect(w, { trees: cmd !== "new" });
   if (cmd === "list") { noteSeen(w, c); return cmdList(w, c); }
@@ -3817,7 +4267,11 @@ function main() {
   fail(`no command ${cmd} (herdr-ws-spec help lists them)`);
 }
 
-try { main(); }
+try {
+  // map engine install downloads: its promise's refusal is said as any other.
+  const r = main();
+  if (r && typeof r.then === "function") r.catch((e) => fail(String(e?.message ?? e)));
+}
 catch (e) {
   if (process.argv.includes("agent-block") || process.argv.includes("titles")) process.exit(0);
   fail(String(e?.message ?? e));
