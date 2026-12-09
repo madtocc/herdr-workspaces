@@ -1,14 +1,14 @@
 // activefacts.js: the switcher's Active section (main.js menu()) and the visits it remembers. No imports, so
 // node can test it.
 //
-// Active sits right under All spaces, as shortcuts: each workspace keeps its own row in its group below too
-// (a hidden one excepted: hiddenwsfacts.js). It lists, top to bottom:
+// Active sits right under All spaces, as shortcuts: a workspace in it isn't drawn again in its group below
+// (main.js rowsOf()); it goes back to its place there once it leaves Active. It lists, top to bottom:
 //   1. the workspaces with a live agent: blocked, then done, then working; among equals the one visited last
 //      first, then the switcher's order. A hidden one only while blocked or done (working, it stays buried).
 //   2. the shown workspace, when it isn't listed yet (hidden or not);
 //   3. up to 3 of the workspaces visited last that aren't listed yet, newest first, never a hidden one.
-// Scratch is never in it: its row below is a group of its own spaces, which the list shows. Nothing qualifies:
-// no section at all (main.js draws no header).
+// Scratch is never in it: its spaces are the open Scratch's rows (main.js draws the shown scratch space first, above
+// the line, while you're in Scratch: homeKey()). Nothing qualifies: no rows and no line (Active has no header).
 //
 // The visits are "recent" in ~/.herdr/workspaces/.order.json (arrange.js reads and writes it): workspace ids,
 // the one visited last first, 10 at most. Each time the shown workspace changes to a workspace (not to All
@@ -111,7 +111,7 @@ export function nextActiveOf({ tree = [], hidden = [], status = () => null, acti
   return live[(live.indexOf(active) + 1) % live.length];
 }
 
-// Whether a workspace's row in the list below Active (in its group, at the top level or under Hidden (N)) is
+// Whether a workspace's row in the list below Active (in its group, at the top level or under Hidden) is
 // drawn quiet: muted name, faded mark. It has no space open, its workspace.jsonc reads, and it isn't the
 // shown one. Active's own rows never are. count: its open spaces; error: its config error; shown: it's the
 // shown workspace.
@@ -120,3 +120,75 @@ export const quietRow = ({ count = 0, error = null, shown = false } = {}) => !er
 // The key of a workspace's row in Active: never the same as its row below (`w:<id>`), so the arrows walk
 // both and a drag below still finds its own row.
 export const activeKey = (id) => `a:${id}`;
+
+// The key of a scratch space's row: the same under an open Scratch and first in Active, where the shown scratch
+// space is drawn while you're in Scratch (never both: rowsOf() leaves it out below). The filter's rows use it too.
+export const scratchKey = (id) => `s:${id}`;
+
+// Active as main.js draws it: the shown workspace's row first (position alone marks it: no bold), the others in
+// activeRows()' order. Draw order only: Next active, Previous and the filter's ranking keep activeRows()' own.
+// rows: activeRows()'s; active: the shown workspace's id (null in All spaces).
+export function shownFirst(rows, active) {
+  const list = Array.isArray(rows) ? rows : [];
+  const mine = list.filter((r) => r?.def?.id === active && active);
+  return [...mine, ...list.filter((r) => !mine.includes(r))];
+}
+
+// The row lit as the switcher opens, like ⌘-Tab: the Active row after yours (the first other one), so Enter goes
+// somewhere; with none, yours. Gives a workspace id, or null for All spaces (no Active rows, or in All spaces or
+// Scratch with none to go to). rows, active: as shownFirst().
+export function homeOf(rows, active) {
+  const list = Array.isArray(rows) ? rows : [];
+  const other = list.find((r) => r?.def && r.def.id !== active);
+  if (other) return other.def.id;
+  return list.some((r) => active && r?.def?.id === active) ? active : null;
+}
+
+// The key of the row lit as the switcher opens (main.js menu()): homeOf()'s row in Active, else, in Scratch with a
+// scratch space shown (scratchId: its id, drawn first above the line), that row, as yours would be; else null for
+// All spaces. rows, active: as homeOf().
+export function homeKey(rows, active, scratchId = null) {
+  const id = homeOf(rows, active);
+  if (id) return activeKey(id);
+  return scratchId ? scratchKey(scratchId) : null;
+}
+
+// Helper agents (hc children with no pane of their own) count for the space their agent is in, so a workspace
+// whose agent only waits on a working helper still shows working (in Active, the filter's ranking, Next active).
+// Such a helper is only in terminals() (live, with a parent), not in agents() nor in a space's status. The rule is
+// ws-agents' (kidStatus()): a helper in agents() (a kept one, with a pane) is left out, its pane's space has it
+// already; error counts as blocked; done counts as nothing (its parent's done is the news). From a live helper the
+// parents are walked up to the nearest one in agents(), whose space it is; a parent gone or not live: nothing.
+// agents, terminals: herdr's agents() and terminals(). Returns { [space id]: "blocked" | "working" }, the most
+// urgent its helpers add.
+const HELPER = { blocked: "blocked", error: "blocked", working: "working" };
+export function helperStatus(agents = [], terminals = []) {
+  const listed = new Map((Array.isArray(agents) ? agents : []).filter((a) => a && a.address != null).map((a) => [String(a.address), a]));
+  const live = new Map((Array.isArray(terminals) ? terminals : []).filter((k) => k && k.address != null && k.state === "live").map((k) => [String(k.address), k]));
+  const out = {};
+  for (const [addr, k] of live) {
+    const s = HELPER[k.status];
+    if (!s || k.parent == null || listed.has(addr)) continue;
+    let up = String(k.parent), owner = null;
+    for (let guard = 0; guard < 50 && up; guard++) {
+      if (listed.has(up)) { owner = listed.get(up); break; }
+      const p = live.get(up);
+      if (!p || p.parent == null) break;
+      up = String(p.parent);
+    }
+    const space = owner?.space;
+    if (space == null) continue;
+    if (!(space in out) || TIER[s] < TIER[out[space]]) out[space] = s;
+  }
+  return out;
+}
+
+// The spaces with their helpers' status folded in: each one's status the more urgent of its own and its helpers'
+// (helperStatus()). The rest of each space is as it was; one with nothing added is the same object.
+export function withHelpers(spaces = [], extra = {}) {
+  const tier = (s) => (s in TIER ? TIER[s] : Infinity);
+  return (Array.isArray(spaces) ? spaces : []).map((s) => {
+    const h = s && extra?.[s.id];
+    return h && tier(h) < tier(s.status) ? { ...s, status: h } : s;
+  });
+}

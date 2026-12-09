@@ -6,7 +6,7 @@
 // Group headers aren't kept: they fold, they don't switch. A query matches a row whose name holds it,
 // ignoring case; digits are matched like any other letter (a name like "Area 51" or "web3"), never read as
 // a row's number. Each row keeps what it was made from (def, space, folder) for main.js to draw and run. A
-// hidden workspace (hiddenwsfacts.js) is kept too, folded under Hidden (N) or not, its row marked
+// hidden workspace (hiddenwsfacts.js) is kept too, folded under Hidden or not, its row marked
 // `hidden: true`.
 //
 // The matches come busiest first, so the first one (lit, Enter takes it) is likeliest the one meant:
@@ -15,7 +15,7 @@
 //   2. the shown workspace, then every visited one not hidden, the one visited last first (Active's order,
 //      with all the visits rather than 3);
 //   3. the other rows as the switcher draws them: All spaces, the other workspaces, Scratch and its rows;
-//   4. the buried hidden workspaces (under Hidden (N)), in the switcher's order.
+//   4. the buried hidden workspaces (under Hidden), in the switcher's order.
 // Tiers 1 and 2 are activefacts.js activeRows(), so an id in "recent" that no workspace has counts for nothing.
 
 import { activeRows } from "./activefacts.js";
@@ -59,4 +59,13 @@ export function filterRows(text, { tree = [], scratch = null, allName = "All spa
   return found.map((r, at) => ({ r, at, t: tier(r) }))
     .sort((a, b) => (a.t - b.t) || (a.t === 0 ? busy.get(a.r.def.id) - busy.get(b.r.def.id) : a.at - b.at))
     .map((x) => x.r);
+}
+
+// The match lit first (Enter takes it): the first, unless it's the workspace you're in (its row, or Scratch's
+// when you're in Scratch) and another one matched; then the next. null: nothing matched. found: filterRows()'s;
+// active: the shown workspace's id.
+export function litKey(found, active) {
+  const list = Array.isArray(found) ? found : [];
+  const mine = (r) => Boolean(active) && (r.kind === "ws" || r.kind === "scratch") && r.def?.id === active;
+  return (list.find((r) => !mine(r)) ?? list[0])?.key ?? null;
 }

@@ -9,8 +9,10 @@
 // "order" is the menu from top to bottom with every group open. A workspace or group
 // it doesn't name goes after the ones it does (a new group: where its first workspace
 // was). The Scratch workspace has no group and is always last, drawn as a group of
-// its own scratch spaces ("scratchFolded": that group is folded). "hidden": workspaces left out of the
-// list, under its Hidden (N) row ("hiddenFolded": that row is folded, the default); hiddenwsfacts.js.
+// its own scratch spaces ("scratchFolded": that group is folded, the default; false: open, from the
+// switcher's footer). "hidden": workspaces left out of the
+// list, under the Hidden header at its end ("hiddenFolded": folded, the default, from the switcher's footer link
+// Hidden <n>); hiddenwsfacts.js.
 // "recent": the workspaces visited last, newest first, 10 at most (written when the shown workspace
 // changes; activefacts.js).
 // No imports, so node can test it.
@@ -29,10 +31,10 @@ export function readOrder(text) {
   // Not a list, or not a boolean: as if it weren't there (nothing hidden; the Hidden row folded).
   const hidden = Array.isArray(o?.hidden) ? [...new Set(o.hidden.filter((s) => typeof s === "string" && s))] : [];
   const recent = Array.isArray(o?.recent) ? [...new Set(o.recent.filter((s) => typeof s === "string" && s))].slice(0, 10) : [];
-  return { order, folded, scratchFolded: o?.scratchFolded === true, hidden, hiddenFolded: o?.hiddenFolded !== false, recent };
+  return { order, folded, scratchFolded: o?.scratchFolded !== false, hidden, hiddenFolded: o?.hiddenFolded !== false, recent };
 }
 export const orderText = (saved) => JSON.stringify({
-  order: saved.order ?? [], folded: saved.folded ?? [], ...(saved.scratchFolded ? { scratchFolded: true } : {}),
+  order: saved.order ?? [], folded: saved.folded ?? [], scratchFolded: saved.scratchFolded !== false,
   ...(saved.hidden?.length ? { hidden: saved.hidden, hiddenFolded: saved.hiddenFolded !== false } : {}),
   ...(saved.recent?.length ? { recent: saved.recent } : {}),
 }, null, 2) + "\n";
@@ -88,8 +90,8 @@ export function sortDefs(defs, saved) {
 }
 
 // A drag in the menu: `from` dropped on `to`. Rows are { kind: "ws", id } or
-// { kind: "group", name }; `to` can also be { kind: "end" } (the Scratch row: after
-// everything) or, for a workspace, { kind: "before", name } (just above that group,
+// { kind: "group", name }; `to` can also be { kind: "end" } (the line under the list, or
+// the open Scratch's header: after everything) or, for a workspace, { kind: "before", name } (just above that group,
 // in none). `after`: below the row, else above it. A workspace dropped on a
 // workspace takes that one's place and group; on a group's header it goes in, first.
 // A group dropped on a group or workspace goes before or after that whole item.
