@@ -357,7 +357,9 @@ export class PrWatcher {
     if (low(homeId) === low(def.id)) dir = block.specsDir;
     else {
       const folders = def.folders?.length ? def.folders : (def.children ?? []).map((c) => `${def.root}/${c}`);
-      const repo = folders.find((x) => low(baseOf(x)) === low(homeId));
+      // A workspace that lists no folders is its root's repo to herdr-ws-spec (reposOf), so the root counts here too.
+      const repo = folders.find((x) => low(baseOf(x)) === low(homeId))
+        ?? (!def.folders?.length && def.root && low(baseOf(def.root)) === low(homeId) ? def.root : null);
       if (!repo) return badhome;
       dir = `${repo}/${REPO_SPECS}`;
     }

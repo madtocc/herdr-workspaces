@@ -1792,8 +1792,10 @@ export class Runner {
     let v = await look();
     const prev = this.state.runs.find((x) => x.ws === ws && x.name === a.name) ?? null;
     if (!v.go && v.confirm && confirmDue(prev, v, manual, Date.now())) {
+      const lookedAt = Date.now();
       const r = await exec(`${appHome()}/mods/ws-switcher/bin/herdr-ws-account`, ["list", agent], { timeout: 45000 }).catch(() => null);
       if (r?.code === 0) v = await look();
+      v = { ...v, lookedAt };
     }
     return v;
   }
@@ -1805,8 +1807,10 @@ export class Runner {
     const prev = this.state.runs.find((x) => x.ws === ws && x.name === a.name) ?? null;
     const { again, times } = holdAgain(prev, v);
     if (again) this.state.runs.splice(this.state.runs.indexOf(prev), 1);
+    // When the CLIs were last asked (authLook): this time's, else the held run's before it (confirmDue).
+    const lookedAt = v.lookedAt ?? (again ? prev.lookedAt ?? prev.at : at);
     this.log({
-      ws, name: a.name, at, why, status: "needs_auth", agent: v.agent, account: v.account, accountLabel: v.label, authWhy: v.why, times,
+      ws, name: a.name, at, why, status: "needs_auth", agent: v.agent, account: v.account, accountLabel: v.label, authWhy: v.why, times, lookedAt,
       note: `${v.note}${times > 1 ? ` (${times} times in a row)` : ""}`,
     });
     if (manual || !again) notify({ title: `${a.name} needs sign-in`, body: `${this.where(ws, a)}${v.note}`, level: "error", action: ACCOUNTS });
