@@ -24,8 +24,8 @@ needs you elsewhere is in the tab bar's bell (below), not on the switcher.
   it (or right-click) to name the space and choose its folder.
 - **Active**, at the top of the switcher, lists the workspaces where an agent
   is blocked, done or working, the one you're in and the last three you
-  visited; the rest of the list stays as you arranged it, the ones with no
-  space open quieter. Typing in the filter puts the busiest matches first.
+  visited, and they aren't drawn again in their groups below; the rest of the
+  list stays as you arranged it, the ones with no space open quieter. Typing in the filter puts the busiest matches first.
   Previous workspace and Next active workspace in the command palette switch
   without opening it (back and forth, or round the ones with an agent at work).
 - **Scratch**, always last in the switcher, holds throwaway spaces for ideas that
