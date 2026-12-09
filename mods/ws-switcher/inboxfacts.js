@@ -98,7 +98,10 @@ export function bellSections(items, { runs = [], prs = {} } = {}) {
       const r = runOfRow(id, runs);
       const name = r?.name ?? /^run:\*\/([^:]+)/.exec(id)?.[1] ?? "";
       const summary = afterName(it.title, name) || "needs a look";
-      out.blocked.push({ ...base, kind: "run", name, status: runStatus(it, r), summary, runId: r?.id ?? null, detail: it.detail ?? "", text: `${name} — ${summary}` });
+      // run:*/<name>:…: a global automation's row (needs sign-in, didn't run): no workspace, so it's kept in every
+      // scope (inScope), as the bell shows it in each.
+      const global = id.startsWith("run:*/");
+      out.blocked.push({ ...base, kind: "run", name, status: runStatus(it, r), summary, runId: r?.id ?? null, global: global || undefined, detail: it.detail ?? "", text: `${name} — ${summary}` });
     } else {
       // agent:<address>:<tab>:blocked, or sub:<address>:blocked|error (a helper without a pane).
       const m = /^(agent|sub):([^:]+)/.exec(id);
@@ -287,7 +290,7 @@ export function scoped(sections, ids, all = false) {
 // The JSON herdr-ws-inbox --json prints: { scope, workspaces, total, counts, sections }, each item its plain
 // fields (no bell row, no colours).
 const PUBLIC = {
-  blocked: ["workspace", "kind", "name", "status", "summary", "terminal", "runId", "place", "detail"],
+  blocked: ["workspace", "kind", "name", "status", "summary", "terminal", "runId", "global", "place", "detail"],
   allow: ["workspace", "name", "part", "global", "detail"],
   specs: ["workspace", "id", "kind", "title", "reason", "count"],
   review: ["workspace", "id", "title", "file", "toTryUnchecked", "toTryTotal", "toTryItems"],
