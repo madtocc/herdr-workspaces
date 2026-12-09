@@ -487,8 +487,10 @@ export class Runner {
   // h: { presetsFor(workspace), presetLaunch(preset, task), withTask(argv, task), claim(space, workspace),
   //      featureOn(key): Settings > Features (missing: all on),
   //      automationSetting(key): Settings > Automations (settingsfacts.js; missing: the defaults),
-  //      startWhy: what a `startup` run says set it off }
-  // The background runner also gives open(...), tidy(...) and close(run), its own ways to
+  //      startWhy: what a `startup` run says set it off,
+  //      idleSpaces(): the spaces holding nothing but their holder (closeIdleSpaces()), and
+  //      idleRead(): when that was read (missing: now) }
+  // The background runner also gives open(...), tidy(...), close(run) and closeSpace(id), its own ways to
   // start and close a run's tab without the window, away, what it calls the time it wasn't
   // running, and windowOpen(), whether Herdr's window is open (Herdr toasts for itself then).
   constructor(h) {
@@ -1237,6 +1239,7 @@ export class Runner {
     this.finished(cx, now);
     this.timeouts(cx, now);
     this.shellTabs(cx, now);
+    this.closeIdleSpaces(now);
     this.drain(cx, on);
     for (const [k, f] of Object.entries(this.files)) {
       if (now - f.at >= QUIET) { delete this.files[k]; this.filesFire(cx, f); }
@@ -1638,7 +1641,10 @@ export class Runner {
     }
   }
 
-  // A tab in the workspace's Automations space (made the first time), then your view back.
+  // A tab in the workspace's Automations space (made the first time, and again once it has closed),
+  // then your view back. One it makes is noted as its own (state.spaces: closeIdleSpaces() closes it
+  // once it's empty). A space that closes between finding it and asking for the tab (Herdr: no space
+  // "…"): a new one.
   async open(ws, name, folder, argv, task) {
     ({ argv, task } = this.h.withTask(argv, task));
     const assigned = shared("workspaces.assigned") ?? {};
@@ -1647,10 +1653,14 @@ export class Runner {
     this.hold = Date.now() + 5000;
     let made = null;
     try {
-      made = space
-        ? await herdr("tab.new", { space: space.id, name, folder, argv, ...(task ? { task } : {}) })
-        : await herdr("space.new", { name: SPACE, folder, tab: name, argv, ...(task ? { task } : {}) });
-      if (!space && made.space) this.h.claim(made.space, ws);
+      if (space) {
+        try { made = await herdr("tab.new", { space: space.id, name, folder, argv, ...(task ? { task } : {}) }); }
+        catch (e) { if (!/no space/i.test(message(e))) throw e; }
+      }
+      if (!made) {
+        made = await herdr("space.new", { name: SPACE, folder, tab: name, argv, ...(task ? { task } : {}) });
+        if (made.space) { this.h.claim(made.space, ws); this.state.spaces[ws] = made.space; this.save(); }
+      }
     } finally {
       if (view?.space && made?.space && view.space !== made.space) run("space.select", { id: view.space });
       if (view?.tab && made?.tab && view.tab !== made.tab) run("tab.select", { id: view.tab });
@@ -1658,6 +1668,36 @@ export class Runner {
     }
     return made;
   }
+
+  // The Automations spaces this runner made for its runs (state.spaces: workspace -> space id; never one
+  // found by its name, which can be a person's). Herdr no longer closes a space with its last tab (each
+  // keeps a holder, holderfacts.js), so one left with nothing but its holder closes here, as it did
+  // before: on two ticks in a row, with nothing of its workspace starting or queued and no run of its
+  // own still live in it, so a run set off as the last one ended (a chain) takes the space first. open()
+  // makes a new space if one closes under it anyway. h.idleSpaces(): the ids holding nothing but a
+  // holder; h.idleRead(): when what idleSpaces() reads was read (the background runner's copy of Herdr's
+  // document is re-read every few seconds: a tick on the same copy counts nothing); h.closeSpace(id)
+  // (else Herdr's space.close, confirmed; the background runner reads the document again first).
+  closeIdleSpaces(now) {
+    const read = this.h.idleRead?.() ?? now;
+    if (read === this.idleRead) return;
+    this.idleRead = read;
+    const idle = new Set(this.h.idleSpaces?.() ?? []);
+    const seen = new Set();
+    this.spaceClosed ??= {};
+    let terms = null;
+    for (const [ws, id] of Object.entries(this.state.spaces ?? {})) {
+      if (!idle.has(id) || this.startingIn(ws) || now - (this.spaceClosed[id] ?? 0) < 10000) continue;
+      terms ??= terminals();
+      if (this.state.runs.some((r) => r.space === id && r.status === "started" && !r.closed && this.ownTerminal(r, terms)?.state === "live")) continue;
+      if (!this.idleSeen?.has(id)) { seen.add(id); continue; }
+      this.spaceClosed[id] = now;
+      if (this.h.closeSpace) this.h.closeSpace(id); else run("space.close", { id, confirmed: true });
+    }
+    this.idleSeen = seen;
+  }
+  // Something of this workspace is being started (or waits for a slot), or a run's tab is being made.
+  startingIn(ws) { return this.holding() || [...this.starting.keys()].some((k) => k.startsWith(`${ws}/`)) || this.waitQueue.some((q) => q.ws === ws); }
 
   // The run's card: a new task in the board's start column, with the prompt as its notes.
   // Its title is the PR's or issue's for a github run, else the automation's with the time.

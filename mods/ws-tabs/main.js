@@ -92,10 +92,36 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, terminals, agents, focused, exec, run, openOverlay, closeOverlay, theme, window, shared, setShared, props, layout, settings, keys, checking, nextCommand, notify } from "herdr";
+import { spaces, panes, machines, terminals, agents, focused, exec, run, openOverlay, closeOverlay, theme, window, shared, setShared, props, layout, settings, keys, checking, nextCommand, notify } from "herdr";
 import { DRAG, MOVE, BOUNDS, GAP, toBox, toPoint, farEnough, workBody, paneRects, paneAt, dropZone, zoneBox, stripSlot, itemAt, verdict, drainMoves, splitOf, swapsAfter, machineOf, lastOfSpace, paneName, ghostAt, ghostWidth } from "./dragfacts.js";
 import { tabsMode, agentsListShown, hiddenTabs, isAgyAgent, isGenericAgyTitle, withConversation } from "./tabfacts.js";
+import { holderTabIds, holderPlan, holderScreen, takesKeyboard } from "./holderfacts.js";
 import { askBlocker, VIEWS, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, barViews, pillTip, itemWidth, bellWidth, foldViews } from "./views.js";
+
+// The holders (holderfacts.js) the bar copies keep: the spaces asked a holder for ({ spaceId: ms }) until
+// it shows up, and when a copy last changed the document for them. Module state: one per source version,
+// shared by the bar copy of every window, so two copies never ask a holder for the same space, and the
+// document changes run once for them all.
+const holderKeep = { asked: {}, at: 0, by: null };
+// The holder upkeep runs off changes, not a poll: render (which reads spaces(), panes(), machines(),
+// focused() and the screens state) queues one look (keepHolders()) on a timer, at most one every
+// HOLDER_GAP ms. A space asked a holder that hasn't shown up is asked again after HOLDER_WAIT ms (one
+// timer then). HOLDER_FALLBACK: a slow look while the window is shown and in front, for a change no render saw.
+const HOLDER_GAP = 100;
+const HOLDER_WAIT = 10000;
+const HOLDER_FALLBACK = 15000;
+// What a look goes by, as one string: a render with none of it changed (another mod's shared state, such
+// as the 5 s alive stamps, re-renders every mod; a hover) queues no look.
+const holderInputs = () => {
+  const f = focused();
+  return JSON.stringify([
+    spaces().map((s) => [s.id, s.machine, s.active, (s.tabs ?? []).map((c) => [c.id, c.active, c.settled])]),
+    panes().map((p) => [p.pane, p.tab, p.mod]),
+    machines().map((m) => [m.name, m.layout]),
+    [f?.pane, f?.terminal, f?.space, f?.tab],
+    Boolean(shared("workspaces.screen")), find(layout(), "center")?.active ?? null,
+  ]);
+};
 
 // Whether an add-on is on in Settings > Features (nothing known yet counts as on).
 // Specs answers to its experiment (Settings > Experimental, off unless true); nothing known yet is on.
@@ -144,9 +170,11 @@ function tabLabel(tab, lead, convs = shared("workspaces.agents.titles")) {
 // list in sight, a tab with an agent that has a row there is left out (tabfacts.js; ws-agents says which
 // agents a fold leaves without one); else every tab. The tab keys (tab.next, tab.prev) still go through
 // every tab; the wheel over the bar only through the ones drawn (wheel()).
+// The space's holder (ws-empty-space's hidden tab, holderfacts.js) is never drawn, nor stepped to.
 const barTabs = (space, root = layout()) => {
   const hidden = hiddenTabs(agents(), { mode: tabsMode(shared("workspaces.settings")), listShown: agentsListShown(root), undrawn: shared("workspaces.agents.undrawn") });
-  return (space?.tabs ?? []).filter((c) => !hidden.has(c.id));
+  const holders = holderTabIds(panes());
+  return (space?.tabs ?? []).filter((c) => !hidden.has(c.id) && !holders.has(c.id));
 };
 
 // The pane a tab's name and icon come from: its agent's, else its first terminal (a view dragged to the
@@ -393,12 +421,79 @@ export default class Tabs extends View {
     movesSeen ??= drainMoves(shared(MOVE), [], Date.now()).seen;
     this.moveQueue = [];
     cx.timer.every(100, (cx) => this.takeMoves(cx));
+    if (!checking()) {
+      this.holderQueued = false;
+      this.holderAt = 0;
+      cx.timer.every(HOLDER_FALLBACK, (cx) => {
+        const win = window();
+        if (win?.visible === false || !win?.active) return;
+        this.queueHolders(cx);
+      });
+    }
     // The side panel and Expand are gone: what they left (the panel's memory per space, and any
     // hidden terminals) is undone now and then, so nothing can hide the terminals again.
     localStorage.removeItem("panels");
     localStorage.removeItem("panelHeld");
     this.undoPanel();
     cx.timer.every(2000, () => this.undoPanel());
+  }
+
+  // The holders (holderfacts.js): every space keeps one hidden ws-empty-space tab, so closing its last
+  // terminal (×, Cmd+W, the pane ×, Cmd+Shift+W, `exit`) leaves it open on its empty screen. Kept here, by
+  // the bar copy every workspaces window has in its work column, not by the switcher's sidebar, which can
+  // be hidden since Herdr started. No poll: a look runs after a render (queueHolders()), so only when
+  // something it reads changed. Each look, this window: a holder Herdr shows while its space has other
+  // tabs gives way (a closed tab can hand it the selection), and an empty screen coming up takes the
+  // keyboard when the keyboard was in that space's work area at the look before (or comes back to it
+  // from a full-size screen). Then, from one fresh read of holderPlan(): this window's settling, and what
+  // changes the document (a holder for each space of this computer once its layout is ready, kept last,
+  // extras closed) once across copies and windows.
+  // From render: queues one look on a timer (render may not run commands), however many renders, and
+  // at most one look every HOLDER_GAP (a terminal retitling itself or a drag re-renders often).
+  queueHolders(cx) {
+    if (this.holderQueued || !cx?.timer) return;
+    this.holderQueued = true;
+    cx.timer.after(Math.max(0, HOLDER_GAP - (Date.now() - this.holderAt)), (cx) => { this.holderQueued = false; this.keepHolders(cx); });
+  }
+
+  keepHolders(cx) {
+    this.holderAt = Date.now();
+    const ps = panes(), sp = spaces();
+    const scr = holderScreen(sp, ps);
+    if (scr.show) run("tab.select", { id: scr.show });
+    if (scr.alone) {
+      const screens = Boolean(shared("workspaces.screen")) || find(layout(), "center")?.active === "screens";
+      const key = `${scr.holder.id}${screens ? ":screens" : ""}`;
+      if (this.holderKey !== key) {
+        const back = this.holderKey === `${scr.holder.id}:screens`;
+        this.holderKey = key;
+        if (!screens && (back || takesKeyboard({ was: this.lastFocus, spaceId: scr.space.id, screens }))) run("ws-empty-space.focus");
+      }
+    } else {
+      this.holderKey = null;
+      this.lastFocus = focused() ?? null;
+    }
+    // Settling is per screen: each window's copy at its own looks. What changes Herdr's document (a new
+    // holder, an extra closed, one moved last, a split holder pane closed): once across them all. Another
+    // window's copy that just did it saw the same document; this one looks again once its gap is over.
+    const now = Date.now();
+    const plan = holderPlan({ spaces: sp, panes: ps, machines: machines(), asked: holderKeep.asked, now, wait: HOLDER_WAIT });
+    for (const id of plan.unsettle) run("tab.unsettle", { id }); // before its holder pane goes
+    for (const id of plan.settle) run("tab.settle", { id });
+    if (holderKeep.by !== this && now - holderKeep.at < HOLDER_GAP && now >= holderKeep.at) {
+      cx.timer.after(HOLDER_GAP - (now - holderKeep.at) + 10, (cx) => this.queueHolders(cx));
+      return;
+    }
+    holderKeep.at = now;
+    holderKeep.by = this;
+    holderKeep.asked = plan.asked;
+    for (const pane of plan.unsplit) run("pane.close", { pane });
+    for (const id of plan.close) run("tab.close", { id, confirmed: true });
+    for (const space of plan.create) run("tab.new", { space, mod: "ws-empty-space", props: { space }, focus: false });
+    for (const m of plan.move) run("tab.move", m);
+    // A holder asked for shows up in spaces() and panes(), which re-renders; one that never does is
+    // asked again once HOLDER_WAIT is over, so look again then.
+    if (plan.create.length) cx.timer.after(HOLDER_WAIT + 20, (cx) => this.queueHolders(cx));
   }
 
   async close() {
@@ -416,7 +511,7 @@ export default class Tabs extends View {
   // sidebar hidden since Herdr started a toast says to show it (ask()).
   viewClick(key, alt) {
     const { ws, covered, space } = here();
-    const aside = alt && canBeside(space, covered) && !fullOnly(key, ws);
+    const aside = alt && canBeside(space, covered, panes()) && !fullOnly(key, ws);
     ask(key, { beside: aside, toggle: !aside });
   }
 
@@ -424,7 +519,7 @@ export default class Tabs extends View {
   // Specs while it's off for the workspace (fullOnly()); else there'd be nothing in it, and nothing opens.
   viewMenu(key) {
     const { ws, covered, space } = here();
-    if (canBeside(space, covered) && !fullOnly(key, ws)) openOverlay({ mod: "ws-tabs", kind: "popup", width: 230, height: 10 + 24 + 31, props: { pillMenu: { key } } });
+    if (canBeside(space, covered, panes()) && !fullOnly(key, ws)) openOverlay({ mod: "ws-tabs", kind: "popup", width: 230, height: 10 + 24 + 31, props: { pillMenu: { key } } });
   }
 
   // ---- the move runner (this bar's main copy)
@@ -610,7 +705,7 @@ export default class Tabs extends View {
         out.rect = zoneBox(r, out.target.zone);
       }
     }
-    out.v = verdict(drag, out.target, world, { tabs: labels, pills, canBeside: canBeside(space, covered) });
+    out.v = verdict(drag, out.target, world, { tabs: labels, pills, canBeside: canBeside(space, covered, panes()) });
     return out;
   }
 
@@ -736,7 +831,7 @@ export default class Tabs extends View {
       at = { x: Math.max(0, (left + barWidth - 10 - (w?.buttons ? 3 * 29 : 0) - MENU_WIDTH) * zoom), y: ((find(root, "tabs")?.size?.px ?? 42) - 4) * zoom };
     }
     const m = menu({ ws: def ? { id: def.id, name: def.name, scratch: Boolean(def.scratch), specs: def.specs === true } : null, space, covered,
-      on: (k) => featureOn(k) && (Boolean(find(root, `screen-${k}`)) || VIEWS[k].space), panels: shared("workspace.panels") });
+      on: (k) => featureOn(k) && (Boolean(find(root, `screen-${k}`)) || VIEWS[k].space), panels: shared("workspace.panels"), livePanes: panes() });
     openOverlay({ mod: "ws-tabs", kind: "popup", width: MENU_WIDTH, height: menuHeight(m), at, props: { viewsMenu: true } });
   }
 
@@ -794,7 +889,7 @@ export default class Tabs extends View {
       ws: def ? { id: def.id, name: def.name, scratch: Boolean(def.scratch), specs: def.specs === true } : null, space, covered,
       on: (k) => featureOn(k) && (Boolean(find(root, `screen-${k}`)) || VIEWS[k].space),
       panels: shared("workspace.panels"),
-      panes: panesIn(tab, ws),
+      panes: panesIn(tab, ws), livePanes: panes(),
       keyOf: (k) => keyLabel(keys(), viewCommand(k), platform), tabName, platform,
     });
     const rows = menuRows(m);
@@ -845,7 +940,7 @@ export default class Tabs extends View {
   pillMenu(t) {
     const { key } = props().pillMenu;
     const { covered, space, tab } = here();
-    const items = canBeside(space, covered)
+    const items = canBeside(space, covered, panes())
       ? [{ id: "beside", icon: "mods/ws-tabs/beside.svg", label: `Open beside ${backName(tab, panes())}`, go: () => ask(key, { beside: true }) }]
       : [];
     const go = (it) => { closeOverlay(props().overlay); it?.go(); };
@@ -868,13 +963,19 @@ export default class Tabs extends View {
         .child(div().flex_1().min_w(0).truncate().child(it.label))));
   }
 
-  render() {
+  render(cx) {
     const t = theme();
     const p = props() ?? {};
     if (p.dragOverlay) return this.dragOverlay(t);
     if (p.viewsMenu) return this.viewsMenu(t);
     if (p.pillMenu) return this.pillMenu(t);
     if (p.back) return div().size_full().bg(t.chrome);
+    // The holder upkeep (keepHolders(), the bar copy only): reads all a look goes by, so a change to any
+    // of it renders again, and queues one look when something in it changed.
+    if (this.holderAt != null) {
+      const seen = holderInputs();
+      if (seen !== this.holderSeen) { this.holderSeen = seen; this.queueHolders(cx); }
+    }
     const root = layout();
     // Over a view shown full size: an older layout's own bar there (props.screens), or this bar,
     // when the layout has one bar over everything and shows the `screens` stack.
