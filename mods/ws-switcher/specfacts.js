@@ -133,6 +133,13 @@ export function readBlock(cfg, at = {}) {
     if (typeof b[k] === "string" && b[k].trim()) extra[`${k}Dir`] = resolveDir(b[k].trim(), at);
     else errors.push(`"${k}" isn't a folder`);
   }
+  // Maps: the workspace's own architecture maps, in its folder's maps/ unless the block names another
+  // ("maps", relative to the root, or any path). Rendered copies stay in the workspace folder's maps/.rendered.
+  extra.mapsDir = `${at.wsDir ?? ""}/maps`;
+  if (b.maps !== undefined) {
+    if (typeof b.maps === "string" && b.maps.trim()) extra.mapsDir = resolveDir(b.maps.trim(), at);
+    else errors.push('"maps" isn\'t a folder');
+  }
   // "agents": this workspace's own picks for the spec and decision presets (the gear's Only in <name>):
   // { agent, model, effort }, agent one of the four (null: the preset's own), model and effort a word or null;
   // and for who builds cards together ("build", the board's start dialog): { preset, agent }, one of them named,
@@ -902,7 +909,15 @@ export function dropCover(entry, glob) {
 // Globs: ** any folders, * within one name, ? one character. A glob with none of them names a file
 // or a folder (and everything under it). A workspace decision's glob names its repo: api:src/**.
 
+// Each glob's pattern is made once (a map's components try every decision's globs on each file under them).
+const GLOB_CACHE = new Map();
 export function globRegex(glob) {
+  const key = String(glob);
+  let re = GLOB_CACHE.get(key);
+  if (!re) { re = globPattern(key); if (GLOB_CACHE.size < 5000) GLOB_CACHE.set(key, re); }
+  return re;
+}
+function globPattern(glob) {
   const g = String(glob).replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/^\/+/, "");
   if (!/[*?]/.test(g)) {
     const p = g.replace(/\/+$/, "").replace(/[.+^${}()|[\]\\]/g, "\\$&");

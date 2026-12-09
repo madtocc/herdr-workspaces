@@ -285,7 +285,8 @@ Experimental (or set `"experimental": { "specs": true }` in
 `~/.herdr/settings.jsonc`). It has been tried on one feature in one workspace with
 one agent; keeping decisions in a repo through a pull request and reviewing a pull
 request against a spec haven't run against GitHub yet; only an agent's own rules
-stop it accepting or checking in your name; and Maps isn't built. While it's off,
+stop it accepting or checking in your name; and Maps hasn't drawn a real
+workspace's map with an agent yet. While it's off,
 nothing of Specs shows or runs, and agents are told nothing about it.
 
 Once it's on, it's still off until you turn it on for a workspace: the workspace
@@ -339,6 +340,18 @@ each new pull request against the decisions.
 - **Docs, the tab**: the documents specs quote (**+ Add** copies files into the
   workspace's documents folder), which spec quotes what, and whether each quote
   is still there.
+- **Maps, the tab**: the workspace's architecture as [Archify](https://github.com/tt-a1i/archify)
+  maps (Apache-2.0, unmodified). **Install Archify** downloads it once from GitHub
+  into `~/.herdr/maps` for every workspace (no npm). **Make a map…** starts an agent
+  that maps the code (in each repo's `docs/maps` on a branch of its own, or in the
+  workspace's folder); each part lists the decisions that cover it, their reviews'
+  Goes against and the specs that change it, and **Open in browser** opens the map
+  with those decisions stamped on. **Update map** when the code has moved on (a map
+  says how many commits it's behind).
+- **Visual changes**: a spec can carry Archify diagrams of what it changes (parts,
+  flows, states, schemas marked added, modified or removed) beside its spec.md,
+  drawn while it's shaped or later with **Visualize changes…**; Specs lists them
+  and opens each in the browser.
 
 ### Automations
 
@@ -1216,6 +1229,24 @@ start dialog also runs `herdr-ws-spec status` (when it opens and at Start) to re
 a workspace's own pick of who builds, and saves one made there with
 `herdr-ws-spec set agent build`, which writes `"agents": { "build": … }` in that
 workspace's `workspace.jsonc`.
+
+For maps (Specs > Maps, the same switches): `herdr-ws-spec map engine install`
+(Install Archify) reads `api.github.com` for the latest release of
+[Archify](https://github.com/tt-a1i/archify) and downloads its `archify.zip` from
+GitHub's releases (checked against GitHub's sha256, unpacked by Node in a staging
+folder, moved into place); it writes `~/.herdr/maps/` (`archify/`, `archify.json`,
+a short-lived `.install.lock`), runs no npm and writes no skills folder, and
+`engine uninstall` removes `~/.herdr/maps/archify` alone. `map list` and `show` read
+the Archify architecture files in the workspace's maps folder and each repo's
+`docs/maps`, and the JSON beside each spec.md, and run `git` reads (`rev-list
+--count`, `cat-file`, `ls-files`, `remote get-url origin`). `map render` and `open`
+(Open in browser, also for a spec's diagram with `--spec`) run `node` on Archify, with
+its update check off (no network), and write only
+`~/.herdr/workspaces/<id>/maps/.rendered/`, never a map, a spec or a repo; `open`
+hands the page to your browser (`open`, `xdg-open`, `cmd /c start`). Make a map,
+Update map and Visualize changes make git worktrees on `maps/…` or
+`spec/<slug>-visual` branches (main's checkout untouched) and start the `spec`
+preset's agent, which writes the maps or diagrams there.
 
 `herdr-ws-browser` keeps `~/.herdr/browser/` (`0700`): `bin/lightpanda`, which
 `engine install` downloads from Lightpanda's GitHub releases (checked against
