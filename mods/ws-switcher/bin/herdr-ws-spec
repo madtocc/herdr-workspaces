@@ -552,18 +552,36 @@ function resolve(c, id, at = null, cwdTop = null) {
 
 // hc's answer for a terminal: { state: "there", j } (its terminal, as `hc get --json` gives it), { state: "gone" }
 // (hc said there's no such terminal: exit 3), or { state: "unknown", why } (nobody can say; why: "missing", hc isn't
-// on PATH; "slow", past 3 s; "failed", any other failure). Asked once per terminal.
+// on PATH; "slow", past `ms`, 3 s unless asked shorter; "failed", any other failure). Asked once per terminal (again
+// only when an earlier ask gave up as slow sooner than this one would).
 const hcCache = new Map();
-function hcAsk(t) {
-  if (hcCache.has(t)) return hcCache.get(t);
-  const r = spawnSync("hc", ["get", t, "--json"], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
-  let a = { state: "unknown", why: r.error?.code === "ENOENT" ? "missing" : r.error?.code === "ETIMEDOUT" || r.signal ? "slow" : "failed" };
+function hcAsk(t, ms = 3000) {
+  const had = hcCache.get(t);
+  if (had && !(had.why === "slow" && had.ms < ms)) return had;
+  const r = spawnSync("hc", ["get", t, "--json"], { encoding: "utf8", timeout: ms, stdio: ["ignore", "pipe", "ignore"] });
+  let a = { state: "unknown", why: r.error?.code === "ENOENT" ? "missing" : r.error?.code === "ETIMEDOUT" || r.signal ? "slow" : "failed", ms };
   if (!r.error && r.status === 3) a = { state: "gone" };
   else if (!r.error && r.status === 0) { try { const j = JSON.parse(r.stdout); if (j && typeof j === "object") a = { state: "there", j }; } catch {} }
   hcCache.set(t, a);
   return a;
 }
 const hcGet = (t) => hcAsk(t).j ?? null;
+// Whether an agent runs in terminal t for a spec's card or row started on `started` (a date, or null), for the build
+// state spec list and spec show print (collectSpecs' opts.live): rowAgent's rule, hc says it's live and it was made
+// on or before the Started day (slicetable.js terminalFits, the board's rule too). hc gets 500 ms (it answers in tens
+// of ms), and once it can't answer (not on PATH, too slow) nobody is asked again in this run: the state then comes
+// from the rows alone, and the command keeps its usual time.
+const AGENT_ASK_MS = 500;
+let hcDown = false;
+function agentLive(t, started = null) {
+  const k = String(t ?? "").trim();
+  if (hcDown || !k) return false;
+  const a = hcAsk(k, AGENT_ASK_MS);
+  if (a.state === "unknown") { if (a.why !== "failed") hcDown = true; return false; }
+  if (a.state !== "there") return false;
+  const g = a.j;
+  return (g.state == null || g.state === "live") && g.finished_ms == null && terminalFits(started, g.created_ms);
+}
 
 // { by: "claude t2a" | "you" | "agent", program, terminal, tab }
 function whoRuns(me) {
@@ -2027,7 +2045,9 @@ function resolveDoc(w, sp, name, repos) {
 }
 
 // The workspace's specs, read and joined with decisions, documents, cards, pull requests and reviews.
-// opts.decisions: Build 1's collect() with trees (read when not given).
+// opts.c: Build 1's collect() with trees (read when not given). opts.live(terminal, started): whether an agent runs
+// there (agentLive), for the build state of a spec nothing of which has started; only spec list and spec show, which
+// print it, ask hc: without it nobody counts as running.
 function collectSpecs(w, opts = {}) {
   const c = opts.c ?? collect(w, { trees: true });
   const repos = c.repos;
@@ -2035,6 +2055,7 @@ function collectSpecs(w, opts = {}) {
   const cs = cards(w);
   const prs = prsState();
   const board = F.boardFacts(w.cfg, w.id);
+  const boardCols = F.boardColumns(w.cfg, w.id);
   const last = board.columns[board.columns.length - 1];
   const reviews = readReviews(w);
   const told = F.foldTold(readTold(w), readToldDone(w));
@@ -2148,6 +2169,8 @@ function collectSpecs(w, opts = {}) {
     sp.origin = F.specOriginOf({ status: sp.status, accepted_by: sp.accepted_by, proposed_by: sp.proposed_by }, st, { committed: e.checkout === "main" && e.committed === true });
     if (e.alsoIn) sp.alsoIn = e.alsoIn;
     sp.seen = Boolean(state[e.id]);
+    // An accepted, merged spec's build state, from its one card's rows (specfacts.js specBuildOf); its group.
+    if (sp.status === "accepted" && sp.merged && !sp.error) sp.build = F.specBuildOf({ slices: p.slices, card: sc, board: boardCols, live: opts.live ?? (() => false) });
     sp.group = F.specGroupOf(sp);
     specs.push({ sp, parsed: p, entry: e, slices, answers, told: told.filter((t) => t.spec && t.spec.toLowerCase() === e.id.toLowerCase()), decision });
   }
@@ -2226,6 +2249,9 @@ const SPEC_WORD = { shaping: "being shaped", proposed: "proposed", accepted: "ac
 function specNote(sp) {
   if (sp.error) return `can't be read: ${sp.error}`;
   const bits = [];
+  // The build state first (accepted, merged, not done): agents read "accepted" in the status column, the state here.
+  const state = F.buildNote(sp.build);
+  if (state) bits.push(state);
   if (!sp.merged && sp.branch) bits.push(`on ${sp.branch}, not merged`);
   if (sp.untracked) bits.push("in main's checkout, not committed");
   if (sp.status === "accepted" && sp.origin === "outside") bits.push("accepted outside Herdr");
@@ -3997,7 +4023,8 @@ function cmdSpec(w, pos, flags) {
   const sub = pos.shift();
   if (!flags.help) tooMany(`spec ${sub}`, pos, sub === "review" && flags.batch !== undefined ? { "spec review": flags.batch === true ? 2 : 1 } : SPEC_TAKES);
   if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, cards, review, start, done or sync", 2);
-  const all = collectSpecs(w);
+  // spec list and spec show print the build state, so they alone ask hc whether a card's agent runs.
+  const all = collectSpecs(w, sub === "list" || sub === "show" ? { live: agentLive } : {});
   if (sub === "list") { noteSpecsSeen(w, all); return cmdSpecList(w, all); }
   if (sub === "show") return cmdSpecShow(w, all, pos[0], flags);
   if (sub === "check") return cmdSpecCheck(w, all, pos[0], flags);
