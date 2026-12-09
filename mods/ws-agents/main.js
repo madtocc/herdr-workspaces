@@ -111,6 +111,12 @@
 // in the agent's pane header (shared "workspaces.agents.stats": { address: { app, name, effort, used,
 // size, pct, compactions, detail } }, `detail` the rows' tooltip, statDetail()), written only when they
 // change and emptied while Agent numbers is off: publishStats(), after a read and on the 5 s tick.
+//
+// Also (branch on rows, 2026-12-09): when the shown workspace's agents on one repo (one git common dir,
+// so a worktree counts with its main checkout; any space, helpers too) sit on different branches, each
+// of their rows starts its second line with its branch ("ios-testflight · Opus 5.5 ▬ 42%"), with Agent
+// numbers on or off (off: a second line with the branch alone). Each agent folder's repo and branch are
+// read once with git (readGit(), queued from render by queueGit()); branchfacts.js says which rows show it.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup, ScrollHandle } from "gpui-base";
@@ -125,6 +131,7 @@ import { SETTINGS_FILE, parseSettings, experimentOn, featureOn } from "./setting
 import { DRAG, farEnough, toPoint } from "./dragfacts.js";
 import { tabsMode, agentsListShown, hiddenTabs, litAgents, isAgyAgent, isGenericAgyTitle, withConversation } from "./tabfacts.js";
 import { withAlpha } from "./alphafacts.js";
+import { headWord, commonDir, shownBranches } from "./branchfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -434,6 +441,13 @@ export default class Agents extends View {
     this.folded = new Set(Object.keys(this.foldSeen));
     this.foldsSaved = JSON.stringify(this.foldSeen);
     this.widths = new Map();
+    // Each agent folder's git, read once (readGit()): folder -> { repo, branch }, null for no repo.
+    this.gitOf = new Map();
+    this.gitPending = new Set(); // folders to read, queued from render (queueGit())
+    this.gitQueued = false;
+    // Each agent's folder at the last render, and the folders the shown workspace's agents are in.
+    this.folderOf = new Map();
+    this.gitWanted = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
     // Herdr 0.1.16's guards: a damaged saved value is dropped instead of taking the list away.
     try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
@@ -708,8 +722,12 @@ export default class Agents extends View {
 
   // An agent row's second line: its model, a meter of its context and how often it
   // was compacted; the rest (effort, tokens, cost) on hover. Short: no meter, the % says it.
-  statLine(t, a, s, id = `stat-${a.address}`, short = false) {
+  // `branch` (branchesFor()) goes first, then " · " and the numbers; with no numbers (`s` null,
+  // Agent numbers off) the line is the branch alone.
+  statLine(t, a, s, id = `stat-${a.address}`, short = false, branch = null) {
+    s ??= {};
     const pct = s.pct;
+    const nums = Boolean(s.name) || pct != null || s.used != null || s.compactions > 0;
     return h_flex()
       .id(id)
       .min_w(0)
@@ -718,7 +736,9 @@ export default class Agents extends View {
       .text_size(11)
       .text_color(t.dim)
       // Off while its row's right-click menu is up, as the row's other tooltips (quietTip()).
-      .when(this.tipOff !== `ag-${a.address}` && this.tipOff !== `sub-${a.address}`, (el) => el.tooltip(statDetail(s)))
+      .when(nums && this.tipOff !== `ag-${a.address}` && this.tipOff !== `sub-${a.address}`, (el) => el.tooltip(statDetail(s)))
+      .when(Boolean(branch), (el) => el.child(div().min_w(0).truncate().child(branch))
+        .when(nums, (el) => el.child(div().flex_none().child("·"))))
       .when(Boolean(s.name), (el) => el.child(div().min_w(0).truncate().child(s.name)))
       .when(pct != null, (el) => el
         .when(!short, (el) => el.child(meter(t, pct, 26)))
@@ -2169,13 +2189,75 @@ export default class Agents extends View {
     return w != null && w < statWidth(s);
   }
 
-  subRow(t, s, shown, compact, root, kids = []) {
+  // The branch each of the shown workspace's agents shows (branchfacts.js shownBranches()): its
+  // top-level agents `inWs` and every helper in their trees, each in its pane's live folder (`ps`,
+  // panes()), else its terminal's cwd. Another machine's agents are left out. A folder not read yet
+  // is queued (queueGit()); its agents count once it's read.
+  branchesFor(inWs, all, ps, cx) {
+    const paneCwd = new Map(ps.map((p) => [p.pane, p.cwd]));
+    const cwdOf = new Map(all.map((k) => [k.address, k.cwd]));
+    const folders = new Map();
+    for (const a of inWs) {
+      for (const x of [a, ...this.tree(all, a.address).map((s) => s.t)]) {
+        if (folders.has(x.address) || x.address.includes("/")) continue;
+        folders.set(x.address, (x.pane && paneCwd.get(x.pane)) || cwdOf.get(x.address) || null);
+      }
+    }
+    this.folderOf = folders;
+    this.gitWanted = new Set([...folders.values()].filter(Boolean));
+    const missing = [...this.gitWanted].filter((f) => !this.gitOf.has(f));
+    if (missing.length) this.queueGit(missing, cx);
+    return shownBranches([...folders].map(([address, f]) => ({ address, ...(f ? this.gitOf.get(f) ?? {} : {}) })));
+  }
+
+  // From render: these folders' git is read from a timer, outside render (render may not start work).
+  // However many renders ask, one read is queued; folders no agent is in any more are forgotten then.
+  queueGit(folders, cx) {
+    for (const f of folders) this.gitPending.add(f);
+    if (this.gitQueued || !cx?.timer || checking()) return;
+    this.gitQueued = true;
+    cx.timer.after(0, (cx) => cx.spawn(async (cx) => {
+      let changed = false;
+      while (this.gitPending.size) {
+        const list = [...this.gitPending];
+        this.gitPending.clear();
+        const got = await Promise.all(list.map((f) => this.readGit(f)));
+        list.forEach((f, i) => {
+          if (JSON.stringify(this.gitOf.get(f)) !== JSON.stringify(got[i])) changed = true;
+          this.gitOf.set(f, got[i]);
+        });
+      }
+      for (const f of [...this.gitOf.keys()]) if (!this.gitWanted.has(f)) this.gitOf.delete(f);
+      this.gitQueued = false;
+      if (changed) cx.notify();
+    }));
+  }
+
+  // One folder's repo (its git common dir) and branch ("detached" off any), or null: no repo, or
+  // the folder is gone. Ref-only reads, so the worktree isn't scanned.
+  async readGit(folder) {
+    try {
+      const [c, h] = await Promise.all([
+        exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: folder, timeout: 10000 }),
+        exec("git", ["symbolic-ref", "-q", "--short", "HEAD"], { cwd: folder, timeout: 10000 }),
+      ]);
+      const repo = commonDir(c.code, c.stdout);
+      const branch = repo ? headWord(h.code, h.stdout) : null;
+      return repo && branch ? { repo, branch } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  subRow(t, s, shown, compact, root, kids = [], branches = new Map()) {
     const k = s.t;
     const st = kidStatus(k, this.listed);
     const pic = icon(k.program, 14, t.foreground);
     const on = k.address === shown || Boolean(this.lit?.has(k.address));
-    // Its numbers (as a top row's, statLine) on a second line, when there are any.
+    // Its numbers (as a top row's, statLine) and its branch on a second line, when there are any.
     const stat = numbersOn() ? this.stats[k.address] : null;
+    const branch = branches.get(k.address) ?? null;
+    const two = Boolean(stat || branch);
     const subName = k.name || k.template || k.program?.name || k.address;
     const mark = k.address.includes("/") ? null : accountMark(menuKind(k.app ?? k.agent, k.program?.key), this.accountsOn?.[k.address], this.accounts);
     const nameEl = div().id(`sub-name-${k.address}`).flex_1().min_w(0).truncate().text_color(on ? t.foreground : t.muted)
@@ -2185,7 +2267,7 @@ export default class Agents extends View {
       .pl(9)
       .pr(8)
       .rounded(8)
-      .h(stat ? 38 : 26)
+      .h(two ? 38 : 26)
       .flex_none()
       .gap(0)
       .items_center()
@@ -2206,13 +2288,13 @@ export default class Agents extends View {
         cx.notify();
         this.menuAt(cx, this.agentsBy?.get(k.address) ?? k, subName, st, false, null, pressAt(e));
       })
-      .children(s.lines.map((l) => this.treeLine(t, l, stat ? 38 : 26, stat ? 23 : 17)))
+      .children(s.lines.map((l) => this.treeLine(t, l, two ? 38 : 26, two ? 23 : 17)))
       .when(Boolean(pic), el => el.child(div().id(`sub-fold-${k.address}`).mr(6)
         .when(kids.length > 0, (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => { cx.stop_propagation(); this.toggleFold(k.address, cx); }))
         .child(pic)))
-      .child(stat
+      .child(two
         ? this.measured(v_flex().id(`sub-col-${k.address}`).flex_1().min_w(0).mr(6).gap(1), k.address)
-          .child(nameEl).child(this.statLine(t, k, stat, `sub-stat-${k.address}`, this.short(k.address, stat)))
+          .child(nameEl).child(this.statLine(t, k, stat, `sub-stat-${k.address}`, Boolean(stat) && this.short(k.address, stat), branch))
         : nameEl)
       .when(Boolean(mark), (el) => el.child(div().mr(6).child(this.accountWord(t, k.address, mark, this.tipOff === `sub-${k.address}`))))
       .when(kids.length > 0, (el) => el.child(div().mr(4).child(this.fold(t, k.address, kids))))
@@ -2274,6 +2356,9 @@ export default class Agents extends View {
     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
     // it, it gets no row of its own, unless it's pinned.
     const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
+    // Each row's branch where the workspace's agents on its repo differ (branchesFor()); the rail has no room.
+    const ps = panes();
+    const branches = collapsed ? new Map() : this.branchesFor(inWs, all, ps, cx);
     list = list.filter((a) => a.pinned || !nested.has(a.address));
     const tabCounts = new Map();
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
@@ -2294,7 +2379,7 @@ export default class Agents extends View {
       if (this.folded.has(a.address)) return [r];
       return [r, ...subs
         .filter((s) => !s.up.some((u) => this.folded.has(u)))
-        .map((s) => this.subRow(t, s, shown, byPriority, a, subs.filter((x) => x.up.includes(s.t.address))))];
+        .map((s) => this.subRow(t, s, shown, byPriority, a, subs.filter((x) => x.up.includes(s.t.address)), branches))];
     };
 
 
@@ -2302,7 +2387,7 @@ export default class Agents extends View {
     // agent's own title, never an automatic tab number unless two rows would
     // otherwise read the same.
     // Read the pane snapshot once: every host read copies the whole list into JS.
-    const leads = leadPanes(panes());
+    const leads = leadPanes(ps);
     const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
     // An Antigravity agent's conversation title (publishTitles()), where its tab's name is Herdr's.
     const convs = shared(TITLES) ?? {};
@@ -2380,6 +2465,8 @@ export default class Agents extends View {
       const full = byPriority || isPinned;
       const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
       const stat = numbersOn() ? this.stats[a.address] : null;
+      const branch = branches.get(a.address) ?? null;
+      const two = Boolean(stat || branch);
       const nameLine = h_flex().id(`name-${a.address}`).min_w(0).gap(5).items_center()
         .when(!quiet, (el) => el.tooltip(full && more ? `${name} · ${more}` : String(name || a.address)))
         .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))
@@ -2387,7 +2474,7 @@ export default class Agents extends View {
       return h_flex()
         .id(`ag-${a.address}`)
         .px(8)
-        .h(stat ? 42 : 30)
+        .h(two ? 42 : 30)
         .flex_none()
         .rounded(8)
         .items_center()
@@ -2409,9 +2496,9 @@ export default class Agents extends View {
             cx.stop_propagation();
             this.toggleFold(a.address, cx);
           })).child(pic)))
-        .child(stat
+        .child(two
           ? this.measured(v_flex().id(`col-${a.address}`).flex_1().min_w(0).gap(2), a.address)
-            .child(nameLine).child(this.statLine(t, a, stat, undefined, this.short(a.address, stat)))
+            .child(nameLine).child(this.statLine(t, a, stat, undefined, Boolean(stat) && this.short(a.address, stat), branch))
           : nameLine.flex_1())
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(Boolean(mark), el => el.child(this.accountWord(t, a.address, mark, quiet)))
