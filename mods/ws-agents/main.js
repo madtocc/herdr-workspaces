@@ -116,11 +116,18 @@
 // so a worktree counts with its main checkout; any space, helpers too) sit on different branches, each
 // of their rows starts its second line with its branch ("ios-testflight · Opus 5.5 ▬ 42%"), with Agent
 // numbers on or off (off: a second line with the branch alone). Each agent folder's repo and branch are
-// read once with git (readGit(), queued from render by queueGit()); branchfacts.js says which rows show it.
+// read with git (readGit(), queued from render by queueGit()); branchfacts.js says which rows show it.
+// A repo with two of those agents or more has its git folder watched (watchPath(), watchFolder as
+// ws-spaces does; on Linux also each linked worktree's own git folder), so a `git switch` shows at once
+// with no timer, and only a changed HEAD reads the folders again (headMoved()); a repo none is on any
+// more stops being watched (syncWatches()). A folder git said is no repo isn't asked again on a clock:
+// only when its agent's folder or pane branch changes, or it stops working (recheckFolders()). A narrow
+// row's second line drops the branch before the meter (lineFit(), fit()); hovering the branch shows it
+// whole and the agent's folder.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup, ScrollHandle } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, knownAgents, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, hc, appHome, home, notify, checking, readTextFile, writeTextFile, nextCommand, settings } from "herdr";
+import { agents, terminals, panes, focused, spaces, knownAgents, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, hc, appHome, home, notify, checking, readTextFile, writeTextFile, nextCommand, settings, watchFolder } from "herdr";
 import { exec } from "./posix.js";
 import { tokens, wipeLine, mergeTitles, sameTitles } from "./statfacts.js";
 import { keptFolds, restoreCommand, lookStuck, wipeUndo, restoreKey, restoreOutcome, historyAt } from "./listfacts.js";
@@ -131,7 +138,7 @@ import { SETTINGS_FILE, parseSettings, experimentOn, featureOn } from "./setting
 import { DRAG, farEnough, toPoint } from "./dragfacts.js";
 import { tabsMode, agentsListShown, hiddenTabs, litAgents, isAgyAgent, isGenericAgyTitle, withConversation } from "./tabfacts.js";
 import { withAlpha } from "./alphafacts.js";
-import { headWord, commonDir, shownBranches } from "./branchfacts.js";
+import { headWord, gitFolders, shownBranches, watchedFolders, headMoved, recheckFolders, lineFit, branchWidth } from "./branchfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -441,13 +448,21 @@ export default class Agents extends View {
     this.folded = new Set(Object.keys(this.foldSeen));
     this.foldsSaved = JSON.stringify(this.foldSeen);
     this.widths = new Map();
-    // Each agent folder's git, read once (readGit()): folder -> { repo, branch }, null for no repo.
+    // Each agent folder's git, read once (readGit()): folder -> { repo, dir, branch }, null for no repo.
     this.gitOf = new Map();
+    this.agentSeen = new Map(); // address -> { folder, branch, working } at the last render (recheckFolders())
     this.gitPending = new Set(); // folders to read, queued from render (queueGit())
     this.gitQueued = false;
     // Each agent's folder at the last render, and the folders the shown workspace's agents are in.
     this.folderOf = new Map();
     this.gitWanted = new Set();
+    // Git folders watched (watchPath()): path -> the pending watch; the ones the rows want (a repo with
+    // two agents or more, and on Linux its worktrees' own), and the ones whose watch Herdr refused (its
+    // 64 folders are taken).
+    this.watching = new Map();
+    this.watchWant = new Set();
+    this.watchFailed = new Set();
+    this.watchKey = "";
     // Each agent's last state and when it changed (ms), kept across restarts.
     // Herdr 0.1.16's guards: a damaged saved value is dropped instead of taking the list away.
     try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
@@ -724,8 +739,11 @@ export default class Agents extends View {
   // was compacted; the rest (effort, tokens, cost) on hover. Short: no meter, the % says it.
   // `branch` (branchesFor()) goes first, then " · " and the numbers; with no numbers (`s` null,
   // Agent numbers off) the line is the branch alone.
-  statLine(t, a, s, id = `stat-${a.address}`, short = false, branch = null) {
+  // `room`: the branch's most px (fit()), a limit only when it's cut (otherwise the box is as wide as
+  // the text); hovering it shows it whole and the agent's folder.
+  statLine(t, a, s, id = `stat-${a.address}`, short = false, branch = null, room = 0) {
     s ??= {};
+    const folder = this.folderOf.get(a.address);
     const pct = s.pct;
     const nums = Boolean(s.name) || pct != null || s.used != null || s.compactions > 0;
     return h_flex()
@@ -737,7 +755,8 @@ export default class Agents extends View {
       .text_color(t.dim)
       // Off while its row's right-click menu is up, as the row's other tooltips (quietTip()).
       .when(nums && this.tipOff !== `ag-${a.address}` && this.tipOff !== `sub-${a.address}`, (el) => el.tooltip(statDetail(s)))
-      .when(Boolean(branch), (el) => el.child(div().min_w(0).truncate().child(branch))
+      .when(Boolean(branch), (el) => el.child(div().id(`${id}-br`).min_w(0).when(room > 0 && room < branchWidth(branch), (el) => el.max_w(room)).flex_shrink(100).truncate().child(branch)
+        .when(this.tipOff !== `ag-${a.address}` && this.tipOff !== `sub-${a.address}`, (el) => el.tooltip(folder ? `${branch}\n${tilde(folder)}` : branch)))
         .when(nums, (el) => el.child(div().flex_none().child("·"))))
       .when(Boolean(s.name), (el) => el.child(div().min_w(0).truncate().child(s.name)))
       .when(pct != null, (el) => el
@@ -2175,48 +2194,62 @@ export default class Agents extends View {
 
   // A stat line's column reports its width; too narrow for the whole line (statWidth),
   // the line drops the meter and keeps the model and the % (statLine's `short`).
+  // In the layout's px, as statWidth() counts: on_size_change gives window px, so it's divided by the zoom.
   measured(el, id) {
     return el.on_size_change((size, cx) => {
-      const w = Math.round(size.width);
+      const w = Math.round(size.width / (Number(settings()?.zoom) || 1));
       if (this.widths.get(id) === w) return;
       this.widths.set(id, w);
       cx.notify();
     });
   }
 
-  short(id, s) {
-    const w = this.widths.get(id);
-    return w != null && w < statWidth(s);
+  // What a row's second line holds at its width (branchfacts.js lineFit()): the branch's most px (0: it
+  // went) and whether the meter stays. The branch gives way first, then the meter.
+  fit(id, s, branch) {
+    return lineFit(this.widths.get(id) ?? null, s ? statWidth(s) : 0, branch);
   }
 
   // The branch each of the shown workspace's agents shows (branchfacts.js shownBranches()): its
   // top-level agents `inWs` and every helper in their trees, each in its pane's live folder (`ps`,
   // panes()), else its terminal's cwd. Another machine's agents are left out. A folder not read yet
-  // is queued (queueGit()); its agents count once it's read.
+  // is queued (queueGit()); its agents count once it's read. A folder read as no repo is read again
+  // only when something says it may have changed (recheckFolders()), never on a clock.
   branchesFor(inWs, all, ps, cx) {
-    const paneCwd = new Map(ps.map((p) => [p.pane, p.cwd]));
+    const paneAt = new Map(ps.map((p) => [p.pane, p]));
     const cwdOf = new Map(all.map((k) => [k.address, k.cwd]));
     const folders = new Map();
+    const seen = new Map();
     for (const a of inWs) {
       for (const x of [a, ...this.tree(all, a.address).map((s) => s.t)]) {
         if (folders.has(x.address) || x.address.includes("/")) continue;
-        folders.set(x.address, (x.pane && paneCwd.get(x.pane)) || cwdOf.get(x.address) || null);
+        const pane = x.pane ? paneAt.get(x.pane) : null;
+        const folder = pane?.cwd || cwdOf.get(x.address) || null;
+        folders.set(x.address, folder);
+        seen.set(x.address, { folder, branch: pane?.branch ?? null, working: kidStatus(x, this.listed) === "working" });
       }
     }
     this.folderOf = folders;
     this.gitWanted = new Set([...folders.values()].filter(Boolean));
-    const missing = [...this.gitWanted].filter((f) => !this.gitOf.has(f));
-    if (missing.length) this.queueGit(missing, cx);
-    return shownBranches([...folders].map(([address, f]) => ({ address, ...(f ? this.gitOf.get(f) ?? {} : {}) })));
+    const again = recheckFolders(this.agentSeen, seen);
+    this.agentSeen = seen;
+    const missing = [...this.gitWanted].filter((f) => !this.gitOf.has(f) || (this.gitOf.get(f) === null && again.has(f)));
+    const list = [...folders].map(([address, f]) => ({ address, ...(f ? this.gitOf.get(f) ?? {} : {}) }));
+    this.watchWant = watchedFolders(list, window()?.platform === "linux");
+    const key = [...this.watchWant].sort().join("\n");
+    if (missing.length || key !== this.watchKey) this.queueGit(missing, cx);
+    return shownBranches(list);
   }
 
   // From render: these folders' git is read from a timer, outside render (render may not start work).
   // However many renders ask, one read is queued; folders no agent is in any more are forgotten then.
-  queueGit(folders, cx) {
+  // Then the watches follow the repos the rows want (syncWatches()). `wait`: a watch's burst of
+  // changes (a checkout writes several files) is read once.
+  queueGit(folders, cx, wait = 0) {
     for (const f of folders) this.gitPending.add(f);
     if (this.gitQueued || !cx?.timer || checking()) return;
     this.gitQueued = true;
-    cx.timer.after(0, (cx) => cx.spawn(async (cx) => {
+    cx.timer.after(wait, (cx) => cx.spawn(async (cx) => {
       let changed = false;
       while (this.gitPending.size) {
         const list = [...this.gitPending];
@@ -2229,21 +2262,72 @@ export default class Agents extends View {
       }
       for (const f of [...this.gitOf.keys()]) if (!this.gitWanted.has(f)) this.gitOf.delete(f);
       this.gitQueued = false;
+      this.syncWatches(cx);
       if (changed) cx.notify();
     }));
   }
 
-  // One folder's repo (its git common dir) and branch ("detached" off any), or null: no repo, or
-  // the folder is gone. Ref-only reads, so the worktree isn't scanned.
+  // Starts a watch for each git folder the rows want and cancels the ones no row wants any more. A
+  // refused folder isn't tried again until it has left the wanted ones and come back.
+  syncWatches(cx) {
+    this.watchKey = [...this.watchWant].sort().join("\n");
+    for (const [path, w] of [...this.watching]) {
+      if (this.watchWant.has(path)) continue;
+      this.watching.delete(path);
+      w?.cancel?.();
+    }
+    for (const path of [...this.watchFailed]) if (!this.watchWant.has(path)) this.watchFailed.delete(path);
+    for (const path of this.watchWant) if (!this.watching.has(path) && !this.watchFailed.has(path)) this.watchPath(path, cx);
+  }
+
+  // Watches a git folder (a repo's common dir: the main checkout's HEAD and each worktree's are under it
+  // on macOS and Windows; on Linux Herdr's watcher skips a git folder's subfolders, so a linked worktree's
+  // own git folder is watched as its own path) and reads its agents' folders again when a HEAD there moves
+  // (headMoved(): not for the index, a commit or a fetch). Armed again before the reads, so a change during
+  // them isn't missed. A watch can start late (or replace one Herdr reclaimed), so its folders are read
+  // again at the start too. Refused (Herdr's 64 watched folders are taken) or the folder gone: what was
+  // read stays, no toast, and its folders are read once more (a repo deleted drops its rows' branches).
+  watchPath(path, cx) {
+    let current;
+    try { current = watchFolder(path); } catch { this.watchFailed.add(path); return; }
+    this.watching.set(path, current);
+    this.rereadPath(path, cx);
+    cx.spawn(async (cx) => {
+      try {
+        for (;;) {
+          const changed = await current;
+          if (this.watching.get(path) !== current) return; // cancelled: no row wants it now
+          current = watchFolder(path);
+          this.watching.set(path, current);
+          const repo = [...this.gitOf.values()].find((g) => g?.dir === path || g?.repo === path)?.repo ?? null;
+          if (headMoved(changed, path, repo)) this.rereadPath(path, cx, 150);
+        }
+      } catch {
+        if (this.watching.get(path) !== current) return;
+        this.watching.delete(path);
+        this.watchFailed.add(path);
+        this.rereadPath(path, cx);
+      }
+    });
+  }
+
+  // The folders read as in this repo (or with this git folder as their own), read again.
+  rereadPath(path, cx, wait = 0) {
+    const folders = [...this.gitOf].filter(([, g]) => g?.repo === path || g?.dir === path).map(([f]) => f);
+    if (folders.length) this.queueGit(folders, cx, wait);
+  }
+
+  // One folder's repo (its git common dir), its own git dir and branch ("detached" off any), or null:
+  // no repo, or the folder is gone. Ref-only reads, so the worktree isn't scanned.
   async readGit(folder) {
     try {
       const [c, h] = await Promise.all([
-        exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: folder, timeout: 10000 }),
+        exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"], { cwd: folder, timeout: 10000 }),
         exec("git", ["symbolic-ref", "-q", "--short", "HEAD"], { cwd: folder, timeout: 10000 }),
       ]);
-      const repo = commonDir(c.code, c.stdout);
-      const branch = repo ? headWord(h.code, h.stdout) : null;
-      return repo && branch ? { repo, branch } : null;
+      const where = gitFolders(c.code, c.stdout);
+      const branch = where ? headWord(h.code, h.stdout) : null;
+      return where && branch ? { ...where, branch } : null;
     } catch {
       return null;
     }
@@ -2258,6 +2342,7 @@ export default class Agents extends View {
     const stat = numbersOn() ? this.stats[k.address] : null;
     const branch = branches.get(k.address) ?? null;
     const two = Boolean(stat || branch);
+    const fit = this.fit(k.address, stat, branch);
     const subName = k.name || k.template || k.program?.name || k.address;
     const mark = k.address.includes("/") ? null : accountMark(menuKind(k.app ?? k.agent, k.program?.key), this.accountsOn?.[k.address], this.accounts);
     const nameEl = div().id(`sub-name-${k.address}`).flex_1().min_w(0).truncate().text_color(on ? t.foreground : t.muted)
@@ -2294,7 +2379,7 @@ export default class Agents extends View {
         .child(pic)))
       .child(two
         ? this.measured(v_flex().id(`sub-col-${k.address}`).flex_1().min_w(0).mr(6).gap(1), k.address)
-          .child(nameEl).child(this.statLine(t, k, stat, `sub-stat-${k.address}`, Boolean(stat) && this.short(k.address, stat), branch))
+          .child(nameEl).child(this.statLine(t, k, stat, `sub-stat-${k.address}`, !fit.meter, fit.branch ? branch : null, fit.branch))
         : nameEl)
       .when(Boolean(mark), (el) => el.child(div().mr(6).child(this.accountWord(t, k.address, mark, this.tipOff === `sub-${k.address}`))))
       .when(kids.length > 0, (el) => el.child(div().mr(4).child(this.fold(t, k.address, kids))))
@@ -2467,6 +2552,7 @@ export default class Agents extends View {
       const stat = numbersOn() ? this.stats[a.address] : null;
       const branch = branches.get(a.address) ?? null;
       const two = Boolean(stat || branch);
+      const fit = this.fit(a.address, stat, branch);
       const nameLine = h_flex().id(`name-${a.address}`).min_w(0).gap(5).items_center()
         .when(!quiet, (el) => el.tooltip(full && more ? `${name} · ${more}` : String(name || a.address)))
         .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))
@@ -2498,7 +2584,7 @@ export default class Agents extends View {
           })).child(pic)))
         .child(two
           ? this.measured(v_flex().id(`col-${a.address}`).flex_1().min_w(0).gap(2), a.address)
-            .child(nameLine).child(this.statLine(t, a, stat, undefined, Boolean(stat) && this.short(a.address, stat), branch))
+            .child(nameLine).child(this.statLine(t, a, stat, undefined, !fit.meter, fit.branch ? branch : null, fit.branch))
           : nameLine.flex_1())
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(Boolean(mark), el => el.child(this.accountWord(t, a.address, mark, quiet)))
