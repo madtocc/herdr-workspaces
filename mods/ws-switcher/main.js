@@ -270,7 +270,7 @@ import { Scratch, isScratch, scratchDef, scratchLabel, scratchWhen, scratchDelet
 import { dir, expand, tilde, under, base, subdirs, parseJsonc, loadDefs, loadOrder, orderFile, templatesDir, loadPresetDir, presetsFor, presetLaunch, withTask, notesOnly } from "./defs.js";
 import { arrange, move as moveRow, groupOf, groupName, renamed, withGroup, orderText, workspaceTip, spacesCount } from "./arrange.js";
 import { buildSettings, loadFallback, isLoadFallback, checkVerdict, CHECK_SH, COPY_SH, hash, SOURCE as SETTINGS_SOURCE, TARGET as SETTINGS_TARGET } from "./settingsbuild.js";
-import { SETTINGS_FILE, parseSettings, automationSetting, fileSetting } from "./settingsfacts.js";
+import { SETTINGS_FILE, parseSettings, automationSetting, fileSetting, activeRecentSetting } from "./settingsfacts.js";
 import { folderOpeners } from "./openwith.js";
 import { filterRows, queryOf, litKey } from "./filterfacts.js";
 import { cleanHidden, withHidden, hiddenShut, splitHidden, surfaces } from "./hiddenwsfacts.js";
@@ -337,7 +337,7 @@ const HOME_ROW = Symbol("home row");
 // list, with no group (dropAt()). Not a row's key.
 const END_DROP = "end:";
 // What an Active row is, after the workspace's own tooltip (Active has no header to say it).
-const ACTIVE_TIP = "Active, above the line: where you are, agents that need you, are done or working, and the workspaces you left in the last 10 minutes. Back in its group when it leaves.";
+const ACTIVE_TIP = "Active, above the line: where you are, agents that need you, are done or working, and the workspaces you left lately (10 minutes; Settings > Features). Back in its group when it leaves.";
 // Where a press was, in window points (the menu's props.pointer), or null.
 const pressAt = (e) => {
   const x = e?.position?.x, y = e?.position?.y;
@@ -2916,9 +2916,11 @@ export default class Workspaces extends View {
     // Right-click a workspace (or Scratch's header) for its own menu, a group's header to rename or ungroup
     // it, a scratch folder for Open, Keep and Move to Trash.
     // Active (below) comes first: a workspace in it isn't drawn again in its group (rowsOf()).
-    // A visited workspace stays in Active for 10 minutes after you left it (activefacts.js ACTIVE_FOR).
+    // A visited workspace stays in Active for 10 minutes after you left it (activefacts.js ACTIVE_FOR), or as
+    // long as Settings > Features "Recent in Active" says (0: not at all).
     const onTop = activeRows({ tree, hidden: cleanHidden(shared("workspaces.order")?.hidden), status: statusOf, active: active?.id ?? null,
-      recent: shared("workspaces.order")?.recent, left: shared("workspaces.order")?.left ?? {} });
+      recent: shared("workspaces.order")?.recent, left: shared("workspaces.order")?.left ?? {},
+      within: activeRecentSetting(shared("workspaces.settings")) * 60000 });
     // In Scratch (never in Active) the shown scratch space is drawn first instead, where your workspace would be;
     // under an open Scratch it isn't drawn again (rowsOf()).
     const hereScratch = active?.scratch && !active.error && shown && assigned[shown.id] === active.id ? shown : null;

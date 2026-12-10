@@ -3,7 +3,8 @@
 // These are plain functions on that window's view, so they don't depend on Herdr's own methods;
 // their state lives on the view as `view.wsx`.
 //
-// - Features: which of the package's add-ons are on (settingsfacts.js FEATURES: Board, Notes,
+// - Features: the switcher's Recent in Active (settingsfacts.js ACTIVE_RECENT_SETTING, "active-recent"
+//   in ~/.herdr/settings.jsonc) in a Switcher group after the add-ons, and which of the package's add-ons are on (settingsfacts.js FEATURES: Board, Notes,
 //   Worktrees, History, Automations, Plan usage, Agent numbers), each on unless "features" in
 //   ~/.herdr/settings.jsonc says false. Off hides it everywhere and stops its background work
 //   (the mods follow shared "workspaces.settings"); nothing is deleted. Automations shows how
@@ -64,7 +65,7 @@ import { v_flex, h_flex, Popup, InputState, Input } from "gpui-base";
 import { theme, shared, setShared, home, appHome, readTextFile, writeTextFile, notify, checking, knownAgents, props, closeOverlay, openOverlay, window } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
-import { SETTINGS_FILE, EXPERIMENTS, FEATURES, FILES_SETTINGS, EDITOR_CATALOG, LINUX_APPS_SH, parseLinuxApps, AUTOMATIONS_SETTINGS, VAULT_SETTINGS, TABS_SETTING, UPDATES_SETTING, withUpdatesCheck, parseSettings, withExperiment, withTabsSetting, tabsSetting, withFeature, withFileSetting, withAutomationSetting, withVaultSetting, experimentOn, featureOn, fileSetting, automationSetting, vaultSetting, appChoices, appLabel, automationCount, automationsLine, platformWords } from "./settingsfacts.js";
+import { SETTINGS_FILE, EXPERIMENTS, FEATURES, FILES_SETTINGS, EDITOR_CATALOG, LINUX_APPS_SH, parseLinuxApps, AUTOMATIONS_SETTINGS, VAULT_SETTINGS, TABS_SETTING, ACTIVE_RECENT_SETTING, UPDATES_SETTING, withUpdatesCheck, parseSettings, withExperiment, withTabsSetting, tabsSetting, withActiveRecentSetting, activeRecentSetting, withFeature, withFileSetting, withAutomationSetting, withVaultSetting, experimentOn, featureOn, fileSetting, automationSetting, vaultSetting, appChoices, appLabel, automationCount, automationsLine, platformWords } from "./settingsfacts.js";
 import { BROKER_OPS, STATUS_ARGS, parseBrokerStatus, actionError, brokerView, pressBroker } from "./brokerfacts.js";
 import { ENGINE_STATUS_ARGS, ENGINE_INSTALL_ARGS, ENGINE_UNINSTALL_ARGS, SESSIONS_ARGS, PROFILES_ARGS, CLOSE_ARGS, CLOSE_ALL_ARGS, RESET_PROFILE_ARGS, INTRO as BROWSER_INTRO, NO_SESSIONS, NO_PROFILES, BUSY as BROWSER_BUSY, parseEngineStatus, parseSessions, parseProfiles, browserActionError, browserEngineView, pressBrowser, keepConfirm, sessionsMoved, sessionRow, profileRow, sessionsHeading, profileKey, UNLINK_ARGS, linkRows, linksMoved, addCookiesButton, addedLine, unlinkedLine, AFTER_MS } from "./browserfacts.js";
 import { HIDDEN, hiddenFile, parseHidden, saveHidden, shownAgents, countLine, notInstalledLine } from "./hidefacts.js";
@@ -387,7 +388,11 @@ function setSetting(x, edit, isOn, key, cx) {
 // The tab bar's setting chosen (Settings > Agents): only its value changes in the file
 // (withTabsSetting, comments kept), and shared "workspaces.settings" gets the whole parse, so the
 // tab bar follows at once.
-function setTabsSetting(x, value, cx) {
+const setTabsSetting = (x, value, cx) => setTopSetting(x, value, tabsSetting, withTabsSetting, "tabs", cx);
+// The switcher's Recent in Active chosen (Settings > Features, Switcher), the same way.
+const setActiveRecent = (x, value, cx) => setTopSetting(x, value, activeRecentSetting, withActiveRecentSetting, "active-recent", cx);
+
+function setTopSetting(x, value, get, withIt, key, cx) {
   if (x.busy || x.settings.error) return;
   x.busy = true;
   x.gen = (x.gen ?? 0) + 1;
@@ -395,11 +400,11 @@ function setTabsSetting(x, value, cx) {
     try {
       const old = await readTextFile(file()).catch(() => null);
       const was = parseSettings(old);
-      const next = was.error || tabsSetting(was) !== value ? withTabsSetting(old, value) : old;
+      const next = was.error || get(was) !== value ? withIt(old, value) : old;
       if (next == null) {
         throw new Error(was.error
           ? `${tilde(file())} isn't valid JSONC; fix it in the file first`
-          : `${tilde(file())} isn't in a shape this can change safely (a "tabs" value that isn't a plain value, or written twice); change it in the file`);
+          : `${tilde(file())} isn't in a shape this can change safely (a "${key}" value that isn't a plain value, or written twice); change it in the file`);
       }
       if (next !== old) await writeTextFile(file(), next, old ?? undefined);
       x.text = next;
@@ -1205,7 +1210,10 @@ function featuresPage(t, x) {
         toggle(t, `wsx-f-${f.key}-switch`, on, (_e, cx) => setSetting(x, withFeature, featureOn, f.key, cx), Boolean(broken) || x.busy),
         false, !on);
       return f.key === "notifications" ? [r, deskRow] : [r];
-    }), i === 0 ? "Turn off what you don't use. Off hides it everywhere and stops its background work; nothing is deleted, so on brings it back as it was." : null)));
+    }), i === 0 ? "Turn off what you don't use. Off hides it everywhere and stops its background work; nothing is deleted, so on brings it back as it was." : null)),
+    // The switcher's one choice, after the add-ons.
+    group(t, "Switcher", [row(t, "wsx-f-active-recent", ACTIVE_RECENT_SETTING.title, ACTIVE_RECENT_SETTING.what, null,
+      segmented(t, "wsx-f-active-recent-seg", ACTIVE_RECENT_SETTING.values, activeRecentSetting(x.settings), (v, cx) => setActiveRecent(x, v, cx), Boolean(broken) || x.busy))]));
 }
 
 const APP_PICK = "wsx-files-app"; // the window's `picking` while Default external app's list is open
