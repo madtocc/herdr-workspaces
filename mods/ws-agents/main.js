@@ -138,6 +138,7 @@ import { SETTINGS_FILE, parseSettings, experimentOn, featureOn } from "./setting
 import { DRAG, farEnough, toPoint } from "./dragfacts.js";
 import { tabsMode, agentsListShown, hiddenTabs, litAgents, isAgyAgent, isGenericAgyTitle, withConversation } from "./tabfacts.js";
 import { withAlpha } from "./alphafacts.js";
+import { replyStart, REPLY_MAX } from "./replyfacts.js";
 import { headWord, gitFolders, shownBranches, watchedFolders, headMoved, recheckFolders, lineFit, branchWidth } from "./branchfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
@@ -1076,6 +1077,21 @@ export default class Agents extends View {
       case "copy":
         return this.quick(cx, () => exec("sh", ["-c", COPY, "sh", f.session]), "Couldn't copy the conversation id",
           () => notify({ title: "Conversation id copied", body: f.session, level: "success", timeout: 2500 }));
+      case "reply": {
+        // Its last reply, whole, from its transcript (reply.js), as written: no terminal wraps, no prompt box.
+        // Herdr's own clipboard (as Files' and Notes' Copy text), not COPY: a long reply is too big for one argument on Linux and Windows.
+        let said = null, cut = false, gaveUp = false;
+        return this.quick(cx, async (cx) => {
+          const r = await node([`${appHome()}/mods/ws-agents/reply.js`, f.kind, f.file], { timeout: 15000 });
+          if (r.code !== 0) return r;
+          try { ({ text: said, cut, gaveUp } = JSON.parse(r.stdout)); } catch { return { code: 1, stderr: "its conversation couldn't be read" }; }
+          if (said) cx.write_to_clipboard(said);
+          return { code: 0 };
+        }, "Couldn't copy the last reply", () => notify(said
+          ? { title: cut ? "Last reply copied, cut short" : "Last reply copied", body: cut ? `Only its first ${String(REPLY_MAX).replace(/\B(?=(\d{3})+$)/g, ",")} characters: ${replyStart(said)}` : replyStart(said), level: "success", timeout: 2500 }
+          : gaveUp ? { title: "No reply found", body: `Nothing ${f.name} said in the last 8 MB of its conversation: only tool calls since.`, level: "info", timeout: 3500 }
+          : { title: "Nothing to copy yet", body: `${f.name} hasn't replied with any words yet.`, level: "info", timeout: 3000 }));
+      }
       case "close": {
         done();
         const command = f.pane ? { name: "pane.close", args: { pane: f.pane } } : { name: "terminal.kill", args: { terminal: f.address } };
@@ -1100,8 +1116,8 @@ export default class Agents extends View {
     // The clicked row says so while it runs (hc send waits while a draft sits in the prompt).
     this.busy = this.acting ?? true;
     cx.notify();
-    cx.spawn(async () => {
-      const r = await step().catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
+    cx.spawn(async (cx) => {
+      const r = await step(cx).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
       if (r?.code !== 0) notify({ title: failed, body: failure(r), level: "error" });
       else after?.();
       closeOverlay(overlay);

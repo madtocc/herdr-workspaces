@@ -29,6 +29,8 @@ const COMPACTS = new Set(["claude", "codex", "pi"]);
 // too (codex fork <id>), but which conversation a Codex terminal holds isn't known.
 // Antigravity can't fork.
 const FORKS = new Set(["claude", "pi"]);
+// Agents whose last reply the list can read from their transcript (replyfacts.js).
+const REPLIES = new Set(["claude", "pi", "agy"]);
 
 // The menu, in groups: talk to it, more of it, end it. Each item is
 // { id, label, icon, hint?, danger?, sep?, disabled?, sub? } (hint: dim text on the right; sep: a line
@@ -54,6 +56,9 @@ export function menuItems(a) {
       // Its Herdr address (t7, vps/t7), for hc read / hc send or another agent's task.
       { id: "address", label: "Copy terminal id", icon: "mods/workspace-chrome/terminal.svg", hint: a.address },
       known && { id: "copy", label: "Copy conversation id", icon: "mods/ws-agents/copy.svg" },
+      // Its last reply, whole, as written (reply.js). Dim when its transcript wasn't found.
+      !a.remote && REPLIES.has(a.kind) && { id: "reply", label: "Copy last reply", icon: "mods/ws-agents/clipboard-copy.svg",
+        ...(a.file ? {} : { disabled: true, hint: "can't read it" }) },
     ],
     [
       { id: "close", label: "Close session", icon: "mods/workspace-chrome/x.svg" },
