@@ -159,7 +159,7 @@
 //    a close nobody chose keeps the draft for Restore (14). Placement buttons at the view's top-right corner
 //    (cornerAt: the title bar, the file bar's end after a hairline, or the rail's tabs row while only the rail
 //    shows; a narrow pane with the file shown keeps them at the bar's end, its Copy text, Pop out, Find and Copy
-//    path giving way first): full size Float window and Dock beside <tab>, beside Float window and Open full size,
+//    path giving way first; under 340px over a draft, ← and the rail's row have them): full size Float window and Dock beside <tab>, beside Float window and Open full size,
 //    floating Dock beside <tab> and Open full size; Dock only where a pane can join the tab (dockTab()), Open full
 //    size in the window only where there's a space (fullSpace()). A move (placeTo())
 //    puts what this copy shows in MOVES (one VM) and asks the switcher (shared "workspaces.files.open" with
@@ -3138,7 +3138,8 @@ export default class Files extends View {
     // gives way as the pane narrows: Copy text under 500px, Pop out under 420 (340 where the bar has no corner),
     // Find and Copy path under 340 (⌘F stays).
     const zoomNow = Number(settings().zoom) > 0 ? Number(settings().zoom) : 1, measured = narrow && (this.size?.width ?? 0) > 0, room = measured ? this.size.width / zoomNow : Infinity;
-    const corner = this.cornerAt === "viewer";
+    // Under 340px over a draft, Discard (which reserves "Discard changes?") and Save leave no room for them: ← and the rail's row have them.
+    const corner = this.cornerAt === "viewer" && !(room < 340 && (this.dirty || failed));
     const tight = room < (corner ? 420 : 340), crowded = corner && room < 500, cramped = corner && room < 340;
     const copy = cramped ? null : this.iconButton(t, "ws-files-copy", copied === "path" ? "check" : "copy", copied === "path" ? "Copied" : `Copy path`, calmly((cx) => this.copyPath(cx)));
     const copyText = crowded ? null : this.iconButton(t, "ws-files-copy-text", copied === "text" ? "check" : "clipboard-copy", copied === "text" ? "Copied" : "Copy text", calmly((cx) => this.copyWhole(cx)));
@@ -3208,7 +3209,7 @@ export default class Files extends View {
       .children(actions.filter(Boolean))
       .when(Boolean(p.file) && !narrow && !single, (s) => s.child(this.iconButton(t, "ws-files-x", "x", "Close", (cx) => this.closeDialog(cx))))
       // The view's placement (21), apart from the file's actions.
-      .when(this.cornerAt === "viewer", (s) => s.child(div().w(1).h(16).mx(2).flex_none().bg(t.border)).children(this.placeButtons(t)));
+      .when(corner, (s) => s.child(div().w(1).h(16).mx(2).flex_none().bg(t.border)).children(this.placeButtons(t)));
   }
 
   // The one-file editor's title bar (20): what to drag a window by. The file's icon, name and folder
