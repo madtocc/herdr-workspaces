@@ -5,8 +5,8 @@
 // Files:
 //   ~/.herdr/workspaces/<ws>/commands.json   { "commands": [ { id, name, command, folderMode, subfolder | folder, pinned } ] }
 //   ~/.herdr/workspaces/.run-commands.json   { "<ws>/<id>": "<the command allowed>" }
-// The New / Edit dialog writes both: a command saved there is allowed as written. (S2: a command that
-// got into commands.json any other way stops at Allow & Run.)
+// The New / Edit dialog writes both: a command saved there is allowed as written. A command that got
+// into commands.json any other way (an agent, an editor) stops at Allow & Run before it runs (allowCheck()).
 //
 // A run is a terminal Herdr started with the button's command (tab.new argv: Herdr's login shell runs
 // it and stays open at a prompt after it ends), labelled RUN_LABEL = "<ws>/<id>". It's running while
@@ -175,26 +175,43 @@ export const liveRunIds = (terms, ws) => [...new Set((terms ?? [])
   .filter((t) => t?.state === "live" && String(t.labels?.[RUN_LABEL] ?? "").startsWith(`${ws}/`))
   .map((t) => t.labels[RUN_LABEL].slice(ws.length + 1)))];
 
-// A button's runs that count here, newest first, each { terminal, tab, space, running, at }: a Current
-// space button's in the shown space only (one run per space), a Fixed folder button's in the whole
-// workspace (one run for it).
-export function runsOf(terms, ws, button, spaceId = null) {
+// A button's runs that count here, newest first, each { terminal, tab, space, running, failed, code, at }:
+// a Current space button's in the shown space only (one run per space), a Fixed folder button's in the
+// whole workspace (one run for it). exits: { terminal: its exit file's text } (failedExit()).
+export function runsOf(terms, ws, button, spaceId = null, exits = {}) {
   const key = runKey(ws, button.id);
   return (terms ?? [])
     .filter((t) => t?.labels?.[RUN_LABEL] === key && t.state === "live")
     .filter((t) => button.folderMode === "fixed" || (spaceId && t.labels["herdr.space"] === localId(spaceId)))
-    .map((t) => ({ terminal: t.address, tab: t.labels["herdr.tab"] ?? null, space: t.labels["herdr.space"] ?? null, running: isRunning(t), at: t.created_ms ?? 0 }))
+    .map((t) => {
+      const running = isRunning(t);
+      const failed = !running && failedExit(exits?.[t.address]);
+      return { terminal: t.address, tab: t.labels["herdr.tab"] ?? null, space: t.labels["herdr.space"] ?? null, running, failed,
+        code: failed ? exitFacts(exits[t.address]).code : null, at: t.created_ms ?? 0 };
+    })
     .sort((a, b) => b.at - a.at);
 }
 
-// A button's state here: "starting" (clicked, and its command not seen running nor ended yet), "running",
-// or "idle". start: { at, terminal } from the click (terminal once tab.new made it), or null. A started
-// run's terminal shows up labelled before its command holds it (Herdr's login shell loads its profile
-// first, and the core reads the foreground about twice a second), so a labelled terminal that isn't
-// running yet still counts as starting: settleStarts() ends it.
+// The spaces (local ids) other than spaceId where a Current space button's command runs now: its tooltip
+// names them. A Fixed folder button has one run for the workspace, so none.
+export function runningElsewhere(terms, ws, button, spaceId = null) {
+  if (button.folderMode === "fixed") return [];
+  const key = runKey(ws, button.id), here = spaceId ? localId(spaceId) : null;
+  return [...new Set((terms ?? [])
+    .filter((t) => t?.labels?.[RUN_LABEL] === key && t.state === "live" && isRunning(t) && t.labels["herdr.space"] && t.labels["herdr.space"] !== here)
+    .map((t) => t.labels["herdr.space"]))];
+}
+
+// A button's state here: "running", "starting" (clicked, and its command not seen running nor ended yet),
+// "failed" (a run ended with a code that isn't a stop's, not seen since), or "idle". start: { at,
+// terminal } from the click (terminal once tab.new made it), or null. A started run's terminal shows up
+// labelled before its command holds it (Herdr's login shell loads its profile first, and the core reads
+// the foreground about twice a second), so a labelled terminal that isn't running yet still counts as
+// starting: settleStarts() ends it.
 export function stateOf(runs, start = null, now = Date.now()) {
   if (runs.some((r) => r.running)) return "running";
   if (start?.at && now - start.at < STARTING_MS) return "starting";
+  if (runs.some((r) => r.failed)) return "failed";
   return "idle";
 }
 
@@ -213,31 +230,143 @@ export function settleStarts(starts, terms, exited = () => false, now = Date.now
   return changed ? out : starts;
 }
 
-// What an exit file holds: the code as a number once the command ended, else null ("running", nothing).
-// runId: the start's own id (runArgv()'s second word, written after the state); given, a file from another
-// run of the same terminal address (an older one, or a Restart's, which has none) doesn't count.
-export function exitCodeOf(text, runId = null) {
-  const m = /^\s*(-?\d+)(?:[ \t]+(\S+))?\s*$/.exec(String(text ?? ""));
-  if (!m) return null;
-  if (runId != null && m[2] !== String(runId)) return null;
-  return Number(m[1]);
+// An exit file's line, read: { ended, code, id, seen }. "running <id>" while the command runs (and after
+// a SIGKILL, which leaves it so), "<code> <id>" once it ended, "<code> <id> seen" once its failure was
+// seen (seenText()). Anything else: not ended.
+export function exitFacts(text) {
+  const w = String(text ?? "").trim().split(/\s+/).filter(Boolean);
+  const seen = w.length > 1 && w[w.length - 1] === "seen";
+  if (seen) w.pop();
+  if (!w.length || w.length > 2) return { ended: false, code: null, id: null, seen: false };
+  const id = w[1] ?? null;
+  if (w[0] === "running") return { ended: false, code: null, id, seen: false };
+  if (!/^-?\d+$/.test(w[0])) return { ended: false, code: null, id: null, seen: false };
+  return { ended: true, code: Number(w[0]), id, seen };
 }
 
-// The run a click shows: the newest one still running.
-export const runToShow = (runs) => runs.find((r) => r.running) ?? null;
+// What an exit file holds: the code as a number once the command ended, else null ("running", nothing).
+// runId: the start's own id (runArgv()'s second word, written after the state); given, a file from another
+// run of the same terminal address (an older one) doesn't count.
+export function exitCodeOf(text, runId = null) {
+  const f = exitFacts(text);
+  if (!f.ended) return null;
+  if (runId != null && f.id !== String(runId)) return null;
+  return f.code;
+}
+
+// The codes a run ends with that leave its button idle: 0, and Ctrl+C's 130 (a program in a group of its
+// own that ends on it). A Stop, and an INT or TERM sent to the job, mark their run seen whatever the code
+// (the trap, seenText()). A command killed from outside (SIGKILL 137, SIGTERM 143 sent to it alone: the
+// OOM killer, `kill`) is a failure: its button turns red.
+export const QUIET_CODES = [0, 130];
+
+// Whether an exit file says its run failed: it ended with another code, and that hasn't been seen yet
+// (its tab shown, or Stop).
+export const failedExit = (text) => { const f = exitFacts(text); return f.ended && !f.seen && !QUIET_CODES.includes(f.code); };
+
+// The line an exit file gets once its run's failure has been seen; null when there's nothing to mark (not
+// ended, or seen already).
+export function seenText(text) {
+  const f = exitFacts(text);
+  if (!f.ended || f.seen) return null;
+  return `${f.code} ${f.id ?? "-"} seen\n`;
+}
+
+// The run a click shows: the newest one still running, else the newest failed one (a failed button's click
+// shows its tab first, which clears its red; the next click runs it).
+export const runToShow = (runs) => runs.find((r) => r.running) ?? runs.find((r) => r.failed) ?? null;
+
+// What a click on a failed button does: "run" when its tab is the one focused now (the error was read right
+// there, so the click clears the red and runs the command), else "show" (its tab first; the next click runs).
+export const failedClick = (focusedTerminal, run) => (run?.terminal && focusedTerminal === run.terminal ? "run" : "show");
+
+// Allow & Run's guard against a double-click opening two dialogs: an ask made before the dialog opened (it
+// was queued behind the first), or in the few ms it takes to take the clicks, is the same click again. An
+// ask after that is a real one (the person closed the dialog and asked again): it opens a new dialog.
+// up: { key, at } of the dialog opened last; askedAt: when the click was made (the ask's own time).
+export const ALLOW_SETTLE_MS = 250;
+export const allowDuplicate = (up, key, askedAt) => Boolean(up) && up.key === key && askedAt != null && Number(askedAt) < up.at + ALLOW_SETTLE_MS;
+
+// The rows a command takes in Allow & Run's command box (JetBrains Mono 12, about 53 characters a row in
+// the 460px dialog, 50 counted: the scrollbar takes some): one per line, a long line wraps. Every line break
+// is shown as "↵" at its line's end, so a second line can't hide (commandLines()).
+export const CMD_COLS = 50;
+export const CMD_ROWS_MAX = 6; // the box scrolls above this
+export const commandLines = (text) => String(text ?? "").split(/\r\n|\r|\n/);
+export const commandRows = (text) => commandLines(text).reduce((n, l) => n + Math.max(1, Math.ceil(l.length / CMD_COLS)), 0);
+
+// How many rows of a command lie below its box's cap (they scroll), and the dim line that says so under the
+// box (null when everything is in view): a tail below the fold must never go unsaid. The count is an
+// estimate (commandRows()), so CMD_COLS errs on the narrow side: it may say one row too many, never too few.
+export const rowsBelow = (text) => Math.max(0, commandRows(text) - CMD_ROWS_MAX);
+export const belowWords = (text) => {
+  const n = rowsBelow(text);
+  return n ? `${n} more ${n === 1 ? "line" : "lines"} below: scroll to read them all` : null;
+};
+
+// The terminals whose exit file the bar reads (lookExits()): run terminals here (an address without a
+// "<machine>/"), live, their command not running. A string of them with their running flag is what
+// render compares (exitLookKey()), so a look is queued only when a run starts, ends or goes.
+export const runTerminals = (terms) => (terms ?? [])
+  .filter((t) => t?.state === "live" && t.labels?.[RUN_LABEL] && !String(t.address).includes("/"));
+export const exitLookKey = (terms, starting = null) => JSON.stringify([
+  runTerminals(terms).map((t) => [t.address, isRunning(t)]).sort(),
+  Object.values(starting ?? {}).map((s) => s?.terminal ?? null).sort(),
+]);
+
+// A button's tooltip: what a click does here, then (a Current space button) the other spaces where it runs
+// now. o: { where (whereWords()), here (its run is in the shown space), runSpace (the name of the space its
+// run is in), code (a failed run's), elsewhere (names) }.
+export function tipWords(b, state, o = {}) {
+  const names = o.elsewhere ?? [];
+  const also = (word) => (names.length ? `\n${word} in ${names.join(", ")}` : "");
+  if (state === "running") {
+    if (b.folderMode === "fixed" && o.here === false) return `${b.name} is running in ${o.runSpace ?? "another space"}: show it`;
+    return `${b.name} is running here: show its tab${also("Also running")}`;
+  }
+  if (state === "starting") return `${b.name} is starting`;
+  if (state === "failed") return `${b.name} stopped with exit ${o.code}: show its tab${also("Running")}`;
+  return `${b.name}: run ${b.command} in ${o.where}${also("Running")}`;
+}
+
+// After a look: whether to look again shortly (a one-shot): a run terminal not running whose file doesn't
+// hold a code yet, started or restarted less than STARTING_MS ago (recent: { terminal: at }). A quick
+// command can end before the core ever saw it running, so no foreground change would tell.
+export function exitsUnsure(terms, exits, recent = {}, now = Date.now()) {
+  return runTerminals(terms).some((t) => !isRunning(t) && !exitFacts(exits?.[t.address]).ended
+    && recent?.[t.address] && now - recent[t.address] < STARTING_MS);
+}
+
+// A failed run's tab that was just focused (focus moved to it): its failure is seen. prev, now: focused()
+// terminals of two renders; failed: the failed run terminals.
+export const focusSeen = (prev, now, failed) => (now && now !== prev && (failed ?? []).includes(now) ? now : null);
+
+// Allow & Run: a button runs at once only when .run-commands.json holds its command exactly. allowed: that
+// file parsed (null when missing or broken). { ok } or { ok: false, old } (the command allowed before,
+// struck through in the dialog; null when there was none).
+export function allowCheck(allowed, ws, button) {
+  const all = allowed && typeof allowed === "object" && !Array.isArray(allowed) ? allowed : {};
+  const was = all[runKey(ws, button.id)];
+  if (was === button.command) return { ok: true };
+  return { ok: false, old: typeof was === "string" && was.trim() ? was : null };
+}
 
 // The script every run goes through: notes "running" and then the exit code in
 // ~/.herdr/cache/run-buttons/<terminal>.exit, and runs the command in the person's shell. Its traps
 // aren't "ignore", so the command still gets Ctrl+C, and the script lives to write the code after it.
+// The job got SIGINT or SIGTERM (Ctrl+C in its tab, or Stop): the code is written "seen", so however the
+// command answered it (130, or a 1 of its own), the button goes idle, not red. `s=` first: an `s` in the
+// environment must not mark every run seen.
 // No single quotes inside: restartLine() quotes it whole.
 export const RUN_SCRIPT = [
   'f="$HOME/.herdr/cache/run-buttons/${HC_TERMINAL_ID:-unknown}.exit"',
   'mkdir -p "${f%/*}" 2>/dev/null',
   'printf "running %s\\n" "$2" > "$f" 2>/dev/null',
-  "trap : INT TERM",
+  "s=",
+  'trap "s=1" INT TERM',
   '"${SHELL:-/bin/sh}" -c "$1"',
   "c=$?",
-  'printf "%s %s\\n" "$c" "$2" > "$f" 2>/dev/null',
+  'printf "%s %s%s\\n" "$c" "$2" "${s:+ seen}" > "$f" 2>/dev/null',
   'exit "$c"',
 ].join("\n");
 
@@ -252,9 +381,10 @@ export const runArgv = (command, script = null, runId = null) => {
 // A word for a POSIX shell, quoted when it needs to be.
 export const shQuote = (s) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(String(s)) ? String(s) : `'${String(s).replace(/'/g, `'\\''`)}'`);
 
-// The line typed into a run's tab to start its command again there (Restart), in its folder.
-export const restartLine = (command, script = null, dir = null) =>
-  (dir ? `cd ${shQuote(dir)} && ` : "") + runArgv(command, script).map(shQuote).join(" ");
+// The line typed into a run's tab to start its command again there (Restart), in its folder. runId: the
+// restart's own id, into the exit file as a start's.
+export const restartLine = (command, script = null, dir = null, runId = null) =>
+  (dir ? `cd ${shQuote(dir)} && ` : "") + runArgv(command, script, runId).map(shQuote).join(" ");
 
 // commands.json with a button added or changed (in its place; a new one at the end), keeping whatever
 // else the file holds. data: the parsed file (or null when there's none).
@@ -330,4 +460,20 @@ export async function deleteButton(io, ws, id) {
     delete all[runKey(ws, id)];
     return all;
   }, ".run-commands.json");
+}
+
+// Allow & Run's confirm: allows the command as shown, exactly, for that button.
+export async function allowCommand(io, ws, id, command) {
+  await update(io, allowedFile(io.home()), (data) => {
+    const all = data && typeof data === "object" && !Array.isArray(data) ? { ...data } : {};
+    all[runKey(ws, id)] = command;
+    return all;
+  }, ".run-commands.json");
+}
+
+// .run-commands.json parsed: { data } (null when missing), or { error } when it isn't valid JSON (then
+// nothing counts as allowed, and Allow & Run says to fix it).
+export async function readAllowed(io) {
+  const r = await readJson(io, allowedFile(io.home())).catch((e) => ({ data: null, error: String(e?.message ?? e) }));
+  return r.error ? { data: null, error: r.error } : { data: r.data };
 }

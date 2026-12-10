@@ -42,7 +42,10 @@
 //   running tab), its right-click has Stop, Restart, Run another, Edit…; the ▶ opens the Run menu
 //   (props.runMenu) and New button…, a dialog of this mod (props.runDialog). Clicks ask the bar's main copy
 //   (shared "workspaces.run.ask", takeRuns() on the move timer), which also watches the shown workspace's
-//   folder for commands.json (Run.watchButtons(), shared "workspaces.run.buttons"); no timer of their own;
+//   folder for commands.json (Run.watchButtons(), shared "workspaces.run.buttons") and reads how runs
+//   ended when its render sees one start, end or go (queueExitLook(), shared "workspaces.run.exits": a
+//   failed one's red dot, cleared when its tab is focused); a command not allowed opens Allow & Run
+//   (props.runAllow); no timer of their own;
 // - a zoomed tab says so with an "Unzoom" chip (Herdr's: " Z"); a click on it unzooms;
 // - a view whose add-on is off in Settings > Features (shared "workspaces.settings", ws-agents reads
 //   ~/.herdr/settings.jsonc into it) has no view tab and no row; turned on, its tab is back;
@@ -136,6 +139,8 @@ const featureOn = (key) => { const s = shared("workspaces.settings"); return key
 const MENU_WIDTH = 300;
 // Run buttons: a start is looked at again (Run.settleStarting()) at most this often while it starts.
 const SETTLE_GAP = 400;
+// …and a run started lately whose exit file has no code yet is read again this long after (Run.lookExits()).
+const EXIT_AGAIN = 500;
 // The bell's list (ws-notifications): its width, and the keys it and the switcher share.
 const BELL_LIST_WIDTH = 392;
 const BADGE = "workspaces.notifications.badge";
@@ -336,6 +341,11 @@ export default class Tabs extends View {
     if (p.runDialog) {
       this.handle = cx.focus_handle(); this.handle.focus();
       Run.initDialog(this, cx);
+      return;
+    }
+    if (p.runAllow) {
+      this.handle = cx.focus_handle(); this.handle.focus();
+      Run.initAllow(this);
       return;
     }
     // The Views menu and a pill's right-click menu (popups) take the keyboard: arrows, Enter, Esc.
@@ -577,6 +587,23 @@ export default class Tabs extends View {
     if (this.runWsQueued === ws || (this.runWatch?.ws ?? null) === ws || !cx?.timer) return;
     this.runWsQueued = ws;
     cx.timer.after(0, (cx) => { this.runWsQueued = undefined; Run.watchButtons(this, ws, cx); });
+  }
+  // How runs ended (Run.lookExits()): queued when render sees a run start, end or go (Run.exitKey()), one
+  // look at a time, coalesced; looked at again once, EXIT_AGAIN later, while a run started lately has no
+  // code yet. A failed run's tab that gets the focus is seen (Run.ackExit()), queued the same way.
+  queueExitLook(cx, delay = 0) {
+    if (this.exitQueued || !cx?.timer) { if (this.exitQueued) this.exitDirty = true; return; }
+    this.exitQueued = true;
+    cx.timer.after(delay, (cx) => cx.spawn(async (cx) => {
+      let again = false;
+      try { again = await Run.lookExits(); } catch { /* the next change looks again */ } finally { this.exitQueued = false; }
+      const dirty = this.exitDirty; this.exitDirty = false;
+      if (dirty || again) this.queueExitLook(cx, dirty ? 0 : EXIT_AGAIN);
+    }));
+  }
+  queueAck(cx, terminal) {
+    if (!cx?.timer) return;
+    cx.timer.after(0, (cx) => cx.spawn(async () => { await Run.ackExit(terminal).catch(() => null); }));
   }
   queueSettle(cx) {
     if (this.settleQueued || !cx?.timer) return;
@@ -1048,6 +1075,7 @@ export default class Tabs extends View {
     if (p.runMenu) return Run.runMenu(t, this);
     if (p.runItem) return Run.itemMenu(t, this);
     if (p.runDialog) return Run.dialog(t, this);
+    if (p.runAllow) return Run.allowDialog(t, this);
     if (p.back) return div().size_full().bg(t.chrome);
     // The holder upkeep (keepHolders(), the bar copy only): reads all a look goes by, so a change to any
     // of it renders again, and queues one look when something in it changed.
@@ -1059,6 +1087,12 @@ export default class Tabs extends View {
     if (this.runQueue) {
       this.queueRunLook(cx, shared("workspaces.active") ?? null);
       if (Object.keys(shared(Run.STARTING) ?? {}).length) this.queueSettle(cx);
+      const exitKey = Run.exitKey();
+      if (exitKey !== this.exitSeen) { this.exitSeen = exitKey; this.queueExitLook(cx); }
+      // Focus moved to a failed run's tab: its failure is seen (the first render only notes the focus).
+      const focusNow = focused()?.terminal ?? null;
+      if (this.runFocus !== undefined && focusNow !== this.runFocus) { const hit = Run.focusAck(this.runFocus, focusNow); if (hit) this.queueAck(cx, hit); }
+      this.runFocus = focusNow;
     }
     const root = layout();
     // Over a view shown full size: an older layout's own bar there (props.screens), or this bar,

@@ -1,23 +1,29 @@
 // Run buttons in the tab bar (runfacts.js has the rules and the files): the group at the bar's right
 // end (the pinned buttons, then the ▶ Run icon, in one outlined box), the Run menu under the ▶, a
 // button's own menu (its right-click, and a Run menu row's ⋯), and the New / Edit button dialog.
-// The menus and the dialog are popups of this mod (props.runMenu, props.runItem, props.runDialog). What a
-// click does is asked of the bar's main copy (shared RUN_ASK), which starts, shows, stops and restarts
-// runs: a popup's tasks end when it closes.
+// The menus and the dialogs are popups of this mod (props.runMenu, props.runItem, props.runDialog,
+// props.runAllow: Allow & Run). What a click does is asked of the bar's main copy (shared RUN_ASK), which
+// starts, shows, stops and restarts runs and opens commands.json floating: a popup's tasks end when it
+// closes. That copy also reads how runs ended (lookExits(), shared EXITS) when render sees a run start,
+// end or go, so a failed one gets its red dot; never from render itself.
 
 import { div, svg } from "gpui-kit";
-import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { spaces, terminals, exec, hc, run, openOverlay, closeOverlay, shared, setShared, props, notify, home, appHome, readTextFile, writeTextFile, pickFolder, watchFolder } from "herdr";
+import { h_flex, v_flex, InputState, Input, Scrollbar } from "gpui-base";
+import { spaces, terminals, focused, exec, hc, run, openOverlay, closeOverlay, shared, setShared, props, notify, home, appHome, readTextFile, writeTextFile, pickFolder, watchFolder } from "herdr";
 import { pushAsk } from "./views.js";
+import { openFloating } from "./floatfile.js";
 import {
   RUN_LABEL, runKey, loadCommands, saveButton, deleteButton, checkDraft, resolveFolder, folderAsWritten, whereWords, readBack,
   runsOf, stateOf, runToShow, isRunning, runArgv, restartLine, settleStarts, exitCodeOf, liveRunIds, badSubfolder,
+  runningElsewhere, failedExit, seenText, runTerminals, exitLookKey, exitsUnsure, focusSeen, allowCheck, allowCommand, readAllowed,
+  commandsFile, EMPTY_FILE, STARTING_MS, tipWords, failedClick, allowDuplicate, commandLines, commandRows, rowsBelow, belowWords, CMD_ROWS_MAX,
 } from "./runfacts.js";
 
 export const STORE = "workspaces.run.buttons";   // { [ws]: { text, buttons, error, line } }, read by the bar's main copy
 export const ASK = "workspaces.run.ask";         // what a click asked of the bar's main copy
 export const STARTING = "workspaces.run.starting"; // { "<ws>/<id>/<space>": { at, terminal } }: a click's run until its terminal shows up labelled
-export const MENU_W = 320, ITEM_W = 240, DIALOG_W = 460;
+export const EXITS = "workspaces.run.exits";       // { terminal: its exit file's text }: run terminals here whose command isn't running
+export const MENU_W = 320, ITEM_W = 240, DIALOG_W = 460, ALLOW_W = 460;
 
 const io = { home, readTextFile: (p) => readTextFile(p), writeTextFile };
 const SCRIPT = () => `${appHome()}/mods/ws-tabs/runbutton.sh`;
@@ -80,8 +86,50 @@ export function watchButtons(view, ws, cx) {
 
 // A button's runs and state here.
 export function stateHere(ws, b, space = shownSpace(), terms = terminals()) {
-  const runs = runsOf(terms, ws, b, space?.id ?? null);
+  const runs = runsOf(terms, ws, b, space?.id ?? null, shared(EXITS) ?? {});
   return { runs, state: stateOf(runs, shared(STARTING)?.[startKey(ws, b.id, b.folderMode === "fixed" ? "" : space?.id)] ?? null) };
+}
+
+// --- how runs ended (the bar's main copy; render only compares exitKey() and queues lookExits())
+
+const exitFile = (terminal) => `${home()}/.herdr/cache/run-buttons/${terminal}.exit`;
+const recent = new Map(); // terminal -> when a run was started or restarted in it (exitsUnsure())
+export const exitKey = () => exitLookKey(terminals(), shared(STARTING));
+export const failedTerminals = () => Object.entries(shared(EXITS) ?? {}).filter(([, x]) => failedExit(x)).map(([a]) => a);
+// The failed run's terminal focus just moved to (its failure is seen), or null.
+export const focusAck = (prev, now) => focusSeen(prev, now, failedTerminals());
+
+// Reads the exit file of every run terminal here whose command isn't running into shared EXITS (set only
+// when something changed). A terminal being stopped keeps what it had: Stop marks its file seen when it's
+// done, so its run never flashes red. Returns true while a run started or restarted lately has no code yet
+// (a quick command the core may never have seen running): the caller looks again once, a little later.
+export async function lookExits() {
+  const was = shared(EXITS) ?? {};
+  const next = {};
+  for (const t of runTerminals(terminals())) {
+    if (isRunning(t)) continue;
+    if (stopping.has(t.address)) { if (t.address in was) next[t.address] = was[t.address]; continue; }
+    next[t.address] = await readTextFile(exitFile(t.address)).catch(() => null) ?? null;
+  }
+  const now = shared(EXITS) ?? {};
+  const keys = new Set([...Object.keys(now), ...Object.keys(next)]);
+  if ([...keys].some((k) => now[k] !== next[k])) setShared(EXITS, next);
+  const at = Date.now();
+  for (const [a, when] of recent) if (at - when >= STARTING_MS) recent.delete(a);
+  return exitsUnsure(terminals(), next, Object.fromEntries(recent), at);
+}
+
+// A run's failure is seen (its tab shown, Stop, the button run again): its exit file gets " seen" (only
+// while it still holds that line), and EXITS follows at once.
+export async function ackExit(terminal) {
+  if (!terminal || String(terminal).includes("/")) return;
+  const file = exitFile(terminal);
+  const text = await readTextFile(file).catch(() => null);
+  const seen = text == null ? null : seenText(text);
+  if (seen) await writeTextFile(file, seen, text).catch(() => null);
+  const after = await readTextFile(file).catch(() => null);
+  const all = shared(EXITS) ?? {};
+  if (terminal in all && all[terminal] !== after) setShared(EXITS, { ...all, [terminal]: after });
 }
 
 // Ends the starts that are over (settleStarts()): reads the exit file of each start's terminal here (one on
@@ -102,6 +150,8 @@ export async function settleStarting() {
 // --- asks: a click anywhere (the bar, a menu, the dialog) asks; the bar's main copy does it
 
 let asked = 0;
+// action: "click" (run, or show its running or failed tab), "another", "again" (a failed button's Run
+// again: a new run), "stop", "restart", "editfile" (commands.json floating; id null).
 export function ask(action, ws, id) {
   const now = Date.now();
   setShared(ASK, pushAsk(shared(ASK), { action, ws, button: id }, now, `${now}-${++asked}-${Math.random().toString(36).slice(2, 7)}`));
@@ -133,33 +183,54 @@ const stopping = new Set();
 
 // Does one ask, in the bar's main copy.
 export async function doAsk(a, cx) {
+  if (a.action === "editfile") return editCommands(a.ws);
   const ws = a.ws, b = buttonsOf(ws)?.buttons?.find((x) => x.id === a.button);
   if (!b) return;
   const space = shownSpace();
   const { runs, state } = stateHere(ws, b, space);
-  const live = runToShow(runs);
+  const shown = runToShow(runs);
+  const live = shown?.running ? shown : null;
   if (a.action === "click") {
     if (live) return showRun(live);
+    // A failed one: its tab first, which clears its red (the error is read before anything runs again). When
+    // that tab is the one in front already, the error was read there: this click clears the red and runs it.
+    if (shown?.failed) {
+      if (state !== "starting" && failedClick(focused()?.terminal ?? null, shown) === "run") {
+        await ackExit(shown.terminal);
+        return start(ws, b, space, a.action, a.at);
+      }
+      showRun(shown);
+      return ackExit(shown.terminal);
+    }
     if (state === "starting") return; // a second click before its tab is there (F7)
-    return start(ws, b, space);
+    return start(ws, b, space, a.action, a.at);
   }
-  if (a.action === "another") return start(ws, b, space);
+  if (a.action === "another" || a.action === "again") return start(ws, b, space, a.action, a.at);
   if (offQueue(a)) {
     if (!live) { if (a.action === "restart") ask("click", ws, b.id); return; }
     if (stopping.has(live.terminal)) return; // already being stopped or restarted
+    if (a.action === "restart" && !(await allowed(ws, b, space, a.action, a.at))) return;
     stopping.add(live.terminal);
     try { await stopOrRestart(a, ws, b, live, space, cx); } finally { stopping.delete(live.terminal); }
   }
 }
 
 async function stopOrRestart(a, ws, b, live, space, cx) {
-  if (a.action === "stop") { if (!(await stop(live, space, cx))) toast(`${b.name} didn't stop`, "It's still running after Ctrl+C, SIGTERM and SIGKILL. Look in its tab."); return; }
+  // A stopped run is never a failure, whatever code the stop gave it: its exit file is marked seen.
+  if (a.action === "stop") {
+    if (!(await stop(live, space, cx))) toast(`${b.name} didn't stop`, "It's still running after Ctrl+C, SIGTERM and SIGKILL. Look in its tab.");
+    else await ackExit(live.terminal);
+    return;
+  }
   if (!(await stop(live, space, cx))) return toast(`${b.name} didn't restart`, "It didn't stop, so it wasn't started again. Look in its tab.");
+  await ackExit(live.terminal);
   const where = place(ws, b, space);
   if (where.error) return toast(`${b.name} didn't restart`, where.error);
   // hc send waits while someone has typed at that prompt: this waits 5 s at most, and the send goes on
-  // by itself after that.
-  const sent = hc(["send", live.terminal, restartLine(b.command, space?.machine ? null : SCRIPT(), where.dir)]).then(() => true, () => false);
+  // by itself after that. The restart has an id of its own in the exit file, as a start does.
+  const id = Date.now();
+  recent.set(live.terminal, id);
+  const sent = hc(["send", live.terminal, restartLine(b.command, space?.machine ? null : SCRIPT(), where.dir, id)]).then(() => true, () => false);
   const r = await Promise.race([sent, wait(cx, 5000).then(() => null)]);
   if (r === null) toast(`${b.name} restarts once its prompt is free`, "Something is typed at its prompt: it runs after that line.");
   else if (!r) toast(`${b.name} didn't restart`, "Its command couldn't be typed into its tab.");
@@ -176,8 +247,35 @@ function place(ws, b, space) {
   return r;
 }
 
+// Allow & Run (AC9): whether the button's command is the one .run-commands.json allows for it. When it
+// isn't (added or changed outside the dialog), the confirmation opens instead, with the exact command and
+// the folder it would run in here, and its Allow & Run asks `action` again once it has allowed it.
+let allowUp = null; // { key, at }: the dialog opened last. A click made before it opened is a double-click's
+// second one (allowDuplicate()); an ask after it is a real one, also right after Cancel or ×.
+async function allowed(ws, b, space, action, askedAt = null) {
+  const a = await readAllowed(io);
+  const c = allowCheck(a.data, ws, b);
+  if (c.ok) return true;
+  const key = runKey(ws, b.id);
+  if (allowDuplicate(allowUp, key, askedAt)) return false;
+  allowUp = { key, at: Date.now() };
+  const where = place(ws, b, space);
+  openOverlay({ mod: "ws-tabs", kind: "dialog", modal: true, width: ALLOW_W, height: allowHeight(b.command, c.old, Boolean(a.error)),
+    props: { runAllow: { ws, id: b.id, name: b.name, action, command: b.command, old: c.old, dir: where.dir ? tilde(where.dir) : null, broken: a.error ?? null } } });
+  return false;
+}
+
+// Edit commands.json (the Run menu, its F3 banner, Allow & Run): the file floating in Files' one-file
+// editor (ADR-0001, floatfile.js), made as an empty list first when there's none. The bar's folder watch
+// reads it again after each save.
+async function editCommands(ws) {
+  if (!ws) return;
+  await openFloating(commandsFile(home(), ws), { kind: "window", starter: EMPTY_FILE });
+}
+
 // Starts a button's command in a new tab named after it, in the shown space, and labels its terminal.
-async function start(ws, b, space) {
+// Running it again clears the red of its failed runs here.
+async function start(ws, b, space, action = "click", askedAt = null) {
   const where = place(ws, b, space);
   if (where.error) return toast(`${b.name} didn't run`, where.error);
   const ok = await exec("test", ["-d", where.dir], { ...(space.machine ? { on: space.machine } : {}), timeout: 10000 }).then((r) => r.code === 0).catch(() => false);
@@ -185,6 +283,8 @@ async function start(ws, b, space) {
     if (b.folderMode === "fixed") return toast(`${b.name} didn't run`, `Its folder ${tilde(where.dir)} doesn't exist.`);
     return toast(`${b.name} didn't run`, `${b.subfolder || "Its folder"} isn't in ${space.name}. Change its folder with Edit….`);
   }
+  if (!(await allowed(ws, b, space, action, askedAt))) return;
+  const failed = stateHere(ws, b, space).runs.filter((r) => r.failed);
   const key = startKey(ws, b.id, b.folderMode === "fixed" ? "" : space.id);
   const at = Date.now();
   const mark = (v) => { const s = { ...(shared(STARTING) ?? {}) }; if (v) s[key] = v; else delete s[key]; setShared(STARTING, s); };
@@ -193,9 +293,10 @@ async function start(ws, b, space) {
     setShared("workspaces.screen", null);
     // `at` goes in as the run's id, so only this run's exit file can end its start (settleStarting()).
     const made = await herdr("tab.new", { space: space.id, name: b.name, folder: where.dir, argv: runArgv(b.command, space.machine ? null : SCRIPT(), at) });
-    if (made.terminal) await hc(["label", made.terminal, `${RUN_LABEL}=${runKey(ws, b.id)}`]);
+    if (made.terminal) { recent.set(made.terminal, at); await hc(["label", made.terminal, `${RUN_LABEL}=${runKey(ws, b.id)}`]); }
     // Starting until terminals() shows it with its label (stateOf()): a second click meanwhile does nothing.
     mark(made.terminal ? { at, terminal: made.terminal } : null);
+    for (const r of failed) await ackExit(r.terminal);
   } catch (e) {
     mark(null);
     toast(`${b.name} didn't run`, String(e?.message ?? e));
@@ -238,11 +339,18 @@ const dot = (t, state, size = 6) => state === "running" ? div().size(size).flex_
   : state === "failed" ? div().size(size).flex_none().rounded(size / 2).bg(t.blocked)
     : state === "starting" ? div().size(size).flex_none().rounded(size / 2).border(1).border_color(t.dim) : null;
 
-// What a button's tooltip says: what a click does here.
-function buttonTip(b, state, space) {
-  if (state === "running") return `${b.name} is running${b.folderMode === "fixed" ? "" : " here"}: show its tab`;
-  if (state === "starting") return `${b.name} is starting`;
-  return `${b.name}: run ${b.command} in ${whereWords(b, space?.name)}`;
+const spaceName = (id) => spaces().find((s) => localId(s.id) === id)?.name ?? null;
+
+// What a button's tooltip says (runfacts.js tipWords()), from what's known here.
+function buttonTip(b, state, space, runs, elsewhere) {
+  const shown = runToShow(runs);
+  return tipWords(b, state, {
+    where: whereWords(b, space?.name),
+    here: !space || !shown || shown.space === localId(space.id),
+    runSpace: spaceName(shown?.space),
+    code: shown?.code ?? null,
+    elsewhere: elsewhere.map(spaceName).filter(Boolean),
+  });
 }
 
 // The group: pinned buttons and the ▶, in one outlined box. o: { ws, space, menuUp(which), onPlay(e, cx),
@@ -253,11 +361,11 @@ export function group(t, o) {
   const terms = terminals();
   const playOpen = o.menuUp("run");
   const item = (b) => {
-    const { state } = stateHere(o.ws, b, o.space, terms);
+    const { state, runs } = stateHere(o.ws, b, o.space, terms);
     const up = o.menuUp(`run:${b.id}`);
     return h_flex().id(`run-${b.id}`).h(23).px(8).gap(6).rounded(6).flex_none().items_center().text_size(12.5)
       .bg(up ? t.selected : t.chrome).text_color(up ? t.foreground : t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .when(!up && !o.drag, (el) => el.tooltip(buttonTip(b, state, o.space)))
+      .when(!up && !o.drag, (el) => el.tooltip(buttonTip(b, state, o.space, runs, runningElsewhere(terms, o.ws, b, o.space?.id ?? null))))
       .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); o.onButtonDown?.(e); })
       .on_click(() => ask("click", o.ws, b.id))
       .on_mouse_down("right", (e, cx) => { cx.stop_propagation(); o.onButtonDown?.(e); openItem(o.ws, b.id, o.at?.(e)); })
@@ -286,12 +394,18 @@ export function groupWidth(ws) {
 export function openItem(ws, id, at) {
   const b = buttonsOf(ws)?.buttons?.find((x) => x.id === id);
   if (!b) return;
-  const running = stateHere(ws, b).state === "running";
-  openOverlay({ mod: "ws-tabs", kind: "popup", width: ITEM_W, height: 10 + 24 + (running ? 3 : 1) * 31 + 11 + 31, ...(at ? { at } : {}), props: { runItem: { ws, id } } });
+  const { state } = stateHere(ws, b);
+  openOverlay({ mod: "ws-tabs", kind: "popup", width: ITEM_W, height: 10 + 24 + (state === "running" ? 3 : state === "failed" ? 2 : 1) * 31 + 11 + 31, ...(at ? { at } : {}), props: { runItem: { ws, id } } });
 }
 
 export const openDialog = (ws, id = null) =>
   openOverlay({ mod: "ws-tabs", kind: "dialog", modal: true, width: DIALOG_W, height: 540, props: { runDialog: { ws, id } } });
+
+// Allow & Run's height: a command box is its rows (20px each, CMD_ROWS_MAX at most: it scrolls above that)
+// with its padding, border and gap; the footer stays in sight whatever the commands (the body scrolls).
+const CMD_ROW_H = 20, CMD_MORE_H = 22; // CMD_MORE_H: the "N more lines below" line under a box that scrolls
+const cmdBoxH = (text) => 26 + CMD_ROW_H * Math.min(commandRows(text), CMD_ROWS_MAX) + (rowsBelow(text) ? CMD_MORE_H : 0);
+const allowHeight = (command, old, broken) => 18 + 36 + 58 + (old ? cmdBoxH(old) : 0) + cmdBoxH(command) + 24 + (broken ? 34 : 0) + 46 + 18;
 
 // --- the menus (popups: this.sel and this.drill are the copy's own)
 
@@ -304,15 +418,21 @@ const iconBtn = (t, id, icon, tip, action) => h_flex().id(id).size(24).flex_none
   .on_click((_e, cx) => { cx.stop_propagation(); action(); })
   .child(svg(icon).size(14));
 
-// A button's actions, as its menu lists them: running ones get Stop, Restart, Run another; an idle one Run.
-function actionsOf(ws, b, running) {
+// A button's actions, as its menu lists them: running ones get Stop, Restart, Run another; a failed one
+// Show its tab and Run again; an idle one Run.
+function actionsOf(ws, b, state) {
   const go = (action) => () => { closeOverlay(props().overlay); ask(action, ws, b.id); };
   const edit = () => { closeOverlay(props().overlay); openDialog(ws, b.id); };
-  return running
-    ? [{ id: "stop", icon: "mods/ws-tabs/stop.svg", label: "Stop", go: go("stop") }, { id: "restart", icon: "mods/ws-tabs/restart.svg", label: "Restart", go: go("restart") },
-      { id: "another", icon: "mods/ws-tabs/run-another.svg", label: "Run another", go: go("another") }, { line: true }, { id: "edit", icon: "mods/ws-tabs/edit.svg", label: "Edit…", go: edit }]
-    : [{ id: "run", icon: "mods/ws-tabs/run.svg", label: "Run", go: go("click") }, { line: true }, { id: "edit", icon: "mods/ws-tabs/edit.svg", label: "Edit…", go: edit }];
+  const editRow = [{ line: true }, { id: "edit", icon: "mods/ws-tabs/edit.svg", label: "Edit…", go: edit }];
+  if (state === "running") return [{ id: "stop", icon: "mods/ws-tabs/stop.svg", label: "Stop", go: go("stop") }, { id: "restart", icon: "mods/ws-tabs/restart.svg", label: "Restart", go: go("restart") },
+    { id: "another", icon: "mods/ws-tabs/run-another.svg", label: "Run another", go: go("another") }, ...editRow];
+  if (state === "failed") return [{ id: "show", icon: "mods/ws-tabs/show-tab.svg", label: "Show its tab", go: go("click") },
+    { id: "again", icon: "mods/ws-tabs/restart.svg", label: "Run again", go: go("again") }, ...editRow];
+  return [{ id: "run", icon: "mods/ws-tabs/run.svg", label: "Run", go: go("click") }, ...editRow];
 }
+
+// A failed button's menu says how it ended: "Backend · stopped with exit 1".
+const menuTitle = (b, state, runs) => (state === "failed" ? `${b.name} · stopped with exit ${runToShow(runs)?.code}` : b.name);
 
 function itemRows(t, view, items, prefix) {
   return items.map((it, i) => it.line ? div().id(`${prefix}-line-${i}`).h(1).mx(4).my(5).flex_none().bg(t.border)
@@ -342,12 +462,12 @@ export function itemMenu(t, view) {
   const { ws, id } = props().runItem;
   const b = buttonsOf(ws)?.buttons?.find((x) => x.id === id);
   if (!b) return v_flex().id("run-item").size_full().p(5).bg(t.popover).child(div().px(8).py(6).text_size(12).text_color(t.dim).child("This button is gone."));
-  const running = stateHere(ws, b).state === "running";
-  const items = actionsOf(ws, b, running);
+  const { state, runs } = stateHere(ws, b);
+  const items = actionsOf(ws, b, state);
   const ids = items.filter((it) => !it.line).map((it) => it.id);
   return v_flex().id("run-item").track_focus(view.handle).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
     .on_key_down(keys(view, ids, (sel) => items.find((it) => it.id === sel)?.go()))
-    .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(b.name))
+    .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(menuTitle(b, state, runs)))
     .children(itemRows(t, view, items, "run-item"));
 }
 
@@ -362,18 +482,19 @@ export function runMenu(t, view) {
   const buttons = entry?.buttons ?? [];
   const close = () => closeOverlay(props().overlay);
   const newButton = () => { if (entry?.error) return; close(); openDialog(ws); };
+  const editFile = () => { close(); ask("editfile", ws, null); };
   // A row's ⋯: its menu, in the popup, with a way back.
   const drilled = view.drill ? buttons.find((b) => b.id === view.drill) : null;
   if (drilled) {
-    const running = stateHere(ws, drilled, space, terms).state === "running";
-    const items = actionsOf(ws, drilled, running);
+    const { state, runs } = stateHere(ws, drilled, space, terms);
+    const items = actionsOf(ws, drilled, state);
     const ids = items.filter((it) => !it.line).map((it) => it.id);
     return v_flex().id("run-menu").track_focus(view.handle).w_full().min_h(0).p(6).bg(t.popover).text_size(12.8)
       .on_key_down(keys(view, ids, (sel) => items.find((it) => it.id === sel)?.go()))
       .child(h_flex().id("run-menu-back").h(25).px(6).pt(2).gap(4).flex_none().items_center().rounded(6).text_size(11).text_color(t.dim)
         .hover((s) => s.text_color(t.foreground)).tooltip("Back to the list")
         .on_click((_e, cx) => { view.drill = null; view.sel = drilled.id; cx.notify(); })
-        .child(svg("mods/workspace-chrome/chevron-left.svg").size(12)).child(drilled.name))
+        .child(svg("mods/workspace-chrome/chevron-left.svg").size(12)).child(menuTitle(drilled, state, runs)))
       .children(itemRows(t, view, items, "run-drill"));
   }
   const row = (b) => {
@@ -417,9 +538,16 @@ export function runMenu(t, view) {
     .child(svg("mods/workspace-chrome/plus.svg").size(14).flex_none().text_color(off ? t.dim : t.muted))
     .child(div().flex_1().child("New button…"))
     .when(off, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("fix the file first"))));
-  const ids = [...buttons.map((b) => b.id), "new"];
+  // Edit commands.json: the file floating in Files' editor (with the F3 banner up, to fix it).
+  items.push(h_flex().id("run-edit-file").h(32).px(9).gap(9).flex_none().items_center().rounded(7).text_color(t.foreground)
+    .bg(view.sel === "file" ? t.hover : t.popover).hover((s) => s.bg(t.hover))
+    .on_hover((on, cx) => { if (on && view.sel !== "file") { view.sel = "file"; cx.notify(); } })
+    .on_click(() => editFile())
+    .child(svg("mods/ws-tabs/braces.svg").size(14).flex_none().text_color(t.muted))
+    .child(div().flex_1().child(off ? "Open commands.json to fix it" : "Edit commands.json")));
+  const ids = [...buttons.map((b) => b.id), ...(off ? [] : ["new"]), "file"];
   return v_flex().id("run-menu").track_focus(view.handle).w_full().min_h(0).p(6).bg(t.popover).text_size(12.8)
-    .on_key_down(keys(view, ids, (sel) => { if (sel === "new") newButton(); else if (sel) { close(); ask("click", ws, sel); } }))
+    .on_key_down(keys(view, ids, (sel) => { if (sel === "new") newButton(); else if (sel === "file") editFile(); else if (sel) { close(); ask("click", ws, sel); } }))
     .children(items);
 }
 
@@ -427,7 +555,7 @@ export function runMenu(t, view) {
 export function menuHeight(ws) {
   const entry = buttonsOf(ws);
   const n = entry?.buttons?.length ?? 0;
-  return 12 + 25 + (entry?.error ? 90 : n ? 0 : 70) + n * 32 + 11 + 32 + 4;
+  return 12 + 25 + (entry?.error ? 130 : n ? 0 : 70) + n * 32 + 11 + 32 + 32 + 4;
 }
 
 // --- the New / Edit button dialog
@@ -627,4 +755,83 @@ export function dialog(t, view) {
     // The read-back stays in sight above the footer while the fields scroll (a warning, the folder list).
     .when(Boolean(sum), (el) => el.child(sum))
     .child(footer);
+}
+
+// --- Allow & Run (AC9, F5): a button whose command isn't the one allowed stops here before it runs
+
+export function initAllow(view) {
+  view.busy = false;
+  view.error = null;
+}
+
+function confirmAllow(view, cx) {
+  const a = props().runAllow;
+  if (view.busy || a.broken) return;
+  view.busy = true; cx.notify();
+  cx.spawn(async (cx) => {
+    try {
+      // The command as shown, exactly; the ask runs it again through the same check, so a command that
+      // changed again meanwhile opens a new confirmation instead of running.
+      await allowCommand(io, a.ws, a.id, a.command);
+      ask(a.action, a.ws, a.id);
+      closeOverlay(props().overlay);
+    } catch (e) { view.error = String(e?.message ?? e); view.busy = false; cx.notify(); }
+  });
+}
+
+export function allowDialog(t, view) {
+  const a = props().runAllow;
+  const close = () => { if (!view.busy) closeOverlay(props().overlay); };
+  const why = a.old
+    ? `${a.name}'s command was changed in commands.json since you last allowed it. Check it before it runs.`
+    : `${a.name} was added to commands.json outside Herdr. Check it before it runs.`;
+  // The command as written: one row per line, a "↵" at the end of each line that is followed by another, so a
+  // hidden second line shows. Above CMD_ROWS_MAX rows the box scrolls, with a scrollbar and a dim line under
+  // it saying how many lines are below (belowWords()), so a tail past the fold can't go unnoticed; the
+  // footer never leaves.
+  const cmdBox = (id, text, old) => {
+    const lines = commandLines(text), more = belowWords(text);
+    // The scroll area and its bar are matched by id; the bar is always shown (Scrollbar's "always"), not
+    // only while scrolling, so a box that holds more than it shows says so before anyone touches it.
+    return v_flex().flex_none().mb(8)
+      .child(v_flex().relative().flex_none().rounded(7).bg(t.background).border_1().border_color(t.input)
+        .child(v_flex().id(id).px(10).py(8).flex_none().max_h(CMD_ROWS_MAX * CMD_ROW_H + 16).overflow_y_scroll()
+          .font_family("JetBrains Mono").text_size(12).text_color(old ? t.dim : t.foreground)
+          .when(old, (el) => el.line_through())
+          .children(lines.map((l, i) => h_flex().items_end().gap(6)
+            .child(div().flex_1().min_w(0).child(l || " "))
+            .when(i < lines.length - 1, (el) => el.child(div().flex_none().text_color(t.dim).child("↵"))))))
+        .child(Scrollbar.vertical(id).mode("always").absolute().inset_0()))
+      .when(Boolean(more), (el) => el.child(div().id(`${id}-more`).pt(3).px(2).text_size(11.5).text_color(t.dim).child(more)));
+  };
+  const button = (id, text, primary, action, off = false) => h_flex().id(id).h(30).px(13).items_center().rounded(7)
+    .border_1().border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.popover)
+    .text_color(primary ? t.solid_foreground : t.foreground).text_size(12.5).font_medium().cursor_pointer()
+    .when(view.busy || off, (el) => el.opacity(0.45)).when(!off, (el) => el.hover((s) => s.opacity(0.88)))
+    .on_click((_e, cx) => { if (!off) action(cx); }).child(text);
+  return v_flex().id("run-allow").track_focus(view.handle).size_full().min_h(0).p(18).bg(t.popover).text_size(13)
+    .child(h_flex().pb(10).items_center()
+      .child(div().flex_1().min_w(0).truncate().text_size(14).font_semibold().text_color(t.foreground).child(`Run ${a.name}?`))
+      .child(div().id("run-allow-close").size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+        .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Close")
+        .on_click((_e, cx) => { cx.stop_propagation(); close(); })
+        .child(svg("mods/workspace-chrome/x.svg").size(14))))
+    .child(v_flex().id("run-allow-body").flex_1().min_h(0).overflow_y_scrollbar()
+      .child(div().pb(12).text_size(12.5).text_color(t.muted).child(why))
+      .when(Boolean(a.old), (el) => el.child(cmdBox("run-allow-old", a.old, true)))
+      .child(cmdBox("run-allow-cmd", a.command, false))
+      .child(h_flex().pt(2).gap(10).text_size(12.5)
+        .child(div().w(22).flex_none().text_color(t.dim).child("In"))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(a.dir ?? "a space's folder, once one is shown")))
+      .when(Boolean(a.broken), (el) => el.child(div().pt(10).text_size(11.5).text_color(t.blocked)
+        .child(`.run-commands.json isn't valid JSON, so nothing can be allowed: fix it first (${a.broken}).`)))
+      .when(Boolean(view.error), (el) => el.child(div().pt(10).text_size(11.5).text_color(t.blocked).child(view.error))))
+    .child(h_flex().pt(16).gap(8).items_center()
+      .child(h_flex().id("run-allow-file").h(30).px(6).items_center().rounded(7).text_size(12.5).text_color(t.muted).cursor_pointer()
+        .hover((s) => s.text_color(t.foreground))
+        .on_click(() => { if (view.busy) return; ask("editfile", a.ws, null); closeOverlay(props().overlay); })
+        .child("Open commands.json"))
+      .child(div().flex_1())
+      .child(button("run-allow-cancel", "Cancel", false, () => close()))
+      .child(button("run-allow-yes", "Allow & Run", true, (cx) => confirmAllow(view, cx), Boolean(a.broken))));
 }
