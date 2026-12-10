@@ -124,17 +124,150 @@ export function conflictTip(base, files) {
 // The line under a row after a failed Update.
 export const failLine = (line) => (line === DIRTY_WHY ? DIRTY_WHY : `Couldn't update: ${line}`);
 
-// `gh pr list --json headRefName,state,number,url,headRefOid,isCrossRepository,title,isDraft`:
-// branch -> its newest pull request from this repo (gh lists newest first).
+// `gh pr list --json headRefName,state,number,url,headRefOid,isCrossRepository,title,isDraft,mergeable,baseRefName`:
+// branch -> its newest pull request from this repo (gh lists newest first). `conflicts`: GitHub says it
+// conflicts with its base (mergeable CONFLICTING; UNKNOWN, while GitHub works it out, isn't). `base`: the branch it
+// merges into (null: gh didn't say).
 export function parsePrs(text) {
   const map = new Map();
   let list = [];
   try { list = JSON.parse(text); } catch { return map; }
   for (const p of Array.isArray(list) ? list : []) {
     if (p.isCrossRepository || !p.headRefName || map.has(p.headRefName)) continue;
-    map.set(p.headRefName, { state: p.state, number: p.number, url: p.url, head: p.headRefOid ?? null, title: String(p.title ?? ""), draft: Boolean(p.isDraft) });
+    map.set(p.headRefName, { state: p.state, number: p.number, url: p.url, head: p.headRefOid ?? null, title: String(p.title ?? ""), draft: Boolean(p.isDraft),
+      conflicts: p.mergeable === "CONFLICTING", base: p.baseRefName ? String(p.baseRefName) : null });
   }
   return map;
+}
+
+// --- Hand to agent on a row with an open pull request ---
+
+// A pull request's own base, as the chip and the message name it: the branch it merges into (gh's baseRefName),
+// else the repo's base. `own`: it's the repo's base, which "N behind" counts against.
+export function prBase(pr, base) {
+  const repo = baseShort(base);
+  const name = String(pr?.base ?? "").trim() || repo || "the base";
+  return { name, own: !pr?.base || name === repo };
+}
+
+// The ref to merge for a pull request's base: the repo's base ref (`behindRef`, else `base`) when it's that one, else
+// that branch on the base's remote (`remote`: the repo's fetch remote, else the one a refs/remotes/ ref names, else
+// origin): "origin/release-2".
+export function prBaseRef(pr, base, behindRef, remote = null) {
+  const { name, own } = prBase(pr, base);
+  const ref = String(behindRef || base || "");
+  if (own) return ref;
+  const m = /^refs\/remotes\/([^/]+)\//.exec(ref);
+  return `${remote || (m ? m[1] : "origin")}/${name}`;
+}
+
+// An open pull request (draft or ready) that GitHub says conflicts with its base: the row's red chip
+// says so in the behind chip's place, naming the pull request's own base. null: no chip.
+export function prConflictChip(tree, base) {
+  if (kindOf(tree) !== "open" || !tree.pr?.conflicts) return null;
+  const { name } = prBase(tree.pr, base);
+  return { text: `Conflicts with ${name}`, tip: `GitHub says #${tree.pr.number} conflicts with ${name}` };
+}
+
+// Hand to agent on a row with an open pull request, in Update's place (Update is never on such a row): when
+// GitHub says it conflicts with its base, or its branch is behind the repo's base (behindChip) and that is the pull
+// request's base too (one into another branch, stacked or a release's, isn't offered the repo's base). `agent`: the
+// agent the press would tell ({ app, address, status }; null: none in the worktree, so it starts `start`, the board's
+// agent). `blocked`: why a press would hand nothing now (prHandBlock), the button greyed with it. null: no button.
+export function prHandButton(tree, base, known = true, { agent = null, start = "claude", blocked = null } = {}) {
+  if (kindOf(tree) !== "open") return null;
+  const { name, own } = prBase(tree.pr, base);
+  if (!(tree.pr?.conflicts || (own && behindChip(tree, base, known)))) return null;
+  if (blocked) return { conflicts: Boolean(tree.pr.conflicts), off: true, tip: blocked };
+  const what = tree.pr.conflicts ? `merge ${name}, settle the conflicts and push to #${tree.pr.number}` : `merge ${name} and push to #${tree.pr.number}`;
+  return { conflicts: Boolean(tree.pr.conflicts), off: false, tip: agent ? `Tell ${agent.app || "the agent"} (${agent.address}) to ${what}` : `Start ${start} in this worktree to ${what}` };
+}
+
+// Why a press of a pull request row's Hand to agent would hand nothing now, from what's in its worktree, or null:
+//   shared   a hand from the bell or Needs you (ws-switcher/prhands.js, shared "workspaces.prs.hands") on this pull
+//            request that's on (sharedPrHand): it's handed already (F4)
+//   agent    the agent the press would tell (handfacts.js agentHere: a free one first): working, it's told nothing
+//            until it's free (F5); asking something, nothing is typed into its question (F5)
+//   pending  a terminal in the worktree that runs an agent's program but isn't an agent yet (handfacts.js pendingAgent: starting,
+//            or asking before it starts, as Claude's trust question): no second agent in the same checkout
+export function prHandBlock({ shared = null, agent = null, pending = null } = {}) {
+  if (shared) return sharedRefusal(shared);
+  if (agent?.status === "working") return `${agent.app || "Its agent"} (${agent.address}) is working in that worktree. Press again once it's free.`;
+  if (agent?.status === "blocked") return `${agent.app || "Its agent"} (${agent.address}) is asking something: answer it in its tab, then press again.`;
+  if (!agent && pending) return `${pending.name} (${pending.address}) is starting in that worktree, or asking something in its tab. Go to its tab.`;
+  return null;
+}
+
+// The bell's or Needs you's hand on this row's pull request, if one is on: from shared "workspaces.prs.hands"
+// ({ [key@number]: { key, number, ws, state, agent, terminal, asking? } }, ws-switcher/notif.js HANDS_KEY) and
+// "workspaces.prs" (each key's { url, number }). Matched by the pull request's URL where its entry says it, else by
+// its workspace and number. null: none on.
+export const SHARED_ON = new Set(["starting", "handed", "sent", "waiting"]);
+export function sharedPrHand(hands, prs, { ws, number, url } = {}) {
+  for (const h of Object.values(hands && typeof hands === "object" ? hands : {})) {
+    if (!h || typeof h !== "object" || !SHARED_ON.has(h.state) || Number(h.number) !== Number(number)) continue;
+    const e = prs && typeof prs === "object" ? prs[h.key] : null;
+    if (e?.url && url ? e.url === url : h.ws === ws) return h;
+  }
+  return null;
+}
+// What a press says while the bell's hand is on (S1's words), and its line under the row.
+export function sharedRefusal(h) {
+  const who = String(h?.agent || "an agent");
+  if (h?.state === "starting") return h.asking ? `Already handed: ${who} is asking something in its tab.` : `Already handed: ${who} is starting.`;
+  if (h?.state === "waiting") return `Already handed: ${who} is told once it's free.`;
+  return `Already handed to ${who}${h?.terminal ? ` · ${h.terminal}` : ""}.`;
+}
+export function sharedLine(h) {
+  if (!h) return null;
+  const who = String(h.agent || "an agent"), at = h.terminal ? ` · ${h.terminal}` : "";
+  if (h.state === "starting") return h.asking ? { text: `${who} is asking something in its tab`, tone: "blocked" } : { text: `Starting ${who} in its worktree…`, tone: "dim" };
+  if (h.state === "waiting") return { text: `Waiting for ${who}'s prompt to tell it`, tone: "dim" };
+  return { text: `${h.state === "sent" ? "Sent" : "Handed"} to ${who}${at}`, tone: "dim" };
+}
+
+// A pull request row's hand ({ agent, terminal, how: "started" | "sent", at, handed?: { terminal, at, seen }, worked,
+// fail, failAt, note, noteAt }), against Herdr's agents now (`agents`: { address, status }, less any whose shell is
+// back in front), the live terminals' addresses and those whose own shell is in front (handfacts.js atShell):
+//   on      the hand stands: its agent is starting (`starting`: live, never seen as an agent, under PR_HAND_WAIT), working or
+//           asking, or was told under TAKE_WAIT ago and hasn't worked yet. The button is gone and a press refuses.
+//   line    the words under the row: { text, tone: "dim" | "blocked" } or null
+// A hand whose agent has worked and stopped, or ended, is off: the button is back (the branch is still behind).
+export const TAKE_WAIT = 120e3;
+export const NOTE_KEEP = 10e3;
+export const PR_HAND_WAIT = 60e3;
+export function prHandState(hand, { agents = [], live = [], shells = [], now = Date.now() } = {}) {
+  if (!hand) return { on: false, line: null };
+  const note = hand.note && now - (hand.noteAt ?? 0) >= 0 && now - (hand.noteAt ?? 0) < NOTE_KEEP ? { text: hand.note, tone: "blocked" } : null;
+  if (hand.fail) return { on: false, line: { text: hand.fail, tone: "blocked" } };
+  const t = hand.terminal != null ? String(hand.terminal) : null;
+  if (!t) return { on: false, line: note };
+  const a = (agents ?? []).find((x) => String(x?.address) === t) ?? null;
+  const who = hand.agent || "the agent";
+  if (a) {
+    const busy = a.status === "working" || a.status === "blocked";
+    const fresh = !hand.worked && now - (hand.at ?? 0) >= 0 && now - (hand.at ?? 0) < TAKE_WAIT;
+    const said = `${hand.how === "sent" ? "Sent" : "Handed"} to ${who} · ${t}`;
+    return { on: busy || fresh, line: note ?? { text: a.status === "blocked" ? `${who} is asking something in its tab` : said, tone: a.status === "blocked" ? "blocked" : "dim" } };
+  }
+  // The agent it started, not (yet) an agent: starting for a minute; after that, still open with something other
+  // than its shell in front, it's asking something (a trust question) and isn't started again; back at its shell,
+  // it didn't start.
+  if (hand.handed && !hand.handed.seen && (live ?? []).map(String).includes(t)) {
+    if ((shells ?? []).map(String).includes(t)) return { on: false, line: note ?? { text: `${who} didn't start: its tab is back at the shell`, tone: "blocked" } };
+    const d = now - (hand.handed.at ?? hand.at ?? 0);
+    if (d >= 0 && d < PR_HAND_WAIT) return { on: true, starting: true, line: note ?? { text: `Starting ${who} in its worktree…`, tone: "dim" } };
+    return { on: true, line: note ?? { text: `${who} is asking something in its tab`, tone: "blocked" } };
+  }
+  return { on: false, line: note };
+}
+
+// What a press does while a hand is on: the words that say it's already handed (F4). null: go ahead.
+export function prHandRefusal(hand, state) {
+  if (!state?.on) return null;
+  const who = hand?.agent || "an agent";
+  if (state.starting) return `Already handed: ${who} is starting.`;
+  return `Already handed to ${who}${hand?.terminal ? ` · ${hand.terminal}` : ""}.`;
 }
 
 // Where a worktree's work stands:
@@ -206,6 +339,12 @@ export function ago(unix, now = Date.now() / 1000) {
 }
 
 export const inside = (p, dir) => Boolean(p && dir) && (p === dir || p.startsWith(dir + "/"));
+// A terminal's folder as git names it: a workspace folder a symlink leads to (`real`: the workspace's def.real,
+// path -> real path, as the switcher reads it) put as its real path, so it's `inside` the worktree git lists.
+export function realCwd(cwd, real) {
+  for (const [p, r] of Object.entries(real ?? {})) if (r && inside(cwd, p)) return r + String(cwd).slice(p.length);
+  return cwd;
+}
 
 const normPath = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
 const tail = (p) => normPath(p).split("/").pop() ?? "";

@@ -18,8 +18,13 @@ autofacts.js ws-switcher ws-automations
 # An account pinned to an automation or a preset: the runner's look before a run and the two screens' Account chips.
 pinfacts.js ws-switcher ws-automations ws-presets
 
-# The board runs a repo's setup script with the file the Worktrees tab writes them with.
-treescripts.js ws-worktrees ws-board
+# Hand to agent starts the board agent, and keeps out of a shell, by the same rules on a Worktrees row and on the bell's
+# and Needs you's pull request rows (the switcher's prhands.js).
+handfacts.js ws-worktrees ws-switcher
+
+# The board, and Hand to agent on a pull request row (the switcher's prhands.js), run a repo's setup script with the
+# file the Worktrees tab writes them with.
+treescripts.js ws-worktrees ws-board ws-switcher
 
 # The board's GitHub view and the watcher of taken cards read GitHub by the same rules.
 ghfacts.js ws-switcher ws-board

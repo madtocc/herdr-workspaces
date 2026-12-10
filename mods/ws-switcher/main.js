@@ -135,6 +135,11 @@
 //
 //   workspaces.prs       task file -> its pull request's one status (prs.js), drawn by ws-board; a spec card's other
 //                        pull requests (its rows' other repos and branches) under "<task file>#<repo>|<branch>", with repo
+//   workspaces.prs.hands { [<key>@<number>]: { key, number, ws, taskId, state, agent, terminal, tab, why, at, … } }: Hand to
+//                        agent on the bell's and Needs you's pull request rows, one per card and pull request (key: its
+//                        key in workspaces.prs); state "starting" | "handed" | "sent" | "waiting" | "failed". This block
+//                        writes it (prhands.js, from the bell's "hand" asks), both views draw the row's line from it
+//                        (notif.js handNote) and have no button while one is on
 //   workspaces.pr.opened { at, root, on, branch, url }: ws-changes' Open a pull request dialog just opened one (or found
 //                        it open); Changes and Worktrees read again, so Push & PR… and Open PR… go
 //   workspaces.github    task file -> its GitHub board item's status (ghboard.js), drawn by ws-board
@@ -167,11 +172,13 @@
 //                        to open an item's thing (openNotification()), dismiss, mark all read or clear read; and
 //                        from a row opened in place: allow { workspace, name, part: "check" | "script", text } (the
 //                        text the row showed: allowed only when the file on disk still says exactly that, bellAllow())
+//                        or hand { key, number } (a card's pull request handed to an agent: prhands.js press, answered at
+//                        once, the hand itself in workspaces.prs.hands)
 //                        or reply { address, text, screen } (typed into a waiting agent with hc send, only while its
 //                        whole screen is still the one the row showed and isn't a menu, bellReply()). Any mod can post
 //                        a reply ask, and it types with --force: no new privilege (mods are trusted and can run hc
 //                        themselves), but the checks in bellReply() are what stand between a press and the agent
-//   workspaces.notifications.answers  { [ask id]: { kind: "allow" | "reply", state: "done" | "failed", why, screen?, at } }:
+//   workspaces.notifications.answers  { [ask id]: { kind: "allow" | "reply" | "hand", state: "done" | "failed", why, screen?, at } }:
 //                        how this block's allow or reply went, for the row that asked (notif.js askState); a reply
 //                        refused because the screen changed carries the new lines
 //   workspaces.notifications.push   [{ id, title, body, level, action, at }]: every toast ws-toast showed, for the
@@ -250,6 +257,7 @@ import * as fs from "fs/promises";
 import { Runner, runnerDir, globalDir, parseAutomation, exists } from "./automations.js";
 import { investigateTask, claudeTranscript, providerOf } from "./runfacts.js";
 import { PrWatcher } from "./prs.js";
+import { PrHands } from "./prhands.js";
 import { GhWatcher } from "./ghboard.js";
 import { Scratch, isScratch, scratchDef, scratchLabel, scratchWhen, scratchDeleteButton, scratchRoot, keepPending, commandFailTitle } from "./scratch.js";
 import { dir, expand, tilde, under, base, subdirs, parseJsonc, loadDefs, loadOrder, orderFile, templatesDir, loadPresetDir, presetsFor, presetLaunch, withTask, notesOnly } from "./defs.js";
@@ -717,6 +725,8 @@ export default class Workspaces extends View {
     };
     this.runner = new Runner(this.hooks);
     this.prs = new PrWatcher();
+    // Hand to agent on the bell's and Needs you's pull request rows (prhands.js): here even with the background runner on.
+    this.hands = new PrHands();
     this.gh = new GhWatcher();
     this.tell = new SpecsTell(); // Specs' answers to a waiting agent (specstell.js), ticked like prs.js
     this.scratch = new Scratch({
@@ -813,7 +823,7 @@ export default class Workspaces extends View {
       cx.timer.every(5000, () => setShared("workspaces.switcher.alive", { at: Date.now() }));
       this.updateInit(cx);
     }
-    cx.timer.every(500, (cx) => { this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } this.scratch.tick(cx); if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
+    cx.timer.every(500, (cx) => { this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
   }
 
   async close() {
@@ -905,13 +915,15 @@ export default class Workspaces extends View {
       setShared(ANSWERS_KEY, putAnswer(shared(ANSWERS_KEY), id, entry, Date.now()));
       const shown = ask.from === "inbox" ? shared("workspaces.screen")?.screen === "inbox" : Boolean(shared("workspaces.notifications.open")?.overlay);
       if (entry.state === "failed" && !shown) {
-        notify({ title: entry.kind === "allow" ? `Didn't allow ${String(ask.name ?? "it")}'s ${ask.part === "script" ? "script" : "check"}` : "Didn't send your reply", body: entry.why, level: "warning" });
+        notify({ title: entry.kind === "allow" ? `Didn't allow ${String(ask.name ?? "it")}'s ${ask.part === "script" ? "script" : "check"}` : entry.kind === "hand" ? "Didn't hand it to an agent" : "Didn't send your reply", body: entry.why, level: "warning" });
       }
     };
     cx.spawn(async () => {
       try {
         if (ask.action === "allow") answer({ kind: "allow", ...(await this.bellAllow(ask)) });
         else if (ask.action === "reply") answer({ kind: "reply", ...(await this.bellReply(ask)) });
+        // Hand to agent on a pull request row: taken or refused at once (prhands.js press), the work goes on after.
+        else if (ask.action === "hand") answer({ kind: "hand", ...(this.features.on("board") ? this.hands.press(ask, cx) : { state: "failed", why: "The board is off in Settings > Features." }) });
       } catch (e) { answer({ kind: ask.action, state: "failed", why: String(e?.message ?? e) }); }
     });
   }

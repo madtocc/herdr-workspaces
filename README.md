@@ -901,7 +901,14 @@ included, from
 one runs). Following a card's pull request writes `pr:` into its task (a spec card's
 link into its slice rows' PR cells too) and, when
 it opens on a card still before the start column or merges, its `status:`, and types a message into the card's agent with
-`hc send` when a check fails, a review arrives or it conflicts. With Keep running
+`hc send` when a check fails, a review arrives or it conflicts. Hand to agent on
+a pull request row in the bell or Needs you starts your board agent in the card's
+worktree, else the worktree that has the branch checked out, else one it makes under
+Herdr's worktrees folder (`git fetch origin <branch>`, `git worktree add`, `git merge
+--ff-only`, `git worktree prune` for one whose folder is gone, and the repo's setup script),
+writing the card's `worktree:`, `terminal:` and `tab:` and keeping its hands in
+`~/.herdr/runner/prhands.json`, or types the same message into the card's open agent with `hc send`; the agent is
+told to push to the pull request's branch without asking. With Keep running
 on, that work is done by a Node process herdr-core holds as the terminal
 `herdr-ws-runner`: it writes `~/.herdr/runner/` (a shell automation's output goes to
 `~/.herdr/runner/logs/`, deleted with its run), lists the workspace, automation, card and preset files
@@ -1010,7 +1017,9 @@ branch, which reaches the repo's remote: on Refresh, when a tab or pane of it op
 every 5 minutes per repo while it's shown full size. Update on a row fetches the base and runs
 `git merge --no-edit` in that worktree (`git merge --abort` when it conflicts); it never pushes.
 Hand to agent types a message into the agent in that worktree with `hc send`, or starts your
-board's agent there. Mark ready on a row whose pull request is a draft (or Mark N ready on
+board's agent there. On a row whose open pull request is behind its base or conflicts with it,
+that agent is told to merge the base in and push to the pull request's branch without asking
+(never forced). Mark ready on a row whose pull request is a draft (or Mark N ready on
 the ticked ones) runs `gh pr ready <number>` in its repo with your login, which changes that
 pull request on GitHub; only on that click. Removing a worktree there (after a confirmation)
 deletes its folder with `git worktree remove`; the branch stays. On a branch with commits its

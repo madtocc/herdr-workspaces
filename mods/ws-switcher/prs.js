@@ -357,7 +357,9 @@ export class PrWatcher {
     if (low(homeId) === low(def.id)) dir = block.specsDir;
     else {
       const folders = def.folders?.length ? def.folders : (def.children ?? []).map((c) => `${def.root}/${c}`);
-      const repo = folders.find((x) => low(baseOf(x)) === low(homeId));
+      // A workspace that lists no folders is its root's repo to herdr-ws-spec (reposOf), so the root counts here too.
+      const repo = folders.find((x) => low(baseOf(x)) === low(homeId))
+        ?? (!def.folders?.length && def.root && low(baseOf(def.root)) === low(homeId) ? def.root : null);
       if (!repo) return badhome;
       dir = `${repo}/${REPO_SPECS}`;
     }
@@ -416,11 +418,13 @@ export class PrWatcher {
     const follow = t.spec && t.branch && e.follow && (parsePr(e.follow)?.number ?? 0) > (parsePr(t.pr)?.number ?? 0);
     const want = relook ? null : parsePr(follow ? e.follow : t.pr);
     let repo = want?.repo ?? null;
+    // Its folder (a checkout of its repo), kept with the facts for Hand to agent (prhands.js makes a worktree from it).
+    const where = await this.repoOf(t).catch((x) => ({ error: message(x) }));
     if (!repo) {
-      const r = await this.repoOf(t);
-      if (r.error) { e.err = r.error; return; }
-      repo = r.repo;
+      if (where.error) { e.err = where.error; return; }
+      repo = where.repo;
     }
+    const folder = where.folder && String(where.repo ?? "").toLowerCase() === String(repo).toLowerCase() ? where.folder : null;
     const what = want ? String(want.number) : t.branch;
     if (!what || what.startsWith("-")) { e.err = t.pr ? `Its pr: line isn't a GitHub pull request: ${clean(t.pr)}` : "It has no branch."; return; }
     let r;
@@ -444,7 +448,7 @@ export class PrWatcher {
     }
     const w = this.work[t.key];
     const out = step(e.s ?? null, f, { now, me: this.me, workSince: w?.since, lastWorking: w?.until });
-    Object.assign(e, { repo, s: out.s, f, at: now, err: null });
+    Object.assign(e, { repo, folder, s: out.s, f, at: now, err: null });
     if (out.wakes.length) e.queue = mergeWakes(e.queue ?? [], out.wakes);
     // Found by its branch: the card keeps the link from now on (a spec card in its rows too, learnt()).
     if (!want || t.fill) { t.pr = f.url; await this.learnt(t, f); }

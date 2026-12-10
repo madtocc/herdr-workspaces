@@ -139,8 +139,10 @@
   <text x="380" y="721" fill="#e8e9eb" font-size="12.8" font-weight="500">PR #33 Fix token refresh</text>
   <text x="1208" y="721" fill="#7d8089" font-size="11" text-anchor="end">5m</text>
   <text x="380" y="740" fill="#a5a8ae" font-size="11.8">checks failing</text>
-  <text x="380" y="758" fill="#7d8089" font-size="11">Board · ACM-5</text>
-  <rect x="344" y="770" width="880" height="1" fill="#25272b"/>
+  <text x="380" y="760" fill="#7d8089" font-size="11">Board · ACM-5</text>
+  <!-- a card's pull request that needs someone, with no agent working on it: Hand to agent (starts the board's agent in its worktree, or tells the card's idle one); the row is 4px taller for it -->
+  <rect x="1119.5" y="748.5" width="88" height="19" rx="4" fill="#111215" stroke="#2f3137"/><text x="1163.5" y="762" fill="#a5a8ae" font-size="11.5" text-anchor="middle">Hand to agent</text>
+  <rect x="344" y="774" width="880" height="1" fill="#25272b"/>
   <!-- status bar: each plan's most used limit before the commands hint (ws-status: Claude, Antigravity); a click opens the usage popup -->
   <rect x="288" y="772" width="992" height="28" fill="#111215"/><rect x="288" y="772" width="992" height="1" fill="#25272b"/>
   <g transform="translate(302 779.5) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M8.5 20h7M12 16v4"/></g>

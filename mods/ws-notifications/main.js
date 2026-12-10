@@ -19,7 +19,11 @@
 // switcher's sidebar copy starts the reviewer preset in the run's workspace, told about the run
 // (pressInvestigate; switcher away: "Show the sidebar to do this." in the detail's place). A run held because its
 // account needs a sign-in has a quiet Open Accounts there, drawn the same way: the list closes and Settings opens
-// on Accounts (pressButton, a row's `button`; switcher away: the same note). With items in more than one workspace
+// on Accounts (pressButton, a row's `button`; switcher away: the same note). A card's pull request that needs someone
+// has a quiet Hand to agent there, drawn the same way (pressHand, a row's `hand`): the list stays open and the
+// switcher's sidebar copy puts an agent on it (ws-switcher/prhands.js), and the row's detail says how that goes
+// ("Starting claude in its worktree…", "Handed to claude · t3x9", a failure in the blocked colour with the button
+// back: notif.js handNote, from shared "workspaces.prs.hands"). With items in more than one workspace
 // (and one shown), All workspaces | <shown> chips filter the list.
 //
 // Two kinds of Needs you row open in place, one at a time (a second press, Esc, or the row going closes it):
@@ -52,6 +56,7 @@ import {
   RESTORES_KEY, AGENTS_ALIVE_KEY, undoState, PRESS_WAIT_MS,
   ANSWERS_KEY, askState, tooSoon, screenLines, sameScreen, hcWhy, codeBoxHeight, peekBoxHeight, CODE_LINE, PEEK_LINE, PEEK_EVERY,
   ALLOW_WAIT_MS, REPLY_WAIT_MS, isMenuScreen, MENU_NOTE, allowPress, replyPress,
+  HANDS_KEY, HAND_WAIT_MS, HAND_NOTE_MS, handPress, handDetail, SIDEBAR_NOTE,
 } from "./notif.js";
 
 export const OPEN_KEY = "workspaces.notifications.open";
@@ -129,7 +134,7 @@ export default class Notifications extends View {
       agents: agents(), terminals: terminals(), spaces: spaces(),
       defs: shared("workspaces.defs") ?? [], assigned: shared("workspaces.assigned") ?? {},
       runs: shared("workspaces.automation.runs") ?? [], automations: shared("workspaces.automations") ?? {},
-      prs: shared("workspaces.prs") ?? null, store, restores: shared(RESTORES_KEY) ?? null, features: { ...(settings()?.features ?? {}), specs: !settings() || settings().experimental?.specs === true }, now: Date.now(),
+      prs: shared("workspaces.prs") ?? null, hands: shared(HANDS_KEY) ?? null, store, restores: shared(RESTORES_KEY) ?? null, features: { ...(settings()?.features ?? {}), specs: !settings() || settings().experimental?.specs === true }, now: Date.now(),
     });
     return items.filter((x) => !this.dismissed.has(x.id)).map((x) => (this.read.has(x.id) && x.group === "updates" ? { ...x, unread: false } : x));
   }
@@ -147,6 +152,25 @@ export default class Notifications extends View {
     this.invAway = null;
     setShared("workspaces.launch", { workspace: inv.ws, name: "reviewer", run: { id: inv.runId }, at: Date.now() });
     this.shut();
+  }
+
+  // Hand to agent on a card's pull request row: the switcher's sidebar copy starts the workspace's board agent in the
+  // card's worktree (made first when it has none), or tells its open agent again; the list stays open, so the row's
+  // detail shows how it goes (the hand, in shared "workspaces.prs.hands"). The guards are notif.js handPress, which
+  // Needs you presses through too: not while one is on its way, not within 500 ms of rows moving, not with the
+  // switcher away (the row says so). A refusal (already handed, from Needs you a moment before) shows for a while.
+  pressHand(it, cx) {
+    const h = it?.hand;
+    if (!h) return;
+    const now = Date.now();
+    const pend = this.asks[it.id]?.kind === "hand" ? this.asks[it.id] : null;
+    const v = handPress({ pending: pend ? askState((shared(ANSWERS_KEY) ?? {})[pend.id], pend.at, now, HAND_WAIT_MS) : null, slidAt: this.slidAt, here: switcherHere(), now });
+    if (!v.go) { if (v.note) { this.notes[it.id] = v.note; cx.notify(); } return; }
+    delete this.notes[it.id];
+    const id = ask("hand", { item: it.id, key: h.key, number: h.number, from: "bell" });
+    this.asks[it.id] = { id, at: now, kind: "hand", seen: false };
+    cx.timer.after(HAND_WAIT_MS + 100, (cx) => cx.notify());
+    cx.notify();
   }
 
   // A row's own button (Open Accounts on a run held for a sign-in): its target opened through the switcher,
@@ -267,6 +291,11 @@ export default class Notifications extends View {
       if (!a || p.seen) continue;
       p.seen = true;
       changed = true;
+      // A hand the switcher refused (already handed, it doesn't need anyone now): its why, for a while.
+      if (p.kind === "hand") {
+        if (a.state === "failed") { this.notes[rowId] = { text: a.why, tone: "blocked", at: now }; cx.timer.after(HAND_NOTE_MS + 100, (cx) => cx.notify()); }
+        continue;
+      }
       if (p.kind !== "reply") continue;
       if (a.state === "done") {
         setDraft(p.address, "");
@@ -556,6 +585,9 @@ export default class Notifications extends View {
       const ust = it.undo ? undoState((shared(RESTORES_KEY) ?? {})[it.undo.key], this.undoPress[it.undo.key] ?? null, now) : null;
       const unote = it.undo && this.undoAway === it.undo.key && !agentsHere() ? "Show the sidebar to do this."
         : (it.investigate || it.button) && this.invAway === it.id && !switcherHere() ? "Show the sidebar to do this." : ust?.why ?? null;
+      // A pull request row's hand: the list's own note, its ask on the way, or the hand itself (notif.js handDetail).
+      const hpend = (it.hand || it.handNote) && this.asks[it.id]?.kind === "hand" ? this.asks[it.id] : null;
+      const hnote = it.hand || it.handNote ? handDetail({ note: this.notes[it.id] && !(this.notes[it.id].text === SIDEBAR_NOTE && switcherHere()) ? this.notes[it.id] : null, st: hpend ? askState(answers[hpend.id], hpend.at, now, HAND_WAIT_MS) : null, handNote: it.handNote ?? null, now }) : null;
       const ubutton = it.undo && ust.state !== "said"
         ? h_flex().id(`n-row-${i}-undo`).h(20).min_w(90).px(8).flex_none().rounded(4).items_center().justify_center()
           .text_size(11.5).font_medium().bg(t.solid).text_color(t.solid_foreground)
@@ -566,6 +598,8 @@ export default class Notifications extends View {
           .child(ust.state === "busy" ? "Putting back…" : it.undo.label)
         : null;
       const detail = unote ? div().id(`n-row-${i}-detail`).h(17).mt(2).flex_none().min_w(0).truncate().tooltip(unote).text_size(11.8).text_color(t.foreground).child(unote)
+        : hnote ? div().id(`n-row-${i}-detail`).h(17).mt(2).flex_none().min_w(0).truncate().tooltip(hnote.text).text_size(11.8)
+          .text_color(hnote.tone === "blocked" ? t.blocked : read ? t.dim : t.muted).child(hnote.text)
         : it.goneNote
         ? h_flex().h(17).mt(2).flex_none().min_w(0).gap(4).text_size(11.8)
           .when(Boolean(it.detail) && !it.gone, (el) => el.child(div().id(`n-row-${i}-detail`).min_w(0).truncate().tooltip(it.detail).text_color(read ? t.dim : t.muted).child(`${it.detail} ·`)))
@@ -582,7 +616,9 @@ export default class Notifications extends View {
           .tooltip("Start a reviewer that says why it failed, changing nothing")
         // A row's own button (Open Accounts): drawn as Investigate is.
         : it.button ? smallBtn(`n-row-${i}-button`, it.button.label, false, (cx) => this.pressButton(it, cx))
-          .when(Boolean(it.button.tip), (el) => el.tooltip(it.button.tip)) : null;
+          .when(Boolean(it.button.tip), (el) => el.tooltip(it.button.tip))
+        // A pull request row's Hand to agent: drawn as Investigate is; it starts (or tells) an agent.
+        : it.hand ? smallBtn(`n-row-${i}-hand`, "Hand to agent", false, (cx) => this.pressHand(it, cx)).tooltip(it.hand.tip) : null;
       return h_flex().id(`n-row-${i}`).h(rowHeight(it, open, open === "reply" ? peekShown() : null, invNoted(it))).flex_none().px(14).pt(9).gap(10).items_start()
         .border_b(1).border_color(t.border)
         .bg(on || hovered ? t.hover : t.popover)

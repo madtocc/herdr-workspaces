@@ -361,7 +361,10 @@ function presetLaunch(preset, task) {
   const agent = base(argv[0] ?? "");
   const launcher = shared("workspaces.launcher") === true;
   const system = launcher && (agent === "claude" || agent === "codex" || agent === "agy" || agent === "pi") && Boolean(preset.body);
-  if (launcher) argv = ["herdr-ws-agent", ...(system ? ["--instructions", preset.file] : []), ...argv];
+  // The launcher reads a preset's account: from the file --instructions hands it; a preset with no instructions of
+  // its own isn't handed one, so its account goes as --account (an automation's own account still replaces it).
+  const pin = launcher && !system && preset.account && (agent === "claude" || agent === "codex" || agent === "agy") ? ["--account", preset.account] : [];
+  if (launcher) argv = ["herdr-ws-agent", ...pin, ...(system ? ["--instructions", preset.file] : []), ...argv];
   if (assigns.length) argv = ["env", ...assigns, ...argv];
   const told = preset.body && `You are the "${preset.name}" agent, started from the Herdr agent preset of that name (${preset.file}). Its instructions:\n\n${preset.body}`;
   return { argv, task: system ? task : [told, task].filter(Boolean).join("\n\n") };
