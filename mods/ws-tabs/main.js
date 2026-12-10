@@ -9,7 +9,7 @@
 //   switcher shows it: shared "workspaces.screen"); a click on the one shown goes back to the
 //   terminals; ⌥ (Alt) with the click opens it beside the shown tab's terminals as a pane. Its
 //   right-click (a popup of this mod, props.pillMenu): Open beside <tab>, only where a view can open
-//   beside. Dragged onto a pane or a tab, it opens beside there; dropped in the bar, nothing (the order
+//   beside, and for Files Float as window (Files as a window over the terminals, always). Dragged onto a pane or a tab, it opens beside there; dropped in the bar, nothing (the order
 //   is fixed). The bar only asks: the switcher's sidebar copy opens (shared "workspaces.view"). There's
 //   no Beside button: a view shown full size moves into a pane by its right-click or a drag. The view tabs not shown are only
 //   their icon only when all of them with their names and the tabs drawn wouldn't fit (each measured
@@ -572,9 +572,12 @@ export default class Tabs extends View {
 
   // A view tab's right-click: its menu (Open beside <tab>) only where a view can open beside, and not for
   // Specs while it's off for the workspace (fullOnly()); else there'd be nothing in it, and nothing opens.
+  // Files' always has Float as window (where it has a space: its tab is there only then).
   viewMenu(key) {
     const { ws, covered, space } = here();
-    if (canBeside(space, covered, panes()) && !fullOnly(key, ws)) openOverlay({ mod: "ws-tabs", kind: "popup", width: 230, height: 10 + 24 + 31, props: { pillMenu: { key } } });
+    const beside = canBeside(space, covered, panes()) && !fullOnly(key, ws), float = key === "files" && Boolean(space) && !covered;
+    const rows = Number(beside) + Number(float);
+    if (rows) openOverlay({ mod: "ws-tabs", kind: "popup", width: 230, height: 10 + 24 + 31 * rows, props: { pillMenu: { key } } });
   }
 
   // ---- run buttons (run.js)
@@ -1066,13 +1069,15 @@ export default class Tabs extends View {
   }
 
   // A view tab's right-click menu: Open beside <tab> (it opens only where a view can open beside; the
-  // one shown full size moves there). No Close: the view tabs are always there.
+  // one shown full size moves there), and Files' Float as window (the one shown full size floats with what
+  // it shows). No Close: the view tabs are always there.
   pillMenu(t) {
     const { key } = props().pillMenu;
     const { covered, space, tab } = here();
     const items = canBeside(space, covered, panes())
       ? [{ id: "beside", icon: "mods/ws-tabs/beside.svg", label: `Open beside ${backName(tab, panes())}`, go: () => ask(key, { beside: true }) }]
       : [];
+    if (key === "files" && space && !covered) items.push({ id: "float", icon: "mods/ws-tabs/float.svg", label: "Float as window", go: () => ask(key, { float: true }) });
     const go = (it) => { closeOverlay(props().overlay); it?.go(); };
     const sel = items.find((it) => it.id === this.sel) ?? null;
     return v_flex().id("pill-menu").track_focus(this.handle).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)

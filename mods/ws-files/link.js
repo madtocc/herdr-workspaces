@@ -1,11 +1,11 @@
 // Cmd-click on a path in a terminal (an agent's output, ls, a compiler's file:line, an OSC 8 link):
-// text, code, Markdown, SVG, images and folders open in Files, beside that terminal (the
+// text, code, Markdown, SVG, images and folders open in Files, as a window floating over the terminals (the
 // switcher's sidebar copy does the opening: shared "workspaces.files.open"). Other binaries (PDF,
 // archives, media…) and paths that aren't there pass, so Herdr hands them to the system's opener.
 // Herdr's own detector skips bare file names ("README.md" with no "/"), so those never get here.
 // The "files" settings in ~/.herdr/settings.jsonc, read fresh on each click: "cmd-click" "off"
-// passes every path (as without Files), "full" opens in Files full size; "catch" "everything"
-// takes binaries too (only a path that isn't there passes).
+// passes every path (as without Files), "full" opens in Files full size, "beside" beside that terminal;
+// "catch" "everything" takes binaries too (only a path that isn't there passes).
 // While the switcher's sidebar copy is away (a hidden sidebar unloads it), nobody would open the
 // ask: every path passes, as without Files.
 import { home, shared, setShared, window, readTextFile } from "herdr";
@@ -53,7 +53,7 @@ export async function handleLink(click) {
   const now = Date.now(), id = `${now}-link-${Math.random().toString(36).slice(2, 8)}`;
   setShared("workspaces.files.open", pushOpen(shared("workspaces.files.open"), {
     path: found.path, isDir: found.kind === "d", line, col, on,
-    space: source.space ?? null, tab: source.tab ?? null, placement: cmdClick === "full" ? "full" : "beside",
+    space: source.space ?? null, tab: source.tab ?? null, placement: cmdClick === "full" || cmdClick === "beside" ? cmdClick : "window",
   }, now, id));
   return "handled";
 }

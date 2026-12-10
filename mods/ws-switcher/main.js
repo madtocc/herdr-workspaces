@@ -80,14 +80,20 @@
 //                        closePane closes (a view pane's Pop out)
 //   workspaces.follow    tab id -> pane id: the terminal Changes and Files opened as panes in that tab follow
 //                        (ws-changes and ws-files write it)
-//   workspaces.files.open    [{ id, path, isDir, line?, col?, on?, space?, tab?, placement, root?, at }]: a file or folder to
+//   workspaces.files.open    [{ id, path, isDir, line?, col?, on?, space?, tab?, placement, root?, move?, at }]: a file or folder to
 //                        open in Files (ws-files' link.js on a Cmd-click in a terminal, Changes' Open in Files,
 //                        Settings' Herdr guide, Open file (ws-open, Cmd+O), a floating editor's Open in Files; a list like workspaces.view, each id done
 //                        once: openFiles()). root: the folder to show it in when it isn't under the one Files follows.
-//                        Beside the terminal in its tab (that tab's Files pane if it has one), full size on
-//                        another machine's space, in a dialog when there's no space to open it in
-//   workspaces.files.target  { id, scope: "screen" | "tab" | "pane", space?, tab?, pane?, path, isDir, line, col, on, root, at }:
+//                        placement "window": Files as a window floating over the terminals (floatfile.js openBrowser,
+//                        one window: opened again in its place), with or without a space; "beside": beside the
+//                        terminal in its tab (that tab's Files pane if it has one), full size on another machine's
+//                        space, in a dialog when there's no space to open it in; "full": full size. move: a Files
+//                        copy moving itself to that placement (its buttons, Float as window): the id of what it hands
+//                        over (its folder, file, cursor and draft), passed on in the target or the window's props
+//   workspaces.files.target  { id, scope: "screen" | "tab" | "pane", space?, tab?, pane?, path, isDir, line, col, on, root, move?, at }:
 //                        which Files copy opens it (ws-files takes it, marking it taken); one at a time
+//   workspaces.files.place   { id, space, to: "window", at }: Float as window (a view tab's right-click) while Files is
+//                        shown full size in that space: that copy floats itself, handing over what it shows (openView())
 //   workspaces.files.floating  { [overlay id]: { key, path, at } }: the files open floating in a window (Files' one-file
 //                        editor, ws-files props.single), renewed every 5 s by each window's copy (floatfacts.js); an
 //                        opener brings the window showing a file forward instead of opening a second (floatfile.js)
@@ -276,7 +282,7 @@ import { NotifLog } from "./notiflog.js";
 import { SpecsTell } from "./specstell.js";
 import { ANSWERS_KEY, allowVerdict, screenLines, sameScreen, putAnswer, hcWhy, isMenuScreen, claimReply, MENU_NOTE, PLAIN_NAME, SCREEN_MAX, REPLY_MAX, TEXT_MAX } from "./notif.js";
 import { rulePath, wsFilePath, appendRule, ruleText, instructionsStarter, briefStarter, fileRows, ruleTargets, ruleWhere, ruleToast, fileCommand } from "./rulesfacts.js";
-import { openFloating, guideStarter } from "./floatfile.js";
+import { openFloating, openBrowser, guideStarter } from "./floatfile.js";
 import { STATE_KEY as UPDATES_KEY, ASK_KEY as UPDATES_ASK, ASK_WAIT, LOOKUP_SH, parseVersion, parseLookup, readyOf, readyWhileLooking, autoOn, lookDue, lookedLately } from "./updatefacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
@@ -2174,19 +2180,30 @@ export default class Workspaces extends View {
 
   // A file or folder asked for in Files (shared "workspaces.files.open"), published for the copy that
   // opens it (shared "workspaces.files.target"). In the asker's space and tab while they're there, else
-  // the shown ones. Beside the terminal: that tab's Files pane when it has one (focused), else a new
+  // the shown ones. Floating (placement "window", the Cmd-click default): Files as a window over the
+  // terminals, opened again in its place when it's open (floatfile.js openBrowser). Beside the terminal: that tab's Files pane when it has one (focused), else a new
   // one split beside it. Full size on another machine's space (a mod pane can't join a tab there), when
-  // asked, or in a space with no tab. With no space at all (an empty workspace), in a dialog.
+  // asked, or in a space with no tab. With no space at all (an empty workspace), in a dialog. A Files
+  // copy moving itself (ask.move) gets the id of what it hands over passed on (target or props).
   openFiles(ask, cx) {
     const all = spaces(), covered = Boolean(shared("workspaces.covered"));
     const space = (ask.space ? all.find((s) => s.id === ask.space) : null) ?? (covered ? null : all.find((s) => s.active) ?? null);
-    const at = Date.now(), asked = { id: ask.id, path: ask.path, isDir: Boolean(ask.isDir), line: ask.line ?? null, col: ask.col ?? null, root: typeof ask.root === "string" ? ask.root : null, at };
+    const at = Date.now(), asked = { id: ask.id, path: ask.path, isDir: Boolean(ask.isDir), line: ask.line ?? null, col: ask.col ?? null, root: typeof ask.root === "string" ? ask.root : null,
+      ...(typeof ask.move === "string" ? { move: ask.move } : {}), at };
+    const active = shared("workspaces.active") ?? null;
+    // Floating: Files as a window over the terminals, which stay as they are (no space needed: it then shows
+    // the path's folder). Files moving here from full size leaves the terminals in sight behind it.
+    if (ask.placement === "window") {
+      const scr = shared("workspaces.screen");
+      if (ask.move && scr?.screen === "files" && (!space || !scr.space || scr.space === space.id)) setShared("workspaces.screen", null);
+      openBrowser({ space: space?.id ?? null, ws: active, target: { ...asked, on: "on" in ask ? ask.on ?? null : space?.machine ?? null } });
+      return;
+    }
     if (!space) {
       if (ask.isDir) { notify({ title: "Files belongs to a space", body: "Start a space with + first.", level: "info" }); return; }
       openOverlay({ mod: "ws-files", kind: "dialog", modal: true, width: 960, height: 680, props: { file: ask.path, line: ask.line ?? null } });
       return;
     }
-    const active = shared("workspaces.active") ?? null;
     // Never into the space's holder (holderfacts.js): a space showing its empty screen gets Files full size.
     const real = realTabs(space, panes());
     const tab = (ask.tab ? real.find((c) => c.id === ask.tab) : null) ?? real.find((c) => c.active) ?? real[0] ?? null;
@@ -2239,6 +2256,13 @@ export default class Workspaces extends View {
     // dragged there closes once its new pane is open (closePane).
     const place = { targetPane: ask.targetPane ?? null, edge: ask.edge ?? null, direction: ask.direction ?? null, targetTab: ask.targetTab ?? null, closePane: ask.closePane ?? null };
     if (ask.beside) return this.openBeside({ key, ws: active, space, move: Boolean(ask.move) || shown, ...place }, cx);
+    // Float as window (Files' tab's right-click): Files shown full size here floats itself, with what it shows
+    // (shared "workspaces.files.place"); else Files opens as a window on the shown tab's folder.
+    if (ask.float && key === "files") {
+      if (shown) setShared("workspaces.files.place", { id: ask.id, space: space.id, to: "window", at: Date.now() });
+      else openBrowser({ space: space.id, ws: active });
+      return;
+    }
     // A view pane's Pop out (or a drop on the tab bar): full size, and its pane closes.
     if (ask.popout) {
       // An older layout has no block for a space's view: it stays a pane.

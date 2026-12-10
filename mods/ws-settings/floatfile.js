@@ -6,7 +6,7 @@
 // beside it; the sync script checks the copies are the same.
 import { shared, openOverlay, notify, readTextFile, writeTextFile, home, appHome, settings } from "herdr";
 import * as fs from "fs/promises";
-import { FLOATING, windowFor, floatKey, editLine, madeLine, floatSize, estimateWindow, tildePath } from "./floatfacts.js";
+import { FLOATING, BROWSER_KEY, windowFor, floatKey, editLine, madeLine, floatSize, browserSize, estimateWindow, tildePath } from "./floatfacts.js";
 
 // The app window's drawable area in px at zoom 1 (Herdr's viewport_size() is window px), or null where
 // it can't be read: then the pane headers' right edge stands in (floatfacts estimateWindow).
@@ -61,4 +61,11 @@ export async function openFloating(path, { kind = "window", starter = null, line
   const now = Date.now(), reg = shared(FLOATING);
   const key = windowFor(path, reg, now)?.key ?? floatKey(path, reg, now);
   return openOverlay({ mod: "ws-files", kind: "window", key, ...size, props: { ...props, key } });
+}
+
+// Files as a whole as a window (floatfacts BROWSER_KEY, browserSize): props as ws-files takes them
+// ({ browser: true, space, ws, target }). One window: opened again, Herdr closes the open one and starts
+// this one in its place, on top (the closing copy hands its folder, file and draft over). Returns the id.
+export function openBrowser(props) {
+  return openOverlay({ mod: "ws-files", kind: "window", key: BROWSER_KEY, ...browserSize(appSize()), props: { ...props, browser: true } });
 }
