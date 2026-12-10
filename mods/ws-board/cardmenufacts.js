@@ -6,13 +6,15 @@
 // - before the board's start column (Backlog, Todo): Start and Worktree (Worktree left out when it has its
 //   worktree already: Start runs there); the menu has Start with….
 // - from the start column to before the finish column (Doing): the same while it never had an agent; once its
-//   agent ended, Continue (Start again, in its worktree when it has one) and "Agent ended"; the menu has Start with….
-// - from the finish column to before the last (Review): no buttons and no "Agent ended" (its agent finished and
-//   handed it over); the menu has Continue with review notes… (Start with…, on its branch).
+//   agent ended, Continue (Start again, in its worktree when it has one), Open PR… when it can open one (openPr,
+//   openprfacts.js) and "Agent ended"; the menu has Start with….
+// - from the finish column to before the last (Review): no "Agent ended" (its agent finished and handed it over), and
+//   Open PR… its only button when it can open one; the menu has Continue with review notes… (Start with…, on its branch).
 // - the last column (Done): no buttons.
 // - a live agent on it: its status and Go to, as before; the menu has Go to.
-// - a parent card with slices or a group card's cards: its Build button, as before (main.js); the menu has only the
-//   moves and Open card, since Start isn't offered there.
+// - a parent card with slices or a group card's cards: its Build button, as before (main.js), and Open PR… where a
+//   card gets it (a spec card: one per repo, main.js draws them); the menu has only the moves and Open card, since
+//   Start isn't offered there.
 // Every menu then has a move to the column before and the one after the card's, and Open card, last.
 
 const low = (v) => String(v ?? "").trim().toLowerCase();
@@ -34,14 +36,19 @@ export function phaseOf(column, columns = [], start = null, finish = null) {
   return "before";
 }
 
+// Whether a card in this phase offers Open PR… (when it can open one): Review, and Doing once its agent ended; never
+// while an agent runs on it. main.js reads git only for the cards this says yes to.
+export const offersOpenPr = (phase, live, ended) => !live && (phase === "review" || (phase === "doing" && Boolean(ended)));
+
 // What the card shows and its menu has. card: { column, live (an agent runs on it), ended (it had one, gone now),
-// tree (its worktree is there), parent (it builds slices or cards instead of starting) }; board: { columns, start,
-// finish }. → { phase, buttons: ["start", "worktree"] | ["continue"] | [], ended: whether "Agent ended" shows,
-// menu: [{ id, label, column?, sep? }] }.
+// tree (its worktree is there), parent (it builds slices or cards instead of starting), openPr (git says it can open
+// a pull request: openprfacts.js) }; board: { columns, start, finish }. → { phase, buttons: ["start", "worktree"] |
+// ["continue", "openpr"?] | ["openpr"] | [], ended: whether "Agent ended" shows, menu: [{ id, label, column?, sep? }] }.
 export function cardActions(card = {}, board = {}) {
   const columns = (board.columns ?? []).map(low);
   const phase = phaseOf(card.column, columns, board.start, board.finish);
   const live = Boolean(card.live), ended = !live && Boolean(card.ended), parent = Boolean(card.parent);
+  const pr = Boolean(card.openPr) && offersOpenPr(phase, live, ended) ? ["openpr"] : [];
   let buttons = [];
   const menu = [];
   if (live) {
@@ -51,11 +58,14 @@ export function cardActions(card = {}, board = {}) {
       buttons = card.tree ? ["start"] : ["start", "worktree"];
       menu.push({ id: "startwith", label: "Start with…" });
     } else if (phase === "doing") {
-      buttons = ["continue"];
+      buttons = ["continue", ...pr];
       menu.push({ id: "startwith", label: "Start with…" });
     } else if (phase === "review") {
+      buttons = pr;
       menu.push({ id: "startwith", label: "Continue with review notes…" });
     }
+  } else {
+    buttons = pr;
   }
   // The neighbours: the column before the card's and the one after (none past the ends).
   const at = Math.max(0, columns.indexOf(low(card.column)));
