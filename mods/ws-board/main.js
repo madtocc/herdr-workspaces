@@ -69,6 +69,15 @@
 // the builder as the group card's agent (makeGroup). Cards under one parent open the dialog for just those (mode
 // "picked"). From then a GROUP card holds its cards: a GROUP badge where the id goes, "3 cards · 1 in review",
 // Build N cards…, and its cards drawn only as rows of its fold, not in their columns (slicefacts.js boardCards).
+//
+// Open PR… (openprfacts.js): a card on a branch with no pull request yet (no pr:, none in "workspaces.prs"), in Review
+// or in Doing once its agent ended (cardmenufacts.js offersOpenPr), shows Open PR… as its next step, in its foot, its list
+// row and its task dialog (beside Mark ready's place), once git says the branch has commits its base lacks. It opens
+// ws-changes' shared pull request dialog, as a Worktrees row's Open PR… does; that dialog pushes, opens it, writes the
+// card's pr: and sets "workspaces.pr.opened". Uncommitted changes in the branch's checkout grey it, the reason in its
+// tooltip. A card with Slices rows gets one per unit with no pull request (slicetable.js prUnits), "Open PR… <repo>"
+// when its rows name several repos. The git facts (OPEN_PR, shared by the board and its dialog) are read for those
+// cards only: as the cards are read (a card file changed), when a pull request was opened, and every 60 s.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
@@ -91,7 +100,9 @@ import {
   groupIdFrom, groupTaken, styleOf, styleApplies, styleToShow,
 } from "./buildfacts.js";
 import { checksStart, checksToggle, checksKept, checkedPlan, droppedLine } from "./buildfacts.js";
-import { cardActions, cardMenuHeight, menuAt } from "./cardmenufacts.js";
+import { cardActions, cardMenuHeight, menuAt, phaseOf, offersOpenPr } from "./cardmenufacts.js";
+// Open PR… on a card: who gets it, its words and greyed state, and the git facts' rules.
+import { openPrUnits, factsKey, checkoutOf, pickBase, BASE_REFS, porcelainCount, openPrButton, withOpened, openedHas, readPlan, changedCards, unitFolder, baseName as prBaseName } from "./openprfacts.js";
 import { refusal, barState, keptSelection, selectsOnClick, REFUSAL_MS, FLASH_MS } from "./selectfacts.js";
 // Specs' Open on board: the card shown and its border lit for a moment (CARD_OPEN with mode "reveal").
 import { askStep, revealLit, revealTarget, cardIndex, listIndex, revealNeeds } from "./revealfacts.js";
@@ -137,6 +148,12 @@ const BUILD_ASK = "workspaces.board.build";
 const BUILDING = new Map();
 const BUILD_STUCK = 60000;
 const building = (file) => { const d = Date.now() - (BUILDING.get(file) ?? -Infinity); return d >= 0 && d < BUILD_STUCK; };
+// Open PR…'s git facts, shared by the board's copies and its task dialog (module state outlives the copies):
+// factsKey(file, unit) -> { root, branch, baseRef, ahead, dirty, repo, at }. OPEN_SEEN: the pull requests the shared
+// dialog opened lately ("<root>|<branch>" -> when, openprfacts.js withOpened), whose buttons go at once.
+const OPEN_PR = new Map();
+let OPEN_SEEN = new Map();
+const openedNow = () => { const m = withOpened(OPEN_SEEN, shared("workspaces.pr.opened"), Date.now()); if (m) OPEN_SEEN = m; return OPEN_SEEN; };
 // Cards being put under a new group card (file → when), shared by the board's copies the same way: two
 // Starts for the same cards, from one dialog or two boards, make one group card and one builder.
 const GROUPING = new Map();
@@ -238,6 +255,38 @@ async function loadTasks(id) {
   // A card started with Worktree: whether that worktree is still there (Start runs in it then).
   for (const t of tasks) t.treeThere = Boolean(t.worktree) && await fs.exists(expand(t.worktree)).catch(() => false);
   return sortCards(tasks);
+}
+
+// Open PR…'s git facts for a card's units (openprfacts.js openPrUnits), into OPEN_PR: each unit's checkout (the repo's
+// worktree that has the branch checked out, whatever the card's worktree: says: the dialog reads that checkout's HEAD),
+// its base (pickBase, per repo), commits ahead of it and uncommitted changes there. A branch checked out nowhere keeps
+// root null (its button greyed, openPrButton). A unit git can't place (no repo folder, no branch, no base, the base
+// itself) loses its facts, so it shows no button. Every git value is an argument of its own, each call with a timeout,
+// and none takes git's locks (status would rewrite the index while someone commits by hand).
+async function readOpenPr(def, task, units) {
+  const git = (cwd, args) => exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", cwd, ...args], { timeout: 15000 })
+    .then((r) => ({ ok: r.code === 0, out: String(r.stdout ?? "") }), () => ({ ok: false, out: "" }));
+  const own = folderPath(def, task.folder), folders = folderChoices(def);
+  const bases = new Map(), lists = new Map();
+  for (const u of units) {
+    const key = factsKey(task.file, u);
+    const repo = unitFolder(u, folders, own);
+    if (!repo) { OPEN_PR.delete(key); continue; }
+    if (!lists.has(repo)) lists.set(repo, await git(repo, ["worktree", "list", "--porcelain"]));
+    const root = checkoutOf(lists.get(repo).out, u.branch);
+    if (!root && !(await git(repo, ["rev-parse", "--verify", "-q", `refs/heads/${u.branch}^{commit}`])).ok) { OPEN_PR.delete(key); continue; }
+    if (!bases.has(repo)) {
+      const head = await git(repo, ["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]);
+      const refs = head.ok ? null : await git(repo, ["for-each-ref", "--format=%(refname)", ...BASE_REFS]);
+      bases.set(repo, pickBase(head.ok ? head.out : "", refs?.out ?? ""));
+    }
+    const baseRef = bases.get(repo);
+    if (!baseRef || prBaseName(baseRef) === u.branch) { OPEN_PR.delete(key); continue; }
+    const count = await git(root ?? repo, ["rev-list", "--count", `${baseRef}..refs/heads/${u.branch}`]);
+    const ahead = count.ok ? Number(count.out.trim()) || 0 : 0;
+    const dirty = !root || !ahead ? 0 : porcelainCount((await git(root, ["status", "--porcelain"])).out);
+    OPEN_PR.set(key, { root, branch: u.branch, baseRef, ahead, dirty, repo: base(repo), at: Date.now() });
+  }
 }
 
 // The next free ID (idfacts.js nextIdFrom): one more than the highest PREFIX-n in the folder, stepped over while
@@ -574,7 +623,9 @@ export default class Board extends View {
     // Start with…: its dialog's tasks end when it closes, so this copy starts what it asks for.
     this.copyId = Math.random().toString(36).slice(2, 10);
     this.startAsked = shared(START_WITH)?.at;
-    if (!checking()) cx.timer.every(400, (cx) => { this.startWithAsked(cx); this.menuAsked(cx); this.cardAsked(cx); this.buildAsked(cx); this.markAsked(cx); this.revealBeat(cx); this.pruneSel(cx); });
+    // Open PR…'s git facts: the pull request seen opened so far (a newer one reads again: openPrBeat).
+    this.prOpened = shared("workspaces.pr.opened")?.at ?? null;
+    if (!checking()) cx.timer.every(400, (cx) => { this.startWithAsked(cx); this.menuAsked(cx); this.cardAsked(cx); this.buildAsked(cx); this.markAsked(cx); this.revealBeat(cx); this.pruneSel(cx); this.openPrBeat(cx); });
   }
 
   // A card the bell asked for (CARD_OPEN): its task dialog. Gone since: nothing (the bell said so).
@@ -677,7 +728,7 @@ export default class Board extends View {
   actionsOf(task, b, ag = agents(), tm = terminals()) {
     const a = agentOf(task, ag, tm);
     return cardActions({ column: b.columns.includes(task.status) ? task.status : b.columns[0], live: Boolean(a?.live), ended: Boolean(a && !a.live),
-      tree: Boolean(task.treeThere), parent: !offersStart(this.slices, task) }, b);
+      tree: Boolean(task.treeThere), parent: !offersStart(this.slices, task), openPr: this.openPrList(task).length > 0 }, b);
   }
 
   // The card's menu, from its ⋯ (at: under it) or its right-click (at the pointer).
@@ -902,6 +953,9 @@ export default class Board extends View {
     // scrolled (its column's list or the list, and the columns' row when they scroll sideways).
     this.dropReveal();
     this.revealed = null;
+    // Open PR…'s reads for this workspace (openPrBeat): the cards changed since the last, and when it was.
+    this.prChanged = new Set();
+    this.prReadAt = 0;
     // Tasks (this board) or GitHub (the workspace's GitHub project board).
     this.source = this.pref("source") === "github" ? "github" : "tasks";
   }
@@ -938,6 +992,8 @@ export default class Board extends View {
         const was = new Map(this.tasks.map((x) => [x.id, x.status]));
         for (const x of tasks) if (x.status === last && was.get(x.id) !== last) this.landed.add(x.id);
       }
+      // Open PR…'s git facts: read again on a beat for the cards whose branch, worktree, pull request or column changed.
+      for (const f of changedCards(this.tasks, tasks)) this.prChanged.add(f);
       this.tasks = tasks;
       this.loaded = true;
       this.cardAsked(cx);
@@ -1567,10 +1623,13 @@ export default class Board extends View {
       let plan = null;
       try { plan = def ? planOf(def, task, this.tasks, info, ag, tm) : null; }
       catch (e) { console.error(`ws-board: Build slices on ${task.id}: ${message(e)}`); }
-      if (!offersBuild(plan)) return null;
+      // Open PR… per unit with commits and no pull request (a spec card's repos), beside Build where both are.
+      const prs = acts.buttons.includes("openpr") ? this.openPrButtons(task, t, inline ? "row" : "card") : [];
+      if (!offersBuild(plan) && !prs.length) return null;
       return h_flex().gap(6).items_center().when(!inline, (el) => el.flex_wrap()).when(inline, (el) => el.justify_end())
         .when(ended && !inline, (el) => el.child(div().w_full().text_size(11.5).text_color(t.dim).child("Agent ended")))
-        .child(small(`build-${task.id}`, plan.label, () => this.openBuild(task), `${ended && inline ? "Its agent ended. " : ""}Pick who builds, see the order, then start one agent for them all.`));
+        .when(offersBuild(plan), (el) => el.child(small(`build-${task.id}`, plan.label, () => this.openBuild(task), `${ended && inline ? "Its agent ended. " : ""}Pick who builds, see the order, then start one agent for them all.`)))
+        .children(prs);
     }
     if (last || !acts.buttons.length) return null;
     const where = task.treeThere ? `in its worktree${task.branch ? ` (${task.branch})` : ""}` : `in ${task.folder || "the workspace root"}`;
@@ -1578,6 +1637,7 @@ export default class Board extends View {
     return h_flex().gap(6).items_center().when(!inline, (el) => el.flex_wrap()).when(inline, (el) => el.justify_end())
       .when(ended && !inline, (el) => el.child(div().w_full().text_size(11.5).text_color(t.dim).child("Agent ended")))
       .when(has("continue"), (el) => el.child(small(`start-${task.id}`, "Continue", (cx, shift) => this.start(task, false, cx, null, shift), `${inline ? "Its agent ended. " : ""}Run ${task.agent || b.agent} on it again ${where}. Shift-click starts it and stays on the board.`)))
+      .when(has("openpr"), (el) => el.children(this.openPrButtons(task, t, inline ? "row" : "card")))
       .when(has("start"), (el) => el.child(small(`start-${task.id}`, "Start", (cx, shift) => this.start(task, false, cx, null, shift), `${ended && inline ? "Its agent ended. " : ""}Run ${task.agent || b.agent} on it ${where}. Shift-click starts it and stays on the board.`)))
       .when(has("worktree"), (el) => el.child(small(`wt-${task.id}`, !inline && this.colWidth >= WIDE_COLUMN ? "Start in worktree" : "Worktree", (cx, shift) => this.start(task, true, cx, null, shift), "Run it on a new branch in its own worktree")));
   }
@@ -1726,6 +1786,86 @@ export default class Board extends View {
         notify({ title: `Couldn't mark #${pr.number} ready`, body: ghError(r.stderr || r.stdout), level: "error" });
       }
       cx.notify();
+    });
+  }
+
+  // Open PR…: the card's units that get the button now, each with its facts and its words (openprfacts.js
+  // openPrButton), [] when none: no facts read yet, no commits its base lacks, or a pull request just opened for it.
+  // ws: the board's workspace, or the task dialog's.
+  openPrList(task, ws = this.workspace, row = false) {
+    const def = defOf(ws);
+    if (!def || !task) return [];
+    const seen = openedNow();
+    return openPrUnits(task, shared("workspaces.prs"), task.folder || def.root).flatMap((u) => {
+      const f = OPEN_PR.get(factsKey(task.file, u));
+      if (!f || openedHas(seen, f.root, u.branch)) return [];
+      const btn = openPrButton(u, f, f.root ? tilde(f.root) : "", row);
+      return btn ? [{ unit: u, facts: f, ...btn }] : [];
+    });
+  }
+  // Its buttons, drawn as Mark ready's (`look`: "card", "row" for a list row, "dialog" for the task dialog). Greyed
+  // (uncommitted changes): Mark ready's busy look, no click, the reason in its tooltip. A list row's slot is 210px:
+  // it shows the button only when the card has one, as "Open PR…" (several repos' are on the card and in its dialog).
+  openPrButtons(task, t, look) {
+    const ws = look === "dialog" ? props()?.workspace : this.workspace;
+    const list = this.openPrList(task, ws, look === "row");
+    if (look === "row" && list.length > 1) return [];
+    return list.map((b, i) => {
+      const id = `${look === "dialog" ? "task" : `${look}-${task.id}`}-openpr-${i}-${b.unit.branch}`;
+      return h_flex().id(id).h(24).px(8).flex_none().items_center().justify_center().rounded(6).border_1().border_color(t.input)
+        .text_size(11.5).text_color(look === "dialog" ? t.foreground : t.muted).tooltip(b.tip)
+        .when(b.greyed, (el) => el.opacity(0.45))
+        .when(!b.greyed, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          if (look === "dialog") this.disarm(cx);
+          else if (this.dialogJustClosed()) return;
+          if (!b.greyed) this.openPr(b, ws);
+        })
+        .child(b.label);
+    });
+  }
+  // ws-changes' pull request dialog for the unit's branch, as a Worktrees row's Open PR… opens it (it pushes, opens the
+  // pull request, writes the card's pr: where the card's worktree: is this checkout, and sets "workspaces.pr.opened").
+  openPr(b, ws) {
+    const f = b.facts;
+    openOverlay({
+      mod: "ws-changes", kind: "dialog", width: 640, height: 620, modal: true,
+      props: { dialog: "pr", root: f.root, on: null, branch: b.unit.branch, base: prBaseName(f.baseRef), baseRef: f.baseRef, ahead: f.ahead,
+        dirty: f.dirty ?? 0, workspace: ws, repo: f.repo },
+    });
+  }
+  // The units of a card that could show Open PR… in its column now (cardmenufacts.js offersOpenPr): the ones git is read for.
+  openPrTodo(task, b, def, ag, tm, prs) {
+    const a = agentOf(task, ag, tm);
+    const phase = phaseOf(b.columns.includes(task.status) ? task.status : b.columns[0], b.columns, b.start, b.finish);
+    return offersOpenPr(phase, Boolean(a?.live), Boolean(a && !a.live)) ? openPrUnits(task, prs, task.folder || def.root) : [];
+  }
+  // On the board's beat (openprfacts.js readPlan): Open PR…'s git facts read again for the cards changed since the last
+  // read, or for all its cards after a pull request was opened, every READ_EVERY, and once as the screen shows again;
+  // nothing while the screen is hidden or within READ_GAP of the last read; one read at a time, for those cards only.
+  openPrBeat(cx) {
+    if (!this.loaded) return;
+    const hidden = this.follow && !this.showing;
+    const back = !hidden && Boolean(this.prHidden);
+    if (hidden) this.prHidden = true;
+    const opened = shared("workspaces.pr.opened")?.at ?? null;
+    const plan = readPlan({ reading: this.prReading, hidden, at: this.prReadAt, now: Date.now(), opened, openedSeen: this.prOpened, want: this.prChanged.size > 0, back });
+    if (!plan) return;
+    const ws = this.workspace, def = defOf(ws), only = plan === "some" ? new Set(this.prChanged) : null;
+    this.prHidden = false;
+    this.prChanged.clear();
+    this.prOpened = opened;
+    this.prReadAt = Date.now();
+    if (!def) return;
+    const b = boardOf(def), ag = agents(), tm = terminals(), prs = shared("workspaces.prs");
+    const todo = this.tasks.filter((task) => !only || only.has(task.file)).map((task) => [task, this.openPrTodo(task, b, def, ag, tm, prs)]).filter(([, u]) => u.length);
+    if (!todo.length) return;
+    this.prReading = true;
+    cx.spawn(async (cx) => {
+      try { for (const [task, units] of todo) await readOpenPr(def, task, units).catch(() => {}); }
+      finally { this.prReading = false; this.prReadAt = Date.now(); if (ws === this.workspace) cx.notify(); }
     });
   }
 
@@ -2409,6 +2549,13 @@ export default class Board extends View {
     this.bodyInput.on("change", (_e, cx) => { this.unask(cx); this.disarm(cx); });
     // ⌘/Ctrl+Enter in the notes saves (a plain Enter is a line break there).
     this.bodyInput.on("submit", (e, cx) => { if (!e?.secondary) return; dropEnterBreak(this.bodyInput); this.save(cx); });
+    // Open PR…'s git facts for this card, read as it opens (the board's may be up to a minute old).
+    if (task && !checking() && def) cx.spawn(async (cx) => {
+      const units = this.openPrTodo(task, b, def, agents(), terminals(), shared("workspaces.prs"));
+      if (!units.length) return;
+      await readOpenPr(def, task, units).catch(() => {});
+      cx.notify();
+    });
     // The installed agents for the Agent chips: the + menu's last list at once, then asked again.
     this.tdAgents = shared("new-menu.agents")?.[""] ?? [];
     cx.spawn(async (cx) => {
@@ -2446,6 +2593,15 @@ export default class Board extends View {
     if (!this.escAsked) return;
     this.escAsked = false;
     cx.notify();
+  }
+
+  // The task dialog's Open PR…: where its card offers it (cardmenufacts.js: its column as saved, its agent).
+  dialogOffersPr(task) {
+    const def = defOf(props()?.workspace);
+    if (!def) return false;
+    const b = boardOf(def), a = agentOf(task, agents(), terminals());
+    return cardActions({ column: b.columns.includes(task.status) ? task.status : b.columns[0], live: Boolean(a?.live), ended: Boolean(a && !a.live),
+      openPr: this.openPrList(task, def.id).length > 0 }, b).buttons.includes("openpr");
   }
 
   // The delete question (asked in the footer) goes when anything else is typed or clicked.
@@ -2600,7 +2756,9 @@ export default class Board extends View {
     const live = task ? agentOf(task, agents(), terminals()) : null;
     const tree = task?.treeThere ? task.worktree : null;
     const pull = task ? this.prChip(task, t, true) : null;
-    const ties = live?.live || tree || pull ? h_flex().pt(8).gap(8).flex_wrap().items_center().text_size(11.5)
+    // Open PR… where the card would offer it (its column, its agent ended or none running: cardActions), beside Mark ready.
+    const opens = task && this.dialogOffersPr(task) ? this.openPrButtons(task, t, "dialog") : [];
+    const ties = live?.live || tree || pull || opens.length ? h_flex().pt(8).gap(8).flex_wrap().items_center().text_size(11.5)
       .when(Boolean(live?.live), (el) => el.child(h_flex().gap(6).items_center()
         .child(div().size(7).flex_none().rounded_full().bg(live.status ? (t[live.status] ?? t.unknown) : t.unknown))
         .child(div().text_color(t.muted).child(`${live.name} · ${live.status ? STATUS_WORD[live.status] ?? live.status : "running"}`))
@@ -2613,7 +2771,8 @@ export default class Board extends View {
         .child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none())
         .child(String(tilde(expand(tree))).replace(/^~\/\.herdr\/worktrees\//, ""))))
       .when(Boolean(pull), (el) => el.child(pull))
-      .children(task ? this.markButtons(task, t, "dialog") : []) : null;
+      .children(task ? this.markButtons(task, t, "dialog") : [])
+      .children(opens) : null;
     const question = () => [
       pair("task-delete-cancel", (cx) => { this.confirming = false; cx.notify(); },
         h_flex().flex_none().px(14).border_color(t.input).bg(t.raised).text_color(t.foreground).child("Cancel")),
