@@ -2,11 +2,11 @@
 // outside Files float in Files' one-file editor"): Files' editor (ws-files) showing that one file,
 // as a window over the layout (from a menu or a screen) or a dialog stacked on the asking one (from
 // a dialog). The asking mod opens it itself, so it doesn't need the switcher's sidebar copy.
-// Copied as is into every mod that opens a floating file (ws-switcher now), with floatfacts.js
+// Copied as is into every mod that opens a floating file (ws-files' Pop out file too), with floatfacts.js
 // beside it; the sync script checks the copies are the same.
 import { shared, openOverlay, notify, readTextFile, writeTextFile, home, appHome, settings } from "herdr";
 import * as fs from "fs/promises";
-import { FLOATING, windowFor, floatKey, editLine, madeLine, floatSize, estimateWindow, tildePath } from "./floatfacts.js";
+import { FLOATING, BROWSER_KEY, windowFor, floatKey, editLine, madeLine, floatSize, browserSize, estimateWindow, tildePath } from "./floatfacts.js";
 
 // The app window's drawable area in px at zoom 1 (Herdr's viewport_size() is window px), or null where
 // it can't be read: then the pane headers' right edge stands in (floatfacts estimateWindow).
@@ -31,9 +31,10 @@ export async function guideStarter() {
 // (madeLine), else the last line of a file that says nothing yet (editLine). Awaits the disk: call it
 // from a task that outlives the press (not a popup's row). owner: the asking copy's own id; the editor's
 // stamps (shared FLOAT_STAMPS, on each save and on its close) then name it, so the asker can take the
-// keyboard back and read again what was saved (floatfacts stampsSeen).
+// keyboard back and read again what was saved (floatfacts stampsSeen). mode: what a Markdown or SVG file shows
+// ("source" | "preview" | "split"), over what the line would pick (Files' Pop out file keeps the one it showed).
 // Returns the overlay's id, or null when nothing opened (the notice said why).
-export async function openFloating(path, { kind = "window", starter = null, line, owner = null } = {}) {
+export async function openFloating(path, { kind = "window", starter = null, line, owner = null, mode = null } = {}) {
   if (typeof path !== "string" || !path.startsWith("/")) return null;
   const there = await fs.exists(path).catch(() => true);
   let made = false;
@@ -54,11 +55,19 @@ export async function openFloating(path, { kind = "window", starter = null, line
   }
   const at = line !== undefined ? line : (made ? madeLine : editLine)(await readTextFile(path).catch(() => "x"));
   const size = floatSize(kind, appSize());
-  const props = { file: path, line: Number.isInteger(at) && at > 0 ? at : null, single: kind === "dialog" ? "dialog" : "window", ...(owner != null ? { owner: String(owner) } : {}) };
+  const props = { file: path, line: Number.isInteger(at) && at > 0 ? at : null, single: kind === "dialog" ? "dialog" : "window", ...(owner != null ? { owner: String(owner) } : {}),
+    ...(["source", "preview", "split"].includes(mode) ? { mode } : {}) };
   if (kind === "dialog") return openOverlay({ mod: "ws-files", kind: "dialog", modal: true, ...size, props });
   // One window per file: the window showing it now (it may have followed a preview link there) is
   // opened again with its own key, which Herdr does in its place, on top.
   const now = Date.now(), reg = shared(FLOATING);
   const key = windowFor(path, reg, now)?.key ?? floatKey(path, reg, now);
   return openOverlay({ mod: "ws-files", kind: "window", key, ...size, props: { ...props, key } });
+}
+
+// Files as a whole as a window (floatfacts BROWSER_KEY, browserSize): props as ws-files takes them
+// ({ browser: true, space, ws, target }). One window: opened again, Herdr closes the open one and starts
+// this one in its place, on top (the closing copy hands its folder, file and draft over). Returns the id.
+export function openBrowser(props) {
+  return openOverlay({ mod: "ws-files", kind: "window", key: BROWSER_KEY, ...browserSize(appSize()), props: { ...props, browser: true } });
 }

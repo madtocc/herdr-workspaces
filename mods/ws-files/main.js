@@ -148,6 +148,47 @@
 //    (closeAction(), floatfacts escFresh); a clean stacked editor that Esc closes goes on the key's
 //    release (or UP_CLOSE_WAIT after the last Esc when no key-up comes: finishClose(), upCloseDue), so a held
 //    key's repeats never reach the dialog under it.
+// 21. Files floating (props { browser, space, ws, target }, opened by the switcher through floatfile.js openBrowser: a
+//    Cmd-click's default, a placement button, Float as window): the tree and the file in a window over the
+//    terminals (one, key floatfacts BROWSER_KEY, 82% of the app window: browserSize), under a 32px title bar
+//    (browserTitle(): Files, the folder as ~/…, the placement buttons, ×) to drag it by; a press below it is stopped.
+//    It follows the shown tab of the space it was opened for, as full size does; target is the path it opens.
+//    Opened again (a second Cmd-click), Herdr closes it and starts the new copy in its place, which takes up
+//    what close() left in HANDOFF (folder, open folders, file, draft, cursor, mode) before the new path (a draft
+//    first asks, as a switch does). × and Esc ask over unsaved edits as the one-file editor's do (closeDialog());
+//    a close nobody chose keeps the draft for Restore (14). Placement buttons at the view's top-right corner
+//    (cornerAt: the title bar, the file bar's end after a hairline, or the rail's tabs row while only the rail
+//    shows; a narrow pane with the file shown keeps them at the bar's end, its Copy text, Pop out, Find and Copy
+//    path giving way first; under 340px over a draft, ← and the rail's row have them): full size Float window and Dock beside <tab>, beside Float window and Open full size,
+//    floating Dock beside <tab> and Open full size; Dock only where a pane can join the tab (dockTab()), Open full
+//    size in the window only where there's a space (fullSpace()). A move (placeTo())
+//    puts what this copy shows in MOVES (one VM) and asks the switcher (shared "workspaces.files.open" with
+//    placement and move); the copy it lands in takes it up (takeHand(); one holding another unsaved draft asks
+//    Save or Discard first) and marks it taken, and only then does this copy let go: a window closes, a pane
+//    closes, full size shows no file (and, after Float window, is put away: its leaveAfterMove(), not the switcher).
+//    Refused or not taken in MOVE_WAIT: nothing here changes. Float as window
+//    on the Files tab while it's full size comes as shared "workspaces.files.place".
+// 22. Folders (HER-53 S2): the rail can be scoped to a folder under the root (this.scope, relative, "" the root):
+//    the tree lists that folder's entries at the top (filesfacts filterEntries' from) under breadcrumbs in the
+//    root row (crumbs(): the root's name / each folder, a click steps up to it; pinned, they start at the pinned
+//    folder). A Cmd-clicked folder under the folder Files shows opens scoped to it; a double-click on a folder
+//    row, its right-click menu's Open folder or its row's → (on hover) enter it (enterFolder(): the open file
+//    closes, asking first over unsaved edits). A file opened outside the scope widens it to the root
+//    (expandTo()). With no file open, the viewer lists the scoped folder (folderListing(): folders first, file
+//    icons, git marks, sizes from SIZES_SH read on the 400ms timer; a click opens a file or enters a folder;
+//    empty: New file / New folder). A folder opened with a click is brought into view with up to 5 of its rows
+//    once its listing is in (revealKids); an open folder showing nothing says so (Loading…, Empty folder, Only
+//    ignored files). The scope goes with a move and with the floating window's hand-off (21).
+// 23. Detaching a file and the tree (HER-53 S3): the file bar's Pop out file (an icon before Open in ▾) opens the open file
+//    in the one-file editor (20) as a window through floatfile.js openFloating, at the cursor's line and in the
+//    Markdown/SVG mode shown (props.mode); a file already floating has its window brought forward instead. Over
+//    unsaved edits the strip asks first (Save & pop out, Discard & pop out; the button stays in the unsaved bar for
+//    that); a file on another machine, a Windows path or a binary has it greyed, its tooltip saying why. Where the two columns are drawn (640px and over), the file bar's left
+//    end has Hide / Show file tree (treeHidden): hidden, the file spans the view. Beside a terminal a file opened
+//    (the tree, Search, a link, a target; not Reload of the one open) hides the tree on its own; full size and
+//    floating it stays until hidden.
+//    Narrow, the one column is drawn as before (treeHidden waits for the width), so the tree and the file are never
+//    both hidden. A floating window opened again in its place keeps it (21's hand-off).
 // mod.clone itself rewrote the icon paths from mods/files/ to mods/ws-files/.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popup, ScrollHandle, h_resizable, resizable_panel } from "gpui-base";
@@ -162,10 +203,11 @@ import {
   mergeApps, pickDefaultApp, rememberApp, parsePrefs, launchCommand, targetFor, svgSize, fitImage, sameFile,
   menuRows, menuLabel, findTarget, scopeLabel, nameProblem, stemEnd, copyName, movedPath, isUnder,
   nativePath, treeStep, LIST_ALL_SH, LIST_CAP, parseListing, findNames, foundLine, draftKey, textHash, draftOffer, draftTitle, draftFits,
-  formatCount, findInText, pickMatch, stepMatch, seedFindQuery, mdCut, rememberRecent,
+  formatCount, findInText, pickMatch, stepMatch, seedFindQuery, mdCut, rememberRecent, pushOpen, crumbs, countWords, SIZES_SH, parseSizes,
 } from "./filesfacts.js";
-import { FLOATING, FLOAT_STAMPS, SAVED_MS, HANDOFF_MS, upCloseDue, upCloseStep, closeStep, closeAskWords, filesLine, escFresh, withStamp, withFloating, withoutFloating, renewDue, takeHandoff, titleParts, filesAsk, pushAsk, switcherAway } from "./floatfacts.js";
-import { SETTINGS_FILE, FILES_KEYS, FILES_DEFAULTS, parseSettings, fileSetting, LINUX_APPS_SH, parseLinuxApps, platformWords } from "./settingsfacts.js";
+import { FLOATING, BROWSER_KEY, tildePath, FLOAT_STAMPS, SAVED_MS, HANDOFF_MS, upCloseDue, upCloseStep, closeStep, closeAskWords, filesLine, escFresh, withStamp, withFloating, withoutFloating, renewDue, takeHandoff, titleParts, filesAsk, pushAsk, switcherAway } from "./floatfacts.js";
+import { openFloating } from "./floatfile.js";
+import { SETTINGS_FILE, FILES_KEYS, FILES_DEFAULTS, parseSettings, fileSetting, LINUX_APPS_SH, parseLinuxApps } from "./settingsfacts.js";
 // Windows' Open with list and launcher (see the file).
 const WINAPPS = () => `${appHome()}/mods/ws-files/winapps.ps1`;
 const PER_FOLDER = 500, TOTAL = 5000;
@@ -185,6 +227,12 @@ const HELD_FRESH = 3000;
 // with the same key (window key -> floatfacts takeHandoff's kept), shared by the copies (one VM).
 const HANDOFF = globalThis[Symbol.for("workspaces.files.handoff.v1")] ??= new Map();
 const HELD_LOOK = 300; // ms to tell a live holder (renews every 120ms) from a gone one
+// Placement moves (21): move id -> what the moving copy shows (handState()) and { state: "sent" | "taken" |
+// "refused", at }, shared by the copies (one VM). The mover lets go once it's taken; not taken in MOVE_WAIT, it stays.
+const MOVES = globalThis[Symbol.for("workspaces.files.moves.v1")] ??= new Map();
+const MOVE_WAIT = 60000;
+// The toast for an ask nobody would take (the switcher's sidebar copy away), in ws-tabs' words.
+const AWAY = { title: "Show the sidebar to do this", body: "Its switcher isn't running. Click to show it.", level: "info", action: { name: "layout.show", args: { id: "sidebar" } } };
 const FOUND_MAX = 200;
 const MD_HL_MAX = 500; // matches painted in a Markdown preview (the lit one always)
 // The Markdown preview's scroll to the lit match (mdPreview()): its padding, the band brought into
@@ -348,6 +396,7 @@ export default class Files extends View {
     if (fnow) { this.fcfg = fnow; this.fcfgKnown = true; }
     this.showIgnored = this.ignoredNow();
     this.pin = null; // { root, on }: a folder opened from elsewhere, until ↩
+    this.scope = ""; // the folder the rail is scoped to (22), relative to the root
     this.id = Math.random().toString(36).slice(2, 8);
     this.assetSeq = 0;
     this.mdSeq = 0;
@@ -363,13 +412,25 @@ export default class Files extends View {
       this.handoff = takeHandoff(HANDOFF.get(p.key), p.key, p.file, Date.now());
       HANDOFF.delete(p.key);
     }
+    // Files floating (21): what the window it replaces left, and the path it was opened for.
+    this.browser = Boolean(p.browser) && !p.file;
+    if (this.browser) {
+      const h = HANDOFF.get(BROWSER_KEY), d = Date.now() - (h?.at ?? -Infinity);
+      HANDOFF.delete(BROWSER_KEY);
+      this.browserHand = h && d >= 0 && d < HANDOFF_MS ? h : null;
+      const tg = p.target;
+      if (tg && typeof tg.path === "string" && tg.path) this.wanted = { path: tg.path, isDir: Boolean(tg.isDir), line: tg.line ?? null, col: tg.col ?? null, on: tg.on ?? null, root: typeof tg.root === "string" ? tg.root : null, move: typeof tg.move === "string" ? tg.move : null };
+      this.handle.focus();
+    }
+    this.placeSeen = shared("workspaces.files.place")?.id;
     // What closed windows left that nobody took up goes (their text stays in memory otherwise).
     for (const [k, v] of HANDOFF) { const d = Date.now() - (v?.at ?? 0); if (!(d >= 0 && d < HANDOFF_MS)) HANDOFF.delete(k); }
-    if (p.file) this.wanted = { path: p.file, line: p.line ?? null, col: null, isDir: false, on: null };
+    if (p.file) this.wanted = { path: p.file, line: p.line ?? null, col: null, isDir: false, on: null, mode: p.mode ?? null };
     // As a dialog, it holds the keyboard from the start: Herdr's Esc (overlay.close) only passes the
     // mod when something inside it has the keyboard (dialogClose()).
     if (p.file) this.handle.focus();
     this.refresh(cx);
+    if (this.browserHand) { const h = this.browserHand; this.browserHand = null; this.treeHidden = Boolean(h.treeHidden); this.takeHand(h, cx); }
     if (checking()) return;
     this.readSettings(cx);
     cx.timer.every(10000, cx => { if (this.shown) this.readSettings(cx); });
@@ -408,6 +469,9 @@ export default class Files extends View {
       }
       if (p.overlay && !checking()) setShared(FLOATING, withoutFloating(shared(FLOATING), p.overlay, Date.now()));
     }
+    // Files floating (21): what it shows, for the copy Herdr starts in its place when it's opened again (not
+    // after it moved on: what it showed went with the move).
+    if (this.browser && !this.leaving && !checking()) HANDOFF.set(BROWSER_KEY, { ...this.handState(), treeHidden: Boolean(this.treeHidden), key: BROWSER_KEY, at: Date.now() });
     // The one-file editor says it closed (shared "workspaces.files.stamps", floatfacts withStamp), whether it
     // saved and where the file went: the copy that asked (props.owner) takes the keyboard back (Herdr gives it
     // to that dialog's frame) and reads again; a view showing this file reads again.
@@ -431,7 +495,8 @@ export default class Files extends View {
     const p = props() ?? {}, held = this.held, all = panes();
     if (p.file) return { cwd: dirName(p.file), on: null, space: null, tab: null, pane: null };
     const last = { ...(shared("workspaces.follow") ?? {}), ...(held ? { [held.tab]: held.pane } : {}) };
-    const view = p.screen ? { ...p, space: shared("workspaces.screen")?.space ?? null } : p;
+    // Floating (21): as full size, in the space it was opened for.
+    const view = p.screen ? { ...p, space: shared("workspaces.screen")?.space ?? null } : p.browser ? { screen: true, space: p.space ?? null } : p;
     const loc = locate(view, { spaces: spaces(), panes: all, focused: focused(), last });
     if ((p.beside || p.screen) && loc.pane && loc.tab && all.find((x) => x.pane === loc.pane)?.focused) this.held = { tab: loc.tab, pane: loc.pane };
     return loc;
@@ -479,6 +544,23 @@ export default class Files extends View {
     // An unsaved draft holds the place: it doesn't follow another folder until saved or discarded.
     if (back || (this.key() !== this.context?.key && !this.dirty)) this.refresh(cx);
     if (this.wanted) this.applyWanted(cx);
+    if (this.state() === "empty") this.readSizes(cx);
+  }
+
+  // The folder listing's sizes (22): read once per folder and listing (sizesGen moves on with each read of the tree).
+  readSizes(cx) {
+    if (!this.root || !this.context || this.sizesBusy) return;
+    const dir = this.scope || "", key = `${this.context.key}|${dir}|${this.sizesGen ?? 0}`;
+    if (this.sizes?.key === key) return;
+    this.sizesBusy = true;
+    const context = this.context;
+    cx.spawn(async (cx) => {
+      const r = await this.sh(SIZES_SH, [dir ? `${this.root}/${dir}` : this.root]);
+      this.sizesBusy = false;
+      if (this.context !== context) return;
+      this.sizes = { key, map: r.code === 0 ? parseSizes(r.stdout) : new Map() };
+      cx.notify();
+    });
   }
 
   // The "files" settings now (shared "workspaces.settings", every key checked), null while nothing's there.
@@ -559,13 +641,27 @@ export default class Files extends View {
       if (targetFor(target, me, now, this.targetsDone)) {
         this.targetsDone.add(target.id);
         setShared("workspaces.files.target", { ...target, taken: now });
-        this.wanted = { path: target.path, isDir: Boolean(target.isDir), line: target.line ?? null, col: target.col ?? null, on: target.on ?? null, root: typeof target.root === "string" ? target.root : null };
+        this.wanted = { path: target.path, isDir: Boolean(target.isDir), line: target.line ?? null, col: target.col ?? null, on: target.on ?? null, root: typeof target.root === "string" ? target.root : null, move: typeof target.move === "string" ? target.move : null };
         if (this.seen()) this.applyWanted(cx);
         if (p.screen || p.beside) this.handle.focus();
       }
     }
+    // Float as window on the Files tab while this copy is shown full size (21): it floats with what it shows.
+    const placeAsk = shared("workspaces.files.place") ?? null;
+    if (placeAsk?.id !== this.placeSeen) {
+      this.placeSeen = placeAsk?.id;
+      const p = props() ?? {};
+      if (placeAsk && p.screen && this.seen() && now - (placeAsk.at ?? 0) < 15000 && (!placeAsk.space || placeAsk.space === this.place().space) && placeAsk.to === "window") this.placeTo("window", cx);
+    }
+    // A move of this copy's (21): let go once the copy it went to took it; refused or too late, stay.
+    if (this.moving) {
+      const mv = MOVES.get(this.moving.id), age = now - this.moving.at;
+      if (mv?.state === "taken") { const sent = this.moving; MOVES.delete(sent.id); this.moving = null; this.leaveAfterMove(sent, cx); }
+      else if (!mv || mv.state === "refused" || !(age >= 0 && age < MOVE_WAIT)) { MOVES.delete(this.moving.id); this.moving = null; cx.notify(); }
+    }
     const changed = shared("workspaces.files.changed") ?? null;
     if (changed?.id !== this.changedSeen) { this.changedSeen = changed?.id; if (changed && now - (changed.at ?? 0) < 15000) this.followChange(changed, cx); }
+    if (this.revealNudge) { this.revealNudge = false; cx.notify(); } // the folder row's own reveal (22), next frame
     // Once the edit row is drawn (a rename in a folder still being listed waits for it).
     if (this.edit?.focusAgain && this.edit.drawn) { this.edit.focusAgain = false; this.nameInput.focus(); }
     if (this.editedAt && now - this.editedAt >= 250) { this.editedAt = 0; this.livePreview(cx); }
@@ -659,11 +755,12 @@ export default class Files extends View {
     const visiting = next !== this.context?.key;
     if (visiting) {
       if (this.dirty && this.context) return; // the draft holds the place (tick())
-      if (this.context) this.saved.set(this.context.key, { folders: this.folders, file: this.file });
+      if (this.context) this.saved.set(this.context.key, { folders: this.folders, file: this.file, scope: this.scope });
       const saved = this.saved.get(next);
       // The open file stays open when it's under the new folder too (a cd into its folder or above it).
       const kept = saved?.file ? null : keptFile(this.root, this.file, this.on, cwd, on);
       this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
+      this.scope = saved?.scope ?? ""; this.revealKids = null;
       this.pending = new Set(); this.marks = {}; this.ignored = new Set(); this.branch = null; this.git = false;
       this.show(null); this.unwatch(); this.error = null; this.limited = false;
       this.closeMenu(); this.edit = null; // they were about the folder it showed
@@ -723,6 +820,7 @@ export default class Files extends View {
         if (!this.current(context)) return;
         this.marks = marks; this.ignored = ignored; this.branch = branch; this.git = git; this.error = null; this.watch(cwd, cx);
         if (!due || dirtyAtListing) this.foundStale = true; // the folder may have changed: the flat list again
+        this.sizesGen = (this.sizesGen ?? 0) + 1; // and the listing's sizes
       } catch (e) { if (this.current(context)) this.error = String(e); }
       finally {
         if (this.context === context) this.loading = false;
@@ -757,6 +855,7 @@ export default class Files extends View {
 
   // Opens the folders down to a path (its own too when it's a folder), so the tree shows it.
   expandTo(rel, cx, self = false) {
+    if (this.scope && !isUnder(rel, this.scope)) this.scope = ""; // outside the scope (22): the tree shows the root again
     const parts = rel.split("/").filter(Boolean);
     const upto = self ? parts.length : parts.length - 1;
     for (let i = 1; i <= upto; i++) this.expand(parts.slice(0, i).join("/"), cx);
@@ -766,7 +865,14 @@ export default class Files extends View {
   applyWanted(cx) {
     const w = this.wanted;
     if (!w || !this.seen()) return;
+    if (this.handPending) return; // a handed-over draft still loading (21): it's there before anything replaces it
     this.wanted = null;
+    // A Files copy moving here (21): what it showed, after a draft held here is saved or discarded.
+    if (w.move && MOVES.get(w.move)?.state === "sent") {
+      if (this.dirty) { this.pendingSwitch = { target: w }; cx.notify(); return; }
+      this.openTarget(w, cx);
+      return;
+    }
     if (sameFile({ root: this.root, file: this.file, on: this.on }, w)) { this.jumpTo(w, cx); this.noteOpened(this.file); return; }
     if (this.dirty) { this.pendingSwitch = { target: w }; cx.notify(); return; }
     this.openTarget(w, cx);
@@ -775,6 +881,7 @@ export default class Files extends View {
   // A path inside the folder it follows opens there (a pin goes); else inside the pinned folder shown;
   // else Files pins to the path's folder (a file's) or the path (a folder), with ↩ back.
   openTarget(w, cx) {
+    if (w.move) { const m = MOVES.get(w.move); if (m?.state === "sent") { this.applyMove(w.move, m, cx); return; } }
     const on = w.on ?? null;
     if (!this.context) this.refresh(cx);
     // The file open now: only the cursor moves (a reload would drop an unsaved draft).
@@ -787,7 +894,7 @@ export default class Files extends View {
     const rel = inFollowed !== null && !this.pin ? inFollowed : this.root && (this.on ?? null) === on ? relFromRoot(this.root, w.path) : null;
     if (w.isDir) {
       if (rel === null) { this.pin = { root: w.path, on }; this.refresh(cx); }
-      else { this.show(null); if (rel) this.expandTo(rel, cx, true); this.rail = "files"; this.reveal = rel; }
+      else { this.show(null); this.setScope(rel, cx); } // scoped to it (22)
       cx.notify();
       return;
     }
@@ -799,12 +906,12 @@ export default class Files extends View {
       this.refresh(cx);
       const inPin = under || baseName(w.path);
       if (under) { this.expandTo(under, cx); this.reveal = under; this.rail = "files"; }
-      this.show(inPin, cx, { line: w.line, col: w.col });
+      this.show(inPin, cx, { line: w.line, col: w.col, mode: w.mode ?? null });
       this.noteOpened(inPin);
     } else {
       this.expandTo(rel, cx);
       this.reveal = rel;
-      this.show(rel, cx, { line: w.line, col: w.col });
+      this.show(rel, cx, { line: w.line, col: w.col, mode: w.mode ?? null });
       this.noteOpened(rel);
     }
     cx.notify();
@@ -845,11 +952,13 @@ export default class Files extends View {
     this.codeFocused = false; // a released editor sends no blur: a swap mustn't take the keyboard back
     this.findOpen = false; this.findMatches = []; this.findIdx = -1; this.findCapped = false; this.findText = null; this.findQuery = null; this.findFrom = null; this.findEditAt = 0;
     this.mdWant = null; this.mdProbe = null; this.mdColH = 0;
+    this.handPending = false;
   }
 
   // Opens a file (path under the root), or none. A file with unsaved edits asks first (pick()).
   show(path, cx, opts = {}) {
     if (path) this.railUp = false; // a file shown (a target, a Cmd-click, a link) lowers the narrow tree
+    if (path && path !== this.file && props()?.beside) this.treeHidden = true; // beside a terminal, a file opened takes the pane's width (23); Reload of the open one leaves the tree as it is
     // The find strip stays for the next file, when that one opens as text (its query runs there).
     const keepFind = Boolean(path && this.findOpen), findHadKeys = Boolean(this.findFocused);
     // No file next: the box is about to go, so Files takes the keyboard now rather than leave it with nothing drawn.
@@ -871,6 +980,8 @@ export default class Files extends View {
       hand = { ...hand, view: hand.dirty || !opts.line };
       if (hand.view) opts = { ...opts, line: null, col: null };
     }
+    // A handed-over draft (21): what's asked next waits until it's in the editor (applyWanted()).
+    this.handPending = Boolean(hand?.dirty);
     // Each load has its own number: a load overtaken by another (the same file shown again) does nothing.
     const seq = this.loadSeq = (this.loadSeq ?? 0) + 1;
     cx.spawn(async cx => {
@@ -913,7 +1024,8 @@ export default class Files extends View {
         this.snapshot = editable ? text : null;
         const pk = previewKind(path);
         if (pk) {
-          this.mode = opts.line ? "source" : this.modeFor(pk);
+          // A mode asked for (Pop out file keeps the one Files showed, 23) wins over the line's Source.
+          this.mode = ["source", "preview", "split"].includes(opts.mode) ? opts.mode : opts.line ? "source" : this.modeFor(pk);
           if (this.truncated) this.mode = "source";
         }
         const code = this.makeCode(this.truncated ? text + `\n… (truncated at ${formatSize(DISPLAY_LIMIT)})` : text, editable);
@@ -940,7 +1052,7 @@ export default class Files extends View {
         if (opts.line && mine() && this.code) {
           const off = offsetForLine(text, opts.line, opts.col ?? 1);
           this.code.set_selected_range({ start: off, end: off });
-          this.code.focus();
+          if (this.editorMounted()) this.code.focus(); else this.handle.focus(); // in Preview the editor isn't drawn
         } else if (this.single && mine() && this.code) {
           // The one-file editor takes the keyboard when its file is in (a window gets none from Herdr).
           if (this.editorMounted()) this.code.focus(); else this.handle.focus();
@@ -948,7 +1060,7 @@ export default class Files extends View {
       } catch (e) { if (mine()) this.fileError = String(e?.message ?? e); }
       finally {
         if (mine()) {
-          this.loadingFile = false; if (!on && ext) this.discoverApps(ext, abs, cx);
+          this.loadingFile = false; this.handPending = false; if (!on && ext) this.discoverApps(ext, abs, cx);
           // The strip had the keyboard and this file has none (binary, an image, gone): Files takes it.
           if (keepFind && findHadKeys && !this.findOpen && this.findFocused) this.handle.focus();
         }
@@ -962,6 +1074,7 @@ export default class Files extends View {
   // mode and its cursor. Copies of the draft go on from here.
   takeUp(hand, editable, pk) {
     if (!this.code) return;
+    if (hand.move) { const m = MOVES.get(hand.move); if (m) m.state = "taken"; } // the copy it came from lets go now (21)
     if (editable && hand.dirty && typeof hand.text === "string") {
       if (typeof hand.snapshot === "string") this.snapshot = hand.snapshot;
       this.code.set_value(hand.text);
@@ -997,7 +1110,7 @@ export default class Files extends View {
   async settleSwitch(how, cx) {
     const sw = this.pendingSwitch;
     if (!sw) return;
-    if (how === "cancel") { this.pendingSwitch = null; cx.notify(); return; }
+    if (how === "cancel") { this.refuseMove(sw); this.pendingSwitch = null; cx.notify(); return; }
     // Open in Files with the switcher gone meanwhile: nothing is saved or dropped, the strip goes and the
     // title bar says why (sendToFiles() would refuse after the step).
     if (sw.files && switcherAway(shared("workspaces.switcher.alive"), Date.now())) { this.pendingSwitch = null; this.filesAwayAt = Date.now(); cx.notify(); return; }
@@ -1006,9 +1119,11 @@ export default class Files extends View {
     this.pendingSwitch = null;
     if (sw.closeDialog) { this.finishClose(); return; }
     if (sw.files) { this.sendToFiles(sw.line, cx); return; }
+    if (sw.pop) { this.popOut(cx); return; }
     if (sw.unpin) { this.pin = null; this.refresh(cx); }
     else if (sw.target) this.openTarget(sw.target, cx);
     else if (sw.close) this.show(null);
+    else if (typeof sw.scope === "string") { this.show(null); this.setScope(sw.scope, cx); }
     else { this.show(sw.path, cx, sw.opts ?? {}); this.noteOpened(sw.path); }
     cx.notify();
   }
@@ -1852,7 +1967,7 @@ export default class Files extends View {
     if (this.withOpen) { this.withOpen = false; cx.notify(); return; }
     if (this.findOpen) { this.closeFind(cx); return; }
     if (this.pendingSwitch?.closeDialog) { if (fresh) this.closeDialog(cx, "esc"); return; }
-    if (this.pendingSwitch) { this.pendingSwitch = null; cx.notify(); return; }
+    if (this.pendingSwitch) { this.refuseMove(this.pendingSwitch); this.pendingSwitch = null; cx.notify(); return; }
     this.closeDialog(cx, "esc");
   }
 
@@ -1887,6 +2002,208 @@ export default class Files extends View {
     setShared("workspaces.files.open", pushAsk(shared("workspaces.files.open"), filesAsk(abs, line, now, `${now}-float-${this.id}`), now));
     this.closedTo = "files"; // the close stamp says where it went (a dialog under it may close too, so Files is seen)
     closeOverlay(props()?.overlay);
+  }
+
+  // Placement (21) ------------------------------------------------------
+  // What this copy shows, for the copy that takes its place: the folder, open folders, the file with its
+  // text, the text it was read as, unsaved or not, the cursor and the mode.
+  handState() {
+    let sel = null;
+    try { sel = this.code?.selected_range() ?? null; } catch { /* none */ }
+    const file = this.file && this.root ? `${this.root}/${this.file}` : null, text = file && this.code ? this.code.value() : null;
+    return { root: this.root ?? null, on: this.on ?? null, folders: [...this.folders], scope: this.scope ?? "", rail: this.rail, file, text,
+      snapshot: this.snapshot, dirty: Boolean(this.dirty && text !== null), sel, mode: this.mode ?? null, line: file ? this.cursorLine(true) : null };
+  }
+
+  // Takes up what another copy showed (h: handState()): its folder (pinned to it unless it's the one this
+  // copy follows), open folders and file, with its draft, cursor and mode (show() takes them up when the
+  // file is read: this.handoff, takeUp()). move: the move's id, marked taken there. False: nothing changed.
+  takeHand(h, cx, move = null) {
+    if (!h || typeof h.root !== "string" || !h.root || this.dirty) return false;
+    const on = h.on ?? null, follow = this.place();
+    this.pin = follow.cwd === h.root && (follow.on ?? null) === on ? null : { root: h.root, on };
+    this.refresh(cx);
+    if (this.root !== h.root || (this.on ?? null) !== on) return false;
+    if (h.rail === "files" || h.rail === "search") this.rail = h.rail;
+    for (const f of Array.isArray(h.folders) ? h.folders : []) if (typeof f === "string" && f) this.expand(f, cx);
+    const rel = typeof h.file === "string" ? relFromRoot(h.root, h.file) : null, scope = typeof h.scope === "string" ? h.scope : "";
+    this.scope = "";
+    if (rel) {
+      this.handoff = { path: h.file, text: h.text, snapshot: h.snapshot, dirty: Boolean(h.dirty), sel: h.sel ?? null, mode: h.mode ?? null, move };
+      this.expandTo(rel, cx); this.reveal = rel;
+      this.show(rel, cx, {});
+    } else this.show(null);
+    if (scope) { this.scope = scope; this.expand(scope, cx); } // as it was there, the file outside it or not (22)
+    cx.notify();
+    return true;
+  }
+
+  // A move landing here: taken up (a draft is marked taken once it's in the editor, takeUp()), else refused.
+  applyMove(id, m, cx) {
+    if (!this.takeHand(m, cx, id)) { m.state = "refused"; return; }
+    if (!m.dirty) m.state = "taken";
+  }
+
+  // The strip that held a move was answered Cancel (or Esc): the copy it came from stays as it is.
+  refuseMove(sw) {
+    const id = sw?.target?.move, m = id ? MOVES.get(id) : null;
+    if (m?.state === "sent") m.state = "refused";
+  }
+
+  // A placement button (21): this copy's state goes to MOVES and the switcher is asked to open Files there
+  // (to: "window" | "full" | "beside"), naming the move. Nothing here changes until it's taken (fast()).
+  placeTo(to, cx) {
+    const now = Date.now();
+    if (switcherAway(shared("workspaces.switcher.alive"), now)) { notify(AWAY); return; }
+    if (this.saving || this.edit?.busy || !this.root) return;
+    if (this.moving && now - this.moving.at >= 0 && now - this.moving.at < 3000) return; // a double-click asks once
+    if (this.moving) MOVES.delete(this.moving.id);
+    for (const [k, v] of MOVES) if (!(now - v.at >= 0 && now - v.at < MOVE_WAIT * 2)) MOVES.delete(k);
+    const h = this.handState(), id = `${now}-move-${this.id}`, p = props() ?? {}, loc = this.place();
+    MOVES.set(id, { ...h, state: "sent", at: now });
+    this.moving = { id, at: now, file: h.file, text: h.text, to };
+    setShared("workspaces.files.open", pushOpen(shared("workspaces.files.open"), {
+      path: h.file ?? h.root, isDir: !h.file, line: h.line, col: null, on: h.on, space: (p.browser ? p.space : null) ?? loc.space ?? null,
+      tab: loc.tab ?? null, placement: to, root: h.root, move: id,
+    }, now, id));
+    cx.notify();
+  }
+
+  // The move was taken: this copy lets go of what it showed (its draft is the other copy's now): a window
+  // closes, a pane beside the terminals closes, full size shows the folder. Typed on since it was sent: it
+  // stays as it is, so nothing typed is lost.
+  leaveAfterMove(sent, cx) {
+    const now = this.file && this.root ? `${this.root}/${this.file}` : null;
+    if (now && now === sent.file && this.code && this.dirty && this.code.value() !== sent.text) { cx.notify(); return; }
+    this.show(null);
+    const p = props() ?? {};
+    // Full size floating itself goes out of sight only now that the window has it (a Cancel at its Save / Discard
+    // ask left it here).
+    if (p.screen && sent.to === "window" && shared("workspaces.screen")?.screen === "files") setShared("workspaces.screen", null);
+    if (this.browser) { this.leaving = true; closeOverlay(p.overlay); return; }
+    if (p.beside && p.tab) {
+      const ledger = shared("workspaces.beside.panes") ?? {}, ps = panes();
+      const mine = ps.find((x) => x.tab === p.tab && !x.terminal && ledger[x.pane]?.screen === "files");
+      if (mine && ps.filter((x) => x.tab === p.tab).length > 1) run("pane.close", { pane: mine.pane });
+    }
+    cx.notify();
+  }
+
+  // The tab a Dock beside would join: the shown tab of the space this copy follows, on this computer, not a
+  // space's holder (ws-empty-space's tab), with the name "Dock beside" shows (ws-tabs' backName). Null: none.
+  dockTab() {
+    if (shared("workspaces.covered")) return null;
+    const space = spaces().find((s) => s.id === this.place().space);
+    if (!space || space.machine) return null;
+    const ps = panes(), real = (space.tabs ?? []).filter((c) => ps.some((x) => x.tab === c.id && x.mod !== "ws-empty-space"));
+    const tab = real.find((c) => c.active) ?? real[0];
+    if (!tab) return null;
+    const name = tab.named && tab.name ? tab.name : ps.find((x) => x.tab === tab.id && x.program?.agent)?.program?.name ?? "the terminals";
+    return { id: tab.id, name };
+  }
+
+  // The space Open full size would show Files in, or null: the window's own, else the shown one, not while the
+  // workspace is covered. The switcher opens a dialog for a file where there's none, so the window doesn't offer it.
+  fullSpace() {
+    if (shared("workspaces.covered")) return null;
+    return spaces().find((s) => s.id === this.place().space) ?? null;
+  }
+
+  // The placement buttons this copy shows (21), in its corner.
+  placeButtons(t) {
+    const p = props() ?? {}, out = [];
+    if (this.single || !(p.screen || p.beside || this.browser)) return out;
+    const dock = p.screen || this.browser ? this.dockTab() : null;
+    if (p.screen || p.beside) out.push(this.iconButton(t, "ws-files-float", "float", "Float window", (cx) => this.placeTo("window", cx)));
+    if (dock) out.push(this.iconButton(t, "ws-files-dock", "beside", `Dock beside ${dock.name}`, (cx) => this.placeTo("beside", cx)));
+    if (p.beside || (this.browser && this.fullSpace())) out.push(this.iconButton(t, "ws-files-full", "full", "Open full size", (cx) => this.placeTo("full", cx)));
+    return out;
+  }
+
+  // Floating (21): the title bar to drag the window by. Files, the folder as ~/… (its path as a tooltip),
+  // the placement buttons and ×, whose presses are stopped so they never start a drag.
+  browserTitle(t) {
+    const stop = (_e, cx) => cx.stop_propagation();
+    return h_flex().id("ws-files-btitle").h(32).flex_none().pl(12).pr(4).gap(6).items_center().bg(t.chrome).border_b(1).border_color(t.border).rounded_t(frameInner())
+      .child(svg("mods/ws-files/folder.svg").size(14).flex_none().text_color(t.muted))
+      .child(div().flex_none().text_size(13).font_semibold().child("Files"))
+      .child(div().id("ws-files-btitle-dir").flex_1().min_w(0).ml(2).truncate().text_size(12).text_color(t.dim).tooltip(this.root ?? "").child(this.root ? tildePath(this.root, home()) : ""))
+      .children(this.placeButtons(t).map((b) => b.on_mouse_down("left", stop)))
+      .child(this.iconButton(t, "ws-files-bx", "x", "Close", (cx) => this.closeDialog(cx)).on_mouse_down("left", stop));
+  }
+
+  // Folders (22) ---------------------------------------------------------
+  // The rail scoped to a folder under the root ("" the root): its entries at the top of the tree, under the
+  // breadcrumbs; the tree starts at its top. The open file stays (a breadcrumb only moves the tree).
+  setScope(rel, cx) {
+    const scope = typeof rel === "string" ? rel.replace(/^\/+|\/+$/g, "") : "";
+    if (scope) this.expand(scope, cx);
+    this.scope = scope; this.cursor = null; this.reveal = null; this.revealKids = null; this.treeTop = true;
+    this.rail = "files";
+    if (this.filter.value()) this.filter.set_value("");
+    cx.notify();
+  }
+
+  // Into a folder (a double-click, Open folder, a row's →, the listing): scoped to it, its listing in the
+  // viewer (the open file closes; over unsaved edits the strip asks first).
+  enterFolder(rel, cx) {
+    if (this.dirty && this.file) { this.pendingSwitch = { scope: rel }; cx.notify(); return; }
+    this.show(null);
+    this.setScope(rel, cx);
+  }
+
+  // The scoped folder's listing (22), in the viewer while no file is open: folders, then files, each with
+  // its icon, git mark and size; a click opens the file or enters the folder, a right-click is its menu.
+  folderListing(t) {
+    const dir = this.scope || "", list = this.entries.get(dir);
+    const name = dir ? baseName(dir) : baseName(this.root ?? "") || this.root || "";
+    if (!this.root) return this.centered(t, "folder", "No folder", "Files shows the folder of the terminal it follows.");
+    if (!list) {
+      if (this.error) return this.centered(t, "warn", "Can't list this folder", this.error);
+      return this.centered(t, "folder", "Loading…", "");
+    }
+    const rows = list.filter((e) => !this.hidden(dir ? `${dir}/${e.name}` : e.name, e)).map((e) => ({ ...e, path: dir ? `${dir}/${e.name}` : e.name }));
+    if (!rows.length) {
+      if (list.length) return this.centered(t, "eye-off", `Only ${this.git ? "ignored" : "hidden"} files here`, `${name} holds only files ${this.git ? "git ignores" : "whose names start with a dot"}. The eye above the tree shows them.`);
+      return this.centered(t, "folder", "This folder is empty", this.writes() ? `${name} has nothing in it yet.` : `${name} has nothing in it.`,
+        this.writes() ? [this.textButton(t, "ws-files-ls-new-file", "New file", (cx) => this.startNew("file", dir, cx), "outline"),
+          this.textButton(t, "ws-files-ls-new-folder", "New folder", (cx) => this.startNew("folder", dir, cx), "outline")] : []);
+    }
+    const folders = rows.filter((r) => r.dir).length, sizes = this.sizes?.key?.startsWith(`${this.context?.key}|${dir}|`) ? this.sizes.map : null;
+    return v_flex().id(`ws-files-ls-${dir}`).flex_1().min_h(0).overflow_y_scrollbar().px(10).py(8)
+      .child(div().flex_none().px(8).pt(2).pb(6).text_size(11.5).text_color(t.dim).child(countWords(folders, rows.length - folders)))
+      .children(rows.map((r) => {
+        const id = `ws-files-ls-row-${r.path}`, mark = r.dir ? null : this.marks[`${this.root}/${r.path}`], size = r.dir ? null : sizes?.get(r.name);
+        return this.withMenu(h_flex().id(id).h(28).flex_none().px(8).gap(8).items_center().rounded(6).cursor_pointer().text_size(12.5)
+          .hover((s) => s.bg(t.hover)).when(this.menu?.rowId === id, (s) => s.border_1().border_color(t.accent))
+          .drag_paths([`${this.root}/${r.path}`], { on: this.on ?? null })
+          .on_mouse_down("right", (e, cx) => this.openMenu(e, id, r, "tree", cx))
+          .on_click((_e, cx) => { if (r.dir) this.enterFolder(r.path, cx); else { this.expandTo(r.path, cx); this.reveal = r.path; this.pick(r.path, cx); } })
+          .child(svg(`mods/ws-files/${iconOf(r.name, r.dir)}.svg`).size(14).flex_none().text_color(t.muted))
+          .child(div().flex_1().min_w(0).truncate().child(r.name))
+          .when(Boolean(mark), (s) => s.child(div().flex_none().text_size(10.5).font_semibold().text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark)))
+          .child(div().w(64).flex_none().text_right().text_size(11.5).text_color(t.dim).child(size != null ? formatSize(size) : "")), id, t);
+      }));
+  }
+
+  // Pop out file (23) ------------------------------------------------------
+  // Why the open file can't pop out (the button greyed with this as its tooltip), or null when it can.
+  popBlock(st) {
+    // floatfile.js opens a path that starts with "/"; a Windows folder's is C:\…
+    if (!this.on && this.file && this.root && !`${this.root}/${this.file}`.startsWith("/")) return "The floating editor can't open Windows paths yet. Open in ▾ starts an app for it.";
+    if (this.on) return "Files on another machine stay here: the floating editor opens files on this computer.";
+    if (st === "binary") return "Herdr can't show this format in the floating editor. Open in ▾ starts an app for it.";
+    return null;
+  }
+
+  // The open file in the one-file editor, floating as a window (floatfile.js; one per file: a window showing
+  // it already comes forward), at the cursor's line and in the mode shown. Over unsaved edits the strip asks.
+  popOut(cx) {
+    if (!this.file || !this.root || this.saving || this.popBlock(this.state())) return;
+    if (this.dirty) { this.pendingSwitch = { pop: true }; this.answeredAt = Date.now(); cx.notify(); return; }
+    const abs = `${this.root}/${this.file}`, line = this.code ? this.cursorLine(true) : null;
+    const mode = previewKind(this.file) && !this.truncated ? this.mode ?? null : null;
+    cx.spawn(async () => { await openFloating(abs, { line, mode }); });
   }
 
   revealInTree(cx) {
@@ -1930,7 +2247,7 @@ export default class Files extends View {
   keyDown(e, cx) {
     const m = e.modifiers ?? {}, cmd = m.platform || m.control;
     // A one-file window gets Esc as a key (Herdr's overlay.close is a dialog's): the dialog's order.
-    if (e.key === "escape" && this.single === "window") { cx.stop_propagation(); if (!e.is_held) this.dialogClose(cx); return; } // a held Esc's repeats aren't more presses
+    if (e.key === "escape" && (this.single === "window" || this.browser)) { cx.stop_propagation(); if (!e.is_held) this.dialogClose(cx); return; } // a held Esc's repeats aren't more presses
     // Any key takes Discard's question back; Esc does only that.
     if (this.discardArmed) { this.disarm(cx); if (e.key === "escape") { cx.stop_propagation(); return; } }
     if (cmd && !m.shift && !m.alt && e.key === "s") {
@@ -1974,7 +2291,7 @@ export default class Files extends View {
     if (e.key === "escape") {
       if (this.withOpen) { this.withOpen = false; cx.stop_propagation(); cx.notify(); }
       else if (this.findOpen && this.state() === "text" && Boolean(this.code) && !(this.narrowNow && this.railUp)) { cx.stop_propagation(); this.closeFind(cx); } // only a strip in sight
-      else if (this.pendingSwitch) { this.pendingSwitch = null; cx.stop_propagation(); cx.notify(); }
+      else if (this.pendingSwitch) { this.refuseMove(this.pendingSwitch); this.pendingSwitch = null; cx.stop_propagation(); cx.notify(); }
       return;
     }
   }
@@ -2033,6 +2350,7 @@ export default class Files extends View {
     switch (id) {
       case "new-file": case "new-folder": this.startNew(id === "new-file" ? "file" : "folder", here, cx); break;
       case "search": this.searchFolder(here, cx); break;
+      case "open-folder": this.enterFolder(m.path, cx); break;
       case "reveal": this.openWith({ id: "reveal" }, cx, false, { abs, ext: "", dir: m.dir }); break;
       case "terminal": {
         const space = this.place().space;
@@ -2395,6 +2713,9 @@ export default class Files extends View {
   // Pieces ---------------------------------------------------------------
 
   iconButton(t, id, icon, tip, onClick, opts = {}) {
+    // off: greyed, its tooltip saying why, a click does nothing (23).
+    if (opts.off) return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).opacity(0.6).tooltip(tip)
+      .child(svg(`mods/ws-files/${icon}.svg`).size(14));
     return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
       .text_color(opts.on ? t.foreground : t.muted).when(Boolean(opts.on), (s) => s.bg(t.selected)).hover((s) => s.bg(t.hover).text_color(t.foreground))
       // No tooltip while the menu it opened is up (gpui drops a shown one once it's gone).
@@ -2484,10 +2805,12 @@ export default class Files extends View {
       .child(svg(`mods/ws-files/${icon}.svg`).size(13)).child(label);
     // A press anywhere here puts ⌘F on the tree's cursor (keysAt; a row's click sets the cursor itself).
     return v_flex().size_full().min_h(0).bg(t.chrome).when(!narrow, (s) => s.border_r(1).border_color(t.border))
+      .when(this.browser && !narrow, (s) => s.rounded_bl(frameInner()))
       .on_mouse_down("left", () => { this.keysAt = "tree"; })
       .child(h_flex().h(38).flex_none().px(8).gap(4).items_center().border_b(1).border_color(t.border)
         .child(tab("files", "folder", "Files")).child(tab("search", "search", "Search"))
-        .when(Boolean(props()?.file) && narrow, (s) => s.child(div().flex_1()).child(this.iconButton(t, "ws-files-x-rail", "x", "Close", (cx) => this.closeDialog(cx)))))
+        .when(Boolean(props()?.file) && narrow, (s) => s.child(div().flex_1()).child(this.iconButton(t, "ws-files-x-rail", "x", "Close", (cx) => this.closeDialog(cx))))
+        .when(this.cornerAt === "rail", (s) => s.child(div().flex_1()).children(this.placeButtons(t))))
       .child(this.rail === "search" ? this.searchView(t) : this.treeView(t));
   }
 
@@ -2513,14 +2836,14 @@ export default class Files extends View {
   treeRows() {
     const visible = new Map();
     for (const [dir, list] of this.entries) visible.set(dir, list.filter((e) => !this.hidden(dir ? `${dir}/${e.name}` : e.name, e)));
-    return filterEntries(visible, this.folders, this.filter.value(), TOTAL);
+    return filterEntries(visible, this.folders, this.filter.value(), TOTAL, this.scope || "");
   }
 
   // The tree takes ↑ ↓ ← → Enter while it's in sight and the view itself has the keyboard (not a
   // box or the editor), with no menu, edit row, strip or list open over it.
   treeHasKeys() {
     return !this.single && this.rail === "files" && !this.menu && !this.edit && !this.pendingSwitch && !this.withOpen && !this.flatMode()
-      && !(this.narrowNow && this.file && !this.railUp) && Boolean(this.handle?.is_focused());
+      && !(this.narrowNow && this.file && !this.railUp) && !(this.treeHidden && !this.narrowNow) && Boolean(this.handle?.is_focused());
   }
 
   // A key on the tree (filesfacts treeStep): the cursor moves, kept in sight (reveal); a folder opens
@@ -2529,7 +2852,7 @@ export default class Files extends View {
     const rows = this.treeRows(), has = (p) => p != null && rows.some((r) => r.path === p);
     const { cursor, act } = treeStep(rows, has(this.cursor) ? this.cursor : has(this.file) ? this.file : null, key);
     this.cursor = cursor; this.reveal = cursor; this.keysAt = "tree";
-    if (act === "open" && !this.folders.has(cursor)) this.expand(cursor, cx);
+    if (act === "open" && !this.folders.has(cursor)) { this.expand(cursor, cx); this.revealKids = { path: cursor, at: Date.now() }; }
     else if (act === "close" && this.folders.has(cursor)) this.toggle(cursor, cx);
     else if (act === "pick") this.pick(cursor, cx);
     cx.notify();
@@ -2558,8 +2881,43 @@ export default class Files extends View {
     const rows = flat ? [] : this.treeRows();
     const folder = baseName(this.root ?? "") || this.root || "";
     const followed = this.pin ? baseName(this.place().cwd ?? "") : "";
-    const revealAt = this.reveal ? rows.findIndex((r) => r.path === this.reveal) : -1;
+    const { els, keys } = flat ? { els: [], keys: [] } : this.treeItems(t, rows);
+    const revealAt = this.reveal ? keys.indexOf(this.reveal) : -1;
     if (revealAt >= 0) { this.treeScroll.scroll_to_item(revealAt); this.reveal = null; }
+    if (this.treeTop) { this.treeTop = false; if (keys.length) this.treeScroll.scroll_to_item(0); }
+    // A folder opened with a click (22): once its listing is in, it and up to 5 of its rows are brought into view.
+    const rk = this.revealKids;
+    if (rk && !flat) {
+      const i = keys.indexOf(rk.path), age = Date.now() - rk.at;
+      if (i < 0 || !(age >= 0 && age < 5000)) this.revealKids = null;
+      else if (!this.pending.has(rk.path)) {
+        let j = i;
+        for (let k = i + 1, n = 0; k < keys.length && n < 5; k++, n++) {
+          if (keys[k] === `ph:${rk.path}` || String(keys[k]).startsWith(`${rk.path}/`)) j = k; else break;
+        }
+        this.treeScroll.scroll_to_item(j);
+        // and the folder's own row, a frame later (scrolled up to its last row, the folder would be above)
+        if (j !== i) { this.reveal = rk.path; this.revealNudge = true; }
+        this.revealKids = null;
+      }
+    }
+    const scope = this.scope || "";
+    // Scoped, a bar of breadcrumbs under the root row, from the root down to the scope (22).
+    const crumbBar = () => {
+      const cs = crumbs(folder, scope);
+      return h_flex().id("ws-files-crumbs").h(24).flex_none().mx(12).mb(4).min_w(0).overflow_hidden().items_center().gap(4).text_size(12)
+        .children(cs.flatMap((c, i) => {
+          const last = i === cs.length - 1;
+          // The ancestors keep their names (up to 64 px each, crumbs() folds the middle of a deep path into
+          // "…"); the scope's own name takes the room left and is the one cut when squeezed.
+          const el = div().id(`ws-files-crumb-${i}`).truncate().when(last, (x) => x.min_w(24).flex_shrink(1)).when(!last, (x) => x.flex_none().max_w(64))
+            .when(last, (x) => x.font_semibold().text_color(t.foreground).tooltip(`${this.root}/${scope}`))
+            .when(!last, (x) => x.text_color(t.muted).cursor_pointer().hover((y) => y.text_color(t.foreground)).tooltip(c.scope ? `${this.root}/${c.scope}` : this.root ?? "")
+              .on_click((_e, cx) => this.setScope(c.scope, cx)))
+            .child(c.name);
+          return i ? [div().flex_none().text_color(t.dim).child("/"), el] : [el];
+        }));
+    };
     return v_flex().flex_1().min_h(0)
       .child(h_flex().h(32).flex_none().pl(12).pr(6).gap(6).items_center()
         .when(Boolean(this.pin), (s) => s.child(this.iconButton(t, "ws-files-unpin", "undo", followed ? `Back to ${followed}` : "Back to the followed folder", (cx) => this.unpin(cx))))
@@ -2573,6 +2931,7 @@ export default class Files extends View {
         .child(this.iconButton(t, "ws-files-ignored", this.showIgnored ? "eye" : "eye-off", this.git ? (this.showIgnored ? "Hide ignored files" : "Show ignored files") : (this.showIgnored ? "Hide hidden files" : "Show hidden files"),
           (cx) => { this.showIgnored = !this.showIgnored; this.keep("ignored", this.showIgnored ? "1" : "0", String(this.fcfg["show-ignored"] === true)); this.listAll(cx); cx.notify(); }, { on: this.showIgnored }))
         .child(this.iconButton(t, "ws-files-refresh-tree", "refresh", "Refresh", (cx) => this.refresh(cx))))
+      .when(Boolean(scope), (s) => s.child(crumbBar()))
       .child(div().px(8).pb(6).flex_none()
         .child(h_flex().id("ws-files-filter").h(28).px(8).gap(6).items_center().rounded(6).border_1().border_color(t.border).bg(t.background).cursor_text()
           .on_key_down((e, cx) => this.filterKey(e, rows, cx))
@@ -2586,10 +2945,10 @@ export default class Files extends View {
       .child(this.withMenu(v_flex().id("ws-files-tree-area").flex_1().min_h(0)
         .on_mouse_down("right", (e, cx) => this.openMenu(e, "root", { path: "", dir: true }, "root", cx))
         .child(flat ? this.flatList(t, folder) : v_flex().id("ws-files-tree").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.treeScroll).px(6).pb(6)
-        .children(this.withEditRow(t, rows))
+        .children(els)
         .when(Boolean(this.error) || !rows.length, (s) => s.child(div().p(8).text_size(12).text_color(t.dim)
-          .child(this.error || (query ? "No match in the folders open in the tree." : this.loading && !this.entries.size ? "Loading files…"
-            : this.root && (this.entries.get("")?.length ?? 0) > 0 ? `Only ${this.git ? "ignored" : "hidden"} files here. The eye above shows them.`
+          .child(this.error || (query ? "No match in the folders open in the tree." : (this.loading || this.pending.has(scope)) && !this.entries.has(scope) ? "Loading files…"
+            : this.root && (this.entries.get(scope)?.length ?? 0) > 0 ? `Only ${this.git ? "ignored" : "hidden"} files here. The eye above shows them.`
             : this.root ? (this.writes() ? "This folder is empty. + above, or a right-click here, makes a file." : "This folder is empty") : "No folder"))))
         .when(this.limited, (s) => s.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))), "root", t));
   }
@@ -2621,15 +2980,26 @@ export default class Files extends View {
       .child(div().px(8).pt(6).text_size(11).text_color(t.dim).child(line));
   }
 
-  // The tree's rows, with the edit row of a new file or folder at the top of the folder it goes in.
-  withEditRow(t, rows) {
-    const out = rows.map((r) => this.treeRow(t, r)), ed = this.edit;
-    if (!ed || ed.mode === "rename") return out;
-    const at = ed.dir ? rows.findIndex((r) => r.path === ed.dir) : -1;
-    out.splice(at + 1, 0, this.editRow(t, at >= 0 ? rows[at].depth + 1 : 0));
+  // The tree's rows (els, and keys: what each child of the scrolling area is: a row's path, "edit:" for the
+  // edit row of a new file or folder, at the top of the folder it goes in, "ph:<path>" for an open folder
+  // that shows nothing: Loading…, Empty folder, Only ignored files (22)).
+  treeItems(t, rows) {
+    const els = [], keys = [], ed = this.edit && this.edit.mode !== "rename" ? this.edit : null, q = this.filter.value().trim();
+    const top = ed && (!ed.dir || ed.dir === (this.scope || "")), at = ed && !top ? rows.findIndex((r) => r.path === ed.dir) : -1;
+    if (ed && at < 0) { els.push(this.editRow(t, 0)); keys.push("edit:"); }
+    rows.forEach((r, i) => {
+      els.push(this.treeRow(t, r)); keys.push(r.path);
+      if (ed && at === i) { els.push(this.editRow(t, r.depth + 1)); keys.push("edit:"); return; }
+      if (!r.dir || !r.open || q || (rows[i + 1] && rows[i + 1].depth > r.depth)) return;
+      const list = this.entries.get(r.path);
+      const words = this.pending.has(r.path) ? "Loading…" : list ? (list.length ? `Only ${this.git ? "ignored" : "hidden"} files` : "Empty folder") : null;
+      if (!words) return;
+      els.push(div().h(24).flex_none().pl(6 + (r.depth + 1) * 14 + 18).flex().items_center().text_size(12).text_color(t.dim).child(words));
+      keys.push(`ph:${r.path}`);
+    });
     // Brought into view once, when its folder's row is there (a long folder, a scrolled tree).
-    if (!ed.inView && (!ed.dir || at >= 0)) { ed.inView = true; this.treeScroll.scroll_to_item(at + 1); }
-    return out;
+    if (ed && !ed.inView && (top || at >= 0)) { ed.inView = true; this.treeScroll.scroll_to_item(keys.indexOf("edit:")); }
+    return { els, keys };
   }
 
   treeRow(t, r) {
@@ -2646,10 +3016,26 @@ export default class Files extends View {
       .when(dim, (s) => s.text_color(t.dim))
       .drag_paths([abs], { on: this.on ?? null })
       .on_mouse_down("right", (e, cx) => this.openMenu(e, id, r, "tree", cx))
-      .on_click((_e, cx) => { this.cursor = r.path; this.keysAt = "tree"; this.handle.focus(); if (r.dir) this.toggle(r.path, cx); else this.pick(r.path, cx); })
+      // A folder: a click opens or closes it in place (opened, it's brought into view with its first rows once
+      // listed: revealKids), a double-click enters it (22).
+      .on_click((e, cx) => {
+        this.cursor = r.path; this.keysAt = "tree"; this.handle.focus();
+        if (!r.dir) { this.pick(r.path, cx); return; }
+        if ((e?.click_count ?? 1) >= 2) { this.enterFolder(r.path, cx); return; }
+        const opening = !this.folders.has(r.path);
+        this.toggle(r.path, cx);
+        if (opening) this.revealKids = { path: r.path, at: Date.now() };
+      })
+      .when(r.dir, (s) => s.on_hover((over, cx) => { if (over) this.hoverRow = r.path; else if (this.hoverRow === r.path) this.hoverRow = null; cx.notify(); }))
       .child(r.dir ? svg(`mods/ws-files/chevron-${r.open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
       .child(svg(`mods/ws-files/${iconOf(r.name, r.dir)}.svg`).size(14).flex_none().text_color(t.muted))
       .child(div().id(`${id}-name`).flex_1().min_w(0).truncate().child(r.name).when(this.menu?.rowId !== id, (x) => x.tooltip(r.path)))
+      // A folder's enter button, on the row under the pointer or the keyboard's cursor (22).
+      .when(r.dir && (this.hoverRow === r.path || cur), (s) => s.child(div().id(`${id}-enter`).size(20).mr(-4).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.muted)
+        .hover((x) => x.bg(t.selected).text_color(t.foreground)).tooltip("Open folder")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); this.enterFolder(r.path, cx); })
+        .child(svg("mods/ws-files/arrow-right.svg").size(12))))
       .when(open && this.dirty, (s) => s.child(div().size(6).flex_none().rounded(3).bg(t.accent)))
       .when(Boolean(mark), (s) => s.child(div().flex_none().text_size(10.5).font_semibold().text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark))), id, t);
   }
@@ -2732,7 +3118,9 @@ export default class Files extends View {
   }
 
   header(t, st, narrow) {
-    const p = props() ?? {}, { dir, base } = splitDirBase(this.file ?? "");
+    // No file open: the folder its listing shows (22).
+    const folderShown = !this.file && this.root ? this.scope || baseName(this.root) || this.root : null;
+    const p = props() ?? {}, { dir, base } = splitDirBase(this.file ?? folderShown ?? "");
     const editable = Boolean(this.code) && this.snapshot !== null;
     const pk = this.file && st === "text" && !this.truncated ? previewKind(this.file) : null;
     const pill = (id, label, color, dot = false) => h_flex().id(id).flex_none().h(18).px(6).gap(4).items_center().rounded(4).text_size(11).bg(fade(color, 0.14)).text_color(color)
@@ -2747,30 +3135,44 @@ export default class Files extends View {
     const copied = this.copiedAt ? this.copied : null;
     // The clean bar's buttons slide in where Discard and Save were: they wait out calm() after a discard.
     const calmly = (fn) => (cx) => { if (!this.calm()) fn(cx); };
-    const copy = this.iconButton(t, "ws-files-copy", copied === "path" ? "check" : "copy", copied === "path" ? "Copied" : `Copy path`, calmly((cx) => this.copyPath(cx)));
-    const copyText = this.iconButton(t, "ws-files-copy-text", copied === "text" ? "check" : "clipboard-copy", copied === "text" ? "Copied" : "Copy text", calmly((cx) => this.copyWhole(cx)));
+    // A narrow bar keeps Float window and Open full size at its end (the corner, below), so what's less central
+    // gives way as the pane narrows: Copy text under 500px, Pop out under 420 (340 where the bar has no corner),
+    // Find and Copy path under 340 (⌘F stays).
+    const zoomNow = Number(settings().zoom) > 0 ? Number(settings().zoom) : 1, measured = narrow && (this.size?.width ?? 0) > 0, room = measured ? this.size.width / zoomNow : Infinity;
+    // Under 340px over a draft, Discard (which reserves "Discard changes?") and Save leave no room for them: ← and the rail's row have them.
+    const corner = this.cornerAt === "viewer" && !(room < 340 && (this.dirty || failed));
+    const tight = room < (corner ? 420 : 340), crowded = corner && room < 500, cramped = corner && room < 340;
+    const copy = cramped ? null : this.iconButton(t, "ws-files-copy", copied === "path" ? "check" : "copy", copied === "path" ? "Copied" : `Copy path`, calmly((cx) => this.copyPath(cx)));
+    const copyText = crowded ? null : this.iconButton(t, "ws-files-copy-text", copied === "text" ? "check" : "clipboard-copy", copied === "text" ? "Copied" : "Copy text", calmly((cx) => this.copyWhole(cx)));
     const save = window()?.platform === "macos" ? "⌘S" : "Ctrl+S";
     // Find in file: text only, not while a strip asks; narrow over a draft it gives Discard and Save the room (⌘F stays).
-    const find = !this.pendingSwitch && st === "text" && Boolean(this.code) && !(narrow && (this.dirty || failed))
+    const find = !this.pendingSwitch && st === "text" && Boolean(this.code) && !(narrow && (this.dirty || failed)) && !cramped
       ? this.iconButton(t, "ws-files-find-btn", "search", `Find in file (${window()?.platform === "macos" ? "⌘F" : "Ctrl+F"})`,
         calmly((cx) => (this.findOpen ? this.closeFind(cx) : this.openFind(cx))), { on: this.findOpen })
       : null;
     const actions = find ? [find] : [];
+    // Pop out file (23): not in the one-file editor itself; greyed where it can't, saying why.
+    const popWhy = this.popBlock(st);
+    // A narrow pane has no room for it beside Open in and the placement icons (tight, above): ← and full size still reach it.
+    const pop = this.single || tight ? null : this.iconButton(t, "ws-files-pop", "pop-out", popWhy ?? "Pop out file", calmly((cx) => this.popOut(cx)), { off: Boolean(popWhy) });
     if (this.pendingSwitch && this.discardArmed) this.discardArmed = 0; // a strip that asks takes Discard's question back
     if (this.pendingSwitch) { /* the strip under the bar holds the answers */ }
-    else if (st === "gone" || st === "binary" || st === "error") actions.push(copy);
+    else if (st === "binary") { actions.push(copy); if (pop) actions.push(pop); }
+    else if (st === "gone" || st === "error") actions.push(copy);
     else if (st === "loading" || st === "empty") { /* nothing yet */ }
     else if (failed) actions.push(this.discardButton(t));
-    else if (this.dirty) actions.push(this.discardButton(t), this.textButton(t, "ws-files-save", this.saving ? "Saving…" : "Save", (cx) => cx.spawn(async (cx) => this.save(cx, { asNew: this.fileGone })), "solid", narrow ? null : save));
+    else if (this.dirty) actions.push(pop, this.discardButton(t), this.textButton(t, "ws-files-save", this.saving ? "Saving…" : "Save", (cx) => cx.spawn(async (cx) => this.save(cx, { asNew: this.fileGone })), "solid", narrow ? null : save));
     else if (this.truncated || st === "image") {
       actions.push(copy);
       if (!narrow) actions.push(this.iconButton(t, "ws-files-refresh", "refresh", "Reload from disk", calmly((cx) => this.show(this.file, cx))));
+      if (pop) actions.push(pop);
       // The one-file editor has no tree to reveal in, and its title bar's Open in Files leads to Open in ▾ (20).
       if (!this.on && !this.single) actions.push(this.openIn(t, "ws-files-open", "solid", narrow));
     } else {
       actions.push(copy, copyText);
       if (!narrow && !this.single) actions.push(this.iconButton(t, "ws-files-reveal", "reveal", "Reveal in tree", calmly((cx) => this.revealInTree(cx))));
       if (!narrow) actions.push(this.iconButton(t, "ws-files-refresh", "refresh", "Reload from disk", calmly((cx) => this.recheck(cx))));
+      if (pop) actions.push(pop);
       if (!this.on && !this.single) actions.push(this.openIn(t, "ws-files-open", "outline", narrow));
     }
     const sized = !narrow && this.fileSize !== null && (st === "text" || st === "image");
@@ -2781,12 +3183,16 @@ export default class Files extends View {
       .child(seg("source", "Source")).child(seg("preview", "Preview")).when(!narrow, (x) => x.child(seg("split", "Split"))) : null;
     const single = Boolean(this.single);
     const savedNote = !this.dirty && Boolean(this.savedAt) && st === "text";
-    return h_flex().h(38).flex_none().pl(narrow ? 6 : single && modes ? 8 : 12).pr(8).gap(8).items_center().border_b(1).border_color(t.border)
+    // Hide / Show file tree (23), where the two columns are drawn.
+    const treeToggle = !narrow && !single;
+    return h_flex().h(38).flex_none().pl(narrow || treeToggle ? 6 : single && modes ? 8 : 12).pr(8).gap(8).items_center().border_b(1).border_color(t.border)
       .when(narrow && Boolean(this.file) && !single, (s) => s.child(this.iconButton(t, "ws-files-back", "arrow-left", "Back to the folder", (cx) => this.raiseTree(cx))))
+      .when(treeToggle, (s) => s.child(this.iconButton(t, "ws-files-tree-toggle", this.treeHidden ? "panel-left-open" : "panel-left-close", this.treeHidden ? "Show file tree" : "Hide file tree",
+        (cx) => { this.treeHidden = !this.treeHidden; if (!this.treeHidden && this.file) { this.expandTo(this.file, cx); this.reveal = this.file; } cx.notify(); })))
       // Clipped: squeezed to nothing (a narrow pane, an edited Markdown file), it paints over nothing.
       .child(h_flex().flex_1().min_w(0).overflow_hidden().items_center().gap(8)
         .when(single && Boolean(modes), (s) => s.child(modes))
-        .when(!single, (s) => s.child(h_flex().id("ws-files-path").min_w(0).flex_shrink(1).font_family(font.font_family).text_size(12.5).tooltip(this.file ? `${this.root}/${this.file}` : "")
+        .when(!single, (s) => s.child(h_flex().id("ws-files-path").min_w(0).flex_shrink(1).font_family(font.font_family).text_size(12.5).tooltip(this.file ? `${this.root}/${this.file}` : folderShown ? (this.scope ? `${this.root}/${this.scope}` : this.root) : "")
           // The folder gives way first, then the name (it never runs under the pill).
           .child(div().flex_shrink(10).min_w(0).truncate().text_color(t.dim).child(dir))
           .child(div().flex_shrink(1).min_w(0).truncate().text_color(t.foreground).font_medium().child(base))))
@@ -2801,8 +3207,10 @@ export default class Files extends View {
           .tooltip(this.truncated ? `Only the first ${formatSize(DISPLAY_LIMIT)} is shown, so it can't be saved.` : "Files on another machine open read-only."))))
       .when(!single && Boolean(modes), (s) => s.child(modes))
       .when(sized, (s) => s.child(div().flex_none().text_size(11.5).text_color(t.dim).child(formatSize(this.fileSize))))
-      .children(actions)
-      .when(Boolean(p.file) && !narrow && !single, (s) => s.child(this.iconButton(t, "ws-files-x", "x", "Close", (cx) => this.closeDialog(cx))));
+      .children(actions.filter(Boolean))
+      .when(Boolean(p.file) && !narrow && !single, (s) => s.child(this.iconButton(t, "ws-files-x", "x", "Close", (cx) => this.closeDialog(cx))))
+      // The view's placement (21), apart from the file's actions.
+      .when(corner, (s) => s.child(div().w(1).h(16).mx(2).flex_none().bg(t.border)).children(this.placeButtons(t)));
   }
 
   // The one-file editor's title bar (20): what to drag a window by. The file's icon, name and folder
@@ -2842,10 +3250,11 @@ export default class Files extends View {
     };
     const name = baseName(this.file ?? "");
     if (this.pendingSwitch) {
-      const closing = Boolean(this.pendingSwitch.closeDialog), files = Boolean(this.pendingSwitch.files);
-      const how = closing ? "close" : files ? "open" : this.pendingSwitch.close ? "go back" : "switch";
+      const closing = Boolean(this.pendingSwitch.closeDialog), files = Boolean(this.pendingSwitch.files), pop = Boolean(this.pendingSwitch.pop);
+      const how = closing ? "close" : files ? "open" : pop ? "pop out" : this.pendingSwitch.close ? "go back" : "switch";
       const sub = closing ? closeAskWords(this.pendingSwitch.by)
-        : files ? `Files opens it beside the terminal${this.pendingSwitch.line ? `, at line ${this.pendingSwitch.line}` : ""}.` : null;
+        : files ? `Files opens it beside the terminal${this.pendingSwitch.line ? `, at line ${this.pendingSwitch.line}` : ""}.`
+        : pop ? "It opens on its own in a floating window, as it is on disk." : null;
       out.push(strip("ws-files-switch", "warn", t.blocked, `Unsaved changes in ${name}`, sub, [
         this.textButton(t, "ws-files-sw-cancel", "Cancel", (cx) => { if (!this.calm()) cx.spawn(async (cx) => this.settleSwitch("cancel", cx)); }),
         this.textButton(t, "ws-files-sw-discard", `Discard & ${how}`, (cx) => { if (!this.calm()) cx.spawn(async (cx) => this.settleSwitch("discard", cx)); }, "outline"),
@@ -2899,7 +3308,7 @@ export default class Files extends View {
     // In a window or dialog it stops short of the frame's bottom corners: its line-number column is
     // painted square and takes no rounding, so the viewer's rounded fill shows under it (frameInner).
     return v_flex().flex_1().min_h(0).size_full().when(Boolean(this.findOpen), (s) => s.key_context("WsFilesFind"))
-      .when(Boolean(this.single), (s) => s.pb(frameInner()))
+      .when(Boolean(this.single) || this.browser, (s) => s.pb(frameInner()))
       .child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0).size_full());
   }
 
@@ -2978,7 +3387,7 @@ export default class Files extends View {
   }
 
   viewerBody(t, st, narrow, room) {
-    if (st === "empty") return this.centered(t, "folder", "Select a file", platformWords("Pick any file on the left to read, preview, or edit it, or Cmd-click a path in a terminal. Drag a file onto a terminal to paste its path.", window()?.platform ?? "macos"));
+    if (st === "empty") return this.folderListing(t); // the scoped folder's listing (22)
     if (st === "loading") {
       return v_flex().flex_1().min_h(0).p(16).gap(10).children([0.7, 0.5, 0.85, 0.4, 0.6, 0.75].map((f, i) =>
         div().h(10).w(Math.round(f * Math.min(560, room.w - 40))).rounded(4).bg(t.raised).loop("opacity", { from: 0.4, to: 1, period: 1200 + i * 60 })));
@@ -3018,6 +3427,7 @@ export default class Files extends View {
     // A press anywhere here puts ⌘F back on the file (keysAt).
     return v_flex().size_full().min_h(0).min_w(0).bg(t.background)
       .when(Boolean(this.single), (el) => el.rounded_b(frameInner())) // its fill reaches the frame's bottom corners
+      .when(this.browser, (el) => (this.treeHidden ? el.rounded_b(frameInner()) : el.rounded_br(frameInner())))
       .on_mouse_down("left", () => { this.keysAt = "file"; })
       .child(this.header(t, st, narrow))
       .when(this.findOpen && st === "text" && Boolean(this.code), (s) => s.child(this.findBar(t, narrow)))
@@ -3030,7 +3440,7 @@ export default class Files extends View {
     this.place(); // a focus change is remembered at once
     const t = theme(), p = props() ?? {};
     // A card of its own only where nothing frames it (Herdr's panel); a pane's frame, the view's area or the dialog is the card.
-    const card = !p.screen && !p.beside && !p.file;
+    const card = !p.screen && !p.beside && !p.file && !this.browser;
     const width = this.size?.width ?? 0, height = this.size?.height ?? 600;
     const narrow = width > 0 ? width < NARROW : Boolean(p.beside);
     this.narrowNow = narrow; // the tree's keys (treeHasKeys) need it; not state that redraws
@@ -3039,26 +3449,41 @@ export default class Files extends View {
     const zoom = Number(settings().zoom) > 0 ? Number(settings().zoom) : 1;
     const railW = this.railW ?? RAIL;
     const room = this.single ? { w: Math.max(200, width / zoom), h: Math.max(160, height / zoom - 38 - 32) }
-      : { w: Math.max(200, (narrow ? width : width - railW * zoom) / zoom), h: Math.max(160, height / zoom - 38) };
+      : { w: Math.max(200, (narrow || this.treeHidden ? width : width - railW * zoom) / zoom), h: Math.max(160, height / zoom - 38 - (this.browser ? 32 : 0)) };
+    // Where the placement buttons go (21): the title bar floating, else the view's top-right corner (the
+    // file bar's end, or the rail's tabs row while only the rail shows).
+    const railOnly = narrow && !(this.file && (!this.railUp || this.pendingSwitch));
+    // Narrow with the file shown: the file bar's end too (header() drops its less central buttons for them).
+    this.cornerAt = this.single || !(p.screen || p.beside || this.browser) ? null : this.browser ? "title" : railOnly ? "rail" : "viewer";
     // The one-file editor (20): the title bar over the file. In a window, a press below the title bar is
     // stopped once the controls under it had it, so it never drags the window (selecting text included).
     const stop = (_e, cx) => cx.stop_propagation();
+    const main = this.single ? null : narrow
+      // The raised tree gives way while a strip asks (its question lives in the viewer).
+      ? (this.file && (!this.railUp || this.pendingSwitch) ? this.viewer(t, true, room) : this.railView(t, true))
+      // The tree hidden (23): the file, or the folder's listing, spans the view.
+      : this.treeHidden ? this.viewer(t, false, room)
+      : h_resizable("ws-files-main").size_full().on_resize((sizes, cx) => { this.railW = sizes[0]; cx.notify(); })
+        .child(resizable_panel().size(RAIL).size_range(180, 420).child(this.railView(t, false)))
+        .child(resizable_panel().child(this.viewer(t, false, room)));
     const body = this.single
       ? v_flex().size_full().min_h(0)
         .child(this.titleBar(t))
         .child(v_flex().id("ws-files-single").flex_1().min_h(0).min_w(0)
           .when(this.single === "window", (el) => el.on_mouse_down("left", stop).on_mouse_down("right", stop).on_mouse_down("middle", stop))
           .child(this.viewer(t, narrow, room)))
-      : narrow
-      // The raised tree gives way while a strip asks (its question lives in the viewer).
-      ? (this.file && (!this.railUp || this.pendingSwitch) ? this.viewer(t, true, room) : this.railView(t, true))
-      : h_resizable("ws-files-main").size_full().on_resize((sizes, cx) => { this.railW = sizes[0]; cx.notify(); })
-        .child(resizable_panel().size(RAIL).size_range(180, 420).child(this.railView(t, false)))
-        .child(resizable_panel().child(this.viewer(t, false, room)));
+      // Floating (21): the title bar over Files; a press below it never drags the window.
+      : this.browser
+      ? v_flex().size_full().min_h(0)
+        .child(this.browserTitle(t))
+        .child(v_flex().id("ws-files-bbody").flex_1().min_h(0).min_w(0)
+          .on_mouse_down("left", stop).on_mouse_down("right", stop).on_mouse_down("middle", stop)
+          .child(main))
+      : main;
     // In a window or dialog, Herdr's frame is rounded but clips square: round the fill to the frame's
     // inside, or its square corners show past the frame's (frameInner).
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13).track_focus(this.handle)
-      .when(Boolean(props()?.file), (el) => el.rounded(frameInner()))
+      .when(Boolean(props()?.file) || this.browser, (el) => el.rounded(frameInner()))
       .on_size_change((size, cx) => {
         if (size.width === this.size?.width && size.height === this.size?.height) return;
         this.size = { width: size.width, height: size.height };

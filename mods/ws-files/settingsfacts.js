@@ -102,7 +102,8 @@ const FEATURES_NOTE = [
 // Files' defaults, in Settings > Files' order (its two groups: Viewing, the first three; Opening
 // from terminals, the rest): each key in "files", its title and what it does on the page, its
 // values (choices: each with its label on the page; "app": an app id or null; "switch": true or
-// false) and the default, which is how Files behaved before the setting was there. A missing
+// false) and the default, which is how Files behaved before the setting was there ("cmd-click" excepted: its
+// default is the floating window since Files could float; it was "beside" before). A missing
 // value, or one that isn't one of these, is the default (parseSettings, fileSetting).
 // comment: the lines above the key in the file (with the title in front); off: the line the page
 // shows while it's "off".
@@ -117,11 +118,11 @@ export const FILES_SETTINGS = [
   { key: "show-ignored", title: "Show ignored files", type: "switch", default: false,
     what: "Start with gitignored files (or dotfiles outside git) shown in the tree. The eye button still toggles each view.",
     comment: "whether the tree starts with git-ignored files shown (hidden files outside a git repo), true or false. The eye button still shows or hides them in each Files; a change here resets open Files views." },
-  { key: "cmd-click", title: "Cmd-click a file path", type: "choice", default: "beside",
-    values: [{ value: "beside", label: "Beside" }, { value: "full", label: "Full size" }, { value: "off", label: "Off" }],
+  { key: "cmd-click", title: "Cmd-click a file path", type: "choice", default: "window",
+    values: [{ value: "window", label: "Floating window" }, { value: "full", label: "Full size" }, { value: "beside", label: "Beside" }, { value: "off", label: "Off" }],
     what: "Where a file or folder Cmd-clicked in a terminal or agent opens.",
     off: "Off: Herdr hands Cmd-clicked paths to macOS as before.",
-    comment: "where a path Cmd-clicked (Ctrl-clicked on Linux and Windows) in a terminal opens, \"beside\" the terminal (full size for a terminal on another machine), \"full\" in Files full size, or \"off\" to leave it to Herdr and the system's opener, as without Files." },
+    comment: "where a path Cmd-clicked (Ctrl-clicked on Linux and Windows) in a terminal opens, \"window\" in Files as a floating window over the terminals, \"full\" in Files full size, \"beside\" the terminal (full size for a terminal on another machine), or \"off\" to leave it to Herdr and the system's opener, as without Files." },
   { key: "catch", title: "Files to catch", type: "choice", default: "text-images-folders",
     values: [{ value: "text-images-folders", label: "Text, images & folders" }, { value: "everything", label: "Everything" }],
     what: "Which Cmd-clicked paths open in Files instead of macOS.",

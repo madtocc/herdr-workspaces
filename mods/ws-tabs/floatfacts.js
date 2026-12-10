@@ -204,6 +204,22 @@ export function floatSize(kind, est) {
   return { width: fit(want.width, est?.width, MIN.width), height: fit(want.height, est?.height, MIN.height) };
 }
 
+// Files as a whole floating as a window (ws-files props.browser: the tree and the open file, over the
+// terminals): one window for all of it, so Herdr remembers where it was dropped and a second Cmd-click
+// opens it again in its place (the closing copy hands its folder, file and draft to the new one).
+export const BROWSER_KEY = "ws-files:browser";
+// Its size: 82% of the app window, at least 720 x 520, never over 92% of the window (that wins over the
+// least, so its title bar and its buttons stay on screen). est as floatSize's; unknown sides get the
+// fallback (a window of about 1340 x 880).
+export const BROWSER = { share: 0.82, max: 0.92, min: { width: 720, height: 520 }, fallback: { width: 1100, height: 720 } };
+export function browserSize(est) {
+  const side = (room, min, fallback) => {
+    if (!(Number.isFinite(room) && room > 0)) return fallback;
+    return Math.max(1, Math.min(Math.floor(room * BROWSER.max), Math.max(min, Math.round(room * BROWSER.share))));
+  };
+  return { width: side(est?.width, BROWSER.min.width, BROWSER.fallback.width), height: side(est?.height, BROWSER.min.height, BROWSER.fallback.height) };
+}
+
 // The app window's size when Herdr's viewport_size() can't be read (floatfile.js appSize): pane headers (shared "workspaces.pane.bounds",
 // written by ws-pane, px at zoom 1) reach the right edge of the terminals, so the widest of them gives
 // the width. Nothing a mod sees spans the window's height: that stays null (Herdr's windows are rarely
