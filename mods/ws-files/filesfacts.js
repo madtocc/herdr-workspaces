@@ -282,7 +282,7 @@ export function offsetForLine(text, line, col = 1) {
 // open folders). Folders first as listed. With a query, a row stays when its name matches (case-
 // insensitive) or it's a loaded folder holding a match, and those folders show open.
 // Returns [{ path, name, dir, depth, open }].
-export function filterEntries(entries, expanded, query, limit = 5000) {
+export function filterEntries(entries, expanded, query, limit = 5000, from = "") {
   const q = String(query ?? "").trim().toLowerCase();
   const get = (p) => (entries instanceof Map ? entries.get(p) : entries?.[p]) ?? [];
   const open = (p) => (expanded instanceof Set ? expanded.has(p) : Boolean(expanded?.[p]));
@@ -311,7 +311,33 @@ export function filterEntries(entries, expanded, query, limit = 5000) {
       if (isOpen) walk(path, depth + 1);
     }
   };
-  walk("", 0);
+  walk(String(from ?? ""), 0);
+  return out;
+}
+
+// The folder Files is scoped to (relative to its root, "" the root itself), as the breadcrumbs above the
+// tree show it: the root's name, then each folder down to it, each with the scope a click on it sets.
+export function crumbs(rootName, scope) {
+  const parts = String(scope ?? "").split("/").filter(Boolean);
+  return [{ name: String(rootName ?? ""), scope: "" }, ...parts.map((name, i) => ({ name, scope: parts.slice(0, i + 1).join("/") }))];
+}
+
+// The folder listing's count line ("2 folders, 3 files"; "Empty" never: the empty folder has words of its own).
+export function countWords(folders, files) {
+  const w = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  return [folders ? w(folders, "folder") : "", files ? w(files, "file") : ""].filter(Boolean).join(", ");
+}
+
+// The sizes of the files right in a folder ($1), for the folder listing: "<bytes>\t<name>" a line, the first
+// 600 (sh on the folder's machine; wc -c reads a file's size, not its bytes).
+export const SIZES_SH = `cd "$1" 2>/dev/null || exit 0
+for f in * .[!.]* ..?*; do [ -f "$f" ] && printf '%s\t%s\n' "$(wc -c < "$f" | tr -d ' ')" "$f"; done | head -n 600`;
+export function parseSizes(stdout) {
+  const out = new Map();
+  for (const line of String(stdout ?? "").split("\n")) {
+    const i = line.indexOf("\t"), n = Number(line.slice(0, i));
+    if (i > 0 && Number.isFinite(n)) out.set(line.slice(i + 1), n);
+  }
   return out;
 }
 
@@ -563,6 +589,8 @@ export function menuRows({ where = "tree", remote = false, writes = true, platfo
   const groups = [];
   if (where !== "search" && writes) groups.push(["new-file", "new-folder"]);
   // A folder's row, or the folder itself: Search limited to it (as ⌘F on its row).
+  // A folder's row: Open folder first (the tree and the listing scope to it, as a double-click does).
+  if (where === "tree" && dir) groups.push(["open-folder"]);
   if (where === "root" || (where === "tree" && dir)) groups.push(["search"]);
   const outside = [];
   if (!remote) outside.push("open-in", "reveal");
@@ -578,7 +606,7 @@ export function menuRows({ where = "tree", remote = false, writes = true, platfo
 // What a menu row says.
 export function menuLabel(id, platform = "macos") {
   return {
-    "new-file": "New file…", "new-folder": "New folder…", search: "Search in folder", "open-in": "Open in",
+    "new-file": "New file…", "new-folder": "New folder…", "open-folder": "Open folder", search: "Search in folder", "open-in": "Open in",
     reveal: platform === "macos" ? "Reveal in Finder" : platform === "windows" ? "Show in Explorer" : "Show in folder",
     terminal: "New terminal here", "copy-path": "Copy path", "copy-rel": "Copy relative path",
     rename: "Rename…", duplicate: "Duplicate", trash: platform === "macos" ? "Move to Trash…" : platform === "windows" ? "Move to Recycle Bin…" : "Move to trash…",

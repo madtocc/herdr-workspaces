@@ -165,6 +165,17 @@
 //    Save or Discard first) and marks it taken, and only then does this copy let go: a window closes, a pane
 //    closes, full size shows no file. Refused or not taken in MOVE_WAIT: nothing here changes. Float as window
 //    on the Files tab while it's full size comes as shared "workspaces.files.place".
+// 22. Folders (HER-53 S2): the rail can be scoped to a folder under the root (this.scope, relative, "" the root):
+//    the tree lists that folder's entries at the top (filesfacts filterEntries' from) under breadcrumbs in the
+//    root row (crumbs(): the root's name / each folder, a click steps up to it; pinned, they start at the pinned
+//    folder). A Cmd-clicked folder under the folder Files shows opens scoped to it; a double-click on a folder
+//    row, its right-click menu's Open folder or its row's → (on hover) enter it (enterFolder(): the open file
+//    closes, asking first over unsaved edits). A file opened outside the scope widens it to the root
+//    (expandTo()). With no file open, the viewer lists the scoped folder (folderListing(): folders first, file
+//    icons, git marks, sizes from SIZES_SH read on the 400ms timer; a click opens a file or enters a folder;
+//    empty: New file / New folder). A folder opened with a click is brought into view with up to 5 of its rows
+//    once its listing is in (revealKids); an open folder showing nothing says so (Loading…, Empty folder, Only
+//    ignored files). The scope goes with a move and with the floating window's hand-off (21).
 // mod.clone itself rewrote the icon paths from mods/files/ to mods/ws-files/.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popup, ScrollHandle, h_resizable, resizable_panel } from "gpui-base";
@@ -179,10 +190,10 @@ import {
   mergeApps, pickDefaultApp, rememberApp, parsePrefs, launchCommand, targetFor, svgSize, fitImage, sameFile,
   menuRows, menuLabel, findTarget, scopeLabel, nameProblem, stemEnd, copyName, movedPath, isUnder,
   nativePath, treeStep, LIST_ALL_SH, LIST_CAP, parseListing, findNames, foundLine, draftKey, textHash, draftOffer, draftTitle, draftFits,
-  formatCount, findInText, pickMatch, stepMatch, seedFindQuery, mdCut, rememberRecent, pushOpen,
+  formatCount, findInText, pickMatch, stepMatch, seedFindQuery, mdCut, rememberRecent, pushOpen, crumbs, countWords, SIZES_SH, parseSizes,
 } from "./filesfacts.js";
 import { FLOATING, BROWSER_KEY, tildePath, FLOAT_STAMPS, SAVED_MS, HANDOFF_MS, upCloseDue, upCloseStep, closeStep, closeAskWords, filesLine, escFresh, withStamp, withFloating, withoutFloating, renewDue, takeHandoff, titleParts, filesAsk, pushAsk, switcherAway } from "./floatfacts.js";
-import { SETTINGS_FILE, FILES_KEYS, FILES_DEFAULTS, parseSettings, fileSetting, LINUX_APPS_SH, parseLinuxApps, platformWords } from "./settingsfacts.js";
+import { SETTINGS_FILE, FILES_KEYS, FILES_DEFAULTS, parseSettings, fileSetting, LINUX_APPS_SH, parseLinuxApps } from "./settingsfacts.js";
 // Windows' Open with list and launcher (see the file).
 const WINAPPS = () => `${appHome()}/mods/ws-files/winapps.ps1`;
 const PER_FOLDER = 500, TOTAL = 5000;
@@ -371,6 +382,7 @@ export default class Files extends View {
     if (fnow) { this.fcfg = fnow; this.fcfgKnown = true; }
     this.showIgnored = this.ignoredNow();
     this.pin = null; // { root, on }: a folder opened from elsewhere, until ↩
+    this.scope = ""; // the folder the rail is scoped to (22), relative to the root
     this.id = Math.random().toString(36).slice(2, 8);
     this.assetSeq = 0;
     this.mdSeq = 0;
@@ -518,6 +530,23 @@ export default class Files extends View {
     // An unsaved draft holds the place: it doesn't follow another folder until saved or discarded.
     if (back || (this.key() !== this.context?.key && !this.dirty)) this.refresh(cx);
     if (this.wanted) this.applyWanted(cx);
+    if (this.state() === "empty") this.readSizes(cx);
+  }
+
+  // The folder listing's sizes (22): read once per folder and listing (sizesGen moves on with each read of the tree).
+  readSizes(cx) {
+    if (!this.root || !this.context || this.sizesBusy) return;
+    const dir = this.scope || "", key = `${this.context.key}|${dir}|${this.sizesGen ?? 0}`;
+    if (this.sizes?.key === key) return;
+    this.sizesBusy = true;
+    const context = this.context;
+    cx.spawn(async (cx) => {
+      const r = await this.sh(SIZES_SH, [dir ? `${this.root}/${dir}` : this.root]);
+      this.sizesBusy = false;
+      if (this.context !== context) return;
+      this.sizes = { key, map: r.code === 0 ? parseSizes(r.stdout) : new Map() };
+      cx.notify();
+    });
   }
 
   // The "files" settings now (shared "workspaces.settings", every key checked), null while nothing's there.
@@ -618,6 +647,7 @@ export default class Files extends View {
     }
     const changed = shared("workspaces.files.changed") ?? null;
     if (changed?.id !== this.changedSeen) { this.changedSeen = changed?.id; if (changed && now - (changed.at ?? 0) < 15000) this.followChange(changed, cx); }
+    if (this.revealNudge) { this.revealNudge = false; cx.notify(); } // the folder row's own reveal (22), next frame
     // Once the edit row is drawn (a rename in a folder still being listed waits for it).
     if (this.edit?.focusAgain && this.edit.drawn) { this.edit.focusAgain = false; this.nameInput.focus(); }
     if (this.editedAt && now - this.editedAt >= 250) { this.editedAt = 0; this.livePreview(cx); }
@@ -711,11 +741,12 @@ export default class Files extends View {
     const visiting = next !== this.context?.key;
     if (visiting) {
       if (this.dirty && this.context) return; // the draft holds the place (tick())
-      if (this.context) this.saved.set(this.context.key, { folders: this.folders, file: this.file });
+      if (this.context) this.saved.set(this.context.key, { folders: this.folders, file: this.file, scope: this.scope });
       const saved = this.saved.get(next);
       // The open file stays open when it's under the new folder too (a cd into its folder or above it).
       const kept = saved?.file ? null : keptFile(this.root, this.file, this.on, cwd, on);
       this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
+      this.scope = saved?.scope ?? ""; this.revealKids = null;
       this.pending = new Set(); this.marks = {}; this.ignored = new Set(); this.branch = null; this.git = false;
       this.show(null); this.unwatch(); this.error = null; this.limited = false;
       this.closeMenu(); this.edit = null; // they were about the folder it showed
@@ -775,6 +806,7 @@ export default class Files extends View {
         if (!this.current(context)) return;
         this.marks = marks; this.ignored = ignored; this.branch = branch; this.git = git; this.error = null; this.watch(cwd, cx);
         if (!due || dirtyAtListing) this.foundStale = true; // the folder may have changed: the flat list again
+        this.sizesGen = (this.sizesGen ?? 0) + 1; // and the listing's sizes
       } catch (e) { if (this.current(context)) this.error = String(e); }
       finally {
         if (this.context === context) this.loading = false;
@@ -809,6 +841,7 @@ export default class Files extends View {
 
   // Opens the folders down to a path (its own too when it's a folder), so the tree shows it.
   expandTo(rel, cx, self = false) {
+    if (this.scope && !isUnder(rel, this.scope)) this.scope = ""; // outside the scope (22): the tree shows the root again
     const parts = rel.split("/").filter(Boolean);
     const upto = self ? parts.length : parts.length - 1;
     for (let i = 1; i <= upto; i++) this.expand(parts.slice(0, i).join("/"), cx);
@@ -847,7 +880,7 @@ export default class Files extends View {
     const rel = inFollowed !== null && !this.pin ? inFollowed : this.root && (this.on ?? null) === on ? relFromRoot(this.root, w.path) : null;
     if (w.isDir) {
       if (rel === null) { this.pin = { root: w.path, on }; this.refresh(cx); }
-      else { this.show(null); if (rel) this.expandTo(rel, cx, true); this.rail = "files"; this.reveal = rel; }
+      else { this.show(null); this.setScope(rel, cx); } // scoped to it (22)
       cx.notify();
       return;
     }
@@ -1073,6 +1106,7 @@ export default class Files extends View {
     if (sw.unpin) { this.pin = null; this.refresh(cx); }
     else if (sw.target) this.openTarget(sw.target, cx);
     else if (sw.close) this.show(null);
+    else if (typeof sw.scope === "string") { this.show(null); this.setScope(sw.scope, cx); }
     else { this.show(sw.path, cx, sw.opts ?? {}); this.noteOpened(sw.path); }
     cx.notify();
   }
@@ -1960,7 +1994,7 @@ export default class Files extends View {
     let sel = null;
     try { sel = this.code?.selected_range() ?? null; } catch { /* none */ }
     const file = this.file && this.root ? `${this.root}/${this.file}` : null, text = file && this.code ? this.code.value() : null;
-    return { root: this.root ?? null, on: this.on ?? null, folders: [...this.folders], rail: this.rail, file, text,
+    return { root: this.root ?? null, on: this.on ?? null, folders: [...this.folders], scope: this.scope ?? "", rail: this.rail, file, text,
       snapshot: this.snapshot, dirty: Boolean(this.dirty && text !== null), sel, mode: this.mode ?? null, line: file ? this.cursorLine(true) : null };
   }
 
@@ -1975,12 +2009,14 @@ export default class Files extends View {
     if (this.root !== h.root || (this.on ?? null) !== on) return false;
     if (h.rail === "files" || h.rail === "search") this.rail = h.rail;
     for (const f of Array.isArray(h.folders) ? h.folders : []) if (typeof f === "string" && f) this.expand(f, cx);
-    const rel = typeof h.file === "string" ? relFromRoot(h.root, h.file) : null;
+    const rel = typeof h.file === "string" ? relFromRoot(h.root, h.file) : null, scope = typeof h.scope === "string" ? h.scope : "";
+    this.scope = "";
     if (rel) {
       this.handoff = { path: h.file, text: h.text, snapshot: h.snapshot, dirty: Boolean(h.dirty), sel: h.sel ?? null, mode: h.mode ?? null, move };
       this.expandTo(rel, cx); this.reveal = rel;
       this.show(rel, cx, {});
     } else this.show(null);
+    if (scope) { this.scope = scope; this.expand(scope, cx); } // as it was there, the file outside it or not (22)
     cx.notify();
     return true;
   }
@@ -2067,6 +2103,60 @@ export default class Files extends View {
       .child(div().id("ws-files-btitle-dir").flex_1().min_w(0).ml(2).truncate().text_size(12).text_color(t.dim).tooltip(this.root ?? "").child(this.root ? tildePath(this.root, home()) : ""))
       .children(this.placeButtons(t).map((b) => b.on_mouse_down("left", stop)))
       .child(this.iconButton(t, "ws-files-bx", "x", "Close", (cx) => this.closeDialog(cx)).on_mouse_down("left", stop));
+  }
+
+  // Folders (22) ---------------------------------------------------------
+  // The rail scoped to a folder under the root ("" the root): its entries at the top of the tree, under the
+  // breadcrumbs; the tree starts at its top. The open file stays (a breadcrumb only moves the tree).
+  setScope(rel, cx) {
+    const scope = typeof rel === "string" ? rel.replace(/^\/+|\/+$/g, "") : "";
+    if (scope) this.expand(scope, cx);
+    this.scope = scope; this.cursor = null; this.reveal = null; this.revealKids = null; this.treeTop = true;
+    this.rail = "files";
+    if (this.filter.value()) this.filter.set_value("");
+    cx.notify();
+  }
+
+  // Into a folder (a double-click, Open folder, a row's →, the listing): scoped to it, its listing in the
+  // viewer (the open file closes; over unsaved edits the strip asks first).
+  enterFolder(rel, cx) {
+    if (this.dirty && this.file) { this.pendingSwitch = { scope: rel }; cx.notify(); return; }
+    this.show(null);
+    this.setScope(rel, cx);
+  }
+
+  // The scoped folder's listing (22), in the viewer while no file is open: folders, then files, each with
+  // its icon, git mark and size; a click opens the file or enters the folder, a right-click is its menu.
+  folderListing(t) {
+    const dir = this.scope || "", list = this.entries.get(dir);
+    const name = dir ? baseName(dir) : baseName(this.root ?? "") || this.root || "";
+    if (!this.root) return this.centered(t, "folder", "No folder", "Files shows the folder of the terminal it follows.");
+    if (!list) {
+      if (this.error) return this.centered(t, "warn", "Can't list this folder", this.error);
+      return this.centered(t, "folder", "Loading…", "");
+    }
+    const rows = list.filter((e) => !this.hidden(dir ? `${dir}/${e.name}` : e.name, e)).map((e) => ({ ...e, path: dir ? `${dir}/${e.name}` : e.name }));
+    if (!rows.length) {
+      if (list.length) return this.centered(t, "eye-off", `Only ${this.git ? "ignored" : "hidden"} files here`, `${name} holds only files ${this.git ? "git ignores" : "whose names start with a dot"}. The eye above the tree shows them.`);
+      return this.centered(t, "folder", "This folder is empty", this.writes() ? `${name} has nothing in it yet.` : `${name} has nothing in it.`,
+        this.writes() ? [this.textButton(t, "ws-files-ls-new-file", "New file", (cx) => this.startNew("file", dir, cx), "outline"),
+          this.textButton(t, "ws-files-ls-new-folder", "New folder", (cx) => this.startNew("folder", dir, cx), "outline")] : []);
+    }
+    const folders = rows.filter((r) => r.dir).length, sizes = this.sizes?.key?.startsWith(`${this.context?.key}|${dir}|`) ? this.sizes.map : null;
+    return v_flex().id(`ws-files-ls-${dir}`).flex_1().min_h(0).overflow_y_scrollbar().px(10).py(8)
+      .child(div().flex_none().px(8).pt(2).pb(6).text_size(11.5).text_color(t.dim).child(countWords(folders, rows.length - folders)))
+      .children(rows.map((r) => {
+        const id = `ws-files-ls-row-${r.path}`, mark = r.dir ? null : this.marks[`${this.root}/${r.path}`], size = r.dir ? null : sizes?.get(r.name);
+        return this.withMenu(h_flex().id(id).h(28).flex_none().px(8).gap(8).items_center().rounded(6).cursor_pointer().text_size(12.5)
+          .hover((s) => s.bg(t.hover)).when(this.menu?.rowId === id, (s) => s.border_1().border_color(t.accent))
+          .drag_paths([`${this.root}/${r.path}`], { on: this.on ?? null })
+          .on_mouse_down("right", (e, cx) => this.openMenu(e, id, r, "tree", cx))
+          .on_click((_e, cx) => { if (r.dir) this.enterFolder(r.path, cx); else { this.expandTo(r.path, cx); this.reveal = r.path; this.pick(r.path, cx); } })
+          .child(svg(`mods/ws-files/${iconOf(r.name, r.dir)}.svg`).size(14).flex_none().text_color(t.muted))
+          .child(div().flex_1().min_w(0).truncate().child(r.name))
+          .when(Boolean(mark), (s) => s.child(div().flex_none().text_size(10.5).font_semibold().text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark)))
+          .child(div().w(64).flex_none().text_right().text_size(11.5).text_color(t.dim).child(size != null ? formatSize(size) : "")), id, t);
+      }));
   }
 
   revealInTree(cx) {
@@ -2213,6 +2303,7 @@ export default class Files extends View {
     switch (id) {
       case "new-file": case "new-folder": this.startNew(id === "new-file" ? "file" : "folder", here, cx); break;
       case "search": this.searchFolder(here, cx); break;
+      case "open-folder": this.enterFolder(m.path, cx); break;
       case "reveal": this.openWith({ id: "reveal" }, cx, false, { abs, ext: "", dir: m.dir }); break;
       case "terminal": {
         const space = this.place().space;
@@ -2695,7 +2786,7 @@ export default class Files extends View {
   treeRows() {
     const visible = new Map();
     for (const [dir, list] of this.entries) visible.set(dir, list.filter((e) => !this.hidden(dir ? `${dir}/${e.name}` : e.name, e)));
-    return filterEntries(visible, this.folders, this.filter.value(), TOTAL);
+    return filterEntries(visible, this.folders, this.filter.value(), TOTAL, this.scope || "");
   }
 
   // The tree takes ↑ ↓ ← → Enter while it's in sight and the view itself has the keyboard (not a
@@ -2711,7 +2802,7 @@ export default class Files extends View {
     const rows = this.treeRows(), has = (p) => p != null && rows.some((r) => r.path === p);
     const { cursor, act } = treeStep(rows, has(this.cursor) ? this.cursor : has(this.file) ? this.file : null, key);
     this.cursor = cursor; this.reveal = cursor; this.keysAt = "tree";
-    if (act === "open" && !this.folders.has(cursor)) this.expand(cursor, cx);
+    if (act === "open" && !this.folders.has(cursor)) { this.expand(cursor, cx); this.revealKids = { path: cursor, at: Date.now() }; }
     else if (act === "close" && this.folders.has(cursor)) this.toggle(cursor, cx);
     else if (act === "pick") this.pick(cursor, cx);
     cx.notify();
@@ -2740,8 +2831,42 @@ export default class Files extends View {
     const rows = flat ? [] : this.treeRows();
     const folder = baseName(this.root ?? "") || this.root || "";
     const followed = this.pin ? baseName(this.place().cwd ?? "") : "";
-    const revealAt = this.reveal ? rows.findIndex((r) => r.path === this.reveal) : -1;
+    const { els, keys } = flat ? { els: [], keys: [] } : this.treeItems(t, rows);
+    const revealAt = this.reveal ? keys.indexOf(this.reveal) : -1;
     if (revealAt >= 0) { this.treeScroll.scroll_to_item(revealAt); this.reveal = null; }
+    if (this.treeTop) { this.treeTop = false; if (keys.length) this.treeScroll.scroll_to_item(0); }
+    // A folder opened with a click (22): once its listing is in, it and up to 5 of its rows are brought into view.
+    const rk = this.revealKids;
+    if (rk && !flat) {
+      const i = keys.indexOf(rk.path), age = Date.now() - rk.at;
+      if (i < 0 || !(age >= 0 && age < 5000)) this.revealKids = null;
+      else if (!this.pending.has(rk.path)) {
+        let j = i;
+        for (let k = i + 1, n = 0; k < keys.length && n < 5; k++, n++) {
+          if (keys[k] === `ph:${rk.path}` || String(keys[k]).startsWith(`${rk.path}/`)) j = k; else break;
+        }
+        this.treeScroll.scroll_to_item(j);
+        // and the folder's own row, a frame later (scrolled up to its last row, the folder would be above)
+        if (j !== i) { this.reveal = rk.path; this.revealNudge = true; }
+        this.revealKids = null;
+      }
+    }
+    const scope = this.scope || "";
+    // Scoped, a bar of breadcrumbs under the root row, from the root down to the scope (22).
+    const crumbBar = () => {
+      const cs = crumbs(folder, scope);
+      return h_flex().id("ws-files-crumbs").h(24).flex_none().mx(12).mb(4).min_w(0).overflow_hidden().items_center().gap(4).text_size(12)
+        .children(cs.flatMap((c, i) => {
+          const last = i === cs.length - 1;
+          // Squeezed, the ancestors are cut first; the scope's own name keeps up to 150 px.
+          const el = div().id(`ws-files-crumb-${i}`).truncate().when(last, (x) => x.flex_none().max_w(150)).when(!last, (x) => x.min_w(0).flex_shrink(1))
+            .when(last, (x) => x.font_semibold().text_color(t.foreground).tooltip(`${this.root}/${scope}`))
+            .when(!last, (x) => x.text_color(t.muted).cursor_pointer().hover((y) => y.text_color(t.foreground)).tooltip(c.scope ? `${this.root}/${c.scope}` : this.root ?? "")
+              .on_click((_e, cx) => this.setScope(c.scope, cx)))
+            .child(c.name);
+          return i ? [div().flex_none().text_color(t.dim).child("/"), el] : [el];
+        }));
+    };
     return v_flex().flex_1().min_h(0)
       .child(h_flex().h(32).flex_none().pl(12).pr(6).gap(6).items_center()
         .when(Boolean(this.pin), (s) => s.child(this.iconButton(t, "ws-files-unpin", "undo", followed ? `Back to ${followed}` : "Back to the followed folder", (cx) => this.unpin(cx))))
@@ -2755,6 +2880,7 @@ export default class Files extends View {
         .child(this.iconButton(t, "ws-files-ignored", this.showIgnored ? "eye" : "eye-off", this.git ? (this.showIgnored ? "Hide ignored files" : "Show ignored files") : (this.showIgnored ? "Hide hidden files" : "Show hidden files"),
           (cx) => { this.showIgnored = !this.showIgnored; this.keep("ignored", this.showIgnored ? "1" : "0", String(this.fcfg["show-ignored"] === true)); this.listAll(cx); cx.notify(); }, { on: this.showIgnored }))
         .child(this.iconButton(t, "ws-files-refresh-tree", "refresh", "Refresh", (cx) => this.refresh(cx))))
+      .when(Boolean(scope), (s) => s.child(crumbBar()))
       .child(div().px(8).pb(6).flex_none()
         .child(h_flex().id("ws-files-filter").h(28).px(8).gap(6).items_center().rounded(6).border_1().border_color(t.border).bg(t.background).cursor_text()
           .on_key_down((e, cx) => this.filterKey(e, rows, cx))
@@ -2768,10 +2894,10 @@ export default class Files extends View {
       .child(this.withMenu(v_flex().id("ws-files-tree-area").flex_1().min_h(0)
         .on_mouse_down("right", (e, cx) => this.openMenu(e, "root", { path: "", dir: true }, "root", cx))
         .child(flat ? this.flatList(t, folder) : v_flex().id("ws-files-tree").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.treeScroll).px(6).pb(6)
-        .children(this.withEditRow(t, rows))
+        .children(els)
         .when(Boolean(this.error) || !rows.length, (s) => s.child(div().p(8).text_size(12).text_color(t.dim)
-          .child(this.error || (query ? "No match in the folders open in the tree." : this.loading && !this.entries.size ? "Loading files…"
-            : this.root && (this.entries.get("")?.length ?? 0) > 0 ? `Only ${this.git ? "ignored" : "hidden"} files here. The eye above shows them.`
+          .child(this.error || (query ? "No match in the folders open in the tree." : (this.loading || this.pending.has(scope)) && !this.entries.has(scope) ? "Loading files…"
+            : this.root && (this.entries.get(scope)?.length ?? 0) > 0 ? `Only ${this.git ? "ignored" : "hidden"} files here. The eye above shows them.`
             : this.root ? (this.writes() ? "This folder is empty. + above, or a right-click here, makes a file." : "This folder is empty") : "No folder"))))
         .when(this.limited, (s) => s.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))), "root", t));
   }
@@ -2803,15 +2929,26 @@ export default class Files extends View {
       .child(div().px(8).pt(6).text_size(11).text_color(t.dim).child(line));
   }
 
-  // The tree's rows, with the edit row of a new file or folder at the top of the folder it goes in.
-  withEditRow(t, rows) {
-    const out = rows.map((r) => this.treeRow(t, r)), ed = this.edit;
-    if (!ed || ed.mode === "rename") return out;
-    const at = ed.dir ? rows.findIndex((r) => r.path === ed.dir) : -1;
-    out.splice(at + 1, 0, this.editRow(t, at >= 0 ? rows[at].depth + 1 : 0));
+  // The tree's rows (els, and keys: what each child of the scrolling area is: a row's path, "edit:" for the
+  // edit row of a new file or folder, at the top of the folder it goes in, "ph:<path>" for an open folder
+  // that shows nothing: Loading…, Empty folder, Only ignored files (22)).
+  treeItems(t, rows) {
+    const els = [], keys = [], ed = this.edit && this.edit.mode !== "rename" ? this.edit : null, q = this.filter.value().trim();
+    const top = ed && (!ed.dir || ed.dir === (this.scope || "")), at = ed && !top ? rows.findIndex((r) => r.path === ed.dir) : -1;
+    if (ed && at < 0) { els.push(this.editRow(t, 0)); keys.push("edit:"); }
+    rows.forEach((r, i) => {
+      els.push(this.treeRow(t, r)); keys.push(r.path);
+      if (ed && at === i) { els.push(this.editRow(t, r.depth + 1)); keys.push("edit:"); return; }
+      if (!r.dir || !r.open || q || (rows[i + 1] && rows[i + 1].depth > r.depth)) return;
+      const list = this.entries.get(r.path);
+      const words = this.pending.has(r.path) ? "Loading…" : list ? (list.length ? `Only ${this.git ? "ignored" : "hidden"} files` : "Empty folder") : null;
+      if (!words) return;
+      els.push(div().h(24).flex_none().pl(6 + (r.depth + 1) * 14 + 18).flex().items_center().text_size(12).text_color(t.dim).child(words));
+      keys.push(`ph:${r.path}`);
+    });
     // Brought into view once, when its folder's row is there (a long folder, a scrolled tree).
-    if (!ed.inView && (!ed.dir || at >= 0)) { ed.inView = true; this.treeScroll.scroll_to_item(at + 1); }
-    return out;
+    if (ed && !ed.inView && (top || at >= 0)) { ed.inView = true; this.treeScroll.scroll_to_item(keys.indexOf("edit:")); }
+    return { els, keys };
   }
 
   treeRow(t, r) {
@@ -2828,10 +2965,26 @@ export default class Files extends View {
       .when(dim, (s) => s.text_color(t.dim))
       .drag_paths([abs], { on: this.on ?? null })
       .on_mouse_down("right", (e, cx) => this.openMenu(e, id, r, "tree", cx))
-      .on_click((_e, cx) => { this.cursor = r.path; this.keysAt = "tree"; this.handle.focus(); if (r.dir) this.toggle(r.path, cx); else this.pick(r.path, cx); })
+      // A folder: a click opens or closes it in place (opened, it's brought into view with its first rows once
+      // listed: revealKids), a double-click enters it (22).
+      .on_click((e, cx) => {
+        this.cursor = r.path; this.keysAt = "tree"; this.handle.focus();
+        if (!r.dir) { this.pick(r.path, cx); return; }
+        if ((e?.click_count ?? 1) >= 2) { this.enterFolder(r.path, cx); return; }
+        const opening = !this.folders.has(r.path);
+        this.toggle(r.path, cx);
+        if (opening) this.revealKids = { path: r.path, at: Date.now() };
+      })
+      .when(r.dir, (s) => s.on_hover((over, cx) => { if (over) this.hoverRow = r.path; else if (this.hoverRow === r.path) this.hoverRow = null; cx.notify(); }))
       .child(r.dir ? svg(`mods/ws-files/chevron-${r.open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
       .child(svg(`mods/ws-files/${iconOf(r.name, r.dir)}.svg`).size(14).flex_none().text_color(t.muted))
       .child(div().id(`${id}-name`).flex_1().min_w(0).truncate().child(r.name).when(this.menu?.rowId !== id, (x) => x.tooltip(r.path)))
+      // A folder's enter button, on the row under the pointer or the keyboard's cursor (22).
+      .when(r.dir && (this.hoverRow === r.path || cur), (s) => s.child(div().id(`${id}-enter`).size(20).mr(-4).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.muted)
+        .hover((x) => x.bg(t.selected).text_color(t.foreground)).tooltip("Open folder")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); this.enterFolder(r.path, cx); })
+        .child(svg("mods/ws-files/arrow-right.svg").size(12))))
       .when(open && this.dirty, (s) => s.child(div().size(6).flex_none().rounded(3).bg(t.accent)))
       .when(Boolean(mark), (s) => s.child(div().flex_none().text_size(10.5).font_semibold().text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark))), id, t);
   }
@@ -2914,7 +3067,9 @@ export default class Files extends View {
   }
 
   header(t, st, narrow) {
-    const p = props() ?? {}, { dir, base } = splitDirBase(this.file ?? "");
+    // No file open: the folder its listing shows (22).
+    const folderShown = !this.file && this.root ? this.scope || baseName(this.root) || this.root : null;
+    const p = props() ?? {}, { dir, base } = splitDirBase(this.file ?? folderShown ?? "");
     const editable = Boolean(this.code) && this.snapshot !== null;
     const pk = this.file && st === "text" && !this.truncated ? previewKind(this.file) : null;
     const pill = (id, label, color, dot = false) => h_flex().id(id).flex_none().h(18).px(6).gap(4).items_center().rounded(4).text_size(11).bg(fade(color, 0.14)).text_color(color)
@@ -2968,7 +3123,7 @@ export default class Files extends View {
       // Clipped: squeezed to nothing (a narrow pane, an edited Markdown file), it paints over nothing.
       .child(h_flex().flex_1().min_w(0).overflow_hidden().items_center().gap(8)
         .when(single && Boolean(modes), (s) => s.child(modes))
-        .when(!single, (s) => s.child(h_flex().id("ws-files-path").min_w(0).flex_shrink(1).font_family(font.font_family).text_size(12.5).tooltip(this.file ? `${this.root}/${this.file}` : "")
+        .when(!single, (s) => s.child(h_flex().id("ws-files-path").min_w(0).flex_shrink(1).font_family(font.font_family).text_size(12.5).tooltip(this.file ? `${this.root}/${this.file}` : folderShown ? (this.scope ? `${this.root}/${this.scope}` : this.root) : "")
           // The folder gives way first, then the name (it never runs under the pill).
           .child(div().flex_shrink(10).min_w(0).truncate().text_color(t.dim).child(dir))
           .child(div().flex_shrink(1).min_w(0).truncate().text_color(t.foreground).font_medium().child(base))))
@@ -3162,7 +3317,7 @@ export default class Files extends View {
   }
 
   viewerBody(t, st, narrow, room) {
-    if (st === "empty") return this.centered(t, "folder", "Select a file", platformWords("Pick any file on the left to read, preview, or edit it, or Cmd-click a path in a terminal. Drag a file onto a terminal to paste its path.", window()?.platform ?? "macos"));
+    if (st === "empty") return this.folderListing(t); // the scoped folder's listing (22)
     if (st === "loading") {
       return v_flex().flex_1().min_h(0).p(16).gap(10).children([0.7, 0.5, 0.85, 0.4, 0.6, 0.75].map((f, i) =>
         div().h(10).w(Math.round(f * Math.min(560, room.w - 40))).rounded(4).bg(t.raised).loop("opacity", { from: 0.4, to: 1, period: 1200 + i * 60 })));
