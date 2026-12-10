@@ -37,6 +37,19 @@
 //   none at 0) and is gone while Notifications is off in Settings > Features; "ws-tabs.notifications"
 //   (a key) opens the list, and closes it when it's open (shared "workspaces.notifications.open"); the
 //   popup is opened at the list's most height (556) and fits what the list draws;
+// - Run buttons (run.js, runfacts.js): before the bell (not in Scratch), the workspace's pinned buttons and
+//   a ▶ in one outlined box. A button's click runs its command in a new tab named after it (or shows its
+//   running tab), its right-click has Stop, Restart, Run another, Edit…; the ▶ opens the Run menu
+//   (props.runMenu) and New button…, a dialog of this mod (props.runDialog). Clicks ask the bar's main copy
+//   (shared "workspaces.run.ask", takeRuns() on the move timer), which also watches the shown workspace's
+//   folder for commands.json (Run.watchButtons(), shared "workspaces.run.buttons") and reads how runs
+//   ended when its render sees one start, end or go (queueExitLook(), shared "workspaces.run.exits": a
+//   failed one's red dot, cleared when its tab is focused); a command not allowed opens Allow & Run
+//   (props.runAllow); no timer of their own. Short of room, the view tabs go icon-only first, then the
+//   trailing pinned buttons fold into the ▶ (runfacts.js foldBar(), from widths as drawn), which has a red
+//   or green dot for the buttons it holds; the Run menu's Move up / Move down (⌥↑ / ⌥↓) reorder
+//   commands.json, which is the bar's order; the palette's Run… ("ws-tabs.run") and Add run button…
+//   ("ws-tabs.run-add") open the Run menu and the New button dialog, or say in a toast there are none;
 // - a zoomed tab says so with an "Unzoom" chip (Herdr's: " Z"); a click on it unzooms;
 // - a view whose add-on is off in Settings > Features (shared "workspaces.settings", ws-agents reads
 //   ~/.herdr/settings.jsonc into it) has no view tab and no row; turned on, its tab is back;
@@ -96,7 +109,9 @@ import { spaces, panes, machines, terminals, agents, focused, exec, run, openOve
 import { DRAG, MOVE, BOUNDS, GAP, toBox, toPoint, farEnough, workBody, paneRects, paneAt, dropZone, zoneBox, stripSlot, itemAt, verdict, drainMoves, splitOf, swapsAfter, machineOf, lastOfSpace, paneName, ghostAt, ghostWidth } from "./dragfacts.js";
 import { tabsMode, agentsListShown, hiddenTabs, isAgyAgent, isGenericAgyTitle, withConversation } from "./tabfacts.js";
 import { holderTabIds, holderPlan, holderScreen, takesKeyboard } from "./holderfacts.js";
-import { askBlocker, VIEWS, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, barViews, pillTip, itemWidth, bellWidth, foldViews } from "./views.js";
+import * as Run from "./run.js";
+import { foldBar, foldRoom, paletteBlock } from "./runfacts.js";
+import { askBlocker, VIEWS, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, barViews, pillTip, itemWidth, bellWidth, BELL_WIDTH, foldViews, stripWidth } from "./views.js";
 
 // The holders (holderfacts.js) the bar copies keep: the spaces asked a holder for ({ spaceId: ms }) until
 // it shows up, and when a copy last changed the document for them. Module state: one per source version,
@@ -127,6 +142,10 @@ const holderInputs = () => {
 // Specs answers to its experiment (Settings > Experimental, off unless true); nothing known yet is on.
 const featureOn = (key) => { const s = shared("workspaces.settings"); return key === "specs" ? !s || s.experimental?.specs === true : s?.features?.[key] !== false; };
 const MENU_WIDTH = 300;
+// Run buttons: a start is looked at again (Run.settleStarting()) at most this often while it starts.
+const SETTLE_GAP = 400;
+// …and a run started lately whose exit file has no code yet is read again this long after (Run.lookExits()).
+const EXIT_AGAIN = 500;
 // The bell's list (ws-notifications): its width, and the keys it and the switcher share.
 const BELL_LIST_WIDTH = 392;
 const BADGE = "workspaces.notifications.badge";
@@ -317,6 +336,25 @@ export default class Tabs extends View {
       if (!checking()) cx.timer.every(400, () => { if (shared(DRAG)?.id !== p.dragOverlay) this.finish(); });
       return;
     }
+    // Run buttons (run.js): the Run menu and a button's menu (popups, as the Views menu), and the New /
+    // Edit button dialog. They take the keyboard.
+    if (p.runMenu || p.runItem) {
+      this.handle = cx.focus_handle(); this.handle.focus(); this.sel = null; this.drill = null;
+      // Which of ⌥↑ / ⌥↓ Herdr leaves free for Move up / Move down: read once here, not in render.
+      this.altFree = p.runMenu ? Run.altKeysFree() : null;
+      if (!checking()) setShared(TABS_MENU, { overlay: p.overlay ?? null, which: p.runMenu ? "run" : `run:${p.runItem.id}`, at: Date.now() });
+      return;
+    }
+    if (p.runDialog) {
+      this.handle = cx.focus_handle(); this.handle.focus();
+      Run.initDialog(this, cx);
+      return;
+    }
+    if (p.runAllow) {
+      this.handle = cx.focus_handle(); this.handle.focus();
+      Run.initAllow(this);
+      return;
+    }
     // The Views menu and a pill's right-click menu (popups) take the keyboard: arrows, Enter, Esc.
     if (p.viewsMenu || p.pillMenu) {
       this.handle = cx.focus_handle(); this.handle.focus(); this.sel = null;
@@ -412,6 +450,18 @@ export default class Tabs extends View {
         // The palette's Show Needs you: the switcher shows it full size (again: back to the terminals); with
         // Notifications off, or the switcher not running, a toast says so (ask()).
         if (text === "inbox") { if (once(text)) ask("inbox", { toggle: true }); continue; }
+        // The palette's Run… (the Run menu, closed when it's open) and Add run button… (the New button
+        // dialog), for the shown workspace; where there are no run buttons (Scratch, All spaces), a toast
+        // says so (runfacts.js paletteBlock()).
+        if (text === "run" || text === "run-add") {
+          if (!once(text)) continue;
+          const { ws, def } = here();
+          const blocked = paletteBlock(text === "run" ? "run" : "add", def, Run.buttonsOf(ws));
+          if (blocked) tell(blocked);
+          else if (text === "run") this.openRun(ws, { fromKey: true });
+          else Run.openDialog(ws);
+          continue;
+        }
         const c = parseCommand(text);
         if (c) ask(c.key, { beside: c.beside, toggle: !c.beside });
       }
@@ -421,6 +471,11 @@ export default class Tabs extends View {
     movesSeen ??= drainMoves(shared(MOVE), [], Date.now()).seen;
     this.moveQueue = [];
     cx.timer.every(100, (cx) => this.takeMoves(cx));
+    // Run buttons (run.js), this main copy: what a click asked is done by the move timer above
+    // (takeMoves() calls takeRuns()), one at a time. No timer of their own: render queues a look when the
+    // shown workspace changed (Run.watchButtons(): watchFolder on its folder) and, only while a run is
+    // starting, a one-shot settle (queueSettle()).
+    if (!checking()) this.runQueue = [];
     if (!checking()) {
       this.holderQueued = false;
       this.holderAt = 0;
@@ -499,7 +554,7 @@ export default class Tabs extends View {
   async close() {
     const p = props() ?? {};
     if (p.dragOverlay) { if (shared(DRAG)?.id === p.dragOverlay) setShared(DRAG, null); return; }
-    if (!p.viewsMenu && !p.pillMenu) return;
+    if (!p.viewsMenu && !p.pillMenu && !p.runMenu && !p.runItem) return;
     const o = shared(TABS_MENU);
     if (!o || o.overlay === (p.overlay ?? null)) setShared(TABS_MENU, { ...(o ?? {}), overlay: null, closedAt: Date.now() });
   }
@@ -522,10 +577,85 @@ export default class Tabs extends View {
     if (canBeside(space, covered, panes()) && !fullOnly(key, ws)) openOverlay({ mod: "ws-tabs", kind: "popup", width: 230, height: 10 + 24 + 31, props: { pillMenu: { key } } });
   }
 
+  // ---- run buttons (run.js)
+
+  // Asks from clicks (the bar, the Run menu, a button's menu), done in order.
+  takeRuns(cx) {
+    // Stop and Restart (seconds of grace) run in a task of their own, so they hold nothing up (Run.offQueue()).
+    for (const a of Run.takeAsks()) {
+      if (Run.offQueue(a)) cx.spawn(async (cx) => { await Run.doAsk(a, cx).catch((e) => notify({ title: String(e?.message ?? e), level: "warning" })); cx.notify(); });
+      else this.runQueue.push(a);
+    }
+    if (this.runBusy || !this.runQueue.length) return;
+    this.runBusy = true;
+    cx.spawn(async (cx) => {
+      while (this.runQueue.length) await Run.doAsk(this.runQueue.shift(), cx).catch((e) => notify({ title: String(e?.message ?? e), level: "warning" }));
+      this.runBusy = false;
+      // A start was made: settle it from here too, so it ends even while the window isn't drawn.
+      if (Object.keys(shared(Run.STARTING) ?? {}).length) this.queueSettle(cx);
+      cx.notify();
+    });
+  }
+
+  // From render (the main copy): the shown workspace changed, so its buttons are read and watched (one
+  // timer, not render: render may not start work); and while a run is starting, one settle at most
+  // every SETTLE_GAP, armed again from its own timer while starts remain (Run.settleStarting()), and
+  // also armed by takeRuns() after a start. A run's command starting or ending needs no timer: the
+  // core's foreground events change terminals(), which draws the bar again.
+  queueRunLook(cx, ws) {
+    if (this.runWsQueued === ws || (this.runWatch?.ws ?? null) === ws || !cx?.timer) return;
+    this.runWsQueued = ws;
+    cx.timer.after(0, (cx) => { this.runWsQueued = undefined; Run.watchButtons(this, ws, cx); });
+  }
+  // How runs ended (Run.lookExits()): queued when render sees a run start, end or go (Run.exitKey()), one
+  // look at a time, coalesced; looked at again once, EXIT_AGAIN later, while a run started lately has no
+  // code yet. A failed run's tab that gets the focus is seen (Run.ackExit()), queued the same way.
+  queueExitLook(cx, delay = 0) {
+    if (this.exitQueued || !cx?.timer) { if (this.exitQueued) this.exitDirty = true; return; }
+    this.exitQueued = true;
+    cx.timer.after(delay, (cx) => cx.spawn(async (cx) => {
+      let again = false;
+      try { again = await Run.lookExits(); } catch { /* the next change looks again */ } finally { this.exitQueued = false; }
+      const dirty = this.exitDirty; this.exitDirty = false;
+      if (dirty || again) this.queueExitLook(cx, dirty ? 0 : EXIT_AGAIN);
+    }));
+  }
+  queueAck(cx, terminal) {
+    if (!cx?.timer) return;
+    cx.timer.after(0, (cx) => cx.spawn(async () => { await Run.ackExit(terminal).catch(() => null); }));
+  }
+  queueSettle(cx) {
+    if (this.settleQueued || !cx?.timer) return;
+    this.settleQueued = true;
+    cx.timer.after(SETTLE_GAP, (cx) => cx.spawn(async (cx) => {
+      try { await Run.settleStarting(); } catch { /* armed again below while starts remain */ } finally { this.settleQueued = false; }
+      if (Object.keys(shared(Run.STARTING) ?? {}).length) this.queueSettle(cx);
+    }));
+  }
+
+  // The Run menu, under the ▶, its right edge on the ▶'s (as the bell's list). Open already: it closes.
+  // fromKey (the palette's Run…): under where the ▶ was last seen (this.playBounds), else under the bar's
+  // right end, left of the bell, as the Views menu places itself.
+  openRun(ws, { fromKey = false } = {}) {
+    const o = shared(TABS_MENU);
+    if (o?.overlay && o.which === "run" && (o.at ?? 0) >= (this.startedAt ?? 0)) { closeOverlay(o.overlay); setShared(TABS_MENU, { ...o, overlay: null, closedAt: Date.now() }); return; }
+    if (o?.which === "run" && Date.now() - (o?.closedAt ?? 0) < 300) return;
+    const c = corner(fromKey ? this.playBounds : this.runBounds);
+    let at = c ? { x: Math.max(0, c.right - Run.MENU_W), y: c.bottom + 6 } : "pointer";
+    if (!c && fromKey && this.width > 0) {
+      const root = layout(), sidebar = find(root, "sidebar"), w = window(), zoom = settings().zoom || 1;
+      const left = sidebar && !sidebar.hidden ? sidebar.size?.px ?? 0 : 0;
+      const bell = featureOn("notifications") ? 3 + BELL_WIDTH : 0;
+      at = { x: Math.max(0, (left + this.width / zoom - 10 - (w?.buttons ? 3 * 29 : 0) - bell - Run.MENU_W) * zoom), y: ((find(root, "tabs")?.size?.px ?? 42) - 4) * zoom };
+    }
+    openOverlay({ mod: "ws-tabs", kind: "popup", width: Run.MENU_W, height: Run.menuHeight(ws), at, props: { runMenu: { ws } } });
+  }
+
   // ---- the move runner (this bar's main copy)
 
   // New moves in shared "workspaces.move": each once, in order, one at a time.
   takeMoves(cx) {
+    if (this.runQueue) this.takeRuns(cx);
     const q = shared(MOVE);
     const last = Array.isArray(q) && q.length ? q[q.length - 1]?.id : null;
     if (last !== this.moveLast) {
@@ -969,12 +1099,27 @@ export default class Tabs extends View {
     if (p.dragOverlay) return this.dragOverlay(t);
     if (p.viewsMenu) return this.viewsMenu(t);
     if (p.pillMenu) return this.pillMenu(t);
+    if (p.runMenu) return Run.runMenu(t, this);
+    if (p.runItem) return Run.itemMenu(t, this);
+    if (p.runDialog) return Run.dialog(t, this);
+    if (p.runAllow) return Run.allowDialog(t, this);
     if (p.back) return div().size_full().bg(t.chrome);
     // The holder upkeep (keepHolders(), the bar copy only): reads all a look goes by, so a change to any
     // of it renders again, and queues one look when something in it changed.
     if (this.holderAt != null) {
       const seen = holderInputs();
       if (seen !== this.holderSeen) { this.holderSeen = seen; this.queueHolders(cx); }
+    }
+    // Run buttons (the main copy): the shown workspace's buttons watched, a start settled (queued, not done here).
+    if (this.runQueue) {
+      this.queueRunLook(cx, shared("workspaces.active") ?? null);
+      if (Object.keys(shared(Run.STARTING) ?? {}).length) this.queueSettle(cx);
+      const exitKey = Run.exitKey();
+      if (exitKey !== this.exitSeen) { this.exitSeen = exitKey; this.queueExitLook(cx); }
+      // Focus moved to a failed run's tab: its failure is seen (the first render only notes the focus).
+      const focusNow = focused()?.terminal ?? null;
+      if (this.runFocus !== undefined && focusNow !== this.runFocus) { const hit = Run.focusAck(this.runFocus, focusNow); if (hit) this.queueAck(cx, hit); }
+      this.runFocus = focusNow;
     }
     const root = layout();
     // Over a view shown full size: an older layout's own bar there (props.screens), or this bar,
@@ -1075,15 +1220,32 @@ export default class Tabs extends View {
     const menuUp = (which) => Boolean(tabsMenu?.overlay) && tabsMenu.which === which && (tabsMenu.at ?? 0) >= (this.startedAt ?? 0);
     // The buttons at the right end (only until the strip has been measured), then whether the view
     // tabs not shown go icon-only: only when they and the tabs at their drawn widths don't fit the strip.
-    const right = 8 + (bell ? 3 + bellWidth(count) : 0) + (w?.buttons ? 3 * 29 : 0);
+    // Run buttons: their group before the bell, in every workspace but Scratch (and All spaces).
+    const runHere = Boolean(ws && def && !def.scratch && !def.error);
+    const right = 8 + (runHere ? 9 : 0) + (bell ? 3 + bellWidth(count) : 0) + (w?.buttons ? 3 * 29 : 0);
     const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
       ? Math.max(10, (root.traffic_lights[0] + 64) / zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
-    const room = this.widths.get("strip") ?? barWidth - lightsPadding - 10 - 26 - 3 - right;
-    const small = foldViews(
-      pinned.map((k) => this.widths.get(`view:${k}`) ?? itemWidth(VIEWS[k].name, { mark: k === "specs" && specsAlert(ws) })),
-      shown.map((c) => this.widths.get(`tab:${c.id}`) ?? itemWidth(tabLabel(c, leadOf(c), agyTitles), { close: c.active && !over, mark: Boolean(c.status && c.status !== "idle") })),
-      room);
+    const viewWidths = pinned.map((k) => this.widths.get(`view:${k}`) ?? itemWidth(VIEWS[k].name, { mark: k === "specs" && specsAlert(ws) }));
+    const tabWidths = shown.map((c) => this.widths.get(`tab:${c.id}`) ?? itemWidth(tabLabel(c, leadOf(c), agyTitles), { close: c.active && !over, mark: Boolean(c.status && c.status !== "idle") }));
+    // Run buttons short of room (AC11, runfacts.js foldBar()): the view tabs go icon-only first, then the
+    // trailing pinned buttons fold into the ▶. The strip and the group share the room between + and the
+    // bell; their sum as drawn is the same whatever is folded, so a fold can't undo itself.
+    let small, runShown = 0;
+    if (runHere) {
+      const runPinned = Run.pinnedHere(ws, covered ? null : space);
+      const btnWidths = runPinned.map((x) => Run.widthOf(this.widths, x));
+      // The strip and the group as drawn now; with no group measured (first draw, or back from Scratch,
+      // where the strip was measured without one) the bar's width stands in (foldRoom()).
+      const avail = foldRoom({ strip: this.widths.get("strip"), group: this.widths.get("run-group"),
+        estimate: barWidth - lightsPadding - 10 - 26 - 3 - right });
+      const icons = pinned.map((k, i) => (k === shownKey ? viewWidths[i] : itemWidth(VIEWS[k].name, { label: false, mark: k === "specs" && specsAlert(ws) })));
+      ({ small, shown: runShown } = foldBar({ strip: stripWidth, views: viewWidths, icons, tabs: tabWidths, buttons: btnWidths, avail }));
+    } else {
+      // No group: what it measured last is gone with it.
+      this.widths.delete("run-group");
+      small = foldViews(viewWidths, tabWidths, this.widths.get("strip") ?? barWidth - lightsPadding - 10 - 26 - 3 - right);
+    }
     const pin = (key) => {
       const v = VIEWS[key], on = key === shownKey, iconOnly = small && !on;
       const owner = v.space ? space?.name : def?.name ?? "All spaces";
@@ -1131,6 +1293,14 @@ export default class Tabs extends View {
         .when(pinned.length > 0 && shown.length > 0, el => el.child(div().w(1).h(16).mx(4).flex_none().bg(t.border)))
         .children(shown.map(item)))
       .child(button("tab-new", "+", plus).when(covered, el => el.tooltip(def?.scratch ? "New scratch space" : `New space in ${def?.name ?? "this workspace"}`)))
+      .when(runHere, el => el.child(div().w(3).flex_none()).child(Run.group(t, {
+        ws, space: covered ? null : space, drag: Boolean(drag), menuUp, shown: runShown,
+        measure: (key, size, cx) => measure(key, size, cx),
+        onPlayBounds: (b) => { if (b) this.playBounds = b; },
+        onButtonDown: (e) => { this.runBounds = e?.bounds ?? null; },
+        at: (e) => { const c = corner(e?.bounds); return c ? { x: Math.max(0, c.right - Run.ITEM_W), y: c.bottom + 6 } : null; },
+        onPlay: () => this.openRun(ws),
+      })))
       .when(bell, el => el.child(h_flex().id("notifications").h(28).min_w(28).px(count ? 7 : 0).gap(5).flex_none().items_center().justify_center().rounded(7)
         .border(1).border_color(bellOpen ? t.border : t.chrome).bg(bellOpen ? t.raised : t.chrome)
         .text_color(count || bellOpen ? t.foreground : t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
