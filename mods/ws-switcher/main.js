@@ -2192,10 +2192,10 @@ export default class Workspaces extends View {
       ...(typeof ask.move === "string" ? { move: ask.move } : {}), at };
     const active = shared("workspaces.active") ?? null;
     // Floating: Files as a window over the terminals, which stay as they are (no space needed: it then shows
-    // the path's folder). Files moving here from full size leaves the terminals in sight behind it.
+    // the path's folder). Files moving here from full size leaves the terminals in sight behind it: that copy
+    // puts itself away once the window has taken the move (ws-files leaveAfterMove), not before; a Cancel at the
+    // window's Save / Discard ask leaves it shown.
     if (ask.placement === "window") {
-      const scr = shared("workspaces.screen");
-      if (ask.move && scr?.screen === "files" && (!space || !scr.space || scr.space === space.id)) setShared("workspaces.screen", null);
       openBrowser({ space: space?.id ?? null, ws: active, target: { ...asked, on: "on" in ask ? ask.on ?? null : space?.machine ?? null } });
       return;
     }

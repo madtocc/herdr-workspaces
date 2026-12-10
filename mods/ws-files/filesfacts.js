@@ -328,15 +328,20 @@ export function countWords(folders, files) {
   return [folders ? w(folders, "folder") : "", files ? w(files, "file") : ""].filter(Boolean).join(", ");
 }
 
-// The sizes of the files right in a folder ($1), for the folder listing: "<bytes>\t<name>" a line, the first
-// 600 (sh on the folder's machine; wc -c reads a file's size, not its bytes).
+// The sizes of the files right in a folder ($1), for the folder listing: the first 600 of them (a link to a file
+// counts, as [ -f ] says) handed to ONE wc -c, so a read forks one process whatever the folder holds (wc -c reads a
+// file's size, not its bytes). Its lines are "<bytes> ./<name>", the names with ./ so a name starting with - is no
+// option; sh on the folder's machine.
 export const SIZES_SH = `cd "$1" 2>/dev/null || exit 0
-for f in * .[!.]* ..?*; do [ -f "$f" ] && printf '%s\t%s\n' "$(wc -c < "$f" | tr -d ' ')" "$f"; done | head -n 600`;
+set --; n=0
+for f in * .[!.]* ..?*; do [ -f "$f" ] || continue; set -- "$@" "./$f"; n=$((n + 1)); [ "$n" -lt 600 ] || break; done
+[ "$#" -gt 0 ] && wc -c "$@" 2>/dev/null; exit 0`;
+// wc -c's lines to name -> bytes; its "total" line (more than one file) has no ./, so it's passed over.
 export function parseSizes(stdout) {
   const out = new Map();
   for (const line of String(stdout ?? "").split("\n")) {
-    const i = line.indexOf("\t"), n = Number(line.slice(0, i));
-    if (i > 0 && Number.isFinite(n)) out.set(line.slice(i + 1), n);
+    const m = /^\s*(\d+) \.\/(.+)$/.exec(line.replace(/\r$/, ""));
+    if (m) out.set(m[2], Number(m[1]));
   }
   return out;
 }

@@ -7,11 +7,19 @@
 // passes every path (as without Files), "full" opens in Files full size, "beside" beside that terminal;
 // "catch" "everything" takes binaries too (only a path that isn't there passes).
 // While the switcher's sidebar copy is away (a hidden sidebar unloads it), nobody would open the
-// ask: every path passes, as without Files.
-import { home, shared, setShared, window, readTextFile } from "herdr";
+// ask: a path Files would have taken gets the "Show the sidebar to do this" toast (once every
+// AWAY_EVERY ms) and is handled, so it doesn't go to the system's opener instead; the paths Files
+// wouldn't take pass as always.
+import { home, shared, setShared, window, readTextFile, notify } from "herdr";
 import { exec } from "./posix.js";
 import { parseRawLink, linkPlace, resolveTargetPath, shouldCatchLink, needsSniff, pushOpen, switcherAway } from "./filesfacts.js";
 import { SETTINGS_FILE, parseSettings, fileSetting } from "./settingsfacts.js";
+
+// The toast for an ask nobody would take, in ws-tabs' words; its click shows the sidebar. A burst of
+// Cmd-clicks gives one.
+const AWAY = { title: "Show the sidebar to do this", body: "Its switcher isn't running. Click to show it.", level: "info", action: { name: "layout.show", args: { id: "sidebar" } } };
+const AWAY_EVERY = 4000;
+let toastedAt = 0;
 
 // "d", "f", "b" (a file whose first 8000 bytes hold a NUL: binary, when sniff asks) or "" for the
 // path on that machine, and the path as its shell resolved it ("~/x" on another machine is only known
@@ -35,7 +43,6 @@ async function lookup(path, on, sniff) {
 export async function handleLink(click) {
   const link = click?.link, source = click?.source ?? {};
   if (link?.kind !== "file") return "pass";
-  if (switcherAway(shared("workspaces.switcher.alive"), Date.now())) return "pass";
   // The file as it is now (a hand edit counts at once), else what ws-agents last read of it.
   const raw = await readTextFile(`${home()}/${SETTINGS_FILE}`).catch(() => null);
   const cfg = raw != null ? parseSettings(raw) : (shared("workspaces.settings") ?? parseSettings(null));
@@ -50,7 +57,12 @@ export async function handleLink(click) {
   const found = await lookup(target, on, !everything && needsSniff(target));
   if (found.kind !== "d" && found.kind !== "f" && !(everything && found.kind === "b")) return "pass";
   if (!shouldCatchLink(found.path, found.kind === "d", catchMode)) return "pass";
-  const now = Date.now(), id = `${now}-link-${Math.random().toString(36).slice(2, 8)}`;
+  const now = Date.now();
+  if (switcherAway(shared("workspaces.switcher.alive"), now)) {
+    if (!(now - toastedAt >= 0 && now - toastedAt < AWAY_EVERY)) { toastedAt = now; notify(AWAY); }
+    return "handled";
+  }
+  const id = `${now}-link-${Math.random().toString(36).slice(2, 8)}`;
   setShared("workspaces.files.open", pushOpen(shared("workspaces.files.open"), {
     path: found.path, isDir: found.kind === "d", line, col, on,
     space: source.space ?? null, tab: source.tab ?? null, placement: cmdClick === "full" || cmdClick === "beside" ? cmdClick : "window",
