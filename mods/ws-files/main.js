@@ -158,7 +158,7 @@
 //    first asks, as a switch does). × and Esc ask over unsaved edits as the one-file editor's do (closeDialog());
 //    a close nobody chose keeps the draft for Restore (14). Placement buttons at the view's top-right corner
 //    (cornerAt: the title bar, the file bar's end after a hairline, or the rail's tabs row while only the rail
-//    shows): full size Float window and Dock beside <tab>, beside Float window and Open full size, floating Dock
+//    shows; narrow with the file shown, none: ← brings up the rail with them): full size Float window and Dock beside <tab>, beside Float window and Open full size, floating Dock
 //    beside <tab> and Open full size; Dock only where a pane can join the tab (dockTab()). A move (placeTo())
 //    puts what this copy shows in MOVES (one VM) and asks the switcher (shared "workspaces.files.open" with
 //    placement and move); the copy it lands in takes it up (takeHand(); one holding another unsaved draft asks
@@ -176,6 +176,15 @@
 //    empty: New file / New folder). A folder opened with a click is brought into view with up to 5 of its rows
 //    once its listing is in (revealKids); an open folder showing nothing says so (Loading…, Empty folder, Only
 //    ignored files). The scope goes with a move and with the floating window's hand-off (21).
+// 23. Detaching a file and the tree (HER-53 S3): the file bar's Pop out file (an icon before Open in ▾) opens the open file
+//    in the one-file editor (20) as a window through floatfile.js openFloating, at the cursor's line and in the
+//    Markdown/SVG mode shown (props.mode); a file already floating has its window brought forward instead. Over
+//    unsaved edits the strip asks first (Save & pop out, Discard & pop out); a file on another machine or a binary
+//    has it greyed, its tooltip saying why. Where the two columns are drawn (640px and over), the file bar's left
+//    end has Hide / Show file tree (treeHidden): hidden, the file spans the view. Beside a terminal a file opened
+//    (the tree, Search, a link, a target) hides the tree on its own; full size and floating it stays until hidden.
+//    Narrow, the one column is drawn as before (treeHidden waits for the width), so the tree and the file are never
+//    both hidden. A floating window opened again in its place keeps it (21's hand-off).
 // mod.clone itself rewrote the icon paths from mods/files/ to mods/ws-files/.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popup, ScrollHandle, h_resizable, resizable_panel } from "gpui-base";
@@ -193,6 +202,7 @@ import {
   formatCount, findInText, pickMatch, stepMatch, seedFindQuery, mdCut, rememberRecent, pushOpen, crumbs, countWords, SIZES_SH, parseSizes,
 } from "./filesfacts.js";
 import { FLOATING, BROWSER_KEY, tildePath, FLOAT_STAMPS, SAVED_MS, HANDOFF_MS, upCloseDue, upCloseStep, closeStep, closeAskWords, filesLine, escFresh, withStamp, withFloating, withoutFloating, renewDue, takeHandoff, titleParts, filesAsk, pushAsk, switcherAway } from "./floatfacts.js";
+import { openFloating } from "./floatfile.js";
 import { SETTINGS_FILE, FILES_KEYS, FILES_DEFAULTS, parseSettings, fileSetting, LINUX_APPS_SH, parseLinuxApps } from "./settingsfacts.js";
 // Windows' Open with list and launcher (see the file).
 const WINAPPS = () => `${appHome()}/mods/ws-files/winapps.ps1`;
@@ -411,12 +421,12 @@ export default class Files extends View {
     this.placeSeen = shared("workspaces.files.place")?.id;
     // What closed windows left that nobody took up goes (their text stays in memory otherwise).
     for (const [k, v] of HANDOFF) { const d = Date.now() - (v?.at ?? 0); if (!(d >= 0 && d < HANDOFF_MS)) HANDOFF.delete(k); }
-    if (p.file) this.wanted = { path: p.file, line: p.line ?? null, col: null, isDir: false, on: null };
+    if (p.file) this.wanted = { path: p.file, line: p.line ?? null, col: null, isDir: false, on: null, mode: p.mode ?? null };
     // As a dialog, it holds the keyboard from the start: Herdr's Esc (overlay.close) only passes the
     // mod when something inside it has the keyboard (dialogClose()).
     if (p.file) this.handle.focus();
     this.refresh(cx);
-    if (this.browserHand) { const h = this.browserHand; this.browserHand = null; this.takeHand(h, cx); }
+    if (this.browserHand) { const h = this.browserHand; this.browserHand = null; this.treeHidden = Boolean(h.treeHidden); this.takeHand(h, cx); }
     if (checking()) return;
     this.readSettings(cx);
     cx.timer.every(10000, cx => { if (this.shown) this.readSettings(cx); });
@@ -457,7 +467,7 @@ export default class Files extends View {
     }
     // Files floating (21): what it shows, for the copy Herdr starts in its place when it's opened again (not
     // after it moved on: what it showed went with the move).
-    if (this.browser && !this.leaving && !checking()) HANDOFF.set(BROWSER_KEY, { ...this.handState(), key: BROWSER_KEY, at: Date.now() });
+    if (this.browser && !this.leaving && !checking()) HANDOFF.set(BROWSER_KEY, { ...this.handState(), treeHidden: Boolean(this.treeHidden), key: BROWSER_KEY, at: Date.now() });
     // The one-file editor says it closed (shared "workspaces.files.stamps", floatfacts withStamp), whether it
     // saved and where the file went: the copy that asked (props.owner) takes the keyboard back (Herdr gives it
     // to that dialog's frame) and reads again; a view showing this file reads again.
@@ -892,12 +902,12 @@ export default class Files extends View {
       this.refresh(cx);
       const inPin = under || baseName(w.path);
       if (under) { this.expandTo(under, cx); this.reveal = under; this.rail = "files"; }
-      this.show(inPin, cx, { line: w.line, col: w.col });
+      this.show(inPin, cx, { line: w.line, col: w.col, mode: w.mode ?? null });
       this.noteOpened(inPin);
     } else {
       this.expandTo(rel, cx);
       this.reveal = rel;
-      this.show(rel, cx, { line: w.line, col: w.col });
+      this.show(rel, cx, { line: w.line, col: w.col, mode: w.mode ?? null });
       this.noteOpened(rel);
     }
     cx.notify();
@@ -944,6 +954,7 @@ export default class Files extends View {
   // Opens a file (path under the root), or none. A file with unsaved edits asks first (pick()).
   show(path, cx, opts = {}) {
     if (path) this.railUp = false; // a file shown (a target, a Cmd-click, a link) lowers the narrow tree
+    if (path && props()?.beside) this.treeHidden = true; // beside a terminal, the file takes the pane's width (23)
     // The find strip stays for the next file, when that one opens as text (its query runs there).
     const keepFind = Boolean(path && this.findOpen), findHadKeys = Boolean(this.findFocused);
     // No file next: the box is about to go, so Files takes the keyboard now rather than leave it with nothing drawn.
@@ -1009,7 +1020,8 @@ export default class Files extends View {
         this.snapshot = editable ? text : null;
         const pk = previewKind(path);
         if (pk) {
-          this.mode = opts.line ? "source" : this.modeFor(pk);
+          // A mode asked for (Pop out file keeps the one Files showed, 23) wins over the line's Source.
+          this.mode = ["source", "preview", "split"].includes(opts.mode) ? opts.mode : opts.line ? "source" : this.modeFor(pk);
           if (this.truncated) this.mode = "source";
         }
         const code = this.makeCode(this.truncated ? text + `\n… (truncated at ${formatSize(DISPLAY_LIMIT)})` : text, editable);
@@ -1036,7 +1048,7 @@ export default class Files extends View {
         if (opts.line && mine() && this.code) {
           const off = offsetForLine(text, opts.line, opts.col ?? 1);
           this.code.set_selected_range({ start: off, end: off });
-          this.code.focus();
+          if (this.editorMounted()) this.code.focus(); else this.handle.focus(); // in Preview the editor isn't drawn
         } else if (this.single && mine() && this.code) {
           // The one-file editor takes the keyboard when its file is in (a window gets none from Herdr).
           if (this.editorMounted()) this.code.focus(); else this.handle.focus();
@@ -1103,6 +1115,7 @@ export default class Files extends View {
     this.pendingSwitch = null;
     if (sw.closeDialog) { this.finishClose(); return; }
     if (sw.files) { this.sendToFiles(sw.line, cx); return; }
+    if (sw.pop) { this.popOut(cx); return; }
     if (sw.unpin) { this.pin = null; this.refresh(cx); }
     else if (sw.target) this.openTarget(sw.target, cx);
     else if (sw.close) this.show(null);
@@ -2159,6 +2172,24 @@ export default class Files extends View {
       }));
   }
 
+  // Pop out file (23) ------------------------------------------------------
+  // Why the open file can't pop out (the button greyed with this as its tooltip), or null when it can.
+  popBlock(st) {
+    if (this.on) return "Files on another machine stay here: the floating editor opens files on this computer.";
+    if (st === "binary") return "Herdr can't show this format in the floating editor. Open in ▾ starts an app for it.";
+    return null;
+  }
+
+  // The open file in the one-file editor, floating as a window (floatfile.js; one per file: a window showing
+  // it already comes forward), at the cursor's line and in the mode shown. Over unsaved edits the strip asks.
+  popOut(cx) {
+    if (!this.file || !this.root || this.saving || this.popBlock(this.state())) return;
+    if (this.dirty) { this.pendingSwitch = { pop: true }; this.answeredAt = Date.now(); cx.notify(); return; }
+    const abs = `${this.root}/${this.file}`, line = this.code ? this.cursorLine(true) : null;
+    const mode = previewKind(this.file) && !this.truncated ? this.mode ?? null : null;
+    cx.spawn(async () => { await openFloating(abs, { line, mode }); });
+  }
+
   revealInTree(cx) {
     if (!this.file) return;
     this.rail = "files";
@@ -2666,6 +2697,9 @@ export default class Files extends View {
   // Pieces ---------------------------------------------------------------
 
   iconButton(t, id, icon, tip, onClick, opts = {}) {
+    // off: greyed, its tooltip saying why, a click does nothing (23).
+    if (opts.off) return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).opacity(0.6).tooltip(tip)
+      .child(svg(`mods/ws-files/${icon}.svg`).size(14));
     return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
       .text_color(opts.on ? t.foreground : t.muted).when(Boolean(opts.on), (s) => s.bg(t.selected)).hover((s) => s.bg(t.hover).text_color(t.foreground))
       // No tooltip while the menu it opened is up (gpui drops a shown one once it's gone).
@@ -2793,7 +2827,7 @@ export default class Files extends View {
   // box or the editor), with no menu, edit row, strip or list open over it.
   treeHasKeys() {
     return !this.single && this.rail === "files" && !this.menu && !this.edit && !this.pendingSwitch && !this.withOpen && !this.flatMode()
-      && !(this.narrowNow && this.file && !this.railUp) && Boolean(this.handle?.is_focused());
+      && !(this.narrowNow && this.file && !this.railUp) && !(this.treeHidden && !this.narrowNow) && Boolean(this.handle?.is_focused());
   }
 
   // A key on the tree (filesfacts treeStep): the cursor moves, kept in sight (reveal); a folder opens
@@ -3093,21 +3127,29 @@ export default class Files extends View {
         calmly((cx) => (this.findOpen ? this.closeFind(cx) : this.openFind(cx))), { on: this.findOpen })
       : null;
     const actions = find ? [find] : [];
+    // Pop out file (23): not in the one-file editor itself; greyed where it can't, saying why.
+    const popWhy = this.popBlock(st);
+    // A very narrow pane (under 340px) has no room for it beside Open in: ← and full size still reach it.
+    const zoomNow = Number(settings().zoom) > 0 ? Number(settings().zoom) : 1, tight = narrow && (this.size?.width ?? 0) > 0 && this.size.width / zoomNow < 340;
+    const pop = this.single || tight ? null : this.iconButton(t, "ws-files-pop", "pop-out", popWhy ?? "Pop out file", calmly((cx) => this.popOut(cx)), { off: Boolean(popWhy) });
     if (this.pendingSwitch && this.discardArmed) this.discardArmed = 0; // a strip that asks takes Discard's question back
     if (this.pendingSwitch) { /* the strip under the bar holds the answers */ }
-    else if (st === "gone" || st === "binary" || st === "error") actions.push(copy);
+    else if (st === "binary") { actions.push(copy); if (pop) actions.push(pop); }
+    else if (st === "gone" || st === "error") actions.push(copy);
     else if (st === "loading" || st === "empty") { /* nothing yet */ }
     else if (failed) actions.push(this.discardButton(t));
     else if (this.dirty) actions.push(this.discardButton(t), this.textButton(t, "ws-files-save", this.saving ? "Saving…" : "Save", (cx) => cx.spawn(async (cx) => this.save(cx, { asNew: this.fileGone })), "solid", narrow ? null : save));
     else if (this.truncated || st === "image") {
       actions.push(copy);
       if (!narrow) actions.push(this.iconButton(t, "ws-files-refresh", "refresh", "Reload from disk", calmly((cx) => this.show(this.file, cx))));
+      if (pop) actions.push(pop);
       // The one-file editor has no tree to reveal in, and its title bar's Open in Files leads to Open in ▾ (20).
       if (!this.on && !this.single) actions.push(this.openIn(t, "ws-files-open", "solid", narrow));
     } else {
       actions.push(copy, copyText);
       if (!narrow && !this.single) actions.push(this.iconButton(t, "ws-files-reveal", "reveal", "Reveal in tree", calmly((cx) => this.revealInTree(cx))));
       if (!narrow) actions.push(this.iconButton(t, "ws-files-refresh", "refresh", "Reload from disk", calmly((cx) => this.recheck(cx))));
+      if (pop) actions.push(pop);
       if (!this.on && !this.single) actions.push(this.openIn(t, "ws-files-open", "outline", narrow));
     }
     const sized = !narrow && this.fileSize !== null && (st === "text" || st === "image");
@@ -3118,8 +3160,12 @@ export default class Files extends View {
       .child(seg("source", "Source")).child(seg("preview", "Preview")).when(!narrow, (x) => x.child(seg("split", "Split"))) : null;
     const single = Boolean(this.single);
     const savedNote = !this.dirty && Boolean(this.savedAt) && st === "text";
-    return h_flex().h(38).flex_none().pl(narrow ? 6 : single && modes ? 8 : 12).pr(8).gap(8).items_center().border_b(1).border_color(t.border)
+    // Hide / Show file tree (23), where the two columns are drawn.
+    const treeToggle = !narrow && !single;
+    return h_flex().h(38).flex_none().pl(narrow || treeToggle ? 6 : single && modes ? 8 : 12).pr(8).gap(8).items_center().border_b(1).border_color(t.border)
       .when(narrow && Boolean(this.file) && !single, (s) => s.child(this.iconButton(t, "ws-files-back", "arrow-left", "Back to the folder", (cx) => this.raiseTree(cx))))
+      .when(treeToggle, (s) => s.child(this.iconButton(t, "ws-files-tree-toggle", this.treeHidden ? "panel-left-open" : "panel-left-close", this.treeHidden ? "Show file tree" : "Hide file tree",
+        (cx) => { this.treeHidden = !this.treeHidden; if (!this.treeHidden && this.file) { this.expandTo(this.file, cx); this.reveal = this.file; } cx.notify(); })))
       // Clipped: squeezed to nothing (a narrow pane, an edited Markdown file), it paints over nothing.
       .child(h_flex().flex_1().min_w(0).overflow_hidden().items_center().gap(8)
         .when(single && Boolean(modes), (s) => s.child(modes))
@@ -3140,8 +3186,8 @@ export default class Files extends View {
       .when(sized, (s) => s.child(div().flex_none().text_size(11.5).text_color(t.dim).child(formatSize(this.fileSize))))
       .children(actions)
       .when(Boolean(p.file) && !narrow && !single, (s) => s.child(this.iconButton(t, "ws-files-x", "x", "Close", (cx) => this.closeDialog(cx))))
-      // The view's placement (21), apart from the file's actions; narrow over a draft it gives Discard and Save the room, as Find does.
-      .when(this.cornerAt === "viewer" && !(narrow && (this.dirty || failed)), (s) => s.child(div().w(1).h(16).mx(2).flex_none().bg(t.border)).children(this.placeButtons(t)));
+      // The view's placement (21), apart from the file's actions.
+      .when(this.cornerAt === "viewer", (s) => s.child(div().w(1).h(16).mx(2).flex_none().bg(t.border)).children(this.placeButtons(t)));
   }
 
   // The one-file editor's title bar (20): what to drag a window by. The file's icon, name and folder
@@ -3181,10 +3227,11 @@ export default class Files extends View {
     };
     const name = baseName(this.file ?? "");
     if (this.pendingSwitch) {
-      const closing = Boolean(this.pendingSwitch.closeDialog), files = Boolean(this.pendingSwitch.files);
-      const how = closing ? "close" : files ? "open" : this.pendingSwitch.close ? "go back" : "switch";
+      const closing = Boolean(this.pendingSwitch.closeDialog), files = Boolean(this.pendingSwitch.files), pop = Boolean(this.pendingSwitch.pop);
+      const how = closing ? "close" : files ? "open" : pop ? "pop out" : this.pendingSwitch.close ? "go back" : "switch";
       const sub = closing ? closeAskWords(this.pendingSwitch.by)
-        : files ? `Files opens it beside the terminal${this.pendingSwitch.line ? `, at line ${this.pendingSwitch.line}` : ""}.` : null;
+        : files ? `Files opens it beside the terminal${this.pendingSwitch.line ? `, at line ${this.pendingSwitch.line}` : ""}.`
+        : pop ? "It opens on its own in a floating window, as it is on disk." : null;
       out.push(strip("ws-files-switch", "warn", t.blocked, `Unsaved changes in ${name}`, sub, [
         this.textButton(t, "ws-files-sw-cancel", "Cancel", (cx) => { if (!this.calm()) cx.spawn(async (cx) => this.settleSwitch("cancel", cx)); }),
         this.textButton(t, "ws-files-sw-discard", `Discard & ${how}`, (cx) => { if (!this.calm()) cx.spawn(async (cx) => this.settleSwitch("discard", cx)); }, "outline"),
@@ -3357,7 +3404,7 @@ export default class Files extends View {
     // A press anywhere here puts ⌘F back on the file (keysAt).
     return v_flex().size_full().min_h(0).min_w(0).bg(t.background)
       .when(Boolean(this.single), (el) => el.rounded_b(frameInner())) // its fill reaches the frame's bottom corners
-      .when(this.browser, (el) => el.rounded_br(frameInner()))
+      .when(this.browser, (el) => (this.treeHidden ? el.rounded_b(frameInner()) : el.rounded_br(frameInner())))
       .on_mouse_down("left", () => { this.keysAt = "file"; })
       .child(this.header(t, st, narrow))
       .when(this.findOpen && st === "text" && Boolean(this.code), (s) => s.child(this.findBar(t, narrow)))
@@ -3379,17 +3426,20 @@ export default class Files extends View {
     const zoom = Number(settings().zoom) > 0 ? Number(settings().zoom) : 1;
     const railW = this.railW ?? RAIL;
     const room = this.single ? { w: Math.max(200, width / zoom), h: Math.max(160, height / zoom - 38 - 32) }
-      : { w: Math.max(200, (narrow ? width : width - railW * zoom) / zoom), h: Math.max(160, height / zoom - 38 - (this.browser ? 32 : 0)) };
+      : { w: Math.max(200, (narrow || this.treeHidden ? width : width - railW * zoom) / zoom), h: Math.max(160, height / zoom - 38 - (this.browser ? 32 : 0)) };
     // Where the placement buttons go (21): the title bar floating, else the view's top-right corner (the
     // file bar's end, or the rail's tabs row while only the rail shows).
     const railOnly = narrow && !(this.file && (!this.railUp || this.pendingSwitch));
-    this.cornerAt = this.single || !(p.screen || p.beside || this.browser) ? null : this.browser ? "title" : railOnly ? "rail" : "viewer";
+    // Narrow with the file shown, none: the bar has no room, and ← brings up the rail that has them.
+    this.cornerAt = this.single || !(p.screen || p.beside || this.browser) ? null : this.browser ? "title" : railOnly ? "rail" : narrow ? null : "viewer";
     // The one-file editor (20): the title bar over the file. In a window, a press below the title bar is
     // stopped once the controls under it had it, so it never drags the window (selecting text included).
     const stop = (_e, cx) => cx.stop_propagation();
     const main = this.single ? null : narrow
       // The raised tree gives way while a strip asks (its question lives in the viewer).
       ? (this.file && (!this.railUp || this.pendingSwitch) ? this.viewer(t, true, room) : this.railView(t, true))
+      // The tree hidden (23): the file, or the folder's listing, spans the view.
+      : this.treeHidden ? this.viewer(t, false, room)
       : h_resizable("ws-files-main").size_full().on_resize((sizes, cx) => { this.railW = sizes[0]; cx.notify(); })
         .child(resizable_panel().size(RAIL).size_range(180, 420).child(this.railView(t, false)))
         .child(resizable_panel().child(this.viewer(t, false, room)));

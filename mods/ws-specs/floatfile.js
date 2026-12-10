@@ -2,7 +2,7 @@
 // outside Files float in Files' one-file editor"): Files' editor (ws-files) showing that one file,
 // as a window over the layout (from a menu or a screen) or a dialog stacked on the asking one (from
 // a dialog). The asking mod opens it itself, so it doesn't need the switcher's sidebar copy.
-// Copied as is into every mod that opens a floating file (ws-switcher now), with floatfacts.js
+// Copied as is into every mod that opens a floating file (ws-files' Pop out file too), with floatfacts.js
 // beside it; the sync script checks the copies are the same.
 import { shared, openOverlay, notify, readTextFile, writeTextFile, home, appHome, settings } from "herdr";
 import * as fs from "fs/promises";
@@ -31,9 +31,10 @@ export async function guideStarter() {
 // (madeLine), else the last line of a file that says nothing yet (editLine). Awaits the disk: call it
 // from a task that outlives the press (not a popup's row). owner: the asking copy's own id; the editor's
 // stamps (shared FLOAT_STAMPS, on each save and on its close) then name it, so the asker can take the
-// keyboard back and read again what was saved (floatfacts stampsSeen).
+// keyboard back and read again what was saved (floatfacts stampsSeen). mode: what a Markdown or SVG file shows
+// ("source" | "preview" | "split"), over what the line would pick (Files' Pop out file keeps the one it showed).
 // Returns the overlay's id, or null when nothing opened (the notice said why).
-export async function openFloating(path, { kind = "window", starter = null, line, owner = null } = {}) {
+export async function openFloating(path, { kind = "window", starter = null, line, owner = null, mode = null } = {}) {
   if (typeof path !== "string" || !path.startsWith("/")) return null;
   const there = await fs.exists(path).catch(() => true);
   let made = false;
@@ -54,7 +55,8 @@ export async function openFloating(path, { kind = "window", starter = null, line
   }
   const at = line !== undefined ? line : (made ? madeLine : editLine)(await readTextFile(path).catch(() => "x"));
   const size = floatSize(kind, appSize());
-  const props = { file: path, line: Number.isInteger(at) && at > 0 ? at : null, single: kind === "dialog" ? "dialog" : "window", ...(owner != null ? { owner: String(owner) } : {}) };
+  const props = { file: path, line: Number.isInteger(at) && at > 0 ? at : null, single: kind === "dialog" ? "dialog" : "window", ...(owner != null ? { owner: String(owner) } : {}),
+    ...(["source", "preview", "split"].includes(mode) ? { mode } : {}) };
   if (kind === "dialog") return openOverlay({ mod: "ws-files", kind: "dialog", modal: true, ...size, props });
   // One window per file: the window showing it now (it may have followed a preview link there) is
   // opened again with its own key, which Herdr does in its place, on top.

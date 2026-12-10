@@ -105,7 +105,7 @@ follow.js ws-changes ws-files
 # same rules (floatfacts.js), and the openers the same opener (floatfile.js). A mod that starts opening floating files
 # (imports ./floatfile.js) is added to both lines; check-copies.mjs fails until it is.
 floatfacts.js ws-switcher ws-files ws-settings ws-specs ws-changes ws-tabs
-floatfile.js ws-switcher ws-settings ws-specs ws-changes ws-tabs
+floatfile.js ws-switcher ws-files ws-settings ws-specs ws-changes ws-tabs
 
 # Changes, Files and Open file share one git status per repo, and its brake.
 gitscan.js ws-changes ws-files ws-open

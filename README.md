@@ -71,7 +71,10 @@ Changes and Files follow the terminal you were using. Files edits text, code,
 Markdown and SVG in place (Save, never on its own), previews Markdown, SVG and
 images (Source | Preview | Split), searches the folder, and opens a file in the
 app you pick (Open in … ▾, remembered per extension). Cmd-click a path in a
-terminal or an agent's output and it opens in Files beside that terminal.
+terminal or an agent's output and it opens in Files as a window over the
+terminals (a folder opens as that folder, with breadcrumbs back up); one click
+docks it beside the terminal or shows it full size, and Pop out file floats just
+the file.
 
 Open file (Cmd+O once you bind it, or "Open file…" in the command palette) finds
 a file by a few of its letters in every repo of the space, like Zed's and VS
@@ -631,7 +634,8 @@ ours at the end, after Privacy:
   once, quiet hours for the desktop sound, and which CLI drafts automations.
 - **Files**: the Files view's defaults: what Markdown and SVG open in, the app
   Open in starts with, whether ignored files show, where a Cmd-clicked path
-  opens (beside the terminal, full size, or off to leave it to macOS) and
+  opens (a floating window, full size, beside the terminal, or off to leave it
+  to macOS) and
   whether Files takes every file or only text, images and folders. A change
   applies at once, to every open Files.
 - **Secrets**: the Protected broker (Install & enable, Restart, Update, Uninstall,
