@@ -125,9 +125,10 @@
 //                        runner) read from the templates folder and each workspace's agents/ folder (loadPresets()),
 //                        for ws-presets, ws-agents, ws-new-menu and the board's Start dialogs
 //   workspaces.launcher  true when herdr-ws-agent is on PATH (loadPresets()): presets and Hand off start through it
-//   workspaces.order     { order, folded, scratchFolded, hidden, hiddenFolded, recent }: the menu's order, folded groups, hidden
-//                        workspaces and the ones visited last (arrange.js, hiddenwsfacts.js, activefacts.js,
-//                        ~/.herdr/workspaces/.order.json); this block puts the shown workspace first in recent (recordVisit())
+//   workspaces.order     { order, folded, scratchFolded, hidden, hiddenFolded, recent, left }: the menu's order, folded groups,
+//                        hidden workspaces, the ones visited last and when each was left (arrange.js, hiddenwsfacts.js,
+//                        activefacts.js, ~/.herdr/workspaces/.order.json); this block puts the shown workspace first in
+//                        recent and notes when the one before it was left (recordVisit())
 //   workspaces.arrange   { order?, folded?, scratchFolded?, hidden?, hiddenFolded?, groups?: { id: group or null }, at }: the
 //                        menu asks this block to save a drag, a fold, a Hide or Unhide or a workspace's group (applyArrange())
 //   workspaces.quick     [{ key: "prev" | "next-active", id, at }]: ws-tabs' Previous workspace and Next active workspace ask
@@ -267,7 +268,7 @@ import { SETTINGS_FILE, parseSettings, automationSetting, fileSetting } from "./
 import { folderOpeners } from "./openwith.js";
 import { filterRows, queryOf, litKey } from "./filterfacts.js";
 import { cleanHidden, withHidden, hiddenShut, splitHidden, surfaces } from "./hiddenwsfacts.js";
-import { activeRows, activeKey, scratchKey, withVisit, cleanRecent, quietRow, previousOf, nextActiveOf, shownFirst, homeKey, helperStatus, withHelpers } from "./activefacts.js";
+import { activeRows, activeKey, scratchKey, withVisit, withLeft, cleanRecent, quietRow, previousOf, nextActiveOf, shownFirst, homeKey, helperStatus, withHelpers } from "./activefacts.js";
 import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trusted, drainAsks } from "./beside.js";
 import { splitArgv } from "./splitfacts.js";
 import { holderTabIds, realTabs, holderOnly } from "./holderfacts.js";
@@ -330,7 +331,7 @@ const HOME_ROW = Symbol("home row");
 // list, with no group (dropAt()). Not a row's key.
 const END_DROP = "end:";
 // What an Active row is, after the workspace's own tooltip (Active has no header to say it).
-const ACTIVE_TIP = "Active, above the line: where you are, agents that need you, are done or working, and your last three visits. Back in its group when it leaves.";
+const ACTIVE_TIP = "Active, above the line: where you are, agents that need you, are done or working, and the workspaces you left in the last 10 minutes. Back in its group when it leaves.";
 // Where a press was, in window points (the menu's props.pointer), or null.
 const pressAt = (e) => {
   const x = e?.position?.x, y = e?.position?.y;
@@ -2379,16 +2380,22 @@ export default class Workspaces extends View {
   }
 
   // The shown workspace changed to a workspace (not All spaces): it goes first in .order.json's "recent"
-  // (activefacts.js), saved as a fold is. Only once the order file has been read, so a save never writes
-  // over it with nothing; a workspace that's already first writes nothing. Watched by this (sidebar) copy only:
+  // (activefacts.js), saved as a fold is. The one shown before (a workspace) gets its leave time in "left", so
+  // Active keeps it for 10 minutes only, whether you went to a workspace or to All spaces. Only once the order
+  // file has been read, so a save never writes over it with nothing; a workspace that's already first writes nothing. Watched by this (sidebar) copy only:
   // switches made while it isn't running aren't recorded, only the one shown when it's back.
   recordVisit(cx) {
     const id = shared("workspaces.active") ?? null;
     if (id === this.visited || !this.loaded || !shared("workspaces.order")) return;
+    const prev = this.visited;
     this.visited = id;
-    if (!id || !(shared("workspaces.defs") ?? []).some((d) => d.id === id)) return;
-    const recent = shared("workspaces.order").recent ?? [];
-    if (recent[0] !== id) this.applyArrange({ recent: withVisit(recent, id) }, cx);
+    const ids = (shared("workspaces.defs") ?? []).map((d) => d.id);
+    const order = shared("workspaces.order");
+    const ask = {};
+    let recent = order.recent ?? [];
+    if (id && ids.includes(id) && recent[0] !== id) ask.recent = recent = withVisit(recent, id);
+    if (typeof prev === "string" && prev && prev !== id && ids.includes(prev)) ask.left = withLeft(order.left, prev, Date.now(), recent);
+    if (Object.keys(ask).length) this.applyArrange(ask, cx);
   }
 
   // Previous workspace ("prev") or Next active workspace ("next-active"), asked by ws-tabs' commands (shared
@@ -2434,14 +2441,16 @@ export default class Workspaces extends View {
     if (Array.isArray(ask.hidden)) saved.hidden = ask.hidden;
     if ("hiddenFolded" in ask) saved.hiddenFolded = ask.hiddenFolded !== false;
     if (Array.isArray(ask.recent)) saved.recent = ask.recent;
+    if (ask.left && typeof ask.left === "object") saved.left = ask.left;
     const groups = ask.groups ?? {};
-    const visitOnly = Object.keys(ask).every((k) => k === "recent" || k === "at");
+    const visitOnly = Object.keys(ask).every((k) => k === "recent" || k === "left" || k === "at");
     const was = shared("workspaces.defs") ?? [];
     // A hidden id no workspace has any more (deleted, renamed) goes with this save; Scratch is never hidden.
     saved.hidden = cleanHidden(saved.hidden, was.length ? was.map((d) => d.id) : null, was.find((d) => d.scratch)?.id ?? null);
     saved.hiddenFolded = saved.hiddenFolded !== false;
     // So does a visited one (activefacts.js).
     saved.recent = cleanRecent(saved.recent, was.length ? was.map((d) => d.id) : null);
+    saved.left = withLeft(saved.left, null, null, saved.recent);
     const defs = was.map((d) => (d.id in groups ? { ...d, group: groups[d.id] } : d));
     setShared("workspaces.order", saved);
     setShared("workspaces.defs", arrange(defs, saved).flatMap((it) => (it.group ? it.members : [it.ws])));
@@ -2883,8 +2892,9 @@ export default class Workspaces extends View {
     // Right-click a workspace (or Scratch's header) for its own menu, a group's header to rename or ungroup
     // it, a scratch folder for Open, Keep and Move to Trash.
     // Active (below) comes first: a workspace in it isn't drawn again in its group (rowsOf()).
+    // A visited workspace stays in Active for 10 minutes after you left it (activefacts.js ACTIVE_FOR).
     const onTop = activeRows({ tree, hidden: cleanHidden(shared("workspaces.order")?.hidden), status: statusOf, active: active?.id ?? null,
-      recent: shared("workspaces.order")?.recent });
+      recent: shared("workspaces.order")?.recent, left: shared("workspaces.order")?.left ?? {} });
     // In Scratch (never in Active) the shown scratch space is drawn first instead, where your workspace would be;
     // under an open Scratch it isn't drawn again (rowsOf()).
     const hereScratch = active?.scratch && !active.error && shown && assigned[shown.id] === active.id ? shown : null;
@@ -2918,7 +2928,7 @@ export default class Workspaces extends View {
         cx.notify();
       })
       .on_mouse_down("right", (_e, cx) => { this.dragFrom = this.dragOver = null; menu(cx); }); };
-    // Active (activefacts.js): the workspaces with a live agent, the shown one and the ones visited last, straight
+    // Active (activefacts.js): the workspaces with a live agent, the shown one and the ones left in the last 10 minutes, straight
     // under All spaces with no header; the line after them marks where Active ends (each row's tooltip says what
     // it is). Yours is first (position alone marks it: no bold). Each row is a workspace's row (its group's name and
     // "Hidden" dim beside it); while it's here it isn't in its group below, and goes back to its place there once it

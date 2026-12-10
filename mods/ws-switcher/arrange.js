@@ -14,7 +14,8 @@
 // list, under the Hidden header at its end ("hiddenFolded": folded, the default, from the switcher's footer link
 // Hidden <n>); hiddenwsfacts.js.
 // "recent": the workspaces visited last, newest first, 10 at most (written when the shown workspace
-// changes; activefacts.js).
+// changes; activefacts.js). "left": { id: ms }, when each of them stopped being the shown workspace (Active keeps
+// one for 10 minutes after; activefacts.js ACTIVE_FOR).
 // No imports, so node can test it.
 
 // The note written above a "group" line.
@@ -31,12 +32,17 @@ export function readOrder(text) {
   // Not a list, or not a boolean: as if it weren't there (nothing hidden; the Hidden row folded).
   const hidden = Array.isArray(o?.hidden) ? [...new Set(o.hidden.filter((s) => typeof s === "string" && s))] : [];
   const recent = Array.isArray(o?.recent) ? [...new Set(o.recent.filter((s) => typeof s === "string" && s))].slice(0, 10) : [];
-  return { order, folded, scratchFolded: o?.scratchFolded !== false, hidden, hiddenFolded: o?.hiddenFolded !== false, recent };
+  const left = {};
+  if (o?.left && typeof o.left === "object" && !Array.isArray(o.left)) {
+    for (const [id, at] of Object.entries(o.left)) if (recent.includes(id) && Number.isFinite(at)) left[id] = at;
+  }
+  return { order, folded, scratchFolded: o?.scratchFolded !== false, hidden, hiddenFolded: o?.hiddenFolded !== false, recent, left };
 }
 export const orderText = (saved) => JSON.stringify({
   order: saved.order ?? [], folded: saved.folded ?? [], scratchFolded: saved.scratchFolded !== false,
   ...(saved.hidden?.length ? { hidden: saved.hidden, hiddenFolded: saved.hiddenFolded !== false } : {}),
   ...(saved.recent?.length ? { recent: saved.recent } : {}),
+  ...(saved.left && Object.keys(saved.left).length ? { left: saved.left } : {}),
 }, null, 2) + "\n";
 
 // A group's key in the order can't be a workspace's id: no folder name holds a NUL.
