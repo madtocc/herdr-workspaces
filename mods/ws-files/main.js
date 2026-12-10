@@ -2908,8 +2908,9 @@ export default class Files extends View {
       return h_flex().id("ws-files-crumbs").h(24).flex_none().mx(12).mb(4).min_w(0).overflow_hidden().items_center().gap(4).text_size(12)
         .children(cs.flatMap((c, i) => {
           const last = i === cs.length - 1;
-          // Squeezed, the ancestors are cut first; the scope's own name keeps up to 150 px.
-          const el = div().id(`ws-files-crumb-${i}`).truncate().when(last, (x) => x.flex_none().max_w(150)).when(!last, (x) => x.min_w(0).flex_shrink(1))
+          // The ancestors keep their names (up to 64 px each, crumbs() folds the middle of a deep path into
+          // "…"); the scope's own name takes the room left and is the one cut when squeezed.
+          const el = div().id(`ws-files-crumb-${i}`).truncate().when(last, (x) => x.min_w(24).flex_shrink(1)).when(!last, (x) => x.flex_none().max_w(64))
             .when(last, (x) => x.font_semibold().text_color(t.foreground).tooltip(`${this.root}/${scope}`))
             .when(!last, (x) => x.text_color(t.muted).cursor_pointer().hover((y) => y.text_color(t.foreground)).tooltip(c.scope ? `${this.root}/${c.scope}` : this.root ?? "")
               .on_click((_e, cx) => this.setScope(c.scope, cx)))

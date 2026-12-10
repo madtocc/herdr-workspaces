@@ -317,9 +317,14 @@ export function filterEntries(entries, expanded, query, limit = 5000, from = "")
 
 // The folder Files is scoped to (relative to its root, "" the root itself), as the breadcrumbs above the
 // tree show it: the root's name, then each folder down to it, each with the scope a click on it sets.
+// Deeper than root / parent / folder, the folders between fold into one "…" (fold: true) that steps up to
+// the parent's parent, so the root, the parent and the folder itself always keep readable names.
 export function crumbs(rootName, scope) {
   const parts = String(scope ?? "").split("/").filter(Boolean);
-  return [{ name: String(rootName ?? ""), scope: "" }, ...parts.map((name, i) => ({ name, scope: parts.slice(0, i + 1).join("/") }))];
+  const all = [{ name: String(rootName ?? ""), scope: "" }, ...parts.map((name, i) => ({ name, scope: parts.slice(0, i + 1).join("/") }))];
+  if (all.length <= 4) return all;
+  const n = all.length;
+  return [all[0], { name: "…", scope: all[n - 3].scope, fold: true }, all[n - 2], all[n - 1]];
 }
 
 // The folder listing's count line ("2 folders, 3 files"; "Empty" never: the empty folder has words of its own).
