@@ -503,13 +503,14 @@ export function pasteLine(cwd, command, platform = "") {
   return `cd ${q} && ${command}`;
 }
 
-// What a Copy's toast says (`kind`: "id", "command" or "report"; `text`: what was copied): its
-// title when it worked, the title when it didn't, and the body, which shows what went (a
-// report's first line, cut).
+// What a Copy's toast says (`kind`: "id", "command", "report", "numbers" or "comparison";
+// `text`: what was copied): its title when it worked, the title when it didn't, and the body,
+// which shows what went (a report's, numbers' or comparison's first line, cut).
 export function copyWords(kind, text = "") {
-  const noun = kind === "command" ? "resume command" : kind === "report" ? "report" : "conversation id";
+  const noun = { command: "resume command", report: "report", numbers: "numbers", comparison: "comparison" }[kind] ?? "conversation id";
   const first = String(text).split("\n").find((l) => l.trim()) ?? "";
-  const body = kind === "report" ? (first.length > 80 ? `${first.slice(0, 79)}…` : first) : String(text);
+  const long = kind === "report" || kind === "numbers" || kind === "comparison"; // the toast shows its first line
+  const body = long ? (first.length > 80 ? `${first.slice(0, 79)}…` : first) : String(text);
   return { ok: `${noun[0].toUpperCase()}${noun.slice(1)} copied`, fail: `Couldn't copy the ${noun}`, body };
 }
 

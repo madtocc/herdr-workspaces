@@ -50,6 +50,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { claudeHead, claudeTail, piFacts, codexRow, opencodeRow, grokFacts, agyFacts, agyCwd, agyRow, clean, samePrompt, inside, PROVIDERS, titleOf, ago, COMPACTION, compactionOf, contextAtEnd } from "./histfacts.js";
 import { hcRunCalls, ledgerOf, link, promptEnd, subRow, codexParentOf } from "./treefacts.js";
+import { fresh, rateOf, claudeKind, claudeHeadFacts, claudeAssistant, claudeUser, claudeCost, piLine, codexLine, agyLine, agyHead, totalsOf, treeTotals, turnsOf } from "./totalfacts.js";
 
 // node:sqlite says it's experimental on every import; nobody reads that here.
 process.removeAllListeners("warning");
@@ -81,7 +82,7 @@ const stat = (file) => { try { return fs.statSync(file); } catch { return null; 
 // What a file said the last time it was read, while it hasn't changed since.
 const cacheFile = path.join(HOME, ".herdr", "cache", "history", "index.json");
 let cache = {};
-try { const c = JSON.parse(fs.readFileSync(cacheFile, "utf8")); if (c.v === 7) cache = c.files ?? {}; } catch { cache = {}; }
+try { const c = JSON.parse(fs.readFileSync(cacheFile, "utf8")); if (c.v === 8) cache = c.files ?? {}; } catch { cache = {}; }
 const kept = {};
 let dirty = false;
 // read(old) gets what was kept before; a `_k` it returns (compactions()) is kept beside the row.
@@ -98,18 +99,26 @@ function cached(file, st, read) {
   return row ? { ...row } : null;
 }
 
-// Every compaction in a transcript: { n, list (the newest KEEP), off (read up to) }, and
-// for Claude its `hc run` calls (`calls`, the newest CALLS; treefacts.js hcRunCalls()).
-// When the file only grew since `old` read it, it reads on from there.
-const CHUNK = 8 << 20, KEEP = 20, CALLS = 100;
+// Every compaction in a transcript: { n, list (the newest KEEP), off (read up to) }, for
+// Claude its `hc run` calls (`calls`, the newest CALLS; treefacts.js hcRunCalls()), and
+// the running totals of its tokens, calls, cost and turns (`t`, totalfacts.js).
+// When the file only grew since `old` read it, it reads on from there; one that got
+// smaller or was replaced (another file now, or other bytes where it stopped) is read
+// again from its start. `ids`: Claude message ids to keep ("ids", or "usage" with
+// each one's numbers) so a tree counts a message once.
+const CHUNK = 8 << 20, KEEP = 20, CALLS = 100, PROBE = 16;
 const HC_RUN = Buffer.from("hc run"), ASSISTANT = '"type":"assistant"';
-function compactions(file, st, provider, old) {
-  const needle = Buffer.from(COMPACTION[provider]);
+function compactions(file, st, provider, old, { ids = null } = {}) {
+  const needle = COMPACTION[provider] ? Buffer.from(COMPACTION[provider]) : null;
   const calls = provider === "claude";
-  const prev = old?.k && old.k.off <= st.size ? old.k : { n: 0, list: [], off: 0 };
-  const out = { n: prev.n, list: [...prev.list], off: prev.off, ...(calls ? { calls: [...(prev.calls ?? [])] } : {}) };
   const fd = fs.openSync(file, "r");
+  let out;
   try {
+    const was = old?.k;
+    const same = was && was.t && was.off <= st.size && was.ino === st.ino && Boolean(was.t.ids) === Boolean(ids) && Boolean(was.t.idsWith) === (ids === "usage")
+      && (was.off === 0 || piece(fd, Math.max(0, was.off - PROBE), Math.min(PROBE, was.off)) === was.pb);
+    const prev = same ? was : { n: 0, list: [], off: 0 };
+    out = { n: prev.n, list: [...prev.list], off: prev.off, ino: st.ino, t: same ? was.t : fresh(ids), ...(calls ? { calls: [...(prev.calls ?? [])] } : {}) };
     let pos = prev.off, carry = Buffer.alloc(0);
     while (pos < st.size) {
       const len = Math.min(CHUNK, st.size - pos);
@@ -121,7 +130,7 @@ function compactions(file, st, provider, old) {
       const nl = data.lastIndexOf(10);
       if (nl < 0) { carry = data; continue; }
       // Only whole lines: the rest waits for the next piece (or the next read).
-      for (let i = data.indexOf(needle); i >= 0 && i < nl; i = data.indexOf(needle, i)) {
+      if (needle) for (let i = data.indexOf(needle); i >= 0 && i < nl; i = data.indexOf(needle, i)) {
         const from = data.lastIndexOf(10, i) + 1, to = data.indexOf(10, i);
         const c = compactionOf(provider, data.toString("utf8", from, to));
         if (c) { out.n += 1; out.list.push(c); if (out.list.length > KEEP) out.list.shift(); }
@@ -136,11 +145,91 @@ function compactions(file, st, provider, old) {
           i = to + 1;
         }
       }
+      // Each whole line, for the totals.
+      for (let a = 0; a < nl;) {
+        const b = data.indexOf(10, a);
+        if (b > a) { try { totalsLine(provider, data, a, b, out.t); } catch { /* a line it can't read counts for nothing */ } }
+        a = b + 1;
+      }
       carry = data.subarray(nl + 1);
       out.off = pos - carry.length;
     }
+    // The bytes just before where it stopped: the next read checks they're still there.
+    out.pb = out.off ? piece(fd, Math.max(0, out.off - PROBE), Math.min(PROBE, out.off)) : "";
   } finally { fs.closeSync(fd); }
   return out;
+}
+
+// One whole line of a transcript, data[a, b), into a running state (totalfacts.js).
+// Claude's lines can be megabytes (a tool's output, a big file written): only the
+// pieces needed are found in the bytes and parsed, never the whole line.
+const USAGE = Buffer.from('"usage":{'), STAMP = Buffer.from('"timestamp":"'), TOOL_RESULT = Buffer.from('"toolUseResult":');
+const ANSWERS = Buffer.from('"toolUseResult":{"questions":'), META = Buffer.from('"isMeta":true'), COMPACT_SUMMARY = Buffer.from('"isCompactSummary":true');
+const HEAD_BYTES = 640;
+const PARENT_UUID = 0x70, COST_STATE = Buffer.from('{"type":"cost-state"');
+function totalsLine(provider, data, a, b, t) {
+  if (provider === "claude") {
+    // Only user and assistant lines ({"parentUuid":…) and cost-state lines count; the
+    // rest (snapshots, requests kept for debugging) are passed over unread.
+    if (data[a + 2] !== PARENT_UUID && data.compare(COST_STATE, 0, COST_STATE.length, a, Math.min(b, a + COST_STATE.length)) !== 0) return;
+    const head = data.toString("utf8", a, Math.min(b, a + HEAD_BYTES));
+    const kind = claudeKind(head);
+    if (!kind) return;
+    const line = data.subarray(a, b);
+    if (kind === "cost") { claudeCost(t, JSON.parse(line.toString("utf8")).totalCostUSD); return; }
+    if (kind === "assistant") {
+      const { model, id } = claudeHeadFacts(head);
+      // The message's usage is its last object of that name; the line's time comes after it.
+      const u = line.lastIndexOf(USAGE);
+      const end = u >= 0 ? objectEnd(line, u + USAGE.length - 1) : -1;
+      const usage = end > 0 ? JSON.parse(line.toString("utf8", u + USAGE.length - 1, end + 1)) : null;
+      claudeAssistant(t, { id, model, usage, at: stampAt(line, Math.max(0, end)) });
+      return;
+    }
+    // A user line: a prompt, or a tool's result (part of the agent's turn), except your
+    // answers to its questions (AskUserQuestion): the wait for them is yours, so they
+    // start a turn like a prompt. Claude's own notes (meta lines: a command's output,
+    // what it adds to a prompt) and a compaction's summary (written when a turn needed
+    // room, or on /compact between turns) are neither.
+    const s = line.indexOf(STAMP);
+    const r = line.indexOf(TOOL_RESULT, Math.max(0, s)), tool = r >= 0;
+    if (!tool && (line.indexOf(META) >= 0 || line.indexOf(COMPACT_SUMMARY) >= 0)) return;
+    const answer = tool && line.compare(ANSWERS, 0, ANSWERS.length, r, Math.min(line.length, r + ANSWERS.length)) === 0;
+    claudeUser(t, { prompt: answer || !tool, at: stampAt(line, Math.max(0, s)) });
+  } else if (provider === "antigravity") {
+    // Its steps' fields come before their content, which can be big.
+    const o = agyHead(data.toString("utf8", a, Math.min(b, a + HEAD_BYTES)));
+    agyLine(t, o.type === "PLANNER_RESPONSE" && o.input_tokens == null && b - a < (1 << 20) ? JSON.parse(data.toString("utf8", a, b)) : o);
+  } else if (provider === "pi") piLine(t, JSON.parse(data.toString("utf8", a, b)));
+  else if (provider === "codex") codexLine(t, JSON.parse(data.toString("utf8", a, b)));
+}
+// Where the JSON object starting at buf[i] ('{') ends (its '}'), or -1.
+function objectEnd(buf, i) {
+  let depth = 0, str = false;
+  for (let j = i; j < buf.length; j++) {
+    const c = buf[j];
+    if (str) { if (c === 92) j++; else if (c === 34) str = false; continue; }
+    if (c === 34) str = true;
+    else if (c === 123) depth++;
+    else if (c === 125 && --depth === 0) return j;
+  }
+  return -1;
+}
+// The first "timestamp" at or after `from` in a line, as ms.
+function stampAt(line, from) {
+  const i = line.indexOf(STAMP, from);
+  if (i < 0) return null;
+  const s = i + STAMP.length, e = line.indexOf(34, s);
+  const t = e > s && e - s < 40 ? Date.parse(line.toString("utf8", s, e)) : NaN;
+  return Number.isFinite(t) ? t : null;
+}
+// A transcript read only for its totals (a Codex rollout, an Antigravity sub-agent's):
+// its running state, kept in the cache like a row's; null when it isn't there.
+function totalsFile(file, provider) {
+  const st = typeof file === "string" && file ? stat(file) : null;
+  if (!st?.isFile()) return null;
+  cached(file, st, (old) => ({ _k: compactions(file, st, provider, old) }));
+  return kept[file]?.k?.t ?? null;
 }
 // What a row says about them: how many, the newest KEEP, and what's in the context at the end.
 const compactFields = (k, tail) => ({ compactions: k.n, compacted: k.list, context: contextAtEnd(tail, k.list[k.list.length - 1]), _k: k });
@@ -153,7 +242,7 @@ const saidFields = (f) => ({
 });
 
 // --- Claude Code ---
-function claudeRow(file, st, id, old) {
+function claudeRow(file, st, id, old, ids) {
   const fd = fs.openSync(file, "r");
   try {
     let text = piece(fd, 0, Math.min(HEAD, st.size));
@@ -168,7 +257,7 @@ function claudeRow(file, st, id, old) {
       last: samePrompt(head.first, tail.last) ? "" : clean(tail.last, 240),
       model: tail.model ?? "", branch: head.branch ?? "", started: head.started ?? st.birthtimeMs, updated: tail.ended ?? st.mtimeMs,
       via: head.entry === "claude-desktop" ? "app" : "", headless: head.entry === "sdk-cli", ...saidFields(tail),
-      ...compactFields(compactions(file, st, "claude", old), tail),
+      ...compactFields(compactions(file, st, "claude", old, { ids }), tail),
     };
   } finally { fs.closeSync(fd); }
 }
@@ -184,16 +273,19 @@ function scanClaude(out) {
       const st = stat(file);
       if (!st || st.mtimeMs < since) continue;
       const id = f.name.slice(0, -6);
-      const row = cached(file, st, (old) => claudeRow(file, st, id, old));
+      // One with sub-agents keeps its message ids: a tree counts a message once.
+      const row = cached(file, st, (old) => claudeRow(file, st, id, old, folders.has(id) ? "ids" : null));
       if (!row || (row.headless && !flag("--headless"))) continue;
       // Its hc run calls, kept once in the cache beside the compactions (link() reads them).
       row.calls = kept[file]?.k?.calls ?? [];
+      row._t = kept[file]?.k?.t;
       out.push(row);
       if (folders.has(id)) claudeSubs(path.join(root, d.name, id, "subagents"), row, out);
     }
   }
 }
-// Its own sub-agents (the Agent tool): agent-<id>.jsonl, only stat'ed, and the small
+// Its own sub-agents (the Agent tool): agent-<id>.jsonl, read for its totals like the
+// conversation's own (each message's numbers kept with its id), and the small
 // agent-<id>.meta.json beside it ({ agentType, description }).
 function claudeSubs(dir, parent, out) {
   for (const f of readdir(dir)) {
@@ -201,14 +293,15 @@ function claudeSubs(dir, parent, out) {
     const file = path.join(dir, f.name);
     const st = stat(file);
     if (!st || st.mtimeMs < since) continue;
-    const row = cached(file, st, () => {
+    const row = cached(file, st, (old) => {
       let meta = {};
       try { meta = JSON.parse(fs.readFileSync(`${file.slice(0, -6)}.meta.json`, "utf8")) ?? {}; } catch { meta = {}; }
       const id = f.name.slice(0, -6);
       // Without its .meta.json: "sub-agent" and its id, short.
-      return subRow("claude", id, `claude/${parent.id}`, { title: meta.description || `sub-agent ${id.replace(/^agent-/, "").slice(0, 8)}`, type: meta.agentType, cwd: parent.cwd, started: st.birthtimeMs, updated: st.mtimeMs });
+      return { ...subRow("claude", id, `claude/${parent.id}`, { title: meta.description || `sub-agent ${id.replace(/^agent-/, "").slice(0, 8)}`, type: meta.agentType, cwd: parent.cwd, started: st.birthtimeMs, updated: st.mtimeMs }),
+        _k: compactions(file, st, "claude", old, { ids: "usage" }) };
     });
-    if (row) out.push({ ...row, cwd: parent.cwd });
+    if (row) out.push({ ...row, cwd: parent.cwd, _t: kept[file]?.k?.t });
   }
 }
 
@@ -241,7 +334,7 @@ function scanPi(out) {
       const st = stat(file);
       if (!st || st.mtimeMs < since) continue;
       const row = cached(file, st, (old) => piRow(file, st, old));
-      if (row) out.push(row);
+      if (row) out.push({ ...row, _t: kept[file]?.k?.t });
     }
   }
 }
@@ -299,12 +392,12 @@ async function scanCodex(out) {
   for (const r of rows) {
     const parent = codexParentOf(r.source);
     if (parent) {
-      out.push(subRow("codex", String(r.id), `codex/${parent}`, { title: r.title || r.first_user_message, type: r.agent_role || r.agent_nickname || "", cwd: r.cwd,
-        started: Number(r.created_at_ms) || Number(r.created_at) * 1000 || 0, updated: Number(r.updated_at_ms) || Number(r.updated_at) * 1000 || 0 }));
+      out.push({ ...subRow("codex", String(r.id), `codex/${parent}`, { title: r.title || r.first_user_message, type: r.agent_role || r.agent_nickname || "", cwd: r.cwd,
+        started: Number(r.created_at_ms) || Number(r.created_at) * 1000 || 0, updated: Number(r.updated_at_ms) || Number(r.updated_at) * 1000 || 0 }), _t: totalsFile(r.rollout_path, "codex") });
       continue;
     }
     const row = codexRow(r);
-    if (row) out.push(row);
+    if (row) out.push({ ...row, _t: totalsFile(r.rollout_path, "codex") });
   }
 }
 async function scanOpencode(out) {
@@ -361,7 +454,8 @@ async function scanAntigravity(out) {
     if (r.parent_conversation_id || Number(r.nesting_depth) > 0) {
       if (!/^[0-9A-Za-z-]+$/.test(String(r.parent_conversation_id ?? ""))) continue;
       const updated = Date.parse(String(r.last_modified_time ?? "").replace(" ", "T")) || 0;
-      out.push(subRow("antigravity", String(r.conversation_id), `antigravity/${r.parent_conversation_id}`, { title: r.title || r.preview, cwd: cwd ?? "", started: updated, updated }));
+      const sub = subRow("antigravity", String(r.conversation_id), `antigravity/${r.parent_conversation_id}`, { title: r.title || r.preview, cwd: cwd ?? "", started: updated, updated });
+      out.push({ ...sub, _t: totalsFile(path.join(home, "brain", r.conversation_id, ".system_generated", "logs", "transcript.jsonl"), "antigravity") });
       continue;
     }
     const log = path.join(home, "brain", r.conversation_id, ".system_generated", "logs", "transcript.jsonl");
@@ -374,7 +468,7 @@ async function scanAntigravity(out) {
     }) : null;
     const row = agyRow(r, facts ?? {}, cwd);
     if (row && facts) Object.assign(row, { compactions: facts.compactions, compacted: facts.compacted, context: facts.context, firstEnd: promptEnd(facts.first), ...saidFields(facts) });
-    if (row && st) row.file = log;
+    if (row && st) { row.file = log; row._t = kept[log]?.k?.t; }
     if (row && (!row.headless || flag("--headless"))) out.push(row);
   }
 }
@@ -400,6 +494,25 @@ function startNotes() {
       if (i > 0) map.set(l.slice(0, i), l.slice(i + 1));
     }
   } catch { /* nothing noted yet */ }
+  return map;
+}
+
+// The costs Claude Code last handed its status line, per session (the most it
+// reported): herdr-ws-statusline keeps them in ~/.herdr/agents/<core>/<terminal>.json.
+function statusCosts() {
+  const map = new Map();
+  const dir = process.env.HERDR_WS_AGENTS_DIR || path.join(HOME, ".herdr", "agents");
+  for (const core of readdir(dir)) {
+    if (!core.isDirectory()) continue;
+    for (const f of readdir(path.join(dir, core.name))) {
+      if (!f.isFile() || !f.name.endsWith(".json")) continue;
+      try {
+        const s = JSON.parse(fs.readFileSync(path.join(dir, core.name, f.name), "utf8"))?.status;
+        const usd = Number(s?.cost?.total_cost_usd);
+        if (typeof s?.session_id === "string" && Number.isFinite(usd)) map.set(s.session_id, Math.max(map.get(s.session_id) ?? 0, usd));
+      } catch { /* being written, or not one of Claude's */ }
+    }
+  }
   return map;
 }
 
@@ -437,6 +550,11 @@ let ledger = { sessions: [], starts: [] };
 try { ledger = ledgerOf(fs.readFileSync(path.join(process.env.HERDR_WS_RESUME_DIR || path.join(HOME, ".herdr", "resume"), "parents"), "utf8")); } catch { /* none yet */ }
 link(sessions, ledger, (a, b) => Boolean(a && b) && (a === b || real(a) === real(b)));
 
+// Each row's totals (totalfacts.js totalsOf()); a Claude conversation's cost is the
+// newest Claude Code reported: in its transcript (cost-state) or to its status line.
+const reportedCosts = sessions.some((s) => s.provider === "claude") ? statusCosts() : new Map();
+for (const s of sessions) if (s._t) s.totals = totalsOf(s._t, s.provider, { reported: s.provider === "claude" ? reportedCosts.get(s.id) : null, sub: Boolean(s.readonly) });
+
 // A folder that's gone (a removed worktree, a deleted scratch folder) can't be resumed
 // in: those don't count toward the limit, so they never crowd out the ones that can.
 // Up to a third as many again are listed, from the same stretch of time. Sub-agents
@@ -459,7 +577,7 @@ for (const list = [...picked.values()]; list.length;) {
 }
 const known = new Map(sessions.map((s) => [keyOf(s), s]));
 const rows = [...picked.values()].sort((a, b) => b.updated - a.updated).map((s) => {
-  const { headless: _h, calls: _c, ...row } = s;
+  const { headless: _h, calls: _c, _t, ...row } = s;
   if (!s.readonly && (s.provider === "claude" || s.provider === "antigravity")) {
     if (open.has(s.id)) row.terminal = open.get(s.id);
     if (started.has(s.id)) row.words = started.get(s.id);
@@ -467,15 +585,58 @@ const rows = [...picked.values()].sort((a, b) => b.updated - a.updated).map((s) 
   // Its parent, when it was read but isn't listed (another folder): what it's called.
   if (s.parent && !picked.has(s.parent) && known.has(s.parent)) row.parentTitle = titleOf(known.get(s.parent));
   if (gone(s.cwd)) row.gone = true;
+  // A row with helpers or sub-agents: its tree's numbers (as --tree gives them), which
+  // History shows on its line and in its table.
+  if (under.has(keyOf(s))) { const { key: _k, ...tree } = treeOf(s); row.tree = tree; }
   return row;
 });
 
 if (dirty || Object.keys(kept).length !== Object.keys(cache).length) {
   try {
     fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
-    fs.writeFileSync(`${cacheFile}.${process.pid}.tmp`, JSON.stringify({ v: 7, files: kept }));
+    fs.writeFileSync(`${cacheFile}.${process.pid}.tmp`, JSON.stringify({ v: 8, files: kept }));
     fs.renameSync(`${cacheFile}.${process.pid}.tmp`, cacheFile);
   } catch { /* the next read parses them again */ }
+}
+
+// --tree <key> [--json]: that conversation's tree (it and every helper and sub-agent
+// under it, as History shows them) with its totals, one entry per conversation and the
+// ones that couldn't be counted, as JSON.
+if (flag("--tree")) {
+  const want = value("--tree", "");
+  const root = known.get(want);
+  if (!root) { process.stderr.write(`no conversation ${want}\n`); process.exit(1); }
+  process.stdout.write(JSON.stringify(treeOf(root)));
+  process.exit(0);
+}
+function treeOf(root) {
+  const conversations = [], notCounted = [], entries = [];
+  const seen = new Set();
+  const nameOf = (s) => s.helper?.name || s.helper?.preset || s.sub?.type || clean(titleOf(s), 60);
+  // The model that made most of its calls, when the row doesn't name one (a sub-agent's).
+  const modelOf = (s) => s.model || Object.entries(s._t?.by ?? {}).sort((a, b) => b[1][5] - a[1][5])[0]?.[0]?.split("@")[0] || "";
+  const visit = (s, parent) => {
+    const k = keyOf(s);
+    if (seen.has(k)) return;
+    seen.add(k);
+    const name = nameOf(s);
+    if (!s.totals) {
+      notCounted.push({ key: k, name, why: s.provider === "grok" || s.provider === "opencode" ? `${PROVIDERS[s.provider].name} has no token counts` : "its transcript isn't there" });
+    } else {
+      const t = s.totals;
+      // A Claude sub-agent ran in its parent's process: a cost Claude Code reported for the parent holds its.
+      const inParent = Boolean(s.readonly && s.provider === "claude" && parent?.provider === "claude" && parent.totals?.costKind === "reported");
+      conversations.push({ key: k, name, provider: s.provider, model: modelOf(s), in: t.in, cacheWrite: t.cacheWrite, cacheRead: t.cacheRead, out: t.out, calls: t.calls, cost: t.cost, costKind: t.costKind, workMs: t.workMs, ...(inParent ? { inParent } : {}) });
+      entries.push({ key: k, totals: t, turns: turnsOf(s._t), ids: s._t.ids, inParent });
+      if (t.cost == null && !inParent) {
+        const missing = [...new Set(Object.keys(s._t.by).map((b) => b.split("@")[0]))].filter((m) => !rateOf(m));
+        notCounted.push({ key: k, name, why: t.calls ? `no rate for ${missing.join(", ") || "its model"}` : "no model calls" });
+      }
+    }
+    for (const c of [...(under.get(k) ?? [])].sort((a, b) => a.started - b.started)) visit(c, s);
+  };
+  visit(root, null);
+  return { key: keyOf(root), totals: treeTotals(entries), conversations, notCounted };
 }
 
 const counts = {};
