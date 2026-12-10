@@ -585,6 +585,9 @@ const rows = [...picked.values()].sort((a, b) => b.updated - a.updated).map((s) 
   // Its parent, when it was read but isn't listed (another folder): what it's called.
   if (s.parent && !picked.has(s.parent) && known.has(s.parent)) row.parentTitle = titleOf(known.get(s.parent));
   if (gone(s.cwd)) row.gone = true;
+  // A row with helpers or sub-agents: its tree's numbers (as --tree gives them), which
+  // History shows on its line and in its table.
+  if (under.has(keyOf(s))) { const { key: _k, ...tree } = treeOf(s); row.tree = tree; }
   return row;
 });
 

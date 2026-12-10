@@ -42,6 +42,14 @@
 // Agent numbers is off in Settings > Features (shared "workspaces.settings"), and an
 // opened run has no way into the automation while Automations is off.
 //
+// What it cost (numfacts.js, from scan.js' `totals` and a tree's `tree`): a counted row shows
+// its cost before its time (`~` for an estimate); a row with helpers or sub-agents shows its
+// tree's total instead, with the stacked icon. Opened, a table of its numbers (tokens in,
+// cache write, cache read, out, calls, cost, working time): the whole tree on top, then each
+// conversation's share; Copy numbers puts the same table on the clipboard as Markdown. Grok
+// and OpenCode keep no token counts: nothing on their line, `—` opened. None of it shows
+// while Agent numbers is off.
+//
 // Who started whom (treefacts.js): a conversation another agent started (an hc helper)
 // or an agent's own sub-agent isn't listed on its own: under its parent's row a quiet line
 // ("› 8 helpers  fix-login, review") unfolds them, indented, and so on down. A
@@ -64,6 +72,7 @@ import { exec } from "./posix.js";
 import { PROVIDERS, inWorkspace, whereOf, liveOf, openAt, keyOf, titleOf, matches, dayLabel, ago, span, modelLabel, resumeArgv, presetOf, tokens, compactionText, compactionsTip, runState, runTip, investigable, behindChip, autoChip, autoKeys, quietChip, onlyQuietLine, copyWords, pasteLine, agentLine, saidStart, runMatches, runSessions, clock, ranText, READS, inside, pathsIn, reportPath, linkedLine, revealCommand, fileManager } from "./histfacts.js";
 import { forest, treeRows, foldClick, askedRow, chipText, kidNames, indent, historyMenu, wipeCheck, openWords, agyHold, wipeLooksAgain, tooSoon, manyStatus, wipeManyHeight, drawnSigs, sigsDiffer, holdState, liveUnder, helpersOf } from "./treefacts.js";
 import { menuHeight, wipeTargets, agyDir } from "./menufacts.js";
+import { numbersOf, rowCost, tableRows, tableNote, offNote, numbersMarkdown, COLUMNS } from "./numfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -1196,6 +1205,7 @@ export default class History extends View {
       .when(s.compactions > 0 && !tight && featureOn("numbers"), (el) => el.child(h_flex().id(`hc-${key}`).flex_none().gap(3).items_center().text_size(11.5).text_color(t.dim)
         .when(!hush, (el) => el.tooltip(compactionsTip(s.compactions, s.compacted?.[s.compacted.length - 1])))
         .child(svg("mods/ws-history/compacted.svg").size(11).text_color(t.dim)).child(String(s.compactions))))
+      .when(featureOn("numbers"), (el) => el.child(this.costCell(s, key, hush, t)))
       .child(div().w(30).flex_none().text_size(11.5).text_color(t.dim).child(ago(s.updated, now)))
       .child(h_flex().w(62).flex_none().justify_end()
         // Ticked, its action steps aside (the place stays, so nothing moves).
@@ -1205,6 +1215,61 @@ export default class History extends View {
     if (!folds) return fill(shell);
     return shell.child(fill(h_flex().h(s.readonly ? 32 : 38).gap(10).items_center()))
       .child(this.foldLine(`hf-${key}`, key, x.kids, x.open, s.readonly ? 23 : 26, t, "Show the conversations it started", Boolean(x.forced)));
+  }
+
+  // What a row counts (numfacts.js numbersOf()), worked out once per read: rows are new objects then.
+  numsOf(s) {
+    if (this.numCache?.rows !== this.rows) {
+      const byKey = new Map(this.rows.map((x) => [keyOf(x), x]));
+      this.numCache = { rows: this.rows, find: (k) => byKey.get(k), by: new WeakMap() };
+    }
+    const c = this.numCache;
+    if (!c.by.has(s)) c.by.set(s, numbersOf(s, c.find));
+    return c.by.get(s);
+  }
+
+  // The cost on a folded row, in a column of its own before the time, so costs line up down the
+  // list: the tree's total with the stacked icon, or its own; empty for one that counts nothing.
+  costCell(s, key, hush, t) {
+    const c = rowCost(this.numsOf(s));
+    return h_flex().id(`hk-${key}`).w(64).flex_none().gap(4).items_center().justify_end().text_size(11.5).text_color(t.muted)
+      .when(Boolean(c) && !hush, (el) => el.tooltip(c.tip))
+      .when(Boolean(c?.tree), (el) => el.child(svg("mods/workspace-chrome/layers.svg").size(11).flex_none().text_color(t.dim)))
+      .when(Boolean(c), (el) => el.child(div().flex_none().child(c.text)));
+  }
+
+  // An opened row's numbers: a table, the whole tree's total on top and each conversation's
+  // share under it (a lone conversation, its one row; one that counts nothing, `—` and why). It
+  // scrolls sideways where the row is too narrow for it.
+  numbersTable(s, t) {
+    const key = keyOf(s);
+    const n = this.numsOf(s);
+    const rows = tableRows(n);
+    const named = Boolean(n?.tree);
+    const W = [44, 68, 68, 40, 36, 60, 72]; // the columns of COLUMNS: with the names', about 630px
+    const NAME = 172;
+    const cell = (w, kid) => h_flex().w(w).flex_none().justify_end().child(kid);
+    const head = h_flex().gap(10).pb(4).text_color(t.dim)
+      .when(named, (el) => el.child(div().w(NAME).flex_none()))
+      .children(COLUMNS.map((c, i) => cell(W[i], c)));
+    const line = (r, i) => {
+      const who = h_flex().w(NAME).flex_none().min_w(0).gap(6).items_center()
+        .child(div().flex_none().max_w(110).truncate().text_color(r.total ? t.foreground : t.muted).when(Boolean(r.total), (el) => el.font_medium()).child(r.who))
+        .when(Boolean(r.note), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(r.note)));
+      const el = h_flex().gap(10).py(3).items_center().text_color(r.total ? t.foreground : r.off ? t.dim : t.muted)
+        .when(Boolean(r.total), (el) => el.pb(5).mb(3).border_b(1).border_color(t.border))
+        .when(named, (el) => el.child(who));
+      if (r.off) return el.child(div().flex_none().child(r.off));
+      return el.children(r.cells.map((c, j) => (j === 5 && r.tip
+        ? cell(W[j], div().id(`hnc-${key}-${i}`).when(Boolean(r.muted), (el) => el.text_color(t.dim)).tooltip(r.tip).child(c))
+        : cell(W[j], c))));
+    };
+    const note = n ? tableNote(n) : offNote(s);
+    return h_flex().gap(10).items_start()
+      .child(div().w(84).flex_none().text_color(t.dim).child("Numbers"))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().id(`hnt-${key}`).w_full().overflow_x_scrollbar().child(v_flex().flex_none().child(head).children(rows.map(line))))
+        .when(Boolean(note), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(note))));
   }
 
   // A row as the list draws it: opened, the row and its details are one piece, the row's
@@ -1428,6 +1493,7 @@ export default class History extends View {
           .children([...(s.compacted ?? [])].reverse().slice(0, 5).map((c) => div().child(compactionText(c))))
           .when(s.compactions > Math.min(5, s.compacted?.length ?? 0), (el) => el.child(div().text_color(t.dim)
             .child(`${s.compactions === 1 ? "Once" : `${s.compactions} times`} in all`))))))
+      .when(featureOn("numbers"), (el) => el.child(this.numbersTable(s, t)))
       .when(Boolean(at), (el) => el.child(line("Open in", this.termPlace(at))))
       .when(!s.gone && !at && !s.readonly, (el) => el.child(line("Resume runs", command)
         .child(div().id(`hcc-${keyOf(s)}`).h(20).px(7).flex().flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
@@ -1436,6 +1502,7 @@ export default class History extends View {
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => { cx.stop_propagation(); this.copyText("command", pasted, cx); }).child("Copy"))))
       .child(h_flex().gap(8).child(div().w(84).flex_none())
+        .when(featureOn("numbers") && Boolean(this.numsOf(s)), (el) => el.child(btn(`hcn-${keyOf(s)}`, "Copy numbers", "Put its numbers on the clipboard as a Markdown table", (cx) => this.copyText("numbers", numbersMarkdown(s, this.numsOf(s)), cx), false)))
         .child(btn(`hcp-${keyOf(s)}`, "Copy conversation id", "Put its id on the clipboard", (cx) => this.copyId(s.id, cx), false))
         .when(!s.readonly && this.canWipe(s, at, maybe), (el) => el.child(btn(`hwp-${keyOf(s)}`, "Wipe…", "Move its files to the Trash; asks first", (cx) => { this.tipOff = `hwp-${keyOf(s)}`; cx.notify(); if (s.provider === "antigravity") return this.agyWipeFrom(s, at, maybe, cx); this.openWipe(this.menuFacts(s, at, maybe)); }, true))));
   }

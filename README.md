@@ -304,12 +304,13 @@ the workspace: a tab in the tab bar of each of its spaces.
 - **Compactions**: a Claude Code, Pi or Antigravity conversation shows how many
   times it was compacted; opened, when each one was, how, how big the context
   was before and after, and what was in it at the end.
-- **What a run cost**, for benchmarks: `node mods/ws-history/scan.js --tree
-  <agent>/<id> --json` gives a conversation's tokens (in, cache write, cache
-  read, out), model calls, cost and working time, summed over it and every
-  helper and sub-agent under it, with a line per conversation. Claude Code, Codex,
-  Pi and Antigravity; the cost is what Claude Code or Pi reported, else an
-  estimate from a small price table in the mod.
+- **What a run cost**, for benchmarks: each row shows its cost (a row with
+  helpers, its whole tree's), and opened, a table of its tokens (in, cache
+  write, cache read, out), model calls, cost and working time, a line per
+  conversation in its tree, which Copy numbers copies as Markdown. `node
+  mods/ws-history/scan.js --tree <agent>/<id> --json` gives the same. Claude
+  Code, Codex, Pi and Antigravity; the cost is what Claude Code or Pi reported,
+  else an estimate (`~`) from a small price table in the mod.
 - **Automations**, the header's other side: each automation run with what its
   agent said at the end and how it went (running, needs you, done, failed,
   nothing to do), the whole report a click away, Go to while its tab is open
