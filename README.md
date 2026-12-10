@@ -304,6 +304,12 @@ the workspace: a tab in the tab bar of each of its spaces.
 - **Compactions**: a Claude Code, Pi or Antigravity conversation shows how many
   times it was compacted; opened, when each one was, how, how big the context
   was before and after, and what was in it at the end.
+- **What a run cost**, for benchmarks: `node mods/ws-history/scan.js --tree
+  <agent>/<id> --json` gives a conversation's tokens (in, cache write, cache
+  read, out), model calls, cost and working time, summed over it and every
+  helper and sub-agent under it, with a line per conversation. Claude Code, Codex,
+  Pi and Antigravity; the cost is what Claude Code or Pi reported, else an
+  estimate from a small price table in the mod.
 - **Automations**, the header's other side: each automation run with what its
   agent said at the end and how it went (running, needs you, done, failed,
   nothing to do), the whole report a click away, Go to while its tab is open
@@ -1041,8 +1047,9 @@ conversations your agents keep on this computer (`~/.claude/projects`, `~/.codex
 `~/.pi/agent/sessions`, `~/.grok/sessions`, `~/.local/share/opencode/opencode.db`,
 `~/.gemini/antigravity-cli`): titles, the
 first and last thing asked, folder, branch, model and the newest reply's token counts, and in Claude's,
-Pi's and Antigravity's transcripts the lines that record a compaction (the whole file once, then
-only what it gained), never the rest, and it changes nothing there.
+Pi's and Antigravity's transcripts, and Codex's rollout files, the lines that record a compaction
+and each model call's token counts and time (the whole file once, then only what it gained), and
+the cost Claude Code last handed its status line (`~/.herdr/agents/<core>/*.json`); it changes nothing there.
 It runs `node` (and `sqlite3` when Node is older than 22.13) to read them, keeps what it read in
 `~/.herdr/cache/history/index.json`, and starts your agent with its resume command when you click
 Resume. When you open an automation run it runs `sh` once to see which of the paths its report names
