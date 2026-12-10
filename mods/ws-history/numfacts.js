@@ -230,6 +230,14 @@ export function compareMarkdown(r1, r2) {
     "", `${say(r1, 1)} ${say(r2, 2)} ${est ? "~ estimated from tokens; " : ""}% is run 2 against run 1, — against a zero.`].join("\n");
 }
 
+// The row the pick stands on, or null when it's gone or counts nothing now (a wiped row, a
+// transcript that went away): the pick ends then, and its bar has numbers to draw otherwise.
+// `numsOf` is numbersOf for one row.
+export const pickedRowOf = (rows, key, numsOf) => {
+  const row = key ? rows.find((x) => keyOf(x) === key) : null;
+  return row && numsOf(row) ? row : null;
+};
+
 // Whether a row can be one of Compare's runs: it counts something. Else, why not, in words.
 export function compareWhyNot(s, pickedKey) {
   if (keyOf(s) === pickedKey) return "That's the run you picked.";

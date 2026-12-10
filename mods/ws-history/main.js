@@ -50,6 +50,13 @@
 // and OpenCode keep no token counts: nothing on their line, `—` opened. None of it shows
 // while Agent numbers is off.
 //
+// Compare (with Agent numbers on): a row's menu has "Compare with…", which puts a bar over the
+// list naming that run (Cancel or Esc ends it); a click on a second row opens Compare in place
+// of the list: the two runs side by side (a tree counted whole), each number with the second
+// run's difference from the first as a signed %, and Copy Markdown. A row that counts nothing
+// (Grok, OpenCode) or the picked run again opens nothing: the bar says why, in amber. "‹ History"
+// or Esc goes back to the list where it was. Cmd-click still only ticks rows for Wipe.
+//
 // Who started whom (treefacts.js): a conversation another agent started (an hc helper)
 // or an agent's own sub-agent isn't listed on its own: under its parent's row a quiet line
 // ("› 8 helpers  fix-login, review") unfolds them, indented, and so on down. A
@@ -72,7 +79,7 @@ import { exec } from "./posix.js";
 import { PROVIDERS, inWorkspace, whereOf, liveOf, openAt, keyOf, titleOf, matches, dayLabel, ago, span, modelLabel, resumeArgv, presetOf, tokens, compactionText, compactionsTip, runState, runTip, investigable, behindChip, autoChip, autoKeys, quietChip, onlyQuietLine, copyWords, pasteLine, agentLine, saidStart, runMatches, runSessions, clock, ranText, READS, inside, pathsIn, reportPath, linkedLine, revealCommand, fileManager } from "./histfacts.js";
 import { forest, treeRows, foldClick, askedRow, chipText, kidNames, indent, historyMenu, wipeCheck, openWords, agyHold, wipeLooksAgain, tooSoon, manyStatus, wipeManyHeight, drawnSigs, sigsDiffer, holdState, liveUnder, helpersOf } from "./treefacts.js";
 import { menuHeight, wipeTargets, agyDir } from "./menufacts.js";
-import { numbersOf, rowCost, tableRows, tableNote, offNote, numbersMarkdown, COLUMNS } from "./numfacts.js";
+import { numbersOf, rowCost, tableRows, tableNote, offNote, numbersMarkdown, COLUMNS, usd, runOf, compareRows, compareNote, compareMarkdown, compareWhyNot, pickedRowOf } from "./numfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -359,6 +366,14 @@ export default class History extends View {
     this.links = new Map();
     this.awayOpen = null; // { id, at: "report" | "folder" }: the press on a path that found the switcher away
     this.linkMods = null; // the keys held at the last press on a report's line (a link's own click doesn't say)
+    // Compare: the run picked with "Compare with…" (its key) while the second is being picked; why the
+    // last click picked nothing ({ text, key }, the bar says it in amber), the row whose edge turns amber
+    // for a moment (`flash`), and the two runs Compare shows ({ a, b }: keys).
+    this.picking = null;
+    this.why = null;
+    this.flash = null;
+    this.comparing = null;
+    this.cmpHandle = cx.focus_handle(); // Compare holds the keyboard, for its Esc
     if (checking()) return;
     // A tab or dialog takes the keyboard for its search; a pane beside the terminals only when
     // it's the focused pane (just opened), not when its tab comes back after a start.
@@ -383,13 +398,15 @@ export default class History extends View {
       // seen here even while the screen is hidden (it would miss a switch away and back otherwise).
       const shownWs = this.follow ? shared("workspaces.active") ?? null : this.workspace;
       if (shownWs !== this.tickWs) { if (this.tickWs !== undefined && this.ticked.size) { this.ticked.clear(); cx.notify(); } this.tickWs = shownWs; }
+      // Agent numbers turned off: no pick and no Compare.
+      if ((this.picking || this.comparing) && !featureOn("numbers")) { this.endCompare(); cx.notify(); }
       if (!showing) return; // the hidden screen reads nothing
       const ws = this.follow ? shared("workspaces.active") ?? null : this.workspace;
       if (ws !== this.workspace) {
         // Another workspace is shown: its conversations from here. A read under way is dropped (turn).
         this.workspace = ws;
         this.scope = ws ? "ws" : "all";
-        this.rows = []; this.loaded = false; this.open = null; this.max = PAGE; this.span = 0; this.provider = null; this.ticked.clear();
+        this.rows = []; this.loaded = false; this.open = null; this.max = PAGE; this.span = 0; this.provider = null; this.ticked.clear(); this.endCompare();
         this.load(cx);
         cx.notify();
       } else if (!this.reading && Date.now() - this.readAt > (back ? STALE : FRESH)) this.load(cx);
@@ -566,6 +583,7 @@ export default class History extends View {
   // a pane; as a dialog it comes as overlay.close (render()'s on_action).
   searchKey(e, input, cx) {
     if (e.key === "escape" && input.value()) { input.set_value(""); this.hi = 0; this.max = PAGE; }
+    else if (e.key === "escape" && this.picking) this.endCompare(); // an empty box: Esc ends the pick
     else if ((e.key === "down" || e.key === "up") && input.value().trim()) {
       const n = this.picks().length;
       if (!n) return;
@@ -914,6 +932,13 @@ export default class History extends View {
         this.input().set_value(""); this.hi = 0; this.max = PAGE;
         this.input().focus();
         cx.notify();
+      }))
+      // The same for a pick or Compare: Esc ends the pick, or goes back to the list.
+      .when(this.dialog && !this.input().value() && Boolean(this.picking || this.comparing), (el) => el.on_action("overlay.close", (_e, cx) => {
+        cx.stop_propagation();
+        this.endCompare();
+        this.input().focus();
+        cx.notify();
       }));
     // In a pane beside the terminals there's less room: the rows keep what matters.
     const tight = this.width > 0 && this.width < 720;
@@ -948,7 +973,7 @@ export default class History extends View {
     const side = (id, text, on, mode, tip) => div().id(id).h(22).px(9).flex().flex_none().items_center().rounded(6).text_size(12).cursor_pointer().tooltip(tip)
       .when(on, (el) => el.bg(t.background).text_color(t.foreground).font_medium())
       .when(!on, (el) => el.text_color(t.muted).hover((x) => x.text_color(t.foreground)))
-      .on_click((_e, cx) => { if (this.mode === mode) return; this.mode = mode; this.max = PAGE; this.open = null; this.input().focus(); cx.notify(); }).child(text);
+      .on_click((_e, cx) => { if (this.mode === mode) return; this.mode = mode; this.max = PAGE; this.open = null; this.endCompare(); this.input().focus(); cx.notify(); }).child(text);
     const modes = h_flex().h(26).p(2).gap(2).flex_none().items_center().rounded(8).bg(t.raised)
       .child(side("mode-conv", "Conversations", !autos, "conversations", "Your agents' conversations, with Resume"))
       .child(side("mode-runs", "Automations", autos, "automations", "What the automations ran and what each one said at the end"));
@@ -1057,6 +1082,14 @@ export default class History extends View {
       return shell.child(header).child(filters).child(v_flex().id("runs-list").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.listScroll).px(10).pb(16).children(kids));
     }
 
+    // Compare, in place of the list (its rows read again: a wiped one ends it).
+    const cmpA = this.comparing ? this.rows.find((x) => keyOf(x) === this.comparing.a) : null;
+    const cmpB = this.comparing ? this.rows.find((x) => keyOf(x) === this.comparing.b) : null;
+    if (this.comparing && cmpA && cmpB && this.numsOf(cmpA) && this.numsOf(cmpB)) return shell.child(header).child(this.compareView(cmpA, cmpB, t));
+    this.comparing = null;
+    const pickedRow = pickedRowOf(this.rows, this.picking, (x) => this.numsOf(x));
+    if (this.picking && !pickedRow) { this.picking = null; this.why = null; }
+
     const providers = Object.keys(PROVIDERS).filter((k) => searched.some((s) => s.provider === k));
     // The chips scroll sideways when there isn't room; the search box stays in view.
     const filters = h_flex().h(44).flex_none().px(16).gap(10).items_center()
@@ -1127,7 +1160,9 @@ export default class History extends View {
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(`${nTicked} selected${unseen ? ` (${unseen} not shown)` : ""}`))
       .child(barBtn("hist-tick-clear", "Clear", false, () => this.ticked.clear()))
       .child(barBtn("hist-tick-wipe", `Wipe ${nTicked}…`, true, () => this.openWipeMany()));
-    return shell.child(header).child(filters).child(body)
+    return shell.child(header).child(filters)
+      .when(Boolean(pickedRow), (el) => el.child(this.pickBar(pickedRow, t)))
+      .child(body)
       .when(nTicked > 0, (el) => el.child(tickBar))
       .when(this.notes.length > 0, (el) => el.child(div().min_h(28).flex_none().px(16).py(6).border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim)
         .child(this.notes.join(" "))));
@@ -1137,7 +1172,7 @@ export default class History extends View {
   rescope(scope, cx) {
     if (this.scope === scope) return;
     this.scope = scope;
-    this.rows = []; this.loaded = false; this.open = null; this.provider = null; this.ticked.clear();
+    this.rows = []; this.loaded = false; this.open = null; this.provider = null; this.ticked.clear(); this.endCompare();
     this.load(cx); // a read under way for the old scope is dropped (turn)
   }
 
@@ -1151,6 +1186,7 @@ export default class History extends View {
     const hush = this.tipOff === `h-${key}`;
     const ticks = this.mode !== "automations"; // the bar is on the Conversations side: rows tick only there
     const ticked = ticks && this.ticked.has(key); // Cmd-clicked for one Wipe of several
+    const picking = ticks && Boolean(this.picking); // the second run for Compare is being picked
     const preset = presetOf(s) || s.helper?.preset || "";
     // Under Everywhere, the workspace its folder belongs to comes first, and the folder from there.
     const ws = !def && this.scope === "all" ? this.ownerOf(s.cwd) : null;
@@ -1170,15 +1206,12 @@ export default class History extends View {
       .id(`h-${key}`).pl(8 + indent(x.depth)).pr(8).flex_none().rounded(7).cursor_pointer()
       .when(this.open !== key && (this.hiKey === key || ticked), (el) => el.bg(t.selected))
       .when(this.open !== key, (el) => el.hover((el) => el.bg(t.hover)))
-      .on_click((e, cx) => {
-        // Cmd-click (Ctrl elsewhere) ticks a row Wipe can take, for one Wipe of several (the bar under the list).
-        if (ticks && (e?.modifiers?.platform || e?.modifiers?.control)) {
-          if (this.ticked.has(key)) this.ticked.delete(key);
-          else if (!s.readonly && WIPES.has(s.provider) && this.canWipe(s, at, x.maybe ?? null)) this.ticked.set(key, { s, at, maybe: x.maybe ?? null });
-          return cx.notify();
-        }
-        this.open = this.open === key ? null : key; this.awayOpen = null; cx.notify();
-      })
+      .on_click((e, cx) => this.rowClick(s, at, x, Boolean(ticks && (e?.modifiers?.platform || e?.modifiers?.control)), cx))
+      // Picking the second run for Compare: the picked one with a blue edge, those that can't be
+      // compared dimmed, the one just refused with an amber edge for a moment.
+      .when(picking && key === this.picking, (el) => el.bg(t.selected).border_l(2).border_color(this.flash === key ? t.ansi3 ?? t.blocked : t.accent))
+      .when(picking && key !== this.picking && this.flash === key, (el) => el.border_l(2).border_color(t.ansi3 ?? t.blocked))
+      .when(picking && key !== this.picking && Boolean(compareWhyNot(s, this.picking)), (el) => el.opacity(0.45))
       .on_hover((over, cx) => { if (!over && this.tipOff === `h-${key}`) { this.tipOff = null; cx.notify(); } })
       .when(!s.readonly, (el) => el.on_mouse_down("right", (e, cx) => { cx.stop_propagation(); this.tipOff = `h-${key}`; cx.notify(); this.openMenu(s, at, x.maybe ?? null, e?.position ?? null, cx); }));
     const agentName = this.agent(s.provider)?.name || PROVIDERS[s.provider]?.name || "agent";
@@ -1192,6 +1225,7 @@ export default class History extends View {
           .when(Boolean(name), (el) => el.child(div().id(`hn-${key}`).flex_none().max_w(180).truncate().font_medium().text_color(s.gone && !at ? t.muted : t.foreground).when(!hush, (el) => el.tooltip(name)).child(name)))
           .child(div().id(`ht-${key}`).flex_1().min_w(0).truncate().text_size(s.readonly ? 12 : 13).text_color(s.gone && !at ? t.muted : name || s.readonly ? t.muted : t.foreground).when(!hush, (el) => el.tooltip(titleOf(s))).child(titleOf(s))))
         .child(div().id(`hs-${key}`).truncate().text_size(11.5).text_color(t.dim).when(Boolean(sub), (el) => el.when(!hush, (el) => el.tooltip(sub))).child(sub)))
+      .when(picking && key === this.picking, (el) => el.child(tag("picked", t.accent, "The run Compare starts from; click another one")))
       .when(Boolean(preset) && !tight, (el) => el.child(tag(preset, t.muted, "Started from this agent preset; Resume starts it the same way")))
       .when(Boolean(s.readonly) && !tight, (el) => el.child(tag(s.sub?.type || "sub-agent", t.dim, "The agent's own sub-agent: read here, it can't be resumed on its own")))
       .when(s.via === "app" && !tight, (el) => el.child(tag("app", t.muted, "Started in the agent's desktop app or an editor, not in a terminal. Resume continues it here.")))
@@ -1270,6 +1304,113 @@ export default class History extends View {
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().id(`hnt-${key}`).w_full().overflow_x_scrollbar().child(v_flex().flex_none().child(head).children(rows.map(line))))
         .when(Boolean(note), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(note))));
+  }
+
+  // A click on a row: with Cmd (Ctrl elsewhere, `tick`) it ticks a row Wipe can take, for one Wipe of
+  // several (the bar under the list), also while a run is being picked; while one is, it's the
+  // second run for Compare; else it opens or folds the row.
+  rowClick(s, at, x, tick, cx) {
+    const key = keyOf(s);
+    if (tick) {
+      if (this.ticked.has(key)) this.ticked.delete(key);
+      else if (!s.readonly && WIPES.has(s.provider) && this.canWipe(s, at, x.maybe ?? null)) this.ticked.set(key, { s, at, maybe: x.maybe ?? null });
+      return cx.notify();
+    }
+    if (this.picking && this.mode === "conversations") return this.pickSecond(s, cx);
+    this.open = this.open === key ? null : key; this.awayOpen = null; cx.notify();
+  }
+
+  // "Compare with…" (the row's menu): that run is picked; the next click on a row picks the second.
+  startPick(key, cx) {
+    if (!featureOn("numbers") || this.mode !== "conversations") return;
+    this.picking = key; this.why = null; this.flash = null; this.comparing = null;
+    this.input().focus();
+    cx.notify();
+  }
+  // The second run: Compare opens, or (the same run, one that counts nothing) the bar says why in
+  // amber, the row's edge turns amber for a moment, and the pick goes on.
+  pickSecond(s, cx) {
+    const key = keyOf(s);
+    const why = compareWhyNot(s, this.picking);
+    if (why) {
+      this.why = { text: why, key };
+      this.flash = key;
+      cx.timer.after(1200, (cx) => { if (this.flash === key) { this.flash = null; cx.notify(); } });
+      return cx.notify();
+    }
+    this.comparing = { a: this.picking, b: key };
+    this.picking = null; this.why = null; this.flash = null;
+    this.cmpHandle.focus();
+    cx.notify();
+  }
+  // No pick and no Compare: the list as it was.
+  endCompare() {
+    this.picking = null; this.why = null; this.flash = null; this.comparing = null;
+  }
+
+  // The bar over the list while the second run is picked: which run is picked (its name, its agent
+  // or tree, its cost), or why the last click picked nothing, in amber; and Cancel.
+  pickBar(p, t) {
+    const n = this.numsOf(p);
+    const name = p.helper?.name || presetOf(p) || this.agent(p.provider)?.name || PROVIDERS[p.provider]?.name || "";
+    const run = runOf(p, n, name);
+    const facts = [name, n.tree ? `tree of ${n.count}` : modelLabel(p.model), usd(n.totals.cost, n.totals.costKind)].filter(Boolean).join(", ");
+    const word = (text, c, bold = false) => div().flex_none().text_color(c).when(bold, (el) => el.font_medium()).child(text);
+    const same = this.why?.key === this.picking;
+    const say = !this.why ? [word("Compare", t.foreground), div().id("hist-pick-run").flex_shrink(1).min_w(0).truncate().font_medium().text_color(t.foreground).tooltip(titleOf(p)).child(run.short),
+        word(`(${facts})`, t.dim), word("with…", t.foreground), word("Click another run.", t.dim)]
+      : same ? [word(this.why.text, t.ansi3 ?? t.blocked), word("Click another one to compare", t.foreground), div().id("hist-pick-run").flex_shrink(1).min_w(0).truncate().font_medium().text_color(t.foreground).tooltip(titleOf(p)).child(run.short), word("with.", t.foreground)]
+      : [word(this.why.text, t.ansi3 ?? t.blocked), word("Click another run.", t.foreground)];
+    return h_flex().id("hist-pick").min_h(40).flex_none().px(16).gap(8).items_center().bg(t.popover).border_b(1).border_color(t.border).text_size(12)
+      .child(svg("mods/workspace-chrome/git-compare.svg").size(14).flex_none().text_color(t.accent))
+      .child(h_flex().flex_1().min_w(0).gap(4).items_center().overflow_hidden().children(say))
+      .child(div().id("hist-pick-cancel").h(24).px(9).flex().flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
+        .border_1().border_color(t.input).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground))
+        .tooltip("Stop picking (Esc)")
+        .on_click((_e, cx) => { cx.stop_propagation(); this.endCompare(); this.input().focus(); cx.notify(); }).child("Cancel"));
+  }
+
+  // Compare, in place of the list: the two runs side by side, a number per line, the second
+  // run's difference from the first as a signed %, a line on what ~ and — mean and what isn't
+  // counted, and Copy Markdown. ‹ History (or Esc) goes back to the list, where it was.
+  compareView(a, b, t) {
+    const name = (s) => this.agent(s.provider)?.name || PROVIDERS[s.provider]?.name || "";
+    const r1 = runOf(a, this.numsOf(a), name(a)), r2 = runOf(b, this.numsOf(b), name(b));
+    const rows = compareRows(r1, r2);
+    const back = (cx) => { this.endCompare(); this.input().focus(); cx.notify(); };
+    const LABEL = 110, PC = 96;
+    const head = (r, i, s) => v_flex().flex_1().min_w(0).items_end().gap(2)
+      .child(div().text_size(11.5).text_color(t.dim).child(`Run ${i}`))
+      .child(div().id(`cmp-run-${i}`).max_w_full().truncate().font_medium().text_color(t.foreground).tooltip(titleOf(s)).child(r.short))
+      .child(h_flex().gap(4).text_size(11.5).text_color(t.dim)
+        .child(div().child(r.who))
+        .when(Boolean(r.no), (el) => el.child(div().child("·")).child(div().id(`cmp-no-${i}`).text_color(t.ansi3 ?? t.blocked).tooltip(`Not counted: ${r.noWhy.join(", ")}`).child(r.no)))
+        .when(Boolean(r.when), (el) => el.child(div().child("·")).child(div().child(r.when))));
+    const line = (x) => h_flex().gap(18).py(6).items_center()
+      .when(x.cost, (el) => el.border_t(1).border_b(1).border_color(t.border))
+      .child(div().w(LABEL).flex_none().text_color(t.dim).child(x.label))
+      .child(h_flex().flex_1().min_w(0).justify_end().text_color(t.foreground).child(x.a))
+      .child(h_flex().flex_1().min_w(0).justify_end().text_color(t.foreground).child(x.b))
+      .child(h_flex().w(PC).flex_none().justify_end().text_color(t.muted).child(x.pc));
+    return v_flex().id("hist-compare").track_focus(this.cmpHandle).flex_1().min_h(0).overflow_y_scrollbar().text_size(12.5)
+      .on_key_down((e, cx) => { if (e.key === "escape") { cx.stop_propagation(); back(cx); } })
+      .child(v_flex().w_full().max_w(760).px(18).pt(14).pb(16)
+        .child(h_flex().mb(12).items_center()
+          .child(h_flex().id("cmp-back").gap(4).items_center().cursor_pointer().text_size(12).text_color(t.muted).hover((x) => x.text_color(t.foreground))
+            .tooltip("Back to the list (Esc)").on_click((_e, cx) => back(cx))
+            .child(svg("mods/workspace-chrome/chevron-left.svg").size(13).flex_none()).child("History")))
+        .child(h_flex().gap(18).pb(10).items_end().border_b(1).border_color(t.border)
+          .child(div().w(LABEL).flex_none())
+          .child(head(r1, 1, a)).child(head(r2, 2, b))
+          .child(h_flex().w(PC).flex_none().justify_end().text_size(11.5).text_color(t.dim).child("Run 2 against 1")))
+        .children(rows.map(line))
+        .child(h_flex().mt(12).gap(8).items_center()
+          .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.dim).child(compareNote(r1, r2)))
+          .child(h_flex().id("cmp-copy").h(24).px(9).gap(6).flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
+            .border_1().border_color(t.input).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground))
+            .tooltip("Put this comparison on the clipboard as a Markdown table")
+            .on_click((_e, cx) => this.copyText("comparison", compareMarkdown(r1, r2), cx))
+            .child(svg("mods/ws-agents/copy.svg").size(12).flex_none()).child("Copy Markdown"))));
   }
 
   // A row as the list draws it: opened, the row and its details are one piece, the row's
@@ -1561,6 +1702,7 @@ export default class History extends View {
     const f = forest(this.rows);
     const lean = (x) => ({ provider: x.provider, id: x.id, file: x.file ?? null, cwd: x.cwd, title: titleOf(x), name: x.helper?.name || "", terminal: x.terminal ?? null, gone: Boolean(x.gone), readonly: Boolean(x.readonly), via: x.via ?? "" });
     return { from: this.me, key: keyOf(s), row: lean(s), at, maybe, gone: Boolean(s.gone), readonly: Boolean(s.readonly), wipe: this.canWipe(s, at, maybe), agy: s.provider === "antigravity",
+      compare: featureOn("numbers") && Boolean(this.numsOf(s)),
       helpers: helpersOf(f, s).map(lean), direct: (f.kids.get(keyOf(s)) ?? []).filter((x) => !x.readonly).map(lean), core: this.core };
   }
 
@@ -1677,6 +1819,7 @@ export default class History extends View {
   // What the menu asked this History for (shared ACT): it can resume, the popup can't.
   menuAct(asked, cx) {
     if (asked.action === "rescan") { const now = Date.now(); this.rescans = [now + 4000, now + 15000, now + 45000]; return; }
+    if (asked.action === "compare") return this.startPick(asked.key, cx);
     const s = this.rows.find((x) => keyOf(x) === asked.key);
     if (!s) return;
     if (asked.action === "goto" && asked.terminal) return this.goTo(asked.terminal);
@@ -1747,6 +1890,9 @@ export default class History extends View {
         cx.notify(); // drawn again, so the popup claims Esc while it copies
         return this.copyId(f.row.id, cx, done);
       }
+      case "compare":
+        setShared(ACT, { from: f.from, key: f.key, action: "compare", at: Date.now() });
+        return done();
       case "wipe":
         done();
         return this.openWipe(f);

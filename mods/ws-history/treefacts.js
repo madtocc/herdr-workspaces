@@ -468,7 +468,8 @@ export const indent = (depth) => Math.min(depth, 4) * 20;
 // A History row's menu: { id, label, icon, hint?, danger?, sep? }, drawn as the Agents
 // list's (menufacts.js menuHeight() sizes it). f: { at (the terminal it's open in),
 // maybe (one only guessed to hold it), gone, readonly, wipe (whether Wipe can be offered: its agent's files are known),
-// why (Antigravity's: why it can't be wiped, agyHold(); then a row that says so in place of Wipe, not picked) }.
+// why (Antigravity's: why it can't be wiped, agyHold(); then a row that says so in place of Wipe, not picked),
+// compare (Compare with… is offered) }.
 export function historyMenu(f) {
   if (f.readonly) return [];
   const out = [];
@@ -479,6 +480,8 @@ export function historyMenu(f) {
     if (!f.gone) out.push({ id: "resume", label: "Resume", icon: "mods/ws-history/history.svg" });
   }
   out.push({ id: "copy", label: "Copy conversation id", icon: "mods/ws-agents/copy.svg" });
+  // Compare with… (with Agent numbers on, a row that counts something): pick the run to set beside it.
+  if (f.compare) out.push({ id: "compare", label: "Compare with…", icon: "mods/workspace-chrome/git-compare.svg" });
   if (f.wipe && f.why) out.push({ id: "wipe-why", label: f.why, icon: "mods/ws-agents/trash.svg", off: true, sep: true });
   else if (f.wipe) out.push({ id: "wipe", label: "Wipe conversation…", icon: "mods/ws-agents/trash.svg", danger: true, sep: true, ...(f.agy ? { hint: "experimental" } : {}) });
   return out;

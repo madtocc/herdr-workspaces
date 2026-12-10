@@ -307,7 +307,9 @@ the workspace: a tab in the tab bar of each of its spaces.
 - **What a run cost**, for benchmarks: each row shows its cost (a row with
   helpers, its whole tree's), and opened, a table of its tokens (in, cache
   write, cache read, out), model calls, cost and working time, a line per
-  conversation in its tree, which Copy numbers copies as Markdown. `node
+  conversation in its tree, which Copy numbers copies as Markdown; **Compare
+  with…** in a row's menu sets two runs side by side with the `%` between
+  them, and Copy Markdown. `node
   mods/ws-history/scan.js --tree <agent>/<id> --json` gives the same. Claude
   Code, Codex, Pi and Antigravity; the cost is what Claude Code or Pi reported,
   else an estimate (`~`) from a small price table in the mod.
