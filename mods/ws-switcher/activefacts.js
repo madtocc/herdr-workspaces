@@ -7,8 +7,9 @@
 //      first, then the switcher's order. A hidden one only while blocked or done (working, it stays buried).
 //   2. the shown workspace, when it isn't listed yet (hidden or not);
 //   3. up to 3 of the workspaces visited last that aren't listed yet, newest first, never a hidden one, and only
-//      for 10 minutes after you left one (ACTIVE_FOR, by "left" in .order.json): after that it goes back to its
-//      place below, unless an agent there is at work.
+//      for 10 minutes after you left one (ACTIVE_FOR, by "left" in .order.json; Settings > Features "Recent in
+//      Active" makes it 30 or 60, or none): after that it goes back to its place below, unless an agent there is
+//      at work.
 // Scratch is never in it: its spaces are the open Scratch's rows (main.js draws the shown scratch space first, above
 // the line, while you're in Scratch: homeKey()). Nothing qualifies: no rows and no line (Active has no header).
 //
@@ -21,7 +22,8 @@
 export const RECENT_MAX = 10;
 // How many visited workspaces Active adds after the live ones and the shown one.
 export const ACTIVE_RECENT = 3;
-// How long a workspace you left stays in Active (tier 3) without an agent at work there.
+// How long a workspace you left stays in Active (tier 3) without an agent at work there, unless Settings >
+// Features "Recent in Active" ("active-recent" in ~/.herdr/settings.jsonc, minutes) says otherwise.
 export const ACTIVE_FOR = 10 * 60 * 1000;
 // A live agent's urgency, the most urgent first (as the dot or ring shows it).
 const TIER = { blocked: 0, done: 1, working: 2 };
@@ -73,10 +75,11 @@ function inOrder(tree) {
 // status(id): the most urgent status of the workspace's spaces ("blocked", "done", "working" or null);
 // active: the shown workspace's id (null in All spaces); recent: the visits, newest first; many: how many
 // visited ones it adds after the shown one (the filter box's ranking, filterfacts.js, takes them all); left: the
-// leave times ({ id: ms }), or null for no time limit (the filter's ranking); now: the time to measure them from.
-// With left given, a visited workspace is added only when it was left less than ACTIVE_FOR ago (never left, or
-// no time known: not added).
-export function activeRows({ tree = [], hidden = [], status = () => null, active = null, recent = [], many = ACTIVE_RECENT, left = null, now = Date.now() } = {}) {
+// leave times ({ id: ms }), or null for no time limit (the filter's ranking); now: the time to measure them from;
+// within: how long a left one stays, in ms (Settings > Features "Recent in Active"; 0: none is added). With left
+// given, a visited workspace is added only when it was left less than within ago (never left, or no time known:
+// not added).
+export function activeRows({ tree = [], hidden = [], status = () => null, active = null, recent = [], many = ACTIVE_RECENT, left = null, now = Date.now(), within = ACTIVE_FOR } = {}) {
   const hid = new Set(Array.isArray(hidden) || hidden instanceof Set ? hidden : []);
   const statusOf = typeof status === "function" ? status : () => null;
   const all = inOrder(tree);
@@ -103,7 +106,7 @@ export function activeRows({ tree = [], hidden = [], status = () => null, active
   for (const id of visits) {
     if (more >= many) break;
     if (listed.has(id) || hid.has(id)) continue;
-    if (left && !(now - (left[id] ?? -Infinity) < ACTIVE_FOR)) continue;
+    if (left && !(now - (left[id] ?? -Infinity) < within)) continue;
     add(all.find((x) => x.def.id === id), null);
     more++;
   }

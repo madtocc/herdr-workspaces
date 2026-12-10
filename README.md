@@ -24,7 +24,7 @@ needs you elsewhere is in the tab bar's bell (below), not on the switcher.
   it (or right-click) to name the space and choose its folder.
 - **Active**, at the top of the switcher, lists the one you're in first, then the
   workspaces where an agent is blocked, done or working and up to three you left
-  in the last 10 minutes, and they aren't drawn again in their groups below (in Scratch, the
+  in the last 10 minutes (Settings > Features > Recent in Active), and they aren't drawn again in their groups below (in Scratch, the
   scratch space you're in is the first row instead). The switcher opens
   on the row after yours, so Enter goes where you're needed; the rest of the
   list stays as you arranged it, the ones with no space open quieter. Typing in the filter puts the busiest matches first.

@@ -333,6 +333,26 @@ export const TABS_SETTING = {
   comment: "which tabs the tab bar shows, \"no-agents\" (an agent's tab is left out: its row in the sidebar's Agents list shows it) or \"all\". With the sidebar hidden it shows every tab.",
 };
 
+// How long a workspace you left stays in the switcher's Active (Settings > Features, Switcher): the
+// top-level "active-recent", in minutes, 0 (off: Active is where you are and workspaces with agents at
+// work), 10, 30 or 60. A missing value, or one that isn't one of these, is 10 (ws-switcher/activefacts.js).
+export const ACTIVE_RECENT_SETTING = {
+  key: "active-recent", title: "Recent in Active", default: 10,
+  values: [{ value: 0, label: "Off" }, { value: 10, label: "10 min" }, { value: 30, label: "30 min" }, { value: 60, label: "1 hour" }],
+  what: "Workspaces you left stay at the top of the switcher this long, then go back to their group. Agents at work stay there either way.",
+  comment: "how many minutes a workspace you left stays in the switcher's Active, 0 (off), 10, 30 or 60. Workspaces with agents at work stay there either way.",
+};
+
+const activeRecentValue = (v) => (ACTIVE_RECENT_SETTING.values.some((x) => x.value === v) ? v : undefined);
+
+// The switcher's Active setting in minutes, for parseSettings()' result or shared "workspaces.settings".
+export const activeRecentSetting = (settings) => activeRecentValue(settings?.activeRecent) ?? ACTIVE_RECENT_SETTING.default;
+
+const activeRecentLines = (value) => [
+  ...wrap(`${ACTIVE_RECENT_SETTING.title}: ${ACTIVE_RECENT_SETTING.comment}`, "  // "),
+  `  "active-recent": ${JSON.stringify(value)}`,
+].join("\n");
+
 // A "tabs" value as the file means it, or undefined when it isn't one of its values.
 const tabsValue = (v) => (TABS_SETTING.values.some((x) => x.value === v) ? v : undefined);
 
@@ -550,14 +570,14 @@ function stripJsonc(text) {
 export function parseSettings(text) {
   const experimental = Object.fromEntries(EXPERIMENTS.map((e) => [e.key, false]));
   const features = Object.fromEntries(FEATURE_KEYS.map((k) => [k, true]));
-  if (text == null || !String(text).trim()) return { experimental, features, files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default, updates: readUpdates(null) };
+  if (text == null || !String(text).trim()) return { experimental, features, files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default, activeRecent: ACTIVE_RECENT_SETTING.default, updates: readUpdates(null) };
   try {
     const raw = JSON.parse(stripJsonc(String(text)));
     for (const e of EXPERIMENTS) experimental[e.key] = raw?.experimental?.[e.key] === true;
     for (const k of FEATURE_KEYS) features[k] = raw?.features?.[k] !== false;
-    return { experimental, features, files: readFiles(raw?.files), automations: readAutomations(raw?.automations), vault: readVault(raw?.vault), usage: readUsagePrefs(raw?.usage), tabs: tabsValue(raw?.tabs) ?? TABS_SETTING.default, updates: readUpdates(raw?.updates) };
+    return { experimental, features, files: readFiles(raw?.files), automations: readAutomations(raw?.automations), vault: readVault(raw?.vault), usage: readUsagePrefs(raw?.usage), tabs: tabsValue(raw?.tabs) ?? TABS_SETTING.default, activeRecent: activeRecentValue(raw?.["active-recent"]) ?? ACTIVE_RECENT_SETTING.default, updates: readUpdates(raw?.updates) };
   } catch (err) {
-    return { experimental, features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default, updates: readUpdates(null), error: String(err?.message ?? err) };
+    return { experimental, features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default, activeRecent: ACTIVE_RECENT_SETTING.default, updates: readUpdates(null), error: String(err?.message ?? err) };
   }
 }
 
@@ -725,7 +745,7 @@ export function withTabsSetting(text, value) {
   const next = editTabsSetting(text, value);
   if (next == null) return null;
   const was = parseSettings(text), now = parseSettings(next);
-  if (now.error || now.tabs !== value) return null;
+  if (now.error || now.tabs !== value || now.activeRecent !== was.activeRecent) return null;
   if (FEATURE_KEYS.some((k) => now.features[k] !== was.features[k])) return null;
   if (EXPERIMENTS.some((e) => now.experimental[e.key] !== was.experimental[e.key])) return null;
   if (FILES_KEYS.some((k) => now.files[k] !== was.files[k])) return null;
@@ -738,20 +758,48 @@ export function withTabsSetting(text, value) {
 // withTabsSetting()'s edit, before it's read back.
 function editTabsSetting(text, value) {
   if (text == null || !String(text).trim()) return starter({}, {}, {}, {}, {}, value);
+  return editTopKey(text, "tabs", JSON.stringify(value), tabsLines(value));
+}
+
+// The file's text with the switcher's Active setting changed ("active-recent", Settings > Features), its
+// comments kept, as withTabsSetting(): a file without the key gets it (with its comment) at the top; no
+// file gets the starter with it. Null when the value isn't one of its values or the text can't be changed
+// safely.
+export function withActiveRecentSetting(text, value) {
+  value = activeRecentValue(value);
+  if (value === undefined) return null;
+  const base = text == null || !String(text).trim() ? starter({}, {}, {}, {}, {}) : text;
+  const next = editTopKey(base, "active-recent", JSON.stringify(value), activeRecentLines(value));
+  if (next == null) return null;
+  const was = parseSettings(text), now = parseSettings(next);
+  if (now.error || now.activeRecent !== value || now.tabs !== was.tabs) return null;
+  if (FEATURE_KEYS.some((k) => now.features[k] !== was.features[k])) return null;
+  if (EXPERIMENTS.some((e) => now.experimental[e.key] !== was.experimental[e.key])) return null;
+  if (FILES_KEYS.some((k) => now.files[k] !== was.files[k])) return null;
+  if (AUTOMATIONS_KEYS.some((k) => now.automations[k] !== was.automations[k])) return null;
+  if (VAULT_KEYS.some((k) => now.vault[k] !== was.vault[k])) return null;
+  if (!sameUsage(now, was)) return null;
+  return next;
+}
+
+// A top-level plain value set in the file's text: key's value replaced by json, or lines (the key with its
+// comment) put at the top when it's missing. Null when the text isn't JSONC, isn't an object, or the key's
+// value isn't a plain value.
+function editTopKey(text, key, json, lines) {
   const s = String(text);
   if (parseSettings(s).error) return null;
   const b = blankComments(s);
   const root = b.search(/\S/);
   const close = b.search(/\}\s*$/);
   if (root < 0 || b[root] !== "{" || close <= root) return null;
-  const has = directKey(b, root, close, "tabs");
+  const has = directKey(b, root, close, key);
   if (has) {
     if (has[2] === "{" || has[2] === "[") return null;
     const at = root + 1 + has.index;
-    return s.slice(0, at) + has[1] + JSON.stringify(value) + s.slice(at + has[0].length);
+    return s.slice(0, at) + has[1] + json + s.slice(at + has[0].length);
   }
   const empty = /^\s*\}/.test(b.slice(root + 1));
-  return `${s.slice(0, root + 1)}\n${tabsLines(value)}${empty ? "\n" : ",\n"}${s.slice(root + 1)}`;
+  return `${s.slice(0, root + 1)}\n${lines}${empty ? "\n" : ",\n"}${s.slice(root + 1)}`;
 }
 
 // The file's text with one Files setting changed, its comments kept. Only that value changes.
