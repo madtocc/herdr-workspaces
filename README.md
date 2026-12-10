@@ -97,6 +97,54 @@ yet, and while an agent's tab is shown its row is lit instead of a tab. With the
 sidebar hidden every tab comes back. Settings > Agents > Tab bar turns it off
 (Every tab).
 
+### Run buttons
+
+A workspace's everyday commands (the iOS app, the Android app, the backend, a
+seed script) as buttons in the tab bar, before the bell. A click runs the command
+in a terminal tab named after the button, in the folder you picked: the shown
+space's folder (with an optional subfolder, one run per space) or a fixed folder
+of the workspace (one run for the workspace). The tab stays at a prompt after the
+command ends, so its output can be read.
+
+- While it runs the button has a green dot and a click shows its tab; Stop,
+  Restart, Run another and Edit… are in its right-click and its Run menu row.
+- A command that ends with an error turns the dot red until you look at its tab.
+  Ending fine, Ctrl+C and Stop leave it idle.
+- The ▶ opens the Run menu: every button with its state, New button…, Edit
+  commands.json (Files' floating editor), and in a row's ⋯ Move up / Move down
+  (⌥↑ / ⌥↓). That order is the bar's, left to right.
+- When the bar is full, the view tabs go icon-only, then the last buttons fold
+  into the ▶, which gets a red or green dot while one of the buttons it holds
+  failed or runs.
+- The command palette has Run… and Add run button…. Scratch has no buttons.
+
+The buttons are kept in `~/.herdr/workspaces/<id>/commands.json`, which the New /
+Edit dialog writes and you or an agent can edit:
+
+```json
+{
+  "commands": [
+    { "id": "ios", "name": "iOS", "command": "npx expo run:ios",
+      "folderMode": "space", "subfolder": "apps/mobile", "pinned": true },
+    { "id": "backend", "name": "Backend", "command": "pnpm dev",
+      "folderMode": "fixed", "folder": "services/api", "pinned": true },
+    { "id": "seed-db", "name": "Seed DB", "command": "pnpm db:seed",
+      "folderMode": "fixed", "folder": "services/api", "pinned": false }
+  ]
+}
+```
+
+`folderMode` `"space"` runs in the shown space's folder joined with `subfolder`;
+`"fixed"` runs in `folder`, relative to the workspace's root (or absolute, or under
+`~`). `pinned: false` keeps a button in the Run menu only. The command runs in your
+shell, with your login `PATH`.
+
+A command saved from the dialog is also written, exactly, to
+`~/.herdr/workspaces/.run-commands.json` (`{ "<workspace>/<id>": "<command>" }`).
+A button whose command isn't there (added or changed in `commands.json` by hand or
+by an agent) doesn't run on a click: **Run Backend?** shows the exact command, the
+folder and the command allowed before, and runs it only after Allow & Run.
+
 ### A file floating over what you're doing
 
 ![A workspace's AGENTS.md floating over a terminal tab](previews/floating.png)
@@ -1040,7 +1088,7 @@ folders included, to the Trash with it. A repo's two
 worktree scripts (`~/.herdr/workspaces/<id>/worktrees.json`) are shell lines Herdr
 runs as you: setup in a new worktree the board makes, archive before a removal.
 Like a check, only a line you saved or allowed in the screen runs
-(`~/.herdr/workspaces/.worktree-scripts.json`). A workspace's run buttons (the tab bar's ▶) are `~/.herdr/workspaces/<id>/commands.json`, which the New / Edit button dialog writes, with the command it allowed in `~/.herdr/workspaces/.run-commands.json`; a button's click opens a terminal tab that runs its command as you through `mods/ws-tabs/runbutton.sh`, which notes how it ended in `~/.herdr/cache/run-buttons/` (the tab bar reads those files, and marks a failed run's file "seen" once you've looked at its tab), and labels that terminal with `hc label`. A command added or changed in `commands.json` outside the dialog runs only after Allow & Run, which writes it to `.run-commands.json`; Edit commands.json opens the file in Files' floating editor and creates it (`{ "commands": [] }`) when it's missing. Stop presses Ctrl+C there with `hc keys` and, if it still runs 8 s later, sends SIGTERM to its process group (`kill`), then SIGKILL 3 s after that; deleting a button takes its label off its tabs (`hc label`); Restart types the command into the same tab with `hc send`. The launcher reads `~/.herdr/AGENTS.md`, your global guide, and `~/.herdr/guide/switch`, which Settings > Agents' guide switch writes; Write one there creates the guide from the starter and opens it in your editor. The launcher lets Claude, Codex and Antigravity read and edit
+(`~/.herdr/workspaces/.worktree-scripts.json`). A workspace's run buttons (the tab bar's ▶) are `~/.herdr/workspaces/<id>/commands.json`, which the New / Edit button dialog writes, with the command it allowed in `~/.herdr/workspaces/.run-commands.json`; a button's click opens a terminal tab that runs its command as you through `mods/ws-tabs/runbutton.sh`, which notes how it ended in `~/.herdr/cache/run-buttons/` (the tab bar reads those files, and marks a failed run's file "seen" once you've looked at its tab), and labels that terminal with `hc label`. A command added or changed in `commands.json` outside the dialog runs only after Allow & Run, which writes it to `.run-commands.json`; Edit commands.json opens the file in Files' floating editor and creates it (`{ "commands": [] }`) when it's missing. Stop presses Ctrl+C there with `hc keys` and, if it still runs 8 s later, sends SIGTERM to its process group (`kill`), then SIGKILL 3 s after that; deleting a button takes its label off its tabs (`hc label`); Restart types the command into the same tab with `hc send`. Move up / Move down rewrite `commands.json`'s order (after reading both files, never over a broken one). The launcher reads `~/.herdr/AGENTS.md`, your global guide, and `~/.herdr/guide/switch`, which Settings > Agents' guide switch writes; Write one there creates the guide from the starter and opens it in your editor. The launcher lets Claude, Codex and Antigravity read and edit
 the workspace's root, its folders elsewhere and its `tasks` and `notes` folders; Claude gets Herdr's own folders in that one session's `--settings`, and no settings file is written. For Antigravity it writes the instructions as a rules file under `~/.herdr/agy/`, gives Antigravity that folder, and removes the folders there that no launch has used for 90 days. Pi takes no folders, so the launcher names them in Pi's instructions, and passes your `~/.pi/agent/APPEND_SYSTEM.md`, when you have one, along with them. Started with `--model` or `--effort` (`herdr-ws-agent --model sonnet --preset implementer "<task>"`), the launcher runs `node` on the switcher's `knobs.js` to put them in place of the command's own. Automations watch the folders a files automation
 names, read calls `herdr-ws-run` leaves in `~/.herdr/workspaces/.inbox` (and
 delete them), and close an automation's older run tabs once their agent is done.

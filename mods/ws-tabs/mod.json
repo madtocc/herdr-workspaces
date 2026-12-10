@@ -97,6 +97,18 @@
       "words": "views menu"
     },
     {
+      "title": "Run…",
+      "command": "ws-tabs.run",
+      "group": "Workspaces",
+      "words": "run buttons commands scripts dev server start stop restart"
+    },
+    {
+      "title": "Add run button…",
+      "command": "ws-tabs.run-add",
+      "group": "Workspaces",
+      "words": "run button new command script task add"
+    },
+    {
       "title": "Notifications",
       "command": "ws-tabs.notifications",
       "group": "Workspaces",

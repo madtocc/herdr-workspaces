@@ -9,7 +9,7 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { spaces, terminals, focused, exec, hc, run, openOverlay, closeOverlay, shared, setShared, props, notify, home, appHome, readTextFile, writeTextFile, pickFolder, watchFolder } from "herdr";
+import { spaces, terminals, focused, exec, hc, run, window, openOverlay, closeOverlay, shared, setShared, props, notify, home, appHome, readTextFile, writeTextFile, pickFolder, watchFolder, keys as herdrKeys } from "herdr";
 import { pushAsk } from "./views.js";
 import { openFloating } from "./floatfile.js";
 import {
@@ -17,6 +17,7 @@ import {
   runsOf, stateOf, runToShow, isRunning, runArgv, restartLine, settleStarts, exitCodeOf, liveRunIds, badSubfolder,
   runningElsewhere, failedExit, seenText, runTerminals, exitLookKey, exitsUnsure, focusSeen, allowCheck, allowCommand, readAllowed,
   commandsFile, EMPTY_FILE, STARTING_MS, tipWords, failedClick, allowDuplicate, commandLines, commandRows, rowsBelow, belowWords, CMD_ROWS_MAX,
+  moveButton, canMove, altArrowsFree, buttonWidth, btnKey, playDot, playTip, PLAY_W,
 } from "./runfacts.js";
 
 export const STORE = "workspaces.run.buttons";   // { [ws]: { text, buttons, error, line } }, read by the bar's main copy
@@ -209,35 +210,45 @@ export async function doAsk(a, cx) {
   if (offQueue(a)) {
     if (!live) { if (a.action === "restart") ask("click", ws, b.id); return; }
     if (stopping.has(live.terminal)) return; // already being stopped or restarted
-    if (a.action === "restart" && !(await allowed(ws, b, space, a.action, a.at))) return;
+    // Held from here, through a Restart's checks (its folder, the allow list), so a second one can't begin meanwhile.
     stopping.add(live.terminal);
-    try { await stopOrRestart(a, ws, b, live, space, cx); } finally { stopping.delete(live.terminal); }
+    try { await stopOrRestart(a, ws, b, live, cx); } finally { stopping.delete(live.terminal); }
   }
 }
 
-async function stopOrRestart(a, ws, b, live, space, cx) {
+// Stop and Restart act in the run's own space, not the shown one: a Fixed folder button has one run for the
+// workspace, in whichever space it was started, and the folder it restarts in, the machine its signals go
+// to and the machine its restart line is typed for are that space's (F6, AC6). A Restart checks all of it
+// first (its folder, the allow list) and refuses before it stops anything.
+async function stopOrRestart(a, ws, b, live, cx) {
+  const own = spaces().find((s) => localId(s.id) === live.space) ?? null;
   // A stopped run is never a failure, whatever code the stop gave it: its exit file is marked seen.
   if (a.action === "stop") {
-    if (!(await stop(live, space, cx))) toast(`${b.name} didn't stop`, "It's still running after Ctrl+C, SIGTERM and SIGKILL. Look in its tab.");
+    if (!(await stop(live, own, cx))) toast(`${b.name} didn't stop`, "It's still running after Ctrl+C, SIGTERM and SIGKILL. Look in its tab.");
     else await ackExit(live.terminal);
     return;
   }
-  if (!(await stop(live, space, cx))) return toast(`${b.name} didn't restart`, "It didn't stop, so it wasn't started again. Look in its tab.");
-  await ackExit(live.terminal);
-  const where = place(ws, b, space);
+  if (!own) return toast(`${b.name} didn't restart`, "The space its tab is in isn't open any more.");
+  const where = place(ws, b, own);
   if (where.error) return toast(`${b.name} didn't restart`, where.error);
+  const missing = await folderMissing(b, own, where);
+  if (missing) return toast(`${b.name} didn't restart`, missing);
+  if (!(await allowed(ws, b, own, a.action, a.at))) return;
+  if (!(await stop(live, own, cx))) return toast(`${b.name} didn't restart`, "It didn't stop, so it wasn't started again. Look in its tab.");
+  await ackExit(live.terminal);
   // hc send waits while someone has typed at that prompt: this waits 5 s at most, and the send goes on
   // by itself after that. The restart has an id of its own in the exit file, as a start does.
   const id = Date.now();
   recent.set(live.terminal, id);
-  const sent = hc(["send", live.terminal, restartLine(b.command, space?.machine ? null : SCRIPT(), where.dir, id)]).then(() => true, () => false);
+  const sent = hc(["send", live.terminal, restartLine(b.command, own.machine ? null : SCRIPT(), where.dir, id)]).then(() => true, () => false);
   const r = await Promise.race([sent, wait(cx, 5000).then(() => null)]);
   if (r === null) toast(`${b.name} restarts once its prompt is free`, "Something is typed at its prompt: it runs after that line.");
   else if (!r) toast(`${b.name} didn't restart`, "Its command couldn't be typed into its tab.");
   showRun(live);
 }
 
-// Where a button runs from the shown space: { dir } or { error } (what the toast says).
+// Where a button runs from a space (the shown one for a start, a run's own for a restart): { dir } or
+// { error } (what the toast says).
 function place(ws, b, space) {
   const def = defOf(ws);
   if (!space) return { error: `Open a space in ${def?.name ?? "this workspace"} first: run buttons open their tab in a space.` };
@@ -273,33 +284,51 @@ async function editCommands(ws) {
   await openFloating(commandsFile(home(), ws), { kind: "window", starter: EMPTY_FILE });
 }
 
+// Whether the folder `where.dir` is there (test -d, on the space's machine): null when it is, else what the
+// toast says (a Fixed folder's own path, or the subfolder that isn't in the space).
+async function folderMissing(b, space, where) {
+  const ok = await exec("test", ["-d", where.dir], { ...(space.machine ? { on: space.machine } : {}), timeout: 10000 }).then((r) => r.code === 0).catch(() => false);
+  if (ok) return null;
+  if (b.folderMode === "fixed") return `Its folder ${tilde(where.dir)} doesn't exist.`;
+  return `${b.subfolder || "Its folder"} isn't in ${space.name}. Change its folder with Edit….`;
+}
+
+// Start keys being started right now. Module state, shared by the bar copies of every window (as `seen` is):
+// each window's copy has a queue of its own, and a second click can reach another copy while this one is
+// still checking the folder and the allow list, before STARTING says "starting": that copy would see the
+// button idle and open a second tab (F7). It drops the click instead.
+const starting = new Set();
+
 // Starts a button's command in a new tab named after it, in the shown space, and labels its terminal.
 // Running it again clears the red of its failed runs here.
 async function start(ws, b, space, action = "click", askedAt = null) {
   const where = place(ws, b, space);
   if (where.error) return toast(`${b.name} didn't run`, where.error);
-  const ok = await exec("test", ["-d", where.dir], { ...(space.machine ? { on: space.machine } : {}), timeout: 10000 }).then((r) => r.code === 0).catch(() => false);
-  if (!ok) {
-    if (b.folderMode === "fixed") return toast(`${b.name} didn't run`, `Its folder ${tilde(where.dir)} doesn't exist.`);
-    return toast(`${b.name} didn't run`, `${b.subfolder || "Its folder"} isn't in ${space.name}. Change its folder with Edit….`);
-  }
-  if (!(await allowed(ws, b, space, action, askedAt))) return;
-  const failed = stateHere(ws, b, space).runs.filter((r) => r.failed);
   const key = startKey(ws, b.id, b.folderMode === "fixed" ? "" : space.id);
-  const at = Date.now();
-  const mark = (v) => { const s = { ...(shared(STARTING) ?? {}) }; if (v) s[key] = v; else delete s[key]; setShared(STARTING, s); };
-  mark({ at, terminal: null });
+  if (starting.has(key)) return;
+  starting.add(key); // before the first await; from the tab being made on, STARTING says it
   try {
-    setShared("workspaces.screen", null);
-    // `at` goes in as the run's id, so only this run's exit file can end its start (settleStarting()).
-    const made = await herdr("tab.new", { space: space.id, name: b.name, folder: where.dir, argv: runArgv(b.command, space.machine ? null : SCRIPT(), at) });
-    if (made.terminal) { recent.set(made.terminal, at); await hc(["label", made.terminal, `${RUN_LABEL}=${runKey(ws, b.id)}`]); }
-    // Starting until terminals() shows it with its label (stateOf()): a second click meanwhile does nothing.
-    mark(made.terminal ? { at, terminal: made.terminal } : null);
-    for (const r of failed) await ackExit(r.terminal);
-  } catch (e) {
-    mark(null);
-    toast(`${b.name} didn't run`, String(e?.message ?? e));
+    const missing = await folderMissing(b, space, where);
+    if (missing) return toast(`${b.name} didn't run`, missing);
+    if (!(await allowed(ws, b, space, action, askedAt))) return;
+    const failed = stateHere(ws, b, space).runs.filter((r) => r.failed);
+    const at = Date.now();
+    const mark = (v) => { const s = { ...(shared(STARTING) ?? {}) }; if (v) s[key] = v; else delete s[key]; setShared(STARTING, s); };
+    mark({ at, terminal: null });
+    try {
+      setShared("workspaces.screen", null);
+      // `at` goes in as the run's id, so only this run's exit file can end its start (settleStarting()).
+      const made = await herdr("tab.new", { space: space.id, name: b.name, folder: where.dir, argv: runArgv(b.command, space.machine ? null : SCRIPT(), at) });
+      if (made.terminal) { recent.set(made.terminal, at); await hc(["label", made.terminal, `${RUN_LABEL}=${runKey(ws, b.id)}`]); }
+      // Starting until terminals() shows it with its label (stateOf()): a second click meanwhile does nothing.
+      mark(made.terminal ? { at, terminal: made.terminal } : null);
+      for (const r of failed) await ackExit(r.terminal);
+    } catch (e) {
+      mark(null);
+      toast(`${b.name} didn't run`, String(e?.message ?? e));
+    }
+  } finally {
+    starting.delete(key);
   }
 }
 
@@ -354,17 +383,29 @@ function buttonTip(b, state, space, runs, elsewhere) {
 }
 
 // The group: pinned buttons and the ▶, in one outlined box. o: { ws, space, menuUp(which), onPlay(e, cx),
-// onButtonDown(e, cx) (the press: where it was, for the menus) }.
+// onButtonDown(e, cx) (the press: where it was, for the menus), shown (how many pinned buttons fit: the
+// rest fold into the ▶, AC11; all when not given), measure(key, size, cx) (a button's width as drawn),
+// onPlayBounds(bounds) (where the ▶ is, for the palette's Run…) }.
+// The ▶ holds the folded and the unpinned buttons: while one of them failed it has a red dot, else while
+// one runs a green one (playDot()), and its tooltip names them (playTip()).
 export function group(t, o) {
   const entry = buttonsOf(o.ws);
-  const pinned = (entry?.buttons ?? []).filter((b) => b.pinned);
+  const all = entry?.buttons ?? [];
+  const pinned = all.filter((b) => b.pinned);
+  const shown = pinned.slice(0, o.shown ?? pinned.length);
   const terms = terminals();
   const playOpen = o.menuUp("run");
+  const stateOfB = (b) => stateHere(o.ws, b, o.space, terms);
+  const drawn = new Set(shown.map((b) => b.id));
+  const held = all.filter((b) => !drawn.has(b.id)).map((b) => ({ name: b.name, state: stateOfB(b).state }));
+  const heldDot = playDot(held.map((h) => h.state));
   const item = (b) => {
-    const { state, runs } = stateHere(o.ws, b, o.space, terms);
+    const { state, runs } = stateOfB(b);
     const up = o.menuUp(`run:${b.id}`);
     return h_flex().id(`run-${b.id}`).h(23).px(8).gap(6).rounded(6).flex_none().items_center().text_size(12.5)
       .bg(up ? t.selected : t.chrome).text_color(up ? t.foreground : t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      // Its width as drawn, with or without its dot, for folding (main.js; runfacts.js foldBar()).
+      .when(Boolean(o.measure), (el) => el.on_size_change((size, cx) => o.measure(btnKey(b, state), size, cx)))
       .when(!up && !o.drag, (el) => el.tooltip(buttonTip(b, state, o.space, runs, runningElsewhere(terms, o.ws, b, o.space?.id ?? null))))
       .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); o.onButtonDown?.(e); })
       .on_click(() => ask("click", o.ws, b.id))
@@ -373,22 +414,29 @@ export function group(t, o) {
       .when(Boolean(dot(t, state)), (el) => el.child(dot(t, state)));
   };
   return h_flex().id("run-group").h(29).p(2).gap(1).flex_none().items_center().rounded(8).border(1).border_color(t.border)
-    .children(pinned.map(item))
-    .when(pinned.length > 0, (el) => el.child(div().w(1).h(14).mx(2).flex_none().bg(t.border)))
-    .child(h_flex().id("run-menu-button").w(24).h(23).flex_none().items_center().justify_center().rounded(6)
+    .when(Boolean(o.measure), (el) => el.on_size_change((size, cx) => o.measure("run-group", size, cx)))
+    .children(shown.map(item))
+    .when(shown.length > 0, (el) => el.child(div().w(1).h(14).mx(2).flex_none().bg(t.border)))
+    .child(h_flex().id("run-menu-button").relative().w(PLAY_W).h(23).flex_none().items_center().justify_center().rounded(6)
       .bg(playOpen ? t.selected : t.chrome).text_color(playOpen ? t.foreground : t.muted)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .when(!playOpen && !o.drag, (el) => el.tooltip("Run buttons"))
+      .when(!playOpen && !o.drag, (el) => el.tooltip(playTip(held)))
+      .when(Boolean(o.onPlayBounds), (el) => el.on_window_mouse_move((e) => o.onPlayBounds(e.bounds ?? null)))
       .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); o.onButtonDown?.(e); })
       .on_click((e, cx) => o.onPlay(e, cx))
-      .child(svg("mods/ws-tabs/run.svg").size(12)));
+      .child(svg("mods/ws-tabs/run.svg").size(12))
+      .when(Boolean(heldDot), (el) => el.child(div().id("run-menu-dot").absolute().top(3).right(4).size(6).rounded(3)
+        .bg(heldDot === "failed" ? t.blocked : t.ansi2 ?? t.done))));
 }
 
-// The width the group takes, before it's measured (the bar's estimate of what's left for the tabs).
-export function groupWidth(ws) {
-  const pinned = (buttonsOf(ws)?.buttons ?? []).filter((b) => b.pinned);
-  return 2 + 2 + 24 + pinned.reduce((w, b) => w + 1 + 16 + b.name.length * 7 + 12, 0) + (pinned.length ? 5 : 0) + 2;
+// The bar's pinned buttons here, each with its state (for folding: main.js measures them).
+export function pinnedHere(ws, space) {
+  const terms = terminals();
+  return (buttonsOf(ws)?.buttons ?? []).filter((b) => b.pinned).map((b) => ({ b, state: stateHere(ws, b, space, terms).state }));
 }
+
+// A pinned button's width: as drawn last in this state, else estimated (runfacts.js buttonWidth()).
+export const widthOf = (widths, { b, state }) => widths.get(btnKey(b, state)) ?? buttonWidth(b.name, state !== "idle");
 
 // A button's own menu (its right-click), under the press when known.
 export function openItem(ws, id, at) {
@@ -434,26 +482,69 @@ function actionsOf(ws, b, state) {
 // A failed button's menu says how it ended: "Backend · stopped with exit 1".
 const menuTitle = (b, state, runs) => (state === "failed" ? `${b.name} · stopped with exit ${runToShow(runs)?.code}` : b.name);
 
+// A row: its icon, its label and, when it has one, its key on the right (dim). An `off` row is dim and
+// does nothing (Move up on the first button).
 function itemRows(t, view, items, prefix) {
   return items.map((it, i) => it.line ? div().id(`${prefix}-line-${i}`).h(1).mx(4).my(5).flex_none().bg(t.border)
-    : h_flex().id(`${prefix}-${it.id}`).h(31).px(8).gap(9).flex_none().rounded(7).items_center().text_color(t.foreground)
-      .bg(view.sel === it.id ? t.hover : t.popover).hover((s) => s.bg(t.hover))
-      .on_hover((on, cx) => { if (on && view.sel !== it.id) { view.sel = it.id; cx.notify(); } })
-      .on_click(() => it.go())
-      .child(svg(it.icon).size(14).flex_none().text_color(t.muted))
-      .child(div().flex_1().min_w(0).truncate().child(it.label)));
+    : h_flex().id(`${prefix}-${it.id}`).h(31).px(8).gap(9).flex_none().rounded(7).items_center().text_color(it.off ? t.dim : t.foreground)
+      .bg(!it.off && view.sel === it.id ? t.hover : t.popover)
+      .when(!it.off, (el) => el.hover((s) => s.bg(t.hover))
+        .on_hover((on, cx) => { if (on && view.sel !== it.id) { view.sel = it.id; cx.notify(); } })
+        .on_click((_e, cx) => it.go(cx)))
+      .child(svg(it.icon).size(14).flex_none().text_color(it.off ? t.dim : t.muted))
+      .child(div().flex_1().min_w(0).truncate().child(it.label))
+      .when(Boolean(it.keys), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(it.keys))));
 }
 
-// Up and down through a list's ids (lines skipped), Enter does the selected one.
-function keys(view, ids, enter) {
+// ⌥↑ / ⌥↓ as this computer writes them (the Run menu's Move up / Move down).
+const moveKeys = (dir) => (window()?.platform === "macos" ? `⌥${dir < 0 ? "↑" : "↓"}` : `Alt+${dir < 0 ? "↑" : "↓"}`);
+
+// Which of Alt+↑ / Alt+↓ the Run menu may use: only one Herdr hasn't bound (altArrowsFree(): its Linux and
+// Windows defaults take both for agent.prev / agent.next, ahead of a popup's own keys). The popup reads it
+// once when it opens (view.altFree, main.js init), never from render; { up, down }, neither when Herdr can't say.
+export function altKeysFree() {
+  try { return altArrowsFree(herdrKeys()); } catch { return { up: false, down: false }; }
+}
+
+// Moves a button up (-1) or down (+1) in commands.json (AC12; runfacts.js moveButton(): both files read
+// first, an expected-text write, never over a broken file), then reads the file into the bar at once.
+// From the Run menu, which stays open: moves asked quickly one after another are done in order.
+function moveNow(view, ws, id, dir, cx) {
+  (view.moveQ ??= []).push({ id, dir });
+  if (view.moving) return;
+  view.moving = true;
+  cx.spawn(async (cx) => {
+    while (view.moveQ.length) {
+      const m = view.moveQ.shift();
+      try { await moveButton(io, ws, m.id, m.dir); await refreshButtons(ws); }
+      catch (e) { view.moveQ = []; toast("The button didn't move", String(e?.message ?? e)); }
+      cx.notify();
+    }
+    view.moving = false;
+  });
+}
+
+// A Run menu row's Move up and Move down (its ⋯ menu), off at the list's ends. Each shows its key only
+// where Alt+↑ / Alt+↓ are free (view.altFree).
+function moveRows(view, ws, b) {
+  const buttons = buttonsOf(ws)?.buttons ?? [];
+  return [-1, 1].map((dir) => ({ id: dir < 0 ? "up" : "down", icon: `mods/ws-tabs/arrow-${dir < 0 ? "up" : "down"}.svg`,
+    label: dir < 0 ? "Move up" : "Move down", keys: view.altFree?.[dir < 0 ? "up" : "down"] ? moveKeys(dir) : undefined,
+    off: !canMove(buttons, b.id, dir), go: (cx) => moveNow(view, ws, b.id, dir, cx) }));
+}
+
+// Up and down through a list's ids (lines skipped), Enter does the selected one. alt(dir, cx): ⌥↑ / ⌥↓
+// (the Run menu moves the selected button), when given and the arrow is free (view.altFree).
+function keys(view, ids, enter, alt = null) {
   return (e, cx) => {
+    if (alt && e.modifiers?.alt && view.altFree?.[e.key] && (e.key === "down" || e.key === "up")) { cx.stop_propagation(); alt(e.key === "up" ? -1 : 1, cx); return; }
     if (e.key === "down" || e.key === "up") {
       const at = ids.indexOf(view.sel), n = ids.length;
       if (!n) return;
       view.sel = ids[at < 0 ? (e.key === "down" ? 0 : n - 1) : (at + (e.key === "down" ? 1 : -1) + n) % n];
       cx.stop_propagation(); cx.notify(); return;
     }
-    if (e.key === "enter") { cx.stop_propagation(); enter(view.sel); }
+    if (e.key === "enter") { cx.stop_propagation(); enter(view.sel, cx); }
   };
 }
 
@@ -487,10 +578,12 @@ export function runMenu(t, view) {
   const drilled = view.drill ? buttons.find((b) => b.id === view.drill) : null;
   if (drilled) {
     const { state, runs } = stateHere(ws, drilled, space, terms);
-    const items = actionsOf(ws, drilled, state);
-    const ids = items.filter((it) => !it.line).map((it) => it.id);
+    // Its actions as its right-click has them, then Move up and Move down (AC12): the menu stays open on it.
+    const items = [...actionsOf(ws, drilled, state), ...moveRows(view, ws, drilled)];
+    const ids = items.filter((it) => !it.line && !it.off).map((it) => it.id);
     return v_flex().id("run-menu").track_focus(view.handle).w_full().min_h(0).p(6).bg(t.popover).text_size(12.8)
-      .on_key_down(keys(view, ids, (sel) => items.find((it) => it.id === sel)?.go()))
+      .on_key_down(keys(view, ids, (sel, cx) => items.find((it) => it.id === sel && !it.off)?.go(cx),
+        (dir, cx) => { if (canMove(buttons, drilled.id, dir)) moveNow(view, ws, drilled.id, dir, cx); }))
       .child(h_flex().id("run-menu-back").h(25).px(6).pt(2).gap(4).flex_none().items_center().rounded(6).text_size(11).text_color(t.dim)
         .hover((s) => s.text_color(t.foreground)).tooltip("Back to the list")
         .on_click((_e, cx) => { view.drill = null; view.sel = drilled.id; cx.notify(); })
@@ -547,15 +640,19 @@ export function runMenu(t, view) {
     .child(div().flex_1().child(off ? "Open commands.json to fix it" : "Edit commands.json")));
   const ids = [...buttons.map((b) => b.id), ...(off ? [] : ["new"]), "file"];
   return v_flex().id("run-menu").track_focus(view.handle).w_full().min_h(0).p(6).bg(t.popover).text_size(12.8)
-    .on_key_down(keys(view, ids, (sel) => { if (sel === "new") newButton(); else if (sel === "file") editFile(); else if (sel) { close(); ask("click", ws, sel); } }))
+    .on_key_down(keys(view, ids, (sel) => { if (sel === "new") newButton(); else if (sel === "file") editFile(); else if (sel) { close(); ask("click", ws, sel); } },
+      // ⌥↑ / ⌥↓ move the selected button; it stays selected.
+      (dir, cx) => { if (canMove(buttons, view.sel, dir)) moveNow(view, ws, view.sel, dir, cx); }))
     .children(items);
 }
 
-// The Run menu's height: a popup fits what it draws, this is the most it may grow to.
+// The Run menu's height: a popup fits what it draws, this is the most it may grow to: the list, or a
+// row's ⋯ menu in its place (a running button's: Stop, Restart, Run another, a line, Edit…, Move up, Move down).
 export function menuHeight(ws) {
   const entry = buttonsOf(ws);
   const n = entry?.buttons?.length ?? 0;
-  return 12 + 25 + (entry?.error ? 130 : n ? 0 : 70) + n * 32 + 11 + 32 + 32 + 4;
+  const list = 12 + 25 + (entry?.error ? 130 : n ? 0 : 70) + n * 32 + 11 + 32 + 32 + 4;
+  return n ? Math.max(list, 12 + 25 + 3 * 31 + 11 + 3 * 31 + 4) : list;
 }
 
 // --- the New / Edit button dialog

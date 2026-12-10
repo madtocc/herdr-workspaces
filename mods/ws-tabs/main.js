@@ -45,7 +45,11 @@
 //   folder for commands.json (Run.watchButtons(), shared "workspaces.run.buttons") and reads how runs
 //   ended when its render sees one start, end or go (queueExitLook(), shared "workspaces.run.exits": a
 //   failed one's red dot, cleared when its tab is focused); a command not allowed opens Allow & Run
-//   (props.runAllow); no timer of their own;
+//   (props.runAllow); no timer of their own. Short of room, the view tabs go icon-only first, then the
+//   trailing pinned buttons fold into the ▶ (runfacts.js foldBar(), from widths as drawn), which has a red
+//   or green dot for the buttons it holds; the Run menu's Move up / Move down (⌥↑ / ⌥↓) reorder
+//   commands.json, which is the bar's order; the palette's Run… ("ws-tabs.run") and Add run button…
+//   ("ws-tabs.run-add") open the Run menu and the New button dialog, or say in a toast there are none;
 // - a zoomed tab says so with an "Unzoom" chip (Herdr's: " Z"); a click on it unzooms;
 // - a view whose add-on is off in Settings > Features (shared "workspaces.settings", ws-agents reads
 //   ~/.herdr/settings.jsonc into it) has no view tab and no row; turned on, its tab is back;
@@ -106,7 +110,8 @@ import { DRAG, MOVE, BOUNDS, GAP, toBox, toPoint, farEnough, workBody, paneRects
 import { tabsMode, agentsListShown, hiddenTabs, isAgyAgent, isGenericAgyTitle, withConversation } from "./tabfacts.js";
 import { holderTabIds, holderPlan, holderScreen, takesKeyboard } from "./holderfacts.js";
 import * as Run from "./run.js";
-import { askBlocker, VIEWS, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, barViews, pillTip, itemWidth, bellWidth, foldViews } from "./views.js";
+import { foldBar, foldRoom, paletteBlock } from "./runfacts.js";
+import { askBlocker, VIEWS, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, barViews, pillTip, itemWidth, bellWidth, BELL_WIDTH, foldViews, stripWidth } from "./views.js";
 
 // The holders (holderfacts.js) the bar copies keep: the spaces asked a holder for ({ spaceId: ms }) until
 // it shows up, and when a copy last changed the document for them. Module state: one per source version,
@@ -335,6 +340,8 @@ export default class Tabs extends View {
     // Edit button dialog. They take the keyboard.
     if (p.runMenu || p.runItem) {
       this.handle = cx.focus_handle(); this.handle.focus(); this.sel = null; this.drill = null;
+      // Which of ⌥↑ / ⌥↓ Herdr leaves free for Move up / Move down: read once here, not in render.
+      this.altFree = p.runMenu ? Run.altKeysFree() : null;
       if (!checking()) setShared(TABS_MENU, { overlay: p.overlay ?? null, which: p.runMenu ? "run" : `run:${p.runItem.id}`, at: Date.now() });
       return;
     }
@@ -443,6 +450,18 @@ export default class Tabs extends View {
         // The palette's Show Needs you: the switcher shows it full size (again: back to the terminals); with
         // Notifications off, or the switcher not running, a toast says so (ask()).
         if (text === "inbox") { if (once(text)) ask("inbox", { toggle: true }); continue; }
+        // The palette's Run… (the Run menu, closed when it's open) and Add run button… (the New button
+        // dialog), for the shown workspace; where there are no run buttons (Scratch, All spaces), a toast
+        // says so (runfacts.js paletteBlock()).
+        if (text === "run" || text === "run-add") {
+          if (!once(text)) continue;
+          const { ws, def } = here();
+          const blocked = paletteBlock(text === "run" ? "run" : "add", def, Run.buttonsOf(ws));
+          if (blocked) tell(blocked);
+          else if (text === "run") this.openRun(ws, { fromKey: true });
+          else Run.openDialog(ws);
+          continue;
+        }
         const c = parseCommand(text);
         if (c) ask(c.key, { beside: c.beside, toggle: !c.beside });
       }
@@ -615,12 +634,20 @@ export default class Tabs extends View {
   }
 
   // The Run menu, under the ▶, its right edge on the ▶'s (as the bell's list). Open already: it closes.
-  openRun(ws) {
+  // fromKey (the palette's Run…): under where the ▶ was last seen (this.playBounds), else under the bar's
+  // right end, left of the bell, as the Views menu places itself.
+  openRun(ws, { fromKey = false } = {}) {
     const o = shared(TABS_MENU);
     if (o?.overlay && o.which === "run" && (o.at ?? 0) >= (this.startedAt ?? 0)) { closeOverlay(o.overlay); setShared(TABS_MENU, { ...o, overlay: null, closedAt: Date.now() }); return; }
     if (o?.which === "run" && Date.now() - (o?.closedAt ?? 0) < 300) return;
-    const c = corner(this.runBounds);
-    const at = c ? { x: Math.max(0, c.right - Run.MENU_W), y: c.bottom + 6 } : "pointer";
+    const c = corner(fromKey ? this.playBounds : this.runBounds);
+    let at = c ? { x: Math.max(0, c.right - Run.MENU_W), y: c.bottom + 6 } : "pointer";
+    if (!c && fromKey && this.width > 0) {
+      const root = layout(), sidebar = find(root, "sidebar"), w = window(), zoom = settings().zoom || 1;
+      const left = sidebar && !sidebar.hidden ? sidebar.size?.px ?? 0 : 0;
+      const bell = featureOn("notifications") ? 3 + BELL_WIDTH : 0;
+      at = { x: Math.max(0, (left + this.width / zoom - 10 - (w?.buttons ? 3 * 29 : 0) - bell - Run.MENU_W) * zoom), y: ((find(root, "tabs")?.size?.px ?? 42) - 4) * zoom };
+    }
     openOverlay({ mod: "ws-tabs", kind: "popup", width: Run.MENU_W, height: Run.menuHeight(ws), at, props: { runMenu: { ws } } });
   }
 
@@ -1195,15 +1222,30 @@ export default class Tabs extends View {
     // tabs not shown go icon-only: only when they and the tabs at their drawn widths don't fit the strip.
     // Run buttons: their group before the bell, in every workspace but Scratch (and All spaces).
     const runHere = Boolean(ws && def && !def.scratch && !def.error);
-    const right = 8 + (runHere ? 3 + Run.groupWidth(ws) : 0) + (bell ? 3 + bellWidth(count) : 0) + (w?.buttons ? 3 * 29 : 0);
+    const right = 8 + (runHere ? 9 : 0) + (bell ? 3 + bellWidth(count) : 0) + (w?.buttons ? 3 * 29 : 0);
     const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
       ? Math.max(10, (root.traffic_lights[0] + 64) / zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
-    const room = this.widths.get("strip") ?? barWidth - lightsPadding - 10 - 26 - 3 - right;
-    const small = foldViews(
-      pinned.map((k) => this.widths.get(`view:${k}`) ?? itemWidth(VIEWS[k].name, { mark: k === "specs" && specsAlert(ws) })),
-      shown.map((c) => this.widths.get(`tab:${c.id}`) ?? itemWidth(tabLabel(c, leadOf(c), agyTitles), { close: c.active && !over, mark: Boolean(c.status && c.status !== "idle") })),
-      room);
+    const viewWidths = pinned.map((k) => this.widths.get(`view:${k}`) ?? itemWidth(VIEWS[k].name, { mark: k === "specs" && specsAlert(ws) }));
+    const tabWidths = shown.map((c) => this.widths.get(`tab:${c.id}`) ?? itemWidth(tabLabel(c, leadOf(c), agyTitles), { close: c.active && !over, mark: Boolean(c.status && c.status !== "idle") }));
+    // Run buttons short of room (AC11, runfacts.js foldBar()): the view tabs go icon-only first, then the
+    // trailing pinned buttons fold into the ▶. The strip and the group share the room between + and the
+    // bell; their sum as drawn is the same whatever is folded, so a fold can't undo itself.
+    let small, runShown = 0;
+    if (runHere) {
+      const runPinned = Run.pinnedHere(ws, covered ? null : space);
+      const btnWidths = runPinned.map((x) => Run.widthOf(this.widths, x));
+      // The strip and the group as drawn now; with no group measured (first draw, or back from Scratch,
+      // where the strip was measured without one) the bar's width stands in (foldRoom()).
+      const avail = foldRoom({ strip: this.widths.get("strip"), group: this.widths.get("run-group"),
+        estimate: barWidth - lightsPadding - 10 - 26 - 3 - right });
+      const icons = pinned.map((k, i) => (k === shownKey ? viewWidths[i] : itemWidth(VIEWS[k].name, { label: false, mark: k === "specs" && specsAlert(ws) })));
+      ({ small, shown: runShown } = foldBar({ strip: stripWidth, views: viewWidths, icons, tabs: tabWidths, buttons: btnWidths, avail }));
+    } else {
+      // No group: what it measured last is gone with it.
+      this.widths.delete("run-group");
+      small = foldViews(viewWidths, tabWidths, this.widths.get("strip") ?? barWidth - lightsPadding - 10 - 26 - 3 - right);
+    }
     const pin = (key) => {
       const v = VIEWS[key], on = key === shownKey, iconOnly = small && !on;
       const owner = v.space ? space?.name : def?.name ?? "All spaces";
@@ -1252,7 +1294,9 @@ export default class Tabs extends View {
         .children(shown.map(item)))
       .child(button("tab-new", "+", plus).when(covered, el => el.tooltip(def?.scratch ? "New scratch space" : `New space in ${def?.name ?? "this workspace"}`)))
       .when(runHere, el => el.child(div().w(3).flex_none()).child(Run.group(t, {
-        ws, space: covered ? null : space, drag: Boolean(drag), menuUp,
+        ws, space: covered ? null : space, drag: Boolean(drag), menuUp, shown: runShown,
+        measure: (key, size, cx) => measure(key, size, cx),
+        onPlayBounds: (b) => { if (b) this.playBounds = b; },
         onButtonDown: (e) => { this.runBounds = e?.bounds ?? null; },
         at: (e) => { const c = corner(e?.bounds); return c ? { x: Math.max(0, c.right - Run.ITEM_W), y: c.bottom + 6 } : null; },
         onPlay: () => this.openRun(ws),

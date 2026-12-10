@@ -421,6 +421,9 @@ async function update(io, file, change, label) {
     const old = await readJson(io, file);
     if (old.error) throw new Error(`${label} isn't valid JSON (${old.error}): fix it first.`);
     const next = change(old.data);
+    // `change` handed back what it was given: nothing to write (a hand-formatted file keeps its format, a
+    // missing one stays missing, and the folder watch has nothing to react to).
+    if (next === old.data) return next;
     try { await io.writeTextFile(file, JSON.stringify(next, null, 2) + "\n", old.text); return next; }
     catch (e) { if (i >= 2) throw e; } // changed under us: read it again
   }
@@ -469,6 +472,133 @@ export async function allowCommand(io, ws, id, command) {
     all[runKey(ws, id)] = command;
     return all;
   }, ".run-commands.json");
+}
+
+// --- the order (AC12): commands.json's order is the Run menu's and the bar's, left to right
+
+// commands.json with a button moved one place up (dir -1) or down (+1) among the buttons, or null when it
+// can't go further that way (or isn't there). Only the buttons' entries trade places: whatever else the
+// list holds (an entry without a command, a second one with the same id) stays where it is.
+export function withMoved(data, id, dir) {
+  if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(data.commands)) return null;
+  const list = [...data.commands], at = [], seen = new Set();
+  list.forEach((raw, i) => { const b = normalize(raw); if (b && !seen.has(b.id)) { seen.add(b.id); at.push(i); } });
+  const p = at.findIndex((i) => str(list[i].id) === id), q = p + (dir < 0 ? -1 : 1);
+  if (p < 0 || q < 0 || q >= at.length) return null;
+  [list[at[p]], list[at[q]]] = [list[at[q]], list[at[p]]];
+  return { ...data, commands: list };
+}
+
+// Moves a button up or down in commands.json (Move up / Move down, ⌥↑ / ⌥↓ in the Run menu). Both files
+// are checked first, as a save does, and the write expects the text it read: a broken file is never
+// written over. True when it moved; false at the end of the list.
+export async function moveButton(io, ws, id, dir) {
+  await checkBoth(io, ws);
+  let moved = false;
+  await update(io, commandsFile(io.home(), ws), (data) => {
+    const next = withMoved(data, id, dir);
+    moved = Boolean(next);
+    return next ?? data;
+  }, "commands.json");
+  return moved;
+}
+
+// Whether a button can move that way in the list as the Run menu shows it (buttons: parsed, in order).
+export const canMove = (buttons, id, dir) => {
+  const i = (buttons ?? []).findIndex((b) => b.id === id);
+  return i >= 0 && (dir < 0 ? i > 0 : i < buttons.length - 1);
+};
+
+// Whether Alt+↑ and Alt+↓ are free for the Run menu's Move up / Move down, from Herdr's key bindings
+// (keys(): [{ section, keys, action }], `keys` as in keys.json: "alt-up"). Herdr's Linux and Windows
+// defaults bind them in `global` (agent.prev / agent.next) and Herdr acts on a binding before a popup
+// sees the key; its macOS defaults don't. Either arrow bound anywhere but `terminal` (which only applies
+// in a terminal) is taken: the menu then shows no key for it and doesn't listen for it. { up, down }, true
+// where free.
+export function altArrowsFree(bindings) {
+  const bound = new Set();
+  for (const b of bindings ?? []) {
+    if (!b || b.section === "terminal") continue;
+    const parts = String(b.keys ?? "").toLowerCase().split(/[-+]/);
+    const key = parts.pop();
+    if ((key === "up" || key === "down") && parts.length === 1 && ["alt", "option", "opt"].includes(parts[0])) bound.add(key);
+  }
+  return { up: !bound.has("up"), down: !bound.has("down") };
+}
+
+// --- folding (AC11): what the bar shows when it's short of room
+
+// A pinned button's width in the bar before it's been drawn (the bar measures each one once drawn): 16
+// padding, its name (12.5 px type: 6.7 px a character on average), and with a dot 6 + its 6 gap.
+export const BTN_CHAR = 6.7;
+export const buttonWidth = (name, dot = false) => 16 + Math.ceil(String(name ?? "").length * BTN_CHAR) + (dot ? 12 : 0);
+
+// The key a button's drawn width is kept under: its name (a folded button isn't drawn, so isn't measured
+// again: renamed, it must not keep the old name's width) and whether it has a dot (running, failed, starting:
+// wider).
+export const btnKey = (b, state) => `btn:${b.id}:${b.name}:${state === "idle" ? 0 : 1}`;
+
+// The room the strip and the group share (foldBar()'s `avail`): the strip's width plus the group's, both as
+// drawn now, else `estimate` (from the bar's width). A strip measured while there was no group (in Scratch)
+// is too wide for one, so it counts only with a group measured beside it.
+export const foldRoom = ({ strip, group, estimate }) => (strip != null && group != null ? strip + group : estimate);
+
+// The group's width with these buttons drawn (their widths, in order): its 1 px border and 2 px padding
+// each side, the buttons, with any button the line before the ▶ (1 + 2 + 2), the ▶ (24), all 1 px apart.
+export const PLAY_W = 24;
+export function groupWidth(widths = []) {
+  const n = widths.length;
+  return 2 + 4 + widths.reduce((a, b) => a + (Number(b) || 0), 0) + (n ? 5 : 0) + PLAY_W + (n ? n + 1 : 0);
+}
+
+// What the bar draws when it's short of room, in this order (the picked look): first the view tabs not
+// shown go icon-only, then the trailing pinned buttons fold into the ▶ (its menu lists every button anyway).
+// Tabs and the bell are never clipped for a button. All widths in layout px:
+//   strip(views, tabs): the strip's width with these view tabs and tabs (views.js stripWidth());
+//   views / icons: each view tab's width with its name / as drawn folded; tabs: each tab's;
+//   buttons: each pinned button's, in order; avail: the room the strip and the group share (the strip's
+//   width plus the group's, as last drawn: it's the same whatever is folded, so folding can't flip back).
+// Returns { small: the view tabs go icon-only, shown: how many pinned buttons are drawn (the first ones) }.
+export function foldBar({ strip, views = [], icons = [], tabs = [], buttons = [], avail }) {
+  const all = buttons.length;
+  if (!(avail > 0)) return { small: false, shown: all };
+  const fits = (vs, k) => strip(vs, tabs) <= avail - groupWidth(buttons.slice(0, k)) + 0.5;
+  if (fits(views, all)) return { small: false, shown: all };
+  const small = views.length > 0;
+  const vs = small ? icons : views;
+  for (let k = all; k > 0; k--) if (fits(vs, k)) return { small, shown: k };
+  return { small, shown: 0 };
+}
+
+// The ▶'s status dot: the state of the buttons it holds (the folded and the unpinned ones): "failed" when
+// any failed (red), else "running" when any runs (green), else null (none). states: theirs (stateOf()).
+export function playDot(states) {
+  const s = states ?? [];
+  if (s.includes("failed")) return "failed";
+  if (s.includes("running")) return "running";
+  return null;
+}
+
+// The ▶'s tooltip: what it opens, and which of the buttons it holds failed or run ("Run buttons · Backend
+// failed", "Run buttons · Seed DB is running"). held: [{ name, state }] of the folded and unpinned buttons.
+export function playTip(held) {
+  const failed = (held ?? []).filter((h) => h.state === "failed").map((h) => h.name);
+  const running = (held ?? []).filter((h) => h.state === "running").map((h) => h.name);
+  const list = (names) => (names.length > 2 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more` : names.join(" and "));
+  if (failed.length) return `Run buttons · ${list(failed)} failed`;
+  if (running.length) return `Run buttons · ${list(running)} ${running.length === 1 ? "is" : "are"} running`;
+  return "Run buttons";
+}
+
+// The palette's Run… and Add run button… (AC13), when the shown workspace can't have run buttons: the
+// toast that says so ({ title, body }), else null. def: the shown workspace's def (null: All spaces);
+// entry: its commands.json as read (Add run button… waits while the file is broken: nothing in it is lost).
+export function paletteBlock(action, def, entry = null) {
+  if (!def) return { title: "Run buttons belong to a workspace", body: "Show a workspace first: its run buttons are in its tab bar." };
+  if (def.scratch) return { title: "Scratch has no run buttons", body: "Show a workspace to run its buttons." };
+  if (def.error) return { title: `${def.name ?? "This workspace"} can't show run buttons`, body: "Its workspace.jsonc has an error: fix it first." };
+  if (action === "add" && entry?.error) return { title: "Fix commands.json first", body: "It has an error, so a new button could lose what's in it. Run… shows where." };
+  return null;
 }
 
 // .run-commands.json parsed: { data } (null when missing), or { error } when it isn't valid JSON (then
