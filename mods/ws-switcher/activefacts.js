@@ -6,18 +6,23 @@
 //   1. the workspaces with a live agent: blocked, then done, then working; among equals the one visited last
 //      first, then the switcher's order. A hidden one only while blocked or done (working, it stays buried).
 //   2. the shown workspace, when it isn't listed yet (hidden or not);
-//   3. up to 3 of the workspaces visited last that aren't listed yet, newest first, never a hidden one.
+//   3. up to 3 of the workspaces visited last that aren't listed yet, newest first, never a hidden one, and only
+//      for 10 minutes after you left one (ACTIVE_FOR, by "left" in .order.json): after that it goes back to its
+//      place below, unless an agent there is at work.
 // Scratch is never in it: its spaces are the open Scratch's rows (main.js draws the shown scratch space first, above
 // the line, while you're in Scratch: homeKey()). Nothing qualifies: no rows and no line (Active has no header).
 //
 // The visits are "recent" in ~/.herdr/workspaces/.order.json (arrange.js reads and writes it): workspace ids,
 // the one visited last first, 10 at most. Each time the shown workspace changes to a workspace (not to All
 // spaces) its id goes first. An id no workspace has (deleted, renamed) counts for nothing and goes on the
-// next save.
+// next save. "left" in the same file: { id: ms }, when each visited workspace stopped being the shown one (to
+// another workspace or to All spaces); only ids still in "recent" are kept.
 
 export const RECENT_MAX = 10;
 // How many visited workspaces Active adds after the live ones and the shown one.
 export const ACTIVE_RECENT = 3;
+// How long a workspace you left stays in Active (tier 3) without an agent at work there.
+export const ACTIVE_FOR = 10 * 60 * 1000;
 // A live agent's urgency, the most urgent first (as the dot or ring shows it).
 const TIER = { blocked: 0, done: 1, working: 2 };
 
@@ -41,6 +46,17 @@ export function withVisit(list, id, max = RECENT_MAX) {
   return cleanRecent([id, ...now.filter((x) => x !== id)], null, max);
 }
 
+// The leave times with prev left now: { id: ms }, kept only for ids in recent (when given).
+export function withLeft(left, prev, now, recent = null) {
+  const keep = recent ? new Set(cleanRecent(recent, null, Infinity)) : null;
+  const out = {};
+  for (const [id, at] of Object.entries(left && typeof left === "object" && !Array.isArray(left) ? left : {})) {
+    if (typeof id === "string" && id && Number.isFinite(at) && (!keep || keep.has(id))) out[id] = at;
+  }
+  if (typeof prev === "string" && prev && Number.isFinite(now) && (!keep || keep.has(prev))) out[prev] = now;
+  return out;
+}
+
 // The workspaces of arrange()'s tree in the switcher's order, with the group each is in (Scratch left out).
 function inOrder(tree) {
   const out = [];
@@ -56,8 +72,11 @@ function inOrder(tree) {
 // live: its agent's status when that put it there, else null). tree: arrange()'s; hidden: the hidden ids;
 // status(id): the most urgent status of the workspace's spaces ("blocked", "done", "working" or null);
 // active: the shown workspace's id (null in All spaces); recent: the visits, newest first; many: how many
-// visited ones it adds after the shown one (the filter box's ranking, filterfacts.js, takes them all).
-export function activeRows({ tree = [], hidden = [], status = () => null, active = null, recent = [], many = ACTIVE_RECENT } = {}) {
+// visited ones it adds after the shown one (the filter box's ranking, filterfacts.js, takes them all); left: the
+// leave times ({ id: ms }), or null for no time limit (the filter's ranking); now: the time to measure them from.
+// With left given, a visited workspace is added only when it was left less than ACTIVE_FOR ago (never left, or
+// no time known: not added).
+export function activeRows({ tree = [], hidden = [], status = () => null, active = null, recent = [], many = ACTIVE_RECENT, left = null, now = Date.now() } = {}) {
   const hid = new Set(Array.isArray(hidden) || hidden instanceof Set ? hidden : []);
   const statusOf = typeof status === "function" ? status : () => null;
   const all = inOrder(tree);
@@ -84,6 +103,7 @@ export function activeRows({ tree = [], hidden = [], status = () => null, active
   for (const id of visits) {
     if (more >= many) break;
     if (listed.has(id) || hid.has(id)) continue;
+    if (left && !(now - (left[id] ?? -Infinity) < ACTIVE_FOR)) continue;
     add(all.find((x) => x.def.id === id), null);
     more++;
   }
