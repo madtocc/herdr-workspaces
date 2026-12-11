@@ -76,10 +76,10 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, ScrollHandle, TextView } from "gpui-base";
 import { spaces, panes, terminals, run, theme, shared, setShared, props, openOverlay, closeOverlay, home, appHome, notify, checking, knownAgents, readTextFile, window } from "herdr";
 import { exec } from "./posix.js";
-import { PROVIDERS, inWorkspace, whereOf, liveOf, openAt, keyOf, titleOf, matches, dayLabel, ago, span, modelLabel, resumeArgv, presetOf, tokens, compactionText, compactionsTip, runState, runTip, investigable, behindChip, autoChip, autoKeys, quietChip, onlyQuietLine, copyWords, pasteLine, agentLine, saidStart, runMatches, runSessions, clock, ranText, READS, inside, pathsIn, reportPath, linkedLine, revealCommand, fileManager } from "./histfacts.js";
+import { PROVIDERS, inWorkspace, whereOf, liveOf, openAt, keyOf, titleOf, matches, searchText, queryWords, matchesText, dayLabel, ago, span, modelLabel, resumeArgv, presetOf, tokens, compactionText, compactionsTip, runState, runTip, investigable, behindChip, autoChip, autoKeys, runPrint, quietChip, onlyQuietLine, copyWords, pasteLine, agentLine, saidStart, runMatches, runSessions, clock, ranText, READS, inside, pathsIn, reportPath, linkedLine, revealCommand, fileManager } from "./histfacts.js";
 import { forest, treeRows, foldClick, askedRow, chipText, kidNames, indent, historyMenu, wipeCheck, openWords, agyHold, wipeLooksAgain, tooSoon, manyStatus, wipeManyHeight, drawnSigs, sigsDiffer, holdState, liveUnder, helpersOf } from "./treefacts.js";
 import { menuHeight, wipeTargets, agyDir } from "./menufacts.js";
-import { numbersOf, rowCost, tableRows, tableNote, offNote, numbersMarkdown, COLUMNS, usd, runOf, compareRows, compareNote, compareMarkdown, compareWhyNot, pickedRowOf } from "./numfacts.js";
+import { numbersOf, rowCostOf, tableRows, tableNote, offNote, numbersMarkdown, COLUMNS, usd, runOf, compareRows, compareNote, compareMarkdown, compareWhyNot, pickedRowOf } from "./numfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -89,7 +89,8 @@ const KNOWN = "new-menu.agents"; // the agents ws-new-menu last found installed:
 // Shared "workspaces.history.resumed": conversation -> the terminal History resumed it in,
 // so it shows as open there (and isn't resumed twice) whichever agent it is.
 const RESUMED = "workspaces.history.resumed";
-const PAGE = 120; // rows drawn at first, and more with each "Show more"
+const PAGE = 40; // rows drawn at first, and how many each "Show more" / "Show newer" moves by
+const MAX_DRAWN = 80; // cap per render so paging deep into history stays within Herdr's 50 ms budget
 const REPORT_LINES = 60; // lines of a run's report shown when it's opened
 // A report's links: the address a path it names gets as a Markdown link (LINK and its place
 // among that drawing's links), and how many of one report's paths are asked of the disk.
@@ -265,15 +266,15 @@ function agentOf(key, app) {
 }
 
 // The live terminals on this computer that run one of the listed agents.
-function liveTerms() {
+function liveTerms(allPanes = panes(), allTerms = terminals()) {
   const out = new Map();
-  for (const p of panes()) {
+  for (const p of allPanes) {
     if (!p.terminal || p.terminal.includes("/")) continue;
     const program = agentOf(p.program?.key, p.app);
     if (program) out.set(p.terminal, { address: p.terminal, program, cwd: p.cwd, status: p.status ?? null, pane: p.pane });
   }
   // A helper agent has no pane of its own.
-  for (const x of terminals()) {
+  for (const x of allTerms) {
     const address = String(x.address ?? "");
     if (!address || address.includes("/") || out.has(address) || (x.state && x.state !== "live")) continue;
     const program = agentOf(x.program?.key, x.app ?? x.agent);
@@ -282,8 +283,7 @@ function liveTerms() {
   return [...out.values()];
 }
 
-function mark(def, t, size) {
-  const all = defs();
+function mark(def, t, size, all = defs()) {
   const c = def.color ?? PALETTE[Math.max(0, all.findIndex((d) => d.id === def.id)) % PALETTE.length];
   const fill = c.startsWith("#") ? c : (MARK[c] ?? t[c] ?? t.accent);
   return h_flex().size(size).flex_none().rounded(5).bg(fill).items_center().justify_center()
@@ -325,7 +325,9 @@ export default class History extends View {
     this.gone = false; // also show the ones whose folder is gone
     this.showAuto = false; // also show the conversations automations' runs started
     this.span = 0; // index into SPANS
+    this.skip = 0; // first root (Conversations) or run (Automations) in the current window
     this.max = PAGE;
+    this.foldRev = 0; // incremented when unfolded/folded sets change, for view() cache
     this.open = null; // the row whose details show (a run's: "run:<id>")
     this.reports = new Map(); // runs' whole reports, by conversation file: { at, said, outcome } or "reading"
     this.shellLogs = new Map(); // script runs' logs, by run id: { text } or { error } or "reading"
@@ -353,12 +355,12 @@ export default class History extends View {
     this.hi = 0;
     this.scrollHi = false;
     this.listScroll = ScrollHandle.new();
-    this.query.on("change", (_e, cx) => { this.max = PAGE; this.hi = 0; this.listScroll.scroll_to_item(0); cx.notify(); });
+    this.query.on("change", (_e, cx) => { this.resetPage(); this.hi = 0; this.listScroll.scroll_to_item(0); cx.notify(); });
     this.query.on("submit", (_e, cx) => { const x = this.picked(); if (x) this.act(x.s, x.at, cx); });
     this.mode = "conversations"; // or "automations": the runs
     this.hideQuiet = true; // runs a check kept from starting, misses and skips
     this.runQuery = InputState.new({ value: "", placeholder: "Search runs" });
-    this.runQuery.on("change", (_e, cx) => { this.max = PAGE; this.hi = 0; this.listScroll.scroll_to_item(0); cx.notify(); });
+    this.runQuery.on("change", (_e, cx) => { this.resetPage(); this.hi = 0; this.listScroll.scroll_to_item(0); cx.notify(); });
     this.runQuery.on("submit", (_e, cx) => { const x = this.picked(); if (x) this.runAct(x.r, x.st, cx); });
     this.away = null; // the run whose "Open the automation" found the switcher away
     // Which of the paths an opened run's report names are there, by run id (linkRun()):
@@ -406,10 +408,16 @@ export default class History extends View {
         // Another workspace is shown: its conversations from here. A read under way is dropped (turn).
         this.workspace = ws;
         this.scope = ws ? "ws" : "all";
-        this.rows = []; this.loaded = false; this.open = null; this.max = PAGE; this.span = 0; this.provider = null; this.ticked.clear(); this.endCompare();
+        this.rows = []; this.loaded = false; this.open = null; this.resetPage(); this.span = 0; this.provider = null; this.ticked.clear(); this.endCompare();
         this.load(cx);
         cx.notify();
       } else if (!this.reading && Date.now() - this.readAt > (back ? STALE : FRESH)) this.load(cx);
+      // Keep the automation-run pairing fresh on the timer so Conversations renders don't pay
+      // shared("workspaces.automation.runs") on every hover or keystroke.
+      if (this.mode !== "automations") {
+        const was = this.runMemo;
+        if (this.runFacts() !== was) cx.notify();
+      }
       this.runAsked(cx);
       this.askedConv(cx);
       // In place of the terminals, it takes the keyboard from them: typing searches, and
@@ -428,12 +436,15 @@ export default class History extends View {
     if (want.conversation) return this.convAsked(want.conversation, cx);
     const r = (shared("workspaces.automation.runs") ?? []).find((x) => x.id === want.runId) ?? null;
     if (!r) notify({ title: "That run isn't listed any more", body: "The runner keeps only each automation's latest runs.", level: "info" });
-    if (this.mode !== "automations") { this.mode = "automations"; this.max = PAGE; }
+    if (this.mode !== "automations") { this.mode = "automations"; this.resetPage(); }
     if (r && runState(r).quiet) this.hideQuiet = false;
     // Nothing in the way of the run: no search left in the box, and its row on the page.
     if (this.runQuery.value()) this.runQuery.set_value("");
     const at = this.runsView().shown.findIndex((x) => x.r.id === want.runId);
-    if (at >= this.max) this.max = at + 1;
+    if (at >= 0 && (at < this.skip || at >= this.skip + this.max)) {
+      if (at < MAX_DRAWN) { this.skip = 0; this.max = Math.max(this.max, at + 1); }
+      else { this.skip = Math.max(0, at - 10); this.max = PAGE; }
+    }
     this.open = `run:${want.runId}`;
     this.scrollRun = r && at >= 0 ? r.id : null; // brought into view when it's next drawn (render())
     if (r) this.loadLog(r, cx);
@@ -446,7 +457,7 @@ export default class History extends View {
   // Conversations side with nothing filtering it out, then, once a read lists it (one starts now, as
   // what was put back isn't listed yet; for 15 s), that row open and scrolled to (askedConv()).
   convAsked(conv, cx) {
-    if (this.mode !== "conversations") { this.mode = "conversations"; this.max = PAGE; }
+    if (this.mode !== "conversations") { this.mode = "conversations"; this.resetPage(); }
     if (this.query.value()) this.query.set_value("");
     this.provider = null;
     this.wantConv = { conv, until: Date.now() + 15000 };
@@ -469,13 +480,16 @@ export default class History extends View {
       return;
     }
     this.wantConv = null;
-    this.view(); // brings `autoRuns` up to date with these rows
     if (found.s.gone) this.gone = true;
-    if (this.autoRuns?.keys.has(found.root)) this.showAuto = true;
+    if (this.runFacts().keys.has(found.root)) this.showAuto = true;
     for (const k of found.up) this.unfolded.add(k);
+    this.foldRev++;
     const roots = this.view().shown.filter((x) => x.depth === 0);
     const at = roots.findIndex((x) => keyOf(x.s) === found.root);
-    if (at >= this.max) this.max = at + 1;
+    if (at >= 0 && (at < this.skip || at >= this.skip + this.max)) {
+      if (at < MAX_DRAWN) { this.skip = 0; this.max = Math.max(this.max, at + 1); }
+      else { this.skip = Math.max(0, at - 10); this.max = PAGE; }
+    }
     this.open = found.key;
     this.scrollConv = found.key; // render() scrolls to it once
     cx.notify();
@@ -502,9 +516,14 @@ export default class History extends View {
     if (r.code === 0) { try { data = JSON.parse(r.stdout); } catch { data = null; } }
     if (data?.sessions) {
       this.rows = data.sessions; this.notes = data.notes ?? []; this.error = null; this.core = data.core || "default";
+      // Worked out here, where there's time, rather than in the render that follows.
+      const f = this.forestNow();
+      this.runFacts();
+      this.searchIndex();
+      this.view();
       this.linkOpen(cx);
       this.limit = Number(data.limit) || 1200; this.left = Number(data.left) || 0;
-      this.keys = new Set(this.rows.map(keyOf));
+      this.keys = new Set(f.by.keys());
       if (this.provider && !this.rows.some((s) => s.provider === this.provider)) this.provider = null;
     } else {
       this.error = r.code === 127 ? "History needs Node (20.6 or newer) on your PATH to read the conversations."
@@ -517,44 +536,163 @@ export default class History extends View {
     cx.notify();
   }
 
+  // Window pagination: starts at PAGE rows, grows up to MAX_DRAWN on "Show more", then slides
+  // forward so a single render never draws hundreds of rows and hits Herdr's 50 ms budget.
+  resetPage() { this.skip = 0; this.max = PAGE; }
+  showMore(step = PAGE) {
+    if (this.max < MAX_DRAWN) this.max = Math.min(MAX_DRAWN, this.max + PAGE);
+    else { this.skip += Math.max(1, step); this.listScroll.scroll_to_item(0); }
+  }
+  showNewer(step = PAGE) {
+    this.skip = Math.max(0, this.skip - Math.max(1, step));
+    this.listScroll.scroll_to_item(0);
+  }
+
+  // Worked out once per read, not on every render: a render has 50 ms before Herdr cuts it off,
+  // and with a few thousand rows and a couple of hundred runs these alone took most of it.
+  // The rows are only ever replaced whole (load()), never changed in place.
+  // The conversations (sub-agents aside: they run inside their parent's terminal).
+  ownRows() {
+    if (this.ownMemo?.rows !== this.rows) this.ownMemo = { rows: this.rows, own: this.rows.filter((s) => !s.readonly) };
+    return this.ownMemo.own;
+  }
+  // The rows as trees (treefacts.js: forest()), plus each root's own-conversation list (sub-agents aside)
+  // so view() doesn't re-walk every subtree on every render.
+  forestNow() {
+    if (this.forestMemo?.rows !== this.rows) {
+      const f = forest(this.rows);
+      const rootOwn = new Map();
+      const collect = (s, out) => {
+        if (!s.readonly) out.push(s);
+        for (const c of f.kids.get(keyOf(s)) ?? []) collect(c, out);
+      };
+      for (const r of f.roots) {
+        const list = [];
+        collect(r, list);
+        rootOwn.set(r, list);
+      }
+      this.forestMemo = { rows: this.rows, f, rootOwn };
+    }
+    return this.forestMemo.f;
+  }
+  // Which conversations are open in live terminals now, memoized on rows + live terminals + resumed claims.
+  liveNow(terms, resumed) {
+    const tPrint = terms.map((x) => `${x.address}|${x.program}|${x.cwd}`).join("\n");
+    const rPrint = JSON.stringify(resumed);
+    if (this.liveMemo?.rows !== this.rows || this.liveMemo.tPrint !== tPrint || this.liveMemo.rPrint !== rPrint) {
+      this.liveMemo = { rows: this.rows, tPrint, rPrint, live: liveOf(this.ownRows(), terms, resumed) };
+    }
+    return this.liveMemo.live;
+  }
+  // Each run's conversation (`sessions`, histfacts.js: runSessions()) and the conversations runs
+  // started (`keys`, autoKeys()), again only when the rows or what those read of the runs change.
+  runFacts(runs = shared("workspaces.automation.runs") ?? []) {
+    const print = runPrint(runs);
+    if (this.runMemo?.rows !== this.rows || this.runMemo.print !== print) {
+      const own = this.ownRows();
+      this.runMemo = { rows: this.rows, print, sessions: runSessions(runs, own), keys: autoKeys(runs, own) };
+    }
+    return this.runMemo;
+  }
+  // Each row's searchable lowercase text (histfacts.js: searchText()), built once per read so
+  // typing in Search doesn't re-tokenize launcher notes or re-lowercase every row on every render.
+  searchIndex() {
+    if (this.searchMemo?.rows !== this.rows) {
+      const by = new Map();
+      for (const s of this.rows) {
+        const extra = [presetOf(s), s.helper?.name, s.helper?.preset, s.sub?.type, s.sub ? "sub-agent" : ""].filter(Boolean).join(" ");
+        by.set(s, searchText(s, extra));
+      }
+      this.searchMemo = { rows: this.rows, by };
+    }
+    return this.searchMemo.by;
+  }
+
   // What the list shows now: the rows as trees (treefacts.js), under the filters, and what
   // each is open in. `shown`: the rows to draw in order ({ s, depth, kids, open, hit, at,
   // maybe }: at, the terminal known to hold it; maybe, one only guessed, histfacts.js openAt()),
   // `here`: the conversations in the trees shown (sub-agents aside), `searched`: those the
   // search lets through, `hidden`: those whose folder is gone, behind the chip.
-  view() {
-    const terms = liveTerms();
+  view(ctx = null) {
+    const terms = ctx?.terms ?? liveTerms();
+    const resumed = ctx?.resumed ?? shared(RESUMED) ?? {};
     // Sub-agents run inside their parent's terminal: never "open" on their own.
-    const own = this.rows.filter((s) => !s.readonly);
-    const live = liveOf(own, terms, shared(RESUMED) ?? {});
+    const live = this.liveNow(terms, resumed);
     const q = this.query.value();
-    const f = forest(this.rows);
-    // A tree whose root's folder is gone still shows while anything in it is open.
-    const anyLive = (s) => live.has(keyOf(s)) || (f.kids.get(keyOf(s)) ?? []).some(anyLive);
+    const f = this.forestNow();
+    const rootOwn = this.forestMemo.rootOwn;
     // The conversations automations' runs started wait behind their own chip, as those whose folder is gone.
-    const runs = shared("workspaces.automation.runs");
-    if (this.autoRuns?.runs !== runs || this.autoRuns?.rows !== this.rows) this.autoRuns = { runs, rows: this.rows, keys: autoKeys(runs, own) };
-    const behindOf = (s) => behindChip(s, { showGone: this.gone, showAuto: this.showAuto, auto: this.autoRuns.keys.has(keyOf(s)), live: anyLive(s) });
-    const rootOk = (s) => behindOf(s) === null;
-    const extra = (s) => [presetOf(s), s.helper?.name, s.helper?.preset, s.sub?.type, s.sub ? "sub-agent" : ""].filter(Boolean).join(" ");
-    const said = (s) => matches(s, q, extra(s));
-    const pass = (s) => said(s) && (!this.provider || s.provider === this.provider);
-    const inTrees = [], behind = [];
-    const rootOf = new Map(); // each row's tree, by its first row
-    const walk = (s, into, root) => { into.push(s); rootOf.set(keyOf(s), root); for (const c of f.kids.get(keyOf(s)) ?? []) walk(c, into, root); };
-    for (const r of f.roots) walk(r, rootOk(r) ? inTrees : behind, r);
-    const here = inTrees.filter((s) => !s.readonly);
-    const searched = here.filter(said);
-    const filtering = Boolean(q.trim()) || Boolean(this.provider);
+    const auto = ctx?.auto ?? (this.runMemo?.rows === this.rows ? this.runMemo.keys : this.runFacts().keys);
     // Trees folded by hand under one search or chip: another search or chip starts from none.
     const filterNow = `${q.trim().toLowerCase()}\n${this.provider ?? ""}`;
-    if (filterNow !== this.filterWas) { this.folded.clear(); this.filterWas = filterNow; }
+    if (filterNow !== this.filterWas) { this.folded.clear(); this.foldRev++; this.filterWas = filterNow; }
+    const status = new Map(terms.map((x) => [x.address, x.status]));
+    const vm = this.viewMemo;
+    if (vm && vm.rows === this.rows && vm.gone === this.gone && vm.showAuto === this.showAuto
+      && vm.provider === this.provider && vm.q === q && vm.foldRev === this.foldRev
+      && vm.auto === auto && vm.live === live) {
+      return { ...vm.val, status };
+    }
+    const words = queryWords(q);
+    // Base tree filtering (gone / automation chips) doesn't depend on Search, provider chip or fold state.
+    let bm = this.baseMemo;
+    if (!bm || bm.rows !== this.rows || bm.gone !== this.gone || bm.showAuto !== this.showAuto || bm.auto !== auto || bm.live !== live) {
+      // A tree whose root's folder is gone still shows while anything in it is open: walk up from
+      // the few live conversations instead of walking down every tree in the forest.
+      const liveRoots = new Set();
+      if (live.size) {
+        for (const k of live.keys()) {
+          let cur = f.by.get(k);
+          const seen = new Set();
+          while (cur?.parent && f.by.has(cur.parent) && !seen.has(cur)) { seen.add(cur); cur = f.by.get(cur.parent); }
+          if (cur) liveRoots.add(cur);
+        }
+      }
+      const here = [];
+      const rootOkSet = new Set();
+      let hidden = 0, autoHidden = 0;
+      for (const r of f.roots) {
+        const why = behindChip(r, { showGone: this.gone, showAuto: this.showAuto, auto: auto.has(keyOf(r)), live: liveRoots.has(r) });
+        const list = rootOwn.get(r);
+        if (why === null) {
+          rootOkSet.add(r);
+          for (let i = 0; i < list.length; i++) here.push(list[i]);
+        } else if (why === "gone") hidden += list.length;
+        else if (why === "automation") autoHidden += list.length;
+      }
+      bm = { rows: this.rows, gone: this.gone, showAuto: this.showAuto, auto, live, here, rootOkSet, hidden, autoHidden };
+      this.baseMemo = bm;
+    }
+    const { here, rootOkSet, hidden, autoHidden } = bm;
+    const rootOk = (s) => rootOkSet.has(s);
+    let said = null;
+    if (words.length) {
+      const idx = this.searchIndex();
+      const hit = new Map();
+      said = (s) => {
+        let v = hit.get(s);
+        if (v === undefined) { v = matchesText(idx.get(s), words); hit.set(s, v); }
+        return v;
+      };
+    }
+    const searched = said ? here.filter(said) : here;
+    const pass = said ? (s) => (!this.provider || s.provider === this.provider) && said(s)
+      : this.provider ? (s) => s.provider === this.provider : () => true;
+    const filtering = Boolean(words.length) || Boolean(this.provider);
     // An agent chip alone opens a tree only where its first row doesn't pass and one under it does.
-    const shown = treeRows(f, { pass, root: rootOk, unfolded: this.unfolded, folded: this.folded, filtering, chipOnly: Boolean(this.provider) && !q.trim() })
-      .map((x) => ({ ...x, hit: pass(x.s), ...(x.s.readonly ? { at: null, maybe: null } : openAt(live, keyOf(x.s))) }));
-    // How many wait behind each chip (the trees' rows, sub-agents aside).
-    const behindBy = (why) => behind.filter((s) => !s.readonly && behindOf(rootOf.get(keyOf(s))) === why).length;
-    return { f, live, here, searched, shown, hidden: behindBy("gone"), autoHidden: behindBy("automation"), status: new Map(terms.map((x) => [x.address, x.status])) };
+    const shown = treeRows(f, { pass, root: rootOk, unfolded: this.unfolded, folded: this.folded, filtering, chipOnly: Boolean(this.provider) && !words.length });
+    const hasLive = live.size > 0;
+    for (let i = 0; i < shown.length; i++) {
+      const x = shown[i];
+      x.hit = pass(x.s);
+      if (hasLive && !x.s.readonly) {
+        const o = openAt(live, keyOf(x.s));
+        x.at = o.at; x.maybe = o.maybe;
+      } else { x.at = null; x.maybe = null; }
+    }
+    const val = { f, live, here, searched, shown, hidden, autoHidden };
+    this.viewMemo = { rows: this.rows, gone: this.gone, showAuto: this.showAuto, provider: this.provider, q, foldRev: this.foldRev, auto, live, val };
+    return { ...val, status };
   }
 
   // The search box of the list shown.
@@ -562,27 +700,33 @@ export default class History extends View {
 
   // What Enter in the search box can take, in the list's order, while it has text: the
   // matching conversations drawn (sub-agents aside), or the runs drawn.
-  picks() {
+  // `lists`: the render's own runsView() (`rv`) and view().shown (`shown`), so it doesn't work them out twice.
+  picks(lists = null) {
     if (!this.input().value().trim()) return [];
-    if (this.mode === "automations") return this.runsView().shown.slice(0, this.max);
+    if (this.mode === "automations") return (lists?.rv ?? this.runsView()).shown.slice(this.skip, this.skip + this.max);
     const out = [];
-    let roots = 0;
-    for (const x of this.view().shown) {
-      if (x.depth === 0 && ++roots > this.max) break;
+    let rootIdx = -1, drawn = 0;
+    for (const x of lists?.shown ?? this.view().shown) {
+      if (x.depth === 0) {
+        rootIdx++;
+        if (rootIdx < this.skip) continue;
+        if (drawn >= this.max) break;
+      } else if (rootIdx < this.skip) continue;
+      drawn++;
       if (x.hit && !x.s.readonly) out.push(x);
     }
     return out;
   }
   // The highlighted one (`hi`, kept inside the list).
-  picked() {
-    const list = this.picks();
+  picked(lists = null) {
+    const list = this.picks(lists);
     return list.length ? list[Math.min(this.hi, list.length - 1)] : null;
   }
   // A key in a search box: Esc clears it (an empty box lets it through), ↑ ↓ move the
   // highlight among the matches. Esc arrives here as a key only on the screen, in a tab or in
   // a pane; as a dialog it comes as overlay.close (render()'s on_action).
   searchKey(e, input, cx) {
-    if (e.key === "escape" && input.value()) { input.set_value(""); this.hi = 0; this.max = PAGE; }
+    if (e.key === "escape" && input.value()) { input.set_value(""); this.hi = 0; this.resetPage(); }
     else if (e.key === "escape" && this.picking) this.endCompare(); // an empty box: Esc ends the pick
     else if ((e.key === "down" || e.key === "up") && input.value().trim()) {
       const n = this.picks().length;
@@ -595,35 +739,41 @@ export default class History extends View {
   }
 
   // What Enter does to it, for the hint at the box's end: "Go to", "Resume" or nothing.
-  pickWord(x) {
+  // `live`: the render's liveOf(), when it has it.
+  pickWord(x, live = null) {
     if (!x) return "";
     if (this.mode !== "automations") return x.at ? "Go to" : x.s.gone ? "" : "Resume";
     if (x.st.open) return "Go to";
     const own = x.s; // as runAct() finds it
     if (!own) return "";
-    const { at } = openAt(liveOf(this.rows.filter((s) => !s.readonly), liveTerms(), shared(RESUMED) ?? {}), keyOf(own));
+    const { at } = openAt(live ?? liveOf(this.ownRows(), liveTerms(), shared(RESUMED) ?? {}), keyOf(own));
     return at ? "Go to" : own.gone ? "" : "Resume";
   }
 
   // The Automations view: the runs of the workspace shown (or of every one), each with
   // its state now (`st`, histfacts.js: runState).
   // `s`: its conversation (runSessions), with what its agent said last.
-  runsView() {
-    const runs = shared("workspaces.automation.runs") ?? [];
+  runsView(ctx = null) {
+    const runs = ctx?.runs ?? shared("workspaces.automation.runs") ?? [];
     const all = runs.filter((r) => this.scope === "all" || r.ws === this.workspace);
-    const sessions = runSessions(runs, this.rows.filter((s) => !s.readonly));
-    const tabs = new Set(spaces().flatMap((x) => (x.tabs ?? []).map((c) => c.id)));
-    const terms = new Map(terminals().filter((x) => x.state === "live").map((x) => [String(x.address), x]));
+    const { sessions } = ctx?.rf ?? this.runFacts(runs);
+    const tabs = new Set((ctx?.allSpaces ?? spaces()).flatMap((x) => (x.tabs ?? []).map((c) => c.id)));
+    const terms = new Map((ctx?.allTerms ?? terminals()).filter((x) => x.state === "live").map((x) => [String(x.address), x]));
+    const records = ctx ? ctx.notifOn : featureOn("notifications");
     const rows = all.map((r) => {
       const term = r.terminal ? terms.get(r.terminal) : null;
       // An address can come back for another terminal later: Herdr's tab label tells them apart.
       const mine = Boolean(term) && (!term.labels?.["herdr.tab"] || term.labels["herdr.tab"] === r.tab);
       const s = sessions.get(r.id) ?? null;
       const found = Boolean(s) && !s.stub;
-      return { r, s, st: runState(r, { status: mine ? term.status ?? null : null, live: mine, open: Boolean(r.tab && tabs.has(r.tab)), found, said: found ? s.said ?? null : null, outcome: found ? s.outcome ?? null : null, records: featureOn("notifications") }) };
+      return { r, s, st: runState(r, { status: mine ? term.status ?? null : null, live: mine, open: Boolean(r.tab && tabs.has(r.tab)), found, said: found ? s.said ?? null : null, outcome: found ? s.outcome ?? null : null, records }) };
     });
     const q = this.runQuery.value();
-    const searched = rows.filter(({ r, s, st }) => runMatches(r, q, `${defOf(r.ws)?.name ?? ""} ${st.word} ${s?.said ?? ""}`));
+    let searched = rows;
+    if (q.trim()) {
+      const defById = ctx?.defById ?? new Map(defs().map((d) => [d.id, d]));
+      searched = rows.filter(({ r, s, st }) => runMatches(r, q, `${defById.get(r.ws)?.name ?? ""} ${st.word} ${s?.said ?? ""}`));
+    }
     const shown = searched.filter(({ st }) => !this.hideQuiet || !st.quiet);
     return { all, searched, shown, quiet: searched.length - shown.length, sessions };
   }
@@ -704,7 +854,7 @@ export default class History extends View {
     if (!String(this.open ?? "").startsWith("run:")) return;
     const runs = shared("workspaces.automation.runs") ?? [];
     const r = runs.find((x) => `run:${x.id}` === this.open);
-    if (r) this.linkRun(r, runSessions(runs, this.rows.filter((s) => !s.readonly)).get(r.id) ?? null, cx);
+    if (r) this.linkRun(r, this.runFacts(runs).sessions.get(r.id) ?? null, cx);
   }
 
   // Which of the paths a run's report names are there, and whether its folder is: asked of the
@@ -797,8 +947,8 @@ export default class History extends View {
   // it's open now, or Resume).
   runAct(r, st, cx) {
     if (st.open) return this.goToRun(r);
-    const own = this.rows.filter((x) => !x.readonly);
-    const s = runSessions(shared("workspaces.automation.runs"), own).get(r.id);
+    const own = this.ownRows();
+    const s = this.runFacts().sessions.get(r.id);
     if (!s) return;
     const { at } = openAt(liveOf(own, liveTerms(), shared(RESUMED) ?? {}), keyOf(s)); // a guess resumes
     if (at) this.goTo(at);
@@ -827,8 +977,11 @@ export default class History extends View {
 
   // The agent as Herdr knows it: its icon, its name and how it's started.
   agent(provider) {
+    if (this.agentMemo?.list !== this.agents) {
+      this.agentMemo = { list: this.agents, by: new Map(this.agents.map((a) => [a.key, a])) };
+    }
     const p = PROVIDERS[provider];
-    return this.agents.find((a) => a.key === p?.program) ?? null;
+    return p ? this.agentMemo.by.get(p.program) ?? null : null;
   }
 
   icon(provider, t, size = 15) {
@@ -840,8 +993,10 @@ export default class History extends View {
   // Where a terminal is, for people: "web › Claude Code (t7)", its space and tab (an unnamed tab
   // by its place, "tab 2"); a helper with no pane of its own, its address.
   termPlace(address) {
-    const p = panes().find((x) => x.terminal === address);
-    const sp = p ? spaces().find((x) => (x.tabs ?? []).some((tb) => tb.id === p.tab)) : null;
+    const ps = this.draw?.panes ?? panes();
+    const sps = this.draw?.spaces ?? spaces();
+    const p = ps.find((x) => x.terminal === address);
+    const sp = p ? sps.find((x) => (x.tabs ?? []).some((tb) => tb.id === p.tab)) : null;
     const tab = sp?.tabs.find((tb) => tb.id === p.tab);
     return tab ? `${sp.name} › ${tab.named ? tab.name : `tab ${tab.index}`} (${address})` : address;
   }
@@ -920,8 +1075,12 @@ export default class History extends View {
     if (props()?.histMenu) return this.menuView(t);
     if (props()?.wipe) return this.wipeDialog(t);
     if (props()?.wipeMany) return this.wipeManyDialog(t);
-    const def = defOf(this.workspace);
-    this.owners = null; // each folder's workspace, worked out once per draw (ownerOf())
+    // Read shared state and Herdr tables once per draw: each shared() copies its JSON across
+    // the runtime bridge, so reading them inside a 120-row loop blows the 50 ms render budget.
+    const allDefs = defs();
+    const defById = new Map(allDefs.map((d) => [d.id, d]));
+    const def = defById.get(this.workspace) ?? null;
+    this.owners = { mine: def, all: allDefs, trees: trees(), by: new Map() };
     const shell = v_flex().id("history").size_full().min_h(0).bg(this.dialog ? t.popover : t.canvas).text_size(13).text_color(t.foreground)
       .on_size_change((size, cx) => { if (size.width !== this.width) { this.width = size.width; cx.notify(); } })
       .when(this.follow, (el) => el.track_focus(this.handle))
@@ -929,7 +1088,7 @@ export default class History extends View {
       // search box holds text it's claimed to empty the box first; empty, Herdr closes the dialog.
       .when(this.dialog && Boolean(this.input().value()), (el) => el.on_action("overlay.close", (_e, cx) => {
         cx.stop_propagation();
-        this.input().set_value(""); this.hi = 0; this.max = PAGE;
+        this.input().set_value(""); this.hi = 0; this.resetPage();
         this.input().focus();
         cx.notify();
       }))
@@ -946,13 +1105,35 @@ export default class History extends View {
     if (this.follow && (shared("workspaces.active") ?? null) !== this.workspace) return shell;
     const everywhere = this.scope === "all";
     const autos = this.mode === "automations";
-    const { f, here, searched, shown, hidden, autoHidden, status } = this.view();
-    const rv = autos ? this.runsView() : null;
+    const settings = shared("workspaces.settings") ?? null;
+    const numbersOn = settings?.features?.numbers !== false;
+    const notifOn = settings?.features?.notifications !== false;
+    const autosOn = settings?.features?.automations !== false;
+    const runs = autos || this.runMemo?.rows !== this.rows ? (shared("workspaces.automation.runs") ?? []) : null;
+    const rf = runs !== null ? this.runFacts(runs) : this.runMemo;
+    const allPanes = panes();
+    const allSpaces = spaces();
+    const allTerms = terminals();
+    const terms = liveTerms(allPanes, allTerms);
+    const resumed = shared(RESUMED) ?? {};
+    const wipedIds = new Set((shared(WIPED)?.keys ?? []).map((k) => k.split("/").pop()));
+    this.draw = { defById, numbersOn, notifOn, autosOn, autoKeys: rf.keys, panes: allPanes, spaces: allSpaces, wipedIds };
+    let f, liveNow, here, searched, shown, hidden, autoHidden, status, rv;
+    if (autos) {
+      f = this.forestNow();
+      liveNow = this.liveNow(terms, resumed);
+      status = new Map(terms.map((x) => [x.address, x.status]));
+      rv = this.runsView({ runs, rf, defById, notifOn, allSpaces, allTerms });
+      shown = null;
+    } else {
+      ({ f, live: liveNow, here, searched, shown, hidden, autoHidden, status } = this.view({ terms, resumed, auto: rf.keys }));
+      rv = null;
+    }
     const now = Date.now();
     // The match Enter takes (picks()): its row is highlighted, its word ends the search box.
-    const target = this.picked();
+    const target = this.picked({ rv, shown });
     this.hiKey = target ? (autos ? `run:${target.r.id}` : keyOf(target.s)) : null;
-    const enterWord = this.pickWord(target);
+    const enterWord = this.pickWord(target, liveNow);
     let hiChild = -1; // its place among the list's children, to scroll to
 
     const button = (id, text, action, { tip = null, solid = false } = {}) => div().id(id).h(26).px(10).flex().flex_none().items_center().rounded(7)
@@ -964,7 +1145,7 @@ export default class History extends View {
     const chip = (id, on, action, kids, tip = null) => h_flex().id(id).h(26).px(10).gap(6).flex_none().items_center().rounded(13).border_1().cursor_pointer().text_size(12)
       .border_color(on ? t.accent : t.input).text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.selected))
       .hover((s) => s.text_color(t.foreground)).when(Boolean(tip), (el) => el.tooltip(tip))
-      .on_click((_e, cx) => { action(cx); this.max = PAGE; cx.notify(); }).children(kids);
+      .on_click((_e, cx) => { action(cx); this.resetPage(); cx.notify(); }).children(kids);
     const count = (n) => div().text_color(t.dim).child(String(n));
 
     const back = SPANS[this.span];
@@ -973,7 +1154,7 @@ export default class History extends View {
     const side = (id, text, on, mode, tip) => div().id(id).h(22).px(9).flex().flex_none().items_center().rounded(6).text_size(12).cursor_pointer().tooltip(tip)
       .when(on, (el) => el.bg(t.background).text_color(t.foreground).font_medium())
       .when(!on, (el) => el.text_color(t.muted).hover((x) => x.text_color(t.foreground)))
-      .on_click((_e, cx) => { if (this.mode === mode) return; this.mode = mode; this.max = PAGE; this.open = null; this.endCompare(); this.input().focus(); cx.notify(); }).child(text);
+      .on_click((_e, cx) => { if (this.mode === mode) return; this.mode = mode; this.resetPage(); this.open = null; this.endCompare(); this.input().focus(); cx.notify(); }).child(text);
     const modes = h_flex().h(26).p(2).gap(2).flex_none().items_center().rounded(8).bg(t.raised)
       .child(side("mode-conv", "Conversations", !autos, "conversations", "Your agents' conversations, with Resume"))
       .child(side("mode-runs", "Automations", autos, "automations", "What the automations ran and what each one said at the end"));
@@ -1000,7 +1181,7 @@ export default class History extends View {
       .child(Input.new(input).flex_1().min_w(0).text_size(12).text_color(t.foreground))
       .when(!tight && Boolean(enterWord) && Boolean(input.value().trim()), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`↩ ${enterWord}`)))
       .when(Boolean(input.value()), (el) => el.child(div().id(`${autos ? "runs" : "hist"}-search-x`).flex_none().cursor_pointer().text_color(t.dim).hover((x) => x.text_color(t.foreground))
-        .tooltip("Clear the search").on_click((_e, cx) => { input.set_value(""); this.hi = 0; this.max = PAGE; input.focus(); cx.notify(); })
+        .tooltip("Clear the search").on_click((_e, cx) => { input.set_value(""); this.hi = 0; this.resetPage(); input.focus(); cx.notify(); })
         .child(svg("mods/workspace-chrome/x.svg").size(12))));
     // A pane beside the terminals: one slim row (Herdr's pane header names it). Narrow, search
     // takes the room the scope chips and Refresh had; they go to the filter strip below.
@@ -1016,7 +1197,7 @@ export default class History extends View {
     // Tight (a pane beside the terminals), the header wraps rather than lose its chips and Refresh.
     const header = this.beside ? slim() : h_flex().h(48).flex_none().px(16).gap(10).items_center().border_b(1).border_color(t.border)
       .when(tight, (el) => el.h_auto().min_h(48).py(9).flex_wrap())
-      .child(def && !everywhere ? mark(def, t, 20) : svg("mods/ws-history/history.svg").size(16).flex_none().text_color(t.muted))
+      .child(def && !everywhere ? mark(def, t, 20, allDefs) : svg("mods/ws-history/history.svg").size(16).flex_none().text_color(t.muted))
       .child(div().font_semibold().child(def && !everywhere ? `${def.name} history` : "History"))
       .child(modes)
       .when(!tight || (!autos && !this.loaded), (el) => el.child(div().text_size(12).text_color(t.dim).child(counted)))
@@ -1034,13 +1215,17 @@ export default class History extends View {
           .child(chip("runs-quiet", qc.on, () => { this.hideQuiet = !this.hideQuiet; }, [qc.label, ...(qc.count ? [count(qc.count)] : [])],
             "Runs that had nothing to do: a check that printed nothing (or the same as before), or a run skipped while the last one was still working. A check that failed or isn't allowed and a missed schedule always show.")))
         .when(!narrowPane, (el) => el.child(searchBox(this.runQuery)));
-      const live = liveOf(this.rows.filter((s) => !s.readonly), liveTerms(), shared(RESUMED) ?? {});
+      const live = liveNow;
       // Each day's heading counts what needs a look, in the list as it's filtered.
       const tally = new Map();
+      const dayOf = new Map();
       for (const { r, st } of rv.shown) {
-        const m = tally.get(dayLabel(r.at, now)) ?? {};
-        m[lookWord(st.word)] = (m[lookWord(st.word)] ?? 0) + 1;
-        tally.set(dayLabel(r.at, now), m);
+        const dl = dayLabel(r.at, now);
+        dayOf.set(r.id, dl);
+        let m = tally.get(dl);
+        if (!m) { m = {}; tally.set(dl, m); }
+        const w = lookWord(st.word);
+        m[w] = (m[w] ?? 0) + 1;
       }
       const heading = (label) => {
         const m = tally.get(label) ?? {};
@@ -1050,9 +1235,15 @@ export default class History extends View {
             .child(h_flex().gap(4).children(parts.map(([w, tone], i) => div().text_color(tone ? t[tone] : t.dim).child(`${m[w]} ${w}${i < parts.length - 1 ? "," : ""}`)))));
       };
       const kids = [];
+      const skip = rv.shown.length && this.skip >= rv.shown.length ? Math.max(0, rv.shown.length - PAGE) : this.skip;
+      if (skip > 0) {
+        kids.push(h_flex().h(40).flex_none().items_center().justify_center()
+          .child(button("runs-newer", `Show ${Math.min(PAGE, skip)} newer`, (cx) => { this.showNewer(PAGE); cx.notify(); })));
+      }
       let day = null;
-      for (const { r, s: conv, st } of rv.shown.slice(0, this.max)) {
-        const label = dayLabel(r.at, now);
+      const slice = rv.shown.slice(skip, skip + this.max);
+      for (const { r, s: conv, st } of slice) {
+        const label = dayOf.get(r.id);
         if (label !== day) { day = label; kids.push(heading(label)); }
         // Its conversation's helpers and sub-agents, as in the Conversations list.
         const s = st.open || st.quiet ? null : conv;
@@ -1069,9 +1260,10 @@ export default class History extends View {
           }
         }
       }
-      if (rv.shown.length > this.max) {
+      const rem = rv.shown.length - (skip + slice.length);
+      if (rem > 0) {
         kids.push(h_flex().h(40).flex_none().items_center().justify_center()
-          .child(button("runs-more", `Show ${Math.min(PAGE, rv.shown.length - this.max)} more`, (cx) => { this.max += PAGE; cx.notify(); })));
+          .child(button("runs-more", `Show ${Math.min(PAGE, rem)} more`, (cx) => { this.showMore(PAGE); cx.notify(); })));
       }
       if (!rv.shown.length) {
         kids.push(div().p(16).text_color(t.dim).child(rv.quiet ? onlyQuietLine(rv.quiet)
@@ -1083,14 +1275,16 @@ export default class History extends View {
     }
 
     // Compare, in place of the list (its rows read again: a wiped one ends it).
-    const cmpA = this.comparing ? this.rows.find((x) => keyOf(x) === this.comparing.a) : null;
-    const cmpB = this.comparing ? this.rows.find((x) => keyOf(x) === this.comparing.b) : null;
+    const cmpA = this.comparing ? f.by.get(this.comparing.a) ?? null : null;
+    const cmpB = this.comparing ? f.by.get(this.comparing.b) ?? null : null;
     if (this.comparing && cmpA && cmpB && this.numsOf(cmpA) && this.numsOf(cmpB)) return shell.child(header).child(this.compareView(cmpA, cmpB, t));
     this.comparing = null;
     const pickedRow = pickedRowOf(this.rows, this.picking, (x) => this.numsOf(x));
     if (this.picking && !pickedRow) { this.picking = null; this.why = null; }
 
-    const providers = Object.keys(PROVIDERS).filter((k) => searched.some((s) => s.provider === k));
+    const provCounts = new Map();
+    for (const s of searched) provCounts.set(s.provider, (provCounts.get(s.provider) ?? 0) + 1);
+    const providers = Object.keys(PROVIDERS).filter((k) => provCounts.has(k));
     // The chips scroll sideways when there isn't room; the search box stays in view.
     const filters = h_flex().h(44).flex_none().px(16).gap(10).items_center()
       .when(narrowPane, (el) => el.h(40).px(10))
@@ -1098,7 +1292,7 @@ export default class History extends View {
         .when(narrowPane, (el) => el.children(scopes()))
         .child(chip("p-all", !this.provider, () => { this.provider = null; }, ["All", count(searched.length)]))
         .children(providers.map((k) => chip(`p-${k}`, this.provider === k, () => { this.provider = this.provider === k ? null : k; },
-          [this.icon(k, t, 13), this.agent(k)?.name ?? PROVIDERS[k].name, count(searched.filter((s) => s.provider === k).length)])))
+          [this.icon(k, t, 13), this.agent(k)?.name ?? PROVIDERS[k].name, count(provCounts.get(k))])))
         .when(hidden > 0 || this.gone, (el) => el.child(chip("gone", this.gone, () => { this.gone = !this.gone; },
           [this.gone ? "Hide folder gone" : "Folder gone", ...(this.gone ? [] : [count(hidden)])],
           "Conversations whose folder isn't there any more (a removed worktree, a deleted scratch folder). They can be read about here but not resumed.")))
@@ -1108,24 +1302,37 @@ export default class History extends View {
       .when(!narrowPane, (el) => el.child(searchBox(this.query)));
 
     const kids = [];
-    let day = null, drawn = 0;
-    const roots = shown.filter((x) => x.depth === 0).length;
-    // A tree is listed under the day of its newest activity; the page counts trees.
+    let roots = 0;
+    for (let i = 0; i < shown.length; i++) if (shown[i].depth === 0) roots++;
+    const skip = roots && this.skip >= roots ? Math.max(0, roots - PAGE) : this.skip;
+    if (skip > 0) {
+      kids.push(h_flex().h(40).flex_none().items_center().justify_center()
+        .child(button("newer", `Show ${Math.min(PAGE, skip)} newer`, (cx) => { this.showNewer(PAGE); cx.notify(); })));
+    }
+    let day = null, rootIdx = -1, drawn = 0, drawnRoots = 0;
+    // A tree is listed under the day of its newest activity; cap by drawn rows (stopping at a
+    // root boundary) so expanded trees or search results never blow past Herdr's render budget.
     for (const x of shown) {
       const { s, at, maybe } = x;
       if (x.depth === 0) {
-        if (++drawn > this.max) break;
+        rootIdx++;
+        if (rootIdx < skip) continue;
+        if (drawn >= this.max) break;
+        drawnRoots++;
         const label = dayLabel(f.latest.get(keyOf(s)) ?? s.updated, now);
         if (label !== day) { day = label; kids.push(div().h(30).mt(4).px(8).flex().flex_none().items_end().pb(5).text_size(11.5).text_color(t.dim).child(label)); }
-      }
+      } else if (rootIdx < skip) continue;
+      drawn++;
       if (this.hiKey === keyOf(s)) hiChild = kids.length;
       if (this.scrollConv === keyOf(s)) { this.listScroll.scroll_to_item(kids.length); this.scrollConv = null; }
       kids.push(this.item(this.row(s, at, at ? status.get(at) : null, t, now, everywhere ? null : def, tight, x), t,
         this.open === keyOf(s) ? this.details(s, at, t, x.depth, maybe) : null));
     }
-    if (roots > this.max) {
+    const rem = roots - (skip + drawnRoots);
+    if (rem > 0) {
+      const step = Math.min(PAGE, Math.max(1, Math.floor(drawnRoots / 2) || drawnRoots));
       kids.push(h_flex().h(40).flex_none().items_center().justify_center()
-        .child(button("more", `Show ${Math.min(PAGE, roots - this.max)} more`, (cx) => { this.max += PAGE; cx.notify(); })));
+        .child(button("more", `Show ${Math.min(PAGE, rem)} more`, (cx) => { this.showMore(step); cx.notify(); })));
     }
     if (this.error) kids.push(div().p(16).text_color(t.blocked).child(this.error));
     else if (this.loaded && !shown.length) {
@@ -1135,13 +1342,13 @@ export default class History extends View {
     }
     // The reader stopped at its limit (scan.js: the newest 1,200): reading further back would
     // add nothing, so the end says so instead of offering it.
-    const capped = this.loaded && !this.error && this.left > 0 && roots <= this.max;
+    const capped = this.loaded && !this.error && this.left > 0 && rem <= 0;
     if (capped) {
       kids.push(div().px(16).py(12).text_size(12).text_color(t.dim)
         .child(`The newest ${this.limit.toLocaleString("en-US")} conversations are listed; ${this.left.toLocaleString("en-US")} older ${this.left === 1 ? "one isn't" : "ones aren't"} listed or searched.${everywhere && def ? ` Pick ${def.name} to narrow it.` : ""}`));
     }
     // The end of what was read: older ones are one more read away.
-    if (this.loaded && !this.error && !capped && this.span < SPANS.length - 1 && roots <= this.max) {
+    if (this.loaded && !this.error && !capped && this.span < SPANS.length - 1 && rem <= 0) {
       kids.push(h_flex().h(40).flex_none().items_center().justify_center()
         .child(button("older", "Look further back", (cx) => { this.span++; this.load(cx); }, { tip: this.span === 0 ? "The last year" : "Everything that's kept" })));
     }
@@ -1150,20 +1357,23 @@ export default class History extends View {
     // Rows ticked for one Wipe (Cmd-click): how many, Clear, and Wipe N…, whose dialog checks each.
     for (const k of [...this.ticked.keys()]) if (!this.keys?.has(k)) this.ticked.delete(k);
     const nTicked = this.ticked.size;
-    const listed = new Set(shown.map((x) => keyOf(x.s)));
-    const unseen = [...this.ticked.keys()].filter((k) => !listed.has(k)).length; // ticked, but a search or chip hides it now
-    const barBtn = (id, text, danger, action) => div().id(id).h(24).px(9).flex().flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
-      .border_1().border_color(t.input).text_color(danger ? t.blocked : t.muted).hover((x) => x.bg(t.hover).text_color(danger ? t.blocked : t.foreground))
-      .when(danger, (el) => el.min_w(74).justify_center()) // "Wipe 9…" and "Wipe 12…" in one width: Clear stays put
-      .on_click((_e, cx) => { cx.stop_propagation(); action(); cx.notify(); }).child(text);
-    const tickBar = h_flex().id("hist-ticked").min_h(40).flex_none().px(16).gap(8).items_center().border_t(1).border_color(t.border).bg(t.popover)
-      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(`${nTicked} selected${unseen ? ` (${unseen} not shown)` : ""}`))
-      .child(barBtn("hist-tick-clear", "Clear", false, () => this.ticked.clear()))
-      .child(barBtn("hist-tick-wipe", `Wipe ${nTicked}…`, true, () => this.openWipeMany()));
+    let tickBar = null;
+    if (nTicked > 0) {
+      const listed = new Set(shown.map((x) => keyOf(x.s)));
+      const unseen = [...this.ticked.keys()].filter((k) => !listed.has(k)).length; // ticked, but a search or chip hides it now
+      const barBtn = (id, text, danger, action) => div().id(id).h(24).px(9).flex().flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
+        .border_1().border_color(t.input).text_color(danger ? t.blocked : t.muted).hover((x) => x.bg(t.hover).text_color(danger ? t.blocked : t.foreground))
+        .when(danger, (el) => el.min_w(74).justify_center()) // "Wipe 9…" and "Wipe 12…" in one width: Clear stays put
+        .on_click((_e, cx) => { cx.stop_propagation(); action(); cx.notify(); }).child(text);
+      tickBar = h_flex().id("hist-ticked").min_h(40).flex_none().px(16).gap(8).items_center().border_t(1).border_color(t.border).bg(t.popover)
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(`${nTicked} selected${unseen ? ` (${unseen} not shown)` : ""}`))
+        .child(barBtn("hist-tick-clear", "Clear", false, () => this.ticked.clear()))
+        .child(barBtn("hist-tick-wipe", `Wipe ${nTicked}…`, true, () => this.openWipeMany()));
+    }
     return shell.child(header).child(filters)
       .when(Boolean(pickedRow), (el) => el.child(this.pickBar(pickedRow, t)))
       .child(body)
-      .when(nTicked > 0, (el) => el.child(tickBar))
+      .when(Boolean(tickBar), (el) => el.child(tickBar))
       .when(this.notes.length > 0, (el) => el.child(div().min_h(28).flex_none().px(16).py(6).border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim)
         .child(this.notes.join(" "))));
   }
@@ -1172,7 +1382,7 @@ export default class History extends View {
   rescope(scope, cx) {
     if (this.scope === scope) return;
     this.scope = scope;
-    this.rows = []; this.loaded = false; this.open = null; this.provider = null; this.ticked.clear(); this.endCompare();
+    this.rows = []; this.loaded = false; this.open = null; this.resetPage(); this.provider = null; this.ticked.clear(); this.endCompare();
     this.load(cx); // a read under way for the old scope is dropped (turn)
   }
 
@@ -1187,89 +1397,130 @@ export default class History extends View {
     const ticks = this.mode !== "automations"; // the bar is on the Conversations side: rows tick only there
     const ticked = ticks && this.ticked.has(key); // Cmd-clicked for one Wipe of several
     const picking = ticks && Boolean(this.picking); // the second run for Compare is being picked
+    const numbersOn = this.draw ? this.draw.numbersOn : featureOn("numbers");
+    const autoKeys = this.draw?.autoKeys ?? this.runFacts().keys;
     const preset = presetOf(s) || s.helper?.preset || "";
     // Under Everywhere, the workspace its folder belongs to comes first, and the folder from there.
     const ws = !def && this.scope === "all" ? this.ownerOf(s.cwd) : null;
     const sub = [this.startedBy(s), ws?.name, whereOf(s.cwd, def ?? ws, home(), trees()), s.branch, s.last ? `last: ${s.last}` : s.title ? s.first : ""].filter(Boolean).join("  ·  ");
-    const tag = (text, c, tip) => div().flex_none().h(20).px(6).flex().items_center().rounded(5).bg(t.raised).text_size(11.5).text_color(c)
-      .when(Boolean(tip), (el) => el.when(!hush, (el) => el.tooltip(tip))).child(text);
+    const tag = (text, c, tip) => {
+      let el = div().flex_none().h(20).px(6).flex().items_center().rounded(5).bg(t.raised).text_size(11.5).text_color(c);
+      if (tip && !hush) el = el.tooltip(tip);
+      return el.child(text);
+    };
     const name = s.helper?.name || "";
-    const act = (id, text, action, tip, solid) => div().id(id).h(24).px(9).flex().flex_none().items_center().rounded(6)
-      .text_size(11.5).cursor_pointer().when(!hush, (el) => el.tooltip(tip)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .when(solid, (el) => el.bg(t.solid).text_color(t.solid_foreground).font_medium().hover((x) => x.opacity(0.88)))
-      .when(!solid, (el) => el.border_1().border_color(t.input).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)))
-      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(text);
+    const act = (id, text, action, tip, solid) => {
+      let el = div().id(id).h(24).px(9).flex().flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer();
+      if (!hush) el = el.tooltip(tip);
+      el = el.on_mouse_down("left", (_e, cx) => cx.stop_propagation());
+      el = solid ? el.bg(t.solid).text_color(t.solid_foreground).font_medium().hover((x) => x.opacity(0.88))
+        : el.border_1().border_color(t.input).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground));
+      return el.on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(text);
+    };
     // A row with helpers or sub-agents holds the line that folds them in and out, under its
     // own line, in one highlight.
     const folds = x.kids.length > 0;
-    const shell = (folds ? v_flex().pt(4).pb(6) : h_flex().h(s.readonly ? 40 : 46).gap(10).items_center())
-      .id(`h-${key}`).pl(8 + indent(x.depth)).pr(8).flex_none().rounded(7).cursor_pointer()
-      .when(this.open !== key && (this.hiKey === key || ticked), (el) => el.bg(t.selected))
-      .when(this.open !== key, (el) => el.hover((el) => el.bg(t.hover)))
-      .on_click((e, cx) => this.rowClick(s, at, x, Boolean(ticks && (e?.modifiers?.platform || e?.modifiers?.control)), cx))
-      // Picking the second run for Compare: the picked one with a blue edge, those that can't be
-      // compared dimmed, the one just refused with an amber edge for a moment.
-      .when(picking && key === this.picking, (el) => el.bg(t.selected).border_l(2).border_color(this.flash === key ? t.ansi3 ?? t.blocked : t.accent))
-      .when(picking && key !== this.picking && this.flash === key, (el) => el.border_l(2).border_color(t.ansi3 ?? t.blocked))
-      .when(picking && key !== this.picking && Boolean(compareWhyNot(s, this.picking)), (el) => el.opacity(0.45))
-      .on_hover((over, cx) => { if (!over && this.tipOff === `h-${key}`) { this.tipOff = null; cx.notify(); } })
-      .when(!s.readonly, (el) => el.on_mouse_down("right", (e, cx) => { cx.stop_propagation(); this.tipOff = `h-${key}`; cx.notify(); this.openMenu(s, at, x.maybe ?? null, e?.position ?? null, cx); }));
-    const agentName = this.agent(s.provider)?.name || PROVIDERS[s.provider]?.name || "agent";
-    const guessTip = x.maybe ? `${/^[aeiou]/i.test(agentName) ? "An" : "A"} ${agentName} is running in this folder (${x.maybe}). History can't tell whether it holds this conversation.` : "";
-    const fill = (el) => el
-      .when(ticked, (el) => el.child(div().size(14).flex_none().flex().items_center().justify_center().rounded(4).bg(t.accent).text_color(t.background)
-        .child(svg("mods/workspace-chrome/check.svg").size(10))))
-      .child(this.icon(s.provider, t, s.readonly ? 13 : 16))
-      .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(h_flex().min_w(0).gap(7).items_center()
-          .when(Boolean(name), (el) => el.child(div().id(`hn-${key}`).flex_none().max_w(180).truncate().font_medium().text_color(s.gone && !at ? t.muted : t.foreground).when(!hush, (el) => el.tooltip(name)).child(name)))
-          .child(div().id(`ht-${key}`).flex_1().min_w(0).truncate().text_size(s.readonly ? 12 : 13).text_color(s.gone && !at ? t.muted : name || s.readonly ? t.muted : t.foreground).when(!hush, (el) => el.tooltip(titleOf(s))).child(titleOf(s))))
-        .child(div().id(`hs-${key}`).truncate().text_size(11.5).text_color(t.dim).when(Boolean(sub), (el) => el.when(!hush, (el) => el.tooltip(sub))).child(sub)))
-      .when(picking && key === this.picking, (el) => el.child(tag("picked", t.accent, "The run Compare starts from; click another one")))
-      .when(Boolean(preset) && !tight, (el) => el.child(tag(preset, t.muted, "Started from this agent preset; Resume starts it the same way")))
-      .when(Boolean(s.readonly) && !tight, (el) => el.child(tag(s.sub?.type || "sub-agent", t.dim, "The agent's own sub-agent: read here, it can't be resumed on its own")))
-      .when(s.via === "app" && !tight, (el) => el.child(tag("app", t.muted, "Started in the agent's desktop app or an editor, not in a terminal. Resume continues it here.")))
-      .when(Boolean(this.autoRuns?.keys.has(key)) && !tight, (el) => el.child(tag("automation", t.muted, "An automation's run started it; the run is also on the Automations side")))
-      .when(Boolean(at), (el) => el.child(h_flex().flex_none().h(20).px(6).gap(5).items_center().rounded(5).bg(t.raised).text_size(11.5).text_color(t.accent)
-        .when(!hush, (el) => el.tooltip(`Open in ${this.termPlace(at)} now${DOING[status] ? `; ${DOING[status]}` : ""}`))
-        .child(div().size(6).rounded_full().bg(status ? (t[status] ?? t.idle) : t.idle)).child("open")))
-      .when(!at && Boolean(x.maybe), (el) => el.child(tag("open?", t.muted, guessTip).id(`hg-${key}`)))
-      .when(Boolean(s.gone && !at), (el) => el.child(tag("folder gone", t.dim, `${tilde(s.cwd)} isn't there any more, so it can't be resumed there`)))
-      .when(Boolean(s.model) && !tight, (el) => el.child(div().flex_none().max_w(150).truncate().text_size(11.5).text_color(t.dim).child(modelLabel(s.model))))
-      .when(s.compactions > 0 && !tight && featureOn("numbers"), (el) => el.child(h_flex().id(`hc-${key}`).flex_none().gap(3).items_center().text_size(11.5).text_color(t.dim)
-        .when(!hush, (el) => el.tooltip(compactionsTip(s.compactions, s.compacted?.[s.compacted.length - 1])))
-        .child(svg("mods/ws-history/compacted.svg").size(11).text_color(t.dim)).child(String(s.compactions))))
-      .when(featureOn("numbers"), (el) => el.child(this.costCell(s, key, hush, t)))
-      .child(div().w(30).flex_none().text_size(11.5).text_color(t.dim).child(ago(s.updated, now)))
-      .child(h_flex().w(62).flex_none().justify_end()
-        // Ticked, its action steps aside (the place stays, so nothing moves).
-        .when(!ticked && Boolean(at), (el) => el.child(act(`go-${key}`, "Go to", () => this.goTo(at), "Show the terminal it's open in")))
-        .when(!ticked && !at && !s.gone && this.starting === key, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("Starting…")))
-        .when(!ticked && !at && !s.gone && !s.readonly && this.starting !== key, (el) => el.child(act(`re-${key}`, "Resume", (cx) => this.resume(s, cx), "Continue it in a new tab, in the folder it ran in", true))));
+    let shell = (folds ? v_flex().pt(4).pb(6) : h_flex().h(s.readonly ? 40 : 46).gap(10).items_center())
+      .id(`h-${key}`).pl(8 + indent(x.depth)).pr(8).flex_none().rounded(7).cursor_pointer();
+    if (this.open !== key) {
+      if (this.hiKey === key || ticked) shell = shell.bg(t.selected);
+      shell = shell.hover((el) => el.bg(t.hover));
+    }
+    shell = shell.on_click((e, cx) => this.rowClick(s, at, x, Boolean(ticks && (e?.modifiers?.platform || e?.modifiers?.control)), cx));
+    // Picking the second run for Compare: the picked one with a blue edge, those that can't be
+    // compared dimmed, the one just refused with an amber edge for a moment.
+    if (picking) {
+      if (key === this.picking) shell = shell.bg(t.selected).border_l(2).border_color(this.flash === key ? t.ansi3 ?? t.blocked : t.accent);
+      else {
+        if (this.flash === key) shell = shell.border_l(2).border_color(t.ansi3 ?? t.blocked);
+        if (compareWhyNot(s, this.picking)) shell = shell.opacity(0.45);
+      }
+    }
+    shell = shell.on_hover((over, cx) => { if (!over && this.tipOff === `h-${key}`) { this.tipOff = null; cx.notify(); } });
+    if (!s.readonly) shell = shell.on_mouse_down("right", (e, cx) => { cx.stop_propagation(); this.tipOff = `h-${key}`; cx.notify(); this.openMenu(s, at, x.maybe ?? null, e?.position ?? null, cx); });
+    const title = titleOf(s);
+    const fill = (el) => {
+      if (ticked) el = el.child(div().size(14).flex_none().flex().items_center().justify_center().rounded(4).bg(t.accent).text_color(t.background).child(svg("mods/workspace-chrome/check.svg").size(10)));
+      el = el.child(this.icon(s.provider, t, s.readonly ? 13 : 16));
+      let titleRow = h_flex().min_w(0).gap(7).items_center();
+      if (name) {
+        let ne = div().id(`hn-${key}`).flex_none().max_w(180).truncate().font_medium().text_color(s.gone && !at ? t.muted : t.foreground);
+        if (!hush) ne = ne.tooltip(name);
+        titleRow = titleRow.child(ne.child(name));
+      }
+      let te = div().id(`ht-${key}`).flex_1().min_w(0).truncate().text_size(s.readonly ? 12 : 13).text_color(s.gone && !at ? t.muted : name || s.readonly ? t.muted : t.foreground);
+      if (!hush) te = te.tooltip(title);
+      titleRow = titleRow.child(te.child(title));
+      let se = div().id(`hs-${key}`).truncate().text_size(11.5).text_color(t.dim);
+      if (sub && !hush) se = se.tooltip(sub);
+      el = el.child(v_flex().flex_1().min_w(0).gap(2).child(titleRow).child(se.child(sub)));
+      if (picking && key === this.picking) el = el.child(tag("picked", t.accent, "The run Compare starts from; click another one"));
+      if (preset && !tight) el = el.child(tag(preset, t.muted, "Started from this agent preset; Resume starts it the same way"));
+      if (s.readonly && !tight) el = el.child(tag(s.sub?.type || "sub-agent", t.dim, "The agent's own sub-agent: read here, it can't be resumed on its own"));
+      if (s.via === "app" && !tight) el = el.child(tag("app", t.muted, "Started in the agent's desktop app or an editor, not in a terminal. Resume continues it here."));
+      if (autoKeys.has(key) && !tight) el = el.child(tag("automation", t.muted, "An automation's run started it; the run is also on the Automations side"));
+      if (at) {
+        let oe = h_flex().flex_none().h(20).px(6).gap(5).items_center().rounded(5).bg(t.raised).text_size(11.5).text_color(t.accent);
+        if (!hush) oe = oe.tooltip(`Open in ${this.termPlace(at)} now${DOING[status] ? `; ${DOING[status]}` : ""}`);
+        el = el.child(oe.child(div().size(6).rounded_full().bg(status ? (t[status] ?? t.idle) : t.idle)).child("open"));
+      } else if (x.maybe) {
+        const agentName = this.agent(s.provider)?.name || PROVIDERS[s.provider]?.name || "agent";
+        const guessTip = `${/^[aeiou]/i.test(agentName) ? "An" : "A"} ${agentName} is running in this folder (${x.maybe}). History can't tell whether it holds this conversation.`;
+        el = el.child(tag("open?", t.muted, guessTip).id(`hg-${key}`));
+      }
+      if (s.gone && !at) el = el.child(tag("folder gone", t.dim, `${tilde(s.cwd)} isn't there any more, so it can't be resumed there`));
+      if (s.model && !tight) el = el.child(div().flex_none().max_w(150).truncate().text_size(11.5).text_color(t.dim).child(modelLabel(s.model)));
+      if (s.compactions > 0 && !tight && numbersOn) {
+        let ce = h_flex().id(`hc-${key}`).flex_none().gap(3).items_center().text_size(11.5).text_color(t.dim);
+        if (!hush) ce = ce.tooltip(compactionsTip(s.compactions, s.compacted?.[s.compacted.length - 1]));
+        el = el.child(ce.child(svg("mods/ws-history/compacted.svg").size(11).text_color(t.dim)).child(String(s.compactions)));
+      }
+      if (numbersOn) el = el.child(this.costCell(s, key, hush, t));
+      el = el.child(div().w(30).flex_none().text_size(11.5).text_color(t.dim).child(ago(s.updated, now)));
+      let actBox = h_flex().w(62).flex_none().justify_end();
+      // Ticked, its action steps aside (the place stays, so nothing moves).
+      if (!ticked) {
+        if (at) actBox = actBox.child(act(`go-${key}`, "Go to", () => this.goTo(at), "Show the terminal it's open in"));
+        else if (!s.gone && this.starting === key) actBox = actBox.child(div().text_size(11.5).text_color(t.dim).child("Starting…"));
+        else if (!s.gone && !s.readonly) actBox = actBox.child(act(`re-${key}`, "Resume", (cx) => this.resume(s, cx), "Continue it in a new tab, in the folder it ran in", true));
+      }
+      return el.child(actBox);
+    };
     if (!folds) return fill(shell);
     return shell.child(fill(h_flex().h(s.readonly ? 32 : 38).gap(10).items_center()))
       .child(this.foldLine(`hf-${key}`, key, x.kids, x.open, s.readonly ? 23 : 26, t, "Show the conversations it started", Boolean(x.forced)));
   }
 
   // What a row counts (numfacts.js numbersOf()), worked out once per read: rows are new objects then.
-  numsOf(s) {
+  numStore() {
     if (this.numCache?.rows !== this.rows) {
-      const byKey = new Map(this.rows.map((x) => [keyOf(x), x]));
-      this.numCache = { rows: this.rows, find: (k) => byKey.get(k), by: new WeakMap() };
+      const byKey = this.forestNow().by;
+      this.numCache = { rows: this.rows, find: (k) => byKey.get(k), by: new WeakMap(), costs: new WeakMap() };
     }
-    const c = this.numCache;
+    return this.numCache;
+  }
+  numsOf(s) {
+    const c = this.numStore();
     if (!c.by.has(s)) c.by.set(s, numbersOf(s, c.find));
     return c.by.get(s);
+  }
+  costOf(s) {
+    const c = this.numStore();
+    if (!c.costs.has(s)) c.costs.set(s, rowCostOf(s, c.find));
+    return c.costs.get(s);
   }
 
   // The cost on a folded row, in a column of its own before the time, so costs line up down the
   // list: the tree's total with the stacked icon, or its own; empty for one that counts nothing.
   costCell(s, key, hush, t) {
-    const c = rowCost(this.numsOf(s));
-    return h_flex().id(`hk-${key}`).w(64).flex_none().gap(4).items_center().justify_end().text_size(11.5).text_color(t.muted)
-      .when(Boolean(c) && !hush, (el) => el.tooltip(c.tip))
-      .when(Boolean(c?.tree), (el) => el.child(svg("mods/workspace-chrome/layers.svg").size(11).flex_none().text_color(t.dim)))
-      .when(Boolean(c), (el) => el.child(div().flex_none().child(c.text)));
+    const c = this.costOf(s);
+    let el = h_flex().id(`hk-${key}`).w(64).flex_none().gap(4).items_center().justify_end().text_size(11.5).text_color(t.muted);
+    if (c) {
+      if (!hush) el = el.tooltip(c.tip);
+      if (c.tree) el = el.child(svg("mods/workspace-chrome/layers.svg").size(11).flex_none().text_color(t.dim));
+      el = el.child(div().flex_none().child(c.text));
+    }
+    return el;
   }
 
   // An opened row's numbers: a table, the whole tree's total on top and each conversation's
@@ -1431,7 +1682,7 @@ export default class History extends View {
       .text_size(11.5).text_color(t.muted).hover((el) => el.text_color(t.foreground))
       .when(!hush, (el) => el.tooltip(open ? "Fold them away" : tip))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { cx.stop_propagation(); foldClick(key, { open, forced }, this.unfolded, this.folded); cx.notify(); })
+      .on_click((_e, cx) => { cx.stop_propagation(); foldClick(key, { open, forced }, this.unfolded, this.folded); this.foldRev++; cx.notify(); })
       .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(10).flex_none())
       .child(div().flex_none().child(chipText(kids)))
       .when(Boolean(names), (el) => el.child(div().id(`${id}-n`).flex_1().min_w(0).truncate().text_color(t.dim).when(!hush, (el) => el.tooltip(names)).child(names)));
@@ -1442,9 +1693,10 @@ export default class History extends View {
   startedBy(s) {
     if (!s.parent || this.keys?.has(s.parent)) return "";
     const id = s.parent.split("/").pop();
-    if ((shared(WIPED)?.keys ?? []).some((k) => k.split("/").pop() === id)) return "started by a wiped conversation";
+    const wiped = this.draw?.wipedIds;
+    if (wiped ? wiped.has(id) : (shared(WIPED)?.keys ?? []).some((k) => k.split("/").pop() === id)) return "started by a wiped conversation";
     if (s.parentTitle) return `started by “${s.parentTitle}”`;
-    return `started by ${s.parent.split("/").pop().slice(0, 8)}`;
+    return `started by ${id.slice(0, 8)}`;
   }
 
   // One automation run: its name (and workspace, everywhere), the start of what its agent
@@ -1455,7 +1707,8 @@ export default class History extends View {
     const own = st.open || st.quiet ? null : s; // the conversation Go to and Resume act on
     const at = own ? openAt(live, keyOf(own)).at : null; // a guess keeps Resume (no tag here)
     const opened = this.open === `run:${r.id}`;
-    const wsName = everywhere ? defOf(r.ws)?.name ?? r.ws : null;
+    const wsName = everywhere ? (this.draw?.defById.get(r.ws)?.name ?? defOf(r.ws)?.name ?? r.ws) : null;
+    const autosOn = this.draw ? this.draw.autosOn : featureOn("automations");
     const said = s && !s.stub ? s.said ?? "" : "";
     const why = r.note ? `${r.why}. ${r.note}` : r.why;
     const shellRun = r.kind === "shell";
@@ -1463,41 +1716,58 @@ export default class History extends View {
     const out = shellRun && r.summary && r.closed ? r.summary : "";
     // Opened, the report shows whole below: the line says why it ran.
     const sub = opened || st.quiet ? why : st.word === "running" ? `Running since ${clock(r.at)}  ·  ${r.why}` : out || said || why;
-    const act = (id, text, action, tip, solid) => div().id(id).h(24).px(9).flex().flex_none().items_center().rounded(6)
-      .text_size(11.5).cursor_pointer().tooltip(tip).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .when(solid, (el) => el.bg(t.solid).text_color(t.solid_foreground).font_medium().hover((x) => x.opacity(0.88)))
-      .when(!solid, (el) => el.border_1().border_color(t.input).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)))
-      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(text);
+    const act = (id, text, action, tip, solid) => {
+      let el = div().id(id).h(24).px(9).flex().flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer().tooltip(tip).on_mouse_down("left", (_e, cx) => cx.stop_propagation());
+      el = solid ? el.bg(t.solid).text_color(t.solid_foreground).font_medium().hover((x) => x.opacity(0.88))
+        : el.border_1().border_color(t.input).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground));
+      return el.on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(text);
+    };
     const key = own ? keyOf(own) : null;
     // With helpers, the line that folds them sits under its own, in its highlight.
     const folds = under.length > 0 && Boolean(key);
-    const shell = (folds ? v_flex().pt(4).pb(6) : h_flex().h(st.quiet ? 38 : 46).gap(10).items_center())
-      .id(`run-${r.id}`).px(8).flex_none().rounded(7).cursor_pointer()
-      .when(!opened && this.hiKey === `run:${r.id}`, (el) => el.bg(t.selected))
-      .when(!opened, (el) => el.hover((x) => x.bg(t.hover)))
-      .on_click((_e, cx) => this.toggleRun(r, s, cx));
-    const fill = (el) => el
-      .child(svg(shellRun ? "mods/workspace-chrome/terminal.svg" : "mods/ws-automations/automations.svg").size(st.quiet ? 13 : 15).flex_none()
-        .text_color(st.quiet ? t.dim : st.tone === "blocked" ? t.blocked : t.muted))
-      .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(h_flex().min_w(0).gap(7).items_center()
-          // Tight, the name gives way too, rather than run under the state word.
-          .child(div().id(`rn-${r.id}`).when(!tight, (el) => el.flex_none()).when(tight, (el) => el.min_w(0)).max_w(320).truncate().text_color(st.quiet ? t.muted : t.foreground).text_size(st.quiet ? 12 : 13).tooltip(r.name).child(r.name))
-          // A script's run: the shell it ran with, as a quiet tag.
-          .when(shellRun && !st.quiet, (el) => el.child(div().flex_none().px(6).h(17).flex().items_center().rounded(5).bg(t.selected).text_size(10.5).text_color(t.accent).child(r.shell || "sh")))
-          .when(Boolean(wsName), (el) => el.child(div().id(`rw-${r.id}`).flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).tooltip(wsName).child(wsName))))
-        .child(div().id(`rs-${r.id}`).truncate().when(Boolean(sub), (el) => el.tooltip(sub)).text_size(11.5).text_color((said && sub === said) || (out && sub === out) ? t.muted : t.dim).when(Boolean(out) && sub === out, (el) => el.font_family("JetBrains Mono")).child(sub)))
-      .child(div().id(`rst-${r.id}`).flex_none().text_size(11.5).text_color(t[st.tone] ?? t.dim).when(Boolean(runTip(st, r.kind)), (el) => el.tooltip(runTip(st, r.kind))).child(st.word))
-      .child(div().w(30).flex_none().text_size(11.5).text_color(t.dim).child(ago(r.at, now)))
-      // Its buttons; tight (beside the terminals), only as wide as they are.
-      .child(h_flex().when(!tight, (el) => el.w(80)).flex_none().gap(6).justify_end()
-        .when(st.open, (el) => el.child(act(`rgo-${r.id}`, "Go to", () => this.goToRun(r), "Show its tab", st.word === "needs you")))
+    let shell = (folds ? v_flex().pt(4).pb(6) : h_flex().h(st.quiet ? 38 : 46).gap(10).items_center())
+      .id(`run-${r.id}`).px(8).flex_none().rounded(7).cursor_pointer();
+    if (!opened) {
+      if (this.hiKey === `run:${r.id}`) shell = shell.bg(t.selected);
+      shell = shell.hover((x) => x.bg(t.hover));
+    }
+    shell = shell.on_click((_e, cx) => this.toggleRun(r, s, cx));
+    const tip = runTip(st, r.kind);
+    const fill = (el) => {
+      let nameEl = div().id(`rn-${r.id}`);
+      nameEl = tight ? nameEl.min_w(0) : nameEl.flex_none();
+      nameEl = nameEl.max_w(320).truncate().text_color(st.quiet ? t.muted : t.foreground).text_size(st.quiet ? 12 : 13).tooltip(r.name).child(r.name);
+      let headRow = h_flex().min_w(0).gap(7).items_center().child(nameEl);
+      // A script's run: the shell it ran with, as a quiet tag.
+      if (shellRun && !st.quiet) headRow = headRow.child(div().flex_none().px(6).h(17).flex().items_center().rounded(5).bg(t.selected).text_size(10.5).text_color(t.accent).child(r.shell || "sh"));
+      if (wsName) headRow = headRow.child(div().id(`rw-${r.id}`).flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).tooltip(wsName).child(wsName));
+      let subEl = div().id(`rs-${r.id}`).truncate().text_size(11.5).text_color((said && sub === said) || (out && sub === out) ? t.muted : t.dim);
+      if (sub) subEl = subEl.tooltip(sub);
+      if (out && sub === out) subEl = subEl.font_family("JetBrains Mono");
+      let stEl = div().id(`rst-${r.id}`).flex_none().text_size(11.5).text_color(t[st.tone] ?? t.dim);
+      if (tip) stEl = stEl.tooltip(tip);
+      let actBox = h_flex();
+      if (!tight) actBox = actBox.w(80);
+      actBox = actBox.flex_none().gap(6).justify_end();
+      if (st.open) actBox = actBox.child(act(`rgo-${r.id}`, "Go to", () => this.goToRun(r), "Show its tab", st.word === "needs you"));
+      else {
         // A script's run that ended: Run again (opened, it's below with the log instead).
-        .when(shellRun && !st.open && !opened && st.ran !== false && st.word !== "running" && st.word !== "queued" && featureOn("automations"), (el) => el.child(act(`rag-${r.id}`, "Run again", () => this.runAgain(r), "Run its script again now")))
-        .when(!st.open && Boolean(at), (el) => el.child(act(`rgo-${r.id}`, "Go to", () => this.goTo(at), `Its conversation is open in ${at} now`)))
-        .when(!st.open && !at && Boolean(own) && !own.gone && this.starting === key, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("Starting…")))
-        .when(!st.open && !at && Boolean(own) && !own.gone && this.starting !== key, (el) => el.child(act(`rre-${r.id}`, "Resume", (cx) => this.resume(own, cx),
-          r.conv ? "Continue its conversation in a new tab, in the folder it ran in" : "Continue the conversation that ran in its folder then, in a new tab"))));
+        if (shellRun && !opened && st.ran !== false && st.word !== "running" && st.word !== "queued" && autosOn) actBox = actBox.child(act(`rag-${r.id}`, "Run again", () => this.runAgain(r), "Run its script again now"));
+        if (at) actBox = actBox.child(act(`rgo-${r.id}`, "Go to", () => this.goTo(at), `Its conversation is open in ${at} now`));
+        else if (own && !own.gone) {
+          if (this.starting === key) actBox = actBox.child(div().text_size(11.5).text_color(t.dim).child("Starting…"));
+          else actBox = actBox.child(act(`rre-${r.id}`, "Resume", (cx) => this.resume(own, cx),
+            r.conv ? "Continue its conversation in a new tab, in the folder it ran in" : "Continue the conversation that ran in its folder then, in a new tab"));
+        }
+      }
+      return el
+        .child(svg(shellRun ? "mods/workspace-chrome/terminal.svg" : "mods/ws-automations/automations.svg").size(st.quiet ? 13 : 15).flex_none()
+          .text_color(st.quiet ? t.dim : st.tone === "blocked" ? t.blocked : t.muted))
+        .child(v_flex().flex_1().min_w(0).gap(2).child(headRow).child(subEl.child(sub)))
+        .child(stEl.child(st.word))
+        .child(div().w(30).flex_none().text_size(11.5).text_color(t.dim).child(ago(r.at, now)))
+        .child(actBox);
+    };
     if (!folds) return fill(shell);
     return shell.child(fill(h_flex().h(38).gap(10).items_center()))
       .child(this.foldLine(`rf-${r.id}`, key, under, this.unfolded.has(key), 25, t, "Show the conversations its run started"));
@@ -1699,7 +1969,7 @@ export default class History extends View {
   // terminal it's open in, the helpers under it, and which terminals hold what.
   // `maybe`: a terminal only guessed to hold it (its menu offers both Go to and Resume).
   menuFacts(s, at, maybe = null) {
-    const f = forest(this.rows);
+    const f = this.forestNow();
     const lean = (x) => ({ provider: x.provider, id: x.id, file: x.file ?? null, cwd: x.cwd, title: titleOf(x), name: x.helper?.name || "", terminal: x.terminal ?? null, gone: Boolean(x.gone), readonly: Boolean(x.readonly), via: x.via ?? "" });
     return { from: this.me, key: keyOf(s), row: lean(s), at, maybe, gone: Boolean(s.gone), readonly: Boolean(s.readonly), wipe: this.canWipe(s, at, maybe), agy: s.provider === "antigravity",
       compare: featureOn("numbers") && Boolean(this.numsOf(s)),
@@ -1823,7 +2093,7 @@ export default class History extends View {
     const s = this.rows.find((x) => keyOf(x) === asked.key);
     if (!s) return;
     if (asked.action === "goto" && asked.terminal) return this.goTo(asked.terminal);
-    if (asked.action === "resume") this.act(s, openAt(liveOf(this.rows.filter((x) => !x.readonly), liveTerms(), shared(RESUMED) ?? {}), keyOf(s)).at, cx);
+    if (asked.action === "resume") this.act(s, openAt(liveOf(this.ownRows(), liveTerms(), shared(RESUMED) ?? {}), keyOf(s)).at, cx);
   }
 
   // A row under a pointer that moves becomes the keys' row. pointerLast starts at the press that

@@ -101,6 +101,44 @@ export function rowCost(n) {
   return { text: usd(n.totals.cost, n.totals.costKind), tree: false, tip: costTip(n.parts[0]) };
 }
 
+// The cost on a folded row directly from a row, without building the opened row's full parts table.
+// Gives the same { text, tree, tip } (or null) as rowCost(numbersOf(s, find)).
+export function rowCostOf(s, find = () => null) {
+  if (!s) return null;
+  if (s.tree?.totals) {
+    const conv = s.tree.conversations ?? [];
+    const rawNc = s.tree.notCounted ?? [];
+    let est = 0;
+    const seen = rawNc.length ? new Map() : null;
+    for (let i = 0; i < conv.length; i++) {
+      const c = conv[i];
+      if (seen) seen.set(c.key, c.provider);
+      if (c.cost != null && !c.inParent && c.costKind === "estimated") est++;
+    }
+    let off = 0;
+    const ncWords = [];
+    for (let i = 0; i < rawNc.length; i++) {
+      const x = rawNc[i];
+      const prov = seen.get(x.key);
+      if (prov === undefined) off++;
+      const provider = prov ?? find(x.key)?.provider ?? String(x.key).split("/")[0];
+      const w = whyWord({ provider, why: x.why });
+      if (!ncWords.includes(w)) ncWords.push(w);
+    }
+    const count = conv.length + off, nc = rawNc.length;
+    const why = [est ? `~ because ${plural(est, "part")} ${est === 1 ? "is" : "are"} estimated` : "",
+      nc ? `${nc} ${nc === 1 ? "isn't" : "aren't"} counted (${ncWords.join(", ")})` : ""].filter(Boolean).join("; ");
+    return { text: usd(s.tree.totals.cost, s.tree.totals.costKind), tree: true,
+      tip: `The whole tree: ${plural(count, "conversation")}.${why ? ` ${why}.` : ""} Open it for each one's share.` };
+  }
+  if (!s.totals) return null;
+  const parent = s.readonly && s.provider === "claude" && s.parent ? find(s.parent) : null;
+  const inParent = Boolean(parent?.provider === "claude" && parent.totals?.costKind === "reported");
+  const t = s.totals;
+  return { text: usd(t.cost, t.costKind), tree: false,
+    tip: costTip({ provider: s.provider, model: s.model || "", nums: t, costKind: t.costKind, inParent }) };
+}
+
 // One conversation's cost, in words: who reported it, or the rates it was estimated at.
 export function costTip(p) {
   const model = modelLabel(p.model) || "its model";
