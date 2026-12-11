@@ -76,7 +76,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, ScrollHandle, TextView } from "gpui-base";
 import { spaces, panes, terminals, run, theme, shared, setShared, props, openOverlay, closeOverlay, home, appHome, notify, checking, knownAgents, readTextFile, window } from "herdr";
 import { exec } from "./posix.js";
-import { PROVIDERS, inWorkspace, whereOf, liveOf, openAt, keyOf, titleOf, matches, dayLabel, ago, span, modelLabel, resumeArgv, presetOf, tokens, compactionText, compactionsTip, runState, runTip, investigable, behindChip, autoChip, autoKeys, quietChip, onlyQuietLine, copyWords, pasteLine, agentLine, saidStart, runMatches, runSessions, clock, ranText, READS, inside, pathsIn, reportPath, linkedLine, revealCommand, fileManager } from "./histfacts.js";
+import { PROVIDERS, inWorkspace, whereOf, liveOf, openAt, keyOf, titleOf, matches, dayLabel, ago, span, modelLabel, resumeArgv, presetOf, tokens, compactionText, compactionsTip, runState, runTip, investigable, behindChip, autoChip, autoKeys, runPrint, quietChip, onlyQuietLine, copyWords, pasteLine, agentLine, saidStart, runMatches, runSessions, clock, ranText, READS, inside, pathsIn, reportPath, linkedLine, revealCommand, fileManager } from "./histfacts.js";
 import { forest, treeRows, foldClick, askedRow, chipText, kidNames, indent, historyMenu, wipeCheck, openWords, agyHold, wipeLooksAgain, tooSoon, manyStatus, wipeManyHeight, drawnSigs, sigsDiffer, holdState, liveUnder, helpersOf } from "./treefacts.js";
 import { menuHeight, wipeTargets, agyDir } from "./menufacts.js";
 import { numbersOf, rowCost, tableRows, tableNote, offNote, numbersMarkdown, COLUMNS, usd, runOf, compareRows, compareNote, compareMarkdown, compareWhyNot, pickedRowOf } from "./numfacts.js";
@@ -469,9 +469,8 @@ export default class History extends View {
       return;
     }
     this.wantConv = null;
-    this.view(); // brings `autoRuns` up to date with these rows
     if (found.s.gone) this.gone = true;
-    if (this.autoRuns?.keys.has(found.root)) this.showAuto = true;
+    if (this.runFacts().keys.has(found.root)) this.showAuto = true;
     for (const k of found.up) this.unfolded.add(k);
     const roots = this.view().shown.filter((x) => x.depth === 0);
     const at = roots.findIndex((x) => keyOf(x.s) === found.root);
@@ -502,6 +501,8 @@ export default class History extends View {
     if (r.code === 0) { try { data = JSON.parse(r.stdout); } catch { data = null; } }
     if (data?.sessions) {
       this.rows = data.sessions; this.notes = data.notes ?? []; this.error = null; this.core = data.core || "default";
+      // Worked out here, where there's time, rather than in the render that follows.
+      this.forestNow(); this.runFacts();
       this.linkOpen(cx);
       this.limit = Number(data.limit) || 1200; this.left = Number(data.left) || 0;
       this.keys = new Set(this.rows.map(keyOf));
@@ -517,6 +518,30 @@ export default class History extends View {
     cx.notify();
   }
 
+  // Worked out once per read, not on every render: a render has 50 ms before Herdr cuts it off,
+  // and with a few thousand rows and a couple of hundred runs these alone took most of it.
+  // The rows are only ever replaced whole (load()), never changed in place.
+  // The conversations (sub-agents aside: they run inside their parent's terminal).
+  ownRows() {
+    if (this.ownMemo?.rows !== this.rows) this.ownMemo = { rows: this.rows, own: this.rows.filter((s) => !s.readonly) };
+    return this.ownMemo.own;
+  }
+  // The rows as trees (treefacts.js: forest()).
+  forestNow() {
+    if (this.forestMemo?.rows !== this.rows) this.forestMemo = { rows: this.rows, f: forest(this.rows) };
+    return this.forestMemo.f;
+  }
+  // Each run's conversation (`sessions`, histfacts.js: runSessions()) and the conversations runs
+  // started (`keys`, autoKeys()), again only when the rows or what those read of the runs change.
+  runFacts(runs = shared("workspaces.automation.runs") ?? []) {
+    const print = runPrint(runs);
+    if (this.runMemo?.rows !== this.rows || this.runMemo.print !== print) {
+      const own = this.ownRows();
+      this.runMemo = { rows: this.rows, print, sessions: runSessions(runs, own), keys: autoKeys(runs, own) };
+    }
+    return this.runMemo;
+  }
+
   // What the list shows now: the rows as trees (treefacts.js), under the filters, and what
   // each is open in. `shown`: the rows to draw in order ({ s, depth, kids, open, hit, at,
   // maybe }: at, the terminal known to hold it; maybe, one only guessed, histfacts.js openAt()),
@@ -525,16 +550,15 @@ export default class History extends View {
   view() {
     const terms = liveTerms();
     // Sub-agents run inside their parent's terminal: never "open" on their own.
-    const own = this.rows.filter((s) => !s.readonly);
+    const own = this.ownRows();
     const live = liveOf(own, terms, shared(RESUMED) ?? {});
     const q = this.query.value();
-    const f = forest(this.rows);
+    const f = this.forestNow();
     // A tree whose root's folder is gone still shows while anything in it is open.
     const anyLive = (s) => live.has(keyOf(s)) || (f.kids.get(keyOf(s)) ?? []).some(anyLive);
     // The conversations automations' runs started wait behind their own chip, as those whose folder is gone.
-    const runs = shared("workspaces.automation.runs");
-    if (this.autoRuns?.runs !== runs || this.autoRuns?.rows !== this.rows) this.autoRuns = { runs, rows: this.rows, keys: autoKeys(runs, own) };
-    const behindOf = (s) => behindChip(s, { showGone: this.gone, showAuto: this.showAuto, auto: this.autoRuns.keys.has(keyOf(s)), live: anyLive(s) });
+    const auto = this.runFacts().keys;
+    const behindOf = (s) => behindChip(s, { showGone: this.gone, showAuto: this.showAuto, auto: auto.has(keyOf(s)), live: anyLive(s) });
     const rootOk = (s) => behindOf(s) === null;
     const extra = (s) => [presetOf(s), s.helper?.name, s.helper?.preset, s.sub?.type, s.sub ? "sub-agent" : ""].filter(Boolean).join(" ");
     const said = (s) => matches(s, q, extra(s));
@@ -562,20 +586,21 @@ export default class History extends View {
 
   // What Enter in the search box can take, in the list's order, while it has text: the
   // matching conversations drawn (sub-agents aside), or the runs drawn.
-  picks() {
+  // `lists`: the render's own runsView() (`rv`) and view().shown (`shown`), so it doesn't work them out twice.
+  picks(lists = null) {
     if (!this.input().value().trim()) return [];
-    if (this.mode === "automations") return this.runsView().shown.slice(0, this.max);
+    if (this.mode === "automations") return (lists?.rv ?? this.runsView()).shown.slice(0, this.max);
     const out = [];
     let roots = 0;
-    for (const x of this.view().shown) {
+    for (const x of lists?.shown ?? this.view().shown) {
       if (x.depth === 0 && ++roots > this.max) break;
       if (x.hit && !x.s.readonly) out.push(x);
     }
     return out;
   }
   // The highlighted one (`hi`, kept inside the list).
-  picked() {
-    const list = this.picks();
+  picked(lists = null) {
+    const list = this.picks(lists);
     return list.length ? list[Math.min(this.hi, list.length - 1)] : null;
   }
   // A key in a search box: Esc clears it (an empty box lets it through), ↑ ↓ move the
@@ -595,13 +620,14 @@ export default class History extends View {
   }
 
   // What Enter does to it, for the hint at the box's end: "Go to", "Resume" or nothing.
-  pickWord(x) {
+  // `live`: the render's liveOf(), when it has it.
+  pickWord(x, live = null) {
     if (!x) return "";
     if (this.mode !== "automations") return x.at ? "Go to" : x.s.gone ? "" : "Resume";
     if (x.st.open) return "Go to";
     const own = x.s; // as runAct() finds it
     if (!own) return "";
-    const { at } = openAt(liveOf(this.rows.filter((s) => !s.readonly), liveTerms(), shared(RESUMED) ?? {}), keyOf(own));
+    const { at } = openAt(live ?? liveOf(this.ownRows(), liveTerms(), shared(RESUMED) ?? {}), keyOf(own));
     return at ? "Go to" : own.gone ? "" : "Resume";
   }
 
@@ -611,7 +637,7 @@ export default class History extends View {
   runsView() {
     const runs = shared("workspaces.automation.runs") ?? [];
     const all = runs.filter((r) => this.scope === "all" || r.ws === this.workspace);
-    const sessions = runSessions(runs, this.rows.filter((s) => !s.readonly));
+    const { sessions } = this.runFacts(runs);
     const tabs = new Set(spaces().flatMap((x) => (x.tabs ?? []).map((c) => c.id)));
     const terms = new Map(terminals().filter((x) => x.state === "live").map((x) => [String(x.address), x]));
     const rows = all.map((r) => {
@@ -704,7 +730,7 @@ export default class History extends View {
     if (!String(this.open ?? "").startsWith("run:")) return;
     const runs = shared("workspaces.automation.runs") ?? [];
     const r = runs.find((x) => `run:${x.id}` === this.open);
-    if (r) this.linkRun(r, runSessions(runs, this.rows.filter((s) => !s.readonly)).get(r.id) ?? null, cx);
+    if (r) this.linkRun(r, this.runFacts(runs).sessions.get(r.id) ?? null, cx);
   }
 
   // Which of the paths a run's report names are there, and whether its folder is: asked of the
@@ -797,8 +823,8 @@ export default class History extends View {
   // it's open now, or Resume).
   runAct(r, st, cx) {
     if (st.open) return this.goToRun(r);
-    const own = this.rows.filter((x) => !x.readonly);
-    const s = runSessions(shared("workspaces.automation.runs"), own).get(r.id);
+    const own = this.ownRows();
+    const s = this.runFacts().sessions.get(r.id);
     if (!s) return;
     const { at } = openAt(liveOf(own, liveTerms(), shared(RESUMED) ?? {}), keyOf(s)); // a guess resumes
     if (at) this.goTo(at);
@@ -946,13 +972,13 @@ export default class History extends View {
     if (this.follow && (shared("workspaces.active") ?? null) !== this.workspace) return shell;
     const everywhere = this.scope === "all";
     const autos = this.mode === "automations";
-    const { f, here, searched, shown, hidden, autoHidden, status } = this.view();
+    const { f, live: liveNow, here, searched, shown, hidden, autoHidden, status } = this.view();
     const rv = autos ? this.runsView() : null;
     const now = Date.now();
     // The match Enter takes (picks()): its row is highlighted, its word ends the search box.
-    const target = this.picked();
+    const target = this.picked({ rv, shown });
     this.hiKey = target ? (autos ? `run:${target.r.id}` : keyOf(target.s)) : null;
-    const enterWord = this.pickWord(target);
+    const enterWord = this.pickWord(target, liveNow);
     let hiChild = -1; // its place among the list's children, to scroll to
 
     const button = (id, text, action, { tip = null, solid = false } = {}) => div().id(id).h(26).px(10).flex().flex_none().items_center().rounded(7)
@@ -1034,7 +1060,7 @@ export default class History extends View {
           .child(chip("runs-quiet", qc.on, () => { this.hideQuiet = !this.hideQuiet; }, [qc.label, ...(qc.count ? [count(qc.count)] : [])],
             "Runs that had nothing to do: a check that printed nothing (or the same as before), or a run skipped while the last one was still working. A check that failed or isn't allowed and a missed schedule always show.")))
         .when(!narrowPane, (el) => el.child(searchBox(this.runQuery)));
-      const live = liveOf(this.rows.filter((s) => !s.readonly), liveTerms(), shared(RESUMED) ?? {});
+      const live = liveNow;
       // Each day's heading counts what needs a look, in the list as it's filtered.
       const tally = new Map();
       for (const { r, st } of rv.shown) {
@@ -1229,7 +1255,7 @@ export default class History extends View {
       .when(Boolean(preset) && !tight, (el) => el.child(tag(preset, t.muted, "Started from this agent preset; Resume starts it the same way")))
       .when(Boolean(s.readonly) && !tight, (el) => el.child(tag(s.sub?.type || "sub-agent", t.dim, "The agent's own sub-agent: read here, it can't be resumed on its own")))
       .when(s.via === "app" && !tight, (el) => el.child(tag("app", t.muted, "Started in the agent's desktop app or an editor, not in a terminal. Resume continues it here.")))
-      .when(Boolean(this.autoRuns?.keys.has(key)) && !tight, (el) => el.child(tag("automation", t.muted, "An automation's run started it; the run is also on the Automations side")))
+      .when(this.runFacts().keys.has(key) && !tight, (el) => el.child(tag("automation", t.muted, "An automation's run started it; the run is also on the Automations side")))
       .when(Boolean(at), (el) => el.child(h_flex().flex_none().h(20).px(6).gap(5).items_center().rounded(5).bg(t.raised).text_size(11.5).text_color(t.accent)
         .when(!hush, (el) => el.tooltip(`Open in ${this.termPlace(at)} now${DOING[status] ? `; ${DOING[status]}` : ""}`))
         .child(div().size(6).rounded_full().bg(status ? (t[status] ?? t.idle) : t.idle)).child("open")))
@@ -1699,7 +1725,7 @@ export default class History extends View {
   // terminal it's open in, the helpers under it, and which terminals hold what.
   // `maybe`: a terminal only guessed to hold it (its menu offers both Go to and Resume).
   menuFacts(s, at, maybe = null) {
-    const f = forest(this.rows);
+    const f = this.forestNow();
     const lean = (x) => ({ provider: x.provider, id: x.id, file: x.file ?? null, cwd: x.cwd, title: titleOf(x), name: x.helper?.name || "", terminal: x.terminal ?? null, gone: Boolean(x.gone), readonly: Boolean(x.readonly), via: x.via ?? "" });
     return { from: this.me, key: keyOf(s), row: lean(s), at, maybe, gone: Boolean(s.gone), readonly: Boolean(s.readonly), wipe: this.canWipe(s, at, maybe), agy: s.provider === "antigravity",
       compare: featureOn("numbers") && Boolean(this.numsOf(s)),
@@ -1823,7 +1849,7 @@ export default class History extends View {
     const s = this.rows.find((x) => keyOf(x) === asked.key);
     if (!s) return;
     if (asked.action === "goto" && asked.terminal) return this.goTo(asked.terminal);
-    if (asked.action === "resume") this.act(s, openAt(liveOf(this.rows.filter((x) => !x.readonly), liveTerms(), shared(RESUMED) ?? {}), keyOf(s)).at, cx);
+    if (asked.action === "resume") this.act(s, openAt(liveOf(this.ownRows(), liveTerms(), shared(RESUMED) ?? {}), keyOf(s)).at, cx);
   }
 
   // A row under a pointer that moves becomes the keys' row. pointerLast starts at the press that

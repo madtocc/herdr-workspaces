@@ -685,6 +685,13 @@ export function runProvider(r) {
   return PROVIDERS[w] ? w : null;
 }
 
+// What runSessions() and autoKeys() read of the runs, as one string: two lists with the same
+// print get the same answers from both. shared() hands back a fresh copy on every call, so a
+// cache of their answers can't compare the lists themselves (main.js: runFacts()).
+export function runPrint(runs) {
+  return (runs ?? []).map((r) => (r ? `${r.id}|${r.status}|${r.conv?.provider ?? ""}/${r.conv?.id ?? ""}|${r.folder ?? ""}|${r.app ?? ""}|${r.at}|${r.closed ?? ""}` : "")).join("\n");
+}
+
 // Each run's conversation among History's rows: run id -> session. The one the runner
 // noted (`conv`); a noted one that isn't among the rows (read before it was saved) still
 // resumes, plainly (`stub`: nothing of it was read). For the others, a guess: each conversation of that agent in the run's
@@ -695,14 +702,20 @@ export function runSessions(runs, sessions) {
   const out = new Map();
   const mine = (runs ?? []).filter((r) => r?.status === "started");
   const taken = new Set(mine.filter((r) => r.conv?.id).map((r) => `${r.conv.provider}/${r.conv.id}`));
+  // By key, the first of each (as a search from the start would find it): a search per run took
+  // tens of milliseconds in Herdr's engine with a few thousand rows.
+  const byKey = new Map();
+  for (const x of sessions) { const k = `${x.provider}/${x.id}`; if (!byKey.has(k)) byKey.set(k, x); }
   for (const r of mine) {
     if (!r.conv?.id || !PROVIDERS[r.conv.provider]) continue;
-    const s = sessions.find((x) => x.provider === r.conv.provider && x.id === r.conv.id)
+    const s = byKey.get(`${r.conv.provider}/${r.conv.id}`)
       ?? (r.folder ? { provider: r.conv.provider, id: r.conv.id, cwd: r.folder, title: "", first: "", last: "", started: r.at, updated: r.closed ?? r.at, stub: true } : null);
     if (s) out.set(r.id, s);
   }
   const guessing = mine.filter((r) => !r.conv?.id && r.folder && runProvider(r)).sort((a, b) => b.at - a.at);
-  for (const s of [...sessions].sort((a, b) => a.started - b.started)) {
+  // Only a conversation in one of those runs' folders can be one of theirs.
+  const folders = new Set(guessing.map((r) => r.folder));
+  for (const s of (guessing.length ? sessions.filter((x) => folders.has(x.cwd)) : []).sort((a, b) => a.started - b.started)) {
     if (taken.has(`${s.provider}/${s.id}`)) continue;
     const r = guessing.find((x) => !out.has(x.id) && runProvider(x) === s.provider && x.folder === s.cwd && x.at - 60e3 <= s.started && s.started <= (x.closed ?? Infinity));
     if (r) out.set(r.id, s);
