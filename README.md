@@ -509,7 +509,7 @@ None of them changes code. With the starter guide (see Install), Claude and
 Codex start one of these where they'd use their own subagent.
 
 A **qa** tries a built feature through its real interface (the headless
-browser, HTTP, a CLI, a simulator) without editing, answers each acceptance line
+browser or Playwright, HTTP, a CLI, a simulator) without editing, answers each acceptance line
 with what it saw, and writes a report with PASS, CONDITIONAL or FAIL and a
 To try list of what only a person can check. The orchestrator starts it for a
 QA step.
