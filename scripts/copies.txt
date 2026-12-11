@@ -88,8 +88,8 @@ copy.svg ws-vault ws-settings
 eye.svg ws-files ws-vault ws-switcher
 eye-off.svg ws-files ws-vault ws-switcher
 
-# Files' and Notes' Copy text draw the same clipboard, and the same check once it's copied.
-clipboard-copy.svg ws-files ws-notes
+# Files' and Notes' Copy text, and the Agents menu's Copy last reply, draw the same clipboard; Files and Notes the same check once it's copied.
+clipboard-copy.svg ws-files ws-notes ws-agents
 check.svg ws-files ws-notes
 
 # History's Wipe moves the same files to the Trash as the Agents list's (wipeTargets()) and draws its menu the same size.
