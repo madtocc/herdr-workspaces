@@ -479,7 +479,8 @@ workspace, managed in the Agent presets screen (open it from the sidebar
 footer), and they start from the tab bar's + menu, a card's Start or an
 automation.
 
-`examples/presets/` has twelve to start from. Six are the usual roles: an
+`examples/presets/` has fourteen to start from (the `spec` and `decision`
+presets are under Specs). Six are the usual roles: an
 implementer, a reviewer, a fixer that applies a review's numbered findings on
 Sonnet, a watcher that can't push or write to GitHub (for automations that only
 look), an orchestrator that splits a task across helper agents with
@@ -507,7 +508,13 @@ own, where you can't watch it or type to it:
 None of them changes code. With the starter guide (see Install), Claude and
 Codex start one of these where they'd use their own subagent.
 
-The twelfth, **second-opinion**, reads another agent's work without editing
+A **qa** tries a built feature through its real interface (the headless
+browser, HTTP, a CLI, a simulator) without editing, answers each acceptance line
+with what it saw, and writes a report with PASS, CONDITIONAL or FAIL and a
+To try list of what only a person can check. The orchestrator starts it for a
+QA step.
+
+The last, **second-opinion**, reads another agent's work without editing
 (Claude with the reviewer's guard) and sends it a short opinion with `hc send`.
 Hand off… in an agent's right-click menu starts it, or any agent you pick with
 its model and effort (another kind than the one you're on comes first, for a
