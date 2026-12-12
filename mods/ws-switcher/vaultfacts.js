@@ -810,11 +810,23 @@ function envFor(name) {
   return String(name).toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "SECRET";
 }
 
-// The command line under "How agents use it".
+// The most a secret saved from a file holds (Secrets' From file…; ingest's valueFile).
+export const FILE_MAX = 64 * 1024;
+
+// Whether a secret is a file a command reads by path: saved from one (fromFile) and able to run a
+// command (CLI use, and a Protected one with a command allowed, as usageLabel says).
+export function fileShaped(entry) {
+  const e = entry || {};
+  return e.fromFile === true && e.mode === "http+cli" && !(e.tier === "protected" && !cmdNames(e).length);
+}
+
+// The command line under "How agents use it". A secret saved from a file: the run --file form
+// (the command gets a path to a file holding it, as a key file is used).
 export function exampleFor(entry) {
   const e = entry || {};
   const cmds = cmdNames(e);
   const ph = `{{secret:${e.name}}}`;
+  if (fileShaped(e)) return `herdr-ws-secret run --file ${envFor(e.name)}=${e.name} -- ${cmds.length ? `${cmds[0]} …` : "<command>"}`;
   if (e.mode === "http+cli" && cmds.length) {
     return `herdr-ws-secret run --env ${envFor(e.name)}=${e.name} -- ${cmds[0]} …`;
   }
@@ -861,6 +873,7 @@ export function catalogLine(entry) {
   const hosts = (e.hosts || []).map((h) => oneLine(h, 120)).filter(Boolean);
   if (hosts.length) parts.push(`Hosts: ${hosts.join(", ")}.`);
   if (cmds.length) parts.push(`Commands: ${cmds.join(", ")}.`);
+  if (fileShaped(e)) parts.push(`A file: give it as a path with run --file VAR=${oneLine(e.name, 64)}.`);
   if (typeof e.expiresAt === "number" && isFinite(e.expiresAt)) parts.push(`Expires ${utcStamp(e.expiresAt)}.`);
   const where = e.scope === "global" ? "every workspace" : "this workspace";
   return `- ${oneLine(e.name, 64)} (${where})${parts.length ? ": " + parts.join(" ") : ""}`;
@@ -905,6 +918,8 @@ function normEntry(e) {
     lastUsedBy: typeof e.lastUsedBy === "string" ? e.lastUsedBy : null,
     lastUsedFor: typeof e.lastUsedFor === "string" ? e.lastUsedFor : null,
     note: typeof e.note === "string" ? e.note : "",
+    // Saved from a file (Secrets' From file…): only when true, so other entries keep their shape.
+    ...(e.fromFile === true ? { fromFile: true } : {}),
   };
 }
 
