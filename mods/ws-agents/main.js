@@ -124,6 +124,11 @@
 // only when its agent's folder or pane branch changes, or it stops working (recheckFolders()). A narrow
 // row's second line drops the branch before the meter (lineFit(), fit()); hovering the branch shows it
 // whole and the agent's folder.
+//
+// Also (helpers by priority, 2026-12-11): sorted by Priority, the helpers under a parent come blocked,
+// done, working, idle, newest change first within each, at every depth (tree()'s `order`, kidfacts.js
+// kidOrder()); track() stamps helpers without a pane too, so their changes have a time. Grouped by space
+// keeps them in the order they were started.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup, ScrollHandle } from "gpui-base";
@@ -139,6 +144,7 @@ import { DRAG, farEnough, toPoint } from "./dragfacts.js";
 import { tabsMode, agentsListShown, hiddenTabs, litAgents, isAgyAgent, isGenericAgyTitle, withConversation } from "./tabfacts.js";
 import { withAlpha } from "./alphafacts.js";
 import { replyStart, REPLY_MAX } from "./replyfacts.js";
+import { kidOrder } from "./kidfacts.js";
 import { headWord, gitFolders, shownBranches, watchedFolders, headMoved, recheckFolders, lineFit, branchWidth } from "./branchfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
@@ -776,13 +782,14 @@ export default class Agents extends View {
     for (const a of list) {
       const s = a.status === "done" ? "idle" : a.status;
       if (this.changed[a.address]?.s === s) continue;
-      this.changed[a.address] = { s, at: now };
+      this.changed[a.address] = a.kid ? { s, at: now, k: 1 } : { s, at: now };
       dirty = true;
     }
     if (!dirty) return;
-    // Gone and old: the list alone is empty right after a start.
+    // Gone and old: the list alone is empty right after a start. A helper without a pane (`k`)
+    // goes a day after its last change, since dozens come and go in a day of orchestrating.
     const listed = new Set(list.map((a) => a.address));
-    for (const [k, c] of Object.entries(this.changed)) if (!listed.has(k) && now - c.at > 30 * 86400000) delete this.changed[k];
+    for (const [k, c] of Object.entries(this.changed)) if (!listed.has(k) && now - c.at > (c.k ? 1 : 30) * 86400000) delete this.changed[k];
     localStorage.setItem("changed", JSON.stringify(this.changed));
   }
 
@@ -2140,13 +2147,16 @@ export default class Agents extends View {
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it
   // and the sub-agents above it (`up`, nearest last), so folding one hides its own.
-  tree(all, addr, lead = [], up = []) {
-    const kids = all.filter((k) => k.parent === addr && k.state === "live");
+  // `order` (Priority's, render()) sorts each parent's own helpers, at every depth; without it
+  // they come in the order they were started.
+  tree(all, addr, lead = [], up = [], order = null) {
+    const live = all.filter((k) => k.parent === addr && k.state === "live");
+    const kids = order ? order(live) : live;
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
       return [
         { t: k, lines: [...lead, last ? "└" : "├"], up },
-        ...this.tree(all, k.address, [...lead, last ? "" : "│"], [...up, k.address]),
+        ...this.tree(all, k.address, [...lead, last ? "" : "│"], [...up, k.address], order),
       ];
     });
   }
@@ -2447,7 +2457,10 @@ export default class Agents extends View {
     this.migratePins(all);
     const shown = focused()?.agent;
     const now = Date.now();
-    this.track(list, now);
+    // Helpers without a pane aren't in agents(): their changes are stamped too, for Priority's
+    // order under their parent (kidOrder()). A kept one is in the list already.
+    this.track([...list, ...all.filter((k) => k.parent && k.state === "live" && !this.listed.has(k.address))
+      .map((k) => ({ address: k.address, status: kidStatus(k, this.listed), kid: true }))], now);
     this.pruneFolds(all, list, now);
     this.hold(list);
     const ws = workspace();
@@ -2469,13 +2482,18 @@ export default class Agents extends View {
     const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => kidRank(s.t)))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
+    // Priority sorts the helpers under each parent the same way: blocked, done, working, idle,
+    // newest change first (kidfacts.js). A kept helper's done counts here: it's its own row's news,
+    // and like a top row it stays with done while you look at it (rank(), hold()).
+    const kidPlace = (k) => (this.agentsBy.has(k.address) ? this.rank(this.agentsBy.get(k.address)) : RANK[kidStatus(k, this.listed)]);
+    const kidSort = byPriority ? (ks) => kidOrder(ks, kidPlace, (k) => this.since(k)) : null;
     const pinned = list.filter((a) => a.pinned);
     const rest = list.filter((a) => !a.pinned);
     list = [...pinned, ...rest];
     setAgentOrder(list.map((a) => a.address));
 
     const withKids = (a, i) => {
-      const subs = collapsed ? [] : this.tree(all, a.address);
+      const subs = collapsed ? [] : this.tree(all, a.address, [], [], kidSort);
       const r = row(a, i, subs);
       if (this.folded.has(a.address)) return [r];
       return [r, ...subs
