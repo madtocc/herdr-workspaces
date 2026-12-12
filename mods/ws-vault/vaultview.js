@@ -4,7 +4,7 @@
 // whether macOS will ask, and how the CLI's answer reads. No host calls, so `node --test`
 // runs it; its one import is vaultfacts.js (pure too, copied from ws-switcher).
 
-import { validName, scopeKey, scopeWorkspace, ttlMs, isExpired, parseHosts, parseCommands, isShellName, validateEntry, isWidening, expiryLabel, filterEntries, catalogLine, TTL_CHOICES } from "./vaultfacts.js";
+import { validName, scopeKey, scopeWorkspace, ttlMs, isExpired, parseHosts, parseCommands, isShellName, validateEntry, isWidening, expiryLabel, filterEntries, catalogLine, TTL_CHOICES, FILE_MAX } from "./vaultfacts.js";
 
 export const VAULT_DIR = ".herdr/vault"; // under home; the CLI's HERDR_VAULT_DIR (for tests) isn't seen by a mod
 
@@ -16,11 +16,8 @@ export const TIER_WORDS = {
 // Under Allowed commands: what allowing a command means (M2, S6).
 export const COMMANDS_HINT = "A command you allow gets the value with whatever arguments the agent gives it: allow only tools that talk to fixed hosts and can't run other programs.";
 // Under the Value box while one is typed: a one-line box drops a paste's line breaks (gpui-kit's
-// single-line paste removes every \n), so a key file goes in through the CLI.
-// main.js draws the command unbroken (LINE_BREAK_CMD), so a narrow box wraps before it, not inside it.
-export const LINE_BREAK_CMD = "herdr-ws-secret put <name> --value-stdin < file";
-export const LINE_BREAK_WORDS = "Line breaks are dropped here. For a key file or anything with line breaks:";
-export const LINE_BREAK_HINT = `${LINE_BREAK_WORDS} ${LINE_BREAK_CMD}`;
+// single-line paste removes every \n), so a key file goes in as a file (From file…, or dropped).
+export const LINE_BREAK_HINT = "Line breaks are dropped here. For a key file, use From file… or drop it on the box.";
 export const META = "meta.json";
 // Under the Value box while one is typed: {{secret:name}} becomes exactly what's stored, so the
 // value is only the part that goes where the placeholder stands.
@@ -123,7 +120,7 @@ export function inferTtl(e) {
 export function newForm({ ws = null, tier = "standard", ttl = "24h", mac = true } = {}) {
   const t = mac && tier === "protected" ? "protected" : "standard";
   return { isNew: true, name: "", scope: scopeKey(ws), tier: t, mode: t === "protected" ? "http" : "http+cli", modeTouched: false,
-    hosts: "", commands: "", allowShells: false, ttlPick: TTL_CHOICES.includes(ttl) ? ttl : "24h", note: "", replacing: true };
+    hosts: "", commands: "", allowShells: false, ttlPick: TTL_CHOICES.includes(ttl) ? ttl : "24h", note: "", replacing: true, file: null };
 }
 
 // An existing secret's form: what it has now; no expiry picked (the chips show inferTtl), the value
@@ -131,8 +128,42 @@ export function newForm({ ws = null, tier = "standard", ttl = "24h", mac = true 
 export function formFrom(e) {
   return { isNew: false, name: e.name, scope: e.scope, tier: e.tier, mode: e.mode, modeTouched: true,
     hosts: (e.hosts || []).join(", "), commands: (e.commands || []).map((c) => (typeof c === "string" ? c : c.name)).join(", "),
-    allowShells: e.allowShells === true, ttlPick: null, note: e.note || "", replacing: false };
+    allowShells: e.allowShells === true, ttlPick: null, note: e.note || "", replacing: false, file: null };
 }
+
+// ---- a value from a file (From file…, or a file dropped on the box) ----
+// The form holds only where the file is, its name and size (file: { path, name, size }, size null
+// when it couldn't be told); Save hands the path to the CLI, which reads it. Never its contents.
+
+// A picked or dropped file's name: the path's last part.
+export const fileName = (p) => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(p || "");
+
+// `wc -c <path>`'s answer read as a size in bytes, or null.
+export function sizeFromWc(stdout) {
+  const m = String(stdout || "").match(/^\s*(\d+)/);
+  return m ? Number(m[1]) : null;
+}
+
+// What a drop on the Value box hands over (event.paths): { path }, or { error } (not one file).
+export function droppedFile(paths) {
+  const list = Array.isArray(paths) ? paths.filter((p) => typeof p === "string" && p) : [];
+  if (list.length === 1) return { path: list[0] };
+  return { error: list.length ? "Drop one file at a time" : "Nothing to use in that drop" };
+}
+
+// The form with a file for its value (null: taken back): a typed value goes (main.js empties the box).
+export const withFile = (form, file) => ({ ...form, file: file ? { path: file.path, name: file.name || fileName(file.path), size: file.size ?? null } : null });
+
+// The line in place of the Value box: "AuthKey_XXXX.p8 · 257 bytes · line breaks kept".
+export function fileLine(file) {
+  if (!file) return "";
+  const n = file.size;
+  const size = typeof n !== "number" ? "" : n === 1 ? " · 1 byte" : n < 10 * 1024 ? ` · ${n} bytes` : ` · ${(n / 1024).toFixed(1).replace(/\.0$/, "")} KiB`;
+  return `${file.name}${size} · line breaks kept`;
+}
+
+// Whether the form has a value to save: typed (valueLen), or a file picked.
+const hasValue = (form, valueLen) => valueLen > 0 || Boolean(form && form.file);
 
 // The form with another tier: a new secret's usage follows the tier's default until it's picked.
 export function withTier(form, tier) {
@@ -175,7 +206,7 @@ export function isDirty(form, e, valueLen = 0) {
   if (!form) return false;
   if (form.isNew) return true;
   const saved = e ? formFrom(e) : {};
-  return Object.keys(changes(form, e)).length > 0 || (form.replacing && valueLen > 0)
+  return Object.keys(changes(form, e)).length > 0 || (form.replacing && hasValue(form, valueLen))
     || refusedTyping(form.hosts, saved.hosts, parseHosts)
     || (form.mode === "http+cli" && refusedTyping(form.commands, saved.commands, parseCommands));
 }
@@ -213,11 +244,16 @@ export function formProblems(form, { entries = [], entry = null, valueLen = 0, v
       add("name", `There's already a secret called ${form.name} ${form.scope === "global" ? "for every workspace" : "here"}`);
     }
   }
-  if ((form.isNew || form.replacing) && valueLen === 0) add("value", form.isNew ? "Type or paste the value" : "Type or paste the new value, or Cancel");
+  if ((form.isNew || form.replacing) && form.file) {
+    // What the CLI would refuse, said before it's sent (it checks again when it reads the file).
+    if (form.file.size === 0) add("value", `${form.file.name} is empty`);
+    else if (form.file.size > FILE_MAX) add("value", `${form.file.name} is over ${FILE_MAX / 1024} KiB: a secret from a file holds at most ${FILE_MAX / 1024} KiB`);
+  } else if ((form.isNew || form.replacing) && valueLen === 0) add("value", form.isNew ? "Type or paste the value, or use From file…" : "Type or paste the new value, use From file…, or Cancel");
   for (const m of parseHosts(form.hosts).errors) add("hosts", m);
   // The note goes into every agent's instructions: a value pasted into it (8 characters or more, so a
-  // short one doesn't match words by chance) is refused before it reaches them.
-  if (form.isNew || form.replacing) {
+  // short one doesn't match words by chance) is refused before it reaches them. A file's contents
+  // are never read here, so there's nothing to compare then.
+  if ((form.isNew || form.replacing) && !form.file) {
     const v = String(value || "").trim();
     if (v.length >= 8 && String(form.note || "").includes(v)) add("note", NOTE_HOLDS_VALUE);
   }
@@ -261,18 +297,20 @@ export function blocked(form, { status = null, mac = true } = {}) {
 // adds it to that step's handoff file). A new secret: one put. An existing one: a tier change
 // first (migrate, the value never typed again), then the new value (put: the whole policy, its
 // expiry renewed: the chip picked, else the one it had, else the default) or the other changes
-// (edit: only what changed).
+// (edit: only what changed). A file picked: the put carries its path (valueFile, which the CLI
+// reads) in place of a value (withValue false).
 export function saveSteps(form, e, { valueLen = 0, defaultTtl = "24h" } = {}) {
   const policy = (f) => ({ mode: f.mode, hosts: hostList(f.hosts), commands: f.mode === "http+cli" ? cmdList(f.commands) : [],
     allowShells: f.tier === "protected" && f.mode === "http+cli" && Boolean(f.allowShells), note: f.note || "" });
+  const source = form.file ? { valueFile: form.file.path, withValue: false } : { withValue: true };
   if (form.isNew) {
-    return [{ op: "put", name: form.name, scope: form.scope, tier: form.tier, ...policy(form), ttl: form.ttlPick || defaultTtl, withValue: true }];
+    return [{ op: "put", name: form.name, scope: form.scope, tier: form.tier, ...policy(form), ttl: form.ttlPick || defaultTtl, ...source }];
   }
   const steps = [];
   const ch = changes(form, e);
   if (ch.tier) steps.push({ op: "migrate", name: e.name, scope: e.scope, tier: ch.tier, withValue: false });
-  if (form.replacing && valueLen > 0) {
-    steps.push({ op: "put", name: e.name, scope: e.scope, tier: form.tier, ...policy(form), ttl: form.ttlPick || inferTtl(e) || defaultTtl, withValue: true });
+  if (form.replacing && hasValue(form, valueLen)) {
+    steps.push({ op: "put", name: e.name, scope: e.scope, tier: form.tier, ...policy(form), ttl: form.ttlPick || inferTtl(e) || defaultTtl, ...source });
     return steps;
   }
   const patch = {};
@@ -457,7 +495,7 @@ export function screenState({ on = true, entries = [], groups = [], query = "", 
 export function touched(form, { entry = null, valueLen = 0, start = null } = {}) {
   if (!form) return false;
   if (!form.isNew) return isDirty(form, entry, valueLen);
-  if (valueLen > 0) return true;
+  if (hasValue(form, valueLen)) return true;
   if (["name", "hosts", "commands", "note"].some((k) => String(form[k] ?? "").trim())) return true;
   if (!start) return false;
   return ["scope", "tier", "mode", "allowShells", "ttlPick"].some((k) => (form[k] ?? null) !== (start[k] ?? null));
@@ -548,8 +586,9 @@ export function unreadable(metaError) {
 }
 
 // The line beside "Value": while a value is typed, its length (the dots can't show an empty or
-// wrong paste); else what happens to it.
+// wrong paste); a file picked, that it's never shown; else what happens to it.
 export function valueSub(form, valueLen = 0, shown = false) {
+  if ((form.isNew || form.replacing) && form.file) return "From a file · its contents never shown";
   if ((form.isNew || form.replacing) && valueLen > 0) return `${shown ? "Shown" : "Masked"} · ${valueLen} character${valueLen === 1 ? "" : "s"}`;
   return form.isNew ? "Masked · cannot be viewed after saving" : "Write-only · never shown after save";
 }
@@ -575,9 +614,11 @@ export function moveKey(groups, sel, step) {
 // The box under the Note: the line herdr-ws-agent gives an agent starting in a workspace this
 // secret reaches (vaultfacts.js catalogLine, the same function), from the form as it is now:
 // the typed name (<name> until there's one), the note, the hosts, the commands (with CLI use),
-// the expiry the picked chip gives from now, else the one it has. Expired, agents aren't told
-// about it: line is null and words say so. title names who sees it.
-export function agentPreview(form, e, now = Date.now()) {
+// the expiry the picked chip gives from now, else the one it has; saved from a file (fromFile) as
+// the value about to be saved is (a picked file, a typed one: valueLen) or, with neither yet, as
+// the saved one was. Expired, agents aren't told about it: line is null and words say so. title
+// names who sees it.
+export function agentPreview(form, e, now = Date.now(), valueLen = 0) {
   const title = form.scope === "global" ? "What agents in every workspace see" : "What agents in this workspace see";
   const f = formEntry(form, now);
   const expiresAt = form.ttlPick ? f.expiresAt : e && typeof e.expiresAt === "number" ? e.expiresAt : null;
@@ -585,5 +626,6 @@ export function agentPreview(form, e, now = Date.now()) {
     return { title, line: null, words: "Nothing while it's expired: agents are only told about secrets they can use." };
   }
   const name = form.isNew ? (String(form.name || "").trim() || "<name>") : form.name;
-  return { title, line: catalogLine({ ...f, name, expiresAt }), words: null };
+  const fromFile = form.file ? true : form.isNew || (form.replacing && valueLen > 0) ? false : Boolean(e && e.fromFile);
+  return { title, line: catalogLine({ ...f, name, expiresAt, fromFile }), words: null };
 }

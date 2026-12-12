@@ -12,7 +12,9 @@
 // removed here too whatever happens. The value is in that file and nowhere else: not in an
 // argument, shared state, localStorage or a log, and the masked field is emptied as soon as Save
 // sends it. Nothing here can read a value back: there's no command that prints one. The eye in the
-// Value box shows what's being typed, only until anything moves away from it (hideValue).
+// Value box shows what's being typed, only until anything moves away from it (hideValue). A value
+// from a file (From file…, or a file dropped on the box) is never read here: the handoff carries
+// its path (valueFile) and the CLI reads it; this only asks `wc -c` its size.
 //
 // The rules (which state shows, what a row says, what Save sends, whether macOS will ask) are
 // vaultview.js; the secret's own rules are vaultfacts.js (a copy of ws-switcher's); the defaults
@@ -21,12 +23,12 @@
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { theme, shared, setShared, props, closeOverlay, home, appHome, readTextFile, writeTextFile, run, window, watchFolder, checking } from "herdr";
+import { theme, shared, setShared, props, closeOverlay, home, appHome, readTextFile, writeTextFile, run, window, watchFolder, checking, pickFiles } from "herdr";
 import { exec } from "./posix.js";
 import { parseMeta, exampleFor, lastUsedLabel, expiryDetail, TTL_CHOICES } from "./vaultfacts.js";
 import { vaultSetting, featureOn } from "./settingsfacts.js";
 import { cookiesInit, cookiesRender, cookiesClose } from "./cookies.js";
-import { VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_WORDS, LINE_BREAK_CMD, VALUE_FORMAT_HINT, NOTE_SUB, agentPreview, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, valueEye, scopeName, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks } from "./vaultview.js";
+import { VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_HINT, VALUE_FORMAT_HINT, withFile, fileLine, fileName, sizeFromWc, droppedFile, NOTE_SUB, agentPreview, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, valueEye, scopeName, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks } from "./vaultview.js";
 import { withAlpha } from "./alphafacts.js";
 
 const vaultDir = () => `${home()}/${VAULT_DIR}`;
@@ -92,6 +94,7 @@ export default class Vault extends View {
     this.unfinished = null; // UNFINISHED's record from a save closed part way (readUnfinished), until that secret saves
     this.copiedAt = 0;
     this.inbox = null; // a save's handoff file while it may hold the value (close() removes it)
+    this.picking = false; // From file…'s picker is open (a second press does nothing)
     this.searchIn = InputState.new({ value: "", placeholder: "Search secrets…" });
     this.nameIn = InputState.new({ value: "", placeholder: "develop-admin-cookie" });
     this.valueIn = InputState.new({ value: "", placeholder: "Paste the value" });
@@ -233,6 +236,63 @@ export default class Vault extends View {
     this.valueIn.set_masked(valueEye(this.valueShown).masked);
     this.valueIn.focus();
     cx.notify();
+  }
+
+  // Where a pick or drop began: the open secret (or new one), the form as loaded, and what was typed.
+  // The picker doesn't block the window, so takeFile compares it after every wait.
+  pickFrom() {
+    return { sel: this.sel, start: this.start, typed: this.valueIn.value() };
+  }
+
+  // From file…: the system's file picker, one file; the value is then that file (takeFile). A
+  // second press while the picker is open does nothing.
+  pickFile(cx) {
+    if (this.busy || !this.form || this.picking) return;
+    this.calm();
+    const from = this.pickFrom();
+    this.picking = true;
+    cx.spawn(async (cx) => {
+      try {
+        const picked = await pickFiles({ prompt: "Use", multiple: false })
+          .catch((e) => { this.said = { kind: "error", op: "file", message: `Couldn't open the file picker: ${errText(e)}`, field: "value" }; return null; });
+        if (picked && picked.length) await this.takeFile(picked[0], from);
+      } finally {
+        this.picking = false;
+      }
+      cx.notify();
+    });
+  }
+
+  // A file dropped on the Value box (or its file line): the same as picking it.
+  dropFile(paths, cx) {
+    if (this.busy || !this.form || !(this.form.isNew || this.form.replacing)) return;
+    const d = droppedFile(paths);
+    this.calm();
+    if (d.error) { this.said = { kind: "error", op: "file", message: d.error, field: "value" }; cx.notify(); return; }
+    const from = this.pickFrom();
+    cx.spawn(async (cx) => { await this.takeFile(d.path, from); cx.notify(); });
+  }
+
+  // The file becomes the value: its path, name and size on the form (`wc -c` tells the size; it
+  // fails on a folder or a file that can't be read, said under the box). Never its contents: the
+  // CLI reads it on Save. A typed value goes. Only onto the form it was picked for (from:
+  // pickFrom() when the pick or drop began): the same secret still open and taking a value (its
+  // other fields may have moved), with nothing typed since; else the pick is dropped.
+  async takeFile(path, from) {
+    const name = fileName(path);
+    const r = await exec("wc", ["-c", path], { timeout: 5000 }).catch((e) => ({ code: 1, stdout: "", stderr: errText(e) }));
+    const form = this.form;
+    if (!form || this.sel !== from.sel || this.start !== from.start || !(form.isNew || form.replacing) || this.busy) return;
+    if (this.valueIn.value() !== from.typed) return;
+    const size = r.code === 0 ? sizeFromWc(r.stdout) : null;
+    if (size === null) {
+      const why = String(r.stderr || "").trim().split("\n")[0].replace(/^wc:\s*/, "");
+      this.said = { kind: "error", op: "file", message: `Couldn't read ${name}${why ? `: ${why}` : ""}`, field: "value" };
+      return;
+    }
+    this.clearValue();
+    this.form = withFile(form, { path, name, size });
+    if (this.said && this.said.kind !== "denied") this.said = null;
   }
 
   dirty() { return isDirty(this.fv(), this.entry(), this.valueLen()); }
@@ -859,8 +919,20 @@ export default class Vault extends View {
     // While typed: the box with its eye inside at the right (the search box's way of holding a
     // button), styled as the Close ×. A saved value has no eye: it can't be read back.
     const eye = valueEye(this.valueShown);
-    const valueBox = h_flex().flex_1().min_w(0).h(34).pl(10).pr(4).gap(4).items_center().rounded(8).border_1()
-      .border_color(this.focusedIn === this.valueIn ? t.accent : fieldError("value") ? t.blocked : t.input).bg(t.background)
+    // A file dropped on the box (or on its file line) is the value, as From file… picks one.
+    const onDrop = (ev, cx) => this.dropFile(ev.paths, cx);
+    const valueBox = f.file
+      // A file picked: its name and size in place of the box, never its contents; the × takes it back.
+      ? h_flex().id("v-value-file").flex_1().min_w(0).h(34).pl(10).pr(4).gap(8).items_center().rounded(8).border_1()
+        .border_color(fieldError("value") ? t.blocked : t.input).bg(t.background).tooltip(f.file.path).on_drop(onDrop)
+        .child(div().flex_1().min_w(0).truncate().text_size(12).font_family("JetBrains Mono").text_color(t.foreground).child(fileLine(f.file)))
+        .child(div().id("v-value-file-x").size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.muted)
+          .when(!this.busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Take the file back")
+            .on_click((_e, cx) => { set({ file: null }); this.valueIn.focus(); cx.notify(); }))
+          .when(Boolean(this.busy), (el) => el.opacity(0.42))
+          .child(svg(ICON("x")).size(14)))
+      : h_flex().id("v-value-box").flex_1().min_w(0).h(34).pl(10).pr(4).gap(4).items_center().rounded(8).border_1()
+      .border_color(this.focusedIn === this.valueIn ? t.accent : fieldError("value") ? t.blocked : t.input).bg(t.background).on_drop(onDrop)
       .child(div().flex_1().min_w(0).child(Input.new(this.valueIn).w_full().h(32).text_size(12).text_color(t.foreground)
         .font_family("JetBrains Mono").tab_index(3)))
       .child(div().id("v-value-eye").size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.muted)
@@ -872,15 +944,15 @@ export default class Vault extends View {
       ? v_flex()
         .child(h_flex().gap(8).items_center()
           .child(valueBox)
-          .when(!f.isNew, (el) => el.child(this.button(t, "v-replace-cancel", "Cancel", "plain", (_e, cx) => { this.clearValue(); set({ replacing: false }); cx.notify(); }, !this.busy))))
+          .when(!f.file, (el) => el.child(this.button(t, "v-from-file", "From file…", "plain", (_e, cx) => this.pickFile(cx), !this.busy && !this.picking)))
+          .when(!f.isNew, (el) => el.child(this.button(t, "v-replace-cancel", "Cancel", "plain", (_e, cx) => { this.clearValue(); set({ replacing: false, file: null }); cx.notify(); }, !this.busy))))
         .when(!f.isNew, (el) => el.child(div().pt(5).text_size(11.5).line_height("16px").text_color(t.dim)
           .child(`Replacing updates the value in place for every agent and automation using ${f.name}.${e?.tier === "protected" ? " Automations you allowed will be asked about again." : ""}`)))
         // What to store: {{secret:name}} becomes exactly the value.
         .child(div().id("v-value-format").pt(5).text_size(11.5).line_height("16px").text_color(t.dim).child(VALUE_FORMAT_HINT))
-        // A one-line box drops a paste's line breaks, and the dots wouldn't show it.
-        // The command in one piece: the line wraps before it, never inside it.
-        .child(h_flex().pt(5).flex_wrap().gap_x(4).text_size(11.5).line_height("16px").text_color(t.dim)
-          .child(div().child(LINE_BREAK_WORDS)).child(div().whitespace_nowrap().child(LINE_BREAK_CMD)))
+        // A one-line box drops a paste's line breaks, and the dots wouldn't show it: a key file goes
+        // in as a file. Not said once one is picked.
+        .when(!f.file, (el) => el.child(div().id("v-line-breaks").pt(5).text_size(11.5).line_height("16px").text_color(t.dim).child(LINE_BREAK_HINT)))
       : h_flex().gap(8).items_center()
         .child(h_flex().flex_1().min_w(0).h(34).px(10).gap(8).items_center().rounded(8).border_1().border_color(t.border).bg(t.surface)
           .child(div().flex_1().text_size(13).text_color(t.muted).child("•••••••••••••"))
@@ -895,7 +967,7 @@ export default class Vault extends View {
     const used = e ? lastUsedLabel(e, now) : "";
     const allowed = e ? allowedAutomations(e) : "";
     // The line agents starting in a workspace it reaches get about it (herdr-ws-agent), as typed now.
-    const seen = agentPreview(f, e, now);
+    const seen = agentPreview(f, e, now, valueLen);
     const ext = expired ? extendTtl(e, vaultSetting(shared("workspaces.settings"), "default-ttl")) : null;
 
     // Blocked by the broker: the reason at the tier picker, with the way to Settings > Secrets.
