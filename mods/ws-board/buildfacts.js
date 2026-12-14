@@ -1223,6 +1223,13 @@ export function nextRun(run, own, change, kind = "preset") {
   return { on: kind === "agent" ? null : n.agent, model: n.model, effort: n.effort };
 }
 
+// The agent a preset's command runs, one a build can run on or not (OpenCode), null when the preset isn't known:
+// whose effort levels a saved run is read by, as herdr-ws-spec reads it (ws-switcher/specfacts.js presetAgent).
+function presetCli(name, presets) {
+  const command = (presets ?? []).find((p) => p?.name === name)?.command;
+  return command ? agentKey(K.programOf(launcherSplit(K.words(String(command))).argv)) || null : null;
+}
+
 // A command's words (env, VAR=x and the launcher already off) with a run in place of their own agent, model and effort:
 // { argv, same, lead }. words: that agent's argv as Herdr starts it (knownAgents()' run), when it's known. Another agent
 // takes none of the old one's: its model, its effort, the flags the new one hasn't (knobs.js swapProgram), nor the
@@ -1262,7 +1269,7 @@ export function buildSourceFrom({ settingsText = null, status = null, presets = 
     if (bad) return { why: "bad", said: bad };
     if (run.on && agentsKnown && !agents.some((a) => a && a.installed !== false && agentKey(a.key) === run.on)) return { why: "on", said: null };
     const [kind, name] = [id.split(":")[0], id.replace(/^(preset|agent):/, "")];
-    const said = kind === "preset" ? readRun(run, { kind, name, own: buildOwn(id, presets, agents).agent }).bad : null;
+    const said = kind === "preset" ? readRun(run, { kind, name, own: presetCli(name, presets) }).bad : null;
     return said ? { why: "bad", said } : null;
   };
   const defWhy = first && first === def ? runWhy(def, defRun, defBad) : null;

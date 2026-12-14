@@ -10,7 +10,7 @@
 // files (covers proposed and accepted, who proposed and accepted a file with no front matter) is
 // .herdr.json in the same folder; a file's own front matter wins over it.
 
-import { RUN_AGENTS, RUN_KEYS, NO_RUN, hasRun, agentKey, readRun } from "./runonfacts.js";
+import { RUN_KEYS, NO_RUN, hasRun, agentKey, readRun } from "./runonfacts.js";
 import * as K from "./knobs.js";
 
 // ---------------------------------------------------------------------------------------------
@@ -210,7 +210,8 @@ export function BUILD_PICK(v, own = null) {
   const { run, bad } = readRun(v, { kind: preset !== null ? "preset" : "agent", name: preset ?? agent, own });
   return { pick: { preset, agent, ...run, ...(bad ? { bad } : {}) } };
 }
-// The agent a preset file's command runs, when it's one a build can run on (RUN_AGENTS), else null: past env, VAR=x,
+// The agent a preset file's command runs, whichever it is (readRun refuses an effort for one that takes none), null for
+// a file without a command: past env, VAR=x,
 // the launcher and the launcher's own options, as the board reads it (ws-board/buildfacts.js buildOwn).
 export function presetAgent(text) {
   const line = splitFront(text)?.head.split(/\r?\n/).find((l) => /^\s*command\s*:/.test(l));
@@ -219,8 +220,7 @@ export function presetAgent(text) {
   while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[i] ?? "")) i++;
   if (/(^|[\\/])herdr-ws-agent$/.test(w[i] ?? "")) i++;
   while (/^--(account|remote|model|effort|instructions|task)$/.test(w[i] ?? "")) i += 2;
-  const agent = agentKey(K.programOf(w.slice(i)));
-  return RUN_AGENTS.includes(agent) ? agent : null;
+  return agentKey(K.programOf(w.slice(i))) || null;
 }
 // The block's value for a pick of who builds, "preset:<name>" or "agent:<key>" (the dialog's id): null when it isn't one.
 export function buildBlockValue(id) {
