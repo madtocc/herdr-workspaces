@@ -30,7 +30,8 @@ import { PICK_ORDER, PICK_NAMES, pickKey, presetOwn, effectivePick, pickSummary,
   decisionBranch, freeBranch, branchProblem, whereChips, whereStart, OUT_LABEL, recordNote, noBranchLine, keepsOutLine, branchNote, agentName, askDelivery, handDiffersNote,
   PICKERS, specBranch, startSpecNote, specNoBranchLine, docChoices } from "./pickfacts.js";
 import { readPick, presetNamed, specStatus, spec, startRecord, repoInfo, startSpec, addDocuments, listDocs, docsDirOf, resolvePick, resolveBuild } from "./launch.js";
-import { buildPickWords, buildArgs, withBuildPick, parseBuildPick } from "./buildfacts.js";
+import { buildPickWords, buildArgs, withBuildPick, parseBuildPick, buildOwn, NO_RUN } from "./buildfacts.js";
+import { RunOn } from "./runon.js";
 import { handArgs } from "./viewfacts.js";
 
 // Each dialog's size, for openOverlay.
@@ -423,13 +424,16 @@ export class AgentPicker {
 // The board's start dialog's pick of who builds (a preset or an installed agent), with the gear's Kept for row.
 // It shows what the workspace builds with (launch.js resolveBuild: the board's own rule, buildfacts.js
 // buildSourceFrom) and saves a pick where that one came from: the workspace's own through herdr-ws-spec set agent
-// build, else "build" in ~/.herdr/settings.jsonc (buildfacts.js withBuildPick, the dialog's own writer).
+// build, else "build" in ~/.herdr/settings.jsonc (buildfacts.js withBuildPick, the dialog's own writer). Under who
+// builds, the dialog's Run on chips (runon.js): another agent for a preset, a model and an effort, over its own.
 export class BuildPicker {
   constructor(workspace, cx) {
     this.workspace = workspace;
     this.gear = true;
     this.src = null;  // buildSourceFrom's answer: { start, shown, from, why, choices, def, name }
     this.pick = null; // the pick id shown ("preset:<name>", "agent:<key>")
+    this.run = { ...NO_RUN }; // what it runs on over its own: { on, model, effort }, null for Default
+    this.runOn = new RunOn(cx, { onPick: (run, cx) => this.put(this.pick, run, cx) });
     this.from = "default";
     this.open = false;
     this.shut = 0;
@@ -448,6 +452,7 @@ export class BuildPicker {
     this.src = src;
     this.from = src.from;
     this.pick = src.shown;
+    this.run = src.shownRun;
   }
   normal(src) {
     if (src.why === "broken" && src.parse && this.src && this.src.from !== "own" && this.src.why !== "broken") return { ...src, why: null, parse: false };
@@ -461,17 +466,30 @@ export class BuildPicker {
       if (!src || src.unread || this.readFailed || JSON.stringify(this.normal(src)) !== JSON.stringify(this.src)) { this.take(src); cx.notify(); }
     });
   }
-  summary() { return this.pick ? buildPickWords(this.pick, this.src?.choices) : this.src ? "Nobody yet" : "Reading…"; }
-  toggle(cx) { if (this.open) { this.close(cx); return; } this.open = true; this.error = null; cx.notify(); }
-  close(cx) { if (!this.open) return; this.open = false; cx?.notify(); }
+  summary() { return this.pick ? buildPickWords(this.pick, this.src?.choices, this.run) : this.src ? "Nobody yet" : "Reading…"; }
+  toggle(cx) { if (this.open) { this.close(cx); return; } this.open = true; this.error = null; this.lookModels(cx); cx.notify(); }
+  // The pick shown, handed to the Run on chips; false when it has none (no longer offered, or an agent like Cursor).
+  showRun() {
+    const c = (this.src?.choices ?? []).find((x) => x.id === this.pick);
+    if (!c) return false;
+    this.runOn.show({ kind: c.kind, name: c.label ?? c.name, own: buildOwn(c.id, this.src.presets, this.src.agents), run: this.run });
+    return this.runOn.offers();
+  }
+  lookModels(cx) { if (this.showRun()) this.runOn.lookModels(this.runOn.shown().agent, cx); }
+  close(cx) { if (!this.open) return; this.open = false; this.runOn.leaveBox(); cx?.notify(); }
 
+  // A press on who builds: another one runs with its own agent, model and effort again (the dialog's rule).
+  choose(id, cx) { this.put(id, id === this.pick ? this.run : { ...NO_RUN }, cx); }
   // A press: shown at once and saved where the pick came from; while Kept for moves it, held (to this workspace)
   // or ignored (to every workspace: it would be built on the own pick that is leaving), as the other rows do.
-  choose(id, cx) {
-    if (this.readFailed || !this.src) { cx.notify(); return; }
-    if (this.scoping && this.scopeTo === "every") return;
+  // false: not taken.
+  put(id, run, cx) {
+    if (this.readFailed || !this.src || !id) { cx.notify(); return false; }
+    if (this.scoping && this.scopeTo === "every") return false;
     this.pick = id;
+    this.run = run;
     this.error = null;
+    this.lookModels(cx);
     cx.notify();
     if (this.scoping) { this.heldPick = true; return; }
     this.save(cx);
@@ -485,9 +503,9 @@ export class BuildPicker {
       try {
         while (this.saveWanted) {
           this.saveWanted = false;
-          const want = this.pick;
+          const want = this.pick, run = this.run;
           if (this.from === "own") {
-            const args = buildArgs(want, ["--workspace", this.workspace]);
+            const args = buildArgs(want, ["--workspace", this.workspace], run);
             if (!args) { this.error = "This name can't be kept in workspace.jsonc."; continue; }
             try { await spec(args); }
             catch (e) { this.error = `Couldn't keep the pick for ${this.wsName()}: ${message(e)}`; }
@@ -495,7 +513,7 @@ export class BuildPicker {
           }
           for (let i = 0; ; i++) {
             const old = await readTextFile(file).catch(() => null);
-            const out = withBuildPick(old, want);
+            const out = withBuildPick(old, want, run);
             if (out == null) {
               this.error = parseBuildPick(old).error
                 ? "~/.herdr/settings.jsonc isn't valid JSONC, so who builds isn't remembered. Fix the file to keep it."
@@ -524,18 +542,19 @@ export class BuildPicker {
     this.heldPick = false;
     this.error = null;
     cx.notify();
-    const args = buildArgs(which === "own" ? this.pick : null, ["--workspace", this.workspace]);
+    const args = buildArgs(which === "own" ? this.pick : null, ["--workspace", this.workspace], this.run);
     if (!args) { this.scoping = false; this.error = "This name can't be kept in workspace.jsonc."; cx.notify(); return; }
     cx.spawn(async (cx) => {
       try {
         await spec(args);
         const src = await resolveBuild(this.workspace);
-        const held = this.heldPick ? this.pick : null;
+        const held = this.heldPick ? { pick: this.pick, run: this.run } : null;
         this.take(src);
-        if (held && !src.unread) { this.pick = held; this.scoping = false; this.save(cx); }
+        if (held && !src.unread) { this.pick = held.pick; this.run = held.run; this.scoping = false; this.save(cx); }
       } catch (e) {
         this.error = `Couldn't change where the pick is kept: ${message(e)}`;
         this.pick = this.src?.shown ?? this.pick;
+        this.run = this.src?.shownRun ?? this.run;
       } finally { this.scoping = false; this.heldPick = false; cx.notify(); }
     });
   }
@@ -544,7 +563,7 @@ export class BuildPicker {
     return h_flex().id(`${idp}-trigger`).h(28).px(10).gap(6).flex_none().items_center().rounded(7).border_1()
       .border_color(this.open ? t.accent : t.input).bg(t.raised).text_size(12).text_color(t.foreground)
       .cursor_pointer().hover((s) => s.bg(t.hover))
-      .when(!this.open, (el) => el.tooltip("Who leads a build: a preset or an agent"))
+      .when(!this.open, (el) => el.tooltip("Who leads a build: a preset or an agent, and what it runs on"))
       .on_mouse_down("left", () => { const d = Date.now() - this.shut; this.skip = this.shut > 0 && d >= 0 && d < 300; })
       .on_click((_e, cx) => { if (this.skip) { this.skip = false; return; } this.toggle(cx); })
       .child(div().child(this.summary()))
@@ -554,19 +573,18 @@ export class BuildPicker {
     return Popup.new(`${idp}-popup`, this.trigger(t, idp)).anchor("bottom_left")
       .when(this.open, (el) => el.content(this.panel(t, idp)));
   }
-  // Kept for, then the start dialog's choices: its presets, then the installed agents.
+  // Kept for, then the start dialog's choices: its presets, then the installed agents, then what the pick runs on. The
+  // chips scroll once they're taller than the panel may be (many presets); the last line stays.
   panel(t, idp) {
     const section = (text) => div().flex_none().pt(10).pb(5).text_size(11.5).text_color(t.dim).child(text);
     const choices = this.src?.choices ?? [];
     const presets = choices.filter((c) => c.kind === "preset"), agents = choices.filter((c) => c.kind === "agent");
     // A pick no longer offered still shows, lit, so the row's amber line has its chip.
     const gone = this.pick && !choices.some((c) => c.id === this.pick) ? [{ id: this.pick, kind: this.pick.split(":")[0], name: this.pick.replace(/^(preset|agent):/, "") }] : [];
-    const chips = (list) => h_flex().flex_none().gap(6).flex_wrap()
-      .children(list.map((c) => chip(t, `${idp}-${c.id}`, c.label ?? c.name, this.pick === c.id, (cx) => this.choose(c.id, cx), c.tip || null)));
-    return v_flex().id(`${idp}-panel`).p(12).pt(4).text_size(12.5).text_color(t.foreground)
-      .w(360).mb(4).rounded(8).shadow_md().border_1().border_color(t.border).bg(t.popover)
-      .on_mouse_down_out((_e, cx) => { this.close(cx); this.shut = Date.now(); })
-      .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+    const chips = (cs) => h_flex().flex_none().gap(6).flex_wrap()
+      .children(cs.map((c) => chip(t, `${idp}-${c.id}`, c.label ?? c.name, this.pick === c.id, (cx) => this.choose(c.id, cx), c.tip || null)));
+    const runs = this.showRun();
+    const list = v_flex().id(`${idp}-list`).flex_1().min_h(0).overflow_y_scrollbar()
       .child(section("Kept for"))
       .child(h_flex().flex_none().gap(6).flex_wrap()
         .child(chip(t, `${idp}-scope-every`, "Every workspace", this.from === "default", (cx) => this.scope("every", cx)))
@@ -577,6 +595,12 @@ export class BuildPicker {
       .child(presets.length || gone.some((g) => g.kind === "preset") ? chips([...presets, ...gone.filter((g) => g.kind === "preset")]) : div().text_size(12).text_color(t.dim).child("No presets here."))
       .child(section("Agent"))
       .child(agents.length || gone.some((g) => g.kind === "agent") ? chips([...agents, ...gone.filter((g) => g.kind === "agent")]) : div().text_size(12).text_color(t.dim).child("Checking installed agents…"))
+      .when(runs, (el) => el.children(this.runOn.sections(t, `${idp}-run`, "Run on")));
+    return v_flex().id(`${idp}-panel`).p(12).pt(4).text_size(12.5).text_color(t.foreground)
+      .w(360).max_h(540).mb(4).rounded(8).shadow_md().border_1().border_color(t.border).bg(t.popover)
+      .on_mouse_down_out((_e, cx) => { this.close(cx); this.shut = Date.now(); })
+      .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+      .child(list)
       .when(Boolean(this.error), (el) => el.child(div().pt(8).text_size(11.5).text_color(t.blocked).child(this.error)))
       .child(div().h(1).flex_none().mt(12).mb(8).bg(t.border))
       .child(div().text_size(11.5).text_color(t.dim).child(`A pick here is kept for Build slices and Build together…${this.from === "own" ? ` in ${this.wsName()} only` : ""}; the start dialog opens with it.`));

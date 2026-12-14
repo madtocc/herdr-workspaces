@@ -1,5 +1,6 @@
 // runon.js: the Run on picker of a build: the agent a preset runs on instead of its own, and the model and effort of
-// a preset or a raw agent. The board's start dialog draws it beside who builds. Same trigger, popup, chips and model
+// a preset or a raw agent. The board's start dialog draws it beside who builds (trigger and popup), Specs' gear its chips
+// in the Builds cards together picker (sections). Same trigger, popup, chips and model
 // box as Specs' Agent picker (ws-specs dialogs.js AgentPicker); the rules are buildfacts.js (buildOwn, nextRun) and
 // runonfacts.js. It keeps no pick of its own: show() hands it what to draw, a press calls onPick(run, cx). The same file
 // is in mods/ws-board and mods/ws-specs, because mods can't import across folders (scripts/copies.txt).
@@ -149,8 +150,9 @@ export class RunOn {
         .child(div().text_size(11.5).text_color(t.dim).child("Remembered with who builds once it starts."))));
   }
 
-  // Agent (a preset's), Model and Effort, as chips; the model box takes any name.
-  sections(t, idp) {
+  // Agent (a preset's), Model and Effort, as chips; the model box takes any name. agentLabel: the first one's heading,
+  // for a picker that has an Agent of its own.
+  sections(t, idp, agentLabel = "Agent") {
     const section = (text) => div().flex_none().pt(10).pb(5).text_size(11.5).text_color(t.dim).child(text);
     const row = () => h_flex().flex_none().gap(6).flex_wrap().items_center();
     const chip = (id, label, on, action) => div().id(`${idp}-${id}`).h(26).px(10).flex_none().flex().items_center().rounded(13).border_1()
@@ -160,7 +162,7 @@ export class RunOn {
     const e = this.shown(), pick = asPick(this.run), out = [];
     if (this.kind === "preset") {
       const agents = RUN_AGENTS.filter((k) => !this.installed || this.installed.includes(k) || k === e.agent);
-      out.push(section("Agent"), row().children(agents.map((k) => chip(`agent-${k}`, RUN_NAMES[k], e.agent === k, (cx) => this.choose({ on: k }, cx)))));
+      out.push(section(agentLabel), row().children(agents.map((k) => chip(`agent-${k}`, RUN_NAMES[k], e.agent === k, (cx) => this.choose({ on: k }, cx)))));
     }
     if (e.agent) {
       const models = this.modelsFor(e.agent, this.run.model), typed = this.modelIn.value().trim();
