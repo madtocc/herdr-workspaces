@@ -1,4 +1,4 @@
-// mergedialog.js: the Merge pull request dialog, which a Worktrees row's Merge… opens: ws-changes as a dialog with
+// mergedialog.js: the Merge pull request dialog, which Merge… on a Worktrees row or a board card opens: ws-changes as a dialog with
 // mergefacts.js mergeOverlay()'s props { dialog: "merge", url, number, title, branch, base, root }. It asks GitHub (gh)
 // about the pull request and its repo as it opens, and shows how its checks and review stand, what in the branch's
 // worktree on this computer isn't in it yet, and the repo's merge methods, GitHub's default for you lit. Nothing is
@@ -16,7 +16,7 @@ import { theme, props, closeOverlay, setShared, shared, checking, agents, termin
 import { exec } from "./posix.js";
 import { switcherAway } from "./floatfacts.js";
 import { MERGE_KEY, MERGE_OPEN_KEY, OPEN_BEAT, READ_TIMEOUT, METHODS, NOT_ALLOWED, MERGE_WIDTHS, prRef, viewArgs, repoArgs, parsePull, parseRepo, pickMethod, gaveUp, readProblem,
-  treeOf, treePaths, unpushedArgs, workingIn, factLines, whyOff, overLine, mergeLabel, mergeOf, isMerging, withAsk, withoutAsk, withEnd, withOpen, tooSoon } from "./mergefacts.js";
+  isCheckoutOf, treeOf, treePaths, unpushedArgs, workingIn, factLines, whyOff, overLine, mergeLabel, mergeOf, isMerging, withAsk, withoutAsk, withEnd, withOpen, tooSoon } from "./mergefacts.js";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
 const AWAY = "Show the sidebar to do this";
@@ -83,15 +83,19 @@ export class MergeDialog {
     });
   }
 
-  // The branch's worktree on this computer: its commits that aren't pushed and its uncommitted files, only read.
+  // The branch's worktree on this computer: its commits that aren't pushed and its uncommitted files, only read. Nothing
+  // when the folder given is another repo's (isCheckoutOf): a branch there only shares its name.
   async readHere(f) {
     const root = props()?.root;
     this.tree = null; this.local = {};
     if (!root || f.fork) return; // a fork's branch may only share its name with one here
+    // known: the pull request's head is in that repo (its worktrees share their commits).
+    const [remotes, head] = await Promise.all([git(root, ["remote", "-v"]), f.head ? git(root, ["cat-file", "-e", `${f.head}^{commit}`]) : null]);
+    const known = head?.code === 0;
+    if (!isCheckoutOf(remotes.code === 0 ? remotes.stdout : "", this.ref, known)) return;
     const all = await git(root, ["worktree", "list", "--porcelain"]);
     const path = all.code === 0 ? treeOf(all.stdout, f.ref) : null;
     if (!path) return;
-    const known = f.head && (await git(path, ["cat-file", "-e", `${f.head}^{commit}`])).code === 0;
     const [ahead, st] = await Promise.all([git(path, unpushedArgs(known ? f.head : null)), git(path, ["status", "--porcelain"])]);
     this.tree = path; this.trees = treePaths(all.stdout);
     this.local = { unpushed: ahead.code === 0 ? Number(ahead.stdout.trim()) || 0 : 0, dirty: st.code === 0 ? st.stdout.split("\n").filter((l) => l.trim()).length : 0 };
@@ -141,9 +145,11 @@ export class MergeDialog {
     cx.notify();
   }
 
-  // Esc, ×, Cancel and Close. A merge under way goes on (ws-switcher/mergerun.js).
+  // Esc, ×, Cancel and Close. A merge under way goes on (ws-switcher/mergerun.js). The stamp: the board ignores a click
+  // for 500 ms (its dialogJustClosed()), so a double-click here doesn't open or start the card under it.
   close() {
     this.cleanup();
+    setShared("workspaces.board.closed", Date.now());
     closeOverlay(props()?.overlay);
   }
   // Also from Changes' close(), however the dialog went.

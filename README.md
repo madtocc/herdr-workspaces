@@ -241,6 +241,10 @@ terminals.
   check fails or a review arrives, and moves to the last column when it merges.
   A card still in Todo when its pull request opens moves to Review. A spec card
   follows each repo's pull request its slice rows name, one status per repo.
+- **Merge… from the card.** A pull request that's open, ready and without conflicts
+  has it on the card, its list row and in the task dialog: a small dialog with its
+  checks and review, what you haven't pushed yet and the repo's merge methods.
+  Merge there merges it on GitHub, and the card moves to the last column.
 - **Build cards together.** A spec is one card, its slices rows inside it that
   unfold on the card, and its **Build N slices…** starts one agent for all of them. ⌘-click
   (Ctrl-click) selects any cards, and **Build together…** in the bar at the
@@ -288,6 +292,10 @@ workspace: a tab in the tab bar of each of its spaces.
   agent with **Generate**, whose ▾ picks the agent, model and effort, following
   your `PR.md` rules and the repo's pull request template; previewed as
   Markdown), with a nudge toward Conventional Commits where the repo uses them.
+
+- **Merge…** on a row whose pull request is open, ready and without conflicts
+  opens the same dialog as a board card's, and the row says Merged once GitHub
+  does. It never goes around the repo's own rules.
 
 ### History
 
@@ -1041,7 +1049,11 @@ board's agent there. On a row whose open pull request is behind its base or conf
 that agent is told to merge the base in and push to the pull request's branch without asking
 (never forced). Mark ready on a row whose pull request is a draft (or Mark N ready on
 the ticked ones) runs `gh pr ready <number>` in its repo with your login, which changes that
-pull request on GitHub; only on that click. Removing a worktree there (after a confirmation)
+pull request on GitHub; only on that click. Merge… on a row or a board card opens a dialog that reads
+the pull request and its repo (`gh pr view`, `gh repo view`) and the branch's worktree here (`git
+remote`, `worktree list`, `cat-file`, `rev-list`, `status`); only Merge in it runs `gh pr merge <number>` (`--squash`, `--merge` or
+`--rebase`, with `--match-head-commit`; never `--admin` or `--delete-branch`) with your login, which merges that
+pull request on GitHub and can't be undone from Herdr. Removing a worktree there (after a confirmation)
 deletes its folder with `git worktree remove`; the branch stays. On a branch with commits its
 base lacks, Changes reads `origin`'s default branch and the count (`git remote`, `symbolic-ref`,
 `rev-list`) and asks `gh pr list --head` with your login whether it has a pull request: when the
@@ -1383,7 +1395,8 @@ launcher looks for Lightpanda (`HERDR_BROWSER_BIN`, `~/.herdr/browser/bin/`,
 Besides that, these use the network: GitHub automations (`gh api` with your login, every
 2 minutes per watched repo), cards with a `pr:` or `branch:` line (`gh pr view`
 with your login, every minute per open pull request; Mark ready on a card or in its task dialog, on a click,
-runs `gh pr ready <its link>`, which takes it out of draft on GitHub), the board's GitHub view
+runs `gh pr ready <its link>`, which takes it out of draft on GitHub), Merge… on a Worktrees row or a card (`gh pr view`
+and `gh repo view` as its dialog opens, and `gh pr merge` only when you press Merge there), the board's GitHub view
 (`gh api graphql` and `gh project list` with your login: the linked project board
 when its last read is over 10 minutes old and the view is open, and the items you
 took every 5 minutes; it only reads, writes the board's link into `workspace.jsonc`

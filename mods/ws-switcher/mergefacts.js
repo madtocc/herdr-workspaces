@@ -1,7 +1,7 @@
 // mergefacts.js: Merge… on a pull request, as plain data: which ones offer it, what GitHub says about one and its repo,
 // the dialog's lines and button, the gh calls, what a merge came to, and the marks its copies share. No imports, so
-// `node` can test it. Copied in ws-switcher (mergerun.js, which merges), ws-changes (mergedialog.js, the dialog) and
-// ws-worktrees (the rows); the copies are kept the same.
+// `node` can test it. Copied in ws-switcher (mergerun.js, which merges), ws-changes (mergedialog.js, the dialog),
+// ws-worktrees (the rows) and ws-board (the cards, mergecardfacts.js); the copies are kept the same.
 //
 // A merge is asked for in shared MERGE_KEY, one entry per pull request (prRef's key):
 //   { [key]: { id, key, url, number, title, branch, base, head, method, at,
@@ -141,6 +141,18 @@ export function pickMethod(repo, picked = null) {
 }
 
 // --- what's on this computer ---
+
+// Whether a folder is a checkout of the pull request's repo: one of its remotes (`git remote -v`) names the same
+// owner/repo (https or ssh, with or without .git, any case; upstream when origin is your fork), or it has the pull
+// request's head commit (`hasHead`: a repo renamed or moved since, its remote still the old address). Not the host, which
+// an ssh config can rename. A folder only named like the repo may be another's: its branches say nothing about this one.
+export function isCheckoutOf(remotes, ref, hasHead = false) {
+  if (!ref) return false;
+  return hasHead || String(remotes ?? "").split(/\r?\n/).some((l) => {
+    const url = /^\S+\s+(.+?)(?:\s+\((?:fetch|push)\).*)?$/.exec(l.trim())?.[1] ?? "";
+    return (/[:/]([^/:\s]+\/[^/\s]+?)(?:\.git)?\/*$/i.exec(url)?.[1] ?? "").toLowerCase() === ref.repo.toLowerCase();
+  });
+}
 
 // The folder `git worktree list --porcelain` has that branch checked out in, or null.
 export function treeOf(porcelain, branch) {

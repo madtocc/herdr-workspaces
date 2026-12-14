@@ -4,8 +4,9 @@
 //
 //   - its card shows one status (Checks failing, Changes requested, Conflicts,
 //     Checks running, Ready to merge, Merged, …): shared "workspaces.prs",
-//     { <task file>: { number, url, label, tone, tip, ws, taskId, terminal, tab, waking } }, drawn by
-//     ws-board (and the bell lists a failing one nobody works on: notif.js);
+//     { <task file>: { number, url, label, tone, tip, draft, state, conflicts, title, branch, base, folder, ws, taskId,
+//     terminal, tab, waking } }, drawn by ws-board (and the bell lists a failing one nobody works on: notif.js);
+//     folder: a checkout of its repo on this computer, or null, for Merge…'s dialog;
 //   - the card's agent is sent a message (`hc send`) when a check fails, when it
 //     conflicts with its base, or when reviews arrive, once it's free;
 //   - you get a toast when it's ready to merge, was closed, or needs someone and
@@ -13,7 +14,7 @@
 //     ("ws-switcher.show/board/<workspace>/<card>"), and the bell keeps it (notif.js);
 //   - a card still in a column before the board's start one when its pull request
 //     opens moves to the finish column (the start one for a draft), once;
-//   - a merged one moves its card to the board's last column.
+//   - a merged one moves its card to the board's last column. One Merge… just saw end is read at once (soon()).
 //
 // A spec card (its slices are rows of its ## Slices table) is followed for every pull request its rows name: one per
 // unique (repo, branch), and one per PR link a row holds (slicetable.js prUnits). Each one is a status of its own
@@ -34,6 +35,7 @@ import * as fs from "fs/promises";
 import { wsDir, tilde, message, exists, expand, boardOf, split, field, withFields, folderPath, Store } from "./automations.js";
 import { FIELDS, BRANCH_FIELDS, clean, parsePr, repoOfRemote, facts, chip, step, openColumn, mergeWakes, stillTrue, wakeText, wakeLines, rowAgent, branchPr, mergedToast } from "./prfacts.js";
 import { parentMoves } from "./parentfacts.js";
+import { prRef as pullRef } from "./mergefacts.js";
 // The spec a card names (its spec: line): where its file is and its slice ids, read as herdr-ws-spec reads them.
 import { parseJsonc, readBlock, masterOn, parseSpec, SAFE_ID, SPEC_FILE, REPO_SPECS } from "./specfacts.js";
 // A spec card's Slices table: a merge closes its rows by spec sync's rule, and the card once every row is closed
@@ -44,6 +46,8 @@ const OPEN = 60e3;    // how often an open pull request is read
 const SLOW = 300e3;   // … a closed one, or a branch that has none yet
 const RETRY = 120e3;  // … after gh couldn't read it
 const STALE = 600e3;  // a status this old isn't shown: it may no longer be true
+const SOON = 10e3;    // … one Merge… just saw end (soon()), while GitHub still says open
+const SOON_FOR = 60e3; // … for this long, then as any open one
 const RESEND = 15e3;  // a message that didn't go in is tried again after this
 const WORK_GAP = 5000;
 const STORE = "prs";
@@ -75,6 +79,7 @@ export class PrWatcher {
     this.tasks = {};          // key -> one pull request a card is followed for (its file, or "<file>#…": slicetable.js prUnits)
     this.work = {};           // key -> { since, until }: when its agent was last working
     this.repos = {};          // folder -> { repo } or { error, at }
+    this.ended = new Map();   // pull request (mergefacts.js prRef's key) -> when Merge… saw it merged or closed (soon())
     this.sending = new Set(); // keys with a message on its way
     this.me = null;           // your GitHub login: your own reviews while the agent works are its replies
     this.looked = 0;
@@ -220,7 +225,7 @@ export class PrWatcher {
       }
       const stale = e.err && now - (e.at ?? 0) > STALE ? e.err : null;
       // waking: news is waiting to be sent to the card's agent (deliver()), so the bell holds off.
-      out[t.key] = { ...chip(e.f, stale), ...who, waking: Boolean(e.queue?.length) };
+      out[t.key] = { ...chip(e.f, stale), folder: e.folder ?? null, ...who, waking: Boolean(e.queue?.length) };
     }
     if (JSON.stringify(out) !== JSON.stringify(shared("workspaces.prs") ?? null)) setShared("workspaces.prs", out);
   }
@@ -268,9 +273,26 @@ export class PrWatcher {
     });
   }
 
+  // A pull request the Merge dialog or the switcher just saw merged or closed (mergerun.js; the background runner gets it
+  // as a file): its cards are read now, not up to a minute later, and again every 10 s for a minute while gh fails or
+  // GitHub still says open. key: mergefacts.js prRef's.
+  soon(key) {
+    if (typeof key !== "string" || !key) return;
+    this.ended.set(key, Date.now());
+    this.looked = 0;
+  }
+  // Whether this one waits for such a read.
+  wantsSoon(t, now) {
+    const e = this.state.items[t.key];
+    if (!this.ended.size || (e?.f && e.f.state !== "open")) return false;
+    const at = this.ended.get(pullRef(e?.f?.url ?? t.pr)?.key);
+    if (at === undefined || Math.abs(now - at) >= SOON_FOR) return false;
+    return (e?.tried ?? 0) < at || Math.abs(now - e.tried) >= SOON;
+  }
+
   due(t, now) {
     const e = this.state.items[t.key];
-    if (!e) return true;
+    if (!e || this.wantsSoon(t, now)) return true;
     // Merged: nothing more, except on a spec card's branch whose rows aren't all closed yet (a row still being built
     // there may get a pull request of its own), looked at again slowly (read()).
     if (e.f?.state === "merged") return Boolean(this.reopens(t)) && !t.last && now - (e.tried ?? 0) >= SLOW;
@@ -280,7 +302,9 @@ export class PrWatcher {
   }
 
   look(cx, now) {
-    const list = Object.values(this.tasks).filter((t) => this.due(t, now));
+    for (const [key, at] of this.ended) if (Math.abs(now - at) >= SOON_FOR) this.ended.delete(key);
+    // The ones Merge… just saw end first: each read can take a while.
+    const list = Object.values(this.tasks).filter((t) => this.due(t, now)).sort((a, b) => Number(this.wantsSoon(b, now)) - Number(this.wantsSoon(a, now)));
     if (!list.length) { this.publish(); return; } // a status may have gone stale meanwhile
     this.busy = true;
     cx.spawn(async (cx) => {

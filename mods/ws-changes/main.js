@@ -72,7 +72,7 @@
 //    over it (prdialog.js editRules, floatfile.js); Generate follows those and the repo's pull request
 //    template. Write | Preview shows the description as Markdown (TextView, through mdpreview.js). close() (new here) has the dialog delete codex's schema file if one is left.
 // 11. Merge… (mergedialog.js, mergefacts.js, copied from ws-switcher): the Merge pull request dialog, which is this mod
-//    with props { dialog: "merge", … }; a Worktrees row opens it, nothing in Changes does. The switcher merges
+//    with props { dialog: "merge", … }; a Worktrees row and a board card open it, nothing in Changes does. The switcher merges
 //    (ws-switcher/mergerun.js). close() has it say it's gone (shared "workspaces.pr.merge.open").
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, Popup, h_resizable, resizable_panel, ScrollHandle } from "gpui-base";
@@ -163,7 +163,7 @@ export default class Changes extends View {
   init(_props, cx) {
     // The Open a pull request dialog (Push & PR… here, Open PR… in Worktrees): nothing else of Changes.
     if (props()?.dialog === "pr") { this.prd = new PrDialog(cx); return; }
-    // The Merge pull request dialog (a Worktrees row's Merge…): the same.
+    // The Merge pull request dialog (Merge… on a Worktrees row or a board card): the same.
     if (props()?.dialog === "merge") { this.mgd = new MergeDialog(cx); return; }
     this.files = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.message = ""; this.handle = cx.focus_handle();
     this.size = null; this.railW = RAIL; this.listScroll = ScrollHandle.new();

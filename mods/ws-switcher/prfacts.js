@@ -85,16 +85,19 @@ export function ready(f) {
     && (f.decision === "" || f.decision === "APPROVED") && !["BLOCKED", "BEHIND", "DIRTY", "UNKNOWN", "DRAFT"].includes(f.merge);
 }
 
-// The one status a card shows: { number, url, label, tone, tip, draft }. `tone` is a
-// theme color's name; `draft`: open and a draft, whatever the label says (the board's Mark ready). `stale`: why GitHub couldn't be read for a while; then
-// there's no status, because the last one may no longer be true.
+// The one status a card shows: { number, url, label, tone, tip, draft, state, conflicts, title, branch, base }. `tone` is a
+// theme color's name; `draft`: open and a draft, whatever the label says (the board's Mark ready); `state` ("open" |
+// "merged" | "closed") and `conflicts` (GitHub says it conflicts, also under another label such as Checks failing): the
+// board's Merge…, whose dialog shows `title`, `branch` and `base` while it asks. `stale`: why GitHub couldn't be read for a
+// while; then there's no status (and no state), because the last one may no longer be true.
 export function chip(f, stale) {
   const c = f.checks;
   const checks = !c.total ? "No checks"
     : [c.failed.length && `${c.failed.length} failed`, c.pending.length && `${c.pending.length} running`, `${c.passed} passed`].filter(Boolean).join(", ");
   const review = { APPROVED: "Approved", CHANGES_REQUESTED: "Changes requested", REVIEW_REQUIRED: "Needs a review" }[f.decision];
   const tip = [`#${f.number} ${f.title}`, `${f.branch} → ${f.base}`, checks, c.failed.length && `Failed: ${list(c.failed, 6)}`, review, "Click opens it on GitHub"].filter(Boolean).join("\n");
-  const as = (label, tone) => ({ number: f.number, url: f.url, label, tone, tip, draft: f.state === "open" && Boolean(f.draft) });
+  const as = (label, tone) => ({ number: f.number, url: f.url, label, tone, tip, draft: f.state === "open" && Boolean(f.draft),
+    state: f.state, conflicts: f.state === "open" && f.mergeable === false, title: f.title, branch: f.branch, base: f.base });
   if (f.state === "merged") return as("Merged", "done");
   if (f.state === "closed") return as("Closed", "dim");
   if (stale) return { number: f.number, url: f.url, label: "", tone: "dim", tip: `#${f.number} ${f.title}\n${stale}` };

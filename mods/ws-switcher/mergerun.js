@@ -9,6 +9,8 @@
 //     GitHub says merged. gh ending well is never taken for a merge: with a merge queue it only queues it.
 //   - Started again (Herdr restarted, this mod reloaded), an ask from before is dropped and a merge that was under way is
 //     looked up, never run a second time (atStart).
+//   - A pull request that ended merged or closed, here or as a dialog found it, is told once (`ended`), so the board's
+//     cards are read again at once (main.js: prs.js soon()).
 
 import { shared, setShared, notify } from "herdr";
 import { exec } from "./posix.js";
@@ -16,8 +18,12 @@ import { MERGE_KEY, MERGE_OPEN_KEY, MERGE_TIMEOUT, READ_TIMEOUT, CONFIRM_WAITS, 
 
 const gh = (args, timeout) => exec("gh", args, { timeout }).catch(gaveUp);
 
+// What ends a pull request, or may have (unconfirmed): its cards are worth a read.
+const ENDED = new Set(["merged", "already", "closed", "unconfirmed"]);
+
 export class MergeRunner {
-  constructor() { this.running = new Set(); }
+  // ended(key, cx): returns false when nobody could take it yet (it's told again on the next tick).
+  constructor(ended = () => {}) { this.running = new Set(); this.ended = ended; this.told = new Set(); }
 
   start(cx) {
     const { marks, resume } = atStart(shared(MERGE_KEY), this.running, Date.now());
@@ -30,6 +36,9 @@ export class MergeRunner {
     for (const m of asksToTake(shared(MERGE_KEY), this.running, Date.now())) this.run(m, cx);
     const left = pruned(shared(MERGE_KEY), this.running, Date.now());
     if (left) setShared(MERGE_KEY, left);
+    for (const m of Object.values(shared(MERGE_KEY) ?? {})) {
+      if (m?.state === "done" && ENDED.has(m.result) && !this.told.has(m.id) && this.ended(m.key, cx) !== false) this.told.add(m.id);
+    }
   }
 
   put(m, fields) {
