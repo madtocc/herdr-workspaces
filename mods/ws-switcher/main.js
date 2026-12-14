@@ -149,6 +149,14 @@
 //                        (notif.js handNote) and have no button while one is on
 //   workspaces.pr.opened { at, root, on, branch, url }: ws-changes' Open a pull request dialog just opened one (or found
 //                        it open); Changes and Worktrees read again, so Push & PR… and Open PR… go
+//   workspaces.pr.merge  { [<host>/<owner>/<repo>#<number>]: { key, id, url, number, title, branch, base, head, method, state:
+//                        "ask" | "merging" | "done", result?, line?, auto?, at } }: the pull requests Merge… merges, one entry
+//                        each. ws-changes' Merge dialog writes the "ask"; this block takes it within 5 s, runs gh pr merge
+//                        and ends it (mergerun.js) once GitHub says what became of it: result "merged" | "already" |
+//                        "closed" | "queued" | "moved" | "refused" | "unconfirmed" (mergefacts.js). The dialog and the
+//                        Worktrees rows follow it
+//   workspaces.pr.merge.open  { [dialog id]: { key, at } }: the Merge dialogs open now (each renews its own every 5 s), so
+//                        this block says a refusal as a toast only when none is there to say it
 //   workspaces.github    task file -> its GitHub board item's status (ghboard.js), drawn by ws-board
 //
 // Specs (ws-specs, herdr-ws-spec; only in a workspace with a `decisions` block, and the "specs" experiment on in Settings > Experimental):
@@ -265,6 +273,7 @@ import { Runner, runnerDir, globalDir, parseAutomation, exists } from "./automat
 import { investigateTask, claudeTranscript, providerOf } from "./runfacts.js";
 import { PrWatcher } from "./prs.js";
 import { PrHands } from "./prhands.js";
+import { MergeRunner } from "./mergerun.js";
 import { GhWatcher } from "./ghboard.js";
 import { Scratch, isScratch, scratchDef, scratchLabel, scratchWhen, scratchDeleteButton, scratchRoot, keepPending, commandFailTitle } from "./scratch.js";
 import { dir, expand, tilde, under, base, subdirs, parseJsonc, loadDefs, loadOrder, orderFile, templatesDir, loadPresetDir, presetsFor, presetLaunch, withTask, notesOnly } from "./defs.js";
@@ -734,6 +743,9 @@ export default class Workspaces extends View {
     this.prs = new PrWatcher();
     // Hand to agent on the bell's and Needs you's pull request rows (prhands.js): here even with the background runner on.
     this.hands = new PrHands();
+    // The merges the Merge dialog asks for (mergerun.js): here too even with the background runner on.
+    this.merges = new MergeRunner();
+    if (!checking()) { this.merges.start(cx); cx.timer.every(500, (cx) => this.merges.tick(cx)); }
     this.gh = new GhWatcher();
     this.tell = new SpecsTell(); // Specs' answers to a waiting agent (specstell.js), ticked like prs.js
     this.scratch = new Scratch({

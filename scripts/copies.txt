@@ -105,6 +105,9 @@ menufacts.js ws-agents ws-history
 # Push & PR (Changes) and Open PR (Worktrees) show by the same rule.
 prcreatefacts.js ws-changes ws-worktrees
 
+# Merge…: the switcher merges (mergerun.js), the dialog in Changes asks and the Worktrees rows offer it, by the same rules.
+mergefacts.js ws-switcher ws-changes ws-worktrees
+
 # Changes and Files follow the same terminal, by the same rules.
 follow.js ws-changes ws-files
 

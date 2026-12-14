@@ -31,9 +31,12 @@
 // which the dialog says first).
 // Open PR… on a row with commits and no pull request opens Changes' Open a pull request dialog
 // (ws-changes with props { dialog: "pr", … }; prcreatefacts.js canOpenPr, copied from there).
+// Merge… on a row whose pull request is open, ready and without conflicts opens Changes' Merge pull request
+// dialog (ws-changes with props { dialog: "merge", … }; mergefacts.js, copied from ws-switcher). The switcher
+// merges it; the row says Merged once GitHub has said so there, dialog open or closed.
 // Shared state: workspaces.worktrees.changed, a time, set after a removal so
 // the tab reads again; workspaces.pr.opened ({ at, … }, set by that dialog), the same after a pull
-// request was opened.
+// request was opened; workspaces.pr.merge (read only), the merges under way and how they ended.
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
@@ -42,7 +45,8 @@ import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { parseList, parseRefs, parsePrs, kindOf, labelOf, canMarkReady, readyArgs, markLabel, MARK_TIP, markBarTip, markReserve, keepReadied, markFailed, finished, ago, inside, unsaved, dotTip, removeLabel, removeReserve, readAgo, readAgain, opensLink, repoInfo, repoName, lockedReason,
   baseOf, fetchDue, behindChip, baseShort, updateButton, DIRTY_WHY, firstLine, mergeOutcome, unmergedOf, conflictTip, failLine, conflictStale,
-  prConflictChip, prHandButton, prHandState, prHandRefusal, realCwd, prBase as prBaseOf, prBaseRef, prHandBlock, sharedPrHand, sharedLine } from "./facts.js";
+  prConflictChip, prHandButton, prHandState, prHandRefusal, realCwd, prBase as prBaseOf, prBaseRef, prHandBlock, sharedPrHand, sharedLine, mergeButton, MERGE_TEXT } from "./facts.js";
+import { MERGE_KEY, mergeOverlay, withMerged, closedId } from "./mergefacts.js";
 import { loadScripts, saveScripts, allowScripts, runScript, markSetUp } from "./treescripts.js";
 import { canOpenPr, baseName as prBase } from "./prcreatefacts.js";
 import { handMessage, prHandMessage, porcelainFiles, agentHere, atShell, handPlan, presetsOf, startPlan, defaultAgent, pendingAgent, sendGuard } from "./handfacts.js";
@@ -311,7 +315,7 @@ export default class Worktrees extends View {
       const changed = shared("workspaces.worktrees.changed") ?? null;
       // A pull request opened from here or from Changes: read again, so its row says so.
       const opened = shared("workspaces.pr.opened")?.at ?? null;
-      const prDone = opened !== this.opened;
+      const prDone = opened !== this.opened || this.takeMerged(cx);
       this.opened = opened;
       if (ws !== this.workspace) {
         // Another workspace is shown: its worktrees from here. A read under way is dropped (turn).
@@ -352,6 +356,7 @@ export default class Worktrees extends View {
     this.movedAt = {}; // worktree path -> when its buttons last changed under the pointer (act() waits 500 ms)
     this.marking = new Set(); // worktree paths whose Mark ready (gh pr ready) is running
     this.readied = new Map(); // worktree path -> { number, at }: the pull request Mark ready took out of draft (facts.js keepReadied)
+    this.closedSeen = new Set(); // the Merge dialog's finds of a closed pull request already read for (takeMerged)
     this.markedAt = 0; // when a Mark ready last started or ended (the bar's button changes its words or goes, Remove N selected… slides)
     this.selected = new Set(); // the paths ticked for Remove selected
     this.anchor = null; // the row ticked or unticked last, and which of the two: a shift-click runs from it
@@ -414,7 +419,7 @@ export default class Worktrees extends View {
             .catch(() => ({ code: 1 }));
           if (turn !== this.turn) return;
           r.prs = out.code === 0 ? parsePrs(out.stdout) : null; // null: gh couldn't say
-          for (const x of r.trees) x.pr = r.prs?.get(x.branch) ?? null;
+          for (const x of r.trees) x.pr = withMerged(r.prs?.get(x.branch) ?? null, shared(MERGE_KEY));
           // A row Mark ready said "ready" for keeps it until a read begun after the mark (facts.js keepReadied).
           for (const x of r.trees) if (this.readied.has(x.path) && !keepReadied(this.readied.get(x.path), x.pr, started)) this.readied.delete(x.path);
           cx.notify();
@@ -434,6 +439,24 @@ export default class Worktrees extends View {
       }
       if (turn === this.turn) { this.reading = false; this.readAt = Date.now(); cx.notify(); }
     }
+  }
+
+  // Rows whose pull request GitHub just said is merged (a Merge… of ours, its dialog open or not): Merged at once, and
+  // true is returned so everything is read again. The same read when the dialog found one closed.
+  takeMerged(cx) {
+    let any = false;
+    for (const r of this.repos) for (const x of r.trees) {
+      const closed = closedId(x.pr, shared(MERGE_KEY), Date.now());
+      if (closed && !this.closedSeen.has(closed)) { this.closedSeen.add(closed); any = true; }
+      const pr = withMerged(x.pr, shared(MERGE_KEY));
+      if (pr === x.pr) continue;
+      x.pr = pr;
+      r.prs?.set?.(x.branch, pr);
+      this.movedAt[x.path] = Date.now();
+      any = true;
+    }
+    if (any) cx.notify();
+    return any;
   }
 
   // A read begun after an Update said something clears it: a failure at once, a conflict once the
@@ -743,6 +766,11 @@ export default class Worktrees extends View {
     });
   }
 
+  // Merge…: Changes' Merge pull request dialog for this row's pull request (mergedialog.js there).
+  openMerge(tree) {
+    openOverlay(mergeOverlay({ ...tree.pr, branch: tree.branch, base: tree.pr.base ?? "" }, tree.path));
+  }
+
   // Mark ready: `gh pr ready <number>` in each one's repo, one after another, then one read. Only on a
   // click (it changes the pull request on GitHub). Each row says "Marking…" meanwhile, then "#n ready" until
   // the read says it's open; a failure is a toast with gh's words.
@@ -1013,6 +1041,7 @@ export default class Worktrees extends View {
     // The bell's hand on the same pull request hides it too, and says who took it; an agent working, asking or starting
     // in the worktree greys it, its tooltip saying why (facts.js prHandBlock).
     const look = prWants && !prh.state.on ? this.prLook(x) : null;
+    const mergeBtn = mergeButton(x, this.readiedNo(x), shared(MERGE_KEY), Date.now());
     const prBtn = look && !look.bell ? prHandButton(x, r.base, known, { agent: look.agent ? { app: look.agent.app, address: String(look.agent.address) } : null, start: look.start, blocked: look.blocked }) : null;
     const tag = (text, c, tip) => div().flex_none().h(20).px(6).flex().items_center().rounded(5).bg(t.raised).text_size(11.5).text_color(c)
       .when(Boolean(tip), (el) => el.tooltip(tip)).child(text);
@@ -1082,6 +1111,9 @@ export default class Worktrees extends View {
       // An open draft: Mark ready ("Marking…" and off while gh runs; gone once marked).
       .when(canMarkReady(x, this.readiedNo(x)), (el) => el.child(act(`mr-${x.path}`, markLabel(1, this.marking.has(x.path)),
         (cx) => this.markReady([x], cx), MARK_TIP, false, this.marking.has(x.path), markReserve(1))))
+      // An open one that's ready and doesn't conflict: Merge… ("Merging…" and off while the switcher merges it).
+      .when(Boolean(mergeBtn), (el) => el.child(act(`mg-${x.path}`, MERGE_TEXT[Number(mergeBtn.busy)], () => this.openMerge(x),
+        mergeBtn.busy ? `GitHub is merging #${x.pr.number}` : `Merge #${x.pr.number} on GitHub: shows its checks first`, false, mergeBtn.busy, MERGE_TEXT)))
       .child(act(`op-${x.path}`, on?.spaces.length ? "Go to" : "Open", () => this.open(x, on ?? { spaces: [] }), on?.spaces.length ? "Show its space" : "Open it as a space"))
       .child(act(`rm-${x.path}`, "Remove…", () => this.remove([x], new Map([[x.path, on]])), "Delete the folder; the branch stays", true));
     // A failed Update (or Hand to agent): its first line under the row, in red, until the next press or read. A pull
