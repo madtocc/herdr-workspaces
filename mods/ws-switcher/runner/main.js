@@ -204,6 +204,7 @@ async function main() {
   runner = new Runner({
     presetsFor, presetLaunch, withTask, claim() {}, open, tidy, close, idleSpaces, idleRead: docAt, closeSpace, windowOpen, away: "while Herdr's runner wasn't running",
     featureOn: (k) => features.on(k), automationSetting: (k) => automationSetting(settings, k), startWhy: "Herdr's background runner started",
+    pullEnded: (key) => prs?.soon(key), // Merge… in the window saw it merged or closed: its cards are read now
     // Vault's folder as herdr-ws-secret finds it (HERDR_VAULT_DIR, else ~/.herdr/vault): meta.json, for secret_env.
     vaultDir: () => process.env.HERDR_VAULT_DIR || `${home()}/.herdr/vault`,
   });

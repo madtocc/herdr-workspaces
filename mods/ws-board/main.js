@@ -80,6 +80,11 @@
 // tooltip. A card with Slices rows gets one per unit with no pull request (slicetable.js prUnits), "Open PR… <repo>"
 // when its rows name several repos. The git facts (OPEN_PR, shared by the board and its dialog) are read for those
 // cards only: as the cards are read (a card file changed), when a pull request was opened, and every 60 s.
+//
+// Merge… (mergecardfacts.js, mergefacts.js): a card whose pull request is open, not a draft and not in conflict has it
+// beside its chip, on the card, its list row and in its task dialog, one per pull request. It only opens ws-changes'
+// Merge pull request dialog, as a Worktrees row's does; the switcher merges (shared "workspaces.pr.merge", read here),
+// so the button says "Merging…" and then the chip "Merged" whatever screen it was asked from, dialog open or closed.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
@@ -114,6 +119,9 @@ import { refusal, barState, keptSelection, selectsOnClick, REFUSAL_MS, FLASH_MS 
 import { askStep, revealLit, revealTarget, cardIndex, listIndex, revealNeeds } from "./revealfacts.js";
 // Mark ready on a card's draft pull request: the card, its list row and the task dialog (shared "workspaces.board.mark").
 import { MARK_KEY, MARK_TIP, ASK_KEEP, isDraftPr, sigOf, markOf, pruned, pillLabel, markText, markWidths, pressOk, asksFor, askLeft, lastAt } from "./markfacts.js";
+// Merge… on a card's open pull request, in the same three places (shared "workspaces.pr.merge", the switcher's).
+import { MERGE_KEY, mergeOverlay } from "./mergefacts.js";
+import { shownPr, mergeButtons, mergePressOk, mergeBelow, mergeRoot } from "./mergecardfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 import {
@@ -1476,6 +1484,7 @@ export default class Board extends View {
     const pr = task.priority && PRIORITY[task.priority] ? task.priority : null;
     const prColor = pr === "high" ? t.blocked : pr === "medium" ? t.working : t.dim;
     const pull = this.prChip(task, t, true);
+    const merges = pull ? this.mergeBtns(task, t, "row") : [];
     const hub = this.ghChip(task, t);
     // A spec card (its slices are its Slices table's rows) or a GROUP card (its cards): the card's fold under its row,
     // as on the board's card, the row and the fold sharing one border below.
@@ -1496,23 +1505,33 @@ export default class Board extends View {
           .when(Boolean(hub), (el) => el.child(hub))
           .when(Boolean(pull), (el) => el.child(pull))
           .child(this.moreButton(task, t)))
-        .when(Boolean(area), (el) => el.child(h_flex().justify_end().child(area))), 14, 10);
+        // Merge… with the agent's buttons: the first line has no room beside the chip.
+        .when(Boolean(area) || merges.length > 0, (el) => el.child(h_flex().justify_end().gap(6).when(merges.length > 1, (x) => x.flex_wrap())
+          .children(merges).when(Boolean(area), (x) => x.child(area)))), 14, 10);
     }
+    // Merge… beside the chip, as on the card: the title gives the room, then several chips (cut), so the columns stay put.
+    const several = this.prsOf(task.file).length > 1;
+    const pullEl = pull && merges.length ? h_flex().gap(6).items_center().when(several, (x) => x.min_w(0).overflow_hidden()).when(!several, (x) => x.flex_none()).child(pull).children(merges) : pull;
+    // In a list too narrow for both, the chips and Merge… take a second line, under the title.
+    const below = mergeBelow(this.width, merges.length, Boolean(hub));
+    const line = below ? h_flex() : this.litRing(h_flex().id(`row-${task.id}`), task, t);
+    const host = (el) => (below ? this.litRing(v_flex().id(`row-${task.id}`), task, t).child(el).child(h_flex().pl(112).pr(12).pb(8).gap(12).items_center()
+      .when(Boolean(hub), (x) => x.child(hub)).child(pullEl)) : el);
     // The tick sits in the row's left gutter (8 + 16 + the gap's 12 = the 36 a row's id always started at).
-    return under(this.menuHost(this.litRing(h_flex().id(`row-${task.id}`), task, t), task).h(40).flex_none().pl(8).pr(12).gap(12).items_center()
-      .when(this.narrow(LIST_MIN + 40), (el) => el.min_w(LIST_MIN))
-      .cursor_pointer().when(picked, (el) => el.bg(t.selected)).when(!picked, (el) => el.hover((s) => s.bg(t.hover)))
-      .on_click((e, cx) => { if (this.cardClick(task, e, cx)) return; if (!this.dialogJustClosed()) { this.tipClicked(`row-title-${task.id}`, cx); this.openTask(task); } })
+    return under(this.menuHost(host(line.h(40).flex_none().pl(8).pr(12).gap(12).items_center()
       .child(h_flex().w(16).flex_none().items_center().child(mark ?? div()))
       .child(this.idSlot(task, t, h_flex().w(64).flex_none().text_size(11.5).text_color(t.dim)))
       .child(this.tip(div().id(`row-title-${task.id}`).flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground), `row-title-${task.id}`, task.title).child(task.title))
-      .when(Boolean(hub), (el) => el.child(hub))
-      .when(Boolean(pull), (el) => el.child(pull))
+      .when(Boolean(hub) && !below, (el) => el.child(hub))
+      .when(Boolean(pull) && !below, (el) => el.child(pullEl))
       .child(div().w(52).flex_none().text_size(11.5).text_color(prColor).child(pr ?? ""))
       .child(h_flex().w(120).flex_none().gap(6).items_center().text_size(11).text_color(t.dim)
         .when(Boolean(task.folder), (el) => el.child(div().min_w(0).px(6).rounded(4).bg(t.raised).truncate().tooltip(task.folder).child(base(task.folder))))
         .when(Boolean(task.branch), (el) => el.child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none())))
-      .child(h_flex().w(210).flex_none().gap(6).items_center().justify_end().child(this.agentArea(task, last, b, t, ag, tm, true) ?? div()).child(this.moreButton(task, t))), 112, 12 + 52 + 12 + 120 + 12 + 210 + 12);
+      .child(h_flex().w(210).flex_none().gap(6).items_center().justify_end().child(this.agentArea(task, last, b, t, ag, tm, true) ?? div()).child(this.moreButton(task, t)))), task).flex_none()
+      .when(this.narrow(LIST_MIN + 40), (el) => el.min_w(LIST_MIN))
+      .cursor_pointer().when(picked, (el) => el.bg(t.selected)).when(!picked, (el) => el.hover((s) => s.bg(t.hover)))
+      .on_click((e, cx) => { if (this.cardClick(task, e, cx)) return; if (!this.dialogJustClosed()) { this.tipClicked(`row-title-${task.id}`, cx); this.openTask(task); } }), 112, 12 + 52 + 12 + 120 + 12 + 210 + 12);
   }
 
   // A tooltip on something that opens a dialog goes once it's clicked with the pointer on it
@@ -1680,6 +1699,9 @@ export default class Board extends View {
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.openCardMenu(task); });
   }
 
+  // A card's pull requests, each as it shows: Merged as soon as Merge… saw GitHub say so (mergecardfacts.js shownPr).
+  prsOf(file) { const merges = shared(MERGE_KEY); return cardPrs(shared("workspaces.prs"), file).map((pr) => shownPr(pr, merges)); }
+
   // The task's pull request, as the switcher reads it from GitHub (shared
   // "workspaces.prs"): one status and its number. A click opens it. In a list
   // row both sit in one chip. On a card the number follows the chip, and wraps
@@ -1687,7 +1709,7 @@ export default class Board extends View {
   // has one per pull request (ghfacts.js cardPrs), each with its repo's name beside it: stacked on
   // a card, side by side in a row.
   prChip(task, t, inline) {
-    const list = cardPrs(shared("workspaces.prs"), task.file);
+    const list = this.prsOf(task.file);
     if (!list.length) return null;
     if (list.length === 1 && !list[0].repo) return this.prPill(task, list[0], "", t, inline);
     const pills = list.map((pr, i) => {
@@ -1735,7 +1757,7 @@ export default class Board extends View {
   // start; a failure is a toast with gh's words. A press within 500 ms of any mark starting or ending doesn't count
   // (a button changed its words, went, or slid into its place). Ids by number, so none takes over another's.
   markButtons(task, t, look) {
-    const list = cardPrs(shared("workspaces.prs"), task.file);
+    const list = this.prsOf(task.file);
     const marks = shared(MARK_KEY), now = Date.now();
     const drafts = list.filter((pr) => isDraftPr(pr) && markOf(marks, pr, now) !== "ready" && /^https:\/\/github\.com\//.test(String(pr.url ?? "")));
     const many = list.length > 1;
@@ -1806,6 +1828,38 @@ export default class Board extends View {
       }
       cx.notify();
     });
+  }
+
+  // Merge…, one per pull request of the card that can be merged (mergecardfacts.js mergeButtons), beside Mark ready's
+  // place and drawn as it (`look`: "card", "row" for a list row, "dialog" for the task dialog). A press only opens the
+  // Merge dialog; "Merging…" and off while the switcher merges that one, as wide from the start. Ids by the whole
+  // address, so none takes over another's.
+  mergeBtns(task, t, look) {
+    const marks = shared(MARK_KEY), now = Date.now();
+    return mergeButtons(this.prsOf(task.file), shared(MERGE_KEY), now, (pr) => markOf(marks, pr, now) === "ready").map((b) => {
+      const id = `${look === "dialog" ? "task" : `${look}-${task.id}`}-merge-${b.key}`;
+      return this.tip(h_flex().id(id).h(24).px(8).flex_none().items_center().justify_center().rounded(6).border_1().border_color(t.input)
+        .text_size(11.5).text_color(look === "dialog" ? t.foreground : t.muted)
+        .when(b.busy, (el) => el.opacity(0.45))
+        .when(!b.busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          if (look === "dialog") this.disarm(cx);
+          else if (this.dialogJustClosed()) return;
+          if (b.busy || !mergePressOk(shared(MERGE_KEY), Date.now(), lastAt(shared(MARK_KEY)))) return;
+          this.tipClicked(id, cx);
+          this.openMerge(b.pr, look === "dialog" ? props()?.workspace : this.workspace);
+        }), id, b.tip)
+        .child(v_flex().items_center().child(div().child(b.text))
+          .children(b.widths.filter((w) => w !== b.text).map((w) => div().h(0).overflow_hidden().invisible().child(w))));
+    });
+  }
+  // ws-changes' Merge pull request dialog (its mergedialog.js), over the board or over the task dialog. ws: the board's
+  // workspace, or the task dialog's.
+  openMerge(pr, ws) {
+    const def = defOf(ws);
+    openOverlay(mergeOverlay(pr, mergeRoot(pr, def ? [...folderChoices(def), def.root] : [])));
   }
 
   // Open PR…: the card's units that get the button now, each with its facts and its words (openprfacts.js
@@ -1933,7 +1987,7 @@ export default class Board extends View {
         .when(Boolean(sliceOf), (el) => el.child(div().id(`partof-${task.id}`).text_size(11.5).text_color(t.dim).tooltip(sliceOfTip(this.slices, task) ?? sliceOf).child(sliceOf))))
       .when(Boolean(kids), (el) => el.child(this.sliceFold(task, kids, b, t, ag, tm)))
       .when(Boolean(hub), (el) => el.child(h_flex().min_w(0).child(hub.max_w_full())))
-      .when(Boolean(pull), (el) => { const marks = this.markButtons(task, t, "card");
+      .when(Boolean(pull), (el) => { const marks = [...this.markButtons(task, t, "card"), ...this.mergeBtns(task, t, "card")];
         return el.child(marks.length ? h_flex().gap(6).flex_wrap().items_center().min_w(0).child(pull).children(marks) : pull); })
       .when(Boolean(foot), (el) => el.child(foot));
   }
@@ -1974,7 +2028,7 @@ export default class Board extends View {
           : kids.nest && kid && !closed ? agentOf(kid, ag, tm) : null;
         const live = a?.live ? { ...a, terminal: a.terminal ?? kid?.terminal } : null;
         // A spec card in a group's fold: the first of its pills (cardPrs: its main pull request, else by repo).
-        const pr = kids.nest && kid ? cardPrs(shared("workspaces.prs"), kid.file)[0] ?? null : null;
+        const pr = kids.nest && kid ? this.prsOf(kid.file)[0] ?? null : null;
         // The agent: its dot and name; a card's one-line row (narrow beside the title) has the dot alone, its name in
         // the row's tooltip. The name gives way first: the row's column word stays whole.
         const dotOnly = !two && !oneLine;
@@ -2791,6 +2845,7 @@ export default class Board extends View {
         .child(String(tilde(expand(tree))).replace(/^~\/\.herdr\/worktrees\//, ""))))
       .when(Boolean(pull), (el) => el.child(pull))
       .children(task ? this.markButtons(task, t, "dialog") : [])
+      .children(task ? this.mergeBtns(task, t, "dialog") : [])
       .children(opens) : null;
     const question = () => [
       pair("task-delete-cancel", (cx) => { this.confirming = false; cx.notify(); },

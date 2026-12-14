@@ -203,6 +203,23 @@ await check("2f presetsOf", async () => {
   if (String(a) !== String(b)) fail("presetsOf differs between ws-worktrees/handfacts.js and ws-board/startfacts.js", "copy startfacts.js presetsOf into handfacts.js");
 });
 
+await check("2g checksOf = facts().checks", async () => {
+  const { checksOf } = await load("mods/ws-switcher/mergefacts.js");
+  const { facts } = await load("mods/ws-switcher/prfacts.js");
+  const run = (name, status, conclusion, startedAt, workflowName) => ({ __typename: "CheckRun", name, status, conclusion, startedAt, workflowName });
+  const said = (context, state) => ({ __typename: "StatusContext", context, state });
+  const rollups = [
+    null, [],
+    [run("lint", "COMPLETED", "SUCCESS", "2026-01-01T00:00:00Z", "CI"), run("e2e `x` <b>", "COMPLETED", "FAILURE"), run("ios", "IN_PROGRESS", ""), run("docs", "COMPLETED", "SKIPPED"), run("a".repeat(90), "QUEUED", null)],
+    [run("lint", "COMPLETED", "CANCELLED", "2026-01-01T00:00:00Z"), run("lint", "COMPLETED", "SUCCESS", "2026-01-01T00:01:00Z"), run("e2e", "COMPLETED", "TIMED_OUT", "2026-01-01T00:02:00Z"), run("e2e", "IN_PROGRESS", "", "2026-01-01T00:03:00Z")],
+    [said("ci/deploy", "PENDING"), said("ci/want", "EXPECTED"), said("ci/err", "ERROR"), said("ci/ok", "SUCCESS"), run("gate", "COMPLETED", "ACTION_REQUIRED"), run("n", "COMPLETED", "NEUTRAL")],
+  ];
+  for (const r of rollups) {
+    const a = checksOf(r), b = facts({ number: 1, statusCheckRollup: r }).checks;
+    if (!isDeepStrictEqual(a, b)) fail(`mergefacts checksOf(${show(r)}) is ${show(a)}, prfacts facts() says ${show(b)}`, "make the two count checks by the same rule (the Merge dialog and the board's chip agree)");
+  }
+});
+
 // --- 3: copies inside main.js files, by their text ---
 // The text of `const NAME = `…`` (a template literal) or `function NAME(…) {…}` in a file, or null.
 function extract(path, name) {

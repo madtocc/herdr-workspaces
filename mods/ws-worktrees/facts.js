@@ -1,5 +1,7 @@
-// What git and GitHub say about a repo's worktrees, as plain data. No imports,
-// so `node --test` can read it.
+// What git and GitHub say about a repo's worktrees, as plain data. Its one import (mergefacts.js)
+// has none, so `node --test` can read it.
+
+import { canOfferMerge, prRef, mergeOf, isMerging } from "./mergefacts.js";
 
 // `git worktree list --porcelain`: every checkout that still has its folder,
 // the main one first. { path, branch, head, main }
@@ -321,6 +323,16 @@ export function markFailed(fails) {
     body: fails.map((f) => `${fails.length > 1 ? `#${f.number}: ` : ""}${firstLine(f.err) || "gh gave no answer."}`).join("\n"),
   };
 }
+
+// Merge…, on a row whose open pull request isn't a draft (or was just marked ready: `readied`, as labelOf's) and isn't
+// said by GitHub to conflict: { busy } (being merged, from here or another screen: "Merging…" and off), or null for no
+// button. `marks`: shared "workspaces.pr.merge" (mergefacts.js).
+export function mergeButton(tree, readied, marks, now) {
+  const pr = tree.pr;
+  if (kindOf(tree) !== "open" || !canOfferMerge({ ...pr, draft: pr.draft && readied !== pr.number })) return null;
+  return { busy: isMerging(mergeOf(marks, prRef(pr.url).key, now)) };
+}
+export const MERGE_TEXT = ["Merge…", "Merging…"]; // laid out unseen too, so it never changes width
 
 // Safe to remove without looking: merged, nothing uncommitted (and read: null
 // means not looked at yet), and nothing open or running in it.

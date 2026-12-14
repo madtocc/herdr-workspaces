@@ -2131,7 +2131,7 @@ export class Runner {
       try {
         const at = `${wsDir()}/.inbox`;
         let names = [];
-        try { names = (await fs.readdir(at)).filter((n) => n.endsWith(".run") || n.endsWith(".allow") || n.endsWith(".cancel")).sort(); } catch {}
+        try { names = (await fs.readdir(at)).filter((n) => n.endsWith(".run") || n.endsWith(".allow") || n.endsWith(".cancel") || n.endsWith(".pr")).sort(); } catch {}
         for (const n of names) {
           const path = `${at}/${n}`;
           const text = await readTextFile(path);
@@ -2144,6 +2144,13 @@ export class Runner {
             let ask = null;
             try { ask = JSON.parse(text); } catch {}
             if (ask?.id) this.cancel(ask.id);
+            continue;
+          }
+          // A pull request Merge… just saw merged or closed, passed on the same way: { key } (prs.js soon()).
+          if (n.endsWith(".pr")) {
+            let ask = null;
+            try { ask = JSON.parse(text); } catch {}
+            if (ask?.key) this.hooks.pullEnded?.(ask.key);
             continue;
           }
           if (n.endsWith(".allow")) {

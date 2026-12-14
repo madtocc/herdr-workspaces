@@ -71,6 +71,9 @@
 //    and edits the PR rules (~/.herdr/PR.md, the workspace's PR.md) in Files' one-file editor stacked
 //    over it (prdialog.js editRules, floatfile.js); Generate follows those and the repo's pull request
 //    template. Write | Preview shows the description as Markdown (TextView, through mdpreview.js). close() (new here) has the dialog delete codex's schema file if one is left.
+// 11. Merge… (mergedialog.js, mergefacts.js, copied from ws-switcher): the Merge pull request dialog, which is this mod
+//    with props { dialog: "merge", … }; a Worktrees row and a board card open it, nothing in Changes does. The switcher merges
+//    (ws-switcher/mergerun.js). close() has it say it's gone (shared "workspaces.pr.merge.open").
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, Popup, h_resizable, resizable_panel, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, readTextFile, watchFolder, theme, settings, props, shared, setShared, checking, machines, home, window, openOverlay } from "herdr";
@@ -85,6 +88,7 @@ import {
   rowMenuItems, discardPlan, discardAsk,
 } from "./repos.js";
 import { PrDialog, workspaceOf } from "./prdialog.js";
+import { MergeDialog } from "./mergedialog.js";
 import { canOpenPr, baseName as prBaseName, newestPr } from "./prcreatefacts.js";
 import { withAlpha } from "./alphafacts.js";
 
@@ -159,6 +163,8 @@ export default class Changes extends View {
   init(_props, cx) {
     // The Open a pull request dialog (Push & PR… here, Open PR… in Worktrees): nothing else of Changes.
     if (props()?.dialog === "pr") { this.prd = new PrDialog(cx); return; }
+    // The Merge pull request dialog (Merge… on a Worktrees row or a board card): the same.
+    if (props()?.dialog === "merge") { this.mgd = new MergeDialog(cx); return; }
     this.files = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.message = ""; this.handle = cx.focus_handle();
     this.size = null; this.railW = RAIL; this.listScroll = ScrollHandle.new();
     this.groups = []; this.flat = []; this.selectedPath = null; this.followedRoot = null; this.branch = null;
@@ -206,6 +212,7 @@ export default class Changes extends View {
   // Full size, the space it was opened in (shared "workspaces.screen".space) when that's said.
   // The PR dialog's leftovers (codex's schema file) go however it closed (prdialog.js cleanup()).
   async close() {
+    if (this.mgd) this.mgd.cleanup();
     if (this.prd) await this.prd.cleanup();
   }
 
@@ -1271,6 +1278,7 @@ export default class Changes extends View {
 
   render(cx) {
     if (this.prd) return this.prd.render(cx);
+    if (this.mgd) return this.mgd.render(cx);
     const loc = this.place(); // a focus change is remembered at once
     const p = props() ?? {};
     const t = theme(), cfg = settings(), size = cfg.font_size;

@@ -51,7 +51,7 @@
 //   workspaces.board.start  { owner, file, worktree, over, at }: ws-board's Start with… dialog asks the board
 //                        copy that opened it (owner) to start a card with another agent, folder or first message
 //   workspaces.board.added  { ws, id, at }: ws-board's task dialog added that card; the board empties a search that would hide it
-//   workspaces.board.closed <ms>: ws-board's task dialog just saved or deleted; the board ignores a click under it for 500 ms
+//   workspaces.board.closed <ms>: ws-board's task dialog just saved or deleted, or ws-changes' Merge dialog closed; the board ignores a click under it for 500 ms
 //   workspaces.board.build  { ws, file, spec: { id, title, file }, at, taken? }: Specs' Build N slices… asks that
 //                        workspace's board to open its start dialog on the spec's one card (file); the board copy
 //                        that takes it marks it taken (ws-board buildAsked(), within 15 s)
@@ -149,6 +149,14 @@
 //                        (notif.js handNote) and have no button while one is on
 //   workspaces.pr.opened { at, root, on, branch, url }: ws-changes' Open a pull request dialog just opened one (or found
 //                        it open); Changes and Worktrees read again, so Push & PR… and Open PR… go
+//   workspaces.pr.merge  { [<host>/<owner>/<repo>#<number>]: { key, id, url, number, title, branch, base, head, method, state:
+//                        "ask" | "merging" | "done", result?, line?, auto?, at } }: the pull requests Merge… merges, one entry
+//                        each. ws-changes' Merge dialog writes the "ask"; this block takes it within 5 s, runs gh pr merge
+//                        and ends it (mergerun.js) once GitHub says what became of it: result "merged" | "already" |
+//                        "closed" | "queued" | "moved" | "refused" | "unconfirmed" (mergefacts.js). The dialog and the
+//                        Worktrees rows and the board's cards follow it
+//   workspaces.pr.merge.open  { [dialog id]: { key, at } }: the Merge dialogs open now (each renews its own every 5 s), so
+//                        this block says a refusal as a toast only when none is there to say it
 //   workspaces.github    task file -> its GitHub board item's status (ghboard.js), drawn by ws-board
 //
 // Specs (ws-specs, herdr-ws-spec; only in a workspace with a `decisions` block, and the "specs" experiment on in Settings > Experimental):
@@ -209,7 +217,8 @@
 // the window (background()): it starts it when it isn't running, copies what it
 // publishes (~/.herdr/runner/state.json) into shared state, shows its notes as
 // toasts, names the tabs and spaces of the runs it started, and hands it the
-// screen's Run now (with its text), allowed checks and scripts and a queued run's Cancel as files in the inbox.
+// screen's Run now (with its text), allowed checks and scripts, a queued run's Cancel and a pull request Merge… just saw
+// end as files in the inbox.
 //   workspaces.runner      { on, running, via, pid, login, plist }: the background runner, for the
 //                        screens: via "launchd" or "systemd" (started at login) or "hc" (a terminal herdr-core
 //                        holds), login: it starts at login (its LaunchAgent or systemd unit file, plist, is there)
@@ -265,6 +274,7 @@ import { Runner, runnerDir, globalDir, parseAutomation, exists } from "./automat
 import { investigateTask, claudeTranscript, providerOf } from "./runfacts.js";
 import { PrWatcher } from "./prs.js";
 import { PrHands } from "./prhands.js";
+import { MergeRunner } from "./mergerun.js";
 import { GhWatcher } from "./ghboard.js";
 import { Scratch, isScratch, scratchDef, scratchLabel, scratchWhen, scratchDeleteButton, scratchRoot, keepPending, commandFailTitle } from "./scratch.js";
 import { dir, expand, tilde, under, base, subdirs, parseJsonc, loadDefs, loadOrder, orderFile, templatesDir, loadPresetDir, presetsFor, presetLaunch, withTask, notesOnly } from "./defs.js";
@@ -734,6 +744,14 @@ export default class Workspaces extends View {
     this.prs = new PrWatcher();
     // Hand to agent on the bell's and Needs you's pull request rows (prhands.js): here even with the background runner on.
     this.hands = new PrHands();
+    // The merges the Merge dialog asks for (mergerun.js): here too even with the background runner on.
+    // What one ended goes to whoever watches the cards' pull requests: this copy, or the background runner (as a file).
+    this.merges = new MergeRunner((key, cx) => {
+      if (this.mine()) this.prs.soon(key);
+      else if (this.bg.owner) this.pass(cx, "pr", JSON.stringify({ key }));
+      else return false; // who runs them isn't known yet
+    });
+    if (!checking()) { this.merges.start(cx); cx.timer.every(500, (cx) => this.merges.tick(cx)); }
     this.gh = new GhWatcher();
     this.tell = new SpecsTell(); // Specs' answers to a waiting agent (specstell.js), ticked like prs.js
     this.scratch = new Scratch({
