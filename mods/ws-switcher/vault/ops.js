@@ -9,7 +9,7 @@ import { readMeta, writeMeta, readMetaSoft, readEnc, writeEnc, seal, open, maste
 import { request as brokerRequest, brokerStatus } from "./broker.js";
 import {
   validName, scopeKey, entryKey, ttlMs, TTL_CHOICES, parseHosts, parseCommands, validateEntry,
-  usageLabel, expiryLabel, makeRedactor, filterEntries, validScope, resolveEntry, oneLine,
+  usageLabel, expiryLabel, makeRedactor, filterEntries, validScope, resolveEntry, oneLine, FILE_MAX,
 } from "../vaultfacts.js";
 
 // ---- settings (Settings > Vault): a new secret's tier and expiry ----
@@ -135,6 +135,8 @@ function mirrorOf(ans, old) {
   const e = { ...ans, tier: "protected" };
   e.commands = (e.commands || []).map((c) => (typeof c === "string" ? { name: path.basename(c), path: c.startsWith("/") ? c : null } : c));
   for (const k of ["lastUsedAt", "lastUsedBy", "lastUsedFor"]) if (e[k] === undefined) e[k] = old ? old[k] ?? null : null;
+  // Saved from a file: the broker doesn't keep it, the mirror does (a put sets or clears it).
+  if (old && old.fromFile === true) e.fromFile = true; else delete e.fromFile;
   if (e.createdAt === undefined) e.createdAt = old ? old.createdAt : Date.now();
   if (e.updatedAt === undefined) e.updatedAt = Date.now();
   if (e.grants === undefined) e.grants = [];
@@ -173,12 +175,55 @@ function stripOneNewline(s) {
   return s.endsWith("\r\n") ? s.slice(0, -2) : s.endsWith("\n") ? s.slice(0, -1) : s;
 }
 
-function utf8Text(buf) {
+// keepBom: a leading byte-order mark stays (a file's bytes are kept as they are).
+function utf8Text(buf, keepBom = false) {
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: keepBom }).decode(buf);
   } catch {
     throw fail("usage", "a value must be text (UTF-8)");
   }
+}
+
+// A value from a file the person picked (Secrets' From file…, through ingest's valueFile): its
+// bytes as they are, line breaks and a last newline kept. An absolute path to a plain file of at
+// most FILE_MAX, UTF-8, not empty; a link is followed to its file, a folder or a pipe refused.
+// name: the secret's, for the words when the file isn't text. The read buffer is zeroed whatever happens.
+function readValueFile(p, name) {
+  if (typeof p !== "string" || !p || !path.isAbsolute(p)) throw fail("usage", "the value file must be an absolute path");
+  const max = `${FILE_MAX / 1024} KiB`;
+  const whole = Buffer.alloc(FILE_MAX + 1);
+  let fd;
+  let value;
+  try {
+    let n = 0;
+    try {
+      const real = fs.realpathSync(p);
+      fd = fs.openSync(real, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | (fs.constants.O_NONBLOCK || 0));
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) throw fail("usage", "the value file isn't a plain file");
+      if (st.size > FILE_MAX) throw fail("usage", `the value file is over ${max}: a secret from a file holds at most ${max}`);
+      for (let r; n < whole.length && (r = fs.readSync(fd, whole, n, whole.length - n, null)) > 0;) n += r;
+    } catch (err) {
+      if (err.kind) throw err;
+      if (err.code === "ENOENT") throw fail("not_found", "the value file isn't there any more");
+      if (err.code === "EISDIR") throw fail("usage", "the value file isn't a plain file");
+      throw fail("failed", "couldn't read the value file");
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
+    if (n > FILE_MAX) throw fail("usage", `the value file is over ${max}: a secret from a file holds at most ${max}`);
+    try {
+      value = utf8Text(whole.subarray(0, n), true);
+    } catch {
+      // A binary key (.p12, .jks, a DER .cer): said for a file, with the way it can be kept.
+      const base = path.basename(p);
+      throw fail("usage", `${base} isn't a text file, so its value can't be kept as it is: store a binary key (.p12, .jks) as base64: base64 < ${base} | herdr-ws-secret put ${name || "<name>"} --value-stdin`);
+    }
+  } finally {
+    whole.fill(0);
+  }
+  if (!value) throw fail("usage", "the value file is empty");
+  return value;
 }
 
 // With echo off, on the terminal: what's typed until Enter.
@@ -222,7 +267,9 @@ async function readValue(o) {
 
 // Creates or replaces a secret's value and policy. Flags not given keep an existing entry's
 // policy; the expiry, when not given, is kept unless it has passed (then the default again).
-export async function putEntry({ name, scope, set, value }) {
+// fromFile: the value came from a file (ingest's valueFile), kept on the entry so "How agents use it"
+// names run --file; a typed value clears it. The broker never gets it: it's the mirror's own field.
+export async function putEntry({ name, scope, set, value, fromFile = false }) {
   remember(name, value);
   const defs = await vaultDefaults();
   const f = fieldsFrom(set);
@@ -251,6 +298,7 @@ export async function putEntry({ name, scope, set, value }) {
     lastUsedAt: old ? old.lastUsedAt : null, lastUsedBy: old ? old.lastUsedBy : null, lastUsedFor: old ? old.lastUsedFor : null,
     note: f.note ?? base.note ?? "",
   };
+  if (fromFile) entry.fromFile = true;
   if (entry.mode === "http") entry.commands = [];
   checkValid(entry, tier === "protected" ? true : undefined);
   const key = entryKey(scope, name);
@@ -258,6 +306,7 @@ export async function putEntry({ name, scope, set, value }) {
   if (tier === "protected") {
     const ans = await brokerRequest("put", { caller: caller({}), entry: brokerEntry(entry), valueB64: Buffer.from(value, "utf8").toString("base64"), searchPath: process.env.PATH || "" });
     saved = mirrorOf(ans.entry, old);
+    if (fromFile) saved.fromFile = true; else delete saved.fromFile;
   } else if (old && old.tier === "protected") {
     await brokerRequest("delete", { caller: caller({}), name, scope });
   }
@@ -428,6 +477,11 @@ export async function ingest(file) {
   for (const k of ["tier", "mode", "hosts", "commands", "allowShells", "ttl", "note"]) if (req[k] !== undefined && req[k] !== null) set[k] = req[k];
   switch (req.op) {
     case "put": {
+      // valueFile: a file the person picked; this reads it (the screen never holds its contents).
+      if (req.valueFile !== undefined && req.valueFile !== null) {
+        if (req.value !== undefined) throw fail("usage", "put takes a value or a valueFile, not both");
+        return putEntry({ name, scope, set, value: readValueFile(req.valueFile, name), fromFile: true });
+      }
       if (typeof req.value !== "string" || !req.value) throw fail("usage", "put needs a value");
       return putEntry({ name, scope, set, value: req.value });
     }
