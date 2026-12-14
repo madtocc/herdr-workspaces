@@ -57,7 +57,9 @@
 // left out and why, and the builder's first message folded to one sentence until Show and edit. Its
 // Start reads the cards again and asks the board copy that opened it (shared "workspaces.board.start",
 // as Start with… does) to start the agent through start(), in the workspace's root, as the parent
-// card's own agent. Who was picked is kept as "build" in ~/.herdr/settings.jsonc.
+// card's own agent. Under who builds, Run on (runon.js) picks another agent for the preset, and a model and an
+// effort for it or for a raw agent, over their own (Default). Who was picked, with what it runs on, is kept as
+// "build" in ~/.herdr/settings.jsonc.
 //
 // Selecting cards (selectfacts.js): ⌘-click (Ctrl-click on Linux and Windows) on a card, in the Board or
 // the List view, selects it and again unselects it. While some are selected a bar floats at the board's
@@ -85,6 +87,7 @@ import { spaces, panes, agents, terminals, run, theme, settings, shared, setShar
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { setUp } from "./treescripts.js";
+import { withKnobs } from "./knobs.js";
 import { programOf, startChoices, firstPick, overOf, whoStarts, firstMessage, columnWidth, WIDE_COLUMN, agentChips, folderChips, presetsOf } from "./startfacts.js";
 import { normShape, SHAPE_CHIPS, shapeNote, specGate, skillOk, readSpecShow, specLines, sliceRow, cardEndLine } from "./shapefacts.js";
 // boardplan.js: the board's card reading, columns, agents and plan; ws-specs has a byte copy (one rule for its count).
@@ -95,10 +98,13 @@ import {
 import { sliceView, slicesFor, sliceOfLine, sliceOfTip, foldTip, offersStart, sliceRows, rowLines, foldKey, isSpecCard, closedRows, bodyToSave, isGroupCard, boardCards } from "./slicefacts.js";
 import {
   buildPlan, buildKindOf, buildRowLine, orderNote, buildMessage, buildSays, startCheck, rowTitle, parseBuildPick, withBuildPick, firstBuildPick, buildPickOk, repoOfPlace, mainSpecOf,
-  buildSourceFrom, buildChanged, buildNote, buildKeep, buildArgs, buildPickWords, specsExperimentOn,
+  buildSourceFrom, buildChanged, buildNote, buildKeep, buildArgs, buildPickWords, specsExperimentOn, buildOwn, overrideArgv, NO_RUN, hasRun,
   isCardsPlan, addedLine, andList, taskBranch, nextIdFrom, groupCardText, groupName, withNoteLine, swapId, oneLine,
   groupIdFrom, groupTaken, styleOf, styleApplies, styleToShow,
 } from "./buildfacts.js";
+// Run on: the agent, model and effort a build runs with instead of the pick's own (its launch: presetLaunch, start()).
+import { RunOn } from "./runon.js";
+import { agentKey } from "./runonfacts.js";
 import { checksStart, checksToggle, checksKept, checkedPlan, droppedLine } from "./buildfacts.js";
 import { cardActions, cardMenuHeight, menuAt, phaseOf, offersOpenPr } from "./cardmenufacts.js";
 // Open PR… on a card: who gets it, its words and greyed state, and the git facts' rules.
@@ -400,19 +406,27 @@ function withTask(argv, task) {
   return { argv: [...argv.slice(0, i + 1), "--task", t, ...argv.slice(i + 1)], task: "" };
 }
 
-function presetLaunch(preset, task) {
+// run, words (a build's Run on, buildfacts.js overrideArgv): the agent, model and effort in place of the preset's own,
+// and that agent's argv as Herdr starts it.
+function presetLaunch(preset, task, run = null, runWords = null) {
   let argv = words(preset.command);
   // `VAR=x cmd` (or `env VAR=x cmd`): the assignments go first, before the launcher.
   if (argv[0] === "env") argv = argv.slice(1);
   const assigns = [];
   while (argv[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0])) assigns.push(argv.shift());
   if (base(argv[0] ?? "") === "herdr-ws-agent") argv = argv.slice(1);
-  const agent = base(argv[0] ?? "");
+  const on = overrideArgv(argv, run, runWords);
+  argv = on.argv;
+  const agent = base(argv[on.lead] ?? "");
   const launcher = shared("workspaces.launcher") === true;
+  // Without the launcher, the options it would read aren't words the agent takes.
+  if (!launcher) argv = argv.slice(on.lead);
   const system = launcher && (agent === "claude" || agent === "codex" || agent === "agy" || agent === "pi") && Boolean(preset.body);
   // The launcher reads a preset's account: from the file --instructions hands it; a preset with no instructions of
-  // its own isn't handed one, so its account goes as --account (an automation's own account still replaces it).
-  const pin = launcher && !system && preset.account && (agent === "claude" || agent === "codex" || agent === "agy") ? ["--account", preset.account] : [];
+  // its own isn't handed one, so its account goes as --account (an automation's own account still replaces it). On
+  // another agent than its own (on.same false) the account is another CLI's: it isn't passed, and the launcher leaves
+  // the file's account out by the same rule.
+  const pin = launcher && !system && on.same && preset.account && (agent === "claude" || agent === "codex" || agent === "agy") ? ["--account", preset.account] : [];
   if (launcher) argv = ["herdr-ws-agent", ...pin, ...(system ? ["--instructions", preset.file] : []), ...argv];
   if (assigns.length) argv = ["env", ...assigns, ...argv];
   const told = preset.body && `You are the "${preset.name}" agent, started from the Herdr agent preset of that name (${preset.file}). Its instructions:\n\n${preset.body}`;
@@ -550,8 +564,8 @@ async function buildSource(workspace, agents = null) {
 }
 // The workspace's own pick of who builds, kept through herdr-ws-spec set agent build (the person's, --me).
 // Returns what went wrong in words, or null.
-async function saveOwnBuildPick(workspace, pick) {
-  const args = buildArgs(pick, ["--workspace", workspace, "--json"]);
+async function saveOwnBuildPick(workspace, pick, run = null) {
+  const args = buildArgs(pick, ["--workspace", workspace, "--json"], run);
   if (!args) return "This name can't be kept in workspace.jsonc, so who builds isn't remembered.";
   const r = await exec(specBin(), args, { timeout: 30000 }).catch((e) => ({ code: 1, stdout: "", stderr: message(e) }));
   let j = null;
@@ -559,11 +573,11 @@ async function saveOwnBuildPick(workspace, pick) {
   if (r.code === 0 && j?.ok) return null;
   return `Couldn't keep it for this workspace only: ${j?.message ?? j?.error ?? (String(r.stderr ?? "").trim() || "herdr-ws-spec set agent build failed")}`;
 }
-async function saveBuildPick(pick) {
+async function saveBuildPick(pick, run = null) {
   for (let i = 0; ; i++) {
     const old = await readTextFile(settingsFile()).catch(() => null);
     if (!buildPickOk(pick)) return "This name can't be kept in ~/.herdr/settings.jsonc, so who builds isn't remembered.";
-    const out = withBuildPick(old, pick);
+    const out = withBuildPick(old, pick, run ?? NO_RUN);
     if (out == null) {
       return parseBuildPick(old).error
         ? "~/.herdr/settings.jsonc isn't valid JSONC, so who builds isn't remembered. Fix the file to keep it."
@@ -1063,10 +1077,15 @@ export default class Board extends View {
         const text = over ? firstMessage(over.text, task) : brief(task, b);
         const preset = who.preset ? presetsFor(def.id).find((x) => x.name === name) : null;
         let argv, first;
-        if (preset) ({ argv, task: first } = presetLaunch(preset, text));
-        else {
+        // A build's Run on (over.run): another agent, model or effort than the pick's own.
+        const run = hasRun(over?.run) ? over.run : null;
+        if (preset) {
+          const known = run?.on ? await knownAgents().catch(() => []) : [];
+          ({ argv, task: first } = presetLaunch(preset, text, run, known.find((a) => agentKey(a.key) === run?.on)?.run));
+        } else {
           const known = await knownAgents().catch(() => []);
           argv = known.find((a) => a.key === name)?.run ?? [name];
+          if (run) argv = withKnobs(argv, run.model, run.effort);
           first = text;
         }
         ({ argv, task: first } = withTask(argv, first));
@@ -1091,7 +1110,7 @@ export default class Board extends View {
         // the pick for every workspace (settings.jsonc, as before), or nowhere (its own stays as it is).
         if (build && over.keep !== "none") {
           const id = `${over.kind === "agent" ? "agent" : "preset"}:${over.name}`;
-          const kept = await (over.keep === "own" ? saveOwnBuildPick(def.id, id) : saveBuildPick(id)).catch((e) => message(e));
+          const kept = await (over.keep === "own" ? saveOwnBuildPick(def.id, id, over.run) : saveBuildPick(id, over.run)).catch((e) => message(e));
           if (kept) notify({ title: "Who builds isn't remembered", body: kept, level: "warning" });
         }
         failed = null;
@@ -1207,7 +1226,7 @@ export default class Board extends View {
         if (!first.trim()) first = buildMessage(real, { finish: label(b.finish), workspace: def.name, home: home(), worktrees: await worktreeRoot(), style: over.style });
         const task = { file, id, kind: "group", title: name, status: b.start, folder: null, adrs: [], body: "" };
         release();
-        this.start(task, false, cx, { name: over.name, kind: over.kind, folder: def.root, text: first, build: true, keep: over.keep ?? "default" }, false, (why, started) => why && this.noteBuilderFailed(file, why, started));
+        this.start(task, false, cx, { name: over.name, kind: over.kind, folder: def.root, text: first, build: true, run: over.run ?? null, keep: over.keep ?? "default" }, false, (why, started) => why && this.noteBuilderFailed(file, why, started));
       } catch (e) {
         // Cards are under the group card already: it stays, says why on it, and its Build cards… goes on.
         if (grouped) {
@@ -3017,6 +3036,9 @@ export default class Board extends View {
     this.bdAgents = shared("new-menu.agents")?.[""] ?? [];
     this.bdChosen = false;
     this.bdPick = def ? firstBuildPick(this.bdChoices(), null) : null;
+    // What it runs on over its own agent, model and effort (Default until the saved one is read or one is picked).
+    this.bdRun = { ...NO_RUN };
+    this.bdRunOn = new RunOn(cx, { onPick: (run) => { if (this.bdBusy) return false; this.bdRun = run; this.bdChosen = true; }, onClose: () => this.handle.focus(), onStart: (cx) => { this.bdRunOn.close(cx); this.bdStart(cx); } });
     this.bdSrc = null; // buildSource's last readable answer: what builds here and from where (the Specs gear's row), read at opening and at Start
     this.bdUnread = false; // the last read couldn't read herdr-ws-spec status (bdSrc keeps the one before)
     // The build style for this build (buildfacts.js styleApplies): the workspace's, read with who builds, until the
@@ -3048,7 +3070,7 @@ export default class Board extends View {
       const src = await buildSource(def.id, this.bdAgents?.length ? this.bdAgents : null).catch(() => null);
       this.bdUnread = !src || Boolean(src.unread);
       if (!this.bdUnread) this.bdSrc = src;
-      if (!this.bdChosen && !this.bdUnread) this.bdPick = src.start;
+      if (!this.bdChosen && !this.bdUnread) { this.bdPick = src.start; this.bdRun = src.startRun; }
       // The workspace's build style, only from a readable answer (an unread one says "slices" for want of knowing).
       if (!this.bdStyleChosen && !this.bdUnread) { this.bdStyle = src.style; this.bdWrite(); }
       cx.notify();
@@ -3108,6 +3130,13 @@ export default class Board extends View {
     return { plan: planOf(def, parent, tasks, info, agents(), terminals(), extra), specsOn, read: !specsOn ? "off" : info?.state === "found" ? "spec" : "cards", parentAgent: a?.live ? a.name : null };
   }
 
+  // A press on a chip under Who builds: another one runs with its own agent, model and effort again.
+  bdChoose(id) {
+    if (this.bdPick !== id) { this.bdRun = { ...NO_RUN }; this.bdRunOn.close(); }
+    this.bdPick = id;
+    this.bdChosen = true;
+  }
+
   bdEdited() { return this.bdText.value() !== this.bdGen; }
 
   // Loose cards: the GROUP card the name typed now makes, { id, title, file } (buildfacts.js groupIdFrom over what the
@@ -3162,6 +3191,9 @@ export default class Board extends View {
     const def = defOf(p.workspace);
     if (!def || this.bdBusy || this.bdDone || !this.bdPlan) return;
     const choice = this.bdChoices().find((c) => c.id === this.bdPick) ?? null;
+    // Who Start goes by is what the dialog shows at this press: the opening's read of who builds can come back
+    // while the reads below are waited for, and changes bdPick, bdRun and bdSrc under them.
+    const was = this.bdSrc, chosen = this.bdChosen, run = { ...this.bdRun };
     const loose = this.bdMode === "loose";
     const shown = this.bdShown();
     if (!choice || shown.count < (shown.least ?? 1) || !shown.count || this.bdPlan.parentAgent || !this.bdText.value().trim()) { cx.notify(); return; }
@@ -3203,12 +3235,11 @@ export default class Board extends View {
         this.bdUnread = false;
         // Against the last readable answer: none yet (the opening's read failed or hadn't come back), what builds
         // changed (nothing picked here), or where a pick made here would be kept changed: say it, start nothing.
-        const was = this.bdSrc;
-        const ask = !this.bdChosen && !was ? [{ text: "Who builds was read just now", bold: true },
-            { text: src.start ? `: ${buildPickWords(src.start, src.choices)}. Press Start again to start it.` : ": nobody is picked. Pick who builds, then press Start." }]
-          : !this.bdChosen && buildChanged(was, src) ? [{ text: "Who builds changed since the dialog opened", bold: true },
-            { text: src.start ? `: ${buildPickWords(src.start, src.choices)} now. Press Start again to start it.` : ": nobody is picked now. Pick who builds, then press Start." }]
-          : this.bdChosen && was && was.from !== src.from ? [{ text: "Where your pick is kept changed since the dialog opened", bold: true },
+        const ask = !chosen && !was ? [{ text: "Who builds was read just now", bold: true },
+            { text: src.start ? `: ${buildPickWords(src.start, src.choices, src.startRun)}. Press Start again to start it.` : ": nobody is picked. Pick who builds, then press Start." }]
+          : !chosen && buildChanged(was, src) ? [{ text: "Who builds changed since the dialog opened", bold: true },
+            { text: src.start ? `: ${buildPickWords(src.start, src.choices, src.startRun)} now. Press Start again to start it.` : ": nobody is picked now. Pick who builds, then press Start." }]
+          : chosen && was && was.from !== src.from ? [{ text: "Where your pick is kept changed since the dialog opened", bold: true },
             { text: `: ${(buildNote(src, def.name, true)?.text ?? "for every workspace.").replace(/^K/, "k")} Press Start again to start it.` }]
           : null;
         // The build style, as who builds: with none picked here, a style that differs from the one shown (the opening's
@@ -3218,7 +3249,7 @@ export default class Board extends View {
             { text: `: ${STYLE_WORDS[styleNow]}${ask ? "." : " now. Press Start again to start it."}` }] : null;
         if (ask || styleAsk) {
           this.bdSrc = src;
-          if (!this.bdChosen) this.bdPick = src.start;
+          if (!this.bdChosen) { this.bdPick = src.start; this.bdRun = src.startRun; }
           if (styleNow) { this.bdStyle = styleNow; this.bdWrite(); }
           this.bdNotice = ask && styleAsk ? [...styleAsk, { text: " " }, ...ask] : ask ?? styleAsk;
           this.bdChangedAt = Date.now();
@@ -3227,7 +3258,7 @@ export default class Board extends View {
           return;
         }
         this.bdSrc = src;
-        const keep = buildKeep(src, this.bdChosen);
+        const keep = buildKeep(src, chosen);
         // The same slices to build: the message is written again from what was just read (unless edited), so
         // the builder isn't told a reason, a repo or criteria that no longer hold.
         this.bdPlan = fresh;
@@ -3238,13 +3269,13 @@ export default class Board extends View {
         // it and starts the builder (makeGroup). The id shown here goes with it, for an edited message.
         if (loose) {
           setShared(START_WITH, { owner: p.owner, group: { files: [...this.bdPicked], name: groupName(this.bdName.value()), shownId: this.bdGroupParent(def).id },
-            over: { name: choice.name, kind: choice.kind, text: this.bdText.value(), edited: this.bdEdited(), keep, style: this.bdStyle }, at: Date.now() });
+            over: { name: choice.name, kind: choice.kind, text: this.bdText.value(), edited: this.bdEdited(), run, keep, style: this.bdStyle }, at: Date.now() });
           closeOverlay(p.overlay);
           return;
         }
         const text = this.bdText.value();
         // Picked cards: the board copy clears its selection as the start goes ahead, as for loose ones.
-        setShared(START_WITH, { owner: p.owner, file: p.task?.file, worktree: false, clearSel: this.bdMode === "picked", over: { name: choice.name, kind: choice.kind, folder: def.root, text, build: true, keep }, at: Date.now() });
+        setShared(START_WITH, { owner: p.owner, file: p.task?.file, worktree: false, clearSel: this.bdMode === "picked", over: { name: choice.name, kind: choice.kind, folder: def.root, text, build: true, run, keep }, at: Date.now() });
         closeOverlay(p.overlay);
       } catch (e) {
         this.bdError = `Couldn't start it: ${message(e)}`;
@@ -3339,13 +3370,22 @@ export default class Board extends View {
     const whoNote = this.bdUnread
       ? { text: `Couldn't read who builds in ${def.name} (herdr-ws-spec status gave no answer); Start reads it again.`, tone: "blocked" }
       : buildNote(this.bdSrc, def.name, this.bdChosen);
+    // Run on: what the pick runs on over its own (none for an agent that takes no model from here). A preset that
+    // changes keeps the picker: show() hands it the pick as it is now.
+    const runOn = this.bdRunOn;
+    if (pick) runOn.show({ kind: pick.kind, name: pick.label ?? pick.name, own: buildOwn(pick.id, presetsFor(def.id), this.bdAgents ?? []), run: this.bdRun });
+    const runs = pick && runOn.offers() ? h_flex().flex_none().pt(10).gap(8).items_center()
+      .child(dim(pick.kind === "preset" ? "Run on" : "Run with"))
+      .child(runOn.popup(t, "bd-run"))
+      .child(div().id("bd-run-own").flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).tooltip(runOn.ownWords()).child(runOn.ownWords())) : null;
     const who = v_flex().flex_none()
       .child(section("Who builds", dim(`in ${def.name}'s root, as ${pid || "the group card"}'s agent`)))
       .child(h_flex().flex_none().gap(6).flex_wrap().children(choices.map((c) => chip(`bd-${c.id}`, [this.choiceIcon(t, c, this.bdAgents ?? [], def), c.label ?? c.name], this.bdPick === c.id,
-        () => { this.bdPick = c.id; this.bdChosen = true; }, c.tip))))
+        () => this.bdChoose(c.id), c.tip))))
       .when(!choices.length, (el) => el.child(div().text_size(12).text_color(t.dim).child("Checking installed agents…")))
       .when(Boolean(choices.length) && !pick, (el) => el.child(div().pt(8).text_size(11.5).text_color(t.working)
         .child(`Pick who builds. ${choices.some((c) => c.kind === "preset" && c.name === "orchestrator") ? "" : `${def.name} has no orchestrator preset; `}any agent can lead the build.`)))
+      .when(Boolean(runs), (el) => el.child(runs))
       // Where the pick lives, or why what shows isn't what starts (buildfacts.js buildNote, the gear row's words).
       .when(Boolean(whoNote), (el) => el.child(div().pt(8).text_size(11.5).line_height("17px").text_color(whoNote.tone ? t[whoNote.tone] : t.dim).child(whoNote.text)));
 
@@ -3440,7 +3480,8 @@ export default class Board extends View {
       .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
       .text_size(12.5).font_medium().when(!on, (el) => el.opacity(0.45)).when(on, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)))
       .on_click((_e, cx) => { if (on) action(cx); }).child(text);
-    const onClose = (_e, cx) => { cx.stop_propagation(); if (!busy) this.guardedClose(typed(), cx, "esc"); };
+    // Esc with the Run on chips open closes those, as a press outside them does.
+    const onClose = (_e, cx) => { cx.stop_propagation(); if (runOn.open) { runOn.close(cx); return; } if (!busy) this.guardedClose(typed(), cx, "esc"); };
 
     return v_flex().id("build-dialog").track_focus(this.handle).size_full().min_h(0).p(18).bg(t.popover).text_size(13).text_color(t.foreground)
       .on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose)

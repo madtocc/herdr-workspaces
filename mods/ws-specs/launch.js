@@ -96,7 +96,9 @@ export async function resolveBuild(workspace, { fallback = null } = {}) {
     knownAgents().catch(() => null),
   ]);
   // The presets as the board's dialog reads them (startfacts.js presetsOf, the same copy): null while unpublished.
-  return buildSourceFrom({ settingsText, status: fresh ?? fallback, presets: presetsOf(shared("workspaces.presets"), workspace), agents: Array.isArray(known) && known.length ? known : null });
+  const presets = presetsOf(shared("workspaces.presets"), workspace), agents = Array.isArray(known) && known.length ? known : null;
+  // presets and agents with it: the gear's picker shows what a pick runs by itself (buildfacts.js buildOwn).
+  return { ...buildSourceFrom({ settingsText, status: fresh ?? fallback, presets, agents }), presets, agents };
 }
 
 // A preset by name ("decision", "spec"): the workspace's or the global one of that name, else this

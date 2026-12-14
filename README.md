@@ -1329,7 +1329,9 @@ asks the board (shared state) to open its start dialog on that card. With the Sp
 start dialog also runs `herdr-ws-spec status` (when it opens and at Start) to read
 a workspace's own pick of who builds, and saves one made there with
 `herdr-ws-spec set agent build`, which writes `"agents": { "build": … }` in that
-workspace's `workspace.jsonc`.
+workspace's `workspace.jsonc`. The dialog's Run on (another agent, model or effort for the build) offers each
+agent's models as the Presets screen does: it reads the lists kept in `~/.herdr/cache/` and `~/.codex/config.toml`,
+and, when it's opened and a list is a day old, runs that agent's own command that prints its models.
 
 For maps (Specs > Maps, the same switches): `herdr-ws-spec map engine install`
 (Install Archify) reads `api.github.com` for the latest release of

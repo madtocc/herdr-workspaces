@@ -55,7 +55,7 @@ const MAX_TREES = 20;
 // ---------------------------------------------------------------------------------------------
 // Arguments
 
-const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "branch", "slice", "note", "spec"]);
+const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "on", "branch", "slice", "note", "spec"]);
 // Flags that may be given more than once, each value kept; any other value flag given twice is refused.
 const REPEATABLE = new Set(["covers", "except", "slice", "note"]);
 function parseArgs(argv) {
@@ -775,7 +775,7 @@ function reviewedBy(w, except = null) {
     if (!/^github\b.*\bpr\b/i.test(String((fm.has ? autoField(fm.entries, "when") : null) ?? ""))) continue;
     const agent = F.automationAgent(text);
     if (agent && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(agent)) {
-      const preset = read(`${w.dir}/agents/${agent}.md`) ?? read(`${process.env.XDG_CONFIG_HOME || `${HOME}/.config`}/herdr-core/templates/${agent}.md`);
+      const preset = readPreset(w, agent);
       if (F.runsSpecCheck(preset)) return n.replace(/\.md$/, "");
     }
   }
@@ -814,7 +814,8 @@ function cmdStatus(w, flags) {
   const other = reviewedBy(w, REVIEW_NAME);
   if (other) json.reviewedByOther = other;
   json.automations = automationsOn();
-  // This workspace's own agent picks ("agents" in the block): { spec, decision }, each { agent, model, effort } or null.
+  // This workspace's own agent picks ("agents" in the block): { spec, decision }, each { agent, model, effort } or null,
+  // and build, { preset, agent, on, model, effort } or null (bad: why its on, model or effort can't be used; they're null then).
   json.agents = b.agents ?? { spec: null, decision: null, build: null };
   if (b.agentsUnread) json.agentsUnread = b.agentsUnread;
   if (w.block.kept) json.kept = true;
@@ -862,7 +863,9 @@ function cmdStatus(w, flags) {
   }
   for (const d of json.defaultCounts ?? []) L.push(`${d.files} decision file${d.files === 1 ? " is" : "s are"} already in ${d.repo}'s ${d.folder}`);
   if (s.on) for (const k of ["spec", "decision"]) if (json.agents[k]) L.push(`${k === "spec" ? "Start a spec" : "Record"} starts ${pickWords(json.agents[k])}, only in ${w.name}.`);
-  if (s.on && json.agents.build) L.push(`Builds cards together with ${buildWords(json.agents.build)}, only in ${w.name}.`);
+  if (s.on && json.agents.build) L.push(json.agents.build.bad
+    ? `Builds cards together: ${w.name}'s own pick (${buildWords(json.agents.build)}) ${json.agents.build.bad}, so a build starts with the pick for every workspace.`
+    : `Builds cards together with ${buildWords(json.agents.build)}, only in ${w.name}.`);
   if (s.on || st.from === null) L.push(st.from === null ? `Build style: ${w.name}'s own can't be read until its workspace.jsonc is fixed; every workspace's is ${STYLE_SHORT[st.every.style]}.` : `Build style: ${STYLE_SHORT[st.applies]}${st.from === "own" ? ` (${w.name}'s own choice; every other workspace: ${STYLE_SHORT[st.every.style]})` : " (every workspace's)"}.`);
   if (st.every.error) L.push(st.every.why);
   if (reviewer && s.on) L.push(`Pull requests are reviewed against decisions by the automation ${reviewer}.`);
@@ -1086,24 +1089,37 @@ function cmdSetReview(w, value) {
 const PICK_NAMES = { claude: "Claude", codex: "Codex", agy: "Antigravity", pi: "Pi" };
 const pickWords = (p) => (p ? [p.agent ? PICK_NAMES[p.agent] : "the preset's own agent", p.model, p.effort].filter(Boolean).join(" · ") : "");
 // set agent build preset <name> | agent <key> | every: who builds cards together in this workspace (the board's start
-// dialog, "agents": { "build": { preset, agent } }, the shape of ~/.herdr/settings.jsonc's "build"). No --model or
-// --effort: a build pick names a preset or an installed agent, as the dialog offers them.
-const buildWords = (p) => (p?.preset ? `the ${p.preset} preset` : p?.agent ? `the agent ${p.agent}` : "");
+// dialog, "agents": { "build": { preset, agent, on, model, effort } }, the shape of ~/.herdr/settings.jsonc's "build").
+// --on: the agent a preset runs on instead of its own; --model, --effort: instead of the preset's or the agent's own
+// (runonfacts.js has the rule). Each left out is Default.
+const buildWords = (p) => {
+  const run = [p?.model, p?.effort].filter(Boolean);
+  if (p?.preset) return `the ${p.preset} preset${p.on || run.length ? ` on ${[p.on ? PICK_NAMES[p.on] : "its own agent", ...run].join(" · ")}` : ""}`;
+  return p?.agent ? [`the agent ${p.agent}`, ...run].join(" · ") : "";
+};
+// A preset's file as a workspace starts it: its own, else herdr-core's. null when there's none.
+function readPreset(w, name) {
+  return read(`${w.dir}/agents/${name}.md`) ?? read(`${process.env.XDG_CONFIG_HOME || `${HOME}/.config`}/herdr-core/templates/${name}.md`);
+}
 function cmdSetAgent(w, which, who, flags, name) {
   const starts = which === "spec" ? "Start a spec" : which === "build" ? "Building cards together" : "Record";
   if (which === "build") {
-    if (flags.model !== undefined || flags.effort !== undefined) fail("set agent build takes no --model or --effort: it names a preset or an agent", 2);
     if (who !== "every" && who !== "preset" && who !== "agent") fail("set agent build takes preset <name>, agent <key> or every", 2);
+    if (who === "every" && (flags.on !== undefined || flags.model !== undefined || flags.effort !== undefined)) fail("set agent build every takes no --on, --model or --effort", 2);
     if (who === "every" && name !== undefined) fail(`set agent build every takes no word after it; not ${JSON.stringify(String(name))}`, 2);
   }
   let value;
   if (which === "build" && who !== "every") {
     if (name === undefined || name === true) fail(`set agent build ${who} takes its ${who === "preset" ? "preset's name" : "agent's key"}`, 2);
-    const p = F.BUILD_PICK({ [who]: String(name) });
-    if (p.error) fail(`the pick ${p.error}`, 2);
+    const pick = (own) => F.BUILD_PICK({ [who]: String(name), on: flags.on ?? null, model: flags.model ?? null, effort: flags.effort ?? null }, own);
+    let p = pick();
+    // Without --on a preset runs on its own agent: its model and effort are that one's (when it can be told).
+    if (who === "preset" && flags.on === undefined && !p.error) p = pick(F.presetAgent(readPreset(w, String(name))));
+    if (p.error || p.pick.bad) fail(`the pick ${p.error ?? p.pick.bad}; nothing was written`, 2);
     value = p.pick;
   }
   if (which === "build") return setAgentValue(w, which, value, starts, buildWords, flags);
+  if (flags.on !== undefined) fail("--on is only for set agent build preset <name>: name the agent itself here", 2);
   if (who === undefined) fail(`set agent ${which} takes an agent (${F.PICK_AGENTS.join(", ")}), preset or every`, 2);
   if (who === "every") {
     if (flags.model !== undefined || flags.effort !== undefined) fail("set agent … every takes no --model or --effort", 2);
@@ -1243,7 +1259,7 @@ function cmdSetEveryStyle(w, value) {
 
 function cmdSet(w, pos, flags) {
   const [key, value] = pos;
-  if (!SET_KEYS[key]) fail("set takes keep in|out, accept you|agent, style slices|together|same [--every], review on|off, agent spec|decision <agent>|preset|every or agent build preset <name>|agent <key>|every", 2);
+  if (!SET_KEYS[key]) fail("set takes keep in|out, accept you|agent, style slices|together|same [--every], review on|off, agent spec|decision <agent>|preset|every or agent build preset <name> [--on A]|agent <key>|every (with --model M, --effort E)", 2);
   if (key !== "agent" && pos.length > 2) fail(`set ${key} takes one word after it`, 2);
   // set agent build preset|agent <name> takes four words; set agent spec|decision three.
   if (key === "agent" && value !== "build" && pos.length > 3) tooMany("set agent", pos.slice(1), { "set agent": 2 });
@@ -4093,9 +4109,12 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
   set agent spec|decision <claude|codex|agy|pi|preset> [--model M] [--effort E]
                                what Start a spec (spec) or Record (decision) starts in this workspace only;
                                set agent spec|decision every takes it out: the pick for every workspace (--me)
-  set agent build preset <name> | agent <key> | every
-                               who builds cards together in this workspace only (the board's start dialog;
-                               "agents": { "build": … } in the block); every takes it out (--me)
+  set agent build preset <name> [--on <claude|codex|agy|pi>] [--model M] [--effort E]
+  set agent build agent <key> [--model M] [--effort E]
+  set agent build every        who builds cards together in this workspace only (the board's start dialog;
+                               "agents": { "build": … } in the block), and what it runs on instead of its own:
+                               --on another agent for the preset, --model and --effort for either (left out:
+                               its own); every takes it out (--me)
   set review on|off            the workspace's decisions-review automation: on adds it (or switches it on
                                again), off switches it off and keeps it (--me)
 
