@@ -7,7 +7,8 @@
 // - Up to 721 px tall instead of 491; ws-tabs lets it take 85% of the window.
 // - Only installed agents, less the ones hidden from this menu (~/.herdr/agent-menu.json,
 //   mirrored in shared "new-menu.hidden"; hidefacts.js). A right-click on an agent's
-//   row offers "Hide from this menu"; "Choose agents…" at the foot of the list opens
+//   row offers "Start and skip permissions" (the agent's own flag for not asking, skipfacts.js; not
+//   on an agent without one) and "Hide from this menu"; "Choose agents…" at the foot of the list opens
 //   Settings on its Agents section directly (ws-settings, through shared "workspaces.settings.section"),
 //   so it works even while the sidebar is hidden. Number keys follow what's shown.
 // The views (History, Notes, Board, …) open from the tab bar's Views menu (ws-tabs), not here.
@@ -29,6 +30,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Popup } from "gpui-base";
 import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, window, keys, shared, setShared, home, readTextFile, writeTextFile, notify, checking } from "herdr";
 import { HIDDEN, hiddenFile, parseHidden, saveHidden, shownAgents, keyTarget } from "./hidefacts.js";
+import { skipStart } from "./skipfacts.js";
 
 // This menu open ({ overlay, at }) or just closed ({ overlay: null, closedAt }): the tab bar's + reads it.
 const OPEN_KEY = "workspaces.newmenu.open";
@@ -136,22 +138,27 @@ export default class NewMenu extends View {
       cx.notify();
     });
   }
-  // An agent's row, with its right-click menu (one item, drawn as ws-agents draws its menu).
+  // An agent's row, with its right-click menu (drawn as ws-agents draws its menu).
   agentRow(a, hint) {
     const t = theme();
     const icon = a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14);
-    const row = this.row(a.key, icon, a.name, () => run("tab.new", { name: a.name, space: spaces().find(s => s.active)?.id, argv: a.run }), hint)
+    const start = (argv) => run("tab.new", { name: a.name, space: spaces().find(s => s.active)?.id, argv });
+    const skip = skipStart(a.run);
+    const item = (id, icon, label, action, tip = "") => h_flex().id(`${id}-${a.key}`).h(31).px(8).gap(9).rounded(7).items_center().text_color(t.foreground)
+      .hover(s => s.bg(t.hover))
+      .when(Boolean(tip), el => el.tooltip(tip))
+      .on_click((_e, cx) => action(cx))
+      .child(svg(`mods/ws-new-menu/${icon}.svg`).size(14).flex_none().text_color(t.muted))
+      .child(div().flex_1().min_w(0).truncate().child(label));
+    const row = this.row(a.key, icon, a.name, () => start(a.run), hint)
       .when(this.menuFor === a.key, el => el.bg(t.selected))
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.menuFor = this.menuFor === a.key ? null : a.key; cx.notify(); });
     return Popup.new(`hide-${a.key}`, row).anchor("top_left")
-      .when(this.menuFor === a.key, el => el.content(v_flex().id(`hide-menu-${a.key}`).w(200).p(5).ml(28).mt(-2).rounded(8).shadow_md().border_1().border_color(t.border).bg(t.popover).text_size(12.8)
+      .when(this.menuFor === a.key, el => el.content(v_flex().id(`hide-menu-${a.key}`).w(212).p(5).ml(28).mt(-2).rounded(8).shadow_md().border_1().border_color(t.border).bg(t.popover).text_size(12.8)
         .on_mouse_down_out((_e, cx) => { this.menuFor = null; cx.notify(); })
         .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(a.name))
-        .child(h_flex().id(`hide-go-${a.key}`).h(31).px(8).gap(9).rounded(7).items_center().text_color(t.foreground)
-          .hover(s => s.bg(t.hover))
-          .on_click((_e, cx) => this.hide(a, cx))
-          .child(svg("mods/ws-new-menu/eye-off.svg").size(14).flex_none().text_color(t.muted))
-          .child(div().flex_1().min_w(0).truncate().child("Hide from this menu")))));
+        .when(Boolean(skip), el => el.child(item("skip-go", "shield-off", "Start and skip permissions", () => { closeOverlay(props().overlay); start(skip.argv); }, skip?.tip)))
+        .child(item("hide-go", "eye-off", "Hide from this menu", (cx) => this.hide(a, cx)))));
   }
   row(id, icon, name, action, hint = "", enabled = true, tip = "") {
     const t = theme();
