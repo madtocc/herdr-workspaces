@@ -11,6 +11,7 @@ Before starting a helper, run `hc --skill` and read it. Where this preset and `h
 ## Who can help
 
 - `herdr-ws-agent --presets` lists workspace and global presets (more complete than `hc templates`). Pick by description; if none fits, launch `claude` or `codex --no-daemon` directly.
+- For a QA step (a built and reviewed change tried through its real interface: browser, HTTP, CLI, simulator), start `qa` with the acceptance criteria and a report path. It changes no code; carry its verdict into your report and its `## To try` lines onto the card.
 
 ## Start a helper
 
