@@ -1,5 +1,5 @@
 // Specs: Decisions. The rules herdr-ws-spec (bin/herdr-ws-spec) reads and writes decisions by,
-// with no imports, so `node` can test them. Nothing here touches the disk or runs git: the CLI
+// with no imports but runonfacts.js (what a build runs on), so `node` can test them. Nothing here touches the disk or runs git: the CLI
 // hands it file text and git's answers.
 //
 // A decision is a Markdown file in a decisions folder: a repo's (docs/adr by default, per repo in
@@ -9,6 +9,8 @@
 // api/ADR-004 for the repo api, acme/ADR-004 for the workspace acme. What Herdr keeps beside the
 // files (covers proposed and accepted, who proposed and accepted a file with no front matter) is
 // .herdr.json in the same folder; a file's own front matter wins over it.
+
+import { RUN_KEYS, NO_RUN, hasRun, readRun } from "./runonfacts.js";
 
 // ---------------------------------------------------------------------------------------------
 // JSONC (workspace.jsonc, settings.jsonc)
@@ -143,7 +145,8 @@ export function readBlock(cfg, at = {}) {
   // "agents": this workspace's own picks for the spec and decision presets (the gear's Only in <name>):
   // { agent, model, effort }, agent one of the four (null: the preset's own), model and effort a word or null;
   // and for who builds cards together ("build", the board's start dialog): { preset, agent }, one of them named,
-  // as ~/.herdr/settings.jsonc's "build" holds it (BUILD_PICK).
+  // with its { on, model, effort }, as ~/.herdr/settings.jsonc's "build" holds it (BUILD_PICK). One of those three that
+  // can't be used isn't a mistake of the block: the pick says why (bad) and a new pick writes over it.
   // agentsUnread: the picks that are there but can't be read (said on their rows; the default starts).
   const agents = { spec: null, decision: null, build: null }, unread = [];
   if (b.agents !== undefined) {
@@ -191,17 +194,20 @@ export function AGENT_PICK(v, efforts = null) {
 
 // Who builds cards together, as a workspace's block holds it ("agents": { "build": … }): the shape of
 // ~/.herdr/settings.jsonc's "build" (ws-board/buildfacts.js parseBuildPick): { preset: <name> } or
-// { agent: <key> }, the other null or left out. A name: any text without control characters, at most 120
-// (a preset is named after its file). { pick: { preset, agent } } or { error }.
+// { agent: <key> }, the other null or left out, and what it runs on ("on", "model", "effort": runonfacts.js, null or left
+// out for Default). A name: any text without control characters, at most 120 (a preset is named after its file).
+// { pick: { preset, agent, on, model, effort } }, with bad in the pick (why) and Default as its run when one of those
+// three can't be used; or { error }.
 const BUILD_NAME = /^(?=.*\S)[^\u0000-\u001f\u007f]{1,120}$/;
 export function BUILD_PICK(v) {
   if (!v || typeof v !== "object" || Array.isArray(v)) return { error: "isn't an object with a preset or an agent" };
-  const extra = Object.keys(v).filter((k) => k !== "preset" && k !== "agent");
+  const extra = Object.keys(v).filter((k) => k !== "preset" && k !== "agent" && !RUN_KEYS.includes(k));
   if (extra.length) return { error: `has ${extra.map((k) => JSON.stringify(k)).join(", ")}, which a pick of who builds doesn't take (a preset or an agent)` };
   const preset = v.preset ?? null, agent = v.agent ?? null;
   for (const [k, x] of [["preset", preset], ["agent", agent]]) if (x !== null && !(typeof x === "string" && BUILD_NAME.test(x))) return { error: `has ${k} ${JSON.stringify(x)}, which isn't a name` };
   if ((preset === null) === (agent === null)) return { error: "names neither a preset nor an agent, or both" };
-  return { pick: { preset, agent } };
+  const { run, bad } = readRun(v, { kind: preset !== null ? "preset" : "agent", name: preset ?? agent });
+  return { pick: { preset, agent, ...run, ...(bad ? { bad } : {}) } };
 }
 // The block's value for a pick of who builds, "preset:<name>" or "agent:<key>" (the dialog's id): null when it isn't one.
 export function buildBlockValue(id) {
@@ -408,6 +414,8 @@ export function jsonInline(v) {
 // the file as it was. The "agents" object is added as the block's last key when there's none; a pick is
 // replaced where it stands, added as the object's last, or its line taken out. { text } (already: true
 // when nothing changes), or { error } (unsafe: true when the edit wouldn't read back as that one change).
+// "build" (value { preset, agent, on, model, effort }): a pick that's there gets its values one by one, so its comments
+// stay; "on", "model" and "effort" aren't added to one without them while all three are null (Default).
 export function withBlockAgent(text, which, value) {
   const s = String(text ?? "");
   let was;
@@ -419,6 +427,12 @@ export function withBlockAgent(text, which, value) {
   const agents = blk.agents;
   if (agents !== undefined && (!agents || typeof agents !== "object" || Array.isArray(agents))) return { error: "has an \"agents\" in its decisions block that isn't an object" };
   const now = agents?.[which];
+  const there = which === "build" && value !== undefined && now && typeof now === "object" && !Array.isArray(now);
+  if (which === "build" && value !== undefined) {
+    const kept = { ...NO_RUN, ...value }, out = there ? { ...now } : {};
+    for (const k of ["preset", "agent", ...RUN_KEYS]) if (!RUN_KEYS.includes(k) || hasRun(kept) || k in out) out[k] = kept[k] ?? null;
+    value = out;
+  }
   if (value === undefined ? now === undefined : JSON.stringify(now) === JSON.stringify(value)) return { text: s, already: true };
   // What the file must read as afterwards: only that one pick changed.
   const want = JSON.parse(JSON.stringify(was));
@@ -440,12 +454,34 @@ export function withBlockAgent(text, which, value) {
     const obj = am ? objectMembers(b, am.at) : null;
     if (!obj) return { error: "its agents couldn't be followed", unsafe: true };
     // The last pick out: "agents" goes with it.
-    next = emptied ? removeMember(s, b, block, "agents") : value === undefined ? removeMember(s, b, obj, which) : setMember(s, b, am.at, obj, which, jsonInline(value));
+    if (there) {
+      next = s;
+      for (const [k, v] of Object.entries(value)) {
+        if (JSON.stringify(now[k]) === JSON.stringify(v)) continue;
+        const pick = memberAt(next, ["decisions", "agents", which]);
+        if (!pick) return { error: "its agents couldn't be followed", unsafe: true };
+        next = setMember(next, pick.b, pick.open, pick.obj, k, jsonInline(v));
+      }
+    } else next = emptied ? removeMember(s, b, block, "agents") : value === undefined ? removeMember(s, b, obj, which) : setMember(s, b, am.at, obj, which, jsonInline(value));
   }
   let got;
   try { got = parseJsonc(next); } catch { return { error: "the edit wouldn't read back", unsafe: true }; }
   if (JSON.stringify(got) !== JSON.stringify(want)) return { error: "the edit wouldn't read back", unsafe: true };
   return { text: next };
+}
+
+// The object at a path of keys in a JSONC text: { b: its text with comments blanked, open: its {, obj: objectMembers'
+// answer }, null when it can't be followed.
+function memberAt(text, keys) {
+  const b = blankComments(text);
+  let open = b.search(/\S/), obj = objectMembers(b, open);
+  for (const k of keys) {
+    const m = obj?.members.filter((x) => x.key === k).pop();
+    if (!m) return null;
+    open = m.at;
+    obj = objectMembers(b, open);
+  }
+  return obj ? { b, open, obj } : null;
 }
 
 // An object's member set to v (its text): replaced where it stands, else added as the last, in the

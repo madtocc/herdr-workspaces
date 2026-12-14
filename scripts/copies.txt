@@ -50,9 +50,16 @@ idfacts.js ws-board ws-notes ws-switcher
 # The + menu, Settings > Agents and the split picker hide agents by the same rules.
 hidefacts.js ws-new-menu ws-settings ws-pane
 
-# The Presets screen, the Agents list's Hand off dialog, the pull request dialog's Generate picker and Specs' Agent picker
-# offer each agent's models and efforts from the same table.
-knobs.js ws-switcher ws-presets ws-agents ws-changes ws-specs
+# The Presets screen, the Agents list's Hand off dialog, the pull request dialog's Generate picker, Specs' Agent picker and
+# the board's Run on offer each agent's models and efforts from the same table.
+knobs.js ws-switcher ws-presets ws-agents ws-changes ws-specs ws-board
+
+# What a build runs on (its agent, model and effort over the pick's own): herdr-ws-spec, the board's start dialog and Specs'
+# gear read it by one rule (runonfacts.js), the dialog and the gear draw one picker (runon.js), and both take Specs'
+# rules for a pick over a preset's own (pickfacts.js).
+runonfacts.js ws-switcher ws-board ws-specs
+runon.js ws-board ws-specs
+pickfacts.js ws-specs ws-board
 
 # Settings, the Agents list, the switcher's runners, the status bar, Files, the Automations screen and Vault read the
 # package's settings (~/.herdr/settings.jsonc) by the same rules.

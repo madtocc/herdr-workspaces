@@ -1,6 +1,6 @@
 // buildfacts.js: Build slices… on a parent card, as rules `node` can test (main.js reads the cards and
-// draws the button and the start dialog). It imports only parentfacts.js, idfacts.js and startfacts.js, which have no
-// imports themselves.
+// draws the button and the start dialog). It imports only parentfacts.js, idfacts.js, startfacts.js, knobs.js and
+// pickfacts.js, which have no imports themselves, and runonfacts.js, which imports knobs.js.
 //
 // - buildPlan() is the one rule both the card's button ("Build 2 slices…") and the dialog's lists read,
 //   so the count on the button is the number of rows the dialog shows under "Builds, in this order".
@@ -19,7 +19,9 @@
 //   branch and reviewed together (spec review --batch, then one spec done: "together"); the How's first line names it.
 //   In different repos, a branch per repo, side by side.
 // - parseBuildPick() and withBuildPick() read and write who was picked, `"build"` in
-//   ~/.herdr/settings.jsonc.
+//   ~/.herdr/settings.jsonc, and what it runs on in place of its own agent, model and effort (runonfacts.js: the run).
+// - buildOwn(), nextRun() and overrideArgv() are the Run on picker's rules: what the pick runs by itself, the run
+//   after a press, and the command line it starts with.
 // - buildSourceFrom() is the one rule for who builds in a workspace and where that pick lives: the Specs
 //   gear's Builds cards together row, the start dialog and its Start all ask it (ws-specs holds a byte copy,
 //   with startfacts.js, which it imports).
@@ -38,6 +40,10 @@
 
 import { isSliceCard } from "./parentfacts.js";
 import { startChoices } from "./startfacts.js";
+import * as K from "./knobs.js";
+import { presetOwn, effectivePick, nextPick } from "./pickfacts.js";
+import { RUN_KEYS, RUN_NAMES, NO_RUN, hasRun, agentKey, readRun, runWords } from "./runonfacts.js";
+export { NO_RUN, hasRun, runWords } from "./runonfacts.js";
 export { nextIdFrom } from "./idfacts.js";
 
 export const BUILD_KINDS = ["slices", "group", "loose", "picked"];
@@ -966,7 +972,7 @@ export function startCheck(shown, fresh, { edited = false } = {}) {
 // { "build": { "preset": "orchestrator" } } or { "build": { "agent": "codex" } }: who was picked the
 // last time a build was started, a preset by its name or an installed agent by its key. The start
 // dialog writes it; the Specs gear (later) shows it. The pick's id is the dialog's ("preset:<name>",
-// "agent:<key>", startfacts.js).
+// "agent:<key>", startfacts.js). Beside it "on", "model" and "effort" (runonfacts.js), left out or null for Default.
 
 // A name the pick can keep: any text without control characters or a line break, at most 120 characters
 // (it's written with JSON.stringify; a preset is named after its file, "code review.md" too).
@@ -974,16 +980,17 @@ const OK_NAME = /^(?=.*\S)[^\u0000-\u001f\u007f]{1,120}$/;
 // Whether a pick ("preset:<name>" or "agent:<key>") can be kept at all.
 export const buildPickOk = (pick) => { const m = /^(preset|agent):(.+)$/s.exec(String(pick ?? "")); return Boolean(m && OK_NAME.test(m[2])); };
 
-// The file's pick as the dialog's id, or null (unset, not a name this takes). error: not JSONC.
+// The file's pick as the dialog's id, or null (unset, not a name this takes), and its run (runonfacts.js readRun: bad
+// says why one of its three can't be used, and the run is Default then). error: not JSONC.
 export function parseBuildPick(text) {
-  if (text == null || !String(text).trim()) return { pick: null };
+  const none = { pick: null, run: { ...NO_RUN } };
+  if (text == null || !String(text).trim()) return none;
   let raw;
-  try { raw = JSON.parse(jsoncToJson(String(text).replace(/^﻿/, ""))); } catch (e) { return { pick: null, error: String(e?.message ?? e) }; }
+  try { raw = JSON.parse(jsoncToJson(String(text).replace(/^﻿/, ""))); } catch (e) { return { ...none, error: String(e?.message ?? e) }; }
   const b = raw && typeof raw === "object" && raw.build && typeof raw.build === "object" && !Array.isArray(raw.build) ? raw.build : null;
-  if (!b) return { pick: null };
-  if (typeof b.preset === "string" && OK_NAME.test(b.preset)) return { pick: `preset:${b.preset}` };
-  if (typeof b.agent === "string" && OK_NAME.test(b.agent)) return { pick: `agent:${b.agent}` };
-  return { pick: null };
+  if (!b) return none;
+  for (const kind of ["preset", "agent"]) if (typeof b[kind] === "string" && OK_NAME.test(b[kind])) return { pick: `${kind}:${b[kind]}`, ...readRun(b, { kind, name: b[kind] }) };
+  return none;
 }
 
 // The dialog's first pick: the remembered one while it's still offered, else the orchestrator preset,
@@ -996,32 +1003,38 @@ export function firstBuildPick(choices, remembered) {
 
 const BUILD_NOTE = [
   "  // Build slices… on the board: who builds a parent card's slices together, a preset (\"preset\": its",
-  "  // name) or an installed agent (\"agent\": its key). The board writes it when a build starts.",
+  "  // name) or an installed agent (\"agent\": its key). \"on\" (the agent a preset runs on instead of its own),",
+  "  // \"model\" and \"effort\" are null for the pick's own. The board writes it when a build starts.",
 ];
 
-// The file's text with "build" set to the pick ("preset:<name>" or "agent:<key>"), its comments and
-// every other key kept: an existing block's "preset" and "agent" are set (the one not picked to null),
+// The file's text with "build" set to the pick ("preset:<name>" or "agent:<key>") and its run, its comments and
+// every other key kept: an existing block's "preset" and "agent" are set (the one not picked to null), "on", "model"
+// and "effort" too, but not added to a block without them while the run is Default;
 // a file without one gets it at its top, no file gets a file of its own. Null when it can't be changed
-// safely: not JSONC, not an object, "build" or one of its two values isn't a plain value, or the edit
-// wouldn't read back as asked with everything else as it was.
-export function withBuildPick(text, pick) {
+// safely: not JSONC, not an object, "build" or one of its values isn't a plain value, a run that can't be kept, or
+// the edit wouldn't read back as asked with everything else as it was.
+export function withBuildPick(text, pick, run = NO_RUN) {
   const m = /^(preset|agent):(.+)$/s.exec(String(pick ?? ""));
   if (!m || !OK_NAME.test(m[2])) return null;
-  const want = { preset: m[1] === "preset" ? m[2] : null, agent: m[1] === "agent" ? m[2] : null };
+  const r = readRun(run, { kind: m[1], name: m[2] });
+  if (r.bad) return null;
+  const want = { preset: m[1] === "preset" ? m[2] : null, agent: m[1] === "agent" ? m[2] : null, ...r.run };
   const out = editBuild(text, want);
   if (out == null) return null;
   const was = text == null || !String(text).trim() ? {} : parsed(text), now = parsed(out);
   if (!was || typeof was !== "object" || Array.isArray(was) || !now || typeof now !== "object" || Array.isArray(now)) return null;
-  if (parseBuildPick(out).pick !== pick) return null;
+  const back = parseBuildPick(out);
+  if (back.pick !== pick || back.bad || RUN_KEYS.some((k) => back.run[k] !== r.run[k])) return null;
   const { build: wasB, ...restWas } = was, { build: nowB, ...restNow } = now;
   if (JSON.stringify(restWas) !== JSON.stringify(restNow)) return null;
-  const others = (o) => Object.fromEntries(Object.entries(o && typeof o === "object" ? o : {}).filter(([k]) => k !== "preset" && k !== "agent"));
+  const others = (o) => Object.fromEntries(Object.entries(o && typeof o === "object" ? o : {}).filter(([k]) => k !== "preset" && k !== "agent" && !RUN_KEYS.includes(k)));
   if (JSON.stringify(others(wasB)) !== JSON.stringify(others(nowB))) return null;
   return out;
 }
 
 function editBuild(text, want) {
-  const keys = ["preset", "agent"];
+  const always = ["preset", "agent"], ran = hasRun(want);
+  const keys = ran ? [...always, ...RUN_KEYS] : always;
   const lines = (indent) => keys.map((k) => `${indent}"${k}": ${JSON.stringify(want[k])}`);
   const note = BUILD_NOTE.join("\n");
   if (text == null || !String(text).trim()) return `{\n${note}\n  "build": {\n${lines("    ").join(",\n")}\n  }\n}\n`;
@@ -1039,9 +1052,9 @@ function editBuild(text, want) {
   let out = s;
   const [open, close] = block;
   const found = [], missing = [];
-  for (const k of keys) {
+  for (const k of [...always, ...RUN_KEYS]) {
     const has = directKey(b, open, close, k);
-    if (!has) { missing.push(k); continue; }
+    if (!has) { if (keys.includes(k)) missing.push(k); continue; }
     if (has[2] === "{" || has[2] === "[") return null;
     found.push({ at: open + 1 + has.index, key: has[1], len: has[0].length, value: want[k] });
   }
@@ -1145,8 +1158,8 @@ export function repoOfPlace(place, folders) {
 // --- Who builds, and from where: the Specs gear's third Agents row (Builds cards together) ---
 //
 // Where the Specs gear is there (the experiment on and Specs on for the workspace), a workspace can keep its
-// own pick: "agents": { "build": { "preset": <name>, "agent": null } } (or { "agent": <key> }) in its
-// decisions block, written by `herdr-ws-spec set agent build … --me`. It wins over "build" in
+// own pick: "agents": { "build": { "preset": <name>, "agent": null } } (or { "agent": <key> }), with its run beside
+// it, in its decisions block, written by `herdr-ws-spec set agent build … --me`. It wins over "build" in
 // ~/.herdr/settings.jsonc, the pick for every workspace. Where the gear isn't there, the dialog reads and
 // saves "build" in settings.jsonc only, as before; a block's "build" left over isn't used.
 
@@ -1166,21 +1179,85 @@ export function buildPickId(v) {
   return null;
 }
 
+// What a pick runs by itself, { agent, model, effort }: a preset's from its command, an installed agent's from how Herdr
+// starts it. agent: null when it isn't one this can run something else on (a preset on OpenCode) or hand a model to
+// (Cursor). pick: the dialog's id; presets, agents: as buildSourceFrom takes them.
+export function buildOwn(pick, presets, agents) {
+  const m = /^(preset|agent):(.+)$/s.exec(String(pick ?? ""));
+  if (!m) return { agent: null, model: null, effort: null };
+  if (m[1] === "preset") return presetOwn(launcherSplit(K.words(String((presets ?? []).find((p) => p?.name === m[2])?.command ?? ""))).argv, K);
+  const cli = agentKey(m[2]);
+  const run = (agents ?? []).find((a) => a?.key === m[2])?.run;
+  return { agent: K.KNOBS[cli] ? cli : null, ...K.knobsIn(Array.isArray(run) && run.length ? run : [cli]) };
+}
+
+// A command's words without env, VAR=x and the launcher in front, and without the launcher's own options (their agent's
+// account, model…): { argv, options }.
+function launcherSplit(words) {
+  let i = words[0] === "env" ? 1 : 0;
+  while (words[i] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++;
+  if (baseName(words[i] ?? "") === "herdr-ws-agent") i++;
+  const at = i;
+  while (/^--(account|remote|model|effort|instructions|task)$/.test(words[i] ?? "")) i += 2;
+  return { argv: words.slice(i), options: words.slice(at, i) };
+}
+
+// A run as pickfacts.js' rules take a pick.
+export const asPick = (run) => ({ agent: run?.on ?? null, model: run?.model ?? null, effort: run?.effort ?? null });
+// What runs: the run over the pick's own, { agent, model, effort, ownModel, ownEffort }.
+export const effectiveRun = (run, own) => effectivePick(asPick(run), own);
+
+// The run after a press in the Run on picker ({ on }, { model } or { effort }, null for its Default): another agent
+// takes the model and effort back to Default, and the pick's own agent with nothing else picked is Default again.
+// kind: "agent" for a raw agent, which has no "on".
+export function nextRun(run, own, change, kind = "preset") {
+  const n = nextPick(asPick(run), own, "on" in change ? { agent: change.on } : change);
+  if (!n.model && !n.effort && (kind === "agent" || n.agent === (own?.agent ?? null))) return { ...NO_RUN };
+  return { on: kind === "agent" ? null : n.agent, model: n.model, effort: n.effort };
+}
+
+// A command's words (env, VAR=x and the launcher already off) with a run in place of their own agent, model and effort:
+// { argv, same }. words: that agent's argv as Herdr starts it (knownAgents()' run), when it's known. Another agent takes
+// none of the old one's: its model, its effort, the flags the new one hasn't (knobs.js swapProgram), nor the launcher's
+// options for it (its account). same: false then, so a preset's account isn't handed on either.
+export function overrideArgv(argv, run, words = null) {
+  const { argv: plain, options } = launcherSplit(argv);
+  if (!hasRun(run) || !plain.length) return { argv, same: true };
+  const same = !run.on || run.on === agentKey(K.programOf(plain));
+  if (same) return { argv: [...options, ...K.withKnobs(plain, run.model, run.effort)], same };
+  let to = Array.isArray(words) && words.length ? [...words] : [run.on];
+  if (baseName(to[0]) === "herdr-ws-agent") to = to.slice(1);
+  return { argv: K.withKnobs(K.swapProgram(plain, to.length ? to : [run.on]).argv, run.model, run.effort), same };
+}
+
 // What builds in a workspace and from where. settingsText: ~/.herdr/settings.jsonc's text (null: none);
 // status: `herdr-ws-spec status --workspace <id> --json`'s answer, null when it couldn't be read (only
 // asked for while the experiment is on); presets: the workspace's presets as the board lists them (null: not
-// known yet); agents: knownAgents() (null or empty: not known yet). Answers { start, shown, from, why, gear,
-// def, defError, choices, name } and unread: true when the gear is on and status couldn't be read (never
-// "no pick of its own": nothing is saved, a start is refused). start: the pick id that starts (null: nobody,
-// the dialog says "Pick who builds"); shown: what the row and the dialog show (a pick no longer offered
-// still shows); from: "own" | "default"; why: null | "broken" (the workspace's own can't be read) |
-// "missing" (its own names a preset that's gone or an agent not installed: the default starts).
+// known yet); agents: knownAgents() (null or empty: not known yet). Answers { start, startRun, shown, shownRun, from,
+// why, gear, def, defRun, defWhy, defError, choices, name } and unread: true when the gear is on and status couldn't be
+// read (never "no pick of its own": nothing is saved, a start is refused). start: the pick id that starts (null: nobody,
+// the dialog says "Pick who builds") and startRun its run; shown, shownRun: what the row shows (a pick no longer offered
+// still shows); from: "own" | "default"; why: null | "broken" (the workspace's own can't be read) | "missing" (its own
+// names a preset that's gone or an agent not installed) | "on" (its run names an agent that isn't installed) | "bad"
+// (its run has a value that can't be used: said, in words after "the pick"); the default starts in all four.
+// defWhy: null | { why: "on" | "bad", said }: the same of the pick for every workspace, which then starts as Default.
 export function buildSourceFrom({ settingsText = null, status = null, presets = null, agents = null } = {}) {
-  const { pick: def = null, error: defError = null } = parseBuildPick(settingsText);
+  const { pick: def = null, run: defRun, bad: defBad = null, error: defError = null } = parseBuildPick(settingsText);
+  const agentsKnown = Array.isArray(agents) && agents.length > 0;
   const choices = startChoices(Array.isArray(presets) ? presets : [], Array.isArray(agents) ? agents : []);
   const first = firstBuildPick(choices, def);
-  const base = { def, defError, choices, name: status?.name ?? null };
-  const plain = (gear, why = null) => ({ ...base, start: first, shown: first, from: "default", why, gear });
+  // Why a pick's run can't start here, or null. An effort with no "on" is checked against the preset's own agent.
+  const runWhy = (id, run, bad) => {
+    if (bad) return { why: "bad", said: bad };
+    if (run.on && agentsKnown && !agents.some((a) => a && a.installed !== false && agentKey(a.key) === run.on)) return { why: "on", said: null };
+    const [kind, name] = [id.split(":")[0], id.replace(/^(preset|agent):/, "")];
+    const said = kind === "preset" ? readRun(run, { kind, name, own: buildOwn(id, presets, agents).agent }).bad : null;
+    return said ? { why: "bad", said } : null;
+  };
+  const defWhy = first && first === def ? runWhy(def, defRun, defBad) : null;
+  const firstRun = first && first === def && !defWhy ? defRun : { ...NO_RUN };
+  const base = { def, defRun, defWhy, defError, choices, name: status?.name ?? null };
+  const plain = (gear, why = null) => ({ ...base, start: first, startRun: firstRun, shown: first, shownRun: firstRun, from: "default", why, gear });
   if (!specsExperimentOn(settingsText)) return plain(false);
   if (!status || typeof status !== "object") return { ...plain(true), unread: true, start: null };
   // A workspace.jsonc that doesn't parse while it holds a decisions block that isn't turned off: the gear says so, and a
@@ -1191,23 +1268,27 @@ export function buildSourceFrom({ settingsText = null, status = null, presets = 
   if (status.configError && (own || (Array.isArray(status.agentsUnread) && status.agentsUnread.includes("build")))) return plain(true, "broken");
   if (!own) return plain(true);
   const kind = own.split(":")[0];
-  const known = kind === "preset" ? Array.isArray(presets) : Array.isArray(agents) && agents.length > 0;
-  if (known && !choices.some((c) => c.id === own)) return { ...base, start: first, shown: own, from: "own", why: "missing", gear: true };
-  return { ...base, start: own, shown: own, from: "own", why: null, gear: true };
+  // The status' own word on its run (bad: herdr-ws-spec read it by the same rule), read again here.
+  const { run: ownRun, bad } = readRun(status.agents.build, { kind, name: own.slice(kind.length + 1) });
+  const known = kind === "preset" ? Array.isArray(presets) : agentsKnown;
+  const gone = known && !choices.some((c) => c.id === own) ? { why: "missing", said: null } : null;
+  const not = gone ?? runWhy(own, ownRun, status.agents.build.bad ?? bad ?? null);
+  if (not) return { ...base, start: first, startRun: firstRun, shown: own, shownRun: ownRun, from: "own", ...not, gear: true };
+  return { ...base, start: own, startRun: ownRun, shown: own, shownRun: ownRun, from: "own", why: null, gear: true };
 }
 
-// Start's one read against what the dialog showed: changed when what shows, what starts, where it's from or
-// why differs (then the dialog shows the new read and Start asks again).
+// Start's one read against what the dialog showed: changed when what shows, what starts (who, and what it runs on), where
+// it's from or why differs (then the dialog shows the new read and Start asks again).
 // Both are readable answers (the dialog keeps its last readable one beside an unread flag).
-export const buildChanged = (before, now) => !before || !now || JSON.stringify([before.shown, before.start, before.from, before.why ?? null])
-  !== JSON.stringify([now.shown, now.start, now.from, now.why ?? null]);
+const changeKey = (s) => JSON.stringify([s.shown, s.start, s.from, s.why ?? null, s.said ?? null, s.defWhy ?? null, ...RUN_KEYS.flatMap((k) => [s.shownRun?.[k] ?? null, s.startRun?.[k] ?? null])]);
+export const buildChanged = (before, now) => !before || !now || changeKey(before) !== changeKey(now);
 
-// A pick's words: its chip's label ("orchestrator", "Claude Code"), else the name in its id.
-export function buildPickWords(id, choices = []) {
+// A pick's words: its chip's label ("orchestrator", "Claude Code"), else the name in its id, then its run ("orchestrator ·
+// Antigravity · gemini-4-neon · high").
+export function buildPickWords(id, choices = [], run = null) {
   if (!id) return "";
   const c = (choices ?? []).find((x) => x.id === id);
-  if (c) return c.label ?? c.name;
-  return String(id).replace(/^(preset|agent):/, "");
+  return [c ? c.label ?? c.name : String(id).replace(/^(preset|agent):/, ""), runWords(run)].filter(Boolean).join(" · ");
 }
 
 // The gear's Builds cards together row's lines under its picker: [{ text, tone }] (the other rows' words).
@@ -1215,14 +1296,17 @@ export function buildRowLines(src, name) {
   if (!src) return [{ text: "Reading…" }];
   if (src.unread) return [{ text: `Couldn't read who builds in ${name} (herdr-ws-spec status gave no answer); nothing is saved until it reads again.`, tone: "blocked" }];
   const d = firstBuildPick(src.choices ?? [], src.def);
-  const dw = d ? buildPickWords(d, src.choices) : "nobody yet, the start dialog asks";
+  const dw = d ? buildPickWords(d, src.choices, d === src.def && !src.defWhy ? src.defRun : null) : "nobody yet, the start dialog asks";
   if (src.why === "broken" && src.parse) return [{ text: `workspace.jsonc has a mistake, so a pick kept for ${name} only can't be read; a build starts with the default: ${dw}.`, tone: "working" }];
   if (src.why === "broken") return [{ text: `${name}'s own pick can't be read while workspace.jsonc has a mistake; a build starts with the default: ${dw}.`, tone: "working" }];
   if (src.why === "missing") {
     const kind = String(src.shown).split(":")[0], n = String(src.shown).replace(/^(preset|agent):/, "");
     return [{ text: `${kind === "preset" ? `The ${n} preset isn't there any more` : `${n} isn't installed here`}, so a build starts with the default: ${dw}.`, tone: "working" }];
   }
+  if (src.why === "on") return [{ text: `${name}'s own pick runs ${buildPickWords(src.shown, src.choices)} on ${RUN_NAMES[src.shownRun.on]}, which isn't installed here, so a build starts with the default: ${dw}.`, tone: "working" }];
+  if (src.why === "bad") return [{ text: `${name}'s own pick ${src.said}, so a build starts with the default: ${dw}.`, tone: "working" }];
   if (src.from === "own") return [{ text: `For every workspace it's the default: ${dw}.` }];
+  if (src.defWhy) return [{ text: `The pick for every workspace ${src.defWhy.why === "on" ? `runs ${dw} on ${RUN_NAMES[src.defRun.on]}, which isn't installed here` : src.defWhy.said}, so a build starts ${dw} with its own settings.`, tone: "working" }];
   if (!src.def) return [{ text: d ? `Nothing picked yet: ${dw} builds until a pick is made here or in the start dialog.` : "Nothing picked yet: the start dialog asks who builds." }];
   return [];
 }
@@ -1232,24 +1316,24 @@ export function buildRowLines(src, name) {
 // for every workspace while Acme's own can't be read.
 export function buildNote(src, name, chosen = false) {
   if (!src || src.unread) return null;
-  if (!chosen && (src.why === "broken" || src.why === "missing")) return { text: buildRowLines(src, name)[0].text, tone: "working" };
+  if (!chosen && (src.why || (src.from === "default" && src.defWhy))) return { text: buildRowLines(src, name)[0].text, tone: "working" };
   if (src.from === "own") return { text: `Kept for ${name} only (the Specs gear's Builds cards together).` };
   if (chosen && src.why === "broken") return { text: `Kept for every workspace until workspace.jsonc is fixed.` };
   return null;
 }
 // Where a start saves its pick: "own" (the workspace's, herdr-ws-spec set agent build), "default"
 // (~/.herdr/settings.jsonc, as before) or "none" (the workspace's own stays: nothing was picked in the dialog,
-// or its own names one that isn't offered and the default started).
+// or its own can't start here and the default did; the same for a pick for every workspace whose run can't).
 export function buildKeep(src, chosen = false) {
   if (!src || src.unread) return "none";
   if (src.from === "own") return chosen ? "own" : "none";
-  return "default";
+  return src.defWhy && !chosen ? "none" : "default";
 }
-// set agent build's arguments: the workspace's own (an id) or taken out (null); flags (--workspace, --json) go before
-// a "--", so a name starting with -- is a word. null for an id it can't take.
-export function buildArgs(id, flags = []) {
+// set agent build's arguments: the workspace's own (an id and its run) or taken out (null); flags (--workspace, --json) go
+// before a "--", so a name starting with -- is a word. null for an id it can't take.
+export function buildArgs(id, flags = [], run = null) {
   if (id == null) return ["set", "agent", "build", "every", "--me", ...flags];
   const m = /^(preset|agent):(.+)$/s.exec(String(id));
   if (!m || !OK_NAME.test(m[2])) return null;
-  return ["set", "agent", "build", "--me", ...flags, "--", m[1], m[2]];
+  return ["set", "agent", "build", ...RUN_KEYS.flatMap((k) => (run?.[k] ? [`--${k}`, run[k]] : [])), "--me", ...flags, "--", m[1], m[2]];
 }
