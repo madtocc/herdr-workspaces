@@ -18,10 +18,12 @@ const MODEL_CHIPS = 8; // a longer list shows what matches the model box
 const io = { exec, readTextFile, writeTextFile, home };
 
 export class RunOn {
-  // onPick(run, cx): a press changed the run. onClose(): it closed while its model box had the keyboard.
-  constructor(cx, { onPick, onClose = null } = {}) {
+  // onPick(run, cx): a press changed the run. onClose(): it closed while its model box had the keyboard. onStart(cx):
+  // ⌘/Ctrl+Enter in the model box, where the host has something to start.
+  constructor(cx, { onPick, onClose = null, onStart = null } = {}) {
     this.onPick = onPick;
     this.onClose = onClose;
+    this.onStart = onStart;
     this.kind = "preset";
     this.name = "";
     this.own = { agent: null, model: null, effort: null };
@@ -38,7 +40,8 @@ export class RunOn {
     this.modelIn.on("focus", (_e, cx) => { this.modelFocused = true; cx.notify(); });
     this.modelIn.on("blur", (_e, cx) => { this.modelFocused = false; cx.notify(); });
     this.modelIn.on("change", (_e, cx) => { this.error = null; cx.notify(); });
-    this.modelIn.on("submit", (_e, cx) => this.typedModel(cx));
+    // ⌘/Ctrl+Enter takes a typed model as Enter does, then starts; a typed model that's refused doesn't.
+    this.modelIn.on("submit", (e, cx) => { if (this.typedModel(cx) && e?.secondary) this.onStart?.(cx); });
     if (checking()) return;
     cx.timer.after(1, (cx) => cx.spawn(async (cx) => {
       const all = await knownAgents().catch(() => null);
@@ -110,12 +113,14 @@ export class RunOn {
     const models = this.modelsFor(cli, this.run.model), low = typed.toLowerCase();
     return models.find((m) => m === typed) ?? models.find((m) => m.toLowerCase().includes(low)) ?? typed;
   }
+  // What's typed, picked (nothing typed: nothing changes). false: it isn't a model name, and the error says so.
   typedModel(cx) {
     const pick = this.typedPick();
-    if (!pick) return;
-    if (!okRunModel(pick)) { this.error = `“${pick.slice(0, 40)}” isn't a model name: letters, digits and . _ : / @ + - only.`; cx.notify(); return; }
+    if (!pick) return true;
+    if (!okRunModel(pick)) { this.error = `“${pick.slice(0, 40)}” isn't a model name: letters, digits and . _ : / @ + - only.`; cx.notify(); return false; }
     this.choose({ model: pick }, cx);
     this.modelIn.set_value("");
+    return true;
   }
 
   // The trigger's words: "Antigravity · gemini-4-neon · high", "Default" while nothing is picked.
@@ -162,7 +167,9 @@ export class RunOn {
     const e = this.shown(), pick = asPick(this.run), out = [];
     if (this.kind === "preset") {
       const agents = RUN_AGENTS.filter((k) => !this.installed || this.installed.includes(k) || k === e.agent);
-      out.push(section(agentLabel), row().children(agents.map((k) => chip(`agent-${k}`, RUN_NAMES[k], e.agent === k, (cx) => this.choose({ on: k }, cx)))));
+      // An own agent that isn't one of these (OpenCode) has no chip to go back to it by: Default, first.
+      const back = this.own?.agent ? [] : [chip("agent-default", "Default", !this.run.on, (cx) => this.choose({ on: null }, cx))];
+      out.push(section(agentLabel), row().children([...back, ...agents.map((k) => chip(`agent-${k}`, RUN_NAMES[k], e.agent === k, (cx) => this.choose({ on: k }, cx)))]));
     }
     if (e.agent) {
       const models = this.modelsFor(e.agent, this.run.model), typed = this.modelIn.value().trim();

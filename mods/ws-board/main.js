@@ -417,8 +417,10 @@ function presetLaunch(preset, task, run = null, runWords = null) {
   if (base(argv[0] ?? "") === "herdr-ws-agent") argv = argv.slice(1);
   const on = overrideArgv(argv, run, runWords);
   argv = on.argv;
-  const agent = base(argv[0] ?? "");
+  const agent = base(argv[on.lead] ?? "");
   const launcher = shared("workspaces.launcher") === true;
+  // Without the launcher, the options it would read aren't words the agent takes.
+  if (!launcher) argv = argv.slice(on.lead);
   const system = launcher && (agent === "claude" || agent === "codex" || agent === "agy" || agent === "pi") && Boolean(preset.body);
   // The launcher reads a preset's account: from the file --instructions hands it; a preset with no instructions of
   // its own isn't handed one, so its account goes as --account (an automation's own account still replaces it). On
@@ -3036,7 +3038,7 @@ export default class Board extends View {
     this.bdPick = def ? firstBuildPick(this.bdChoices(), null) : null;
     // What it runs on over its own agent, model and effort (Default until the saved one is read or one is picked).
     this.bdRun = { ...NO_RUN };
-    this.bdRunOn = new RunOn(cx, { onPick: (run) => { if (this.bdBusy) return false; this.bdRun = run; this.bdChosen = true; }, onClose: () => this.handle.focus() });
+    this.bdRunOn = new RunOn(cx, { onPick: (run) => { if (this.bdBusy) return false; this.bdRun = run; this.bdChosen = true; }, onClose: () => this.handle.focus(), onStart: (cx) => { this.bdRunOn.close(cx); this.bdStart(cx); } });
     this.bdSrc = null; // buildSource's last readable answer: what builds here and from where (the Specs gear's row), read at opening and at Start
     this.bdUnread = false; // the last read couldn't read herdr-ws-spec status (bdSrc keeps the one before)
     // The build style for this build (buildfacts.js styleApplies): the workspace's, read with who builds, until the
@@ -3189,6 +3191,9 @@ export default class Board extends View {
     const def = defOf(p.workspace);
     if (!def || this.bdBusy || this.bdDone || !this.bdPlan) return;
     const choice = this.bdChoices().find((c) => c.id === this.bdPick) ?? null;
+    // Who Start goes by is what the dialog shows at this press: the opening's read of who builds can come back
+    // while the reads below are waited for, and changes bdPick, bdRun and bdSrc under them.
+    const was = this.bdSrc, chosen = this.bdChosen, run = { ...this.bdRun };
     const loose = this.bdMode === "loose";
     const shown = this.bdShown();
     if (!choice || shown.count < (shown.least ?? 1) || !shown.count || this.bdPlan.parentAgent || !this.bdText.value().trim()) { cx.notify(); return; }
@@ -3230,12 +3235,11 @@ export default class Board extends View {
         this.bdUnread = false;
         // Against the last readable answer: none yet (the opening's read failed or hadn't come back), what builds
         // changed (nothing picked here), or where a pick made here would be kept changed: say it, start nothing.
-        const was = this.bdSrc;
-        const ask = !this.bdChosen && !was ? [{ text: "Who builds was read just now", bold: true },
+        const ask = !chosen && !was ? [{ text: "Who builds was read just now", bold: true },
             { text: src.start ? `: ${buildPickWords(src.start, src.choices, src.startRun)}. Press Start again to start it.` : ": nobody is picked. Pick who builds, then press Start." }]
-          : !this.bdChosen && buildChanged(was, src) ? [{ text: "Who builds changed since the dialog opened", bold: true },
+          : !chosen && buildChanged(was, src) ? [{ text: "Who builds changed since the dialog opened", bold: true },
             { text: src.start ? `: ${buildPickWords(src.start, src.choices, src.startRun)} now. Press Start again to start it.` : ": nobody is picked now. Pick who builds, then press Start." }]
-          : this.bdChosen && was && was.from !== src.from ? [{ text: "Where your pick is kept changed since the dialog opened", bold: true },
+          : chosen && was && was.from !== src.from ? [{ text: "Where your pick is kept changed since the dialog opened", bold: true },
             { text: `: ${(buildNote(src, def.name, true)?.text ?? "for every workspace.").replace(/^K/, "k")} Press Start again to start it.` }]
           : null;
         // The build style, as who builds: with none picked here, a style that differs from the one shown (the opening's
@@ -3254,7 +3258,7 @@ export default class Board extends View {
           return;
         }
         this.bdSrc = src;
-        const keep = buildKeep(src, this.bdChosen);
+        const keep = buildKeep(src, chosen);
         // The same slices to build: the message is written again from what was just read (unless edited), so
         // the builder isn't told a reason, a repo or criteria that no longer hold.
         this.bdPlan = fresh;
@@ -3265,13 +3269,13 @@ export default class Board extends View {
         // it and starts the builder (makeGroup). The id shown here goes with it, for an edited message.
         if (loose) {
           setShared(START_WITH, { owner: p.owner, group: { files: [...this.bdPicked], name: groupName(this.bdName.value()), shownId: this.bdGroupParent(def).id },
-            over: { name: choice.name, kind: choice.kind, text: this.bdText.value(), edited: this.bdEdited(), run: { ...this.bdRun }, keep, style: this.bdStyle }, at: Date.now() });
+            over: { name: choice.name, kind: choice.kind, text: this.bdText.value(), edited: this.bdEdited(), run, keep, style: this.bdStyle }, at: Date.now() });
           closeOverlay(p.overlay);
           return;
         }
         const text = this.bdText.value();
         // Picked cards: the board copy clears its selection as the start goes ahead, as for loose ones.
-        setShared(START_WITH, { owner: p.owner, file: p.task?.file, worktree: false, clearSel: this.bdMode === "picked", over: { name: choice.name, kind: choice.kind, folder: def.root, text, build: true, run: { ...this.bdRun }, keep }, at: Date.now() });
+        setShared(START_WITH, { owner: p.owner, file: p.task?.file, worktree: false, clearSel: this.bdMode === "picked", over: { name: choice.name, kind: choice.kind, folder: def.root, text, build: true, run, keep }, at: Date.now() });
         closeOverlay(p.overlay);
       } catch (e) {
         this.bdError = `Couldn't start it: ${message(e)}`;

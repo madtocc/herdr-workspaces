@@ -775,7 +775,7 @@ function reviewedBy(w, except = null) {
     if (!/^github\b.*\bpr\b/i.test(String((fm.has ? autoField(fm.entries, "when") : null) ?? ""))) continue;
     const agent = F.automationAgent(text);
     if (agent && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(agent)) {
-      const preset = read(`${w.dir}/agents/${agent}.md`) ?? read(`${process.env.XDG_CONFIG_HOME || `${HOME}/.config`}/herdr-core/templates/${agent}.md`);
+      const preset = readPreset(w, agent);
       if (F.runsSpecCheck(preset)) return n.replace(/\.md$/, "");
     }
   }
@@ -1097,6 +1097,10 @@ const buildWords = (p) => {
   if (p?.preset) return `the ${p.preset} preset${p.on || run.length ? ` on ${[p.on ? PICK_NAMES[p.on] : "its own agent", ...run].join(" · ")}` : ""}`;
   return p?.agent ? [`the agent ${p.agent}`, ...run].join(" · ") : "";
 };
+// A preset's file as a workspace starts it: its own, else herdr-core's. null when there's none.
+function readPreset(w, name) {
+  return read(`${w.dir}/agents/${name}.md`) ?? read(`${process.env.XDG_CONFIG_HOME || `${HOME}/.config`}/herdr-core/templates/${name}.md`);
+}
 function cmdSetAgent(w, which, who, flags, name) {
   const starts = which === "spec" ? "Start a spec" : which === "build" ? "Building cards together" : "Record";
   if (which === "build") {
@@ -1107,7 +1111,10 @@ function cmdSetAgent(w, which, who, flags, name) {
   let value;
   if (which === "build" && who !== "every") {
     if (name === undefined || name === true) fail(`set agent build ${who} takes its ${who === "preset" ? "preset's name" : "agent's key"}`, 2);
-    const p = F.BUILD_PICK({ [who]: String(name), on: flags.on ?? null, model: flags.model ?? null, effort: flags.effort ?? null });
+    const pick = (own) => F.BUILD_PICK({ [who]: String(name), on: flags.on ?? null, model: flags.model ?? null, effort: flags.effort ?? null }, own);
+    let p = pick();
+    // Without --on a preset runs on its own agent: its model and effort are that one's (when it can be told).
+    if (who === "preset" && flags.on === undefined && !p.error) p = pick(F.presetAgent(readPreset(w, String(name))));
     if (p.error || p.pick.bad) fail(`the pick ${p.error ?? p.pick.bad}; nothing was written`, 2);
     value = p.pick;
   }

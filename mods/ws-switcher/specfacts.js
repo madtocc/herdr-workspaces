@@ -10,7 +10,8 @@
 // files (covers proposed and accepted, who proposed and accepted a file with no front matter) is
 // .herdr.json in the same folder; a file's own front matter wins over it.
 
-import { RUN_KEYS, NO_RUN, hasRun, readRun } from "./runonfacts.js";
+import { RUN_AGENTS, RUN_KEYS, NO_RUN, hasRun, agentKey, readRun } from "./runonfacts.js";
+import * as K from "./knobs.js";
 
 // ---------------------------------------------------------------------------------------------
 // JSONC (workspace.jsonc, settings.jsonc)
@@ -197,17 +198,29 @@ export function AGENT_PICK(v, efforts = null) {
 // { agent: <key> }, the other null or left out, and what it runs on ("on", "model", "effort": runonfacts.js, null or left
 // out for Default). A name: any text without control characters, at most 120 (a preset is named after its file).
 // { pick: { preset, agent, on, model, effort } }, with bad in the pick (why) and Default as its run when one of those
-// three can't be used; or { error }.
+// three can't be used; or { error }. own: the agent the preset's command runs, when it's known (presetAgent).
 const BUILD_NAME = /^(?=.*\S)[^\u0000-\u001f\u007f]{1,120}$/;
-export function BUILD_PICK(v) {
+export function BUILD_PICK(v, own = null) {
   if (!v || typeof v !== "object" || Array.isArray(v)) return { error: "isn't an object with a preset or an agent" };
   const extra = Object.keys(v).filter((k) => k !== "preset" && k !== "agent" && !RUN_KEYS.includes(k));
   if (extra.length) return { error: `has ${extra.map((k) => JSON.stringify(k)).join(", ")}, which a pick of who builds doesn't take (a preset or an agent)` };
   const preset = v.preset ?? null, agent = v.agent ?? null;
   for (const [k, x] of [["preset", preset], ["agent", agent]]) if (x !== null && !(typeof x === "string" && BUILD_NAME.test(x))) return { error: `has ${k} ${JSON.stringify(x)}, which isn't a name` };
   if ((preset === null) === (agent === null)) return { error: "names neither a preset nor an agent, or both" };
-  const { run, bad } = readRun(v, { kind: preset !== null ? "preset" : "agent", name: preset ?? agent });
+  const { run, bad } = readRun(v, { kind: preset !== null ? "preset" : "agent", name: preset ?? agent, own });
   return { pick: { preset, agent, ...run, ...(bad ? { bad } : {}) } };
+}
+// The agent a preset file's command runs, when it's one a build can run on (RUN_AGENTS), else null: past env, VAR=x,
+// the launcher and the launcher's own options, as the board reads it (ws-board/buildfacts.js buildOwn).
+export function presetAgent(text) {
+  const line = splitFront(text)?.head.split(/\r?\n/).find((l) => /^\s*command\s*:/.test(l));
+  const w = K.words(line ? line.slice(line.indexOf(":") + 1).trim() : "");
+  let i = w[0] === "env" ? 1 : 0;
+  while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[i] ?? "")) i++;
+  if (/(^|[\\/])herdr-ws-agent$/.test(w[i] ?? "")) i++;
+  while (/^--(account|remote|model|effort|instructions|task)$/.test(w[i] ?? "")) i += 2;
+  const agent = agentKey(K.programOf(w.slice(i)));
+  return RUN_AGENTS.includes(agent) ? agent : null;
 }
 // The block's value for a pick of who builds, "preset:<name>" or "agent:<key>" (the dialog's id): null when it isn't one.
 export function buildBlockValue(id) {

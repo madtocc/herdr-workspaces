@@ -1185,7 +1185,14 @@ export function buildPickId(v) {
 export function buildOwn(pick, presets, agents) {
   const m = /^(preset|agent):(.+)$/s.exec(String(pick ?? ""));
   if (!m) return { agent: null, model: null, effort: null };
-  if (m[1] === "preset") return presetOwn(launcherSplit(K.words(String((presets ?? []).find((p) => p?.name === m[2])?.command ?? ""))).argv, K);
+  if (m[1] === "preset") {
+    const { argv, options } = launcherSplit(K.words(String((presets ?? []).find((p) => p?.name === m[2])?.command ?? "")));
+    const own = presetOwn(argv, K);
+    // The launcher's --model and --effort go in place of the agent's (herdr-ws-agent), the last of each winning.
+    const said = {};
+    for (let i = 0; i < options.length; i += 2) if (options[i + 1]) said[options[i]] = options[i + 1];
+    return { agent: own.agent, model: said["--model"] ?? own.model, effort: said["--effort"] ?? own.effort };
+  }
   const cli = agentKey(m[2]);
   const run = (agents ?? []).find((a) => a?.key === m[2])?.run;
   return { agent: K.KNOBS[cli] ? cli : null, ...K.knobsIn(Array.isArray(run) && run.length ? run : [cli]) };
@@ -1217,17 +1224,21 @@ export function nextRun(run, own, change, kind = "preset") {
 }
 
 // A command's words (env, VAR=x and the launcher already off) with a run in place of their own agent, model and effort:
-// { argv, same }. words: that agent's argv as Herdr starts it (knownAgents()' run), when it's known. Another agent takes
-// none of the old one's: its model, its effort, the flags the new one hasn't (knobs.js swapProgram), nor the launcher's
-// options for it (its account). same: false then, so a preset's account isn't handed on either.
+// { argv, same, lead }. words: that agent's argv as Herdr starts it (knownAgents()' run), when it's known. Another agent
+// takes none of the old one's: its model, its effort, the flags the new one hasn't (knobs.js swapProgram), nor the
+// launcher's options for it (its account); --instructions files aren't the agent's, so they stay. same: false then, so a
+// preset's account isn't handed on either. The launcher's own --model and --effort win over the agent's flags, so each
+// goes when the run sets that one. lead: how many launcher options are still in front of the program.
 export function overrideArgv(argv, run, words = null) {
   const { argv: plain, options } = launcherSplit(argv);
-  if (!hasRun(run) || !plain.length) return { argv, same: true };
+  if (!hasRun(run) || !plain.length) return { argv, same: true, lead: 0 };
   const same = !run.on || run.on === agentKey(K.programOf(plain));
-  if (same) return { argv: [...options, ...K.withKnobs(plain, run.model, run.effort)], same };
+  const gone = (flag) => (same ? (flag === "--model" && run.model) || (flag === "--effort" && run.effort) : flag !== "--instructions");
+  const kept = options.filter((_w, i) => !gone(options[i - (i % 2)]));
+  if (same) return { argv: [...kept, ...K.withKnobs(plain, run.model, run.effort)], same, lead: kept.length };
   let to = Array.isArray(words) && words.length ? [...words] : [run.on];
   if (baseName(to[0]) === "herdr-ws-agent") to = to.slice(1);
-  return { argv: K.withKnobs(K.swapProgram(plain, to.length ? to : [run.on]).argv, run.model, run.effort), same };
+  return { argv: [...kept, ...K.withKnobs(K.swapProgram(plain, to.length ? to : [run.on]).argv, run.model, run.effort)], same, lead: kept.length };
 }
 
 // What builds in a workspace and from where. settingsText: ~/.herdr/settings.jsonc's text (null: none);
