@@ -8,6 +8,7 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 ## [Unreleased]
 
 ### Fixed
+- **A helper finds an agent installed outside the system path.** `hc run … herdr-ws-agent codex` (or a preset that runs it) ended at once with "codex isn't installed (or not on PATH)" when Codex lived in a folder only your shell's startup files add, such as `~/.bun/bin`, though the + menu started it fine. Now, only when the agent isn't on the helper's own PATH, the launcher asks your login shell for its PATH once (5 seconds at most) and looks again, so a normal start costs nothing more. An agent that really isn't installed says both paths it looked in. Not on Windows. Existing installs: copy `mods/ws-switcher/bin/herdr-ws-agent`.
 - **Run buttons are off on Windows.** They didn't work there: every click said its folder didn't exist, and Stop and Restart rely on `sh` and `ps`. On Windows the tab bar has no ▶ now, and Run… and Add run button… say run buttons are on macOS and Linux for now. Existing installs: copy `mods/ws-tabs` (`main.js`, `runfacts.js`).
 
 ## [0.42.0] - 2026-12-14
