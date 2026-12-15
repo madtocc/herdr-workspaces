@@ -260,6 +260,61 @@ while [ -L "$self" ] && [ "$hops" -lt 16 ] && link=$(readlink "$self"); do
   case "$link" in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
   hops=$((hops + 1))
 done
+# The PATH the person's own shell has once its startup files ran (~/.zshrc adds ~/.bun/bin, say),
+# as a tab's agent gets it from the + menu: read from an interactive login shell, at most 5 s,
+# from a line of its own so what the startup files print doesn't count. Empty when it can't tell.
+# +m (zsh, bash, ksh): no job control, so the shell never takes the terminal over, which a shell
+# killed at the limit wouldn't hand back. fish has no +m and goes without it.
+loginpath() {
+  case ${SHELL:-} in /*) [ -x "$SHELL" ] || return 0 ;; *) return 0 ;; esac
+  case ${SHELL##*/} in fish) lpm= ;; *) lpm=+m ;; esac
+  lpf=$(mktemp "${TMPDIR:-/tmp}/herdr-ws-path.XXXXXX" 2>/dev/null) || return 0
+  "$SHELL" $lpm -lic 'printf "\n__herdr_ws_path__%s\n" "$PATH"' </dev/null >"$lpf" 2>/dev/null &
+  lpid=$!
+  (sleep 5; kill -9 "$lpid") >/dev/null 2>&1 &
+  ldog=$!
+  wait "$lpid" 2>/dev/null
+  kill "$ldog" 2>/dev/null
+  sed -n 's/^__herdr_ws_path__//p' "$lpf" | tail -n 1
+  rm -f "$lpf"
+}
+
+# Only when something the launcher needs isn't on this terminal's PATH (a helper started by hc run
+# gets one without what the startup files add): the login shell's folders this PATH lacks go
+# after it, so nothing the terminal already finds changes. Once per launch; not on Windows.
+looked= lp= tried=
+addloginpath() {
+  [ -z "$tried" ] || return 0
+  looked=$PATH
+  case $(uname -s) in MINGW* | MSYS* | CYGWIN*) return 0 ;; esac
+  tried=1
+  lp=$(loginpath)
+  [ -n "$lp" ] || return 0
+  oldifs=$IFS
+  IFS=:
+  set -f
+  for d in $lp; do
+    case ":$PATH:" in *":$d:"*) ;; *) [ -n "$d" ] && PATH=$PATH:$d ;; esac
+  done
+  set +f
+  IFS=$oldifs
+  export PATH
+}
+
+# Finds the agent's program before exec, or says where it looked. On this terminal's PATH it costs
+# nothing more; else it looks again with the login shell's folders, so the agent and what it runs
+# on (codex's node) are found as from the + menu.
+findagent() {
+  command -v "$1" >/dev/null 2>&1 && return 0
+  addloginpath
+  command -v "$1" >/dev/null 2>&1 && return 0
+  echo "herdr-ws-agent: $1 isn't installed: not found on PATH (${looked:-$PATH})" >&2
+  if [ -n "$lp" ]; then echo "  nor on your login shell's ($lp)" >&2
+  elif [ -n "$tried" ]; then echo "  and your login shell's PATH couldn't be read (\$SHELL: ${SHELL:-unset})" >&2
+  fi
+  return 1
+}
+
 # The words "$@" (the program first) with --model and --effort in place of their own, as
 # knobs.js's withKnobs() sets them, printed as one shell line; refused (exit 2) for an agent
 # that takes no such flag or an effort level it doesn't list. Words after -- stay after it.
@@ -278,6 +333,7 @@ import(pathToFileURL(path.resolve(process.argv[1])).href).then((K) => {
 }).catch(() => fail(`can\x27t read ${process.argv[1]}`, 1));' "$(dirname "$self")/../knobs.js" "$model" "$effort" "$@"
 }
 if [ -z "$mode" ] && [ -n "$model$effort" ]; then
+  command -v node >/dev/null 2>&1 || addloginpath
   line=$(withknobs "$agent" "$@") || exit $?
   eval "set -- $line"
   agent=$1
@@ -441,55 +497,6 @@ resume=$(dirname "$self")/herdr-ws-resume
 noteparent() {
   [ -z "${HERDR_WS_AGENT_DRY:-}" ] && [ -z "$resumed" ] && [ -n "${HC_TERMINAL_ID:-}" ] && [ -n "${HC_TERMINAL_SOCKET:-}" ] && [ -n "$resume" ] || return 0
   "$resume" --parent "${1##*/}" "$cwd" "$2" "${3:-}" </dev/null >/dev/null 2>&1 &
-}
-
-# The PATH the person's own shell has once its startup files ran (~/.zshrc adds ~/.bun/bin, say),
-# as a tab's agent gets it from the + menu: read from an interactive login shell, at most 5 s,
-# from a line of its own so what the startup files print doesn't count. Empty when it can't tell.
-loginpath() {
-  case ${SHELL:-} in /*) [ -x "$SHELL" ] || return 0 ;; *) return 0 ;; esac
-  lpf=$(mktemp "${TMPDIR:-/tmp}/herdr-ws-path.XXXXXX" 2>/dev/null) || return 0
-  "$SHELL" -lic 'printf "\n__herdr_ws_path__%s\n" "$PATH"' </dev/null >"$lpf" 2>/dev/null &
-  lpid=$!
-  (sleep 5; kill -9 "$lpid") >/dev/null 2>&1 &
-  ldog=$!
-  wait "$lpid" 2>/dev/null
-  kill "$ldog" 2>/dev/null
-  sed -n 's/^__herdr_ws_path__//p' "$lpf" | tail -n 1
-  rm -f "$lpf"
-}
-
-# Finds the agent's program before exec, or says where it looked. On this terminal's PATH it costs
-# nothing more. Missing there (a helper started by hc run gets a PATH without what the startup
-# files add), the login shell's folders this PATH lacks go after it, once, so the agent and what
-# it runs on (codex's node) are found as from the + menu. Not on Windows.
-findagent() {
-  command -v "$1" >/dev/null 2>&1 && return 0
-  looked=$PATH lp= tried=
-  case $(uname -s) in
-    MINGW* | MSYS* | CYGWIN*) ;;
-    *)
-      tried=1
-      lp=$(loginpath)
-      if [ -n "$lp" ]; then
-        oldifs=$IFS
-        IFS=:
-        set -f
-        for d in $lp; do
-          case ":$PATH:" in *":$d:"*) ;; *) [ -n "$d" ] && PATH=$PATH:$d ;; esac
-        done
-        set +f
-        IFS=$oldifs
-        export PATH
-      fi
-      ;;
-  esac
-  command -v "$1" >/dev/null 2>&1 && return 0
-  echo "herdr-ws-agent: $1 isn't installed: not found on PATH ($looked)" >&2
-  if [ -n "$lp" ]; then echo "  nor on your login shell's ($lp)" >&2
-  elif [ -n "$tried" ]; then echo "  and your login shell's PATH couldn't be read (\$SHELL: ${SHELL:-unset})" >&2
-  fi
-  return 1
 }
 
 # The folder as the file system sees it (a root may be a symlink).
@@ -717,6 +724,7 @@ if [ "$mode" = preset ]; then
   esac
   # Any other agent: its model and effort set here, then its instructions and the task, as its first message (as hc does).
   if [ -n "$model$effort" ]; then
+    command -v node >/dev/null 2>&1 || addloginpath
     line=$(withknobs "$@") || exit $?
     eval "set -- $line"
   fi
