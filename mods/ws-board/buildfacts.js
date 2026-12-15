@@ -1199,14 +1199,19 @@ export function buildOwn(pick, presets, agents) {
 }
 
 // A command's words without env, VAR=x and the launcher in front, and without the launcher's own options (their agent's
-// account, model…): { argv, options }.
+// account, model…, in pairs; --skip-permissions, its one without a value, as noask): { argv, options, noask }.
 function launcherSplit(words) {
   let i = words[0] === "env" ? 1 : 0;
   while (words[i] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++;
   if (baseName(words[i] ?? "") === "herdr-ws-agent") i++;
-  const at = i;
-  while (/^--(account|remote|model|effort|instructions|task)$/.test(words[i] ?? "")) i += 2;
-  return { argv: words.slice(i), options: words.slice(at, i) };
+  const options = [];
+  let noask = false;
+  for (;;) {
+    if (words[i] === "--skip-permissions") { noask = true; i++; }
+    else if (/^--(account|remote|model|effort|instructions|task)$/.test(words[i] ?? "")) { options.push(words[i], words[i + 1]); i += 2; }
+    else break;
+  }
+  return { argv: words.slice(i), options, noask };
 }
 
 // A run as pickfacts.js' rules take a pick.
@@ -1237,11 +1242,12 @@ function presetCli(name, presets) {
 // preset's account isn't handed on either. The launcher's own --model and --effort win over the agent's flags, so each
 // goes when the run sets that one. lead: how many launcher options are still in front of the program.
 export function overrideArgv(argv, run, words = null) {
-  const { argv: plain, options } = launcherSplit(argv);
+  const { argv: plain, options, noask } = launcherSplit(argv);
   if (!hasRun(run) || !plain.length) return { argv, same: true, lead: 0 };
   const same = !run.on || run.on === agentKey(K.programOf(plain));
   const gone = (flag) => (same ? (flag === "--model" && run.model) || (flag === "--effort" && run.effort) : flag !== "--instructions");
-  const kept = options.filter((_w, i) => !gone(options[i - (i % 2)]));
+  // --skip-permissions is the launcher's for any agent: it stays.
+  const kept = [...(noask ? ["--skip-permissions"] : []), ...options.filter((_w, i) => !gone(options[i - (i % 2)]))];
   if (same) return { argv: [...kept, ...K.withKnobs(plain, run.model, run.effort)], same, lead: kept.length };
   let to = Array.isArray(words) && words.length ? [...words] : [run.on];
   if (baseName(to[0]) === "herdr-ws-agent") to = to.slice(1);
