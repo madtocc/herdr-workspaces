@@ -590,10 +590,16 @@ export function playTip(held) {
   return "Run buttons";
 }
 
+// Run buttons are off on Windows for now: they start runs through sh, stop them by POSIX process group
+// and type a POSIX line to restart, and none of that works there yet. platform: window().platform.
+export const runButtonsOff = (platform) => platform === "windows";
+
 // The palette's Run… and Add run button… (AC13), when the shown workspace can't have run buttons: the
 // toast that says so ({ title, body }), else null. def: the shown workspace's def (null: All spaces);
-// entry: its commands.json as read (Add run button… waits while the file is broken: nothing in it is lost).
-export function paletteBlock(action, def, entry = null) {
+// entry: its commands.json as read (Add run button… waits while the file is broken: nothing in it is lost);
+// platform: on Windows there are none anywhere (runButtonsOff()).
+export function paletteBlock(action, def, entry = null, platform = null) {
+  if (runButtonsOff(platform)) return { title: "Run buttons aren't on Windows yet", body: "They're on macOS and Linux for now." };
   if (!def) return { title: "Run buttons belong to a workspace", body: "Show a workspace first: its run buttons are in its tab bar." };
   if (def.scratch) return { title: "Scratch has no run buttons", body: "Show a workspace to run its buttons." };
   if (def.error) return { title: `${def.name ?? "This workspace"} can't show run buttons`, body: "Its workspace.jsonc has an error: fix it first." };
