@@ -120,6 +120,8 @@ command ends, so its output can be read.
   into the ▶, which gets a red or green dot while one of the buttons it holds
   failed or runs.
 - The command palette has Run… and Add run button…. Scratch has no buttons.
+- macOS and Linux only for now: on Windows the tab bar has no ▶, and Run… says
+  so.
 
 The buttons are kept in `~/.herdr/workspaces/<id>/commands.json`, which the New /
 Edit dialog writes and you or an agent can edit:
@@ -707,7 +709,7 @@ leaves that file to you: new default shortcuts in its updates are added by hand.
 - **Windows**: experimental. Tried in a VM on Windows 11 (ARM64, running
   Herdr's x64 build under emulation): every screen, the background runner and
   Start at login, automations, Files, desktop notifications and Standard
-  secrets work; Protected secrets need macOS. It needs Git for Windows (its
+  secrets work; Protected secrets need macOS; run buttons are off. It needs Git for Windows (its
   `sh` runs the scripts) and Node 20.6 or newer. Not yet tried on an x64 PC or
   with signed-in agents and GitHub. See "On Windows" under Install.
 

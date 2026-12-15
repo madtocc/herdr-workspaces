@@ -110,7 +110,7 @@ import { DRAG, MOVE, BOUNDS, GAP, toBox, toPoint, farEnough, workBody, paneRects
 import { tabsMode, agentsListShown, hiddenTabs, isAgyAgent, isGenericAgyTitle, withConversation } from "./tabfacts.js";
 import { holderTabIds, holderPlan, holderScreen, takesKeyboard } from "./holderfacts.js";
 import * as Run from "./run.js";
-import { foldBar, foldRoom, paletteBlock } from "./runfacts.js";
+import { foldBar, foldRoom, paletteBlock, runButtonsOff } from "./runfacts.js";
 import { askBlocker, VIEWS, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, barViews, pillTip, itemWidth, bellWidth, BELL_WIDTH, foldViews, stripWidth } from "./views.js";
 
 // The holders (holderfacts.js) the bar copies keep: the spaces asked a holder for ({ spaceId: ms }) until
@@ -456,7 +456,7 @@ export default class Tabs extends View {
         if (text === "run" || text === "run-add") {
           if (!once(text)) continue;
           const { ws, def } = here();
-          const blocked = paletteBlock(text === "run" ? "run" : "add", def, Run.buttonsOf(ws));
+          const blocked = paletteBlock(text === "run" ? "run" : "add", def, Run.buttonsOf(ws), window()?.platform);
           if (blocked) tell(blocked);
           else if (text === "run") this.openRun(ws, { fromKey: true });
           else Run.openDialog(ws);
@@ -475,7 +475,8 @@ export default class Tabs extends View {
     // (takeMoves() calls takeRuns()), one at a time. No timer of their own: render queues a look when the
     // shown workspace changed (Run.watchButtons(): watchFolder on its folder) and, only while a run is
     // starting, a one-shot settle (queueSettle()).
-    if (!checking()) this.runQueue = [];
+    // Off on Windows (runButtonsOff()): no queue, so nothing is watched, settled or run there.
+    if (!checking() && !runButtonsOff(window()?.platform)) this.runQueue = [];
     if (!checking()) {
       this.holderQueued = false;
       this.holderAt = 0;
@@ -1225,8 +1226,8 @@ export default class Tabs extends View {
     const menuUp = (which) => Boolean(tabsMenu?.overlay) && tabsMenu.which === which && (tabsMenu.at ?? 0) >= (this.startedAt ?? 0);
     // The buttons at the right end (only until the strip has been measured), then whether the view
     // tabs not shown go icon-only: only when they and the tabs at their drawn widths don't fit the strip.
-    // Run buttons: their group before the bell, in every workspace but Scratch (and All spaces).
-    const runHere = Boolean(ws && def && !def.scratch && !def.error);
+    // Run buttons: their group before the bell, in every workspace but Scratch (and All spaces); none on Windows.
+    const runHere = Boolean(ws && def && !def.scratch && !def.error && !runButtonsOff(w?.platform));
     const right = 8 + (runHere ? 9 : 0) + (bell ? 3 + bellWidth(count) : 0) + (w?.buttons ? 3 * 29 : 0);
     const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
       ? Math.max(10, (root.traffic_lights[0] + 64) / zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))

@@ -7,6 +7,9 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+### Fixed
+- **Run buttons are off on Windows.** They didn't work there: every click said its folder didn't exist, and Stop and Restart rely on `sh` and `ps`. On Windows the tab bar has no ▶ now, and Run… and Add run button… say run buttons are on macOS and Linux for now. Existing installs: copy `mods/ws-tabs` (`main.js`, `runfacts.js`).
+
 ## [0.42.0] - 2026-12-14
 
 ### New
