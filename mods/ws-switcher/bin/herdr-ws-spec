@@ -1889,7 +1889,7 @@ function cmdAgentBlock(w) {
     metaText: read(`${process.env.HERDR_VAULT_DIR ? path.resolve(process.env.HERDR_VAULT_DIR) : `${HOME}/.herdr/vault`}/meta.json`),
     name: specify.secret, ws: w.id,
   });
-  const text = F.agentBlock(c.decisions, { skills: installedSkills(), specify, secretOk, accept: w.block.accept });
+  const text = F.agentBlock(c.decisions, { skills: installedSkills(), specify, secretOk, accept: w.block.accept, keep: w.block.keep });
   if (text) process.stdout.write(text + "\n");
 }
 

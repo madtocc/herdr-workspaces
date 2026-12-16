@@ -7,6 +7,9 @@ version you have (`mods/ws-switcher/VERSION` in your copy). To update, see
 
 ## [Unreleased]
 
+### Changed
+- **Agents leave decision ids out of commits and pull requests where decisions live outside the repos.** In a workspace whose `decisions` block says `"keep": "out"`, an id like ADR-0001 means nothing to someone reading the repo. Now the instructions every agent gets there say to put what a decision decides in words ("only admins appoint staff") in commit messages, pull requests and code comments, never its id, and Generate in Open a pull request tells the model the same. A workspace that keeps its decisions in its repos works as before. Existing installs: copy `mods/ws-switcher/specfacts.js`, `mods/ws-switcher/bin/herdr-ws-spec`, `mods/ws-changes` (`prdrafter.js`, `prdialog.js`) and `mods/ws-specs/prdrafter.js`.
+
 ### Fixed
 - **A helper finds an agent installed outside the system path.** `hc run … herdr-ws-agent codex` (or a preset that runs it) ended at once with "codex isn't installed (or not on PATH)" when Codex lived in a folder only your shell's startup files add, such as `~/.bun/bin`, though the + menu started it fine. Now, only when the agent isn't on the helper's own PATH, the launcher asks your login shell for its PATH once (5 seconds at most) and looks again, so a normal start costs nothing more. `--model` and `--effort` find `node` the same way. An agent that really isn't installed says both paths it looked in. Not on Windows. Existing installs: copy `mods/ws-switcher/bin/herdr-ws-agent`.
 - **Run buttons are off on Windows.** They didn't work there: every click said its folder didn't exist, and Stop and Restart rely on `sh` and `ps`. On Windows the tab bar has no ▶ now, and Run… and Add run button… say run buttons are on macOS and Linux for now. Existing installs: copy `mods/ws-tabs` (`main.js`, `runfacts.js`).

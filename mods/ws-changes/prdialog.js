@@ -32,7 +32,7 @@ import { openFloating } from "./floatfile.js";
 import { FLOAT_STAMPS, STAMP_KEEP, stampsSeen, stampsStart } from "./floatfacts.js";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
-import { PR_DRAFTER_NAMES, PR_DRAFTER_ORDER, PR_DRAFT_MODEL, PR_DRAFT_TIMEOUT, PR_SCHEMA, SCHEMA_FILE_SH, schemaFileOk, promptBudget, drafterSetting, pickPrDrafters, buildPrPrompt, buildPrDraftCommand, parsePrDraftOutput, allFailed, diffArgs,
+import { PR_DRAFTER_NAMES, PR_DRAFTER_ORDER, PR_DRAFT_MODEL, PR_DRAFT_TIMEOUT, PR_SCHEMA, SCHEMA_FILE_SH, schemaFileOk, promptBudget, drafterSetting, pickPrDrafters, buildPrPrompt, buildPrDraftCommand, decisionsKeptOut, parsePrDraftOutput, allFailed, diffArgs,
   parsePrSetting, withPrSetting, startFields, prGenerator, generatorSummary, okModel, TEMPLATE_PATHS, hasRuleText, rulesSummary, prRulesSpec, rulesToFiles, rulesPressOk } from "./prdrafter.js";
 import { writePreviewToggle, markdownPreview } from "./mdpreview.js";
 import { KNOBS, configModels, keptModels, listModels, shownModels } from "./knobs.js";
@@ -216,6 +216,7 @@ export class PrDialog {
     const on = conventionalOn({ setting, subjects });
     // The repo's own types count too ("deps: …" where it writes that).
     this.cc = { on, by: setting === null ? "repo" : "workspace", types: typesIn(subjects) };
+    this.decisionsOut = decisionsKeptOut(ws);
     this.commits = commits;
     // Specs passes its own title and body (startFields): they win over the commits'.
     const fill = startFields({ title: p.title, body: p.body }, prefill({ commits, branch: p.branch, conventional: on }),
@@ -551,7 +552,7 @@ export class PrDialog {
     if (!commits.length && stat.code === 0 && !stat.stdout.trim()) throw new Error(`This branch has nothing that isn't in ${base || ref} yet.`);
     return buildPrPrompt({ branch: p.branch, base, conventional: Boolean(this.cc?.on), types: this.cc?.types ?? [], commits,
       stat: stat.code === 0 ? stat.stdout : "", diff: diff.code === 0 ? diff.stdout : "", budget: promptBudget(window()?.platform),
-      globalRules: rules.global.text ?? "", workspaceRules: rules.ws?.text ?? "", workspace: rules.ws?.id ?? "", repoTemplate: rules.template?.text ?? "", templatePath: rules.template?.path ?? "" });
+      globalRules: rules.global.text ?? "", workspaceRules: rules.ws?.text ?? "", workspace: rules.ws?.id ?? "", repoTemplate: rules.template?.text ?? "", templatePath: rules.template?.path ?? "", decisionsOut: Boolean(this.decisionsOut) });
   }
 
   // One CLI's answer, run on this computer (never `on`), in /tmp as Automations' drafter runs. Its
