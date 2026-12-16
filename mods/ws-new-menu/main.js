@@ -221,21 +221,22 @@ export default class NewMenu extends View {
     // Another row of this menu: the efforts beside close after the same 150 ms.
     const plain = (el) => el.on_hover((on, cx) => { if (on) this.overRow(null, cx); });
     // A model's row: a click starts it on the agent's default effort; its efforts open beside it.
-    const modelRow = (m) => {
-      const r = h_flex().id(`model-${a.key}-${m}`).h(31).px(8).gap(9).rounded(7).items_center().text_color(t.foreground)
-        .hover(s => s.bg(t.hover)).when(this.subFor === m, el => el.bg(t.hover))
-        .on_hover((on, cx) => { if (on) this.overRow(m, cx); else if (this.overModel === m) this.overModel = null; })
-        .on_click(() => go(m, ""))
-        .child(div().flex_1().min_w(0).truncate().child(m))
-        .when(choice.levels.length > 0, el => el.child(div().flex_none().text_size(15).text_color(t.dim).child("\u203a")));
-      if (!choice.levels.length) return r;
-      return Popup.new(`efforts-${a.key}-${m}`, r).anchor("top_left")
-        .when(this.subFor === m, el => el.content(v_flex().id(`efforts-menu-${a.key}`).w(150).p(5).ml(206).mt(-5).rounded(8).shadow_md().border_1().border_color(t.border).bg(t.popover).text_size(12.8)
-          .on_hover((on) => { this.inSub = on; })
-          .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(choice.word === "thinking" ? "Thinking" : "Effort"))
-          .children(choice.levels.map((level) => h_flex().id(`effort-${a.key}-${level}`).h(31).px(8).rounded(7).items_center().text_color(t.foreground)
-            .hover(s => s.bg(t.hover)).on_click(() => go(m, level)).child(level)))));
-    };
+    // They hang from a zero-size point at the row's top-right corner, not from the row: a Popup's
+    // surface blocks the pointer over all it spans, its content's margins too, so a margin pushing
+    // them across from the row would cover the models under it.
+    const modelRow = (m) => h_flex().id(`model-${a.key}-${m}`).relative().h(31).px(8).gap(9).rounded(7).items_center().text_color(t.foreground)
+      .hover(s => s.bg(t.hover)).when(this.subFor === m, el => el.bg(t.hover))
+      .on_hover((on, cx) => { if (on) this.overRow(m, cx); else if (this.overModel === m) this.overModel = null; })
+      .on_click(() => go(m, ""))
+      .child(div().flex_1().min_w(0).truncate().child(m))
+      .when(choice.levels.length > 0, el => el
+        .child(div().flex_none().text_size(15).text_color(t.dim).child("\u203a"))
+        .child(Popup.new(`efforts-${a.key}-${m}`, div().size(0)).anchor("top_left").absolute().top_0().right_0().size(0)
+          .when(this.subFor === m, el => el.content(v_flex().id(`efforts-menu-${a.key}`).w(150).p(5).ml(4).mt(-5).rounded(8).shadow_md().border_1().border_color(t.border).bg(t.popover).text_size(12.8)
+            .on_hover((on) => { this.inSub = on; })
+            .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(choice.word === "thinking" ? "Thinking" : "Effort"))
+            .children(choice.levels.map((level) => h_flex().id(`effort-${a.key}-${level}`).h(31).px(8).rounded(7).items_center().text_color(t.foreground)
+              .hover(s => s.bg(t.hover)).on_click(() => go(m, level)).child(level)))))));
     return Popup.new(`hide-${a.key}`, row).anchor("top_left")
       .when(this.menuFor === a.key, el => el.content(v_flex().id(`hide-menu-${a.key}`).w(212).p(5).ml(28).mt(-2).rounded(8).shadow_md().border_1().border_color(t.border).bg(t.popover).text_size(12.8)
         // A press on the efforts beside is outside this menu, but not away from it.
