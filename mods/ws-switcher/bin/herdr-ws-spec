@@ -345,8 +345,7 @@ function decisionsIn(folder, at, wsHerdr) {
     const own = folder.herdr.decisions[p.localId] ?? null;
     const fromWs = at.repo ? wsHerdr?.[id] ?? null : null;
     const entry = F.mergeEntries(own, fromWs);
-    const hc = F.coversOf(entry);
-    const fileCovers = p.covers.length ? p.covers : null;
+    const dc = F.decisionCovers(p.covers, entry, at.repo);
     let replacedBy = null, replacedByMissing = false;
     if (p.replacedBy) {
       const local = p.replacedBy.file ? idsByName.get(path.basename(p.replacedBy.file)) : null;
@@ -361,8 +360,10 @@ function decisionsIn(folder, at, wsHerdr) {
       front: p.front,
       proposed_by: p.proposed_by ?? entry?.proposed_by ?? null, proposed_at: p.proposed_at ?? entry?.proposed_at ?? null,
       accepted_by: p.accepted_by ?? entry?.accepted_by ?? null, accepted_at: p.accepted_at ?? entry?.accepted_at ?? null,
-      covers: fileCovers ?? hc.accepted, coversFrom: fileCovers ? "file" : hc.accepted.length ? "herdr" : null,
-      proposedCovers: fileCovers ? [] : hc.proposed,
+      // Its file's covers: and the paths accepted in Herdr; paths proposed in Herdr wait for the person either way,
+      // while it's in force, proposed or deferred (a replaced or declined one's stay in .herdr.json, unshown).
+      covers: dc.covers, coversFrom: dc.coversFrom,
+      proposedCovers: ["accepted", "proposed", "deferred"].includes(p.status) ? dc.proposedCovers : [],
       replaces: p.replaces ? (p.replaces.includes("/") ? p.replaces : `${at.home}/${p.replaces}`) : entry?.replaces ? (String(entry.replaces).includes("/") ? entry.replaces : `${at.home}/${entry.replaces}`) : null,
       replaced_by: replacedBy, replacedByMissing, card: p.card ?? entry?.card ?? null,
       herdrCovers: Boolean(entry?.covers?.length),
@@ -442,13 +443,14 @@ function collect(w, opts = {}) {
   // Where each is drawn, and who saw it.
   const seen = readSeen(w);
   const anyHerdrCovers = decisions.some((d) => d.herdrCovers);
+  const against = F.againstCounts(readReviews(w));
   for (const d of decisions) {
     const e = seen[d.id];
     d.proposed_tab = e?.proposed_tab ?? null;
     d.origin = F.originOf(d, e);
     d.seen = Boolean(e);
     d.kept = Boolean(e?.kept);
-    d.group = F.groupOf(d, { anyHerdrCovers });
+    d.group = F.groupOf(d, { anyHerdrCovers, against: Boolean(against[d.id]) });
   }
   return { w, repos, wsFolder, decisions, herdrJsonError, seen, templates };
 }
@@ -510,7 +512,7 @@ function fromFile(w, c, file) {
   folder = readFolder(dir);
   folder.files = folder.files.filter((f) => real(`${dir}/${f.name}`) === real(file));
   const d = decisionsIn(folder, at, c.wsFolder.herdr.error ? {} : c.wsFolder.herdr.decisions)[0] ?? null;
-  if (d) { const e = c.seen[d.id]; d.origin = F.originOf(d, e); d.seen = Boolean(e); d.kept = Boolean(e?.kept); d.group = F.groupOf(d, {}); }
+  if (d) { const e = c.seen[d.id]; d.origin = F.originOf(d, e); d.seen = Boolean(e); d.kept = Boolean(e?.kept); d.group = F.groupOf(d, { anyHerdrCovers: c.decisions.some((x) => x.herdrCovers), against: Boolean(F.againstCounts(readReviews(w))[d.id]) }); }
   return d;
 }
 
@@ -1644,7 +1646,7 @@ function cmdCovers(w, c, pos, flags) {
   const at = now();
   if (flags["accept-all"] || flags.accept !== undefined) {
     const list = flags["accept-all"] ? c.decisions.filter((d) => !d.error && d.proposedCovers.length) : [resolve(c, flags.accept === true ? pos[0] : flags.accept, flags.at)];
-    if (!list.length) { out({ ok: true, accepted: [] }, "No paths are waiting."); return; }
+    if (!list.some((d) => d.proposedCovers.length)) { out({ ok: true, accepted: [] }, flags["accept-all"] ? "No paths are waiting." : `No paths are waiting for ${list[0].id}.`); return; }
     mayAccept(w, who, null, "covers");
     const done = [];
     for (const d of list) {
@@ -1686,12 +1688,21 @@ function cmdCovers(w, c, pos, flags) {
   const d = resolve(c, id, flags.at);
   if (d.error) fail(`${d.id} can't be read: ${d.error}`);
   if (d.status === "replaced") fail(`${d.id} is replaced; propose paths for what replaced it`);
+  if (d.status === "declined") fail(`${d.id} is declined; paths proposed for it wouldn't be shown until it's reopened`);
   const named = d.repo ? globs.map((g) => { const s = F.splitGlob(g); return s.repo === d.repo ? s.glob : g; }) : globs;
   if (!d.repo && named.some((g) => !F.splitGlob(g).repo)) fail(`${d.id} is the workspace's: name the repo in each path (api:src/x/**)`);
+  // A path it covers already (in its file or accepted in Herdr) isn't proposed again.
+  const own = new Set(d.covers.map((g) => F.ownGlob(g, d.repo)));
+  const covered = named.filter((g) => own.has(F.ownGlob(g, d.repo)));
+  const fresh = named.filter((g) => !own.has(F.ownGlob(g, d.repo)));
+  const already = covered.length ? ` ${d.id} covers ${covered.join(", ")} already.` : "";
+  if (!fresh.length) { out({ ok: true, id: d.id, proposed: [], covered, file: null, committed: false }, already.trim()); return; }
   const h = herdrHome(w, d, { covers: true });
-  const file = editHerdr(h.file, h.key, (e) => F.proposeCovers(e, named, { why: flags.why, by: who.by, at }));
+  const file = editHerdr(h.file, h.key, (e) => F.proposeCovers(e, fresh, { why: flags.why, by: who.by, at }));
   const committed = commitIfBranch(checkoutOf(h.file), [file], "Propose paths for", d);
-  out({ ok: true, id: d.id, proposed: named, file, committed }, `Proposed ${named.length} path${named.length > 1 ? "s" : ""} for ${d.id}${d.coversFrom === "file" ? " (its file names its own covers, which win)" : ""}.`);
+  const n = fresh.length;
+  out({ ok: true, id: d.id, proposed: fresh, covered, file, committed },
+    `Proposed ${n} path${n > 1 ? "s" : ""} for ${d.id}${d.coversFrom === "file" || d.coversFrom === "both" ? ", beside the covers its file names" : ""}; ${n > 1 ? "they wait" : "it waits"} for the person in Specs.${already}`);
 }
 
 // ---- accept, decline, reopen, seen, ask, review, send-back
