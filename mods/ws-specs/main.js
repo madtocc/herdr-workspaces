@@ -2184,8 +2184,10 @@ export default class Specs extends View {
       ]));
     if (d.group === "paths") {
       const real = this.decisions.filter((x) => x.group !== "unreadable");
-      const proposed = real.filter((x) => (x.proposedCovers ?? []).length || (x.covers ?? []).length).length;
-      const waiting = real.filter((x) => x.group === "paths").length;
+      // Decisions with paths in Herdr (proposed, or accepted there), not the ones only their file covers; waiting:
+      // every one Accept all takes, whichever group shows it.
+      const proposed = real.filter((x) => (x.proposedCovers ?? []).length || x.coversFrom === "herdr" || x.coversFrom === "both").length;
+      const waiting = real.filter((x) => (x.proposedCovers ?? []).length).length;
       const none = real.filter((x) => x.group === "nothing").length, replaced = real.filter((x) => x.group === "replaced").length;
       const by = whoName(d.proposedCovers?.[0]?.by) ?? "The agent";
       const tail = [none ? `${by} found no code for ${none}` : "", replaced ? `the replaced one${replaced > 1 ? "s need" : " needs"} none` : ""].filter(Boolean).join(", and ");
@@ -2200,26 +2202,31 @@ export default class Specs extends View {
         w.button ? [this.button(t, `specs-pr-${key}`, "Open a pull request…", this.guarded(() => this.openPr(d)), { solid: true })] : []));
     }
 
+    // The proposed paths' pair: in the head of a decision under Paths proposed (solid: the filled one), else
+    // under its Proposed paths section. Leave it uncovered (Drop these paths when it covers something already)
+    // drops the agent's proposals, which can't be put back: the first press turns the pair into Cancel and
+    // "Drop N paths" (filled in blocked).
+    const pathButtons = (solid) => {
+      const n = (d.proposedCovers ?? []).length;
+      const armed = this.armed?.kind === "uncover" && this.armed.key === key;
+      const pair = (id, text, fn, el) => el.id(`specs-${id}-${key}`).h(28).px(11).flex_none().items_center().rounded(7).text_size(12).cursor_pointer()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        // The second half of a double-click lands here: not an answer.
+        .on_click((_e, cx) => { if (!this.busy && !this.frozen() && !tooSoon(this.armed?.at)) fn(cx); }).child(text);
+      if (armed) return [
+        pair("drop-cancel", "Cancel", (cx) => { this.armed = null; cx.notify(); }, h_flex().border_1().border_color(t.input).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground))),
+        pair("drop-yes", this.busy === "drop" ? "Dropping…" : dropWords(n), (cx) => this.dropAll(d, cx), h_flex().bg(t.blocked).text_color(t.solid_foreground).font_medium().hover((x) => x.opacity(0.88)))];
+      return [
+        this.button(t, `specs-drop-${key}`, (d.covers ?? []).length ? "Drop these paths" : "Leave it uncovered", this.guarded((cx) => { this.armed = { kind: "uncover", key, at: Date.now() }; cx.notify(); }), { tip: "Drop every path proposed for it", act: true }),
+        B("accept-paths", "Accept these paths", (cx) => this.act("accept-paths", d, cx), { solid })];
+    };
+
     // The head's own buttons: plain, unless nothing above holds the one filled button.
     const filled = strips.length === 0 || (d.group === "paths" && !a && !gone) || d.group === "agent";
     switch (d.group) {
-      case "paths": {
-        // Leave it uncovered drops the agent's proposals, which can't be put back: the first press
-        // turns the pair into Cancel and "Drop N paths" (filled in blocked).
-        const n = (d.proposedCovers ?? []).length;
-        const armed = this.armed?.kind === "uncover" && this.armed.key === key;
-        const pair = (id, text, fn, el) => el.id(`specs-${id}-${key}`).h(28).px(11).flex_none().items_center().rounded(7).text_size(12).cursor_pointer()
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          // The second half of a double-click lands here: not an answer.
-          .on_click((_e, cx) => { if (!this.busy && !this.frozen() && !tooSoon(this.armed?.at)) fn(cx); }).child(text);
-        if (armed) buttons.push(openFile(),
-          pair("drop-cancel", "Cancel", (cx) => { this.armed = null; cx.notify(); }, h_flex().border_1().border_color(t.input).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground))),
-          pair("drop-yes", this.busy === "drop" ? "Dropping…" : dropWords(n), (cx) => this.dropAll(d, cx), h_flex().bg(t.blocked).text_color(t.solid_foreground).font_medium().hover((x) => x.opacity(0.88))));
-        else buttons.push(openFile(),
-          this.button(t, `specs-drop-${key}`, "Leave it uncovered", this.guarded((cx) => { this.armed = { kind: "uncover", key, at: Date.now() }; cx.notify(); }), { tip: "Drop every path proposed for it", act: true }),
-          B("accept-paths", "Accept these paths", (cx) => this.act("accept-paths", d, cx), { solid: true }));
+      case "paths":
+        buttons.push(openFile(), ...pathButtons(true));
         break;
-      }
       case "agent":
         buttons.push(openFile(), B("reopen", "Reopen", (cx) => this.act("reopen", d, cx), { tip: "Back to Proposed" }),
           B("keep", "Keep it", (cx) => this.act("keep", d, cx), { solid: filled }));
@@ -2292,11 +2299,16 @@ export default class Specs extends View {
       out.push(this.section(t, p.title, null, p.paras.slice(0, 12).map((x) => this.para(t, x, true))));
     }
 
-    // Covers, or the proposed paths (state 20).
-    if (d.group === "paths") {
-      const by = d.proposedCovers?.[0] ?? null;
+    // Covers, and the proposed paths (state 20). A decision in a more urgent group (waiting, accepted by an
+    // agent, not merged, a Goes against) shows its proposed paths here too, with their pair under them.
+    const coversRight = d.status === "accepted" && d.group !== "branch" && d.group !== "paths" ? "Agents changing these files are shown this decision" : null;
+    const coversSection = () => this.section(t, coversTitle(d), coversRight, [h_flex().flex_wrap().gap(6).children(d.covers.map((g) => this.chip(t, g)))]);
+    if ((d.proposedCovers ?? []).length) {
+      const by = d.proposedCovers[0];
+      // What it covers already (its file's covers: and paths accepted before), as any decision shows it.
+      if ((d.covers ?? []).length) out.push(coversSection());
       out.push(this.section(t, `Proposed paths${d.repo ? `, in ${d.repo}` : ""}`, by ? `${whoName(by.by) ?? "an agent"} · ${ago(by.at)}` : null, [
-        ...(d.proposedCovers ?? []).map((p) => {
+        ...d.proposedCovers.map((p) => {
           // A path's × asks once too: it becomes "Drop" (blocked) until another press or key.
           const on = this.armed?.kind === "path" && this.armed.key === key && this.armed.glob === p.glob;
           return h_flex().flex_none().gap(10).items_center()
@@ -2314,14 +2326,13 @@ export default class Specs extends View {
                 .on_click((_e, cx) => this.guarded((cx) => { if (this.frozen()) return; this.armed = { kind: "path", key, glob: p.glob, at: Date.now() }; cx.notify(); })(cx)).child("×"));
         }),
         this.quiet(t, "Agents changing these files will be shown this decision, and reviews will check changes to them against it."),
+        ...(d.group === "paths" ? [] : [h_flex().flex_none().gap(8).children(pathButtons(false))]),
       ]));
       const nothing = this.decisions.filter((x) => x.group === "nothing");
-      if (nothing.length) out.push(this.section(t, "A decision that covers nothing", null, [this.quiet(t,
+      if (d.group === "paths" && nothing.length) out.push(this.section(t, "A decision that covers nothing", null, [this.quiet(t,
         `Its title still reaches every agent, and an agent can still be pointed at it by a card. No check names it and no review checks against it. ${nothing[0].id} is one: the agent found no code for it.`)]));
-    } else if ((d.covers ?? []).length || (d.proposedCovers ?? []).length) {
-      const globs = (d.covers ?? []).length ? d.covers : d.proposedCovers.map((p) => p.glob);
-      out.push(this.section(t, coversTitle(d), d.status === "accepted" && d.group !== "branch" ? "Agents changing these files are shown this decision" : null,
-        [h_flex().flex_wrap().gap(6).children(globs.map((g) => this.chip(t, g)))]));
+    } else if ((d.covers ?? []).length) {
+      out.push(coversSection());
     } else if (d.group === "inForce" || d.group === "nothing") {
       out.push(this.section(t, "Covers", null, [this.quiet(t, "Nothing yet. Its title reaches every agent, but no check names it and no review checks a change against it.")]));
     }
