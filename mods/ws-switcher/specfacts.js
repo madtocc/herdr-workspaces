@@ -1429,12 +1429,13 @@ export function specifyLine(sp, { secretOk = false } = {}) {
 // check line (only when there are decisions: nothing to check otherwise), the spec line (always: its build rule
 // holds with or without the spec skill), the Specify line. A workspace with no decisions yet still gets the last
 // two: it is where features get shaped and built. opts.accept: the block's "accept"; with "agent" the accept line comes after the decisions
-// (ACCEPT_LINE), with "you" nothing is said, as before. opts.keep: the block's "keep"; with "out" the decisions
-// live outside the repos, so an id means nothing to someone reading the repo, and KEEP_OUT_LINE follows (always,
-// decisions or not: the first one an agent proposes would otherwise get cited).
-export const KEEP_OUT_LINE = "This workspace keeps its decisions outside its repos, so a reader of a repo can't look an id up: in commit messages, pull requests and code comments, say what a decision decides in words (\"only admins appoint staff\"), never its id (like ADR-0001).";
+// (ACCEPT_LINE), with "you" nothing is said, as before. opts.keep: the block's "keep"; with "out" new decisions go
+// in the workspace's folder (ids <ws>/ADR-…), which a reader of a repo can't look up, so keepOutLine(opts.ws) follows
+// (always, decisions or not: the first one an agent proposes would otherwise get cited). Only those: "keep" governs
+// new decisions, and one already in a repo (or written there with --in-repo) can still be cited in that repo.
+export const keepOutLine = (ws) => `Decisions whose id starts with \`${ws || "<workspace>"}/\` are kept in this workspace's folder, outside the repos, so a reader of a repo can't look one up: in commit messages, pull requests and code comments, say what such a decision decides in words ("only admins appoint staff"), never its id. A decision kept in a repo may be cited in that repo.`;
 export const ACCEPT_LINE = "In this workspace you may accept a decision you proposed yourself, from this terminal, with `herdr-ws-spec accept <id>`, when it replaces nothing and isn't deferred. Everything else waits for the person: someone else's proposal, proposed paths, a replacement, a spec, declining and reopening.";
-export function agentBlock(decisions, { skills = {}, specify = null, secretOk = false, accept = "you", keep = "in" } = {}) {
+export function agentBlock(decisions, { skills = {}, specify = null, secretOk = false, accept = "you", keep = "in", ws = "" } = {}) {
   const rank = { accepted: 0, deferred: 1, proposed: 2 };
   const list = (decisions ?? []).filter((d) => !d.error && d.id && d.status in rank)
     .sort((a, b) => rank[a.status] - rank[b.status] || a.id.localeCompare(b.id, undefined, { numeric: true }));
@@ -1445,7 +1446,7 @@ export function agentBlock(decisions, { skills = {}, specify = null, secretOk = 
     parts.push([`This workspace's architectural decisions (\`herdr-ws-spec show <id>\` reads one):`, ...lines, "", checkLine(skills)].join("\n"));
   }
   if (accept === "agent") parts.push(ACCEPT_LINE);
-  if (keep === "out") parts.push(KEEP_OUT_LINE);
+  if (keep === "out") parts.push(keepOutLine(ws));
   // The build rule reaches every agent where Specs is on; shaping is offered only with the spec skill installed.
   parts.push(specLine(skills.spec ?? null));
   const sl = specifyLine(specify, { secretOk });

@@ -76,13 +76,14 @@ export function drafterSetting(settings, fileText) {
   return "auto";
 }
 
-// Whether a workspace.jsonc keeps its decisions outside its repos ("decisions": { "keep": "out" }).
-// Then a decision's id means nothing to a reader of the pull request (buildPrPrompt's decisionsOut).
+// Whether a workspace.jsonc keeps new decisions in its own folder ("decisions": { "keep": "out" }).
+// Then such a decision's id (<ws>/ADR-…) means nothing to a reader of the pull request (buildPrPrompt's
+// decisionsOut; also with Specs off there: old commits can still carry ids). A repo's own may be cited.
 export function decisionsKeptOut(text) {
   if (typeof text !== "string" || !text.trim()) return false;
   try { return JSON.parse(jsoncToJson(text))?.decisions?.keep === "out"; } catch { return false; }
 }
-export const DECISIONS_OUT_LINE = "Decisions: this workspace keeps its architectural decisions outside the repo, so a reader can't look an id up. Never cite a decision's id (like ADR-0001) in the title or body; say what it decides in words.";
+export const decisionsOutLine = (workspace) => `Decisions: this workspace keeps its architectural decisions in its own folder, outside the repo, so a reader can't look one up. Don't cite a decision's id (like ${workspace ? `${workspace}/` : ""}ADR-0001) in the title or body unless its file is in this repo; say what it decides in words, and if the commits don't say what it decides, leave it out.`;
 
 // JSONC to JSON: comments out (outside strings), trailing commas out.
 function jsoncToJson(text) {
@@ -481,7 +482,7 @@ export function buildPrPrompt({ branch, base, conventional = false, types = [], 
   } else {
     head.push("Conventional Commits: not required. Write the title as plain words.");
   }
-  if (decisionsOut) head.push(DECISIONS_OUT_LINE);
+  if (decisionsOut) head.push(decisionsOutLine(workspace));
   head.push(...rulesLines({ globalRules, workspaceRules, workspace, repoTemplate, templatePath }, rulesCaps(budget)));
   const list = [...(commits ?? [])].reverse(); // git log is newest first
   const subjects = list.map((c) => `- ${truncateText(String(c?.subject ?? "").trim().replace(/\s+/g, " "), 200, "…").text.replace("\n…", "…")}`);
