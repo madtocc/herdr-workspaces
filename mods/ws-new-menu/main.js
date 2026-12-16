@@ -25,12 +25,20 @@
 // - The New space dialog's size counts the root's folders when the workspace has no "folders" list.
 // - A failed check of the installed agents says "Could not check installed agents" (Herdr's line) under
 //   the last good list, or in place of the list when there's none.
+// - An agent's right-click menu starts it on a model and effort (modelfacts.js, knobs.js): its models
+//   first, each with its efforts in a menu beside it (shown after 150 ms on a model, so a slanted move
+//   to it passes over the others), a click on an effort starts it, on a model its default effort; a list
+//   longer than 12 (Pi, OpenCode) shows the models started from here before. "Other model…" opens this
+//   mod again as a dialog (props.pick) with the typeahead model box, the efforts and Start.
 
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, v_flex, Popup } from "gpui-base";
+import { h_flex, v_flex, Popup, InputState, Input, ScrollHandle } from "gpui-base";
 import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, window, keys, shared, setShared, home, readTextFile, writeTextFile, notify, checking } from "herdr";
 import { HIDDEN, hiddenFile, parseHidden, saveHidden, shownAgents, keyTarget } from "./hidefacts.js";
 import { skipStart } from "./skipfacts.js";
+import { exec } from "./posix.js";
+import { KNOBS, listable, keptModels, listModels, configModels, typeahead, markSegments } from "./knobs.js";
+import { MODELS, modelChoices, startArgv, withRecent } from "./modelfacts.js";
 
 // This menu open ({ overlay, at }) or just closed ({ overlay: null, closedAt }): the tab bar's + reads it.
 const OPEN_KEY = "workspaces.newmenu.open";
@@ -89,8 +97,25 @@ const openChoose = () => {
   run("mod.open", { name: "ws-settings" });
 };
 
+// The + menu's start dialog for one agent (Other model…): this mod again, as a dialog.
+const openPick = (a, space) =>
+  openOverlay({ mod: "ws-new-menu", kind: "dialog", modal: true, width: 440, height: 470, props: { pick: { key: a.key, name: a.name, run: a.run, space } } });
+
 export default class NewMenu extends View {
   init(_props, cx) {
+    // The models each agent lists (knobs.js): what was kept at once; asked again (when a day
+    // old) once its right-click menu or dialog opens (loadModels).
+    this.listed = {};
+    this.codexModels = [];
+    this.asked = new Set();
+    const io = { exec, readTextFile, writeTextFile, home };
+    for (const program of listable()) cx.spawn(async (cx) => {
+      const kept = (await keptModels(io, program).catch(() => null))?.models ?? [];
+      if (!this.listed[program]?.length) this.listed[program] = kept;
+      cx.notify();
+    });
+    cx.spawn(async (cx) => { this.codexModels = configModels(await readTextFile(`${home()}/.codex/config.toml`).catch(() => null)); cx.notify(); });
+    if (props()?.pick) return this.initPick(cx);
     const machine = spaces().find(s => s.active)?.machine;
     const where = machine ?? "";
     this.agents = shared(KNOWN)?.[where] ?? [];
@@ -100,6 +125,9 @@ export default class NewMenu extends View {
     // out; with none known yet, no agents until the file has been read.
     this.hiddenKnown = Array.isArray(shared(HIDDEN));
     this.menuFor = null; // the agent whose right-click menu is open
+    this.subFor = null; // the model whose efforts show beside it
+    this.overModel = null; // the model row the pointer is on
+    this.inSub = false; // the pointer is on the efforts
     // Not the Agents header's agents-only copy: the mark is the tab bar's +'s, and that copy isn't its menu.
     if (!checking() && !props()?.agentsOnly) setShared(OPEN_KEY, { overlay: props()?.overlay ?? null, at: Date.now() });
     cx.spawn(async cx => {
@@ -119,7 +147,7 @@ export default class NewMenu extends View {
     });
   }
   async close() {
-    if (props()?.agentsOnly) return;
+    if (props()?.agentsOnly || props()?.pick) return;
     const o = shared(OPEN_KEY);
     if (!o || o.overlay === (props()?.overlay ?? null)) setShared(OPEN_KEY, { overlay: null, closedAt: Date.now() });
   }
@@ -138,6 +166,33 @@ export default class NewMenu extends View {
       cx.notify();
     });
   }
+  // A program's models asked again (listModels: only when what was kept is a day old), once per open.
+  loadModels(program, cx) {
+    if (this.asked.has(program) || !KNOBS[program]?.list) return;
+    this.asked.add(program);
+    const io = { exec, readTextFile, writeTextFile, home };
+    cx.spawn(async (cx) => {
+      this.listed[program] = await listModels(io, program).catch(() => this.listed[program] ?? []);
+      cx.notify();
+    });
+  }
+  // Starts agent `a` (its name, run and space) on a model and effort ("": the agent's default), and
+  // puts the model first in its recent ones.
+  startOn(a, space, model, effort) {
+    const program = modelChoices(a.run)?.program;
+    if (program && model) setShared(MODELS, withRecent(shared(MODELS), program, model));
+    run("tab.new", { name: a.name, space, argv: startArgv(a.run, model, effort) });
+  }
+  // The pointer on a model row (m) or on another row (null): the efforts beside follow after 150 ms,
+  // when it's still there, so a slanted move toward them passes over the rows on the way.
+  overRow(m, cx) {
+    this.overModel = m;
+    cx.timer.after(150, (cx) => {
+      if (this.overModel !== m || this.subFor === m || (m === null && this.inSub)) return;
+      this.subFor = m;
+      cx.notify();
+    });
+  }
   // An agent's row, with its right-click menu (drawn as ws-agents draws its menu).
   agentRow(a, hint) {
     const t = theme();
@@ -152,13 +207,167 @@ export default class NewMenu extends View {
       .child(div().flex_1().min_w(0).truncate().child(label));
     const row = this.row(a.key, icon, a.name, () => start(a.run), hint)
       .when(this.menuFor === a.key, el => el.bg(t.selected))
-      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.menuFor = this.menuFor === a.key ? null : a.key; cx.notify(); });
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        this.menuFor = this.menuFor === a.key ? null : a.key;
+        this.subFor = null; this.overModel = null; this.inSub = false;
+        const p = modelChoices(a.run)?.program;
+        if (this.menuFor && p) this.loadModels(p, cx);
+        cx.notify();
+      });
+    const space = spaces().find(s => s.active)?.id;
+    const choice = modelChoices(a.run, { listed: this.listed, codexModels: this.codexModels, recent: shared(MODELS) ?? {} });
+    const go = (model, effort) => { closeOverlay(props().overlay); this.startOn(a, space, model, effort); };
+    // Another row of this menu: the efforts beside close after the same 150 ms.
+    const plain = (el) => el.on_hover((on, cx) => { if (on) this.overRow(null, cx); });
+    // A model's row: a click starts it on the agent's default effort; its efforts open beside it.
+    const modelRow = (m) => {
+      const r = h_flex().id(`model-${a.key}-${m}`).h(31).px(8).gap(9).rounded(7).items_center().text_color(t.foreground)
+        .hover(s => s.bg(t.hover)).when(this.subFor === m, el => el.bg(t.hover))
+        .on_hover((on, cx) => { if (on) this.overRow(m, cx); else if (this.overModel === m) this.overModel = null; })
+        .on_click(() => go(m, ""))
+        .child(div().flex_1().min_w(0).truncate().child(m))
+        .when(choice.levels.length > 0, el => el.child(div().flex_none().text_size(15).text_color(t.dim).child("\u203a")));
+      if (!choice.levels.length) return r;
+      return Popup.new(`efforts-${a.key}-${m}`, r).anchor("top_left")
+        .when(this.subFor === m, el => el.content(v_flex().id(`efforts-menu-${a.key}`).w(150).p(5).ml(206).mt(-5).rounded(8).shadow_md().border_1().border_color(t.border).bg(t.popover).text_size(12.8)
+          .on_hover((on) => { this.inSub = on; })
+          .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(choice.word === "thinking" ? "Thinking" : "Effort"))
+          .children(choice.levels.map((level) => h_flex().id(`effort-${a.key}-${level}`).h(31).px(8).rounded(7).items_center().text_color(t.foreground)
+            .hover(s => s.bg(t.hover)).on_click(() => go(m, level)).child(level)))));
+    };
     return Popup.new(`hide-${a.key}`, row).anchor("top_left")
       .when(this.menuFor === a.key, el => el.content(v_flex().id(`hide-menu-${a.key}`).w(212).p(5).ml(28).mt(-2).rounded(8).shadow_md().border_1().border_color(t.border).bg(t.popover).text_size(12.8)
-        .on_mouse_down_out((_e, cx) => { this.menuFor = null; cx.notify(); })
+        // A press on the efforts beside is outside this menu, but not away from it.
+        .on_mouse_down_out((_e, cx) => { if (this.inSub) return; this.menuFor = null; this.subFor = null; cx.notify(); })
         .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(a.name))
-        .when(Boolean(skip), el => el.child(item("skip-go", "shield-off", "Start and skip permissions", () => { closeOverlay(props().overlay); start(skip.argv); }, skip?.tip)))
-        .child(item("hide-go", "eye-off", "Hide from this menu", (cx) => this.hide(a, cx)))));
+        .when(Boolean(choice), el => el
+          .children(choice.models.map(modelRow))
+          .child(plain(h_flex().id(`other-${a.key}`).h(31).px(8).rounded(7).items_center().text_color(t.muted).hover(s => s.bg(t.hover))
+            .tooltip(choice.long ? `${a.name} lists ${choice.all.length} models: type part of a name` : "Type a model's name")
+            .on_click(() => { closeOverlay(props().overlay); openPick(a, space); })
+            .child(choice.models.length ? "Other model\u2026" : "Choose a model\u2026")))
+          .child(div().h(1).mx(4).my(4).bg(t.border)))
+        .when(Boolean(skip), el => el.child(plain(item("skip-go", "shield-off", "Start and skip permissions", () => { closeOverlay(props().overlay); start(skip.argv); }, skip?.tip))))
+        .child(plain(item("hide-go", "eye-off", "Hide from this menu", (cx) => this.hide(a, cx))))));
+  }
+  // --- Other model…: one agent's start dialog (props.pick: { key, name, run, space }) ---
+  initPick(cx) {
+    const pick = props().pick;
+    this.handle = cx.focus_handle();
+    this.model = null; // the model picked
+    this.effort = ""; // the effort picked ("": the agent's default)
+    this.hi = 0; // the highlighted row
+    this.scroll = ScrollHandle.new();
+    this.findIn = InputState.new({ value: "", placeholder: "Type part of a model's name" });
+    this.findIn.on("change", (_e, cx) => { this.hi = 0; this.scroll.scroll_to_item(0); cx.notify(); });
+    // Enter picks the highlighted row; ⌘Enter (Ctrl+Enter) starts.
+    this.findIn.on("submit", (e, cx) => {
+      if (e?.secondary) { this.pickStart(); return; }
+      const rows = this.pickRows().rows;
+      const r = rows[Math.min(this.hi, rows.length - 1)];
+      if (r) this.pickRow(r);
+      cx.notify();
+    });
+    this.findIn.focus();
+    cx.timer.after(300, () => this.findIn.focus());
+    const p = modelChoices(pick.run)?.program;
+    if (p) this.loadModels(p, cx);
+  }
+  pickChoice() {
+    return modelChoices(props().pick.run, { listed: this.listed, codexModels: this.codexModels, recent: shared(MODELS) ?? {} });
+  }
+  // The box's rows (knobs.js typeahead): with nothing typed, the recent ones first, then the
+  // providers (or the models, for a list without them).
+  pickRows() {
+    const c = this.pickChoice();
+    const typed = this.findIn.value();
+    const t = typeahead(c?.all ?? [], typed);
+    if (typed.trim() || !c?.long) return t;
+    const recent = c.models.map((id) => ({ kind: "model", id, provider: "", name: id, recent: true }));
+    return { ...t, rows: [...recent, ...t.rows] };
+  }
+  // A provider fills the box with "provider/"; a model, or what was typed, is picked.
+  pickRow(r) {
+    if (r.kind === "provider") {
+      const text = `${r.provider}/`;
+      this.findIn.set_value(text);
+      this.findIn.set_selected_range({ start: text.length, end: text.length });
+      this.hi = 0;
+      this.scroll.scroll_to_item(0);
+      return;
+    }
+    this.model = r.kind === "model" ? r.id : r.text;
+  }
+  pickStart() {
+    const pick = props().pick;
+    if (!this.model) return;
+    closeOverlay(props().overlay);
+    this.startOn(pick, pick.space, this.model, this.effort);
+  }
+  pickDialog(t) {
+    const pick = props().pick;
+    const c = this.pickChoice();
+    const typed = this.findIn.value();
+    const { rows, words: marks, matches } = this.pickRows();
+    const hi = Math.min(this.hi, rows.length - 1);
+    const key = (e, cx) => {
+      if (e.key !== "down" && e.key !== "up") return;
+      this.hi = Math.max(0, Math.min(rows.length - 1, hi + (e.key === "down" ? 1 : -1)));
+      this.scroll.scroll_to_item(this.hi);
+      cx.stop_propagation();
+      cx.notify();
+    };
+    const row = (r, i) => h_flex().id(`pick-${i}`).h(28).flex_none().px(8).gap(10).items_center().rounded(6).cursor_pointer()
+      .when(i === hi, (el) => el.bg(t.hover)).hover((s) => s.bg(t.hover))
+      .text_size(12.5).text_color(r.kind !== "model" || i === hi || r.id === this.model ? t.foreground : t.muted)
+      .on_click((_e, cx) => { this.hi = i; this.pickRow(r); cx.notify(); })
+      .when(r.kind === "provider", (el) => el
+        .child(div().flex_1().min_w(0).truncate().child(`${r.provider}/`))
+        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(`${r.count} models`)))
+      .when(r.kind === "typed", (el) => el
+        .child(div().w(12).flex_none().text_size(11).text_color(t.accent).child(r.text === this.model ? "\u2713" : ""))
+        .child(div().flex_1().min_w(0).truncate().child(`Use \u201c${r.text}\u201d as typed`))
+        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(`not in ${pick.name}'s list`)))
+      .when(r.kind === "model", (el) => el
+        .child(div().w(12).flex_none().text_size(11).text_color(t.accent).child(r.id === this.model ? "\u2713" : ""))
+        .child(h_flex().flex_1().min_w(0).overflow_hidden()
+          .children(markSegments(r.name, marks).map((g) => div().flex_none().when(g.on, (d) => d.text_color(t.foreground).font_semibold()).child(g.text))))
+        .when(Boolean(r.provider), (d) => d.child(div().flex_none().text_size(11.5).text_color(t.dim).child(r.provider)))
+        .when(Boolean(r.recent), (d) => d.child(div().flex_none().text_size(11.5).text_color(t.dim).child("started before"))));
+    const providers = rows.filter((r) => r.kind === "provider").length;
+    const all = c?.all.length ?? 0;
+    const count = !typed.trim() ? (!all ? `${pick.name} lists no models: type one` : providers ? `${all} models from ${providers} providers` : `${all} models`)
+      : matches ? `${matches} match${matches === 1 ? "" : "es"}` : "No match";
+    const chip = (id, label, on, action) => div().id(id).h(26).px(11).flex().items_center().rounded(13).cursor_pointer().text_size(12)
+      .border_1().border_color(on ? t.accent : t.input).when(on, (el) => el.bg(t.selected))
+      .text_color(on ? t.foreground : t.muted).hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => { action(); cx.notify(); }).child(label);
+    const button = (id, label, primary, enabled, action) => div().id(id).h(30).px(14).flex().items_center().rounded(8).text_size(12.5)
+      .when(primary, (el) => el.bg(t.solid).text_color(t.solid_foreground).font_medium())
+      .when(!primary, (el) => el.border_1().border_color(t.input).text_color(t.foreground))
+      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => { action(); cx.notify(); }))
+      .when(!enabled, (el) => el.opacity(0.45)).child(label);
+    const levels = c?.levels ?? [];
+    const Word = (c?.word ?? "effort").replace(/^./, (x) => x.toUpperCase());
+    return v_flex().id("pick").track_focus(this.handle).size_full().min_h(0).p(18).gap(12).bg(t.popover).text_size(13).text_color(t.foreground)
+      .child(v_flex().gap(2)
+        .child(div().text_size(15).font_medium().child(`Start ${pick.name}`))
+        .child(div().text_size(12).text_color(t.dim).child(`Pick a model${levels.length ? ` and its ${c.word}` : ""}. It starts in a new tab.`)))
+      .child(v_flex().flex_1().min_h(0).gap(6).on_key_down(key)
+        .child(Input.new(this.findIn).w_full().h(28).px(10).rounded(14).border_1().border_color(t.accent).bg(t.background).text_size(12.5).text_color(t.foreground))
+        .child(v_flex().id("pick-rows").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).children(rows.map(row)))
+        .child(div().text_size(11).text_color(t.dim).child(`${count}   \u2191\u2193 move   \u21b5 pick`)))
+      .when(levels.length > 0, (el) => el.child(v_flex().gap(6)
+        .child(div().text_size(11.5).text_color(t.dim).child(Word))
+        .child(h_flex().gap(6).flex_wrap()
+          .child(chip("eff-default", "Default", !this.effort, () => { this.effort = ""; }))
+          .children(levels.map((l) => chip(`eff-${l}`, l, this.effort === l, () => { this.effort = l; }))))))
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(this.model ? t.muted : t.dim)
+          .child(this.model ? `${this.model}${this.effort ? `, ${this.effort} ${c?.word ?? "effort"}` : ""}` : "No model picked yet"))
+        .child(button("pick-cancel", "Cancel", false, true, () => closeOverlay(props().overlay)))
+        .child(button("pick-go", "Start", true, Boolean(this.model), () => this.pickStart())));
   }
   row(id, icon, name, action, hint = "", enabled = true, tip = "") {
     const t = theme();
@@ -170,6 +379,7 @@ export default class NewMenu extends View {
   }
   render() {
     const t = theme();
+    if (props()?.pick) return this.pickDialog(t);
     const space = spaces().find(s => s.active);
     // Not-installed agents can't start anything, so they aren't offered.
     const installed = this.hiddenKnown ? shownAgents(this.agents, shared(HIDDEN)) : [];
@@ -189,7 +399,7 @@ export default class NewMenu extends View {
       .id("new-menu").track_focus(this.handle)
       // With an agent's small menu open, Herdr's Esc (overlay.close: it never comes as a key in a popup)
       // closes that menu first; otherwise Herdr closes the + menu as usual.
-      .when(Boolean(this.menuFor), el => el.on_action("overlay.close", (_e, cx) => { cx.stop_propagation(); this.menuFor = null; this.handle.focus(); cx.notify(); }))
+      .when(Boolean(this.menuFor), el => el.on_action("overlay.close", (_e, cx) => { cx.stop_propagation(); this.menuFor = null; this.subFor = null; this.handle.focus(); cx.notify(); }))
       .on_key_down((e, cx) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
         const target = keyTarget(/^[1-9]$/.test(e.key) ? Number(e.key) - 1 : -1, installed, presets);

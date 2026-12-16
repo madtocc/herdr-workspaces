@@ -54,8 +54,8 @@ idfacts.js ws-board ws-notes ws-switcher
 hidefacts.js ws-new-menu ws-settings ws-pane
 
 # The Presets screen, the Agents list's Hand off dialog, the pull request dialog's Generate picker, Specs' Agent picker and
-# the board's Run on offer each agent's models and efforts from the same table.
-knobs.js ws-switcher ws-presets ws-agents ws-changes ws-specs ws-board
+# the board's Run on and the + menu's right-click models offer each agent's models and efforts from the same table.
+knobs.js ws-switcher ws-presets ws-agents ws-changes ws-specs ws-board ws-new-menu
 
 # What a build runs on (its agent, model and effort over the pick's own): herdr-ws-spec, the board's start dialog and Specs'
 # gear read it by one rule (runonfacts.js), the dialog and the gear draw one picker (runon.js), and both take Specs'
