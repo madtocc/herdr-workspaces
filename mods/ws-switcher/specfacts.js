@@ -914,6 +914,30 @@ export function coversOf(entry) {
   };
 }
 
+// A decision's covers: its file's covers: and the paths accepted in Herdr (.herdr.json entry), once each,
+// the file's first. The paths proposed in Herdr and not covered already wait for the person, whether or not
+// the file names covers. repo: a repo decision's repo, whose name before a glob (api:src/**) is the same
+// path as without it. coversFrom: "file", "herdr", "both" or null.
+export function decisionCovers(fileCovers, entry, repo = null) {
+  const file = Array.isArray(fileCovers) ? fileCovers.filter((g) => typeof g === "string" && g) : [];
+  const hc = coversOf(entry);
+  const keys = new Set(file.map((g) => ownGlob(g, repo)));
+  const herdr = [];
+  for (const g of hc.accepted) { const k = ownGlob(g, repo); if (!keys.has(k)) { keys.add(k); herdr.push(g); } }
+  const covers = [...file, ...herdr];
+  return {
+    covers,
+    coversFrom: file.length && herdr.length ? "both" : file.length ? "file" : herdr.length ? "herdr" : null,
+    proposedCovers: hc.proposed.filter((p, i, a) => !keys.has(ownGlob(p.glob, repo)) && a.findIndex((x) => ownGlob(x.glob, repo) === ownGlob(p.glob, repo)) === i),
+  };
+}
+// A glob as its repo decision reads it: without its own repo's name in front (api:src/** in api is src/**).
+export function ownGlob(g, repo = null) {
+  if (!repo) return String(g);
+  const s = splitGlob(g);
+  return s.repo === repo ? s.glob : String(g);
+}
+
 // Entries for one decision from more than one .herdr.json (its folder's, and the workspace folder's
 // by full id): covers joined (accepted wins over proposed for one glob), other fields first found.
 export function mergeEntries(...entries) {
@@ -1319,15 +1343,17 @@ export function nextSeen(d, entry, at) {
 export const GROUPS = ["unreadable", "paths", "agent", "waiting", "branch", "inForce", "nothing", "deferred", "declined", "replaced"];
 
 // d: a decision with status, merged, accepted_by, origin, kept, covers, proposedCovers.
-// anyHerdrCovers: a starting step proposed paths for some decision in the workspace.
-export function groupOf(d, { anyHerdrCovers = false } = {}) {
+// anyHerdrCovers: a starting step proposed paths for some decision in the workspace. against: a Goes
+// against still counts for it. Paths proposed come after what's more urgent (not merged, accepted by an
+// agent, waiting, a Goes against): that group's detail shows them too.
+export function groupOf(d, { anyHerdrCovers = false, against = false } = {}) {
   if (d.error) return "unreadable";
   const live = ["accepted", "proposed", "deferred"].includes(d.status);
-  if (live && d.proposedCovers?.length) return "paths";
   if (d.status === "accepted" && !d.merged) return "branch";
   if (d.status === "accepted" && !d.kept && (d.origin === "outside" || (d.origin === "herdr" && isAgent(d.accepted_by)))) return "agent";
   if (d.status === "proposed") return "waiting";
-  if (d.status === "accepted") return d.covers?.length || !anyHerdrCovers ? "inForce" : "nothing";
+  if (live && d.proposedCovers?.length && !against) return "paths";
+  if (d.status === "accepted") return against || d.covers?.length || !anyHerdrCovers ? "inForce" : "nothing";
   if (d.status === "deferred") return "deferred";
   if (d.status === "declined") return "declined";
   if (d.status === "replaced") return "replaced";

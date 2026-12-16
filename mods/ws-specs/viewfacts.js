@@ -323,7 +323,8 @@ export function statusLine(status, list = [], specs = 0) {
   const parts = [name, r];
   if (!real.length) parts.push("no decisions yet");
   else {
-    const paths = list.filter((d) => d.group === "paths").length;
+    // Every decision with paths waiting, in whichever group it shows (as Accept all counts them).
+    const paths = real.filter((d) => (d.proposedCovers ?? []).length).length;
     const noneCover = n > 0 && !real.some((d) => (d.covers ?? []).length);
     parts.push(`${n} decision${n === 1 ? "" : "s"} in force${noneCover && !paths ? ", none covers files yet" : ""}`);
     if (paths) parts.push(`paths waiting for ${paths}`);
