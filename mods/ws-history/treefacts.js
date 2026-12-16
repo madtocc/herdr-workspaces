@@ -132,6 +132,9 @@ const PROGRAMS = new Set(["claude", "codex", "pi", "agy", "grok", "opencode", "g
 // "?" when it isn't known before it runs ($VAR, ~).
 const into = (dir, to, dyn) => (dyn || to.startsWith("~") || dir === "?" ? "?" : to.startsWith("/") || !dir ? to : `${dir}/${to}`);
 
+// herdr-ws-agent's options before its agent or --preset that take a value (--skip-permissions takes none).
+const LAUNCHER_TAKES = new Set(["--account", "--remote", "--model", "--effort"]);
+
 // Every `hc run` in a command: { name, preset, template, cwd, task } (task "" when it
 // isn't known before it runs: a $(cat file), a variable). cwd: where the helper starts,
 // as into() gives it ("" for the shell's own folder): its --cwd, after any `cd` before it.
@@ -163,14 +166,23 @@ export function hcRuns(command) {
     if (!argv.length) continue;
     const known = (list) => (list.some((x) => x.dyn) ? "" : list.map((x) => x.w).join(" "));
     if (tail(argv[0].w) === "herdr-ws-agent") {
-      if (argv[1]?.w === "--preset") { run.preset = argv[2]?.w ?? ""; run.task = known(argv.slice(3)); }
+      // The launcher's own options in front (--model M, --skip-permissions…) aren't the preset or the task.
+      const own = (j) => {
+        for (;;) {
+          if (argv[j]?.w === "--skip-permissions") j++;
+          else if (LAUNCHER_TAKES.has(argv[j]?.w)) j += 2;
+          else return j;
+        }
+      };
+      const at = own(1);
+      if (argv[at]?.w === "--preset") { run.preset = argv[at + 1]?.w ?? ""; run.task = known(argv.slice(at + 2)); }
       else {
         // --instructions FILE … --task TEXT <agent> [args…]: the preset is the last file's name.
-        let j = 1, task = null;
+        let j = at, task = null;
         while (argv[j]?.w === "--instructions" || argv[j]?.w === "--task") {
           if (argv[j].w === "--task") task = argv[j + 1] ?? null;
           else run.preset = tail(argv[j + 1]?.w).replace(/\.md$/, "");
-          j += 2;
+          j = own(j + 2);
         }
         const last = argv.length > j + 1 ? argv[argv.length - 1] : null;
         run.task = task ? (task.dyn ? "" : task.w) : last && !last.w.startsWith("-") && !last.dyn ? last.w : "";

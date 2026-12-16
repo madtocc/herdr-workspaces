@@ -1,4 +1,5 @@
-// The + menu's "Start and skip permissions", as rules with no imports so node can test them.
+// The + menu's "Start and skip permissions" and herdr-ws-agent --skip-permissions, as rules with no
+// imports so node can test them (ws-switcher/skipfacts.js is a byte copy, which the launcher runs).
 //
 // Each agent's own flag for running without asking, by the program its run command starts,
 // as that program's --help names it (checked 2026-12-14: Claude Code, Codex, Antigravity,
@@ -21,8 +22,10 @@ const SKIPS = {
 };
 
 const base = (p) => String(p ?? "").split(/[\\/]/).pop().replace(/\.(cmd|exe)$/i, "");
-// The launcher's own options before the agent, each with a value.
+// The launcher's own options before the agent, each with a value, and its one without
+// (herdr-ws-agent --skip-permissions adds the flag below itself, by skipStart).
 const LAUNCHER_TAKES = ["--account", "--remote", "--model", "--effort", "--instructions", "--task"];
+const LAUNCHER_SKIP = "--skip-permissions";
 
 // Where a run command's program word is: past `env`, VAR=x, and herdr-ws-agent with its options.
 function programAt(argv) {
@@ -30,9 +33,15 @@ function programAt(argv) {
   while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[i] ?? "")) i++;
   if (base(argv[i]) === "herdr-ws-agent") {
     i++;
-    while (LAUNCHER_TAKES.includes(argv[i])) i += 2;
+    while (LAUNCHER_TAKES.includes(argv[i]) || argv[i] === LAUNCHER_SKIP) i += argv[i] === LAUNCHER_SKIP ? 1 : 2;
   }
   return i;
+}
+
+// Whether this has a flag for the run command's program (Pi has none: it never asks).
+export function skipKnown(run) {
+  const argv = (run ?? []).map(String);
+  return Object.hasOwn(SKIPS, base(argv[programAt(argv)]));
 }
 
 // How to start an agent so it doesn't ask: { argv, flag, tip }, from its run command. Null when
@@ -44,6 +53,7 @@ export function skipStart(run) {
   const s = Object.hasOwn(SKIPS, program) ? SKIPS[program] : null;
   if (!s) return null;
   const args = argv.slice(at + 1);
+  if (argv.slice(0, at).includes(LAUNCHER_SKIP)) return null;
   if (args.some((w) => w === s.flag || (s.same ?? []).includes(w))) return null;
   const kept = [];
   for (let i = 0; i < args.length; i++) {

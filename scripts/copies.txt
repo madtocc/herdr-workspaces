@@ -22,6 +22,9 @@ pinfacts.js ws-switcher ws-automations ws-presets
 # and Needs you's pull request rows (the switcher's prhands.js).
 handfacts.js ws-worktrees ws-switcher
 
+# Start and skip permissions in the + menu, and herdr-ws-agent --skip-permissions, add the same flag for each agent.
+skipfacts.js ws-new-menu ws-switcher
+
 # The board, and Hand to agent on a pull request row (the switcher's prhands.js), run a repo's setup script with the
 # file the Worktrees tab writes them with.
 treescripts.js ws-worktrees ws-board ws-switcher

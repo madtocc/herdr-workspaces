@@ -1,8 +1,8 @@
 #!/bin/sh
 # Start an agent with its Herdr workspace's instructions.
 #
-#   herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--instructions FILE]... [--task TEXT] <agent> [args...]
-#   herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] --preset NAME [task...]   start a preset here (as Herdr's UI does)
+#   herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--skip-permissions] [--instructions FILE]... [--task TEXT] <agent> [args...]
+#   herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--skip-permissions] --preset NAME [task...]   start a preset here (as Herdr's UI does)
 #   herdr-ws-agent --presets                   list the presets this folder's workspace offers
 #   herdr-ws-agent --guide on|off|status       give agents the global guide, or not
 #   herdr-ws-agent --print-instructions [--raw] [--workspace ID] [--preset NAME] [<agent> [args...]]
@@ -14,6 +14,7 @@
 #   --task TEXT           the agent's first message
 #   --remote off|NAME     Claude: Remote Control off, or on as a session called NAME (automation runs)
 #   --model M, --effort E start on that model and effort, in place of the ones the preset's command names
+#   --skip-permissions    start the agent with its own flag for not asking (as the + menu's right-click)
 #   HERDR_WS_AGENT_DRY=1  print the command, one word per line, instead of running it
 #
 # Finds the workspace whose root or folders hold the current folder (a herdr
@@ -125,6 +126,15 @@
 # go. An agent knobs.js has no such flag for, or an effort level it doesn't list, is refused.
 #   hc run --bg --keep --name fix herdr-ws-agent --model sonnet --effort medium --preset implementer "<task>"
 #
+# --skip-permissions (before --preset, or before <agent>) starts the agent with its own flag
+# for not asking, as skipfacts.js (beside this script's folder, the + menu's table) says:
+# Claude and Antigravity --dangerously-skip-permissions, Codex
+# --dangerously-bypass-approvals-and-sandbox, Grok --always-approve, OpenCode --auto, Gemini
+# --yolo, put right after the program; its flags that say the opposite (Claude's
+# --permission-mode, Codex's --sandbox...) go. A command that has the flag already is left as
+# it is. An agent with no such flag (Pi never asks) starts without one, and says so.
+#   hc run --bg --keep --name scan herdr-ws-agent --skip-permissions --preset scout "<task>"
+#
 # Point Herdr's programs.json at it so the + menu starts agents this way:
 #   { "programs": { "claude": { "run": ["herdr-ws-agent", "claude"] },
 #                   "codex":  { "run": ["herdr-ws-agent", "codex", "--no-daemon"] },
@@ -164,12 +174,12 @@
 # <agent> named after it; --raw prints the text alone, as the agent gets it.
 #   herdr-ws-agent --print-instructions --workspace acme --preset reviewer
 
-usage="usage: herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--instructions FILE]... [--task TEXT] <agent> [args...]
-       herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] --preset NAME [task...]
+usage="usage: herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--skip-permissions] [--instructions FILE]... [--task TEXT] <agent> [args...]
+       herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--skip-permissions] --preset NAME [task...]
        herdr-ws-agent --presets
        herdr-ws-agent --guide on|off|status
        herdr-ws-agent --print-instructions [--raw] [--workspace ID] [--preset NAME] [<agent> [args...]]"
-presets= mode= pname= agent= task= account= remote= model= effort=
+presets= mode= pname= agent= task= account= remote= model= effort= noask=
 # The global guide's switch: off is "off" in ~/.herdr/guide/switch; anything else is on.
 guide=$HOME/.herdr/AGENTS.md
 switch=$HOME/.herdr/guide/switch
@@ -196,14 +206,15 @@ if [ "${1:-}" = --print-instructions ]; then
     pws=$2
     shift 2
   done
-  case "${1:-}" in --presets | --guide | --account | --remote | --model | --effort | -h | --help) echo "$usage" >&2; exit 2 ;; esac
+  case "${1:-}" in --presets | --guide | --account | --remote | --model | --effort | --skip-permissions | -h | --help) echo "$usage" >&2; exit 2 ;; esac
 fi
 # --model and --effort: a value, never empty or another option.
 knob() {
   case "$2" in '' | -*) echo "herdr-ws-agent: $1 takes a value, not \"$2\"" >&2; echo "$usage" >&2; exit 2 ;; esac
   if [ "$1" = --model ]; then model=$2; else effort=$2; fi
 }
-while [ "${1:-}" = --account ] || [ "${1:-}" = --remote ] || [ "${1:-}" = --model ] || [ "${1:-}" = --effort ]; do
+while [ "${1:-}" = --account ] || [ "${1:-}" = --remote ] || [ "${1:-}" = --model ] || [ "${1:-}" = --effort ] || [ "${1:-}" = --skip-permissions ]; do
+  if [ "$1" = --skip-permissions ]; then noask=1; shift; continue; fi
   [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
   case "$1" in --remote) remote=$2 ;; --account) account=$2 ;; *) knob "$1" "$2" ;; esac
   shift 2
@@ -217,7 +228,8 @@ case "${1:-}" in
   --preset) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; mode=preset; pname=$2; shift 2 ;;
 esac
 if [ -z "$mode" ]; then
-  while [ "${1:-}" = --instructions ] || [ "${1:-}" = --task ] || [ "${1:-}" = --account ] || [ "${1:-}" = --remote ] || [ "${1:-}" = --model ] || [ "${1:-}" = --effort ]; do
+  while [ "${1:-}" = --instructions ] || [ "${1:-}" = --task ] || [ "${1:-}" = --account ] || [ "${1:-}" = --remote ] || [ "${1:-}" = --model ] || [ "${1:-}" = --effort ] || [ "${1:-}" = --skip-permissions ]; do
+    if [ "$1" = --skip-permissions ]; then noask=1; shift; continue; fi
     [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
     if [ "$1" = --task ]; then task=$2; elif [ "$1" = --account ]; then account=$2; elif [ "$1" = --remote ]; then remote=$2
     elif [ "$1" = --model ] || [ "$1" = --effort ]; then knob "$1" "$2"; else presets="$presets$2
@@ -339,10 +351,34 @@ if [ -z "$mode" ] && [ -n "$model$effort" ]; then
   agent=$1
   shift
 fi
-# Continuing a conversation (a restart's resume, History's Resume) isn't a new start:
-# History's family tree (noteparent below) leaves it out.
+# The words "$@" (the program first) with the agent's own flag for not asking right after the
+# program, as skipfacts.js's skipStart() (the + menu's) sets it, printed as one shell line. An
+# agent it has no flag for starts as it is, with a line saying so; so does a command that has
+# the flag already. Words after -- stay after it, untouched.
+withskip() {
+  command -v node >/dev/null 2>&1 || { echo "herdr-ws-agent: --skip-permissions needs node" >&2; exit 1; }
+  node -e 'const path = require("path"), { pathToFileURL } = require("url");
+const fail = (m, code = 2) => { process.stderr.write(`herdr-ws-agent: ${m}\n`); process.exit(code); };
+Promise.all([process.argv[1], process.argv[2]].map((f) => import(pathToFileURL(path.resolve(f)).href))).then(([S, K]) => {
+  const argv = process.argv.slice(3);
+  const cut = argv.indexOf("--"), head = cut < 0 ? argv : argv.slice(0, cut), tail = cut < 0 ? [] : argv.slice(cut);
+  const s = S.skipStart(head);
+  if (!s && !S.skipKnown(head)) process.stderr.write(`herdr-ws-agent: ${K.programOf(head)} has no flag for skipping permissions that this knows of; starting it as it is\n`);
+  process.stdout.write(K.joinWords([...(s ? s.argv : head), ...tail]));
+}).catch(() => fail(`can\x27t read ${process.argv[1]}`, 1));' "$(dirname "$self")/../skipfacts.js" "$(dirname "$self")/../knobs.js" "$@"
+}
+# Codex's resume and fork are its first word after the program: read before the flag goes in there.
 resumed=
 case "${agent##*/}:${1:-}" in codex:resume | codex:fork) resumed=1 ;; esac
+if [ -z "$mode" ] && [ -n "$noask" ] && [ -z "$printing" ]; then
+  command -v node >/dev/null 2>&1 || addloginpath
+  line=$(withskip "$agent" "$@") || exit $?
+  eval "set -- $line"
+  agent=$1
+  shift
+fi
+# Continuing a conversation (a restart's resume, History's Resume) isn't a new start:
+# History's family tree (noteparent below) leaves it out. (Codex's resume and fork: above.)
 for w in "$@"; do
   case "${agent##*/}:$w" in
     claude:--resume | claude:--resume=* | claude:-r | claude:--continue | claude:-c | agy:--conversation | agy:--conversation=* | \
@@ -416,7 +452,7 @@ if [ -z "$account" ] && [ -n "$presets" ]; then
       while (k <= n && a[k] ~ /^[A-Za-z_][A-Za-z0-9_]*=/) k++
       b = a[k]; sub(/.*\//, "", b)
       if (b == "herdr-ws-agent") k++
-      while (k < n && a[k] ~ /^--(account|remote|model|effort|instructions|task)$/) k += 2
+      while (k < n && (a[k] ~ /^--(account|remote|model|effort|instructions|task)$/ || a[k] == "--skip-permissions")) k += (a[k] == "--skip-permissions" ? 1 : 2)
       b = a[k]; sub(/.*\//, "", b); print b
     }')
     [ "$pprog" = "${agent##*/}" ] && account=$pacct
@@ -694,6 +730,8 @@ if [ "$mode" = preset ]; then
   case "${1:-}" in
     --model | --model=* | --effort | --effort=*)
       echo "herdr-ws-agent: ${1%%=*} goes before --preset, not after it: herdr-ws-agent ${1%%=*} <value> --preset $pname \"<task>\"" >&2; exit 2 ;;
+    --skip-permissions)
+      echo "herdr-ws-agent: --skip-permissions goes before --preset, not after it: herdr-ws-agent --skip-permissions --preset $pname \"<task>\"" >&2; exit 2 ;;
   esac
   line=$(front "$file" command)
   [ -n "$line" ] || { echo "herdr-ws-agent: $file has no command" >&2; exit 1; }
@@ -703,8 +741,11 @@ if [ "$mode" = preset ]; then
     case "$1" in [A-Za-z_]*=*) export "${1%%=*}=${1#*=}"; shift ;; *) break ;; esac
   done
   [ "${1##*/}" = herdr-ws-agent ] && shift
-  # The preset's own --account counts when this start named none.
-  while [ "${1:-}" = --account ] && [ $# -ge 2 ]; do [ -n "$account" ] || account=$2; shift 2; done
+  # The preset's own --account counts when this start named none; its own --skip-permissions too.
+  while { [ "${1:-}" = --account ] && [ $# -ge 2 ]; } || [ "${1:-}" = --skip-permissions ]; do
+    if [ "$1" = --skip-permissions ]; then noask=1; shift; continue; fi
+    [ -n "$account" ] || account=$2; shift 2
+  done
   [ $# -ge 1 ] || { echo "herdr-ws-agent: $file's command names no program" >&2; exit 1; }
   # Another agent than the preset's own: that program alone (the command's words are its).
   [ -n "$pagent" ] && [ "${1##*/}" != "${pagent##*/}" ] && set -- "$pagent"
@@ -718,6 +759,7 @@ if [ "$mode" = preset ]; then
       [ -n "$remote" ] && set -- --remote "$remote" "$@"
       [ -n "$effort" ] && set -- --effort "$effort" "$@"
       [ -n "$model" ] && set -- --model "$model" "$@"
+      [ -n "$noask" ] && set -- --skip-permissions "$@"
       [ -n "$task" ] && exec "$0" --task "$task" --instructions "$file" "$@"
       exec "$0" --instructions "$file" "$@"
       ;;
@@ -726,6 +768,11 @@ if [ "$mode" = preset ]; then
   if [ -n "$model$effort" ]; then
     command -v node >/dev/null 2>&1 || addloginpath
     line=$(withknobs "$@") || exit $?
+    eval "set -- $line"
+  fi
+  if [ -n "$noask" ]; then
+    command -v node >/dev/null 2>&1 || addloginpath
+    line=$(withskip "$@") || exit $?
     eval "set -- $line"
   fi
   body=$(told "$file")
