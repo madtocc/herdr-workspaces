@@ -595,7 +595,8 @@ function configText(name, color, root, folders) {
   "root": ${JSON.stringify(root)},
   // The repos and folders used here: relative to root, or absolute (~ works)
   // for one that lives elsewhere. The switcher lists them to open as spaces.
-  // Empty: the folders in root, read each time the switcher menu opens.
+  // Empty: the root itself when it's a project (a git repo, or files of its own
+  // and no repo inside), else the folders in root, read as the menu opens.
   "folders": [
 ${folders.map((f) => `    ${JSON.stringify(f)},`).join("\n")}
   ],
@@ -1700,7 +1701,7 @@ export default class Workspaces extends View {
     const joins = owner && owner.id !== ws?.id ? `Joins ${owner.name}: its folder is there.` : ws ? `Joins ${ws.name}.` : owner ? `Joins ${owner.name}.` : "Shows under All spaces.";
     // No "folders" list: the folders in its root as they are now (read when the dialog opened), as the menu lists them.
     const kids = this.rootKids?.id === ws?.id ? this.rootKids.list : ws?.children ?? [];
-    const picks = ws ? [ws.root, ...(ws.folders.length ? ws.folders : kids.map((c) => `${ws.root}/${c}`))].filter(Boolean).slice(0, 6) : [];
+    const picks = ws ? [...new Set([ws.root, ...(ws.folders.length ? ws.folders : kids.map((c) => `${ws.root}/${c}`))])].filter(Boolean).slice(0, 6) : [];
     const chip = (id, label, tip, action) => div().id(id).h(24).px(8).flex().items_center().rounded(6).border_1().border_color(t.input)
       .text_size(11.5).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_click(action).child(label);
     const setFolder = (path, cx) => { this.folderIn.set_value(tilde(path)); this.error = null; this.escAsked = false; cx.notify(); };

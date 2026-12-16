@@ -68,6 +68,21 @@ export async function subdirs(path) {
   } catch { return []; }
 }
 
+// Whether a root with no "folders" list is the project itself rather than a folder of repos: it's a git repo, or
+// none of its subfolders is one and it holds a file of its own. Such a root is the workspace's one folder, so the
+// menu opens it, and the board and Specs find a slice's repo by the root's name ("acme" for ~/work/acme).
+export async function rootIsProject(root, children) {
+  // readdir only (the one fs call this file already relies on); anything unreadable counts as no.
+  const list = async (p) => { try { return await fs.readdir(p, { withFileTypes: true }); } catch { return []; } };
+  const hasGit = async (p) => (await list(p)).some((d) => d.name === ".git");
+  try {
+    const own = await list(root);
+    if (own.some((d) => d.name === ".git")) return true;
+    for (const c of children) if (await hasGit(`${root}/${c}`)) return false;
+    return own.some((d) => !d.isDirectory() && !d.name.startsWith("."));
+  } catch { return false; }
+}
+
 // The menu's order and folded groups (arrange.js).
 export const orderFile = () => `${dir()}/.order.json`;
 export async function loadOrder() {
@@ -89,9 +104,12 @@ export async function loadDefs(saved) {
         return e.startsWith("/") ? e : `${root}/${e}`;
       });
       const told = expand(c.instructions || "AGENTS.md");
+      const children = root ? await subdirs(root) : [];
+      // No "folders" list and a root that is the project itself (rootIsProject): the root is its one folder.
+      const rootFolder = !folders.length && Boolean(root) && c.scratch !== true && await rootIsProject(root, children).catch(() => false);
       defs.push({
-        id, dir: at, name: String(c.name || id), color: c.color ? String(c.color) : null, root, folders,
-        children: root ? await subdirs(root) : [], instructions: told.startsWith("/") ? told : `${at}/${told}`,
+        id, dir: at, name: String(c.name || id), color: c.color ? String(c.color) : null, root, folders: rootFolder ? [root] : folders,
+        rootFolder, children, instructions: told.startsWith("/") ? told : `${at}/${told}`,
         board: c.board && typeof c.board === "object" ? c.board : null,
         scratch: c.scratch === true, // the Scratch workspace (scratch.js)
         group: typeof c.group === "string" && c.group.trim() ? c.group.trim().replace(/\s+/g, " ").slice(0, 40) : null, // its group in the menu

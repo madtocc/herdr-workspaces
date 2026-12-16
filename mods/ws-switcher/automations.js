@@ -444,7 +444,7 @@ async function repoOf(def, spec) {
 
 // `github * …`: every repo of the workspace with a GitHub remote, each once: its root's
 // and its folders' (the `folders` list, else the root's subfolders), at the repo's top folder.
-const repoFolders = (def) => (def ? [def.root, ...(def.folders.length ? def.folders : def.children.map((c) => `${def.root}/${c}`))].filter(Boolean) : []);
+const repoFolders = (def) => (def ? [...new Set([def.root, ...(def.folders.length ? def.folders : def.children.map((c) => `${def.root}/${c}`))])].filter(Boolean) : []);
 async function everyRepo(def) {
   const folders = repoFolders(def);
   const all = [];
