@@ -69,6 +69,8 @@ const askProjects = (ask) => {
   const now = Date.now();
   setShared(ASKS, pushAsk(shared(ASKS), { ...ask, id: `${now}-${Math.random().toString(36).slice(2, 8)}`, at: now }, now));
 };
+// A label that keeps the wider of its two words' width (Pull / Pulling…), so what's beside it doesn't move.
+const steady = (shown, other) => v_flex().items_center().child(div().child(shown)).child(div().h(0).overflow_hidden().invisible().child(other));
 // Pushes an ask onto a shared ask list (Files, Changes, the bottom terminal panel's).
 const pushShared = (key, ask) => { const now = Date.now(); setShared(key, pushAsk(shared(key), { ...ask, id: `${now}-project-${Math.random().toString(36).slice(2, 8)}`, at: now }, now)); };
 
@@ -248,7 +250,9 @@ export default class Spaces extends View {
     this.fetchTick(cx);
     this.publishProjects();
     this.takeAsks(cx);
-    const due = dueKeys(this, { now, sp, ps: panes(), ms: machines(), win: window(), fallback: FALLBACK });
+    // Projects: no local space row is drawn, so only other machines' spaces are read and watched (the projects' own git is S3's).
+    const look = projectsMode(workspace()) ? sp.filter((s) => s.machine) : sp;
+    const due = dueKeys(this, { now, sp: look, ps: panes(), ms: machines(), win: window(), fallback: FALLBACK });
     if (due.size) this.refreshGit(due, cx);
     this.scheduleRetry(cx);
   }
@@ -821,7 +825,7 @@ export default class Spaces extends View {
   // Pull: a fetch, then a fast-forward to the upstream (git merge --ff-only: never a rebase, a merge commit or a
   // push), once at a time per project (a second press waits for nothing: it's ignored). Its toast and its refusal
   // name the project it ran in, whatever workspace is shown by then; a refusal leaves HEAD, the index and the files
-  // as they were (git's own rule for --ff-only) and is shown under that project's row (pullFail).
+  // as they were (git's own rule for --ff-only) and is shown under that project's row only (pullFail), no toast.
   pull(path, cx) {
     if (this.running[path] === "pull") return;
     const ws = workspace(), r = this.projects(ws).find((x) => x.path === path);
@@ -837,7 +841,6 @@ export default class Spaces extends View {
         if (f.code !== 0) {
           const why = this.fetches[s.common]?.failed ?? "git fetch failed";
           this.pullFail[path] = { why: `Couldn't fetch: ${why}`, ws: ws.id, label, branch, upstream, at: Date.now() };
-          notify({ title: `Couldn't pull ${label}`, body: why, level: "warning" });
           return;
         }
         const c = await exec("git", ["rev-list", "--count", "HEAD..@{upstream}"], { cwd: path, timeout: 15000 });
@@ -847,7 +850,6 @@ export default class Spaces extends View {
           if (m.code !== 0) {
             const why = pullWhy(`${m.stderr}\n${m.stdout}`, { branch, upstream });
             this.pullFail[path] = { why, ws: ws.id, label, branch, upstream, at: Date.now() };
-            notify({ title: `Couldn't pull ${label}`, body: why, level: "warning" });
             return;
           }
         }
@@ -965,6 +967,7 @@ export default class Spaces extends View {
         if (out.error === "invalid") { this.brokenFile(def); return; }
         if (out.error === "listed") { notify({ title: `${base(add)} is in Projects already`, body: tildePath(add), level: "info" }); return; }
         if (out.error === "absent") return; // gone already (another remove, a hand edit)
+        if (out.error === "last") { notify({ title: `${base(remove)} is ${def.name}'s only project`, body: "Add another before removing it: an empty list would show the root's folders again.", level: "info" }); return; }
         if (out.error) throw new Error("its folders list couldn't be changed safely; edit it by hand");
         // Replaced only when it's still the text read (another edit meanwhile: refused, not overwritten).
         await writeTextFile(file, out.text, text);
@@ -992,6 +995,7 @@ export default class Spaces extends View {
   menuFacts(ws, r) {
     const st = this.status?.[r.path];
     return { ws: ws.id, path: r.path, label: r.label, git: Boolean(this.isGit?.has(r.path)), missing: Boolean(this.missing?.has(r.path)), broken: Boolean(ws.error),
+      last: this.projects(ws).length === 1,
       status: Boolean(st), pull: pullOffered(st), busy: this.running?.[r.path] ?? null };
   }
   openProjectMenu(ws, r) {
@@ -1095,7 +1099,7 @@ export default class Spaces extends View {
         .text_color(running === "pull" ? t.dim : t.foreground).when(running !== "pull", (b) => b.cursor_pointer().hover((h) => h.bg(t.hover)))
         .tooltip(`Fast-forward to ${st.upstream} (${st.behind} commit${st.behind === 1 ? "" : "s"})`)
         .on_click((_e, cx) => { cx.stop_propagation(); this.pull(r.path, cx); })
-        .child(running === "pull" ? "Pulling\u2026" : "Pull")))
+        .child(steady(running === "pull" ? "Pulling\u2026" : "Pull", running === "pull" ? "Pull" : "Pulling\u2026"))))
       .when(!showPull && tail.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${tail.ahead}`)))
       .when(!showPull && tail.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${tail.behind}`)))
       .when(!showPull && tail.check, (el) => el.child(div().flex_none().child("\u2713")));
@@ -1111,7 +1115,7 @@ export default class Spaces extends View {
       .child(div().id(`project-fail-${r.path}`).text_color(t.blocked).truncate().tooltip(f.why).child(f.why))
       .child(h_flex().gap(10)
         .child(link("project-fail-changes", "Open in Changes", () => { const now = Date.now(); const { key, ask } = projectAsk(r.path, { screen: { screen: "changes" }, now, id: `${now}-project-${Math.random().toString(36).slice(2, 8)}` }); setShared(key, pushAsk(shared(key), ask, now)); }))
-        .child(link("project-fail-hand", this.running?.[r.path] === "hand" ? "Handing\u2026" : "Hand to agent", (cx) => this.handPull(r.path, cx))));
+        .child(link("project-fail-hand", steady(this.running?.[r.path] === "hand" ? "Handing\u2026" : "Hand to agent", this.running?.[r.path] === "hand" ? "Hand to agent" : "Handing\u2026"), (cx) => this.handPull(r.path, cx))));
   }
 
   projectRow(r, t, lit) {
@@ -1127,12 +1131,13 @@ export default class Spaces extends View {
       .cursor_pointer()
       .when(lit, (el) => el.bg(t.selected))
       .when(!lit, (el) => el.hover((s) => s.bg(t.hover)))
+      // The whole row's tooltip (Pull has its own): name, folder, branch and counts, the fetch.
+      .tooltip(this.projectTip(r))
       .on_hover((on, cx) => { const next = on ? r.path : this.hoverProj === r.path ? null : this.hoverProj; if (next !== this.hoverProj) { this.hoverProj = next; cx.notify(); } })
       .on_click((e) => this.openProject(r, Boolean(e?.modifiers?.alt)))
       .on_mouse_down("right", () => this.openProjectMenu(workspace(), r))
       .child(svg("mods/workspace-chrome/folder.svg").size(13).flex_none().text_color(missing ? t.dim : t.muted))
-      .child(div().id(`project-name-${r.path}`).flex_initial().min_w(SIDE_MIN).truncate().text_color(missing ? t.dim : t.foreground)
-        .tooltip(this.projectTip(r)).child(r.label))
+      .child(div().id(`project-name-${r.path}`).flex_initial().min_w(SIDE_MIN).truncate().text_color(missing ? t.dim : t.foreground).child(r.label))
       .child(missing
         ? div().flex_auto().min_w(0).flex().justify_end().text_size(11.5).text_color(t.dim).child("Missing")
         : this.projectTail(r, t));
@@ -1178,7 +1183,7 @@ export default class Spaces extends View {
     const remote = this.grouped(t, collapsed, map, true);
     this.activeAt = lit ? rows.findIndex((r) => r.path === lit) : -1;
     const fails = collapsed ? 0 : rows.filter((r) => this.pullFail?.[r.path] && !this.missing?.has(r.path)).length;
-    this.fitBlock(rows.length, this.remotePx + (remote.length ? 8 : 0) + (file && !collapsed ? 34 : 0) + fails * 40);
+    this.fitBlock(rows.length, this.remotePx + (remote.length ? 8 : 0) + (file && !collapsed ? 34 : 0) + fails * 48);
     return [...broken, ...drawn, ...none, ...(remote.length ? [div().h(8).flex_none()] : []), ...remote];
   }
 

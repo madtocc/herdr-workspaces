@@ -71,7 +71,8 @@ export function projectAsk(path, { screen = null, alt = false, now = Date.now(),
   const changes = screen?.screen === "changes";
   const placement = alt ? "beside" : "full";
   if (changes) return { key: "workspaces.changes.open", ask: { id, path, placement, at: now } };
-  return { key: "workspaces.files.open", ask: { id, path, isDir: true, pin: true, placement, at: now } };
+  // on: null: a project is a folder on this computer, whatever machine the shown space is on.
+  return { key: "workspaces.files.open", ask: { id, path, isDir: true, pin: true, on: null, placement, at: now } };
 }
 
 // A short ask list (shared "workspaces.files.open" / "workspaces.changes.open"), newest last, none older
@@ -186,6 +187,28 @@ function topSpans(text) {
   return open < 0 || close < 0 ? null : { keys, open, close };
 }
 
+// The text with its comments turned to spaces (line breaks kept), strings left alone: a "//" in a path isn't one.
+export function blankComments(text) {
+  let out = "";
+  for (let i = 0; i < text.length;) {
+    if (text[i] === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j + 1;
+    } else if (text.startsWith("//", i)) {
+      const e = text.indexOf("\n", i), end = e < 0 ? text.length : e;
+      out += " ".repeat(end - i);
+      i = end;
+    } else if (text.startsWith("/*", i)) {
+      const e = text.indexOf("*/", i + 2), end = e < 0 ? text.length : e + 2;
+      out += text.slice(i, end).replace(/[^\n]/g, " ");
+      i = end;
+    } else out += text[i++];
+  }
+  return out;
+}
+
 const lineStart = (text, at) => text.lastIndexOf("\n", at - 1) + 1;
 const lineEnd = (text, at) => { const e = text.indexOf("\n", at); return e < 0 ? text.length : e; };
 const indentOf = (text, at) => /^[ \t]*/.exec(text.slice(lineStart(text, at)))[0];
@@ -206,6 +229,8 @@ export function withFolders(text, { add = null, remove = null, auto = [], root =
   if (add && paths.includes(strip(add))) return { error: "listed" };
   const want = remove ? listed.filter((_e, i) => paths[i] !== strip(remove)) : [...listed, ...(add ? [folderEntry(add, root, home)] : [])];
   if (remove && want.length === listed.length) return { error: "absent" };
+  // The last one stays: an empty list reads as none, and the root's folders would all show again.
+  if (remove && !want.length) return { error: "last" };
   const spans = topSpans(text);
   if (!spans) return { error: "invalid", detail: "not an object" };
   const arr = spans.keys.folders?.array;
@@ -231,13 +256,16 @@ export function withFolders(text, { add = null, remove = null, auto = [], root =
       }
     } else {
       const last = arr.elements[arr.elements.length - 1];
-      const multi = text.slice(spans.keys.folders.start, last.end).includes("\n");
+      const multi = text.slice(spans.keys.folders.start, spans.keys.folders.end).includes("\n");
       const entry = JSON.stringify(folderEntry(add, root, home));
-      const comma = /^\s*,/.exec(text.slice(last.end));
+      const comma = /^[ \t]*,/.exec(text.slice(last.end));
       if (multi) {
         const ind = indentOf(text, last.start);
-        out = comma ? text.slice(0, last.end + comma[0].length) + `\n${ind}${entry},` + text.slice(last.end + comma[0].length)
-          : text.slice(0, last.end) + `,\n${ind}${entry}` + text.slice(last.end);
+        // On a line of its own after the last entry, and after a comment on that entry's line (it stays with its entry).
+        const after = last.end + (comma ? comma[0].length : 0), le = lineEnd(text, after);
+        const at = /^\s*$/.test(blankComments(text).slice(after, le)) ? le : after;
+        out = comma ? text.slice(0, at) + `\n${ind}${entry},` + text.slice(at)
+          : text.slice(0, last.end) + "," + text.slice(last.end, at) + `\n${ind}${entry}` + text.slice(at);
       } else {
         out = comma ? text.slice(0, last.end + comma[0].length) + ` ${entry},` + text.slice(last.end + comma[0].length)
           : text.slice(0, last.end) + `, ${entry}` + text.slice(last.end);
@@ -253,11 +281,13 @@ export function withFolders(text, { add = null, remove = null, auto = [], root =
       let p = spans.close - 1;
       const body = text.slice(0, spans.close);
       // The last significant character before the brace, comments aside.
-      const plain = body.replace(/\/\*[\s\S]*?\*\//g, (m) => " ".repeat(m.length)).replace(/\/\/[^\n]*/g, (m) => " ".repeat(m.length));
+      const plain = blankComments(body);
       while (p > spans.open && /\s/.test(plain[p])) p--;
       const needs = p > spans.open && plain[p] !== "," ;
       const ind = indentOf(text, p) || "  ";
-      out = text.slice(0, p + 1) + `${needs ? "," : ""}\n${ind}"folders": ${value}` + text.slice(p + 1);
+      // After a comment on that line too (it stays with what it's about).
+      const le = lineEnd(text, p + 1), at = le <= spans.close && /^\s*$/.test(plain.slice(p + 1, le)) ? le : p + 1;
+      out = text.slice(0, p + 1) + (needs ? "," : "") + text.slice(p + 1, at) + `\n${ind}"folders": ${value}` + text.slice(at);
     }
   }
   // It has to read back as the list meant.
@@ -277,7 +307,8 @@ export function addable(ws, listedPaths) {
 
 // A project row's right-click menu: [{ id, label, icon, sep?, danger?, disabled?, tip? }]. f: { git (a repository),
 // missing (its folder is gone: only Remove), broken (workspace.jsonc doesn't read: Remove is refused), pull (Pull is
-// offered: behind on a named branch with an upstream), status (its git status is read: Refresh status), busy ("pull" or
+// offered: behind on a named branch with an upstream), status (its git status is read: Refresh status), last (the only
+// project listed: Remove is refused, and its tooltip says why), busy ("pull" or
 // "fetch" runs for it) }.
 export function projectMenuItems(f = {}) {
   const off = Boolean(f.missing);
@@ -291,7 +322,7 @@ export function projectMenuItems(f = {}) {
   if (f.git && f.pull) items.push({ id: "pull", label: f.busy === "pull" ? "Pulling…" : "Pull", icon: "mods/ws-spaces/pull.svg", disabled: off || Boolean(f.busy), sep: true });
   if (f.git && f.status) items.push({ id: "refresh", label: "Refresh status", icon: "mods/ws-files/refresh.svg", disabled: off || Boolean(f.busy), sep: !(f.git && f.pull) });
   items.push({ id: "remove", label: "Remove from Projects", icon: "mods/ws-agents/trash.svg", danger: true, sep: true, disabled: Boolean(f.broken),
-    tip: f.broken ? "workspace.jsonc has an error: fix it first" : "Takes it off the list; nothing on disk changes" });
+    tip: f.broken ? "workspace.jsonc has an error: fix it first" : f.last ? "The workspace's only project stays: add another before removing it" : "Takes it off the list; nothing on disk changes" });
   return items;
 }
 // The popup's height: its title row, 31 px a row, 9 px a separator, the padding.

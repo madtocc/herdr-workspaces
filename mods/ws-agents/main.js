@@ -2390,9 +2390,9 @@ export default class Agents extends View {
     // Its numbers (as a top row's, statLine) and its branch on a second line, when there are any.
     const stat = numbersOn() ? this.stats[k.address] : null;
     const branch = branches.get(k.address) ?? null;
-    // Its project only where it isn't its parent's (the top row's).
-    const own = this.projectFor(k.address), top = root ? this.projectFor(root.address) : null;
-    const project = own && own.path !== top?.path ? own.label : null;
+    // Its project only where it isn't its direct parent's (a helper's helper is compared with that helper).
+    const own = this.projectFor(k.address), up = this.projectFor(k.parent ?? root?.address ?? null);
+    const project = own && own.path !== up?.path ? own.label : null;
     const two = Boolean(stat || branch || project);
     const fit = this.fit(k.address, stat, branch, project);
     const subName = k.name || k.template || k.program?.name || k.address;
