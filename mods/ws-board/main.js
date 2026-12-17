@@ -132,8 +132,12 @@ import {
 const PRIORITY = { high: 3, medium: 2, low: 1 };
 // The list's rows' least width in a narrow tab or pane (id, title, priority, folder, agent).
 const LIST_MIN = 600;
-// The board's last column (Done) shows this many cards, then "Show all N".
-const CARD_LIMIT = 60;
+// The board's last column (Done) draws this many cards, in Board and List alike; the search finds the rest.
+// Herdr cuts a render off after 50 ms and a card or row costs about 1 ms of it, so a long Done drawn whole left
+// the board stuck on its last frame ("This view could not be re-rendered"). No button draws more for that reason.
+const CARD_LIMIT = 20;
+// Under the last column's cards when some aren't drawn: "32 more · search to find one".
+const moreLine = (n, searching) => `${n} more · ${searching ? "narrow the search" : "search to find one"}`;
 // A pane beside the terminals narrower than this opens as List (unless Board was picked
 // there). Under LIST_MIN its list rows take two lines instead of scrolling sideways.
 const PANE_BOARD = 720;
@@ -322,7 +326,7 @@ async function nextId(id, prefix, tasks = null) {
 
 // The open last column's cards: the first `limit`, plus any that landed in that column while
 // this board was open (a drop, a move in the dialog, an agent's), so a card moved there is
-// seen to land. All of them once "Show all" was pressed.
+// seen to land, and the card Open on board asks for (revealCard).
 // The Tasks side's search: the cards holding every typed word in their id, title, folder,
 // agent or notes (any case), as the GitHub side's search matches its items.
 function filterTasks(tasks, text) {
@@ -334,8 +338,8 @@ function filterTasks(tasks, text) {
   });
 }
 
-function shownCards(tasks, limit, all, landed) {
-  if (all || tasks.length <= limit) return tasks;
+function shownCards(tasks, limit, landed) {
+  if (tasks.length <= limit) return tasks;
   return tasks.filter((x, i) => i < limit || landed.has(x.id));
 }
 
@@ -704,7 +708,8 @@ export default class Board extends View {
     const at = shown.filter((x) => columnOf(x) === col).findIndex((x) => x.id === target.id);
     const need = revealNeeds({ matches: true, view, col, last, lastFolded: this.lastFolded, folded: this.folded, beyondLimit: at >= CARD_LIMIT });
     if (need.unfoldLast) this.lastFolded = false;
-    if (need.showAll) this.showAll = true;
+    // Past the last column's first cards (in either view): drawn as a card that landed there is.
+    if (last && at >= CARD_LIMIT) this.landed.add(target.id);
     if (need.openSection) { const next = new Set(this.folded ?? [b.columns[b.columns.length - 1]]); next.delete(col); this.folded = next; }
     this.dropReveal();
     this.revealScroll = ScrollHandle.new();
@@ -965,10 +970,8 @@ export default class Board extends View {
     this.view = ["list", "board"].includes(this.pref("view")) ? this.pref("view") : null;
     const folded = this.pref("folded");
     this.folded = folded ? new Set(JSON.parse(folded)) : null;
-    // The board view's last column folded to a strip (it starts open), and all its cards
-    // shown past the first CARD_LIMIT (for as long as this board is open).
+    // The board view's last column folded to a strip (it starts open).
     this.lastFolded = this.pref("col.folded") === "1";
-    this.showAll = false;
     this.landed = new Set(); // ids that came into the last column while this board was open
     this.addedSeen = shared("workspaces.board.added")?.at ?? null; // the last added task already looked at (addedAsked())
     // The card Open on board showed (revealCard): { id, col, view, at, scrolled, lit }, and the handles of the areas it
@@ -1406,9 +1409,12 @@ export default class Board extends View {
     // Not shown: hidden by the search or in a folded section.
     const st = this.selState(new Set(shown.filter((x) => !folded.has(columnOf(x))).map((x) => x.file)));
     this.barUp = st.show;
+    // The last section draws CARD_LIMIT rows, as the board's last column does.
+    const drawn = (col, tasks) => (col === last ? shownCards(tasks, CARD_LIMIT, this.landed) : tasks);
     const rows = b.columns.flatMap((col) => {
       const tasks = shown.filter((x) => columnOf(x) === col);
       const shut = folded.has(col);
+      const rowsOf = shut ? [] : drawn(col, tasks), more = shut ? 0 : tasks.length - rowsOf.length;
       const head = h_flex().id(`sec-${col}`).h(34).flex_none().pl(14).pr(8).gap(8).items_center().cursor_pointer()
         .when(this.narrow(LIST_MIN + 40) && !this.compact(), (el) => el.min_w(LIST_MIN))
         .bg(t.chrome).border_b(1).border_color(t.border).hover((s) => s.bg(t.hover))
@@ -1422,13 +1428,15 @@ export default class Board extends View {
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => { cx.stop_propagation(); this.tipClicked(`sec-new-${col}`, cx); this.openTask(null, col); })
           .child(svg("mods/workspace-chrome/plus.svg").size(13)));
-      return [head, ...(shut ? [] : tasks.map((task) => this.row(task, col === last, b, t, ag, tm)))];
+      return [head, ...rowsOf.map((task) => this.row(task, col === last, b, t, ag, tm)),
+        ...(more > 0 ? [div().flex_none().pl(36).py(8).text_size(12).text_color(t.dim).border_b(1).border_color(t.border)
+          .child(moreLine(more, Boolean(this.taskSearch?.value())))] : [])];
     });
     // Open on board (revealCard): the list scrolls the card's row into view, once.
     const rv = this.revealed?.view === "list" && this.revealScroll ? this.revealed : null;
     if (rv && !rv.scrolled) {
       rv.scrolled = true;
-      const i = listIndex(b.columns.map((col) => ({ col, shut: folded.has(col), ids: shown.filter((x) => columnOf(x) === col).map((x) => x.id) })), rv.id);
+      const i = listIndex(b.columns.map((col) => ({ col, shut: folded.has(col), ids: drawn(col, shown.filter((x) => columnOf(x) === col)).map((x) => x.id) })), rv.id);
       if (i >= 0) this.revealScroll.scroll_to_item(i);
     }
     // Narrow (a tab or a pane beside the terminals), the rows keep their width and the list scrolls sideways too.
@@ -1573,8 +1581,8 @@ export default class Board extends View {
         .child(div().min_w(0).truncate().text_size(12).font_semibold().text_color(t.muted).child(label(col)))
         .child(div().text_size(11.5).text_color(t.dim).child(String(tasks.length))));
     }
-    const all = !last || this.showAll || tasks.length <= CARD_LIMIT;
-    const shown = shownCards(tasks, CARD_LIMIT, all, this.landed);
+    const shown = last ? shownCards(tasks, CARD_LIMIT, this.landed) : tasks;
+    const more = tasks.length - shown.length;
     // Open on board (revealCard): this column's list scrolls the card into view, once.
     const rv = this.revealed?.view === "board" && this.revealed.col === col && this.revealScroll ? this.revealed : null;
     if (rv && !rv.scrolled) { rv.scrolled = true; const i = cardIndex(shown.map((x) => x.id), rv.id); if (i >= 0) this.revealScroll.scroll_to_item(i); }
@@ -1593,9 +1601,8 @@ export default class Board extends View {
       .child(v_flex().id(`col-list-${col}`).flex_1().min_h(0).px(8).pb(this.barUp ? 8 + BAR_ROOM : 8).gap(8).overflow_y_scrollbar()
         .when(Boolean(rv), (el) => el.track_scroll(this.revealScroll))
         .children(shown.map((task) => this.card(task, col, b, t, ag, tm)))
-        .when(!all, (el) => el.child(div().id(`col-more-${col}`).flex_none().px(4).py(6).text_size(12).text_color(t.muted).cursor_pointer()
-          .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => { this.showAll = true; cx.notify(); })
-          .child(`Show all ${tasks.length}`)))
+        .when(more > 0, (el) => el.child(div().flex_none().px(4).py(6).text_size(12).text_color(t.dim)
+          .child(moreLine(more, Boolean(this.taskSearch?.value())))))
         .when(!tasks.length && this.loaded, (el) => el.child(div().px(4).py(6).text_size(12).text_color(t.dim)
           .child(this.taskSearch?.value() ? "None like that" : "Empty"))));
   }
