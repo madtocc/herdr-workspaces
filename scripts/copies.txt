@@ -150,3 +150,6 @@ splitfacts.js ws-pane ws-switcher
 
 # An agent pane's header and History draw the Agents rows' compaction icon.
 compacted.svg ws-agents ws-pane ws-history
+
+# The bottom terminal panel: ws-tabs' controller, the panel's header and the status bar's Terminal ask and read it by the same rules.
+drawerfacts.js ws-tabs ws-terminal ws-status

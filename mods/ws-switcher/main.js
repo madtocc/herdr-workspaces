@@ -120,6 +120,11 @@
 //   workspaces.move      [{ id, terminal, place: "beside" | "tab", pane?, edge?, index?, space?, name?, at }]: live
 //                        terminals to move (the overlay's drops, a pane's Pop out, the picker's Move tab here); ws-tabs'
 //                        main copy does each once, in order (terminal.park, then terminal.keep)
+//   workspaces.terminal.ask    [{ id, action: "toggle" | "open" | "hide" | "focus", terminal?, at }]: the status bar's
+//                        Terminal, "ws-tabs.terminal" and the bottom panel's header (ws-terminal) ask ws-tabs' main copy
+//                        to open, hide or show the bottom terminal panel (its drawer.js does each once, in order)
+//   workspaces.terminal.state  { open, expanded, bucket, active, count }: the bottom terminal panel as ws-tabs' main copy
+//                        last saw it (written when it changes), for the status bar's Terminal and the panel's header
 //   workspaces.launch    { workspace, name, task, split?: { pane, direction }, at }: ws-presets' Start asks this block to
 //                        start a preset (split: beside that pane, from a pane header's split picker). Or
 //                        { workspace, name: "reviewer", run: { id, word? }, at }: Investigate on a failed automation run (the
@@ -1437,7 +1442,11 @@ export default class Workspaces extends View {
     // Herdr always shows a space. While the shown workspace has none of its own here
     // (its last one closed, or it was chosen empty), the empty block covers the other one's.
     const covered = this.loaded && Boolean(active) && (!shown || (this.known.has(shown) && ownerOf(shown) !== active));
-    const paneNow = focused()?.pane ?? "";
+    // A layout terminal block (the bottom terminal panel) has the keyboard: no pane is focused, and the work
+    // area hasn't changed, so the pane focused last still counts (a view shown full size stays).
+    const f = focused();
+    if (f?.pane) this.paneSeen = f.pane;
+    const paneNow = f?.pane ?? (f?.terminal ? this.paneSeen ?? "" : "");
     this.coverWork(covered, sp.find((s) => s.id === shown), this.screen(active, `${shown}/${tabNow}/${paneNow}`, now));
   }
 

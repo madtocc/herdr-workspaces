@@ -103,157 +103,197 @@
           "window_drag": true
         },
         {
-          "id": "center",
-          "type": "stack",
-          "active": "work",
+          "id": "work-split",
+          "type": "column",
           "children": [
             {
-              "id": "work",
-              "type": "column",
+              "id": "center",
+              "type": "stack",
+              "active": "work",
               "children": [
                 {
-                  "id": "work-body",
-                  "type": "row",
+                  "id": "work",
+                  "type": "column",
                   "children": [
                     {
-                      "id": "main",
-                      "type": "block",
-                      "content": {
-                        "tab": "active",
-                        "pane": {
-                          "header": {
-                            "content": {
-                              "mod": "ws-pane"
-                            },
-                            "reveal": "always",
-                            "height": 30,
-                            "position": "top"
+                      "id": "work-body",
+                      "type": "row",
+                      "children": [
+                        {
+                          "id": "main",
+                          "type": "block",
+                          "content": {
+                            "tab": "active",
+                            "pane": {
+                              "header": {
+                                "content": {
+                                  "mod": "ws-pane"
+                                },
+                                "reveal": "always",
+                                "height": 30,
+                                "position": "top"
+                              },
+                              "background": "background",
+                              "border": {
+                                "width": 1,
+                                "color": "border"
+                              },
+                              "focus": {
+                                "width": 1,
+                                "color": "accent"
+                              },
+                              "radius": 10,
+                              "gap": 8,
+                              "lone": true
+                            }
                           },
-                          "background": "background",
-                          "border": {
-                            "width": 1,
-                            "color": "border"
-                          },
-                          "focus": {
-                            "width": 1,
-                            "color": "accent"
-                          },
-                          "radius": 10,
-                          "gap": 8,
-                          "lone": true
+                          "min": 400
                         }
-                      },
-                      "min": 400
+                      ],
+                      "padding": 8,
+                      "gap": 8
                     }
                   ],
-                  "padding": 8,
-                  "gap": 8
+                  "resizable": false
+                },
+                {
+                  "id": "empty",
+                  "type": "block",
+                  "content": {
+                    "mod": "ws-switcher",
+                    "props": {
+                      "empty": true
+                    }
+                  },
+                  "window_drag": true
+                },
+                {
+                  "id": "screens",
+                  "type": "column",
+                  "resizable": false,
+                  "children": [
+                    {
+                      "id": "screens-body",
+                      "type": "stack",
+                      "active": "screen-board",
+                      "children": [
+                        {
+                          "id": "screen-board",
+                          "type": "block",
+                          "content": {
+                            "mod": "ws-board",
+                            "props": {
+                              "screen": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "screen-worktrees",
+                          "type": "block",
+                          "content": {
+                            "mod": "ws-worktrees",
+                            "props": {
+                              "screen": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "screen-history",
+                          "type": "block",
+                          "content": {
+                            "mod": "ws-history",
+                            "props": {
+                              "screen": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "screen-notes",
+                          "type": "block",
+                          "content": {
+                            "mod": "ws-notes",
+                            "props": {
+                              "screen": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "screen-specs",
+                          "type": "block",
+                          "content": {
+                            "mod": "ws-specs",
+                            "props": {
+                              "screen": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "screen-changes",
+                          "type": "block",
+                          "content": {
+                            "mod": "ws-changes",
+                            "props": {
+                              "screen": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "screen-files",
+                          "type": "block",
+                          "content": {
+                            "mod": "ws-files",
+                            "props": {
+                              "screen": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "screen-inbox",
+                          "type": "block",
+                          "content": {
+                            "mod": "ws-inbox",
+                            "props": {
+                              "screen": true
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
                 }
               ],
-              "resizable": false
+              "min": 120
             },
             {
-              "id": "empty",
-              "type": "block",
-              "content": {
-                "mod": "ws-switcher",
-                "props": {
-                  "empty": true
-                }
-              },
-              "window_drag": true
-            },
-            {
-              "id": "screens",
+              "id": "drawer",
               "type": "column",
+              "hidden": true,
+              "size": {
+                "px": 260
+              },
+              "min": 96,
               "resizable": false,
               "children": [
                 {
-                  "id": "screens-body",
-                  "type": "stack",
-                  "active": "screen-board",
-                  "children": [
-                    {
-                      "id": "screen-board",
-                      "type": "block",
-                      "content": {
-                        "mod": "ws-board",
-                        "props": {
-                          "screen": true
-                        }
-                      }
-                    },
-                    {
-                      "id": "screen-worktrees",
-                      "type": "block",
-                      "content": {
-                        "mod": "ws-worktrees",
-                        "props": {
-                          "screen": true
-                        }
-                      }
-                    },
-                    {
-                      "id": "screen-history",
-                      "type": "block",
-                      "content": {
-                        "mod": "ws-history",
-                        "props": {
-                          "screen": true
-                        }
-                      }
-                    },
-                    {
-                      "id": "screen-notes",
-                      "type": "block",
-                      "content": {
-                        "mod": "ws-notes",
-                        "props": {
-                          "screen": true
-                        }
-                      }
-                    },
-                    {
-                      "id": "screen-specs",
-                      "type": "block",
-                      "content": {
-                        "mod": "ws-specs",
-                        "props": {
-                          "screen": true
-                        }
-                      }
-                    },
-                    {
-                      "id": "screen-changes",
-                      "type": "block",
-                      "content": {
-                        "mod": "ws-changes",
-                        "props": {
-                          "screen": true
-                        }
-                      }
-                    },
-                    {
-                      "id": "screen-files",
-                      "type": "block",
-                      "content": {
-                        "mod": "ws-files",
-                        "props": {
-                          "screen": true
-                        }
-                      }
-                    },
-                    {
-                      "id": "screen-inbox",
-                      "type": "block",
-                      "content": {
-                        "mod": "ws-inbox",
-                        "props": {
-                          "screen": true
-                        }
-                      }
+                  "id": "drawer-head",
+                  "type": "block",
+                  "content": {
+                    "mod": "ws-terminal"
+                  },
+                  "size": {
+                    "px": 32
+                  }
+                },
+                {
+                  "id": "drawer-term",
+                  "type": "block",
+                  "content": {
+                    "mod": "ws-terminal",
+                    "props": {
+                      "placeholder": true
                     }
-                  ]
+                  },
+                  "background": "background"
                 }
               ]
             }
