@@ -305,6 +305,22 @@ export function addable(ws, listedPaths) {
   return (ws.children ?? []).map((c) => `${strip(ws.root)}/${c}`).filter((p) => !have.has(p) && p !== strip(ws.root));
 }
 
+// The +'s picker: every folder the workspace could list, ticked when Projects shows it. The root's folders in the
+// root's order, then listed folders that live elsewhere, so a row stays where it is when it's ticked or unticked.
+// wanted: { path: true | false } for clicks sent and not in the file yet (shown as asked). Returns
+// [{ path, label, on, last }], last: the only ticked one, which stays (an empty list would show every folder again).
+export function pickerRows(ws, listedPaths, wanted = {}) {
+  const listed = listedPaths.map(strip), have = new Set(listed);
+  const root = ws?.root ? strip(ws.root) : "";
+  const under = root ? (ws.children ?? []).map((c) => `${root}/${c}`).filter((p) => p !== root) : [];
+  const seen = new Set(under);
+  const rows = [...under, ...listed.filter((p) => !seen.has(p))]
+    .map((path) => ({ path, label: base(path), on: path in wanted ? Boolean(wanted[path]) : have.has(path), last: false }));
+  const on = rows.filter((r) => r.on);
+  if (on.length === 1) on[0].last = true;
+  return rows;
+}
+
 // A project row's right-click menu: [{ id, label, icon, sep?, danger?, disabled?, tip? }]. f: { git (a repository),
 // missing (its folder is gone: only Remove), broken (workspace.jsonc doesn't read: Remove is refused), pull (Pull is
 // offered: behind on a named branch with an upstream), status (its git status is read: Refresh status), last (the only
