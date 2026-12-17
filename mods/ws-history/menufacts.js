@@ -4,7 +4,10 @@
 //
 // An agent here is the row's facts (main.js: menuFacts()):
 //   { address, name, pane, tab, space, status, kind, pinned, top, focused, remote,
-//     session, file, cwd, cmd, helpers }
+//     session, file, cwd, cmd, helpers, tabPanes }
+// tabPanes: how many panes its tab holds (spaces()' tabs[].panes); paneName: its pane's own name
+// (paneOwnName()). With more than one pane, or a pane that has a name, Rename names its pane
+// (paneRenames()), as the pane's header and row show that name first.
 // kind: kindOf(); session, file, cwd, cmd: what stats.js read for it (its conversation's
 // id, transcript, folder, and the launcher's note of how it was started), when it knows;
 // switch: { known } when the row gets Switch account (acctfacts.js switchOffered(); known:
@@ -17,6 +20,14 @@
 // whatever is under that one; terminal.kill (Wipe, and Close on a sub-agent without a pane)
 // ends every helper under it, those too. Seen in the sandbox, 2026-11-26: a helper kept as
 // its own tab ends either way.
+
+// The name someone gave an agent's pane (pane.rename: panes()' `name`), "" for none. The pane's
+// header shows it before anything else (ws-pane headfacts.js paneTitle()), and so does its row.
+export const paneOwnName = (p) => (typeof p?.name === "string" ? p.name.trim() : "");
+
+// Rename names the agent's pane where its tab holds other panes too, or where the pane has a name
+// of its own (a tab's name wouldn't show over it), else its tab.
+export const paneRenames = (a) => Boolean(a?.pane) && (Number(a?.tabPanes ?? 1) > 1 || Boolean(a?.paneName));
 
 // What an agent is, by what it reports (OSC 7501 app), else by its program's key.
 const KINDS = { "claude-code": "claude", claude: "claude", codex: "codex", pi: "pi", agy: "agy", antigravity: "agy" };
@@ -51,7 +62,7 @@ export function menuItems(a) {
       !a.remote && { id: "handoff", label: "Hand off…", icon: "mods/ws-agents/handoff.svg" },
       Boolean(a.switch) && { id: "accounts", label: "Switch account", icon: "mods/ws-agents/account.svg",
         ...(a.switch.known ? { sub: true } : { disabled: true, hint: "nothing to resume" }) },
-      Boolean(a.tab) && { id: "rename", label: "Rename tab…", icon: "mods/workspace-chrome/square-pen.svg" },
+      Boolean(a.tab) && { id: "rename", label: paneRenames(a) ? "Rename pane…" : "Rename tab…", icon: "mods/workspace-chrome/square-pen.svg" },
       a.top && { id: "pin", label: a.pinned ? "Unpin" : "Pin to top", icon: `mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg` },
       // Its Herdr address (t7, vps/t7), for hc read / hc send or another agent's task.
       { id: "address", label: "Copy terminal id", icon: "mods/workspace-chrome/terminal.svg", hint: a.address },

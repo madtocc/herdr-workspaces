@@ -129,6 +129,11 @@
 // done, working, idle, newest change first within each, at every depth (tree()'s `order`, kidfacts.js
 // kidOrder()); track() stamps helpers without a pane too, so their changes have a time. Grouped by space
 // keeps them in the order they were started.
+//
+// Also (pane names, 2026-12-17): an agent whose pane someone named (pane.rename) shows that name on its
+// row, before a tab's name or a live title, as the pane's header does (menufacts.js paneOwnName()). In a
+// tab with other panes, or whose pane has a name, the menu's Rename pane… names that pane (paneRenames()); else
+// Rename tab…. A pane's name made of digits shows too (number(): only a tab's automatic number is skipped).
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup, ScrollHandle } from "gpui-base";
@@ -136,7 +141,7 @@ import { agents, terminals, panes, focused, spaces, knownAgents, run, theme, sha
 import { exec } from "./posix.js";
 import { tokens, wipeLine, mergeTitles, sameTitles } from "./statfacts.js";
 import { keptFolds, restoreCommand, lookStuck, wipeUndo, restoreKey, restoreOutcome, historyAt } from "./listfacts.js";
-import { kindOf as menuKind, menuItems, menuHeight, closeAsks, helpersLine, forkArgv, wipeTargets, agyDir, handoffChoices, handoffLaunch, commandProgram, choiceArgv, providerChoices, choiceLabel, moreAt, agentsCheckLine, HANDOFF_MODES, handoffMode, modePick, secondOpinionLaunch, startedAddress } from "./menufacts.js";
+import { kindOf as menuKind, menuItems, paneOwnName, paneRenames, menuHeight, closeAsks, helpersLine, forkArgv, wipeTargets, agyDir, handoffChoices, handoffLaunch, commandProgram, choiceArgv, providerChoices, choiceLabel, moreAt, agentsCheckLine, HANDOFF_MODES, handoffMode, modePick, secondOpinionLaunch, startedAddress } from "./menufacts.js";
 import { ACCOUNT_KINDS, currentAccount, switchOffered, switchKnown, accountRows, accountsHeight, switchArgv, accountMark, switchAsk, sideAt } from "./acctfacts.js";
 import { KNOBS, knobsIn, configModels, listable, keptModels, listModels, SHORT_LIST, typeahead, markSegments } from "./knobs.js";
 import { SETTINGS_FILE, parseSettings, experimentOn, featureOn } from "./settingsfacts.js";
@@ -953,7 +958,7 @@ export default class Agents extends View {
     const accounts = ACCOUNT_KINDS.has(kind) && this.accounts?.agents?.[kind] ? { agents: { [kind]: this.accounts.agents[kind] } } : null;
     const f = {
       address: a.address, name: name || a.address, pane: pane ? a.pane : null, tab: tab ? a.tab : null, space: a.space ?? null,
-      tabName: tab?.named ? tab.name : null, program: a.program?.name ?? null,
+      tabName: tab?.named ? tab.name : null, tabPanes: tab ? Number(tab.panes ?? 1) : 0, paneName: paneOwnName(pane), program: a.program?.name ?? null,
       status, kind, pinned: Boolean(a.pinned), top, focused: Boolean(a.focused),
       remote: a.address.includes("/"),
       session: s.session ?? null, file: s.file ?? null, cwd: s.cwd ?? pane?.cwd ?? a.cwd ?? null, cmd: s.cmd ?? null,
@@ -1074,7 +1079,8 @@ export default class Agents extends View {
       }
       case "rename":
         done();
-        return run("tab.rename", { id: f.tab });
+        // Herdr's own name prompt, for its pane where the tab holds others or the pane has a name (menufacts.js paneRenames()).
+        return paneRenames(f) ? run("pane.rename", { pane: f.pane }) : run("tab.rename", { id: f.tab });
       case "pin":
         done();
         return run("terminal.pin", { terminal: f.address, pinned: !f.pinned });
@@ -2510,14 +2516,21 @@ export default class Agents extends View {
     const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
     // An Antigravity agent's conversation title (publishTitles()), where its tab's name is Herdr's.
     const convs = shared(TITLES) ?? {};
+    // A name someone gave the agent's pane comes first, as in its header (menufacts.js paneOwnName()).
+    const ownNames = new Map(ps.filter((p) => paneOwnName(p)).map((p) => [p.pane, paneOwnName(p)]));
+    // The rows showing such a name: one made of digits ("2") is still a name, not a tab's number.
+    const named = new Set();
+    const number = (a) => !named.has(a.address) && /^\d+$/.test(label(a));
     const labels = new Map(list.map(a => {
+      const own = a.pane ? ownNames.get(a.pane) : null;
+      if (own) { named.add(a.address); return [a.address, own]; }
       const tab = tabs.get(a.tab);
       const many = tabCounts.get(a.tab) > 1;
       const conv = typeof convs[a.address] === "string" ? convs[a.address] : null;
       return [a.address, tab ? title(many ? { ...tab, named: false } : tab, many ? a : leads.get(a.tab), conv) : ((isAgyAgent(a) && conv) || a.title || a.program?.name || "")];
     }));
     const label = (a) => labels.get(a.address);
-    const detail = new Map(list.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));
+    const detail = new Map(list.map(a => [a.address, number(a) ? null : label(a)]));
     const seen = {};
     for (const a of list) { const k = `${a.space_name}\u0000${detail.get(a.address) ?? ""}`; seen[k] = (seen[k] ?? 0) + 1; }
     for (const a of list) {
@@ -2582,7 +2595,7 @@ export default class Agents extends View {
       // Under a space header the space goes without saying; an automatic tab number says nothing.
       // Without a space header above (priority, pinned) the row names its space.
       const full = byPriority || isPinned;
-      const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
+      const name = full ? a.space_name || label(a) : more ?? (number(a) ? a.program?.name || label(a) : label(a));
       const stat = numbersOn() ? this.stats[a.address] : null;
       const branch = branches.get(a.address) ?? null;
       const two = Boolean(stat || branch);
