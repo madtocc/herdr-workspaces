@@ -250,3 +250,51 @@ export function investigateTask({ r, a = null, file = null, transcript = null, w
   lines.push("Change nothing, and don't run it again, until I answer.");
   return lines.join("\n");
 }
+
+// --- Telling the agent that added an automation that the person allowed it ---
+// herdr-ws-run --add, run by an agent in a Herdr terminal, writes `added_by: <its HC_TERMINAL_ID>` and
+// `added_at: <ISO time>` into an automation that has a check or a script (what waits for the person's
+// Allow). When the person allows one of them (Automations, the bell, Needs you: all reach the
+// Runner's allow()), that agent gets one line, so it doesn't wait for the person to say so in its chat.
+// An address can come back for another terminal later, so the note only goes to an agent in a terminal
+// made before the automation was added (hc get's created_ms). Gone, another terminal, or nothing
+// sent within ADDER_FOR: nothing happens, and nothing is shown.
+
+export const ADDER_FOR = 10 * 60e3; // how long a note waits for its agent to be free
+export const ADDER_RETRY = 15e3;    // a failed hc send is tried again after this
+const TERMINAL_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+// The front matter's added_by / added_at as { terminal, at } (ms), or null when either is missing or odd.
+export function addedByOf(by, at) {
+  const terminal = String(by ?? "").trim().replace(/^"(.*)"$/, "$1");
+  const ms = Date.parse(String(at ?? "").trim().replace(/^"(.*)"$/, "$1"));
+  return TERMINAL_ID.test(terminal) && Number.isFinite(ms) ? { terminal, at: ms } : null;
+}
+
+// What one tell waiting for its agent does now: "drop" (too late, agent gone, another terminal, or hc
+// couldn't say when it was made), "ask" (hc get its created_ms first), "wait" (busy, or a send just
+// failed) or "send". t: { since, at, asked, created, tried }; agent: Herdr's agent at that address or null.
+export function adderStep(t, agent, now = Date.now()) {
+  if (!t || now - t.at > ADDER_FOR || !agent) return "drop";
+  if (!t.asked) return "ask";
+  // created_ms is in ms, added_at in whole seconds: a second's slack.
+  if (typeof t.created !== "number" || typeof t.since !== "number" || t.created > t.since + 1000) return "drop";
+  if (agent.status === "working" || agent.status === "blocked") return "wait";
+  if (t.tried && now - t.tried < ADDER_RETRY) return "wait";
+  return "send";
+}
+
+// A new allow joins one still waiting for the same agent and automation (one note), else is added.
+export function withAdderTell(list, tell) {
+  const same = (list ?? []).find((t) => t.terminal === tell.terminal && t.ws === tell.ws && t.name === tell.name && !t.busy);
+  if (!same) return [...(list ?? []), tell];
+  return list.map((t) => (t === same ? { ...t, parts: [...new Set([...t.parts, ...tell.parts])].sort(), at: tell.at } : t));
+}
+
+// The note: "Allowed: nightly-sync in Acme (its check). It runs from its next start."
+export function adderNote({ name, wsName = "", global = false, parts = [] } = {}) {
+  const one = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+  const what = parts.includes("check") && parts.includes("script") ? "its check and its script" : parts.includes("script") ? "its script" : "its check";
+  const where = global ? "every workspace" : one(wsName) || "its workspace";
+  return `Allowed: ${one(name)} in ${where} (${what}). It runs from its next start.`;
+}
