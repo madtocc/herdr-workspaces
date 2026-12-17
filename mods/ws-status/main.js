@@ -50,7 +50,8 @@
 // (usagefacts.js pendingText()).
 //
 // Also (bottom terminal panel, 2026-12-17): Terminal, before the commands hint, toggles the bottom
-// terminal panel (terminalButton(): an ask for ws-tabs' main copy) and is lit while it's open.
+// terminal panel (terminalButton(): an ask for ws-tabs' main copy) and is lit while it's open; while it's
+// hidden it has a red dot when a run button's run in it failed, else a green one while one runs.
 //
 // Shared: workspaces.usage   { <plan>: { rows, at, from, tried, account } }: what the bar's copy
 //                            read, for the panel (rows: usagefacts.js)
@@ -407,13 +408,16 @@ export default class WorkspaceStatus extends View {
     const state = shared("workspaces.terminal.state") ?? null;
     const open = Boolean(state?.open);
     const key = this.keyOf("ws-tabs.terminal");
+    // While it's hidden: a red dot when a run in it failed, else a green one while a run in it runs.
+    const dot = !open && state?.failed ? t.blocked : !open && state?.running ? t.ansi2 ?? t.done : null;
     return h_flex().id("terminal-toggle").h(20).px(6).ml(-6).gap(6).items_center().rounded(4).cursor_pointer()
       .when(open, (el) => el.bg(t.hover).text_color(t.foreground))
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .tooltip(`${open ? "Hide" : "Show"} the bottom terminal${key ? ` (${key})` : ""}`)
       .on_click(() => askTerminal("toggle"))
       .child(svg("mods/ws-chrome/terminal.svg").size(13))
-      .child("Terminal");
+      .child("Terminal")
+      .when(Boolean(dot), (el) => el.child(div().size(6).flex_none().rounded(3).bg(dot)));
   }
 
   // The plans that have rows, with them.

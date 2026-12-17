@@ -12,9 +12,10 @@ import { h_flex, v_flex, InputState, Input, Scrollbar } from "gpui-base";
 import { spaces, terminals, focused, exec, hc, run, window, openOverlay, closeOverlay, shared, setShared, props, notify, home, appHome, readTextFile, writeTextFile, pickFolder, watchFolder, keys as herdrKeys } from "herdr";
 import { pushAsk } from "./views.js";
 import { openFloating } from "./floatfile.js";
+import * as Drawer from "./drawer.js";
 import {
-  RUN_LABEL, runKey, loadCommands, saveButton, deleteButton, checkDraft, resolveFolder, folderAsWritten, whereWords, readBack,
-  runsOf, stateOf, runToShow, isRunning, runArgv, restartLine, settleStarts, exitCodeOf, liveRunIds, badSubfolder,
+  RUN_LABEL, RUN_SPACE, runKey, loadCommands, saveButton, deleteButton, checkDraft, resolveFolder, folderAsWritten, whereWords, readBack,
+  runsOf, stateOf, runToShow, isRunning, runArgv, panelArgv, restartLine, settleStarts, exitCodeOf, liveRunIds, badSubfolder,
   runningElsewhere, failedExit, seenText, runTerminals, exitLookKey, exitsUnsure, focusSeen, allowCheck, allowCommand, readAllowed,
   commandsFile, EMPTY_FILE, STARTING_MS, tipWords, failedClick, allowDuplicate, commandLines, commandRows, rowsBelow, belowWords, CMD_ROWS_MAX,
   moveButton, canMove, altArrowsFree, buttonWidth, btnKey, playDot, playTip, PLAY_W,
@@ -183,7 +184,7 @@ export const offQueue = (a) => a?.action === "stop" || a?.action === "restart";
 const stopping = new Set();
 
 // Does one ask, in the bar's main copy.
-export async function doAsk(a, cx) {
+export async function doAsk(a, cx, view = null) {
   if (a.action === "editfile") return editCommands(a.ws);
   const ws = a.ws, b = buttonsOf(ws)?.buttons?.find((x) => x.id === a.button);
   if (!b) return;
@@ -198,15 +199,15 @@ export async function doAsk(a, cx) {
     if (shown?.failed) {
       if (state !== "starting" && failedClick(focused()?.terminal ?? null, shown) === "run") {
         await ackExit(shown.terminal);
-        return start(ws, b, space, a.action, a.at);
+        return start(ws, b, space, a.action, a.at, view, cx);
       }
       showRun(shown);
       return ackExit(shown.terminal);
     }
     if (state === "starting") return; // a second click before its tab is there (F7)
-    return start(ws, b, space, a.action, a.at);
+    return start(ws, b, space, a.action, a.at, view, cx);
   }
-  if (a.action === "another" || a.action === "again") return start(ws, b, space, a.action, a.at);
+  if (a.action === "another" || a.action === "again") return start(ws, b, space, a.action, a.at, view, cx);
   if (offQueue(a)) {
     if (!live) { if (a.action === "restart") ask("click", ws, b.id); return; }
     if (stopping.has(live.terminal)) return; // already being stopped or restarted
@@ -222,13 +223,15 @@ export async function doAsk(a, cx) {
 // first (its folder, the allow list) and refuses before it stops anything.
 async function stopOrRestart(a, ws, b, live, cx) {
   const own = spaces().find((s) => localId(s.id) === live.space) ?? null;
+  // A Fixed folder run in the bottom panel belongs to no space: it restarts in its own folder.
+  const loose = !own && live.drawer && b.folderMode === "fixed";
   // A stopped run is never a failure, whatever code the stop gave it: its exit file is marked seen.
   if (a.action === "stop") {
     if (!(await stop(live, own, cx))) toast(`${b.name} didn't stop`, "It's still running after Ctrl+C, SIGTERM and SIGKILL. Look in its tab.");
     else await ackExit(live.terminal);
     return;
   }
-  if (!own) return toast(`${b.name} didn't restart`, "The space its tab is in isn't open any more.");
+  if (!own && !loose) return toast(`${b.name} didn't restart`, "The space its tab is in isn't open any more.");
   const where = place(ws, b, own);
   if (where.error) return toast(`${b.name} didn't restart`, where.error);
   const missing = await folderMissing(b, own, where);
@@ -240,7 +243,7 @@ async function stopOrRestart(a, ws, b, live, cx) {
   // by itself after that. The restart has an id of its own in the exit file, as a start does.
   const id = Date.now();
   recent.set(live.terminal, id);
-  const sent = hc(["send", live.terminal, restartLine(b.command, own.machine ? null : SCRIPT(), where.dir, id)]).then(() => true, () => false);
+  const sent = hc(["send", live.terminal, restartLine(b.command, own?.machine ? null : SCRIPT(), where.dir, id)]).then(() => true, () => false);
   const r = await Promise.race([sent, wait(cx, 5000).then(() => null)]);
   if (r === null) toast(`${b.name} restarts once its prompt is free`, "Something is typed at its prompt: it runs after that line.");
   else if (!r) toast(`${b.name} didn't restart`, "Its command couldn't be typed into its tab.");
@@ -251,10 +254,11 @@ async function stopOrRestart(a, ws, b, live, cx) {
 // { error } (what the toast says).
 function place(ws, b, space) {
   const def = defOf(ws);
-  if (!space) return { error: `Open a space in ${def?.name ?? "this workspace"} first: run buttons open their tab in a space.` };
-  if (b.folderMode === "fixed" && space.machine) return { error: `${b.name} runs in a folder on this computer, and ${space.name} is on ${space.machine}. Show a space on this computer to run it.` };
-  const r = resolveFolder(b, { spaceFolder: space.folder ?? null, root: def?.root ?? null, home: home() });
-  if (r.error === "noSpace") return { error: `${space.name} has no folder to run ${b.name} in.` };
+  // A Fixed folder button runs in the bottom panel on this computer, with no space open too.
+  if (!space && b.folderMode !== "fixed") return { error: `Open a space in ${def?.name ?? "this workspace"} first: a Current space button runs in the shown space's folder.` };
+  if (b.folderMode === "fixed" && space?.machine) return { error: `${b.name} runs in a folder on this computer, and ${space.name} is on ${space.machine}. Show a space on this computer to run it.` };
+  const r = resolveFolder(b, { spaceFolder: space?.folder ?? null, root: def?.root ?? null, home: home() });
+  if (r.error === "noSpace") return { error: `${space?.name ?? "This workspace"} has no folder to run ${b.name} in.` };
   return r;
 }
 
@@ -287,10 +291,10 @@ async function editCommands(ws) {
 // Whether the folder `where.dir` is there (test -d, on the space's machine): null when it is, else what the
 // toast says (a Fixed folder's own path, or the subfolder that isn't in the space).
 async function folderMissing(b, space, where) {
-  const ok = await exec("test", ["-d", where.dir], { ...(space.machine ? { on: space.machine } : {}), timeout: 10000 }).then((r) => r.code === 0).catch(() => false);
+  const ok = await exec("test", ["-d", where.dir], { ...(space?.machine ? { on: space.machine } : {}), timeout: 10000 }).then((r) => r.code === 0).catch(() => false);
   if (ok) return null;
   if (b.folderMode === "fixed") return `Its folder ${tilde(where.dir)} doesn't exist.`;
-  return `${b.subfolder || "Its folder"} isn't in ${space.name}. Change its folder with Edit….`;
+  return `${b.subfolder || "Its folder"} isn't in ${space?.name ?? "the shown space"}. Change its folder with Edit….`;
 }
 
 // Start keys being started right now. Module state, shared by the bar copies of every window (as `seen` is):
@@ -299,11 +303,15 @@ async function folderMissing(b, space, where) {
 // button idle and open a second tab (F7). It drops the click instead.
 const starting = new Set();
 
-// Starts a button's command in a new tab named after it, in the shown space, and labels its terminal.
-// Running it again clears the red of its failed runs here.
-async function start(ws, b, space, action = "click", askedAt = null) {
+// Starts a button's command, and labels its terminal: on this computer in a new tab of the bottom terminal
+// panel named after it (drawer.js startRun(); the view shown above stays), labelled ws.run and, for a
+// Current space button, ws.run.space with the space it ran from; for a space on another machine in a new
+// tab named after it in that space, as before. Running it again clears the red of its failed runs here.
+async function start(ws, b, space, action = "click", askedAt = null, view = null, cx = null) {
   const where = place(ws, b, space);
   if (where.error) return toast(`${b.name} didn't run`, where.error);
+  const panel = Boolean(view?.drawerQueue && cx) && !space?.machine;
+  if (!panel && !space) return toast(`${b.name} didn't run`, "Open a space to run it in.");
   const key = startKey(ws, b.id, b.folderMode === "fixed" ? "" : space.id);
   if (starting.has(key)) return;
   starting.add(key); // before the first await; from the tab being made on, STARTING says it
@@ -316,10 +324,19 @@ async function start(ws, b, space, action = "click", askedAt = null) {
     const mark = (v) => { const s = { ...(shared(STARTING) ?? {}) }; if (v) s[key] = v; else delete s[key]; setShared(STARTING, s); };
     mark({ at, terminal: null });
     try {
-      setShared("workspaces.screen", null);
-      // `at` goes in as the run's id, so only this run's exit file can end its start (settleStarting()).
-      const made = await herdr("tab.new", { space: space.id, name: b.name, folder: where.dir, argv: runArgv(b.command, space.machine ? null : SCRIPT(), at) });
-      if (made.terminal) { recent.set(made.terminal, at); await hc(["label", made.terminal, `${RUN_LABEL}=${runKey(ws, b.id)}`]); }
+      let made;
+      if (panel) {
+        // `at` goes in as the run's id, so only this run's exit file can end its start (settleStarting()).
+        const labels = { [RUN_LABEL]: runKey(ws, b.id), ...(b.folderMode === "fixed" ? {} : { [RUN_SPACE]: localId(space.id) }) };
+        const terminal = await Drawer.startRun(view, cx, { ws, folder: where.dir, name: b.name, labels, argv: panelArgv(b.command, SCRIPT(), at) });
+        if (!terminal) { mark(null); return; }
+        made = { terminal };
+        recent.set(terminal, at);
+      } else {
+        setShared("workspaces.screen", null);
+        made = await herdr("tab.new", { space: space.id, name: b.name, folder: where.dir, argv: runArgv(b.command, space.machine ? null : SCRIPT(), at) });
+        if (made.terminal) { recent.set(made.terminal, at); await hc(["label", made.terminal, `${RUN_LABEL}=${runKey(ws, b.id)}`]); }
+      }
       // Starting until terminals() shows it with its label (stateOf()): a second click meanwhile does nothing.
       mark(made.terminal ? { at, terminal: made.terminal } : null);
       for (const r of failed) await ackExit(r.terminal);
@@ -334,6 +351,8 @@ async function start(ws, b, space, action = "click", askedAt = null) {
 
 // Shows a run's tab (in its space), back from a view shown full size.
 export function showRun(r) {
+  // In the bottom terminal panel: it opens there on its tab, the view shown above stays.
+  if (r.drawer) { Drawer.ask("focus", { terminal: r.terminal }); return; }
   if (shared("workspaces.screen")) setShared("workspaces.screen", null);
   const sp = spaces().find((s) => localId(s.id) === r.space);
   const tab = sp?.tabs?.find((c) => localId(c.id) === r.tab);

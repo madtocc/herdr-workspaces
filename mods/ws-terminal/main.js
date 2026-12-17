@@ -7,7 +7,7 @@
 //
 // The header, one strip: the shown workspace's panel terminals as tabs in their order (name; × on the one
 // shown and the one under the pointer; a click shows it, a right-click opens its menu: Rename…, Move to tab,
-// Close), + (a new shell where you're looking; its right-click, or held, opens the + menu: the workspace's
+// Close; a run button's tab has its green running or red failed dot), + (a new shell where you're looking; its right-click, or held, opens the + menu: the workspace's
 // folders, its root, Choose…), then at the right end Expand / Restore and × (hide; the terminals keep
 // running).
 
@@ -90,9 +90,13 @@ export default class BottomTerminal extends View {
     const tree = layout(), bound = boundOf(tree);
     const tabs = tabsOf(terminals(), bucketHere(), bound);
     const expanded = isExpanded(tree);
+    // A run button's tab: green while its command runs, red once it failed (until its tab is focused).
+    const dots = shared("workspaces.terminal.state")?.dots ?? {};
+    const dot = (d) => div().size(6).flex_none().rounded(3).bg(d === "failed" ? t.blocked : t.ansi2 ?? t.done);
     const tab = (x) => {
       const showX = x.active || this.hover === x.address;
-      return h_flex().id(`tab-${x.address}`).h(24).pl(8).pr(showX ? 3 : 8).gap(6).flex_none().items_center().rounded(5).cursor_pointer()
+      // The × slot is always there (empty when the × isn't shown), so a hovered tab keeps its width.
+      return h_flex().id(`tab-${x.address}`).h(24).pl(8).pr(3).gap(6).flex_none().items_center().rounded(5).cursor_pointer()
         .bg(x.active ? t.background : t.chrome).text_color(x.active ? t.foreground : t.muted)
         .when(!x.active, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
         .on_hover((on, cx) => { const h = on ? x.address : this.hover === x.address ? null : this.hover; if (h !== this.hover) { this.hover = h; cx.notify(); } })
@@ -104,11 +108,12 @@ export default class BottomTerminal extends View {
         })
         .child(svg("mods/ws-chrome/terminal.svg").size(12).flex_none().text_color(t.muted))
         .child(div().max_w(180).truncate().child(x.name))
-        .when(showX, (el) => el.child(h_flex().id(`close-${x.address}`).size(18).flex_none().items_center().justify_center().rounded(4)
+        .when(Boolean(dots[x.address]), (el) => el.child(dot(dots[x.address])))
+        .child(!showX ? div().w(18).flex_none() : h_flex().id(`close-${x.address}`).size(18).flex_none().items_center().justify_center().rounded(4)
           .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Close (ends its terminal)")
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => { cx.stop_propagation(); ask("close", { terminal: x.address }); })
-          .child(svg("mods/ws-chrome/x.svg").size(11))));
+          .child(svg("mods/ws-chrome/x.svg").size(11)));
     };
     const plus = h_flex().id("plus").size(24).flex_none().items_center().justify_center().rounded(5).text_color(t.muted)
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("New terminal here (right-click or hold: pick a folder)")
@@ -116,8 +121,11 @@ export default class BottomTerminal extends View {
         cx.stop_propagation();
         const press = {};
         this.held = press;
-        cx.timer.after(HOLD, () => { if (this.held === press) { this.held = { opened: true }; this.openPlus(); } });
+        this.overPlus = true;
+        // Only a press still held on + opens the menu: letting go or moving off it before HOLD ends it.
+        cx.timer.after(HOLD, () => { if (this.held === press && this.overPlus) { this.held = { opened: true }; this.openPlus(); } });
       })
+      .on_hover((on) => { this.overPlus = on; if (!on && this.held && !this.held.opened) this.held = null; })
       .on_mouse_up("left", () => { if (this.held && !this.held.opened) { this.held = null; ask("start"); } else this.held = null; })
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.held = null; this.openPlus(); })
       .child(svg("mods/ws-chrome/plus.svg").size(13));

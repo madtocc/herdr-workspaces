@@ -15,11 +15,13 @@ import { terminals, focused, spaces, panes, layout, exec, hc, run, notify, share
 import {
   DRAWER, fileOwned, bucketOf, hasDrawer, isOpen, isExpanded, boundOf, liveIn, pickTarget, withDrawer, keepPlan, stateOf, sameState,
   labelsFor, nameFor, nextOrder, runArgs, addressFrom, askQueue, takeNew, adjacentOf, switchPlan, remember, folderChoices, viewedFolder,
-  moveLabels, withExpanded, findNode, EXPAND_PX, CENTER_MIN, restorePx, NAME, LABEL,
+  moveLabels, withLock, withExpanded, findNode, EXPAND_PX, CENTER_MIN, restorePx, NAME, LABEL,
 } from "./drawerfacts.js";
+import { runDot } from "./runfacts.js";
 
 export const ASK = "workspaces.terminal.ask";     // [{ id, action, terminal?, folder?, pick?, name?, argv?, labels?, at }]
-export const STATE = "workspaces.terminal.state"; // { open, expanded, bucket, active, count }
+export const STATE = "workspaces.terminal.state"; // { open, expanded, bucket, active, count, running, failed, dots }
+const EXITS = "workspaces.run.exits"; // run.js' EXITS: how runs here ended
 
 let asked = 0;
 export function ask(action, extra = {}) {
@@ -248,6 +250,25 @@ async function move(view, address, cx) {
   }
 }
 
+// One lock for everything that starts or moves panel terminals (the asks takeAll() does, a run button's
+// startRun()): fn runs once the ones before it are done, with no way round it. view.drawerBusy says one is
+// waiting or running (a toggle then is dropped, a look waits).
+const locked = (view, cx, fn) => withLock(view, (f) => cx.spawn(f), fn, () => view.queueDrawerLook?.(cx));
+
+// A run button's run in the panel (run.js start(), the bar's main copy): `argv` (runfacts.js panelArgv()) in
+// the workspace's bucket, labelled (ws.run, ws.run.space), named after the button, shown without leaving the
+// view shown above. It's the terminal's own command: the run, then a login shell in its place when the
+// command ends, so nothing is typed into a shell that may still be reading its rc files. Waits its turn
+// behind the asks being done. Returns its address, or null.
+export function startRun(view, cx, { ws, folder, name, labels, argv }) {
+  return locked(view, cx, async (cx) => {
+    const made = await startIn(view, bucketOf(ws, shared("workspaces.defs") ?? []), { folder, name, labels, argv });
+    if (!made) return null;
+    if (!(await show(view, made, cx, { fresh: true }))) return null;
+    return made;
+  });
+}
+
 // Does one ask, in the bar's main copy.
 export async function doAsk(view, a, cx) {
   if (!hasDrawer(layout())) {
@@ -267,28 +288,27 @@ export async function doAsk(view, a, cx) {
   }
 }
 
-// The asks taken by the main copy's move timer: one at a time, in order. A toggle that comes while one is
-// still being done (a double press, a key and a click) is dropped: one shell, one state.
+// The asks taken by the main copy's move timer: one at a time, in order, behind a run being started (the
+// lock). A toggle that comes while one is still being done (a double press, a key and a click) is dropped:
+// one shell, one state.
 export function takeAll(view, cx) {
   for (const a of takeAsks()) {
     if (a.action === "toggle" && (view.drawerBusy || view.drawerQueue.some((q) => q.action === "toggle"))) continue;
     view.drawerQueue.push(a);
   }
-  if (view.drawerBusy || !view.drawerQueue.length) return;
-  view.drawerBusy = true;
-  cx.spawn(async (cx) => {
+  if (view.drawerLoop || !view.drawerQueue.length) return;
+  view.drawerLoop = true;
+  locked(view, cx, async (cx) => {
     while (view.drawerQueue.length) await doAsk(view, view.drawerQueue.shift(), cx).catch((e) => warn("The bottom terminal didn't open", String(e?.message ?? e)));
-    view.drawerBusy = false;
-    view.queueDrawerLook?.(cx);
-    cx.notify();
-  });
+  }).catch(() => null).finally(() => { view.drawerLoop = false; cx.notify(); });
 }
 
 // What render compares to know whether a look is due: the panel's state, the bucket's live terminals, and
 // while expanded the focused pane and the view shown (either gives the panel its height back).
 export const lookKey = () => {
   const tree = layout(), bucket = bucketHere(), exp = isExpanded(tree);
-  return JSON.stringify([terminals().length > 0, isOpen(tree), exp, boundOf(tree), bucket, liveIn(terminals(), bucket).map((t) => t.address),
+  const exits = shared(EXITS) ?? {};
+  return JSON.stringify([terminals().length > 0, isOpen(tree), exp, boundOf(tree), bucket, liveIn(terminals(), bucket).map((t) => [t.address, runDot(t, exits)]),
     exp ? [focused()?.pane ?? null, shared("workspaces.screen")?.at ?? null] : null]);
 };
 
@@ -326,6 +346,10 @@ export async function look(view, cx, ready) {
     const m = remember(before, bucket, { open: isOpen(after) && Boolean(live), active: live });
     if (m !== before) keepMemory(m);
   }
-  const s = stateOf({ tree: after, bucket, terms: terminals() });
+  // The bucket's run dots: the header's per tab, and the status bar's (red over green) while it's hidden.
+  const exits = shared(EXITS) ?? {}, dots = {};
+  for (const t of liveIn(terminals(), bucket)) { const d = runDot(t, exits); if (d) dots[t.address] = d; }
+  const vals = Object.values(dots);
+  const s = { ...stateOf({ tree: after, bucket, terms: terminals() }), running: vals.includes("running"), failed: vals.includes("failed"), dots };
   if (!sameState(shared(STATE), s)) setShared(STATE, s);
 }

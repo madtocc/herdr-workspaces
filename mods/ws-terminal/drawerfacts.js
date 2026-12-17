@@ -101,6 +101,25 @@ export function withDrawer(tree, { open, terminal, expanded } = {}) {
   return next;
 }
 
+// One lock for everything that starts or moves panel terminals (the asks the controller does, a run button's
+// start): fn(c) runs once the ones before it are done, with no way round it, however long they take.
+// view.drawerBusy is true from the first waiting to the last done (a toggle then is dropped, a look waits);
+// onIdle runs then. spawn(async (c) => …) runs a task and gives c. Returns what fn returned (or threw).
+export function withLock(view, spawn, fn, onIdle = () => {}) {
+  view.drawerPending = (view.drawerPending ?? 0) + 1;
+  view.drawerBusy = true;
+  const done = () => {
+    if (--view.drawerPending > 0) return;
+    view.drawerBusy = false;
+    onIdle();
+  };
+  const result = (view.drawerLock ?? Promise.resolve()).then(() => new Promise((resolve, reject) => {
+    spawn(async (c) => { try { resolve(await fn(c)); } catch (e) { reject(e); } });
+  }));
+  view.drawerLock = result.then(done, done);
+  return result;
+}
+
 // The tree with the panel expanded (center's min 0, the panel EXPAND_PX tall) or given back `px` and
 // center's `centerMin` (the layout file's own, else CENTER_MIN). A copy; null when the tree has no panel.
 export function withExpanded(tree, on, { px = DEFAULT_PX, centerMin = CENTER_MIN } = {}) {

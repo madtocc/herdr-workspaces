@@ -120,11 +120,15 @@
 //   workspaces.move      [{ id, terminal, place: "beside" | "tab", pane?, edge?, index?, space?, name?, at }]: live
 //                        terminals to move (the overlay's drops, a pane's Pop out, the picker's Move tab here); ws-tabs'
 //                        main copy does each once, in order (terminal.park, then terminal.keep)
-//   workspaces.terminal.ask    [{ id, action: "toggle" | "open" | "hide" | "focus", terminal?, at }]: the status bar's
-//                        Terminal, "ws-tabs.terminal" and the bottom panel's header (ws-terminal) ask ws-tabs' main copy
-//                        to open, hide or show the bottom terminal panel (its drawer.js does each once, in order)
-//   workspaces.terminal.state  { open, expanded, bucket, active, count }: the bottom terminal panel as ws-tabs' main copy
-//                        last saw it (written when it changes), for the status bar's Terminal and the panel's header
+//   workspaces.terminal.ask    [{ id, action: "toggle" | "open" | "hide" | "focus" | "start" | "close" | "rename" | "move" |
+//                        "expand", terminal?, folder?, pick?, name?, argv?, labels?, at }]: the status bar's Terminal,
+//                        "ws-tabs.terminal", the bottom panel's header (ws-terminal), an agent's row in ws-agents and a run
+//                        button's tab ask ws-tabs' main copy to open, hide, start, close, rename, move or expand the bottom
+//                        terminal panel or show one of its tabs (its drawer.js does each once, in order)
+//   workspaces.terminal.state  { open, expanded, bucket, active, count, running, failed, dots }: the bottom terminal panel as
+//                        ws-tabs' main copy last saw it (written when it changes; running and failed: a run button's tab
+//                        in this workspace's panel, dots: { terminal: "running" | "failed" } of them), for the status bar's
+//                        Terminal and the panel's header
 //   workspaces.launch    { workspace, name, task, split?: { pane, direction }, at }: ws-presets' Start asks this block to
 //                        start a preset (split: beside that pane, from a pane header's split picker). Or
 //                        { workspace, name: "reviewer", run: { id, word? }, at }: Investigate on a failed automation run (the

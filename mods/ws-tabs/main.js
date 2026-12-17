@@ -38,7 +38,8 @@
 //   (a key) opens the list, and closes it when it's open (shared "workspaces.notifications.open"); the
 //   popup is opened at the list's most height (556) and fits what the list draws;
 // - Run buttons (run.js, runfacts.js): before the bell (not in Scratch), the workspace's pinned buttons and
-//   a ▶ in one outlined box. A button's click runs its command in a new tab named after it (or shows its
+//   a ▶ in one outlined box. A button's click runs its command in a new tab named after it, in the bottom
+//   terminal panel on this computer (drawer.js startRun(); a space on another machine: a tab there) (or shows its
 //   running tab), its right-click has Stop, Restart, Run another, Edit…; the ▶ opens the Run menu
 //   (props.runMenu) and New button…, a dialog of this mod (props.runDialog). Clicks ask the bar's main copy
 //   (shared "workspaces.run.ask", takeRuns() on the move timer), which also watches the shown workspace's
@@ -604,13 +605,13 @@ export default class Tabs extends View {
   takeRuns(cx) {
     // Stop and Restart (seconds of grace) run in a task of their own, so they hold nothing up (Run.offQueue()).
     for (const a of Run.takeAsks()) {
-      if (Run.offQueue(a)) cx.spawn(async (cx) => { await Run.doAsk(a, cx).catch((e) => notify({ title: String(e?.message ?? e), level: "warning" })); cx.notify(); });
+      if (Run.offQueue(a)) cx.spawn(async (cx) => { await Run.doAsk(a, cx, this).catch((e) => notify({ title: String(e?.message ?? e), level: "warning" })); cx.notify(); });
       else this.runQueue.push(a);
     }
     if (this.runBusy || !this.runQueue.length) return;
     this.runBusy = true;
     cx.spawn(async (cx) => {
-      while (this.runQueue.length) await Run.doAsk(this.runQueue.shift(), cx).catch((e) => notify({ title: String(e?.message ?? e), level: "warning" }));
+      while (this.runQueue.length) await Run.doAsk(this.runQueue.shift(), cx, this).catch((e) => notify({ title: String(e?.message ?? e), level: "warning" }));
       this.runBusy = false;
       // A start was made: settle it from here too, so it ends even while the window isn't drawn.
       if (Object.keys(shared(Run.STARTING) ?? {}).length) this.queueSettle(cx);
