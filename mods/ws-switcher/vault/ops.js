@@ -461,11 +461,13 @@ function moveUnfinished(old, newKey) {
 // other (the second finds no such secret, or a taken name). A Standard value is opened and sealed
 // again under the new key (the key is part of the seal); never printed, never in an argument.
 // standard.enc holds both keys until meta.json names the new one, so a crash half way loses nothing.
+// A Protected one is renamed by the broker, in place and without a dialog (its rules and allowed
+// automations stay on the Keychain item); with the broker off nothing is renamed (broker_down).
 // Then what names it by the old name is renamed too (refs.js: automations' secret_env:, browser
 // profiles' links, where the old name stood for this secret): { entry, updated, mentions, failed }.
 export async function renameEntry({ name, newName, scope }) {
   if (!validName(name)) throw fail("usage", "a name is 1 to 64 of a-z 0-9 . _ - and starts with a letter or digit");
-  return withLock(() => {
+  return withLock(async () => {
     const entries = readMeta();
     const where = scope === "global" ? "every workspace" : scope.slice(3);
     const old = entries.find((x) => x.scope === scope && x.name === name);
@@ -473,25 +475,13 @@ export async function renameEntry({ name, newName, scope }) {
     if (newName === name) throw fail("usage", `${name} is its name already`);
     const problem = nameProblem(newName, scope, entries);
     if (problem) throw fail("usage", problem);
-    if (old.tier === "protected") throw fail("refused", `${name} is Protected: Protected secrets can't be renamed yet`);
     const oldKey = entryKey(scope, name);
     const newKey = entryKey(scope, newName);
-    const enc = readEnc();
-    const rec = enc.entries[oldKey];
-    if (!rec) throw fail("not_found", `${name} has no stored value (sync, or put it again)`);
-    const mk = masterKey({ create: false });
-    if (!mk) throw fail("failed", "the vault's key is gone, so Standard secrets can't be opened");
-    const value = open(mk, oldKey, rec);
-    try {
-      enc.entries[newKey] = seal(mk, newKey, value);
-    } finally {
-      value.fill(0);
-    }
-    writeEnc(enc);
-    const saved = { ...old, name: newName, updatedAt: Date.now() };
+    let saved;
+    if (old.tier === "protected") saved = await renameProtected(old, newName);
+    else saved = renameStandard(old, oldKey, newKey, newName);
     writeMeta(entries.map((x) => (x === old ? saved : x)));
-    delete enc.entries[oldKey];
-    writeEnc(enc);
+    if (old.tier !== "protected") dropEnc(oldKey);
     moveUnfinished(old, newKey);
     // The secret is renamed whatever happens to the files that name it: each one that can't be
     // written is in failed.
@@ -503,6 +493,40 @@ export async function renameEntry({ name, newName, scope }) {
     }
     return { entry: saved, ...refs };
   });
+}
+
+// A broker built before rename was added answers "unknown op rename": it's refused, nothing changed.
+export const OLD_BROKER = "the Protected broker is older than this package and can't rename: update it in Settings > Secrets, or run herdr-ws-secret broker install";
+
+// The broker renames the Keychain item; the mirror keeps what only it holds (saved from a file, last use).
+async function renameProtected(old, newName) {
+  let ans;
+  try {
+    ans = await brokerRequest("rename", { caller: caller({}), name: old.name, newName, scope: old.scope });
+  } catch (err) {
+    if (err.kind === "bad_request" && /^unknown op rename\b/.test(err.message || "")) throw fail("broker_down", OLD_BROKER);
+    throw err;
+  }
+  if (!ans.entry || ans.entry.name !== newName || ans.entry.scope !== old.scope) throw fail("failed", "the broker's answer to the rename didn't read (herdr-ws-secret sync shows what it holds)");
+  return { ...old, ...mirrorOf(ans.entry, old) };
+}
+
+// The value opened and sealed again under the new key; the old key's record is dropped once
+// meta.json names the new one.
+function renameStandard(old, oldKey, newKey, newName) {
+  const enc = readEnc();
+  const rec = enc.entries[oldKey];
+  if (!rec) throw fail("not_found", `${old.name} has no stored value (sync, or put it again)`);
+  const mk = masterKey({ create: false });
+  if (!mk) throw fail("failed", "the vault's key is gone, so Standard secrets can't be opened");
+  const value = open(mk, oldKey, rec);
+  try {
+    enc.entries[newKey] = seal(mk, newKey, value);
+  } finally {
+    value.fill(0);
+  }
+  writeEnc(enc);
+  return { ...old, name: newName, updatedAt: Date.now() };
 }
 
 // What rename says on stderr: "<old> → <new> (<where>): renamed", then what else changed (refsText).

@@ -552,7 +552,7 @@ export default class Vault extends View {
 
   // The pencil as it is now (vaultview's renamePencil): null on a new secret.
   pencil() {
-    return renamePencil({ form: this.fv(), entry: this.entry(), dirty: this.dirty(), busy: this.busy });
+    return renamePencil({ form: this.fv(), entry: this.entry(), dirty: this.dirty(), busy: this.busy, status: this.status, mac: macHere() });
   }
 
   // The rename box read (vaultview's renameCheck), against meta.json as it is now.
@@ -598,6 +598,9 @@ export default class Vault extends View {
       if (this.dirty()) { this.renameErr = RENAME_DIRTY_TIP; cx.notify(); }
       return;
     }
+    // A Protected secret whose broker stopped while the box was open: the pencil's words, nothing sent.
+    const pen = this.pencil();
+    if (pen && !pen.enabled) { this.renameErr = pen.tip; cx.notify(); return; }
     if (r.error) { this.renameErr = r.error; cx.notify(); return; }
     this.unarm();
     this.busy = "rename";
@@ -1048,7 +1051,7 @@ export default class Vault extends View {
               .border_color(this.renameErr ? t.blocked : rc.warn ? t.working : this.focusedIn === this.renameIn ? t.accent : t.input)
               .bg(t.background).text_size(13).font_family("JetBrains Mono").text_color(t.foreground).tab_index(2)))
             .child(this.button(t, "v-rename-go", renamingNow ? "Renaming…" : "Rename", "primary", (_e, cx) => this.rename(cx),
-              renameReady(rc, { busy: this.busy, dirty })))
+              renameReady(rc, { busy: this.busy, dirty }) && Boolean(pen && pen.enabled)))
             .child(this.button(t, "v-rename-cancel", "Cancel", "plain", (_e, cx) => this.cancelRename(cx), !renamingNow)))
           .when(Boolean(this.renameErr), (el) => el.child(div().id("v-rename-error").pt(5).text_size(11.5).line_height("16px").text_color(t.blocked).child(this.renameErr || "")))
           .when(!this.renameErr && Boolean(rc.warn), (el) => el.child(div().id("v-rename-warn").pt(5).text_size(11.5).line_height("16px").text_color(t.working).child(rc.warn || "")))

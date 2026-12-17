@@ -49,7 +49,8 @@ For the person (and Herdr's Secrets screen), --json on each:
   herdr-ws-secret broker install [--rebuild]|status|restart|uninstall
 
 Exit codes: 0 done, 2 usage, 3 no such secret, 4 expired, 5 refused by its rules, 6 the broker
-isn't running (Settings > Secrets, or herdr-ws-secret broker install), 7 the person said no, 1 other.
+isn't running or needs an update (Settings > Secrets, or herdr-ws-secret broker install), 7 the
+person said no, 1 other.
 `;
 
 function out(o) {

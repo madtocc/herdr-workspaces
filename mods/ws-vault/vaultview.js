@@ -489,12 +489,19 @@ export const RENAME_DIRTY_TIP = "Save or discard your changes first";
 
 // The pencil beside an open secret's name ({ enabled, tip }), or null on a new secret's form. Off
 // while something runs, while the secret has unsaved changes (a rename never meets a half-edited
-// form), and for a Protected secret (only the broker could rename one).
-export function renamePencil({ form = null, entry = null, dirty = false, busy = null } = {}) {
+// form), and for a Protected secret while the broker (which renames it) can't: its tip then has the
+// tier picker's words for that (the notice with Open Settings is on screen already).
+export function renamePencil({ form = null, entry = null, dirty = false, busy = null, status = null, mac = true } = {}) {
   if (!form || form.isNew || !entry) return null;
   if (dirty) return { enabled: false, tip: RENAME_DIRTY_TIP };
   if (busy) return { enabled: false, tip: "Rename" };
-  if (entry.tier === "protected") return { enabled: false, tip: "Protected secrets can't be renamed here yet" };
+  if (entry.tier === "protected") {
+    const b = blocked({ tier: "protected" }, { status, mac });
+    if (b) {
+      const tip = b.kind === "not-mac" ? "Protected needs macOS" : b.kind === "checking" ? "Checking the Protected broker…" : blockWords(b, { isNew: false, status }).title;
+      return { enabled: false, tip };
+    }
+  }
   return { enabled: true, tip: "Rename" };
 }
 
