@@ -445,8 +445,9 @@ export default class Presets extends View {
   // The Start dialog's button: the switcher's sidebar copy starts it, with the task.
   launch() {
     const split = props().split;
+    const folder = typeof props().folder === "string" && props().folder ? props().folder : null;
     setShared("workspaces.launch", { workspace: this.workspace, name: props().start, task: this.taskIn.value().trim(),
-      ...(split?.pane ? { split: { pane: split.pane, direction: split.direction === "down" ? "down" : "right" } } : {}), at: Date.now() });
+      ...(split?.pane ? { split: { pane: split.pane, direction: split.direction === "down" ? "down" : "right" } } : {}), ...(folder ? { folder } : {}), at: Date.now() });
     closeOverlay(props().overlay);
   }
 
@@ -456,7 +457,12 @@ export default class Presets extends View {
     const shown = spaces().find((s) => s.active);
     const split = props().split;
     const beside = split?.pane ? panes().find((p) => p.pane === split.pane) : null;
-    const where = beside ? `A new pane ${split.direction === "down" ? "below" : "right of"} “${beside.name || beside.program?.name || beside.title || "this pane"}”, in ${tilde(beside.cwd || shown?.folder || "~")}`
+    // props.folder (a Projects row's Start agent…): in that folder, a new tab in the shown space when it's the
+    // workspace's own on this computer, else a new space there (the switcher's startPreset()).
+    const folder = typeof props().folder === "string" && props().folder ? props().folder : null;
+    const local = !shared("workspaces.covered") && shown && !shown.machine ? shown : null;
+    const where = folder ? (local ? `A new tab in “${local.name}”, in ${tilde(folder)}` : `A new space in ${tilde(folder)}`)
+      : beside ? `A new pane ${split.direction === "down" ? "below" : "right of"} “${beside.name || beside.program?.name || beside.title || "this pane"}”, in ${tilde(beside.cwd || shown?.folder || "~")}`
       : shown ? `A new tab in “${shown.name}”, in ${tilde(focused()?.cwd || shown.folder || "~")}` : "A new space in the workspace's root";
     const launcher = shared("workspaces.launcher") === true;
     const system = launcher && ["claude", "codex", "agy", "pi"].includes(programIn(preset?.command));

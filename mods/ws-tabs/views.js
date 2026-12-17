@@ -174,7 +174,7 @@ export function moveSel(rows, sel, dir) {
 // shown full size: the screen that turns it on), then the shown space's Changes and Files (as Herdr's
 // "workspace.panels" has them, or while it's the one shown full size: Open file, a Cmd-click, a remote
 // or tab-less space show Files so whatever the panels say; none while the workspace has no space of
-// its own, covered). All spaces (no workspace chosen): History, then the space's.
+// its own, covered, but the one shown pinned to a project's folder there). All spaces (no workspace chosen): History, then the space's.
 //   ws: { scratch, specs } or null; space: the shown space or null; on(key): its add-on is on;
 //   has(key): the layout has its block (`screen-<key>`); shown: the key of the view shown full size
 //   here (its workspace's, or this space's), or null.
@@ -185,7 +185,9 @@ export function barViews({ ws = null, space = null, covered = false, on = () => 
     ? WORKSPACE_VIEWS.filter((k) => !(k === "worktrees" && ws.scratch) && !(k === "specs" && ws.specs !== true && shown !== "specs"))
     : ["history"];
   const enabled = Array.isArray(panels) ? panels : ["files", "changes"];
-  const spaceKeys = space && !covered ? SPACE_VIEWS.filter((k) => enabled.includes(k) || k === shown) : [];
+  // Covered, Files or Changes pinned to a project's folder (ws-spaces' Projects) keeps its tab while it's shown.
+  const spaceKeys = space && !covered ? SPACE_VIEWS.filter((k) => enabled.includes(k) || k === shown)
+    : covered && SPACE_VIEWS.includes(shown) ? [shown] : [];
   return [...mine, ...spaceKeys].filter((k) => on(k) && has(k));
 }
 

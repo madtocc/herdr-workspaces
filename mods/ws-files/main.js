@@ -189,6 +189,9 @@
 //    floating it stays until hidden.
 //    Narrow, the one column is drawn as before (treeHidden waits for the width), so the tree and the file are never
 //    both hidden. A floating window opened again in its place keeps it (21's hand-off).
+// 24. Projects (ws-spaces): a target with pin (a Projects row's folder) pins Files to that folder even when it's inside
+//    the one it follows; full size with no space of the workspace's (shared "workspaces.screen" folder, space null)
+//    it shows it all the same, and ↩ is left out while the workspace has no space (covered): there's nothing to go back to.
 // mod.clone itself rewrote the icon paths from mods/files/ to mods/ws-files/.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popup, ScrollHandle, h_resizable, resizable_panel } from "gpui-base";
@@ -641,7 +644,7 @@ export default class Files extends View {
       if (targetFor(target, me, now, this.targetsDone)) {
         this.targetsDone.add(target.id);
         setShared("workspaces.files.target", { ...target, taken: now });
-        this.wanted = { path: target.path, isDir: Boolean(target.isDir), line: target.line ?? null, col: target.col ?? null, on: target.on ?? null, root: typeof target.root === "string" ? target.root : null, move: typeof target.move === "string" ? target.move : null };
+        this.wanted = { path: target.path, isDir: Boolean(target.isDir), line: target.line ?? null, col: target.col ?? null, on: target.on ?? null, root: typeof target.root === "string" ? target.root : null, move: typeof target.move === "string" ? target.move : null, pin: target.pin === true };
         if (this.seen()) this.applyWanted(cx);
         if (p.screen || p.beside) this.handle.focus();
       }
@@ -886,6 +889,18 @@ export default class Files extends View {
     if (!this.context) this.refresh(cx);
     // The file open now: only the cursor moves (a reload would drop an unsaved draft).
     if (sameFile({ root: this.root, file: this.file, on: this.on }, w)) { this.jumpTo(w, cx); return; }
+    // A project's folder (ws-spaces' Projects, pin): pinned to that folder, even inside the one it follows. Back
+    // to a folder it showed before, its file and scope come back (refresh()); the one shown asked again stays.
+    if (w.pin && w.isDir) {
+      const here = this.place();
+      // The folder it follows already: no pin (and so no ↩), the tree at its top.
+      if (here.cwd === w.path && (here.on ?? null) === on) {
+        if (this.pin && !this.dirty) { this.pin = null; this.refresh(cx); }
+        if (!this.pin) this.setScope("", cx);
+      } else if (!this.pin || this.pin.root !== w.path || (this.pin.on ?? null) !== on) { this.pin = { root: w.path, on }; this.refresh(cx); }
+      cx.notify();
+      return;
+    }
     const follow = this.place();
     const inFollowed = follow.cwd && (follow.on ?? null) === on ? relFromRoot(follow.cwd, w.path) : null;
     // A pin goes only when nothing is unsaved (refresh() keeps a draft's folder).
@@ -2920,7 +2935,8 @@ export default class Files extends View {
     };
     return v_flex().flex_1().min_h(0)
       .child(h_flex().h(32).flex_none().pl(12).pr(6).gap(6).items_center()
-        .when(Boolean(this.pin), (s) => s.child(this.iconButton(t, "ws-files-unpin", "undo", followed ? `Back to ${followed}` : "Back to the followed folder", (cx) => this.unpin(cx))))
+        // ↩ goes back to the terminal it follows: none while the workspace has no space of its own (covered).
+        .when(Boolean(this.pin) && !shared("workspaces.covered"), (s) => s.child(this.iconButton(t, "ws-files-unpin", "undo", followed ? `Back to ${followed}` : "Back to the followed folder", (cx) => this.unpin(cx))))
         .child(this.withMenu(div().id("ws-files-root").flex_none().max_w(140).truncate().font_semibold().text_size(12.5).child(folder).when(this.menu?.rowId !== "root-name", (x) => x.tooltip(this.root ?? ""))
           .on_mouse_down("right", (e, cx) => this.openMenu(e, "root-name", { path: "", dir: true }, "root", cx)), "root-name", t))
         .when(Boolean(this.branch), (s) => s.child(h_flex().flex_1().min_w(0).gap(3).items_center().text_size(11.5).text_color(t.dim)

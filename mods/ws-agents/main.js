@@ -2704,6 +2704,11 @@ export default class Agents extends View {
     return v_flex()
       .size_full()
       .min_h(0)
+      // Its own height in layout px, for ws-spaces' Projects block to leave Agents at least 90 px of the lists.
+      .on_size_change((size) => {
+        const px = size.height / (Number(settings()?.zoom) || 1);
+        if (Math.abs((shared("sidebar.agents.px") ?? 0) - px) >= 0.5) setShared("sidebar.agents.px", px);
+      })
       .bg(t.chrome)
       .border_t(1)
       .border_color(t.border)

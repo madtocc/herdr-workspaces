@@ -37,13 +37,26 @@
 // timers only for a new space's wait (born, 1.5 s) and a reorder's retry (1 s); and a 15 s fallback,
 // skipped while the window is hidden or behind. One Map of tab -> folder per pass (spacefacts.js' cwdByTab) in place of a scan of
 // panes() per space, and "\0"-joined place keys (placeKey) in place of JSON.stringify/parse.
+// Projects (projfacts.js): in a normal workspace (not Scratch, not All spaces) the list is the workspace's
+// folders, not its spaces: a flat row per project ("folders" in workspace.jsonc, else the root when it's the
+// project, else the root's non-hidden folders), each there whether a space is open in it or not. A click
+// opens Files full size pinned to that folder (Changes, when it's the one shown full size), through the
+// switcher's sidebar copy (shared "workspaces.files.open" with pin, "workspaces.changes.open"); ⌥-click
+// beside the shown tab's terminals. Never space.select: the shown space, its tabs and its agents stay as
+// they are, and it works in a workspace with no space at all. The block is sized in layout px to its rows
+// (fitBlock(): at most 6 before it scrolls, a taller height dragged by hand kept, Agents left 90 px of the
+// lists from shared "sidebar.agents.px"), so the footer's fold leaves it put. Remote machines keep their
+// header and space rows under the projects, only where one has spaces in the workspace or wants attention
+// (a login, a reconnect, the logout warning). A folder that isn't there any more is dimmed, "Missing".
+// Scratch and All spaces keep the Spaces list as it was.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, hc, theme, shared, setShared, watchFolder, window, layout, home, settings } from "herdr";
+import { spaces, machines, panes, run, openOverlay, hc, theme, shared, setShared, watchFolder, window, layout, home, settings, notify } from "herdr";
 import { exec } from "./posix.js";
 import { repoName, spaceAvatar, sameAsName } from "./names.js";
 import { placeKey, parsePlaceKey, cwdByTab, placeFromMap, whereFromMap, orderingKey, dueKeys } from "./spacefacts.js";
+import { projectsMode, projectPaths, projectRows, blockPx, projectAsk, pushAsk, litPath, ROW as PROJECT_ROW } from "./projfacts.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -199,6 +212,7 @@ export default class Spaces extends View {
         cx.timer.after(Math.max(0, BORN_WAIT - (now - born)) + 20, (cx) => { this.waking.delete(s.id); cx.notify(); });
       }
     }
+    if (this.projDue || now - (this.projAt ?? 0) > FALLBACK) this.checkProjects(cx);
     const due = dueKeys(this, { now, sp, ps: panes(), ms: machines(), win: window(), fallback: FALLBACK });
     if (due.size) this.refreshGit(due, cx);
     this.scheduleRetry(cx);
@@ -391,9 +405,12 @@ export default class Spaces extends View {
     return out.filter(r => this.shown.has(r.w.id));
   }
 
-  // The rows, under a header per machine once one isn't this computer.
-  grouped(t, collapsed, map) {
+  // The rows, under a header per machine once one isn't this computer. remoteOnly (Projects): only the
+  // other machines' headers and spaces, each only where it has spaces in the workspace or wants attention
+  // (a login, a reconnect, the logout warning); this.remotePx is about how tall they are.
+  grouped(t, collapsed, map, remoteOnly = false) {
     const ws = workspace();
+    this.remotePx = 0;
     const rows = this.ordered(map).filter((r) => inWorkspace(r.w, ws));
     const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t, map));
     // Where the shown space's row lands among the children this returns: the list scrolls by its direct
@@ -407,13 +424,14 @@ export default class Spaces extends View {
         || spaces().some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
     };
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
+    if (remoteOnly && !remote.length) return [];
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
       if (!rows.length && ws) return this.emptyWorkspace(ws, t, collapsed);
       this.activeAt = rows.findIndex((r) => r.w.active);
       return rows.map(draw);
     }
-    const machineNames = [null, ...remote];
+    const machineNames = remoteOnly ? remote : [null, ...remote];
     return machineNames.flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
       const repair = this.reconnecting[m];
@@ -461,9 +479,10 @@ export default class Spaces extends View {
           .child(h_flex().size(18).rounded(5).border_1().border_color(t.dim).items_center().justify_center()
             .child(svg("mods/workspace-chrome/plus.svg").size(10))))
         .when(!collapsed, el => el.child(svg("mods/workspace-chrome/plus.svg").size(12)).child("New space there"));
-      if (!collapsed && rebuilt) { before += 1; return [head]; }
-      // Another machine with nothing in the shown workspace stays out of it.
-      if (ws && m && !mine.length) return [];
+      if (!collapsed && rebuilt) { before += 1; this.remotePx += 26; return [head]; }
+      // Another machine with nothing in the shown workspace stays out of it (under Projects, unless it wants attention).
+      const asks = remoteOnly && (Boolean(login) || machine?.keeps_running_after_logout === false);
+      if (ws && m && !mine.length && !asks) return [];
       const cell = collapsed ? railCell : (el) => el;
       // Herdr's rows under the header: the login command and a Copy, which keeps "Copied"'s width from the start.
       const copyLabel = (shown, other) => v_flex().items_center().child(div().child(shown)).child(div().h(0).overflow_hidden().invisible().child(other));
@@ -476,6 +495,7 @@ export default class Spaces extends View {
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? copyLabel("Copied", "Copy") : copyLabel("Copy", "Copied"))))] : [];
       const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
+      this.remotePx += (collapsed ? 30 : 26) + guidance.length * 48 + (folded ? 0 : mine.length ? mine.reduce((n, r) => n + rowHeight(r), 0) : 28);
       const first = folded ? -1 : mine.findIndex((r) => r.w.active);
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
       before += items.length;
@@ -580,6 +600,144 @@ export default class Spaces extends View {
       .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
   }
 
+  // --- Projects (projfacts.js) ---
+
+  // The shown workspace's projects, { path, name, label } each; worked out again only when its folders change.
+  projects(ws) {
+    const paths = projectPaths(ws);
+    const key = `${ws?.id ?? ""}\n${paths.join("\n")}`;
+    if (this.projKey !== key) { this.projKey = key; this.projList = projectRows(paths); this.projDue = true; }
+    return this.projList;
+  }
+
+  // Which projects' folders are there: one that was moved or deleted is drawn Missing, and nothing runs
+  // in it. From checkNew() (a timer), when the list changed and every FALLBACK.
+  checkProjects(cx) {
+    const ws = workspace();
+    if (!projectsMode(ws) || this.projBusy) return;
+    const paths = this.projects(ws).map((r) => r.path);
+    this.projDue = false;
+    this.projAt = Date.now();
+    if (!paths.length) return;
+    this.projBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("sh", ["-c", 'for p; do if [ -d "$p" ]; then echo y; else echo n; fi; done', "sh", ...paths]);
+        const out = r.stdout.split("\n");
+        const missing = new Set(paths.filter((_p, i) => out[i] === "n"));
+        const before = this.missing ?? new Set();
+        if (missing.size !== before.size || [...missing].some((p) => !before.has(p))) { this.missing = missing; cx.notify(); }
+      } catch {}
+      this.projBusy = false;
+    });
+  }
+
+  // A click on a project: Files full size pinned to its folder, or Changes when that's the one shown full size;
+  // ⌥ beside the shown tab's terminals. The switcher's sidebar copy opens it; no space is selected.
+  openProject(r, alt) {
+    if (this.missing?.has(r.path)) {
+      notify({ title: `${r.label} is missing`, body: `${tildePath(r.path)} isn't there any more.`, level: "warning" });
+      return;
+    }
+    const now = Date.now();
+    const { key, ask } = projectAsk(r.path, { screen: shared("workspaces.screen") ?? null, alt, now, id: `${now}-project-${Math.random().toString(36).slice(2, 8)}` });
+    setShared(key, pushAsk(shared(key), ask, now));
+  }
+
+  // A project's tooltip: its name, its folder as ~/…, and Missing when the folder isn't there.
+  projectTip(r) {
+    const missing = this.missing?.has(r.path);
+    return [r.label, `${tildePath(r.path)}${missing ? " · Folder missing" : ""}`].join("\n");
+  }
+
+  projectRow(r, t, lit) {
+    const missing = Boolean(this.missing?.has(r.path));
+    return h_flex()
+      .id(`project-${r.path}`)
+      .px(8)
+      .h(PROJECT_ROW)
+      .flex_none()
+      .gap(9)
+      .items_center()
+      .rounded(8)
+      .cursor_pointer()
+      .when(lit, (el) => el.bg(t.selected))
+      .when(!lit, (el) => el.hover((s) => s.bg(t.hover)))
+      .on_click((e) => this.openProject(r, Boolean(e?.modifiers?.alt)))
+      .child(svg("mods/workspace-chrome/folder.svg").size(13).flex_none().text_color(missing ? t.dim : t.muted))
+      .child(div().id(`project-name-${r.path}`).flex_initial().min_w(SIDE_MIN).truncate().text_color(missing ? t.dim : t.foreground)
+        .tooltip(this.projectTip(r)).child(r.label))
+      .child(missing
+        ? div().flex_auto().min_w(0).flex().justify_end().text_size(11.5).text_color(t.dim).child("Missing")
+        : div().flex_1());
+  }
+
+  // The rail's cell: the project's first letter, its name and folder on hover.
+  projectCell(r, t, lit) {
+    const missing = Boolean(this.missing?.has(r.path));
+    return railCell(h_flex()
+      .id(`project-${r.path}`)
+      .w(RAIL_CELL)
+      .h(26)
+      .rounded(6)
+      .justify_center()
+      .items_center()
+      .cursor_pointer()
+      .when(lit, (el) => el.bg(t.selected))
+      .when(!lit, (el) => el.hover((s) => s.bg(t.hover)))
+      .tooltip(this.projectTip(r))
+      .on_click((e) => this.openProject(r, Boolean(e?.modifiers?.alt)))
+      .child(div().text_color(lit ? t.foreground : missing ? t.dim : t.muted).child(spaceAvatar(r.name))));
+  }
+
+  // The Projects list: a row per project, then the other machines that have spaces here or want attention.
+  projectList(ws, t, collapsed, map) {
+    const rows = this.projects(ws);
+    const lit = litPath(shared("workspaces.screen") ?? null, rows.map((r) => r.path));
+    const drawn = rows.map((r) => (collapsed ? this.projectCell(r, t, lit === r.path) : this.projectRow(r, t, lit === r.path)));
+    const none = !rows.length && !collapsed ? [div().px(8).h(PROJECT_ROW).flex_none().flex().items_center().text_size(12).text_color(t.dim).child("No projects yet")] : [];
+    const remote = this.grouped(t, collapsed, map, true);
+    this.activeAt = lit ? rows.findIndex((r) => r.path === lit) : -1;
+    this.fitBlock(rows.length, this.remotePx + (remote.length ? 8 : 0));
+    return [...drawn, ...none, ...(remote.length ? [div().h(8).flex_none()] : []), ...remote];
+  }
+
+  // The block's height in layout px (projfacts.js blockPx): its rows, at most MAX_ROWS before it scrolls,
+  // a taller height dragged by hand kept (localStorage "projects.dragged"), Agents left 90 px of the lists.
+  // From render, as ws-chrome sizes the footer: each height is asked for once, so a clamp doesn't loop.
+  fitBlock(rows, extra) {
+    const node = find(layout(), "spaces");
+    if (!node) return;
+    const now = node.size?.px ?? null, at = Date.now();
+    const own = Number(shared("sidebar.spaces.px")), agents = Number(shared("sidebar.agents.px"));
+    const room = own > 0 && agents > 0 ? own + agents : null;
+    if (this.dragged === undefined) { const d = Number(localStorage.getItem("projects.dragged")); this.dragged = d > 0 ? d : null; }
+    // Not what was asked, a second after: dragged by hand, or clamped (the layout's min, a short window). Taller than
+    // the rows need is kept as dragged; anything else stays as it is until the rows change (sizeHeld: not asked again,
+    // so a clamp never loops).
+    if (this.asked && now && Math.abs(now - this.asked.px) > 1 && at - this.asked.at > 1000) {
+      const fit = blockPx({ rows, extra, room });
+      this.dragged = now > fit ? now : null;
+      if (this.dragged) localStorage.setItem("projects.dragged", String(this.dragged)); else localStorage.removeItem("projects.dragged");
+      this.sizeHeld = blockPx({ rows, extra, dragged: this.dragged, room });
+      this.asked = { px: now, at };
+    }
+    const want = blockPx({ rows, extra, dragged: this.dragged, room });
+    if (this.sizeHeld != null && this.sizeHeld !== want) this.sizeHeld = null;
+    if ((this.asked?.px === want || this.sizeHeld === want) && now) return;
+    this.asked = { px: want, at };
+    if (now !== want) run("layout.resize", { id: "spaces", px: want });
+  }
+
+  // Back to sharing the lists by weight (Scratch, All spaces): as tall as Agents' weight, as the layout has it.
+  unfitBlock() {
+    this.asked = null;
+    const node = find(layout(), "spaces");
+    if (!node?.size?.px || this.unfitAt && Date.now() - this.unfitAt < 1000) return;
+    this.unfitAt = Date.now();
+    run("layout.resize", { id: "spaces", weight: find(layout(), "agents")?.size?.weight ?? 1 });
+  }
+
   // The New space dialog (ws-switcher's), for the shown workspace. In Scratch it has
   // only the name, and is what a plain click on the + opens too (ws-switcher's askScratch()).
   // Tall enough for its error line, and for its folder chips (the root and up to five folders, then
@@ -635,7 +793,9 @@ export default class Spaces extends View {
       changed = true;
     }
     if (changed) setShared("space.colors", kept);
-    const list = this.grouped(t, collapsed, cwdByTab(panes()));
+    const ws = workspace(), proj = projectsMode(ws);
+    if (!proj) this.unfitBlock();
+    const list = proj ? this.projectList(ws, t, collapsed, cwdByTab(panes())) : this.grouped(t, collapsed, cwdByTab(panes()));
     // Bring the shown space into view when it, or its place in the list, changes; a row already in view stays put.
     const active = sp.find((p) => p.active)?.id;
     if (active !== this.revealed || this.activeAt !== this.revealedAt) {
@@ -650,10 +810,10 @@ export default class Spaces extends View {
         const px = size.height / (Number(settings()?.zoom) || 1);
         if (Math.abs((shared("sidebar.spaces.px") ?? 0) - px) >= 0.5) setShared("sidebar.spaces.px", px);
       })
-      .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
+      .child(h_flex().h(31).flex_none().pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())
-        .when(!collapsed, el => el.child("Spaces"))
-        .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
+        .when(!collapsed, el => el.child(proj ? "Projects" : "Spaces"))
+        .when(!proj, el => el.child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
           .when(this.holding !== null, el => el.bg(t.selected))
           .tooltip(workspace()?.scratch ? "New scratch space" : `New space${workspace()?.root ? ` in ${tildePath(workspace().root)}` : ""}. Hold or right-click to name it and choose its folder`)
           // A click: a space in the workspace's root. Held for HOLD ms, or right-clicked:
@@ -677,8 +837,8 @@ export default class Spaces extends View {
             else run("space.new", workspace()?.root ? { folder: workspace().root } : {});
           })
           .on_mouse_down("right", () => { this.holding = null; this.askNewSpace(); })
-          .child(svg("mods/workspace-chrome/plus.svg").size(14))))
-      .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
+          .child(svg("mods/workspace-chrome/plus.svg").size(14)))))
+      .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(proj ? 8 : 14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the shown space out.
         .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
