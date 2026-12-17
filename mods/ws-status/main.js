@@ -49,6 +49,10 @@
 // Its shared entry is then { rows: null, account, label, reading, ghost } or { …, failed }
 // (usagefacts.js pendingText()).
 //
+// Also (bottom terminal panel, 2026-12-17): Terminal, before the commands hint, toggles the bottom
+// terminal panel (terminalButton(): an ask for ws-tabs' main copy) and is lit while it's open; while it's
+// hidden it has a red dot when a run button's run in it failed, else a green one while one runs.
+//
 // Shared: workspaces.usage   { <plan>: { rows, at, from, tried, account } }: what the bar's copy
 //                            read, for the panel (rows: usagefacts.js)
 //         workspaces.usage.ask { at }: the panel's Refresh asks the bar's copy to read again
@@ -63,6 +67,16 @@ import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { claudeReportRows, agyReportRows, codexReportRows, codexRolloutRows, claudeStatusRows, barPlans, canTurnOff, customizeRows, planOn, unitOn, usageUnits, panelBlocks, barText, subBarText, hoverLines, resetsText, agoText, staleOf, followFeature, firstWaiting, isWarm, defaultAccounts, envArgs, accountLabel, pendingText } from "./usagefacts.js";
 import { SETTINGS_FILE, parseSettings, featureOn, withUsageSetting } from "./settingsfacts.js";
+import { askQueue } from "./drawerfacts.js";
+
+// The bottom terminal panel (ws-tabs' drawer.js does it): Terminal asks the tab bar's main copy to toggle it
+// (shared "workspaces.terminal.ask") and is lit while it's open (shared "workspaces.terminal.state").
+const TERMINAL_ASK = "workspaces.terminal.ask";
+let termAsked = 0;
+const askTerminal = (action) => {
+  const now = Date.now();
+  setShared(TERMINAL_ASK, askQueue(shared(TERMINAL_ASK), { action }, now, `${now}-${++termAsked}-${Math.random().toString(36).slice(2, 7)}`));
+};
 
 // The plans the bar shows, in its order: how to ask each agent for its usage without
 // a model turn, and what its sources are called. Claude's runs with no hooks, no MCP
@@ -376,12 +390,34 @@ export default class WorkspaceStatus extends View {
   // The palette key as actually bound, not a hardcoded one; without a
   // binding the hint stays useful ("commands") instead of lying.
   hint(t) {
+    const key = this.keyOf("app.palette");
+    return key ? `${key}  commands` : "commands";
+  }
+
+  // The global key bound to an action, as the person reads it (⌘K, Ctrl+Shift+J), or null.
+  keyOf(action) {
     const mac = window()?.platform === "macos";
     const mod = { cmd: mac ? "⌘" : "Ctrl+", ctrl: mac ? "⌃" : "Ctrl+", shift: mac ? "⇧" : "Shift+", alt: mac ? "⌥" : "Alt+", option: mac ? "⌥" : "Alt+" };
-    const b = keys().find((k) => k.section === "global" && k.action === "app.palette");
+    const b = keys().find((k) => k.section === "global" && k.action === action);
     const parts = b && b.keys.endsWith("--") ? [...b.keys.slice(0, -2).split("-"), "-"] : b?.keys.split("-");
-    const key = parts && parts.map((p) => mod[p.toLowerCase()] ?? p.toUpperCase()).join("");
-    return key ? `${key}  commands` : "commands";
+    return parts ? parts.map((p) => mod[p.toLowerCase()] ?? p.toUpperCase()).join("") : null;
+  }
+
+  // Terminal: toggles the bottom terminal panel; lit while it's open.
+  terminalButton(t) {
+    const state = shared("workspaces.terminal.state") ?? null;
+    const open = Boolean(state?.open);
+    const key = this.keyOf("ws-tabs.terminal");
+    // While it's hidden: a red dot when a run in it failed, else a green one while a run in it runs.
+    const dot = !open && state?.failed ? t.blocked : !open && state?.running ? t.ansi2 ?? t.done : null;
+    return h_flex().id("terminal-toggle").h(20).px(6).ml(-6).gap(6).items_center().rounded(4).cursor_pointer()
+      .when(open, (el) => el.bg(t.hover).text_color(t.foreground))
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(`${open ? "Hide" : "Show"} the bottom terminal${key ? ` (${key})` : ""}`)
+      .on_click(() => askTerminal("toggle"))
+      .child(svg("mods/ws-chrome/terminal.svg").size(13))
+      .child("Terminal")
+      .when(Boolean(dot), (el) => el.child(div().size(6).flex_none().rounded(3).bg(dot)));
   }
 
   // The plans that have rows, with them.
@@ -715,6 +751,7 @@ export default class WorkspaceStatus extends View {
           .child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))))
       .child(div().flex_1())
       .when(bar.shown.length > 0 || bar.hidden || pending.length > 0, el => el.child(this.usage(t, bar.shown, pending)))
+      .child(this.terminalButton(t))
       .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(this.hint(t)));
   }
 }

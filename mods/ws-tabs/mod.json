@@ -67,6 +67,12 @@
       "words": "view specs decisions adr architecture"
     },
     {
+      "title": "Toggle bottom terminal",
+      "command": "ws-tabs.terminal",
+      "group": "Workspaces",
+      "words": "terminal shell panel drawer console bottom"
+    },
+    {
       "title": "Show Needs you",
       "command": "ws-tabs.inbox",
       "group": "Workspaces",

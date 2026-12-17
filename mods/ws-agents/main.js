@@ -165,9 +165,13 @@ function presetsFor(id) {
   const own = (id && p.workspaces?.[id]) || [];
   return [...own, ...(p.global ?? []).filter((g) => !own.some((o) => o.name === g.name))].filter((x) => !x.error);
 }
-// An agent is in it when its space is (or its space is the shown one, still being placed).
+// An agent is in it when its space is (or its space is the shown one, still being placed), or when its
+// terminal is one of the workspace's bottom terminal panel (no space: labelled ws.drawer=<its id>, "scratch"
+// for Scratch).
 function inWorkspace(a, ws) {
   if (!ws) return true;
+  const bucket = ws.scratch ? "scratch" : ws.id;
+  if (terminals().some((t) => t.address === a.address && t.labels?.["ws.drawer"] === bucket)) return true;
   const assigned = shared("workspaces.assigned") ?? {};
   return assigned[a.space] === ws.id || (!(a.space in assigned) && spaces().some((s) => s.id === a.space && s.active));
 }
@@ -175,6 +179,18 @@ function inWorkspace(a, ws) {
 // A click here means "show me this": one of the workspace's screens (its board, its
 // worktrees: ws-switcher's shared "workspaces.screen") gives way to the tabs.
 const showTabs = () => { if (shared("workspaces.screen")) setShared("workspaces.screen", null); };
+
+// An agent started in a bottom terminal panel terminal has no pane (the terminal is labelled ws.drawer): its
+// row asks the panel's controller (ws-tabs drawer.js, shared "workspaces.terminal.ask", as askQueue() in
+// drawerfacts.js keeps it: 10 s old at most, the last 16) to open the panel on its tab, and the view shown
+// above stays. Returns true when it asked.
+function focusInPanel(address) {
+  if (!terminals().some((t) => t.address === address && t.labels?.["ws.drawer"])) return false;
+  const now = Date.now(), q = shared("workspaces.terminal.ask");
+  const list = (Array.isArray(q) ? q : []).filter((a) => a && typeof a === "object" && now - (a.at ?? 0) < 10000);
+  setShared("workspaces.terminal.ask", [...list, { action: "focus", terminal: address, id: `${now}-agent-${Math.random().toString(36).slice(2, 7)}`, at: now }].slice(-16));
+  return true;
+}
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -2582,7 +2598,7 @@ export default class Agents extends View {
           .gap(4)
           .when(lit(a), (el) => el.bg(t.selected))
           .hover((s) => s.bg(t.hover))
-          .on_click(() => { showTabs(); run("pane.focus", { pane: a.pane }); })
+          .on_click(() => { if (focusInPanel(a.address)) return; showTabs(); run("pane.focus", { pane: a.pane }); })
           // Its tooltip goes while its own menu is open (quietTip()), until the pointer leaves the row.
           .on_mouse_down("right", (e, cx) => { cx.stop_propagation(); this.tipOff = `ag-${a.address}`; cx.notify(); this.menuAt(cx, a, label(a) || a.space_name, a.status, true, null, pressAt(e)); })
           .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(lit(a) ? t.foreground : t.muted).child(String(i + 1)))
@@ -2647,7 +2663,7 @@ export default class Agents extends View {
         })
         .when(this.dragging(a.address), (el) => el.opacity(0.45))
         .on_mouse_down("left", (e) => this.pressRow(e, { terminal: a.address, label: full && more ? `${name} · ${more}` : String(name || a.address), icon: a.program?.icon ?? null, tint: a.program?.tint ?? true }))
-        .on_click(() => { if (this.clickSuppressed()) return; showTabs(); run("pane.focus", { pane: a.pane }); })
+        .on_click(() => { if (this.clickSuppressed()) return; if (focusInPanel(a.address)) return; showTabs(); run("pane.focus", { pane: a.pane }); })
         .on_mouse_down("right", (e, cx) => { cx.stop_propagation(); this.tipOff = `ag-${a.address}`; cx.notify(); this.menuAt(cx, a, full && more ? `${name} · ${more}` : name, a.status, true, null, pressAt(e)); })
         .when(Boolean(pic), el => el.child(div().id(`agent-fold-${a.address}`)
           .when(subs.length > 0, el => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => {

@@ -132,6 +132,15 @@
 //   workspaces.move      [{ id, terminal, place: "beside" | "tab", pane?, edge?, index?, space?, name?, at }]: live
 //                        terminals to move (the overlay's drops, a pane's Pop out, the picker's Move tab here); ws-tabs'
 //                        main copy does each once, in order (terminal.park, then terminal.keep)
+//   workspaces.terminal.ask    [{ id, action: "toggle" | "open" | "hide" | "focus" | "start" | "close" | "rename" | "move" |
+//                        "expand", terminal?, folder?, pick?, name?, argv?, labels?, at }]: the status bar's Terminal,
+//                        "ws-tabs.terminal", the bottom panel's header (ws-terminal), an agent's row in ws-agents and a run
+//                        button's tab ask ws-tabs' main copy to open, hide, start, close, rename, move or expand the bottom
+//                        terminal panel or show one of its tabs (its drawer.js does each once, in order)
+//   workspaces.terminal.state  { open, expanded, bucket, active, count, running, failed, dots }: the bottom terminal panel as
+//                        ws-tabs' main copy last saw it (written when it changes; running and failed: a run button's tab
+//                        in this workspace's panel, dots: { terminal: "running" | "failed" } of them), for the status bar's
+//                        Terminal and the panel's header
 //   workspaces.launch    { workspace, name, task, split?: { pane, direction }, folder?, at }: ws-presets' Start asks this block to
 //                        start a preset (split: beside that pane, from a pane header's split picker; folder: in that
 //                        folder, from a Projects row's or the empty workspace's Start agent…). Or
@@ -1453,7 +1462,11 @@ export default class Workspaces extends View {
     // Herdr always shows a space. While the shown workspace has none of its own here
     // (its last one closed, or it was chosen empty), the empty block covers the other one's.
     const covered = this.loaded && Boolean(active) && (!shown || (this.known.has(shown) && ownerOf(shown) !== active));
-    const paneNow = focused()?.pane ?? "";
+    // A layout terminal block (the bottom terminal panel) has the keyboard: no pane is focused, and the work
+    // area hasn't changed, so the pane focused last still counts (a view shown full size stays).
+    const f = focused();
+    if (f?.pane) this.paneSeen = f.pane;
+    const paneNow = f?.pane ?? (f?.terminal ? this.paneSeen ?? "" : "");
     this.coverWork(covered, sp.find((s) => s.id === shown), this.screen(active, `${shown}/${tabNow}/${paneNow}`, now, covered));
   }
 

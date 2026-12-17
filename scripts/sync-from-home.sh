@@ -42,9 +42,14 @@ done < "$dst/scripts/copies.txt"
 set +f
 
 mkdir -p "$dst/layouts"
-cp "$src/layouts/workspaces.json" "$dst/layouts/workspaces.json"
+# The layout as it ships (scripts/layout-from-home.mjs): the bottom terminal panel hidden on its placeholder
+# (never a live terminal address), and your own clicks (sizes, what's shown) that its layout.set wrote into
+# the file left out, in the package's key order. Needs Node, as scripts/check.sh does.
+node "$dst/scripts/layout-from-home.mjs" "$src/layouts/workspaces.json" "$dst/layouts/workspaces.json" >"$dst/layouts/workspaces.json.new" ||
+  { rm -f "$dst/layouts/workspaces.json.new"; echo "layouts/workspaces.json wasn't synced" >&2; exit 1; }
+mv "$dst/layouts/workspaces.json.new" "$dst/layouts/workspaces.json"
 
-for mod in ws-switcher ws-spaces ws-agents ws-board ws-worktrees ws-history ws-notes ws-presets ws-chrome ws-automations ws-tabs ws-pane ws-new-menu ws-toast ws-status ws-settings ws-changes ws-files ws-open ws-notifications ws-vault ws-specs ws-inbox ws-empty-space; do
+for mod in ws-switcher ws-spaces ws-agents ws-board ws-worktrees ws-history ws-notes ws-presets ws-chrome ws-automations ws-tabs ws-pane ws-new-menu ws-toast ws-status ws-settings ws-changes ws-files ws-open ws-notifications ws-vault ws-specs ws-inbox ws-empty-space ws-terminal; do
   rm -rf "$dst/mods/$mod"
   mkdir -p "$dst/mods/$mod"
   (cd "$src/mods/$mod" && find . -type f ! -name jsconfig.json ! -name gpui-kit.d.ts ! -name '.*' ! -name '*.error') |

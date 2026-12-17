@@ -38,7 +38,8 @@
 //   (a key) opens the list, and closes it when it's open (shared "workspaces.notifications.open"); the
 //   popup is opened at the list's most height (556) and fits what the list draws;
 // - Run buttons (run.js, runfacts.js): before the bell (not in Scratch), the workspace's pinned buttons and
-//   a ▶ in one outlined box. A button's click runs its command in a new tab named after it (or shows its
+//   a ▶ in one outlined box. A button's click runs its command in a new tab named after it, in the bottom
+//   terminal panel on this computer (drawer.js startRun(); a space on another machine: a tab there) (or shows its
 //   running tab), its right-click has Stop, Restart, Run another, Edit…; the ▶ opens the Run menu
 //   (props.runMenu) and New button…, a dialog of this mod (props.runDialog). Clicks ask the bar's main copy
 //   (shared "workspaces.run.ask", takeRuns() on the move timer), which also watches the shown workspace's
@@ -100,6 +101,14 @@
 //   so the tab read "Antigravity"): ws-agents publishes the titles (shared "workspaces.agents.titles",
 //   { address: title }) and tabLabel() takes its lead agent's (tabfacts.js withConversation(): a name the
 //   person gave the tab wins, then a live title that says something); the tab's tooltip has it whole.
+// - the bottom terminal panel (drawer.js, drawerfacts.js): this bar's main copy is its controller, since the
+//   panel's own blocks start hidden and the sidebar can be hidden. "ws-tabs.terminal" (the palette's Toggle
+//   bottom terminal, a key) and the status bar's Terminal ask it (shared "workspaces.terminal.ask"); it opens
+//   the layout's `drawer` column on the shown workspace's live panel terminal (layout.set binds the
+//   `drawer-term` block to it), starting a shell (hc run --keep, labelled ws.drawer=<bucket>, no space or
+//   tab) when there's none, and hides it again (its terminals keep running). A render that sees the panel's
+//   terminal gone queues a look that shows another of the workspace's, or hides the panel; the state goes in
+//   shared "workspaces.terminal.state" for the status bar and the panel's header.
 // With an older layout (its own bar over the screens, props.screens, and the Back row, props.back),
 // that copy draws the same bar over a screen, and the Back row nothing.
 
@@ -110,6 +119,7 @@ import { DRAG, MOVE, BOUNDS, GAP, toBox, toPoint, farEnough, workBody, paneRects
 import { tabsMode, agentsListShown, hiddenTabs, isAgyAgent, isGenericAgyTitle, withConversation } from "./tabfacts.js";
 import { holderTabIds, holderPlan, holderScreen, takesKeyboard } from "./holderfacts.js";
 import * as Run from "./run.js";
+import * as Drawer from "./drawer.js";
 import { foldBar, foldRoom, paletteBlock, runButtonsOff } from "./runfacts.js";
 import { askBlocker, VIEWS, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, barViews, pillTip, itemWidth, bellWidth, BELL_WIDTH, foldViews, stripWidth } from "./views.js";
 
@@ -451,6 +461,9 @@ export default class Tabs extends View {
         // The palette's Show Needs you: the switcher shows it full size (again: back to the terminals); with
         // Notifications off, or the switcher not running, a toast says so (ask()).
         if (text === "inbox") { if (once(text)) ask("inbox", { toggle: true }); continue; }
+        // The palette's Toggle bottom terminal (or its key): an ask the main copy does (drawer.js), so it
+        // works with the sidebar hidden and before the panel's own header ever showed.
+        if (text === "terminal") { if (once(text)) Drawer.ask("toggle"); continue; }
         // The palette's Run… (the Run menu, closed when it's open) and Add run button… (the New button
         // dialog), for the shown workspace; where there are no run buttons (Scratch, All spaces), a toast
         // says so (runfacts.js paletteBlock()).
@@ -471,6 +484,11 @@ export default class Tabs extends View {
     // Live terminals' moves: taken here, one at a time (runMoves()).
     movesSeen ??= drainMoves(shared(MOVE), [], Date.now()).seen;
     this.moveQueue = [];
+    // The bottom terminal panel (drawer.js): its asks are taken on the same timer, one at a time.
+    this.drawerQueue = [];
+    this.drawerBusy = false;
+    this.queueDrawerLook = (cx) => this.queueDrawer(cx);
+    cx.timer.after(3100, (cx) => this.queueDrawer(cx));
     cx.timer.every(100, (cx) => this.takeMoves(cx));
     // Run buttons (run.js), this main copy: what a click asked is done by the move timer above
     // (takeMoves() calls takeRuns()), one at a time. No timer of their own: render queues a look when the
@@ -588,13 +606,13 @@ export default class Tabs extends View {
   takeRuns(cx) {
     // Stop and Restart (seconds of grace) run in a task of their own, so they hold nothing up (Run.offQueue()).
     for (const a of Run.takeAsks()) {
-      if (Run.offQueue(a)) cx.spawn(async (cx) => { await Run.doAsk(a, cx).catch((e) => notify({ title: String(e?.message ?? e), level: "warning" })); cx.notify(); });
+      if (Run.offQueue(a)) cx.spawn(async (cx) => { await Run.doAsk(a, cx, this).catch((e) => notify({ title: String(e?.message ?? e), level: "warning" })); cx.notify(); });
       else this.runQueue.push(a);
     }
     if (this.runBusy || !this.runQueue.length) return;
     this.runBusy = true;
     cx.spawn(async (cx) => {
-      while (this.runQueue.length) await Run.doAsk(this.runQueue.shift(), cx).catch((e) => notify({ title: String(e?.message ?? e), level: "warning" }));
+      while (this.runQueue.length) await Run.doAsk(this.runQueue.shift(), cx, this).catch((e) => notify({ title: String(e?.message ?? e), level: "warning" }));
       this.runBusy = false;
       // A start was made: settle it from here too, so it ends even while the window isn't drawn.
       if (Object.keys(shared(Run.STARTING) ?? {}).length) this.queueSettle(cx);
@@ -656,11 +674,28 @@ export default class Tabs extends View {
     openOverlay({ mod: "ws-tabs", kind: "popup", width: Run.MENU_W, height: Run.menuHeight(ws), at, props: { runMenu: { ws } } });
   }
 
+  // ---- the bottom terminal panel (drawer.js; this bar's main copy)
+
+  // From render, when what a look goes by changed (Drawer.lookKey()): one look on a timer, coalesced. The
+  // core's terminals count as known once any is listed, or 3 s after this copy started (a look before
+  // that could take the panel's own terminal for gone).
+  queueDrawer(cx) {
+    if (!cx?.timer) return;
+    if (this.drawerQueued) { this.drawerDirty = true; return; }
+    this.drawerQueued = true;
+    cx.timer.after(0, (cx) => cx.spawn(async (cx) => {
+      const ready = terminals().length > 0 || Date.now() - this.startedAt > 3000;
+      try { await Drawer.look(this, cx, ready); } catch { /* the next change looks again */ } finally { this.drawerQueued = false; }
+      if (this.drawerDirty) { this.drawerDirty = false; this.queueDrawer(cx); }
+    }));
+  }
+
   // ---- the move runner (this bar's main copy)
 
   // New moves in shared "workspaces.move": each once, in order, one at a time.
   takeMoves(cx) {
     if (this.runQueue) this.takeRuns(cx);
+    if (this.drawerQueue) Drawer.takeAll(this, cx);
     const q = shared(MOVE);
     const last = Array.isArray(q) && q.length ? q[q.length - 1]?.id : null;
     if (last !== this.moveLast) {
@@ -1127,6 +1162,12 @@ export default class Tabs extends View {
       const focusNow = focused()?.terminal ?? null;
       if (this.runFocus !== undefined && focusNow !== this.runFocus) { const hit = Run.focusAck(this.runFocus, focusNow); if (hit) this.queueAck(cx, hit); }
       this.runFocus = focusNow;
+    }
+    // The bottom terminal panel (the main copy): a look when it or its terminals changed.
+    if (this.drawerQueue) {
+      Drawer.noteFocus(this);
+      const key = Drawer.lookKey();
+      if (key !== this.drawerSeen) { this.drawerSeen = key; this.queueDrawer(cx); }
     }
     const root = layout();
     // Over a view shown full size: an older layout's own bar there (props.screens), or this bar,
