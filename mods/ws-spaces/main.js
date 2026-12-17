@@ -52,11 +52,23 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, hc, theme, shared, setShared, watchFolder, window, layout, home, settings, notify } from "herdr";
+import { spaces, machines, panes, run, openOverlay, hc, theme, shared, setShared, watchFolder, window, layout, home, settings, notify, props, closeOverlay, pickFolder, readTextFile, writeTextFile } from "herdr";
 import { exec } from "./posix.js";
 import { repoName, spaceAvatar, sameAsName } from "./names.js";
 import { placeKey, parsePlaceKey, cwdByTab, placeFromMap, whereFromMap, orderingKey, dueKeys } from "./spacefacts.js";
-import { projectsMode, projectPaths, projectRows, blockPx, projectAsk, pushAsk, litPath, ROW as PROJECT_ROW } from "./projfacts.js";
+import { projectsMode, projectPaths, projectRows, blockPx, projectAsk, pushAsk, litPath, ROW as PROJECT_ROW, withFolders, addable, projectMenuItems, menuHeight } from "./projfacts.js";
+import { openFloating } from "./floatfile.js";
+
+// What the Projects popups (the +'s menu, a row's right-click menu) ask the list's own copy to do: a short list,
+// newest last, each id done once (takeAsks()): { id, action: "add" | "choose" | "remove" | "pull" | "refresh", ws, path?, at }.
+// A popup's tasks end when it closes, so the file edits, the folder picker and git run in the list's copy.
+const ASKS = "workspaces.projects.ask";
+const askProjects = (ask) => {
+  const now = Date.now();
+  setShared(ASKS, pushAsk(shared(ASKS), { ...ask, id: `${now}-${Math.random().toString(36).slice(2, 8)}`, at: now }, now));
+};
+// Pushes an ask onto a shared ask list (Files, Changes, the bottom terminal panel's).
+const pushShared = (key, ask) => { const now = Date.now(); setShared(key, pushAsk(shared(key), { ...ask, id: `${now}-project-${Math.random().toString(36).slice(2, 8)}`, at: now }, now)); };
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -136,6 +148,11 @@ function inWorkspace(w, ws) {
 
 export default class Spaces extends View {
   init(_props, cx) {
+    // A popup copy (the Projects +'s menu, a project's right-click menu): only the menu.
+    if (props()?.projectMenu || props()?.addMenu) { this.at = -1; this.handle = cx.focus_handle(); this.handle.focus(); return; }
+    // The popups' asks already there at start were for an earlier run: none is done again.
+    this.asksDone = new Set((Array.isArray(shared(ASKS)) ? shared(ASKS) : []).map((a) => a?.id));
+    cx.timer.every(250, (cx) => this.takeAsks(cx));
     this.git = {}; // placeKey() -> { name, branch, ahead, behind, repo (a placeKey), linked }, null: not a repo
     this.checked = {}; // placeKey() -> when it was last looked at
     this.unsure = new Set(); // placeKey()s git couldn't answer for (a machine away)
@@ -622,9 +639,12 @@ export default class Spaces extends View {
     this.projBusy = true;
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("sh", ["-c", 'for p; do if [ -d "$p" ]; then echo y; else echo n; fi; done', "sh", ...paths]);
+        // n: not there; g: in a git repository; y: a plain folder.
+        const r = await exec("sh", ["-c", 'for p; do if [ ! -d "$p" ]; then echo n; elif git -C "$p" rev-parse --git-dir >/dev/null 2>&1; then echo g; else echo y; fi; done', "sh", ...paths]);
         const out = r.stdout.split("\n");
         const missing = new Set(paths.filter((_p, i) => out[i] === "n"));
+        const git = new Set(paths.filter((_p, i) => out[i] === "g"));
+        if (git.size !== (this.isGit?.size ?? 0) || [...git].some((p) => !this.isGit.has(p))) { this.isGit = git; cx.notify(); }
         const before = this.missing ?? new Set();
         if (missing.size !== before.size || [...missing].some((p) => !before.has(p))) { this.missing = missing; cx.notify(); }
       } catch {}
@@ -642,6 +662,164 @@ export default class Spaces extends View {
     const now = Date.now();
     const { key, ask } = projectAsk(r.path, { screen: shared("workspaces.screen") ?? null, alt, now, id: `${now}-project-${Math.random().toString(36).slice(2, 8)}` });
     setShared(key, pushAsk(shared(key), ask, now));
+  }
+
+  // --- Projects: adding, removing, the menus (S2) ---
+
+  // The popups' asks (shared ASKS), each once, while fresh (15 s).
+  takeAsks(cx) {
+    const q = shared(ASKS);
+    if (!Array.isArray(q) || !q.length) return;
+    const now = Date.now();
+    for (const a of q) {
+      if (!a?.id || this.asksDone.has(a.id) || !(now - (a.at ?? 0) >= 0 && now - (a.at ?? 0) < 15000)) continue;
+      this.asksDone.add(a.id);
+      const def = (shared("workspaces.defs") ?? []).find((d) => d.id === a.ws);
+      if (!def) continue;
+      if (a.action === "add" && typeof a.path === "string") this.editFolders(def, { add: a.path }, cx);
+      else if (a.action === "remove" && typeof a.path === "string") this.editFolders(def, { remove: a.path }, cx);
+      else if (a.action === "choose") {
+        if (def.error) { this.brokenFile(def); continue; }
+        cx.spawn(async (cx) => {
+          const path = await pickFolder({ prompt: "Add to Projects" }).catch(() => null);
+          if (path) this.editFolders(def, { add: path.length > 1 ? path.replace(/\/+$/, "") : path }, cx);
+        });
+      }
+    }
+  }
+
+  // workspace.jsonc that doesn't read: nothing is written; it opens floating in Files' one-file editor to be fixed.
+  brokenFile(def) {
+    notify({ title: "workspace.jsonc has an error", body: `Fix it first: ${def.name}'s projects weren't changed.`, level: "warning" });
+    openFloating(`${def.dir}/workspace.jsonc`).catch(() => {});
+  }
+
+  // Adds a folder to the workspace's "folders" (or takes one out), in workspace.jsonc, its comments and layout kept
+  // (projfacts.js withFolders). While "folders" is empty, the projects listed now are written out first. A folder
+  // already listed, by another way to it too (a symlink, ~), is refused with a note. The switcher reads the file
+  // again when it changes, and the list follows.
+  editFolders(def, { add = null, remove = null }, cx) {
+    if (def.error) { this.brokenFile(def); return; }
+    const file = `${def.dir}/workspace.jsonc`, current = projectPaths(def);
+    cx.spawn(async (cx) => {
+      try {
+        if (add) {
+          // Where each one really is (pwd -P): the same folder by another path counts as listed.
+          const r = await exec("sh", ["-c", 'for p; do (cd "$p" 2>/dev/null && pwd -P) || printf "%s\\n" "$p"; done', "sh", add, ...current]);
+          const reals = r.stdout.split("\n");
+          const i = current.findIndex((_p, k) => reals[k + 1] && reals[k + 1] === reals[0]);
+          if (i >= 0) { notify({ title: `${base(add)} is in Projects already`, body: tildePath(current[i]), level: "info" }); return; }
+        }
+        const text = await readTextFile(file);
+        if (text === null) throw new Error(`${tildePath(file)} isn't there`);
+        const out = withFolders(text, { add, remove, auto: current, root: def.root, home: home() });
+        if (out.error === "invalid") { this.brokenFile(def); return; }
+        if (out.error === "listed") { notify({ title: `${base(add)} is in Projects already`, body: tildePath(add), level: "info" }); return; }
+        if (out.error === "absent") return; // gone already (another remove, a hand edit)
+        if (out.error) throw new Error("its folders list couldn't be changed safely; edit it by hand");
+        // Replaced only when it's still the text read (another edit meanwhile: refused, not overwritten).
+        await writeTextFile(file, out.text, text);
+      } catch (e) {
+        notify({ title: add ? `Couldn't add ${base(add)}` : `Couldn't remove ${base(remove)}`, body: String(e?.message ?? e), level: "error" });
+      }
+      cx.notify();
+    });
+  }
+
+  // The Projects +: the root's folders not listed yet, and Choose folder… (none: the picker at once).
+  openAddMenu(ws) {
+    if (ws.error) { this.brokenFile(ws); return; }
+    const paths = addable(ws, this.projects(ws).map((r) => r.path)).slice(0, 12);
+    if (!paths.length) { askProjects({ action: "choose", ws: ws.id }); return; }
+    const items = this.addItems(paths);
+    openOverlay({ mod: "ws-spaces", kind: "popup", width: 230, height: menuHeight(items), props: { addMenu: { ws: ws.id, name: ws.name, paths } } });
+  }
+  addItems(paths) {
+    return [...paths.map((path) => ({ id: `add:${path}`, label: base(path), icon: "mods/workspace-chrome/folder.svg", tip: tildePath(path) })),
+      { id: "choose", label: "Choose folder…", icon: "mods/workspace-chrome/plus.svg", sep: paths.length > 0 }];
+  }
+
+  // A project's right-click menu (projfacts.js projectMenuItems()).
+  menuFacts(ws, r) {
+    return { ws: ws.id, path: r.path, label: r.label, git: Boolean(this.isGit?.has(r.path)), missing: Boolean(this.missing?.has(r.path)), broken: Boolean(ws.error) };
+  }
+  openProjectMenu(ws, r) {
+    const f = this.menuFacts(ws, r);
+    openOverlay({ mod: "ws-spaces", kind: "popup", width: 220, height: menuHeight(projectMenuItems(f)), props: { projectMenu: f } });
+  }
+
+  // Open terminal: in the bottom terminal panel when the layout has it (shared "workspaces.terminal.ask"), else a
+  // tab in the shown space when it's the workspace's own on this computer, else a new space in the folder.
+  openTerminal(f) {
+    if (find(layout(), "drawer")) { pushShared("workspaces.terminal.ask", { action: "start", ws: f.ws, folder: f.path, name: f.label }); return; }
+    const local = shared("workspaces.covered") ? null : spaces().find((s) => s.active && !s.machine);
+    if (local) run("tab.new", { space: local.id, folder: f.path });
+    else run("space.new", { folder: f.path });
+  }
+
+  // A popup's row picked. Quick ones run here and the popup closes; the rest are asks for the list's copy.
+  pickItem(it) {
+    const p = props() ?? {};
+    if (!it || it.disabled) return;
+    const done = () => closeOverlay(p.overlay);
+    if (p.addMenu) {
+      askProjects(it.id === "choose" ? { action: "choose", ws: p.addMenu.ws } : { action: "add", ws: p.addMenu.ws, path: it.id.slice(4) });
+      return done();
+    }
+    const f = p.projectMenu;
+    const now = Date.now();
+    switch (it.id) {
+      case "files":
+      case "changes": {
+        const { key, ask } = projectAsk(f.path, { screen: it.id === "changes" ? { screen: "changes" } : null, now, id: `${now}-project-${Math.random().toString(36).slice(2, 8)}` });
+        setShared(key, pushAsk(shared(key), ask, now));
+        return done();
+      }
+      case "agent":
+        done();
+        return openOverlay({ mod: "ws-new-menu", kind: "popup", width: 250, height: 0.85, props: { agentsOnly: true, folder: f.path, workspace: f.ws } });
+      case "terminal":
+        done();
+        return this.openTerminal(f);
+      case "worktree":
+        done();
+        return openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { folder: f.path, action: "new" } });
+      default:
+        askProjects({ action: it.id, ws: f.ws, path: f.path });
+        return done();
+    }
+  }
+
+  // The popups: a title, then the rows; ↑ ↓ Enter where it has the keyboard, the pointer lights its row.
+  popupMenu() {
+    const t = theme(), p = props() ?? {};
+    const items = p.projectMenu ? projectMenuItems(p.projectMenu) : this.addItems(p.addMenu?.paths ?? []);
+    const title = p.projectMenu ? p.projectMenu.label : `Add to ${p.addMenu?.name ?? "Projects"}`;
+    const live = items.map((it, i) => (it.disabled ? -1 : i)).filter((i) => i >= 0);
+    const step = (d) => {
+      if (!live.length) return;
+      const k = live.indexOf(this.at);
+      this.at = live[k < 0 ? (d > 0 ? 0 : live.length - 1) : (k + d + live.length) % live.length];
+    };
+    return v_flex().id("project-menu").track_focus(this.handle).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
+      .on_key_down((e, cx) => {
+        if (e.key === "down") step(1);
+        else if (e.key === "up") step(-1);
+        else if (e.key === "enter") return this.pickItem(items[this.at]);
+        else return;
+        cx.notify();
+      })
+      .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(title))
+      .children(items.map((it, i) => v_flex()
+        .when(Boolean(it.sep), (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+        .child(h_flex().id(`pm-${i}`).h(31).px(8).gap(9).rounded(7).items_center()
+          .text_color(it.disabled ? t.dim : it.danger ? t.blocked : t.foreground)
+          .when(i === this.at && !it.disabled, (el) => el.bg(t.selected))
+          .when(Boolean(it.tip), (el) => el.tooltip(it.tip))
+          .on_hover((on, cx) => { if (on && !it.disabled && this.at !== i) { this.at = i; cx.notify(); } })
+          .on_click(() => this.pickItem(it))
+          .child(svg(it.icon).size(14).flex_none().text_color(it.disabled ? t.dim : it.danger ? t.blocked : t.muted))
+          .child(div().flex_1().min_w(0).truncate().child(it.label)))));
   }
 
   // A project's tooltip: its name, its folder as ~/…, and Missing when the folder isn't there.
@@ -664,6 +842,7 @@ export default class Spaces extends View {
       .when(lit, (el) => el.bg(t.selected))
       .when(!lit, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click((e) => this.openProject(r, Boolean(e?.modifiers?.alt)))
+      .on_mouse_down("right", () => this.openProjectMenu(workspace(), r))
       .child(svg("mods/workspace-chrome/folder.svg").size(13).flex_none().text_color(missing ? t.dim : t.muted))
       .child(div().id(`project-name-${r.path}`).flex_initial().min_w(SIDE_MIN).truncate().text_color(missing ? t.dim : t.foreground)
         .tooltip(this.projectTip(r)).child(r.label))
@@ -687,6 +866,7 @@ export default class Spaces extends View {
       .when(!lit, (el) => el.hover((s) => s.bg(t.hover)))
       .tooltip(this.projectTip(r))
       .on_click((e) => this.openProject(r, Boolean(e?.modifiers?.alt)))
+      .on_mouse_down("right", () => this.openProjectMenu(workspace(), r))
       .child(div().text_color(lit ? t.foreground : missing ? t.dim : t.muted).child(spaceAvatar(r.name))));
   }
 
@@ -695,11 +875,21 @@ export default class Spaces extends View {
     const rows = this.projects(ws);
     const lit = litPath(shared("workspaces.screen") ?? null, rows.map((r) => r.path));
     const drawn = rows.map((r) => (collapsed ? this.projectCell(r, t, lit === r.path) : this.projectRow(r, t, lit === r.path)));
-    const none = !rows.length && !collapsed ? [div().px(8).h(PROJECT_ROW).flex_none().flex().items_center().text_size(12).text_color(t.dim).child("No projects yet")] : [];
+    // workspace.jsonc doesn't read: say so, with the file a click away (floating, Files' one-file editor); the
+    // + and Remove from Projects refuse until it's fixed, so the broken file is never written over.
+    const file = ws.error ? `${ws.dir}/workspace.jsonc` : null;
+    const broken = file ? [collapsed
+      ? railCell(h_flex().id("projects-broken").w(RAIL_CELL).h(26).rounded(6).justify_center().items_center().cursor_pointer().text_color(t.blocked)
+        .hover((s) => s.bg(t.hover)).tooltip(`workspace.jsonc has an error: ${ws.error}. Click to open it.`).on_click(() => openFloating(file).catch(() => {})).child("\u26a0"))
+      : v_flex().id("projects-broken").px(8).pt(4).pb(6).gap(5).flex_none()
+        .child(div().id("projects-broken-why").text_size(12).text_color(t.blocked).truncate().tooltip(`${tildePath(file)}: ${ws.error}`).child("workspace.jsonc has an error"))
+        .child(h_flex().child(div().id("projects-broken-open").px(8).py(3).rounded(6).border_1().border_color(t.border).text_size(12).text_color(t.foreground)
+          .cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => openFloating(file).catch(() => {})).child("Open workspace.jsonc")))] : [];
+    const none = !rows.length && !collapsed && !file ? [div().px(8).h(PROJECT_ROW).flex_none().flex().items_center().text_size(12).text_color(t.dim).child("No projects yet")] : [];
     const remote = this.grouped(t, collapsed, map, true);
     this.activeAt = lit ? rows.findIndex((r) => r.path === lit) : -1;
-    this.fitBlock(rows.length, this.remotePx + (remote.length ? 8 : 0));
-    return [...drawn, ...none, ...(remote.length ? [div().h(8).flex_none()] : []), ...remote];
+    this.fitBlock(rows.length, this.remotePx + (remote.length ? 8 : 0) + (file && !collapsed ? 34 : 0));
+    return [...broken, ...drawn, ...none, ...(remote.length ? [div().h(8).flex_none()] : []), ...remote];
   }
 
   // The block's height in layout px (projfacts.js blockPx): its rows, at most MAX_ROWS before it scrolls,
@@ -778,6 +968,7 @@ export default class Spaces extends View {
   }
 
   render(cx) {
+    if (props()?.projectMenu || props()?.addMenu) return this.popupMenu();
     this.queueCheck(cx);
     const t = theme();
     const collapsed = narrow();
@@ -813,6 +1004,12 @@ export default class Spaces extends View {
       .child(h_flex().h(31).flex_none().pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())
         .when(!collapsed, el => el.child(proj ? "Projects" : "Spaces"))
+        // Projects' +: a folder for the list (the root's folders not listed yet, Choose folder…).
+        .when(proj, el => el.child(div().id("project-add").size(26).flex_none().flex().items_center().justify_center().rounded(6)
+          .hover(s => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(ws?.error ? "workspace.jsonc has an error: fix it first" : "Add a folder to Projects")
+          .on_click(() => this.openAddMenu(ws))
+          .child(svg("mods/workspace-chrome/plus.svg").size(14))))
         .when(!proj, el => el.child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
           .when(this.holding !== null, el => el.bg(t.selected))
           .tooltip(workspace()?.scratch ? "New scratch space" : `New space${workspace()?.root ? ` in ${tildePath(workspace().root)}` : ""}. Hold or right-click to name it and choose its folder`)
