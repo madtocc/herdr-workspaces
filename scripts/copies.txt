@@ -20,7 +20,7 @@ pinfacts.js ws-switcher ws-automations ws-presets
 
 # Hand to agent starts the board agent, and keeps out of a shell, by the same rules on a Worktrees row and on the bell's
 # and Needs you's pull request rows (the switcher's prhands.js).
-handfacts.js ws-worktrees ws-switcher
+handfacts.js ws-worktrees ws-switcher ws-spaces
 
 # Start and skip permissions in the + menu, and herdr-ws-agent --skip-permissions, add the same flag for each agent.
 skipfacts.js ws-new-menu ws-switcher
@@ -118,8 +118,8 @@ follow.js ws-changes ws-files
 # A file floating over what you're doing (Files' one-file editor): the mods that open one and ws-files itself keep the
 # same rules (floatfacts.js), and the openers the same opener (floatfile.js). A mod that starts opening floating files
 # (imports ./floatfile.js) is added to both lines; check-copies.mjs fails until it is.
-floatfacts.js ws-switcher ws-files ws-settings ws-specs ws-changes ws-tabs
-floatfile.js ws-switcher ws-files ws-settings ws-specs ws-changes ws-tabs
+floatfacts.js ws-switcher ws-files ws-settings ws-specs ws-changes ws-tabs ws-spaces
+floatfile.js ws-switcher ws-files ws-settings ws-specs ws-changes ws-tabs ws-spaces
 
 # Changes, Files and Open file share one git status per repo, and its brake.
 gitscan.js ws-changes ws-files ws-open

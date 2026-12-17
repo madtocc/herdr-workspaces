@@ -13,7 +13,10 @@
 //   so it works even while the sidebar is hidden. Number keys follow what's shown.
 // The views (History, Notes, Board, …) open from the tab bar's Views menu (ws-tabs), not here.
 // - props.agentsOnly (the Agents panel's +, ws-agents): only the agents and the presets,
-//   under "Start an agent in <space>"; no Terminal, no space or worktree rows.
+//   under "Start an agent in <space>"; no Terminal, no space or worktree rows. With props.folder (a Projects
+//   row's Start agent…, the empty workspace's Start agent…), "Start an agent in <folder>": the agent starts in that
+//   folder, a new tab in the shown space when it's the workspace's own and on this computer, else a new space
+//   there (startIn()); a preset's Start dialog gets the folder too (ws-presets props.folder).
 // - A preset's Start dialog (ws-presets) opens modal (`modal: true`): a click beside it doesn't close it.
 // - Esc with an agent's small menu open closes that menu first: claimed as Herdr's `overlay.close`
 //   action (a popup never sees Esc as a key; the old on_key_down branch never ran).
@@ -76,8 +79,16 @@ function programOf(command) {
   return (w[0] ?? "").split("/").pop();
 }
 
-const openStart = (name, workspace) =>
-  openOverlay({ mod: "ws-presets", kind: "dialog", modal: true, width: 560, height: 430, props: { start: name, workspace } });
+const openStart = (name, workspace, folder = null) =>
+  openOverlay({ mod: "ws-presets", kind: "dialog", modal: true, width: 560, height: 430, props: { start: name, workspace, ...(folder ? { folder } : {}) } });
+// props.folder (a Projects row's Start agent…, the empty workspace's Start agent…): agents start in that folder, as a
+// new tab in the shown space when it's the workspace's and on this computer, else in a new space there.
+const localSpace = () => { const s = shared("workspaces.covered") ? null : spaces().find((x) => x.active); return s && !s.machine ? s : null; };
+function startIn(folder, name, argv) {
+  const s = localSpace();
+  if (s) run("tab.new", { name, space: s.id, folder, argv });
+  else run("space.new", { folder, tab: name, argv });
+}
 // ws-switcher's New space dialog for the shown workspace (no workspace: "New space"), as ws-spaces'
 // askNewSpace() opens it, at its size: tall enough for the error line and for the folder chips (the
 // root and up to five folders, then Choose…) where they wrap, about 7px a letter in 424px.
@@ -98,8 +109,8 @@ const openChoose = () => {
 };
 
 // The + menu's start dialog for one agent (Other model…): this mod again, as a dialog.
-const openPick = (a, space) =>
-  openOverlay({ mod: "ws-new-menu", kind: "dialog", modal: true, width: 440, height: 470, props: { pick: { key: a.key, name: a.name, run: a.run, space } } });
+const openPick = (a, space, folder = null) =>
+  openOverlay({ mod: "ws-new-menu", kind: "dialog", modal: true, width: 440, height: 470, props: { pick: { key: a.key, name: a.name, run: a.run, space, ...(folder ? { folder } : {}) } } });
 
 export default class NewMenu extends View {
   init(_props, cx) {
@@ -178,10 +189,11 @@ export default class NewMenu extends View {
   }
   // Starts agent `a` (its name, run and space) on a model and effort ("": the agent's default), and
   // puts the model first in its recent ones.
-  startOn(a, space, model, effort) {
+  startOn(a, space, model, effort, folder = null) {
     const program = modelChoices(a.run)?.program;
     if (program && model) setShared(MODELS, withRecent(shared(MODELS), program, model));
-    run("tab.new", { name: a.name, space, argv: startArgv(a.run, model, effort) });
+    if (folder) startIn(folder, a.name, startArgv(a.run, model, effort));
+    else run("tab.new", { name: a.name, space, argv: startArgv(a.run, model, effort) });
   }
   // The pointer on a model row (m) or on another row (null): the efforts beside follow after 150 ms,
   // when it's still there, so a slanted move toward them passes over the rows on the way.
@@ -197,7 +209,8 @@ export default class NewMenu extends View {
   agentRow(a, hint) {
     const t = theme();
     const icon = a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14);
-    const start = (argv) => run("tab.new", { name: a.name, space: spaces().find(s => s.active)?.id, argv });
+    const folder = props()?.folder ?? null;
+    const start = (argv) => folder ? startIn(folder, a.name, argv) : run("tab.new", { name: a.name, space: spaces().find(s => s.active)?.id, argv });
     const skip = skipStart(a.run);
     const item = (id, icon, label, action, tip = "") => h_flex().id(`${id}-${a.key}`).h(31).px(8).gap(9).rounded(7).items_center().text_color(t.foreground)
       .hover(s => s.bg(t.hover))
@@ -217,7 +230,7 @@ export default class NewMenu extends View {
       });
     const space = spaces().find(s => s.active)?.id;
     const choice = modelChoices(a.run, { listed: this.listed, codexModels: this.codexModels, recent: shared(MODELS) ?? {} });
-    const go = (model, effort) => { closeOverlay(props().overlay); this.startOn(a, space, model, effort); };
+    const go = (model, effort) => { closeOverlay(props().overlay); this.startOn(a, space, model, effort, folder); };
     // Another row of this menu: the efforts beside close after the same 150 ms.
     const plain = (el) => el.on_hover((on, cx) => { if (on) this.overRow(null, cx); });
     // A model's row: a click starts it on the agent's default effort; its efforts open beside it.
@@ -246,7 +259,7 @@ export default class NewMenu extends View {
           .children(choice.models.map(modelRow))
           .child(plain(h_flex().id(`other-${a.key}`).h(31).px(8).rounded(7).items_center().text_color(t.muted).hover(s => s.bg(t.hover))
             .tooltip(choice.long ? `${a.name} lists ${choice.all.length} models: type part of a name` : "Type a model's name")
-            .on_click(() => { closeOverlay(props().overlay); openPick(a, space); })
+            .on_click(() => { closeOverlay(props().overlay); openPick(a, space, folder); })
             .child(choice.models.length ? "Other model\u2026" : "Choose a model\u2026")))
           .child(div().h(1).mx(4).my(4).bg(t.border)))
         .when(Boolean(skip), el => el.child(plain(item("skip-go", "shield-off", "Start and skip permissions", () => { closeOverlay(props().overlay); start(skip.argv); }, skip?.tip))))
@@ -304,7 +317,7 @@ export default class NewMenu extends View {
     const pick = props().pick;
     if (!this.model) return;
     closeOverlay(props().overlay);
-    this.startOn(pick, pick.space, this.model, this.effort);
+    this.startOn(pick, pick.space, this.model, this.effort, pick.folder ?? null);
   }
   pickDialog(t) {
     const pick = props().pick;
@@ -387,7 +400,8 @@ export default class NewMenu extends View {
     const allHidden = this.hiddenKnown && installed.length === 0 && this.agents.some(a => a.installed);
     const ws = (shared("workspaces.defs") ?? []).find(d => d.id === shared("workspaces.active"));
     const presets = space?.machine ? [] : presetsFor(ws?.id);
-    const startPreset = (p) => openStart(p.name, ws?.id ?? null);
+    const folder = props()?.folder ?? null;
+    const startPreset = (p) => openStart(p.name, ws?.id ?? null, folder);
     const iconOf = (p) => {
       const a = this.agents.find(k => k.key === programOf(p.command));
       if (!a?.icon) return svg("icons/shell.svg").size(14);
@@ -406,12 +420,13 @@ export default class NewMenu extends View {
         const target = keyTarget(/^[1-9]$/.test(e.key) ? Number(e.key) - 1 : -1, installed, presets);
         if (!target) return;
         closeOverlay(props().overlay);
-        if (target.agent) run("tab.new", { name: target.agent.name, space: space?.id, argv: target.agent.run });
+        if (target.agent && folder) startIn(folder, target.agent.name, target.agent.run);
+        else if (target.agent) run("tab.new", { name: target.agent.name, space: space?.id, argv: target.agent.run });
         else startPreset(target.preset);
       })
       .when(!only, el => el.child(this.row("terminal", svg("icons/shell.svg").size(14), "Terminal", () => run("tab.new", { space: space?.id }), shortcut("tab.new"))))
       .child(div().px(9).pt(only ? 4 : 8).pb(4).text_size(11).text_color(t.dim).truncate()
-        .child(only && space?.name ? `Start an agent in ${space.name}` : "Start an agent"))
+        .child(only && folder ? `Start an agent in ${folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop()}` : only && space?.name ? `Start an agent in ${space.name}` : "Start an agent"))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .children(installed.map((a, i) => this.agentRow(a, keyed(i))))
         // The check failed: the list is the last good one, and says so (Herdr's own line).

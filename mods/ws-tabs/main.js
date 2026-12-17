@@ -230,9 +230,10 @@ function here() {
   return { ws, def, covered, space, tab, scr: shared("workspaces.screen") ?? null };
 }
 
-// Whether the view shown full size is this one (a space's view: in this space).
+// Whether the view shown full size is this one (a space's view: in this space; pinned to a project's folder with no
+// space, while the workspace has none of its own: space null).
 const isShown = (scr, key, ws, space) => Boolean(scr) && scr.screen === key
-  && (isView(key) && VIEWS[key].space ? scr.space === space?.id : (scr.ws ?? null) === (ws ?? null));
+  && (isView(key) && VIEWS[key].space ? (scr.space ?? null) === (space?.id ?? null) : (scr.ws ?? null) === (ws ?? null));
 
 // Whether Specs is on for a workspace: its workspace.jsonc has a "decisions" block that isn't "on": false (defs.js `specs`).
 const specsHere = (ws) => (shared("workspaces.defs") ?? []).find((d) => d.id === ws)?.specs === true;
@@ -252,7 +253,7 @@ function viewsHere(root, ws, space) {
   const def = ws ? (shared("workspaces.defs") ?? []).find((d) => d.id === ws) ?? null : null;
   const scr = shared("workspaces.screen") ?? null;
   return barViews({
-    ws: ws ? { scratch: Boolean(def?.scratch), specs: specsHere(ws) } : null, space,
+    ws: ws ? { scratch: Boolean(def?.scratch), specs: specsHere(ws) } : null, space, covered: Boolean(shared("workspaces.covered")),
     on: featureOn, has: (k) => Boolean(find(root, `screen-${k}`)), panels: shared("workspace.panels"),
     shown: isView(scr?.screen) && isShown(scr, scr.screen, ws, space) ? scr.screen : null,
   });

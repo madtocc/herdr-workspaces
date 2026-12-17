@@ -66,9 +66,11 @@
 //                        pins); this block clears what an older build left there once when it starts
 //   workspaces.panel, workspaces.beside: gone (the old Expand's state and an older beside ask); ws-tabs clears
 //                        what an older build left there (undoPanel())
-//   workspaces.screen    { ws, space?, screen, at } or null: the view shown in place of the tabs (space: a space's
+//   workspaces.screen    { ws, space?, folder?, screen, at } or null: the view shown in place of the tabs (space: a space's
 //                        view's space). Anyone sets it (ws-tabs' pills; null from ws-spaces and ws-agents when a
-//                        space or agent is clicked); this block shows it (coverWork())
+//                        space or agent is clicked); this block shows it (coverWork()). folder: Files or Changes pinned
+//                        to a project's folder (ws-spaces' Projects); with space null it's a workspace with no space
+//                        of its own (covered), kept while it has none (screen())
 //   workspaces.covered   true while the shown space isn't the shown workspace's (it has none)
 //   workspaces.view      [{ id, key, beside, toggle, move, at }]: the tab bar (its view tabs and their right-click,
 //                        its Views menu, keys, a view tab's right-click) asks this block to open a view in the shown space and workspace (openView();
@@ -84,14 +86,24 @@
 //                        open in Files (ws-files' link.js on a Cmd-click in a terminal, Changes' Open in Files,
 //                        Settings' Herdr guide, Open file (ws-open, Cmd+O), a floating editor's Open in Files; a list like workspaces.view, each id done
 //                        once: openFiles()). root: the folder to show it in when it isn't under the one Files follows.
+//                        pin (a Projects row): pinned to that folder; with no space, full size all the same.
 //                        placement "window": Files as a window floating over the terminals (floatfile.js openBrowser,
 //                        one window: opened again in its place), with or without a space; "beside": beside the
 //                        terminal in its tab (that tab's Files pane if it has one), full size on another machine's
 //                        space, in a dialog when there's no space to open it in; "full": full size. move: a Files
 //                        copy moving itself to that placement (its buttons, Float as window): the id of what it hands
 //                        over (its folder, file, cursor and draft), passed on in the target or the window's props
-//   workspaces.files.target  { id, scope: "screen" | "tab" | "pane", space?, tab?, pane?, path, isDir, line, col, on, root, move?, at }:
-//                        which Files copy opens it (ws-files takes it, marking it taken); one at a time
+//   workspaces.files.target  { id, scope: "screen" | "tab" | "pane", space?, tab?, pane?, path, isDir, line, col, on, root, move?, pin?, at }:
+//                        which Files copy opens it (ws-files takes it, marking it taken); one at a time. pin (a
+//                        Projects row's folder): Files pins to that folder, with ↩ back, even inside the one it follows
+//   workspaces.projects  { ws, rows: [{ path, label, common }] }: the shown workspace's Projects list (ws-spaces writes it
+//                        when it changes; common: the project's git common dir), for ws-agents' project names and Grouped by project
+//   workspaces.projects.ask  [{ id, action: "add" | "choose" | "remove" | "pull" | "refresh", ws, path?, at }]: the Projects
+//                        popups (the +'s menu, a project's right-click menu) ask ws-spaces' list copy, which does each id once
+//   workspaces.changes.open    [{ id, path, placement: "full" | "beside", at }]: a folder to pin Changes to (a Projects row
+//                        while Changes is shown full size, ws-spaces); a list like workspaces.files.open (openChanges())
+//   workspaces.changes.target  { id, scope: "screen" | "tab" | "pane", space?, tab?, pane?, path, on, at }: which Changes
+//                        copy pins to it (ws-changes takes it, marking it taken), with ↩ back to the followed checkout
 //   workspaces.files.place   { id, space, to: "window", at }: Float as window (a view tab's right-click) while Files is
 //                        shown full size in that space: that copy floats itself, handing over what it shows (openView())
 //   workspaces.files.floating  { [overlay id]: { key, path, at } }: the files open floating in a window (Files' one-file
@@ -129,8 +141,9 @@
 //                        ws-tabs' main copy last saw it (written when it changes; running and failed: a run button's tab
 //                        in this workspace's panel, dots: { terminal: "running" | "failed" } of them), for the status bar's
 //                        Terminal and the panel's header
-//   workspaces.launch    { workspace, name, task, split?: { pane, direction }, at }: ws-presets' Start asks this block to
-//                        start a preset (split: beside that pane, from a pane header's split picker). Or
+//   workspaces.launch    { workspace, name, task, split?: { pane, direction }, folder?, at }: ws-presets' Start asks this block to
+//                        start a preset (split: beside that pane, from a pane header's split picker; folder: in that
+//                        folder, from a Projects row's or the empty workspace's Start agent…). Or
 //                        { workspace, name: "reviewer", run: { id, word? }, at }: Investigate on a failed automation run (the
 //                        bell, History) asks for a reviewer told about that run: this block writes its first message
 //                        from its own run record (runfacts.js investigateTask; word: what History showed, used only
@@ -721,6 +734,9 @@ export default class Workspaces extends View {
     // The same for the files asked for (workspaces.files.open).
     this.filesSeen = drainAsks(shared("workspaces.files.open"), [], Date.now()).seen;
     { const q = shared("workspaces.files.open"); this.filesLast = Array.isArray(q) && q.length ? q[q.length - 1]?.id : null; }
+    // And for the folders asked for in Changes (workspaces.changes.open: a Projects row while Changes is shown).
+    this.changesSeen = drainAsks(shared("workspaces.changes.open"), [], Date.now()).seen;
+    { const q = shared("workspaces.changes.open"); this.changesLast = Array.isArray(q) && q.length ? q[q.length - 1]?.id : null; }
     // The same for Previous workspace and Next active workspace (workspaces.quick): a reload never switches again.
     this.quickSeen = drainAsks(shared("workspaces.quick"), [], Date.now()).seen;
     { const q = shared("workspaces.quick"); this.quickLast = Array.isArray(q) && q.length ? q[q.length - 1]?.id : null; }
@@ -1451,13 +1467,15 @@ export default class Workspaces extends View {
     const f = focused();
     if (f?.pane) this.paneSeen = f.pane;
     const paneNow = f?.pane ?? (f?.terminal ? this.paneSeen ?? "" : "");
-    this.coverWork(covered, sp.find((s) => s.id === shown), this.screen(active, `${shown}/${tabNow}/${paneNow}`, now));
+    this.coverWork(covered, sp.find((s) => s.id === shown), this.screen(active, `${shown}/${tabNow}/${paneNow}`, now, covered));
   }
 
   // The screen to show in place of the tabs, or null. It goes back to the tabs when
   // its workspace isn't the shown one, when it's closed there, and when the shown
   // space or tab changes (a click, a key, a new tab): whoever asked wants to see that.
-  screen(active, view, now) {
+  // A space's view pinned to a project's folder with no space (folder, space null: a workspace with none of
+  // its own, covered) stays while the workspace has none; once it has one, the tabs again.
+  screen(active, view, now, covered = false) {
     const scr = shared("workspaces.screen") ?? null;
     if (!scr) { this.screenKey = null; return null; }
     if (!this.loaded) return screenOf(scr.screen) && featureOn(scr.screen) ? scr.screen : null;
@@ -1477,7 +1495,7 @@ export default class Workspaces extends View {
     this.screenTabs = new Set((spaces().find((x) => x.id === s1)?.tabs ?? []).map((c) => c.id));
     // Its feature turned off (Settings > Features), or it has no view tab here (viewFits()): the tabs again.
     if (!screenOf(scr.screen) || !featureOn(scr.screen) || (scr.ws ?? null) !== active || !viewFits(scr.screen, active, true) || view !== this.screenView
-      || (space && (!scr.space || !view.startsWith(`${scr.space}/`)))) {
+      || (space && (scr.space ? !view.startsWith(`${scr.space}/`) : !(scr.folder && covered)))) {
       setShared("workspaces.screen", null);
       this.screenKey = null;
       return null;
@@ -1506,26 +1524,31 @@ export default class Workspaces extends View {
   }
 
   // The empty block: the shown workspace has no spaces. What still opens (the workspace's views,
-  // from their tabs in the tab bar), and a "New space in <workspace>" button that starts one (as the Spaces
-  // + does; Scratch: names one first), in both layouts.
+  // from their tabs in the tab bar), and what starts work: in Scratch a "New scratch space…" button
+  // (names one first, as the Spaces + does); elsewhere "New terminal" (a space in the root) and
+  // "Start agent…" (ws-new-menu's agents, started in a space made in the root: props.folder), in both layouts.
   empty(t) {
     const ws = (shared("workspaces.defs") ?? []).find((d) => d.id === shared("workspaces.active")) ?? null;
     const make = () => {
       if (ws?.scratch) askScratch();
       else run("space.new", ws?.root ? { folder: ws.root } : {});
     };
+    const agent = () => openOverlay({ mod: "ws-new-menu", kind: "popup", width: 250, height: 0.85, props: { agentsOnly: true, folder: ws?.root || null, workspace: ws?.id ?? null } });
+    const button = (id, label, action) => div().id(id).px(10).py(5).rounded(7).cursor_pointer().text_color(t.muted)
+      .border(1).border_color(t.border).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click(action).child(label);
     const bar = !find(layout(), "screens-tabs"); // one tab bar over everything, with the view tabs and +
     // Specs only where the workspace has turned it on (its decisions block).
     const views = ["board", "notes", "worktrees", "history", "specs"].filter((k) => featureOn(k) && !(k === "worktrees" && ws?.scratch) && !(k === "specs" && ws?.specs !== true)).map((k) => SCREENS[k].name);
     const list = views.length <= 1 ? views[0] ?? "" : `${views.slice(0, -1).join(", ")} and ${views[views.length - 1]}`;
     return v_flex().size_full().items_center().justify_center().gap(4).px(24).text_size(12.8).text_color(t.muted)
-      .when(Boolean(ws), (el) => el.child(div().font_medium().text_size(14).text_color(t.foreground).child(`${ws.name} has no spaces yet`))
+      .when(Boolean(ws), (el) => el.child(div().font_medium().text_size(14).text_color(t.foreground).child(ws.scratch ? `${ws.name} has no spaces yet` : `Nothing open in ${ws.name} yet`))
         .when(Boolean(list) && bar, (el) => el.child(div().text_center().child(`${list} still ${views.length === 1 ? "opens" : "open"} from the tab bar.`)))
-        .child(div().text_center().child(`Start a ${ws.scratch ? "scratch space" : "space"} to work beside an agent.`))
-        .child(div().id("empty-new").mt(8).px(10).py(5).rounded(7).cursor_pointer().text_color(t.muted)
-          .border(1).border_color(t.border).hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .on_click(make).child(ws.scratch ? "New scratch space…" : `New space in ${ws.name}`)));
+        .when(Boolean(ws.scratch), (el) => el.child(div().text_center().child("Start a scratch space to work beside an agent."))
+          .child(button("empty-new", "New scratch space…", make).mt(8)))
+        .when(!ws.scratch, (el) => el.child(div().text_center().child("Open a project from the sidebar, or start a terminal or an agent."))
+          .child(h_flex().mt(8).gap(8).child(button("empty-new", "New terminal", make)).child(button("empty-agent", "Start agent…", agent)))));
   }
 
   async create() {
@@ -2057,7 +2080,11 @@ export default class Workspaces extends View {
       if (recent && launchAsk.run) this.investigate(launchAsk.run.id, cx, launchAsk.run.word ?? null);
       else {
         const preset = recent && presetsFor(launchAsk.workspace).find((x) => x.name === launchAsk.name);
-        if (preset) startPreset(preset, (shared("workspaces.defs") ?? []).find((d) => d.id === launchAsk.workspace), launchAsk.task ?? "", launchAsk.split ?? null, cx);
+        // A folder (a Projects row's Start agent…): a tab in the shown space when it's the workspace's own on this
+        // computer, else a new space in that folder.
+        const local = !shared("workspaces.covered") ? spaces().find((s) => s.active && !s.machine) : null;
+        const at = typeof launchAsk?.folder === "string" && launchAsk.folder ? { space: local?.id ?? null, folder: launchAsk.folder } : null;
+        if (preset) startPreset(preset, (shared("workspaces.defs") ?? []).find((d) => d.id === launchAsk.workspace), launchAsk.task ?? "", at ? null : launchAsk.split ?? null, cx, at);
       }
     }
     const runAsk = shared("workspaces.automation.run") ?? null;
@@ -2193,6 +2220,15 @@ export default class Workspaces extends View {
         if (a) { this.openFiles(a, cx); this.sync(); }
       }
     }
+    // A folder asked for in Changes (a Projects row, ws-spaces): pinned there, full size or beside.
+    const chg = shared("workspaces.changes.open");
+    const lastChg = Array.isArray(chg) && chg.length ? chg[chg.length - 1]?.id : null;
+    if (lastChg !== this.changesLast) {
+      this.changesLast = lastChg;
+      const asks = drainAsks(chg, this.changesSeen ?? [], Date.now());
+      this.changesSeen = asks.seen;
+      for (const a of asks.run) if (typeof a.path === "string" && a.path) { this.openChanges(a, cx); this.sync(); }
+    }
     if (this.besideWaiting?.length) this.nextBeside(cx);
   }
 
@@ -2232,6 +2268,14 @@ export default class Workspaces extends View {
       openBrowser({ space: space?.id ?? null, ws: active, target: { ...asked, on: "on" in ask ? ask.on ?? null : space?.machine ?? null } });
       return;
     }
+    // A project's folder (ws-spaces' Projects, pin) with no space of the workspace's shown: Files full size
+    // pinned to it all the same (shared "workspaces.screen" with folder and no space; the switcher keeps it
+    // while the workspace has none, screen()).
+    if (!space && ask.pin && ask.isDir) {
+      setShared("workspaces.files.target", { ...asked, pin: true, scope: "screen", space: null, on: null });
+      setShared("workspaces.screen", { ws: active, space: null, folder: ask.path, screen: "files", at });
+      return;
+    }
     if (!space) {
       if (ask.isDir) { notify({ title: "Files belongs to a space", body: "Start a space with + first.", level: "info" }); return; }
       openOverlay({ mod: "ws-files", kind: "dialog", modal: true, width: 960, height: 680, props: { file: ask.path, line: ask.line ?? null } });
@@ -2243,8 +2287,8 @@ export default class Workspaces extends View {
     if (ask.placement === "full" || space.machine || !tab) {
       if (!space.active) run("space.select", { id: space.id });
       // An ask that says where (on: null is this computer, as Settings' guide is) keeps it; else the space's machine.
-      setShared("workspaces.files.target", { ...asked, scope: "screen", space: space.id, on: "on" in ask ? ask.on ?? null : space.machine ?? null });
-      setShared("workspaces.screen", { ws: active, space: space.id, screen: "files", at });
+      setShared("workspaces.files.target", { ...asked, ...(ask.pin ? { pin: true } : {}), scope: "screen", space: space.id, on: "on" in ask ? ask.on ?? null : space.machine ?? null });
+      setShared("workspaces.screen", { ws: active, space: space.id, ...(ask.pin ? { folder: ask.path } : {}), screen: "files", at });
       return;
     }
     const ps = panes(), open = openIn(shared(LEDGER) ?? {}, ps, tab.id, undefined, "files");
@@ -2254,7 +2298,30 @@ export default class Workspaces extends View {
     // published only when a pane is focused or on its way: else no Files pane would take it, and one
     // opened later in that tab would jump to it.
     const placed = this.openBeside({ key: "files", ws: active, space: { ...space, tabs: (space.tabs ?? []).map((c) => ({ ...c, active: c.id === tab.id })) }, move: false }, cx);
-    if (placed) setShared("workspaces.files.target", { ...asked, scope: open ? "pane" : "tab", pane: open?.pane ?? null, tab: tab.id, on: null });
+    if (placed) setShared("workspaces.files.target", { ...asked, ...(ask.pin ? { pin: true } : {}), scope: open ? "pane" : "tab", pane: open?.pane ?? null, tab: tab.id, on: null });
+  }
+
+  // A folder asked for in Changes (shared "workspaces.changes.open": a Projects row while Changes is shown full
+  // size), published for the copy that pins to it (shared "workspaces.changes.target", which ws-changes takes):
+  // full size in the shown space, or with no space of the workspace's shown, full size all the same
+  // (shared "workspaces.screen" with folder and no space); beside: that tab's Changes pane, else one split
+  // beside its terminals (full size where a pane can't open, as openFiles() does).
+  openChanges(ask, cx) {
+    const all = spaces(), covered = Boolean(shared("workspaces.covered")), at = Date.now();
+    const space = covered ? null : all.find((s) => s.active) ?? null;
+    const active = shared("workspaces.active") ?? null;
+    const target = { id: ask.id, path: ask.path, at };
+    const real = space ? realTabs(space, panes()) : [];
+    const tab = real.find((c) => c.active) ?? real[0] ?? null;
+    if (ask.placement !== "beside" || !space || space.machine || !tab) {
+      setShared("workspaces.changes.target", { ...target, scope: "screen", space: space?.id ?? null, on: null });
+      setShared("workspaces.screen", { ws: active, space: space?.id ?? null, folder: ask.path, screen: "changes", at });
+      return;
+    }
+    const open = openIn(shared(LEDGER) ?? {}, panes(), tab.id, undefined, "changes");
+    if (!tab.active) run("tab.select", { id: tab.id });
+    const placed = this.openBeside({ key: "changes", ws: active, space: { ...space, tabs: (space.tabs ?? []).map((c) => ({ ...c, active: c.id === tab.id })) }, move: false }, cx);
+    if (placed) setShared("workspaces.changes.target", { ...target, scope: open ? "pane" : "tab", pane: open?.pane ?? null, tab: tab.id, on: null });
   }
 
   // A view asked for from the tab bar (shared "workspaces.view"): in the shown space and workspace.
@@ -2267,6 +2334,12 @@ export default class Workspaces extends View {
     if (!v || !featureOn(key)) return;
     const active = shared("workspaces.active") ?? null, scr = shared("workspaces.screen") ?? null;
     const space = shared("workspaces.covered") ? null : spaces().find((p) => p.active) ?? null;
+    // Its tab while it's shown pinned to a project's folder in a workspace with no space (openFiles(), openChanges()):
+    // back to the workspace's empty screen.
+    if (v.space && !space && scr?.screen === key && !scr.space && scr.folder) {
+      if (ask.toggle || !ask.beside) setShared("workspaces.screen", null);
+      return;
+    }
     if (v.space && !space) {
       notify({ title: `${v.name} belongs to a space`, body: "Start a space with + first.", level: "info" });
       return;
