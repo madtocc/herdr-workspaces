@@ -1163,6 +1163,7 @@ export default class Tabs extends View {
     }
     // The bottom terminal panel (the main copy): a look when it or its terminals changed.
     if (this.drawerQueue) {
+      Drawer.noteFocus(this);
       const key = Drawer.lookKey();
       if (key !== this.drawerSeen) { this.drawerSeen = key; this.queueDrawer(cx); }
     }

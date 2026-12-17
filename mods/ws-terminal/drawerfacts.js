@@ -44,7 +44,18 @@ export function findNode(node, id) {
 // Whether the layout has the panel at all (an older workspaces.json doesn't: the toggle says so).
 export const hasDrawer = (tree) => findNode(tree, DRAWER)?.type === "column";
 export const isOpen = (tree) => { const d = findNode(tree, DRAWER); return Boolean(d) && !d.hidden; };
-export const isExpanded = (tree) => Boolean(findNode(tree, CENTER)?.hidden);
+// Expanded: the panel fills the work area: EXPAND_PX tall, with `center`'s `min` set to 0 so Herdr doesn't
+// keep a strip of the view above it (CENTER_MIN as the layout ships it). Hiding `center` instead hangs
+// Herdr 0.1.21's window, so it's never hidden.
+export const EXPAND_PX = 10000;
+export const DEFAULT_PX = 260;
+export const CENTER_MIN = 120;
+export const isExpanded = (tree) => {
+  const c = findNode(tree, CENTER);
+  return Boolean(c?.hidden) || c?.min === 0 || (findNode(tree, DRAWER)?.size?.px ?? 0) >= EXPAND_PX;
+};
+// The px to give the panel back on restore: the one it had before (remembered), else DEFAULT_PX.
+export const restorePx = (was) => (Number.isFinite(was) && was > 0 && was < EXPAND_PX ? was : DEFAULT_PX);
 // The address the slot shows, or null (the placeholder).
 export const boundOf = (tree) => { const c = findNode(tree, SLOT)?.content; return typeof c?.terminal === "string" ? c.terminal : null; };
 
@@ -90,6 +101,17 @@ export function withDrawer(tree, { open, terminal, expanded } = {}) {
   return next;
 }
 
+// The tree with the panel expanded (center's min 0, the panel EXPAND_PX tall) or given back `px` and
+// center's `centerMin` (the layout file's own, else CENTER_MIN). A copy; null when the tree has no panel.
+export function withExpanded(tree, on, { px = DEFAULT_PX, centerMin = CENTER_MIN } = {}) {
+  if (!hasDrawer(tree)) return null;
+  const next = JSON.parse(JSON.stringify(tree));
+  const d = findNode(next, DRAWER), center = findNode(next, CENTER);
+  d.size = { px: on ? EXPAND_PX : px };
+  if (center) { center.min = on ? 0 : centerMin; delete center.hidden; }
+  return next;
+}
+
 // The layout as the package ships it (sync-from-home.sh, check.sh): the panel hidden, the slot the
 // placeholder (no terminal address), center shown. Returns the problems with a tree, [] when it's clean.
 export function shippedProblems(tree) {
@@ -105,6 +127,7 @@ export function shippedProblems(tree) {
   walk(tree);
   if (!findNode(tree, DRAWER).hidden) out.push(`"${DRAWER}" isn't hidden`);
   if (findNode(tree, CENTER)?.hidden) out.push(`"${CENTER}" is hidden`);
+  if (findNode(tree, CENTER)?.min === 0) out.push(`"${CENTER}" has min 0 (expanded)`);
   const c = findNode(tree, SLOT).content;
   if (c?.mod !== PLACEHOLDER.mod || c?.props?.placeholder !== true) out.push(`"${SLOT}" isn't the placeholder (${JSON.stringify(PLACEHOLDER)})`);
   return out;
@@ -127,7 +150,12 @@ export function fileOwned(tree, file) {
 }
 
 // The shipped form of a live tree (shippedProblems() of it is []).
-export const shipped = (tree) => withDrawer(tree, { open: false, terminal: null, expanded: false });
+export function shipped(tree) {
+  const next = withDrawer(tree, { open: false, terminal: null, expanded: false });
+  const center = next && findNode(next, CENTER);
+  if (center?.min === 0) center.min = CENTER_MIN; // an expanded panel's (layout-from-home.mjs puts the package's own back)
+  return next;
+}
 
 // The labels a new panel terminal gets.
 export function labelsFor(bucket, name, order) {
@@ -177,16 +205,90 @@ export function takeNew(queue, seen, now) {
 // is gone (exited, killed, or dead since a restart) while the panel is open, so it shows another live one
 // of the bucket, else the panel hides (nothing is started while nobody asked). Returns
 // { rebind: address } | { hide: true } | null (nothing to do).
-export function keepPlan({ tree, terms, bucket, prefer = null }) {
+// was: the bucket's tab order at the look before, so a tab that ended gives way to the one after it (else
+// the one before), as closing it does.
+export function keepPlan({ tree, terms, bucket, prefer = null, was = [] }) {
   if (!hasDrawer(tree) || !isOpen(tree)) return null;
   const bound = boundOf(tree);
   if (bound && isLiveIn(terms, bucket, bound)) return null;
-  const next = pickTarget(terms, bucket, null, prefer);
+  const live = liveIn(terms, bucket).map((t) => t.address);
+  const near = bound ? adjacentOf(was, bound, live) : null;
+  const next = near ?? pickTarget(terms, bucket, null, prefer);
   return next ? { rebind: next } : { hide: true };
+}
+
+// The tab to show when `address` goes: the next one in `order` that's still live, else the one before.
+export function adjacentOf(order, address, live) {
+  const ok = new Set(live ?? []);
+  const i = (order ?? []).indexOf(address);
+  if (i < 0) return null;
+  for (let j = i + 1; j < order.length; j++) if (ok.has(order[j]) && order[j] !== address) return order[j];
+  for (let j = i - 1; j >= 0; j--) if (ok.has(order[j]) && order[j] !== address) return order[j];
+  return null;
+}
+
+// The header's tabs: the bucket's live terminals in order, each { address, name, active }.
+export function tabsOf(terms, bucket, bound) {
+  return liveIn(terms, bucket).map((t) => ({ address: t.address, name: t.labels?.[NAME] || t.foreground?.name || "shell", active: t.address === bound }));
+}
+
+// Switching workspaces: what the new bucket's panel does, from what it was left as (mem: { open, active }).
+// Open with live terminals → show its last tab (else its first); else hide, starting nothing.
+export function switchPlan({ mem, terms, bucket }) {
+  if (!mem?.open) return { hide: true };
+  const target = pickTarget(terms, bucket, null, mem.active ?? null);
+  return target ? { show: target } : { hide: true };
+}
+
+// Where a new shell starts when nobody picked a folder, best first (the caller takes the first that's
+// there): the folder Files or Changes shows full size (`viewed`), else the last focused terminal or agent
+// pane's on this computer (`lastCwd`), else the workspace's one folder, else its root, else home.
+export function folderChoices({ viewed = null, lastCwd = null, def = null, home }) {
+  const out = [viewed, lastCwd, def?.folders?.length === 1 ? def.folders[0] : null, def?.root || null, home];
+  return [...new Set(out.filter((f) => typeof f === "string" && f))];
+}
+
+// The folder Files or Changes follows full size (their follow.js rule, kept short): the space it was opened
+// in (screen.space), else the shown one; its shown tab's focused terminal, else the one it followed last
+// there (follow: shared "workspaces.follow"), else the tab's first. Null when neither is shown, or the space
+// is on another machine.
+export function viewedFolder({ screen, spaces, panes, follow = {} }) {
+  if (!screen || (screen.screen !== "files" && screen.screen !== "changes")) return null;
+  const space = (screen.space ? (spaces ?? []).find((s) => s.id === screen.space) : null) ?? (spaces ?? []).find((s) => s.active);
+  if (!space || space.machine) return null;
+  const tab = space.tabs?.find((t) => t.active)?.id;
+  const mine = (panes ?? []).filter((p) => p.tab === tab && p.terminal);
+  const pane = mine.find((p) => p.focused) ?? mine.find((p) => p.pane === follow?.[tab]) ?? mine[0];
+  return pane?.cwd || space.folder || null;
+}
+
+// The + menu's rows: the workspace's folders, its root (when it isn't one of them), Choose….
+export function plusRows(def, home) {
+  const rows = [];
+  const seen = new Set();
+  const name = (p) => nameFor(p, home);
+  for (const f of def?.folders ?? []) if (f && !seen.has(f)) { seen.add(f); rows.push({ id: `f:${f}`, label: name(f), path: f }); }
+  if (def?.root && !seen.has(def.root)) rows.push({ id: "root", label: `${name(def.root)}`, path: def.root, root: true });
+  rows.push({ id: "choose", label: "Choose…", choose: true });
+  return rows;
+}
+
+// The labels that take a panel terminal out of the panel into a tab (Move to tab): the space and a new tab
+// id, the panel's own cleared (an empty value removes a label).
+export function moveLabels(space, tab) {
+  return [`herdr.space=${space}`, `herdr.tab=${tab}`, `${LABEL}=`, `${NAME}=`, `${ORDER}=`];
 }
 
 // The state other mods read (shared "workspaces.terminal.state"); equal() says whether to write it again.
 export function stateOf({ tree, bucket, terms }) {
   return { open: isOpen(tree), expanded: isExpanded(tree), bucket, active: boundOf(tree), count: liveIn(terms, bucket).length };
+}
+
+// Per-bucket memory (localStorage): whether its panel was open and which tab it showed.
+export function remember(mem, bucket, { open, active }) {
+  const m = mem && typeof mem === "object" ? mem : {};
+  const was = m[bucket] ?? {};
+  if (was.open === open && was.active === active) return m;
+  return { ...m, [bucket]: { open, active: active ?? was.active ?? null } };
 }
 export const sameState = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);

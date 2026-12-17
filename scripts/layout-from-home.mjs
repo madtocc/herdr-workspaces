@@ -8,7 +8,8 @@
 // package, so, from the live file:
 // - the panel goes back to how it ships (mods/ws-tabs/drawerfacts.js shipped()): `drawer` hidden,
 //   `drawer-term` the placeholder (never a live terminal address), `center` shown;
-// - every node the package's file has keeps the package's `size`, `hidden` and `active`. One changed on
+// - every node the package's file has keeps the package's `size`, `hidden`, `active` and `min` (Expand
+//   sets `center`'s min to 0 for as long as the panel is expanded). One changed on
 //   purpose in the live file is kept back too: each is named on stderr, so make that change in the
 //   package's file by hand when it was meant;
 // - keys come in the package file's order (then any new ones), so a sync shows only what changed.
@@ -25,15 +26,16 @@ const live = JSON.parse(readFileSync(livePath, "utf8"));
 let pkg = null;
 try { pkg = JSON.parse(readFileSync(pkgPath, "utf8")); } catch { /* no package file yet: only the panel is reset */ }
 
-const CLICKS = ["size", "hidden", "active"];
+const CLICKS = ["size", "hidden", "active", "min"];
 const show = (v) => (v === undefined ? "none" : JSON.stringify(v));
 const PANEL = new Set(["drawer", "drawer-term", "center"]); // shipped() sets their state; their size is a click
+const QUIET = (id, k) => PANEL.has(id) && (k === "hidden" || (k === "min" && id === "center")); // the panel's own, not an edit
 
 function restore(node) {
   const old = node?.id ? findNode(pkg, node.id) : null;
   if (old) for (const k of CLICKS) {
     if (JSON.stringify(node[k]) === JSON.stringify(old[k])) continue;
-    if (!(PANEL.has(node.id) && k === "hidden")) console.error(`layout: ${node.id}.${k}: kept the package's ${show(old[k])} (live has ${show(node[k])})`);
+    if (!QUIET(node.id, k)) console.error(`layout: ${node.id}.${k}: kept the package's ${show(old[k])} (live has ${show(node[k])})`);
     if (k in old) node[k] = old[k]; else delete node[k];
   }
   for (const c of node?.children ?? []) restore(c);
