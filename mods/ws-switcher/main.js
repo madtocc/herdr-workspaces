@@ -96,6 +96,10 @@
 //   workspaces.files.target  { id, scope: "screen" | "tab" | "pane", space?, tab?, pane?, path, isDir, line, col, on, root, move?, pin?, at }:
 //                        which Files copy opens it (ws-files takes it, marking it taken); one at a time. pin (a
 //                        Projects row's folder): Files pins to that folder, with ↩ back, even inside the one it follows
+//   workspaces.projects  { ws, rows: [{ path, label, common }] }: the shown workspace's Projects list (ws-spaces writes it
+//                        when it changes; common: the project's git common dir), for ws-agents' project names and Grouped by project
+//   workspaces.projects.ask  [{ id, action: "add" | "choose" | "remove" | "pull" | "refresh", ws, path?, at }]: the Projects
+//                        popups (the +'s menu, a project's right-click menu) ask ws-spaces' list copy, which does each id once
 //   workspaces.changes.open    [{ id, path, placement: "full" | "beside", at }]: a folder to pin Changes to (a Projects row
 //                        while Changes is shown full size, ws-spaces); a list like workspaces.files.open (openChanges())
 //   workspaces.changes.target  { id, scope: "screen" | "tab" | "pane", space?, tab?, pane?, path, on, at }: which Changes

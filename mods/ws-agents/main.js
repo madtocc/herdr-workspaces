@@ -150,7 +150,7 @@ import { tabsMode, agentsListShown, hiddenTabs, litAgents, isAgyAgent, isGeneric
 import { withAlpha } from "./alphafacts.js";
 import { replyStart, REPLY_MAX } from "./replyfacts.js";
 import { kidOrder } from "./kidfacts.js";
-import { headWord, gitFolders, shownBranches, watchedFolders, headMoved, recheckFolders, lineFit, branchWidth } from "./branchfacts.js";
+import { headWord, gitFolders, shownBranches, watchedFolders, headMoved, recheckFolders, lineFit, branchWidth, projectOf, lineParts, projectGroups } from "./branchfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -240,6 +240,9 @@ const SORTS = [
   { id: "grouped", label: "Grouped by space", icon: "layers" },
 ];
 const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
+// A normal workspace (not Scratch, not All spaces) lists Projects in the sidebar, and Grouped by space groups by project.
+const projectsHere = () => { const w = (shared("workspaces.defs") ?? []).find((d) => d.id === shared("workspaces.active")); return Boolean(w) && !w.scratch; };
+const sortLabel = (s) => (s.id === "grouped" && projectsHere() ? "Grouped by project" : s.label);
 const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
 const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
 
@@ -753,9 +756,10 @@ export default class Agents extends View {
   // Agent numbers off) the line is the branch alone.
   // `room`: the branch's most px (fit()), a limit only when it's cut (otherwise the box is as wide as
   // the text); hovering it shows it whole and the agent's folder.
-  statLine(t, a, s, id = `stat-${a.address}`, short = false, branch = null, room = 0) {
+  statLine(t, a, s, id = `stat-${a.address}`, short = false, branch = null, room = 0, project = null, projectRoom = 0) {
     s ??= {};
     const folder = this.folderOf.get(a.address);
+    const quiet = this.tipOff === `ag-${a.address}` || this.tipOff === `sub-${a.address}`;
     const pct = s.pct;
     const nums = Boolean(s.name) || pct != null || s.used != null || s.compactions > 0;
     return h_flex()
@@ -767,6 +771,10 @@ export default class Agents extends View {
       .text_color(t.dim)
       // Off while its row's right-click menu is up, as the row's other tooltips (quietTip()).
       .when(nums && this.tipOff !== `ag-${a.address}` && this.tipOff !== `sub-${a.address}`, (el) => el.tooltip(statDetail(s)))
+      // Its project first (in a workspace of two projects or more): the full name, the branch and the folder on hover.
+      .when(Boolean(project), (el) => el.child(div().id(`${id}-pr`).min_w(0).when(projectRoom > 0 && projectRoom < branchWidth(project), (el) => el.max_w(projectRoom)).flex_shrink(50).truncate().text_color(t.muted).child(project)
+        .when(!quiet, (el) => el.tooltip([project, branch, folder ? tilde(folder) : null].filter(Boolean).join("\n"))))
+        .when(Boolean(branch) || nums, (el) => el.child(div().flex_none().child("\u00b7"))))
       .when(Boolean(branch), (el) => el.child(div().id(`${id}-br`).min_w(0).when(room > 0 && room < branchWidth(branch), (el) => el.max_w(room)).flex_shrink(100).truncate().child(branch)
         .when(this.tipOff !== `ag-${a.address}` && this.tipOff !== `sub-${a.address}`, (el) => el.tooltip(folder ? `${branch}\n${tilde(folder)}` : branch)))
         .when(nums, (el) => el.child(div().flex_none().child("·"))))
@@ -2076,7 +2084,7 @@ export default class Agents extends View {
         .on_mouse_move((e, cx) => this.pointerRow(SORTS.indexOf(s), e, cx))
         .on_click(() => pick(s))
         .child(svg(`mods/workspace-chrome/${s.icon}.svg`).size(14).flex_none().text_color(t.muted))
-        .child(div().flex_1().child(s.label))
+        .child(div().flex_1().child(sortLabel(s)))
         .when(s.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground)))));
   }
 
@@ -2238,8 +2246,17 @@ export default class Agents extends View {
 
   // What a row's second line holds at its width (branchfacts.js lineFit()): the branch's most px (0: it
   // went) and whether the meter stays. The branch gives way first, then the meter.
-  fit(id, s, branch) {
-    return lineFit(this.widths.get(id) ?? null, s ? statWidth(s) : 0, branch);
+  fit(id, s, branch, project = null) {
+    return lineParts(this.widths.get(id) ?? null, s ? statWidth(s) : 0, project, branch);
+  }
+
+  // The project an agent's row names (branchfacts.js projectOf(): its folder's, or its worktree's repo's), from
+  // ws-spaces' list (shared "workspaces.projects"), only in a workspace of two projects or more; null otherwise.
+  projectFor(address) {
+    const list = this.projectsNow;
+    if (!list) return null;
+    const folder = this.folderOf?.get(address) ?? null;
+    return projectOf(folder, folder ? this.gitOf.get(folder)?.repo ?? null : null, list);
   }
 
   // The branch each of the shown workspace's agents shows (branchfacts.js shownBranches()): its
@@ -2373,8 +2390,11 @@ export default class Agents extends View {
     // Its numbers (as a top row's, statLine) and its branch on a second line, when there are any.
     const stat = numbersOn() ? this.stats[k.address] : null;
     const branch = branches.get(k.address) ?? null;
-    const two = Boolean(stat || branch);
-    const fit = this.fit(k.address, stat, branch);
+    // Its project only where it isn't its parent's (the top row's).
+    const own = this.projectFor(k.address), top = root ? this.projectFor(root.address) : null;
+    const project = own && own.path !== top?.path ? own.label : null;
+    const two = Boolean(stat || branch || project);
+    const fit = this.fit(k.address, stat, branch, project);
     const subName = k.name || k.template || k.program?.name || k.address;
     const mark = k.address.includes("/") ? null : accountMark(menuKind(k.app ?? k.agent, k.program?.key), this.accountsOn?.[k.address], this.accounts);
     const nameEl = div().id(`sub-name-${k.address}`).flex_1().min_w(0).truncate().text_color(on ? t.foreground : t.muted)
@@ -2411,7 +2431,7 @@ export default class Agents extends View {
         .child(pic)))
       .child(two
         ? this.measured(v_flex().id(`sub-col-${k.address}`).flex_1().min_w(0).mr(6).gap(1), k.address)
-          .child(nameEl).child(this.statLine(t, k, stat, `sub-stat-${k.address}`, !fit.meter, fit.branch ? branch : null, fit.branch))
+          .child(nameEl).child(this.statLine(t, k, stat, `sub-stat-${k.address}`, !fit.meter, fit.branch ? branch : null, fit.branch, fit.project ? project : null, fit.project))
         : nameEl)
       .when(Boolean(mark), (el) => el.child(div().mr(6).child(this.accountWord(t, k.address, mark, this.tipOff === `sub-${k.address}`))))
       .when(kids.length > 0, (el) => el.child(div().mr(4).child(this.fold(t, k.address, kids))))
@@ -2479,6 +2499,10 @@ export default class Agents extends View {
     // Each row's branch where the workspace's agents on its repo differ (branchesFor()); the rail has no room.
     const ps = panes();
     const branches = collapsed ? new Map() : this.branchesFor(inWs, all, ps, cx);
+    // The Projects list's (ws-spaces, shared "workspaces.projects") for project names on rows and Grouped by project.
+    const projShared = shared("workspaces.projects");
+    const projList = projectsHere() && projShared?.ws === (ws?.id ?? null) && Array.isArray(projShared.rows) ? projShared.rows : [];
+    this.projectsNow = projList.length >= 2 ? projList : null;
     list = list.filter((a) => a.pinned || !nested.has(a.address));
     const tabCounts = new Map();
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
@@ -2598,8 +2622,9 @@ export default class Agents extends View {
       const name = full ? a.space_name || label(a) : more ?? (number(a) ? a.program?.name || label(a) : label(a));
       const stat = numbersOn() ? this.stats[a.address] : null;
       const branch = branches.get(a.address) ?? null;
-      const two = Boolean(stat || branch);
-      const fit = this.fit(a.address, stat, branch);
+      const project = this.projectFor(a.address)?.label ?? null;
+      const two = Boolean(stat || branch || project);
+      const fit = this.fit(a.address, stat, branch, project);
       const nameLine = h_flex().id(`name-${a.address}`).min_w(0).gap(5).items_center()
         .when(!quiet, (el) => el.tooltip(full && more ? `${name} · ${more}` : String(name || a.address)))
         .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))
@@ -2631,7 +2656,7 @@ export default class Agents extends View {
           })).child(pic)))
         .child(two
           ? this.measured(v_flex().id(`col-${a.address}`).flex_1().min_w(0).gap(2), a.address)
-            .child(nameLine).child(this.statLine(t, a, stat, undefined, !fit.meter, fit.branch ? branch : null, fit.branch))
+            .child(nameLine).child(this.statLine(t, a, stat, undefined, !fit.meter, fit.branch ? branch : null, fit.branch, fit.project ? project : null, fit.project))
           : nameLine.flex_1())
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(Boolean(mark), el => el.child(this.accountWord(t, a.address, mark, quiet)))
@@ -2645,7 +2670,11 @@ export default class Agents extends View {
     // Groups in list order: spaces (grouped) or priority sections. Agents of a
     // space are next to each other in agents(), so neighbours make a group.
     const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
-    for (const a of rest) {
+    // Grouped by project (a normal workspace): its projects in the Projects list's order, then other machines, then Other.
+    if (!byPriority && projectsHere()) {
+      for (const g of projectGroups(rest, projList, (a) => projectOf(this.folderOf?.get(a.address) ?? null, this.gitOf.get(this.folderOf?.get(a.address))?.repo ?? null, projList),
+        (a) => (a.address.includes("/") ? a.address.split("/")[0] : null))) groups.push({ ...g, status: null });
+    } else for (const a of rest) {
       const r = rankOf(a) || RANK.idle;
       const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
       if (groups.at(-1)?.id === id) groups.at(-1).members.push(a);
@@ -2740,7 +2769,7 @@ export default class Agents extends View {
                 .on_mouse_down("left", (e) => { this.sortPress = pressAt(e); })
                 .on_click((_e, cx) => { this.tipOff = "ag-sort"; openOverlay({ mod: "ws-agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true, pointer: this.sortPress ?? null } }); cx.notify(); })
                 .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
-              "ag-sort", `Sort agents: ${sort.label}`))
+              "ag-sort", `Sort agents: ${sortLabel(sort)}`))
             // + : the + menu with only the agents and presets, starting in the shown space.
             // Not while the workspace has no space: the tab bar's + makes one.
             .when(!shared("workspaces.covered"), (el) => el.child(this.quietTip(

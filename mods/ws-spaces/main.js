@@ -154,7 +154,6 @@ export default class Spaces extends View {
     if (props()?.projectMenu || props()?.addMenu) { this.at = -1; this.handle = cx.focus_handle(); this.handle.focus(); return; }
     // The popups' asks already there at start were for an earlier run: none is done again.
     this.asksDone = new Set((Array.isArray(shared(ASKS)) ? shared(ASKS) : []).map((a) => a?.id));
-    cx.timer.every(250, (cx) => this.takeAsks(cx));
     // Projects' git (S3): path -> its refs (parseStatus), common dir -> its last fetch ({ at, ok, failed }; only `at`
     // is kept across restarts, so a ✓ always stands for a fetch of this session), what runs per project, a refused
     // Pull's reason per project, the agent a Hand to agent started per project, the .git watches.
@@ -247,6 +246,8 @@ export default class Spaces extends View {
     }
     if (this.projDue || now - (this.projAt ?? 0) > FALLBACK) this.checkProjects(cx);
     this.fetchTick(cx);
+    this.publishProjects();
+    this.takeAsks(cx);
     const due = dueKeys(this, { now, sp, ps: panes(), ms: machines(), win: window(), fallback: FALLBACK });
     if (due.size) this.refreshGit(due, cx);
     this.scheduleRetry(cx);
@@ -683,6 +684,16 @@ export default class Spaces extends View {
     setShared(key, pushAsk(shared(key), ask, now));
   }
 
+  // The shown workspace's projects for the Agents list (shared "workspaces.projects": { ws, rows: [{ path, label,
+  // common }] }, common: the git common dir, so an agent in a linked worktree elsewhere finds its project), written
+  // only when it changed, never from render. Scratch and All spaces: no rows.
+  publishProjects() {
+    const ws = workspace();
+    const rows = projectsMode(ws) ? this.projects(ws).map((r) => ({ path: r.path, label: r.label, common: this.status?.[r.path]?.common ?? null })) : [];
+    const next = { ws: ws?.id ?? null, rows };
+    if (JSON.stringify(next) !== JSON.stringify(shared("workspaces.projects") ?? null)) setShared("workspaces.projects", next);
+  }
+
   // --- Projects: git status, fetch, Pull (S3) ---
 
   // The shown workspace's projects that are git repositories and there.
@@ -716,6 +727,7 @@ export default class Spaces extends View {
       }
       this.statusBusy = false;
       this.syncWatches(cx);
+      this.publishProjects();
       cx.notify();
     });
   }
@@ -1248,6 +1260,12 @@ export default class Spaces extends View {
   render(cx) {
     if (props()?.projectMenu || props()?.addMenu) return this.popupMenu();
     this.queueCheck(cx);
+    // A popup's ask (setShared re-renders every mod): taken from a timer, outside render.
+    const asks = shared(ASKS), lastAsk = Array.isArray(asks) && asks.length ? asks[asks.length - 1]?.id : null;
+    if (lastAsk && !this.asksDone.has(lastAsk) && !this.asksQueued && cx?.timer) {
+      this.asksQueued = true;
+      cx.timer.after(0, (cx) => { this.asksQueued = false; this.takeAsks(cx); });
+    }
     const t = theme();
     const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];

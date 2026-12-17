@@ -121,3 +121,58 @@ export function lineFit(w, statW, branch) {
   if (room >= Math.min(BRANCH_MIN, branchWidth(branch))) return { branch: Math.min(room, branchWidth(branch)), meter: true };
   return { branch: 0, meter: w >= statW };
 }
+
+// --- Projects (ws-spaces' list, shared "workspaces.projects": { ws, rows: [{ path, label, common }] }) ---
+
+// The project an agent's folder belongs to: the deepest project folder it's in, else (a linked worktree
+// elsewhere, ~/.herdr/worktrees/…) the first project whose git common dir is the folder's repo (`repo`:
+// gitFolders().repo). null: in none of them.
+const inside = (folder, path) => folder === path || folder.startsWith(path.endsWith("/") ? path : `${path}/`);
+export function projectOf(folder, repo, projects) {
+  if (!folder || !Array.isArray(projects)) return null;
+  let best = null;
+  for (const p of projects) if (p?.path && inside(norm(folder), norm(p.path)) && (!best || p.path.length > best.path.length)) best = p;
+  if (best) return best;
+  if (repo) return projects.find((p) => p?.common && norm(p.common) === norm(repo)) ?? null;
+  return null;
+}
+
+// A row's second line at its measured width (`w`, null: not measured yet) with a project before the branch and
+// the numbers (`statW`, 0 for none): the branch gives way first, then the project, then the meter (lineFit()'s
+// rule with the project as one more piece). With no numbers the project keeps the line (cut, never dropped)
+// and the branch goes once it hasn't BRANCH_MIN left. Returns { project, branch, meter }: each piece's most px (0: not shown).
+export const PROJECT_MIN = 36;
+export function lineParts(w, statW, project, branch) {
+  if (!project) return { project: 0, ...lineFit(w, statW, branch) };
+  const pw = branchWidth(project), bw = branchWidth(branch);
+  if (w == null) return { project: pw, branch: bw, meter: true };
+  const room = Math.floor(w - (statW ? statW + SEP_W : 0));
+  if (branch && room - Math.min(pw, PROJECT_MIN) - SEP_W >= Math.min(BRANCH_MIN, bw)) {
+    const p = Math.min(pw, Math.max(PROJECT_MIN, room - SEP_W - bw));
+    return { project: p, branch: Math.min(bw, room - p - SEP_W), meter: true };
+  }
+  if (!statW) return { project: Math.max(0, Math.floor(w)), branch: 0, meter: false };
+  if (room >= Math.min(PROJECT_MIN, pw)) return { project: Math.min(pw, room), branch: 0, meter: true };
+  return { project: 0, branch: 0, meter: w >= statW };
+}
+
+// Grouped by project: the agents (top rows, in their order) under their project's label, the groups in the
+// Projects list's order; an agent in no project under "Other"; another machine's under that machine's name
+// (after the projects, before Other). `of(a)`: its project ({ path, label }) or null; `machine(a)`: its
+// machine's name or null. Returns [{ id, label, members }].
+export function projectGroups(list, projects, of, machine) {
+  const groups = new Map();
+  const order = [...(projects ?? []).map((p) => `pr-${p.path}`)];
+  const labels = new Map((projects ?? []).map((p) => [`pr-${p.path}`, p.label]));
+  for (const a of list ?? []) {
+    const m = machine(a);
+    const p = m ? null : of(a);
+    const id = m ? `mc-${m}` : p ? `pr-${p.path}` : "pr-other";
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(a);
+    if (m && !labels.has(id)) { labels.set(id, m); order.push(id); }
+  }
+  order.push("pr-other");
+  labels.set("pr-other", "Other");
+  return order.filter((id) => groups.has(id)).map((id) => ({ id, label: labels.get(id), members: groups.get(id) }));
+}
