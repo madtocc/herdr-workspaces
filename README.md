@@ -24,9 +24,11 @@ needs you elsewhere is in the tab bar's bell (below), not on the switcher.
   the root's folders), each with its branch, `↑`/`↓` against its upstream and a
   quiet ✓ once a fetch confirms it. A click opens Files full size on that folder
   (Changes, when that's what's shown) without switching spaces, even with no
-  space open; ⌥-click opens it beside the terminal. `+` adds a folder and
-  Remove from Projects (right-click) takes one out, editing `workspace.jsonc`
-  with its comments kept; nothing on disk is deleted. The right-click menu also
+  space open; ⌥-click opens it beside the terminal. The folder button in the
+  header opens the workspace's root the same way. `+` lists the workspace's
+  folders with a tick on the ones shown: tick and untick as many as you like.
+  It and Remove from Projects (right-click) edit `workspace.jsonc` with its
+  comments kept; nothing on disk is deleted. The right-click menu also
   starts an agent or a terminal there and makes a worktree. Every 5 minutes,
   while the window is visible, each repository is fetched in the background
   (Refresh fetches now); a project behind shows **Pull** on hover, which only
