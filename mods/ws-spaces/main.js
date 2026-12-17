@@ -688,6 +688,15 @@ export default class Spaces extends View {
     setShared(key, pushAsk(shared(key), ask, now));
   }
 
+  // The header's Open root: Files full size pinned to the workspace's root (Changes when that's the one shown full
+  // size), ⌥ beside the shown tab's terminals, as a project's click.
+  openRoot(ws, alt) {
+    if (!ws?.root) return;
+    const now = Date.now();
+    const { key, ask } = projectAsk(ws.root, { screen: shared("workspaces.screen") ?? null, alt, now, id: `${now}-root-${Math.random().toString(36).slice(2, 8)}` });
+    setShared(key, pushAsk(shared(key), ask, now));
+  }
+
   // The shown workspace's projects for the Agents list (shared "workspaces.projects": { ws, rows: [{ path, label,
   // common }] }, common: the git common dir, so an agent in a linked worktree elsewhere finds its project), written
   // only when it changed, never from render. Scratch and All spaces: no rows.
@@ -1311,6 +1320,14 @@ export default class Spaces extends View {
           .tooltip(this.refreshingAll ? "Fetching\u2026" : "Fetch every project now")
           .on_click((_e, cx) => { if (!this.refreshingAll) this.refreshNow(this.projects(ws).map((r) => r.path), cx); })
           .child(this.refreshingAll ? svg("mods/ws-files/refresh.svg").size(13).spin(900) : svg("mods/ws-files/refresh.svg").size(13))))
+        // Projects' Open root: the workspace's root in Files, when the root isn't a project row already.
+        .when(proj && !collapsed && Boolean(ws?.root) && !this.projects(ws).some((r) => r.path === ws.root.replace(/\/+$/, "")), el => el
+          .when(!this.isGit?.size, el => el.child(h_flex().flex_1()))
+          .child(div().id("project-root").size(26).flex_none().flex().items_center().justify_center().rounded(6)
+            .hover(s => s.bg(t.hover).text_color(t.foreground))
+            .tooltip(`Open ${tildePath(ws.root)} in Files. \u2325-click: beside the terminal`)
+            .on_click((e) => this.openRoot(ws, Boolean(e?.modifiers?.alt)))
+            .child(svg("mods/ws-files/folder.svg").size(13))))
         // Projects' +: a folder for the list (the root's folders not listed yet, Choose folder…).
         .when(proj, el => el.child(div().id("project-add").size(26).flex_none().flex().items_center().justify_center().rounded(6)
           .hover(s => s.bg(t.hover).text_color(t.foreground))
