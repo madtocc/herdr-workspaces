@@ -20,8 +20,21 @@ the list), and the spaces and agents lists show only what's in it. The gear besi
 it opens the workspace menu: its instructions, brief, settings and folders. What
 needs you elsewhere is in the tab bar's bell (below), not on the switcher.
 
-- **New space**: a click on the Spaces + makes one in the workspace's root. Hold
-  it (or right-click) to name the space and choose its folder.
+- **Projects**: the sidebar lists the workspace's folders (its `folders`, else
+  the root's folders), each with its branch, `↑`/`↓` against its upstream and a
+  quiet ✓ once a fetch confirms it. A click opens Files full size on that folder
+  (Changes, when that's what's shown) without switching spaces, even with no
+  space open; ⌥-click opens it beside the terminal. `+` adds a folder and
+  Remove from Projects (right-click) takes one out, editing `workspace.jsonc`
+  with its comments kept; nothing on disk is deleted. The right-click menu also
+  starts an agent or a terminal there and makes a worktree. Every 5 minutes,
+  while the window is visible, each repository is fetched in the background
+  (Refresh fetches now); a project behind shows **Pull** on hover, which only
+  fast-forwards and never pushes, and offers Open in Changes or Hand to agent when
+  it can't. The Agents list names each agent's project and can group by project.
+  Scratch and All spaces keep the spaces list.
+- **New space**: in Scratch and All spaces, a click on the Spaces + makes one in
+  the workspace's root. Hold it (or right-click) to name the space and choose its folder.
 - **Active**, at the top of the switcher, lists the one you're in first, then the
   workspaces where an agent is blocked, done or working and up to three you left
   in the last 10 minutes (Settings > Features > Recent in Active), and they aren't drawn again in their groups below (in Scratch, the
@@ -915,9 +928,13 @@ transcript it looks whether `~/.claude/projects/<folder>/<id>.jsonl` is there. T
 automations (`issue-to-pr`, `main-is-red`) tell their agent to make git worktrees under
 `~/.herdr/worktrees/` and to push branches and open pull requests with your
 `gh` login; two have a check that runs `git log` and `gh` in the workspace's
-folders, and `morning-review`'s also runs `git fetch` in each repo. It writes `~/.herdr/workspaces/.index`, a new
-workspace's files when you make one, its `workspace.jsonc` when you rename it
-or change its group, its `AGENTS.md` or `BRIEF.md` when you open one that isn't
+folders, and `morning-review`'s also runs `git fetch` in each repo. The Projects
+list reads each project's git refs, runs `git fetch` (no prompts, a minute at most)
+in each repository every 5 minutes while the window is visible and on Refresh, and
+on Pull `git merge --ff-only` with the upstream; Hand to agent there types into the
+agent in that folder with `hc send` or starts the workspace's default agent. It writes `~/.herdr/workspaces/.index`, a new
+workspace's files when you make one, its `workspace.jsonc` when you rename it,
+change its group or add or remove a project (`folders` only, comments kept), its `AGENTS.md` or `BRIEF.md` when you open one that isn't
 there yet from the workspace menu (a starter comment), its `AGENTS.md` or
 `~/.herdr/AGENTS.md` when you add a rule (one list item; the guide is first made from
 its starter when there is none), `~/.herdr/workspaces/.order.json` when you drag, fold, hide or unhide in

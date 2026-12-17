@@ -1,0 +1,419 @@
+// The Projects list (a normal workspace's folders, in place of its spaces): which folders, what each
+// row is called, how tall the block is, and the asks a click sends. No imports, so `node --test` can
+// check it; main.js reads Herdr's live data and hands it in.
+
+const strip = (p) => (p.length > 1 ? String(p).replace(/[\\/]+$/, "") : String(p));
+const base = (p) => strip(p).split(/[\\/]/).pop();
+const parent = (p) => { const s = strip(p); const at = s.lastIndexOf("/"); return at > 0 ? s.slice(0, at) : ""; };
+
+// Whether a workspace lists Projects: any chosen workspace but Scratch (All spaces has none chosen).
+export const projectsMode = (ws) => Boolean(ws) && !ws.scratch;
+
+// A workspace's projects, as full paths, in order: its "folders" (the switcher's defs.js has them
+// absolute, and [root] when the root is the project itself), else the root's non-hidden child folders.
+// Each path once, by its resolved form when defs.js knows it (`real`: path -> real path).
+export function projectPaths(ws) {
+  if (!ws) return [];
+  const list = ws.folders?.length ? ws.folders : (ws.children ?? []).map((c) => `${ws.root}/${c}`);
+  const seen = new Set(), out = [];
+  for (const p of list) {
+    if (typeof p !== "string" || !p) continue;
+    const key = strip(ws.real?.[p] ?? p);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(strip(p));
+  }
+  return out;
+}
+
+// Each project's row: { path, name, label }. label is the folder's name, and where two projects share
+// one (~/a/api and ~/b/api), its parent's name before it ("a/api", "b/api"), going up until they differ.
+export function projectRows(paths) {
+  const rows = paths.map((path) => ({ path, name: base(path), label: base(path) }));
+  const byName = new Map();
+  for (const r of rows) byName.set(r.name, [...(byName.get(r.name) ?? []), r]);
+  for (const same of byName.values()) {
+    if (same.length < 2) continue;
+    for (let up = 1; up < 6; up++) {
+      for (const r of same) {
+        let p = r.path, parts = [];
+        for (let i = 0; i <= up && p; i++) { parts.unshift(base(p)); p = parent(p); }
+        r.label = parts.join("/");
+      }
+      if (new Set(same.map((r) => r.label)).size === same.length) break;
+    }
+  }
+  return rows;
+}
+
+// The block's height in layout px, for layout.resize: its header, the project rows (one at least, so a
+// one-project workspace keeps its row; at most MAX_ROWS before the list scrolls), what's under them (the
+// remote machines' section, an error line), and the bottom padding. dragged: a height the person dragged
+// the divider to, kept when it's taller. room: the sidebar's lists together (Projects + Agents), when
+// known: Agents keeps AGENTS_MIN of it.
+export const HEAD = 31;
+export const ROW = 30;
+export const MAX_ROWS = 6;
+export const PAD = 8;
+export const AGENTS_MIN = 90;
+export const BLOCK_MIN = 60;
+export function blockPx({ rows = 0, extra = 0, dragged = null, room = null } = {}) {
+  const fit = HEAD + Math.max(1, Math.min(rows, MAX_ROWS)) * ROW + Math.max(0, extra) + PAD;
+  let px = dragged > fit ? dragged : fit;
+  if (room > 0) px = Math.min(px, room - AGENTS_MIN);
+  return Math.max(BLOCK_MIN, Math.round(px));
+}
+
+// A click on a project row: where it goes. Changes shown full size stays Changes (pinned there), else
+// Files; ⌥ (alt): beside the shown tab's terminals (the switcher falls back to full size where a pane
+// can't open). Returns the shared key and the ask to push onto it.
+export function projectAsk(path, { screen = null, alt = false, now = Date.now(), id } = {}) {
+  const changes = screen?.screen === "changes";
+  const placement = alt ? "beside" : "full";
+  if (changes) return { key: "workspaces.changes.open", ask: { id, path, placement, at: now } };
+  // on: null: a project is a folder on this computer, whatever machine the shown space is on.
+  return { key: "workspaces.files.open", ask: { id, path, isDir: true, pin: true, on: null, placement, at: now } };
+}
+
+// A short ask list (shared "workspaces.files.open" / "workspaces.changes.open"), newest last, none older
+// than 15 s, at most 64: the same rule as ws-files' pushOpen().
+export function pushAsk(queue, ask, now) {
+  const list = (Array.isArray(queue) ? queue : []).filter((a) => a && typeof a === "object" && now - (a.at ?? 0) < 15000);
+  return [...list, ask].slice(-64);
+}
+
+// Which project row is lit: the folder Files or Changes is pinned to while it's shown full size
+// (shared "workspaces.screen".folder).
+export function litPath(screen, paths) {
+  const f = screen?.folder;
+  return typeof f === "string" && paths.includes(strip(f)) ? strip(f) : null;
+}
+
+// --- Adding and removing projects: workspace.jsonc's "folders", edited in place (comments and layout kept) ---
+
+// JSON with // and /* */ comments and trailing commas (the switcher's defs.js parseJsonc(), copied: this file has no imports).
+export function parseJsonc(text) {
+  const pass = (s, other) => {
+    let out = "";
+    for (let i = 0; i < s.length;) {
+      if (s[i] === '"') {
+        let j = i + 1;
+        while (j < s.length && s[j] !== '"') j += s[j] === "\\" ? 2 : 1;
+        out += s.slice(i, j + 1);
+        i = j + 1;
+      } else {
+        const r = other(s, i);
+        out += r.text;
+        i = r.next;
+      }
+    }
+    return out;
+  };
+  const uncommented = pass(text, (s, i) => {
+    if (s.startsWith("//", i)) { const e = s.indexOf("\n", i); return { text: "", next: e < 0 ? s.length : e }; }
+    if (s.startsWith("/*", i)) { const e = s.indexOf("*/", i + 2); return { text: "", next: e < 0 ? s.length : e + 2 }; }
+    return { text: s[i], next: i + 1 };
+  });
+  return JSON.parse(pass(uncommented, (s, i) => {
+    if (s[i] !== ",") return { text: s[i], next: i + 1 };
+    let j = i + 1;
+    while (j < s.length && /\s/.test(s[j])) j++;
+    return { text: s[j] === "}" || s[j] === "]" ? "" : ",", next: i + 1 };
+  }));
+}
+
+// A folder as workspace.jsonc writes it: relative to the root when under it, else with ~ for the home folder.
+export function folderEntry(path, root, home) {
+  const p = strip(path), r = root ? strip(root) : "", h = home ? strip(home) : "";
+  if (r && p !== r && p.startsWith(r + "/")) return p.slice(r.length + 1);
+  if (h && (p === h || p.startsWith(h + "/"))) return `~${p.slice(h.length)}`;
+  return p;
+}
+// An entry back to a full path (as defs.js reads it).
+export function entryPath(entry, root, home) {
+  const s = String(entry ?? "").trim();
+  if (!s) return "";
+  const full = s === "~" ? home : s.startsWith("~/") ? home + s.slice(1) : s;
+  const e = full.length > 1 ? full.replace(/\/+$/, "") : full;
+  return e.startsWith("/") ? e : `${strip(root)}/${e}`;
+}
+
+// The significant spans of the top object: each key's value range, and for an array value its string
+// elements' ranges. Strings and comments are skipped. Returns null when the text isn't an object.
+function topSpans(text) {
+  const keys = {};
+  let depth = 0, i = 0, key = null, lastKey = null, open = -1, close = -1, arr = null;
+  const skipStr = (j) => { j++; while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1; return j + 1; };
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "/" && text[i + 1] === "/") { const e = text.indexOf("\n", i); i = e < 0 ? text.length : e; continue; }
+    if (c === "/" && text[i + 1] === "*") { const e = text.indexOf("*/", i + 2); i = e < 0 ? text.length : e + 2; continue; }
+    if (c === '"') {
+      const end = skipStr(i);
+      if (depth === 1 && key) { keys[key].start = i; keys[key].end = end; key = null; }
+      else if (depth === 1) lastKey = JSON.parse(text.slice(i, end));
+      else if (depth === 2 && arr) arr.elements.push({ start: i, end, value: JSON.parse(text.slice(i, end)) });
+      i = end;
+      continue;
+    }
+    if (c === ":" && depth === 1 && lastKey !== null) { key = lastKey; lastKey = null; keys[key] = { start: -1, end: -1 }; i++; continue; }
+    if (c === "{" || c === "[") {
+      depth++;
+      if (depth === 1 && c === "{") open = i;
+      if (depth === 2 && key) { keys[key].start = i; if (c === "[") arr = keys[key].array = { elements: [] }; }
+      i++;
+      continue;
+    }
+    if (c === "}" || c === "]") {
+      if (depth === 2 && key) { keys[key].end = i + 1; key = null; arr = null; }
+      depth--;
+      if (depth === 0) { close = i; break; }
+      i++;
+      continue;
+    }
+    if (depth === 1 && key && !/[\s,]/.test(c) && keys[key].start < 0) {
+      // A plain value (a number, true): to the next comma or brace at this depth.
+      keys[key].start = i;
+      let j = i;
+      while (j < text.length && !/[,}\s]/.test(text[j])) j++;
+      keys[key].end = j;
+      key = null;
+      i = j;
+      continue;
+    }
+    if (c === "," && depth === 1) { if (key && keys[key].end >= 0) key = null; }
+    i++;
+  }
+  return open < 0 || close < 0 ? null : { keys, open, close };
+}
+
+// The text with its comments turned to spaces (line breaks kept), strings left alone: a "//" in a path isn't one.
+export function blankComments(text) {
+  let out = "";
+  for (let i = 0; i < text.length;) {
+    if (text[i] === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j + 1;
+    } else if (text.startsWith("//", i)) {
+      const e = text.indexOf("\n", i), end = e < 0 ? text.length : e;
+      out += " ".repeat(end - i);
+      i = end;
+    } else if (text.startsWith("/*", i)) {
+      const e = text.indexOf("*/", i + 2), end = e < 0 ? text.length : e + 2;
+      out += text.slice(i, end).replace(/[^\n]/g, " ");
+      i = end;
+    } else out += text[i++];
+  }
+  return out;
+}
+
+const lineStart = (text, at) => text.lastIndexOf("\n", at - 1) + 1;
+const lineEnd = (text, at) => { const e = text.indexOf("\n", at); return e < 0 ? text.length : e; };
+const indentOf = (text, at) => /^[ \t]*/.exec(text.slice(lineStart(text, at)))[0];
+
+// workspace.jsonc with its "folders" changed: { text } or { error }. add: a full path to append; remove: a full path
+// to take out (by where its entry leads, so "api" and "~/work/acme/api" are the same). auto: the projects the
+// workspace lists while "folders" is empty (the root, or its folders): that list is written out first, so the
+// person's list is kept from then on. Comments and the layout of everything else stay as they are; an array
+// that has entries keeps its own layout (one per line, or on one line). Refused: the text isn't valid JSONC, the
+// folder is listed already, or the result wouldn't read back as the list meant.
+export function withFolders(text, { add = null, remove = null, auto = [], root = "", home = "" } = {}) {
+  let obj;
+  try { obj = parseJsonc(text); } catch (e) { return { error: "invalid", detail: String(e?.message ?? e) }; }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return { error: "invalid", detail: "not an object" };
+  const had = Array.isArray(obj.folders) ? obj.folders.filter((x) => typeof x === "string") : [];
+  const listed = had.length ? had : auto.map((p) => folderEntry(p, root, home));
+  const paths = listed.map((e) => entryPath(e, root, home));
+  if (add && paths.includes(strip(add))) return { error: "listed" };
+  const want = remove ? listed.filter((_e, i) => paths[i] !== strip(remove)) : [...listed, ...(add ? [folderEntry(add, root, home)] : [])];
+  if (remove && want.length === listed.length) return { error: "absent" };
+  // The last one stays: an empty list reads as none, and the root's folders would all show again.
+  if (remove && !want.length) return { error: "last" };
+  const spans = topSpans(text);
+  if (!spans) return { error: "invalid", detail: "not an object" };
+  const arr = spans.keys.folders?.array;
+  let out;
+  if (arr && arr.elements.length && had.length) {
+    // Edit the list where it is.
+    if (remove) {
+      // Every element leading to the folder goes (a list can name it twice).
+      out = text;
+      const gone = arr.elements.filter((el) => entryPath(el.value, root, home) === strip(remove)).reverse();
+      for (const el of gone) {
+        const ls = lineStart(out, el.start), le = lineEnd(out, el.end);
+        const before = out.slice(ls, el.start), after = out.slice(el.end, le);
+        if (!before.trim() && /^\s*,?\s*$/.test(after)) out = out.slice(0, ls) + out.slice(Math.min(out.length, le + 1));
+        else {
+          const m = /^\s*,[ \t]*/.exec(out.slice(el.end));
+          if (m) out = out.slice(0, el.start) + out.slice(el.end + m[0].length);
+          else {
+            const prev = out.slice(0, el.start).search(/,\s*$/);
+            out = prev >= 0 ? out.slice(0, prev) + out.slice(el.end) : out.slice(0, el.start) + out.slice(el.end);
+          }
+        }
+      }
+    } else {
+      const last = arr.elements[arr.elements.length - 1];
+      const multi = text.slice(spans.keys.folders.start, spans.keys.folders.end).includes("\n");
+      const entry = JSON.stringify(folderEntry(add, root, home));
+      const comma = /^[ \t]*,/.exec(text.slice(last.end));
+      if (multi) {
+        const ind = indentOf(text, last.start);
+        // On a line of its own after the last entry, and after a comment on that entry's line (it stays with its entry).
+        const after = last.end + (comma ? comma[0].length : 0), le = lineEnd(text, after);
+        const at = /^\s*$/.test(blankComments(text).slice(after, le)) ? le : after;
+        out = comma ? text.slice(0, at) + `\n${ind}${entry},` + text.slice(at)
+          : text.slice(0, last.end) + "," + text.slice(last.end, at) + `\n${ind}${entry}` + text.slice(at);
+      } else {
+        out = comma ? text.slice(0, last.end + comma[0].length) + ` ${entry},` + text.slice(last.end + comma[0].length)
+          : text.slice(0, last.end) + `, ${entry}` + text.slice(last.end);
+      }
+    }
+  } else {
+    // No list of entries yet: the whole list, on one line, where "folders" is, or a new key before the closing brace.
+    const value = `[${want.map((e) => JSON.stringify(e)).join(", ")}]`;
+    const k = spans.keys.folders;
+    if (k && k.start >= 0 && k.end > k.start) out = text.slice(0, k.start) + value + text.slice(k.end);
+    else {
+      // After the last thing in the object: a comma first when it needs one.
+      let p = spans.close - 1;
+      const body = text.slice(0, spans.close);
+      // The last significant character before the brace, comments aside.
+      const plain = blankComments(body);
+      while (p > spans.open && /\s/.test(plain[p])) p--;
+      const needs = p > spans.open && plain[p] !== "," ;
+      const ind = indentOf(text, p) || "  ";
+      // After a comment on that line too (it stays with what it's about).
+      const le = lineEnd(text, p + 1), at = le <= spans.close && /^\s*$/.test(plain.slice(p + 1, le)) ? le : p + 1;
+      out = text.slice(0, p + 1) + (needs ? "," : "") + text.slice(p + 1, at) + `\n${ind}"folders": ${value}` + text.slice(at);
+    }
+  }
+  // It has to read back as the list meant.
+  try {
+    const back = parseJsonc(out).folders;
+    if (!Array.isArray(back) || JSON.stringify(back.map((e) => entryPath(e, root, home))) !== JSON.stringify(want.map((e) => entryPath(e, root, home)))) return { error: "edit" };
+  } catch { return { error: "edit" }; }
+  return { text: out, folders: want };
+}
+
+// The + menu's rows: the root's folders not listed yet (hidden ones are never in `children`), as full paths.
+export function addable(ws, listedPaths) {
+  if (!ws?.root) return [];
+  const have = new Set(listedPaths.map(strip));
+  return (ws.children ?? []).map((c) => `${strip(ws.root)}/${c}`).filter((p) => !have.has(p) && p !== strip(ws.root));
+}
+
+// A project row's right-click menu: [{ id, label, icon, sep?, danger?, disabled?, tip? }]. f: { git (a repository),
+// missing (its folder is gone: only Remove), broken (workspace.jsonc doesn't read: Remove is refused), pull (Pull is
+// offered: behind on a named branch with an upstream), status (its git status is read: Refresh status), last (the only
+// project listed: Remove is refused, and its tooltip says why), busy ("pull" or
+// "fetch" runs for it) }.
+export function projectMenuItems(f = {}) {
+  const off = Boolean(f.missing);
+  const items = [
+    { id: "files", label: "Open in Files", icon: "mods/ws-files/folder.svg", disabled: off },
+    { id: "changes", label: "Open in Changes", icon: "mods/ws-changes/changes.svg", disabled: off },
+    { id: "agent", label: "Start agent…", icon: "icons/agent.svg", disabled: off, sep: true },
+    { id: "terminal", label: "Open terminal", icon: "icons/shell.svg", disabled: off },
+  ];
+  if (f.git) items.push({ id: "worktree", label: "New worktree…", icon: "mods/workspace-chrome/branch.svg", disabled: off });
+  if (f.git && f.pull) items.push({ id: "pull", label: f.busy === "pull" ? "Pulling…" : "Pull", icon: "mods/ws-spaces/pull.svg", disabled: off || Boolean(f.busy), sep: true });
+  if (f.git && f.status) items.push({ id: "refresh", label: "Refresh status", icon: "mods/ws-files/refresh.svg", disabled: off || Boolean(f.busy), sep: !(f.git && f.pull) });
+  items.push({ id: "remove", label: "Remove from Projects", icon: "mods/ws-agents/trash.svg", danger: true, sep: true, disabled: Boolean(f.broken),
+    tip: f.broken ? "workspace.jsonc has an error: fix it first" : f.last ? "The workspace's only project stays: add another before removing it" : "Takes it off the list; nothing on disk changes" });
+  return items;
+}
+// The popup's height: its title row, 31 px a row, 9 px a separator, the padding.
+export const menuHeight = (items) => 10 + 24 + items.length * 31 + items.filter((it) => it.sep).length * 9;
+
+// --- Git status, fetch and Pull (S3) ---
+
+// One project's refs, read in one sh run (ref-only: no index or worktree scan): its git common dir, its branch
+// (or "\u0001detached"), its upstream (or "\u0001none") and "ahead<TAB>behind" against it. The script's own text
+// is STATUS_SH; this reads what it printed. null: not a repository (or the run failed).
+export const STATUS_SH = 'cd "$1" || exit 1; git rev-parse --path-format=absolute --git-common-dir || exit 1; '
+  + 'git symbolic-ref -q --short HEAD || echo "\x01detached"; '
+  + 'git rev-parse --abbrev-ref --symbolic-full-name "@{upstream}" 2>/dev/null || echo "\x01none"; '
+  + 'git rev-list --left-right --count "HEAD...@{upstream}" 2>/dev/null || echo "0 0"';
+export function parseStatus(stdout) {
+  const lines = String(stdout ?? "").split("\n");
+  if (lines.length < 4 || !lines[0]) return null;
+  const detached = lines[1] === "\x01detached", none = lines[2] === "\x01none";
+  const [ahead, behind] = lines[3].trim().split(/\s+/).map((n) => Number(n) || 0);
+  return { common: lines[0].replace(/\/+$/, ""), branch: detached ? null : lines[1], upstream: none ? null : lines[2], ahead: ahead || 0, behind: behind || 0 };
+}
+
+// The 5-minute background fetch: once per repository (git common dir), FETCH_GAP after its last try, whatever
+// came of it. A non-interactive run with a time limit: no password or host-key question can hang it.
+export const FETCH_GAP = 5 * 60 * 1000;
+export const FETCH_SH = 'cd "$1" || exit 1; GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" git fetch --quiet';
+export const fetchDue = (rec, now, gap = FETCH_GAP) => !rec || !(now - (rec.at ?? 0) >= 0 && now - (rec.at ?? 0) < gap);
+// The repositories to fetch now: each common dir once, with the first project in it as where to run.
+// rows: [{ path, status }] in the list's order; fetches: common -> { at, ok, failed }.
+export function dueRepos(rows, fetches, now, gap = FETCH_GAP) {
+  const out = new Map();
+  for (const r of rows) {
+    const c = r.status?.common;
+    if (!c || out.has(c) || !fetchDue(fetches[c], now, gap)) continue;
+    out.set(c, r.path);
+  }
+  return [...out].map(([common, cwd]) => ({ common, cwd }));
+}
+
+// "3 min ago", "2 h ago", "just now".
+export function ago(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 45) return "just now";
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  return h < 24 ? `${h} h ago` : `${Math.round(h / 24)} d ago`;
+}
+
+// What a row's tail shows: the branch ("detached" without one), ↑N, ↓N (only above 0) and a quiet ✓ when both are
+// 0, there's an upstream and a fetch has worked this session (so it's known, not assumed).
+export function tailOf(s, fetch) {
+  if (!s) return null;
+  const branch = s.branch ?? "detached";
+  const ahead = s.branch && s.upstream ? s.ahead : 0, behind = s.branch && s.upstream ? s.behind : 0;
+  const check = Boolean(s.branch && s.upstream && !ahead && !behind && fetch?.ok);
+  return { branch, ahead, behind, check };
+}
+// Pull is offered: behind on a named branch with an upstream.
+export const pullOffered = (s) => Boolean(s?.branch && s.upstream && s.behind > 0);
+
+// The tooltip's fetch line.
+export function fetchWord(s, fetch, now, { git = true } = {}) {
+  if (!git) return "Not a git repository";
+  if (s && !s.upstream && s.branch) return "No upstream branch";
+  if (fetch?.failed && (!fetch.ok || fetch.at > fetch.ok)) return "Couldn't fetch";
+  if (fetch?.ok) return `Fetched ${ago(now - fetch.ok)}`;
+  return "Not fetched yet";
+}
+// The tooltip's status line: "main · 2 ahead · 3 behind".
+export function statusWords(s) {
+  if (!s) return "";
+  const t = tailOf(s, null);
+  return [t.branch, t.ahead ? `${t.ahead} ahead` : "", t.behind ? `${t.behind} behind` : "", s.branch && s.upstream && !t.ahead && !t.behind ? `even with ${s.upstream}` : ""].filter(Boolean).join(" · ");
+}
+
+// Pull's toast.
+export const pulledTitle = (name, n) => (n > 0 ? `Updated ${name} (${n} commit${n === 1 ? "" : "s"})` : `${name} is already up to date`);
+// Why a fast-forward was refused, in a line: git's own reason, shortened where it's one we know.
+export function pullWhy(stderr, { branch = "", upstream = "" } = {}) {
+  const text = String(stderr ?? "");
+  if (/not possible to fast-forward|diverg/i.test(text)) return `Can't fast-forward: ${branch || "this branch"} and ${upstream || "its upstream"} have diverged`;
+  if (/would be overwritten|uncommitted changes|unstaged changes|commit your changes or stash/i.test(text)) return "Uncommitted changes would be overwritten";
+  const line = text.split("\n").map((l) => l.trim()).find((l) => l && !/^hint:/i.test(l)) ?? "";
+  return line.replace(/^(error|fatal):\s*/i, "") || "Pull failed";
+}
+// Hand to agent after a refused Pull: what the agent is told.
+export function pullHandMessage({ name, path, branch, upstream, why }) {
+  return [
+    `Pull ${upstream} into ${branch} in ${name} (${path}). Pull in the sidebar tried a fast-forward and git refused it, so nothing is changed yet: ${why}.`,
+    `Bring ${upstream} in: fetch, then merge it (or rebase onto it if this branch was never pushed), keeping what each side meant and any uncommitted work (don't reset, check out or delete it; stash only if you put it back).`,
+    "Resolve any conflicts and commit. Don't push.",
+  ].join("\n");
+}

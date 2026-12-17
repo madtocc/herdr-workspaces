@@ -37,13 +37,42 @@
 // timers only for a new space's wait (born, 1.5 s) and a reorder's retry (1 s); and a 15 s fallback,
 // skipped while the window is hidden or behind. One Map of tab -> folder per pass (spacefacts.js' cwdByTab) in place of a scan of
 // panes() per space, and "\0"-joined place keys (placeKey) in place of JSON.stringify/parse.
+// Projects (projfacts.js): in a normal workspace (not Scratch, not All spaces) the list is the workspace's
+// folders, not its spaces: a flat row per project ("folders" in workspace.jsonc, else the root when it's the
+// project, else the root's non-hidden folders), each there whether a space is open in it or not. A click
+// opens Files full size pinned to that folder (Changes, when it's the one shown full size), through the
+// switcher's sidebar copy (shared "workspaces.files.open" with pin, "workspaces.changes.open"); ⌥-click
+// beside the shown tab's terminals. Never space.select: the shown space, its tabs and its agents stay as
+// they are, and it works in a workspace with no space at all. The block is sized in layout px to its rows
+// (fitBlock(): at most 6 before it scrolls, a taller height dragged by hand kept, Agents left 90 px of the
+// lists from shared "sidebar.agents.px"), so the footer's fold leaves it put. Remote machines keep their
+// header and space rows under the projects, only where one has spaces in the workspace or wants attention
+// (a login, a reconnect, the logout warning). A folder that isn't there any more is dimmed, "Missing".
+// Scratch and All spaces keep the Spaces list as it was.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, hc, theme, shared, setShared, watchFolder, window, layout, home, settings } from "herdr";
+import { spaces, machines, panes, run, openOverlay, hc, theme, shared, setShared, watchFolder, window, layout, home, settings, notify, props, closeOverlay, pickFolder, readTextFile, writeTextFile, terminals, agents, knownAgents } from "herdr";
 import { exec } from "./posix.js";
 import { repoName, spaceAvatar, sameAsName } from "./names.js";
 import { placeKey, parsePlaceKey, cwdByTab, placeFromMap, whereFromMap, orderingKey, dueKeys } from "./spacefacts.js";
+import { projectsMode, projectPaths, projectRows, blockPx, projectAsk, pushAsk, litPath, ROW as PROJECT_ROW, withFolders, addable, projectMenuItems, menuHeight,
+  STATUS_SH, parseStatus, FETCH_SH, dueRepos, tailOf, pullOffered, fetchWord, statusWords, pulledTitle, pullWhy, pullHandMessage } from "./projfacts.js";
+import { agentHere, atShell, handPlan, presetsOf, startPlan } from "./handfacts.js";
+import { openFloating } from "./floatfile.js";
+
+// What the Projects popups (the +'s menu, a row's right-click menu) ask the list's own copy to do: a short list,
+// newest last, each id done once (takeAsks()): { id, action: "add" | "choose" | "remove" | "pull" | "refresh", ws, path?, at }.
+// A popup's tasks end when it closes, so the file edits, the folder picker and git run in the list's copy.
+const ASKS = "workspaces.projects.ask";
+const askProjects = (ask) => {
+  const now = Date.now();
+  setShared(ASKS, pushAsk(shared(ASKS), { ...ask, id: `${now}-${Math.random().toString(36).slice(2, 8)}`, at: now }, now));
+};
+// A label that keeps the wider of its two words' width (Pull / Pulling…), so what's beside it doesn't move.
+const steady = (shown, other) => v_flex().items_center().child(div().child(shown)).child(div().h(0).overflow_hidden().invisible().child(other));
+// Pushes an ask onto a shared ask list (Files, Changes, the bottom terminal panel's).
+const pushShared = (key, ask) => { const now = Date.now(); setShared(key, pushAsk(shared(key), { ...ask, id: `${now}-project-${Math.random().toString(36).slice(2, 8)}`, at: now }, now)); };
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -123,6 +152,24 @@ function inWorkspace(w, ws) {
 
 export default class Spaces extends View {
   init(_props, cx) {
+    // A popup copy (the Projects +'s menu, a project's right-click menu): only the menu.
+    if (props()?.projectMenu || props()?.addMenu) { this.at = -1; this.handle = cx.focus_handle(); this.handle.focus(); return; }
+    // The popups' asks already there at start were for an earlier run: none is done again.
+    this.asksDone = new Set((Array.isArray(shared(ASKS)) ? shared(ASKS) : []).map((a) => a?.id));
+    // Projects' git (S3): path -> its refs (parseStatus), common dir -> its last fetch ({ at, ok, failed }; only `at`
+    // is kept across restarts, so a ✓ always stands for a fetch of this session), what runs per project, a refused
+    // Pull's reason per project, the agent a Hand to agent started per project, the .git watches.
+    this.status = {};
+    try { this.fetches = Object.fromEntries(Object.entries(JSON.parse(localStorage.getItem("projects.fetches") ?? "{}")).map(([k, v]) => [k, { at: Number(v?.at) || 0 }])); } catch { this.fetches = {}; }
+    this.fetching = new Map();
+    this.running = {}; // path -> "pull" | "fetch" while one runs for it
+    this.pullFail = {};
+    this.handed = {};
+    this.projWatch = new Map();
+    this.watchRefused = new Set();
+    this.statusPending = new Set();
+    // The 5-minute fetch, looked at twice a minute while the window is shown (each repository at most once a FETCH_GAP).
+    cx.timer.every(30000, (cx) => this.fetchTick(cx));
     this.git = {}; // placeKey() -> { name, branch, ahead, behind, repo (a placeKey), linked }, null: not a repo
     this.checked = {}; // placeKey() -> when it was last looked at
     this.unsure = new Set(); // placeKey()s git couldn't answer for (a machine away)
@@ -199,7 +246,13 @@ export default class Spaces extends View {
         cx.timer.after(Math.max(0, BORN_WAIT - (now - born)) + 20, (cx) => { this.waking.delete(s.id); cx.notify(); });
       }
     }
-    const due = dueKeys(this, { now, sp, ps: panes(), ms: machines(), win: window(), fallback: FALLBACK });
+    if (this.projDue || now - (this.projAt ?? 0) > FALLBACK) this.checkProjects(cx);
+    this.fetchTick(cx);
+    this.publishProjects();
+    this.takeAsks(cx);
+    // Projects: no local space row is drawn, so only other machines' spaces are read and watched (the projects' own git is S3's).
+    const look = projectsMode(workspace()) ? sp.filter((s) => s.machine) : sp;
+    const due = dueKeys(this, { now, sp: look, ps: panes(), ms: machines(), win: window(), fallback: FALLBACK });
     if (due.size) this.refreshGit(due, cx);
     this.scheduleRetry(cx);
   }
@@ -391,9 +444,12 @@ export default class Spaces extends View {
     return out.filter(r => this.shown.has(r.w.id));
   }
 
-  // The rows, under a header per machine once one isn't this computer.
-  grouped(t, collapsed, map) {
+  // The rows, under a header per machine once one isn't this computer. remoteOnly (Projects): only the
+  // other machines' headers and spaces, each only where it has spaces in the workspace or wants attention
+  // (a login, a reconnect, the logout warning); this.remotePx is about how tall they are.
+  grouped(t, collapsed, map, remoteOnly = false) {
     const ws = workspace();
+    this.remotePx = 0;
     const rows = this.ordered(map).filter((r) => inWorkspace(r.w, ws));
     const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t, map));
     // Where the shown space's row lands among the children this returns: the list scrolls by its direct
@@ -407,13 +463,14 @@ export default class Spaces extends View {
         || spaces().some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
     };
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
+    if (remoteOnly && !remote.length) return [];
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
       if (!rows.length && ws) return this.emptyWorkspace(ws, t, collapsed);
       this.activeAt = rows.findIndex((r) => r.w.active);
       return rows.map(draw);
     }
-    const machineNames = [null, ...remote];
+    const machineNames = remoteOnly ? remote : [null, ...remote];
     return machineNames.flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
       const repair = this.reconnecting[m];
@@ -461,9 +518,10 @@ export default class Spaces extends View {
           .child(h_flex().size(18).rounded(5).border_1().border_color(t.dim).items_center().justify_center()
             .child(svg("mods/workspace-chrome/plus.svg").size(10))))
         .when(!collapsed, el => el.child(svg("mods/workspace-chrome/plus.svg").size(12)).child("New space there"));
-      if (!collapsed && rebuilt) { before += 1; return [head]; }
-      // Another machine with nothing in the shown workspace stays out of it.
-      if (ws && m && !mine.length) return [];
+      if (!collapsed && rebuilt) { before += 1; this.remotePx += 26; return [head]; }
+      // Another machine with nothing in the shown workspace stays out of it (under Projects, unless it wants attention).
+      const asks = remoteOnly && (Boolean(login) || machine?.keeps_running_after_logout === false);
+      if (ws && m && !mine.length && !asks) return [];
       const cell = collapsed ? railCell : (el) => el;
       // Herdr's rows under the header: the login command and a Copy, which keeps "Copied"'s width from the start.
       const copyLabel = (shown, other) => v_flex().items_center().child(div().child(shown)).child(div().h(0).overflow_hidden().invisible().child(other));
@@ -476,6 +534,7 @@ export default class Spaces extends View {
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? copyLabel("Copied", "Copy") : copyLabel("Copy", "Copied"))))] : [];
       const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
+      this.remotePx += (collapsed ? 30 : 26) + guidance.length * 48 + (folded ? 0 : mine.length ? mine.reduce((n, r) => n + rowHeight(r), 0) : 28);
       const first = folded ? -1 : mine.findIndex((r) => r.w.active);
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
       before += items.length;
@@ -580,6 +639,590 @@ export default class Spaces extends View {
       .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
   }
 
+  // --- Projects (projfacts.js) ---
+
+  // The shown workspace's projects, { path, name, label } each; worked out again only when its folders change.
+  projects(ws) {
+    const paths = projectPaths(ws);
+    const key = `${ws?.id ?? ""}\n${paths.join("\n")}`;
+    if (this.projKey !== key) { this.projKey = key; this.projList = projectRows(paths); this.projDue = true; }
+    return this.projList;
+  }
+
+  // Which projects' folders are there: one that was moved or deleted is drawn Missing, and nothing runs
+  // in it. From checkNew() (a timer), when the list changed and every FALLBACK.
+  checkProjects(cx) {
+    const ws = workspace();
+    if (!projectsMode(ws) || this.projBusy) return;
+    const paths = this.projects(ws).map((r) => r.path);
+    this.projDue = false;
+    this.projAt = Date.now();
+    if (!paths.length) return;
+    this.projBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        // n: not there; g: in a git repository; y: a plain folder.
+        const r = await exec("sh", ["-c", 'for p; do if [ ! -d "$p" ]; then echo n; elif git -C "$p" rev-parse --git-dir >/dev/null 2>&1; then echo g; else echo y; fi; done', "sh", ...paths]);
+        const out = r.stdout.split("\n");
+        const missing = new Set(paths.filter((_p, i) => out[i] === "n"));
+        const git = new Set(paths.filter((_p, i) => out[i] === "g"));
+        if (git.size !== (this.isGit?.size ?? 0) || [...git].some((p) => !this.isGit.has(p))) { this.isGit = git; cx.notify(); }
+        for (const p of paths) if (!git.has(p)) delete this.status[p];
+        this.readStatus([...git], cx);
+        const before = this.missing ?? new Set();
+        if (missing.size !== before.size || [...missing].some((p) => !before.has(p))) { this.missing = missing; cx.notify(); }
+      } catch {}
+      this.projBusy = false;
+    });
+  }
+
+  // A click on a project: Files full size pinned to its folder, or Changes when that's the one shown full size;
+  // ⌥ beside the shown tab's terminals. The switcher's sidebar copy opens it; no space is selected.
+  openProject(r, alt) {
+    if (this.missing?.has(r.path)) {
+      notify({ title: `${r.label} is missing`, body: `${tildePath(r.path)} isn't there any more.`, level: "warning" });
+      return;
+    }
+    const now = Date.now();
+    const { key, ask } = projectAsk(r.path, { screen: shared("workspaces.screen") ?? null, alt, now, id: `${now}-project-${Math.random().toString(36).slice(2, 8)}` });
+    setShared(key, pushAsk(shared(key), ask, now));
+  }
+
+  // The shown workspace's projects for the Agents list (shared "workspaces.projects": { ws, rows: [{ path, label,
+  // common }] }, common: the git common dir, so an agent in a linked worktree elsewhere finds its project), written
+  // only when it changed, never from render. Scratch and All spaces: no rows.
+  publishProjects() {
+    const ws = workspace();
+    const rows = projectsMode(ws) ? this.projects(ws).map((r) => ({ path: r.path, label: r.label, common: this.status?.[r.path]?.common ?? null })) : [];
+    const next = { ws: ws?.id ?? null, rows };
+    if (JSON.stringify(next) !== JSON.stringify(shared("workspaces.projects") ?? null)) setShared("workspaces.projects", next);
+  }
+
+  // --- Projects: git status, fetch, Pull (S3) ---
+
+  // The shown workspace's projects that are git repositories and there.
+  gitProjects() {
+    const ws = workspace();
+    if (!projectsMode(ws)) return [];
+    return this.projects(ws).filter((r) => this.isGit?.has(r.path) && !this.missing?.has(r.path));
+  }
+
+  // Each project's refs (projfacts.js STATUS_SH: one ref-only sh run each), AT_ONCE at a time; asked again
+  // meanwhile, a project is read once more after the pass.
+  readStatus(paths, cx) {
+    for (const p of paths) this.statusPending.add(p);
+    if (this.statusBusy || !this.statusPending.size) return;
+    this.statusBusy = true;
+    cx.spawn(async (cx) => {
+      while (this.statusPending.size) {
+        const keys = [...this.statusPending];
+        this.statusPending.clear();
+        let next = 0;
+        await Promise.all(Array.from({ length: Math.min(AT_ONCE, keys.length) }, async () => {
+          while (next < keys.length) {
+            const path = keys[next++];
+            try {
+              const r = await exec("sh", ["-c", STATUS_SH, "sh", path], { timeout: 15000 });
+              const st = r.code === 0 ? parseStatus(r.stdout) : null;
+              if (st) this.status[path] = st; else if (r.code !== 0) delete this.status[path];
+            } catch {}
+          }
+        }));
+      }
+      this.statusBusy = false;
+      this.syncWatches(cx);
+      this.publishProjects();
+      cx.notify();
+    });
+  }
+
+  // A watch on each shown repository's git folder (its common dir): a commit, a checkout or a fetch there reads its
+  // projects' refs again, with no polling. One no project shows any more is cancelled; a refused watch (Herdr's 64
+  // folders) isn't asked again: that repository is read on the fallback, the 5-minute fetch and Refresh.
+  syncWatches(cx) {
+    const commons = new Set(this.gitProjects().map((r) => this.status[r.path]?.common).filter(Boolean));
+    for (const [c, pending] of this.projWatch) if (!commons.has(c)) { this.projWatch.delete(c); pending?.cancel?.(); }
+    for (const c of commons) {
+      if (this.projWatch.has(c) || this.watchRefused.has(c)) continue;
+      let current = watchFolder(c);
+      this.projWatch.set(c, current);
+      cx.spawn(async (cx) => {
+        try {
+          for (;;) {
+            await current;
+            if (this.projWatch.get(c) !== current) return;
+            const paths = this.gitProjects().map((r) => r.path).filter((p) => this.status[p]?.common === c);
+            if (!paths.length) break;
+            this.readStatus(paths, cx);
+            current = watchFolder(c);
+            this.projWatch.set(c, current);
+          }
+        } catch { this.watchRefused.add(c); }
+        if (this.projWatch.get(c) === current) this.projWatch.delete(c);
+      });
+    }
+  }
+
+  saveFetches() {
+    localStorage.setItem("projects.fetches", JSON.stringify(Object.fromEntries(Object.entries(this.fetches).map(([k, v]) => [k, { at: v.at }]))));
+  }
+
+  // One git fetch of a repository (FETCH_SH: no prompt, a minute at most), once at a time per repository: a second
+  // ask while one runs gets the same run. Stamped when it starts, so a failure isn't tried again before FETCH_GAP;
+  // a failure says nothing (the tooltip says "Couldn't fetch"). Its projects' refs are read again after.
+  fetchRepo(common, cwd, cx) {
+    if (this.fetching.has(common)) return this.fetching.get(common);
+    const at = Date.now();
+    this.fetches[common] = { ...(this.fetches[common] ?? {}), at };
+    this.saveFetches();
+    const run = (async () => {
+      const r = await exec("sh", ["-c", FETCH_SH, "sh", cwd], { timeout: 60000 }).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
+      const why = String(r.stderr || r.stdout || "").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+      this.fetches[common] = r.code === 0 ? { at, ok: Date.now(), failed: null } : { ...this.fetches[common], at, failed: why.replace(/^(error|fatal):\s*/i, "") || "git fetch failed" };
+      this.fetching.delete(common);
+      this.readStatus(this.gitProjects().map((x) => x.path).filter((p) => this.status[p]?.common === common).concat([cwd]), cx);
+      return r;
+    })();
+    this.fetching.set(common, run);
+    return run;
+  }
+
+  // The 5-minute fetch: while a normal workspace is shown and the window is visible, each of its repositories whose
+  // last try is FETCH_GAP old, one after another.
+  fetchTick(cx) {
+    if (window()?.visible === false || this.fetchQueue) return;
+    const due = dueRepos(this.gitProjects().map((r) => ({ path: r.path, status: this.status[r.path] })), this.fetches, Date.now());
+    if (!due.length) return;
+    this.fetchQueue = true;
+    cx.spawn(async (cx) => {
+      for (const d of due) await this.fetchRepo(d.common, d.cwd, cx);
+      this.fetchQueue = false;
+      cx.notify();
+    });
+  }
+
+  // Refresh (the header's button: every repository; a project's Refresh status: its own): fetched now, whatever the
+  // 5-minute wait says. A worked fetch clears a refused Pull's note on its projects.
+  refreshNow(paths, cx) {
+    const rows = this.gitProjects().filter((r) => paths.includes(r.path));
+    const repos = new Map();
+    for (const r of rows) { const c = this.status[r.path]?.common; if (c && !repos.has(c)) repos.set(c, r.path); }
+    if (!repos.size) { this.checkProjects(cx); return; }
+    for (const r of rows) this.running[r.path] ??= "fetch";
+    if (paths.length > 1) this.refreshingAll = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      for (const [c, cwd] of repos) {
+        const r = await this.fetchRepo(c, cwd, cx);
+        if (r.code === 0) for (const x of rows) if (this.status[x.path]?.common === c) delete this.pullFail[x.path];
+      }
+      for (const r of rows) if (this.running[r.path] === "fetch") delete this.running[r.path];
+      this.refreshingAll = false;
+      cx.notify();
+    });
+  }
+
+  // Pull: a fetch, then a fast-forward to the upstream (git merge --ff-only: never a rebase, a merge commit or a
+  // push), once at a time per project (a second press waits for nothing: it's ignored). Its toast and its refusal
+  // name the project it ran in, whatever workspace is shown by then; a refusal leaves HEAD, the index and the files
+  // as they were (git's own rule for --ff-only) and is shown under that project's row only (pullFail), no toast.
+  pull(path, cx) {
+    if (this.running[path] === "pull") return;
+    const ws = workspace(), r = this.projects(ws).find((x) => x.path === path);
+    const s = this.status[path];
+    if (!r || !s?.common) return;
+    const label = r.label, branch = s.branch, upstream = s.upstream;
+    this.running[path] = "pull";
+    delete this.pullFail[path];
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const f = await this.fetchRepo(s.common, path, cx);
+        if (f.code !== 0) {
+          const why = this.fetches[s.common]?.failed ?? "git fetch failed";
+          this.pullFail[path] = { why: `Couldn't fetch: ${why}`, ws: ws.id, label, branch, upstream, at: Date.now() };
+          return;
+        }
+        const c = await exec("git", ["rev-list", "--count", "HEAD..@{upstream}"], { cwd: path, timeout: 15000 });
+        const n = c.code === 0 ? Number(c.stdout.trim()) || 0 : 0;
+        if (n > 0) {
+          const m = await exec("sh", ["-c", 'cd "$1" && GIT_MERGE_AUTOEDIT=no git merge --ff-only "@{upstream}"', "sh", path], { timeout: 120000 });
+          if (m.code !== 0) {
+            const why = pullWhy(`${m.stderr}\n${m.stdout}`, { branch, upstream });
+            this.pullFail[path] = { why, ws: ws.id, label, branch, upstream, at: Date.now() };
+            return;
+          }
+        }
+        notify({ title: pulledTitle(label, n), level: "info" });
+      } catch (e) {
+        this.pullFail[path] = { why: String(e?.message ?? e).split("\n")[0], ws: ws.id, label, branch, upstream, at: Date.now() };
+      } finally {
+        delete this.running[path];
+        this.readStatus([path], cx);
+        cx.notify();
+      }
+    });
+  }
+
+  // Hand to agent, after a refused Pull: Worktrees' rule (handfacts.js): the agent already in the project is told
+  // (hc send), else the one an earlier press started once it's an agent, else the workspace's default agent starts
+  // there with the message (a tab in the shown space when it's the workspace's own on this computer, else a new space).
+  handPull(path, cx) {
+    const fail = this.pullFail[path];
+    if (!fail || this.running[path]) return;
+    const def = (shared("workspaces.defs") ?? []).find((d) => d.id === fail.ws) ?? null;
+    this.running[path] = "hand";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const text = pullHandMessage({ name: fail.label, path, branch: fail.branch ?? "this branch", upstream: fail.upstream ?? "its upstream", why: fail.why });
+      const inside = (cwd) => cwd === path || String(cwd).startsWith(path + "/");
+      try {
+        const all = terminals(), ag = agents();
+        const here = all.filter((x) => x.cwd && !String(x.address ?? "").includes("/") && inside(x.cwd));
+        const a = agentHere(here, ag);
+        const ended = new Set(all.filter(atShell).map((x) => String(x.address)));
+        const plan = handPlan({ agent: a, handed: this.handed[path] ?? null, agents: ag.map((x) => String(x.address)).filter((t) => !ended.has(t)),
+          live: all.filter((x) => x.state === "live").map((x) => String(x.address)), now: Date.now() });
+        if (plan.wait) notify({ title: "The agent it started isn't ready yet", body: "Go to its tab.", level: "info" });
+        else if (plan.send) {
+          const r = await hc(["send", "--", plan.send, text]).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
+          if (r.code !== 0) notify({ title: `Couldn't hand ${fail.label} over`, body: String(r.stderr || r.stdout || "hc send failed").split("\n")[0], level: "error" });
+          else notify({ title: `Asked ${a?.app || "the agent"} to pull ${fail.label}`, level: "info", action: { name: "agent.focus", args: { terminal: plan.send } } });
+        } else {
+          const launch = startPlan({ def, presets: presetsOf(shared("workspaces.presets"), def?.id) ?? [], known: await knownAgents().catch(() => []),
+            text, launcher: shared("workspaces.launcher") === true, platform: window()?.platform });
+          const task = launch.task ? { task: launch.task } : {};
+          const local = shared("workspaces.covered") ? null : spaces().find((x) => x.active && !x.machine);
+          const tab = `Pull ${fail.label}`;
+          const made = await this.herdrDo(local ? "tab.new" : "space.new", local ? { space: local.id, name: tab, folder: path, argv: launch.argv, ...task } : { folder: path, tab, argv: launch.argv, ...task });
+          this.handed[path] = made?.terminal ? { terminal: String(made.terminal), at: Date.now(), seen: false } : null;
+          notify({ title: `Started ${launch.name} to pull ${fail.label}`, level: "info", ...(made?.terminal ? { action: { name: "agent.focus", args: { terminal: String(made.terminal) } } } : {}) });
+        }
+      } catch (e) { notify({ title: `Couldn't start an agent for ${fail.label}`, body: String(e?.message ?? e).split("\n")[0], level: "error" }); }
+      delete this.running[path];
+      cx.notify();
+    });
+  }
+
+  // herdr-app do, for what run() doesn't answer (the new terminal's address).
+  async herdrDo(command, args) {
+    const r = await exec("herdr-app", ["do", command, JSON.stringify(args)], { timeout: 60000 });
+    let out = null;
+    try { out = JSON.parse(r.stdout); } catch {}
+    if (!out || out.error) throw new Error(out?.error || String(r.stderr ?? "").trim() || `herdr-app do ${command} failed`);
+    return out;
+  }
+
+  // --- Projects: adding, removing, the menus (S2) ---
+
+  // The popups' asks (shared ASKS), each once, while fresh (15 s).
+  takeAsks(cx) {
+    const q = shared(ASKS);
+    if (!Array.isArray(q) || !q.length) return;
+    const now = Date.now();
+    for (const a of q) {
+      if (!a?.id || this.asksDone.has(a.id) || !(now - (a.at ?? 0) >= 0 && now - (a.at ?? 0) < 15000)) continue;
+      this.asksDone.add(a.id);
+      const def = (shared("workspaces.defs") ?? []).find((d) => d.id === a.ws);
+      if (!def) continue;
+      if (a.action === "add" && typeof a.path === "string") this.editFolders(def, { add: a.path }, cx);
+      else if (a.action === "remove" && typeof a.path === "string") this.editFolders(def, { remove: a.path }, cx);
+      else if (a.action === "pull" && typeof a.path === "string") this.pull(a.path, cx);
+      else if (a.action === "refresh" && typeof a.path === "string") this.refreshNow([a.path], cx);
+      else if (a.action === "choose") {
+        if (def.error) { this.brokenFile(def); continue; }
+        cx.spawn(async (cx) => {
+          const path = await pickFolder({ prompt: "Add to Projects" }).catch(() => null);
+          if (path) this.editFolders(def, { add: path.length > 1 ? path.replace(/\/+$/, "") : path }, cx);
+        });
+      }
+    }
+  }
+
+  // workspace.jsonc that doesn't read: nothing is written; it opens floating in Files' one-file editor to be fixed.
+  brokenFile(def) {
+    notify({ title: "workspace.jsonc has an error", body: `Fix it first: ${def.name}'s projects weren't changed.`, level: "warning" });
+    openFloating(`${def.dir}/workspace.jsonc`).catch(() => {});
+  }
+
+  // Adds a folder to the workspace's "folders" (or takes one out), in workspace.jsonc, its comments and layout kept
+  // (projfacts.js withFolders). While "folders" is empty, the projects listed now are written out first. A folder
+  // already listed, by another way to it too (a symlink, ~), is refused with a note. The switcher reads the file
+  // again when it changes, and the list follows.
+  editFolders(def, { add = null, remove = null }, cx) {
+    if (def.error) { this.brokenFile(def); return; }
+    const file = `${def.dir}/workspace.jsonc`, current = projectPaths(def);
+    cx.spawn(async (cx) => {
+      try {
+        if (add) {
+          // Where each one really is (pwd -P): the same folder by another path counts as listed.
+          const r = await exec("sh", ["-c", 'for p; do (cd "$p" 2>/dev/null && pwd -P) || printf "%s\\n" "$p"; done', "sh", add, ...current]);
+          const reals = r.stdout.split("\n");
+          const i = current.findIndex((_p, k) => reals[k + 1] && reals[k + 1] === reals[0]);
+          if (i >= 0) { notify({ title: `${base(add)} is in Projects already`, body: tildePath(current[i]), level: "info" }); return; }
+        }
+        const text = await readTextFile(file);
+        if (text === null) throw new Error(`${tildePath(file)} isn't there`);
+        const out = withFolders(text, { add, remove, auto: current, root: def.root, home: home() });
+        if (out.error === "invalid") { this.brokenFile(def); return; }
+        if (out.error === "listed") { notify({ title: `${base(add)} is in Projects already`, body: tildePath(add), level: "info" }); return; }
+        if (out.error === "absent") return; // gone already (another remove, a hand edit)
+        if (out.error === "last") { notify({ title: `${base(remove)} is ${def.name}'s only project`, body: "Add another before removing it: an empty list would show the root's folders again.", level: "info" }); return; }
+        if (out.error) throw new Error("its folders list couldn't be changed safely; edit it by hand");
+        // Replaced only when it's still the text read (another edit meanwhile: refused, not overwritten).
+        await writeTextFile(file, out.text, text);
+      } catch (e) {
+        notify({ title: add ? `Couldn't add ${base(add)}` : `Couldn't remove ${base(remove)}`, body: String(e?.message ?? e), level: "error" });
+      }
+      cx.notify();
+    });
+  }
+
+  // The Projects +: the root's folders not listed yet, and Choose folder… (none: the picker at once).
+  openAddMenu(ws) {
+    if (ws.error) { this.brokenFile(ws); return; }
+    const paths = addable(ws, this.projects(ws).map((r) => r.path)).slice(0, 12);
+    if (!paths.length) { askProjects({ action: "choose", ws: ws.id }); return; }
+    const items = this.addItems(paths);
+    openOverlay({ mod: "ws-spaces", kind: "popup", width: 230, height: menuHeight(items), props: { addMenu: { ws: ws.id, name: ws.name, paths } } });
+  }
+  addItems(paths) {
+    return [...paths.map((path) => ({ id: `add:${path}`, label: base(path), icon: "mods/workspace-chrome/folder.svg", tip: tildePath(path) })),
+      { id: "choose", label: "Choose folder…", icon: "mods/workspace-chrome/plus.svg", sep: paths.length > 0 }];
+  }
+
+  // A project's right-click menu (projfacts.js projectMenuItems()).
+  menuFacts(ws, r) {
+    const st = this.status?.[r.path];
+    return { ws: ws.id, path: r.path, label: r.label, git: Boolean(this.isGit?.has(r.path)), missing: Boolean(this.missing?.has(r.path)), broken: Boolean(ws.error),
+      last: this.projects(ws).length === 1,
+      status: Boolean(st), pull: pullOffered(st), busy: this.running?.[r.path] ?? null };
+  }
+  openProjectMenu(ws, r) {
+    const f = this.menuFacts(ws, r);
+    openOverlay({ mod: "ws-spaces", kind: "popup", width: 220, height: menuHeight(projectMenuItems(f)), props: { projectMenu: f } });
+  }
+
+  // Open terminal: in the bottom terminal panel when the layout has it (shared "workspaces.terminal.ask"), else a
+  // tab in the shown space when it's the workspace's own on this computer, else a new space in the folder.
+  openTerminal(f) {
+    if (find(layout(), "drawer")) { pushShared("workspaces.terminal.ask", { action: "start", ws: f.ws, folder: f.path, name: f.label }); return; }
+    const local = shared("workspaces.covered") ? null : spaces().find((s) => s.active && !s.machine);
+    if (local) run("tab.new", { space: local.id, folder: f.path });
+    else run("space.new", { folder: f.path });
+  }
+
+  // A popup's row picked. Quick ones run here and the popup closes; the rest are asks for the list's copy.
+  pickItem(it) {
+    const p = props() ?? {};
+    if (!it || it.disabled) return;
+    const done = () => closeOverlay(p.overlay);
+    if (p.addMenu) {
+      askProjects(it.id === "choose" ? { action: "choose", ws: p.addMenu.ws } : { action: "add", ws: p.addMenu.ws, path: it.id.slice(4) });
+      return done();
+    }
+    const f = p.projectMenu;
+    const now = Date.now();
+    switch (it.id) {
+      case "files":
+      case "changes": {
+        const { key, ask } = projectAsk(f.path, { screen: it.id === "changes" ? { screen: "changes" } : null, now, id: `${now}-project-${Math.random().toString(36).slice(2, 8)}` });
+        setShared(key, pushAsk(shared(key), ask, now));
+        return done();
+      }
+      case "agent":
+        done();
+        return openOverlay({ mod: "ws-new-menu", kind: "popup", width: 250, height: 0.85, props: { agentsOnly: true, folder: f.path, workspace: f.ws } });
+      case "terminal":
+        done();
+        return this.openTerminal(f);
+      case "worktree":
+        done();
+        return openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { folder: f.path, action: "new" } });
+      default:
+        askProjects({ action: it.id, ws: f.ws, path: f.path });
+        return done();
+    }
+  }
+
+  // The popups: a title, then the rows; ↑ ↓ Enter where it has the keyboard, the pointer lights its row.
+  popupMenu() {
+    const t = theme(), p = props() ?? {};
+    const items = p.projectMenu ? projectMenuItems(p.projectMenu) : this.addItems(p.addMenu?.paths ?? []);
+    const title = p.projectMenu ? p.projectMenu.label : `Add to ${p.addMenu?.name ?? "Projects"}`;
+    const live = items.map((it, i) => (it.disabled ? -1 : i)).filter((i) => i >= 0);
+    const step = (d) => {
+      if (!live.length) return;
+      const k = live.indexOf(this.at);
+      this.at = live[k < 0 ? (d > 0 ? 0 : live.length - 1) : (k + d + live.length) % live.length];
+    };
+    return v_flex().id("project-menu").track_focus(this.handle).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
+      .on_key_down((e, cx) => {
+        if (e.key === "down") step(1);
+        else if (e.key === "up") step(-1);
+        else if (e.key === "enter") return this.pickItem(items[this.at]);
+        else return;
+        cx.notify();
+      })
+      .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(title))
+      .children(items.map((it, i) => v_flex()
+        .when(Boolean(it.sep), (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+        .child(h_flex().id(`pm-${i}`).h(31).px(8).gap(9).rounded(7).items_center()
+          .text_color(it.disabled ? t.dim : it.danger ? t.blocked : t.foreground)
+          .when(i === this.at && !it.disabled, (el) => el.bg(t.selected))
+          .when(Boolean(it.tip), (el) => el.tooltip(it.tip))
+          .on_hover((on, cx) => { if (on && !it.disabled && this.at !== i) { this.at = i; cx.notify(); } })
+          .on_click(() => this.pickItem(it))
+          .child(svg(it.icon).size(14).flex_none().text_color(it.disabled ? t.dim : it.danger ? t.blocked : t.muted))
+          .child(div().flex_1().min_w(0).truncate().child(it.label)))));
+  }
+
+  // A project's tooltip: its name, its folder as ~/…, its branch and counts, and how its fetch stands (or Missing).
+  projectTip(r) {
+    if (this.missing?.has(r.path)) return [r.label, `${tildePath(r.path)} \u00b7 Folder missing`].join("\n");
+    const st = this.status?.[r.path], git = Boolean(this.isGit?.has(r.path));
+    const fetch = st ? this.fetches?.[st.common] : null;
+    return [r.label, tildePath(r.path), statusWords(st), this.isGit ? fetchWord(st, fetch, Date.now(), { git }) : ""].filter(Boolean).join("\n");
+  }
+
+  // After the name: the branch, then ↑N ↓N or a quiet ✓; the name and the branch give way before the counts.
+  // Hovered and behind: Pull in the counts' place (Pulling… while it runs).
+  projectTail(r, t) {
+    const st = this.status?.[r.path];
+    const tail = tailOf(st, st ? this.fetches?.[st.common] : null);
+    if (!tail) return div().flex_1();
+    const running = this.running?.[r.path];
+    const showPull = (this.hoverProj === r.path || running === "pull") && pullOffered(st);
+    return h_flex().flex_auto().min_w(0).gap(5).justify_end().items_center().text_size(11.5).text_color(t.dim)
+      .child(div().min_w(0).truncate().child(tail.branch))
+      .when(showPull, (el) => el.child(div().id(`project-pull-${r.path}`).flex_none().px(6).py(1).rounded(5).border_1().border_color(t.border)
+        .text_color(running === "pull" ? t.dim : t.foreground).when(running !== "pull", (b) => b.cursor_pointer().hover((h) => h.bg(t.hover)))
+        .tooltip(`Fast-forward to ${st.upstream} (${st.behind} commit${st.behind === 1 ? "" : "s"})`)
+        .on_click((_e, cx) => { cx.stop_propagation(); this.pull(r.path, cx); })
+        .child(steady(running === "pull" ? "Pulling\u2026" : "Pull", running === "pull" ? "Pull" : "Pulling\u2026"))))
+      .when(!showPull && tail.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${tail.ahead}`)))
+      .when(!showPull && tail.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${tail.behind}`)))
+      .when(!showPull && tail.check, (el) => el.child(div().flex_none().child("\u2713")));
+  }
+
+  // A refused Pull's line under its row: git's reason, Open in Changes (pinned to the project) and Hand to agent.
+  pullFailLine(r, t) {
+    const f = this.pullFail?.[r.path];
+    if (!f) return null;
+    const link = (id, label, action) => div().id(`${id}-${r.path}`).flex_none().text_color(t.muted).cursor_pointer().hover((h) => h.text_color(t.foreground))
+      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(label);
+    return v_flex().px(8).pl(30).pb(6).gap(2).flex_none().text_size(11.5)
+      .child(div().id(`project-fail-${r.path}`).text_color(t.blocked).truncate().tooltip(f.why).child(f.why))
+      .child(h_flex().gap(10)
+        .child(link("project-fail-changes", "Open in Changes", () => { const now = Date.now(); const { key, ask } = projectAsk(r.path, { screen: { screen: "changes" }, now, id: `${now}-project-${Math.random().toString(36).slice(2, 8)}` }); setShared(key, pushAsk(shared(key), ask, now)); }))
+        .child(link("project-fail-hand", steady(this.running?.[r.path] === "hand" ? "Handing\u2026" : "Hand to agent", this.running?.[r.path] === "hand" ? "Hand to agent" : "Handing\u2026"), (cx) => this.handPull(r.path, cx))));
+  }
+
+  projectRow(r, t, lit) {
+    const missing = Boolean(this.missing?.has(r.path));
+    const row = h_flex()
+      .id(`project-${r.path}`)
+      .px(8)
+      .h(PROJECT_ROW)
+      .flex_none()
+      .gap(9)
+      .items_center()
+      .rounded(8)
+      .cursor_pointer()
+      .when(lit, (el) => el.bg(t.selected))
+      .when(!lit, (el) => el.hover((s) => s.bg(t.hover)))
+      // The whole row's tooltip (Pull has its own): name, folder, branch and counts, the fetch.
+      .tooltip(this.projectTip(r))
+      .on_hover((on, cx) => { const next = on ? r.path : this.hoverProj === r.path ? null : this.hoverProj; if (next !== this.hoverProj) { this.hoverProj = next; cx.notify(); } })
+      .on_click((e) => this.openProject(r, Boolean(e?.modifiers?.alt)))
+      .on_mouse_down("right", () => this.openProjectMenu(workspace(), r))
+      .child(svg("mods/workspace-chrome/folder.svg").size(13).flex_none().text_color(missing ? t.dim : t.muted))
+      .child(div().id(`project-name-${r.path}`).flex_initial().min_w(SIDE_MIN).truncate().text_color(missing ? t.dim : t.foreground).child(r.label))
+      .child(missing
+        ? div().flex_auto().min_w(0).flex().justify_end().text_size(11.5).text_color(t.dim).child("Missing")
+        : this.projectTail(r, t));
+    const fail = missing ? null : this.pullFailLine(r, t);
+    return fail ? v_flex().flex_none().child(row).child(fail) : row;
+  }
+
+  // The rail's cell: the project's first letter, its name and folder on hover.
+  projectCell(r, t, lit) {
+    const missing = Boolean(this.missing?.has(r.path));
+    return railCell(h_flex()
+      .id(`project-${r.path}`)
+      .w(RAIL_CELL)
+      .h(26)
+      .rounded(6)
+      .justify_center()
+      .items_center()
+      .cursor_pointer()
+      .when(lit, (el) => el.bg(t.selected))
+      .when(!lit, (el) => el.hover((s) => s.bg(t.hover)))
+      .tooltip(this.projectTip(r))
+      .on_click((e) => this.openProject(r, Boolean(e?.modifiers?.alt)))
+      .on_mouse_down("right", () => this.openProjectMenu(workspace(), r))
+      .child(div().text_color(lit ? t.foreground : missing ? t.dim : t.muted).child(spaceAvatar(r.name))));
+  }
+
+  // The Projects list: a row per project, then the other machines that have spaces here or want attention.
+  projectList(ws, t, collapsed, map) {
+    const rows = this.projects(ws);
+    const lit = litPath(shared("workspaces.screen") ?? null, rows.map((r) => r.path));
+    const drawn = rows.map((r) => (collapsed ? this.projectCell(r, t, lit === r.path) : this.projectRow(r, t, lit === r.path)));
+    // workspace.jsonc doesn't read: say so, with the file a click away (floating, Files' one-file editor); the
+    // + and Remove from Projects refuse until it's fixed, so the broken file is never written over.
+    const file = ws.error ? `${ws.dir}/workspace.jsonc` : null;
+    const broken = file ? [collapsed
+      ? railCell(h_flex().id("projects-broken").w(RAIL_CELL).h(26).rounded(6).justify_center().items_center().cursor_pointer().text_color(t.blocked)
+        .hover((s) => s.bg(t.hover)).tooltip(`workspace.jsonc has an error: ${ws.error}. Click to open it.`).on_click(() => openFloating(file).catch(() => {})).child("\u26a0"))
+      : v_flex().id("projects-broken").px(8).pt(4).pb(6).gap(5).flex_none()
+        .child(div().id("projects-broken-why").text_size(12).text_color(t.blocked).truncate().tooltip(`${tildePath(file)}: ${ws.error}`).child("workspace.jsonc has an error"))
+        .child(h_flex().child(div().id("projects-broken-open").px(8).py(3).rounded(6).border_1().border_color(t.border).text_size(12).text_color(t.foreground)
+          .cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => openFloating(file).catch(() => {})).child("Open workspace.jsonc")))] : [];
+    const none = !rows.length && !collapsed && !file ? [div().px(8).h(PROJECT_ROW).flex_none().flex().items_center().text_size(12).text_color(t.dim).child("No projects yet")] : [];
+    const remote = this.grouped(t, collapsed, map, true);
+    this.activeAt = lit ? rows.findIndex((r) => r.path === lit) : -1;
+    const fails = collapsed ? 0 : rows.filter((r) => this.pullFail?.[r.path] && !this.missing?.has(r.path)).length;
+    this.fitBlock(rows.length, this.remotePx + (remote.length ? 8 : 0) + (file && !collapsed ? 34 : 0) + fails * 48);
+    return [...broken, ...drawn, ...none, ...(remote.length ? [div().h(8).flex_none()] : []), ...remote];
+  }
+
+  // The block's height in layout px (projfacts.js blockPx): its rows, at most MAX_ROWS before it scrolls,
+  // a taller height dragged by hand kept (localStorage "projects.dragged"), Agents left 90 px of the lists.
+  // From render, as ws-chrome sizes the footer: each height is asked for once, so a clamp doesn't loop.
+  fitBlock(rows, extra) {
+    const node = find(layout(), "spaces");
+    if (!node) return;
+    const now = node.size?.px ?? null, at = Date.now();
+    const own = Number(shared("sidebar.spaces.px")), agents = Number(shared("sidebar.agents.px"));
+    const room = own > 0 && agents > 0 ? own + agents : null;
+    if (this.dragged === undefined) { const d = Number(localStorage.getItem("projects.dragged")); this.dragged = d > 0 ? d : null; }
+    // Not what was asked, a second after: dragged by hand, or clamped (the layout's min, a short window). Taller than
+    // the rows need is kept as dragged; anything else stays as it is until the rows change (sizeHeld: not asked again,
+    // so a clamp never loops).
+    if (this.asked && now && Math.abs(now - this.asked.px) > 1 && at - this.asked.at > 1000) {
+      const fit = blockPx({ rows, extra, room });
+      this.dragged = now > fit ? now : null;
+      if (this.dragged) localStorage.setItem("projects.dragged", String(this.dragged)); else localStorage.removeItem("projects.dragged");
+      this.sizeHeld = blockPx({ rows, extra, dragged: this.dragged, room });
+      this.asked = { px: now, at };
+    }
+    const want = blockPx({ rows, extra, dragged: this.dragged, room });
+    if (this.sizeHeld != null && this.sizeHeld !== want) this.sizeHeld = null;
+    if ((this.asked?.px === want || this.sizeHeld === want) && now) return;
+    this.asked = { px: want, at };
+    if (now !== want) run("layout.resize", { id: "spaces", px: want });
+  }
+
+  // Back to sharing the lists by weight (Scratch, All spaces): as tall as Agents' weight, as the layout has it.
+  unfitBlock() {
+    this.asked = null;
+    const node = find(layout(), "spaces");
+    if (!node?.size?.px || this.unfitAt && Date.now() - this.unfitAt < 1000) return;
+    this.unfitAt = Date.now();
+    run("layout.resize", { id: "spaces", weight: find(layout(), "agents")?.size?.weight ?? 1 });
+  }
+
   // The New space dialog (ws-switcher's), for the shown workspace. In Scratch it has
   // only the name, and is what a plain click on the + opens too (ws-switcher's askScratch()).
   // Tall enough for its error line, and for its folder chips (the root and up to five folders, then
@@ -620,7 +1263,14 @@ export default class Spaces extends View {
   }
 
   render(cx) {
+    if (props()?.projectMenu || props()?.addMenu) return this.popupMenu();
     this.queueCheck(cx);
+    // A popup's ask (setShared re-renders every mod): taken from a timer, outside render.
+    const asks = shared(ASKS), lastAsk = Array.isArray(asks) && asks.length ? asks[asks.length - 1]?.id : null;
+    if (lastAsk && !this.asksDone.has(lastAsk) && !this.asksQueued && cx?.timer) {
+      this.asksQueued = true;
+      cx.timer.after(0, (cx) => { this.asksQueued = false; this.takeAsks(cx); });
+    }
     const t = theme();
     const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
@@ -635,7 +1285,9 @@ export default class Spaces extends View {
       changed = true;
     }
     if (changed) setShared("space.colors", kept);
-    const list = this.grouped(t, collapsed, cwdByTab(panes()));
+    const ws = workspace(), proj = projectsMode(ws);
+    if (!proj) this.unfitBlock();
+    const list = proj ? this.projectList(ws, t, collapsed, cwdByTab(panes())) : this.grouped(t, collapsed, cwdByTab(panes()));
     // Bring the shown space into view when it, or its place in the list, changes; a row already in view stays put.
     const active = sp.find((p) => p.active)?.id;
     if (active !== this.revealed || this.activeAt !== this.revealedAt) {
@@ -650,10 +1302,22 @@ export default class Spaces extends View {
         const px = size.height / (Number(settings()?.zoom) || 1);
         if (Math.abs((shared("sidebar.spaces.px") ?? 0) - px) >= 0.5) setShared("sidebar.spaces.px", px);
       })
-      .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
+      .child(h_flex().h(31).flex_none().pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())
-        .when(!collapsed, el => el.child("Spaces"))
-        .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
+        .when(!collapsed, el => el.child(proj ? "Projects" : "Spaces"))
+        // Projects' Refresh: every repository fetched now (the 5-minute wait aside), turning while it runs.
+        .when(proj && !collapsed && Boolean(this.isGit?.size), el => el.child(h_flex().flex_1()).child(div().id("project-refresh").size(26).flex_none().flex().items_center().justify_center().rounded(6)
+          .hover(s => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(this.refreshingAll ? "Fetching\u2026" : "Fetch every project now")
+          .on_click((_e, cx) => { if (!this.refreshingAll) this.refreshNow(this.projects(ws).map((r) => r.path), cx); })
+          .child(this.refreshingAll ? svg("mods/ws-files/refresh.svg").size(13).spin(900) : svg("mods/ws-files/refresh.svg").size(13))))
+        // Projects' +: a folder for the list (the root's folders not listed yet, Choose folder…).
+        .when(proj, el => el.child(div().id("project-add").size(26).flex_none().flex().items_center().justify_center().rounded(6)
+          .hover(s => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(ws?.error ? "workspace.jsonc has an error: fix it first" : "Add a folder to Projects")
+          .on_click(() => this.openAddMenu(ws))
+          .child(svg("mods/workspace-chrome/plus.svg").size(14))))
+        .when(!proj, el => el.child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
           .when(this.holding !== null, el => el.bg(t.selected))
           .tooltip(workspace()?.scratch ? "New scratch space" : `New space${workspace()?.root ? ` in ${tildePath(workspace().root)}` : ""}. Hold or right-click to name it and choose its folder`)
           // A click: a space in the workspace's root. Held for HOLD ms, or right-clicked:
@@ -677,8 +1341,8 @@ export default class Spaces extends View {
             else run("space.new", workspace()?.root ? { folder: workspace().root } : {});
           })
           .on_mouse_down("right", () => { this.holding = null; this.askNewSpace(); })
-          .child(svg("mods/workspace-chrome/plus.svg").size(14))))
-      .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
+          .child(svg("mods/workspace-chrome/plus.svg").size(14)))))
+      .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(proj ? 8 : 14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the shown space out.
         .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
