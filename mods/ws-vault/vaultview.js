@@ -4,7 +4,7 @@
 // whether macOS will ask, and how the CLI's answer reads. No host calls, so `node --test`
 // runs it; its one import is vaultfacts.js (pure too, copied from ws-switcher).
 
-import { nameProblem, scopeKey, scopeWorkspace, ttlMs, isExpired, parseHosts, parseCommands, isShellName, validateEntry, isWidening, expiryLabel, filterEntries, catalogLine, TTL_CHOICES, FILE_MAX } from "./vaultfacts.js";
+import { nameProblem, renameUpdatedWords, failedLine, mentionLabel, mentionsTitle, scopeKey, scopeWorkspace, ttlMs, isExpired, parseHosts, parseCommands, isShellName, validateEntry, isWidening, expiryLabel, filterEntries, catalogLine, TTL_CHOICES, FILE_MAX } from "./vaultfacts.js";
 
 export const VAULT_DIR = ".herdr/vault"; // under home; the CLI's HERDR_VAULT_DIR (for tests) isn't seen by a mod
 
@@ -370,7 +370,12 @@ export function answerOf(r) {
   if (!r) return { ok: false, entry: null, error: { kind: "failed", message: "herdr-ws-secret couldn't be started", field: null } };
   let o = null;
   try { o = JSON.parse(String(r.stdout || "")); } catch { /* not an answer */ }
-  if (o && o.ok === true && r.code === 0) return { ok: true, entry: o.entry || null, error: null };
+  if (o && o.ok === true && r.code === 0) {
+    const a = { ok: true, entry: o.entry || null, error: null };
+    // A rename's other changes (never a value): what it updated, what it couldn't, what still names it.
+    if (o.updated) Object.assign(a, { updated: o.updated, mentions: Array.isArray(o.mentions) ? o.mentions : [], failed: Array.isArray(o.failed) ? o.failed : [] });
+    return a;
+  }
   const err = (o && o.error) || {};
   const kind = err.kind || (r.code === 7 ? "denied" : r.code === 6 ? "broker" : "failed");
   const message = kind === "denied" ? "Not changed: the macOS dialog wasn't answered with Allow"
@@ -509,6 +514,21 @@ export function renameCheck(typed, { entry = null, entries = [], wsName = null }
 
 // Rename is pressable: a name other than the current one, nothing running, nothing unsaved.
 export const renameReady = (check, { busy = null, dirty = false } = {}) => Boolean(check) && !check.same && !busy && !dirty;
+
+// After a rename (answerOf's answer): the footer's words ("Renamed." with what else changed), warn
+// (a file couldn't be updated: the line is amber), and the strip under the footer: the files that
+// couldn't be updated, then the automations that still say the old name (listed, never changed).
+// strip is null when there's nothing to list.
+export function renamedView(answer, oldName, home = "") {
+  const updated = (answer && answer.updated) || { automations: [], profiles: [] };
+  const failed = (answer && answer.failed) || [];
+  const mentions = (answer && answer.mentions) || [];
+  const w = renameUpdatedWords(updated, failed);
+  const strip = failed.length || mentions.length
+    ? { failed: failed.map((f) => failedLine(f, home)), mentionsTitle: mentions.length ? mentionsTitle(oldName) : null, mentions: mentions.map(mentionLabel) }
+    : null;
+  return { message: w ? `Renamed. ${w}` : "Renamed.", warn: failed.length > 0, strip };
+}
 
 // The open secret gone from meta.json while its rename box was open (renamed or deleted elsewhere).
 export const goneWords = (name, scope) =>

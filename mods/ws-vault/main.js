@@ -28,7 +28,7 @@ import { exec } from "./posix.js";
 import { parseMeta, exampleFor, lastUsedLabel, expiryDetail, TTL_CHOICES } from "./vaultfacts.js";
 import { vaultSetting, featureOn } from "./settingsfacts.js";
 import { cookiesInit, cookiesRender, cookiesClose } from "./cookies.js";
-import { VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_HINT, VALUE_FORMAT_HINT, withFile, fileLine, fileName, sizeFromWc, droppedFile, NOTE_SUB, agentPreview, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, valueEye, scopeName, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks, copyNameView, renamePencil, renameCheck, renameReady, goneWords, COPIED_MS, RENAME_DIRTY_TIP } from "./vaultview.js";
+import { VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_HINT, VALUE_FORMAT_HINT, withFile, fileLine, fileName, sizeFromWc, droppedFile, NOTE_SUB, agentPreview, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, valueEye, scopeName, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks, copyNameView, renamePencil, renameCheck, renameReady, goneWords, COPIED_MS, RENAME_DIRTY_TIP, renamedView } from "./vaultview.js";
 import { withAlpha } from "./alphafacts.js";
 
 const vaultDir = () => `${home()}/${VAULT_DIR}`;
@@ -623,7 +623,10 @@ export default class Vault extends View {
           this.sel = to;
           const saved = this.entry();
           if (saved) this.load(formFrom(saved));
-          this.said = { kind: "saved", message: "Renamed." };
+          // What else it changed, said in the footer; what it couldn't, and what still says the old
+          // name, in the strip under it (until the next change, as "Saved." goes).
+          const v = renamedView(a, e.name, home());
+          this.said = { kind: "saved", op: "rename", message: v.message, warn: v.warn, strip: v.strip };
         }
       } else if (this.sel === from && this.renaming) {
         this.renameErr = a.error.message;
@@ -856,8 +859,8 @@ export default class Vault extends View {
               "Show all", (_e, cx) => this.showAll(cx)))
           : state === "none"
             ? v_flex().flex_1().p(20).text_size(12.5).line_height("19px")
-              .text_color(this.said?.op === "rename" ? t.blocked : t.muted)
-              .child(this.said?.op === "rename" ? this.said.message : "Pick a secret, or make a new one.")
+              .text_color(this.said?.op === "rename" && this.said.kind === "error" ? t.blocked : t.muted)
+              .child(this.said?.op === "rename" && this.said.kind === "error" ? this.said.message : "Pick a secret, or make a new one.")
             : this.editor(t, state, f, e, mac, wsName, now));
     }
 
@@ -1203,7 +1206,7 @@ export default class Vault extends View {
       : this.busy === "rename" ? { text: "Renaming…", color: t.dim }
       : said && said.kind === "denied" ? { text: said.message, color: t.blocked }
       : said && said.kind === "note" ? { text: said.message, color: t.working }
-      : said && said.kind === "saved" && !dirty ? { text: said.message, color: t.done }
+      : said && said.kind === "saved" && !dirty ? { text: said.message, color: said.warn ? t.working : t.done }
       : asks.asks ? { text: `macOS will ask you to allow this: ${asks.what.join(", ")}`, color: t.working }
       : problems.length ? { text: "Fix what's marked above to save.", color: t.blocked }
       : { text: footNote(f, { status: this.status, mac }), color: t.dim };
@@ -1237,9 +1240,18 @@ export default class Vault extends View {
 
     const errTitle = { save: "Couldn't save", delete: "Couldn't delete", copy: "Couldn't copy the example", "copy-name": "Couldn't copy the name", rename: "Couldn't rename" }[errBox?.op] ?? "Something went wrong";
     const lw = this.late() ? lateWords(this.job) : null;
+    // After a rename: the files it couldn't update (amber), then the automations whose prompt or
+    // script still says the old name, by workspace and name; a quiet strip under the footer bar.
+    const strip = !armed && !this.busy && said && said.kind === "saved" && said.strip && !dirty ? said.strip : null;
+    const stripEl = strip ? v_flex().id("v-rename-strip").flex_none().max_h(120).overflow_y_scrollbar().px(20).py(8).gap(3)
+      .border_t(1).border_color(t.border).bg(t.surface).text_size(11.5).line_height("16px")
+      .children(strip.failed.map((line) => div().text_color(t.working).child(line)))
+      .when(Boolean(strip.mentionsTitle), (el) => el.child(div().text_color(t.muted).child(strip.mentionsTitle || ""))
+        .child(div().text_color(t.foreground).font_family("JetBrains Mono").child(strip.mentions.join(", ")))) : null;
     return v_flex().flex_1().min_w(0).min_h(0).child(form)
       .when(Boolean(errBox), (el) => el.child(div().flex_none().px(20).pb(10).child(notice("err", errTitle, errBox.message, null))))
       .when(Boolean(lw), (el) => el.child(div().flex_none().px(20).pb(10).child(notice("warn", lw.title, lw.words, null))))
-      .child(foot);
+      .child(foot)
+      .when(Boolean(stripEl), (el) => el.child(stripEl));
   }
 }

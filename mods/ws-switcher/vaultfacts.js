@@ -721,6 +721,41 @@ export function parseSecretEnv(text) {
   return { pairs, errors };
 }
 
+// ---- a rename's other changes (herdr-ws-secret rename, Secrets' footer) ----
+// updated: { automations: [{ workspace, name, file }], profiles: [...] }; failed: [{ file, reason }];
+// mentions: [{ workspace (null: an every-workspace automation), name }].
+
+const counted = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// "Updated 2 automations and 1 browser profile.", "Updated 1 automation; 1 file couldn't be updated.",
+// or "" when nothing else was touched.
+export function renameUpdatedWords(updated, failed) {
+  const a = ((updated && updated.automations) || []).length;
+  const p = ((updated && updated.profiles) || []).length;
+  const f = (failed || []).length;
+  const parts = [];
+  if (a) parts.push(counted(a, "automation"));
+  if (p) parts.push(counted(p, "browser profile"));
+  let s = parts.length ? `Updated ${parts.join(" and ")}` : "";
+  if (f) s += `${s ? "; " : ""}${counted(f, "file")} couldn't be updated`;
+  return s ? `${s}.` : "";
+}
+
+// An automation that still names the old name in its prompt or script: "acme/nightly-sync", or
+// "nightly-sync (every workspace)".
+export const mentionLabel = (m) => (m && m.workspace ? `${m.workspace}/${m.name}` : `${m && m.name} (every workspace)`);
+
+// A file a rename couldn't update, by its path under home as ~/…: "Couldn't update ~/…: it's read-only".
+export function failedLine(f, home) {
+  const file = String((f && f.file) || "");
+  const h = String(home || "").replace(/\/+$/, "");
+  const shown = h && (file === h || file.startsWith(h + "/")) ? "~" + file.slice(h.length) : file;
+  return `Couldn't update ${shown}: ${(f && f.reason) || "it couldn't be written"}`;
+}
+
+// The line before the mentions: they're listed, never changed.
+export const mentionsTitle = (oldName) => `Still naming ${oldName} in a prompt or script (not changed):`;
+
 // ---- usage ----
 
 const USAGE_KEYS = ["at", "name", "scope", "tier", "via", "target", "ws", "agent", "terminal", "ok"];

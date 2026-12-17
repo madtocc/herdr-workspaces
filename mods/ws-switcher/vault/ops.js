@@ -7,6 +7,7 @@ import { fail, vaultDir, vaultFile, ensureVaultDir, withLock, remember, readText
 import { caller } from "./caller.js";
 import { readMeta, writeMeta, readMetaSoft, readEnc, writeEnc, seal, open, masterKey, standardValue } from "./store.js";
 import { request as brokerRequest, brokerStatus } from "./broker.js";
+import { renameRefs, refsText } from "./refs.js";
 import {
   validName, nameProblem, scopeKey, entryKey, ttlMs, TTL_CHOICES, parseHosts, parseCommands, validateEntry,
   usageLabel, expiryLabel, makeRedactor, filterEntries, validScope, resolveEntry, oneLine, FILE_MAX,
@@ -460,6 +461,8 @@ function moveUnfinished(old, newKey) {
 // other (the second finds no such secret, or a taken name). A Standard value is opened and sealed
 // again under the new key (the key is part of the seal); never printed, never in an argument.
 // standard.enc holds both keys until meta.json names the new one, so a crash half way loses nothing.
+// Then what names it by the old name is renamed too (refs.js: automations' secret_env:, browser
+// profiles' links, where the old name stood for this secret): { entry, updated, mentions, failed }.
 export async function renameEntry({ name, newName, scope }) {
   if (!validName(name)) throw fail("usage", "a name is 1 to 64 of a-z 0-9 . _ - and starts with a letter or digit");
   return withLock(() => {
@@ -490,14 +493,22 @@ export async function renameEntry({ name, newName, scope }) {
     delete enc.entries[oldKey];
     writeEnc(enc);
     moveUnfinished(old, newKey);
-    return saved;
+    // The secret is renamed whatever happens to the files that name it: each one that can't be
+    // written is in failed.
+    let refs;
+    try {
+      refs = renameRefs({ scope, oldName: name, newName, entries });
+    } catch (err) {
+      refs = { updated: { automations: [], profiles: [] }, mentions: [], failed: [{ file: "", reason: `the automations and browser profiles weren't looked at (${err && (err.code || err.message)})` }] };
+    }
+    return { entry: saved, ...refs };
   });
 }
 
-// What rename says on stderr: "<old> → <new> (<where>): renamed".
-export function renameText(oldName, entry) {
-  const where = entry.scope === "global" ? "every workspace" : entry.scope.slice(3);
-  return `${oldName} → ${entry.name} (${where}): renamed\n`;
+// What rename says on stderr: "<old> → <new> (<where>): renamed", then what else changed (refsText).
+export function renameText(oldName, r) {
+  const where = r.entry.scope === "global" ? "every workspace" : r.entry.scope.slice(3);
+  return `${oldName} → ${r.entry.name} (${where}): renamed\n${refsText(oldName, r)}`;
 }
 
 // ---- sync: the mirror from the broker ----
@@ -524,8 +535,14 @@ export async function syncMirror() {
 // ---- ingest: a screen's one-shot handoff ----
 
 // The file must be <vault>/.inbox-*, a regular file of ours, 0600. It is read and unlinked
-// before anything else happens; one that doesn't pass is refused and left alone.
+// before anything else happens; one that doesn't pass is refused and left alone. The answer:
+// { entry }, and for a rename what else it changed ({ entry, updated, mentions, failed }).
 export async function ingest(file) {
+  const r = await ingestOp(file);
+  return r && r.entry && "updated" in r ? r : { entry: r };
+}
+
+async function ingestOp(file) {
   if (!file) throw fail("usage", "ingest needs the inbox file");
   const dir = fs.realpathSync(ensureVaultDir());
   let fd;
