@@ -838,6 +838,8 @@ export default class Automations extends View {
       agent: shell ? null : c.agent, model: shell ? null : c.model, effort: shell ? null : c.effort, account: shell ? null : c.account || null, folder: c.folder,
       check, dedupe: c.dedupe, timeout: c.timeout, notify: c.notify, missed: c.missed,
       card: !shell && c.card ? true : null, keep: c.keep ? true : null, remote_control: remoteOn ? true : null, enabled: c.enabled ? null : false, ...(global ? { off: off.join(", ") } : {}),
+      // The agent that added it (herdr-ws-run --add) is told when you allow it: not about a copy or a new name.
+      ...(sel.isNew || renamed ? { added_by: null, added_at: null } : {}),
     }, body);
     // How many secrets it hands over, read before a rename takes the old record out of the list.
     const before = this.lookup(sel);
