@@ -296,3 +296,93 @@ export function projectMenuItems(f = {}) {
 }
 // The popup's height: its title row, 31 px a row, 9 px a separator, the padding.
 export const menuHeight = (items) => 10 + 24 + items.length * 31 + items.filter((it) => it.sep).length * 9;
+
+// --- Git status, fetch and Pull (S3) ---
+
+// One project's refs, read in one sh run (ref-only: no index or worktree scan): its git common dir, its branch
+// (or "\u0001detached"), its upstream (or "\u0001none") and "ahead<TAB>behind" against it. The script's own text
+// is STATUS_SH; this reads what it printed. null: not a repository (or the run failed).
+export const STATUS_SH = 'cd "$1" || exit 1; git rev-parse --path-format=absolute --git-common-dir || exit 1; '
+  + 'git symbolic-ref -q --short HEAD || echo "\x01detached"; '
+  + 'git rev-parse --abbrev-ref --symbolic-full-name "@{upstream}" 2>/dev/null || echo "\x01none"; '
+  + 'git rev-list --left-right --count "HEAD...@{upstream}" 2>/dev/null || echo "0 0"';
+export function parseStatus(stdout) {
+  const lines = String(stdout ?? "").split("\n");
+  if (lines.length < 4 || !lines[0]) return null;
+  const detached = lines[1] === "\x01detached", none = lines[2] === "\x01none";
+  const [ahead, behind] = lines[3].trim().split(/\s+/).map((n) => Number(n) || 0);
+  return { common: lines[0].replace(/\/+$/, ""), branch: detached ? null : lines[1], upstream: none ? null : lines[2], ahead: ahead || 0, behind: behind || 0 };
+}
+
+// The 5-minute background fetch: once per repository (git common dir), FETCH_GAP after its last try, whatever
+// came of it. A non-interactive run with a time limit: no password or host-key question can hang it.
+export const FETCH_GAP = 5 * 60 * 1000;
+export const FETCH_SH = 'cd "$1" || exit 1; GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes" git fetch --quiet';
+export const fetchDue = (rec, now, gap = FETCH_GAP) => !rec || !(now - (rec.at ?? 0) >= 0 && now - (rec.at ?? 0) < gap);
+// The repositories to fetch now: each common dir once, with the first project in it as where to run.
+// rows: [{ path, status }] in the list's order; fetches: common -> { at, ok, failed }.
+export function dueRepos(rows, fetches, now, gap = FETCH_GAP) {
+  const out = new Map();
+  for (const r of rows) {
+    const c = r.status?.common;
+    if (!c || out.has(c) || !fetchDue(fetches[c], now, gap)) continue;
+    out.set(c, r.path);
+  }
+  return [...out].map(([common, cwd]) => ({ common, cwd }));
+}
+
+// "3 min ago", "2 h ago", "just now".
+export function ago(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 45) return "just now";
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  return h < 24 ? `${h} h ago` : `${Math.round(h / 24)} d ago`;
+}
+
+// What a row's tail shows: the branch ("detached" without one), ↑N, ↓N (only above 0) and a quiet ✓ when both are
+// 0, there's an upstream and a fetch has worked this session (so it's known, not assumed).
+export function tailOf(s, fetch) {
+  if (!s) return null;
+  const branch = s.branch ?? "detached";
+  const ahead = s.branch && s.upstream ? s.ahead : 0, behind = s.branch && s.upstream ? s.behind : 0;
+  const check = Boolean(s.branch && s.upstream && !ahead && !behind && fetch?.ok);
+  return { branch, ahead, behind, check };
+}
+// Pull is offered: behind on a named branch with an upstream.
+export const pullOffered = (s) => Boolean(s?.branch && s.upstream && s.behind > 0);
+
+// The tooltip's fetch line.
+export function fetchWord(s, fetch, now, { git = true } = {}) {
+  if (!git) return "Not a git repository";
+  if (s && !s.upstream && s.branch) return "No upstream branch";
+  if (fetch?.failed && (!fetch.ok || fetch.at > fetch.ok)) return "Couldn't fetch";
+  if (fetch?.ok) return `Fetched ${ago(now - fetch.ok)}`;
+  return "Not fetched yet";
+}
+// The tooltip's status line: "main · 2 ahead · 3 behind".
+export function statusWords(s) {
+  if (!s) return "";
+  const t = tailOf(s, null);
+  return [t.branch, t.ahead ? `${t.ahead} ahead` : "", t.behind ? `${t.behind} behind` : "", s.branch && s.upstream && !t.ahead && !t.behind ? `even with ${s.upstream}` : ""].filter(Boolean).join(" · ");
+}
+
+// Pull's toast.
+export const pulledTitle = (name, n) => (n > 0 ? `Updated ${name} (${n} commit${n === 1 ? "" : "s"})` : `${name} is already up to date`);
+// Why a fast-forward was refused, in a line: git's own reason, shortened where it's one we know.
+export function pullWhy(stderr, { branch = "", upstream = "" } = {}) {
+  const text = String(stderr ?? "");
+  if (/not possible to fast-forward|diverg/i.test(text)) return `Can't fast-forward: ${branch || "this branch"} and ${upstream || "its upstream"} have diverged`;
+  if (/would be overwritten|uncommitted changes|unstaged changes|commit your changes or stash/i.test(text)) return "Uncommitted changes would be overwritten";
+  const line = text.split("\n").map((l) => l.trim()).find((l) => l && !/^hint:/i.test(l)) ?? "";
+  return line.replace(/^(error|fatal):\s*/i, "") || "Pull failed";
+}
+// Hand to agent after a refused Pull: what the agent is told.
+export function pullHandMessage({ name, path, branch, upstream, why }) {
+  return [
+    `Pull ${upstream} into ${branch} in ${name} (${path}). Pull in the sidebar tried a fast-forward and git refused it, so nothing is changed yet: ${why}.`,
+    `Bring ${upstream} in: fetch, then merge it (or rebase onto it if this branch was never pushed), keeping what each side meant and any uncommitted work (don't reset, check out or delete it; stash only if you put it back).`,
+    "Resolve any conflicts and commit. Don't push.",
+  ].join("\n");
+}
