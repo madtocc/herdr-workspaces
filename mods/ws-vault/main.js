@@ -28,7 +28,7 @@ import { exec } from "./posix.js";
 import { parseMeta, exampleFor, lastUsedLabel, expiryDetail, TTL_CHOICES } from "./vaultfacts.js";
 import { vaultSetting, featureOn } from "./settingsfacts.js";
 import { cookiesInit, cookiesRender, cookiesClose } from "./cookies.js";
-import { VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_HINT, VALUE_FORMAT_HINT, withFile, fileLine, fileName, sizeFromWc, droppedFile, NOTE_SUB, agentPreview, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, valueEye, scopeName, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks, copyNameView, renamePencil, renameCheck, renameReady, goneWords, COPIED_MS, RENAME_DIRTY_TIP, renamedView } from "./vaultview.js";
+import { VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_HINT, VALUE_FORMAT_HINT, withFile, fileLine, fileName, sizeFromWc, droppedFile, NOTE_SUB, agentPreview, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, valueEye, scopeName, addedLabel, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks, copyNameView, renamePencil, renameCheck, renameReady, goneWords, COPIED_MS, RENAME_DIRTY_TIP, renamedView } from "./vaultview.js";
 import { withAlpha } from "./alphafacts.js";
 
 const vaultDir = () => `${home()}/${VAULT_DIR}`;
@@ -1066,6 +1066,7 @@ export default class Vault extends View {
             .tooltip(f.name).child(f.name))
           .child(iconBtn("v-copy-name", cn.icon, cn.tip, cn.done ? t.done : t.muted, (_e, cx) => this.copyName(f.name, cx)))
           .when(Boolean(pen), (el) => el.child(iconBtn("v-rename", "edit", pen.tip, t.muted, (_e, cx) => this.openRename(cx), pen.enabled)));
+      const added = addedLabel(e, now);
       return v_flex().gap(7)
         .child(nameLine)
         .child(h_flex().gap(8).items_center().flex_wrap()
@@ -1073,6 +1074,7 @@ export default class Vault extends View {
           .child(div().id("v-scope-fixed").text_size(11).text_color(t.dim).whitespace_nowrap().child("Fixed when made"))
           .child(expired ? pill(expiryDetail(e, now), t.blocked, withAlpha(t.blocked, "24"))
             : e.tier === "protected" ? pill("Protected", t.accent, withAlpha(t.accent, "21"), "shield") : pill("Standard", t.muted, t.raised, "vault"))
+          .when(Boolean(added), (el) => el.child(div().id("v-added").text_size(11).text_color(t.dim).whitespace_nowrap().tooltip(added.tip).child(added.text)))
           .when(dirty, (el) => el.child(div().text_size(11.5).line_height("22px").text_color(t.working).child("Unsaved"))));
     };
     const top = f.isNew ? newTop() : oldTop();

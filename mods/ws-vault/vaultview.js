@@ -475,6 +475,18 @@ export function footNote(form, { status = null, mac = true } = {}) {
 // The scope's name for the pill and the chips: the workspace's name, or "Every workspace".
 export const scopeName = (scope, wsName) => (scope === "global" ? "Every workspace" : wsName || scopeWorkspace(scope) || scope);
 
+// When an existing secret was added (for the header's second line), or null when createdAt is absent:
+// "Added 17 Dec" this year, "Added 25 Nov 2025" another year, with the full date and time on hover.
+export function addedLabel(e, now = Date.now()) {
+  if (!e || typeof e.createdAt !== "number" || !Number.isFinite(e.createdAt)) return null;
+  const d = new Date(e.createdAt);
+  const cur = new Date(now);
+  const day = `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+  const text = d.getFullYear() === cur.getFullYear() ? `Added ${day}` : `Added ${day} ${d.getFullYear()}`;
+  const tip = `Added ${day} ${d.getFullYear()}, ${two(d.getHours())}:${two(d.getMinutes())}`;
+  return { text, tip };
+}
+
 // ---- the header: Copy name and Rename ----
 
 // How long the copy icon shows its check, and its tooltip says "Copied".

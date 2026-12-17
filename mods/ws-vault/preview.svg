@@ -140,6 +140,7 @@
   <rect x="463" y="161" width="48" height="22" rx="11" fill="#2c2e34"/><text x="473" y="176" fill="#a5a8ae" font-size="11.5">Acme</text>
   <text x="519" y="176" fill="#7d8089" font-size="11">Fixed when made</text>
   <rect x="611" y="161" width="88" height="22" rx="11" fill="#5b8def24"/><g transform="translate(620 166) scale(0.5000)" fill="none" stroke="#5b8def" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></g><text x="637" y="176" fill="#5b8def" font-size="11.5">Protected</text>
+  <text x="707" y="176" fill="#7d8089" font-size="11">Added 24 Nov</text>
   <text x="463" y="198" fill="#7d8089" font-size="11.5">Value</text><text x="1090" y="198" fill="#7d8089" font-size="11" text-anchor="end">Write-only · never shown after save</text>
   <rect x="463" y="207" width="511" height="34" rx="8" fill="#1a1b1f" stroke="#303237"/><text x="473" y="228" fill="#a5a8ae" font-size="13" letter-spacing="2">•••••••••••••</text><text x="964" y="228" fill="#57ab5a" font-size="11.5" text-anchor="end">Saved</text>
   <rect x="984" y="208" width="106" height="32" rx="8" fill="#26272c" stroke="#3a3c42"/><text x="1037" y="228.5" fill="#e8e9eb" font-size="12.5" text-anchor="middle" font-weight="500">Replace value</text>
