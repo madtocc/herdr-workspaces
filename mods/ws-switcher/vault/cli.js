@@ -40,6 +40,8 @@ For the person (and Herdr's Secrets screen), --json on each:
   herdr-ws-secret edit <name> [--workspace ID | --global] [--mode …] [--hosts …] [--commands …]
                   [--[no-]allow-shells] [--ttl …] [--note …]
   herdr-ws-secret migrate <name> [--workspace ID | --global] --tier standard|protected
+  herdr-ws-secret rename <name> <new-name> [--workspace ID | --global]
+                  keeps its value, rules, expiry and note; a name taken in its scope is refused
   herdr-ws-secret rm <name> [--workspace ID | --global]
   herdr-ws-secret sync                         refresh the list of Protected secrets from the broker
   herdr-ws-secret broker install [--rebuild]|status|restart|uninstall
@@ -110,6 +112,14 @@ async function main(argv) {
       case "redact": {
         const { redactCommand } = await import("./ops.js");
         return await redactCommand(rest);
+      }
+      case "rename": {
+        const ops = await import("./ops.js");
+        const o = ops.parseRenameArgs(rest);
+        const entry = await ops.renameEntry({ name: o.name, newName: o.newName, scope: ops.scopeFrom(o) });
+        if (json) out({ ok: true, entry });
+        else process.stderr.write(ops.renameText(o.name, entry));
+        return 0;
       }
       case "put": case "edit": case "migrate": case "rm": {
         const ops = await import("./ops.js");

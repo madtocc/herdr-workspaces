@@ -1,14 +1,14 @@
-// The person's commands (and the screens', through ingest): put, edit, migrate, rm, sync, list,
+// The person's commands (and the screens', through ingest): put, edit, migrate, rename, rm, sync, list,
 // and the runner's redact. None of them prints a value or takes one as an argument.
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { fail, vaultDir, ensureVaultDir, withLock, remember, readText } from "./base.js";
+import { fail, vaultDir, vaultFile, ensureVaultDir, withLock, remember, readText, writeAtomic } from "./base.js";
 import { caller } from "./caller.js";
 import { readMeta, writeMeta, readMetaSoft, readEnc, writeEnc, seal, open, masterKey, standardValue } from "./store.js";
 import { request as brokerRequest, brokerStatus } from "./broker.js";
 import {
-  validName, scopeKey, entryKey, ttlMs, TTL_CHOICES, parseHosts, parseCommands, validateEntry,
+  validName, nameProblem, scopeKey, entryKey, ttlMs, TTL_CHOICES, parseHosts, parseCommands, validateEntry,
   usageLabel, expiryLabel, makeRedactor, filterEntries, validScope, resolveEntry, oneLine, FILE_MAX,
 } from "../vaultfacts.js";
 
@@ -416,6 +416,90 @@ export async function removeEntry({ name, scope }) {
   });
 }
 
+// ---- rename ----
+
+// rename's own flags: <name> <new-name> [--workspace ID | --global] [--json].
+export function parseRenameArgs(argv) {
+  const names = [];
+  const rest = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--workspace") { rest.push(a); if (i + 1 < argv.length) rest.push(argv[++i]); continue; }
+    if (a.startsWith("-")) {
+      if (!["--global", "--json"].includes(a)) throw fail("usage", `rename doesn't know ${a} (herdr-ws-secret --help)`);
+      rest.push(a);
+      continue;
+    }
+    names.push(a);
+  }
+  if (names.length !== 2) throw fail("usage", "rename <name> <new-name> [--workspace ID | --global]");
+  const o = parseOpArgs([names[0], ...rest]);
+  o.newName = names[1];
+  return o;
+}
+
+// The note a save closed part way left (UNFINISHED in ws-vault's vaultview.js) for the secret that's
+// renamed: it follows the secret to its new key once the step it waits for went through (the same
+// test Secrets reads it by), and is dropped otherwise, since the rename's own write would then look
+// like that step. Never left on the old key, where a new secret of that name would show it.
+const UNFINISHED = "screen-unfinished.json";
+function moveUnfinished(old, newKey) {
+  const file = vaultFile(UNFINISHED);
+  let rec;
+  try { rec = JSON.parse(readText(file) || "null"); } catch { return; }
+  if (!rec || rec.key !== entryKey(old.scope, old.name)) return;
+  const through = (old.updatedAt ?? 0) >= (rec.startedAt ?? rec.at ?? 0) - 1000 && (rec.check !== "tier" || old.tier === rec.tier);
+  try {
+    if (through) writeAtomic(file, JSON.stringify({ ...rec, key: newKey }));
+    else fs.rmSync(file, { force: true });
+  } catch { /* the note is only a note */ }
+}
+
+// Renames a secret in its scope: its value, rules, expiry, note, created date and last use kept, its
+// updated date moved. All under the vault's lock, so two renames of one secret run one after the
+// other (the second finds no such secret, or a taken name). A Standard value is opened and sealed
+// again under the new key (the key is part of the seal); never printed, never in an argument.
+// standard.enc holds both keys until meta.json names the new one, so a crash half way loses nothing.
+export async function renameEntry({ name, newName, scope }) {
+  if (!validName(name)) throw fail("usage", "a name is 1 to 64 of a-z 0-9 . _ - and starts with a letter or digit");
+  return withLock(() => {
+    const entries = readMeta();
+    const where = scope === "global" ? "every workspace" : scope.slice(3);
+    const old = entries.find((x) => x.scope === scope && x.name === name);
+    if (!old) throw fail("not_found", `no secret named ${name} in ${where}`);
+    if (newName === name) throw fail("usage", `${name} is its name already`);
+    const problem = nameProblem(newName, scope, entries);
+    if (problem) throw fail("usage", problem);
+    if (old.tier === "protected") throw fail("refused", `${name} is Protected: Protected secrets can't be renamed yet`);
+    const oldKey = entryKey(scope, name);
+    const newKey = entryKey(scope, newName);
+    const enc = readEnc();
+    const rec = enc.entries[oldKey];
+    if (!rec) throw fail("not_found", `${name} has no stored value (sync, or put it again)`);
+    const mk = masterKey({ create: false });
+    if (!mk) throw fail("failed", "the vault's key is gone, so Standard secrets can't be opened");
+    const value = open(mk, oldKey, rec);
+    try {
+      enc.entries[newKey] = seal(mk, newKey, value);
+    } finally {
+      value.fill(0);
+    }
+    writeEnc(enc);
+    const saved = { ...old, name: newName, updatedAt: Date.now() };
+    writeMeta(entries.map((x) => (x === old ? saved : x)));
+    delete enc.entries[oldKey];
+    writeEnc(enc);
+    moveUnfinished(old, newKey);
+    return saved;
+  });
+}
+
+// What rename says on stderr: "<old> → <new> (<where>): renamed".
+export function renameText(oldName, entry) {
+  const where = entry.scope === "global" ? "every workspace" : entry.scope.slice(3);
+  return `${oldName} → ${entry.name} (${where}): renamed\n`;
+}
+
 // ---- sync: the mirror from the broker ----
 
 export async function syncMirror() {
@@ -488,7 +572,12 @@ export async function ingest(file) {
     case "edit": return editEntry({ name, scope, set });
     case "migrate": return migrateEntry({ name, scope, tier: req.tier });
     case "rm": return removeEntry({ name, scope });
-    default: throw fail("usage", "op is put, edit, migrate or rm");
+    // Names only: the value is opened and sealed again by the CLI, never handed over.
+    case "rename": {
+      if (typeof req.newName !== "string") throw fail("usage", "rename needs a newName");
+      return renameEntry({ name, newName: req.newName, scope });
+    }
+    default: throw fail("usage", "op is put, edit, migrate, rename or rm");
   }
 }
 

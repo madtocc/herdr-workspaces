@@ -4,7 +4,7 @@
 // whether macOS will ask, and how the CLI's answer reads. No host calls, so `node --test`
 // runs it; its one import is vaultfacts.js (pure too, copied from ws-switcher).
 
-import { validName, scopeKey, scopeWorkspace, ttlMs, isExpired, parseHosts, parseCommands, isShellName, validateEntry, isWidening, expiryLabel, filterEntries, catalogLine, TTL_CHOICES, FILE_MAX } from "./vaultfacts.js";
+import { nameProblem, scopeKey, scopeWorkspace, ttlMs, isExpired, parseHosts, parseCommands, isShellName, validateEntry, isWidening, expiryLabel, filterEntries, catalogLine, TTL_CHOICES, FILE_MAX } from "./vaultfacts.js";
 
 export const VAULT_DIR = ".herdr/vault"; // under home; the CLI's HERDR_VAULT_DIR (for tests) isn't seen by a mod
 
@@ -237,12 +237,8 @@ export function formProblems(form, { entries = [], entry = null, valueLen = 0, v
   const out = [];
   const add = (field, message) => { if (!out.some((p) => p.field === field)) out.push({ field, message }); };
   if (form.isNew) {
-    if (!form.name) add("name", "Give it a name");
-    else if (!validName(form.name) && validName(form.name.toLowerCase())) add("name", `Names are lowercase: ${form.name.toLowerCase()}`);
-    else if (!validName(form.name)) add("name", "A name is 1 to 64 of a-z 0-9 . _ - and starts with a letter or digit");
-    else if (entries.some((e) => e.scope === form.scope && e.name === form.name)) {
-      add("name", `There's already a secret called ${form.name} ${form.scope === "global" ? "for every workspace" : "here"}`);
-    }
+    const p = nameProblem(form.name, form.scope, entries);
+    if (p) add("name", p);
   }
   if ((form.isNew || form.replacing) && form.file) {
     // What the CLI would refuse, said before it's sent (it checks again when it reads the file).
@@ -473,6 +469,51 @@ export function footNote(form, { status = null, mac = true } = {}) {
 // The scope's name for the pill and the chips: the workspace's name, or "Every workspace".
 export const scopeName = (scope, wsName) => (scope === "global" ? "Every workspace" : wsName || scopeWorkspace(scope) || scope);
 
+// ---- the header: Copy name and Rename ----
+
+// How long the copy icon shows its check, and its tooltip says "Copied".
+export const COPIED_MS = 1500;
+
+// The copy icon beside an open secret's name: a check and "Copied" for COPIED_MS after a copy.
+export function copyNameView(copiedAt, now = Date.now()) {
+  const done = typeof copiedAt === "number" && copiedAt > 0 && now - copiedAt >= 0 && now - copiedAt < COPIED_MS;
+  return done ? { icon: "check", tip: "Copied", done: true } : { icon: "copy", tip: "Copy name", done: false };
+}
+
+export const RENAME_DIRTY_TIP = "Save or discard your changes first";
+
+// The pencil beside an open secret's name ({ enabled, tip }), or null on a new secret's form. Off
+// while something runs, while the secret has unsaved changes (a rename never meets a half-edited
+// form), and for a Protected secret (only the broker could rename one).
+export function renamePencil({ form = null, entry = null, dirty = false, busy = null } = {}) {
+  if (!form || form.isNew || !entry) return null;
+  if (dirty) return { enabled: false, tip: RENAME_DIRTY_TIP };
+  if (busy) return { enabled: false, tip: "Rename" };
+  if (entry.tier === "protected") return { enabled: false, tip: "Protected secrets can't be renamed here yet" };
+  return { enabled: true, tip: "Rename" };
+}
+
+// What the rename box holds, read: to (trimmed), same (the current name: Rename is off), error (what
+// a press refuses, with a new secret's words: shown only once Rename or Enter was pressed) and warn
+// (said at once: a workspace's secret given the name of an every-workspace one stands in for it in
+// that workspace; Rename still goes).
+export function renameCheck(typed, { entry = null, entries = [], wsName = null } = {}) {
+  const to = String(typed ?? "").trim();
+  if (!entry) return { to, same: false, error: null, warn: null };
+  if (to === entry.name) return { to, same: true, error: null, warn: null };
+  const error = nameProblem(to, entry.scope, entries);
+  const shadows = !error && entry.scope !== "global" && (entries || []).some((e) => e && e.scope === "global" && e.name === to);
+  const warn = shadows ? `In ${wsName || scopeWorkspace(entry.scope)}, this will stand in for the every-workspace secret of the same name.` : null;
+  return { to, same: false, error, warn };
+}
+
+// Rename is pressable: a name other than the current one, nothing running, nothing unsaved.
+export const renameReady = (check, { busy = null, dirty = false } = {}) => Boolean(check) && !check.same && !busy && !dirty;
+
+// The open secret gone from meta.json while its rename box was open (renamed or deleted elsewhere).
+export const goneWords = (name, scope) =>
+  `There's no secret called ${name} ${scope === "global" ? "for every workspace" : "here"} any more: it was renamed or deleted elsewhere. Pick a secret, or make a new one.`;
+
 // ---- which state ----
 
 // off (Vault is off in Settings > Features), empty (no secrets here), no-results (the search or
@@ -506,10 +547,12 @@ export function touched(form, { entry = null, valueLen = 0, start = null } = {})
 export const escStep = (lose, askedOnce) => (lose && !askedOnce ? "ask" : "close");
 
 // What one Esc does, in order: nothing while a save or delete runs ("wait": it must not stop half
-// way), empties a typed search ("clear-search"), then escStep's ask or close. The × is the same
-// without the search (query "").
-export function escAction({ busy = false, query = "", lose = false, asked = false } = {}) {
+// way), closes an open rename box, the name back as it was ("cancel-rename"), empties a typed search
+// ("clear-search"), then escStep's ask or close. The × is the same without the search (query "")
+// and the rename box (renaming false: it closes the dialog).
+export function escAction({ busy = false, renaming = false, query = "", lose = false, asked = false } = {}) {
   if (busy) return "wait";
+  if (renaming) return "cancel-rename";
   if (String(query).length) return "clear-search";
   return escStep(lose, asked);
 }
@@ -543,7 +586,8 @@ export function lateWords(job) {
     return { title, half: true,
       words: `You can close this: ${now.text} ${now.plural ? "go" : "goes"} on if ${now.plural ? "they're" : "it's"} allowed, but ${andList(rest)} won't be saved.` };
   }
-  return { title, half: false, words: `You can close this: the ${job.op === "delete" ? "delete" : "save"} goes on without it, and is kept if it's allowed.` };
+  const what = { delete: "delete", rename: "rename" }[job.op] || "save";
+  return { title, half: false, words: `You can close this: the ${what} goes on without it, and is kept if it's allowed.` };
 }
 
 // The record a close during any but the last step of a save leaves (UNFINISHED's text), or null:

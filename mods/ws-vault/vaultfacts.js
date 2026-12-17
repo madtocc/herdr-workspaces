@@ -50,6 +50,19 @@ export function resolveEntry(entries, wsId, name) {
   return list.find((e) => e && e.scope === "global" && e.name === name) || null;
 }
 
+// Why name can't be a secret's name in scope (a new secret's, or a renamed one's), or null: the same
+// words in Secrets and herdr-ws-secret rename. A name already taken in that scope can't be used,
+// since two secrets with one key can't both be kept.
+export function nameProblem(name, scope, entries) {
+  if (!name) return "Give it a name";
+  if (!validName(name) && validName(String(name).toLowerCase())) return `Names are lowercase: ${String(name).toLowerCase()}`;
+  if (!validName(name)) return "A name is 1 to 64 of a-z 0-9 . _ - and starts with a letter or digit";
+  if ((entries || []).some((e) => e && e.scope === scope && e.name === name)) {
+    return `There's already a secret called ${name} ${scope === "global" ? "for every workspace" : "here"}`;
+  }
+  return null;
+}
+
 // ---- expiry ----
 
 export const TTL_CHOICES = ["4h", "24h", "7d", "30d", "never"];
