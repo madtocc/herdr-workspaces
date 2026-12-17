@@ -464,7 +464,8 @@ function moveUnfinished(old, newKey) {
 // A Protected one is renamed by the broker, in place and without a dialog (its rules and allowed
 // automations stay on the Keychain item); with the broker off nothing is renamed (broker_down).
 // Then what names it by the old name is renamed too (refs.js: automations' secret_env:, browser
-// profiles' links, where the old name stood for this secret): { entry, updated, mentions, failed }.
+// profiles' links, where the old name stood for this secret): { entry, updated, mentions, unchanged,
+// failed }.
 export async function renameEntry({ name, newName, scope }) {
   if (!validName(name)) throw fail("usage", "a name is 1 to 64 of a-z 0-9 . _ - and starts with a letter or digit");
   return withLock(async () => {
@@ -489,7 +490,7 @@ export async function renameEntry({ name, newName, scope }) {
     try {
       refs = renameRefs({ scope, oldName: name, newName, entries });
     } catch (err) {
-      refs = { updated: { automations: [], profiles: [] }, mentions: [], failed: [{ file: "", reason: `the automations and browser profiles weren't looked at (${err && (err.code || err.message)})` }] };
+      refs = { updated: { automations: [], profiles: [] }, mentions: [], unchanged: [], failed: [{ file: "", reason: `the automations and browser profiles weren't looked at (${err && (err.code || err.message)})` }] };
     }
     return { entry: saved, ...refs };
   });
@@ -560,7 +561,7 @@ export async function syncMirror() {
 
 // The file must be <vault>/.inbox-*, a regular file of ours, 0600. It is read and unlinked
 // before anything else happens; one that doesn't pass is refused and left alone. The answer:
-// { entry }, and for a rename what else it changed ({ entry, updated, mentions, failed }).
+// { entry }, and for a rename what else it changed ({ entry, updated, mentions, unchanged, failed }).
 export async function ingest(file) {
   const r = await ingestOp(file);
   return r && r.entry && "updated" in r ? r : { entry: r };

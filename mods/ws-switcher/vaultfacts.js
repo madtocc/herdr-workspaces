@@ -723,7 +723,16 @@ export function parseSecretEnv(text) {
 
 // ---- a rename's other changes (herdr-ws-secret rename, Secrets' footer) ----
 // updated: { automations: [{ workspace, name, file }], profiles: [...] }; failed: [{ file, reason }];
-// mentions: [{ workspace (null: an every-workspace automation), name }].
+// mentions: [{ workspace (null: an every-workspace automation), name }]: an automation whose prompt,
+// script or check says the old name, nothing else;
+// unchanged: [{ workspace (null: an every-workspace automation), name, kind: "automation" | "profile",
+// why }]: a secret_env: or a profile link that names the old name and was left as it was, because it
+// may mean another secret there (why "other") or because a workspace has its own secret of the new
+// name, which would stand in for the renamed one (why "own").
+
+// A workspace id shown as label(id) (Secrets: the workspace's name); the id itself when there's no
+// label (the CLI), or when .map passes an index.
+const labeller = (label) => (typeof label === "function" ? label : (id) => id);
 
 const counted = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -742,8 +751,34 @@ export function renameUpdatedWords(updated, failed) {
 }
 
 // An automation that still names the old name in its prompt or script: "acme/nightly-sync", or
-// "nightly-sync (every workspace)".
-export const mentionLabel = (m) => (m && m.workspace ? `${m.workspace}/${m.name}` : `${m && m.name} (every workspace)`);
+// "nightly-sync (every workspace)". label: a workspace id's shown name (default: the id).
+export const mentionLabel = (m, label) => (m && m.workspace ? `${labeller(label)(m.workspace)}/${m.name}` : `${m && m.name} (every workspace)`);
+
+// A reference a rename left as it was: "acme/nightly-sync", "nightly-sync (every workspace)" or
+// "acme/dev (browser profile)".
+export function unchangedLabel(u, label) {
+  const where = u && u.workspace ? `${labeller(label)(u.workspace)}/${u.name}` : `${u && u.name} (every workspace)`;
+  return u && u.kind === "profile" ? `${where} (browser profile)` : where;
+}
+
+// What a rename left naming the old name in secret_env: or a browser profile, in the groups there are
+// (the ones that may mean another secret there, then the ones a workspace's own secret of the new
+// name would take over): [{ title, items }], each title saying where the old name still is and why
+// it wasn't renamed.
+export function unchangedGroups(unchanged, oldName, newName, label) {
+  const list = (Array.isArray(unchanged) ? unchanged : []).filter(Boolean);
+  const where = (items) => {
+    const p = items.some((u) => u.kind === "profile");
+    const a = items.some((u) => u.kind !== "profile");
+    return p && a ? "secret_env or a browser profile" : p ? "a browser profile" : "secret_env";
+  };
+  const groups = [];
+  const other = list.filter((u) => u.why !== "own");
+  const own = list.filter((u) => u.why === "own");
+  if (other.length) groups.push({ title: `Still names ${oldName} in ${where(other)} (it may mean another secret there):`, items: other.map((u) => unchangedLabel(u, label)) });
+  if (own.length) groups.push({ title: `Still names ${oldName} in ${where(own)} (a workspace has its own ${newName}, so it wasn't renamed):`, items: own.map((u) => unchangedLabel(u, label)) });
+  return groups;
+}
 
 // A file a rename couldn't update, by its path under home as ~/…: "Couldn't update ~/…: it's read-only".
 export function failedLine(f, home) {

@@ -4,7 +4,7 @@
 // whether macOS will ask, and how the CLI's answer reads. No host calls, so `node --test`
 // runs it; its one import is vaultfacts.js (pure too, copied from ws-switcher).
 
-import { nameProblem, renameUpdatedWords, failedLine, mentionLabel, mentionsTitle, scopeKey, scopeWorkspace, ttlMs, isExpired, parseHosts, parseCommands, isShellName, validateEntry, isWidening, expiryLabel, filterEntries, catalogLine, TTL_CHOICES, FILE_MAX } from "./vaultfacts.js";
+import { nameProblem, renameUpdatedWords, failedLine, mentionLabel, mentionsTitle, unchangedGroups, scopeKey, scopeWorkspace, ttlMs, isExpired, parseHosts, parseCommands, isShellName, validateEntry, isWidening, expiryLabel, filterEntries, catalogLine, TTL_CHOICES, FILE_MAX } from "./vaultfacts.js";
 
 export const VAULT_DIR = ".herdr/vault"; // under home; the CLI's HERDR_VAULT_DIR (for tests) isn't seen by a mod
 
@@ -372,8 +372,9 @@ export function answerOf(r) {
   try { o = JSON.parse(String(r.stdout || "")); } catch { /* not an answer */ }
   if (o && o.ok === true && r.code === 0) {
     const a = { ok: true, entry: o.entry || null, error: null };
-    // A rename's other changes (never a value): what it updated, what it couldn't, what still names it.
-    if (o.updated) Object.assign(a, { updated: o.updated, mentions: Array.isArray(o.mentions) ? o.mentions : [], failed: Array.isArray(o.failed) ? o.failed : [] });
+    // A rename's other changes (never a value): what it updated, what it couldn't, what it left as it
+    // was, what still says the old name in a prompt or script.
+    if (o.updated) Object.assign(a, { updated: o.updated, mentions: Array.isArray(o.mentions) ? o.mentions : [], unchanged: Array.isArray(o.unchanged) ? o.unchanged : [], failed: Array.isArray(o.failed) ? o.failed : [] });
     return a;
   }
   const err = (o && o.error) || {};
@@ -505,17 +506,37 @@ export function renamePencil({ form = null, entry = null, dirty = false, busy = 
   return { enabled: true, tip: "Rename" };
 }
 
+// "Acme", "Acme and Globex", "Acme, Globex and Initech", "Acme, Globex and 2 more".
+const nameList = (names) => (names.length <= 3
+  ? names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0]
+  : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`);
+
 // What the rename box holds, read: to (trimmed), same (the current name: Rename is off), error (what
 // a press refuses, with a new secret's words: shown only once Rename or Enter was pressed) and warn
-// (said at once: a workspace's secret given the name of an every-workspace one stands in for it in
-// that workspace; Rename still goes).
-export function renameCheck(typed, { entry = null, entries = [], wsName = null } = {}) {
+// (said at once; Rename still goes): a workspace's secret given the name of an every-workspace one
+// stands in for it in that workspace; an every-workspace secret given the name a workspace already
+// has its own secret by is stood in for there, so that workspace's automations and browser profiles
+// keep the old name. wsLabel turns a workspace id into its name.
+export function renameCheck(typed, { entry = null, entries = [], wsName = null, wsLabel = null } = {}) {
   const to = String(typed ?? "").trim();
   if (!entry) return { to, same: false, error: null, warn: null };
   if (to === entry.name) return { to, same: true, error: null, warn: null };
   const error = nameProblem(to, entry.scope, entries);
-  const shadows = !error && entry.scope !== "global" && (entries || []).some((e) => e && e.scope === "global" && e.name === to);
-  const warn = shadows ? `In ${wsName || scopeWorkspace(entry.scope)}, this will stand in for the every-workspace secret of the same name.` : null;
+  const list = entries || [];
+  const shadows = !error && entry.scope !== "global" && list.some((e) => e && e.scope === "global" && e.name === to);
+  let warn = shadows ? `In ${wsName || scopeWorkspace(entry.scope)}, this will stand in for the every-workspace secret of the same name.` : null;
+  if (!error && entry.scope === "global") {
+    // The workspaces with their own secret of the new name, and none of the old one (where the old
+    // name means that own secret, which stays).
+    const ownOld = new Set(list.filter((e) => e && e.name === entry.name && String(e.scope).startsWith("ws:")).map((e) => scopeWorkspace(e.scope)));
+    const ids = [...new Set(list.filter((e) => e && e.name === to && String(e.scope).startsWith("ws:")).map((e) => scopeWorkspace(e.scope)))].filter((id) => !ownOld.has(id));
+    if (ids.length) {
+      const names = ids.map((id) => (typeof wsLabel === "function" ? wsLabel(id) : null) || id);
+      warn = ids.length === 1
+        ? `In ${names[0]}, ${names[0]}'s own ${to} stands in for this one; its automations and browser profiles keep the old name.`
+        : `In ${nameList(names)}, their own ${to} stands in for this one; their automations and browser profiles keep the old name.`;
+    }
+  }
   return { to, same: false, error, warn };
 }
 
@@ -524,15 +545,18 @@ export const renameReady = (check, { busy = null, dirty = false } = {}) => Boole
 
 // After a rename (answerOf's answer): the footer's words ("Renamed." with what else changed), warn
 // (a file couldn't be updated: the line is amber), and the strip under the footer: the files that
-// couldn't be updated, then the automations that still say the old name (listed, never changed).
-// strip is null when there's nothing to list.
-export function renamedView(answer, oldName, home = "") {
+// couldn't be updated, what was left naming the old name in secret_env: or a browser profile (groups
+// of { title, items }), then the automations whose prompt, script or check still say it (listed,
+// never changed). wsLabel turns a workspace id into its name. strip is null when there's nothing to list.
+export function renamedView(answer, oldName, home = "", wsLabel = null) {
   const updated = (answer && answer.updated) || { automations: [], profiles: [] };
   const failed = (answer && answer.failed) || [];
   const mentions = (answer && answer.mentions) || [];
+  const label = (id) => (typeof wsLabel === "function" ? wsLabel(id) : null) || id;
+  const unchanged = unchangedGroups(answer && answer.unchanged, oldName, answer && answer.entry && answer.entry.name, label);
   const w = renameUpdatedWords(updated, failed);
-  const strip = failed.length || mentions.length
-    ? { failed: failed.map((f) => failedLine(f, home)), mentionsTitle: mentions.length ? mentionsTitle(oldName) : null, mentions: mentions.map(mentionLabel) }
+  const strip = failed.length || mentions.length || unchanged.length
+    ? { failed: failed.map((f) => failedLine(f, home)), unchanged, mentionsTitle: mentions.length ? mentionsTitle(oldName) : null, mentions: mentions.map((m) => mentionLabel(m, label)) }
     : null;
   return { message: w ? `Renamed. ${w}` : "Renamed.", warn: failed.length > 0, strip };
 }

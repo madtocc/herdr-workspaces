@@ -1,14 +1,18 @@
 // What a rename changes besides the secret: the automations whose secret_env: names it and the
 // browser profiles linked to it, where that name resolves to the renamed secret (a workspace's
 // secret: that workspace's; an every-workspace one: every workspace without a secret of its own by
-// that name). Only the name changes in them, every other byte stays. The automations whose prompt,
-// script or check still say the old name are listed, never changed. A file that can't be written is
-// named in failed and the rest go on: the secret stays renamed. No value is read here.
+// that name; a workspace with its own secret of the new name keeps its files, since there the new
+// name would mean that secret). Only the name changes in them, every other byte stays. The automations
+// whose prompt, script or check still say the old name are listed (mentions), as are the secret_env:
+// and profile links left as they were (unchanged), never changed. A file that can't be written (or a
+// profile a running browser session has open) is named in failed and the rest go on: the secret stays
+// renamed. No value is read here.
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { splitFront } from "../autofacts.js";
-import { validWorkspace, renameUpdatedWords, failedLine, mentionsTitle, mentionLabel } from "../vaultfacts.js";
+import { lockFileFor, lockHolder } from "../browser/base.js";
+import { validWorkspace, renameUpdatedWords, failedLine, mentionsTitle, mentionLabel, unchangedGroups } from "../vaultfacts.js";
 
 const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -100,15 +104,17 @@ export const reasonOf = (err) => (err && (err.code === "EACCES" || err.code === 
 const readReason = (err) => (err && (err.code === "EACCES" || err.code === "EPERM") ? "it can't be read" : reasonOf(err));
 
 // Writes a file whole in place of the old one, keeping its mode; refused when it can't be written to
-// (read-only), as an edit in place would be.
+// (read-only), as an edit in place would be. A symlink stays a symlink: the file it points to is the
+// one written (the temp file beside it, renamed over it).
 export function rewrite(file, text) {
-  const st = fs.statSync(file);
-  fs.accessSync(file, fs.constants.W_OK);
-  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.rename.tmp`);
+  const real = fs.realpathSync(file);
+  const st = fs.statSync(real);
+  fs.accessSync(real, fs.constants.W_OK);
+  const tmp = path.join(path.dirname(real), `.${path.basename(real)}.${process.pid}.rename.tmp`);
   fs.writeFileSync(tmp, text, { mode: st.mode & 0o777, flag: "w" });
   try {
     fs.chmodSync(tmp, st.mode & 0o777);
-    fs.renameSync(tmp, file);
+    fs.renameSync(tmp, real);
   } catch (err) {
     try { fs.unlinkSync(tmp); } catch { /* gone */ }
     throw err;
@@ -117,61 +123,95 @@ export function rewrite(file, text) {
 
 const nameOf = (file, ext) => path.basename(file, ext);
 
-// The rename's other changes. entries: meta.json before the rename (who has a secret of oldName).
-// { updated: { automations, profiles }, mentions, failed }.
+// Why a browser profile isn't written while a browser session holds its lock: the session's daemon
+// keeps the links it loaded and writes the profile again from memory, so the old name would come
+// back (and until then its cookie wouldn't be sent). null: no live session has it. The lock is only
+// looked at (readOnly), never removed here.
+const OPEN_PROFILE = "a browser session has it open: close it (herdr-ws-browser close) and update the link";
+function profileOpen(file) {
+  try { return lockHolder(lockFileFor(file), { readOnly: true }) ? OPEN_PROFILE : null; }
+  catch { return "its browser lock couldn't be read: close any browser session (herdr-ws-browser close) and update the link"; }
+}
+
+// The rename's other changes. entries: meta.json before the rename (who has a secret of oldName or
+// of newName). { updated: { automations, profiles }, mentions, unchanged, failed }.
+//
+// Where a name stands for this secret: a workspace's own secret is that workspace's; an every-workspace
+// one is every workspace's that has no secret of its own by that name. So an every-workspace rename
+// reaches a workspace's files only when that workspace has no own secret of the old name (there the
+// old name means its own, which stays) and none of the new name (there the new name would mean its
+// own secret, not the renamed one: its files keep the old name and are listed in unchanged).
 export function renameRefs({ scope, oldName, newName, entries }) {
   const updated = { automations: [], profiles: [] };
   const mentions = [];
+  const unchanged = [];
   const failed = [];
-  const ownOld = new Set((entries || []).filter((e) => e && e.name === oldName && String(e.scope).startsWith("ws:")).map((e) => e.scope.slice(3)));
-  const targets = scope === "global" ? workspaceIds().filter((ws) => !ownOld.has(ws)) : [scope.slice(3)];
+  const owners = (name) => new Set((entries || []).filter((e) => e && e.name === name && String(e.scope).startsWith("ws:")).map((e) => e.scope.slice(3)));
+  const ownOld = owners(oldName);
+  const ownNew = scope === "global" ? owners(newName) : new Set();
+  const all = scope === "global" ? workspaceIds() : [scope.slice(3)];
 
-  const automation = (file, workspace, update) => {
+  // how: "update" (rewrite what names it), "own" (a workspace's own secret of the new name: left, listed)
+  // or "other" (it may mean another secret there: left, listed). What says the old name in its prompt,
+  // script or check is listed (mentions) in every case, and never changed.
+  const automation = (file, workspace, how) => {
     const name = nameOf(file, ".md");
     let text;
     // One gone before it's read (a link to nothing) names nothing; one that can't be read may.
     try { text = fs.readFileSync(file, "utf8"); } catch (err) { if (err.code !== "ENOENT") failed.push({ file, workspace, name, kind: "automation", reason: readReason(err) }); return; }
-    if (update) {
+    if (how === "update") {
       const r = renameInSecretEnv(text, oldName, newName);
       if (r.changed) {
         try { rewrite(file, r.text); updated.automations.push({ workspace, name, file }); }
         catch (err) { failed.push({ file, workspace, name, kind: "automation", reason: reasonOf(err) }); }
       }
     } else if (automationNames(text, oldName)) {
-      // Names it, but there it may stand for another secret too: left, and listed.
-      mentions.push({ workspace, name, file });
-      return;
+      unchanged.push({ workspace, name, file, kind: "automation", why: how });
     }
     if (automationSays(text, oldName)) mentions.push({ workspace, name, file });
   };
 
-  for (const ws of targets) {
-    for (const file of filesIn(path.join(wsRoot(), ws, "automations"), ".md")) automation(file, ws, true);
-    for (const file of filesIn(profileDir(ws), ".json")) {
-      let text;
-      try { text = fs.readFileSync(file, "utf8"); } catch (err) { if (err.code !== "ENOENT") failed.push({ file, workspace: ws, name: nameOf(file, ".json"), kind: "profile", reason: readReason(err) }); continue; }
-      const next = renameInProfile(text, oldName, newName);
-      if (next === null) continue;
-      try { rewrite(file, next); updated.profiles.push({ workspace: ws, name: nameOf(file, ".json"), file }); }
-      catch (err) { failed.push({ file, workspace: ws, name: nameOf(file, ".json"), kind: "profile", reason: reasonOf(err) }); }
-    }
+  const profile = (file, workspace, how) => {
+    const name = nameOf(file, ".json");
+    let text;
+    try { text = fs.readFileSync(file, "utf8"); } catch (err) { if (err.code !== "ENOENT") failed.push({ file, workspace, name, kind: "profile", reason: readReason(err) }); return; }
+    const next = renameInProfile(text, oldName, newName);
+    if (next === null) return;
+    if (how !== "update") { unchanged.push({ workspace, name, file, kind: "profile", why: how }); return; }
+    const open = profileOpen(file);
+    if (open) { failed.push({ file, workspace, name, kind: "profile", reason: open }); return; }
+    try { rewrite(file, next); updated.profiles.push({ workspace, name, file }); }
+    catch (err) { failed.push({ file, workspace, name, kind: "profile", reason: reasonOf(err) }); }
+  };
+
+  for (const ws of all) {
+    // An every-workspace rename: a workspace's own secret of the old name is what the old name means
+    // there, so there's nothing to follow or list.
+    if (scope === "global" && ownOld.has(ws)) continue;
+    const how = ownNew.has(ws) ? "own" : "update";
+    for (const file of filesIn(path.join(wsRoot(), ws, "automations"), ".md")) automation(file, ws, how);
+    for (const file of filesIn(profileDir(ws), ".json")) profile(file, ws, how);
   }
   // Every workspace's automations (~/.herdr/automations) run in each workspace as its own: their
-  // secret_env: follows an every-workspace secret only when no workspace has its own by that name
-  // (else it would stand for another secret there); otherwise they're listed.
-  if (targets.length) {
-    const everywhere = scope === "global" && ownOld.size === 0;
-    for (const file of filesIn(path.join(os.homedir(), ".herdr", "automations"), ".md")) automation(file, null, everywhere);
+  // secret_env: follows an every-workspace secret only when no workspace has its own secret by the old
+  // name (else it would stand for another one there) or by the new name (else the new name would);
+  // otherwise they're listed.
+  if (all.length) {
+    const how = scope !== "global" || ownOld.size ? "other" : ownNew.size ? "own" : "update";
+    for (const file of filesIn(path.join(os.homedir(), ".herdr", "automations"), ".md")) automation(file, null, how);
   }
-  return { updated, mentions, failed };
+  return { updated, mentions, unchanged, failed };
 }
 
-// What rename says on stderr after its first line: what else changed, what couldn't be, the mentions.
+// What rename says on stderr after its first line: what else changed, what couldn't be, what it left
+// as it was (a workspace's own secret of the new name, a name that may mean another secret there) and
+// the mentions.
 export function refsText(oldName, r) {
   let out = "";
   const w = renameUpdatedWords(r.updated, r.failed);
   if (w) out += `${w}\n`;
   for (const f of r.failed) out += `${failedLine(f, os.homedir())}\n`;
-  if (r.mentions.length) out += `${mentionsTitle(oldName)} ${r.mentions.map(mentionLabel).join(", ")}\n`;
+  for (const g of unchangedGroups(r.unchanged, oldName, r.entry && r.entry.name)) out += `${g.title} ${g.items.join(", ")}\n`;
+  if (r.mentions.length) out += `${mentionsTitle(oldName)} ${r.mentions.map((m) => mentionLabel(m)).join(", ")}\n`;
   return out;
 }

@@ -36,6 +36,8 @@ const secretBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-secret`;
 const ICON = (name) => `mods/ws-vault/${name}.svg`;
 const macHere = () => (window()?.platform ?? "macos") === "macos";
 const defOf = (id) => (shared("workspaces.defs") ?? []).find((d) => d.id === id) ?? null;
+// A workspace id as the person knows it: its name (the id when Herdr doesn't list it).
+const wsLabelOf = (id) => defOf(id)?.name || id;
 const TTL_LABEL = { "4h": "4h", "24h": "24h", "7d": "7d", "30d": "30d", never: "Never" };
 const errText = (e) => String(e?.message ?? e);
 // A control's own press kept from the dialog root, whose on_mouse_down takes back a question asked once.
@@ -557,7 +559,7 @@ export default class Vault extends View {
 
   // The rename box read (vaultview's renameCheck), against meta.json as it is now.
   renameState(wsName) {
-    return renameCheck(this.renameIn.value(), { entry: this.entry(), entries: this.entries, wsName });
+    return renameCheck(this.renameIn.value(), { entry: this.entry(), entries: this.entries, wsName, wsLabel: wsLabelOf });
   }
 
   // The pencil: the name becomes a box holding it, focused, with Rename and Cancel beside it.
@@ -628,7 +630,7 @@ export default class Vault extends View {
           if (saved) this.load(formFrom(saved));
           // What else it changed, said in the footer; what it couldn't, and what still says the old
           // name, in the strip under it (until the next change, as "Saved." goes).
-          const v = renamedView(a, e.name, home());
+          const v = renamedView(a, e.name, home(), wsLabelOf);
           this.said = { kind: "saved", op: "rename", message: v.message, warn: v.warn, strip: v.strip };
         }
       } else if (this.sel === from && this.renaming) {
@@ -1050,7 +1052,11 @@ export default class Vault extends View {
             .child(div().flex_1().min_w(0).child(Input.new(this.renameIn).w_full().h(32).px(10).rounded(8).border_1()
               .border_color(this.renameErr ? t.blocked : rc.warn ? t.working : this.focusedIn === this.renameIn ? t.accent : t.input)
               .bg(t.background).text_size(13).font_family("JetBrains Mono").text_color(t.foreground).tab_index(2)))
-            .child(this.button(t, "v-rename-go", renamingNow ? "Renaming…" : "Rename", "primary", (_e, cx) => this.rename(cx),
+            // "Renaming…", laid out unseen, holds the width from the start, so the box beside it never moves.
+            .child(this.button(t, "v-rename-go",
+              div().relative().child(div().opacity(0).child("Renaming…"))
+                .child(h_flex().absolute().inset_0().items_center().justify_center().child(renamingNow ? "Renaming…" : "Rename")),
+              "primary", (_e, cx) => this.rename(cx),
               renameReady(rc, { busy: this.busy, dirty }) && Boolean(pen && pen.enabled)))
             .child(this.button(t, "v-rename-cancel", "Cancel", "plain", (_e, cx) => this.cancelRename(cx), !renamingNow)))
           .when(Boolean(this.renameErr), (el) => el.child(div().id("v-rename-error").pt(5).text_size(11.5).line_height("16px").text_color(t.blocked).child(this.renameErr || "")))
@@ -1243,12 +1249,15 @@ export default class Vault extends View {
 
     const errTitle = { save: "Couldn't save", delete: "Couldn't delete", copy: "Couldn't copy the example", "copy-name": "Couldn't copy the name", rename: "Couldn't rename" }[errBox?.op] ?? "Something went wrong";
     const lw = this.late() ? lateWords(this.job) : null;
-    // After a rename: the files it couldn't update (amber), then the automations whose prompt or
-    // script still says the old name, by workspace and name; a quiet strip under the footer bar.
+    // After a rename: the files it couldn't update (amber), what it left naming the old name in
+    // secret_env: or a browser profile, then the automations whose prompt or script still says it,
+    // each by workspace name and name; a quiet strip under the footer bar.
     const strip = !armed && !this.busy && said && said.kind === "saved" && said.strip && !dirty ? said.strip : null;
     const stripEl = strip ? v_flex().id("v-rename-strip").flex_none().max_h(120).overflow_y_scrollbar().px(20).py(8).gap(3)
       .border_t(1).border_color(t.border).bg(t.surface).text_size(11.5).line_height("16px")
       .children(strip.failed.map((line) => div().text_color(t.working).child(line)))
+      .children((strip.unchanged || []).flatMap((g) => [div().text_color(t.muted).child(g.title),
+        div().text_color(t.foreground).font_family("JetBrains Mono").child(g.items.join(", "))]))
       .when(Boolean(strip.mentionsTitle), (el) => el.child(div().text_color(t.muted).child(strip.mentionsTitle || ""))
         .child(div().text_color(t.foreground).font_family("JetBrains Mono").child(strip.mentions.join(", ")))) : null;
     return v_flex().flex_1().min_w(0).min_h(0).child(form)

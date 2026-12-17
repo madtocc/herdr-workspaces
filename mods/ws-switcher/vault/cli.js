@@ -43,7 +43,9 @@ For the person (and Herdr's Secrets screen), --json on each:
   herdr-ws-secret rename <name> <new-name> [--workspace ID | --global]
                   keeps its value, rules, expiry and note; a name taken in its scope is refused. The
                   automations (secret_env:) and browser profiles that name it by the old name, where
-                  that's this secret, are changed too; prompts and scripts that say it are listed
+                  that's this secret, are changed too (a profile a browser session has open is left:
+                  close the session and update the link); what it left naming the old name, and
+                  prompts and scripts that say it, are listed
   herdr-ws-secret rm <name> [--workspace ID | --global]
   herdr-ws-secret sync                         refresh the list of Protected secrets from the broker
   herdr-ws-secret broker install [--rebuild]|status|restart|uninstall
