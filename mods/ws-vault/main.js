@@ -28,7 +28,7 @@ import { exec } from "./posix.js";
 import { parseMeta, exampleFor, lastUsedLabel, expiryDetail, TTL_CHOICES } from "./vaultfacts.js";
 import { vaultSetting, featureOn } from "./settingsfacts.js";
 import { cookiesInit, cookiesRender, cookiesClose } from "./cookies.js";
-import { VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_HINT, VALUE_FORMAT_HINT, withFile, fileLine, fileName, sizeFromWc, droppedFile, NOTE_SUB, agentPreview, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, valueEye, scopeName, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks } from "./vaultview.js";
+import { VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_HINT, VALUE_FORMAT_HINT, withFile, fileLine, fileName, sizeFromWc, droppedFile, NOTE_SUB, agentPreview, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, valueEye, scopeName, addedLabel, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks, copyNameView, renamePencil, renameCheck, renameReady, goneWords, COPIED_MS, RENAME_DIRTY_TIP, renamedView } from "./vaultview.js";
 import { withAlpha } from "./alphafacts.js";
 
 const vaultDir = () => `${home()}/${VAULT_DIR}`;
@@ -36,6 +36,8 @@ const secretBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-secret`;
 const ICON = (name) => `mods/ws-vault/${name}.svg`;
 const macHere = () => (window()?.platform ?? "macos") === "macos";
 const defOf = (id) => (shared("workspaces.defs") ?? []).find((d) => d.id === id) ?? null;
+// A workspace id as the person knows it: its name (the id when Herdr doesn't list it).
+const wsLabelOf = (id) => defOf(id)?.name || id;
 const TTL_LABEL = { "4h": "4h", "24h": "24h", "7d": "7d", "30d": "30d", never: "Never" };
 const errText = (e) => String(e?.message ?? e);
 // A control's own press kept from the dialog root, whose on_mouse_down takes back a question asked once.
@@ -51,7 +53,8 @@ const runSecret = (args, timeout = 60000) => exec(secretBin(), args, { timeout }
 // A handoff file's name: random enough that two saves never meet (the folder is the person's own, 0700).
 const inboxName = () => `.inbox-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}${Math.random().toString(36).slice(2, 10)}`;
 
-// Puts $1 on the clipboard (as ws-agents/main.js' COPY). Only ever the example command line.
+// Puts $1 on the clipboard (as ws-agents/main.js' COPY), as it is (no line break added). Only ever
+// the example command line, or a secret's name (Copy name).
 // wl-copy and xclip stay behind to serve the clipboard: their output goes to /dev/null, so they
 // don't hold the pipe exec waits on (the exit code still says whether it worked).
 const COPY = `
@@ -93,6 +96,11 @@ export default class Vault extends View {
     this.job = null; // the save or delete running: { op, i, n, asks, tier, lost, key, startedAt } (lateWords)
     this.unfinished = null; // UNFINISHED's record from a save closed part way (readUnfinished), until that secret saves
     this.copiedAt = 0;
+    this.nameCopiedAt = 0; // Copy name's own: its check and "Copied" for COPIED_MS, apart from Copy example's
+    this.renaming = false; // the header's rename box is open (the pencil)
+    this.renameErr = null; // what Rename (or Enter) was refused with, under the box until it's typed in again
+    this.renameTo = null; // the key a running rename gives the open secret, so a reload meanwhile follows it
+    this.renameIn = InputState.new({ value: "", placeholder: "new-name" });
     this.inbox = null; // a save's handoff file while it may hold the value (close() removes it)
     this.picking = false; // From file…'s picker is open (a second press does nothing)
     this.searchIn = InputState.new({ value: "", placeholder: "Search secrets…" });
@@ -107,7 +115,10 @@ export default class Vault extends View {
     this.searchIn.on("change", (_e, cx) => { this.calm(); cx.notify(); });
     // Enter in the search box opens the first match.
     this.searchIn.on("submit", (_e, cx) => { if (!this.enterQuiet()) this.openFirstMatch(cx); });
-    for (const input of [this.searchIn, this.nameIn, this.valueIn, this.hostsIn, this.cmdsIn, this.noteIn]) {
+    // The rename box: a press's refusal goes as soon as it's typed in; Enter renames.
+    this.renameIn.on("change", (_e, cx) => { this.renameErr = null; this.calm(); cx.notify(); });
+    this.renameIn.on("submit", (_e, cx) => { if (!this.enterQuiet()) this.rename(cx); });
+    for (const input of [this.searchIn, this.nameIn, this.valueIn, this.hostsIn, this.cmdsIn, this.noteIn, this.renameIn]) {
       input.on("focus", (_e, cx) => { this.focusedIn = input; cx.notify(); });
       input.on("blur", (_e, cx) => { if (this.focusedIn === input) this.focusedIn = null; cx.notify(); });
     }
@@ -150,8 +161,17 @@ export default class Vault extends View {
     this.entries = m.entries;
     this.metaError = m.error;
     const e = this.entry();
-    if (this.sel && !e) { this.sel = null; this.form = null; this.confirming = false; }
-    else if (e && this.form && !this.form.isNew && !this.dirty()) this.load(formFrom(e));
+    const moved = this.sel && !e && this.renameTo ? this.entries.find((x) => `${x.scope}/${x.name}` === this.renameTo) : null;
+    if (moved) {
+      // Our own rename, read before its run returned: the open secret under its new name.
+      this.sel = this.renameTo;
+      this.load(formFrom(moved));
+    } else if (this.sel && !e) {
+      // Renamed or deleted elsewhere while its rename box was open: said where the form was.
+      if (this.renaming && this.form) this.said = { kind: "error", op: "rename", message: goneWords(this.form.name, this.form.scope) };
+      this.closeRename();
+      this.sel = null; this.form = null; this.confirming = false;
+    } else if (e && this.form && !this.form.isNew && !this.dirty()) this.load(formFrom(e), true);
     return true;
   }
 
@@ -350,8 +370,10 @@ export default class Vault extends View {
     }
   }
 
-  // Puts a form into the fields; the value field always starts empty.
-  load(form) {
+  // Puts a form into the fields; the value field always starts empty. The rename box closes, unless
+  // it's the same secret read again (keepRename: meta.json changed, by a use or elsewhere).
+  load(form, keepRename = false) {
+    if (!keepRename) this.closeRename();
     this.form = form;
     this.nameIn.set_value(form.name);
     this.hostsIn.set_value(form.hosts);
@@ -528,6 +550,109 @@ export default class Vault extends View {
     });
   }
 
+  // ---- Copy name and Rename (the header) ----
+
+  // The pencil as it is now (vaultview's renamePencil): null on a new secret.
+  pencil() {
+    return renamePencil({ form: this.fv(), entry: this.entry(), dirty: this.dirty(), busy: this.busy, status: this.status, mac: macHere() });
+  }
+
+  // The rename box read (vaultview's renameCheck), against meta.json as it is now.
+  renameState(wsName) {
+    return renameCheck(this.renameIn.value(), { entry: this.entry(), entries: this.entries, wsName, wsLabel: wsLabelOf });
+  }
+
+  // The pencil: the name becomes a box holding it, focused, with Rename and Cancel beside it.
+  openRename(cx) {
+    const p = this.pencil();
+    if (!p || !p.enabled) return;
+    this.unarm();
+    this.calm();
+    if (this.said?.kind === "saved") this.said = null;
+    this.renaming = true;
+    this.renameErr = null;
+    this.renameIn.set_value(this.form.name);
+    this.renameIn.focus();
+    cx.notify();
+  }
+
+  closeRename() {
+    this.renaming = false;
+    this.renameErr = null;
+  }
+
+  // Cancel, or Esc in the box: the name back as it was, nothing changed; the keyboard back to the dialog.
+  cancelRename(cx) {
+    if (this.busy === "rename") return;
+    this.closeRename();
+    this.handle.focus();
+    cx.notify();
+  }
+
+  // Rename (or Enter in the box): the box's name checked with a new secret's rule and words, then
+  // handed to the CLI's rename through the handoff (names only; the value never comes here).
+  rename(cx) {
+    const e = this.entry();
+    if (!e || !this.renaming || this.busy) return;
+    const def = defOf(this.ws);
+    const r = this.renameState(def?.name ?? this.ws);
+    if (!renameReady(r, { busy: this.busy, dirty: this.dirty() })) {
+      if (this.dirty()) { this.renameErr = RENAME_DIRTY_TIP; cx.notify(); }
+      return;
+    }
+    // A Protected secret whose broker stopped while the box was open: the pencil's words, nothing sent.
+    const pen = this.pencil();
+    if (pen && !pen.enabled) { this.renameErr = pen.tip; cx.notify(); return; }
+    if (r.error) { this.renameErr = r.error; cx.notify(); return; }
+    this.unarm();
+    this.busy = "rename";
+    this.said = null;
+    this.renameErr = null;
+    const from = `${e.scope}/${e.name}`;
+    this.renameTo = `${e.scope}/${r.to}`;
+    this.job = { op: "rename", i: 0, n: 1, asks: false, key: from, startedAt: Date.now() };
+    cx.timer.after(LATE_MS + 100, (cx) => cx.notify());
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const a = answerOf(await this.ingest({ op: "rename", name: e.name, newName: r.to, scope: e.scope, withValue: false }, null));
+      this.busy = null;
+      this.job = null;
+      await this.readMeta();
+      const to = this.renameTo;
+      this.renameTo = null;
+      if (a.ok) {
+        // The note of a save closed part way follows the secret (the CLI moved or dropped it).
+        await this.readUnfinished();
+        // Still the open one (or moved to its new name by the reload): open under the new name.
+        if (this.sel === from || this.sel === to) {
+          this.sel = to;
+          const saved = this.entry();
+          if (saved) this.load(formFrom(saved));
+          // What else it changed, said in the footer; what it couldn't, and what still says the old
+          // name, in the strip under it (until the next change, as "Saved." goes).
+          const v = renamedView(a, e.name, home(), wsLabelOf);
+          this.said = { kind: "saved", op: "rename", message: v.message, warn: v.warn, strip: v.strip };
+        }
+      } else if (this.sel === from && this.renaming) {
+        this.renameErr = a.error.message;
+        this.renameIn.focus();
+      } else if (this.sel === null && !this.said) {
+        this.said = { kind: "error", op: "rename", message: goneWords(e.name, e.scope) };
+      }
+      cx.notify();
+    });
+  }
+
+  // Copy name: exactly the open secret's name on the clipboard (no scope, no line break).
+  copyName(name, cx) {
+    cx.spawn(async (cx) => {
+      const r = await exec("sh", ["-c", COPY, "sh", name]).catch((e) => ({ code: 1, stderr: errText(e) }));
+      if (r.code === 0) { this.nameCopiedAt = Date.now(); cx.timer.after(COPIED_MS + 100, (cx) => cx.notify()); }
+      else this.said = { kind: "error", op: "copy-name", message: String(r.stderr || "").trim() || "The clipboard command failed." };
+      cx.notify();
+    });
+  }
+
   // Delete: the first press arms (the footer then asks: Cancel, Delete “name”, the line); a press on
   // Delete “name” deletes, unless it comes within ARM_GUARD of arming (the second half of a double-click).
   // The armed Delete taken back by a way out (a pick, New secret, Open Settings, Save, the ×): no
@@ -651,8 +776,9 @@ export default class Vault extends View {
     if (how === "x") this.unarm();
     // Late, a close is let through at once: what it leaves is said above the footer.
     const late = this.late();
-    const act = escAction({ busy: Boolean(this.busy) && !late, query: how === "esc" ? this.searchIn.value() : "", lose: !late && this.lose(), asked: this.escAsked });
+    const act = escAction({ busy: Boolean(this.busy) && !late, renaming: how !== "x" && this.renaming, query: how === "esc" ? this.searchIn.value() : "", lose: !late && this.lose(), asked: this.escAsked });
     if (act === "wait") return;
+    if (act === "cancel-rename") { this.cancelRename(cx); return; }
     if (act === "clear-search") { this.searchIn.set_value(""); cx.notify(); return; }
     if (act === "ask") {
       this.calm();
@@ -737,7 +863,9 @@ export default class Vault extends View {
               `Secrets made ${tab === "global" ? "for every workspace" : `for ${wsName}`} show in this tab. Show all to see the ${mine.length} secret${mine.length === 1 ? "" : "s"} there are.`,
               "Show all", (_e, cx) => this.showAll(cx)))
           : state === "none"
-            ? v_flex().flex_1().p(20).text_size(12.5).text_color(t.muted).child("Pick a secret, or make a new one.")
+            ? v_flex().flex_1().p(20).text_size(12.5).line_height("19px")
+              .text_color(this.said?.op === "rename" && this.said.kind === "error" ? t.blocked : t.muted)
+              .child(this.said?.op === "rename" && this.said.kind === "error" ? this.said.message : "Pick a secret, or make a new one.")
             : this.editor(t, state, f, e, mac, wsName, now));
     }
 
@@ -898,21 +1026,58 @@ export default class Vault extends View {
     // Whether macOS will ask: only said of a form that could be saved as it is.
     const asks = !f.isNew && dirty && !this.problems().length ? saveAsks(f, e, now) : { asks: false, what: [] };
 
-    const top = h_flex().gap(9).items_center()
-      .when(f.isNew, (el) => el.child(div().text_size(15.5).font_semibold().child("New secret"))
-        .child(div().flex_1())
-        .when(Boolean(this.ws), (el) => el.child(h_flex().gap(6)
-          .child(chip("v-scope-ws", wsName, f.scope !== "global", () => set({ scope: `ws:${this.ws}` }), !this.busy))
-          .child(chip("v-scope-global", "Every workspace", f.scope === "global", () => set({ scope: "global" }), !this.busy)))))
-      // An existing one: the scope can't be changed, so it says so under its pill (the row's
-      // items at the top, so the line only adds below).
-      .when(!f.isNew, (el) => el.items_start().child(div().text_size(14.5).line_height("22px").font_semibold().font_family("JetBrains Mono").child(f.name))
-        .child(v_flex().flex_none().items_start().gap(3).child(pill(scopeLabel, t.muted, t.raised))
-          .child(div().id("v-scope-fixed").text_size(11).text_color(t.dim).whitespace_nowrap().child("Fixed when made")))
-        .child(expired ? pill(expiryDetail(e, now), t.blocked, withAlpha(t.blocked, "24"))
-          : e.tier === "protected" ? pill("Protected", t.accent, withAlpha(t.accent, "21"), "shield") : pill("Standard", t.muted, t.raised, "vault"))
-        .when(dirty, (el) => el.child(div().text_size(11.5).line_height("22px").text_color(t.working).child("Unsaved")))
-        .child(div().flex_1()));
+    // A small icon button in the header (Copy name, Rename): its tooltip shows while it's off too.
+    const iconBtn = (id, icon, tip, color, action, enabled = true) => div().id(id).size(24).flex_none().flex().items_center().justify_center()
+      .rounded(6).text_color(color).tooltip(tip)
+      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(action))
+      .when(!enabled, (el) => el.opacity(0.42))
+      .child(svg(ICON(icon)).size(13));
+    const newTop = () => h_flex().gap(9).items_center()
+      .child(div().text_size(15.5).font_semibold().child("New secret"))
+      .child(div().flex_1())
+      .when(Boolean(this.ws), (el) => el.child(h_flex().gap(6)
+        .child(chip("v-scope-ws", wsName, f.scope !== "global", () => set({ scope: `ws:${this.ws}` }), !this.busy))
+        .child(chip("v-scope-global", "Every workspace", f.scope === "global", () => set({ scope: "global" }), !this.busy))));
+    // An existing one, on two lines: its name with Copy name and Rename (the pencil turns the line into
+    // the rename box, Rename and Cancel, what a press refused or what the name stands in for under
+    // it); then its scope, which can't be changed ("Fixed when made"), its tier or expiry, Unsaved.
+    const oldTop = () => {
+      const cn = copyNameView(this.nameCopiedAt, now);
+      const pen = this.pencil();
+      const rc = this.renaming ? this.renameState(wsName) : null;
+      const renamingNow = this.busy === "rename";
+      const nameLine = this.renaming
+        ? v_flex()
+          .child(h_flex().gap(8).items_center()
+            .child(div().flex_1().min_w(0).child(Input.new(this.renameIn).w_full().h(32).px(10).rounded(8).border_1()
+              .border_color(this.renameErr ? t.blocked : rc.warn ? t.working : this.focusedIn === this.renameIn ? t.accent : t.input)
+              .bg(t.background).text_size(13).font_family("JetBrains Mono").text_color(t.foreground).tab_index(2)))
+            // "Renaming…", laid out unseen, holds the width from the start, so the box beside it never moves.
+            .child(this.button(t, "v-rename-go",
+              div().relative().child(div().opacity(0).child("Renaming…"))
+                .child(h_flex().absolute().inset_0().items_center().justify_center().child(renamingNow ? "Renaming…" : "Rename")),
+              "primary", (_e, cx) => this.rename(cx),
+              renameReady(rc, { busy: this.busy, dirty }) && Boolean(pen && pen.enabled)))
+            .child(this.button(t, "v-rename-cancel", "Cancel", "plain", (_e, cx) => this.cancelRename(cx), !renamingNow)))
+          .when(Boolean(this.renameErr), (el) => el.child(div().id("v-rename-error").pt(5).text_size(11.5).line_height("16px").text_color(t.blocked).child(this.renameErr || "")))
+          .when(!this.renameErr && Boolean(rc.warn), (el) => el.child(div().id("v-rename-warn").pt(5).text_size(11.5).line_height("16px").text_color(t.working).child(rc.warn || "")))
+        : h_flex().min_h(24).gap(4).items_center()
+          .child(div().id("v-name").min_w(0).truncate().text_size(14.5).line_height("22px").font_semibold().font_family("JetBrains Mono")
+            .tooltip(f.name).child(f.name))
+          .child(iconBtn("v-copy-name", cn.icon, cn.tip, cn.done ? t.done : t.muted, (_e, cx) => this.copyName(f.name, cx)))
+          .when(Boolean(pen), (el) => el.child(iconBtn("v-rename", "edit", pen.tip, t.muted, (_e, cx) => this.openRename(cx), pen.enabled)));
+      const added = addedLabel(e, now);
+      return v_flex().gap(7)
+        .child(nameLine)
+        .child(h_flex().gap(8).items_center().flex_wrap()
+          .child(pill(scopeLabel, t.muted, t.raised))
+          .child(div().id("v-scope-fixed").text_size(11).text_color(t.dim).whitespace_nowrap().child("Fixed when made"))
+          .child(expired ? pill(expiryDetail(e, now), t.blocked, withAlpha(t.blocked, "24"))
+            : e.tier === "protected" ? pill("Protected", t.accent, withAlpha(t.accent, "21"), "shield") : pill("Standard", t.muted, t.raised, "vault"))
+          .when(Boolean(added), (el) => el.child(div().id("v-added").text_size(11).text_color(t.dim).whitespace_nowrap().tooltip(added.tip).child(added.text)))
+          .when(dirty, (el) => el.child(div().text_size(11.5).line_height("22px").text_color(t.working).child("Unsaved"))));
+    };
+    const top = f.isNew ? newTop() : oldTop();
 
     // The value: masked while typed; an existing one only as bullets and Saved.
     const typing = f.isNew || f.replacing;
@@ -1049,9 +1214,10 @@ export default class Vault extends View {
     const note = saving && this.waiting && stepAsks(this.job) && !this.late() ? { text: "Waiting for your OK in the macOS dialog (it closes itself after a minute)…", color: t.working }
       : saving ? { text: "Saving…", color: t.dim }
       : this.busy === "delete" ? { text: "Deleting…", color: t.dim }
+      : this.busy === "rename" ? { text: "Renaming…", color: t.dim }
       : said && said.kind === "denied" ? { text: said.message, color: t.blocked }
       : said && said.kind === "note" ? { text: said.message, color: t.working }
-      : said && said.kind === "saved" && !dirty ? { text: said.message, color: t.done }
+      : said && said.kind === "saved" && !dirty ? { text: said.message, color: said.warn ? t.working : t.done }
       : asks.asks ? { text: `macOS will ask you to allow this: ${asks.what.join(", ")}`, color: t.working }
       : problems.length ? { text: "Fix what's marked above to save.", color: t.blocked }
       : { text: footNote(f, { status: this.status, mac }), color: t.dim };
@@ -1083,11 +1249,23 @@ export default class Vault extends View {
           "plain", (_e, cx) => this.discard(cx), !this.busy).on_mouse_down("left", STOP)))
         .child(this.button(t, "v-save", saveLabel, "primary", (_e, cx) => this.save(cx), this.canSave()));
 
-    const errTitle = { save: "Couldn't save", delete: "Couldn't delete", copy: "Couldn't copy the example" }[errBox?.op] ?? "Something went wrong";
+    const errTitle = { save: "Couldn't save", delete: "Couldn't delete", copy: "Couldn't copy the example", "copy-name": "Couldn't copy the name", rename: "Couldn't rename" }[errBox?.op] ?? "Something went wrong";
     const lw = this.late() ? lateWords(this.job) : null;
+    // After a rename: the files it couldn't update (amber), what it left naming the old name in
+    // secret_env: or a browser profile, then the automations whose prompt or script still says it,
+    // each by workspace name and name; a quiet strip under the footer bar.
+    const strip = !armed && !this.busy && said && said.kind === "saved" && said.strip && !dirty ? said.strip : null;
+    const stripEl = strip ? v_flex().id("v-rename-strip").flex_none().max_h(120).overflow_y_scrollbar().px(20).py(8).gap(3)
+      .border_t(1).border_color(t.border).bg(t.surface).text_size(11.5).line_height("16px")
+      .children(strip.failed.map((line) => div().text_color(t.working).child(line)))
+      .children((strip.unchanged || []).flatMap((g) => [div().text_color(t.muted).child(g.title),
+        div().text_color(t.foreground).font_family("JetBrains Mono").child(g.items.join(", "))]))
+      .when(Boolean(strip.mentionsTitle), (el) => el.child(div().text_color(t.muted).child(strip.mentionsTitle || ""))
+        .child(div().text_color(t.foreground).font_family("JetBrains Mono").child(strip.mentions.join(", ")))) : null;
     return v_flex().flex_1().min_w(0).min_h(0).child(form)
       .when(Boolean(errBox), (el) => el.child(div().flex_none().px(20).pb(10).child(notice("err", errTitle, errBox.message, null))))
       .when(Boolean(lw), (el) => el.child(div().flex_none().px(20).pb(10).child(notice("warn", lw.title, lw.words, null))))
-      .child(foot);
+      .child(foot)
+      .when(Boolean(stripEl), (el) => el.child(stripEl));
   }
 }

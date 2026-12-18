@@ -98,9 +98,13 @@ copy.svg ws-vault ws-settings
 eye.svg ws-files ws-vault ws-switcher
 eye-off.svg ws-files ws-vault ws-switcher
 
-# Files' and Notes' Copy text, and the Agents menu's Copy last reply, draw the same clipboard; Files and Notes the same check once it's copied.
+# Files' and Notes' Copy text, and the Agents menu's Copy last reply, draw the same clipboard; Files, Notes and Secrets'
+# Copy name the same check once it's copied.
 clipboard-copy.svg ws-files ws-notes ws-agents
-check.svg ws-files ws-notes
+check.svg ws-files ws-notes ws-vault
+
+# A run button's Edit… (the tab bar) and Secrets' Rename draw the same pencil.
+edit.svg ws-tabs ws-vault
 
 # History's Wipe moves the same files to the Trash as the Agents list's (wipeTargets()) and draws its menu the same size.
 menufacts.js ws-agents ws-history

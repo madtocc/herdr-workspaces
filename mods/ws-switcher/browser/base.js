@@ -6,7 +6,7 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { workspaceFor, agentName } from "../vault/caller.js";
-import { fail, workspaceProblem, checkName, agentFromArgs } from "./browserfacts.js";
+import { fail, workspaceProblem, checkName, agentFromArgs, daemonNeedle } from "./browserfacts.js";
 
 // ~/.herdr/browser, or HERDR_BROWSER_DIR (tests, and anyone who wants it elsewhere).
 export function browserDir() {
@@ -154,6 +154,31 @@ export function pidRuns(pid, needle) {
   if (!info) return false;
   if (info.unknown) return null;
   return info.command.includes(needle);
+}
+
+// A workspace profile is one session's at a time (two would overwrite each other's cookies):
+// <profile>.lock beside it, made only when there's none (O_EXCL), names the session holding it.
+export const lockFileFor = (file) => file.replace(/\.json$/, ".lock");
+
+// The session holding a profile's lock, or null (a lock left by a session that's gone is removed,
+// unless readOnly: a look that only lists, such as Settings' every 10 s, never deletes, so it can't
+// race an open that just took the lock over). When ps can't say whether its daemon still runs, it
+// counts as held.
+export function lockHolder(lock, { readOnly = false } = {}) {
+  const l = readJson(lock);
+  if (!l) {
+    let age = Infinity;
+    try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { return null; }
+    if (age < 5000) return "a session that's starting";
+    if (!readOnly) removeQuiet(lock);
+    return null;
+  }
+  let held;
+  if (l.pid) held = pidRuns(l.pid, daemonNeedle(l.session)) !== false;
+  else held = !!(l.cliPid && pidAlive(l.cliPid) && Date.now() - (l.at || 0) < 60000);
+  if (held) return l.session || "another session";
+  if (!readOnly) removeQuiet(lock);
+  return null;
 }
 
 // The process a session belongs to: the nearest agent above this command (a shell an agent runs

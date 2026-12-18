@@ -40,12 +40,19 @@ For the person (and Herdr's Secrets screen), --json on each:
   herdr-ws-secret edit <name> [--workspace ID | --global] [--mode …] [--hosts …] [--commands …]
                   [--[no-]allow-shells] [--ttl …] [--note …]
   herdr-ws-secret migrate <name> [--workspace ID | --global] --tier standard|protected
+  herdr-ws-secret rename <name> <new-name> [--workspace ID | --global]
+                  keeps its value, rules, expiry and note; a name taken in its scope is refused. The
+                  automations (secret_env:) and browser profiles that name it by the old name, where
+                  that's this secret, are changed too (a profile a browser session has open is left:
+                  close the session and update the link); what it left naming the old name, and
+                  prompts and scripts that say it, are listed
   herdr-ws-secret rm <name> [--workspace ID | --global]
   herdr-ws-secret sync                         refresh the list of Protected secrets from the broker
   herdr-ws-secret broker install [--rebuild]|status|restart|uninstall
 
 Exit codes: 0 done, 2 usage, 3 no such secret, 4 expired, 5 refused by its rules, 6 the broker
-isn't running (Settings > Secrets, or herdr-ws-secret broker install), 7 the person said no, 1 other.
+isn't running or needs an update (Settings > Secrets, or herdr-ws-secret broker install), 7 the
+person said no, 1 other.
 `;
 
 function out(o) {
@@ -111,6 +118,14 @@ async function main(argv) {
         const { redactCommand } = await import("./ops.js");
         return await redactCommand(rest);
       }
+      case "rename": {
+        const ops = await import("./ops.js");
+        const o = ops.parseRenameArgs(rest);
+        const r = await ops.renameEntry({ name: o.name, newName: o.newName, scope: ops.scopeFrom(o) });
+        if (json) out({ ok: true, ...r });
+        else process.stderr.write(ops.renameText(o.name, r));
+        return 0;
+      }
       case "put": case "edit": case "migrate": case "rm": {
         const ops = await import("./ops.js");
         const o = ops.parseArgs(rest, { value: cmd === "put" });
@@ -133,8 +148,8 @@ async function main(argv) {
       case "ingest": {
         const ops = await import("./ops.js");
         try {
-          const entry = await ops.ingest(rest.find((a) => !a.startsWith("--")));
-          out({ ok: true, entry });
+          const answer = await ops.ingest(rest.find((a) => !a.startsWith("--")));
+          out({ ok: true, ...answer });
           return 0;
         } catch (err) {
           return report(err, true);
