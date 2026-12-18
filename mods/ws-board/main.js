@@ -171,7 +171,7 @@ const building = (file) => { const d = Date.now() - (BUILDING.get(file) ?? -Infi
 // dialog opened lately ("<root>|<branch>" -> when, openprfacts.js withOpened), whose buttons go at once.
 const OPEN_PR = new Map();
 let OPEN_SEEN = new Map();
-const openedNow = () => { const m = withOpened(OPEN_SEEN, shared("workspaces.pr.opened"), Date.now()); if (m) OPEN_SEEN = m; return OPEN_SEEN; };
+const openedNow = () => { const m = withOpened(OPEN_SEEN, framed("workspaces.pr.opened"), Date.now()); if (m) OPEN_SEEN = m; return OPEN_SEEN; };
 // Cards being put under a new group card (file → when), shared by the board's copies the same way: two
 // Starts for the same cards, from one dialog or two boards, make one group card and one builder.
 const GROUPING = new Map();
@@ -197,7 +197,21 @@ const notesOnly = (paths) => Array.isArray(paths) && paths.length > 0 && paths.e
   return rest.length >= 2 && rest[0] !== "" && rest[1] === "notes";
 });
 const tasksDir = (id) => `${workspacesDir()}/${id}/tasks`;
-const defOf = (id) => (shared("workspaces.defs") ?? []).find((d) => d.id === id) ?? null;
+// The big shared values a frame reads, once per render() (FRAME: key -> value while one is drawn, null otherwise).
+// shared() hands over a fresh copy at each call, and every card read "workspaces.prs" (tens of KB) several times:
+// with ~100 pull requests (~1 ms a read), a board of ~35 cards ran past the 50 ms Herdr gives a render and was cut off. Nothing in a render writes these
+// keys; outside one (a click, a timer) framed() reads afresh.
+const FRAMED = new Set(["workspaces.prs", MERGE_KEY, MARK_KEY, "workspaces.github", "workspaces.defs", "workspaces.presets", "workspaces.pr.opened"]);
+let FRAME = null, FRAME_AT = 0;
+// A render Herdr cuts off never reaches its finally, so FRAME can outlive it: past FRAME_MS (more than a render is
+// given) it no longer counts, and a click or a timer after it reads afresh.
+const FRAME_MS = 60;
+const framed = (key) => {
+  if (!FRAME || !FRAMED.has(key) || Date.now() - FRAME_AT > FRAME_MS) return shared(key);
+  if (!FRAME.has(key)) FRAME.set(key, shared(key));
+  return FRAME.get(key);
+};
+const defOf = (id) => (framed("workspaces.defs") ?? []).find((d) => d.id === id) ?? null;
 
 const tilde = (p) => (p === home() ? "~" : p.startsWith(home() + "/") ? "~" + p.slice(home().length) : p);
 const under = (p, d) => Boolean(p && d) && (p === d || p.startsWith(d + "/"));
@@ -375,7 +389,7 @@ function spaceFor(def, folder) {
 
 // A workspace's presets (startfacts.js presetsOf, which Specs' copy reads too): [] while none are published yet.
 function presetsFor(id) {
-  return presetsOf(shared("workspaces.presets"), id) ?? [];
+  return presetsOf(framed("workspaces.presets"), id) ?? [];
 }
 
 // A shell line as words: quotes and backslashes as sh reads them.
@@ -612,7 +626,7 @@ function dropEnterBreak(state) {
 }
 
 function mark(def, t, size) {
-  const defs = shared("workspaces.defs") ?? [];
+  const defs = framed("workspaces.defs") ?? [];
   const c = def.color ?? PALETTE[Math.max(0, defs.findIndex((d) => d.id === def.id)) % PALETTE.length];
   const fill = c.startsWith("#") ? c : (MARK[c] ?? t[c] ?? t.accent);
   return h_flex().size(size).flex_none().rounded(5).bg(fill).items_center().justify_center()
@@ -1272,7 +1286,13 @@ export default class Board extends View {
     });
   }
 
+  // One frame: the big shared values read once for all of it (framed()).
   render() {
+    FRAME = new Map(); FRAME_AT = Date.now();
+    try { return this.drawFrame(); } finally { FRAME = null; }
+  }
+
+  drawFrame() {
     const t = theme();
     if (props()?.dialog) return this.dialog(t);
     const def = defOf(this.workspace);
@@ -1707,7 +1727,7 @@ export default class Board extends View {
   }
 
   // A card's pull requests, each as it shows: Merged as soon as Merge… saw GitHub say so (mergecardfacts.js shownPr).
-  prsOf(file) { const merges = shared(MERGE_KEY); return cardPrs(shared("workspaces.prs"), file).map((pr) => shownPr(pr, merges)); }
+  prsOf(file) { const merges = framed(MERGE_KEY); return cardPrs(framed("workspaces.prs"), file).map((pr) => shownPr(pr, merges)); }
 
   // The task's pull request, as the switcher reads it from GitHub (shared
   // "workspaces.prs"): one status and its number. A click opens it. In a list
@@ -1745,7 +1765,7 @@ export default class Board extends View {
     const number = () => div().flex_none().text_color(t.muted).child(`#${pr.number}`);
     // Marked ready and not read again yet: "Ready" in `muted` (markfacts.js: the note goes with the next read of it,
     // or after 3 minutes); a draft whose label says something else ("Checks failing") ends in "· draft".
-    const readied = markOf(shared(MARK_KEY), pr, Date.now()) === "ready";
+    const readied = markOf(framed(MARK_KEY), pr, Date.now()) === "ready";
     const status = pr.label ? div().text_color(readied ? t.muted : t[pr.tone] ?? t.muted).child(pillLabel(pr, readied ? "ready" : null)) : null;
     const chip = (kids) => opens(h_flex().id(`pr-${task.id}${sfx}`).h(20).px(6).gap(5).items_center().rounded(5).bg(t.raised)
       .text_size(11).text_color(t.muted).hover((s) => s.bg(t.hover))
@@ -1765,7 +1785,7 @@ export default class Board extends View {
   // (a button changed its words, went, or slid into its place). Ids by number, so none takes over another's.
   markButtons(task, t, look) {
     const list = this.prsOf(task.file);
-    const marks = shared(MARK_KEY), now = Date.now();
+    const marks = framed(MARK_KEY), now = Date.now();
     const drafts = list.filter((pr) => isDraftPr(pr) && markOf(marks, pr, now) !== "ready" && /^https:\/\/github\.com\//.test(String(pr.url ?? "")));
     const many = list.length > 1;
     return drafts.map((pr) => {
@@ -1842,8 +1862,8 @@ export default class Board extends View {
   // Merge dialog; "Merging…" and off while the switcher merges that one, as wide from the start. Ids by the whole
   // address, so none takes over another's.
   mergeBtns(task, t, look) {
-    const marks = shared(MARK_KEY), now = Date.now();
-    return mergeButtons(this.prsOf(task.file), shared(MERGE_KEY), now, (pr) => markOf(marks, pr, now) === "ready").map((b) => {
+    const marks = framed(MARK_KEY), now = Date.now();
+    return mergeButtons(this.prsOf(task.file), framed(MERGE_KEY), now, (pr) => markOf(marks, pr, now) === "ready").map((b) => {
       const id = `${look === "dialog" ? "task" : `${look}-${task.id}`}-merge-${b.key}`;
       return this.tip(h_flex().id(id).h(24).px(8).flex_none().items_center().justify_center().rounded(6).border_1().border_color(t.input)
         .text_size(11.5).text_color(look === "dialog" ? t.foreground : t.muted)
@@ -1876,7 +1896,7 @@ export default class Board extends View {
     const def = defOf(ws);
     if (!def || !task) return [];
     const seen = openedNow();
-    return openPrUnits(task, shared("workspaces.prs"), task.folder || def.root).flatMap((u) => {
+    return openPrUnits(task, framed("workspaces.prs"), task.folder || def.root).flatMap((u) => {
       const f = OPEN_PR.get(factsKey(task.file, u));
       if (!f || openedHas(seen, f.root, u.branch)) return [];
       const btn = openPrButton(u, f, f.root ? tilde(f.root) : "", row);
@@ -1939,7 +1959,7 @@ export default class Board extends View {
     this.prOpened = opened;
     this.prReadAt = Date.now();
     if (!def) return;
-    const b = boardOf(def), ag = agents(), tm = terminals(), prs = shared("workspaces.prs");
+    const b = boardOf(def), ag = agents(), tm = terminals(), prs = framed("workspaces.prs");
     const todo = this.tasks.filter((task) => !only || only.has(task.file)).map((task) => [task, this.openPrTodo(task, b, def, ag, tm, prs)]).filter(([, u]) => u.length);
     if (!todo.length) return;
     this.prReading = true;
@@ -2580,7 +2600,7 @@ export default class Board extends View {
   // its number and its status on the GitHub board. A click opens it.
   ghChip(task, t) {
     if (!task.github && !task.github_item) return null;
-    const live = (shared("workspaces.github") ?? {})[task.file];
+    const live = (framed("workspaces.github") ?? {})[task.file];
     const number = live?.number ?? (/\/(?:issues|pull)\/(\d+)/.exec(task.github ?? "")?.[1] ?? null);
     const url = live?.url ?? task.github ?? null;
     const tone = live?.tone === "done" ? t.done : live?.tone === "dim" ? t.dim : t.muted;
