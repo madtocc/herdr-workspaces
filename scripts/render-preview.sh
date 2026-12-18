@@ -25,7 +25,8 @@ mods/ws-notifications/preview.svg:previews/notifications.png
 mods/ws-inbox/preview.svg:previews/inbox.png
 mods/ws-vault/preview.svg:previews/vault.png
 mods/ws-specs/preview.svg:previews/specs.png
-mods/ws-files/preview-floating.svg:previews/floating.png"
+mods/ws-files/preview-floating.svg:previews/floating.png
+mods/ws-spaces/preview-settings.svg:previews/workspace-settings.png"
 # The drawings must agree on the parts every screen shares before any is rendered.
 sh scripts/check-drawings.sh
 chrome=${CHROME:-}

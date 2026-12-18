@@ -539,6 +539,88 @@ export function groupNames(defs, saved) {
   return arrange((defs ?? []).filter((d) => groupOf(d)), saved ?? {}).filter((it) => it.group).map((it) => it.group);
 }
 
+// --- Root change: what a new root does to the workspace's folders, for the review before it's saved ---
+
+// The root as workspace.jsonc writes it: with ~ for the home folder, else the full path.
+export const rootEntry = (path, home) => folderEntry(path, "", home);
+// An entry that moves with the root: written relative to it ("api", "."), not "~/…" or "/…".
+const relative = (e) => typeof e === "string" && Boolean(e.trim()) && !/^(~$|~\/|\/)/.test(e.trim());
+
+// A new root's preview, from the text the draft was made on. members: the workspace's folders now (full paths;
+// while it has no "folders" list, what it finds in the old root, or [root] when the root is the project); added and
+// removed: the draft's; hide: the paths the draft hides; to: the new root; next: what the workspace would find at
+// the new root (only read without a "folders" list); real: path -> real path (two paths to one folder are one).
+// Entries written relative to the root move with it, "~/…" and "/…" stay; a hidden entry moves as it's written,
+// so a folder hidden by its name stays hidden under the new root. rows: [{ old, next, kind, hidden, same }]: kind
+// "move" (its path changes), "keep" (a fixed path, or one added in this draft: unchanged), "gone" (found only at the
+// old root), "new" (found only at the new one); same: the earlier row's path when two lead to one folder (its
+// entry stays written; the sidebar shows one row). Also what the save needs: members (at the new root, one per
+// folder), hide and removed (moved too), and counts. null when the text doesn't read.
+export function rootChange(text, { members = [], added = [], removed = [], hide = [], to = "", next = [], real = {}, home = "" } = {}) {
+  let obj;
+  try { obj = parseJsonc(text); } catch { return null; }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  const from = rootOf(obj, home), dest = strip(to);
+  const folders = Array.isArray(obj.folders) ? obj.folders.filter((x) => typeof x === "string" && x.trim()) : [];
+  const auto = !folders.length;
+  const go = new Map(); // old path -> new path, for what moves
+  const set = (p, n) => { if (p && !go.has(p)) go.set(p, n); };
+  if (auto) {
+    for (const m of members.map(strip)) {
+      if (m === from) set(m, dest);
+      else if (from && m.startsWith(from + "/")) set(m, `${dest}/${m.slice(from.length + 1)}`);
+    }
+  } else for (const e of folders) if (relative(e)) set(entryPath(e, from, home), entryPath(e, dest, home));
+  for (const e of Array.isArray(obj.hiddenProjects) ? obj.hiddenProjects : []) if (relative(e)) set(hiddenPath(e, from, home), hiddenPath(e, dest, home));
+  const move = (p) => go.get(strip(p)) ?? strip(p);
+  const out = new Set(removed.map(strip)), outNext = new Set([...out].map(move));
+  const rows = [];
+  if (auto) {
+    const found = new Set(next.map(strip)), seen = new Set();
+    for (const m of members.map(strip)) {
+      if (out.has(m)) continue;
+      const n = go.get(m);
+      if (n && found.has(n)) { rows.push({ old: m, next: n, kind: "move" }); seen.add(n); } else rows.push({ old: m, next: null, kind: "gone" });
+    }
+    for (const n of next.map(strip)) if (!seen.has(n) && !outNext.has(n)) rows.push({ old: null, next: n, kind: "new" });
+  } else {
+    for (const e of folders) {
+      const old = entryPath(e, from, home);
+      if (out.has(old)) continue;
+      rows.push(relative(e) ? { old, next: entryPath(e, dest, home), kind: "move" } : { old, next: old, kind: "keep" });
+    }
+  }
+  for (const a of added) rows.push({ old: strip(a), next: strip(a), kind: "keep", added: true });
+  const newHide = new Set([...hide].map(move));
+  const key = (p) => strip(real?.[p] ?? p), first = new Map(), list = [];
+  for (const r of rows) {
+    r.hidden = r.kind === "gone" ? [...hide].map(strip).includes(r.old) : newHide.has(r.next) || Boolean(real?.[r.next] && newHide.has(key(r.next)));
+    if (!r.next) continue;
+    const k = key(r.next);
+    if (first.has(k)) { r.same = first.get(k); continue; }
+    first.set(k, r.next);
+    if (!r.added) list.push(r.next);
+  }
+  const live = rows.filter((r) => r.next && !r.same);
+  return {
+    from, to: dest, auto, rows, members: list, hide: newHide, removed: [...outNext],
+    moved: rows.filter((r) => r.old && r.next && r.old !== r.next).length,
+    hidden: live.filter((r) => r.hidden).length,
+    found: rows.filter((r) => r.kind === "new").length, lost: rows.filter((r) => r.kind === "gone").length,
+    same: rows.filter((r) => r.same).length,
+  };
+}
+
+// The save of a root change (rootChange()'s result): "root" set to the new one, then the draft's Projects choices
+// at the new root (settingsText), so relative entries and their hidden entries stay together and fixed paths stay.
+// { text, changed } or { error }.
+export function rootText(text, change, { add = [], home = "" } = {}) {
+  const res = withKey(text, "root", rootEntry(change.to, home));
+  if (res.error) return res;
+  const out = settingsText(res.text, { members: change.members, hide: change.hide, remove: change.removed, add, home });
+  return out.error ? out : { text: out.text, changed: out.text !== text };
+}
+
 // The dialog's search: the rows whose name or path (also as ~/…) holds the words, in any case, in the list's order.
 export function matchRows(rows, query, home = "") {
   const q = String(query ?? "").trim().toLowerCase();

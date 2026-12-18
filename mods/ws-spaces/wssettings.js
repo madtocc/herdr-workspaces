@@ -8,12 +8,18 @@
 // changes nothing; Repos only and Show all set every row's switch once (gone while a search is on). Choose folder…
 // adds a folder at the end (another path to a folder already there lights that row instead); while the workspace
 // finds its folders in the root, adding or removing one writes them all out first. A row's … has Remove from
-// workspace, which asks first and refuses the workspace's only folder. While the root is read: Reading folders…;
-// a root that doesn't read: Retry (the draft stays); none found: Choose folder. Workspace details: the name (with
+// workspace, which asks first and offers Hide from Projects for the workspace's only folder instead. While the root
+// is read: Reading folders… (read again when the root changes; Retry after a few seconds); a root that doesn't read:
+// Retry (the draft stays); none found: Choose folder. Workspace details: the name (with
 // the mark it makes), the group (one there is, a new one typed, or Clear; the switcher's rules, arrange.js) and the
 // mark color (Herdr's six, or six hex digits), each written only when changed; then the root, and Open
 // workspace.jsonc (Files' one-file editor, stacked on this dialog; a clean dialog follows what's saved there) and
 // Open settings folder. A blank name or a bad hex says so beside its field and Save changes waits.
+// Root folder's Change… picks a new root into the draft (nothing written; Undo takes it back): it's read first (a
+// root that doesn't read can't be saved; the root it is already changes nothing), and Save changes becomes Review
+// root change (the new root read again for the draft as it is now): both roots, every folder's old and new path (hidden ones too, fixed ones Unchanged, missing and
+// doubled ones flagged; while the workspace finds its folders, what each root holds), Back (edits kept), Cancel, and
+// Change root and save, which reads the root again and asks again if anything changed (projfacts.js rootChange).
 //
 // Edits are a draft until Save changes, which writes the workspace's own workspace.jsonc once, only when the file
 // still holds the text the draft was made on (writeTextFile's expected): changed meanwhile (another window, the +),
@@ -22,8 +28,9 @@
 // again. Esc, × and Cancel ask before dropping edits; nothing closes it while it writes.
 //
 // Keys: Tab and Shift-Tab walk every control (the two sections, Repos only, Show all, the search field, Choose
-// folder…, each row's switch and …; the name, group and hex fields, each group, Clear and each swatch; the buttons), Space or Enter presses the lit one, ↑ ↓ move between the rows'
-// switches (↓ from the search field to the first row), Esc in the search field clears it, ⌘/Ctrl-Enter saves.
+// folder…, each row's switch and …; the name, group and hex fields, each group, Clear and each swatch; Undo and
+// Change…; the buttons), Space or Enter presses the lit one, ↑ ↓ move between the rows' switches (↓ from the search
+// field to the first row), Esc in the search field clears it, ⌘/Ctrl-Enter presses the main button.
 //
 // RemoveDialog: the ask before a Projects row's Remove from workspace (ws-spaces with props.removeAsk). Tab lights
 // Cancel and the other button, Space or Enter presses the lit one; with none lit, Enter answers only Hide from Projects.
@@ -34,7 +41,7 @@ import { theme, shared, setShared, props, closeOverlay, readTextFile, writeTextF
 import * as fs from "fs/promises";
 import { exec } from "./posix.js";
 import { projectPaths, projectRows, hiddenNow, settingsText, removeWords, parseJsonc, matchRows, bulkHidden,
-  hexColor, detailsNow, detailsText, groupHint, groupAsk, groupNames, scanDue } from "./projfacts.js";
+  hexColor, detailsNow, detailsText, groupHint, groupAsk, groupNames, rootChange, rootText, scanDue } from "./projfacts.js";
 import { openFloating } from "./floatfile.js";
 
 export const SETTINGS_SIZE = { width: 640, height: 600 };
@@ -47,6 +54,10 @@ const sameSet = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
 const LOOK_MS = 1000;
 // How long Reading folders… waits before it offers Retry (a slow disk, a network folder).
 const SLOW_MS = 3000;
+// A label as wide as the widest of its words (Save changes / Saving… / Retry save / Review root change), so the
+// footer's buttons don't move as it changes.
+const steady = (shown, all) => v_flex().items_center().child(div().child(shown))
+  .children(all.filter((w) => w !== shown).map((w) => div().h(0).overflow_hidden().invisible().child(w)));
 const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 
 export class SettingsDialog {
@@ -95,6 +106,14 @@ export class SettingsDialog {
     this.saving = false;
     this.saveError = null;
     this.sheet = null; // { kind: "discard" | "reload" | "row" | "remove", path?, then? }
+    // A new root chosen (Change…): { path, state: "checking" | "ok" | "unreadable", detail, next, facts, real, key }.
+    // Each read has its number (rootSeq): a read that comes back after another root was chosen, or Undo, is dropped.
+    this.root = null;
+    this.rootSeq = 0;
+    this.rootNote = null; // a word under Root folder (the folder chosen is the root already)
+    this.view = "settings"; // "review": Review root change, over both sections
+    this.reviewed = null; // the preview (its key) the person was shown; Change root and save writes only that one
+    this.reviewNote = null; // why the preview changed before it was confirmed
     this.read(cx);
     this.scanRoot(cx);
     cx.timer.every(LOOK_MS, (cx) => this.look(cx));
@@ -113,7 +132,7 @@ export class SettingsDialog {
   rowPaths() { return [...this.members().filter((p) => !this.removed.has(p)), ...this.added]; }
   // The root isn't read (yet, or it doesn't read): the members aren't known, so nothing is saved.
   unscanned() { return this.finds() && this.scan?.state !== "ok"; }
-  dirty() { return this.projectsDirty() || this.detailsDirty(); }
+  dirty() { return Boolean(this.root) || this.projectsDirty() || this.detailsDirty(); }
   projectsDirty() {
     const m = new Set(this.members().map(strip));
     const was = new Set([...this.saved].filter((x) => m.has(x))), now = new Set([...this.draft].filter((x) => m.has(x) && !this.removed.has(x)));
@@ -178,6 +197,7 @@ export class SettingsDialog {
     this.note = null;
     this.conflict = false;
     this.saveError = null;
+    this.dropRoot();
     if (cx) this.followRoot(cx);
   }
 
@@ -238,7 +258,7 @@ export class SettingsDialog {
       // A draft the file now says anyway (saved from another copy, the same ticks in the +) isn't a conflict.
       const now = this.removed.size || this.added.length ? null : hiddenNow(text, this.members(), home());
       const draftNow = new Set([...this.draft].filter((x) => this.members().map(strip).includes(x)));
-      if (this.problem || !this.dirty() || (now && sameSet(now.hidden, draftNow) && !this.detailsDirty())) { this.take(text, cx); this.checkFolders(cx); cx.notify(); return; }
+      if (this.problem || !this.dirty() || (now && sameSet(now.hidden, draftNow) && !this.detailsDirty() && !this.root)) { this.take(text, cx); this.checkFolders(cx); cx.notify(); return; }
       if (!this.conflict) { this.conflict = true; cx.notify(); }
     });
   }
@@ -261,11 +281,17 @@ export class SettingsDialog {
 
   // Save changes: one write per press, of this workspace's file only, from the text the draft was made on.
   // Projects and Workspace details go in the same write; the root needs reading only for a Projects edit.
-  canSave() { return !this.saving && !this.conflict && !this.problem && Boolean(this.loaded) && this.dirty() && !this.detailsBad() && !(this.projectsDirty() && this.unscanned()); }
+  canSave() {
+    return !this.saving && !this.conflict && !this.problem && Boolean(this.loaded) && this.dirty() && !this.detailsBad()
+      && !(this.projectsDirty() && this.unscanned()) && !(this.root && (this.root.state !== "ok" || this.root.checking || !this.change()));
+  }
   save(cx) {
     if (!this.canSave()) return;
     const members = this.members(), added = [...this.added], loaded = this.loaded, file = this.file;
     const projects = this.projectsDirty(), details = this.details().out, id = this.wsId;
+    // A new root: only the preview the person confirmed (the same draft, the same folders found there).
+    const moving = this.root ? this.change() : null;
+    if (this.root && (!moving || this.root.key !== this.reviewed)) return;
     this.saving = true;
     this.saveError = null;
     cx.notify();
@@ -274,9 +300,10 @@ export class SettingsDialog {
         const now = await readTextFile(file);
         if (now === null) { this.problem = { kind: "gone" }; return; }
         if (now !== loaded) { this.conflict = true; return; }
-        const out = projects ? settingsText(loaded, { members, hide: this.draft, remove: [...this.removed], add: added, home: home() }) : { text: loaded };
+        const out = moving ? rootText(loaded, moving, { add: added, home: home() })
+          : projects ? settingsText(loaded, { members, hide: this.draft, remove: [...this.removed], add: added, home: home() }) : { text: loaded };
         const res = out.error ? out : detailsText(out.text, details);
-        if (res.error === "invalid") { this.problem = { kind: "invalid", detail: "" }; return; }
+        if (res.error === "invalid") { this.problem = { kind: "invalid", detail: "" }; this.view = "settings"; return; }
         if (res.error === "last") { this.saveError = "A workspace keeps at least one folder. Hide it from Projects instead."; return; }
         if (res.error) { this.saveError = "The change couldn't be written safely. Nothing was saved."; return; }
         if (res.text !== loaded) await writeTextFile(file, res.text, loaded);
@@ -383,6 +410,104 @@ export class SettingsDialog {
     cx.notify();
   }
 
+  // --- The root (Workspace details' Change…): staged in the draft, read, reviewed, then saved with the rest ---
+
+  // The root change as it would be saved now (projfacts.js rootChange): null without a new root read.
+  change() {
+    const r = this.root;
+    if (!r || r.state !== "ok" || !this.loaded) return null;
+    return rootChange(this.loaded, { members: this.members(), added: this.added, removed: [...this.removed], hide: this.draft,
+      to: r.path, next: r.next, real: r.real, home: home() });
+  }
+  dropRoot() { this.root = null; this.rootSeq++; this.view = "settings"; this.reviewed = null; this.reviewNote = null; }
+  chooseRoot(cx) {
+    if (this.saving) return;
+    cx.spawn(async (cx) => {
+      const path = await pickFolder({ prompt: "Choose the root folder" }).catch(() => null);
+      if (path) this.stageRoot(path, cx);
+    });
+  }
+  // A root chosen: read it (nothing is written). The root it is already (where both really are): nothing staged.
+  // again: the same root read once more before it's saved; the preview stays up meanwhile. then(cx): after the read.
+  stageRoot(path, cx, { again = false, then = null } = {}) {
+    const p = strip(String(path)), seq = ++this.rootSeq, cur = this.def()?.root ?? "";
+    if (again && this.root) this.root.checking = true;
+    else { this.root = { path: p, state: "checking" }; this.rootNote = null; }
+    this.saveError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const look = await this.readRoot(p, cur);
+      if (seq !== this.rootSeq) return;
+      if (look.same) { this.dropRoot(); this.rootNote = `${tildeOf(p)} is this workspace's root already.`; }
+      else this.root = { path: p, ...look };
+      then?.(cx);
+      cx.notify();
+    });
+  }
+  // What the new root holds: whether it reads, what the workspace would find there (without a "folders" list: its
+  // folders, or itself when it's the project, the switcher's rule), and whether each folder the preview names is
+  // there (facts: "n" missing) and where it really is (real, so two paths to one folder are one row).
+  async readRoot(p, cur) {
+    const sh = async (script, args) => { try { return (await exec("sh", ["-c", script, "sh", ...args], { timeout: 15000 })).stdout.split("\n"); } catch { return []; } };
+    const reals = await sh('for p; do (cd "$p" 2>/dev/null && pwd -P) || echo; done', [p, cur]);
+    if (reals[0] && cur && reals[0] === reals[1]) return { same: true };
+    let list;
+    try { list = await fs.readdir(p, { withFileTypes: true }); } catch (e) {
+      const why = String(e?.message ?? e).split("\n")[0].replace(/^.*`:\s*/, "").replace(/\s*\(os error \d+\)\s*$/, "");
+      return { state: "unreadable", detail: why ? why[0].toLowerCase() + why.slice(1) : "" };
+    }
+    const d = this.def(), children = list.filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name).sort();
+    let next = [];
+    if (d && (!d.folders?.length || d.rootFolder)) {
+      const git = async (q) => { try { return (await fs.readdir(q)).includes(".git"); } catch { return false; } };
+      let project = list.some((e) => e.name === ".git");
+      if (!project) {
+        let repos = false;
+        for (const c of children) if (await git(`${p}/${c}`)) { repos = true; break; }
+        project = !repos && list.some((e) => !e.isDirectory() && !e.name.startsWith("."));
+      }
+      next = project ? [p] : children.map((c) => `${p}/${c}`);
+    }
+    // The paths the preview shows, checked in one sh run: missing, else where it really is.
+    const draft = this.loaded ? rootChange(this.loaded, { members: this.members(), added: this.added, removed: [...this.removed], hide: this.draft, to: p, next, home: home() }) : null;
+    const paths = [...new Set((draft?.rows ?? []).map((r) => r.next).filter(Boolean))];
+    const out = paths.length ? await sh('for p; do (cd "$p" 2>/dev/null && pwd -P) || echo; done', paths) : [];
+    const facts = {}, real = {};
+    paths.forEach((q, i) => { if (!out[i]) facts[q] = "n"; else if (out[i] !== q) real[q] = out[i]; });
+    return { state: "ok", next, facts, real, key: JSON.stringify([next, facts, real]) };
+  }
+  // Save changes with a new root: the review first (the current draft, both roots, every path). The new root is read
+  // again for the draft as it is now (a folder added since it was chosen gets its Missing or Same folder as…); one
+  // that doesn't read any more stays on the settings, where Root folder says so.
+  review(cx) {
+    if (!this.canSave()) return;
+    this.stageRoot(this.root.path, cx, { again: true, then: () => {
+      if (!this.root || this.root.state !== "ok" || !this.change()) return;
+      this.view = "review";
+      this.reviewed = this.root.key;
+      this.reviewNote = null;
+      this.focus = "ws-set-confirm";
+    } });
+  }
+  // Change root and save: the root read once more; anything different from what was shown (its folders, a folder
+  // gone, the root not readable any more) shows the new preview and asks again; else the one write.
+  confirmRoot(cx) {
+    if (!this.root || this.saving || this.root.checking) return;
+    const shown = this.reviewed;
+    this.stageRoot(this.root.path, cx, { again: true, then: (cx) => {
+      if (!this.root) return;
+      if (this.root.state !== "ok") { this.reviewNote = `Can't read ${tildeOf(this.root.path)} any more${this.root.detail ? ` (${this.root.detail})` : ""}. Go back and pick a different root, or check access.`; return; }
+      if (this.root.key !== shown) { this.reviewed = this.root.key; this.reviewNote = "The folders at the new root changed since this was shown. Check the paths again."; return; }
+      this.save(cx);
+    } });
+  }
+  // The main button (and ⌘/Ctrl-Enter): with a new root, the review, then its confirm; else Save changes.
+  primary(cx) {
+    if (this.view === "review") this.confirmRoot(cx);
+    else if (this.root) this.review(cx);
+    else this.save(cx);
+  }
+
   openFile(cx) {
     if (!this.file) return;
     cx.spawn(async () => { await openFloating(this.file, { kind: "dialog", owner: `ws-settings-${this.wsId}` }).catch(() => null); });
@@ -430,7 +555,7 @@ export class SettingsDialog {
     };
     const keys = (e, cx) => {
       const mod = e.modifiers?.platform || e.modifiers?.control;
-      if (e.key === "enter" && mod && !this.sheet) { this.save(cx); cx.stop_propagation(); return; }
+      if (e.key === "enter" && mod && !this.sheet) { this.primary(cx); cx.stop_propagation(); return; }
       if (e.key === "tab") {
         if (!stops.length) return;
         const at = stops.findIndex((s) => s.id === this.focus);
@@ -496,6 +621,21 @@ export class SettingsDialog {
         `${tildeOf(this.file)}${this.problem.detail ? `: ${this.problem.detail}` : ""}. Fix the file before changing settings; your saved settings are safe.`,
         [button("ws-set-retry", "Retry", (cx) => this.read(cx)), button("ws-set-open-bad", "Open workspace.jsonc", (cx) => this.openFile(cx), { primary: true })]);
       foot = this.footer(t, "", [button("ws-set-close", "Close", (cx) => closeOverlay(props()?.overlay))]);
+    } else if (this.view === "review" && this.root) {
+      // Review root change: both roots and every path, over the two sections (Back returns to them, edits kept).
+      const banner = this.conflict ? "This workspace changed elsewhere. Go back and reload to see what's saved now."
+        : this.saveError ?? this.reviewNote;
+      body = v_flex().flex_1().min_h(0).px(20).pt(14).pb(6)
+        .when(Boolean(banner), (el) => el.child(div().mb(10).px(12).py(8).rounded(8).border_1().flex_none()
+          .border_color(this.saveError ? t.blocked : t.working).text_size(12.5).text_color(t.foreground).child(banner)))
+        .child(this.reviewView(t, d));
+      const busy = this.saving || this.root.checking;
+      foot = this.footer(t, this.saving ? `Saving ${d.name}…` : "", [
+        button("ws-set-cancel", "Cancel", (cx) => this.close(cx), { off: busy }),
+        button("ws-set-back", "Back", (cx) => { this.view = "settings"; this.tab = "details"; this.reviewNote = null; this.focus = "ws-set-root"; cx.notify(); }, { off: busy }),
+        button("ws-set-confirm", steady(this.saving ? "Saving…" : this.root.checking ? "Checking…" : "Change root and save", ["Saving…", "Checking…", "Change root and save"]), (cx) => this.confirmRoot(cx),
+          { primary: true, off: busy || !this.canSave() }),
+      ]);
     } else {
       const nav = h_flex().px(20).gap(18).flex_none().border_b_1().border_color(t.border)
         .children([["projects", "mods/workspace-chrome/folder.svg", "Projects"], ["details", "mods/workspace-chrome/settings.svg", "Workspace details"]].map(([id, ic, label]) => {
@@ -514,12 +654,16 @@ export class SettingsDialog {
           .border_color(this.conflict ? t.working : this.saveError ? t.blocked : t.input)
           .text_size(12.5).text_color(t.foreground).child(banner)))
         .child(this.tab === "projects" ? this.projects(t, d, { stop, lit, button }) : this.detailsView(t, d, { stop, lit, button }));
-      const msg = this.saving ? `Saving ${d.name}…` : this.conflict ? "Changed elsewhere" : this.detailsBad() ? "Check Workspace details." : this.dirty() ? "Unsaved changes" : "";
+      const rs = this.root?.state;
+      const msg = this.saving ? `Saving ${d.name}…` : this.conflict ? "Changed elsewhere" : this.detailsBad() ? "Check Workspace details."
+        : rs === "checking" ? "Reading the new root…" : rs === "unreadable" ? "Can't read the new root" : rs ? "Root folder will change"
+        : this.dirty() ? "Unsaved changes" : "";
       foot = this.footer(t, msg, [
         button("ws-set-cancel", "Cancel", (cx) => this.close(cx), { off: this.saving }),
         this.conflict
           ? button("ws-set-reload", "Reload…", (cx) => this.ask({ kind: "reload" }, cx))
-          : button("ws-set-save", this.saving ? "Saving…" : this.saveError ? "Retry save" : "Save changes", (cx) => this.save(cx),
+          : button("ws-set-save", steady(this.saving ? "Saving…" : this.root?.checking ? "Checking…" : this.root ? "Review root change" : this.saveError ? "Retry save" : "Save changes",
+            ["Save changes", "Saving…", "Retry save", "Checking…", "Review root change"]), (cx) => this.primary(cx),
             { primary: true, off: !this.canSave() }),
       ]);
       body = v_flex().flex_1().min_h(0).child(nav).child(pane);
@@ -695,11 +839,79 @@ export class SettingsDialog {
         field("Group", groupKids, { hint: det.hint ?? (names.length ? null : "Type a name to start a group."), side: clear }),
         field("Mark color", colorKids, { bad: det.bad.color }),
       ], "Workspaces in the same group sit together in the switcher."))
-      .child(section("Root folder", [line(d.root ? tildeOf(d.root) : "No root folder")], "Herdr finds this workspace's folders and matches its spaces from here."))
+      .child(section("Root folder", [this.rootLine(t, d, { stop, lit, button })], "Herdr finds this workspace's folders and matches its spaces from here."))
       .child(section("Advanced", [
         line("Configuration file", button("ws-set-file", "Open workspace.jsonc", (cx) => this.openFile(cx), { small: true })),
         line(tildeOf(this.dir), button("ws-set-folder", "Open settings folder", (cx) => this.openFolder(cx), { small: true })),
       ]));
+  }
+
+  // Root folder: the root (the new one once chosen, with the saved one under it), what's known about it, Undo and Change….
+  rootLine(t, d, { button }) {
+    const r = this.root;
+    const sub = !r ? (this.rootNote ? [this.rootNote, t.dim] : null)
+      : r.state === "checking" ? ["Reading the folder…", t.dim]
+      : r.state === "unreadable" ? [`Can't read it${r.detail ? ` (${r.detail})` : ""}. Pick a different root or check access; nothing is saved until it reads.`, t.blocked]
+      : ["Review the new paths before saving.", t.working];
+    const words = v_flex().flex_1().min_w(0).gap(3)
+      .child(div().text_size(12.5).text_color(t.foreground).child(r ? tildeOf(r.path) : d.root ? tildeOf(d.root) : "No root folder"))
+      .when(Boolean(r), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(`Saved: ${tildeOf(d.root) || "none"}`)))
+      .when(Boolean(sub), (el) => el.child(div().text_size(11.5).text_color(sub[1]).child(sub[0])));
+    return h_flex().min_h(44).px(12).py(8).gap(8).items_center()
+      .child(words)
+      .when(Boolean(r), (el) => el.child(button("ws-set-unroot", "Undo", (cx) => { this.dropRoot(); this.focus = "ws-set-root"; cx.notify(); }, { small: true, off: this.saving })))
+      .child(button("ws-set-root", "Change…", (cx) => this.chooseRoot(cx), { small: true, off: this.saving, icon: "mods/workspace-chrome/folder.svg" }));
+  }
+
+  // Review root change: the two roots, what changes in a line, then every folder's old and new path (hidden ones
+  // too): fixed paths Unchanged, a folder not at the new root Missing, two paths to one folder Same folder as….
+  reviewView(t, d) {
+    const r = this.root, pv = this.change();
+    const head = v_flex().gap(8).flex_none().pb(12)
+      .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Review root change"))
+      .child(h_flex().gap(8).items_center().flex_wrap()
+        .child(div().text_size(12.5).text_color(t.muted).child(tildeOf(pv?.from || d.root) || "No root folder"))
+        .child(svg("mods/workspace-chrome/chevron-right.svg").size(13).flex_none().text_color(t.dim))
+        .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(tildeOf(r.path))));
+    if (!pv) return v_flex().flex_1().min_h(0).child(head);
+    const gone = (x) => x.next && r.facts?.[x.next] === "n";
+    const missing = pv.rows.filter(gone).length;
+    const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+    const words = [
+      `${plural(pv.moved, "path changes", "paths change")}.`,
+      pv.auto && (pv.found || pv.lost) ? `${pv.found} found only at the new root, ${pv.lost} only at the old one.` : "",
+      missing ? `${missing} missing at the new root.` : "",
+      pv.same ? `${plural(pv.same, "entry leads", "entries lead")} to a folder listed already: one row in Projects, every entry kept.` : "",
+      pv.hidden ? `${plural(pv.hidden, "folder stays", "folders stay")} hidden in Projects.` : "",
+      "New spaces will match the new root. Terminals, agents, open files and folders on disk stay where they are.",
+    ].filter(Boolean).join(" ");
+    const warn = missing || pv.same || pv.lost;
+    const status = div().flex_none().mb(10).px(12).py(8).rounded(8).border_1().border_color(warn ? t.working : t.border).bg(t.background)
+      .text_size(12.5).text_color(warn ? t.foreground : t.muted).child(words);
+    const labels = new Map(projectRows([...new Set(pv.rows.map((x) => x.next).filter(Boolean))]).map((x) => [x.path, x.label]));
+    const hint = (words, color) => div().text_size(11.5).text_color(color).child(words);
+    const rows = pv.rows.map((x, i) => {
+      const left = v_flex().flex_1().min_w(0).gap(2)
+        .child(div().text_size(12.5).text_color(t.muted).child(x.old ? tildeOf(x.old) : "Not at the old root"))
+        .when(Boolean(x.old && x.hidden), (el) => el.child(hint("Hidden in Projects", t.dim)));
+      const notes = [];
+      if (x.kind === "keep") notes.push(hint(x.added ? "Unchanged (added in this draft)" : "Unchanged", t.dim));
+      if (x.kind === "new") notes.push(hint(x.hidden ? "Only at the new root · hidden in Projects" : "Only at the new root", t.dim));
+      if (x.kind === "gone") notes.push(hint("Leaves the list", t.dim));
+      if (gone(x)) notes.push(hint("Missing", t.working));
+      if (x.same) notes.push(hint(`Same folder as ${labels.get(x.same) ?? tildeOf(x.same)}`, t.working));
+      const right = v_flex().flex_1().min_w(0).gap(2)
+        .child(div().text_size(12.5).text_color(x.next ? t.foreground : t.muted).child(x.next ? tildeOf(x.next) : "Not at the new root"))
+        .children(notes);
+      return h_flex().id(`rv:${i}`).px(12).py(7).gap(9).items_center().flex_none()
+        .when(i > 0, (el) => el.border_t_1().border_color(t.border))
+        .child(left).child(svg("mods/workspace-chrome/chevron-right.svg").size(12).flex_none().text_color(t.dim)).child(right);
+    });
+    const list = rows.length
+      ? v_flex().flex_none().rounded(10).border_1().border_color(t.border).bg(t.background).children(rows)
+      : v_flex().h(80).flex_none().items_center().justify_center().rounded(10).border_1().border_color(t.border).bg(t.background)
+        .child(div().text_size(12.5).text_color(t.muted).child("No folders at either root."));
+    return v_flex().id("ws-set-review").flex_1().min_h(0).overflow_y_scrollbar().child(head).child(status).child(list);
   }
 
   // The sheet over the dialog: discard, reload, a row's options, a removal's ask. Its buttons are the only stops.
