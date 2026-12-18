@@ -109,6 +109,10 @@
 //   tab) when there's none, and hides it again (its terminals keep running). A render that sees the panel's
 //   terminal gone queues a look that shows another of the workspace's, or hides the panel; the state goes in
 //   shared "workspaces.terminal.state" for the status bar and the panel's header.
+// - Back and Forward (nav.js, navfacts.js): two arrows at the bar's left end, outside the scrolling strip,
+//   that retrace the shown workspace's visits (a pane that had the keyboard, a view shown full size), one list
+//   per workspace for the window's life; the main copy's render notes the visits (Nav.observe()). An arrow with
+//   nowhere to go is dimmed. "ws-tabs.back" and "ws-tabs.forward" do the same for keys.
 // With an older layout (its own bar over the screens, props.screens, and the Back row, props.back),
 // that copy draws the same bar over a screen, and the Back row nothing.
 
@@ -121,6 +125,7 @@ import { holderTabIds, holderPlan, holderScreen, takesKeyboard } from "./holderf
 import * as Run from "./run.js";
 import { askClose, closeTaken, CLOSE_WAIT } from "./viewclose.js";
 import * as Drawer from "./drawer.js";
+import * as Nav from "./nav.js";
 import { foldBar, foldRoom, paletteBlock, runButtonsOff } from "./runfacts.js";
 import { askBlocker, VIEWS, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, barViews, pillTip, itemWidth, bellWidth, BELL_WIDTH, foldViews, stripWidth } from "./views.js";
 
@@ -153,6 +158,8 @@ const holderInputs = () => {
 // Specs answers to its experiment (Settings > Experimental, off unless true); nothing known yet is on.
 const featureOn = (key) => { const s = shared("workspaces.settings"); return key === "specs" ? !s || s.experimental?.specs === true : s?.features?.[key] !== false; };
 const MENU_WIDTH = 300;
+// Back and Forward at the bar's left end (nav.js): two 26px buttons, 2px apart, 5px before the view tabs.
+const NAV_W = 26 + 2 + 26 + 5;
 // Run buttons: a start is looked at again (Run.settleStarting()) at most this often while it starts.
 const SETTLE_GAP = 400;
 // …and a run started lately whose exit file has no code yet is read again this long after (Run.lookExits()).
@@ -458,6 +465,9 @@ export default class Tabs extends View {
         // The palette's Toggle bottom terminal (or its key): an ask the main copy does (drawer.js), so it
         // works with the sidebar hidden and before the panel's own header ever showed.
         if (text === "terminal") { if (once(text)) Drawer.ask("toggle"); continue; }
+        // Back and Forward (nav.js), for keys: as the arrows at the bar's left end. A quick second press
+        // still counts, as Previous workspace's does.
+        if (text === "back" || text === "forward") { if (once(text, 50)) Nav.go(text === "back" ? -1 : 1, cx, featureOn); continue; }
         // The palette's Run… (the Run menu, closed when it's open) and Add run button… (the New button
         // dialog), for the shown workspace; where there are no run buttons (Scratch, All spaces), a toast
         // says so (runfacts.js paletteBlock()).
@@ -1171,6 +1181,8 @@ export default class Tabs extends View {
       const key = Drawer.lookKey();
       if (key !== this.drawerSeen) { this.drawerSeen = key; this.queueDrawer(cx); }
     }
+    // Back and Forward (nav.js, the main copy): where you are now, noted as a visit once it stays.
+    if (this.moveQueue) Nav.observe(this, cx);
     const root = layout();
     // Over a view shown full size: an older layout's own bar there (props.screens), or this bar,
     // when the layout has one bar over everything and shows the `screens` stack.
@@ -1190,6 +1202,15 @@ export default class Tabs extends View {
     const barWidth = (this.width ?? 0) / zoom;
     const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(action).child(label);
+    // Back and Forward (nav.js): at the bar's left end, outside the scrolling tabs, so they stay put while the
+    // tabs scroll and over a view shown full size. With nowhere to go that way, dimmed and a click does nothing.
+    const nav = Nav.arrows(featureOn);
+    const arrow = (id, dir, icon, tip, on) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6)
+      .when(!drag, el => el.tooltip(tip))
+      .on_mouse_down("left", stop)
+      .when(!on, el => el.text_color(t.dim).opacity(0.6))
+      .when(on, el => el.text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { Nav.go(dir, cx, featureOn); }))
+      .child(svg(icon).size(14));
     // The shown tab's place in the strip (the view tabs and the divider come first): scrolled into view
     // when it changes, when it or a tab before it changes width, and when the bar is resized. Not
     // while a view is shown full size (no tab is shown then).
@@ -1288,13 +1309,13 @@ export default class Tabs extends View {
       // The strip and the group as drawn now; with no group measured (first draw, or back from Scratch,
       // where the strip was measured without one) the bar's width stands in (foldRoom()).
       const avail = foldRoom({ strip: this.widths.get("strip"), group: this.widths.get("run-group"),
-        estimate: barWidth - lightsPadding - 10 - right });
+        estimate: barWidth - lightsPadding - 10 - right - NAV_W });
       const icons = pinned.map((k, i) => (k === shownKey ? viewWidths[i] : itemWidth(VIEWS[k].name, { label: false, mark: k === "specs" && specsAlert(ws) })));
       ({ small, shown: runShown } = foldBar({ strip: stripWidth, views: viewWidths, icons, tabs: tabWidths, buttons: btnWidths, avail }));
     } else {
       // No group: what it measured last is gone with it.
       this.widths.delete("run-group");
-      small = foldViews(viewWidths, tabWidths, this.widths.get("strip") ?? barWidth - lightsPadding - 10 - right);
+      small = foldViews(viewWidths, tabWidths, this.widths.get("strip") ?? barWidth - lightsPadding - 10 - right - NAV_W);
     }
     const pin = (key) => {
       const v = VIEWS[key], on = key === shownKey, iconOnly = small && !on;
@@ -1333,6 +1354,9 @@ export default class Tabs extends View {
       .on_window_mouse_move((e) => this.pressMove(e, zoom))
       .on_window_mouse_up("left", (_e, cx) => this.pressUp(cx))
       .on_scroll_wheel(e => { if (!covered) this.wheel(e); })
+      .child(h_flex().id("nav").flex_none().gap(2).mr(5).items_center()
+        .child(arrow("nav-back", -1, "mods/ws-files/arrow-left.svg", "Back", nav.back))
+        .child(arrow("nav-forward", 1, "mods/ws-files/arrow-right.svg", "Forward", nav.forward)))
       // The view tabs and tabs scroll when they don't fit; the run buttons and the bell stay at the end.
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
         .on_size_change((size, cx) => { measure("strip", size, cx); reveal(size, cx); })

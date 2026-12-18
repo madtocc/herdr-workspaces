@@ -1494,10 +1494,17 @@ export default class Workspaces extends View {
     // Not someone asking for the tabs: the space's last terminal ending under the screen hands Herdr's
     // selection to the space's holder (holderfacts.js), and a holder shown beside other tabs gives way to
     // one of them (ws-tabs). A new tab (Cmd+T on an empty space) still shows the tabs.
-    const [s0, t0] = String(this.screenView ?? "").split("/"), [s1, t1] = String(view).split("/");
+    const [s0, t0, p0] = String(this.screenView ?? "").split("/"), [s1, t1, p1] = String(view).split("/");
     if (view !== this.screenView && s0 === s1 && t0 !== t1) {
       const holders = holderTabIds(panes());
       if (holders.has(t1) || (holders.has(t0) && this.screenTabs?.has(t1))) this.screenView = view;
+    }
+    // Nor is the tab or pane under it closing (an agent that ended, a tab closed from its menu): the view stays,
+    // so Back from it still goes to what was before (ws-tabs' nav.js).
+    if (view !== this.screenView && s0 === s1) {
+      const tabGone = t0 !== t1 && Boolean(t0) && !(spaces().find((x) => x.id === s1)?.tabs ?? []).some((c) => c.id === t0);
+      const paneGone = t0 === t1 && Boolean(p0) && p0 !== p1 && !panes().some((x) => x.pane === p0);
+      if (tabGone || paneGone) this.screenView = view;
     }
     this.screenTabs = new Set((spaces().find((x) => x.id === s1)?.tabs ?? []).map((c) => c.id));
     // Its feature turned off (Settings > Features), or it has no view tab here (viewFits()): the tabs again.
