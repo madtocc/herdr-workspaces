@@ -131,8 +131,10 @@ sidebar hidden every tab comes back. Settings > Agents > Tab bar turns it off
 
 A terminal panel docked under the work area, above the status bar, that stays
 while you switch agents, tabs or views: it pushes the work area up, so it never
-covers an agent's prompt. Terminal in the status bar opens and hides it, and so
-does Toggle bottom terminal in the command palette (`ws-tabs.terminal`). It starts
+covers an agent's prompt. Terminal in the status bar (beside the agent count)
+opens and hides it, and so does Toggle bottom terminal in the command palette
+(`ws-tabs.terminal`). The tab bar has no + for a new terminal tab: this panel is
+where terminals open. It starts
 hidden, and starts no shell until you open it.
 
 - Each workspace has its own tabs in it (Scratch and All spaces too). Switching
@@ -151,7 +153,8 @@ hidden, and starts no shell until you open it.
 - A key for it isn't set for you (writing `keys.json` would stop Herdr's own
   key updates). To add one, put `"cmd-j": "ws-tabs.terminal"` (macOS) or
   `"ctrl-shift-j": "ws-tabs.terminal"` (Linux, Windows) under `"global"` in
-  `~/.config/herdr-app/keys.json`.
+  `~/.config/herdr-app/keys.json`. To have ⌘T open it instead of a new terminal
+  tab, change `"cmd-t": "tab.new"` there to `"cmd-t": "ws-tabs.terminal"`.
 
 ### Run buttons
 
@@ -547,7 +550,7 @@ no agent is needed, and you read the draft before it's saved.
 A preset is an agent you start by name: a command (the program, its model and
 effort) plus instructions. They're herdr-core templates, global or per
 workspace, managed in the Agent presets screen (open it from the sidebar
-footer), and they start from the tab bar's + menu, a card's Start or an
+footer), and they start from a project's + menu, a card's Start or an
 automation.
 
 `examples/presets/` has fourteen to start from (the `spec` and `decision`
@@ -701,7 +704,7 @@ ours at the end, after Privacy:
   has a row in the Agents list), **Starting
   agents** (the Herdr guide for every agent, with Edit / Write one, and bringing
   Claude and Antigravity agents back after a restart), **In the + menu** (which
-  installed agents the tab bar's + menu lists; the menu's "Choose agents…" opens
+  installed agents the + menu lists; the menu's "Choose agents…" opens
   this page).
 - **App icon**: how Herdr looks in the sidebar's top row and on the app itself
   (Finder and the Dock on macOS, launchers on Linux): Herdr's own, one of six

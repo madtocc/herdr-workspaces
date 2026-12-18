@@ -1,7 +1,6 @@
 // ws-tabs: Herdr's `tabs` (0.1.14) for the workspaces layout. Changes:
-// - the tab bar's + opens ws-new-menu, which adds the workspace's agent presets
-//   (up to 85% of the window instead of 512 px, to fit them); while the shown workspace has no
-//   space (the layout's empty block shows), + makes one in it instead (Scratch: names one first);
+// - no + in the tab bar: agents start from a Projects row's + (or the Agents panel's), a terminal opens in
+//   the bottom terminal panel (below), and a workspace with no space has the empty block's buttons;
 // - Views: every view that's on and fits where you are has a view tab before the terminals' tabs,
 //   always, in a fixed order (views.js barViews()): the shown workspace's Board, Notes, Worktrees (not
 //   in Scratch), History and Specs (where it's on for the workspace), then the shown space's Changes and
@@ -66,10 +65,10 @@
 // - a tab's cut name has a tooltip with the whole name; its name and icon come from its agent, else its
 //   first terminal (not a view's pane), else its first pane;
 // - the Views menu and a view tab's menu mark themselves open and closed (shared "workspaces.tabs.menu"),
-//   as the bell's list and the + menu do: a click on +, or the bell while its own menu is open closes it
+//   as the bell's list and the + menu do: a click on the bell while its own menu is open closes it
 //   (and the click that just closed it doesn't open it again), and a tooltip isn't drawn over its own
 //   open menu;
-// - the New scratch space dialog it opens (the + in an empty Scratch, "ws-tabs.scratch-new") is modal
+// - the New scratch space dialog it opens ("ws-tabs.scratch-new") is modal
 //   (`modal: true`): a click beside it doesn't close it.
 // - drag and drop (dragfacts.js has the rules): a tab or a view tab pressed and moved 4 px is dragged
 //   (shared "workspaces.drag", set once) and this mod's drag overlay opens (props.dragOverlay: a frameless
@@ -166,15 +165,8 @@ const BELL_OPEN = "workspaces.notifications.open";
 // command toggles the menu instead of stacking a second one.
 let menuClosedAt = 0;
 // This mod's popups (the Views menu, a pill's menu): { overlay, which: "views" | "pill:<view>", at }
-// while one is open, { overlay: null, which, closedAt } once it closed. The + menu's is ws-new-menu's.
+// while one is open, { overlay: null, which, closedAt } once it closed.
 const TABS_MENU = "workspaces.tabs.menu";
-const NEW_MENU = "workspaces.newmenu.open";
-// A button's menu: open (and not left from before a restart) it closes and says so; closed a moment
-// ago by this same click (a press outside a popup closes it first) it stays closed. True: don't open it.
-function toggledShut(key, o, since) {
-  if (o?.overlay && (o.at ?? 0) >= since) { closeOverlay(o.overlay); setShared(key, { ...o, overlay: null, closedAt: Date.now() }); return true; }
-  return Date.now() - (o?.closedAt ?? 0) < 300;
-}
 
 // Herdr 0.1.18's `clean()`: drops a status glyph, keeps a leading bracket or quote.
 const cleanTitle = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -1287,7 +1279,7 @@ export default class Tabs extends View {
     const viewWidths = pinned.map((k) => this.widths.get(`view:${k}`) ?? itemWidth(VIEWS[k].name, { close: k === shownKey, mark: k === "specs" && specsAlert(ws) }));
     const tabWidths = shown.map((c) => this.widths.get(`tab:${c.id}`) ?? itemWidth(tabLabel(c, leadOf(c), agyTitles), { close: c.active && !over, mark: Boolean(c.status && c.status !== "idle") }));
     // Run buttons short of room (AC11, runfacts.js foldBar()): the view tabs go icon-only first, then the
-    // trailing pinned buttons fold into the ▶. The strip and the group share the room between + and the
+    // trailing pinned buttons fold into the ▶. The strip and the group share the room before the
     // bell; their sum as drawn is the same whatever is folded, so a fold can't undo itself.
     let small, runShown = 0;
     if (runHere) {
@@ -1296,13 +1288,13 @@ export default class Tabs extends View {
       // The strip and the group as drawn now; with no group measured (first draw, or back from Scratch,
       // where the strip was measured without one) the bar's width stands in (foldRoom()).
       const avail = foldRoom({ strip: this.widths.get("strip"), group: this.widths.get("run-group"),
-        estimate: barWidth - lightsPadding - 10 - 26 - 3 - right });
+        estimate: barWidth - lightsPadding - 10 - right });
       const icons = pinned.map((k, i) => (k === shownKey ? viewWidths[i] : itemWidth(VIEWS[k].name, { label: false, mark: k === "specs" && specsAlert(ws) })));
       ({ small, shown: runShown } = foldBar({ strip: stripWidth, views: viewWidths, icons, tabs: tabWidths, buttons: btnWidths, avail }));
     } else {
       // No group: what it measured last is gone with it.
       this.widths.delete("run-group");
-      small = foldViews(viewWidths, tabWidths, this.widths.get("strip") ?? barWidth - lightsPadding - 10 - 26 - 3 - right);
+      small = foldViews(viewWidths, tabWidths, this.widths.get("strip") ?? barWidth - lightsPadding - 10 - right);
     }
     const pin = (key) => {
       const v = VIEWS[key], on = key === shownKey, iconOnly = small && !on;
@@ -1336,27 +1328,18 @@ export default class Tabs extends View {
           .on_click((_e, cx) => { cx.stop_propagation(); this.viewClosedAt = Date.now(); this.closeView(key, cx); })
           .child(svg("mods/pane/close.svg").size(12))));
     };
-    // + : a new tab (the + menu); while the workspace has no space, a new space in it.
-    const plus = covered
-      ? () => {
-        if (def?.scratch) openOverlay({ mod: "ws-switcher", kind: "dialog", modal: true, width: 460, height: 260, props: { dialog: "new-space", id: def.id, scratch: true } });
-        else run("space.new", def?.root ? { folder: def.root } : {});
-      }
-      : () => { if (!toggledShut(NEW_MENU, shared(NEW_MENU), this.startedAt ?? 0)) openOverlay({ mod: "ws-new-menu", kind: "popup", width: 250, height: 0.85 }); };
     return h_flex().id("tab-bar").on_size_change((size, cx) => { if (size.width !== this.width) { this.width = size.width; cx.notify(); } })
       .size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_window_mouse_move((e) => this.pressMove(e, zoom))
       .on_window_mouse_up("left", (_e, cx) => this.pressUp(cx))
       .on_scroll_wheel(e => { if (!covered) this.wheel(e); })
-      // The view tabs and tabs scroll when they don't fit; + and the bell stay at the end (+ where
-      // Herdr's own bar has it, so it's never scrolled away).
+      // The view tabs and tabs scroll when they don't fit; the run buttons and the bell stay at the end.
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
         .on_size_change((size, cx) => { measure("strip", size, cx); reveal(size, cx); })
         .on_window_mouse_move((e) => { const b = toBox(e.bounds, zoom); if (b) GEO.strip = b; })
         .children(pinned.map(pin))
         .when(pinned.length > 0 && shown.length > 0, el => el.child(div().w(1).h(16).mx(4).flex_none().bg(t.border)))
         .children(shown.map(item)))
-      .child(button("tab-new", "+", plus).when(covered, el => el.tooltip(def?.scratch ? "New scratch space" : `New space in ${def?.name ?? "this workspace"}`)))
       .when(runHere, el => el.child(div().w(3).flex_none()).child(Run.group(t, {
         ws, space: covered ? null : space, drag: Boolean(drag), menuUp, shown: runShown,
         measure: (key, size, cx) => measure(key, size, cx),

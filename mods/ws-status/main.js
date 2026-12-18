@@ -49,7 +49,8 @@
 // Its shared entry is then { rows: null, account, label, reading, ghost } or { …, failed }
 // (usagefacts.js pendingText()).
 //
-// Also (bottom terminal panel, 2026-12-17): Terminal, before the commands hint, toggles the bottom
+// Also (bottom terminal panel, 2026-12-17): Terminal, after the agent count (since 2026-12-18; it was
+// before the commands hint), toggles the bottom
 // terminal panel (terminalButton(): an ask for ws-tabs' main copy) and is lit while it's open; while it's
 // hidden it has a red dot when a run button's run in it failed, else a green one while one runs.
 //
@@ -749,9 +750,9 @@ export default class WorkspaceStatus extends View {
               run("pane.focus", { pane: wait.pane });
             }))
           .child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))))
+      .child(this.terminalButton(t))
       .child(div().flex_1())
       .when(bar.shown.length > 0 || bar.hidden || pending.length > 0, el => el.child(this.usage(t, bar.shown, pending)))
-      .child(this.terminalButton(t))
       .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(this.hint(t)));
   }
 }
