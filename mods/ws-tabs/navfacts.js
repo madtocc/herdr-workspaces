@@ -8,8 +8,11 @@
 // Like a browser's history: a new visit drops what Forward had; the current place again is no visit.
 //   { kind: "pane", pane, terminal }     terminal: the terminal it shows (null for a view's pane), so a
 //                                        terminal moved to another pane of the workspace is still found
-//   { kind: "view", screen, space }      space: a space's view's space (Changes, Files), null for the
-//                                        workspace's own (Board, Notes, Worktrees, History, Specs, Needs you)
+//   { kind: "view", screen, space, folder }
+//                                        space: a space's view's space (Changes, Files), null for the
+//                                        workspace's own (Board, Notes, Worktrees, History, Specs, Needs you);
+//                                        folder: Files or Changes pinned to a project's folder (a Projects row),
+//                                        then space is null: the folder is the place, whatever space shows it
 
 // At most this many visits per workspace; the oldest go first.
 export const NAV_MAX = 50;
@@ -19,6 +22,12 @@ export const SETTLE_MS = 250;
 // How long a Back or Forward waits to see its place shown before it stops waiting (and lets what is
 // shown then decide: settle()).
 export const RESTORE_MS = 1500;
+// How long a press is remembered after it landed (nav.js LAST): the question a view asked over unsaved edits
+// (Files' Save, Discard or Cancel) is answered by a person, who can take a while but not for ever.
+export const LAST_MS = 60000;
+
+// The project folders a workspace's visits name (to look whether they're still there).
+export const foldersOf = (h) => [...new Set((h?.list ?? []).map((d) => d?.folder).filter((f) => typeof f === "string" && f))];
 
 // The views shown full size: a space's (Changes, Files) and the workspace's.
 export const SPACE_SCREENS = ["changes", "files"];
@@ -26,22 +35,26 @@ export const SCREENS = ["changes", "files", "board", "notes", "worktrees", "hist
 export const isScreen = (key) => SCREENS.includes(key);
 
 // Whether two visits are the same place. A pane: the same pane, or the same terminal (which is in one
-// pane at a time). A view: the same view, in the same space for a space's view.
+// pane at a time). A view: the same view, in the same space for a space's view, at the same project folder.
 export function sameDest(a, b) {
   if (!a || !b || a.kind !== b.kind) return false;
   if (a.kind === "pane") return a.pane === b.pane || (Boolean(a.terminal) && a.terminal === b.terminal);
-  return a.screen === b.screen && (a.space ?? null) === (b.space ?? null);
+  return a.screen === b.screen && (a.space ?? null) === (b.space ?? null) && (a.folder ?? null) === (b.folder ?? null);
 }
 
 // Where you are now, or null when it isn't a place (no workspace's pane has the keyboard, the bottom
-// terminal panel has it, the workspace has no space of its own and no view is shown).
+// terminal panel has it, the workspace has no space of its own and no view is shown, or Files is asking
+// Save, Discard or Cancel over a move to another folder: screen.asking, the screen then names the folder
+// asked for while Files still shows the other, and which one it shows is only known once it's answered).
 //   ws: the shown workspace (null: All spaces); screen: shared "workspaces.screen"; covered: shared
 //   "workspaces.covered"; focused: focused(); panes, spaces: panes(), spaces(); assigned: shared
 //   "workspaces.assigned" (space id -> workspace id); holders: holderTabIds(panes) (a space's empty screen).
 export function destOf({ ws = null, screen = null, covered = false, focused = null, panes = [], spaces = [], assigned = {}, holders = new Set() } = {}) {
   if (screen && isScreen(screen.screen) && (screen.ws ?? null) === (ws ?? null)) {
+    if (screen.asking === true) return null;
     const spaceView = SPACE_SCREENS.includes(screen.screen);
-    return { kind: "view", screen: screen.screen, space: spaceView ? screen.space ?? null : null };
+    const folder = spaceView && typeof screen.folder === "string" && screen.folder ? screen.folder : null;
+    return { kind: "view", screen: screen.screen, space: spaceView && !folder ? screen.space ?? null : null, folder };
   }
   if (covered || !focused?.pane) return null;
   const p = panes.find((x) => x.pane === focused.pane);
@@ -66,11 +79,13 @@ export function livePane(d, w) {
 }
 
 // Whether a visit can be gone back to now. w as livePane's, plus viewOn(key): the view is on and has a
-// tab in this workspace; spaceViewOn(key, space): a space's view is offered in that space.
+// tab in this workspace; spaceViewOn(key, space): a space's view is offered in that space; gone(folder): a
+// project's folder known not to be there any more (a hidden project's row is no matter: its folder is).
 export function reachable(d, w) {
   if (!d) return false;
   if (d.kind === "pane") return Boolean(livePane(d, w));
   if (d.kind !== "view" || !w.viewOn?.(d.screen)) return false;
+  if (d.folder) return SPACE_SCREENS.includes(d.screen) && !w.gone?.(d.folder);
   if (!SPACE_SCREENS.includes(d.screen)) return true;
   const s = (w.spaces ?? []).find((x) => x.id === d.space);
   return Boolean(s) && inWorkspace(s.id, w.ws ?? null, w.assigned) && (w.spaceViewOn?.(d.screen, s) ?? true);
@@ -112,3 +127,13 @@ export function settle(h, now, base = -1) {
   if (base >= 0 && base < h.list.length && sameDest(h.list[base], now)) return { list: h.list, at: base };
   return visit(h, now);
 }
+
+// Whether the view a press went to can still answer it later: Files and Changes (a folder's or a space's),
+// where Files asks first over unsaved edits and a Cancel keeps you where you were. Another place has nothing
+// to answer, so a press to it is forgotten at once.
+export const answersLater = (d) => d?.kind === "view" && SPACE_SCREENS.includes(d.screen);
+
+// Whether the press a workspace remembered ({ base, to, at }: where it started, the visit it landed on, when)
+// still decides what is shown: you're still on that visit, and it was less than LAST_MS ago. Else what is
+// shown is a visit like any other (visit()), however long ago you went Back.
+export const lastHolds = (last, h, now) => typeof last?.at === "number" && h?.at === last.to && now - last.at >= 0 && now - last.at < LAST_MS;
