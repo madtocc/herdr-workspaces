@@ -15,6 +15,8 @@
 // - a parent card with slices or a group card's cards: its Build button, as before (main.js), and Open PR… where a
 //   card gets it (a spec card: one per repo, main.js draws them); the menu has only the moves and Open card, since
 //   Start isn't offered there.
+// - a spec card with stalled slices (a row in flight whose builder closed: boardplan.js planOf): "Put back S1" ("Put
+//   back S1, S2"), which runs herdr-ws-spec spec unstart for them, as Specs' Put back does.
 // Every menu then has a move to the column before and the one after the card's, and Open card, last.
 
 const low = (v) => String(v ?? "").trim().toLowerCase();
@@ -42,8 +44,8 @@ export const offersOpenPr = (phase, live, ended) => !live && (phase === "review"
 
 // What the card shows and its menu has. card: { column, live (an agent runs on it), ended (it had one, gone now),
 // tree (its worktree is there), parent (it builds slices or cards instead of starting), openPr (git says it can open
-// a pull request: openprfacts.js) }; board: { columns, start, finish }. → { phase, buttons: ["start", "worktree"] |
-// ["continue", "openpr"?] | ["openpr"] | [], ended: whether "Agent ended" shows, menu: [{ id, label, column?, sep? }] }.
+// a pull request: openprfacts.js), stalled (a spec card's stalled slices' ids, asked only when the menu opens) }; board: { columns, start, finish }. → { phase, buttons: ["start", "worktree"] |
+// ["continue", "openpr"?] | ["openpr"] | [], ended: whether "Agent ended" shows, menu: [{ id, label, column?, slices?, sep? }] }.
 export function cardActions(card = {}, board = {}) {
   const columns = (board.columns ?? []).map(low);
   const phase = phaseOf(card.column, columns, board.start, board.finish);
@@ -67,6 +69,8 @@ export function cardActions(card = {}, board = {}) {
   } else {
     buttons = pr;
   }
+  const stalled = (Array.isArray(card.stalled) ? card.stalled : []).map(String).filter(Boolean);
+  if (stalled.length) menu.push({ id: "putback", label: `Put back ${stalled.join(", ")}`, slices: stalled });
   // The neighbours: the column before the card's and the one after (none past the ends).
   const at = Math.max(0, columns.indexOf(low(card.column)));
   const moves = [at - 1, at + 1].filter((i) => i >= 0 && i < columns.length)
@@ -74,6 +78,19 @@ export function cardActions(card = {}, board = {}) {
   moves.forEach((m, i) => menu.push(i === 0 && menu.length ? { ...m, sep: true } : m));
   menu.push({ id: "open", label: "Open card", sep: menu.length > 0 });
   return { phase, buttons, ended: ended && (phase === "before" || phase === "doing"), menu };
+}
+
+// Put back runs once at a time for a card (main.js putBack): its file goes in when spec unstart starts and out when it
+// answers. The card still lists its slices as stalled until its file is read again, so the menu leaves Put back out
+// meanwhile (hide), and a press that comes anyway is dropped (begin says no). begin(file): whether it may start now.
+export function putBackGate() {
+  const on = new Set();
+  return {
+    begin: (file) => { if (!file || on.has(file)) return false; on.add(file); return true; },
+    end: (file) => { on.delete(file); },
+    has: (file) => on.has(file),
+    hide: (file, stalled) => (on.has(file) ? [] : stalled),
+  };
 }
 
 // The menu's height in the popup (5px padding top and bottom, its title line, 31px a row, 9px a separator).

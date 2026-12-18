@@ -57,7 +57,7 @@ import { theme, settings, shared, setShared, props, home, appHome, watchFolder, 
 import * as fsp from "fs/promises";
 // Build slices… counts as the board's own button does: boardplan.js and what it imports (buildfacts.js,
 // parentfacts.js, idfacts.js) are byte copies of ws-board's, checked by the sync script.
-import { cardFromText, specBuildFor, specInfoFrom, boardOf } from "./boardplan.js";
+import { cardFromText, specBuildFor, specInfoFrom, boardOf, putBackWords } from "./boardplan.js";
 import { openFloating } from "./floatfile.js";
 import { FLOAT_STAMPS, stampsSeen, stampsStart } from "./floatfacts.js";
 import { exec } from "./posix.js";
@@ -73,7 +73,7 @@ import {
   ownBranch, byLatest, filePlace, prProps, switcherAway, AWAY, detailSig, branchStrip, prWords, sendBackError, dropWords, branchPr, prNumber, besideRows, besideMeta, tooSoon, actionArgs, cliError, againstStrip, shortDir,
   TABS, SPEC_GROUPS, DOC_GROUPS, specKey, specsOf, specRow, specGroupsOf, firstOf, specSub, specActions, specAgent, specToldNow, toldWords, goneQuotes, docBoxes, decisionBoxes, sliceBoxes,
   criterionRows, criteriaRight, settledRows, shapedRight, openRows, roundLabel, specSection, madeWords, specActionArgs, specError, specSig, specPrProps, specWorktree, noCard,
-  docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes,
+  docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes, buildSig, refusalFor, pruneRefusals,
 } from "./viewfacts.js";
 import { trailLine, trailRows, handArgs, handSig, jsoncStep, sentWords } from "./viewfacts.js";
 import { boardColumnWords, revealCommand, openCardLabel, madeToast, specCardId, isBuilt, cardsSettled } from "./viewfacts.js";
@@ -230,6 +230,8 @@ export default class Specs extends View {
     this.docSel = null;      // the selected document's key (docKey)
     this.docPicked = false;
     this.made = {};          // spec id -> spec cards' answer and when (the box of state 30)
+    this.putBackError = {};  // spec id -> spec unstart's words when Put back was refused (said in the stalled strip)
+    this.putBackSeen = {};   // spec id -> the build state (viewfacts buildSig) those words were first drawn in: they go when it changes
     this.sent = {};          // spec id -> It doesn't's sent, with the criterion and when ("Sent to ACM-23")
     this.gear = false;       // the gear's panel shows in the detail pane
     this.keepNote = null;    // { n }: Keep new decisions was just changed here (its second line)
@@ -281,12 +283,14 @@ export default class Specs extends View {
       return;
     }
     if (this.cardsAt && Date.now() - this.cardsAt > 300 && this.tab === "specs") { this.cardsAt = 0; cx.spawn(async (cx) => { await this.readBoardCards(cx); }); }
-    // The shown spec's builder started or ended (no file changes then): the head is drawn again, and a press on the
-    // button that moved waits its half second.
+    // The shown spec's builder started or ended, or a slice's closed (no file changes then): the head and its strips
+    // are drawn again, and a press on the button that moved waits its half second.
     if (this.tab === "specs") {
       const sp = this.selectedSpec();
       const b = sp ? this.specBuildCtx(sp) : null;
-      const seen = b?.builder ? `${b.builder.terminal}|${b.builder.status}` : "";
+      const seen = buildSig(b);
+      // A refused Put back's words go with the state they were refused in (refusalFor), and with the spec shown.
+      pruneRefusals(this.putBackError, this.putBackSeen, sp?.id, seen);
       if (seen !== (this.builderSeen ?? "")) { this.builderSeen = seen; this.noteChange(); cx.notify(); }
     }
     // The Agent picker reads settings, the preset and the agents' model lists: made only where it's
@@ -620,7 +624,7 @@ export default class Specs extends View {
     if (this.tab === "specs") {
       const sp = this.selectedSpec();
       const show = sp ? this.specShows[specKey(sp)] : null;
-      sig = `s:${specSig(sp, show, { agentThere: this.agentThere(sp), pr: sp?.id ? this.prs[sp.id] : null, build: sp ? this.specBuildCtx(sp) : null, changing: sp ? this.isChanging(sp, show) : false })}|${handSig(show)}`
+      sig = `s:${specSig(sp, show, { agentThere: this.agentThere(sp), pr: sp?.id ? this.prs[sp.id] : null, build: sp ? this.specBuildCtx(sp) : null, changing: sp ? this.isChanging(sp, show) : false, putBackError: sp ? this.refusalOf(sp) : null })}|${handSig(show)}`
         // Its Visual changes buttons follow the diagrams, Archify's state and the last Open's answer.
         + `|${sp ? JSON.stringify([(sp.diagrams ?? []).map((d) => [d.name, d.branch ?? ""]), engineState(this.engine, { busy: this.busy === "install" }).state, Object.entries(this.diagramMsg).filter(([k, v]) => v && k.startsWith(`${specKey(sp)}|`))]) : ""}`;
     } else if (this.tab === "maps") {
@@ -1228,10 +1232,12 @@ export default class Specs extends View {
   // Build N slices…: the board's own start dialog, with its checkboxes, for the spec's one card. The board's copy
   // for this workspace opens it (shared "workspaces.board.build", taken once); when none has taken it a moment
   // later, the board is shown, and its screen takes it as it loads.
-  buildSpec(s, cx) {
+  // again: Start again… in the strip of slices whose builder closed (specBuildFor's stalled): the same dialog, which
+  // counts them, also while another slice's builder runs; not while the card's own agent does.
+  buildSpec(s, cx, again = false) {
     const ws = this.workspace;
     const bd = this.specBuildCtx(s);
-    if (!bd?.count || bd.builder || !bd.parentFile) return;
+    if (!bd?.count || !bd.parentFile || (again ? bd.cardAgent || !bd.stalled?.length : bd.builder)) return;
     const at = Date.now();
     this.viaSwitcher(() => {
       setShared("workspaces.board.build", { ws, file: bd.parentFile, spec: { id: s.id, title: s.title, file: s.file }, at });
@@ -1241,6 +1247,42 @@ export default class Specs extends View {
       });
     }, cx);
     cx.notify();
+  }
+
+  // Put back (the strip of slices whose builder closed): spec unstart for them, as the strip shows them. What it kept
+  // in git is said once (boardplan.js putBackWords); a refusal's words stay in the strip until the next press, nothing changed.
+  putBack(s, cx) {
+    const ids = (this.specBuildCtx(s)?.stalled ?? []).map((x) => x.slice);
+    if (!s?.id || !ids.length || this.busy) return;
+    this.busy = "put-back";
+    delete this.putBackError[s.id];
+    delete this.putBackSeen[s.id];
+    cx.notify();
+    const ws = this.workspace;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await cli(ws, ["spec", "unstart", s.id, ...ids]);
+        if (r.error || !r.json || r.json.ok === false) { this.putBackError[s.id] = r.json?.message ?? r.error ?? "herdr-ws-spec refused it."; return; }
+        const w = putBackWords(r.json);
+        if (w) notify({ title: w.title, body: w.body, level: "success" });
+        setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
+      } finally {
+        this.busy = null;
+        this.changedAt = Date.now();
+        await this.readBoardCards(cx);
+        this.load(cx);
+        // A refusal's words belong to the build state as the cards read now (a builder that came on is in it): they
+        // go when that changes (refusalFor), not for as long as Specs is open.
+        if (this.putBackError[s.id] != null) this.putBackSeen[s.id] = buildSig(this.specBuildCtx(s));
+        cx.notify();
+      }
+    });
+  }
+
+  // A refused Put back's words as the strip says them now, or null once the build state they were refused in has changed.
+  refusalOf(s, build = null) {
+    const words = s?.id ? this.putBackError[s.id] : null;
+    return words ? refusalFor(words, this.putBackSeen[s.id], buildSig(build ?? this.specBuildCtx(s))) : null;
   }
 
   // Open on board (the head's Open ACM-11 · Todo, the Add to board box's Open on board): the board shown with that
@@ -1348,6 +1390,8 @@ export default class Specs extends View {
       case "change-answers": return this.changeAnswers(s, cx);
       case "keep-answers": return this.keepAnswers(s, cx);
       case "build": return this.buildSpec(s, cx);
+      case "start-again": return this.buildSpec(s, cx, true);
+      case "put-back": return this.putBack(s, cx);
       case "go-builder": return this.goToBuilder(s, cx);
       case "open-card": return this.openOnBoard(b.arg, cx);
       case "open-pr": {
@@ -2420,9 +2464,10 @@ export default class Specs extends View {
     const build = this.specBuildCtx(s);
     const ctx = { name: def.name, agentThere: there, changedAt: doc?.changed_at ?? null, pr: s.id ? this.prs[s.id] ?? null : null, now: Date.now(), build,
       cardColumn: (() => { const id = specCardId(s, show, build); return id ? this.cardColumn(id) : ""; })(),
-      round, answerError: s.id ? this.answerError[s.id] ?? null : null, changing: show ? this.isChanging(s, show) : false };
+      round, answerError: s.id ? this.answerError[s.id] ?? null : null, changing: show ? this.isChanging(s, show) : false,
+      putBackError: this.refusalOf(s, build) };
     const { strips, head } = specActions(s, show, ctx);
-    const GUARDED = new Set(["accept", "decline", "cards", "build", "recheck", "carry-on", "go-to", "go-builder", "open-card", "open-pr", "open-decision", "send-answers", "save-answers", "change-answers", "keep-answers"]);
+    const GUARDED = new Set(["accept", "decline", "cards", "build", "start-again", "put-back", "recheck", "carry-on", "go-to", "go-builder", "open-card", "open-pr", "open-decision", "send-answers", "save-answers", "change-answers", "keep-answers"]);
     // The buttons that only open or show something stay on while workspace.jsonc has a mistake (Take the
     // recommendations only picks).
     const READS = new Set(["open-file", "open-doc", "open-decision", "go-to", "go-builder", "open-card", "open-pr", "take-recs", "change-answers", "keep-answers"]);
@@ -2484,7 +2529,7 @@ export default class Specs extends View {
     const decs = decisionBoxes(s).map((d) => box(`specs-sdec-${key}-${d.id}`, d.title,
       v_flex().gap(1).text_size(11.5).text_color(d.warn ? t.working : t.muted).child(div().font_family(mono()).text_size(11).child(d.id)).when(Boolean(d.note), (el) => el.child(div().child(d.note)))));
     // One line of facts, wrapping as words do; in the warn colour when one of them is a warning.
-    const slices = sliceBoxes(show, this.boardColumns()).map((x) => box(`specs-ssl-${key}-${x.id}`, x.title,
+    const slices = sliceBoxes(show, this.boardColumns(), (build?.stalled ?? []).map((x) => x.slice)).map((x) => box(`specs-ssl-${key}-${x.id}`, x.title,
       div().text_size(11.5).line_height("16px").text_color(x.parts.some((p) => p.warn) ? t.working : t.muted).child(x.parts.map((p) => p.text).join(" · ")),
       { border: x.border === "ok" ? alpha(green(t), "aa") : x.border === "work" ? alpha(t.working, "aa") : t.border, dashed: x.border === "dashed" }));
     out.push(h_flex().flex_none().pt(16).gap(12).items_start()

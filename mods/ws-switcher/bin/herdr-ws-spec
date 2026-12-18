@@ -585,6 +585,19 @@ function agentLive(t, started = null) {
   const g = a.j;
   return (g.state == null || g.state === "live") && g.finished_ms == null && terminalFits(started, g.created_ms);
 }
+// Whether hc says nobody is in terminal t to build a slice whose row was started on `started` (spec list's stalled
+// slices, specfacts.js specBuildOf's gone): the terminal is gone or not live, was made after the Started day, or holds
+// a shell left behind (specfacts.js shellOnly). False whenever hc doesn't answer: a row isn't called stalled then.
+function agentGone(t, started = null) {
+  const k = String(t ?? "").trim();
+  if (hcDown || !k) return false;
+  const a = hcAsk(k, AGENT_ASK_MS);
+  if (a.state === "unknown") { if (a.why !== "failed") hcDown = true; return false; }
+  if (a.state === "gone") return true;
+  if (a.state !== "there") return false;
+  const g = a.j;
+  return !((g.state == null || g.state === "live") && g.finished_ms == null) || !terminalFits(started, g.created_ms) || F.shellOnly(g);
+}
 
 // { by: "claude t2a" | "you" | "agent", program, terminal, tab }
 function whoRuns(me) {
@@ -2074,8 +2087,9 @@ function resolveDoc(w, sp, name, repos) {
 
 // The workspace's specs, read and joined with decisions, documents, cards, pull requests and reviews.
 // opts.c: Build 1's collect() with trees (read when not given). opts.live(terminal, started): whether an agent runs
-// there (agentLive), for the build state of a spec nothing of which has started; only spec list and spec show, which
-// print it, ask hc: without it nobody counts as running.
+// there (agentLive), for the build state of a spec nothing of which has started; opts.gone(terminal, started): whether
+// hc says nobody is there (agentGone), for its stalled slices. Only spec list and spec show, which print them, ask hc:
+// without it nobody counts as running, and no slice as stalled but one whose row names no terminal.
 function collectSpecs(w, opts = {}) {
   const c = opts.c ?? collect(w, { trees: true });
   const repos = c.repos;
@@ -2201,7 +2215,9 @@ function collectSpecs(w, opts = {}) {
     if (e.alsoIn) sp.alsoIn = e.alsoIn;
     sp.seen = Boolean(state[e.id]);
     // An accepted, merged spec's build state, from its one card's rows (specfacts.js specBuildOf); its group.
-    if (sp.status === "accepted" && sp.merged && !sp.error) sp.build = F.specBuildOf({ slices: p.slices, card: sc, board: boardCols, live: opts.live ?? (() => false) });
+    if (sp.status === "accepted" && sp.merged && !sp.error) sp.build = F.specBuildOf({ slices: p.slices, card: sc, board: boardCols, live: opts.live ?? (() => false), gone: opts.gone ?? (() => false) });
+    // Its slices whose builder closed (a row in flight with nobody on it), [] for none: spec list --json's stalled.
+    sp.stalled = sp.build?.state === "building" ? [...(sp.build.stalled ?? [])] : [];
     sp.group = F.specGroupOf(sp);
     specs.push({ sp, parsed: p, entry: e, slices, answers, told: told.filter((t) => t.spec && t.spec.toLowerCase() === e.id.toLowerCase()), decision });
   }
@@ -3121,7 +3137,8 @@ function rowAgent(terminal, started = null) {
   const a = hcAsk(t);
   if (a.state === "unknown") return { live: false, unknown: true, why: a.why, name: "an agent" };
   const g = a.j ?? null;
-  const live = Boolean(g) && (g.state == null || g.state === "live") && terminalFits(started, g.created_ms);
+  // A shell left behind can't build (specfacts.js shellOnly): no agent on the row.
+  const live = Boolean(g) && (g.state == null || g.state === "live") && terminalFits(started, g.created_ms) && !F.shellOnly(g);
   const name = F.programOf(g?.status?.app) ?? F.programOf(path.basename(g?.foreground?.argv?.[0] ?? "")) ?? "an agent";
   return { live, name };
 }
@@ -3286,6 +3303,63 @@ function cmdSpecDone(w, all, pos, flags) {
   if (r.cardMoved) L.push(F.doneCardLine(base.card.id, r.cardMoved, { board: base.board, rows }));
   if (r.failures) L.push(F.doneFailuresLine(r.failures));
   out(json, L.join("\n"));
+}
+
+// What a started row's branch holds, for spec unstart (specfacts.js slicesUnstart's branches): kept while it has a
+// pull request (its PR cell) or commits not on its repo's default branch; cleared when it has neither, or isn't there
+// any more (locally or on origin). Looked at in the row's repo folder (syncFolder), only reading git; anything that
+// can't be told keeps it. { kept, why, commits, unknown }, or null with no Branch.
+function unstartBranch(w, card, rows, r) {
+  const branch = String(r.branch ?? "").trim();
+  if (!branch) return null;
+  const pr = String(r.pr ?? "").trim();
+  if (pr) return { kept: true, why: `pull request ${pr}`, commits: null };
+  const at = syncFolder(w, card, rowRepo(r, rows, card.home));
+  if (at.error) return { kept: true, unknown: true, why: `couldn't look: ${at.error}`, commits: null };
+  const folder = at.folder;
+  const ref = [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`].find((x) => git(folder, ["rev-parse", "--verify", "-q", `${x}^{commit}`], 4000).code === 0);
+  if (!ref) return { kept: false, why: `${branch} isn't there any more`, commits: null };
+  const d = defaultBranch(folder);
+  if (!d) return { kept: true, unknown: true, why: `couldn't tell what's on it: ${at.name} has no main or master`, commits: null };
+  const n = gitOk(folder, ["rev-list", "--count", `${d.baseRef}..${ref}`], 6000);
+  if (n == null || !/^\d+$/.test(n)) return { kept: true, unknown: true, why: "couldn't count its commits", commits: null };
+  const k = Number(n);
+  if (k > 0) return { kept: true, why: `${k} commit${k === 1 ? "" : "s"} not on ${d.base}`, commits: k, base: d.base };
+  return { kept: false, why: `${branch} has nothing that isn't on ${d.base}`, commits: 0, base: d.base };
+}
+
+// spec unstart <id> <slice>... [--json]: a started slice whose builder is gone back to the board's first column (Put
+// back in Specs, and on the board's spec card): specfacts.js slicesUnstart decides, writeCard writes the card in one
+// write, or nothing when any slice is refused. Never touches git. An agent may run it (a builder putting back a slice
+// it started by mistake); a row with another live agent on it is refused.
+function cmdSpecUnstart(w, all, pos, flags) {
+  const [id, ...sliceIds] = pos;
+  if (!id || !sliceIds.length) fail("spec unstart <id> <slice>...", 2);
+  const who = whoRuns(false);
+  const s0 = resolveSpec(all, id, flags.at);
+  if (s0.sp.error) fail(`${s0.sp.id} can't be read: ${s0.sp.error}`, 2, { ok: false, error: "unreadable" });
+  const ids = targetSlices("unstart", s0, sliceIds, flags);
+  lockTasks(w);
+  const { base } = sliceCtx(w, all, s0.sp.file);
+  // hc and git are asked once, for the named rows (a slice the spec hasn't is refused by slicesUnstart).
+  const agents = {}, branches = {};
+  for (const r of base.rows ?? []) {
+    const k = String(r.slice).toUpperCase(), t = String(r.terminal ?? "").trim();
+    if (!ids.includes(k)) continue;
+    if (t && t !== who.terminal) agents[k] = rowAgent(t, r.started);
+    if (base.card) branches[k] = unstartBranch(w, base.card, base.rows, r);
+  }
+  const ask = (b) => F.slicesUnstart({ ...b, slice: ids, who, agents, branches });
+  let r = ask(base);
+  if (!r.ok) refuse(r);
+  r = writeCard(base.card.file, (k) => ask({ ...base, card: k, rows: k.rows }));
+  if (!r.ok) refuse(r);
+  const json = {
+    ok: true, card: r.card,
+    slices: r.results.map((x) => ({ slice: x.slice, from: x.from, to: x.to, branch: x.branch, kept: x.kept, why: x.why, ...(x.commits != null ? { commits: x.commits } : {}), ...(x.unknown ? { unknown: true } : {}) })),
+    cardMoved: r.cardMoved, cardStatus: r.cardMoved ?? r.cardWas, branchRemoved: r.branchRemoved,
+  };
+  out(json, [...r.results.map(F.unstartWords), F.unstartCardLine(r)].join("\n"));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4055,9 +4129,9 @@ function cmdMap(w, pos, flags) {
 function cmdSpec(w, pos, flags) {
   const sub = pos.shift();
   if (!flags.help) tooMany(`spec ${sub}`, pos, sub === "review" && flags.batch !== undefined ? { "spec review": flags.batch === true ? 2 : 1 } : SPEC_TAKES);
-  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, cards, review, start, done or sync", 2);
+  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, cards, review, start, done, unstart or sync", 2);
   // spec list and spec show print the build state, so they alone ask hc whether a card's agent runs.
-  const all = collectSpecs(w, sub === "list" || sub === "show" ? { live: agentLive } : {});
+  const all = collectSpecs(w, sub === "list" || sub === "show" ? { live: agentLive, gone: agentGone } : {});
   if (sub === "list") { noteSpecsSeen(w, all); return cmdSpecList(w, all); }
   if (sub === "show") return cmdSpecShow(w, all, pos[0], flags);
   if (sub === "check") return cmdSpecCheck(w, all, pos[0], flags);
@@ -4069,6 +4143,7 @@ function cmdSpec(w, pos, flags) {
   if (sub === "review") return cmdSpecReview(w, all, pos, flags);
   if (sub === "start") return cmdSpecStart(w, all, pos, flags);
   if (sub === "done") return cmdSpecDone(w, all, pos, flags);
+  if (sub === "unstart") return cmdSpecUnstart(w, all, pos, flags);
   if (sub === "sync") return cmdSpecSync(w, all, pos[0], flags);
   fail(`no command spec ${sub} (herdr-ws-spec help lists them)`, 2);
 }
@@ -4208,6 +4283,12 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                brings the spec's last rows to the finish column also waits for every failure case
                                (refused while one has no answer or its newest differs; partly and not checked are
                                said); earlier slices' done doesn't
+  spec unstart <id> <slice>... [--json]
+                               a started slice whose builder is gone back to the board's first column: Terminal and
+                               Started cleared, Branch kept while it has commits not on the default branch or a pull
+                               request; the card back before the start column once no row is started. Only the card
+                               is written, never git. Refused (exit 2, nothing written) for a row not started, one in
+                               the finish column or later, or one another live agent is on
   spec sync <id> [--apply] [--branch NAME --slice S[,S]...]
                                each slice row's branch and pull request read on GitHub (gh, in the row's repo):
                                what differs, one line per row, and how many rows --apply would change, or
@@ -4277,8 +4358,8 @@ function main() {
       : why === "jsonc" ? `Specs can't be read for ${w.name}: its workspace.jsonc doesn't parse${p?.line ? ` (line ${p.line}: ${p.what})` : p?.what ? ` (${p.what})` : ""}. Nothing was done; fix the file first.`
       : w.block.kept ? `Specs is off for ${w.name}: the person turned it off. Leave it off; it's turned on again in Specs.`
       : `Specs is off for ${w.name}: its workspace.jsonc has no "decisions" block.`;
-    // spec start and spec done are refused (exit 2): the agent asked to build must hear that nothing moved.
-    if (cmd === "spec" && (pos[0] === "start" || pos[0] === "done")) fail(message, 2, { ok: false, error: "off", on: false, why, ...(w.block.kept ? { kept: true } : {}), message });
+    // spec start, spec done and spec unstart are refused (exit 2): the agent asked to build must hear that nothing moved.
+    if (cmd === "spec" && (pos[0] === "start" || pos[0] === "done" || pos[0] === "unstart")) fail(message, 2, { ok: false, error: "off", on: false, why, ...(w.block.kept ? { kept: true } : {}), message });
     out({ on: false, why, ...(w.block.kept ? { kept: true } : {}), ...(s.broken ? { broken: true } : {}), message }, message);
     return;
   }

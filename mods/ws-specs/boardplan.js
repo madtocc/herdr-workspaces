@@ -7,9 +7,10 @@
 // - boardOf(): a workspace's columns, prefix, agent and start and finish columns.
 // - agentOf(): whether a card's agent is live, as the card shows it.
 // - planOf(): the build plan for a parent card (buildfacts.js buildPlan), fed every card and the agents.
-// - specBuildFor(): for a spec in Specs, what Build slices… on its one card would do.
+// - specBuildFor(): for a spec in Specs, what Build slices… on its one card would do, and its stalled slices.
+// - putBackWords(): what Put back says once it ran (Specs' strip and the board's card menu alike).
 
-import { buildPlan, buildKindOf, repoOfPlace } from "./buildfacts.js";
+import { buildPlan, buildKindOf, repoOfPlace, colLabel, andList } from "./buildfacts.js";
 import { sliceRows, terminalFits } from "./slicetable.js";
 
 export const COLUMNS = ["backlog", "todo", "doing", "review", "done"];
@@ -139,9 +140,10 @@ export function agentOf(task, ag, tm) {
   return { live: false };
 }
 
-// A row's agent on a spec card (its Terminal cell): live while that terminal is an agent's or a live terminal, as
-// the card shows it, and made on or before the row's Started day (slicetable.js terminalFits, herdr-ws-spec's rule
-// too: an address handed to another terminal later isn't the row's). { live, status, name, terminal }, or null.
+// A row's agent on a spec card (its Terminal cell): live while that terminal is an agent's or a live terminal running
+// something other than a shell, as the card shows it, and made on or before the row's Started day (slicetable.js
+// terminalFits, herdr-ws-spec's rule too: an address handed to another terminal later isn't the row's). A shell left
+// behind can't build: not live (shell: true). { live, status, name, terminal, shell? }, or null.
 export function rowAgentOf(terminal, ag, tm, started = null) {
   const t = String(terminal ?? "").trim();
   if (!t) return null;
@@ -149,8 +151,18 @@ export function rowAgentOf(terminal, ag, tm, started = null) {
   if (rec && !terminalFits(started, rec.created_ms)) return { live: false, terminal: t };
   const a = (ag ?? []).find((x) => x.address === t);
   if (a) return { live: true, status: a.status, name: a.program?.name ?? "Agent", terminal: t };
+  if (rec && rec.state === "live" && rec.program?.shell === true) return { live: false, shell: true, terminal: t };
   if (rec && rec.state === "live") return { live: true, status: null, name: rec.program?.name ?? "Terminal", terminal: t };
   return { live: false, terminal: t };
+}
+
+// Whether a spec card's row is stalled, as the plan asks it (buildfacts.js stalledOf): nobody on it to build, its
+// Terminal empty or not live (rowAgentOf). Only once Herdr has told this view its terminals (tm not empty): before
+// that, nothing is said to have closed.
+export function rowStalled(row, ag, tm) {
+  if (!row?.terminal) return true;
+  if (!Array.isArray(tm) || !tm.length) return false;
+  return !rowAgentOf(row.terminal, ag, tm, row.started)?.live;
 }
 
 // --- the plan ---
@@ -162,9 +174,10 @@ export function planOf(def, parent, tasks, info, ag, tm, extra = {}, home = "") 
   const b = boardOf(def);
   const folders = folderChoices(def).flatMap((f) => [f, realOf(def, f)]).filter(Boolean);
   return buildPlan({
-    kind: buildKindOf(parent, tasks) ?? "", ...extra, parent, cards: tasks, columns: b.columns, finish: b.finish, info, workspace: def.name,
+    kind: buildKindOf(parent, tasks) ?? "", ...extra, parent, cards: tasks, columns: b.columns, finish: b.finish, start: b.start, info, workspace: def.name,
     // A spec card's row (buildfacts.js rowKids): its Terminal cell's agent, and its repo by name among the folders.
     agentOf: (c) => { const a = c.row ? rowAgentOf(c.terminal, ag, tm, c.started) : agentOf(c, ag, tm); return a?.live ? a.name : null; },
+    stalledOf: (c) => Boolean(c.row) && rowStalled(c, ag, tm),
     repoOf: (c) => (c.row ? (c.repoName ? { name: c.repoName, ok: folders.some((f) => baseOf(f) === c.repoName) } : null) : repoOfPlace(c.folder ? folderPath(def, c.folder, home) : null, folders)),
   });
 }
@@ -191,12 +204,18 @@ const baseOf = (p) => String(p ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop(
 
 // Whether a parent card offers Build slices… (Build N cards… on a group): when its plan has something left to
 // build, in any column. A card in the last column whose spec got a slice since offers it too, on the board and in
-// Specs alike, and Start moves it back to the start column with its agent. The board's card and Specs read this.
-export const offersBuild = (plan) => Boolean(plan && Number(plan.count) > 0);
+// Specs alike, and Start moves it back to the start column with its agent. Not while a slice is in flight (its
+// row in Doing or Review, or an agent on it: buildfacts.js busy): its builder carries on, or those merge first.
+// A stalled slice (its builder closed) isn't in flight, and brings it back even beside one that is: the plan then
+// builds only the stalled ones. The board's card and Specs read this.
+export const offersBuild = (plan) => Boolean(plan && Number(plan.count) > 0 && (!(plan.busy ?? []).length || (plan.stalled ?? []).length));
 
 // What Build slices… shows under an accepted spec's head in Specs (viewfacts specActions' ctx.build), counted
 // as the board's own button counts it: the spec's one card (ADR: a spec is one board card), planOf for it, and
-// whether its agent runs. { count, label, builder: { name, status, terminal } | null, parentId, parentFile }, or
+// whether its agent runs. { count, label, builder: { name, status, terminal } | null, parentId, parentFile,
+// stalled: [{ slice, title, column, terminal, branch }] (buildfacts.js: rows whose builder closed), cardAgent: the
+// card's own live agent { name, terminal } or null (the start dialog starts nothing while it runs), firstWords: the
+// board's first column as it heads it (Put back's) }, or
 // null while no card holds the spec's rows (Specs shows Add to board then) or nothing is read yet. cardFile: the
 // card herdr-ws-spec spec show names for the spec's rows (specfacts.js specCardOf: one rule for which card it is).
 // spec: { id, title }; info: specInfoFrom.
@@ -205,8 +224,26 @@ export function specBuildFor(def, spec, cardFile, cards, info, ag, tm, home = ""
   if (!spec?.id || !cardFile) return null;
   const card = list.find((c) => c.file === cardFile) ?? null;
   if (!card || low(card.spec) !== low(spec.id) || !Array.isArray(card.rows) || !card.rows.length) return null;
-  const live = agentOf(card, ag ?? [], tm ?? []);
+  // The builder: the card's own agent (Build slices… starts it there), else a live agent on one of its rows
+  // (spec start writes the row's Terminal), the first in the table.
+  const own = agentOf(card, ag ?? [], tm ?? []);
+  const row = own?.live ? null : card.rows.map((r) => rowAgentOf(r?.terminal, ag, tm, r?.started)).find((a) => a?.live) ?? null;
+  const builder = own?.live ? { name: own.name, status: own.status, terminal: card.terminal } : row ? { name: row.name, status: row.status, terminal: row.terminal } : null;
   const plan = planOf(def, card, list, info, ag ?? [], tm ?? [], {}, home);
-  return { count: offersBuild(plan) ? plan.count : 0, label: plan.label, builder: live?.live ? { name: live.name, status: live.status, terminal: card.terminal } : null,
+  return { count: offersBuild(plan) ? plan.count : 0, label: plan.label, builder,
+    stalled: plan.stalled ?? [], cardAgent: own?.live ? { name: own.name, terminal: card.terminal } : null,
+    firstWords: colLabel(boardOf(def).columns[0]),
     parentId: String(card.id), parentFile: card.file ?? null };
+}
+
+// What Put back says once it ran (a toast, said once), in Specs and on the board: herdr-ws-spec spec unstart --json's
+// answer. The kept branches by name ("feat/workspace-windows kept on S1: 2 commits not on main"), and the cleared
+// ones, else that nothing in git changed. { title, body }, or null for no slices.
+export function putBackWords(j) {
+  const xs = (Array.isArray(j?.slices) ? j.slices : []).filter((x) => x && x.slice);
+  if (!xs.length) return null;
+  const kept = xs.filter((x) => x.kept && x.branch).map((x) => `${x.branch} kept on ${x.slice}: ${x.why}`);
+  const cleared = xs.filter((x) => x.branch && !x.kept).map((x) => `${x.branch} cleared from ${x.slice}: ${x.why}`);
+  const said = [...kept, ...cleared];
+  return { title: `${andList(xs.map((x) => x.slice))} back to ${colLabel(xs[0].to)}`, body: said.length ? `${said.join(". ")}.` : "Nothing in git changed." };
 }

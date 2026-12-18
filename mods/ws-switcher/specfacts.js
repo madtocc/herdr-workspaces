@@ -1229,6 +1229,21 @@ export function programOf(app) {
 }
 export const isAgent = (by) => Boolean(by) && String(by).trim() !== "you";
 
+// Whether hc's answer for a terminal (`hc get <t> --json`) is a shell left behind: no agent's report in it (status.app)
+// and a shell in front. A shell can't build, so a slice's row naming that terminal has nobody on it (spec list's
+// stalled slices, spec start's and spec unstart's look at a row's agent). Anything else in front, a program hc
+// doesn't know included, isn't: it may be building.
+const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "elvish", "xonsh", "pwsh", "powershell", "cmd", "login"]);
+export function shellOnly(g) {
+  if (!g || typeof g !== "object") return false;
+  if (g.status && typeof g.status === "object" && g.status.app) return false;
+  const fg = g.foreground && typeof g.foreground === "object" ? g.foreground : null;
+  const raw = String((Array.isArray(fg?.argv) && fg.argv[0]) || fg?.name || "").trim();
+  if (!raw) return false;
+  const name = raw.split(/[\\/]/).pop().replace(/^-/, "").replace(/\.exe$/i, "").toLowerCase();
+  return SHELLS.has(name);
+}
+
 // --me is the person's (Specs passes it, or the person typing in a shell). Refused only when the caller is surely an
 // agent: its Herdr terminal's foreground program is one (hcInfo: `hc get <HC_TERMINAL_ID> --json`), Claude Code's
 // own CLAUDECODE is set, or, outside a Herdr terminal, the program that ran it is one (parentProg: its command
@@ -2247,7 +2262,9 @@ export const BUILD_STATES = ["not-started", "building", "in-review", "done"];
 // a board as it comes; a column is worded as the board heads it, columnLabel).
 //   slices: the spec's [{ id }]; card: its card { id, status, terminal, started, rows } or null (none, or deleted);
 //   board: boardColumns(); live(terminal, started): whether an agent runs in that terminal (hc says it's live), asked
-//   only when it is the one thing that makes the spec Building: nothing started and a row before the finish column.
+//   only when it is the one thing that makes the spec Building: nothing started and a row before the finish column;
+//   gone(terminal, started): true only when hc says nobody is there to build (ended, made after Started, a shell
+//   left), asked for each row from the start column up to the finish column that names a terminal (stalled).
 // A slice counts as not started with no row, with a status the board hasn't (a typo, a column removed), or before the
 // start column. The state:
 //   done: every row in the last column; in-review: every row in the finish column or after it, not all done (an agent
@@ -2256,18 +2273,21 @@ export const BUILD_STATES = ["not-started", "building", "in-review", "done"];
 //   no slices or no slice rows (not on the board yet, card or no card) unless the card's agent runs. No board: a
 //   board as it comes (boardColumns({})).
 // Returns { state, total, started, inReview, done, notStarted: [slice ids], unknown: [slice ids whose row's status
-// the board hasn't], columns: [{ column, words, count, stage }] (rows per board column, the board's order; stage: what
+// the board hasn't], stalled: [slice ids whose row is from the start column up to the finish column with nobody on it:
+// its Terminal empty, or gone() says so; hc not answering leaves a row out], columns: [{ column, words, count, stage }] (rows per board column, the board's order; stage: what
 // a row there counts as, not-started, building, in-review or done), start, finish, startWords, finishWords, card: { id, column, words } | null,
 // onBoard, agent: { terminal } | null, why: not-started's reason ("no slices", "not on the board yet", "card in Todo") }.
-export function specBuildOf({ slices = [], card = null, board = null, live = () => false } = {}) {
+export function specBuildOf({ slices = [], card = null, board = null, live = () => false, gone = () => false } = {}) {
   // No board given: a board as it comes (Doing and Review), never every row counted as started.
   if (!board || !Array.isArray(board.columns) || !board.columns.length) board = boardColumns({});
   const cols = (board?.columns ?? BOARD_COLUMNS).map((c) => String(c).toLowerCase());
   const last = cols.length - 1, iStart = cols.indexOf(board?.start), iFin = cols.indexOf(board?.finish);
   const rows = Array.isArray(card?.rows) ? card.rows : [];
   const stageOf = (i) => (i === last ? "done" : iFin >= 0 && i >= iFin && i >= iStart ? "in-review" : i >= iStart && iStart >= 0 ? "building" : "not-started");
-  const counts = {}, notStarted = [], unknown = [], mine = [];
+  const counts = {}, notStarted = [], unknown = [], mine = [], stalled = [];
   let started = 0, inReview = 0, done = 0;
+  // In flight: from the start column up to the finish column (no finish column: the last).
+  const flightEnd = iFin >= 0 ? iFin : last;
   for (const s of Array.isArray(slices) ? slices : []) {
     const row = rows.find((r) => lowId(r?.slice) === lowId(s?.id)) ?? null;
     if (row) mine.push(row);
@@ -2279,11 +2299,17 @@ export function specBuildOf({ slices = [], card = null, board = null, live = () 
     started++;
     if (i === last) done++;
     else if (iFin >= 0 && i >= iFin) inReview++;
+    if (i >= iStart && i < flightEnd) {
+      const t = String(row.terminal ?? "").trim();
+      let off = !t;
+      if (t) { try { off = gone(t, String(row.started ?? "").trim() || null) === true; } catch { off = false; } }
+      if (off) stalled.push(s.id);
+    }
   }
   const total = Array.isArray(slices) ? slices.length : 0;
   const cardCol = card ? (cols.includes(String(card.status ?? "").trim().toLowerCase()) ? String(card.status).trim().toLowerCase() : cols[0] ?? "") : null;
   const out = {
-    state: null, total, started, inReview, done, notStarted, unknown,
+    state: null, total, started, inReview, done, notStarted, unknown, stalled,
     columns: cols.filter((c) => counts[c]).map((c) => ({ column: c, words: columnLabel(c), count: counts[c], stage: stageOf(cols.indexOf(c)) })),
     start: board?.start ?? null, finish: board?.finish ?? null, startWords: columnLabel(board?.start), finishWords: columnLabel(board?.finish),
     card: card ? { id: card.id ?? null, column: cardCol, words: columnLabel(cardCol) } : null,
@@ -2331,6 +2357,8 @@ export function buildNote(b) {
     if (c.stage !== "building" && c.stage !== "in-review") continue;
     parts.push(parts.length ? `${c.count} in ${c.words}` : `${c.count} ${of} in ${c.words}`);
   }
+  // Rows whose builder closed (specBuildOf stalled): "S1's builder closed", "S1 and S2's builders closed".
+  if (b.stalled?.length) parts.push(`${andWords(b.stalled)}'s builder${b.stalled.length > 1 ? "s" : ""} closed`);
   if (b.agent && !b.started) parts.push(`agent in ${b.agent.terminal}`);
   if (b.notStarted?.length) parts.push(`${andWords(b.notStarted)} not started`);
   return `building: ${parts.join(", ")}`;
@@ -3044,6 +3072,85 @@ export function doneWords(r, { board = null, rows = null } = {}) {
   let line = `${r.card} (${r.slice}) is in ${columnLabel(r.status)}${r.branchWritten ? `, on ${r.branch}` : ""}.${crit ? ` ${crit}.` : ""}`;
   if (r.neverStarted) line += ` It was never started: spec start didn't run for ${r.slice}, so its row has no agent or started date.${noBranchWords(r)}`;
   return [line, cardLine].filter(Boolean).join("\n");
+}
+
+// spec unstart <id> <slice>...: each named row back to the board's first column, its Terminal and Started cleared,
+// and its Branch cleared unless that branch holds work (ctx.branches[slice].kept: commits not on the repo's default
+// branch, or a pull request); the card back to the column before the start column once no row is at or past it (only
+// from the start column itself), and its branch: line out once no row has a Branch. Only the card is written, never
+// git. Refused, nothing written, for a slice the spec hasn't, a row before the start column (not started), one in the
+// finish column or later, or one another live agent is on (ctx.agents[slice]: rowAgent's answer, asked for each named
+// row whose terminal isn't the caller's; hc not answering refuses too). Several slices: one refusal writes none.
+// ctx: sliceStart's spec, slices, card, rows, board and who; slice: the ids; branches: { [slice]: { kept, why,
+// commits, unknown } } for rows with a Branch. Answers a refusal or { ok: true, card, results: [{ slice, from, to,
+// branch, kept, why, commits, unknown }], set, fields, cardMoved, cardWas, branchRemoved }.
+export function slicesUnstart(ctx) {
+  const { card = null, board, who = {} } = ctx;
+  const ids = Array.isArray(ctx.slice) ? ctx.slice : [ctx.slice];
+  const cols = board.columns, st = cols.indexOf(board.start), fin = cols.indexOf(board.finish);
+  const first = cols[0];
+  const set = {}, results = [];
+  for (const id of ids) {
+    const f = sliceFirst({ ...ctx, slice: id }, false);
+    if (!f.ok) return f;
+    const { slice: sl, row } = f;
+    const at = row ? columnAt(cols, row.status) : -1;
+    if (!row || st < 0 || at < st) {
+      return { ok: false, error: "not-started", slice: sl.id, status: row ? cols[at] : null,
+        message: row ? `${sl.id} isn't started (it's in ${columnLabel(cols[at])}), so there is nothing to put back. Nothing written.`
+          : `${sl.id} isn't started (it has no row${card ? ` on ${card.id}` : ""} yet), so there is nothing to put back. Nothing written.` };
+    }
+    if (fin >= 0 && at >= fin) {
+      return { ok: false, error: "finished", slice: sl.id, status: cols[at],
+        message: `${sl.id} is in ${columnLabel(cols[at])}: Put back takes only a slice before ${columnLabel(cols[fin])}. Nothing written.` };
+    }
+    const term = String(row.terminal ?? "").trim();
+    const branch = String(row.branch ?? "").trim() || null;
+    const mine = Boolean(who.terminal) && term === who.terminal;
+    const a = term && !mine ? ctx.agents?.[sl.id] ?? { unknown: true } : null;
+    if (a?.unknown) {
+      return { ok: false, error: "unknown", slice: sl.id, agent: { terminal: term }, ...(a.why ? { why: a.why } : {}),
+        message: a.why === "missing"
+          ? `${sl.id} names an agent in ${term}, and hc isn't on PATH here to say whether it's still there. Nothing written; run this from a Herdr terminal.`
+          : `${sl.id} names an agent in ${term}, and hc couldn't say whether it's still there. Nothing written; try again.` };
+    }
+    if (a?.live) {
+      return { ok: false, error: "agent", slice: sl.id, agent: { name: a.name, terminal: term },
+        message: `${a.name} in ${term} is building ${sl.id}${branch ? ` on ${branch}` : ""}. Go to it, or close it first. Nothing written.` };
+    }
+    const b = branch ? ctx.branches?.[sl.id] ?? null : null;
+    // A branch nobody could look at stays: clearing it could lose the way back to the work.
+    const kept = Boolean(branch) && (!b || b.kept !== false);
+    const cells = { status: first, terminal: "", started: "" };
+    if (branch && !kept) cells.branch = "";
+    // Only what changes.
+    for (const k of Object.keys(cells)) if (String(cells[k]) === String(row[k] ?? "").trim()) delete cells[k];
+    if (Object.keys(cells).length) set[sl.id] = cells;
+    results.push({ slice: sl.id, from: cols[at], to: first, branch, kept, why: b?.why ?? (branch ? "nobody could look at it" : null), commits: b?.commits ?? null, unknown: Boolean(branch && (!b || b.unknown)) });
+  }
+  const after = rowsAfter(ctx.rows, set);
+  const cardAt = columnAt(cols, card?.status);
+  const fields = {};
+  // The card follows its rows: none left at or past the start column, a card in the start column goes to the one before.
+  const started = after.some((r) => columnAt(cols, r.status) >= st);
+  if (!started && st > 0 && cardAt === st) fields.status = cols[st - 1];
+  if (String(card?.branch ?? "").trim() && !after.some((r) => String(r.branch ?? "").trim())) fields.branch = null;
+  return { ok: true, card: card.id, results, set, fields, cardMoved: fields.status ?? null, cardWas: cols[cardAt], branchRemoved: "branch" in fields };
+}
+
+// spec unstart's line for a slice (the spec's Surface): "S1 back to Backlog: feat/x kept on its row (2 commits not on
+// main).", "S1 back to Backlog: branch cleared (feat/x has nothing that isn't on main).", "S1 back to Backlog (no
+// branch on its row)."
+export function unstartWords(x) {
+  const to = columnLabel(x.to);
+  if (!x.branch) return `${x.slice} back to ${to} (no branch on its row).`;
+  if (x.kept) return `${x.slice} back to ${to}: ${x.branch} kept on its row (${x.why}).`;
+  return `${x.slice} back to ${to}: branch cleared (${x.why}).`;
+}
+// And the card's: "HER-77 back to Todo; its branch: line removed.", "HER-77 stays in Todo."
+export function unstartCardLine(r) {
+  const tail = r.branchRemoved ? "; its branch: line removed" : "";
+  return r.cardMoved ? `${r.card} back to ${columnLabel(r.cardMoved)}${tail}.` : `${r.card} stays in ${columnLabel(r.cardWas)}${tail}.`;
 }
 
 // ---------------------------------------------------------------------------------------------
