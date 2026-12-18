@@ -160,7 +160,8 @@ function loadWorkspace(id) {
   const root = expand(cfg.root);
   const folders = (Array.isArray(cfg.folders) ? cfg.folders : []).map((f) => {
     const e = expand(f);
-    return e.startsWith("/") || /^[A-Za-z]:[\\/]/.test(e) ? e : `${root}/${e}`;
+    // "." is the root itself (as the switcher's defs.js reads it).
+    return e.startsWith("/") || /^[A-Za-z]:[\\/]/.test(e) ? e : e === "." ? root : `${root}/${e}`;
   });
   const block = F.readBlock(cfg, { id, wsDir: dir, root, home: HOME, efforts: EFFORTS });
   return { id, dir, file: `${dir}/workspace.jsonc`, text, cfg, name: String(cfg.name || id), root, folders, block };

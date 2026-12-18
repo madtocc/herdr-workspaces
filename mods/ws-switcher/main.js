@@ -8,6 +8,8 @@
 // spaces and agents. While the shown workspace has no spaces, it shows the layout's
 // empty block (another copy of this mod, props.empty) in place of the work column,
 // which would otherwise show some other workspace's space (coverWork()).
+// The workspace menu's Workspace settings… (and a workspace's right-click's) opens ws-spaces' dialog for that
+// workspace; Scratch and All spaces keep their Edit … settings / workspaces folder row.
 //
 // Files it writes: ~/.herdr/workspaces/.index (the workspaces' folders, for
 // bin/herdr-ws-agent) and, from "New workspace…", a new workspace's
@@ -468,6 +470,10 @@ const folderTip = (path) => `${tilde(path)}: its settings (workspace.jsonc) and 
 // The menu's "Edit … settings" row: the sidebar copy opens the folder (the menu closes as the row runs, and
 // a popup's tasks end with it, so the steps below couldn't wait there).
 const askOpenFolder = (path) => setShared("workspaces.folder.open", { path, at: Date.now() });
+// Workspace settings… (the gear's, a workspace's right-click): ws-spaces' dialog for that workspace, on Projects. It
+// opens over whatever is shown (no workspace, space or tab is switched) and writes only that workspace's file.
+const askWsSettings = (id) => openOverlay({ mod: "ws-spaces", kind: "dialog", modal: true, width: 640, height: 600, props: { settings: { ws: id, tab: "projects" } } });
+const settingsTip = (d) => `${d.name}'s Projects list and details, saved together (${tilde(d.dir)}/workspace.jsonc)`;
 
 // Add rule…: its dialog (a copy of this mod), for that workspace (null: only All workspaces). It writes
 // the file itself, so it needs no sidebar copy. ws-tabs opens the same dialog for the palette's
@@ -2911,7 +2917,8 @@ export default class Workspaces extends View {
       const now = groupOf(owner);
       return frame([...back(), head(owner.name),
         row("ws-m-rename", icon("square-pen"), `Rename ${owner.name}…`, div(), () => askFor("rename", 236, owner.id)),
-        editRow("ws-m-files", `Edit ${owner.name}'s settings`, owner.dir, folderTip(owner.dir)),
+        owner.scratch ? editRow("ws-m-files", `Edit ${owner.name}'s settings`, owner.dir, folderTip(owner.dir))
+          : row("ws-m-settings", icon("settings"), "Workspace settings\u2026", div(), () => askWsSettings(owner.id), { tip: settingsTip(owner) }),
         ...fileRowsOf(owner, "ws-m"),
         ...(owner.scratch || owner.error ? [] : [row("ws-m-group", icon("layers"), now ? `Change ${owner.name}'s group…` : `Put ${owner.name} in a group…`, hint(now ?? "", "›"),
           (cx) => { this.grouping = owner.id; this.newGroupIn.set_value(""); this.newGroupIn.focus(); cx.notify(); },
@@ -3314,7 +3321,10 @@ export default class Workspaces extends View {
     }
     if (items.length) items.push(line());
     const target = active?.dir ?? dir();
-    items.push(editRow("ws-edit", active ? `Edit ${active.name}'s settings` : "Open the workspaces folder", target, active ? folderTip(target) : tilde(target)));
+    // A named workspace: Workspace settings… (its dialog has the file and the folder too). Scratch and All spaces: the folder.
+    items.push(active && !active.scratch
+      ? row("ws-settings", icon("settings"), "Workspace settings\u2026", div(), () => askWsSettings(active.id), { tip: settingsTip(active) })
+      : editRow("ws-edit", active ? `Edit ${active.name}'s settings` : "Open the workspaces folder", target, active ? folderTip(target) : tilde(target)));
     if (!active) return items;
     // Specs on in Settings > Experimental and off here (no "decisions" block): the way to turn it on, the
     // Specs view's own screen for that, shown full size (the sidebar copy shows it; while it isn't

@@ -26,9 +26,15 @@ needs you elsewhere is in the tab bar's bell (below), not on the switcher.
   (Changes, when that's what's shown) without switching spaces, even with no
   space open; ⌥-click opens it beside the terminal. The folder button in the
   header opens the workspace's root the same way. `+` lists the workspace's
-  folders with a tick on the ones shown: tick and untick as many as you like.
-  It and Remove from Projects (right-click) edit `workspace.jsonc` with its
-  comments kept; nothing on disk is deleted. The right-click menu also
+  folders with a tick on the ones shown: tick and untick as many as you like;
+  unticking (or Hide from Projects, right-click) only hides the row, and the
+  workspace menu, Agents and Specs keep the folder. Remove from workspace…
+  (right-click) asks, then takes a folder out. They edit `workspace.jsonc` with
+  its comments kept; nothing on disk is deleted.
+- **Workspace settings** (the gear, or a workspace's right-click in the
+  switcher): one workspace's dialog. Projects has a switch per folder for its
+  row in the sidebar; edits wait for Save changes, which writes that
+  workspace's file once and refuses to write over changes made elsewhere. The right-click menu also
   starts an agent or a terminal there and makes a worktree. Every 5 minutes,
   while the window is visible, each repository is fetched in the background
   (Refresh fetches now); a project behind shows **Pull** on hover, which only
@@ -968,7 +974,8 @@ in each repository every 5 minutes while the window is visible and on Refresh, a
 on Pull `git merge --ff-only` with the upstream; Hand to agent there types into the
 agent in that folder with `hc send` or starts the workspace's default agent. It writes `~/.herdr/workspaces/.index`, a new
 workspace's files when you make one, its `workspace.jsonc` when you rename it,
-change its group or add or remove a project (`folders` only, comments kept), its `AGENTS.md` or `BRIEF.md` when you open one that isn't
+change its group or add or remove a project (`folders` only, comments kept), show or hide a
+project in Projects (`hiddenProjects` only, from the `+`, a row's menu or Workspace settings), its `AGENTS.md` or `BRIEF.md` when you open one that isn't
 there yet from the workspace menu (a starter comment), its `AGENTS.md` or
 `~/.herdr/AGENTS.md` when you add a rule (one list item; the guide is first made from
 its starter when there is none), `~/.herdr/workspaces/.order.json` when you drag, fold, hide or unhide in

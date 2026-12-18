@@ -49,6 +49,11 @@
 // header and space rows under the projects, only where one has spaces in the workspace or wants attention
 // (a login, a reconnect, the logout warning). A folder that isn't there any more is dimmed, "Missing".
 // Scratch and All spaces keep the Spaces list as it was.
+// Hidden projects ("hiddenProjects" in workspace.jsonc, projfacts.js): only this list leaves them out; the
+// workspace menu, Agents (shared "workspaces.projects" keeps every project) and Specs keep them. Every one hidden:
+// Show folders, which opens Workspace settings (wssettings.js, this mod as a dialog). The +'s picker ticks rows in
+// and out of Projects at once and adds the root's other folders; a row's menu has Hide from Projects and Remove
+// from workspace…, which asks first (RemoveDialog).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
@@ -57,12 +62,13 @@ import { exec } from "./posix.js";
 import { repoName, spaceAvatar, sameAsName } from "./names.js";
 import { placeKey, parsePlaceKey, cwdByTab, placeFromMap, whereFromMap, orderingKey, dueKeys } from "./spacefacts.js";
 import { projectsMode, projectPaths, projectRows, blockPx, projectAsk, pushAsk, litPath, ROW as PROJECT_ROW, withFolders, pickerRows, projectMenuItems, menuHeight,
-  STATUS_SH, parseStatus, FETCH_SH, dueRepos, tailOf, pullOffered, fetchWord, statusWords, pulledTitle, pullWhy, pullHandMessage } from "./projfacts.js";
+  hiddenSet, visibleRows, hiddenNow, settingsText, removeWords, STATUS_SH, parseStatus, FETCH_SH, dueRepos, tailOf, pullOffered, fetchWord, statusWords, pulledTitle, pullWhy, pullHandMessage } from "./projfacts.js";
 import { agentHere, atShell, handPlan, presetsOf, startPlan } from "./handfacts.js";
 import { openFloating } from "./floatfile.js";
+import { SettingsDialog, RemoveDialog, SETTINGS_SIZE } from "./wssettings.js";
 
 // What the Projects popups (the +'s menu, a row's right-click menu) ask the list's own copy to do: a short list,
-// newest last, each id done once (takeAsks()): { id, action: "add" | "choose" | "remove" | "pull" | "refresh", ws, path?, at }.
+// newest last, each id done once (takeAsks()): { id, action: "add" | "choose" | "remove" | "hide" | "show" | "pull" | "refresh", ws, path?, at }.
 // A popup's tasks end when it closes, so the file edits, the folder picker and git run in the list's copy.
 const ASKS = "workspaces.projects.ask";
 const askProjects = (ask) => {
@@ -154,6 +160,9 @@ export default class Spaces extends View {
   init(_props, cx) {
     // A popup copy (the Projects +'s menu, a project's right-click menu): only the menu.
     if (props()?.projectMenu || props()?.showMenu) { this.at = -1; this.handle = cx.focus_handle(); this.handle.focus(); return; }
+    // A dialog copy: Workspace settings (wssettings.js), or the ask before a folder leaves the workspace.
+    if (props()?.settings) { this.dlg = new SettingsDialog(cx, { MARK }); return; }
+    if (props()?.removeAsk) { this.dlg = new RemoveDialog(cx, { askProjects }); return; }
     // The popups' asks already there at start were for an earlier run: none is done again.
     this.asksDone = new Set((Array.isArray(shared(ASKS)) ? shared(ASKS) : []).map((a) => a?.id));
     // Projects' git (S3): path -> its refs (parseStatus), common dir -> its last fetch ({ at, ok, failed }; only `at`
@@ -649,6 +658,20 @@ export default class Spaces extends View {
     return this.projList;
   }
 
+  // The rows Projects draws: the projects less those hidden from it ("hiddenProjects", projfacts.js visibleRows), in
+  // the workspace's order. Agents, the git reads, the 5-minute fetch and Refresh keep every project.
+  shownProjects(ws) {
+    const rows = this.projects(ws);
+    const key = `${this.projKey}\n${ws?.root ?? ""}\n${(ws?.hidden ?? []).join("\n")}`;
+    if (this.shownKey !== key) { this.shownKey = key; this.shownList = visibleRows(rows, hiddenSet(ws?.hidden, ws?.root, home()), ws?.real); }
+    return this.shownList;
+  }
+
+  // Workspace settings (wssettings.js) for a workspace, on Projects: from the +'s picker and the empty list's Show folders.
+  openSettings(ws) {
+    if (ws?.id) openOverlay({ mod: "ws-spaces", kind: "dialog", modal: true, ...SETTINGS_SIZE, props: { settings: { ws: ws.id, tab: "projects" } } });
+  }
+
   // Which projects' folders are there: one that was moved or deleted is drawn Missing, and nothing runs
   // in it. From checkNew() (a timer), when the list changed and every FALLBACK.
   checkProjects(cx) {
@@ -936,6 +959,7 @@ export default class Spaces extends View {
       if (!def) continue;
       if (a.action === "add" && typeof a.path === "string") this.editFolders(def, { add: a.path }, cx);
       else if (a.action === "remove" && typeof a.path === "string") this.editFolders(def, { remove: a.path }, cx);
+      else if ((a.action === "hide" || a.action === "show") && typeof a.path === "string") this.editFolders(def, { [a.action]: a.path }, cx);
       else if (a.action === "pull" && typeof a.path === "string") this.pull(a.path, cx);
       else if (a.action === "refresh" && typeof a.path === "string") this.refreshNow([a.path], cx);
       else if (a.action === "choose") {
@@ -957,8 +981,9 @@ export default class Spaces extends View {
   // Adds a folder to the workspace's "folders" (or takes one out), in workspace.jsonc, its comments and layout kept
   // (projfacts.js withFolders). While "folders" is empty, the projects listed now are written out first. A folder
   // already listed, by another way to it too (a symlink, ~), is refused with a note. The switcher reads the file
-  // again when it changes, and the list follows.
-  editFolders(def, { add = null, remove = null }, cx) {
+  // again when it changes, and the list follows. hide / show: a project's row out of Projects or back, in
+  // "hiddenProjects" only (settingsText); a folder taken out loses its hidden entry too.
+  editFolders(def, { add = null, remove = null, hide = null, show = null }, cx) {
     if (def.error) { this.brokenFile(def); return; }
     const file = `${def.dir}/workspace.jsonc`, current = projectPaths(def);
     cx.spawn(async (cx) => {
@@ -977,16 +1002,28 @@ export default class Spaces extends View {
         }
         const text = await readTextFile(file);
         if (text === null) throw new Error(`${tildePath(file)} isn't there`);
-        const out = withFolders(text, { add, remove, auto: current, root: def.root, home: home() });
+        let out;
+        if (add) out = withFolders(text, { add, remove, auto: current, root: def.root, home: home() });
+        else {
+          const now = hiddenNow(text, current, home());
+          if (!now) { this.brokenFile(def); return; }
+          const hid = new Set(now.hidden);
+          if (hide) hid.add(hide);
+          if (show) hid.delete(show);
+          if (remove && !current.includes(remove)) return; // gone already (another remove, a hand edit)
+          out = settingsText(text, { members: current, hide: hid, remove: remove ? [remove] : [], home: home() });
+          if (!out.error && !out.changed) return;
+        }
         if (out.error === "invalid") { this.brokenFile(def); return; }
         if (out.error === "listed") { notify({ title: `${base(add)} is in Projects already`, body: tildePath(add), level: "info" }); return; }
         if (out.error === "absent") return; // gone already (another remove, a hand edit)
-        if (out.error === "last") { notify({ title: `${base(remove)} is ${def.name}'s only project`, body: "Add another before removing it: an empty list would show the root's folders again.", level: "info" }); return; }
+        if (out.error === "last") { notify({ title: `${base(remove)} is ${def.name}'s only folder`, body: "It stays: an empty list would find the root's folders again. Hide it from Projects instead.", level: "info" }); return; }
         if (out.error) throw new Error("its folders list couldn't be changed safely; edit it by hand");
         // Replaced only when it's still the text read (another edit meanwhile: refused, not overwritten).
         await writeTextFile(file, out.text, text);
       } catch (e) {
-        notify({ title: add ? `Couldn't add ${base(add)}` : `Couldn't remove ${base(remove)}`, body: String(e?.message ?? e), level: "error" });
+        const what = add ? `add ${base(add)}` : remove ? `remove ${base(remove)}` : `${hide ? "hide" : "show"} ${base(hide ?? show)}`;
+        notify({ title: `Couldn't ${what}`, body: String(e?.message ?? e), level: "error" });
       } finally {
         finished();
       }
@@ -994,35 +1031,45 @@ export default class Spaces extends View {
     });
   }
 
-  // The Projects +: a picker of the workspace's folders, ticked where Projects shows them, and Choose folder… (no
-  // folder to offer: the folder picker at once). It stays open while you tick and untick.
+  // The Projects +: Workspace settings…, then the workspace's folders ticked where Projects shows them (a tick or
+  // untick saves at once and only shows or hides the row), the root's folders that aren't in the workspace (Add to
+  // workspace) and Choose folder…. It stays open while you tick and untick.
   openAddMenu(ws) {
     if (ws.error) { this.brokenFile(ws); return; }
-    const rows = pickerRows(ws, projectPaths(ws));
-    if (!rows.length) { askProjects({ action: "choose", ws: ws.id }); return; }
-    const height = Math.min(menuHeight(this.showItems(rows)), 480);
-    openOverlay({ mod: "ws-spaces", kind: "popup", width: 240, height, props: { showMenu: { ws: ws.id, name: ws.name } } });
+    const items = this.showItems(this.pickerNow(ws.id), ws);
+    openOverlay({ mod: "ws-spaces", kind: "popup", width: 260, height: Math.min(menuHeight(items.filter((it) => !it.head)) + items.filter((it) => it.head).reduce((n, it) => n + 26 + (it.sep ? 9 : 0), 0), 520),
+      props: { showMenu: { ws: ws.id, name: ws.name } } });
   }
-  // The picker's rows as menu items: a tick in the icon's place (check), then Choose folder….
-  showItems(rows) {
-    return [...rows.map((r) => ({ id: `pick:${r.path}`, label: r.label, check: r.on, row: r, disabled: r.on && r.last,
-      tip: r.on && r.last ? `${tildePath(r.path)}\nThe only project stays: tick another first` : tildePath(r.path) })),
-      { id: "choose", label: "Choose folder…", icon: "mods/workspace-chrome/plus.svg", sep: rows.length > 0 }];
+  // The picker's parts as menu items: a header (head) has no click; a member row has its tick in the icon's place
+  // (check), an Add to workspace row a + (a tick while its add is on the way).
+  showItems(p, ws) {
+    const items = [{ id: "settings", label: "Workspace settings\u2026", icon: "mods/workspace-chrome/settings.svg", tip: `${ws?.name ?? "This workspace"}'s Projects list and details` }];
+    if (p.rows.length) items.push({ id: "head-show", head: true, label: "Show in Projects \u00b7 Saves immediately", sep: true },
+      ...p.rows.map((r) => ({ id: `pick:${r.path}`, label: r.label, check: r.on, row: r, tip: `${tildePath(r.path)}\n${r.on ? "Untick to hide its row here only" : "Hidden from Projects: tick to show it"}` })));
+    if (p.add.length) items.push({ id: "head-add", head: true, label: "Add to workspace", sep: true },
+      ...p.add.map((r) => ({ id: `add:${r.path}`, label: r.label, icon: "mods/workspace-chrome/plus.svg", add: r, check: this.wanted?.[r.path]?.on ? true : undefined, tip: `${tildePath(r.path)}\nAdds it to the workspace's folders, shown in Projects` })));
+    items.push({ id: "choose", label: "Choose folder\u2026", icon: "mods/workspace-chrome/plus.svg", sep: true });
+    return items.map((it) => (it.check === undefined ? (({ check, ...rest }) => rest)(it) : it));
   }
   // The picker's rows now: the file as the switcher last read it, with the clicks not in it yet (5 s at most).
   pickerNow(wsId) {
     const ws = (shared("workspaces.defs") ?? []).find((d) => d.id === wsId);
-    if (!ws) return [];
-    const listed = projectPaths(ws), now = Date.now();
+    if (!ws) return { rows: [], add: [] };
+    const members = projectPaths(ws), hidden = hiddenSet(ws.hidden, ws.root, home()), now = Date.now();
+    const asFile = pickerRows(ws, members, hidden);
     this.wanted ??= {};
-    for (const [k, v] of Object.entries(this.wanted)) if (listed.includes(k) === v.on || now - v.at > 5000) delete this.wanted[k];
-    return pickerRows(ws, listed, Object.fromEntries(Object.entries(this.wanted).map(([k, v]) => [k, v.on])));
+    for (const [k, v] of Object.entries(this.wanted)) {
+      const r = asFile.rows.find((x) => x.path === k);
+      if ((r && r.on === v.on) || now - v.at > 5000) delete this.wanted[k];
+    }
+    const asked = Object.fromEntries(Object.entries(this.wanted).map(([k, v]) => [k, v.on]));
+    return { ...pickerRows(ws, members, hidden, asked), ws };
   }
 
   // A project's right-click menu (projfacts.js projectMenuItems()).
   menuFacts(ws, r) {
     const st = this.status?.[r.path];
-    return { ws: ws.id, path: r.path, label: r.label, git: Boolean(this.isGit?.has(r.path)), missing: Boolean(this.missing?.has(r.path)), broken: Boolean(ws.error),
+    return { ws: ws.id, wsName: ws.name, path: r.path, label: r.label, git: Boolean(this.isGit?.has(r.path)), missing: Boolean(this.missing?.has(r.path)), broken: Boolean(ws.error),
       last: this.projects(ws).length === 1,
       status: Boolean(st), pull: pullOffered(st), busy: this.running?.[r.path] ?? null };
   }
@@ -1046,13 +1093,23 @@ export default class Spaces extends View {
     if (!it || it.disabled) return;
     const done = () => closeOverlay(p.overlay);
     if (p.showMenu) {
+      if (it.head) return;
       if (it.id === "choose") { askProjects({ action: "choose", ws: p.showMenu.ws }); return done(); }
-      // A tick or untick: the list's copy edits "folders"; the picker stays open, showing it as asked until the file says so.
-      const r = it.row;
+      if (it.id === "settings") { done(); return this.openSettings({ id: p.showMenu.ws }); }
       this.wanted ??= {};
+      // Add to workspace: the list's copy adds it to "folders" (shown); it then moves up among the ticked rows.
+      if (it.add) {
+        if (this.wanted[it.add.path]) return;
+        this.wanted[it.add.path] = { on: true, at: Date.now() };
+        askProjects({ action: "add", ws: p.showMenu.ws, path: it.add.path });
+        return;
+      }
+      // A tick or untick: the list's copy shows or hides the row ("hiddenProjects" only); the picker stays open,
+      // showing it as asked until the file says so.
+      const r = it.row;
       if (!r || this.wanted[r.path]) return;
       this.wanted[r.path] = { on: !r.on, at: Date.now() };
-      askProjects({ action: r.on ? "remove" : "add", ws: p.showMenu.ws, path: r.path });
+      askProjects({ action: r.on ? "hide" : "show", ws: p.showMenu.ws, path: r.path });
       return;
     }
     const f = p.projectMenu;
@@ -1073,6 +1130,12 @@ export default class Spaces extends View {
       case "worktree":
         done();
         return openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { folder: f.path, action: "new" } });
+      case "remove":
+        // Remove from workspace asks first (RemoveDialog): what leaving the workspace means, or, for its only folder,
+        // Hide from Projects instead.
+        done();
+        return openOverlay({ mod: "ws-spaces", kind: "dialog", modal: true, width: 440, height: 230,
+          props: { removeAsk: { ws: f.ws, wsName: f.wsName, path: f.path, label: f.label, last: Boolean(f.last) } } });
       default:
         askProjects({ action: it.id, ws: f.ws, path: f.path });
         return done();
@@ -1082,9 +1145,10 @@ export default class Spaces extends View {
   // The popups: a title, then the rows; ↑ ↓ Enter where it has the keyboard, the pointer lights its row.
   popupMenu() {
     const t = theme(), p = props() ?? {};
-    const items = p.projectMenu ? projectMenuItems(p.projectMenu) : this.showItems(this.pickerNow(p.showMenu?.ws));
-    const title = p.projectMenu ? p.projectMenu.label : `Projects in ${p.showMenu?.name ?? "this workspace"}`;
-    const live = items.map((it, i) => (it.disabled ? -1 : i)).filter((i) => i >= 0);
+    const pick = p.projectMenu ? null : this.pickerNow(p.showMenu?.ws);
+    const items = p.projectMenu ? projectMenuItems(p.projectMenu) : this.showItems(pick, pick.ws);
+    const title = p.projectMenu ? p.projectMenu.label : p.showMenu?.name ?? "This workspace";
+    const live = items.map((it, i) => (it.disabled || it.head ? -1 : i)).filter((i) => i >= 0);
     const step = (d) => {
       if (!live.length) return;
       const k = live.indexOf(this.at);
@@ -1100,7 +1164,11 @@ export default class Spaces extends View {
       })
       .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(title))
       .child(v_flex().id("pm-rows").flex_1().min_h(0).overflow_y_scrollbar()
-      .children(items.map((it, i) => v_flex()
+      .children(items.map((it, i) => it.head
+        // A section's header (the picker's Show in Projects, Add to workspace): words only, no click.
+        ? v_flex().when(Boolean(it.sep), (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+          .child(div().h(26).px(8).pt(7).flex_none().text_size(11).text_color(t.dim).truncate().child(it.label))
+        : v_flex()
         .when(Boolean(it.sep), (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
         .child(h_flex().id(`pm-${i}`).h(31).px(8).gap(9).rounded(7).items_center()
           .text_color(it.disabled ? t.dim : it.danger ? t.blocked : t.foreground)
@@ -1201,9 +1269,9 @@ export default class Spaces extends View {
       .child(div().text_color(lit ? t.foreground : missing ? t.dim : t.muted).child(spaceAvatar(r.name))));
   }
 
-  // The Projects list: a row per project, then the other machines that have spaces here or want attention.
+  // The Projects list: a row per project it shows, then the other machines that have spaces here or want attention.
   projectList(ws, t, collapsed, map) {
-    const rows = this.projects(ws);
+    const all = this.projects(ws), rows = this.shownProjects(ws);
     const lit = litPath(shared("workspaces.screen") ?? null, rows.map((r) => r.path));
     const drawn = rows.map((r) => (collapsed ? this.projectCell(r, t, lit === r.path) : this.projectRow(r, t, lit === r.path)));
     // workspace.jsonc doesn't read: say so, with the file a click away (floating, Files' one-file editor); the
@@ -1216,7 +1284,17 @@ export default class Spaces extends View {
         .child(div().id("projects-broken-why").text_size(12).text_color(t.blocked).truncate().tooltip(`${tildePath(file)}: ${ws.error}`).child("workspace.jsonc has an error"))
         .child(h_flex().child(div().id("projects-broken-open").px(8).py(3).rounded(6).border_1().border_color(t.border).text_size(12).text_color(t.foreground)
           .cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => openFloating(file).catch(() => {})).child("Open workspace.jsonc")))] : [];
-    const none = !rows.length && !collapsed && !file ? [div().px(8).h(PROJECT_ROW).flex_none().flex().items_center().text_size(12).text_color(t.dim).child("No projects yet")] : [];
+    // Every project hidden: Show folders, which opens Workspace settings on Projects (the root's button and + stay).
+    const showAll = () => this.openSettings(ws);
+    const none = rows.length || file ? [] : all.length
+      ? [collapsed
+        ? railCell(h_flex().id("projects-show").w(RAIL_CELL).h(26).rounded(6).justify_center().items_center().cursor_pointer().text_color(t.dim)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Every folder is hidden from Projects. Click to choose which to show").on_click(showAll)
+          .child(svg("mods/ws-switcher/eye.svg").size(13)))
+        : h_flex().px(8).h(PROJECT_ROW).flex_none().items_center().child(div().id("projects-show").text_size(12).text_color(t.muted).cursor_pointer()
+          .hover((s) => s.text_color(t.foreground)).tooltip(`Every folder of ${ws.name} is hidden from Projects; the workspace menu, Agents and Specs still have them`)
+          .on_click(showAll).child("Show folders"))]
+      : collapsed ? [] : [div().px(8).h(PROJECT_ROW).flex_none().flex().items_center().text_size(12).text_color(t.dim).child("No projects yet")];
     const remote = this.grouped(t, collapsed, map, true);
     this.activeAt = lit ? rows.findIndex((r) => r.path === lit) : -1;
     const fails = collapsed ? 0 : rows.filter((r) => this.pullFail?.[r.path] && !this.missing?.has(r.path)).length;
@@ -1301,6 +1379,7 @@ export default class Spaces extends View {
 
   render(cx) {
     if (props()?.projectMenu || props()?.showMenu) return this.popupMenu();
+    if (this.dlg) return this.dlg.render(cx);
     this.queueCheck(cx);
     // A popup's ask (setShared re-renders every mod): taken from a timer, outside render.
     const asks = shared(ASKS), lastAsk = Array.isArray(asks) && asks.length ? asks[asks.length - 1]?.id : null;
@@ -1348,8 +1427,8 @@ export default class Spaces extends View {
           .tooltip(this.refreshingAll ? "Fetching\u2026" : "Fetch every project now")
           .on_click((_e, cx) => { if (!this.refreshingAll) this.refreshNow(this.projects(ws).map((r) => r.path), cx); })
           .child(this.refreshingAll ? svg("mods/ws-files/refresh.svg").size(13).spin(900) : svg("mods/ws-files/refresh.svg").size(13))))
-        // Projects' Open root: the workspace's root in Files, when the root isn't a project row already.
-        .when(proj && !collapsed && Boolean(ws?.root) && !this.projects(ws).some((r) => r.path === ws.root.replace(/\/+$/, "")), el => el
+        // Projects' Open root: the workspace's root in Files, when the root isn't a project row already (a hidden one isn't).
+        .when(proj && !collapsed && Boolean(ws?.root) && !this.shownProjects(ws).some((r) => r.path === ws.root.replace(/\/+$/, "")), el => el
           .when(!this.isGit?.size, el => el.child(h_flex().flex_1()))
           .child(div().id("project-root").size(26).flex_none().flex().items_center().justify_center().rounded(6)
             .hover(s => s.bg(t.hover).text_color(t.foreground))
