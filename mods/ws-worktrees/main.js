@@ -34,6 +34,10 @@
 // Merge… on a row whose pull request is open, ready and without conflicts opens Changes' Merge pull request
 // dialog (ws-changes with props { dialog: "merge", … }; mergefacts.js, copied from ws-switcher). The switcher
 // merges it; the row says Merged once GitHub has said so there, dialog open or closed.
+// Sizes: each row's folder on disk (`du -sk`), one worktree at a time after the git reads, never on a timer of
+// its own: all of them when the screen opens or is shown again, on Refresh and after a removal; any other read
+// measures only the worktrees not measured yet. A measure that fails or takes over SIZE_LIMIT leaves the size out.
+// Not on Windows. The header adds them up; "Remove N finished…" says what it frees once all of those are measured.
 // Shared state: workspaces.worktrees.changed, a time, set after a removal so
 // the tab reads again; workspaces.pr.opened ({ at, … }, set by that dialog), the same after a pull
 // request was opened; workspaces.pr.merge (read only), the merges under way and how they ended.
@@ -45,11 +49,12 @@ import { View, div, svg } from "gpui-kit";
 import { closeAskFor, takeClose, leaveView } from "./viewclose.js";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { spaces, panes, terminals, agents, knownAgents, hc, run, theme, settings, shared, setShared, props, openOverlay, closeOverlay, home, readTextFile, writeTextFile, notify, checking, window } from "herdr";
-import { exec } from "./posix.js";
+import { exec, onWindows } from "./posix.js";
 import * as fs from "fs/promises";
 import { parseList, parseRefs, parsePrs, kindOf, labelOf, canMarkReady, readyArgs, markLabel, MARK_TIP, markBarTip, markReserve, keepReadied, markFailed, finished, ago, inside, unsaved, dotTip, removeLabel, removeReserve, readAgo, readAgain, opensLink, repoInfo, repoName, lockedReason,
   baseOf, fetchDue, behindChip, baseShort, updateButton, DIRTY_WHY, firstLine, mergeOutcome, unmergedOf, conflictTip, failLine, conflictStale,
-  prConflictChip, prHandButton, prHandState, prHandRefusal, realCwd, prBase as prBaseOf, prBaseRef, prHandBlock, sharedPrHand, sharedLine, mergeButton, MERGE_TEXT } from "./facts.js";
+  prConflictChip, prHandButton, prHandState, prHandRefusal, realCwd, prBase as prBaseOf, prBaseRef, prHandBlock, sharedPrHand, sharedLine, mergeButton, MERGE_TEXT,
+  duBytes, sizeText, sizeSum, SIZE_TIP, totalText, removeFinishedLabel } from "./facts.js";
 import { MERGE_KEY, mergeOverlay, withMerged, closedId } from "./mergefacts.js";
 import { loadScripts, saveScripts, allowScripts, runScript, markSetUp } from "./treescripts.js";
 import { canOpenPr, baseName as prBase } from "./prcreatefacts.js";
@@ -162,6 +167,20 @@ const UPDATING = new Set();
 // Hand to agent on rows with an open pull request, for every copy of the screen: worktree path -> its hand (facts.js
 // prHandState). Two presses, in one copy or two, hand it once; the second says it's already handed (F4).
 const PR_HANDS = new Map();
+// Each worktree's folder on disk, kept between reads (and workspaces): path -> { bytes (null: the measure failed), main, at }.
+const SIZES = new Map();
+// One queue and one measure for every copy of the screen (the layout's, tabs, panes, other windows), so two `du`
+// never run at once: path -> { main, owners } (the copies that asked). SIZED moves on after each size: each copy's
+// timer sees it and redraws.
+const SIZE_QUEUE = new Map();
+// The measure under way: { owner, at } (the copy whose task runs it, when its last `du` started). A closed copy's
+// task is cancelled without its finally, so close() frees it, and one silent for longer than a `du` may take is free too.
+let SIZING = null;
+let SIZED = 0;
+const sizingFree = () => { const d = SIZING ? Date.now() - SIZING.at : Infinity; return !(d >= 0 && d < SIZE_LIMIT + 5e3); };
+// A copy can use a size now: any but the layout's screen while it's hidden.
+const usable = (q) => [...q.owners].some((o) => !(o.follow && !o.showing));
+const SIZE_LIMIT = 30e3; // ms one `du` may take; a 14 GB checkout took 3.6 s
 const PR_HANDING = new Set(); // the paths whose press is under way
 const PR_PRESSED_AGAIN = new Set(); // the paths pressed again while their press was under way
 
@@ -276,9 +295,16 @@ function mark(def, t, size) {
 }
 
 const STALE = 60e3; // ms after which the screen, shown again, reads the worktrees again (shown all along: facts.js SHOWN_STALE)
-const ROW_MIN = 560; // a worktree row's least width in a narrow tab or pane: it scrolls sideways
+const ROW_MIN = 560; // a worktree row's least width in a narrow tab or pane: it scrolls sideways (60 more for the size)
 // Full size, a window narrower than this gets the narrow tab's layout (wrapping header, rows that scroll).
 const WIDE_MIN = 760;
+
+// A row's size, right-aligned in a 52px column, so the ages after it line up; empty until measured.
+const sizeCell = (path, t) => {
+  const b = SIZES.get(path)?.bytes;
+  return h_flex().id(`wt-size-${path}`).w(52).flex_none().justify_end().text_size(11.5).text_color(t.dim)
+    .when(typeof b === "number", (el) => el.tooltip(SIZE_TIP).child(sizeText(b)));
+};
 
 export default class Worktrees extends View {
   init(_props, cx) {
@@ -292,6 +318,10 @@ export default class Worktrees extends View {
     this.turn = 0;
     this.readAt = Date.now();
     this.showing = !this.follow;
+    // Sizes to measure after the next read: true every worktree (the screen opened), "stale" those measured over a
+    // minute ago (shown again), false only those never measured.
+    this.sizesDue = true;
+    this.sizedSeen = SIZED;
     this.reset();
     this.changed = shared("workspaces.worktrees.changed") ?? null;
     this.opened = shared("workspaces.pr.opened")?.at ?? null;
@@ -322,16 +352,33 @@ export default class Worktrees extends View {
       const opened = shared("workspaces.pr.opened")?.at ?? null;
       const prDone = opened !== this.opened || this.takeMerged(cx);
       this.opened = opened;
+      const sameWs = ws === this.workspace;
       if (ws !== this.workspace) {
         // Another workspace is shown: its worktrees from here. A read under way is dropped (turn).
         this.workspace = ws; this.changed = changed; this.turn++;
         this.reset();
+        this.sizesDue = true; // its screen opened: every size measured again
         this.load(cx);
         cx.notify();
       } else if (prDone || changed !== this.changed || readAgain({ back, reading: this.reading, readAt: this.readAt, now: Date.now(), away: STALE, seen: this.seen() })
         // Seen, with a repo's base due a fetch (5 minutes since its last, whoever fetched): read now, so what
         // merged on GitHub shows within 5 minutes. Not within 10 s of the last read, should a read fail early.
-        || (!this.reading && this.seen() && Date.now() - this.readAt > 10e3 && this.repos.some((r) => r.trees.length && r.fetch && fetchDue({ seen: true, last: FETCHED.get(r.main), now: Date.now() })))) { this.changed = changed; this.load(cx); }
+        || (!this.reading && this.seen() && Date.now() - this.readAt > 10e3 && this.repos.some((r) => r.trees.length && r.fetch && fetchDue({ seen: true, last: FETCHED.get(r.main), now: Date.now() })))) {
+        // After a removal, every size again: what's left may have changed with it (a shared folder).
+        if (changed !== this.changed) this.sizesDue = true;
+        this.changed = changed; this.load(cx);
+      }
+      // Shown again on the same workspace: the sizes measured over a minute ago, again (the read's end does it while
+      // a read is under way; another workspace's read measures all of its own).
+      if (back && sameWs) {
+        if (this.sizesDue !== true) this.sizesDue = "stale";
+        if (this.loaded && !this.reading && this.queueSizes()) cx.spawn(async (cx) => this.measure(cx));
+      }
+      // A size measured (by this copy or another): drawn.
+      if (SIZED !== this.sizedSeen) { this.sizedSeen = SIZED; cx.notify(); }
+      // Sizes this copy asked for and nobody is measuring (the copy that was closed, or hidden): carried on here.
+      // Only work already asked for: nothing is queued on a timer.
+      else if (SIZE_QUEUE.size && sizingFree() && [...SIZE_QUEUE.values()].some((q) => q.owners.has(this))) cx.spawn(async (cx) => this.measure(cx));
       // "Read 4m ago" moves on by itself, and so does a pull request row's hand ("Starting claude…", then "Handed to claude · t8").
       const said = readAgo(this.readAt, Date.now());
       const hands = (PR_HANDS.size ? JSON.stringify([...PR_HANDS.keys()].map((p) => this.prHand(p).state)) : "") + JSON.stringify(shared("workspaces.prs.hands") ?? null);
@@ -382,13 +429,15 @@ export default class Worktrees extends View {
     this.selected = new Set(); // the paths ticked for Remove selected
     this.anchor = null; // the row ticked or unticked last, and which of the two: a shift-click runs from it
     this.tipGone = null; // the id of a clicked button whose tooltip is held back (tip())
+    this.dropSizes(); // another workspace: the last one's sizes still to measure aren't
   }
 
   // Reads everything again, in a task of its own. Call it from a click, a timer
   // or init, never from render.
   // `fetch`: fetch every repo's base first (Refresh, a tab or pane copy opening); otherwise the
   // layout's screen fetches a repo while it's seen and its last fetch is 5 minutes old.
-  load(cx, { fetch = false } = {}) {
+  load(cx, { fetch = false, sizes = false } = {}) {
+    if (sizes) this.sizesDue = true;
     cx.spawn(async (cx) => this.read(cx, fetch));
   }
 
@@ -417,6 +466,9 @@ export default class Worktrees extends View {
         this.settle(started);
         const there = new Set(repos.flatMap((r) => r.trees.map((x) => x.path)));
         for (const path of [...this.selected]) if (!there.has(path)) this.selected.delete(path);
+        // A size of a worktree that's gone goes with it (one made again at the same path is measured anew).
+        const mains = new Set(repos.map((r) => r.main));
+        for (const [path, s] of SIZES) if (mains.has(s.main) && !there.has(path)) SIZES.delete(path);
         cx.notify();
         // Each repo's base fetched (when due), then its counts read again: the chips count against
         // the base as fetched. A failed fetch is quiet: the counts stay against the last one.
@@ -458,8 +510,58 @@ export default class Worktrees extends View {
       } catch (e) {
         notify({ title: "Couldn't read the worktrees", body: message(e), level: "error" });
       }
-      if (turn === this.turn) { this.reading = false; this.readAt = Date.now(); cx.notify(); }
+      if (turn === this.turn) {
+        this.reading = false; this.readAt = Date.now(); cx.notify();
+        // Sizes last, in this read's own task: a slow `du` never holds up what git and GitHub said.
+        if (this.queueSizes()) await this.measure(cx);
+      }
     }
+  }
+
+  // Sizes, after the git reads: every worktree when they're due (the screen opened or was shown again, Refresh,
+  // a removal), else only those not measured yet. The layout's screen measures nothing while it isn't shown.
+  // One `du` at a time, in a task of its own, never from render; a failed or slow one leaves that size out.
+  // queueSizes() puts what's due in the queue and says whether a measure should start (none is under way);
+  // measure(cx) works through the queue.
+  queueSizes() {
+    if (onWindows() || (this.follow && !this.showing)) return false;
+    const due = this.sizesDue, now = Date.now();
+    this.sizesDue = false;
+    for (const r of this.repos) for (const x of r.trees) {
+      const had = SIZES.get(x.path);
+      if (!(due === true || !had || (due === "stale" && !(now - had.at >= 0 && now - had.at < STALE)))) continue;
+      const q = SIZE_QUEUE.get(x.path) ?? { main: r.main, owners: new Set() };
+      q.owners.add(this);
+      SIZE_QUEUE.set(x.path, q);
+    }
+    return sizingFree() && SIZE_QUEUE.size > 0;
+  }
+
+  // The queue's next path whose copy can still use it: one the layout's screen asked for waits while that screen
+  // is hidden (shown again, it asks anew). Whichever copy's task runs the queue, it measures for all of them.
+  async measure(cx) {
+    if (!sizingFree()) return;
+    const me = { owner: this, at: Date.now() };
+    SIZING = me;
+    try {
+      // Another task took over (this one was silent too long): it carries on, this one stops.
+      while (SIZING === me) {
+        const next = [...SIZE_QUEUE].find(([, q]) => usable(q));
+        if (!next) break;
+        const [path, q] = next;
+        SIZE_QUEUE.delete(path);
+        me.at = Date.now();
+        const r = await exec("du", ["-sk", path], { timeout: SIZE_LIMIT }).catch(() => null);
+        SIZES.set(path, { bytes: duBytes(r), main: q.main, at: Date.now() });
+        SIZED++;
+        cx.notify();
+      }
+    } finally { if (SIZING === me) SIZING = null; }
+  }
+
+  // This copy's sizes still to measure, out of the queue (another workspace shown, or the copy closed).
+  dropSizes() {
+    for (const [path, q] of SIZE_QUEUE) { q.owners.delete(this); if (!q.owners.size) SIZE_QUEUE.delete(path); }
   }
 
   // Rows whose pull request GitHub just said is merged (a Merge… of ours, its dialog open or not): Merged at once, and
@@ -905,6 +1007,10 @@ export default class Worktrees extends View {
     });
   }
 
+  // Closed: its sizes still to measure leave the queue.
+  // The measure it ran stops with it (its task is cancelled): free, so another copy's carries on.
+  async close(_cx) { this.dropSizes?.(); if (SIZING?.owner === this) SIZING = null; }
+
   render(cx) {
     const t = theme();
     if (props()?.dialog) return this.dialog(t);
@@ -932,6 +1038,15 @@ export default class Worktrees extends View {
     const drafts = picked.filter((x) => canMarkReady(x, this.readiedNo(x)));
     const toMark = drafts.filter((x) => !this.marking.has(x.path));
     const allPicked = shown.length > 0 && shown.every((x) => this.selected.has(x.path));
+    // Sizes: the header's total of every worktree, and what Remove N finished frees.
+    this.win = onWindows(); // no sizes there
+    const total = totalText(sizeSum(all.map((x) => x.path), SIZES));
+    const frees = sizeSum(done.map((x) => x.path), SIZES);
+    // "Remove N finished…" grows when its size lands, and Refresh slides beside it: a press on either within
+    // 500 ms of its words changing doesn't count.
+    const cleanLabel = removeFinishedLabel(done.length, frees);
+    if (cleanLabel !== this.cleanLabel) { this.cleanLabel = cleanLabel; this.cleanAt = Date.now(); }
+    const slid = () => { const d = Date.now() - (this.cleanAt ?? 0); return d >= 0 && d < 500; };
 
     const button = (id, text, action, { solid = false, tip = null, danger = false, off = false, widths = [] } = {}) => h_flex().id(id).h(26).px(10).flex_none().items_center().justify_center().rounded(7)
       .text_size(12).when(!off, (el) => el.cursor_pointer()).when(off, (el) => el.opacity(0.45))
@@ -960,10 +1075,11 @@ export default class Worktrees extends View {
       .when(this.beside, (el) => el.min_h(36).px(10).py(4).gap(8))
       .when(!this.beside, (el) => el.child(mark(def, t, 20)).child(div().font_semibold().child(`${def.name} worktrees`)))
       .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child(this.loaded ? `${all.length} in ${plural(this.repos.length, "repo")}` : "Reading…"))
+      .when(Boolean(this.loaded && total), (el) => el.child(div().id("wt-total").flex_none().text_size(12).text_color(t.dim).tooltip(total.tip).child(`· ${total.text}`)))
       .when(this.reading && this.loaded, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(13).text_color(t.dim).spin(900)))
       .child(div().flex_1())
       .when(this.loaded && !this.reading, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(readAgo(this.readAt, Date.now()))))
-      .child(button("wt-refresh", "Refresh", (cx) => this.load(cx, { fetch: true }), { tip: "Fetch each repo's base, and read git and GitHub again" }))
+      .child(button("wt-refresh", "Refresh", (cx) => { if (!slid()) this.load(cx, { fetch: true, sizes: true }); }, { tip: "Fetch each repo's base, read git and GitHub again, and measure each folder on disk" }))
       .when(picked.length > 0, (el) => el
         .child(button("wt-unpick", "Clear", (cx) => { this.selected.clear(); cx.notify(); }, { tip: "Untick every row" }))
         // A press within 500 ms of a mark starting or ending doesn't count (its words changed, or it went).
@@ -973,8 +1089,8 @@ export default class Worktrees extends View {
         // Mark N ready just went and this slid into its place: a press within 500 ms doesn't count.
         .child(button("wt-picked", `Remove ${picked.length} selected…`, () => { const d = Date.now() - this.markedAt; if (!(d >= 0 && d < 500)) this.remove(picked, live, true); },
           { solid: true, tip: "The ticked rows, after a confirmation that says what would be lost" })))
-      .when(!picked.length && done.length > 0, (el) => el.child(button("wt-clean", `Remove ${done.length} finished…`, () => this.remove(done, live),
-        { solid: true, tip: "Merged, nothing uncommitted, and nothing open or running in them" })));
+      .when(!picked.length && done.length > 0, (el) => el.child(button("wt-clean", cleanLabel, () => { if (!slid()) this.remove(done, live); },
+        { solid: true, tip: `Merged, nothing uncommitted, and nothing open or running in them${frees.known === frees.total ? `. Up to ${sizeText(frees.bytes)} on disk: files cloned from the main checkout free less` : ""}` })));
 
     const filters = h_flex().h(44).flex_none().px(16).gap(6).items_center().when(tight, narrow(44)).when(this.beside, (el) => el.px(10).py(6)).children(FILTERS.map(chip))
       .child(div().flex_1())
@@ -1087,7 +1203,7 @@ export default class Worktrees extends View {
         .children(widths.filter((w) => w !== text).map((w) => div().h(0).overflow_hidden().invisible().child(w))));
     const ticked = this.selected.has(x.path);
     const line = h_flex().id(`wt-${x.path}`).h(38).px(6).gap(8).items_center().flex_none().rounded(7).hover((s) => s.bg(t.hover))
-      .when(!this.follow || (this.width > 0 && this.width < WIDE_MIN), (el) => el.min_w(ROW_MIN))
+      .when(!this.follow || (this.width > 0 && this.width < WIDE_MIN), (el) => el.min_w(ROW_MIN + (this.win ? 0 : 60)))
       .when(ticked, (el) => el.bg(t.selected))
       .child(h_flex().id(`pick-${x.path}`).w(26).h(38).flex_none().items_center().justify_center().cursor_pointer()
         .tooltip("Tick it to remove several together. Shift-click ticks every row from the last one you ticked.")
@@ -1114,6 +1230,8 @@ export default class Worktrees extends View {
       .child(r.prs === undefined ? tag("…", t.dim, "Asking GitHub about its pull request")
         : opensLink(x.pr?.url) ? link(`wt-pr-${x.path}`, labelOf(x, this.readiedNo(x)), color, `#${x.pr.number}${x.pr.title ? ` ${x.pr.title}` : ""} · click opens it`, () => openLink(x.pr.url))
         : tag(labelOf(x, this.readiedNo(x)), color, r.prs === null ? "Pull requests couldn't be read for this repo" : null))
+      // Its folder on disk, once measured (none on Windows, nor where the measure failed).
+      .when(!this.win, (el) => el.child(sizeCell(x.path, t)))
       .child(div().w(34).flex_none().text_size(11.5).text_color(t.dim).child(ago(x.at)))
       .when(Boolean(setup?.line && setup.allowed && !x.setUp), (el) => el.child(busy === "setup"
         ? div().w(52).flex_none().text_size(11.5).text_color(t.dim).child("Setting up…")
