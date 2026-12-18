@@ -126,7 +126,10 @@ export function mainSpecOf(parent, cards) {
 // remembers about a row. count: build.length, the button's number.
 //
 // cards: every card on the board ({ id, file, title, status, folder, parent, spec, slice, body }).
-// columns, finish: the board's. agentOf(card): the name of the agent running on it, or null.
+// columns, finish, start: the board's. agentOf(card): the name of the agent running on it, or null.
+// stalledOf(card): whether a spec card's row (in flight: from the start column up to the finish column) has
+// nobody on it any more, its builder closed (boardplan.js planOf: no live agent on its Terminal, or none named);
+// such a row isn't in flight (busy), and Build slices… counts it again. Unknown: false, the row stays in flight.
 // repoOf(card): { name, ok } (its folder's name; ok: one of the workspace's folders), or null when it
 // has no folder. info: the spec as read (shapefacts.js readSpecShow; state "found" to use it).
 // workspace: its name, for the reasons.
@@ -149,6 +152,7 @@ function rowKids(parent, info, columns) {
   const spec = String(parent.spec ?? "").trim();
   const kid = (r, s) => ({ row: true, id: String(parent.id), file: parent.file ?? null, parent: String(parent.id), spec, slice: String(r?.slice ?? s?.id ?? ""),
     title: String(r?.title || s?.what || r?.slice || s?.id || ""), status: low(r?.status) || String(columns[0] ?? ""), terminal: String(r?.terminal ?? "").trim() || null, started: String(r?.started ?? "").trim() || null,
+    branch: String(r?.branch ?? "").trim() || null,
     repoName: String(r?.repo || s?.repo || "").trim() || null, body: "" });
   const rows = parent.rows ?? [];
   const out = rows.map((r) => kid(r, (info?.slices ?? []).find((s) => low(s.id) === low(r.slice))));
@@ -158,7 +162,7 @@ function rowKids(parent, info, columns) {
   return out;
 }
 
-function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], finish = null, agentOf = () => null, repoOf = () => null, info = null, workspace = "" } = {}) {
+function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], finish = null, start = null, agentOf = () => null, stalledOf = () => false, repoOf = () => null, info = null, workspace = "" } = {}) {
   const cards = (given ?? []).filter((c) => c && typeof c === "object");
   const pid = low(parent.id);
   // A spec card: its rows; else the cards under it (slice cards, the way before).
@@ -174,6 +178,8 @@ function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], 
   const last = cols[cols.length - 1];
   const fin = cols.includes(low(finish)) ? cols.indexOf(low(finish)) : cols.length - 1;
   const colOf = (c) => (cols.includes(low(c.status)) ? low(c.status) : cols[0]);
+  // In flight from the start column on (without one, from the finish column on: Review).
+  const from = cols.includes(low(start)) ? cols.indexOf(low(start)) : fin;
 
   // One entry per slice: the spec's slices in its order (with their card when it has one), then any
   // card under the parent the spec doesn't name.
@@ -240,6 +246,9 @@ function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], 
     }
     const agent = agentOf(card);
     if (agent) { out.push({ ...entry, code: "agent", agent, reason: `${agent} is running on it`, why: `${agent} is running on it` }); continue; }
+    // A row started and short of the finish column whose builder closed: stalled, with its Terminal and Branch, so
+    // Start again… names the branch to carry on on.
+    if (card.row && at >= from && at < fin && stalledOf(card)) Object.assign(entry, { stalled: true, terminal: card.terminal ?? null, branch: card.branch ?? null });
     if (!repo) {
       if (card.row) { out.push({ ...entry, code: "repo", reason: "Its row names no repo: set its Repo", why: "its row names no repo" }); continue; }
       out.push({ ...entry, code: "repo", reason: "Its card has no folder: set it to the slice's repo", why: "its card has no folder, so its repo isn't known" }); continue;
@@ -268,6 +277,24 @@ function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], 
       moved = true;
     }
   }
+  // The slices in flight: an agent on one, or one at or past the board's start column and not in its last (Doing,
+  // Review), unless it is stalled (its builder closed). While any is, the parent offers no Build slices…
+  // (boardplan.js offersBuild): its builder carries on, or the reviewed ones merge first.
+  const busy = [...build, ...out].filter((x) => !x.stalled && (x.code === "agent" || (x.column && cols.indexOf(x.column) >= from && x.column !== last)))
+    .sort(byOrder).map((x) => ({ slice: x.slice, column: x.column ?? null, agent: x.agent ?? null }));
+  // The stalled slices: Start again… (Specs) and Build slices… (the board) build them again. With another slice
+  // still in flight, only they are this build's: the rest is left to that builder, or waits for the merge.
+  // A stalled slice that is left out says why (reason: "Its row names no repo: set its Repo"): Start again… says it when off.
+  const stalled = [...build, ...out].filter((x) => x.stalled).sort(byOrder)
+    .map((x) => ({ slice: x.slice, title: x.title, column: x.column ?? null, terminal: x.terminal ?? null, branch: x.branch ?? null, ...(x.reason ? { reason: x.reason } : {}) }));
+  if (busy.length && stalled.length) {
+    const names = andList(busy.map((x) => x.slice)), is = busy.length === 1 ? "is" : "are";
+    for (let i = 0; i < build.length; i++) {
+      if (build[i].stalled) continue;
+      const [b] = build.splice(i--, 1);
+      out.push({ ...b, code: "inflight", reason: `Not now: ${names} ${is} in flight`, why: `${names} ${is} still in flight, so it isn't this build's` });
+    }
+  }
   const ordered = buildOrder(build);
   const n = ordered.length;
   return {
@@ -277,7 +304,7 @@ function slicesPlan({ kind = "slices", parent, cards: given = [], columns = [], 
     // How many failure cases the spec lists (0 when it wasn't read): the message's review asks for an answer to each.
     failures: fromSpec ? (Array.isArray(info.failures) ? info.failures.length : 0) : 0,
     fromSpec, rows: byRows,
-    build: ordered, out: out.sort(byOrder), count: n,
+    build: ordered, out: out.sort(byOrder), count: n, busy, stalled,
     label: buildLabel(kind, n),
   };
 }
@@ -663,7 +690,7 @@ export function buildRowLine(row, plan) {
     // Unchecked in the dialog (checkedPlan): buildable, but not in this build.
     if (!o && (plan.notIn ?? []).some((x) => low(x) === low(a)) && plan.checks) return `${a}, unchecked`;
     if (!o) return `${a}, not in the spec`;
-    const word = o.code === "done" ? "done" : o.code === "finished" ? low(o.reason).replace(/ already$/, "") : o.code === "agent" ? "being built" : "not built here";
+    const word = o.code === "done" ? "done" : o.code === "finished" ? low(o.reason).replace(/ already$/, "") : o.code === "agent" ? "being built" : o.code === "inflight" ? "not now" : "not built here";
     return `${a}, ${word}`;
   });
   // A spec card's rows all carry its id: the dialog's head names it once.
@@ -703,6 +730,17 @@ const tildeOf = (p, home) => (home && p && String(p).startsWith(home + "/") ? `~
 // parent's (always, on one board).
 const shortFile = (file) => { const parts = String(file ?? "").split(/[\\/]/); return parts.length >= 2 ? parts.slice(-2).join("/") : String(file ?? ""); };
 
+// A stalled row's words in the message's list (its builder closed): the branch its new builder carries on on, so its
+// spec start from there takes the row over; with no branch on its row, or that branch gone (r.branchGone: the board
+// looked when the dialog read the plan), it starts as a slice never started does.
+function stalledWords(r) {
+  if (!r?.stalled) return "";
+  const was = r.terminal ? ` (it was in ${r.terminal})` : "";
+  if (r.branch && !r.branchGone) return `. Its builder closed${was}: carry on on ${r.branch}, which holds what it did; spec start from there takes the row over.`;
+  if (r.branch) return `. Its builder closed${was} and its branch ${r.branch} is gone: start it as a slice never started.`;
+  return `. Its builder closed${was}, with no branch on its row: start it as a slice never started.`;
+}
+
 // The builder's first message for a plan (criterion 3), in the order of the design's SPEC_MSG: the
 // card, the spec, the build list (each slice's card file, repo, what it waits for, its criteria), the
 // left-outs, then how to work. specsOn false (or the spec not read): no spec file, no `spec review`.
@@ -724,7 +762,7 @@ export function buildMessage(plan, { finish = "Review", workspace = "", home = "
     const bits = plan.rows ? [`repo ${r.repo}`] : [`${r.card} (${shortFile(r.file)})`, `repo ${r.repo}`];
     if (r.after.length) bits.push(`after ${andList(r.after)}`);
     if (r.criteria.length) bits.push(`${r.criteria.length === 1 ? "criterion" : "criteria"} ${andList(r.criteria.map(String))}`);
-    lines.push(`- ${r.slice} ${stripSlice(r.title, r.slice)}: ${bits.join(", ")}${r.addedFor?.length ? ` (added: ${andList(r.addedFor)} ${r.addedFor.length === 1 ? "waits" : "wait"} for it)` : ""}`);
+    lines.push(`- ${r.slice} ${stripSlice(r.title, r.slice)}: ${bits.join(", ")}${r.addedFor?.length ? ` (added: ${andList(r.addedFor)} ${r.addedFor.length === 1 ? "waits" : "wait"} for it)` : ""}${stalledWords(r)}`);
   }
   if (!plan.build.length) lines.push("- (nothing: every slice is built, being built or left out)");
   // Slices picked on the board, or left unchecked in the dialog (checkedPlan): the others aren't this build's.

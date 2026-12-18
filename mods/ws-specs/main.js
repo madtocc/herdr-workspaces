@@ -281,12 +281,12 @@ export default class Specs extends View {
       return;
     }
     if (this.cardsAt && Date.now() - this.cardsAt > 300 && this.tab === "specs") { this.cardsAt = 0; cx.spawn(async (cx) => { await this.readBoardCards(cx); }); }
-    // The shown spec's builder started or ended (no file changes then): the head is drawn again, and a press on the
-    // button that moved waits its half second.
+    // The shown spec's builder started or ended, or a slice's closed (no file changes then): the head and its strips
+    // are drawn again, and a press on the button that moved waits its half second.
     if (this.tab === "specs") {
       const sp = this.selectedSpec();
       const b = sp ? this.specBuildCtx(sp) : null;
-      const seen = b?.builder ? `${b.builder.terminal}|${b.builder.status}` : "";
+      const seen = `${b?.builder ? `${b.builder.terminal}|${b.builder.status}` : ""}|${(b?.stalled ?? []).map((x) => x.slice).join(",")}|${b?.cardAgent?.terminal ?? ""}`;
       if (seen !== (this.builderSeen ?? "")) { this.builderSeen = seen; this.noteChange(); cx.notify(); }
     }
     // The Agent picker reads settings, the preset and the agents' model lists: made only where it's
@@ -1228,10 +1228,12 @@ export default class Specs extends View {
   // Build N slices…: the board's own start dialog, with its checkboxes, for the spec's one card. The board's copy
   // for this workspace opens it (shared "workspaces.board.build", taken once); when none has taken it a moment
   // later, the board is shown, and its screen takes it as it loads.
-  buildSpec(s, cx) {
+  // again: Start again… in the strip of slices whose builder closed (specBuildFor's stalled): the same dialog, which
+  // counts them, also while another slice's builder runs; not while the card's own agent does.
+  buildSpec(s, cx, again = false) {
     const ws = this.workspace;
     const bd = this.specBuildCtx(s);
-    if (!bd?.count || bd.builder || !bd.parentFile) return;
+    if (!bd?.count || !bd.parentFile || (again ? bd.cardAgent || !bd.stalled?.length : bd.builder)) return;
     const at = Date.now();
     this.viaSwitcher(() => {
       setShared("workspaces.board.build", { ws, file: bd.parentFile, spec: { id: s.id, title: s.title, file: s.file }, at });
@@ -1348,6 +1350,7 @@ export default class Specs extends View {
       case "change-answers": return this.changeAnswers(s, cx);
       case "keep-answers": return this.keepAnswers(s, cx);
       case "build": return this.buildSpec(s, cx);
+      case "start-again": return this.buildSpec(s, cx, true);
       case "go-builder": return this.goToBuilder(s, cx);
       case "open-card": return this.openOnBoard(b.arg, cx);
       case "open-pr": {
@@ -2422,7 +2425,7 @@ export default class Specs extends View {
       cardColumn: (() => { const id = specCardId(s, show, build); return id ? this.cardColumn(id) : ""; })(),
       round, answerError: s.id ? this.answerError[s.id] ?? null : null, changing: show ? this.isChanging(s, show) : false };
     const { strips, head } = specActions(s, show, ctx);
-    const GUARDED = new Set(["accept", "decline", "cards", "build", "recheck", "carry-on", "go-to", "go-builder", "open-card", "open-pr", "open-decision", "send-answers", "save-answers", "change-answers", "keep-answers"]);
+    const GUARDED = new Set(["accept", "decline", "cards", "build", "start-again", "recheck", "carry-on", "go-to", "go-builder", "open-card", "open-pr", "open-decision", "send-answers", "save-answers", "change-answers", "keep-answers"]);
     // The buttons that only open or show something stay on while workspace.jsonc has a mistake (Take the
     // recommendations only picks).
     const READS = new Set(["open-file", "open-doc", "open-decision", "go-to", "go-builder", "open-card", "open-pr", "take-recs", "change-answers", "keep-answers"]);
@@ -2484,7 +2487,7 @@ export default class Specs extends View {
     const decs = decisionBoxes(s).map((d) => box(`specs-sdec-${key}-${d.id}`, d.title,
       v_flex().gap(1).text_size(11.5).text_color(d.warn ? t.working : t.muted).child(div().font_family(mono()).text_size(11).child(d.id)).when(Boolean(d.note), (el) => el.child(div().child(d.note)))));
     // One line of facts, wrapping as words do; in the warn colour when one of them is a warning.
-    const slices = sliceBoxes(show, this.boardColumns()).map((x) => box(`specs-ssl-${key}-${x.id}`, x.title,
+    const slices = sliceBoxes(show, this.boardColumns(), (build?.stalled ?? []).map((x) => x.slice)).map((x) => box(`specs-ssl-${key}-${x.id}`, x.title,
       div().text_size(11.5).line_height("16px").text_color(x.parts.some((p) => p.warn) ? t.working : t.muted).child(x.parts.map((p) => p.text).join(" · ")),
       { border: x.border === "ok" ? alpha(green(t), "aa") : x.border === "work" ? alpha(t.working, "aa") : t.border, dashed: x.border === "dashed" }));
     out.push(h_flex().flex_none().pt(16).gap(12).items_start()

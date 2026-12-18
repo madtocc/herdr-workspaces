@@ -546,6 +546,25 @@ async function specsGate(workspace, fresh = false) {
 }
 
 // A slice card's spec, read with herdr-ws-spec spec show (shapefacts.js readSpecShow).
+// Start again…'s message names a stalled row's branch for its new builder to carry on on (buildfacts.js
+// stalledWords), unless the branch is gone from the row's repo (deleted since): then the row is marked branchGone and
+// it starts as a slice never started does. Looked at in the repo's folder (by its name among the workspace's
+// folders), locally and on origin; a folder or a git that can't say leaves the branch named.
+async function markGoneBranches(def, plan) {
+  const rows = (plan?.build ?? []).filter((r) => r.stalled && r.branch && r.repo);
+  if (!rows.length) return plan;
+  const folders = folderChoices(def).flatMap((f) => [f, realOf(def, f)]).filter(Boolean);
+  const missing = async (f, ref) => {
+    const r = await exec("git", ["--no-optional-locks", "-C", f, "rev-parse", "--verify", "--quiet", ref], { timeout: 5000 }).catch(() => null);
+    return r?.code === 1;
+  };
+  for (const r of rows) {
+    const f = folders.find((x) => base(String(x)) === r.repo);
+    if (f && await missing(f, `refs/heads/${r.branch}`) && await missing(f, `refs/remotes/origin/${r.branch}`)) r.branchGone = true;
+  }
+  return plan;
+}
+
 async function specInfo(workspace, id) {
   const r = await exec(specBin(), ["spec", "show", id, "--workspace", workspace, "--json"], { timeout: 15000 }).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
   return readSpecShow(r ?? {});
@@ -3228,7 +3247,8 @@ export default class Board extends View {
     const specId = (isSpecCard(parent) ? String(parent.spec ?? "").trim() : mainSpecOf(parent, tasks)) || null;
     const specsOn = (await specsGate(def.id, true).catch(() => ({ on: false }))).on;
     const info = specsOn && specId ? await specInfo(def.id, specId) : null;
-    return { plan: planOf(def, parent, tasks, info, agents(), terminals(), extra), specsOn, read: !specsOn ? "off" : info?.state === "found" ? "spec" : "cards", parentAgent: a?.live ? a.name : null };
+    const plan = await markGoneBranches(def, planOf(def, parent, tasks, info, agents(), terminals(), extra));
+    return { plan, specsOn, read: !specsOn ? "off" : info?.state === "found" ? "spec" : "cards", parentAgent: a?.live ? a.name : null };
   }
 
   // A press on a chip under Who builds: another one runs with its own agent, model and effort again.

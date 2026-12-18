@@ -585,6 +585,19 @@ function agentLive(t, started = null) {
   const g = a.j;
   return (g.state == null || g.state === "live") && g.finished_ms == null && terminalFits(started, g.created_ms);
 }
+// Whether hc says nobody is in terminal t to build a slice whose row was started on `started` (spec list's stalled
+// slices, specfacts.js specBuildOf's gone): the terminal is gone or not live, was made after the Started day, or holds
+// a shell left behind (specfacts.js shellOnly). False whenever hc doesn't answer: a row isn't called stalled then.
+function agentGone(t, started = null) {
+  const k = String(t ?? "").trim();
+  if (hcDown || !k) return false;
+  const a = hcAsk(k, AGENT_ASK_MS);
+  if (a.state === "unknown") { if (a.why !== "failed") hcDown = true; return false; }
+  if (a.state === "gone") return true;
+  if (a.state !== "there") return false;
+  const g = a.j;
+  return !((g.state == null || g.state === "live") && g.finished_ms == null) || !terminalFits(started, g.created_ms) || F.shellOnly(g);
+}
 
 // { by: "claude t2a" | "you" | "agent", program, terminal, tab }
 function whoRuns(me) {
@@ -2074,8 +2087,9 @@ function resolveDoc(w, sp, name, repos) {
 
 // The workspace's specs, read and joined with decisions, documents, cards, pull requests and reviews.
 // opts.c: Build 1's collect() with trees (read when not given). opts.live(terminal, started): whether an agent runs
-// there (agentLive), for the build state of a spec nothing of which has started; only spec list and spec show, which
-// print it, ask hc: without it nobody counts as running.
+// there (agentLive), for the build state of a spec nothing of which has started; opts.gone(terminal, started): whether
+// hc says nobody is there (agentGone), for its stalled slices. Only spec list and spec show, which print them, ask hc:
+// without it nobody counts as running, and no slice as stalled but one whose row names no terminal.
 function collectSpecs(w, opts = {}) {
   const c = opts.c ?? collect(w, { trees: true });
   const repos = c.repos;
@@ -2198,7 +2212,9 @@ function collectSpecs(w, opts = {}) {
     if (e.alsoIn) sp.alsoIn = e.alsoIn;
     sp.seen = Boolean(state[e.id]);
     // An accepted, merged spec's build state, from its one card's rows (specfacts.js specBuildOf); its group.
-    if (sp.status === "accepted" && sp.merged && !sp.error) sp.build = F.specBuildOf({ slices: p.slices, card: sc, board: boardCols, live: opts.live ?? (() => false) });
+    if (sp.status === "accepted" && sp.merged && !sp.error) sp.build = F.specBuildOf({ slices: p.slices, card: sc, board: boardCols, live: opts.live ?? (() => false), gone: opts.gone ?? (() => false) });
+    // Its slices whose builder closed (a row in flight with nobody on it), [] for none: spec list --json's stalled.
+    sp.stalled = sp.build?.state === "building" ? [...(sp.build.stalled ?? [])] : [];
     sp.group = F.specGroupOf(sp);
     specs.push({ sp, parsed: p, entry: e, slices, answers, told: told.filter((t) => t.spec && t.spec.toLowerCase() === e.id.toLowerCase()), decision });
   }
@@ -3116,7 +3132,8 @@ function rowAgent(terminal, started = null) {
   const a = hcAsk(t);
   if (a.state === "unknown") return { live: false, unknown: true, why: a.why, name: "an agent" };
   const g = a.j ?? null;
-  const live = Boolean(g) && (g.state == null || g.state === "live") && terminalFits(started, g.created_ms);
+  // A shell left behind can't build (specfacts.js shellOnly): no agent on the row.
+  const live = Boolean(g) && (g.state == null || g.state === "live") && terminalFits(started, g.created_ms) && !F.shellOnly(g);
   const name = F.programOf(g?.status?.app) ?? F.programOf(path.basename(g?.foreground?.argv?.[0] ?? "")) ?? "an agent";
   return { live, name };
 }
@@ -4052,7 +4069,7 @@ function cmdSpec(w, pos, flags) {
   if (!flags.help) tooMany(`spec ${sub}`, pos, sub === "review" && flags.batch !== undefined ? { "spec review": flags.batch === true ? 2 : 1 } : SPEC_TAKES);
   if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, cards, review, start, done or sync", 2);
   // spec list and spec show print the build state, so they alone ask hc whether a card's agent runs.
-  const all = collectSpecs(w, sub === "list" || sub === "show" ? { live: agentLive } : {});
+  const all = collectSpecs(w, sub === "list" || sub === "show" ? { live: agentLive, gone: agentGone } : {});
   if (sub === "list") { noteSpecsSeen(w, all); return cmdSpecList(w, all); }
   if (sub === "show") return cmdSpecShow(w, all, pos[0], flags);
   if (sub === "check") return cmdSpecCheck(w, all, pos[0], flags);

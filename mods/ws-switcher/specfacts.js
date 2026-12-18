@@ -1229,6 +1229,21 @@ export function programOf(app) {
 }
 export const isAgent = (by) => Boolean(by) && String(by).trim() !== "you";
 
+// Whether hc's answer for a terminal (`hc get <t> --json`) is a shell left behind: no agent's report in it (status.app)
+// and a shell in front. A shell can't build, so a slice's row naming that terminal has nobody on it (spec list's
+// stalled slices, spec start's and spec unstart's look at a row's agent). Anything else in front, a program hc
+// doesn't know included, isn't: it may be building.
+const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "elvish", "xonsh", "pwsh", "powershell", "cmd", "login"]);
+export function shellOnly(g) {
+  if (!g || typeof g !== "object") return false;
+  if (g.status && typeof g.status === "object" && g.status.app) return false;
+  const fg = g.foreground && typeof g.foreground === "object" ? g.foreground : null;
+  const raw = String((Array.isArray(fg?.argv) && fg.argv[0]) || fg?.name || "").trim();
+  if (!raw) return false;
+  const name = raw.split(/[\\/]/).pop().replace(/^-/, "").replace(/\.exe$/i, "").toLowerCase();
+  return SHELLS.has(name);
+}
+
 // --me is the person's (Specs passes it, or the person typing in a shell). Refused only when the caller is surely an
 // agent: its Herdr terminal's foreground program is one (hcInfo: `hc get <HC_TERMINAL_ID> --json`), Claude Code's
 // own CLAUDECODE is set, or, outside a Herdr terminal, the program that ran it is one (parentProg: its command
@@ -2220,7 +2235,9 @@ export const BUILD_STATES = ["not-started", "building", "in-review", "done"];
 // a board as it comes; a column is worded as the board heads it, columnLabel).
 //   slices: the spec's [{ id }]; card: its card { id, status, terminal, started, rows } or null (none, or deleted);
 //   board: boardColumns(); live(terminal, started): whether an agent runs in that terminal (hc says it's live), asked
-//   only when it is the one thing that makes the spec Building: nothing started and a row before the finish column.
+//   only when it is the one thing that makes the spec Building: nothing started and a row before the finish column;
+//   gone(terminal, started): true only when hc says nobody is there to build (ended, made after Started, a shell
+//   left), asked for each row from the start column up to the finish column that names a terminal (stalled).
 // A slice counts as not started with no row, with a status the board hasn't (a typo, a column removed), or before the
 // start column. The state:
 //   done: every row in the last column; in-review: every row in the finish column or after it, not all done (an agent
@@ -2229,18 +2246,21 @@ export const BUILD_STATES = ["not-started", "building", "in-review", "done"];
 //   no slices or no slice rows (not on the board yet, card or no card) unless the card's agent runs. No board: a
 //   board as it comes (boardColumns({})).
 // Returns { state, total, started, inReview, done, notStarted: [slice ids], unknown: [slice ids whose row's status
-// the board hasn't], columns: [{ column, words, count, stage }] (rows per board column, the board's order; stage: what
+// the board hasn't], stalled: [slice ids whose row is from the start column up to the finish column with nobody on it:
+// its Terminal empty, or gone() says so; hc not answering leaves a row out], columns: [{ column, words, count, stage }] (rows per board column, the board's order; stage: what
 // a row there counts as, not-started, building, in-review or done), start, finish, startWords, finishWords, card: { id, column, words } | null,
 // onBoard, agent: { terminal } | null, why: not-started's reason ("no slices", "not on the board yet", "card in Todo") }.
-export function specBuildOf({ slices = [], card = null, board = null, live = () => false } = {}) {
+export function specBuildOf({ slices = [], card = null, board = null, live = () => false, gone = () => false } = {}) {
   // No board given: a board as it comes (Doing and Review), never every row counted as started.
   if (!board || !Array.isArray(board.columns) || !board.columns.length) board = boardColumns({});
   const cols = (board?.columns ?? BOARD_COLUMNS).map((c) => String(c).toLowerCase());
   const last = cols.length - 1, iStart = cols.indexOf(board?.start), iFin = cols.indexOf(board?.finish);
   const rows = Array.isArray(card?.rows) ? card.rows : [];
   const stageOf = (i) => (i === last ? "done" : iFin >= 0 && i >= iFin && i >= iStart ? "in-review" : i >= iStart && iStart >= 0 ? "building" : "not-started");
-  const counts = {}, notStarted = [], unknown = [], mine = [];
+  const counts = {}, notStarted = [], unknown = [], mine = [], stalled = [];
   let started = 0, inReview = 0, done = 0;
+  // In flight: from the start column up to the finish column (no finish column: the last).
+  const flightEnd = iFin >= 0 ? iFin : last;
   for (const s of Array.isArray(slices) ? slices : []) {
     const row = rows.find((r) => lowId(r?.slice) === lowId(s?.id)) ?? null;
     if (row) mine.push(row);
@@ -2252,11 +2272,17 @@ export function specBuildOf({ slices = [], card = null, board = null, live = () 
     started++;
     if (i === last) done++;
     else if (iFin >= 0 && i >= iFin) inReview++;
+    if (i >= iStart && i < flightEnd) {
+      const t = String(row.terminal ?? "").trim();
+      let off = !t;
+      if (t) { try { off = gone(t, String(row.started ?? "").trim() || null) === true; } catch { off = false; } }
+      if (off) stalled.push(s.id);
+    }
   }
   const total = Array.isArray(slices) ? slices.length : 0;
   const cardCol = card ? (cols.includes(String(card.status ?? "").trim().toLowerCase()) ? String(card.status).trim().toLowerCase() : cols[0] ?? "") : null;
   const out = {
-    state: null, total, started, inReview, done, notStarted, unknown,
+    state: null, total, started, inReview, done, notStarted, unknown, stalled,
     columns: cols.filter((c) => counts[c]).map((c) => ({ column: c, words: columnLabel(c), count: counts[c], stage: stageOf(cols.indexOf(c)) })),
     start: board?.start ?? null, finish: board?.finish ?? null, startWords: columnLabel(board?.start), finishWords: columnLabel(board?.finish),
     card: card ? { id: card.id ?? null, column: cardCol, words: columnLabel(cardCol) } : null,
@@ -2304,6 +2330,8 @@ export function buildNote(b) {
     if (c.stage !== "building" && c.stage !== "in-review") continue;
     parts.push(parts.length ? `${c.count} in ${c.words}` : `${c.count} ${of} in ${c.words}`);
   }
+  // Rows whose builder closed (specBuildOf stalled): "S1's builder closed", "S1 and S2's builders closed".
+  if (b.stalled?.length) parts.push(`${andWords(b.stalled)}'s builder${b.stalled.length > 1 ? "s" : ""} closed`);
   if (b.agent && !b.started) parts.push(`agent in ${b.agent.terminal}`);
   if (b.notStarted?.length) parts.push(`${andWords(b.notStarted)} not started`);
   return `building: ${parts.join(", ")}`;
