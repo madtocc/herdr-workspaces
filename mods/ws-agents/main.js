@@ -151,7 +151,7 @@ import { tabsMode, agentsListShown, hiddenTabs, litAgents, isAgyAgent, isGeneric
 import { withAlpha } from "./alphafacts.js";
 import { replyStart, REPLY_MAX } from "./replyfacts.js";
 import { kidOrder } from "./kidfacts.js";
-import { headWord, gitFolders, shownBranches, watchedFolders, headMoved, recheckFolders, lineFit, branchWidth, projectOf, lineParts, projectGroups } from "./branchfacts.js";
+import { headWord, gitFolders, shownBranches, watchedFolders, headMoved, recheckFolders, lineFit, branchWidth, projectOf, lineParts, projectGroups, withRoot } from "./branchfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -2687,9 +2687,11 @@ export default class Agents extends View {
     // Groups in list order: spaces (grouped) or priority sections. Agents of a
     // space are next to each other in agents(), so neighbours make a group.
     const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
-    // Grouped by project (a normal workspace): its projects in the Projects list's order, then other machines, then Other.
+    // Grouped by project (a normal workspace): the root under the workspace's name, its projects in the Projects
+    // list's order, then other machines, then Other (agents outside the workspace's folders).
     if (!byPriority && projectsHere()) {
-      for (const g of projectGroups(rest, projList, (a) => projectOf(this.folderOf?.get(a.address) ?? null, this.gitOf.get(this.folderOf?.get(a.address))?.repo ?? null, projList),
+      const grouping = withRoot(projList, ws?.root, ws?.name);
+      for (const g of projectGroups(rest, grouping, (a) => projectOf(this.folderOf?.get(a.address) ?? null, this.gitOf.get(this.folderOf?.get(a.address))?.repo ?? null, grouping),
         (a) => (a.address.includes("/") ? a.address.split("/")[0] : null))) groups.push({ ...g, status: null });
     } else for (const a of rest) {
       const r = rankOf(a) || RANK.idle;

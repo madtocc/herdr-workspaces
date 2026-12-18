@@ -156,6 +156,16 @@ export function lineParts(w, statW, project, branch) {
   return { project: 0, branch: 0, meter: w >= statW };
 }
 
+// The projects for Grouped by project with the workspace's root first, under the workspace's name (`label`), so an
+// agent started in the root (the Projects header's +) is grouped there and not under Other. Projects stay deeper, so
+// projectOf() still picks theirs; a root that is a project already isn't added twice.
+export function withRoot(projects, root, label) {
+  const list = Array.isArray(projects) ? projects : [];
+  if (!root || !label) return list;
+  const r = norm(root);
+  return list.some((p) => norm(p?.path) === r) ? list : [{ path: r, label }, ...list];
+}
+
 // Grouped by project: the agents (top rows, in their order) under their project's label, the groups in the
 // Projects list's order; an agent in no project under "Other"; another machine's under that machine's name
 // (after the projects, before Other). `of(a)`: its project ({ path, label }) or null; `machine(a)`: its
