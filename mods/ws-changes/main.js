@@ -77,10 +77,14 @@
 // 12. Projects (ws-spaces): a folder pinned from a Projects row (shared "workspaces.changes.target", which the
 //    switcher's sidebar copy publishes for "workspaces.changes.open") is what it shows until ↩ (unpin()), as a Cmd-click
 //    pins Files; full size with no space of the workspace's (shared "workspaces.screen" folder, space null) too.
+// 13. Close (viewclose.js): the tab bar's × on Changes shown full size asks this copy (on its 400ms timer) to close:
+//    back to the terminals, and the pinned folder, the checkout picked, the filter and the open file are forgotten
+//    (resetView()); a commit message typed stays.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, Popup, h_resizable, resizable_panel, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, readTextFile, watchFolder, theme, settings, props, shared, setShared, checking, machines, home, window, openOverlay } from "herdr";
 import { exec } from "./posix.js";
+import { closeAskFor, takeClose, leaveView } from "./viewclose.js";
 import { locate, toRemember, placeKey } from "./follow.js";
 import { repoStatus, dueNow, statusRequest, settleRequest } from "./gitscan.js";
 import {
@@ -258,6 +262,17 @@ export default class Changes extends View {
     return false;
   }
 
+  // Changes as it opens the first time: no pinned folder (it follows the shown tab's checkout again), no checkout
+  // picked, the filter empty, no file open. A commit message typed stays (it's kept per checkout).
+  resetView(cx) {
+    this.pin = null; this.selectedPath = null; this.userPicked = false;
+    this.filterInput.set_value(""); this.filterQuery = "";
+    this.popOpen = false; this.popTook = false; this.rowMenu = null;
+    this.open = null; this.closed = false;
+    this.refresh(cx);
+    cx.notify();
+  }
+
   // Back from a pinned folder to the checkout it follows.
   unpin(cx) {
     if (!this.pin) return;
@@ -284,6 +299,8 @@ export default class Changes extends View {
     const back = !this.shown;
     this.shown = true;
     if (back && props()?.screen) this.handle.focus();
+    // The tab bar's × (viewclose.js), full size only: back to the terminals, and what it showed is forgotten.
+    if (props()?.screen) { const a = closeAskFor("changes", this.closeSeen); if (a) { this.closeSeen = a.id; takeClose(a); this.resetView(cx); leaveView("changes"); return; } }
     // A folder pinned from a Projects row (ws-spaces, through the switcher): shown from now on, with ↩ back.
     const tgt = shared("workspaces.changes.target") ?? null, tnow = Date.now();
     if (this.targetMine(tgt, tnow)) {

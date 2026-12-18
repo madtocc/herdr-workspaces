@@ -37,8 +37,12 @@
 // Shared state: workspaces.worktrees.changed, a time, set after a removal so
 // the tab reads again; workspaces.pr.opened ({ at, … }, set by that dialog), the same after a pull
 // request was opened; workspaces.pr.merge (read only), the merges under way and how they ended.
+// Close (viewclose.js): the tab bar's × on Worktrees shown full size asks this copy (on its 400ms timer) to close: back
+// to the terminals, and the filter, the ticks and an open Scripts panel go (closeAsked()); a panel with lines typed and
+// not saved stays open, so nothing typed is lost.
 
 import { View, div, svg } from "gpui-kit";
+import { closeAskFor, takeClose, leaveView } from "./viewclose.js";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { spaces, panes, terminals, agents, knownAgents, hc, run, theme, settings, shared, setShared, props, openOverlay, closeOverlay, home, readTextFile, writeTextFile, notify, checking, window } from "herdr";
 import { exec } from "./posix.js";
@@ -308,6 +312,7 @@ export default class Worktrees extends View {
       const back = showing && !this.showing;
       this.showing = showing;
       if (!showing) return;
+      if (this.closeAsked(cx)) return;
       // In place of the terminals, it takes the keyboard from them: keys typed here
       // mustn't land in a terminal nobody sees.
       if (back) this.handle.focus();
@@ -338,6 +343,22 @@ export default class Worktrees extends View {
   // fetch by itself (a tab or pane copy can't tell whether it's in front).
   seen() {
     return this.follow && this.showing && window()?.visible !== false;
+  }
+
+  // The tab bar's × (viewclose.js), full size only: the filter, the ticks and the Scripts panel go (one with lines typed
+  // and not saved stays), back to the terminals. True: it closed.
+  closeAsked(cx) {
+    if (!this.follow) return false;
+    const a = closeAskFor("worktrees", this.closeSeen);
+    if (!a) return false;
+    this.closeSeen = a.id; takeClose(a);
+    this.filter = "all"; this.selected = new Set(); this.anchor = null;
+    const e = this.editing;
+    if (e && !unsaved({ setup: e.setup.value(), archive: e.archive.value() },
+      { setup: this.scripts?.scriptOf(e.name, "setup").line, archive: this.scripts?.scriptOf(e.name, "archive").line })) this.editing = null;
+    leaveView("worktrees");
+    cx.notify();
+    return true;
   }
 
   // The list's own state, as it opens.

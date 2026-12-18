@@ -45,8 +45,13 @@
 // "workspaces.files.stamps": a decision in a repo's docs/adr is outside that watch). Buttons that need the switcher (the
 // board, Specs full size) say "Show the sidebar to do this" when it isn't running, and ask nothing;
 // the file buttons open the editor themselves and need no switcher.
+//
+// Close (viewclose.js): the tab bar's × on Specs shown full size asks this copy (on its 400ms timer) to close: back to
+// the terminals, and the filter, the gear's panel, a quiet word and a press asked once go. The row selected and the tab
+// stay, and so do answers picked and not sent yet (they're typing).
 
 import { View, div, svg } from "gpui-kit";
+import { closeAskFor, takeClose, leaveView } from "./viewclose.js";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, settings, shared, setShared, props, home, appHome, watchFolder, readTextFile, notify, checking, window, openOverlay, closeOverlay, panes, terminals, agents, run } from "herdr";
 import * as fsp from "fs/promises";
@@ -264,6 +269,17 @@ export default class Specs extends View {
     const ws = this.follow ? shared("workspaces.active") ?? null : this.workspace;
     if (ws !== this.workspace) { this.workspace = ws; this.reset(); if (showing) this.load(cx, { scan: true }); cx.notify(); return; }
     if (!showing || !this.workspace) return;
+    // The tab bar's × (viewclose.js), full size only.
+    const closeAsk = this.follow ? closeAskFor("specs", this.closeSeen) : null;
+    if (closeAsk) {
+      this.closeSeen = closeAsk.id; takeClose(closeAsk);
+      this.closeGear(cx, false);
+      if (this.query.value()) this.query.set_value("");
+      this.notice = null; this.armed = null; this.listOnly = false;
+      leaveView("specs");
+      cx.notify();
+      return;
+    }
     if (this.cardsAt && Date.now() - this.cardsAt > 300 && this.tab === "specs") { this.cardsAt = 0; cx.spawn(async (cx) => { await this.readBoardCards(cx); }); }
     // The shown spec's builder started or ended (no file changes then): the head is drawn again, and a press on the
     // button that moved waits its half second.
