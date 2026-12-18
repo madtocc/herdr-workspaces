@@ -79,6 +79,29 @@ export function isExpired(entry, now) {
   return !!entry && typeof entry.expiresAt === "number" && now >= entry.expiresAt;
 }
 
+// ---- copying a value (herdr-ws-secret copy, Secrets' Copy value) ----
+
+// Why a secret's value can't go on the clipboard, or null. Only one an agent could already take out
+// by its own rules can: Standard, not expired, and with a way out that isn't held (no hosts for its
+// HTTP use, or HTTP & CLI with no commands, where `run` hands it to any program). A Protected value
+// never leaves the broker; one held to its hosts or commands stays held. Copying never widens what
+// agents can do with a secret, only saves the person a command line.
+export function copyRefusal(entry, now = Date.now()) {
+  if (!entry) return "no such secret";
+  if (entry.tier === "protected") return "Protected values never leave the broker, so they can't be copied";
+  if (isExpired(entry, now)) return "It has expired: replace the value or extend it first";
+  const hosts = (entry.hosts || []).length > 0;
+  const commands = (entry.commands || []).length > 0;
+  const held = entry.mode === "http+cli" ? hosts && commands : hosts;
+  if (held) return entry.mode === "http+cli"
+    ? "It's held to its hosts and commands, and copying would take it past them"
+    : "It's held to its hosts, and copying would take it past them";
+  return null;
+}
+
+// How long a copied value stays on the clipboard before it's emptied (when nothing replaced it).
+export const COPY_CLEAR_S = 30;
+
 // ---- hosts ----
 
 // Items from "a, b c" or a list.

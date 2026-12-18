@@ -11,7 +11,8 @@
 // before anything else, then `herdr-ws-secret ingest <file>`, which unlinks it first thing; it's
 // removed here too whatever happens. The value is in that file and nowhere else: not in an
 // argument, shared state, localStorage or a log, and the masked field is emptied as soon as Save
-// sends it. Nothing here can read a value back: there's no command that prints one. The eye in the
+// sends it. Nothing here can read a value back: there's no command that prints one. Copy value has
+// `herdr-ws-secret copy` put a Standard one on the clipboard itself, never through here. The eye in the
 // Value box shows what's being typed, only until anything moves away from it (hideValue). A value
 // from a file (From file…, or a file dropped on the box) is never read here: the handoff carries
 // its path (valueFile) and the CLI reads it; this only asks `wc -c` its size.
@@ -28,7 +29,7 @@ import { exec } from "./posix.js";
 import { parseMeta, exampleFor, lastUsedLabel, expiryDetail, TTL_CHOICES } from "./vaultfacts.js";
 import { vaultSetting, featureOn } from "./settingsfacts.js";
 import { cookiesInit, cookiesRender, cookiesClose } from "./cookies.js";
-import { VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_HINT, VALUE_FORMAT_HINT, withFile, fileLine, fileName, sizeFromWc, droppedFile, NOTE_SUB, agentPreview, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, valueEye, scopeName, addedLabel, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks, copyNameView, renamePencil, renameCheck, renameReady, goneWords, COPIED_MS, RENAME_DIRTY_TIP, renamedView } from "./vaultview.js";
+import { VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_HINT, VALUE_FORMAT_HINT, withFile, fileLine, fileName, sizeFromWc, droppedFile, NOTE_SUB, agentPreview, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, valueEye, scopeName, addedLabel, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks, copyNameView, copyValueButton, renamePencil, renameCheck, renameReady, goneWords, COPIED_MS, RENAME_DIRTY_TIP, renamedView } from "./vaultview.js";
 import { withAlpha } from "./alphafacts.js";
 
 const vaultDir = () => `${home()}/${VAULT_DIR}`;
@@ -97,6 +98,7 @@ export default class Vault extends View {
     this.unfinished = null; // UNFINISHED's record from a save closed part way (readUnfinished), until that secret saves
     this.copiedAt = 0;
     this.nameCopiedAt = 0; // Copy name's own: its check and "Copied" for COPIED_MS, apart from Copy example's
+    this.valueCopied = null; // Copy value's last copy, { key, at }: its "Copied" shows on that secret only
     this.renaming = false; // the header's rename box is open (the pencil)
     this.renameErr = null; // what Rename (or Enter) was refused with, under the box until it's typed in again
     this.renameTo = null; // the key a running rename gives the open secret, so a reload meanwhile follows it
@@ -653,6 +655,30 @@ export default class Vault extends View {
     });
   }
 
+  // Copy value: the saved value onto the clipboard by `herdr-ws-secret copy` (never through this
+  // process: the CLI hands it to the clipboard itself), emptied after COPY_CLEAR_S unless replaced.
+  // Only for a secret copyValueButton lets through; the CLI checks the same rules again.
+  copyValue(cx) {
+    const e = this.entry();
+    const key = this.sel;
+    if (!e || this.busy) return;
+    this.said = null;
+    const scope = e.scope === "global" ? ["--global"] : ["--workspace", e.scope.slice(3)];
+    cx.spawn(async (cx) => {
+      const r = await runSecret(["copy", e.name, ...scope, "--json"], 30000);
+      let ans = null;
+      try { ans = JSON.parse(String(r.stdout || "").trim().split("\n").pop() || "null"); } catch { /* the words below */ }
+      if (r.code === 0 && ans && ans.ok) {
+        this.valueCopied = { key, at: Date.now() };
+        cx.timer.after(COPIED_MS + 100, (cx) => cx.notify());
+      } else {
+        const why = ans && ans.error && ans.error.message || String(r.stderr || "").trim().split("\n").pop() || "The clipboard command failed.";
+        this.said = { kind: "error", op: "copy-value", message: `Couldn't copy it: ${why}`, field: "value" };
+      }
+      cx.notify();
+    });
+  }
+
   // Delete: the first press arms (the footer then asks: Cancel, Delete “name”, the line); a press on
   // Delete “name” deletes, unless it comes within ARM_GUARD of arming (the second half of a double-click).
   // The armed Delete taken back by a way out (a pick, New secret, Open Settings, Save, the ×): no
@@ -1084,6 +1110,8 @@ export default class Vault extends View {
     // While typed: the box with its eye inside at the right (the search box's way of holding a
     // button), styled as the Close ×. A saved value has no eye: it can't be read back.
     const eye = valueEye(this.valueShown);
+    // Copy value beside Replace value (vaultview's copyValueButton): null where it isn't drawn.
+    const cv = copyValueButton({ form: f, entry: e, key: this.sel, busy: this.busy, copied: this.valueCopied, now });
     // A file dropped on the box (or on its file line) is the value, as From file… picks one.
     const onDrop = (ev, cx) => this.dropFile(ev.paths, cx);
     const valueBox = f.file
@@ -1122,6 +1150,7 @@ export default class Vault extends View {
         .child(h_flex().flex_1().min_w(0).h(34).px(10).gap(8).items_center().rounded(8).border_1().border_color(t.border).bg(t.surface)
           .child(div().flex_1().text_size(13).text_color(t.muted).child("•••••••••••••"))
           .child(div().text_size(11.5).text_color(expired ? t.blocked : t.done).child(expired ? "Expired" : "Saved")))
+        .when(Boolean(cv), (el) => el.child(this.button(t, "v-copy-value", cv.label, "plain", (_e, cx) => this.copyValue(cx), cv.enabled, cv.icon).tooltip(cv.tip)))
         .when(!expired, (el) => el.child(this.button(t, "v-replace", "Replace value", "plain", (_e, cx) => { this.hideValue(); set({ replacing: true }); this.valueIn.focus(); cx.notify(); }, !this.busy)));
 
     const usage = f.mode === "http+cli" ? "http+cli" : "http";
@@ -1155,7 +1184,7 @@ export default class Vault extends View {
           // Extend: its own length again from now, saved at once; only the expiry (extend()).
           .child(this.button(t, "v-expired-extend", `Extend ${TTL_LABEL[ext]}`, "plain", (_e, cx) => this.extend(ext, cx), !this.busy)))))
       .when(f.isNew, (el) => el.child(label("Name", "Lowercase letters, digits, . _ - · what agents pass to herdr-ws-secret")).child(box(this.nameIn, "name", 2)).child(errorLine("name")))
-      .child(label("Value", valueSub(f, valueLen, this.valueShown)))
+      .child(label("Value", valueSub(f, valueLen, this.valueShown, Boolean(cv && !cv.refused))))
       .child(valueRow)
       .child(errorLine("value"))
       .child(label("Protection tier", f.isNew ? "Default from Settings > Secrets" : "Switching migrates without revealing"))
