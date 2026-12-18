@@ -1,6 +1,8 @@
 // The Projects list (a normal workspace's folders, in place of its spaces): which folders, what each
-// row is called, how tall the block is, and the asks a click sends. No imports, so `node --test` can
-// check it; main.js reads Herdr's live data and hands it in.
+// row is called, how tall the block is, and the asks a click sends. Its one import is arrange.js (the switcher's
+// group rules, a byte copy), so `node --test` can check it; main.js reads Herdr's live data and hands it in.
+
+import { groupName, withGroup, arrange, flatten, groupOf } from "./arrange.js";
 
 const strip = (p) => (p.length > 1 ? String(p).replace(/[\\/]+$/, "") : String(p));
 const base = (p) => strip(p).split(/[\\/]/).pop();
@@ -122,10 +124,12 @@ export function parseJsonc(text) {
   }));
 }
 
-// A folder as workspace.jsonc writes it: relative to the root when under it, else with ~ for the home folder.
+// A folder as workspace.jsonc writes it: relative to the root when under it ("." for the root itself, so it moves
+// with the root), else with ~ for the home folder.
 export function folderEntry(path, root, home) {
   const p = strip(path), r = root ? strip(root) : "", h = home ? strip(home) : "";
-  if (r && p !== r && p.startsWith(r + "/")) return p.slice(r.length + 1);
+  if (r && p === r) return ".";
+  if (r && p.startsWith(r + "/")) return p.slice(r.length + 1);
   if (h && (p === h || p.startsWith(h + "/"))) return `~${p.slice(h.length)}`;
   return p;
 }
@@ -135,14 +139,16 @@ export function entryPath(entry, root, home) {
   if (!s) return "";
   const full = s === "~" ? home : s.startsWith("~/") ? home + s.slice(1) : s;
   const e = full.length > 1 ? full.replace(/\/+$/, "") : full;
+  if (e === ".") return strip(root);
   return e.startsWith("/") ? e : `${strip(root)}/${e}`;
 }
 
 // The significant spans of the top object: each key's value range, and for an array value its string
 // elements' ranges. Strings and comments are skipped. Returns null when the text isn't an object.
+// name: where the key's own quoted name starts.
 function topSpans(text) {
   const keys = {};
-  let depth = 0, i = 0, key = null, lastKey = null, open = -1, close = -1, arr = null;
+  let depth = 0, i = 0, key = null, lastKey = null, lastAt = -1, open = -1, close = -1, arr = null;
   const skipStr = (j) => { j++; while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1; return j + 1; };
   while (i < text.length) {
     const c = text[i];
@@ -151,12 +157,12 @@ function topSpans(text) {
     if (c === '"') {
       const end = skipStr(i);
       if (depth === 1 && key) { keys[key].start = i; keys[key].end = end; key = null; }
-      else if (depth === 1) lastKey = JSON.parse(text.slice(i, end));
+      else if (depth === 1) { lastKey = JSON.parse(text.slice(i, end)); lastAt = i; }
       else if (depth === 2 && arr) arr.elements.push({ start: i, end, value: JSON.parse(text.slice(i, end)) });
       i = end;
       continue;
     }
-    if (c === ":" && depth === 1 && lastKey !== null) { key = lastKey; lastKey = null; keys[key] = { start: -1, end: -1 }; i++; continue; }
+    if (c === ":" && depth === 1 && lastKey !== null) { key = lastKey; lastKey = null; keys[key] = { start: -1, end: -1, name: lastAt }; i++; continue; }
     if (c === "{" || c === "[") {
       depth++;
       if (depth === 1 && c === "{") open = i;
@@ -298,18 +304,369 @@ export function withFolders(text, { add = null, remove = null, auto = [], root =
   return { text: out, folders: want };
 }
 
-// The + menu's rows: the root's folders not listed yet (hidden ones are never in `children`), as full paths.
-export function addable(ws, listedPaths) {
-  if (!ws?.root) return [];
-  const have = new Set(listedPaths.map(strip));
-  return (ws.children ?? []).map((c) => `${strip(ws.root)}/${c}`).filter((p) => !have.has(p) && p !== strip(ws.root));
+// --- Hidden projects: workspace.jsonc's optional "hiddenProjects", which only the Projects list reads ---
+// The workspace's folders (its "folders", or what it finds in its root) stay its members for the workspace
+// menu, Agents and Specs; a hidden one only has no row in Projects. Entries are paths as "folders" writes
+// them ("api", "~/tools", "/abs"), and "." for the root when the root is the one project. An entry that
+// leads to no member hides nothing.
+
+// An entry as a full path ("" for one that says nothing).
+export function hiddenPath(entry, root, home) {
+  if (typeof entry !== "string" || !entry.trim()) return "";
+  const e = entry.trim().replace(/^(\.\/)+/, "");
+  if (e === "." || e === "") return root ? strip(root) : "";
+  return entryPath(e, root, home);
+}
+
+// The full paths a hiddenProjects list hides (anything that isn't a list hides nothing).
+export function hiddenSet(entries, root, home) {
+  return new Set((Array.isArray(entries) ? entries : []).map((e) => hiddenPath(e, root, home)).filter(Boolean));
+}
+
+// Whether a project is hidden: by its path, or by where it really is (real: path -> real path, the switcher's defs).
+export const isHidden = (path, hidden, real = {}) => hidden.has(strip(path)) || Boolean(real?.[path] && hidden.has(strip(real[path])));
+
+// The rows Projects draws: the workspace's projects less the hidden ones, in the workspace's order.
+export function visibleRows(rows, hidden, real = {}) {
+  return hidden.size ? rows.filter((r) => !isHidden(r.path, hidden, real)) : rows;
+}
+
+// The entry a hidden project gets: "." for the root, the "folders" entry that leads to it as written, else
+// relative to the root, then to the home folder, else the full path (folderEntry).
+export function hiddenEntry(path, { root = "", home = "", folders = [] } = {}) {
+  const p = strip(path);
+  if (root && p === strip(root)) return ".";
+  const own = (Array.isArray(folders) ? folders : []).find((e) => typeof e === "string" && entryPath(e, root, home) === p);
+  return own ?? folderEntry(p, root, home);
+}
+
+// hiddenProjects after a change: entries stay where they are (one that leads to no member too, untouched),
+// a member that's shown again loses its entries, one hidden now that had none gets one at the end. members: the
+// workspace's projects (full paths); hide: the members to hide (a Set or list of paths); drop: folders taken out
+// of the workspace, whose entries go with them. folders: "folders" as written, for an entry's spelling.
+export function nextHidden(entries, { members = [], hide = [], drop = [], root = "", home = "", folders = [] } = {}) {
+  const want = new Set([...hide].map(strip)), gone = new Set([...drop].map(strip)), member = new Set(members.map(strip));
+  const out = [], covered = new Set();
+  for (const e of Array.isArray(entries) ? entries : []) {
+    if (typeof e !== "string") continue;
+    const p = hiddenPath(e, root, home);
+    if (gone.has(p)) continue;
+    if (member.has(p)) {
+      if (!want.has(p) || covered.has(p)) continue;
+      covered.add(p);
+    }
+    out.push(e);
+  }
+  for (const p of members.map(strip)) if (want.has(p) && !covered.has(p) && !gone.has(p)) { covered.add(p); out.push(hiddenEntry(p, { root, home, folders })); }
+  return out;
+}
+
+// workspace.jsonc with one top-level key set to `value` (written on one line: a list as ["a", "b"]) or, with
+// value undefined, taken out (its line too, when it had one to itself). Everything else, comments and
+// trailing commas included, stays as it was; a new key goes last, after a comment on the last line, with a
+// trailing comma when the file ends its keys with one. { text } or { error: "invalid" | "edit" }.
+export function withKey(text, key, value) {
+  let obj;
+  try { obj = parseJsonc(text); } catch (e) { return { error: "invalid", detail: String(e?.message ?? e) }; }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return { error: "invalid", detail: "not an object" };
+  const spans = topSpans(text);
+  if (!spans) return { error: "invalid", detail: "not an object" };
+  const json = (v) => (Array.isArray(v) ? `[${v.map((x) => JSON.stringify(x)).join(", ")}]` : JSON.stringify(v));
+  const k = spans.keys[key], plain = blankComments(text);
+  let out;
+  if (value === undefined) {
+    if (!k) return { text };
+    let src = text, s = k.name, e = k.end, j = e;
+    while (j < src.length && /[ \t]/.test(plain[j])) j++;
+    if (plain[j] === ",") e = j + 1;
+    else {
+      // The last key: the comma before it goes too (it was there for this key).
+      let p = s - 1;
+      while (p > spans.open && /\s/.test(plain[p])) p--;
+      if (plain[p] === ",") { src = src.slice(0, p) + src.slice(p + 1); s--; e--; }
+    }
+    const ls = lineStart(src, s), le = lineEnd(src, e);
+    const own = !blankComments(src).slice(ls, s).trim() && !src.slice(e, le).trim();
+    out = own ? src.slice(0, ls) + src.slice(Math.min(src.length, le + 1)) : src.slice(0, s) + src.slice(e).replace(/^[ \t]+/, "");
+  } else if (k && k.start >= 0 && k.end > k.start) {
+    out = text.slice(0, k.start) + json(value) + text.slice(k.end);
+  } else {
+    // After the last thing in the object (as withFolders adds "folders").
+    let p = spans.close - 1;
+    while (p > spans.open && /\s/.test(plain[p])) p--;
+    const trailing = plain[p] === ",";
+    const needs = p > spans.open && !trailing;
+    const ind = indentOf(text, p) || "  ";
+    const le = lineEnd(text, p + 1), at = le <= spans.close && /^\s*$/.test(plain.slice(p + 1, le)) ? le : p + 1;
+    out = text.slice(0, p + 1) + (needs ? "," : "") + text.slice(p + 1, at) + `\n${ind}${JSON.stringify(key)}: ${json(value)}${trailing ? "," : ""}` + text.slice(at);
+  }
+  // It has to read back as the object meant: the key as asked, every other key as it was.
+  try {
+    const back = parseJsonc(out), want = { ...obj };
+    if (value === undefined) delete want[key]; else want[key] = value;
+    const sorted = (o) => JSON.stringify(Object.keys(o).sort().map((x) => [x, o[x]]));
+    if (sorted(back) !== sorted(want)) return { error: "edit" };
+  } catch { return { error: "edit" }; }
+  return { text: out };
+}
+
+// The workspace's root as the file says it (the same rule as the switcher's defs.js expand()).
+export function rootOf(obj, home) {
+  const s = String(obj?.root ?? "").trim();
+  if (!s) return "";
+  const full = s === "~" ? home : s.startsWith("~/") ? home + s.slice(1) : s;
+  return full.length > 1 ? full.replace(/\/+$/, "") : full;
+}
+
+// The members the file hides now: { hidden: Set of member paths, all: every path its entries lead to (members or
+// not: the dialog's members can lag the file), entries: the list as written, root }, null when the text doesn't read.
+export function hiddenNow(text, members, home) {
+  let obj;
+  try { obj = parseJsonc(text); } catch { return null; }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  const root = rootOf(obj, home), set = hiddenSet(obj.hiddenProjects, root, home);
+  return { hidden: new Set(members.map(strip).filter((p) => set.has(p))), all: set, entries: Array.isArray(obj.hiddenProjects) ? obj.hiddenProjects : [], root };
+}
+
+// One save of the workspace's Projects choices, from the text the change was made on: folders added at the end of
+// the list (add: paths, each written relative to the root, else with ~, else absolute) and taken out of the
+// workspace (remove: paths); while "folders" is empty, the members are written out first, hidden ones too
+// (withFolders). Adds go first, so a folder added can stand in for the last one removed. hiddenProjects is set to
+// hide the members in `hide` (a member removed loses its entry; one added starts shown unless `hide` has it).
+// Nothing else in the file changes. { text, changed } or { error: "invalid" | "last" | "edit" }: "last" when the
+// workspace would be left with no folder (an empty list means finding them in the root again).
+export function settingsText(text, { members = [], hide = [], remove = [], add = [], home = "" } = {}) {
+  let obj;
+  try { obj = parseJsonc(text); } catch (e) { return { error: "invalid", detail: String(e?.message ?? e) }; }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return { error: "invalid", detail: "not an object" };
+  const root = rootOf(obj, home);
+  let out = text;
+  for (const a of add) {
+    const res = withFolders(out, { add: a, auto: members, root, home });
+    if (res.error === "listed") continue;
+    if (res.error) return { error: res.error };
+    out = res.text;
+  }
+  for (const r of remove) {
+    const res = withFolders(out, { remove: r, auto: members, root, home });
+    if (res.error === "absent") continue;
+    if (res.error) return { error: res.error };
+    out = res.text;
+  }
+  const gone = new Set(remove.map(strip));
+  const now = parseJsonc(out);
+  const next = nextHidden(obj.hiddenProjects, { members: [...members, ...add].filter((p) => !gone.has(strip(p))), hide, drop: remove, root, home,
+    folders: Array.isArray(now.folders) ? now.folders : [] });
+  const same = Array.isArray(obj.hiddenProjects) ? JSON.stringify(next) === JSON.stringify(obj.hiddenProjects) : !next.length;
+  if (!same) {
+    const res = withKey(out, "hiddenProjects", next.length ? next : undefined);
+    if (res.error) return { error: res.error };
+    out = res.text;
+  }
+  return { text: out, changed: out !== text };
+}
+
+// --- Workspace details: name, group and mark color (the switcher's own rules for each) ---
+
+// A typed mark color as written: "#rrggbb" in lower case, from "#RRGGBB" or "rrggbb"; null when it isn't six hex digits.
+export function hexColor(v) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(v ?? "").trim());
+  return m ? `#${m[1].toLowerCase()}` : null;
+}
+
+// A group as the switcher reads it (defs.js): trimmed, its spaces made one, 40 characters at most; "" for none.
+const groupRead = (g) => (typeof g === "string" && g.trim() ? g.trim().replace(/\s+/g, " ").slice(0, 40) : "");
+
+// The details the file says: { name (the switcher's: "name", else the id), group ("" for none), color (as written,
+// null when absent) }; null when the text doesn't read.
+export function detailsNow(text, id = "") {
+  let obj;
+  try { obj = parseJsonc(text); } catch { return null; }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  return { name: String(obj.name || id), group: groupRead(obj.group), color: obj.color ? String(obj.color) : null };
+}
+
+// The group a typed name stands for, by the switcher's rule (arrange.js groupName: an existing group that matches
+// but for case, else as typed, trimmed, 40 characters at most), and a word when that isn't what was typed.
+// saved: the group as the file writes it: while the field says that, it stays exactly as written (a "clients"
+// beside another workspace's "Clients" isn't changed until the field is). { group ("" for none), hint (null, or what
+// the field shows under it) }.
+export function groupHint(typed, names, saved = "") {
+  const t = String(typed ?? "").trim().replace(/\s+/g, " ");
+  if (saved && t.slice(0, 40) === saved) return { group: saved, hint: null };
+  const group = t ? groupName(t, names) : "";
+  if (!t) return { group, hint: null };
+  if (names.includes(group) && group !== t) return { group, hint: `Joins the ${group} group.` };
+  if (t.length > 40) return { group, hint: `Group names keep 40 characters: ${group}.` };
+  return { group, hint: null };
+}
+
+// The Workspace details written into workspace.jsonc, from the text the draft was made on: name and color (withKey)
+// and group (the switcher's withGroup, its note line and all; "" or null takes it out). A field left undefined isn't
+// touched, so custom values stay as written. { text, changed } or { error: "invalid" | "edit" }.
+export function detailsText(text, { name, group, color } = {}) {
+  let out = text;
+  for (const [key, value] of [["name", name], ["color", color]]) {
+    if (value === undefined) continue;
+    const res = withKey(out, key, value);
+    if (res.error) return { error: res.error };
+    out = res.text;
+  }
+  if (group !== undefined) {
+    let before, next;
+    try { before = parseJsonc(out); next = withGroup(out, group || null); } catch { return { error: "invalid" }; }
+    // It has to read back as meant: the group as asked, every other key as it was.
+    try {
+      const back = parseJsonc(next), want = { ...before };
+      if (group) want.group = group; else delete want.group;
+      const sorted = (o) => JSON.stringify(Object.keys(o).sort().map((x) => [x, o[x]]));
+      if (sorted(back) !== sorted(want)) return { error: "edit" };
+    } catch { return { error: "edit" }; }
+    out = next;
+  }
+  return { text: out, changed: out !== text };
+}
+
+// The switcher's ask (workspaces.arrange) that follows a saved group: the menu's order with the workspace in its
+// new group (null: none), every other workspace and group where it was (as the switcher's setGroup()).
+export function groupAsk(defs, saved, id, group, at) {
+  const next = (defs ?? []).map((d) => (d.id === id ? { ...d, group: group || null } : d));
+  return { order: flatten(arrange(next, saved ?? {})), groups: { [id]: group || null }, at };
+}
+
+// The groups there are, for the Group field's choices: the switcher's (groupOf), in the menu's order.
+export function groupNames(defs, saved) {
+  return arrange((defs ?? []).filter((d) => groupOf(d)), saved ?? {}).filter((it) => it.group).map((it) => it.group);
+}
+
+// --- Root change: what a new root does to the workspace's folders, for the review before it's saved ---
+
+// The root as workspace.jsonc writes it: with ~ for the home folder, else the full path.
+export const rootEntry = (path, home) => folderEntry(path, "", home);
+// An entry that moves with the root: written relative to it ("api", "."), not "~/…" or "/…".
+const relative = (e) => typeof e === "string" && Boolean(e.trim()) && !/^(~$|~\/|\/)/.test(e.trim());
+
+// A new root's preview, from the text the draft was made on. members: the workspace's folders now (full paths;
+// while it has no "folders" list, what it finds in the old root, or [root] when the root is the project); added and
+// removed: the draft's; hide: the paths the draft hides; to: the new root; next: what the workspace would find at
+// the new root (only read without a "folders" list); real: path -> real path (two paths to one folder are one).
+// Entries written relative to the root move with it, "~/…" and "/…" stay; a hidden entry moves as it's written,
+// so a folder hidden by its name stays hidden under the new root. rows: [{ old, next, kind, hidden, same }]: kind
+// "move" (its path changes), "keep" (a fixed path, or one added in this draft: unchanged), "gone" (found only at the
+// old root), "new" (found only at the new one); same: the earlier row's path when two lead to one folder (its
+// entry stays written; the sidebar shows one row). Also what the save needs: members (at the new root, one per
+// folder), hide and removed (moved too), and counts. null when the text doesn't read.
+export function rootChange(text, { members = [], added = [], removed = [], hide = [], to = "", next = [], real = {}, home = "" } = {}) {
+  let obj;
+  try { obj = parseJsonc(text); } catch { return null; }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  const from = rootOf(obj, home), dest = strip(to);
+  const folders = Array.isArray(obj.folders) ? obj.folders.filter((x) => typeof x === "string" && x.trim()) : [];
+  const auto = !folders.length;
+  const go = new Map(); // old path -> new path, for what moves
+  const set = (p, n) => { if (p && !go.has(p)) go.set(p, n); };
+  if (auto) {
+    for (const m of members.map(strip)) {
+      if (m === from) set(m, dest);
+      else if (from && m.startsWith(from + "/")) set(m, `${dest}/${m.slice(from.length + 1)}`);
+    }
+  } else for (const e of folders) if (relative(e)) set(entryPath(e, from, home), entryPath(e, dest, home));
+  for (const e of Array.isArray(obj.hiddenProjects) ? obj.hiddenProjects : []) if (relative(e)) set(hiddenPath(e, from, home), hiddenPath(e, dest, home));
+  const move = (p) => go.get(strip(p)) ?? strip(p);
+  const out = new Set(removed.map(strip)), outNext = new Set([...out].map(move));
+  const rows = [];
+  if (auto) {
+    const found = new Set(next.map(strip)), seen = new Set();
+    for (const m of members.map(strip)) {
+      if (out.has(m)) continue;
+      const n = go.get(m);
+      if (n && found.has(n)) { rows.push({ old: m, next: n, kind: "move" }); seen.add(n); } else rows.push({ old: m, next: null, kind: "gone" });
+    }
+    for (const n of next.map(strip)) if (!seen.has(n) && !outNext.has(n)) rows.push({ old: null, next: n, kind: "new" });
+  } else {
+    for (const e of folders) {
+      const old = entryPath(e, from, home);
+      if (out.has(old)) continue;
+      rows.push(relative(e) ? { old, next: entryPath(e, dest, home), kind: "move" } : { old, next: old, kind: "keep" });
+    }
+  }
+  for (const a of added) rows.push({ old: strip(a), next: strip(a), kind: "keep", added: true });
+  const newHide = new Set([...hide].map(move));
+  const key = (p) => strip(real?.[p] ?? p), first = new Map(), list = [];
+  for (const r of rows) {
+    r.hidden = r.kind === "gone" ? [...hide].map(strip).includes(r.old) : newHide.has(r.next) || Boolean(real?.[r.next] && newHide.has(key(r.next)));
+    if (!r.next) continue;
+    const k = key(r.next);
+    if (first.has(k)) { r.same = first.get(k); continue; }
+    first.set(k, r.next);
+    if (!r.added) list.push(r.next);
+  }
+  const live = rows.filter((r) => r.next && !r.same);
+  return {
+    from, to: dest, auto, rows, members: list, hide: newHide, removed: [...outNext],
+    moved: rows.filter((r) => r.old && r.next && r.old !== r.next).length,
+    hidden: live.filter((r) => r.hidden).length,
+    found: rows.filter((r) => r.kind === "new").length, lost: rows.filter((r) => r.kind === "gone").length,
+    same: rows.filter((r) => r.same).length,
+  };
+}
+
+// The save of a root change (rootChange()'s result): "root" set to the new one, then the draft's Projects choices
+// at the new root (settingsText), so relative entries and their hidden entries stay together and fixed paths stay.
+// { text, changed } or { error }.
+export function rootText(text, change, { add = [], home = "" } = {}) {
+  const res = withKey(text, "root", rootEntry(change.to, home));
+  if (res.error) return res;
+  const out = settingsText(res.text, { members: change.members, hide: change.hide, remove: change.removed, add, home });
+  return out.error ? out : { text: out.text, changed: out.text !== text };
+}
+
+// The dialog's search: the rows whose name or path (also as ~/…) holds the words, in any case, in the list's order.
+export function matchRows(rows, query, home = "") {
+  const q = String(query ?? "").trim().toLowerCase();
+  if (!q) return rows;
+  const h = home ? strip(home) : "";
+  const tilde = (p) => (h && (p === h || p.startsWith(h + "/")) ? `~${p.slice(h.length)}` : p);
+  return rows.filter((r) => [r.label, r.name, r.path, tilde(r.path)].some((x) => String(x ?? "").toLowerCase().includes(q)));
+}
+
+// The settings dialog's own read of the root (while the workspace finds its folders there) against what the
+// workspace needs now: "scan" when it needs one and has none for this root (it started finding them there, a broken
+// file fixed, or its root changed), "drop" when it no longer finds them there, "slow" once a read has taken slowMs
+// (Retry is offered), else null. scan: { root, at, state, slow } or null.
+export function scanDue(scan, { finds = false, root = "", now = 0, slowMs = 3000 } = {}) {
+  if (!finds) return scan ? "drop" : null;
+  if (!scan || scan.root !== root) return "scan";
+  return scan.state === "loading" && !scan.slow && now - (scan.at ?? 0) >= slowMs ? "slow" : null;
+}
+
+// Repos only / Show all, over every row of the list (paths): the hidden set after it, once. "repos" hides each row
+// that isn't a git repository (facts: path -> "g" a repository, "y" a folder, "n" missing; unknown counts as not
+// one), "all" hides none. Paths outside the list keep what they had.
+export function bulkHidden(hidden, paths, facts = {}, kind = "all") {
+  const out = new Set(hidden);
+  for (const p of paths) { if (kind === "repos" && facts[p] !== "g") out.add(p); else out.delete(p); }
+  return out;
+}
+
+// The +'s picker, with the dialog's choices: every member of the workspace in its order, ticked while Projects
+// shows it (a tick hides or shows its row, nothing else), then, under Add to workspace, the root's folders that
+// aren't members (while "folders" lists them, or the root is the project itself: else every one is a member). wanted: { path: true | false } for
+// clicks sent and not in the file yet (shown as asked). { rows: [{ path, label, on }], add: [{ path, label }] }.
+export function pickerRows(ws, members, hidden = new Set(), wanted = {}) {
+  const listed = members.map(strip);
+  const rows = projectRows(listed).map((r) => ({ path: r.path, label: r.label, on: r.path in wanted ? Boolean(wanted[r.path]) : !isHidden(r.path, hidden, ws?.real) }));
+  const root = ws?.root ? strip(ws.root) : "";
+  const have = new Set([...listed, ...listed.map((p) => strip(ws?.real?.[p] ?? p))]);
+  const explicit = Boolean(ws?.folders?.length);
+  const add = explicit && root ? (ws.children ?? []).map((c) => `${root}/${c}`).filter((p) => p !== root && !have.has(p)).map((path) => ({ path, label: base(path) })) : [];
+  return { rows, add };
 }
 
 // A project row's right-click menu: [{ id, label, icon, sep?, danger?, disabled?, tip? }]. f: { git (a repository),
-// missing (its folder is gone: only Remove), broken (workspace.jsonc doesn't read: Remove is refused), pull (Pull is
-// offered: behind on a named branch with an upstream), status (its git status is read: Refresh status), last (the only
-// project listed: Remove is refused, and its tooltip says why), busy ("pull" or
-// "fetch" runs for it) }.
+// missing (its folder is gone), broken (workspace.jsonc doesn't read: Hide and Remove are refused), pull (Pull is
+// offered: behind on a named branch with an upstream), status (its git status is read: Refresh status), last (the
+// workspace's only folder: Remove asks, then offers Hide instead), busy ("pull" or "fetch" runs for it) }.
 export function projectMenuItems(f = {}) {
   const off = Boolean(f.missing);
   const items = [
@@ -321,9 +678,20 @@ export function projectMenuItems(f = {}) {
   if (f.git) items.push({ id: "worktree", label: "New worktree…", icon: "mods/workspace-chrome/branch.svg", disabled: off });
   if (f.git && f.pull) items.push({ id: "pull", label: f.busy === "pull" ? "Pulling…" : "Pull", icon: "mods/ws-spaces/pull.svg", disabled: off || Boolean(f.busy), sep: true });
   if (f.git && f.status) items.push({ id: "refresh", label: "Refresh status", icon: "mods/ws-files/refresh.svg", disabled: off || Boolean(f.busy), sep: !(f.git && f.pull) });
-  items.push({ id: "remove", label: "Remove from Projects", icon: "mods/ws-agents/trash.svg", danger: true, sep: true, disabled: Boolean(f.broken),
-    tip: f.broken ? "workspace.jsonc has an error: fix it first" : f.last ? "The workspace's only project stays: add another before removing it" : "Takes it off the list; nothing on disk changes" });
+  items.push({ id: "hide", label: "Hide from Projects", icon: "mods/ws-switcher/eye-off.svg", sep: true, disabled: Boolean(f.broken),
+    tip: f.broken ? "workspace.jsonc has an error: fix it first" : "Only its row here goes: the workspace menu, Agents and Specs keep it. Show it again from + or Workspace settings" });
+  items.push({ id: "remove", label: "Remove from workspace…", icon: "mods/ws-agents/trash.svg", danger: true, disabled: Boolean(f.broken),
+    tip: f.broken ? "workspace.jsonc has an error: fix it first" : "Takes it out of the workspace's folders, after asking; nothing on disk changes" });
   return items;
+}
+
+// The confirmation before a folder leaves the workspace: { title, body, button, hide }. hide: the only folder,
+// which stays (an empty "folders" would mean finding folders in the root again): the button hides its row instead.
+export function removeWords({ label, ws, last = false } = {}) {
+  if (last) return { title: `${label} is ${ws}'s only folder`, hide: true, button: "Hide from Projects",
+    body: `Removing it would leave ${ws} with no folders, and Herdr would go back to finding them in its root on its own, so it stays. You can hide its row from Projects instead.` };
+  return { title: `Remove ${label} from ${ws}?`, hide: false, button: "Remove from workspace",
+    body: `It leaves ${ws}'s workspace menu, its agent grouping and its repos in Specs. Its files stay on disk. To take only its row out of Projects, hide it instead.` };
 }
 // The popup's height: its title row, 31 px a row, 9 px a separator, the padding.
 export const menuHeight = (items) => 10 + 24 + items.length * 31 + items.filter((it) => it.sep).length * 9;
