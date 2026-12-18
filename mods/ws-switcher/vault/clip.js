@@ -5,7 +5,8 @@
 // macOS: osascript's JavaScript writes it through NSPasteboard, marked concealed
 // (org.nspasteboard.ConcealedType: clipboard managers such as Raycast, Maccy and 1Password don't
 // keep or show it) and for this Mac only (no Universal Clipboard to other devices). The clearer
-// knows the pasteboard's change count after the copy and empties it only if that's unchanged.
+// knows the pasteboard's change count after the copy and the value's SHA-256, and empties it only
+// if both still match.
 // Elsewhere: wl-copy, xclip or PowerShell (as Secrets' own COPY), and the clearer compares a
 // SHA-256 of what the clipboard holds then, handed over on its stdin.
 //
@@ -31,17 +32,35 @@ function run() {
   if (!text || text.isNil()) throw new Error("the value isn't UTF-8");
   const pb = board();
   pb.prepareForNewContentsWithOptions(1); // NSPasteboardContentsCurrentHostOnly
+  // The concealed mark first: a copy cut short after it leaves no value without it.
+  if (!pb.setStringForType($(""), "org.nspasteboard.ConcealedType")) throw new Error("the pasteboard refused the concealed mark");
+  // Refused, another program took the board meanwhile: what it put there is left alone.
   if (!pb.setStringForType(text, "public.utf8-plain-text")) throw new Error("the pasteboard refused it");
-  pb.setStringForType($(""), "org.nspasteboard.ConcealedType");
   return String(pb.changeCount);
 }`;
 
-// argv: the change count after the copy. Empties the board if it's still that.
+// stdin: the change count after the copy and the value's SHA-256 (hex), on one line. Empties the
+// board only if the count is still that and its text still hashes to that (another program can
+// write without changing the count), so what was copied since is never touched.
 const MAC_CLEAR = `${MAC_BOARD}
-function run(argv) {
+ObjC.bindFunction("CC_SHA256", ["void *", ["void *", "unsigned int", "void *"]]);
+function hex(data) {
+  const out = $.NSMutableData.dataWithLength(32);
+  $.CC_SHA256(data.bytes, data.length, out.mutableBytes);
+  let s = "";
+  const b = out.bytes;
+  for (let i = 0; i < 32; i++) s += ("0" + (b[i] & 255).toString(16)).slice(-2);
+  return s;
+}
+function run() {
+  const want = $.NSString.alloc.initWithDataEncoding($.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile, $.NSUTF8StringEncoding).js.trim().split(" ");
   const pb = board();
-  if (String(pb.changeCount) === String(argv[0])) { pb.clearContents; return "cleared"; }
-  return "kept";
+  if (String(pb.changeCount) !== want[0]) return "kept";
+  const text = pb.stringForType("public.utf8-plain-text");
+  if (!text || text.isNil()) return "kept";
+  if (hex(text.dataUsingEncoding($.NSUTF8StringEncoding)) !== want[1]) return "kept";
+  pb.clearContents;
+  return "cleared";
 }`;
 
 function mac() { return process.platform === "darwin"; }
@@ -74,7 +93,7 @@ export function copyText(value) {
     const r = spawnSync("osascript", ["-l", "JavaScript", "-e", MAC_COPY], { input: Buffer.from(value, "utf8"), encoding: "utf8", timeout: 15000 });
     const count = String(r.stdout || "").trim();
     if (r.status !== 0 || !/^\d+$/.test(count)) throw fail("failed", "the clipboard didn't take it (osascript failed)");
-    return { kind: "mac", token: count };
+    return { kind: "mac", token: count, hash: crypto.createHash("sha256").update(value, "utf8").digest("hex") };
   }
   const t = otherTool();
   if (!t) throw fail("failed", NO_TOOL);
@@ -115,7 +134,7 @@ async function clearer() {
   const ms = Math.max(0, Math.min(600, Number(job.seconds) || 0)) * 1000;
   await new Promise((r) => setTimeout(r, ms));
   if (job.kind === "mac") {
-    spawnSync("osascript", ["-l", "JavaScript", "-e", MAC_CLEAR, String(job.token)], { stdio: "ignore", timeout: 15000 });
+    spawnSync("osascript", ["-l", "JavaScript", "-e", MAC_CLEAR], { input: `${job.token} ${job.hash}\n`, stdio: ["pipe", "ignore", "ignore"], timeout: 15000 });
     return;
   }
   const t = otherTool();

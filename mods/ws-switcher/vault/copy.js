@@ -5,7 +5,7 @@
 // It's the person's: run by an agent (knownAgent: its environment or a parent process), it's refused.
 // That stops an agent that follows its guide or tries the easy way; one set on the value still has
 // `run`, as with any Standard secret (Protected is what keeps a value from agents).
-import { fail } from "./base.js";
+import { fail, withLock } from "./base.js";
 import { caller, knownAgent } from "./caller.js";
 import { readMeta, standardValue } from "./store.js";
 import { noteUse, noteAttempt } from "./use.js";
@@ -34,35 +34,39 @@ export function parseCopyArgs(argv) {
   return o;
 }
 
-// { entry: { name, scope, tier }, clearAfter, cleared: whether the clearer started }.
+// { entry: { name, scope, tier }, clearAfter, cleared: whether the clearer started }. The rules are
+// checked and the value opened and put on the clipboard under the vault's lock, against meta.json as
+// it is then: a save in between (a new value held to hosts, Protected) can't slip past the check.
+// The usage lines are written after it (noteUse takes the lock itself).
 export async function copyEntry({ name, scope, clearAfter = COPY_CLEAR_S, workspace = null, global = false }) {
   if (!validName(name)) throw fail("usage", "a name is 1 to 64 of a-z 0-9 . _ - and starts with a letter or digit");
   const where = scope === "global" ? "every workspace" : scope.slice(3);
-  const entry = readMeta().find((x) => x.scope === scope && x.name === name);
-  if (!entry) throw fail("not_found", `no secret named ${name} in ${where}`);
   const who = caller({ workspace, global });
   const use = { via: "copy", target: "clipboard", who };
   const agent = knownAgent().agent;
-  if (agent) {
-    noteAttempt([{ name, entry }], { ...use, why: "refused" });
-    throw fail("refused", `copy is for the person, not agents (this runs under ${agent}): they use Copy value in Herdr's Secrets. Use the secret with herdr-ws-secret http or run`);
+  const r = await withLock(async () => {
+    const entry = readMeta().find((x) => x.scope === scope && x.name === name);
+    if (!entry) return { error: fail("not_found", `no secret named ${name} in ${where}`) };
+    if (agent) return { entry, why: "refused", error: fail("refused", `copy is for the person, not agents (this runs under ${agent}): they use Copy value in Herdr's Secrets. Use the secret with herdr-ws-secret http or run`) };
+    const now = Date.now();
+    const refusal = copyRefusal(entry, now);
+    if (refusal) {
+      const kind = entry.tier !== "protected" && isExpired(entry, now) ? "expired" : "refused";
+      return { entry, why: kind, error: fail(kind, `${name}: ${refusal}`) };
+    }
+    try {
+      return { entry, copied: copyText(standardValue(entry)) };
+    } catch (err) {
+      return { entry, why: "failed", error: err };
+    }
+  });
+  if (r.error) {
+    if (r.entry) noteAttempt([{ name, entry: r.entry }], { ...use, why: r.why });
+    throw r.error;
   }
-  const why = copyRefusal(entry, Date.now());
-  if (why) {
-    const kind = entry.tier !== "protected" && isExpired(entry, Date.now()) ? "expired" : "refused";
-    noteAttempt([{ name, entry }], { ...use, why: kind });
-    throw fail(kind, `${name}: ${why}`);
-  }
-  let copied;
-  try {
-    copied = copyText(standardValue(entry));
-  } catch (err) {
-    noteAttempt([{ name, entry }], { ...use, why: "failed" });
-    throw err;
-  }
-  const cleared = await clearLater(copied, clearAfter);
-  await noteUse([{ name, entry }], use);
-  return { entry: { name: entry.name, scope: entry.scope, tier: entry.tier }, clearAfter, cleared };
+  const cleared = await clearLater(r.copied, clearAfter);
+  await noteUse([{ name, entry: r.entry }], use);
+  return { entry: { name: r.entry.name, scope: r.entry.scope, tier: r.entry.tier }, clearAfter, cleared };
 }
 
 export function copiedText(name, r) {
