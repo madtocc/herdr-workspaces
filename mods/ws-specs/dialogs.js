@@ -1165,7 +1165,7 @@ class AskDialog {
         .child(closeX(t, "ask-close", (cx) => this.guardedClose(cx, "x"))))
       .child(h_flex().pt(8).gap(6).flex_none().text_size(12.5)
         .child(div().flex_none().font_family(MONO).child(this.d.id ?? ""))
-        .child(div().min_w(0).truncate().child(this.differs ? String(this.c.text ?? "") : `${this.d.title ?? ""} stays Proposed.`)))
+        .child(div().min_w(0).truncate().child(this.differs ? String(this.c.text ?? "") : `${this.d.title ?? ""} ${this.d.status === "accepted" ? "stays Accepted until it's proposed again" : "stays Proposed"}.`)))
       .child(div().mt(10).h(76).flex_none().child(box(t, Textarea.new(this.textIn).size_full().p(8).text_size(12.5))))
       .child(div().pt(10).flex_none().text_size(12).text_color(t.muted).child(this.differs
         ? handDiffersNote({ n: this.c.n, card: this.c.card ?? null, status: this.c.cardStatus ?? null, backTo: this.c.backTo, tells: this.c.tells, parent: this.c.parent ?? null, agent: this.c.agent ?? null, inSlice: this.c.inSlice !== false })

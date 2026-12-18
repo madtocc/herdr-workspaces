@@ -2143,6 +2143,31 @@ export function sliceCycle(slices) {
 
 const shortQuote = (t, max = 60) => { const s = normalizeText(t); return s.length > max ? `${s.slice(0, max - 1)}…` : s; };
 
+// What a spec can't be proposed or accepted without: each of these sections, at least one numbered criterion and at
+// least one slice row. A spec cut short (a section dropped by an edit) would otherwise pass, be accepted, and leave
+// nothing to put on the board or build. Read on every spec (spec list's missing), refused only by spec check, propose
+// and accept: an accepted spec missing one still reads.
+export const SPEC_NEEDS = ["Problem", "Outcome", "Scope", "Decisions", "Acceptance criteria", "Failure cases to check", "Slices"];
+// spec: parseSpec's. [{ section, short, why }], slices first, then criteria, then the rest in the file's order: short
+// is Specs' words ("No slices"), why the CLI's line ("No Slices: the spec has no `## Slices` section."). A spec that
+// can't be read: [] (its error says why).
+export function specMissing(spec) {
+  if (!spec || spec.error) return [];
+  const have = new Set((spec.headings ?? []).map((h) => String(h).toLowerCase()));
+  const has = (name) => have.has(name.toLowerCase());
+  const out = [];
+  const gone = (name) => `No ${name}: the spec has no \`## ${name}\` section.`;
+  if (!has("Slices")) out.push({ section: "Slices", short: "No slices", why: gone("Slices") });
+  else if (!(spec.slices ?? []).length) out.push({ section: "Slices", short: "No slices", why: "No Slices: `## Slices` has no table row." });
+  if (!has("Acceptance criteria")) out.push({ section: "Acceptance criteria", short: "No acceptance criteria", why: gone("Acceptance criteria") });
+  else if (!(spec.criteria ?? []).length) out.push({ section: "Acceptance criteria", short: "No acceptance criteria", why: "No Acceptance criteria: `## Acceptance criteria` has no numbered criterion." });
+  for (const name of SPEC_NEEDS) {
+    if (name === "Slices" || name === "Acceptance criteria" || has(name)) continue;
+    out.push({ section: name, short: `No ${name} section`, why: gone(name) });
+  }
+  return out;
+}
+
 // The problems that keep a spec from being proposed: [{ kind, where, why }]. spec: parseSpec's, its
 // quotes resolved by the CLI ({ found: true|false|null, why }, null: can't be checked); body: its
 // body; ctx: { repos: names the workspace's folders have, repoWhy(name) → why its slice can't be
@@ -2151,6 +2176,7 @@ export function specProblems(spec, body, ctx = {}) {
   const P = [];
   const add = (kind, where, why) => P.push({ kind, where, why });
   if (spec.error) { add(spec.errorKind === "slice" ? "slice" : "unreadable", "the file", spec.error); return P; }
+  for (const m of specMissing(spec)) add("section", "the spec", m.why);
   for (const c of spec.criteria) for (const q of c.quotes) {
     // A document that isn't there says so; one that is, the quote it no longer holds.
     if (q.found === false) add("quote", `AC${c.n}`, q.why && !/^No longer in /.test(q.why) ? `"${shortQuote(q.text)}": ${q.why}` : `"${shortQuote(q.text)}" is no longer in ${q.doc}`);
@@ -2160,7 +2186,8 @@ export function specProblems(spec, body, ctx = {}) {
   const numbers = new Set(spec.criteria.map((c) => c.n));
   for (const c of spec.criteria) {
     const in_ = inSlices.get(c.n) ?? [];
-    if (!in_.length) add("unsliced", `AC${c.n}`, `Criterion ${c.n} is in no slice`);
+    // No slices at all is one problem (specMissing's), not one a criterion.
+    if (!in_.length && spec.slices.length) add("unsliced", `AC${c.n}`, `Criterion ${c.n} is in no slice`);
     else if (in_.length > 1) add("twice", `AC${c.n}`, `Criterion ${c.n} is in ${in_.length} slices (${in_.join(", ")}); give it to one`);
   }
   const repos = new Set(ctx.repos ?? []);
