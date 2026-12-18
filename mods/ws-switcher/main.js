@@ -68,11 +68,17 @@
 //                        pins); this block clears what an older build left there once when it starts
 //   workspaces.panel, workspaces.beside: gone (the old Expand's state and an older beside ask); ws-tabs clears
 //                        what an older build left there (undoPanel())
-//   workspaces.screen    { ws, space?, folder?, screen, at } or null: the view shown in place of the tabs (space: a space's
+//   workspaces.screen    { ws, space?, folder?, unpin?, asking?, screen, at } or null: the view shown in place of the tabs (space: a space's
 //                        view's space). Anyone sets it (ws-tabs' pills; null from ws-spaces and ws-agents when a
 //                        space or agent is clicked); this block shows it (coverWork()). folder: Files or Changes pinned
 //                        to a project's folder (ws-spaces' Projects); with space null it's a workspace with no space
-//                        of its own (covered), kept while it has none (screen())
+//                        of its own (covered), kept while it has none (screen()). The full-size Files and Changes keep
+//                        folder true to what they show: ↩ (or Back and Forward at the checkout) takes it away, a
+//                        Cancel over unsaved edits puts back what is still shown, and a copy that comes into view
+//                        pinned writes the folder it shows. unpin: ws-tabs' Back or Forward at a
+//                        space's own checkout; the copy pinned to a folder goes back to it, once per `at`.
+//                        asking: Files' Save, Discard or Cancel is up over a move to another folder, which the
+//                        screen already names: ws-tabs takes it for no place until it's answered
 //   workspaces.covered   true while the shown space isn't the shown workspace's (it has none)
 //   workspaces.view      [{ id, key, beside, toggle, move, at }]: the tab bar (its view tabs and their right-click,
 //                        its Views menu, keys, a view tab's right-click) asks this block to open a view in the shown space and workspace (openView();
@@ -84,7 +90,7 @@
 //                        closePane closes (a view pane's Pop out)
 //   workspaces.follow    tab id -> pane id: the terminal Changes and Files opened as panes in that tab follow
 //                        (ws-changes and ws-files write it)
-//   workspaces.files.open    [{ id, path, isDir, line?, col?, on?, space?, tab?, placement, root?, move?, at }]: a file or folder to
+//   workspaces.files.open    [{ id, path, isDir, line?, col?, on?, space?, tab?, placement, root?, move?, ws?, at }]: a file or folder to
 //                        open in Files (ws-files' link.js on a Cmd-click in a terminal, Changes' Open in Files,
 //                        Settings' Herdr guide, Open file (ws-open, Cmd+O), a floating editor's Open in Files; a list like workspaces.view, each id done
 //                        once: openFiles()). root: the folder to show it in when it isn't under the one Files follows.
@@ -95,6 +101,7 @@
 //                        space, in a dialog when there's no space to open it in; "full": full size. move: a Files
 //                        copy moving itself to that placement (its buttons, Float as window): the id of what it hands
 //                        over (its folder, file, cursor and draft), passed on in the target or the window's props
+//                        ws (ws-tabs' Back and Forward): only while that workspace is shown, else dropped
 //   workspaces.files.target  { id, scope: "screen" | "tab" | "pane", space?, tab?, pane?, path, isDir, line, col, on, root, move?, pin?, at }:
 //                        which Files copy opens it (ws-files takes it, marking it taken); one at a time. pin (a
 //                        Projects row's folder): Files pins to that folder, with ↩ back, even inside the one it follows
@@ -102,8 +109,9 @@
 //                        when it changes; common: the project's git common dir), for ws-agents' project names and Grouped by project
 //   workspaces.projects.ask  [{ id, action: "add" | "choose" | "remove" | "pull" | "refresh", ws, path?, at }]: the Projects
 //                        popups (the +'s menu, a project's right-click menu) ask ws-spaces' list copy, which does each id once
-//   workspaces.changes.open    [{ id, path, placement: "full" | "beside", at }]: a folder to pin Changes to (a Projects row
-//                        while Changes is shown full size, ws-spaces); a list like workspaces.files.open (openChanges())
+//   workspaces.changes.open    [{ id, path, placement: "full" | "beside", ws?, at }]: a folder to pin Changes to (a Projects row
+//                        while Changes is shown full size, ws-spaces; ws-tabs' Back and Forward); a list like
+//                        workspaces.files.open (openChanges()). ws: only while that workspace is shown (Back and Forward)
 //   workspaces.changes.target  { id, scope: "screen" | "tab" | "pane", space?, tab?, pane?, path, on, at }: which Changes
 //                        copy pins to it (ws-changes takes it, marking it taken), with ↩ back to the followed checkout
 //   workspaces.files.place   { id, space, to: "window", at }: Float as window (a view tab's right-click) while Files is
@@ -1494,10 +1502,17 @@ export default class Workspaces extends View {
     // Not someone asking for the tabs: the space's last terminal ending under the screen hands Herdr's
     // selection to the space's holder (holderfacts.js), and a holder shown beside other tabs gives way to
     // one of them (ws-tabs). A new tab (Cmd+T on an empty space) still shows the tabs.
-    const [s0, t0] = String(this.screenView ?? "").split("/"), [s1, t1] = String(view).split("/");
+    const [s0, t0, p0] = String(this.screenView ?? "").split("/"), [s1, t1, p1] = String(view).split("/");
     if (view !== this.screenView && s0 === s1 && t0 !== t1) {
       const holders = holderTabIds(panes());
       if (holders.has(t1) || (holders.has(t0) && this.screenTabs?.has(t1))) this.screenView = view;
+    }
+    // Nor is the tab or pane under it closing (an agent that ended, a tab closed from its menu): the view stays,
+    // so Back from it still goes to what was before (ws-tabs' nav.js).
+    if (view !== this.screenView && s0 === s1) {
+      const tabGone = t0 !== t1 && Boolean(t0) && !(spaces().find((x) => x.id === s1)?.tabs ?? []).some((c) => c.id === t0);
+      const paneGone = t0 === t1 && Boolean(p0) && p0 !== p1 && !panes().some((x) => x.pane === p0);
+      if (tabGone || paneGone) this.screenView = view;
     }
     this.screenTabs = new Set((spaces().find((x) => x.id === s1)?.tabs ?? []).map((c) => c.id));
     // Its feature turned off (Settings > Features), or it has no view tab here (viewFits()): the tabs again.
@@ -2262,6 +2277,9 @@ export default class Workspaces extends View {
   // asked, or in a space with no tab. With no space at all (an empty workspace), in a dialog. A Files
   // copy moving itself (ask.move) gets the id of what it hands over passed on (target or props).
   openFiles(ask, cx) {
+    // An ask that names its workspace (ws-tabs' Back and Forward) is for that workspace only: another one shown
+    // since (a switch taken before it), it's dropped.
+    if ("ws" in ask && (ask.ws ?? null) !== (shared("workspaces.active") ?? null)) return;
     const all = spaces(), covered = Boolean(shared("workspaces.covered"));
     const space = (ask.space ? all.find((s) => s.id === ask.space) : null) ?? (covered ? null : all.find((s) => s.active) ?? null);
     const at = Date.now(), asked = { id: ask.id, path: ask.path, isDir: Boolean(ask.isDir), line: ask.line ?? null, col: ask.col ?? null, root: typeof ask.root === "string" ? ask.root : null,
@@ -2314,6 +2332,7 @@ export default class Workspaces extends View {
   // (shared "workspaces.screen" with folder and no space); beside: that tab's Changes pane, else one split
   // beside its terminals (full size where a pane can't open, as openFiles() does).
   openChanges(ask, cx) {
+    if ("ws" in ask && (ask.ws ?? null) !== (shared("workspaces.active") ?? null)) return; // as openFiles()
     const all = spaces(), covered = Boolean(shared("workspaces.covered")), at = Date.now();
     const space = covered ? null : all.find((s) => s.active) ?? null;
     const active = shared("workspaces.active") ?? null;

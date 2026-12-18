@@ -65,3 +65,51 @@ export function toRemember({ held, seen, last = {}, tabs = [], ready = [] }) {
 
 // What a location is compared by: another folder or machine is another visit.
 export const placeKey = (loc) => JSON.stringify({ cwd: loc.cwd, on: loc.on });
+
+// Whether asking for a project's folder (a Projects row, Back or Forward to its visit: target { path, on, isDir, pin })
+// is no move, because this copy shows that folder already: the one it's pinned to (pin: { root, on } or null), else,
+// not pinned, the one it shows as its own (follow: { cwd, on }). Nothing is asked over unsaved edits for it, as for
+// the open file asked for again (filesfacts sameFile).
+export function shownFolder(target, pin, follow) {
+  if (target?.pin !== true || target.isDir !== true || typeof target.path !== "string" || !target.path) return false;
+  const shown = pin ? { cwd: pin.root, on: pin.on } : follow;
+  return typeof shown?.cwd === "string" && shown.cwd === target.path && (shown.on ?? null) === (target.on ?? null);
+}
+
+const bare = (p) => (typeof p === "string" ? p.replace(/\/+$/, "") : "");
+
+// Whether a folder is one the workspace ws has: one of its projects (shared "workspaces.projects": { ws, rows: [{ path }] },
+// the shown workspace's, hidden projects too) or its root (the Projects header's Open root; shared "workspaces.defs":
+// [{ id, root }]).
+export function ownFolder(folder, ws, projects, defs) {
+  const f = bare(folder);
+  if (!f || !ws) return false;
+  if (projects?.ws === ws && (projects.rows ?? []).some((r) => bare(r?.path) === f)) return true;
+  return bare((defs ?? []).find((d) => d?.id === ws)?.root) === f;
+}
+
+// The folder shared "workspaces.screen" may name for a full-size copy pinned to pin ({ root, on } or null): the pinned
+// folder when it's on this computer and the workspace ws's own (ownFolder()), else null. There's one full-size copy and
+// it keeps its pin over a workspace switch, so it can show another workspace's folder: the screen never names that
+// one, or a visit of this workspace would open it.
+export function pinnedFolder(pin, ws, projects, defs) {
+  return typeof pin?.root === "string" && pin.root && (pin.on ?? null) === null && ownFolder(pin.root, ws, projects, defs) ? pin.root : null;
+}
+
+// The folder shared "workspaces.screen" should name when a full-size Files or Changes (view: "files" | "changes")
+// comes into view pinned (pin: { root, on } or null): the pinned folder, when the screen has a space and no folder, so
+// the lit Projects row and Back and Forward don't take it for its checkout. Else null, the screen left as it is: a
+// screen that names a folder already or isn't this view's, one with no space, a Back or Forward asking for the
+// checkout (unpin), and a folder pinnedFolder() doesn't name (another machine's, or not this workspace's).
+export function raisedFolder(scr, view, pin, projects, defs) {
+  if (scr?.screen !== view || scr.folder || scr.unpin || !scr.space) return null;
+  return pinnedFolder(pin, scr.ws ?? null, projects, defs);
+}
+
+// Whether the screen names a folder this copy doesn't show and can't be made to: it's pinned to a folder pinnedFolder()
+// won't name (another workspace's) while the screen names another, the asked one a Cancel kept out (a workspace with no
+// space: with one, the screen's folder is dropped). The screen then stays asking (navfacts.js destOf(): no place), so no
+// visit takes a folder that isn't shown.
+export function foreignPin(scr, pin, projects, defs) {
+  return Boolean(pin?.root) && Boolean(scr?.folder) && scr.folder !== pin.root && pinnedFolder(pin, scr.ws ?? null, projects, defs) === null;
+}
