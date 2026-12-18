@@ -85,7 +85,7 @@ import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, Popup, h_
 import { spaces, panes, focused, readTextFile, watchFolder, theme, settings, props, shared, setShared, checking, machines, home, window, openOverlay } from "herdr";
 import { exec } from "./posix.js";
 import { closeAskFor, takeClose, leaveView } from "./viewclose.js";
-import { locate, toRemember, placeKey } from "./follow.js";
+import { locate, toRemember, placeKey, raisedFolder } from "./follow.js";
 import { repoStatus, dueNow, statusRequest, settleRequest } from "./gitscan.js";
 import {
   SKIP_DIRS, MAX_REPOS, MAX_DIRS, FILTER_THRESHOLD,
@@ -277,8 +277,29 @@ export default class Changes extends View {
   unpin(cx) {
     if (!this.pin) return;
     this.pin = null;
+    this.dropScreenFolder();
     this.refresh(cx);
     cx.notify();
+  }
+
+  // The full-size view's folder in shared "workspaces.screen" (the switcher sets it for a Projects row's ask) is what
+  // the lit Projects row and the tab bar's Back and Forward take this copy to show. Once it follows its space's
+  // checkout again the screen says no folder, so they agree. A workspace with no space (space null) has no checkout
+  // to follow: the folder stays.
+  dropScreenFolder() {
+    const scr = shared("workspaces.screen") ?? null;
+    if (!props()?.screen || scr?.screen !== "changes" || !scr.folder || !scr.space) return;
+    const { folder, ...rest } = scr;
+    setShared("workspaces.screen", rest);
+  }
+
+  // The other way: it comes into view still pinned (its tab clicked after another view was shown over it) and the
+  // screen has a space and no folder, so the lit Projects row and Back and Forward would take it for its checkout.
+  // The screen then names the folder it shows, when it's one of this workspace's (follow.js raisedFolder()).
+  raiseScreenFolder() {
+    const scr = shared("workspaces.screen") ?? null;
+    const folder = props()?.screen ? raisedFolder(scr, "changes", this.pin, shared("workspaces.projects"), shared("workspaces.defs")) : null;
+    if (folder) setShared("workspaces.screen", { ...scr, folder });
   }
 
   // In sight: full size while it's the view shown, in the space it was opened in; a pane while its
@@ -311,6 +332,15 @@ export default class Changes extends View {
       this.pin = here.cwd === tgt.path && (here.on ?? null) === (tgt.on ?? null) ? null : { root: tgt.path, on: tgt.on ?? null };
       if (props()?.screen || props()?.beside) this.handle.focus();
     }
+    // Back or Forward showing Changes at its checkout (ws-tabs nav.js: shared "workspaces.screen".unpin, once per `at`):
+    // back from a pinned folder, as ↩.
+    const scr = props()?.screen ? shared("workspaces.screen") ?? null : null;
+    if (scr?.unpin && scr.screen === "changes" && scr.at !== this.unpinSeen) {
+      this.unpinSeen = scr.at;
+      const age = tnow - (scr.at ?? 0);
+      if (age >= 0 && age < 5000) this.unpin(cx);
+    }
+    if (back) this.raiseScreenFolder();
     // A pull request was just opened (prdialog.js): GitHub is asked again, so Push & PR… goes.
     const opened = shared("workspaces.pr.opened")?.at ?? null;
     if (opened !== this.prOpenedAt) { this.prOpenedAt = opened; this.prForce = true; if (!back) { this.refresh(cx, { force: true }); return; } }

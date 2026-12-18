@@ -127,6 +127,14 @@ yet, and while an agent's tab is shown its row is lit instead of a tab. With the
 sidebar hidden every tab comes back. Settings > Agents > Tab bar turns it off
 (Every tab).
 
+Back and Forward, the two arrows at the left of the tab bar, retrace where you
+were in the workspace, like a browser's: each agent or terminal you worked in and
+each view you opened, however you got there. Back from History lands on the agent
+you came from, ready to type; after clicking two projects in Projects, Back shows
+Files (or Changes) at the first one. Each workspace keeps its own list while the window
+is open; what you pick inside a view doesn't count, and an agent that ended is
+skipped. Bind `ws-tabs.back` and `ws-tabs.forward` in `keys.json` for keys.
+
 ### Bottom terminal
 
 A terminal panel docked under the work area, above the status bar, that stays
