@@ -87,10 +87,10 @@
   <rect x="289" y="48" width="991" height="1" fill="#25272b"/>
   <rect x="289" y="49" width="991" height="751" fill="#111215"/>
   <g clip-path="url(#pane)"><g transform="translate(289 49) scale(1.02376) translate(-301 -92)">
-  <rect x="322" y="106" width="22" height="22" rx="5" fill="#5b8def"/><text x="333" y="122" fill="#fff" font-size="12" font-weight="700" text-anchor="middle">A</text><text x="354" y="122" fill="#e8e9eb" font-size="14.5" font-weight="600">Acme worktrees</text><text x="477.62" y="122" fill="#7d8089" font-size="12.5">5 in 2 repos</text><rect x="301" y="143" width="968" height="1" rx="0" fill="#25272b"/>
-  <rect x="1112.48" y="104" width="136.52" height="26" rx="6" fill="#ececed"/><text x="1125.48" y="121.32" fill="#17181b" font-size="12" font-weight="500">Remove 2 finished…</text>
-  <text x="1029.6" y="121" fill="#7d8089" font-size="11.5" text-anchor="end">Read 4m ago</text>
-  <rect x="1039.6" y="104" width="64.88" height="26" rx="6" fill="none" stroke="#2f3137"/><text x="1049.6" y="121.32" fill="#a5a8ae" font-size="12">Refresh</text>
+  <rect x="322" y="106" width="22" height="22" rx="5" fill="#5b8def"/><text x="333" y="122" fill="#fff" font-size="12" font-weight="700" text-anchor="middle">A</text><text x="354" y="122" fill="#e8e9eb" font-size="14.5" font-weight="600">Acme worktrees</text><text x="477.62" y="122" fill="#7d8089" font-size="12.5">5 in 2 repos</text><text x="553" y="122" fill="#7d8089" font-size="12.5">· 6.7 GB</text><rect x="301" y="143" width="968" height="1" rx="0" fill="#25272b"/>
+  <rect x="1049.5" y="104" width="199.5" height="26" rx="6" fill="#ececed"/><text x="1062.5" y="121.32" fill="#17181b" font-size="12" font-weight="500">Remove 2 finished (3.1 GB)…</text>
+  <text x="966.6" y="121" fill="#7d8089" font-size="11.5" text-anchor="end">Read 4m ago</text>
+  <rect x="976.6" y="104" width="64.88" height="26" rx="6" fill="none" stroke="#2f3137"/><text x="986.6" y="121.32" fill="#a5a8ae" font-size="12">Refresh</text>
   <rect x="322" y="157" width="53.69" height="26" rx="13" fill="#26272c" stroke="#8ab4f8"/>
   <text x="334" y="174.5" fill="#e8e9eb" font-size="12.5">All</text><text x="356.25" y="174.5" fill="#7d8089" font-size="12">5</text>
   <rect x="383.69" y="157" width="86.19" height="26" rx="13" fill="none" stroke="#2f3137"/>
@@ -110,17 +110,18 @@
   <circle cx="355" cy="260" r="3.5" fill="#7d8089"/>
   <text x="368" y="264.5" fill="#e8e9eb" font-size="13.5">task/acm-3-webhook-retries</text>
   <!-- its folder cut with "…" to leave the chips room, as the row cuts it -->
-  <text x="566.3" y="264.5" fill="#7d8089" font-size="11.5">~/.herdr/worktrees/a…</text>
+  <text x="566.3" y="264.5" fill="#7d8089" font-size="11.5">~/.herdr/w…</text>
   <rect x="1181.89" y="248" width="67.105" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="1190.89" y="264.14" fill="#e5534b" font-size="11.5">Remove…</text>
   <rect x="1129.38" y="248" width="46.52" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="1138.38" y="264.14" fill="#e8e9eb" font-size="11.5">Go to</text>
   <!-- behind main with an open pull request: no Update (Update never pushes); Hand to agent in its place, which tells
        the agent in the worktree, or starts the board's agent there, to merge main and push to #12 -->
   <rect x="1033.38" y="248" width="90" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="1042.38" y="264.14" fill="#e8e9eb" font-size="11.5">Hand to agent</text>
   <text x="1019.38" y="264" fill="#7d8089" font-size="12" text-anchor="end">2h</text>
-  <rect x="917.77" y="250" width="61.61" height="20" rx="5" fill="#2c2e34"/><text x="924.77" y="264.14" fill="#d9a441" font-size="11.5">#12 open</text>
-  <rect x="820.37" y="250" width="91.4" height="20" rx="5" fill="#2c2e34"/><text x="827.37" y="264.14" fill="#a5a8ae" font-size="11.5">2 behind main</text>
-  <rect x="748.37" y="250" width="66" height="20" rx="5" fill="#2c2e34"/><text x="755.37" y="264.14" fill="#8ab4f8" font-size="11.5">in a space</text>
-  <rect x="692.72" y="250" width="49.65" height="20" rx="5" fill="#2c2e34"/><text x="699.72" y="264.14" fill="#a5a8ae" font-size="11.5">ACM-3</text>
+  <text x="991.38" y="264" fill="#7d8089" font-size="11.5" text-anchor="end">1.8 GB</text>
+  <rect x="865.77" y="250" width="61.61" height="20" rx="5" fill="#2c2e34"/><text x="872.77" y="264.14" fill="#d9a441" font-size="11.5">#12 open</text>
+  <rect x="768.37" y="250" width="91.4" height="20" rx="5" fill="#2c2e34"/><text x="775.37" y="264.14" fill="#a5a8ae" font-size="11.5">2 behind main</text>
+  <rect x="696.37" y="250" width="66" height="20" rx="5" fill="#2c2e34"/><text x="703.37" y="264.14" fill="#8ab4f8" font-size="11.5">in a space</text>
+  <rect x="640.72" y="250" width="49.65" height="20" rx="5" fill="#2c2e34"/><text x="647.72" y="264.14" fill="#a5a8ae" font-size="11.5">ACM-3</text>
   <rect x="324.5" y="293" width="15" height="15" rx="4" fill="none" stroke="#3a3c42"/>
   <text x="368" y="304.5" fill="#e8e9eb" font-size="13.5">fix/login-redirect</text>
   <text x="494.48" y="304.5" fill="#7d8089" font-size="11.5">~/.herdr/worktrees/api/login</text>
@@ -130,16 +131,17 @@
   <!-- behind main with no pull request: the chip and Update (fetch main, merge it in, push nothing) -->
   <rect x="991.83" y="288" width="57" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="1000.83" y="304.14" fill="#e8e9eb" font-size="11.5">Update</text>
   <text x="977.83" y="304" fill="#7d8089" font-size="12" text-anchor="end">21h</text>
-  <rect x="832.75" y="290" width="105.08" height="20" rx="5" fill="#2c2e34"/><text x="839.75" y="304.14" fill="#e8e9eb" font-size="11.5">3 commits, no PR</text>
-  <rect x="735.35" y="290" width="91.4" height="20" rx="5" fill="#2c2e34"/><text x="742.35" y="304.14" fill="#a5a8ae" font-size="11.5">4 behind main</text>
-  <rect x="313" y="320" width="944" height="40" rx="6" fill="#26272c"/>
-  <rect x="324" y="332.5" width="15" height="15" rx="4" fill="#8ab4f8"/><g transform="translate(326 334.5) scale(0.4583)" fill="none" stroke="#17181b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></g>
+  <text x="949.83" y="304" fill="#7d8089" font-size="11.5" text-anchor="end">640 MB</text>
+  <rect x="780.75" y="290" width="105.08" height="20" rx="5" fill="#2c2e34"/><text x="787.75" y="304.14" fill="#e8e9eb" font-size="11.5">3 commits, no PR</text>
+  <rect x="683.35" y="290" width="91.4" height="20" rx="5" fill="#2c2e34"/><text x="690.35" y="304.14" fill="#a5a8ae" font-size="11.5">4 behind main</text>
+  <rect x="324.5" y="333" width="15" height="15" rx="4" fill="none" stroke="#3a3c42"/>
   <text x="368" y="344.5" fill="#e8e9eb" font-size="13.5">chore/bump-deps</text>
   <text x="488" y="344.5" fill="#7d8089" font-size="11.5">~/.herdr/worktrees/api/deps</text>
   <rect x="1181.89" y="328" width="67.105" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="1190.89" y="344.14" fill="#e5534b" font-size="11.5">Remove…</text>
   <rect x="1132.83" y="328" width="43.07" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="1141.83" y="344.14" fill="#e8e9eb" font-size="11.5">Open</text>
   <text x="1118.83" y="344" fill="#7d8089" font-size="12" text-anchor="end">6d</text>
-  <rect x="1010.09" y="330" width="68.74" height="20" rx="5" fill="#2c2e34"/><text x="1017.09" y="344.14" fill="#57ab5a" font-size="11.5">Merged #9</text>
+  <text x="1090.83" y="344" fill="#7d8089" font-size="11.5" text-anchor="end">2.4 GB</text>
+  <rect x="958.09" y="330" width="68.74" height="20" rx="5" fill="#2c2e34"/><text x="965.09" y="344.14" fill="#57ab5a" font-size="11.5">Merged #9</text>
   <g transform="translate(322 383) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6a9 9 0 0 0-9 9V3" /> <circle cx="18" cy="6" r="3" /> <circle cx="6" cy="18" r="3" /></g>
   <text x="344" y="395" fill="#e8e9eb" font-size="14" font-weight="600">web</text><text x="378.64" y="395" fill="#7d8089" font-size="12.5">2 · against main</text>
   <rect x="1164.44" y="377" width="84.56" height="26" rx="6" fill="none" stroke="#2f3137"/><text x="1174.44" y="394.32" fill="#a5a8ae" font-size="12">Add scripts</text>
@@ -149,16 +151,18 @@
   <rect x="1181.89" y="420" width="67.105" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="1190.89" y="436.14" fill="#e5534b" font-size="11.5">Remove…</text>
   <rect x="1132.83" y="420" width="43.07" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="1141.83" y="436.14" fill="#e8e9eb" font-size="11.5">Open</text>
   <text x="1118.83" y="436" fill="#7d8089" font-size="12" text-anchor="end">4h</text>
-  <rect x="1017.22" y="422" width="61.61" height="20" rx="5" fill="#2c2e34"/><text x="1024.22" y="436.14" fill="#d9a441" font-size="11.5">#31 open</text>
-  <rect x="961.565" y="422" width="49.65" height="20" rx="5" fill="#2c2e34"/><text x="968.565" y="436.14" fill="#a5a8ae" font-size="11.5">ACM-5</text>
+  <text x="1090.83" y="436" fill="#7d8089" font-size="11.5" text-anchor="end">1.1 GB</text>
+  <rect x="965.22" y="422" width="61.61" height="20" rx="5" fill="#2c2e34"/><text x="972.22" y="436.14" fill="#d9a441" font-size="11.5">#31 open</text>
+  <rect x="909.565" y="422" width="49.65" height="20" rx="5" fill="#2c2e34"/><text x="916.565" y="436.14" fill="#a5a8ae" font-size="11.5">ACM-5</text>
   <rect x="324.5" y="465" width="15" height="15" rx="4" fill="none" stroke="#3a3c42"/>
   <text x="368" y="476.5" fill="#e8e9eb" font-size="13.5">task/acm-6-chart-colors</text>
   <text x="542.54" y="476.5" fill="#7d8089" font-size="11.5">~/.herdr/worktrees/web/acm-6</text>
   <rect x="1181.89" y="460" width="67.105" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="1190.89" y="476.14" fill="#e5534b" font-size="11.5">Remove…</text>
   <rect x="1132.83" y="460" width="43.07" height="24" rx="6" fill="none" stroke="#2f3137"/><text x="1141.83" y="476.14" fill="#e8e9eb" font-size="11.5">Open</text>
   <text x="1118.83" y="476" fill="#7d8089" font-size="12" text-anchor="end">2d</text>
-  <rect x="1002.96" y="462" width="75.87" height="20" rx="5" fill="#2c2e34"/><text x="1009.96" y="476.14" fill="#57ab5a" font-size="11.5">Merged #27</text>
-  <rect x="947.305" y="462" width="49.65" height="20" rx="5" fill="#2c2e34"/><text x="954.305" y="476.14" fill="#a5a8ae" font-size="11.5">ACM-6</text>
+  <text x="1090.83" y="476" fill="#7d8089" font-size="11.5" text-anchor="end">720 MB</text>
+  <rect x="950.96" y="462" width="75.87" height="20" rx="5" fill="#2c2e34"/><text x="957.96" y="476.14" fill="#57ab5a" font-size="11.5">Merged #27</text>
+  <rect x="895.305" y="462" width="49.65" height="20" rx="5" fill="#2c2e34"/><text x="902.305" y="476.14" fill="#a5a8ae" font-size="11.5">ACM-6</text>
   </g></g>
   
   <!-- status bar: each plan's most used limit before the commands hint (ws-status: Claude, Antigravity); a click opens the usage popup -->

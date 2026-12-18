@@ -342,8 +342,10 @@ workspace: a tab in the tab bar of each of its spaces.
 
 - **Where each one stands**: merged, a pull request open, commits with no pull
   request, uncommitted changes, and whether a card, a space or a terminal is in it.
-- **Remove N finished…** clears the merged, clean, unused ones; the branches
-  stay. Checkboxes pick any others to remove together.
+- **How much disk each one takes**, with the total in the header, so the heavy
+  one is easy to find (not on Windows yet).
+- **Remove N finished…** clears the merged, clean, unused ones and says how
+  much that frees; the branches stay. Checkboxes pick any others to remove together.
 - **Scripts per repo**: a line to run in a new worktree (install, copy `.env`)
   and one to run before a worktree is removed. Only a line you saved or allowed
   runs.
@@ -1110,6 +1112,8 @@ it's shown full size in a window you can see. It also runs `git fetch` for each 
 branch, which reaches the repo's remote: on Refresh, when a tab or pane of it opens, and at most
 every 5 minutes per repo while it's shown full size. Update on a row fetches the base and runs
 `git merge --no-edit` in that worktree (`git merge --abort` when it conflicts); it never pushes.
+It measures each worktree's folder with `du -sk`, one at a time, when it opens or is shown again,
+on Refresh and after a removal (not on Windows).
 Hand to agent types a message into the agent in that worktree with `hc send`, or starts your
 board's agent there. On a row whose open pull request is behind its base or conflicts with it,
 that agent is told to merge the base in and push to the pull request's branch without asking

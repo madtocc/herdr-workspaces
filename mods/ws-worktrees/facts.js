@@ -445,3 +445,55 @@ export function readAgain({ back, reading, readAt, now, away = 60e3, seen = true
   if (d < 0) return true;
   return back ? d > away : d >= SHOWN_STALE;
 }
+
+// --- Sizes: how much disk each worktree's folder takes ---
+// main.js measures them with `du -sk <folder>`, one worktree at a time, after the git reads.
+
+// `du -sk`'s answer in bytes: its last line's first number, in KiB. du exits 1 with a good total when a file
+// vanished or a folder couldn't be read during its walk (a build or dev server running there), so that total
+// counts. null when there's no total (timed out, couldn't start, nothing to read): the size is left out.
+export function duBytes(r) {
+  if (!r) return null;
+  const m = /^(\d+)\s/.exec(String(r.stdout ?? "").trim().split("\n").pop() ?? "");
+  return m ? Number(m[1]) * 1024 : null;
+}
+
+// "2.4 GB", "14 GB", "512 MB", "84 KB": decimal units, as Finder and Files say them, one decimal under 10.
+export function sizeText(bytes) {
+  if (typeof bytes !== "number" || !(bytes >= 0)) return "";
+  const units = [[1e12, "TB"], [1e9, "GB"], [1e6, "MB"], [1e3, "KB"]];
+  for (let i = 0; i < units.length; i++) {
+    const [n, u] = units[i];
+    if (bytes < n) continue;
+    const v = bytes / n;
+    // 999.6 MB would round to "1000 MB": that's "1 GB".
+    if (i > 0 && Math.round(v) >= 1000) return `1 ${units[i - 1][1]}`;
+    // 9.96 GB rounds to "10 GB", not "10.0 GB".
+    const s = v < 9.95 ? v.toFixed(1).replace(/\.0$/, "") : String(Math.round(v));
+    return `${s} ${u}`;
+  }
+  return bytes > 0 ? "1 KB" : "0 KB";
+}
+
+// What a list of worktrees takes together: the sum of those measured, how many were, and how many there are.
+// `sizes`: worktree path -> { bytes } (bytes null when the measure failed).
+export function sizeSum(paths, sizes) {
+  let bytes = 0, known = 0;
+  for (const p of paths) { const b = sizes.get(p)?.bytes; if (typeof b === "number" && b >= 0) { bytes += b; known++; } }
+  return { bytes, known, total: paths.length };
+}
+
+// The honest small print: du counts the folder, nothing outside it, and a cloned file in full.
+export const SIZE_TIP = "Disk its folder takes (du). Xcode's DerivedData, outside it, isn't counted; files cloned from the main checkout count in full here, though removing them frees less.";
+
+// The header's total: "· 14 GB" once any worktree is measured; its tooltip says how many are counted.
+export function totalText(sum) {
+  if (!sum.known) return null;
+  return { text: sizeText(sum.bytes), tip: `Their folders on disk${sum.known < sum.total ? `, ${sum.known} of ${sum.total} measured` : ""}. Xcode's DerivedData isn't counted, and files cloned from the main checkout count in full.` };
+}
+
+// "Remove 3 finished…" with what it frees once every one of them is measured: "Remove 3 finished (5.1 GB)…".
+// A sum of only some would say less than it frees, so until then it says no size.
+export function removeFinishedLabel(n, sum) {
+  return `Remove ${n} finished${sum && sum.total > 0 && sum.known === sum.total ? ` (${sizeText(sum.bytes)})` : ""}…`;
+}
