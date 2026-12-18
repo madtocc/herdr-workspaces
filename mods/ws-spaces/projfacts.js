@@ -1,6 +1,8 @@
 // The Projects list (a normal workspace's folders, in place of its spaces): which folders, what each
-// row is called, how tall the block is, and the asks a click sends. No imports, so `node --test` can
-// check it; main.js reads Herdr's live data and hands it in.
+// row is called, how tall the block is, and the asks a click sends. Its one import is arrange.js (the switcher's
+// group rules, a byte copy), so `node --test` can check it; main.js reads Herdr's live data and hands it in.
+
+import { groupName, withGroup, arrange, flatten, groupOf } from "./arrange.js";
 
 const strip = (p) => (p.length > 1 ? String(p).replace(/[\\/]+$/, "") : String(p));
 const base = (p) => strip(p).split(/[\\/]/).pop();
@@ -462,6 +464,79 @@ export function settingsText(text, { members = [], hide = [], remove = [], add =
     out = res.text;
   }
   return { text: out, changed: out !== text };
+}
+
+// --- Workspace details: name, group and mark color (the switcher's own rules for each) ---
+
+// A typed mark color as written: "#rrggbb" in lower case, from "#RRGGBB" or "rrggbb"; null when it isn't six hex digits.
+export function hexColor(v) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(v ?? "").trim());
+  return m ? `#${m[1].toLowerCase()}` : null;
+}
+
+// A group as the switcher reads it (defs.js): trimmed, its spaces made one, 40 characters at most; "" for none.
+const groupRead = (g) => (typeof g === "string" && g.trim() ? g.trim().replace(/\s+/g, " ").slice(0, 40) : "");
+
+// The details the file says: { name (the switcher's: "name", else the id), group ("" for none), color (as written,
+// null when absent) }; null when the text doesn't read.
+export function detailsNow(text, id = "") {
+  let obj;
+  try { obj = parseJsonc(text); } catch { return null; }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  return { name: String(obj.name || id), group: groupRead(obj.group), color: obj.color ? String(obj.color) : null };
+}
+
+// The group a typed name stands for, by the switcher's rule (arrange.js groupName: an existing group that matches
+// but for case, else as typed, trimmed, 40 characters at most), and a word when that isn't what was typed.
+// saved: the group as the file writes it: while the field says that, it stays exactly as written (a "clients"
+// beside another workspace's "Clients" isn't changed until the field is). { group ("" for none), hint (null, or what
+// the field shows under it) }.
+export function groupHint(typed, names, saved = "") {
+  const t = String(typed ?? "").trim().replace(/\s+/g, " ");
+  if (saved && t.slice(0, 40) === saved) return { group: saved, hint: null };
+  const group = t ? groupName(t, names) : "";
+  if (!t) return { group, hint: null };
+  if (names.includes(group) && group !== t) return { group, hint: `Joins the ${group} group.` };
+  if (t.length > 40) return { group, hint: `Group names keep 40 characters: ${group}.` };
+  return { group, hint: null };
+}
+
+// The Workspace details written into workspace.jsonc, from the text the draft was made on: name and color (withKey)
+// and group (the switcher's withGroup, its note line and all; "" or null takes it out). A field left undefined isn't
+// touched, so custom values stay as written. { text, changed } or { error: "invalid" | "edit" }.
+export function detailsText(text, { name, group, color } = {}) {
+  let out = text;
+  for (const [key, value] of [["name", name], ["color", color]]) {
+    if (value === undefined) continue;
+    const res = withKey(out, key, value);
+    if (res.error) return { error: res.error };
+    out = res.text;
+  }
+  if (group !== undefined) {
+    let before, next;
+    try { before = parseJsonc(out); next = withGroup(out, group || null); } catch { return { error: "invalid" }; }
+    // It has to read back as meant: the group as asked, every other key as it was.
+    try {
+      const back = parseJsonc(next), want = { ...before };
+      if (group) want.group = group; else delete want.group;
+      const sorted = (o) => JSON.stringify(Object.keys(o).sort().map((x) => [x, o[x]]));
+      if (sorted(back) !== sorted(want)) return { error: "edit" };
+    } catch { return { error: "edit" }; }
+    out = next;
+  }
+  return { text: out, changed: out !== text };
+}
+
+// The switcher's ask (workspaces.arrange) that follows a saved group: the menu's order with the workspace in its
+// new group (null: none), every other workspace and group where it was (as the switcher's setGroup()).
+export function groupAsk(defs, saved, id, group, at) {
+  const next = (defs ?? []).map((d) => (d.id === id ? { ...d, group: group || null } : d));
+  return { order: flatten(arrange(next, saved ?? {})), groups: { [id]: group || null }, at };
+}
+
+// The groups there are, for the Group field's choices: the switcher's (groupOf), in the menu's order.
+export function groupNames(defs, saved) {
+  return arrange((defs ?? []).filter((d) => groupOf(d)), saved ?? {}).filter((it) => it.group).map((it) => it.group);
 }
 
 // The dialog's search: the rows whose name or path (also as ~/…) holds the words, in any case, in the list's order.

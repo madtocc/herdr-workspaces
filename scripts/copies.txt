@@ -153,3 +153,7 @@ compacted.svg ws-agents ws-pane ws-history
 
 # The bottom terminal panel: ws-tabs' controller, the panel's header and the status bar's Terminal ask and read it by the same rules.
 drawerfacts.js ws-tabs ws-terminal ws-status
+
+# A workspace's group in Workspace settings (ws-spaces) follows the switcher's own rules: the name typed, the
+# "group" line and its note, and the menu's order after a change.
+arrange.js ws-switcher ws-spaces

@@ -34,7 +34,8 @@ needs you elsewhere is in the tab bar's bell (below), not on the switcher.
 - **Workspace settings** (the gear, or a workspace's right-click in the
   switcher): one workspace's dialog. Projects has a switch per folder for its
   row in the sidebar, a search, Repos only and Show all, and Choose folder… to
-  add one; edits wait for Save changes, which writes that
+  add one; Workspace details renames it, puts it in a group and picks its
+  mark color, and opens its `workspace.jsonc`; edits wait for Save changes, which writes that
   workspace's file once and refuses to write over changes made elsewhere. The right-click menu also
   starts an agent or a terminal there and makes a worktree. Every 5 minutes,
   while the window is visible, each repository is fetched in the background

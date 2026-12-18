@@ -9,8 +9,11 @@
 // adds a folder at the end (another path to a folder already there lights that row instead); while the workspace
 // finds its folders in the root, adding or removing one writes them all out first. A row's … has Remove from
 // workspace, which asks first and refuses the workspace's only folder. While the root is read: Reading folders…;
-// a root that doesn't read: Retry (the draft stays); none found: Choose folder. Workspace details: the root and the
-// file and folder behind it (name, group and color come in a later slice).
+// a root that doesn't read: Retry (the draft stays); none found: Choose folder. Workspace details: the name (with
+// the mark it makes), the group (one there is, a new one typed, or Clear; the switcher's rules, arrange.js) and the
+// mark color (Herdr's six, or six hex digits), each written only when changed; then the root, and Open
+// workspace.jsonc (Files' one-file editor, stacked on this dialog; a clean dialog follows what's saved there) and
+// Open settings folder. A blank name or a bad hex says so beside its field and Save changes waits.
 //
 // Edits are a draft until Save changes, which writes the workspace's own workspace.jsonc once, only when the file
 // still holds the text the draft was made on (writeTextFile's expected): changed meanwhile (another window, the +),
@@ -19,7 +22,7 @@
 // again. Esc, × and Cancel ask before dropping edits; nothing closes it while it writes.
 //
 // Keys: Tab and Shift-Tab walk every control (the two sections, Repos only, Show all, the search field, Choose
-// folder…, each row's switch and …, the buttons), Space or Enter presses the lit one, ↑ ↓ move between the rows'
+// folder…, each row's switch and …; the name, group and hex fields, each group, Clear and each swatch; the buttons), Space or Enter presses the lit one, ↑ ↓ move between the rows'
 // switches (↓ from the search field to the first row), Esc in the search field clears it, ⌘/Ctrl-Enter saves.
 //
 // RemoveDialog: the ask before a Projects row's Remove from workspace (ws-spaces with props.removeAsk). Tab lights
@@ -30,7 +33,8 @@ import { v_flex, h_flex, ScrollHandle, InputState, Input } from "gpui-base";
 import { theme, shared, setShared, props, closeOverlay, readTextFile, writeTextFile, home, notify, pickFolder } from "herdr";
 import * as fs from "fs/promises";
 import { exec } from "./posix.js";
-import { projectPaths, projectRows, hiddenNow, settingsText, removeWords, parseJsonc, matchRows, bulkHidden, scanDue } from "./projfacts.js";
+import { projectPaths, projectRows, hiddenNow, settingsText, removeWords, parseJsonc, matchRows, bulkHidden,
+  hexColor, detailsNow, detailsText, groupHint, groupAsk, groupNames, scanDue } from "./projfacts.js";
 import { openFloating } from "./floatfile.js";
 
 export const SETTINGS_SIZE = { width: 640, height: 600 };
@@ -73,6 +77,18 @@ export class SettingsDialog {
     this.searchIn.on("change", (_e, cx) => { this.note = null; this.scroll.scroll_to_item(0); cx.notify(); });
     this.searchIn.on("focus", (_e, cx) => { this.searching = true; this.focus = "ws-set-search"; cx.notify(); });
     this.searchIn.on("blur", (_e, cx) => { this.searching = false; cx.notify(); });
+    // Workspace details: the name, group and mark color fields (their values are the draft; take() sets them).
+    this.typing = null; // the details field that has the keyboard (its focus event), else null
+    this.nameIn = InputState.new({ value: "", placeholder: "Workspace name" });
+    this.groupIn = InputState.new({ value: "", placeholder: "No group" });
+    this.colorIn = InputState.new({ value: "", placeholder: "#5b8def" });
+    for (const [id, input] of [["ws-set-name", this.nameIn], ["ws-set-group", this.groupIn], ["ws-set-hex", this.colorIn]]) {
+      input.on("change", (_e, cx) => { this.saveError = null; cx.notify(); });
+      input.on("focus", (_e, cx) => { this.typing = id; this.focus = id; cx.notify(); });
+      input.on("blur", (_e, cx) => { if (this.typing === id) this.typing = null; cx.notify(); });
+    }
+    this.from = { name: "", group: "", color: "" }; // the details as the file had them (color: the hex the field showed)
+    this.swatch = null; // the theme color a swatch click picked (written by its name while the field still shows its hex)
     this.loaded = null; // the file's text the draft was made on
     this.problem = null; // { kind: "invalid" | "gone" | "unread", detail }
     this.conflict = false; // the file changed under a draft
@@ -97,14 +113,38 @@ export class SettingsDialog {
   rowPaths() { return [...this.members().filter((p) => !this.removed.has(p)), ...this.added]; }
   // The root isn't read (yet, or it doesn't read): the members aren't known, so nothing is saved.
   unscanned() { return this.finds() && this.scan?.state !== "ok"; }
-  dirty() {
+  dirty() { return this.projectsDirty() || this.detailsDirty(); }
+  projectsDirty() {
     const m = new Set(this.members().map(strip));
     const was = new Set([...this.saved].filter((x) => m.has(x))), now = new Set([...this.draft].filter((x) => m.has(x) && !this.removed.has(x)));
     return this.removed.size > 0 || this.added.length > 0 || !sameSet(was, now);
   }
+  // The details as they'd be written: each field undefined while it says what the file says (so a custom value
+  // stays exactly as written), else its new value. bad: { name?, color? } the words beside a field that can't save.
+  details() {
+    const out = {}, bad = {};
+    const name = this.nameIn.value().trim();
+    if (!name) bad.name = "Enter a workspace name.";
+    else if (name !== this.from.name) out.name = name;
+    const { group, hint } = groupHint(this.groupIn.value(), this.groups(), this.from.group);
+    if (group !== this.from.group) out.group = group;
+    const typed = this.colorIn.value().trim(), hex = hexColor(typed);
+    if ((hex ?? typed) !== this.from.color) {
+      if (!hex) bad.color = "Use six hex digits, like #5b8def.";
+      else out.color = this.swatch && this.MARK[this.swatch] === hex ? this.swatch : hex;
+    }
+    return { out, bad, hint, name, hex: hex ?? (typed ? null : this.from.color) };
+  }
+  detailsDirty() { const d = this.details(); return Object.keys(d.out).length > 0 || Object.keys(d.bad).length > 0; }
+  detailsBad() { return Object.keys(this.details().bad).length > 0; }
+  groups() { return groupNames(shared("workspaces.defs") ?? [], shared("workspaces.order") ?? {}); }
   query() { return this.searchIn.value().trim(); }
   // The search field has the keyboard: it said so, or Tab lit it (the field's own focus event may come late).
   inSearch() { return this.searching || this.focus === "ws-set-search"; }
+  // The text fields Tab walks into, by their stop's id.
+  inputs() { return { "ws-set-search": this.searchIn, "ws-set-name": this.nameIn, "ws-set-group": this.groupIn, "ws-set-hex": this.colorIn }; }
+  // A text field has the keyboard (Space and Enter type there): the one that said so, or the lit stop's.
+  inInput() { return this.inSearch() || Boolean(this.typing) || this.focus in this.inputs(); }
 
   // The file read (again): the draft starts from what it hides. Not readable: which file, Retry, Open workspace.jsonc.
   read(cx) {
@@ -129,6 +169,7 @@ export class SettingsDialog {
     }
     this.problem = null;
     this.loaded = text;
+    this.takeDetails(text);
     // Every path the file hides, not only today's members: the switcher may not have read the file yet.
     this.saved = new Set(now.all);
     this.draft = new Set(now.all);
@@ -138,6 +179,19 @@ export class SettingsDialog {
     this.conflict = false;
     this.saveError = null;
     if (cx) this.followRoot(cx);
+  }
+
+  // The name, group and color fields from the file. The color field shows the mark's hex: the file's own, a theme
+  // color's (ansi1..ansi6), or, with none written, the one the switcher gives it by its place in the list.
+  takeDetails(text) {
+    const now = detailsNow(text, this.wsId) ?? { name: this.name, group: "", color: null };
+    const all = shared("workspaces.defs") ?? [];
+    const c = now.color ?? PALETTE[Math.max(0, all.findIndex((x) => x.id === this.wsId)) % PALETTE.length];
+    this.from = { name: now.name, group: now.group, color: hexColor(c) ?? this.MARK[c] ?? "" };
+    this.nameIn.set_value(now.name);
+    this.groupIn.set_value(now.group);
+    this.colorIn.set_value(this.from.color);
+    this.swatch = null;
   }
 
   // The root's folders, read here (the switcher's list may be older): only while the workspace finds them there.
@@ -184,7 +238,7 @@ export class SettingsDialog {
       // A draft the file now says anyway (saved from another copy, the same ticks in the +) isn't a conflict.
       const now = this.removed.size || this.added.length ? null : hiddenNow(text, this.members(), home());
       const draftNow = new Set([...this.draft].filter((x) => this.members().map(strip).includes(x)));
-      if (this.problem || !this.dirty() || (now && sameSet(now.hidden, draftNow))) { this.take(text, cx); this.checkFolders(cx); cx.notify(); return; }
+      if (this.problem || !this.dirty() || (now && sameSet(now.hidden, draftNow) && !this.detailsDirty())) { this.take(text, cx); this.checkFolders(cx); cx.notify(); return; }
       if (!this.conflict) { this.conflict = true; cx.notify(); }
     });
   }
@@ -206,9 +260,12 @@ export class SettingsDialog {
   }
 
   // Save changes: one write per press, of this workspace's file only, from the text the draft was made on.
+  // Projects and Workspace details go in the same write; the root needs reading only for a Projects edit.
+  canSave() { return !this.saving && !this.conflict && !this.problem && Boolean(this.loaded) && this.dirty() && !this.detailsBad() && !(this.projectsDirty() && this.unscanned()); }
   save(cx) {
-    if (this.saving || this.conflict || this.problem || !this.loaded || !this.dirty() || this.unscanned()) return;
+    if (!this.canSave()) return;
     const members = this.members(), added = [...this.added], loaded = this.loaded, file = this.file;
+    const projects = this.projectsDirty(), details = this.details().out, id = this.wsId;
     this.saving = true;
     this.saveError = null;
     cx.notify();
@@ -217,13 +274,17 @@ export class SettingsDialog {
         const now = await readTextFile(file);
         if (now === null) { this.problem = { kind: "gone" }; return; }
         if (now !== loaded) { this.conflict = true; return; }
-        const out = settingsText(loaded, { members, hide: this.draft, remove: [...this.removed], add: added, home: home() });
-        if (out.error === "invalid") { this.problem = { kind: "invalid", detail: "" }; return; }
-        if (out.error === "last") { this.saveError = "A workspace keeps at least one folder. Hide it from Projects instead."; return; }
-        if (out.error) { this.saveError = "The change couldn't be written safely. Nothing was saved."; return; }
-        if (out.changed) await writeTextFile(file, out.text, loaded);
+        const out = projects ? settingsText(loaded, { members, hide: this.draft, remove: [...this.removed], add: added, home: home() }) : { text: loaded };
+        const res = out.error ? out : detailsText(out.text, details);
+        if (res.error === "invalid") { this.problem = { kind: "invalid", detail: "" }; return; }
+        if (res.error === "last") { this.saveError = "A workspace keeps at least one folder. Hide it from Projects instead."; return; }
+        if (res.error) { this.saveError = "The change couldn't be written safely. Nothing was saved."; return; }
+        if (res.text !== loaded) await writeTextFile(file, res.text, loaded);
+        // A new group: the switcher's menu order with the workspace in it, the rest where they were (its own
+        // ask; the file already says the group, so the switcher only saves the order).
+        if (details.group !== undefined) setShared("workspaces.arrange", groupAsk(shared("workspaces.defs") ?? [], shared("workspaces.order") ?? {}, id, details.group || null, Date.now()));
         this.saving = false;
-        notify({ title: "Workspace settings saved", body: this.name, level: "info" });
+        notify({ title: "Workspace settings saved", body: details.name ?? this.name, level: "info" });
         closeOverlay(props()?.overlay);
         return;
       } catch (e) {
@@ -314,6 +375,14 @@ export class SettingsDialog {
     });
   }
 
+  // A swatch: the field shows its hex; it's written by its name (ansi1..ansi6), as the switcher writes them.
+  pickColor(c, cx) {
+    this.colorIn.set_value(this.MARK[c]);
+    this.swatch = c;
+    this.saveError = null;
+    cx.notify();
+  }
+
   openFile(cx) {
     if (!this.file) return;
     cx.spawn(async () => { await openFloating(this.file, { kind: "dialog", owner: `ws-settings-${this.wsId}` }).catch(() => null); });
@@ -351,8 +420,14 @@ export class SettingsDialog {
       if (this.inSearch() && !this.sheet && this.query()) { this.clearSearch(cx); return; }
       this.close(cx);
     };
-    // The search field gives the keyboard back to the dialog when Tab or ↓ leaves it.
-    const leaveSearch = () => { if (this.inSearch()) { this.searchIn.blur(); this.searching = false; this.handle.focus(); } };
+    // A text field gives the keyboard back to the dialog when Tab (or ↓ from the search field) leaves it.
+    const leaveSearch = () => {
+      if (!this.inInput()) return;
+      for (const input of Object.values(this.inputs())) input.blur();
+      this.searching = false;
+      this.typing = null;
+      this.handle.focus();
+    };
     const keys = (e, cx) => {
       const mod = e.modifiers?.platform || e.modifiers?.control;
       if (e.key === "enter" && mod && !this.sheet) { this.save(cx); cx.stop_propagation(); return; }
@@ -360,15 +435,17 @@ export class SettingsDialog {
         if (!stops.length) return;
         const at = stops.findIndex((s) => s.id === this.focus);
         const next = at < 0 ? (e.modifiers?.shift ? stops.length - 1 : 0) : (at + (e.modifiers?.shift ? -1 : 1) + stops.length) % stops.length;
-        if (stops[next].id === "ws-set-search") this.searchIn.focus(); else leaveSearch();
+        const field = this.inputs()[stops[next].id];
+        if (field) { this.typing = null; field.focus(); } else leaveSearch();
         this.reveal(stops[next].id);
         cx.stop_propagation();
         cx.notify();
         return;
       }
-      // Typing in the search field: its own keys (Space is a space, Enter does nothing here); ↓ goes to the rows.
-      if (this.inSearch()) {
-        if (e.key === "down") {
+      // Typing in a text field: its own keys (Space is a space, Enter does nothing here); ↓ goes from the search
+      // field to the rows.
+      if (this.inInput()) {
+        if (e.key === "down" && this.inSearch()) {
           const first = stops.find((s) => s.id.startsWith("sw:"));
           if (first) { leaveSearch(); this.reveal(first.id); cx.notify(); }
           cx.stop_propagation();
@@ -436,14 +513,14 @@ export class SettingsDialog {
         .when(Boolean(banner), (el) => el.child(div().mb(10).px(12).py(8).rounded(8).border_1()
           .border_color(this.conflict ? t.working : this.saveError ? t.blocked : t.input)
           .text_size(12.5).text_color(t.foreground).child(banner)))
-        .child(this.tab === "projects" ? this.projects(t, d, { stop, lit, button }) : this.details(t, d, button));
-      const msg = this.saving ? `Saving ${d.name}…` : this.conflict ? "Changed elsewhere" : this.dirty() ? "Unsaved changes" : "";
+        .child(this.tab === "projects" ? this.projects(t, d, { stop, lit, button }) : this.detailsView(t, d, { stop, lit, button }));
+      const msg = this.saving ? `Saving ${d.name}…` : this.conflict ? "Changed elsewhere" : this.detailsBad() ? "Check Workspace details." : this.dirty() ? "Unsaved changes" : "";
       foot = this.footer(t, msg, [
         button("ws-set-cancel", "Cancel", (cx) => this.close(cx), { off: this.saving }),
         this.conflict
           ? button("ws-set-reload", "Reload…", (cx) => this.ask({ kind: "reload" }, cx))
           : button("ws-set-save", this.saving ? "Saving…" : this.saveError ? "Retry save" : "Save changes", (cx) => this.save(cx),
-            { primary: true, off: this.saving || !this.dirty() || this.unscanned() }),
+            { primary: true, off: !this.canSave() }),
       ]);
       body = v_flex().flex_1().min_h(0).child(nav).child(pane);
     }
@@ -559,15 +636,65 @@ export class SettingsDialog {
         .child("Save changes to update the sidebar. Hidden folders stay in the workspace menu, Agents and Specs."));
   }
 
-  // Workspace details: where the workspace is, and its file and folder (name, group and color come later).
-  details(t, d, button) {
+  // Workspace details: the name (with the mark it makes), the group (one there is, a new one typed, or none), the
+  // mark color (Herdr's six or a hex), then where the workspace is and its file and folder.
+  detailsView(t, d, { stop, lit, button }) {
+    const det = this.details();
     const section = (head, kids, caption = null) => v_flex().gap(6).flex_none().pb(14)
       .child(div().text_size(13).font_semibold().text_color(t.foreground).child(head))
       .child(v_flex().rounded(10).border_1().border_color(t.border).bg(t.background).children(kids.map((k, i) => k.when(i > 0, (el) => el.border_t_1().border_color(t.border)))))
       .when(Boolean(caption), (el) => el.child(div().text_size(12).text_color(t.dim).child(caption)));
     const line = (words, btn = null) => h_flex().min_h(44).px(12).py(6).gap(10).items_center()
       .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.foreground).child(words)).when(Boolean(btn), (el) => el.child(btn));
+    // A labelled field: the label, what it holds (and the words under it: a problem, else a hint), what's beside it.
+    const field = (label, kids, { bad = null, hint = null, side = null } = {}) => h_flex().px(12).py(8).gap(10).items_start()
+      .child(div().w(84).flex_none().pt(7).text_size(12.5).text_color(t.muted).child(label))
+      .child(v_flex().flex_1().min_w(0).gap(5).children(kids)
+        .when(Boolean(bad || hint), (el) => el.child(div().text_size(11.5).text_color(bad ? t.blocked : t.dim).child(bad ?? hint))))
+      .when(Boolean(side), (el) => el.child(h_flex().h(30).flex_none().items_center().child(side)));
+    const box = (id, input, { bad = false, w = null } = {}) => {
+      stop(id, () => input.focus());
+      return h_flex().id(id).h(30).items_center().when(w !== null, (el) => el.w(w)).when(w === null, (el) => el.w_full())
+        .child(Input.new(input).w_full().h(30).px(10).rounded(8).border_1()
+          .border_color(bad ? t.blocked : this.typing === id || lit(id) ? t.accent : t.input).bg(t.popover).text_size(12.5).text_color(t.foreground));
+    };
+    const fill = det.hex ?? t.dim;
+    const preview = h_flex().size(30).flex_none().rounded(7).bg(fill).items_center().justify_center().text_size(15).font_bold().text_color("#ffffff")
+      .tooltip("The mark in the switcher").child([...det.name][0]?.toUpperCase() ?? "?");
+    // Built in Tab's order: the name, the group's field, its groups and Clear, the swatches, the hex.
+    const nameBox = box("ws-set-name", this.nameIn, { bad: Boolean(det.bad.name) });
+    // Group: the field (a new name typed), the groups there are to pick, and Clear.
+    const names = this.groups();
+    const chosen = groupHint(this.groupIn.value(), names, this.from.group).group;
+    const chip = (n) => {
+      const id = stop(`grp:${n}`, (cx) => { this.groupIn.set_value(n); this.saveError = null; cx.notify(); });
+      const on = chosen === n;
+      return h_flex().id(id).h(24).px(9).gap(5).flex_none().items_center().rounded(12).border_1().cursor_pointer()
+        .border_color(lit(id) ? t.accent : on ? t.solid : t.input).bg(on ? t.solid : t.raised)
+        .text_size(12).text_color(on ? t.solid_foreground : t.foreground).hover((h) => h.opacity(0.88))
+        .on_click((_e, cx) => { this.focus = id; this.groupIn.set_value(n); this.saveError = null; cx.notify(); })
+        .child(svg("mods/workspace-chrome/layers.svg").size(11).flex_none()).child(n);
+    };
+    const groupKids = [box("ws-set-group", this.groupIn)];
+    if (names.length) groupKids.push(h_flex().flex_wrap().gap(6).children(names.map(chip)));
+    const clear = this.groupIn.value().trim()
+      ? button("ws-set-ungroup", "Clear", (cx) => { this.groupIn.set_value(""); this.saveError = null; cx.notify(); }, { small: true }) : null;
+    // Mark color: Herdr's six (as the switcher's list gives them out), and the hex field.
+    const swatches = h_flex().gap(8).items_center().children(PALETTE.map((c) => {
+      const id = stop(`col:${c}`, (cx) => this.pickColor(c, cx));
+      const on = det.hex === this.MARK[c];
+      return div().id(id).size(24).flex_none().rounded(12).p(2).border_2().cursor_pointer()
+        .border_color(lit(id) ? t.accent : on ? t.foreground : "#00000000").tooltip(c)
+        .on_click((_e, cx) => { this.focus = id; this.pickColor(c, cx); })
+        .child(div().size_full().rounded(10).bg(this.MARK[c]));
+    }));
+    const colorKids = [h_flex().gap(12).items_center().flex_wrap().child(swatches).child(box("ws-set-hex", this.colorIn, { bad: Boolean(det.bad.color), w: 110 }))];
     return v_flex().flex_1().min_h(0).overflow_y_scrollbar()
+      .child(section("Workspace", [
+        field("Name", [nameBox], { bad: det.bad.name, side: preview }),
+        field("Group", groupKids, { hint: det.hint ?? (names.length ? null : "Type a name to start a group."), side: clear }),
+        field("Mark color", colorKids, { bad: det.bad.color }),
+      ], "Workspaces in the same group sit together in the switcher."))
       .child(section("Root folder", [line(d.root ? tildeOf(d.root) : "No root folder")], "Herdr finds this workspace's folders and matches its spaces from here."))
       .child(section("Advanced", [
         line("Configuration file", button("ws-set-file", "Open workspace.jsonc", (cx) => this.openFile(cx), { small: true })),

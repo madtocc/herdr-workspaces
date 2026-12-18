@@ -160,7 +160,8 @@
 //                        activefacts.js, ~/.herdr/workspaces/.order.json); this block puts the shown workspace first in
 //                        recent and notes when the one before it was left (recordVisit())
 //   workspaces.arrange   { order?, folded?, scratchFolded?, hidden?, hiddenFolded?, groups?: { id: group or null }, at }: the
-//                        menu asks this block to save a drag, a fold, a Hide or Unhide or a workspace's group (applyArrange())
+//                        menu asks this block to save a drag, a fold, a Hide or Unhide or a workspace's group (applyArrange());
+//                        ws-spaces' Workspace settings asks it after saving a group (projfacts.js groupAsk())
 //   workspaces.quick     [{ key: "prev" | "next-active", id, at }]: ws-tabs' Previous workspace and Next active workspace ask
 //                        this block to switch (a short list, newest last, each id done once: quickSwitch())
 //
