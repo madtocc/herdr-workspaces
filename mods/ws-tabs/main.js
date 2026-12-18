@@ -112,7 +112,8 @@
 // - Back and Forward (nav.js, navfacts.js): two arrows at the bar's left end, outside the scrolling strip,
 //   that retrace the shown workspace's visits (a pane that had the keyboard, a view shown full size), one list
 //   per workspace for the window's life; the main copy's render notes the visits (Nav.observe()). An arrow with
-//   nowhere to go is dimmed. "ws-tabs.back" and "ws-tabs.forward" do the same for keys.
+//   nowhere to go is dimmed. "ws-tabs.back" and "ws-tabs.forward" do the same for keys, and the mouse's side
+//   buttons (back, forward) for the mouse.
 // With an older layout (its own bar over the screens, props.screens, and the Back row, props.back),
 // that copy draws the same bar over a screen, and the Back row nothing.
 
@@ -1353,6 +1354,10 @@ export default class Tabs extends View {
       .size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_window_mouse_move((e) => this.pressMove(e, zoom))
       .on_window_mouse_up("left", (_e, cx) => this.pressUp(cx))
+      // The mouse's side buttons are Back and Forward too, wherever the pointer is (over a terminal as well);
+      // every shown copy of the bar hears the one press, so it's done once (once()).
+      .on_window_mouse_up("back", (_e, cx) => { if (once("mouse-back", 50)) Nav.go(-1, cx, featureOn); })
+      .on_window_mouse_up("forward", (_e, cx) => { if (once("mouse-forward", 50)) Nav.go(1, cx, featureOn); })
       .on_scroll_wheel(e => { if (!covered) this.wheel(e); })
       .child(h_flex().id("nav").flex_none().gap(2).mr(5).items_center()
         .child(arrow("nav-back", -1, "mods/ws-files/arrow-left.svg", "Back", nav.back))
