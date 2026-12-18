@@ -1375,14 +1375,20 @@ export default class Spaces extends View {
           .tooltip(this.refreshingAll ? "Fetching\u2026" : "Fetch every project now")
           .on_click((_e, cx) => { if (!this.refreshingAll) this.refreshNow(this.projects(ws).map((r) => r.path), cx); })
           .child(this.refreshingAll ? svg("mods/ws-files/refresh.svg").size(13).spin(900) : svg("mods/ws-files/refresh.svg").size(13))))
-        // Projects' Open root: the workspace's root in Files, when the root isn't a project row already (a hidden one isn't).
+        // Projects' Open root and its +: the workspace's root in Files, and an agent started in the root, when the root
+        // isn't a project row already (a hidden one isn't; a row has its own + on hover).
         .when(proj && !collapsed && Boolean(ws?.root) && !this.shownProjects(ws).some((r) => r.path === ws.root.replace(/\/+$/, "")), el => el
           .when(!this.isGit?.size, el => el.child(h_flex().flex_1()))
           .child(div().id("project-root").size(26).flex_none().flex().items_center().justify_center().rounded(6)
             .hover(s => s.bg(t.hover).text_color(t.foreground))
             .tooltip(`Open ${tildePath(ws.root)} in Files. \u2325-click: beside the terminal`)
             .on_click((e) => this.openRoot(ws, Boolean(e?.modifiers?.alt)))
-            .child(svg("mods/ws-files/folder.svg").size(13))))
+            .child(svg("mods/ws-files/folder.svg").size(13)))
+          .child(div().id("project-root-agent").size(26).flex_none().flex().items_center().justify_center().rounded(6)
+            .hover(s => s.bg(t.hover).text_color(t.foreground))
+            .tooltip(`Start an agent in ${tildePath(ws.root)}`)
+            .on_click(() => this.startAgentMenu(ws.root, ws.id))
+            .child(svg("mods/workspace-chrome/plus.svg").size(14))))
         .when(!proj, el => el.child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
           .when(this.holding !== null, el => el.bg(t.selected))
           .tooltip(workspace()?.scratch ? "New scratch space" : `New space${workspace()?.root ? ` in ${tildePath(workspace().root)}` : ""}. Hold or right-click to name it and choose its folder`)

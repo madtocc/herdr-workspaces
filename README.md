@@ -25,8 +25,9 @@ needs you elsewhere is in the tab bar's bell (below), not on the switcher.
   quiet ✓ once a fetch confirms it. A click opens Files full size on that folder
   (Changes, when that's what's shown) without switching spaces, even with no
   space open; ⌥-click opens it beside the terminal. The folder button in the
-  header opens the workspace's root the same way. Hover a project for its `+`,
-  which starts an agent in that folder (the Agents header has no `+` here).
+  header opens the workspace's root the same way, and the `+` beside it starts
+  an agent in the root. Hover a project for its `+`, which starts an agent in
+  that folder (the Agents header has no `+` here).
   Hide from Projects (right-click) only hides the row, and the
   workspace menu, Agents and Specs keep the folder. Remove from workspace…
   (right-click) asks, then takes a folder out. They edit `workspace.jsonc` with
