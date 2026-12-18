@@ -202,7 +202,7 @@ import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popup
 import { spaces, panes, focused, readTextFile, writeTextFile, watchFolder, theme, settings, window, props, shared, setShared, checking, machines, home, appHome, closeOverlay, openOverlay, run, nextCommand, notify } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
-import { locate, toRemember } from "./follow.js";
+import { locate, toRemember, raisedFolder, shownFolder, pinnedFolder, foreignPin } from "./follow.js";
 import { repoStatus, dueNow, statusRequest, settleRequest } from "./gitscan.js";
 import {
   DISPLAY_LIMIT, API_LIMIT, IMAGE_LIMIT, EDITOR_CATALOG, SYSTEM_APP, extOf, fileKind, previewKind, languageOf, indentStyle, linkScheme, stepRow, discardStep, keptFile, afterTrash, typeName, formatSize,
@@ -554,6 +554,15 @@ export default class Files extends View {
     if (this.state() === "empty") this.readSizes(cx);
     // The tab bar's × (viewclose.js), full size only.
     if (props()?.screen) { const a = closeAskFor("files", this.closeSeen); if (a) { this.closeSeen = a.id; takeClose(a); this.closeView(cx); } }
+    // Back or Forward showing Files at its checkout (ws-tabs nav.js: shared "workspaces.screen".unpin, once per `at`):
+    // back from a pinned folder, as ↩ (over unsaved edits it asks first).
+    const scr = props()?.screen ? shared("workspaces.screen") ?? null : null;
+    if (scr?.unpin && scr.screen === "files" && scr.at !== this.unpinSeen) {
+      this.unpinSeen = scr.at;
+      const age = Date.now() - (scr.at ?? 0);
+      if (age >= 0 && age < 5000) this.unpin(cx, true);
+    }
+    if (back) this.raiseScreenFolder();
   }
 
   // The folder listing's sizes (22): read once per folder and listing (sizesGen moves on with each read of the tree).
@@ -655,6 +664,7 @@ export default class Files extends View {
         if (p.screen || p.beside) this.handle.focus();
       }
     }
+    this.syncAsking();
     // Float as window on the Files tab while this copy is shown full size (21): it floats with what it shows.
     const placeAsk = shared("workspaces.files.place") ?? null;
     if (placeAsk?.id !== this.placeSeen) {
@@ -883,6 +893,9 @@ export default class Files extends View {
       return;
     }
     if (sameFile({ root: this.root, file: this.file, on: this.on }, w)) { this.jumpTo(w, cx); this.noteOpened(this.file); return; }
+    // The project's folder it shows already (a Projects row lit, Back or Forward to a visit of it) is no move: nothing
+    // to ask over unsaved edits, and the draft stays (openTarget() leaves the pin, or sets the tree to its top).
+    if (shownFolder(w, this.pin, { cwd: this.root, on: this.on })) { this.openTarget(w, cx); return; }
     if (this.dirty) { this.pendingSwitch = { target: w }; cx.notify(); return; }
     this.openTarget(w, cx);
   }
@@ -977,13 +990,52 @@ export default class Files extends View {
     cx.notify();
   }
 
-  // Back from a pinned folder to the one it follows.
-  unpin(cx) {
+  // Back from a pinned folder to the one it follows. byScreen: asked by Back or Forward (tick()), whose screen has
+  // no folder already; a Cancel then puts the pinned folder back (refuseMove()).
+  unpin(cx, byScreen = false) {
     if (!this.pin) return;
-    if (this.dirty) { this.pendingSwitch = { unpin: true }; cx.notify(); return; }
+    if (this.dirty) { this.pendingSwitch = { unpin: true, byScreen }; this.syncAsking(); cx.notify(); return; }
     this.pin = null;
+    this.dropScreenFolder();
     this.refresh(cx);
     cx.notify();
+  }
+
+  // The full-size view's folder in shared "workspaces.screen" (the switcher sets it for a Projects row's ask) is what
+  // the lit Projects row and the tab bar's Back and Forward take this copy to show. Once it follows its space's
+  // checkout again the screen says no folder, so they agree. A workspace with no space (space null) has no checkout
+  // to follow: the folder stays.
+  dropScreenFolder() {
+    const scr = shared("workspaces.screen") ?? null;
+    if (!props()?.screen || scr?.screen !== "files" || !scr.folder || !scr.space) return;
+    const { folder, ...rest } = scr;
+    setShared("workspaces.screen", rest);
+  }
+
+  // The other way: it comes into view still pinned (its tab clicked after another view was shown over it) and the
+  // screen has a space and no folder, so the lit Projects row and Back and Forward would take it for its checkout.
+  // The screen then names the folder it shows, when it's one of this workspace's (follow.js raisedFolder()).
+  raiseScreenFolder() {
+    const scr = shared("workspaces.screen") ?? null;
+    const folder = props()?.screen ? raisedFolder(scr, "files", this.pin, shared("workspaces.projects"), shared("workspaces.defs")) : null;
+    if (folder) setShared("workspaces.screen", { ...scr, folder });
+  }
+
+  // While a move to another folder (a Projects row, Back or Forward) waits on the strip's Save, Discard or Cancel,
+  // shared "workspaces.screen" already names the folder asked for and this copy still shows the other. The screen says
+  // so (asking), so ws-tabs takes it for no place until it's answered (navfacts.js destOf()): a Cancel then leaves the
+  // visits as they were. sw: the question to go by (none: it's over). From the quick timer, so one that ended any
+  // other way is taken back too. It also holds while a Cancel left this copy on a folder that isn't this workspace's
+  // (follow.js foreignPin()): the screen names the folder asked for, which Files never showed.
+  syncAsking(sw = this.pendingSwitch) {
+    const scr = shared("workspaces.screen") ?? null;
+    if (!props()?.screen || scr?.screen !== "files") return;
+    // (the cheap tests first: this runs on every quick tick)
+    const want = Boolean(sw && (sw.target?.pin || sw.byScreen))
+      || Boolean(this.pin?.root && scr.folder && scr.folder !== this.pin.root && foreignPin(scr, this.pin, shared("workspaces.projects"), shared("workspaces.defs")));
+    if (Boolean(scr.asking) === want) return;
+    const { asking, ...rest } = scr;
+    setShared("workspaces.screen", want ? { ...rest, asking: true } : rest);
   }
 
   resetFile() {
@@ -1161,11 +1213,12 @@ export default class Files extends View {
     if (how === "save") { const ok = await this.save(cx); if (!ok) return; }
     else this.discard(cx);
     this.pendingSwitch = null;
+    this.syncAsking();
     if (sw.closeDialog) { this.finishClose(); return; }
     if (sw.closeView) { this.resetView(cx); leaveView("files"); return; }
     if (sw.files) { this.sendToFiles(sw.line, cx); return; }
     if (sw.pop) { this.popOut(cx); return; }
-    if (sw.unpin) { this.pin = null; this.refresh(cx); }
+    if (sw.unpin) { this.pin = null; this.dropScreenFolder(); this.refresh(cx); }
     else if (sw.target) this.openTarget(sw.target, cx);
     else if (sw.close) this.show(null);
     else if (typeof sw.scope === "string") { this.show(null); this.setScope(sw.scope, cx); }
@@ -2093,6 +2146,19 @@ export default class Files extends View {
   refuseMove(sw) {
     const id = sw?.target?.move, m = id ? MOVES.get(id) : null;
     if (m?.state === "sent") m.state = "refused";
+    // A project's folder (a Projects row, Back or Forward) or the checkout (Back or Forward from a folder) kept
+    // out over unsaved edits: the shown view's folder (shared "workspaces.screen", which the switcher or ws-tabs
+    // set when it asked) goes back to what's still shown, so the lit Projects row and Back and Forward agree with
+    // the screen: the pinned folder, or none while it follows its checkout. A pinned folder that isn't this
+    // workspace's (the one full-size copy keeps its pin over a workspace switch) is never written: the screen names
+    // no folder, as for a copy that follows its checkout; where the workspace has no space that can't be (dropScreenFolder()
+    // keeps it), and the screen keeps asking (syncAsking()), so the folder asked for isn't taken for a place.
+    const scr = shared("workspaces.screen") ?? null;
+    if (!(sw?.target?.pin || sw?.byScreen) || !props()?.screen || scr?.screen !== "files") return;
+    const folder = this.pin?.root ? pinnedFolder(this.pin, scr.ws ?? null, shared("workspaces.projects"), shared("workspaces.defs")) : null;
+    if (!folder) this.dropScreenFolder();
+    else if (scr.folder !== folder) setShared("workspaces.screen", { ...scr, folder });
+    this.syncAsking(null); // the question is over
   }
 
   // A placement button (21): this copy's state goes to MOVES and the switcher is asked to open Files there
