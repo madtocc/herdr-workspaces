@@ -2188,6 +2188,9 @@ function collectSpecs(w, opts = {}) {
       open: p.open.length, agent, changed_at: changed,
       changedAfterAccept: F.changedAfterAccept(p.status, st, e.text),
       wasAcceptedAt: p.status === "proposed" ? st.was_accepted_at ?? null : null,
+      // What it can't be proposed or accepted without (specfacts.js specMissing, the rule spec check uses): Specs
+      // keeps Accept off while there's any, and says what an accepted spec without slices needs.
+      missing: F.specMissing(p),
       ...(p.error ? { error: p.error } : {}),
     };
     // Its Archify diagrams beside spec.md (criterion 10 of herdr/maps): listed whether or not Archify is installed.
@@ -2542,6 +2545,8 @@ function cmdSpecAnswer(w, all, verb, id, flags) {
   let fields;
   if (verb === "accept") {
     if (sp.status !== "proposed") fail(`${sp.id} is ${SPEC_WORD[sp.status]}, not proposed`);
+    // Nothing to build without slices and criteria: refused, as Specs keeps Accept off (spec check's rule).
+    if (sp.missing?.length) fail(`${sp.missing.map((m) => m.why).join(" ")} Ask for changes first.`, 2, { ok: false, error: "missing", missing: sp.missing });
     if (sp.proposes.length) fail(`Accept or decline ${sp.proposes[0]} first: the slices build on it.`, 2, { ok: false, error: "waiting", ids: sp.proposes });
     fields = { status: "accepted", accepted_by: "you", accepted_at: now().slice(0, 10) };
   } else {

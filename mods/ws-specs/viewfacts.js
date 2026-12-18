@@ -1116,6 +1116,15 @@ export function specActions(s, show, ctx = {}) {
     ? { key: "gone", tone: "working", title: gs.title, body: gs.body, buttons: [B("open-doc", "Open document", { arg: gs.file }), B("recheck", "Recheck with an agent", { solid: true, tip: "Starts the spec preset to bring the spec in line with the document" })] }
     : null;
 
+  // An accepted spec whose slices went (a hand edit after the accept, spec list's missing): nothing to put on the board
+  // or build, so its next step is Ask for changes, as a changed spec's is.
+  const noSlices = s.status === "accepted" && arr(s.missing).find((m) => m.section === "Slices");
+  const noSlicesStrip = noSlices
+    ? { key: "no-slices", tone: "working", title: "Accepted with no slices",
+      body: `${noSlices.why} There's nothing to put on the board or build. Ask for changes tells ${agent} to add them; it proposes the spec again for you to accept.`,
+      buttons: [B("ask", "Ask for changes", { solid: true })] }
+    : null;
+
   if (g === "unreadable") {
     strips.push({ key: "bad", tone: "working", title: "This file can't be read as a spec", body: `${s.why ?? "It doesn't parse"}. Specs skips it and agents aren't pointed at it until it's fixed; every other spec still works.`, buttons: [B("open-file", "Open file", { solid: true })] });
   } else if (g === "shaping") {
@@ -1211,20 +1220,30 @@ export function specActions(s, show, ctx = {}) {
   } else if (g === "waiting") {
     const waitIds = (s.proposes ?? []).filter(Boolean);
     const declined = (s.decisions ?? []).filter((d) => d.status === "declined").map((d) => d.id);
+    // What it can't be accepted without (spec list's missing, spec check's rule): Accept stays off, the reason and Ask
+    // for changes beside it.
+    const missing = arr(s.missing);
+    const lack = missing.length ? `${missing[0].short}: ask for changes` : null;
     if (gStrip) strips.push(gStrip);
+    if (lack) {
+      strips.push({ key: "missing", tone: "working", title: lack,
+        body: `${missing.map((m) => m.why).join(" ")} Accepting it would leave nothing to put on the board or build. Ask for changes tells ${agent} what to add; it proposes the spec again.`,
+        buttons: [B("ask", "Ask for changes", { solid: true })] });
+    }
     if (waitIds.length) {
       strips.push({ key: "decisions", tone: "accent", title: `Accept or decline ${listWords(waitIds)} first: the slices build on ${waitIds.length === 1 ? "it" : "them"}`,
         body: `Accept spec waits until the decision${waitIds.length === 1 ? "" : "s"} this spec proposes ${waitIds.length === 1 ? "is" : "are"} settled.`,
         buttons: [B("open-decision", `Open ${waitIds[0]}`, { solid: true, arg: waitIds[0] })] });
-    } else if (declined.length) {
+    } else if (declined.length && !lack) {
       strips.push({ key: "declined", tone: "working", title: `This spec builds on ${listWords(declined)}, which ${declined.length === 1 ? "isn't" : "aren't"} in force`,
         body: `Ask ${agent} for changes, so it revises the spec without ${declined.length === 1 ? "it" : "them"}.`, buttons: [B("ask", "Ask for changes", { solid: true })] });
     }
     head.push(B("decline", "Decline", { tone: "blocked" })); // bordered, in the danger tone, so it's seen
-    if (!declined.length || waitIds.length) head.push(B("ask", "Ask for changes", { tip: `Keeps it Proposed; ${agent} is told what to change` }));
-    head.push(B("accept", "Accept spec", waitIds.length ? { off: true, tip: `Accept or decline ${listWords(waitIds)} first` } : { solid: !revising }));
+    if (!lack && (!declined.length || waitIds.length)) head.push(B("ask", "Ask for changes", { tip: `Keeps it Proposed; ${agent} is told what to change` }));
+    head.push(B("accept", "Accept spec", lack ? { off: true, tip: lack } : waitIds.length ? { off: true, tip: `Accept or decline ${listWords(waitIds)} first` } : { solid: !revising }));
   } else if (g === "branch") {
     if (gStrip) strips.push(gStrip);
+    if (noSlicesStrip) strips.push(noSlicesStrip);
     const pr = ctx.pr ?? null;
     const open = pr?.state === "OPEN", merged = pr?.state === "MERGED";
     const tree = Boolean(s.worktree ?? specWorktree(s));
@@ -1244,7 +1263,9 @@ export function specActions(s, show, ctx = {}) {
       body: "Builders start on main, where this spec isn't yet: Build slices shows here when the pull request has merged.", buttons: [] });
   } else if (isBuilt(g)) {
     if (gStrip) strips.push(gStrip);
-    if (s.changedAfterAccept) strips.push({ key: "changed", tone: "working", title: "Changed since you accepted it",
+    // Both say Ask for changes: the one with no slices says more.
+    if (noSlicesStrip) strips.push(noSlicesStrip);
+    else if (s.changedAfterAccept) strips.push({ key: "changed", tone: "working", title: "Changed since you accepted it",
       body: `The file changed${s.changed_at ? ` ${when(s.changed_at, ctx.now ?? Date.now())}` : ""} without being proposed again, so what you accepted isn't what it says now. Ask for changes to have it proposed again, or open the file to look.`,
       buttons: [B("ask", "Ask for changes", { solid: true })] });
     head.push(openFile);
