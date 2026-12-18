@@ -98,9 +98,13 @@ copy.svg ws-vault ws-settings
 eye.svg ws-files ws-vault ws-switcher
 eye-off.svg ws-files ws-vault ws-switcher
 
-# Files' and Notes' Copy text, and the Agents menu's Copy last reply, draw the same clipboard; Files and Notes the same check once it's copied.
+# Files' and Notes' Copy text, and the Agents menu's Copy last reply, draw the same clipboard; Files, Notes and Secrets'
+# Copy name the same check once it's copied.
 clipboard-copy.svg ws-files ws-notes ws-agents
-check.svg ws-files ws-notes
+check.svg ws-files ws-notes ws-vault
+
+# A run button's Edit… (the tab bar) and Secrets' Rename draw the same pencil.
+edit.svg ws-tabs ws-vault
 
 # History's Wipe moves the same files to the Trash as the Agents list's (wipeTargets()) and draws its menu the same size.
 menufacts.js ws-agents ws-history
@@ -157,3 +161,6 @@ drawerfacts.js ws-tabs ws-terminal ws-status
 # A workspace's group in Workspace settings (ws-spaces) follows the switcher's own rules: the name typed, the
 # "group" line and its note, and the menu's order after a change.
 arrange.js ws-switcher ws-spaces
+
+# Closing a view shown full size: the tab bar's × asks, the view's full-size copy takes the ask and starts over.
+viewclose.js ws-tabs ws-files ws-changes ws-board ws-notes ws-history ws-worktrees ws-specs

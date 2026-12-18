@@ -6,7 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { browserDir, sessionsDir, sessionFile, socketPath, ensureDir, readJson, writeJson, removeQuiet, pidAlive, pidRuns, ownerProcess, caller, profileDir, profileFile, allProfileDirs } from "./base.js";
+import { browserDir, sessionsDir, sessionFile, socketPath, ensureDir, readJson, writeJson, removeQuiet, pidAlive, pidRuns, ownerProcess, caller, profileDir, profileFile, allProfileDirs, lockFileFor, lockHolder } from "./base.js";
 import { BrowserError, EXIT, fail, checkName, checkUrl, parseProfile, parseHeader, parseTarget, parseKey, defaultSession, idleMs, timeoutMs, isStale, ago, safeUrl, lightpandaAsset, daemonNeedle, linkHost, profileLinks, withLink, withoutLink, linkStateWords } from "./browserfacts.js";
 import { getEngine } from "./engine.js";
 import { checkSecrets, noteSent, noteFailed, checkLink, checkSecretName, linkStates } from "./secrets.js";
@@ -269,30 +269,7 @@ function logTail(id) {
 
 // ---- profile locks -------------------------------------------------------------------------
 
-// A workspace profile is one session's at a time (two would overwrite each other's cookies):
-// <profile>.lock beside it, made only when there's none (O_EXCL), names the session holding it.
-const lockFileFor = (file) => file.replace(/\.json$/, ".lock");
-
-// The session holding a profile's lock, or null (a lock left by a session that's gone is removed,
-// unless readOnly: a look that only lists, such as Settings' every 10 s, never deletes, so it can't
-// race an open that just took the lock over). When ps can't say whether its daemon still runs, it
-// counts as held.
-function lockHolder(lock, { readOnly = false } = {}) {
-  const l = readJson(lock);
-  if (!l) {
-    let age = Infinity;
-    try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { return null; }
-    if (age < 5000) return "a session that's starting";
-    if (!readOnly) removeQuiet(lock);
-    return null;
-  }
-  let held;
-  if (l.pid) held = pidRuns(l.pid, daemonNeedle(l.session)) !== false;
-  else held = !!(l.cliPid && pidAlive(l.cliPid) && Date.now() - (l.at || 0) < 60000);
-  if (held) return l.session || "another session";
-  if (!readOnly) removeQuiet(lock);
-  return null;
-}
+// A profile's lock (lockFileFor, lockHolder) is in base.js, which Secrets' rename reads too.
 
 // A workspace's profile folder as rows: { name, file, savedAt, updatedAt, cookies, origins },
 // updatedAt being savedAt or, for a file without one, when it was written. Never a value.

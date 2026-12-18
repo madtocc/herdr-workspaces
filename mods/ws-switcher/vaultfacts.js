@@ -50,6 +50,19 @@ export function resolveEntry(entries, wsId, name) {
   return list.find((e) => e && e.scope === "global" && e.name === name) || null;
 }
 
+// Why name can't be a secret's name in scope (a new secret's, or a renamed one's), or null: the same
+// words in Secrets and herdr-ws-secret rename. A name already taken in that scope can't be used,
+// since two secrets with one key can't both be kept.
+export function nameProblem(name, scope, entries) {
+  if (!name) return "Give it a name";
+  if (!validName(name) && validName(String(name).toLowerCase())) return `Names are lowercase: ${String(name).toLowerCase()}`;
+  if (!validName(name)) return "A name is 1 to 64 of a-z 0-9 . _ - and starts with a letter or digit";
+  if ((entries || []).some((e) => e && e.scope === scope && e.name === name)) {
+    return `There's already a secret called ${name} ${scope === "global" ? "for every workspace" : "here"}`;
+  }
+  return null;
+}
+
 // ---- expiry ----
 
 export const TTL_CHOICES = ["4h", "24h", "7d", "30d", "never"];
@@ -65,6 +78,29 @@ export function ttlMs(choice) {
 export function isExpired(entry, now) {
   return !!entry && typeof entry.expiresAt === "number" && now >= entry.expiresAt;
 }
+
+// ---- copying a value (herdr-ws-secret copy, Secrets' Copy value) ----
+
+// Why a secret's value can't go on the clipboard, or null. Only one an agent could already take out
+// by its own rules can: Standard, not expired, and with a way out that isn't held (no hosts for its
+// HTTP use, or HTTP & CLI with no commands, where `run` hands it to any program). A Protected value
+// never leaves the broker; one held to its hosts or commands stays held. Copying never widens what
+// agents can do with a secret, only saves the person a command line.
+export function copyRefusal(entry, now = Date.now()) {
+  if (!entry) return "no such secret";
+  if (entry.tier === "protected") return "Protected values never leave the broker, so they can't be copied";
+  if (isExpired(entry, now)) return "It has expired: replace the value or extend it first";
+  const hosts = (entry.hosts || []).length > 0;
+  const commands = (entry.commands || []).length > 0;
+  const held = entry.mode === "http+cli" ? hosts && commands : hosts;
+  if (held) return entry.mode === "http+cli"
+    ? "It's held to its hosts and commands, and copying would take it past them"
+    : "It's held to its hosts, and copying would take it past them";
+  return null;
+}
+
+// How long a copied value stays on the clipboard before it's emptied (when nothing replaced it).
+export const COPY_CLEAR_S = 30;
 
 // ---- hosts ----
 
@@ -707,6 +743,76 @@ export function parseSecretEnv(text) {
   }
   return { pairs, errors };
 }
+
+// ---- a rename's other changes (herdr-ws-secret rename, Secrets' footer) ----
+// updated: { automations: [{ workspace, name, file }], profiles: [...] }; failed: [{ file, reason }];
+// mentions: [{ workspace (null: an every-workspace automation), name }]: an automation whose prompt,
+// script or check says the old name, nothing else;
+// unchanged: [{ workspace (null: an every-workspace automation), name, kind: "automation" | "profile",
+// why }]: a secret_env: or a profile link that names the old name and was left as it was, because it
+// may mean another secret there (why "other") or because a workspace has its own secret of the new
+// name, which would stand in for the renamed one (why "own").
+
+// A workspace id shown as label(id) (Secrets: the workspace's name); the id itself when there's no
+// label (the CLI), or when .map passes an index.
+const labeller = (label) => (typeof label === "function" ? label : (id) => id);
+
+const counted = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// "Updated 2 automations and 1 browser profile.", "Updated 1 automation; 1 file couldn't be updated.",
+// or "" when nothing else was touched.
+export function renameUpdatedWords(updated, failed) {
+  const a = ((updated && updated.automations) || []).length;
+  const p = ((updated && updated.profiles) || []).length;
+  const f = (failed || []).length;
+  const parts = [];
+  if (a) parts.push(counted(a, "automation"));
+  if (p) parts.push(counted(p, "browser profile"));
+  let s = parts.length ? `Updated ${parts.join(" and ")}` : "";
+  if (f) s += `${s ? "; " : ""}${counted(f, "file")} couldn't be updated`;
+  return s ? `${s}.` : "";
+}
+
+// An automation that still names the old name in its prompt or script: "acme/nightly-sync", or
+// "nightly-sync (every workspace)". label: a workspace id's shown name (default: the id).
+export const mentionLabel = (m, label) => (m && m.workspace ? `${labeller(label)(m.workspace)}/${m.name}` : `${m && m.name} (every workspace)`);
+
+// A reference a rename left as it was: "acme/nightly-sync", "nightly-sync (every workspace)" or
+// "acme/dev (browser profile)".
+export function unchangedLabel(u, label) {
+  const where = u && u.workspace ? `${labeller(label)(u.workspace)}/${u.name}` : `${u && u.name} (every workspace)`;
+  return u && u.kind === "profile" ? `${where} (browser profile)` : where;
+}
+
+// What a rename left naming the old name in secret_env: or a browser profile, in the groups there are
+// (the ones that may mean another secret there, then the ones a workspace's own secret of the new
+// name would take over): [{ title, items }], each title saying where the old name still is and why
+// it wasn't renamed.
+export function unchangedGroups(unchanged, oldName, newName, label) {
+  const list = (Array.isArray(unchanged) ? unchanged : []).filter(Boolean);
+  const where = (items) => {
+    const p = items.some((u) => u.kind === "profile");
+    const a = items.some((u) => u.kind !== "profile");
+    return p && a ? "secret_env or a browser profile" : p ? "a browser profile" : "secret_env";
+  };
+  const groups = [];
+  const other = list.filter((u) => u.why !== "own");
+  const own = list.filter((u) => u.why === "own");
+  if (other.length) groups.push({ title: `Still names ${oldName} in ${where(other)} (it may mean another secret there):`, items: other.map((u) => unchangedLabel(u, label)) });
+  if (own.length) groups.push({ title: `Still names ${oldName} in ${where(own)} (a workspace has its own ${newName}, so it wasn't renamed):`, items: own.map((u) => unchangedLabel(u, label)) });
+  return groups;
+}
+
+// A file a rename couldn't update, by its path under home as ~/…: "Couldn't update ~/…: it's read-only".
+export function failedLine(f, home) {
+  const file = String((f && f.file) || "");
+  const h = String(home || "").replace(/\/+$/, "");
+  const shown = h && (file === h || file.startsWith(h + "/")) ? "~" + file.slice(h.length) : file;
+  return `Couldn't update ${shown}: ${(f && f.reason) || "it couldn't be written"}`;
+}
+
+// The line before the mentions: they're listed, never changed.
+export const mentionsTitle = (oldName) => `Still naming ${oldName} in a prompt or script (not changed):`;
 
 // ---- usage ----
 

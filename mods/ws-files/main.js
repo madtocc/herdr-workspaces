@@ -192,8 +192,12 @@
 // 24. Projects (ws-spaces): a target with pin (a Projects row's folder) pins Files to that folder even when it's inside
 //    the one it follows; full size with no space of the workspace's (shared "workspaces.screen" folder, space null)
 //    it shows it all the same, and ↩ is left out while the workspace has no space (covered): there's nothing to go back to.
+// 25. Close (viewclose.js): the tab bar's × on Files shown full size asks this copy (on its 400ms timer) to close:
+//    back to the terminals, and Files forgets what it showed (resetView(): the file, the filter, Search, Find, a pinned
+//    folder, the scope, the open folders). Over unsaved edits the strip asks first (Save & close, Discard & close).
 // mod.clone itself rewrote the icon paths from mods/files/ to mods/ws-files/.
 import { View, div, svg, image } from "gpui-kit";
+import { closeAskFor, takeClose, leaveView } from "./viewclose.js";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popup, ScrollHandle, h_resizable, resizable_panel } from "gpui-base";
 import { spaces, panes, focused, readTextFile, writeTextFile, watchFolder, theme, settings, window, props, shared, setShared, checking, machines, home, appHome, closeOverlay, openOverlay, run, nextCommand, notify } from "herdr";
 import { exec } from "./posix.js";
@@ -548,6 +552,8 @@ export default class Files extends View {
     if (back || (this.key() !== this.context?.key && !this.dirty)) this.refresh(cx);
     if (this.wanted) this.applyWanted(cx);
     if (this.state() === "empty") this.readSizes(cx);
+    // The tab bar's × (viewclose.js), full size only.
+    if (props()?.screen) { const a = closeAskFor("files", this.closeSeen); if (a) { this.closeSeen = a.id; takeClose(a); this.closeView(cx); } }
   }
 
   // The folder listing's sizes (22): read once per folder and listing (sizesGen moves on with each read of the tree).
@@ -948,6 +954,29 @@ export default class Files extends View {
     cx.notify();
   }
 
+  // The tab bar's × on Files shown full size (25): back to the terminals, and what it showed is forgotten. Over
+  // unsaved edits the strip asks first (Save & close, Discard & close, Cancel), and Files stays until it's answered.
+  closeView(cx) {
+    if (this.saving) return;
+    if (this.dirty) { this.railUp = false; this.pendingSwitch = { closeView: true, at: Date.now() }; this.answeredAt = Date.now(); cx.notify(); return; }
+    this.resetView(cx);
+    leaveView("files");
+  }
+
+  // Files as it opens the first time: no file, the filter, Search, its folder and Find empty, no pinned folder
+  // (it follows the shown tab's folder again), the whole folder with its folders shut, the tree shown.
+  resetView(cx) {
+    this.show(null);
+    this.closeMenu(); this.edit = null; this.withOpen = false;
+    this.filter.set_value(""); this.found = null; this.foundStale = false; this.flatSel = 0;
+    this.clearSearch(); this.searchIn = ""; this.rail = "files";
+    this.findInput.set_value("");
+    this.pin = null; this.scope = ""; this.folders = new Set();
+    this.treeHidden = false; this.railUp = false; this.reveal = null;
+    this.refresh(cx);
+    cx.notify();
+  }
+
   // Back from a pinned folder to the one it follows.
   unpin(cx) {
     if (!this.pin) return;
@@ -1133,6 +1162,7 @@ export default class Files extends View {
     else this.discard(cx);
     this.pendingSwitch = null;
     if (sw.closeDialog) { this.finishClose(); return; }
+    if (sw.closeView) { this.resetView(cx); leaveView("files"); return; }
     if (sw.files) { this.sendToFiles(sw.line, cx); return; }
     if (sw.pop) { this.popOut(cx); return; }
     if (sw.unpin) { this.pin = null; this.refresh(cx); }
@@ -3266,9 +3296,10 @@ export default class Files extends View {
     };
     const name = baseName(this.file ?? "");
     if (this.pendingSwitch) {
-      const closing = Boolean(this.pendingSwitch.closeDialog), files = Boolean(this.pendingSwitch.files), pop = Boolean(this.pendingSwitch.pop);
+      const closing = Boolean(this.pendingSwitch.closeDialog || this.pendingSwitch.closeView), files = Boolean(this.pendingSwitch.files), pop = Boolean(this.pendingSwitch.pop);
       const how = closing ? "close" : files ? "open" : pop ? "pop out" : this.pendingSwitch.close ? "go back" : "switch";
-      const sub = closing ? closeAskWords(this.pendingSwitch.by)
+      const sub = this.pendingSwitch.closeView ? "Files closes and starts empty next time."
+        : closing ? closeAskWords(this.pendingSwitch.by)
         : files ? `Files opens it beside the terminal${this.pendingSwitch.line ? `, at line ${this.pendingSwitch.line}` : ""}.`
         : pop ? "It opens on its own in a floating window, as it is on disk." : null;
       out.push(strip("ws-files-switch", "warn", t.blocked, `Unsaved changes in ${name}`, sub, [

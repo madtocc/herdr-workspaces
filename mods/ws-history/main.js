@@ -71,8 +71,13 @@
 // in first, refuses while another agent might be writing it (treefacts.js wipeCheck()),
 // and offers "Wipe all" for a conversation with helpers. An Antigravity conversation goes
 // to the Agents list's own Wipe dialog (agywipe.js), only while that experiment is on.
+//
+// Close (viewclose.js): the tab bar's × on History shown full size asks this copy (on its 400ms timer) to close: back
+// to the terminals, and the search, the open row, the ticks, Compare, the agent picked and how far back it looks go,
+// as when another workspace is shown. Conversations or Automations stays.
 
 import { View, div, svg, image } from "gpui-kit";
+import { closeAskFor, takeClose, leaveView } from "./viewclose.js";
 import { h_flex, v_flex, InputState, Input, ScrollHandle, TextView } from "gpui-base";
 import { spaces, panes, terminals, run, theme, shared, setShared, props, openOverlay, closeOverlay, home, appHome, notify, checking, knownAgents, readTextFile, window } from "herdr";
 import { exec } from "./posix.js";
@@ -403,6 +408,18 @@ export default class History extends View {
       // Agent numbers turned off: no pick and no Compare.
       if ((this.picking || this.comparing) && !featureOn("numbers")) { this.endCompare(); cx.notify(); }
       if (!showing) return; // the hidden screen reads nothing
+      // The tab bar's × (viewclose.js), full size only: what this History showed goes, back to the terminals.
+      const closeAsk = this.follow ? closeAskFor("history", this.closeSeen) : null;
+      if (closeAsk) {
+        this.closeSeen = closeAsk.id; takeClose(closeAsk);
+        if (this.query.value()) this.query.set_value("");
+        this.open = null; this.resetPage(); this.provider = null; this.ticked.clear(); this.endCompare(); this.hi = 0;
+        if (this.span) { this.span = 0; this.readAt = 0; }
+        this.listScroll.scroll_to_item(0);
+        leaveView("history");
+        cx.notify();
+        return;
+      }
       const ws = this.follow ? shared("workspaces.active") ?? null : this.workspace;
       if (ws !== this.workspace) {
         // Another workspace is shown: its conversations from here. A read under way is dropped (turn).

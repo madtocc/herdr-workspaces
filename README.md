@@ -607,6 +607,12 @@ call and replaced by `[secret:name]` in whatever comes back (its plain, URL-enco
 base64, hex and JSON forms; not a value inside something larger, or one the command
 changed). No command prints a value, and none takes one as an argument. The starter
 guide tells agents to use it instead of asking you to paste a token into the chat.
+When you need a Standard value yourself, **Copy value** beside it (or
+`herdr-ws-secret copy <name>`) puts it on the clipboard, hidden from clipboard
+managers, and empties it after 30 seconds unless you copied something else. Only a
+secret not held to its hosts or commands can be copied: one any program could
+already get through `run`, so this gives agents nothing new, and `copy` refuses to
+run under an agent. Protected values never leave the broker.
 
 - **Standard** needs no setup: the value is encrypted under `~/.herdr/vault`, its
   key in your login Keychain (on Linux, your desktop's keyring through `secret-tool`,

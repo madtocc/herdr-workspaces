@@ -1,14 +1,15 @@
-// The person's commands (and the screens', through ingest): put, edit, migrate, rm, sync, list,
+// The person's commands (and the screens', through ingest): put, edit, migrate, rename, rm, sync, list,
 // and the runner's redact. None of them prints a value or takes one as an argument.
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { fail, vaultDir, ensureVaultDir, withLock, remember, readText } from "./base.js";
+import { fail, vaultDir, vaultFile, ensureVaultDir, withLock, remember, readText, writeAtomic } from "./base.js";
 import { caller } from "./caller.js";
 import { readMeta, writeMeta, readMetaSoft, readEnc, writeEnc, seal, open, masterKey, standardValue } from "./store.js";
 import { request as brokerRequest, brokerStatus } from "./broker.js";
+import { renameRefs, refsText } from "./refs.js";
 import {
-  validName, scopeKey, entryKey, ttlMs, TTL_CHOICES, parseHosts, parseCommands, validateEntry,
+  validName, nameProblem, scopeKey, entryKey, ttlMs, TTL_CHOICES, parseHosts, parseCommands, validateEntry,
   usageLabel, expiryLabel, makeRedactor, filterEntries, validScope, resolveEntry, oneLine, FILE_MAX,
 } from "../vaultfacts.js";
 
@@ -416,6 +417,125 @@ export async function removeEntry({ name, scope }) {
   });
 }
 
+// ---- rename ----
+
+// rename's own flags: <name> <new-name> [--workspace ID | --global] [--json].
+export function parseRenameArgs(argv) {
+  const names = [];
+  const rest = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--workspace") { rest.push(a); if (i + 1 < argv.length) rest.push(argv[++i]); continue; }
+    if (a.startsWith("-")) {
+      if (!["--global", "--json"].includes(a)) throw fail("usage", `rename doesn't know ${a} (herdr-ws-secret --help)`);
+      rest.push(a);
+      continue;
+    }
+    names.push(a);
+  }
+  if (names.length !== 2) throw fail("usage", "rename <name> <new-name> [--workspace ID | --global]");
+  const o = parseOpArgs([names[0], ...rest]);
+  o.newName = names[1];
+  return o;
+}
+
+// The note a save closed part way left (UNFINISHED in ws-vault's vaultview.js) for the secret that's
+// renamed: it follows the secret to its new key once the step it waits for went through (the same
+// test Secrets reads it by), and is dropped otherwise, since the rename's own write would then look
+// like that step. Never left on the old key, where a new secret of that name would show it.
+const UNFINISHED = "screen-unfinished.json";
+function moveUnfinished(old, newKey) {
+  const file = vaultFile(UNFINISHED);
+  let rec;
+  try { rec = JSON.parse(readText(file) || "null"); } catch { return; }
+  if (!rec || rec.key !== entryKey(old.scope, old.name)) return;
+  const through = (old.updatedAt ?? 0) >= (rec.startedAt ?? rec.at ?? 0) - 1000 && (rec.check !== "tier" || old.tier === rec.tier);
+  try {
+    if (through) writeAtomic(file, JSON.stringify({ ...rec, key: newKey }));
+    else fs.rmSync(file, { force: true });
+  } catch { /* the note is only a note */ }
+}
+
+// Renames a secret in its scope: its value, rules, expiry, note, created date and last use kept, its
+// updated date moved. All under the vault's lock, so two renames of one secret run one after the
+// other (the second finds no such secret, or a taken name). A Standard value is opened and sealed
+// again under the new key (the key is part of the seal); never printed, never in an argument.
+// standard.enc holds both keys until meta.json names the new one, so a crash half way loses nothing.
+// A Protected one is renamed by the broker, in place and without a dialog (its rules and allowed
+// automations stay on the Keychain item); with the broker off nothing is renamed (broker_down).
+// Then what names it by the old name is renamed too (refs.js: automations' secret_env:, browser
+// profiles' links, where the old name stood for this secret): { entry, updated, mentions, unchanged,
+// failed }.
+export async function renameEntry({ name, newName, scope }) {
+  if (!validName(name)) throw fail("usage", "a name is 1 to 64 of a-z 0-9 . _ - and starts with a letter or digit");
+  return withLock(async () => {
+    const entries = readMeta();
+    const where = scope === "global" ? "every workspace" : scope.slice(3);
+    const old = entries.find((x) => x.scope === scope && x.name === name);
+    if (!old) throw fail("not_found", `no secret named ${name} in ${where}`);
+    if (newName === name) throw fail("usage", `${name} is its name already`);
+    const problem = nameProblem(newName, scope, entries);
+    if (problem) throw fail("usage", problem);
+    const oldKey = entryKey(scope, name);
+    const newKey = entryKey(scope, newName);
+    let saved;
+    if (old.tier === "protected") saved = await renameProtected(old, newName);
+    else saved = renameStandard(old, oldKey, newKey, newName);
+    writeMeta(entries.map((x) => (x === old ? saved : x)));
+    if (old.tier !== "protected") dropEnc(oldKey);
+    moveUnfinished(old, newKey);
+    // The secret is renamed whatever happens to the files that name it: each one that can't be
+    // written is in failed.
+    let refs;
+    try {
+      refs = renameRefs({ scope, oldName: name, newName, entries });
+    } catch (err) {
+      refs = { updated: { automations: [], profiles: [] }, mentions: [], unchanged: [], failed: [{ file: "", reason: `the automations and browser profiles weren't looked at (${err && (err.code || err.message)})` }] };
+    }
+    return { entry: saved, ...refs };
+  });
+}
+
+// A broker built before rename was added answers "unknown op rename": it's refused, nothing changed.
+export const OLD_BROKER = "the Protected broker is older than this package and can't rename: update it in Settings > Secrets, or run herdr-ws-secret broker install";
+
+// The broker renames the Keychain item; the mirror keeps what only it holds (saved from a file, last use).
+async function renameProtected(old, newName) {
+  let ans;
+  try {
+    ans = await brokerRequest("rename", { caller: caller({}), name: old.name, newName, scope: old.scope });
+  } catch (err) {
+    if (err.kind === "bad_request" && /^unknown op rename\b/.test(err.message || "")) throw fail("broker_down", OLD_BROKER);
+    throw err;
+  }
+  if (!ans.entry || ans.entry.name !== newName || ans.entry.scope !== old.scope) throw fail("failed", "the broker's answer to the rename didn't read (herdr-ws-secret sync shows what it holds)");
+  return { ...old, ...mirrorOf(ans.entry, old) };
+}
+
+// The value opened and sealed again under the new key; the old key's record is dropped once
+// meta.json names the new one.
+function renameStandard(old, oldKey, newKey, newName) {
+  const enc = readEnc();
+  const rec = enc.entries[oldKey];
+  if (!rec) throw fail("not_found", `${old.name} has no stored value (sync, or put it again)`);
+  const mk = masterKey({ create: false });
+  if (!mk) throw fail("failed", "the vault's key is gone, so Standard secrets can't be opened");
+  const value = open(mk, oldKey, rec);
+  try {
+    enc.entries[newKey] = seal(mk, newKey, value);
+  } finally {
+    value.fill(0);
+  }
+  writeEnc(enc);
+  return { ...old, name: newName, updatedAt: Date.now() };
+}
+
+// What rename says on stderr: "<old> → <new> (<where>): renamed", then what else changed (refsText).
+export function renameText(oldName, r) {
+  const where = r.entry.scope === "global" ? "every workspace" : r.entry.scope.slice(3);
+  return `${oldName} → ${r.entry.name} (${where}): renamed\n${refsText(oldName, r)}`;
+}
+
 // ---- sync: the mirror from the broker ----
 
 export async function syncMirror() {
@@ -440,8 +560,14 @@ export async function syncMirror() {
 // ---- ingest: a screen's one-shot handoff ----
 
 // The file must be <vault>/.inbox-*, a regular file of ours, 0600. It is read and unlinked
-// before anything else happens; one that doesn't pass is refused and left alone.
+// before anything else happens; one that doesn't pass is refused and left alone. The answer:
+// { entry }, and for a rename what else it changed ({ entry, updated, mentions, unchanged, failed }).
 export async function ingest(file) {
+  const r = await ingestOp(file);
+  return r && r.entry && "updated" in r ? r : { entry: r };
+}
+
+async function ingestOp(file) {
   if (!file) throw fail("usage", "ingest needs the inbox file");
   const dir = fs.realpathSync(ensureVaultDir());
   let fd;
@@ -488,7 +614,12 @@ export async function ingest(file) {
     case "edit": return editEntry({ name, scope, set });
     case "migrate": return migrateEntry({ name, scope, tier: req.tier });
     case "rm": return removeEntry({ name, scope });
-    default: throw fail("usage", "op is put, edit, migrate or rm");
+    // Names only: the value is opened and sealed again by the CLI, never handed over.
+    case "rename": {
+      if (typeof req.newName !== "string") throw fail("usage", "rename needs a newName");
+      return renameEntry({ name, newName: req.newName, scope });
+    }
+    default: throw fail("usage", "op is put, edit, migrate, rename or rm");
   }
 }
 

@@ -10,7 +10,8 @@
 //
 // The invariant: no answer ever carries a value, in any form. There is no `get` op, and there
 // is nothing that prints, exports or reveals one. `migrate` to Standard returns the value only
-// sealed (AES-256-GCM) under the Standard tier's key, after the person allowed it.
+// sealed (AES-256-GCM) under the Standard tier's key, after the person allowed it. `rename` moves
+// an item to a new name in its scope, in place: it widens nothing, so it asks nothing.
 //
 // Things that widen what a secret may be used for (a new host, CLI use, a new command, shells,
 // a later expiry, moving to Standard, letting an automation use it) are shown to the person in a
@@ -46,7 +47,7 @@ import Darwin
 import Foundation
 import Security
 
-let vaultdVersion = "1.0.0"
+let vaultdVersion = "1.1.0"
 let protocolVersion = 1
 
 #if VAULTD_TEST
@@ -294,13 +295,15 @@ struct PinnedCommand: Equatable {
 }
 
 // An automation the person allowed: its id, the sha256 of its argv and folder, and the PATH and
-// folder it was allowed with. Later runs use this PATH, never the caller's.
+// folder it was allowed with. Later runs use this PATH, never the caller's. boundAs: the secret's
+// name when it was allowed, once the secret was renamed since (the sha covers the names it binds).
 struct Grant: Equatable {
     var kind: String
     var id: String
     var sha256: String
     var path: String
     var cwd: String
+    var boundAs: String? = nil
 }
 
 struct Policy: Equatable {
@@ -328,7 +331,11 @@ struct Policy: Equatable {
             "name": name, "scope": scope, "mode": mode, "hosts": hosts,
             "commands": commands.map { ["name": $0.name, "path": $0.path] },
             "allowShells": allowShells,
-            "grants": grants.map { ["kind": $0.kind, "id": $0.id, "sha256": $0.sha256, "path": $0.path, "cwd": $0.cwd] },
+            "grants": grants.map { g -> JSON in
+                var o: JSON = ["kind": g.kind, "id": g.id, "sha256": g.sha256, "path": g.path, "cwd": g.cwd]
+                if let a = g.boundAs { o["boundAs"] = a }
+                return o
+            },
             "createdAt": NSNumber(value: createdAt), "updatedAt": NSNumber(value: updatedAt),
             "expiresAt": expiresAt.map { NSNumber(value: $0) } ?? NSNull(),
             "lastUsedAt": lastUsedAt.map { NSNumber(value: $0) } ?? NSNull(),
@@ -353,7 +360,8 @@ struct Policy: Equatable {
         let grants = ((d["grants"] as? [JSON]) ?? []).compactMap { g -> Grant? in
             guard let k = g["kind"] as? String, let i = g["id"] as? String, let s = g["sha256"] as? String,
                   let p = g["path"] as? String, let c = g["cwd"] as? String else { return nil }
-            return Grant(kind: k, id: i, sha256: s, path: p, cwd: c)
+            let a = (g["boundAs"] as? String).flatMap { validName($0) ? $0 : nil }
+            return Grant(kind: k, id: i, sha256: s, path: p, cwd: c, boundAs: a)
         }
         return Policy(name: name, scope: scope, mode: mode, hosts: hosts, commands: commands,
                       allowShells: boolValue(d["allowShells"]) ?? false, grants: grants,
@@ -560,6 +568,25 @@ final class Store {
         let data = try Store.encode(policy, item.value)
         let st = data.withUnsafeBytes { d in SecKeychainItemModifyAttributesAndData(item.ref, nil, UInt32(d.count), d.baseAddress) }
         guard st == errSecSuccess else { throw keychainError("updating \(policy.key) failed", st) }
+    }
+
+    // Moves an item to the policy's key and label, its data rewritten with it, in one change: the
+    // item and its access list (this build, and any build the person allowed since) stay as they
+    // are, so nothing asks, and no item is left under the old name.
+    func rename(_ item: Item, _ policy: Policy) throws {
+        let data = try Store.encode(policy, item.value)
+        let account = policy.key, label = "Herdr Secrets: \(policy.name)"
+        let st = account.withCString { a in label.withCString { l in
+            var attrs = [
+                SecKeychainAttribute(tag: SecItemAttr.accountItemAttr.rawValue, length: UInt32(strlen(a)), data: UnsafeMutableRawPointer(mutating: a)),
+                SecKeychainAttribute(tag: SecItemAttr.labelItemAttr.rawValue, length: UInt32(strlen(l)), data: UnsafeMutableRawPointer(mutating: l)),
+            ]
+            return attrs.withUnsafeMutableBufferPointer { buf -> OSStatus in
+                var list = SecKeychainAttributeList(count: UInt32(buf.count), attr: buf.baseAddress)
+                return data.withUnsafeBytes { d in SecKeychainItemModifyAttributesAndData(item.ref, &list, UInt32(d.count), d.baseAddress) }
+            }
+        }}
+        guard st == errSecSuccess else { throw keychainError("renaming \(item.policy.key) to \(account) failed", st) }
     }
 
     func delete(_ item: Item) throws {
@@ -957,14 +984,15 @@ func handle(_ req: JSON) throws -> JSON {
     case "put": return try opPut(req)
     case "policy": return try opPolicy(req, caller)
     case "delete": return try opDelete(req)
+    case "rename": return try opRename(req)
     case "migrate": return try opMigrate(req, caller)
     case "http": return try opHttp(req, caller)
     case "run": return try opRun(req, caller)
-    default: throw badRequest("unknown op \(printable(op, max: 40)); ops: status list put policy delete migrate http run")
+    default: throw badRequest("unknown op \(printable(op, max: 40)); ops: status list put policy delete rename migrate http run")
     }
 }
 
-// MARK: - status, list, put, policy, delete
+// MARK: - status, list, put, policy, delete, rename
 
 func opStatus() throws -> JSON {
     let count = try store.withLock { try store.accounts().count }
@@ -1090,6 +1118,28 @@ func opDelete(_ req: JSON) throws -> JSON {
         try store.delete(item)
     }
     return [:]
+}
+
+// A new name in the same scope, the item renamed in place. No dialog: a new name widens nothing
+// (hosts, commands, shells, allowed automations and expiry stay on the item). Its created date,
+// last use and note stay; its updated date moves. Each allowed automation remembers the name it
+// was allowed under (boundAs), so its next run, binding the new name, is still the one allowed.
+func opRename(_ req: JSON) throws -> JSON {
+    let (name, scope) = try requireNameScope(req)
+    let newName = try requireString(req, "newName")
+    guard validName(newName) else { throw badRequest("`newName` must match ^[a-z0-9][a-z0-9._-]{0,63}$") }
+    guard newName != name else { throw badRequest("\(name) is its name already") }
+    let key = scope + "/" + name, newKey = scope + "/" + newName
+    return try store.withLock {
+        guard let item = try store.find(key) else { throw notFound("no Protected secret \(key)") }
+        guard !(try store.accounts().contains(newKey)) else { throw badRequest("there's already a Protected secret \(newKey)") }
+        var p = item.policy
+        p.name = newName
+        p.grants = p.grants.map { g in var g = g; if g.boundAs == nil { g.boundAs = name }; return g }
+        p.updatedAt = nowMs()
+        try store.rename(item, p)
+        return ["entry": p.json(tier: "protected")]
+    }
 }
 
 // MARK: - migrate (to Standard, sealed)
@@ -1631,10 +1681,21 @@ func opRun(_ req: JSON, _ caller: Caller) throws -> JSON {
         guard argv[2].utf8.count <= 65536 else { throw badRequest("an automation's script may be at most 64 KB") }
         // The grant covers the exact argv, the folder it runs in, and which variables get which
         // secrets (sorted `env:VAR=name` / `file:VAR=name`), so a replay can't rebind them.
-        let bound = (secretEnv.map { "env:\($0.env)=\($0.name)" } + secretFiles.map { "file:\($0.env)=\($0.name)" }).sorted()
-        let sha = sha256Hex(Array(([argv.joined(separator: "\0"), cwd] + bound).joined(separator: "\0").utf8))
+        let boundWith = { (asName: (String) -> String) -> [String] in
+            (secretEnv.map { "env:\($0.env)=\(asName($0.name))" } + secretFiles.map { "file:\($0.env)=\(asName($0.name))" }).sorted()
+        }
+        let shaOf = { (b: [String]) in sha256Hex(Array(([argv.joined(separator: "\0"), cwd] + b).joined(separator: "\0").utf8)) }
+        let bound = boundWith { $0 }
+        let sha = shaOf(bound)
+        // A secret renamed since this automation was allowed: its grant was given under the name it
+        // had then, so the bindings are also read with each such secret's name as it was.
+        var then = [String: String]()
+        for item in items {
+            if let was = item.policy.grants.first(where: { $0.kind == "automation" && $0.id == id })?.boundAs { then[item.policy.name] = was }
+        }
+        let shaThen = then.isEmpty ? sha : shaOf(boundWith { then[$0] ?? $0 })
         let callerPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        let matching = items.map { item in item.policy.grants.first { $0.kind == "automation" && $0.id == id && $0.sha256 == sha && $0.cwd == cwd } }
+        let matching = items.map { item in item.policy.grants.first { $0.kind == "automation" && $0.id == id && ($0.sha256 == sha || $0.sha256 == shaThen) && $0.cwd == cwd } }
         var grantPath: String?
         if matching.allSatisfy({ $0 != nil }) && Set(matching.map { $0!.path }).count == 1 {
             grantPath = matching[0]!.path

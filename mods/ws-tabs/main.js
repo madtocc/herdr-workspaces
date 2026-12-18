@@ -7,7 +7,8 @@
 //   in Scratch), History and Specs (where it's on for the workspace), then the shown space's Changes and
 //   Files. A click shows it full size (it fills the work area, the layout's `screens` stack, the
 //   switcher shows it: shared "workspaces.screen"); a click on the one shown goes back to the
-//   terminals; ⌥ (Alt) with the click opens it beside the shown tab's terminals as a pane. Its
+//   terminals (the one shown has a × as the shown tab has, which closes it: back to the terminals, and the view
+//   forgets what it showed, viewclose.js); ⌥ (Alt) with the click opens it beside the shown tab's terminals as a pane. Its
 //   right-click (a popup of this mod, props.pillMenu): Open beside <tab>, only where a view can open
 //   beside, and for Files Float as window (Files as a window over the terminals, always). Dragged onto a pane or a tab, it opens beside there; dropped in the bar, nothing (the order
 //   is fixed). The bar only asks: the switcher's sidebar copy opens (shared "workspaces.view"). There's
@@ -119,6 +120,7 @@ import { DRAG, MOVE, BOUNDS, GAP, toBox, toPoint, farEnough, workBody, paneRects
 import { tabsMode, agentsListShown, hiddenTabs, isAgyAgent, isGenericAgyTitle, withConversation } from "./tabfacts.js";
 import { holderTabIds, holderPlan, holderScreen, takesKeyboard } from "./holderfacts.js";
 import * as Run from "./run.js";
+import { askClose, closeTaken, CLOSE_WAIT } from "./viewclose.js";
 import * as Drawer from "./drawer.js";
 import { foldBar, foldRoom, paletteBlock, runButtonsOff } from "./runfacts.js";
 import { askBlocker, VIEWS, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, barViews, pillTip, itemWidth, bellWidth, BELL_WIDTH, foldViews, stripWidth } from "./views.js";
@@ -588,6 +590,14 @@ export default class Tabs extends View {
     const { ws, covered, space } = here();
     const aside = alt && canBeside(space, covered, panes()) && !fullOnly(key, ws);
     ask(key, { beside: aside, toggle: !aside });
+  }
+
+  // The shown view tab's ×: the view is asked to close (viewclose.js): its full-size copy forgets what it showed
+  // (Files asks first over unsaved edits) and goes back to the terminals. Taken by no copy in CLOSE_WAIT ms, the
+  // view is hidden as a click on its tab hides it, while it's still the one shown.
+  closeView(key, cx) {
+    const a = askClose(key);
+    cx?.timer?.after(CLOSE_WAIT, () => { if (!closeTaken(a) && shared("workspaces.screen")?.screen === key) ask(key, { toggle: true }); });
   }
 
   // A view tab's right-click: its menu (Open beside <tab>) only where a view can open beside, and not for
@@ -1274,7 +1284,7 @@ export default class Tabs extends View {
     const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
       ? Math.max(10, (root.traffic_lights[0] + 64) / zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
-    const viewWidths = pinned.map((k) => this.widths.get(`view:${k}`) ?? itemWidth(VIEWS[k].name, { mark: k === "specs" && specsAlert(ws) }));
+    const viewWidths = pinned.map((k) => this.widths.get(`view:${k}`) ?? itemWidth(VIEWS[k].name, { close: k === shownKey, mark: k === "specs" && specsAlert(ws) }));
     const tabWidths = shown.map((c) => this.widths.get(`tab:${c.id}`) ?? itemWidth(tabLabel(c, leadOf(c), agyTitles), { close: c.active && !over, mark: Boolean(c.status && c.status !== "idle") }));
     // Run buttons short of room (AC11, runfacts.js foldBar()): the view tabs go icon-only first, then the
     // trailing pinned buttons fold into the ▶. The strip and the group share the room between + and the
@@ -1311,14 +1321,20 @@ export default class Tabs extends View {
           this.press = { kind: "pill", x: e.position.x, y: e.position.y, payload: { kind: "pill", key, spaceId: space?.id ?? null, label: v.name, icon: v.icon, tint: true } };
         })
         .on_click((e) => {
-          if (this.press?.dragging || Date.now() - (this.droppedAt ?? 0) < 300) return;
+          if (this.press?.dragging || Date.now() - (this.droppedAt ?? 0) < 300 || Date.now() - (this.viewClosedAt ?? 0) < 300) return;
           this.press = null;
           this.viewClick(key, Boolean(e?.modifiers?.alt));
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.viewMenu(key); })
         .child(svg(v.icon).size(14).flex_none().text_color(on ? t.foreground : t.muted))
         .when(!iconOnly, el => el.child(v.name))
-        .when(key === "specs" && specsAlert(ws), el => el.child(div().id("screen-specs-dot").size(6).flex_none().rounded(3).bg(t.blocked)));
+        .when(key === "specs" && specsAlert(ws), el => el.child(div().id("screen-specs-dot").size(6).flex_none().rounded(3).bg(t.blocked)))
+        // Shown full size: a × as the shown tab has. It closes the view (closeView()): back to the terminals, and the
+        // view forgets what it showed.
+        .when(on, el => el.child(div().id(`screen-close-${key}`).text_color(t.dim).hover(s => s.text_color(t.foreground)).tooltip(`Close ${v.name}`)
+          .on_mouse_down("left", stop)
+          .on_click((_e, cx) => { cx.stop_propagation(); this.viewClosedAt = Date.now(); this.closeView(key, cx); })
+          .child(svg("mods/pane/close.svg").size(12))));
     };
     // + : a new tab (the + menu); while the workspace has no space, a new space in it.
     const plus = covered
