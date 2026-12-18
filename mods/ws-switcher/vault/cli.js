@@ -46,6 +46,11 @@ For the person (and Herdr's Secrets screen), --json on each:
                   that's this secret, are changed too (a profile a browser session has open is left:
                   close the session and update the link); what it left naming the old name, and
                   prompts and scripts that say it, are listed
+  herdr-ws-secret copy <name> [--workspace ID | --global] [--clear-after SECONDS]
+                  puts a Standard value on the clipboard (never printed) and empties it after 30s
+                  unless something replaced it. Only a secret not held to hosts or commands, which
+                  any command could already get through run; Protected ones never leave the broker.
+                  It's yours: run by an agent, it's refused
   herdr-ws-secret rm <name> [--workspace ID | --global]
   herdr-ws-secret sync                         refresh the list of Protected secrets from the broker
   herdr-ws-secret broker install [--rebuild]|status|restart|uninstall
@@ -124,6 +129,15 @@ async function main(argv) {
         const r = await ops.renameEntry({ name: o.name, newName: o.newName, scope: ops.scopeFrom(o) });
         if (json) out({ ok: true, ...r });
         else process.stderr.write(ops.renameText(o.name, r));
+        return 0;
+      }
+      case "copy": {
+        const c = await import("./copy.js");
+        const o = c.parseCopyArgs(rest);
+        const { scopeFrom } = await import("./ops.js");
+        const r = await c.copyEntry({ name: o.name, scope: scopeFrom(o), clearAfter: o.clearAfter, workspace: o.workspace, global: o.global });
+        if (json) out({ ok: true, ...r });
+        else process.stderr.write(c.copiedText(o.name, r));
         return 0;
       }
       case "put": case "edit": case "migrate": case "rm": {

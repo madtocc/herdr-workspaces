@@ -4,7 +4,7 @@
 // whether macOS will ask, and how the CLI's answer reads. No host calls, so `node --test`
 // runs it; its one import is vaultfacts.js (pure too, copied from ws-switcher).
 
-import { nameProblem, renameUpdatedWords, failedLine, mentionLabel, mentionsTitle, unchangedGroups, scopeKey, scopeWorkspace, ttlMs, isExpired, parseHosts, parseCommands, isShellName, validateEntry, isWidening, expiryLabel, filterEntries, catalogLine, TTL_CHOICES, FILE_MAX } from "./vaultfacts.js";
+import { copyRefusal, COPY_CLEAR_S, nameProblem, renameUpdatedWords, failedLine, mentionLabel, mentionsTitle, unchangedGroups, scopeKey, scopeWorkspace, ttlMs, isExpired, parseHosts, parseCommands, isShellName, validateEntry, isWidening, expiryLabel, filterEntries, catalogLine, TTL_CHOICES, FILE_MAX } from "./vaultfacts.js";
 
 export const VAULT_DIR = ".herdr/vault"; // under home; the CLI's HERDR_VAULT_DIR (for tests) isn't seen by a mod
 
@@ -694,10 +694,24 @@ export function unreadable(metaError) {
 
 // The line beside "Value": while a value is typed, its length (the dots can't show an empty or
 // wrong paste); a file picked, that it's never shown; else what happens to it.
-export function valueSub(form, valueLen = 0, shown = false) {
+export function valueSub(form, valueLen = 0, shown = false, copyable = false) {
   if ((form.isNew || form.replacing) && form.file) return "From a file · its contents never shown";
   if ((form.isNew || form.replacing) && valueLen > 0) return `${shown ? "Shown" : "Masked"} · ${valueLen} character${valueLen === 1 ? "" : "s"}`;
-  return form.isNew ? "Masked · cannot be viewed after saving" : "Write-only · never shown after save";
+  if (form.isNew) return "Masked · cannot be viewed after saving";
+  return copyable ? `Never shown · Copy value puts it on the clipboard for ${COPY_CLEAR_S} s` : "Write-only · never shown after save";
+}
+
+// Copy value beside a saved value's Replace value: { enabled, label, icon, tip }, or null where
+// there's no saved value row with Replace (a new secret, Replace value open, an expired one). Off,
+// with copyRefusal's words, for a Protected one or one held to its hosts or commands; off while
+// something runs (refused says which). "Copied" with a check for COPIED_MS after a copy of this secret (copied: { key, at }).
+export function copyValueButton({ form = null, entry = null, key = null, busy = null, copied = null, now = Date.now() } = {}) {
+  if (!form || form.isNew || form.replacing || !entry || isExpired(entry, now)) return null;
+  const why = copyRefusal(entry, now);
+  if (why) return { enabled: false, refused: true, label: "Copy value", icon: "copy", tip: why };
+  const done = Boolean(copied) && copied.key === key && now - copied.at >= 0 && now - copied.at < COPIED_MS;
+  if (done) return { enabled: true, refused: false, label: "Copied", icon: "check", tip: `On the clipboard for ${COPY_CLEAR_S} s, then emptied unless you copy something else` };
+  return { enabled: !busy, refused: false, label: "Copy value", icon: "copy", tip: `On the clipboard for ${COPY_CLEAR_S} s, then emptied unless you copy something else` };
 }
 
 // The eye inside the Value box while a value is typed (a new secret, Replace value): masked, it
