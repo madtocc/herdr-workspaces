@@ -7,7 +7,8 @@
 //   in Scratch), History and Specs (where it's on for the workspace), then the shown space's Changes and
 //   Files. A click shows it full size (it fills the work area, the layout's `screens` stack, the
 //   switcher shows it: shared "workspaces.screen"); a click on the one shown goes back to the
-//   terminals; ⌥ (Alt) with the click opens it beside the shown tab's terminals as a pane. Its
+//   terminals (the one shown has a × as the shown tab has, which closes it: back to the terminals, and the view
+//   forgets what it showed, viewclose.js); ⌥ (Alt) with the click opens it beside the shown tab's terminals as a pane. Its
 //   right-click (a popup of this mod, props.pillMenu): Open beside <tab>, only where a view can open
 //   beside, and for Files Float as window (Files as a window over the terminals, always). Dragged onto a pane or a tab, it opens beside there; dropped in the bar, nothing (the order
 //   is fixed). The bar only asks: the switcher's sidebar copy opens (shared "workspaces.view"). There's
@@ -38,7 +39,8 @@
 //   (a key) opens the list, and closes it when it's open (shared "workspaces.notifications.open"); the
 //   popup is opened at the list's most height (556) and fits what the list draws;
 // - Run buttons (run.js, runfacts.js): before the bell (not in Scratch), the workspace's pinned buttons and
-//   a ▶ in one outlined box. A button's click runs its command in a new tab named after it (or shows its
+//   a ▶ in one outlined box. A button's click runs its command in a new tab named after it, in the bottom
+//   terminal panel on this computer (drawer.js startRun(); a space on another machine: a tab there) (or shows its
 //   running tab), its right-click has Stop, Restart, Run another, Edit…; the ▶ opens the Run menu
 //   (props.runMenu) and New button…, a dialog of this mod (props.runDialog). Clicks ask the bar's main copy
 //   (shared "workspaces.run.ask", takeRuns() on the move timer), which also watches the shown workspace's
@@ -100,6 +102,14 @@
 //   so the tab read "Antigravity"): ws-agents publishes the titles (shared "workspaces.agents.titles",
 //   { address: title }) and tabLabel() takes its lead agent's (tabfacts.js withConversation(): a name the
 //   person gave the tab wins, then a live title that says something); the tab's tooltip has it whole.
+// - the bottom terminal panel (drawer.js, drawerfacts.js): this bar's main copy is its controller, since the
+//   panel's own blocks start hidden and the sidebar can be hidden. "ws-tabs.terminal" (the palette's Toggle
+//   bottom terminal, a key) and the status bar's Terminal ask it (shared "workspaces.terminal.ask"); it opens
+//   the layout's `drawer` column on the shown workspace's live panel terminal (layout.set binds the
+//   `drawer-term` block to it), starting a shell (hc run --keep, labelled ws.drawer=<bucket>, no space or
+//   tab) when there's none, and hides it again (its terminals keep running). A render that sees the panel's
+//   terminal gone queues a look that shows another of the workspace's, or hides the panel; the state goes in
+//   shared "workspaces.terminal.state" for the status bar and the panel's header.
 // With an older layout (its own bar over the screens, props.screens, and the Back row, props.back),
 // that copy draws the same bar over a screen, and the Back row nothing.
 
@@ -110,6 +120,8 @@ import { DRAG, MOVE, BOUNDS, GAP, toBox, toPoint, farEnough, workBody, paneRects
 import { tabsMode, agentsListShown, hiddenTabs, isAgyAgent, isGenericAgyTitle, withConversation } from "./tabfacts.js";
 import { holderTabIds, holderPlan, holderScreen, takesKeyboard } from "./holderfacts.js";
 import * as Run from "./run.js";
+import { askClose, closeTaken, CLOSE_WAIT } from "./viewclose.js";
+import * as Drawer from "./drawer.js";
 import { foldBar, foldRoom, paletteBlock, runButtonsOff } from "./runfacts.js";
 import { askBlocker, VIEWS, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, barViews, pillTip, itemWidth, bellWidth, BELL_WIDTH, foldViews, stripWidth } from "./views.js";
 
@@ -220,9 +232,10 @@ function here() {
   return { ws, def, covered, space, tab, scr: shared("workspaces.screen") ?? null };
 }
 
-// Whether the view shown full size is this one (a space's view: in this space).
+// Whether the view shown full size is this one (a space's view: in this space; pinned to a project's folder with no
+// space, while the workspace has none of its own: space null).
 const isShown = (scr, key, ws, space) => Boolean(scr) && scr.screen === key
-  && (isView(key) && VIEWS[key].space ? scr.space === space?.id : (scr.ws ?? null) === (ws ?? null));
+  && (isView(key) && VIEWS[key].space ? (scr.space ?? null) === (space?.id ?? null) : (scr.ws ?? null) === (ws ?? null));
 
 // Whether Specs is on for a workspace: its workspace.jsonc has a "decisions" block that isn't "on": false (defs.js `specs`).
 const specsHere = (ws) => (shared("workspaces.defs") ?? []).find((d) => d.id === ws)?.specs === true;
@@ -242,7 +255,7 @@ function viewsHere(root, ws, space) {
   const def = ws ? (shared("workspaces.defs") ?? []).find((d) => d.id === ws) ?? null : null;
   const scr = shared("workspaces.screen") ?? null;
   return barViews({
-    ws: ws ? { scratch: Boolean(def?.scratch), specs: specsHere(ws) } : null, space,
+    ws: ws ? { scratch: Boolean(def?.scratch), specs: specsHere(ws) } : null, space, covered: Boolean(shared("workspaces.covered")),
     on: featureOn, has: (k) => Boolean(find(root, `screen-${k}`)), panels: shared("workspace.panels"),
     shown: isView(scr?.screen) && isShown(scr, scr.screen, ws, space) ? scr.screen : null,
   });
@@ -450,6 +463,9 @@ export default class Tabs extends View {
         // The palette's Show Needs you: the switcher shows it full size (again: back to the terminals); with
         // Notifications off, or the switcher not running, a toast says so (ask()).
         if (text === "inbox") { if (once(text)) ask("inbox", { toggle: true }); continue; }
+        // The palette's Toggle bottom terminal (or its key): an ask the main copy does (drawer.js), so it
+        // works with the sidebar hidden and before the panel's own header ever showed.
+        if (text === "terminal") { if (once(text)) Drawer.ask("toggle"); continue; }
         // The palette's Run… (the Run menu, closed when it's open) and Add run button… (the New button
         // dialog), for the shown workspace; where there are no run buttons (Scratch, All spaces), a toast
         // says so (runfacts.js paletteBlock()).
@@ -470,6 +486,11 @@ export default class Tabs extends View {
     // Live terminals' moves: taken here, one at a time (runMoves()).
     movesSeen ??= drainMoves(shared(MOVE), [], Date.now()).seen;
     this.moveQueue = [];
+    // The bottom terminal panel (drawer.js): its asks are taken on the same timer, one at a time.
+    this.drawerQueue = [];
+    this.drawerBusy = false;
+    this.queueDrawerLook = (cx) => this.queueDrawer(cx);
+    cx.timer.after(3100, (cx) => this.queueDrawer(cx));
     cx.timer.every(100, (cx) => this.takeMoves(cx));
     // Run buttons (run.js), this main copy: what a click asked is done by the move timer above
     // (takeMoves() calls takeRuns()), one at a time. No timer of their own: render queues a look when the
@@ -571,6 +592,14 @@ export default class Tabs extends View {
     ask(key, { beside: aside, toggle: !aside });
   }
 
+  // The shown view tab's ×: the view is asked to close (viewclose.js): its full-size copy forgets what it showed
+  // (Files asks first over unsaved edits) and goes back to the terminals. Taken by no copy in CLOSE_WAIT ms, the
+  // view is hidden as a click on its tab hides it, while it's still the one shown.
+  closeView(key, cx) {
+    const a = askClose(key);
+    cx?.timer?.after(CLOSE_WAIT, () => { if (!closeTaken(a) && shared("workspaces.screen")?.screen === key) ask(key, { toggle: true }); });
+  }
+
   // A view tab's right-click: its menu (Open beside <tab>) only where a view can open beside, and not for
   // Specs while it's off for the workspace (fullOnly()); else there'd be nothing in it, and nothing opens.
   // Files' always has Float as window (where it has a space: its tab is there only then).
@@ -587,13 +616,13 @@ export default class Tabs extends View {
   takeRuns(cx) {
     // Stop and Restart (seconds of grace) run in a task of their own, so they hold nothing up (Run.offQueue()).
     for (const a of Run.takeAsks()) {
-      if (Run.offQueue(a)) cx.spawn(async (cx) => { await Run.doAsk(a, cx).catch((e) => notify({ title: String(e?.message ?? e), level: "warning" })); cx.notify(); });
+      if (Run.offQueue(a)) cx.spawn(async (cx) => { await Run.doAsk(a, cx, this).catch((e) => notify({ title: String(e?.message ?? e), level: "warning" })); cx.notify(); });
       else this.runQueue.push(a);
     }
     if (this.runBusy || !this.runQueue.length) return;
     this.runBusy = true;
     cx.spawn(async (cx) => {
-      while (this.runQueue.length) await Run.doAsk(this.runQueue.shift(), cx).catch((e) => notify({ title: String(e?.message ?? e), level: "warning" }));
+      while (this.runQueue.length) await Run.doAsk(this.runQueue.shift(), cx, this).catch((e) => notify({ title: String(e?.message ?? e), level: "warning" }));
       this.runBusy = false;
       // A start was made: settle it from here too, so it ends even while the window isn't drawn.
       if (Object.keys(shared(Run.STARTING) ?? {}).length) this.queueSettle(cx);
@@ -655,11 +684,28 @@ export default class Tabs extends View {
     openOverlay({ mod: "ws-tabs", kind: "popup", width: Run.MENU_W, height: Run.menuHeight(ws), at, props: { runMenu: { ws } } });
   }
 
+  // ---- the bottom terminal panel (drawer.js; this bar's main copy)
+
+  // From render, when what a look goes by changed (Drawer.lookKey()): one look on a timer, coalesced. The
+  // core's terminals count as known once any is listed, or 3 s after this copy started (a look before
+  // that could take the panel's own terminal for gone).
+  queueDrawer(cx) {
+    if (!cx?.timer) return;
+    if (this.drawerQueued) { this.drawerDirty = true; return; }
+    this.drawerQueued = true;
+    cx.timer.after(0, (cx) => cx.spawn(async (cx) => {
+      const ready = terminals().length > 0 || Date.now() - this.startedAt > 3000;
+      try { await Drawer.look(this, cx, ready); } catch { /* the next change looks again */ } finally { this.drawerQueued = false; }
+      if (this.drawerDirty) { this.drawerDirty = false; this.queueDrawer(cx); }
+    }));
+  }
+
   // ---- the move runner (this bar's main copy)
 
   // New moves in shared "workspaces.move": each once, in order, one at a time.
   takeMoves(cx) {
     if (this.runQueue) this.takeRuns(cx);
+    if (this.drawerQueue) Drawer.takeAll(this, cx);
     const q = shared(MOVE);
     const last = Array.isArray(q) && q.length ? q[q.length - 1]?.id : null;
     if (last !== this.moveLast) {
@@ -1127,6 +1173,12 @@ export default class Tabs extends View {
       if (this.runFocus !== undefined && focusNow !== this.runFocus) { const hit = Run.focusAck(this.runFocus, focusNow); if (hit) this.queueAck(cx, hit); }
       this.runFocus = focusNow;
     }
+    // The bottom terminal panel (the main copy): a look when it or its terminals changed.
+    if (this.drawerQueue) {
+      Drawer.noteFocus(this);
+      const key = Drawer.lookKey();
+      if (key !== this.drawerSeen) { this.drawerSeen = key; this.queueDrawer(cx); }
+    }
     const root = layout();
     // Over a view shown full size: an older layout's own bar there (props.screens), or this bar,
     // when the layout has one bar over everything and shows the `screens` stack.
@@ -1232,7 +1284,7 @@ export default class Tabs extends View {
     const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
       ? Math.max(10, (root.traffic_lights[0] + 64) / zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
-    const viewWidths = pinned.map((k) => this.widths.get(`view:${k}`) ?? itemWidth(VIEWS[k].name, { mark: k === "specs" && specsAlert(ws) }));
+    const viewWidths = pinned.map((k) => this.widths.get(`view:${k}`) ?? itemWidth(VIEWS[k].name, { close: k === shownKey, mark: k === "specs" && specsAlert(ws) }));
     const tabWidths = shown.map((c) => this.widths.get(`tab:${c.id}`) ?? itemWidth(tabLabel(c, leadOf(c), agyTitles), { close: c.active && !over, mark: Boolean(c.status && c.status !== "idle") }));
     // Run buttons short of room (AC11, runfacts.js foldBar()): the view tabs go icon-only first, then the
     // trailing pinned buttons fold into the ▶. The strip and the group share the room between + and the
@@ -1269,14 +1321,20 @@ export default class Tabs extends View {
           this.press = { kind: "pill", x: e.position.x, y: e.position.y, payload: { kind: "pill", key, spaceId: space?.id ?? null, label: v.name, icon: v.icon, tint: true } };
         })
         .on_click((e) => {
-          if (this.press?.dragging || Date.now() - (this.droppedAt ?? 0) < 300) return;
+          if (this.press?.dragging || Date.now() - (this.droppedAt ?? 0) < 300 || Date.now() - (this.viewClosedAt ?? 0) < 300) return;
           this.press = null;
           this.viewClick(key, Boolean(e?.modifiers?.alt));
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.viewMenu(key); })
         .child(svg(v.icon).size(14).flex_none().text_color(on ? t.foreground : t.muted))
         .when(!iconOnly, el => el.child(v.name))
-        .when(key === "specs" && specsAlert(ws), el => el.child(div().id("screen-specs-dot").size(6).flex_none().rounded(3).bg(t.blocked)));
+        .when(key === "specs" && specsAlert(ws), el => el.child(div().id("screen-specs-dot").size(6).flex_none().rounded(3).bg(t.blocked)))
+        // Shown full size: a × as the shown tab has. It closes the view (closeView()): back to the terminals, and the
+        // view forgets what it showed.
+        .when(on, el => el.child(div().id(`screen-close-${key}`).text_color(t.dim).hover(s => s.text_color(t.foreground)).tooltip(`Close ${v.name}`)
+          .on_mouse_down("left", stop)
+          .on_click((_e, cx) => { cx.stop_propagation(); this.viewClosedAt = Date.now(); this.closeView(key, cx); })
+          .child(svg("mods/pane/close.svg").size(12))));
     };
     // + : a new tab (the + menu); while the workspace has no space, a new space in it.
     const plus = covered

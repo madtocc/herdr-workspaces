@@ -20,8 +20,33 @@ the list), and the spaces and agents lists show only what's in it. The gear besi
 it opens the workspace menu: its instructions, brief, settings and folders. What
 needs you elsewhere is in the tab bar's bell (below), not on the switcher.
 
-- **New space**: a click on the Spaces + makes one in the workspace's root. Hold
-  it (or right-click) to name the space and choose its folder.
+- **Projects**: the sidebar lists the workspace's folders (its `folders`, else
+  the root's folders), each with its branch, `↑`/`↓` against its upstream and a
+  quiet ✓ once a fetch confirms it. A click opens Files full size on that folder
+  (Changes, when that's what's shown) without switching spaces, even with no
+  space open; ⌥-click opens it beside the terminal. The folder button in the
+  header opens the workspace's root the same way, and the `+` beside it starts
+  an agent in the root. Hover a project for its `+`, which starts an agent in
+  that folder (the Agents header has no `+` here).
+  Hide from Projects (right-click) only hides the row, and the
+  workspace menu, Agents and Specs keep the folder. Remove from workspace…
+  (right-click) asks, then takes a folder out. They edit `workspace.jsonc` with
+  its comments kept; nothing on disk is deleted.
+- **Workspace settings** (the gear, or a workspace's right-click in the
+  switcher): one workspace's dialog. Projects has a switch per folder for its
+  row in the sidebar, a search, Repos only and Show all, and Choose folder… to
+  add one; Workspace details renames it, puts it in a group, picks its
+  mark color, moves its root (Review root change shows every folder's old and
+  new path before anything is written) and opens its `workspace.jsonc`; edits wait for Save changes, which writes that
+  workspace's file once and refuses to write over changes made elsewhere. The right-click menu also
+  starts an agent or a terminal there and makes a worktree. Every 5 minutes,
+  while the window is visible, each repository is fetched in the background
+  (Refresh fetches now); a project behind shows **Pull** on hover, which only
+  fast-forwards and never pushes, and offers Open in Changes or Hand to agent when
+  it can't. The Agents list names each agent's project and can group by project.
+  Scratch and All spaces keep the spaces list.
+- **New space**: in Scratch and All spaces, a click on the Spaces + makes one in
+  the workspace's root. Hold it (or right-click) to name the space and choose its folder.
 - **Active**, at the top of the switcher, lists the one you're in first, then the
   workspaces where an agent is blocked, done or working and up to three you left
   in the last 10 minutes (Settings > Features > Recent in Active), and they aren't drawn again in their groups below (in Scratch, the
@@ -56,6 +81,8 @@ needs you elsewhere is in the tab bar's bell (below), not on the switcher.
   conversation to the Trash).
 
 ![The Agents list's right-click menu](previews/agent-menu.png)
+
+![Workspace settings for Acme, on Projects: a switch per folder for its sidebar row](previews/workspace-settings.png)
 
 ### Views
 
@@ -100,19 +127,51 @@ yet, and while an agent's tab is shown its row is lit instead of a tab. With the
 sidebar hidden every tab comes back. Settings > Agents > Tab bar turns it off
 (Every tab).
 
+### Bottom terminal
+
+A terminal panel docked under the work area, above the status bar, that stays
+while you switch agents, tabs or views: it pushes the work area up, so it never
+covers an agent's prompt. Terminal in the status bar opens and hides it, and so
+does Toggle bottom terminal in the command palette (`ws-tabs.terminal`). It starts
+hidden, and starts no shell until you open it.
+
+- Each workspace has its own tabs in it (Scratch and All spaces too). Switching
+  workspaces shows that workspace's tabs, or hides the panel when it has none;
+  coming back shows yours again, still running. Hiding it never stops anything.
+- **+** opens a shell where you're looking: the folder Files or Changes shows, else
+  the terminal you were in, else the workspace's folder. Right-click (or hold) +
+  for the workspace's folders, its root, or Choose….
+- A tab's right-click has Rename…, Move to tab (it becomes a normal tab of the
+  shown space, still running) and Close. Closing or `exit` in the last tab hides
+  the panel; the next open starts a fresh shell.
+- The arrow at the right makes the panel as tall as the work area lets it (the
+  work area keeps a strip); a click on a pane, an agent or a view tab gives it its
+  height back. Drag the line above it to resize; the height is kept.
+- Its terminals outlive a restart of Herdr, as tabs' do.
+- A key for it isn't set for you (writing `keys.json` would stop Herdr's own
+  key updates). To add one, put `"cmd-j": "ws-tabs.terminal"` (macOS) or
+  `"ctrl-shift-j": "ws-tabs.terminal"` (Linux, Windows) under `"global"` in
+  `~/.config/herdr-app/keys.json`.
+
 ### Run buttons
 
 A workspace's everyday commands (the iOS app, the Android app, the backend, a
 seed script) as buttons in the tab bar, before the bell. A click runs the command
-in a terminal tab named after the button, in the folder you picked: the shown
-space's folder (with an optional subfolder, one run per space) or a fixed folder
-of the workspace (one run for the workspace). The tab stays at a prompt after the
-command ends, so its output can be read.
+in a new tab of the bottom terminal, named after the button, in the folder you
+picked: the shown space's folder (with an optional subfolder, one run per space)
+or a fixed folder of the workspace (one run for the workspace; it runs with no
+space open too). The view you're looking at stays. The tab stays at a prompt
+after the command ends, so its output can be read. In a space on another machine
+a run opens as a normal tab there.
 
-- While it runs the button has a green dot and a click shows its tab; Stop,
-  Restart, Run another and Edit… are in its right-click and its Run menu row.
+- While it runs the button has a green dot and a click shows its tab (opening
+  the bottom terminal); Stop, Restart, Run another and Edit… are in its
+  right-click and its Run menu row. Moved to a tab with Move to tab, a run is
+  still the button's.
 - A command that ends with an error turns the dot red until you look at its tab.
-  Ending fine, Ctrl+C and Stop leave it idle.
+  Ending fine, Ctrl+C and Stop leave it idle. While the bottom terminal is hidden,
+  its Terminal in the status bar has the same dot: red when a run there failed,
+  else green while one runs.
 - The ▶ opens the Run menu: every button with its state, New button…, Edit
   commands.json (Files' floating editor), and in a row's ⋯ Move up / Move down
   (⌥↑ / ⌥↓). That order is the bar's, left to right.
@@ -775,7 +834,7 @@ that copy.
 Or ask your agent to add this layout (Herdr's own guide, `~/.config/herdr-app/AGENTS.md`,
 says how), or by hand:
 
-1. Copy `layouts/workspaces.json` to `~/.config/herdr-app/layouts/` and the twenty-four
+1. Copy `layouts/workspaces.json` to `~/.config/herdr-app/layouts/` and the twenty-five
    folders in `mods/` to `~/.config/herdr-app/mods/` (rename them if a name is taken).
 2. For agent instructions from the + menu, put the launcher on your `PATH` and
    point Herdr's `~/.config/herdr-app/programs.json` at it. `herdr-ws-run` starts automations from other
@@ -915,9 +974,14 @@ transcript it looks whether `~/.claude/projects/<folder>/<id>.jsonl` is there. T
 automations (`issue-to-pr`, `main-is-red`) tell their agent to make git worktrees under
 `~/.herdr/worktrees/` and to push branches and open pull requests with your
 `gh` login; two have a check that runs `git log` and `gh` in the workspace's
-folders, and `morning-review`'s also runs `git fetch` in each repo. It writes `~/.herdr/workspaces/.index`, a new
-workspace's files when you make one, its `workspace.jsonc` when you rename it
-or change its group, its `AGENTS.md` or `BRIEF.md` when you open one that isn't
+folders, and `morning-review`'s also runs `git fetch` in each repo. The Projects
+list reads each project's git refs, runs `git fetch` (no prompts, a minute at most)
+in each repository every 5 minutes while the window is visible and on Refresh, and
+on Pull `git merge --ff-only` with the upstream; Hand to agent there types into the
+agent in that folder with `hc send` or starts the workspace's default agent. It writes `~/.herdr/workspaces/.index`, a new
+workspace's files when you make one, its `workspace.jsonc` when you rename it,
+change its group or add or remove a project (`folders` only, comments kept), show or hide a
+project in Projects (`hiddenProjects` only, from a row's menu or Workspace settings), its `AGENTS.md` or `BRIEF.md` when you open one that isn't
 there yet from the workspace menu (a starter comment), its `AGENTS.md` or
 `~/.herdr/AGENTS.md` when you add a rule (one list item; the guide is first made from
 its starter when there is none), `~/.herdr/workspaces/.order.json` when you drag, fold, hide or unhide in
@@ -1132,7 +1196,7 @@ folders included, to the Trash with it. A repo's two
 worktree scripts (`~/.herdr/workspaces/<id>/worktrees.json`) are shell lines Herdr
 runs as you: setup in a new worktree the board makes, archive before a removal.
 Like a check, only a line you saved or allowed in the screen runs
-(`~/.herdr/workspaces/.worktree-scripts.json`). A workspace's run buttons (the tab bar's ▶) are `~/.herdr/workspaces/<id>/commands.json`, which the New / Edit button dialog writes, with the command it allowed in `~/.herdr/workspaces/.run-commands.json`; a button's click opens a terminal tab that runs its command as you through `mods/ws-tabs/runbutton.sh`, which notes how it ended in `~/.herdr/cache/run-buttons/` (the tab bar reads those files, and marks a failed run's file "seen" once you've looked at its tab), and labels that terminal with `hc label`. A command added or changed in `commands.json` outside the dialog runs only after Allow & Run, which writes it to `.run-commands.json`; Edit commands.json opens the file in Files' floating editor and creates it (`{ "commands": [] }`) when it's missing. Stop presses Ctrl+C there with `hc keys` and, if it still runs 8 s later, sends SIGTERM to its process group (`kill`), then SIGKILL 3 s after that; deleting a button takes its label off its tabs (`hc label`); Restart types the command into the same tab with `hc send`. Move up / Move down rewrite `commands.json`'s order (after reading both files, never over a broken one). The launcher reads `~/.herdr/AGENTS.md`, your global guide, and `~/.herdr/guide/switch`, which Settings > Agents' guide switch writes; Write one there creates the guide from the starter and opens it in your editor. The launcher lets Claude, Codex and Antigravity read and edit
+(`~/.herdr/workspaces/.worktree-scripts.json`). A workspace's run buttons (the tab bar's ▶) are `~/.herdr/workspaces/<id>/commands.json`, which the New / Edit button dialog writes, with the command it allowed in `~/.herdr/workspaces/.run-commands.json`; a button's click starts its command in the bottom terminal as an `hc run --keep` terminal's own program (labelled `ws.run`, and `ws.run.space` with the space it ran from), through `mods/ws-tabs/runbutton.sh`, with a login shell left in its place when it ends (in a space on another machine, a terminal tab runs it), which notes how it ended in `~/.herdr/cache/run-buttons/` (the tab bar reads those files, and marks a failed run's file "seen" once you've looked at its tab), and labels that terminal with `hc label`. A command added or changed in `commands.json` outside the dialog runs only after Allow & Run, which writes it to `.run-commands.json`; Edit commands.json opens the file in Files' floating editor and creates it (`{ "commands": [] }`) when it's missing. Stop presses Ctrl+C there with `hc keys` and, if it still runs 8 s later, sends SIGTERM to its process group (`kill`), then SIGKILL 3 s after that; deleting a button takes its label off its tabs (`hc label`); Restart types the command into the same tab with `hc send`. The bottom terminal's shells are `hc run --keep` terminals labelled `ws.drawer` (the workspace), `ws.drawer.name` and `ws.drawer.order`, shown by `layout.set` in the layout's `drawer-term` block; its Rename… and Move to tab change those labels with `hc label`. Move up / Move down rewrite `commands.json`'s order (after reading both files, never over a broken one). The launcher reads `~/.herdr/AGENTS.md`, your global guide, and `~/.herdr/guide/switch`, which Settings > Agents' guide switch writes; Write one there creates the guide from the starter and opens it in your editor. The launcher lets Claude, Codex and Antigravity read and edit
 the workspace's root, its folders elsewhere and its `tasks` and `notes` folders; Claude gets Herdr's own folders in that one session's `--settings`, and no settings file is written. For Antigravity it writes the instructions as a rules file under `~/.herdr/agy/`, gives Antigravity that folder, and removes the folders there that no launch has used for 90 days. Pi takes no folders, so the launcher names them in Pi's instructions, and passes your `~/.pi/agent/APPEND_SYSTEM.md`, when you have one, along with them. Started with `--model` or `--effort` (`herdr-ws-agent --model sonnet --preset implementer "<task>"`), the launcher runs `node` on the switcher's `knobs.js` to put them in place of the command's own. Automations watch the folders a files automation
 names, read calls `herdr-ws-run` leaves in `~/.herdr/workspaces/.inbox` (and
 delete them), and close an automation's older run tabs once their agent is done.
@@ -1439,7 +1503,7 @@ mail too, watch the repo on GitHub for releases (Watch → Custom → Releases).
 - **You used the installer:** run the same line again (see Install). It
   replaces what changed and adds what's new.
 - **You copied the files as they are:** copy `layouts/workspaces.json` and the
-  twenty-four folders in `mods/` again, and do what the new versions' notes say
+  twenty-five folders in `mods/` again, and do what the new versions' notes say
   (a new script to link, say). Your workspaces, tasks, presets and automations
   live elsewhere and aren't touched.
 - **You or your agent changed them:** tell your agent "apply what's in this

@@ -101,7 +101,8 @@ export async function loadDefs(saved) {
       const root = expand(c.root);
       const folders = (Array.isArray(c.folders) ? c.folders : []).map((f) => {
         const e = expand(f);
-        return e.startsWith("/") ? e : `${root}/${e}`;
+        // "." is the root itself (written so when the root is one of the folders: it moves with the root).
+        return e.startsWith("/") ? e : e === "." ? root : `${root}/${e}`;
       });
       const told = expand(c.instructions || "AGENTS.md");
       const children = root ? await subdirs(root) : [];
@@ -113,13 +114,16 @@ export async function loadDefs(saved) {
         board: c.board && typeof c.board === "object" ? c.board : null,
         scratch: c.scratch === true, // the Scratch workspace (scratch.js)
         group: typeof c.group === "string" && c.group.trim() ? c.group.trim().replace(/\s+/g, " ").slice(0, 40) : null, // its group in the menu
+        // Folders kept out of the sidebar's Projects list only ("hiddenProjects", as written): ws-spaces reads them;
+        // the workspace menu, Agents and Specs keep every folder.
+        hidden: Array.isArray(c.hiddenProjects) ? c.hiddenProjects.filter((e) => typeof e === "string") : [],
         // Specs' per-workspace switch: a "decisions" block is there (even a mistaken one, which
         // herdr-ws-spec status names). What the block says, the view asks herdr-ws-spec.
         // Off with the block kept ("on": false) counts as off, by the command's own rule (specfacts blockOn).
         specs: blockOn(c),
       });
     } catch (e) {
-      defs.push({ id, dir: at, name: id, color: null, root: "", folders: [], children: [], instructions: "", error: String(e?.message ?? e) });
+      defs.push({ id, dir: at, name: id, color: null, root: "", folders: [], children: [], hidden: [], instructions: "", error: String(e?.message ?? e) });
     }
   }
   // Where each root and folder really is, when a symlink leads there (macOS's /tmp

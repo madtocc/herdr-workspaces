@@ -189,8 +189,15 @@
 //    floating it stays until hidden.
 //    Narrow, the one column is drawn as before (treeHidden waits for the width), so the tree and the file are never
 //    both hidden. A floating window opened again in its place keeps it (21's hand-off).
+// 24. Projects (ws-spaces): a target with pin (a Projects row's folder) pins Files to that folder even when it's inside
+//    the one it follows; full size with no space of the workspace's (shared "workspaces.screen" folder, space null)
+//    it shows it all the same, and ↩ is left out while the workspace has no space (covered): there's nothing to go back to.
+// 25. Close (viewclose.js): the tab bar's × on Files shown full size asks this copy (on its 400ms timer) to close:
+//    back to the terminals, and Files forgets what it showed (resetView(): the file, the filter, Search, Find, a pinned
+//    folder, the scope, the open folders). Over unsaved edits the strip asks first (Save & close, Discard & close).
 // mod.clone itself rewrote the icon paths from mods/files/ to mods/ws-files/.
 import { View, div, svg, image } from "gpui-kit";
+import { closeAskFor, takeClose, leaveView } from "./viewclose.js";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popup, ScrollHandle, h_resizable, resizable_panel } from "gpui-base";
 import { spaces, panes, focused, readTextFile, writeTextFile, watchFolder, theme, settings, window, props, shared, setShared, checking, machines, home, appHome, closeOverlay, openOverlay, run, nextCommand, notify } from "herdr";
 import { exec } from "./posix.js";
@@ -545,6 +552,8 @@ export default class Files extends View {
     if (back || (this.key() !== this.context?.key && !this.dirty)) this.refresh(cx);
     if (this.wanted) this.applyWanted(cx);
     if (this.state() === "empty") this.readSizes(cx);
+    // The tab bar's × (viewclose.js), full size only.
+    if (props()?.screen) { const a = closeAskFor("files", this.closeSeen); if (a) { this.closeSeen = a.id; takeClose(a); this.closeView(cx); } }
   }
 
   // The folder listing's sizes (22): read once per folder and listing (sizesGen moves on with each read of the tree).
@@ -641,7 +650,7 @@ export default class Files extends View {
       if (targetFor(target, me, now, this.targetsDone)) {
         this.targetsDone.add(target.id);
         setShared("workspaces.files.target", { ...target, taken: now });
-        this.wanted = { path: target.path, isDir: Boolean(target.isDir), line: target.line ?? null, col: target.col ?? null, on: target.on ?? null, root: typeof target.root === "string" ? target.root : null, move: typeof target.move === "string" ? target.move : null };
+        this.wanted = { path: target.path, isDir: Boolean(target.isDir), line: target.line ?? null, col: target.col ?? null, on: target.on ?? null, root: typeof target.root === "string" ? target.root : null, move: typeof target.move === "string" ? target.move : null, pin: target.pin === true };
         if (this.seen()) this.applyWanted(cx);
         if (p.screen || p.beside) this.handle.focus();
       }
@@ -886,6 +895,18 @@ export default class Files extends View {
     if (!this.context) this.refresh(cx);
     // The file open now: only the cursor moves (a reload would drop an unsaved draft).
     if (sameFile({ root: this.root, file: this.file, on: this.on }, w)) { this.jumpTo(w, cx); return; }
+    // A project's folder (ws-spaces' Projects, pin): pinned to that folder, even inside the one it follows. Back
+    // to a folder it showed before, its file and scope come back (refresh()); the one shown asked again stays.
+    if (w.pin && w.isDir) {
+      const here = this.place();
+      // The folder it follows already: no pin (and so no ↩), the tree at its top.
+      if (here.cwd === w.path && (here.on ?? null) === on) {
+        if (this.pin && !this.dirty) { this.pin = null; this.refresh(cx); }
+        if (!this.pin) this.setScope("", cx);
+      } else if (!this.pin || this.pin.root !== w.path || (this.pin.on ?? null) !== on) { this.pin = { root: w.path, on }; this.refresh(cx); }
+      cx.notify();
+      return;
+    }
     const follow = this.place();
     const inFollowed = follow.cwd && (follow.on ?? null) === on ? relFromRoot(follow.cwd, w.path) : null;
     // A pin goes only when nothing is unsaved (refresh() keeps a draft's folder).
@@ -930,6 +951,29 @@ export default class Files extends View {
     // The editor only while it's drawn: in Preview a focused, undrawn editor leaves the keyboard nowhere
     // (⌘F then went to Herdr's terminal search).
     if (this.editorMounted()) this.code.focus(); else this.handle.focus();
+    cx.notify();
+  }
+
+  // The tab bar's × on Files shown full size (25): back to the terminals, and what it showed is forgotten. Over
+  // unsaved edits the strip asks first (Save & close, Discard & close, Cancel), and Files stays until it's answered.
+  closeView(cx) {
+    if (this.saving) return;
+    if (this.dirty) { this.railUp = false; this.pendingSwitch = { closeView: true, at: Date.now() }; this.answeredAt = Date.now(); cx.notify(); return; }
+    this.resetView(cx);
+    leaveView("files");
+  }
+
+  // Files as it opens the first time: no file, the filter, Search, its folder and Find empty, no pinned folder
+  // (it follows the shown tab's folder again), the whole folder with its folders shut, the tree shown.
+  resetView(cx) {
+    this.show(null);
+    this.closeMenu(); this.edit = null; this.withOpen = false;
+    this.filter.set_value(""); this.found = null; this.foundStale = false; this.flatSel = 0;
+    this.clearSearch(); this.searchIn = ""; this.rail = "files";
+    this.findInput.set_value("");
+    this.pin = null; this.scope = ""; this.folders = new Set();
+    this.treeHidden = false; this.railUp = false; this.reveal = null;
+    this.refresh(cx);
     cx.notify();
   }
 
@@ -1118,6 +1162,7 @@ export default class Files extends View {
     else this.discard(cx);
     this.pendingSwitch = null;
     if (sw.closeDialog) { this.finishClose(); return; }
+    if (sw.closeView) { this.resetView(cx); leaveView("files"); return; }
     if (sw.files) { this.sendToFiles(sw.line, cx); return; }
     if (sw.pop) { this.popOut(cx); return; }
     if (sw.unpin) { this.pin = null; this.refresh(cx); }
@@ -2920,7 +2965,8 @@ export default class Files extends View {
     };
     return v_flex().flex_1().min_h(0)
       .child(h_flex().h(32).flex_none().pl(12).pr(6).gap(6).items_center()
-        .when(Boolean(this.pin), (s) => s.child(this.iconButton(t, "ws-files-unpin", "undo", followed ? `Back to ${followed}` : "Back to the followed folder", (cx) => this.unpin(cx))))
+        // ↩ goes back to the terminal it follows: none while the workspace has no space of its own (covered).
+        .when(Boolean(this.pin) && !shared("workspaces.covered"), (s) => s.child(this.iconButton(t, "ws-files-unpin", "undo", followed ? `Back to ${followed}` : "Back to the followed folder", (cx) => this.unpin(cx))))
         .child(this.withMenu(div().id("ws-files-root").flex_none().max_w(140).truncate().font_semibold().text_size(12.5).child(folder).when(this.menu?.rowId !== "root-name", (x) => x.tooltip(this.root ?? ""))
           .on_mouse_down("right", (e, cx) => this.openMenu(e, "root-name", { path: "", dir: true }, "root", cx)), "root-name", t))
         .when(Boolean(this.branch), (s) => s.child(h_flex().flex_1().min_w(0).gap(3).items_center().text_size(11.5).text_color(t.dim)
@@ -3250,9 +3296,10 @@ export default class Files extends View {
     };
     const name = baseName(this.file ?? "");
     if (this.pendingSwitch) {
-      const closing = Boolean(this.pendingSwitch.closeDialog), files = Boolean(this.pendingSwitch.files), pop = Boolean(this.pendingSwitch.pop);
+      const closing = Boolean(this.pendingSwitch.closeDialog || this.pendingSwitch.closeView), files = Boolean(this.pendingSwitch.files), pop = Boolean(this.pendingSwitch.pop);
       const how = closing ? "close" : files ? "open" : pop ? "pop out" : this.pendingSwitch.close ? "go back" : "switch";
-      const sub = closing ? closeAskWords(this.pendingSwitch.by)
+      const sub = this.pendingSwitch.closeView ? "Files closes and starts empty next time."
+        : closing ? closeAskWords(this.pendingSwitch.by)
         : files ? `Files opens it beside the terminal${this.pendingSwitch.line ? `, at line ${this.pendingSwitch.line}` : ""}.`
         : pop ? "It opens on its own in a floating window, as it is on disk." : null;
       out.push(strip("ws-files-switch", "warn", t.blocked, `Unsaved changes in ${name}`, sub, [

@@ -14,6 +14,11 @@
 // through RUN_SCRIPT, which notes how it ended in ~/.herdr/cache/run-buttons/<terminal>.exit.
 
 export const RUN_LABEL = "ws.run";
+// The space a Current space run started from, on a run in the bottom terminal panel (it has no herdr.space:
+// that would put it in a tab). A run moved out to a tab keeps it beside its new herdr.space.
+export const RUN_SPACE = "ws.run.space";
+// The space a run belongs to: its tab's, else the one it started from in the panel.
+export const runSpaceOf = (t) => t?.labels?.["herdr.space"] || t?.labels?.[RUN_SPACE] || null;
 export const STARTING_MS = 8000; // a click's run counts as starting until its tab shows up, at most this long
 
 export const commandsFile = (home, ws) => `${home}/.herdr/workspaces/${ws}/commands.json`;
@@ -182,11 +187,11 @@ export function runsOf(terms, ws, button, spaceId = null, exits = {}) {
   const key = runKey(ws, button.id);
   return (terms ?? [])
     .filter((t) => t?.labels?.[RUN_LABEL] === key && t.state === "live")
-    .filter((t) => button.folderMode === "fixed" || (spaceId && t.labels["herdr.space"] === localId(spaceId)))
+    .filter((t) => button.folderMode === "fixed" || (spaceId && runSpaceOf(t) === localId(spaceId)))
     .map((t) => {
       const running = isRunning(t);
       const failed = !running && failedExit(exits?.[t.address]);
-      return { terminal: t.address, tab: t.labels["herdr.tab"] ?? null, space: t.labels["herdr.space"] ?? null, running, failed,
+      return { terminal: t.address, tab: t.labels["herdr.tab"] ?? null, space: runSpaceOf(t), drawer: Boolean(t.labels["ws.drawer"]), running, failed,
         code: failed ? exitFacts(exits[t.address]).code : null, at: t.created_ms ?? 0 };
     })
     .sort((a, b) => b.at - a.at);
@@ -198,8 +203,8 @@ export function runningElsewhere(terms, ws, button, spaceId = null) {
   if (button.folderMode === "fixed") return [];
   const key = runKey(ws, button.id), here = spaceId ? localId(spaceId) : null;
   return [...new Set((terms ?? [])
-    .filter((t) => t?.labels?.[RUN_LABEL] === key && t.state === "live" && isRunning(t) && t.labels["herdr.space"] && t.labels["herdr.space"] !== here)
-    .map((t) => t.labels["herdr.space"]))];
+    .filter((t) => t?.labels?.[RUN_LABEL] === key && t.state === "live" && isRunning(t) && runSpaceOf(t) && runSpaceOf(t) !== here)
+    .map((t) => runSpaceOf(t)))];
 }
 
 // A button's state here: "running", "starting" (clicked, and its command not seen running nor ended yet),
@@ -370,6 +375,14 @@ export const RUN_SCRIPT = [
   'exit "$c"',
 ].join("\n");
 
+// A run terminal's dot: "running" while its command runs, "failed" once it ended as a failure not seen yet
+// (failedExit()), else null. exits: shared EXITS.
+export function runDot(t, exits = {}) {
+  if (!t?.labels?.[RUN_LABEL]) return null;
+  if (isRunning(t)) return "running";
+  return failedExit(exits?.[t.address]) ? "failed" : null;
+}
+
 // tab.new's argv for a command: through runbutton.sh beside this file (script: its path), or, on
 // another machine where that file isn't, through the same lines given to sh -c.
 // runId (a start's id) goes in as the second word, written beside the state in the exit file (exitCodeOf()).
@@ -377,6 +390,14 @@ export const runArgv = (command, script = null, runId = null) => {
   const words = runId == null ? [command] : [command, String(runId)];
   return script ? ["sh", script, ...words] : ["sh", "-c", RUN_SCRIPT, "sh", ...words];
 };
+
+// A panel run's argv (hc run): runbutton.sh with the command and the start's id, then a login shell in its
+// place when it ends, so the tab stays at a prompt (Restart types its line there). The wrapper's own INT and
+// TERM are caught (`:`), not ignored, so Ctrl+C and Stop reach runbutton.sh, which traps them itself, and the
+// wrapper still gets to the shell. The shell is the same process as the wrapper (exec), so isRunning() sees
+// the command as a child of the terminal's own process.
+export const PANEL_WRAP = 'set -m; trap : INT TERM; sh "$0" "$1" "$2"; trap - INT TERM; set +m; exec "${SHELL:-/bin/sh}" -l';
+export const panelArgv = (command, script, runId) => ["sh", "-c", PANEL_WRAP, script, command, String(runId)];
 
 // A word for a POSIX shell, quoted when it needs to be.
 export const shQuote = (s) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(String(s)) ? String(s) : `'${String(s).replace(/'/g, `'\\''`)}'`);

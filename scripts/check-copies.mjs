@@ -13,6 +13,7 @@
 //  8a every pure file loads under plain Node
 //  12 every workspaces.* shared key is listed at the top of ws-switcher/main.js
 //  17 clock-skew-safe click/confirm guards (tooSoon unit test + naive 300/500ms ratchet)
+//  18 layouts/workspaces.json ships the bottom terminal panel clean: hidden, on its placeholder, no terminal address
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { dirname, join, basename, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -376,6 +377,13 @@ await check("12 shared keys listed", () => {
     }
   }
   for (const [k, p] of [...used].sort()) if (!listed.has(k)) fail(`${k} (used in ${p}) isn't listed at the top of mods/ws-switcher/main.js`, "add a line for it there: its shape, who writes it, who reads it");
+});
+
+// --- 18: the layout ships the bottom terminal panel clean (drawerfacts.js shippedProblems()) ---
+await check("18 layout panel shipped clean", async () => {
+  const { shippedProblems } = await load("mods/ws-tabs/drawerfacts.js");
+  for (const p of shippedProblems(JSON.parse(read("layouts/workspaces.json"))))
+    fail(`layouts/workspaces.json: ${p}`, "sync with scripts/sync-from-home.sh (it resets the panel), or put the panel back as drawerfacts.js PLACEHOLDER says");
 });
 
 // --- 17: clock-skew-safe click/confirm guards (replaces prose rule; catches recurring negative-skew bug) ---
