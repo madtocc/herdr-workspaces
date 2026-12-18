@@ -80,7 +80,6 @@
   <rect x="867.0" y="16" width="1" height="16" fill="#2f3137"/>
   <!-- Hide agent tabs: the agent's tab isn't drawn and no tab is lit; its Agents row is -->
   <text x="906.0" y="29" fill="#a5a8ae" font-size="13">zsh</text>
-  <g transform="translate(1192 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /> <path d="M12 5v14" /></g>
   <!-- the bell (ws-notifications, at the bar's right end): what needs you and what finished; red count while anything needs you -->
   <g transform="translate(1222 17) scale(0.5833)" fill="none" stroke="#e8e9eb" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></g>
   <rect x="1242" y="16" width="17" height="16" rx="8" fill="#e5534b"/>
