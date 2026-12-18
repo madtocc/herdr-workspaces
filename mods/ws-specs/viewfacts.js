@@ -1253,7 +1253,9 @@ export function specActions(s, show, ctx = {}) {
     const bd = ctx.build;
     // Slices whose builder closed (specBuildFor's stalled): their strip, whose Start again… opens Build slices….
     const stalled = arr(bd?.stalled);
-    if (stalled.length) strips.push(stalledStrip(stalled, bd, B));
+    if (stalled.length) strips.push(stalledStrip(stalled, bd, B, ctx.putBackError ?? null));
+    // Put back's refusal once the slices aren't stalled any more (a builder came on meanwhile): its words, on their own.
+    else if (ctx.putBackError) strips.push({ key: "put-back-refused", tone: "working", title: "Nothing was put back", body: ctx.putBackError, buttons: [] });
     openCard();
     if (bd?.builder) {
       head.push(B("go-builder", "Go to the builder", { dot: bd.builder.status ?? "unknown", tip: `${bd.builder.name} builds the slices as ${bd.parentId}'s agent` }));
@@ -1272,7 +1274,9 @@ export function specActions(s, show, ctx = {}) {
 // The strip for slices whose builder closed (a row in flight with no agent on its Terminal: boardplan.js
 // specBuildFor's stalled): "S1's builder closed", each row's terminal and branch, and Start again…, which opens the
 // spec card's Build slices… with them counted (main.js buildSpec). Off while nothing can be built, or while the
-// card's own agent runs (the start dialog starts nothing then: that agent takes the rows over with spec start).
+// card's own agent runs (the start dialog starts nothing then: that agent takes the rows over with spec start). Put back
+// runs spec unstart for them (main.js putBack): back to the board's first column; its refusal's words (refused) are
+// said in the strip, nothing changed.
 // stalled: [{ slice, terminal, branch }]; bd: specBuildFor's answer.
 export function stalledTitle(ids) {
   return `${listWords(ids)}'s builder${ids.length > 1 ? "s" : ""} closed`;
@@ -1283,6 +1287,16 @@ export function stalledWhyNot(stalled) {
   const rows = arr(stalled), why = rows.filter((x) => x?.reason);
   if (!why.length) return "Nothing can be built just now";
   return `Nothing can be built. ${why.map((x) => (rows.length > 1 ? `${x.slice}: ${x.reason}` : x.reason)).join("; ")}`;
+}
+// A refused Put back's words are about the build state they were refused in (main.js putBackError, putBackSeen): the
+// shown spec's builder, the slices whose builder closed, the card's own agent (specBuildFor's answer). When that
+// changes (a builder came on or ended, the slice stalled again) they are old, and go, so they never open a later strip.
+export const buildSig = (b) => `${b?.builder ? `${b.builder.terminal}|${b.builder.status}` : ""}|${arr(b?.stalled).map((x) => x.slice).join(",")}|${b?.cardAgent?.terminal ?? ""}`;
+// The words to show now. seen: the state they were first drawn in, null until Put back has read the cards again.
+export const refusalFor = (words, seen, sig) => (words && (seen == null || seen === sig) ? words : null);
+// The tick's clean-up: the words of a spec that isn't the shown one, or whose state changed, are dropped (both maps).
+export function pruneRefusals(words, seen, shown, sig) {
+  for (const k of Object.keys(words)) if (k !== shown || (seen[k] != null && seen[k] !== sig)) { delete words[k]; delete seen[k]; }
 }
 export function stalledWho(stalled) {
   const one = stalled.length === 1;
@@ -1299,15 +1313,29 @@ export function stalledWho(stalled) {
     return `${g.terminal} was building ${what}${g.branch ? ` on ${g.branch}` : `, with no branch on ${g.ids.length > 1 ? "their rows" : "its row"}`}`;
   }).join("; ");
 }
-function stalledStrip(stalled, bd, B) {
+function stalledStrip(stalled, bd, B, refused = null) {
   const ids = stalled.map((x) => x.slice);
   const again = bd?.cardAgent
     ? B("start-again", "Start again…", { solid: true, off: true, tip: `${bd.cardAgent.name} in ${bd.cardAgent.terminal} is ${bd.parentId}'s builder now: its spec start takes ${ids.length > 1 ? "them" : "it"} over` })
     : !bd?.count
       ? B("start-again", "Start again…", { solid: true, off: true, tip: stalledWhyNot(stalled) })
       : B("start-again", "Start again…", { solid: true, tip: `Opens Build slices… with ${listWords(ids)} checked: pick another agent to carry on` });
-  return { key: "stalled", tone: "accent", title: stalledTitle(ids),
-    body: `${stalledWho(stalled)}. Start again… picks another agent to carry on from there.`, buttons: [again] };
+  const first = bd?.firstWords || "the board's first column";
+  const back = B("put-back", "Put back", { tip: `${ids.length > 1 ? "Each" : "It"} goes back to ${first}; a branch with work on it stays on its row. Nothing in git changes` });
+  return { key: "stalled", tone: refused ? "working" : "accent", title: stalledTitle(ids),
+    body: refused ? `Put back didn't run: ${refused}` : `${stalledWho(stalled)}. Start again… picks another agent to carry on from there; Put back returns ${ids.length > 1 ? "them" : "it"} to ${first}.`,
+    buttons: [back, again] };
+}
+// What Put back says once it ran (a toast, said once): spec unstart --json's answer. The kept branches by name
+// ("feat/workspace-windows kept on S1: 2 commits not on main"), else that the rows are clear.
+export function putBackToast(j) {
+  const xs = arr(j?.slices);
+  if (!xs.length) return null;
+  const to = statusWords(xs[0].to);
+  const kept = xs.filter((x) => x.kept && x.branch).map((x) => `${x.branch} kept on ${x.slice}: ${x.why}`);
+  const cleared = xs.filter((x) => x.branch && !x.kept).map((x) => `${x.branch} cleared from ${x.slice}: ${x.why}`);
+  return { title: `${listWords(xs.map((x) => x.slice))} back to ${to}`,
+    body: [...kept, ...cleared].join(". ") + (kept.length || cleared.length ? "." : "Nothing in git changed.") };
 }
 
 // A repo spec on a branch: its worktree, from its file (…/docs/specs/<slug>/spec.md).
@@ -1740,7 +1768,7 @@ export function specSig(s, show, ctx = {}) {
     arr(show?.open).filter((q) => q?.answer).map((q) => q.n).join(","), [...answerStates(show)].map(([n, x]) => `${n}:${x.state}`).join(","),
     agentEnded(s, show, ctx.agentThere ?? null), Boolean(ctx.changing),
     // Build slices…: its count, the builder, the line above the head (they move the head's buttons).
-    ctx.build ? [ctx.build.count ?? null, Boolean(ctx.build.builder), ctx.build.parentId ?? null, arr(ctx.build.stalled).map((x) => x.slice), Boolean(ctx.build.cardAgent)] : null]);
+    ctx.build ? [ctx.build.count ?? null, Boolean(ctx.build.builder), ctx.build.parentId ?? null, arr(ctx.build.stalled).map((x) => x.slice), Boolean(ctx.build.cardAgent)] : null, ctx.putBackError ?? null]);
 }
 
 // The pull request dialog's props for a spec accepted on its own branch (as prProps for a decision).

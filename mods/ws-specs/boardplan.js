@@ -9,7 +9,7 @@
 // - planOf(): the build plan for a parent card (buildfacts.js buildPlan), fed every card and the agents.
 // - specBuildFor(): for a spec in Specs, what Build slices… on its one card would do, and its stalled slices.
 
-import { buildPlan, buildKindOf, repoOfPlace } from "./buildfacts.js";
+import { buildPlan, buildKindOf, repoOfPlace, colLabel } from "./buildfacts.js";
 import { sliceRows, terminalFits } from "./slicetable.js";
 
 export const COLUMNS = ["backlog", "todo", "doing", "review", "done"];
@@ -213,7 +213,8 @@ export const offersBuild = (plan) => Boolean(plan && Number(plan.count) > 0 && (
 // as the board's own button counts it: the spec's one card (ADR: a spec is one board card), planOf for it, and
 // whether its agent runs. { count, label, builder: { name, status, terminal } | null, parentId, parentFile,
 // stalled: [{ slice, title, column, terminal, branch }] (buildfacts.js: rows whose builder closed), cardAgent: the
-// card's own live agent { name, terminal } or null (the start dialog starts nothing while it runs) }, or
+// card's own live agent { name, terminal } or null (the start dialog starts nothing while it runs), firstWords: the
+// board's first column as it heads it (Put back's) }, or
 // null while no card holds the spec's rows (Specs shows Add to board then) or nothing is read yet. cardFile: the
 // card herdr-ws-spec spec show names for the spec's rows (specfacts.js specCardOf: one rule for which card it is).
 // spec: { id, title }; info: specInfoFrom.
@@ -230,5 +231,6 @@ export function specBuildFor(def, spec, cardFile, cards, info, ag, tm, home = ""
   const plan = planOf(def, card, list, info, ag ?? [], tm ?? [], {}, home);
   return { count: offersBuild(plan) ? plan.count : 0, label: plan.label, builder,
     stalled: plan.stalled ?? [], cardAgent: own?.live ? { name: own.name, terminal: card.terminal } : null,
+    firstWords: colLabel(boardOf(def).columns[0]),
     parentId: String(card.id), parentFile: card.file ?? null };
 }

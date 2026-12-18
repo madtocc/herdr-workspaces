@@ -3047,6 +3047,85 @@ export function doneWords(r, { board = null, rows = null } = {}) {
   return [line, cardLine].filter(Boolean).join("\n");
 }
 
+// spec unstart <id> <slice>...: each named row back to the board's first column, its Terminal and Started cleared,
+// and its Branch cleared unless that branch holds work (ctx.branches[slice].kept: commits not on the repo's default
+// branch, or a pull request); the card back to the column before the start column once no row is at or past it (only
+// from the start column itself), and its branch: line out once no row has a Branch. Only the card is written, never
+// git. Refused, nothing written, for a slice the spec hasn't, a row before the start column (not started), one in the
+// finish column or later, or one another live agent is on (ctx.agents[slice]: rowAgent's answer, asked for each named
+// row whose terminal isn't the caller's; hc not answering refuses too). Several slices: one refusal writes none.
+// ctx: sliceStart's spec, slices, card, rows, board and who; slice: the ids; branches: { [slice]: { kept, why,
+// commits, unknown } } for rows with a Branch. Answers a refusal or { ok: true, card, results: [{ slice, from, to,
+// branch, kept, why, commits, unknown }], set, fields, cardMoved, cardWas, branchRemoved }.
+export function slicesUnstart(ctx) {
+  const { card = null, board, who = {} } = ctx;
+  const ids = Array.isArray(ctx.slice) ? ctx.slice : [ctx.slice];
+  const cols = board.columns, st = cols.indexOf(board.start), fin = cols.indexOf(board.finish);
+  const first = cols[0];
+  const set = {}, results = [];
+  for (const id of ids) {
+    const f = sliceFirst({ ...ctx, slice: id }, false);
+    if (!f.ok) return f;
+    const { slice: sl, row } = f;
+    const at = row ? columnAt(cols, row.status) : -1;
+    if (!row || st < 0 || at < st) {
+      return { ok: false, error: "not-started", slice: sl.id, status: row ? cols[at] : null,
+        message: row ? `${sl.id} isn't started (it's in ${columnLabel(cols[at])}), so there is nothing to put back. Nothing written.`
+          : `${sl.id} isn't started (it has no row${card ? ` on ${card.id}` : ""} yet), so there is nothing to put back. Nothing written.` };
+    }
+    if (fin >= 0 && at >= fin) {
+      return { ok: false, error: "finished", slice: sl.id, status: cols[at],
+        message: `${sl.id} is in ${columnLabel(cols[at])}: Put back takes only a slice before ${columnLabel(cols[fin])}. Nothing written.` };
+    }
+    const term = String(row.terminal ?? "").trim();
+    const branch = String(row.branch ?? "").trim() || null;
+    const mine = Boolean(who.terminal) && term === who.terminal;
+    const a = term && !mine ? ctx.agents?.[sl.id] ?? { unknown: true } : null;
+    if (a?.unknown) {
+      return { ok: false, error: "unknown", slice: sl.id, agent: { terminal: term }, ...(a.why ? { why: a.why } : {}),
+        message: a.why === "missing"
+          ? `${sl.id} names an agent in ${term}, and hc isn't on PATH here to say whether it's still there. Nothing written; run this from a Herdr terminal.`
+          : `${sl.id} names an agent in ${term}, and hc couldn't say whether it's still there. Nothing written; try again.` };
+    }
+    if (a?.live) {
+      return { ok: false, error: "agent", slice: sl.id, agent: { name: a.name, terminal: term },
+        message: `${a.name} in ${term} is building ${sl.id}${branch ? ` on ${branch}` : ""}. Go to it, or close it first. Nothing written.` };
+    }
+    const b = branch ? ctx.branches?.[sl.id] ?? null : null;
+    // A branch nobody could look at stays: clearing it could lose the way back to the work.
+    const kept = Boolean(branch) && (!b || b.kept !== false);
+    const cells = { status: first, terminal: "", started: "" };
+    if (branch && !kept) cells.branch = "";
+    // Only what changes.
+    for (const k of Object.keys(cells)) if (String(cells[k]) === String(row[k] ?? "").trim()) delete cells[k];
+    if (Object.keys(cells).length) set[sl.id] = cells;
+    results.push({ slice: sl.id, from: cols[at], to: first, branch, kept, why: b?.why ?? (branch ? "nobody could look at it" : null), commits: b?.commits ?? null, unknown: Boolean(branch && (!b || b.unknown)) });
+  }
+  const after = rowsAfter(ctx.rows, set);
+  const cardAt = columnAt(cols, card?.status);
+  const fields = {};
+  // The card follows its rows: none left at or past the start column, a card in the start column goes to the one before.
+  const started = after.some((r) => columnAt(cols, r.status) >= st);
+  if (!started && st > 0 && cardAt === st) fields.status = cols[st - 1];
+  if (String(card?.branch ?? "").trim() && !after.some((r) => String(r.branch ?? "").trim())) fields.branch = null;
+  return { ok: true, card: card.id, results, set, fields, cardMoved: fields.status ?? null, cardWas: cols[cardAt], branchRemoved: "branch" in fields };
+}
+
+// spec unstart's line for a slice (the spec's Surface): "S1 back to Backlog: feat/x kept on its row (2 commits not on
+// main).", "S1 back to Backlog: branch cleared (feat/x has nothing that isn't on main).", "S1 back to Backlog (no
+// branch on its row)."
+export function unstartWords(x) {
+  const to = columnLabel(x.to);
+  if (!x.branch) return `${x.slice} back to ${to} (no branch on its row).`;
+  if (x.kept) return `${x.slice} back to ${to}: ${x.branch} kept on its row (${x.why}).`;
+  return `${x.slice} back to ${to}: branch cleared (${x.why}).`;
+}
+// And the card's: "HER-77 back to Todo; its branch: line removed.", "HER-77 stays in Todo."
+export function unstartCardLine(r) {
+  const tail = r.branchRemoved ? "; its branch: line removed" : "";
+  return r.cardMoved ? `${r.card} back to ${columnLabel(r.cardMoved)}${tail}.` : `${r.card} stays in ${columnLabel(r.cardWas)}${tail}.`;
+}
+
 // ---------------------------------------------------------------------------------------------
 // What the person accepted, and who accepted it
 
