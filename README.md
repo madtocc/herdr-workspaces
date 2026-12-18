@@ -25,9 +25,9 @@ needs you elsewhere is in the tab bar's bell (below), not on the switcher.
   quiet ✓ once a fetch confirms it. A click opens Files full size on that folder
   (Changes, when that's what's shown) without switching spaces, even with no
   space open; ⌥-click opens it beside the terminal. The folder button in the
-  header opens the workspace's root the same way. `+` lists the workspace's
-  folders with a tick on the ones shown: tick and untick as many as you like;
-  unticking (or Hide from Projects, right-click) only hides the row, and the
+  header opens the workspace's root the same way. Hover a project for its `+`,
+  which starts an agent in that folder (the Agents header has no `+` here).
+  Hide from Projects (right-click) only hides the row, and the
   workspace menu, Agents and Specs keep the folder. Remove from workspace…
   (right-click) asks, then takes a folder out. They edit `workspace.jsonc` with
   its comments kept; nothing on disk is deleted.
@@ -980,7 +980,7 @@ on Pull `git merge --ff-only` with the upstream; Hand to agent there types into 
 agent in that folder with `hc send` or starts the workspace's default agent. It writes `~/.herdr/workspaces/.index`, a new
 workspace's files when you make one, its `workspace.jsonc` when you rename it,
 change its group or add or remove a project (`folders` only, comments kept), show or hide a
-project in Projects (`hiddenProjects` only, from the `+`, a row's menu or Workspace settings), its `AGENTS.md` or `BRIEF.md` when you open one that isn't
+project in Projects (`hiddenProjects` only, from a row's menu or Workspace settings), its `AGENTS.md` or `BRIEF.md` when you open one that isn't
 there yet from the workspace menu (a starter comment), its `AGENTS.md` or
 `~/.herdr/AGENTS.md` when you add a rule (one list item; the guide is first made from
 its starter when there is none), `~/.herdr/workspaces/.order.json` when you drag, fold, hide or unhide in

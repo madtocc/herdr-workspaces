@@ -649,20 +649,6 @@ export function bulkHidden(hidden, paths, facts = {}, kind = "all") {
   return out;
 }
 
-// The +'s picker, with the dialog's choices: every member of the workspace in its order, ticked while Projects
-// shows it (a tick hides or shows its row, nothing else), then, under Add to workspace, the root's folders that
-// aren't members (while "folders" lists them, or the root is the project itself: else every one is a member). wanted: { path: true | false } for
-// clicks sent and not in the file yet (shown as asked). { rows: [{ path, label, on }], add: [{ path, label }] }.
-export function pickerRows(ws, members, hidden = new Set(), wanted = {}) {
-  const listed = members.map(strip);
-  const rows = projectRows(listed).map((r) => ({ path: r.path, label: r.label, on: r.path in wanted ? Boolean(wanted[r.path]) : !isHidden(r.path, hidden, ws?.real) }));
-  const root = ws?.root ? strip(ws.root) : "";
-  const have = new Set([...listed, ...listed.map((p) => strip(ws?.real?.[p] ?? p))]);
-  const explicit = Boolean(ws?.folders?.length);
-  const add = explicit && root ? (ws.children ?? []).map((c) => `${root}/${c}`).filter((p) => p !== root && !have.has(p)).map((path) => ({ path, label: base(path) })) : [];
-  return { rows, add };
-}
-
 // A project row's right-click menu: [{ id, label, icon, sep?, danger?, disabled?, tip? }]. f: { git (a repository),
 // missing (its folder is gone), broken (workspace.jsonc doesn't read: Hide and Remove are refused), pull (Pull is
 // offered: behind on a named branch with an upstream), status (its git status is read: Refresh status), last (the
@@ -679,7 +665,7 @@ export function projectMenuItems(f = {}) {
   if (f.git && f.pull) items.push({ id: "pull", label: f.busy === "pull" ? "Pulling…" : "Pull", icon: "mods/ws-spaces/pull.svg", disabled: off || Boolean(f.busy), sep: true });
   if (f.git && f.status) items.push({ id: "refresh", label: "Refresh status", icon: "mods/ws-files/refresh.svg", disabled: off || Boolean(f.busy), sep: !(f.git && f.pull) });
   items.push({ id: "hide", label: "Hide from Projects", icon: "mods/ws-switcher/eye-off.svg", sep: true, disabled: Boolean(f.broken),
-    tip: f.broken ? "workspace.jsonc has an error: fix it first" : "Only its row here goes: the workspace menu, Agents and Specs keep it. Show it again from + or Workspace settings" });
+    tip: f.broken ? "workspace.jsonc has an error: fix it first" : "Only its row here goes: the workspace menu, Agents and Specs keep it. Show it again from Workspace settings" });
   items.push({ id: "remove", label: "Remove from workspace…", icon: "mods/ws-agents/trash.svg", danger: true, disabled: Boolean(f.broken),
     tip: f.broken ? "workspace.jsonc has an error: fix it first" : "Takes it out of the workspace's folders, after asking; nothing on disk changes" });
   return items;

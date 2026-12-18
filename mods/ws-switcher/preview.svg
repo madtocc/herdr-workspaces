@@ -23,8 +23,7 @@
 
   <!-- spaces: the Projects list, the workspace's folders, each with its branch and where it stands against its upstream -->
   <text x="19" y="128" fill="#7d8089" font-size="12">Projects</text>
-  <g transform="translate(227 116) scale(0.5417)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></g>
-  <text x="256" y="129" fill="#7d8089" font-size="16">+</text>
+  <g transform="translate(253 116) scale(0.5417)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></g>
   <rect x="10" y="144" width="268" height="30" rx="8" fill="#26272c"/>
   <g transform="translate(20 152) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g><text x="46" y="164" fill="#e8e9eb" font-size="14">api</text><text x="268" y="164" fill="#7d8089" font-size="11.5" text-anchor="end">main ✓</text>
   <g transform="translate(20 182) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g><text x="46" y="194" fill="#e8e9eb" font-size="14">web</text><text x="246" y="194" fill="#7d8089" font-size="11.5" text-anchor="end">billing</text><text x="268" y="194" fill="#e5534b" font-size="11.5" text-anchor="end">↓3</text>
@@ -34,9 +33,8 @@
   <g transform="translate(0 -174)">
   <rect y="420" width="288" height="1" fill="#25272b"/>
   <text x="19" y="454" fill="#7d8089" font-size="12">Agents</text>
-  <!-- agents-plus: the sort button (clock: Priority) and the + that starts an agent -->
-  <circle cx="234" cy="450" r="5.5" stroke="#7d8089" stroke-width="1.3" fill="none"/><path d="M234 447 v3 l2 1.3" stroke="#7d8089" stroke-width="1.3" fill="none" stroke-linecap="round"/>
-  <text x="256" y="455" fill="#7d8089" font-size="16">+</text>
+  <!-- the sort button (clock: Priority); no + here: each project row has its own on hover -->
+  <circle cx="260" cy="450" r="5.5" stroke="#7d8089" stroke-width="1.3" fill="none"/><path d="M260 447 v3 l2 1.3" stroke="#7d8089" stroke-width="1.3" fill="none" stroke-linecap="round"/>
   <text x="19" y="490" fill="#e5534b" font-size="12">Needs you 1</text>
   <rect x="10" y="500" width="268" height="42" rx="8" fill="#1f2024"/>
   <rect x="20" y="513" width="16" height="16" rx="4" fill="#d97757"/>

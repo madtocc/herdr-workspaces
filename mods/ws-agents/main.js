@@ -8,7 +8,8 @@
 // open(): a click on a sub-agent keeps it as a tab instead of peeking at it, and
 // a click on an agent goes back to the tabs from one of the workspace's screens (showTabs()).
 // A + in the header, right of the sort button, opens ws-new-menu with only the agents and
-// presets (props.agentsOnly); hidden while the workspace has no space.
+// presets (props.agentsOnly); hidden while the workspace has no space, and where Projects shows (its rows have
+// a + each).
 // Also: a second line on an agent's row with its model, how full its context is and
 // how often it was compacted, the rest on hover (readStats(), statLine(): stats.js
 // reads them from the agent's own records). The plans' usage is in the status bar
@@ -2786,9 +2787,10 @@ export default class Agents extends View {
                 .on_click((_e, cx) => { this.tipOff = "ag-sort"; openOverlay({ mod: "ws-agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true, pointer: this.sortPress ?? null } }); cx.notify(); })
                 .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
               "ag-sort", `Sort agents: ${sortLabel(sort)}`))
-            // + : the + menu with only the agents and presets, starting in the shown space.
+            // + : the + menu with only the agents and presets, starting in the shown space. Only in Scratch
+            // and All spaces: with Projects, each project row has its own + (ws-spaces), so a start says its folder.
             // Not while the workspace has no space: the tab bar's + makes one.
-            .when(!shared("workspaces.covered"), (el) => el.child(this.quietTip(
+            .when(!shared("workspaces.covered") && !projectsHere(), (el) => el.child(this.quietTip(
               div()
                 .id("ag-new")
                 .ml(2)

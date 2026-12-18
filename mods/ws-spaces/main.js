@@ -61,7 +61,7 @@ import { spaces, machines, panes, run, openOverlay, hc, theme, shared, setShared
 import { exec } from "./posix.js";
 import { repoName, spaceAvatar, sameAsName } from "./names.js";
 import { placeKey, parsePlaceKey, cwdByTab, placeFromMap, whereFromMap, orderingKey, dueKeys } from "./spacefacts.js";
-import { projectsMode, projectPaths, projectRows, blockPx, projectAsk, pushAsk, litPath, ROW as PROJECT_ROW, withFolders, pickerRows, projectMenuItems, menuHeight,
+import { projectsMode, projectPaths, projectRows, blockPx, projectAsk, pushAsk, litPath, ROW as PROJECT_ROW, withFolders, projectMenuItems, menuHeight,
   hiddenSet, visibleRows, hiddenNow, settingsText, removeWords, STATUS_SH, parseStatus, FETCH_SH, dueRepos, tailOf, pullOffered, fetchWord, statusWords, pulledTitle, pullWhy, pullHandMessage } from "./projfacts.js";
 import { agentHere, atShell, handPlan, presetsOf, startPlan } from "./handfacts.js";
 import { openFloating } from "./floatfile.js";
@@ -159,7 +159,7 @@ function inWorkspace(w, ws) {
 export default class Spaces extends View {
   init(_props, cx) {
     // A popup copy (the Projects +'s menu, a project's right-click menu): only the menu.
-    if (props()?.projectMenu || props()?.showMenu) { this.at = -1; this.handle = cx.focus_handle(); this.handle.focus(); return; }
+    if (props()?.projectMenu) { this.at = -1; this.handle = cx.focus_handle(); this.handle.focus(); return; }
     // A dialog copy: Workspace settings (wssettings.js), or the ask before a folder leaves the workspace.
     if (props()?.settings) { this.dlg = new SettingsDialog(cx, { MARK }); return; }
     if (props()?.removeAsk) { this.dlg = new RemoveDialog(cx, { askProjects }); return; }
@@ -1031,39 +1031,9 @@ export default class Spaces extends View {
     });
   }
 
-  // The Projects +: Workspace settings…, then the workspace's folders ticked where Projects shows them (a tick or
-  // untick saves at once and only shows or hides the row), the root's folders that aren't in the workspace (Add to
-  // workspace) and Choose folder…. It stays open while you tick and untick.
-  openAddMenu(ws) {
-    if (ws.error) { this.brokenFile(ws); return; }
-    const items = this.showItems(this.pickerNow(ws.id), ws);
-    openOverlay({ mod: "ws-spaces", kind: "popup", width: 260, height: Math.min(menuHeight(items.filter((it) => !it.head)) + items.filter((it) => it.head).reduce((n, it) => n + 26 + (it.sep ? 9 : 0), 0), 520),
-      props: { showMenu: { ws: ws.id, name: ws.name } } });
-  }
-  // The picker's parts as menu items: a header (head) has no click; a member row has its tick in the icon's place
-  // (check), an Add to workspace row a + (a tick while its add is on the way).
-  showItems(p, ws) {
-    const items = [{ id: "settings", label: "Workspace settings\u2026", icon: "mods/workspace-chrome/settings.svg", tip: `${ws?.name ?? "This workspace"}'s Projects list and details` }];
-    if (p.rows.length) items.push({ id: "head-show", head: true, label: "Show in Projects \u00b7 Saves immediately", sep: true },
-      ...p.rows.map((r) => ({ id: `pick:${r.path}`, label: r.label, check: r.on, row: r, tip: `${tildePath(r.path)}\n${r.on ? "Untick to hide its row here only" : "Hidden from Projects: tick to show it"}` })));
-    if (p.add.length) items.push({ id: "head-add", head: true, label: "Add to workspace", sep: true },
-      ...p.add.map((r) => ({ id: `add:${r.path}`, label: r.label, icon: "mods/workspace-chrome/plus.svg", add: r, check: this.wanted?.[r.path]?.on ? true : undefined, tip: `${tildePath(r.path)}\nAdds it to the workspace's folders, shown in Projects` })));
-    items.push({ id: "choose", label: "Choose folder\u2026", icon: "mods/workspace-chrome/plus.svg", sep: true });
-    return items.map((it) => (it.check === undefined ? (({ check, ...rest }) => rest)(it) : it));
-  }
-  // The picker's rows now: the file as the switcher last read it, with the clicks not in it yet (5 s at most).
-  pickerNow(wsId) {
-    const ws = (shared("workspaces.defs") ?? []).find((d) => d.id === wsId);
-    if (!ws) return { rows: [], add: [] };
-    const members = projectPaths(ws), hidden = hiddenSet(ws.hidden, ws.root, home()), now = Date.now();
-    const asFile = pickerRows(ws, members, hidden);
-    this.wanted ??= {};
-    for (const [k, v] of Object.entries(this.wanted)) {
-      const r = asFile.rows.find((x) => x.path === k);
-      if ((r && r.on === v.on) || now - v.at > 5000) delete this.wanted[k];
-    }
-    const asked = Object.fromEntries(Object.entries(this.wanted).map(([k, v]) => [k, v.on]));
-    return { ...pickerRows(ws, members, hidden, asked), ws };
+  // A project's +, and Start agent… on its right-click menu: the + menu's agents and presets, starting in its folder.
+  startAgentMenu(path, wsId) {
+    openOverlay({ mod: "ws-new-menu", kind: "popup", width: 250, height: 0.85, props: { agentsOnly: true, folder: path, workspace: wsId } });
   }
 
   // A project's right-click menu (projfacts.js projectMenuItems()).
@@ -1092,26 +1062,6 @@ export default class Spaces extends View {
     const p = props() ?? {};
     if (!it || it.disabled) return;
     const done = () => closeOverlay(p.overlay);
-    if (p.showMenu) {
-      if (it.head) return;
-      if (it.id === "choose") { askProjects({ action: "choose", ws: p.showMenu.ws }); return done(); }
-      if (it.id === "settings") { done(); return this.openSettings({ id: p.showMenu.ws }); }
-      this.wanted ??= {};
-      // Add to workspace: the list's copy adds it to "folders" (shown); it then moves up among the ticked rows.
-      if (it.add) {
-        if (this.wanted[it.add.path]) return;
-        this.wanted[it.add.path] = { on: true, at: Date.now() };
-        askProjects({ action: "add", ws: p.showMenu.ws, path: it.add.path });
-        return;
-      }
-      // A tick or untick: the list's copy shows or hides the row ("hiddenProjects" only); the picker stays open,
-      // showing it as asked until the file says so.
-      const r = it.row;
-      if (!r || this.wanted[r.path]) return;
-      this.wanted[r.path] = { on: !r.on, at: Date.now() };
-      askProjects({ action: r.on ? "hide" : "show", ws: p.showMenu.ws, path: r.path });
-      return;
-    }
     const f = p.projectMenu;
     const now = Date.now();
     switch (it.id) {
@@ -1123,7 +1073,7 @@ export default class Spaces extends View {
       }
       case "agent":
         done();
-        return openOverlay({ mod: "ws-new-menu", kind: "popup", width: 250, height: 0.85, props: { agentsOnly: true, folder: f.path, workspace: f.ws } });
+        return this.startAgentMenu(f.path, f.ws);
       case "terminal":
         done();
         return this.openTerminal(f);
@@ -1142,13 +1092,11 @@ export default class Spaces extends View {
     }
   }
 
-  // The popups: a title, then the rows; ↑ ↓ Enter where it has the keyboard, the pointer lights its row.
+  // The project's right-click menu: a title, then the rows; ↑ ↓ Enter where it has the keyboard, the pointer lights its row.
   popupMenu() {
     const t = theme(), p = props() ?? {};
-    const pick = p.projectMenu ? null : this.pickerNow(p.showMenu?.ws);
-    const items = p.projectMenu ? projectMenuItems(p.projectMenu) : this.showItems(pick, pick.ws);
-    const title = p.projectMenu ? p.projectMenu.label : p.showMenu?.name ?? "This workspace";
-    const live = items.map((it, i) => (it.disabled || it.head ? -1 : i)).filter((i) => i >= 0);
+    const items = projectMenuItems(p.projectMenu), title = p.projectMenu.label;
+    const live = items.map((it, i) => (it.disabled ? -1 : i)).filter((i) => i >= 0);
     const step = (d) => {
       if (!live.length) return;
       const k = live.indexOf(this.at);
@@ -1164,11 +1112,7 @@ export default class Spaces extends View {
       })
       .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(title))
       .child(v_flex().id("pm-rows").flex_1().min_h(0).overflow_y_scrollbar()
-      .children(items.map((it, i) => it.head
-        // A section's header (the picker's Show in Projects, Add to workspace): words only, no click.
-        ? v_flex().when(Boolean(it.sep), (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
-          .child(div().h(26).px(8).pt(7).flex_none().text_size(11).text_color(t.dim).truncate().child(it.label))
-        : v_flex()
+      .children(items.map((it, i) => v_flex()
         .when(Boolean(it.sep), (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
         .child(h_flex().id(`pm-${i}`).h(31).px(8).gap(9).rounded(7).items_center()
           .text_color(it.disabled ? t.dim : it.danger ? t.blocked : t.foreground)
@@ -1176,9 +1120,7 @@ export default class Spaces extends View {
           .when(Boolean(it.tip), (el) => el.tooltip(it.tip))
           .on_hover((on, cx) => { if (on && !it.disabled && this.at !== i) { this.at = i; cx.notify(); } })
           .on_click(() => this.pickItem(it))
-          .child("check" in it
-            ? div().size(14).flex_none().when(Boolean(it.check), (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14).text_color(it.disabled ? t.dim : t.foreground)))
-            : svg(it.icon).size(14).flex_none().text_color(it.disabled ? t.dim : it.danger ? t.blocked : t.muted))
+          .child(svg(it.icon).size(14).flex_none().text_color(it.disabled ? t.dim : it.danger ? t.blocked : t.muted))
           .child(div().flex_1().min_w(0).truncate().child(it.label))))));
   }
 
@@ -1245,7 +1187,13 @@ export default class Spaces extends View {
       .child(div().id(`project-name-${r.path}`).flex_initial().min_w(SIDE_MIN).truncate().text_color(missing ? t.dim : t.foreground).child(r.label))
       .child(missing
         ? div().flex_auto().min_w(0).flex().justify_end().text_size(11.5).text_color(t.dim).child("Missing")
-        : this.projectTail(r, t));
+        : this.projectTail(r, t))
+      // Its + on hover: the + menu's agents and presets, starting in this folder (not one that's gone).
+      .when(!missing && this.hoverProj === r.path, (el) => el.child(div().id(`project-agent-${r.path}`).size(22).flex_none().flex().items_center().justify_center()
+        .rounded(5).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .tooltip(`Start an agent in ${r.label}`)
+        .on_click((_e, cx) => { cx.stop_propagation(); this.startAgentMenu(r.path, workspace()?.id ?? null); })
+        .child(svg("mods/workspace-chrome/plus.svg").size(14))));
     const fail = missing ? null : this.pullFailLine(r, t);
     return fail ? v_flex().flex_none().child(row).child(fail) : row;
   }
@@ -1275,7 +1223,7 @@ export default class Spaces extends View {
     const lit = litPath(shared("workspaces.screen") ?? null, rows.map((r) => r.path));
     const drawn = rows.map((r) => (collapsed ? this.projectCell(r, t, lit === r.path) : this.projectRow(r, t, lit === r.path)));
     // workspace.jsonc doesn't read: say so, with the file a click away (floating, Files' one-file editor); the
-    // + and Remove from Projects refuse until it's fixed, so the broken file is never written over.
+    // Hide and Remove from workspace refuse until it's fixed, so the broken file is never written over.
     const file = ws.error ? `${ws.dir}/workspace.jsonc` : null;
     const broken = file ? [collapsed
       ? railCell(h_flex().id("projects-broken").w(RAIL_CELL).h(26).rounded(6).justify_center().items_center().cursor_pointer().text_color(t.blocked)
@@ -1284,7 +1232,7 @@ export default class Spaces extends View {
         .child(div().id("projects-broken-why").text_size(12).text_color(t.blocked).truncate().tooltip(`${tildePath(file)}: ${ws.error}`).child("workspace.jsonc has an error"))
         .child(h_flex().child(div().id("projects-broken-open").px(8).py(3).rounded(6).border_1().border_color(t.border).text_size(12).text_color(t.foreground)
           .cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => openFloating(file).catch(() => {})).child("Open workspace.jsonc")))] : [];
-    // Every project hidden: Show folders, which opens Workspace settings on Projects (the root's button and + stay).
+    // Every project hidden: Show folders, which opens Workspace settings on Projects (the root's button stays).
     const showAll = () => this.openSettings(ws);
     const none = rows.length || file ? [] : all.length
       ? [collapsed
@@ -1378,7 +1326,7 @@ export default class Spaces extends View {
   }
 
   render(cx) {
-    if (props()?.projectMenu || props()?.showMenu) return this.popupMenu();
+    if (props()?.projectMenu) return this.popupMenu();
     if (this.dlg) return this.dlg.render(cx);
     this.queueCheck(cx);
     // A popup's ask (setShared re-renders every mod): taken from a timer, outside render.
@@ -1435,12 +1383,6 @@ export default class Spaces extends View {
             .tooltip(`Open ${tildePath(ws.root)} in Files. \u2325-click: beside the terminal`)
             .on_click((e) => this.openRoot(ws, Boolean(e?.modifiers?.alt)))
             .child(svg("mods/ws-files/folder.svg").size(13))))
-        // Projects' +: a folder for the list (the root's folders not listed yet, Choose folder…).
-        .when(proj, el => el.child(div().id("project-add").size(26).flex_none().flex().items_center().justify_center().rounded(6)
-          .hover(s => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(ws?.error ? "workspace.jsonc has an error: fix it first" : "Choose the folders Projects shows")
-          .on_click(() => this.openAddMenu(ws))
-          .child(svg("mods/workspace-chrome/plus.svg").size(14))))
         .when(!proj, el => el.child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
           .when(this.holding !== null, el => el.bg(t.selected))
           .tooltip(workspace()?.scratch ? "New scratch space" : `New space${workspace()?.root ? ` in ${tildePath(workspace().root)}` : ""}. Hold or right-click to name it and choose its folder`)
