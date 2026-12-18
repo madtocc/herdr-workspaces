@@ -85,8 +85,13 @@
 // beside its chip, on the card, its list row and in its task dialog, one per pull request. It only opens ws-changes'
 // Merge pull request dialog, as a Worktrees row's does; the switcher merges (shared "workspaces.pr.merge", read here),
 // so the button says "Merging…" and then the chip "Merged" whatever screen it was asked from, dialog open or closed.
+//
+// Close (viewclose.js): the tab bar's × on the board shown full size asks this copy (on its 400ms timer) to close:
+// back to the terminals, and the search, the selected cards and a card Open on board lit are forgotten (closeAsked()).
+// Board or List and the folded sections are picks, and stay.
 
 import { View, div, svg, image } from "gpui-kit";
+import { closeAskFor, takeClose, leaveView } from "./viewclose.js";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { spaces, panes, agents, terminals, run, theme, settings, shared, setShared, props, openOverlay, closeOverlay, window, home, appHome, watchFolder, readTextFile, writeTextFile, notify, knownAgents, checking } from "herdr";
 import { exec } from "./posix.js";
@@ -665,7 +670,7 @@ export default class Board extends View {
     this.startAsked = shared(START_WITH)?.at;
     // Open PR…'s git facts: the pull request seen opened so far (a newer one reads again: openPrBeat).
     this.prOpened = shared("workspaces.pr.opened")?.at ?? null;
-    if (!checking()) cx.timer.every(400, (cx) => { this.startWithAsked(cx); this.menuAsked(cx); this.cardAsked(cx); this.buildAsked(cx); this.markAsked(cx); this.revealBeat(cx); this.pruneSel(cx); this.openPrBeat(cx); });
+    if (!checking()) cx.timer.every(400, (cx) => { this.startWithAsked(cx); this.menuAsked(cx); this.cardAsked(cx); this.buildAsked(cx); this.markAsked(cx); this.revealBeat(cx); this.pruneSel(cx); this.openPrBeat(cx); this.closeAsked(cx); });
   }
 
   // A card the bell asked for (CARD_OPEN): its task dialog. Gone since: nothing (the bell said so).
@@ -878,6 +883,20 @@ export default class Board extends View {
 
   // On the board's 400 ms beat: a card that left the board, moved to the last column, got cards under it
   // or an agent leaves the selection; a flash or a refusal whose time is up goes.
+  // The tab bar's × (viewclose.js), full size only: the search, the selection and a lit card go, back to the terminals.
+  closeAsked(cx) {
+    if (!this.follow) return;
+    const a = closeAskFor("board", this.closeSeen);
+    if (!a) return;
+    this.closeSeen = a.id; takeClose(a);
+    if (this.taskSearch.value()) this.taskSearch.set_value("");
+    if (this.ghSearch?.value()) this.ghSearch.set_value("");
+    this.sel = new Set(); this.selSay = null; this.selFlash = null;
+    this.dropReveal();
+    leaveView("board");
+    cx.notify();
+  }
+
   pruneSel(cx) {
     if (props()?.dialog) return;
     let changed = false;
