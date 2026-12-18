@@ -426,17 +426,25 @@ export function hiddenNow(text, members, home) {
   return { hidden: new Set(members.map(strip).filter((p) => set.has(p))), all: set, entries: Array.isArray(obj.hiddenProjects) ? obj.hiddenProjects : [], root };
 }
 
-// One save of the workspace's Projects choices, from the text the change was made on: folders taken out of the
-// workspace (remove: paths; while "folders" is empty, the members are written out first, withFolders), and
-// hiddenProjects set to hide the members in `hide` (a member removed loses its entry). Nothing else in the file
-// changes. { text, changed } or { error: "invalid" | "last" | "edit" }: "last" when the workspace would be left
-// with no folder (an empty list means finding them in the root again).
-export function settingsText(text, { members = [], hide = [], remove = [], home = "" } = {}) {
+// One save of the workspace's Projects choices, from the text the change was made on: folders added at the end of
+// the list (add: paths, each written relative to the root, else with ~, else absolute) and taken out of the
+// workspace (remove: paths); while "folders" is empty, the members are written out first, hidden ones too
+// (withFolders). Adds go first, so a folder added can stand in for the last one removed. hiddenProjects is set to
+// hide the members in `hide` (a member removed loses its entry; one added starts shown unless `hide` has it).
+// Nothing else in the file changes. { text, changed } or { error: "invalid" | "last" | "edit" }: "last" when the
+// workspace would be left with no folder (an empty list means finding them in the root again).
+export function settingsText(text, { members = [], hide = [], remove = [], add = [], home = "" } = {}) {
   let obj;
   try { obj = parseJsonc(text); } catch (e) { return { error: "invalid", detail: String(e?.message ?? e) }; }
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return { error: "invalid", detail: "not an object" };
   const root = rootOf(obj, home);
   let out = text;
+  for (const a of add) {
+    const res = withFolders(out, { add: a, auto: members, root, home });
+    if (res.error === "listed") continue;
+    if (res.error) return { error: res.error };
+    out = res.text;
+  }
   for (const r of remove) {
     const res = withFolders(out, { remove: r, auto: members, root, home });
     if (res.error === "absent") continue;
@@ -445,7 +453,7 @@ export function settingsText(text, { members = [], hide = [], remove = [], home 
   }
   const gone = new Set(remove.map(strip));
   const now = parseJsonc(out);
-  const next = nextHidden(obj.hiddenProjects, { members: members.filter((p) => !gone.has(strip(p))), hide, drop: remove, root, home,
+  const next = nextHidden(obj.hiddenProjects, { members: [...members, ...add].filter((p) => !gone.has(strip(p))), hide, drop: remove, root, home,
     folders: Array.isArray(now.folders) ? now.folders : [] });
   const same = Array.isArray(obj.hiddenProjects) ? JSON.stringify(next) === JSON.stringify(obj.hiddenProjects) : !next.length;
   if (!same) {
@@ -454,6 +462,34 @@ export function settingsText(text, { members = [], hide = [], remove = [], home 
     out = res.text;
   }
   return { text: out, changed: out !== text };
+}
+
+// The dialog's search: the rows whose name or path (also as ~/…) holds the words, in any case, in the list's order.
+export function matchRows(rows, query, home = "") {
+  const q = String(query ?? "").trim().toLowerCase();
+  if (!q) return rows;
+  const h = home ? strip(home) : "";
+  const tilde = (p) => (h && (p === h || p.startsWith(h + "/")) ? `~${p.slice(h.length)}` : p);
+  return rows.filter((r) => [r.label, r.name, r.path, tilde(r.path)].some((x) => String(x ?? "").toLowerCase().includes(q)));
+}
+
+// The settings dialog's own read of the root (while the workspace finds its folders there) against what the
+// workspace needs now: "scan" when it needs one and has none for this root (it started finding them there, a broken
+// file fixed, or its root changed), "drop" when it no longer finds them there, "slow" once a read has taken slowMs
+// (Retry is offered), else null. scan: { root, at, state, slow } or null.
+export function scanDue(scan, { finds = false, root = "", now = 0, slowMs = 3000 } = {}) {
+  if (!finds) return scan ? "drop" : null;
+  if (!scan || scan.root !== root) return "scan";
+  return scan.state === "loading" && !scan.slow && now - (scan.at ?? 0) >= slowMs ? "slow" : null;
+}
+
+// Repos only / Show all, over every row of the list (paths): the hidden set after it, once. "repos" hides each row
+// that isn't a git repository (facts: path -> "g" a repository, "y" a folder, "n" missing; unknown counts as not
+// one), "all" hides none. Paths outside the list keep what they had.
+export function bulkHidden(hidden, paths, facts = {}, kind = "all") {
+  const out = new Set(hidden);
+  for (const p of paths) { if (kind === "repos" && facts[p] !== "g") out.add(p); else out.delete(p); }
+  return out;
 }
 
 // The +'s picker, with the dialog's choices: every member of the workspace in its order, ticked while Projects

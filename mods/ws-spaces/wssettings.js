@@ -2,11 +2,15 @@
 // workspace menu's Workspace settings… (ws-switcher's gear, a workspace's right-click), the Projects +'s picker and
 // the empty Projects list's Show folders. It opens over whatever is shown: no workspace, space or tab is switched.
 //
-// Projects: every folder of the workspace (its "folders", or what it finds in its root), each with a switch for its
-// row in the sidebar's Projects list. Hiding writes "hiddenProjects" only (projfacts.js settingsText); the workspace
-// menu, Agents and Specs keep the folder. A row's … has Remove from workspace, which asks first and refuses the
-// workspace's only folder. Workspace details: the root and the file and folder behind it (name, group and color
-// come in a later slice, as do search, Repos only / Show all and Choose folder…).
+// Projects: every folder of the workspace (its "folders", or what it finds in its root, read again here), each with
+// a switch for its row in the sidebar's Projects list. Hiding writes "hiddenProjects" only (projfacts.js
+// settingsText); the workspace menu, Agents and Specs keep the folder. Search narrows the rows by name or path and
+// changes nothing; Repos only and Show all set every row's switch once (gone while a search is on). Choose folder…
+// adds a folder at the end (another path to a folder already there lights that row instead); while the workspace
+// finds its folders in the root, adding or removing one writes them all out first. A row's … has Remove from
+// workspace, which asks first and refuses the workspace's only folder. While the root is read: Reading folders…;
+// a root that doesn't read: Retry (the draft stays); none found: Choose folder. Workspace details: the root and the
+// file and folder behind it (name, group and color come in a later slice).
 //
 // Edits are a draft until Save changes, which writes the workspace's own workspace.jsonc once, only when the file
 // still holds the text the draft was made on (writeTextFile's expected): changed meanwhile (another window, the +),
@@ -14,17 +18,19 @@
 // over: it opens floating in Files' one-file editor, stacked on this dialog. A file or workspace gone is never made
 // again. Esc, × and Cancel ask before dropping edits; nothing closes it while it writes.
 //
-// Keys: Tab and Shift-Tab walk every control (the two sections, each row's switch and …, the buttons), Space or
-// Enter presses the lit one, ↑ ↓ move between the rows' switches, ⌘/Ctrl-Enter saves.
+// Keys: Tab and Shift-Tab walk every control (the two sections, Repos only, Show all, the search field, Choose
+// folder…, each row's switch and …, the buttons), Space or Enter presses the lit one, ↑ ↓ move between the rows'
+// switches (↓ from the search field to the first row), Esc in the search field clears it, ⌘/Ctrl-Enter saves.
 //
 // RemoveDialog: the ask before a Projects row's Remove from workspace (ws-spaces with props.removeAsk). Tab lights
 // Cancel and the other button, Space or Enter presses the lit one; with none lit, Enter answers only Hide from Projects.
 
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { theme, shared, setShared, props, closeOverlay, readTextFile, writeTextFile, home, notify } from "herdr";
+import { v_flex, h_flex, ScrollHandle, InputState, Input } from "gpui-base";
+import { theme, shared, setShared, props, closeOverlay, readTextFile, writeTextFile, home, notify, pickFolder } from "herdr";
+import * as fs from "fs/promises";
 import { exec } from "./posix.js";
-import { projectPaths, projectRows, hiddenNow, settingsText, removeWords, parseJsonc } from "./projfacts.js";
+import { projectPaths, projectRows, hiddenNow, settingsText, removeWords, parseJsonc, matchRows, bulkHidden, scanDue } from "./projfacts.js";
 import { openFloating } from "./floatfile.js";
 
 export const SETTINGS_SIZE = { width: 640, height: 600 };
@@ -35,6 +41,8 @@ const parentOf = (p) => { const s = strip(p), at = s.lastIndexOf("/"); return at
 const sameSet = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
 // How often an open dialog reads its file again (another window, the +, a hand edit).
 const LOOK_MS = 1000;
+// How long Reading folders… waits before it offers Retry (a slow disk, a network folder).
+const SLOW_MS = 3000;
 const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 
 export class SettingsDialog {
@@ -56,6 +64,15 @@ export class SettingsDialog {
     this.saved = new Set(); // paths the file hides (dirty() and the rows look only at members)
     this.draft = new Set(); // paths the dialog hides
     this.removed = new Set(); // folders taken out of the workspace in the draft
+    this.added = []; // folders added in the draft (Choose folder…), at the end of the list
+    this.scan = null; // the root read here while the workspace finds its folders in it: { root, at, state: "loading" | "ok" | "unreadable", children, slow }
+    this.scanSeq = 0; // each read of the root has its number: one that comes back after another started is dropped
+    this.note = null; // a word over the list (a folder chosen that's there already)
+    this.searching = false; // the search field has the keyboard
+    this.searchIn = InputState.new({ value: "", placeholder: "Search folders" });
+    this.searchIn.on("change", (_e, cx) => { this.note = null; this.scroll.scroll_to_item(0); cx.notify(); });
+    this.searchIn.on("focus", (_e, cx) => { this.searching = true; this.focus = "ws-set-search"; cx.notify(); });
+    this.searchIn.on("blur", (_e, cx) => { this.searching = false; cx.notify(); });
     this.loaded = null; // the file's text the draft was made on
     this.problem = null; // { kind: "invalid" | "gone" | "unread", detail }
     this.conflict = false; // the file changed under a draft
@@ -63,16 +80,31 @@ export class SettingsDialog {
     this.saveError = null;
     this.sheet = null; // { kind: "discard" | "reload" | "row" | "remove", path?, then? }
     this.read(cx);
+    this.scanRoot(cx);
     cx.timer.every(LOOK_MS, (cx) => this.look(cx));
   }
 
   def() { return (shared("workspaces.defs") ?? []).find((d) => d.id === this.wsId && d.dir === this.dir) ?? null; }
-  members() { const d = this.def(); return d && !d.error ? projectPaths(d) : []; }
+  // The workspace finds its folders in its root (no "folders" list, and the root isn't the project itself).
+  finds() { const d = this.def(); return Boolean(d && !d.error && !d.folders?.length && d.root); }
+  // Its folders as the file has them; while it finds them in the root, from this dialog's own read of the root.
+  members() {
+    const d = this.def();
+    if (!d || d.error) return [];
+    return projectPaths(this.finds() && this.scan?.state === "ok" ? { ...d, children: this.scan.children } : d);
+  }
+  // The rows of the list: the members not taken out, then the folders added.
+  rowPaths() { return [...this.members().filter((p) => !this.removed.has(p)), ...this.added]; }
+  // The root isn't read (yet, or it doesn't read): the members aren't known, so nothing is saved.
+  unscanned() { return this.finds() && this.scan?.state !== "ok"; }
   dirty() {
     const m = new Set(this.members().map(strip));
     const was = new Set([...this.saved].filter((x) => m.has(x))), now = new Set([...this.draft].filter((x) => m.has(x) && !this.removed.has(x)));
-    return this.removed.size > 0 || !sameSet(was, now);
+    return this.removed.size > 0 || this.added.length > 0 || !sameSet(was, now);
   }
+  query() { return this.searchIn.value().trim(); }
+  // The search field has the keyboard: it said so, or Tab lit it (the field's own focus event may come late).
+  inSearch() { return this.searching || this.focus === "ws-set-search"; }
 
   // The file read (again): the draft starts from what it hides. Not readable: which file, Retry, Open workspace.jsonc.
   read(cx) {
@@ -84,7 +116,7 @@ export class SettingsDialog {
       cx.notify();
     });
   }
-  take(text, _cx) {
+  take(text, cx) {
     if (text === null) { this.problem = { kind: "gone" }; this.loaded = null; return; }
     if (typeof text !== "string") { this.problem = { kind: "unread", detail: text?.failed ?? "" }; this.loaded = null; return; }
     const now = hiddenNow(text, this.members(), home());
@@ -101,21 +133,56 @@ export class SettingsDialog {
     this.saved = new Set(now.all);
     this.draft = new Set(now.all);
     this.removed = new Set();
+    this.added = [];
+    this.note = null;
     this.conflict = false;
     this.saveError = null;
+    if (cx) this.followRoot(cx);
+  }
+
+  // The root's folders, read here (the switcher's list may be older): only while the workspace finds them there.
+  // A read that fails shows Retry and leaves the draft as it is. Each read keeps the root it's for (scan.root).
+  scanRoot(cx) {
+    const d = this.def(), seq = ++this.scanSeq;
+    if (!this.finds()) { this.scan = null; return; }
+    const root = d.root;
+    this.scan = { root, at: Date.now(), state: "loading" };
+    cx.spawn(async (cx) => {
+      let next;
+      try {
+        const list = await fs.readdir(root, { withFileTypes: true });
+        next = { root, state: "ok", children: list.filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name).sort() };
+      } catch (e) {
+        // "cannot list `x`: Permission denied (os error 13)" says "permission denied".
+        const why = String(e?.message ?? e).split("\n")[0].replace(/^.*`:\s*/, "").replace(/\s*\(os error \d+\)\s*$/, "");
+        next = { root, state: "unreadable", detail: why ? why[0].toLowerCase() + why.slice(1) : "" };
+      }
+      if (seq !== this.scanSeq) return;
+      this.scan = next;
+      this.checkFolders(cx);
+      cx.notify();
+    });
+  }
+  // The read of the root that the workspace needs now: one when it starts finding its folders there (a broken file
+  // fixed) or its root changed (another window), none when it stops; a slow one offers Retry.
+  followRoot(cx) {
+    const due = scanDue(this.scan, { finds: this.finds(), root: this.def()?.root ?? "", now: Date.now(), slowMs: SLOW_MS });
+    if (due === "scan" || due === "drop") { this.scanRoot(cx); cx.notify(); }
+    else if (due === "slow") { this.scan.slow = true; cx.notify(); }
   }
 
   // Each second: the file as it is now. A clean dialog follows it; a draft made on older text keeps its edits and
   // can't save until Reload… (the conflict). Not while it writes: its own write isn't someone else's.
   look(cx) {
     if (this.saving || !this.file) return;
+    this.followRoot(cx);
     cx.spawn(async (cx) => {
       const text = await readTextFile(this.file).catch(() => undefined);
       if (text === undefined || this.saving) return;
       if (text === null) { if (this.problem?.kind !== "gone") { this.problem = { kind: "gone" }; cx.notify(); } return; }
       if (text === this.loaded && !this.problem) return;
       // A draft the file now says anyway (saved from another copy, the same ticks in the +) isn't a conflict.
-      const now = this.removed.size ? null : hiddenNow(text, this.members(), home());
+      const now = this.removed.size || this.added.length ? null : hiddenNow(text, this.members(), home());
       const draftNow = new Set([...this.draft].filter((x) => this.members().map(strip).includes(x)));
       if (this.problem || !this.dirty() || (now && sameSet(now.hidden, draftNow))) { this.take(text, cx); this.checkFolders(cx); cx.notify(); return; }
       if (!this.conflict) { this.conflict = true; cx.notify(); }
@@ -124,7 +191,7 @@ export class SettingsDialog {
 
   // Which members are git repositories, plain folders or missing (one sh run; no folder is changed).
   checkFolders(cx) {
-    const paths = this.members();
+    const paths = this.rowPaths();
     const key = paths.join("\n");
     if (!paths.length || this.factsKey === key) return;
     this.factsKey = key;
@@ -140,8 +207,8 @@ export class SettingsDialog {
 
   // Save changes: one write per press, of this workspace's file only, from the text the draft was made on.
   save(cx) {
-    if (this.saving || this.conflict || this.problem || !this.loaded || !this.dirty()) return;
-    const members = this.members(), loaded = this.loaded, file = this.file;
+    if (this.saving || this.conflict || this.problem || !this.loaded || !this.dirty() || this.unscanned()) return;
+    const members = this.members(), added = [...this.added], loaded = this.loaded, file = this.file;
     this.saving = true;
     this.saveError = null;
     cx.notify();
@@ -150,7 +217,7 @@ export class SettingsDialog {
         const now = await readTextFile(file);
         if (now === null) { this.problem = { kind: "gone" }; return; }
         if (now !== loaded) { this.conflict = true; return; }
-        const out = settingsText(loaded, { members, hide: this.draft, remove: [...this.removed], home: home() });
+        const out = settingsText(loaded, { members, hide: this.draft, remove: [...this.removed], add: added, home: home() });
         if (out.error === "invalid") { this.problem = { kind: "invalid", detail: "" }; return; }
         if (out.error === "last") { this.saveError = "A workspace keeps at least one folder. Hide it from Projects instead."; return; }
         if (out.error) { this.saveError = "The change couldn't be written safely. Nothing was saved."; return; }
@@ -185,7 +252,66 @@ export class SettingsDialog {
     if (this.saving) return;
     if (this.draft.has(path)) this.draft.delete(path); else this.draft.add(path);
     this.saveError = null;
+    this.note = null;
     cx.notify();
+  }
+
+  // Repos only / Show all: every row's switch, once (folders that turn up later follow the usual rules).
+  bulk(kind, cx) {
+    if (this.saving) return;
+    this.draft = bulkHidden(this.draft, this.rowPaths(), this.facts, kind);
+    this.saveError = null;
+    this.note = null;
+    cx.notify();
+  }
+
+  clearSearch(cx) { this.searchIn.set_value(""); this.note = null; cx.notify(); }
+
+  // Choose folder…: the system's folder picker; cancelled, the draft stays as it was.
+  chooseFolder(cx) {
+    if (this.saving) return;
+    cx.spawn(async (cx) => {
+      const path = await pickFolder({ prompt: "Add to workspace" }).catch(() => null);
+      if (path) this.addFolder(path, cx);
+    });
+  }
+  // A folder for the workspace: a new one goes at the end of the list, shown. Where it really is decides (pwd -P):
+  // another path to a row (a symlink, a trailing /) lights that row instead; a folder taken out in this draft
+  // comes back where it was.
+  addFolder(path, cx) {
+    if (this.saving) return;
+    const p = strip(String(path)), rows = this.rowPaths(), out = [...this.removed];
+    cx.spawn(async (cx) => {
+      let reals = [];
+      try {
+        const r = await exec("sh", ["-c", 'for p; do (cd "$p" 2>/dev/null && pwd -P) || printf "%s\\n" "$p"; done', "sh", p, ...rows, ...out], { timeout: 15000 });
+        reals = r.stdout.split("\n");
+      } catch {}
+      const real = reals[0] || p;
+      const same = (q, k) => strip(q) === p || (reals[k] && reals[k] === real);
+      const at = rows.findIndex((q, k) => same(q, k + 1));
+      const back = at < 0 ? out.findIndex((q, k) => same(q, k + 1 + rows.length)) : -1;
+      let to = p;
+      if (at >= 0) {
+        to = rows[at];
+        const label = projectRows(rows).find((r) => r.path === to)?.label ?? to;
+        this.note = `${label} is already in this workspace. Use its switch to show or hide it in Projects.`;
+      } else if (back >= 0) {
+        to = out[back];
+        this.removed.delete(to);
+        this.note = null;
+      } else {
+        this.added.push(p);
+        this.draft.delete(p);
+        this.note = null;
+      }
+      this.saveError = null;
+      this.searchIn.set_value("");
+      this.focus = `sw:${to}`;
+      this.revealPath = to;
+      this.checkFolders(cx);
+      cx.notify();
+    });
   }
 
   openFile(cx) {
@@ -219,7 +345,14 @@ export class SettingsDialog {
         .when(Boolean(icon), (el) => el.child(svg(icon).size(13).flex_none()))
         .child(label);
     };
-    const onClose = (_e, cx) => { cx.stop_propagation(); this.close(cx); };
+    // Esc in the search field with words in it clears them; else it closes (asking first with a draft).
+    const onClose = (_e, cx) => {
+      cx.stop_propagation();
+      if (this.inSearch() && !this.sheet && this.query()) { this.clearSearch(cx); return; }
+      this.close(cx);
+    };
+    // The search field gives the keyboard back to the dialog when Tab or ↓ leaves it.
+    const leaveSearch = () => { if (this.inSearch()) { this.searchIn.blur(); this.searching = false; this.handle.focus(); } };
     const keys = (e, cx) => {
       const mod = e.modifiers?.platform || e.modifiers?.control;
       if (e.key === "enter" && mod && !this.sheet) { this.save(cx); cx.stop_propagation(); return; }
@@ -227,9 +360,19 @@ export class SettingsDialog {
         if (!stops.length) return;
         const at = stops.findIndex((s) => s.id === this.focus);
         const next = at < 0 ? (e.modifiers?.shift ? stops.length - 1 : 0) : (at + (e.modifiers?.shift ? -1 : 1) + stops.length) % stops.length;
+        if (stops[next].id === "ws-set-search") this.searchIn.focus(); else leaveSearch();
         this.reveal(stops[next].id);
         cx.stop_propagation();
         cx.notify();
+        return;
+      }
+      // Typing in the search field: its own keys (Space is a space, Enter does nothing here); ↓ goes to the rows.
+      if (this.inSearch()) {
+        if (e.key === "down") {
+          const first = stops.find((s) => s.id.startsWith("sw:"));
+          if (first) { leaveSearch(); this.reveal(first.id); cx.notify(); }
+          cx.stop_propagation();
+        }
         return;
       }
       if ((e.key === "space" || e.key === "enter") && !e.is_held) {
@@ -288,18 +431,19 @@ export class SettingsDialog {
             .child(svg(ic).size(14).flex_none()).child(label);
         }));
       const banner = this.conflict ? "This workspace changed elsewhere. Reload to replace your draft with what's saved now."
-        : this.saveError;
+        : this.saveError ?? (this.tab === "projects" ? this.note : null);
       const pane = v_flex().flex_1().min_h(0).px(20).pt(14).pb(6)
-        .when(Boolean(banner), (el) => el.child(div().mb(10).px(12).py(8).rounded(8).border_1().border_color(this.conflict ? t.working : t.blocked)
+        .when(Boolean(banner), (el) => el.child(div().mb(10).px(12).py(8).rounded(8).border_1()
+          .border_color(this.conflict ? t.working : this.saveError ? t.blocked : t.input)
           .text_size(12.5).text_color(t.foreground).child(banner)))
-        .child(this.tab === "projects" ? this.projects(t, d, { stop, lit }) : this.details(t, d, button));
+        .child(this.tab === "projects" ? this.projects(t, d, { stop, lit, button }) : this.details(t, d, button));
       const msg = this.saving ? `Saving ${d.name}…` : this.conflict ? "Changed elsewhere" : this.dirty() ? "Unsaved changes" : "";
       foot = this.footer(t, msg, [
         button("ws-set-cancel", "Cancel", (cx) => this.close(cx), { off: this.saving }),
         this.conflict
           ? button("ws-set-reload", "Reload…", (cx) => this.ask({ kind: "reload" }, cx))
           : button("ws-set-save", this.saving ? "Saving…" : this.saveError ? "Retry save" : "Save changes", (cx) => this.save(cx),
-            { primary: true, off: this.saving || !this.dirty() }),
+            { primary: true, off: this.saving || !this.dirty() || this.unscanned() }),
       ]);
       body = v_flex().flex_1().min_h(0).child(nav).child(pane);
     }
@@ -325,24 +469,52 @@ export class SettingsDialog {
       .children(buttons);
   }
 
-  centered(t, head, words, buttons) {
+  centered(t, head, words, buttons, icon = "file-text") {
     return v_flex().flex_1().min_h(0).px(40).gap(10).items_center().justify_center()
-      .child(svg("mods/workspace-chrome/file-text.svg").size(24).text_color(t.dim))
+      .child(svg(`mods/workspace-chrome/${icon}.svg`).size(24).text_color(t.dim))
       .child(div().text_size(14).font_semibold().text_color(t.foreground).child(head))
       .child(div().max_w(440).text_size(12.5).text_color(t.muted).text_center().child(words))
       .when(buttons.length > 0, (el) => el.child(h_flex().pt(4).gap(8).children(buttons)));
   }
 
-  // Projects: the workspace's folders, each with its switch for the sidebar's row.
-  projects(t, d, { stop, lit }) {
-    const members = this.members().filter((p) => !this.removed.has(p));
-    const rows = projectRows(members);
+  // Projects: the workspace's folders, each with its switch for the sidebar's row; above them the count, Repos only
+  // and Show all, the search field and Choose folder….
+  projects(t, d, { stop, lit, button }) {
     const root = d.root ? strip(d.root) : "";
-    const shown = rows.filter((r) => !this.draft.has(r.path)).length;
-    this.rowIndex = new Map(rows.map((r, i) => [r.path, i]));
-    if (!rows.length) {
-      return this.centered(t, "No project folders", `${d.name} has no folders${root ? ` in ${tildeOf(root)}` : ""} yet. Add one with + in Projects.`, []);
+    const choose = (id, label, primary = false) => button(id, label, (cx) => this.chooseFolder(cx), { primary, off: this.saving, icon: "mods/workspace-chrome/plus.svg", small: !primary });
+    // While the workspace finds its folders in the root: the root being read, or not readable (Retry; the draft stays).
+    if (this.finds() && this.scan?.state !== "ok") {
+      if (this.scan?.state === "unreadable") {
+        return this.centered(t, "Can't read the root folder", `${tildeOf(root)} is unavailable${this.scan.detail ? ` (${this.scan.detail})` : ""}. Check access and try again.`,
+          [button("ws-set-rescan", "Retry", (cx) => { this.scanRoot(cx); cx.notify(); }, { primary: true })], "folder");
+      }
+      return this.centered(t, "Reading folders…", `Looking for project folders in ${tildeOf(root)}.${this.scan?.slow ? " This is taking a while." : ""}`,
+        this.scan?.slow ? [button("ws-set-rescan", "Retry", (cx) => { this.scanRoot(cx); cx.notify(); })] : [], "spinner");
     }
+    const all = projectRows(this.rowPaths());
+    if (!all.length) {
+      return this.centered(t, "No project folders", `${root ? `${tildeOf(root)} has no folders yet. ` : ""}Choose a folder to add to ${d.name}.`,
+        [choose("ws-set-choose", "Choose folder…", true)], "folder");
+    }
+    const q = this.query();
+    const rows = matchRows(all, q, home());
+    const shown = all.filter((r) => !this.draft.has(r.path)).length;
+    const repos = all.some((r) => this.facts[r.path] === "g");
+    this.rowIndex = new Map(rows.map((r, i) => [r.path, i]));
+    if (this.revealPath && this.rowIndex.has(this.revealPath)) { this.scroll.scroll_to_item(this.rowIndex.get(this.revealPath)); this.revealPath = null; }
+    // Repos only and Show all act on the whole list, so they're there only while no search narrows it.
+    const head = h_flex().gap(8).items_center().flex_none()
+      .child(div().text_size(13).font_semibold().text_color(t.foreground).child("In the sidebar"))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(`${shown} of ${all.length} shown`))
+      .when(!q, (el) => el
+        .child(button("ws-set-repos", "Repos only", (cx) => this.bulk("repos", cx), { small: true, off: this.saving || !repos, icon: "mods/workspace-chrome/git-branch.svg" }))
+        .child(button("ws-set-all", "Show all", (cx) => this.bulk("all", cx), { small: true, off: this.saving })));
+    const sid = stop("ws-set-search", () => this.searchIn.focus());
+    const search = h_flex().id(sid).flex_1().min_w(0).h(30).relative().items_center()
+      .child(Input.new(this.searchIn).w_full().h(30).pl(30).pr(10).rounded(8).border_1()
+        .border_color(this.searching || lit(sid) ? t.accent : t.input).bg(t.background).text_size(12.5).text_color(t.foreground))
+      .child(div().absolute().left(10).top(8).text_color(t.dim).child(svg("mods/workspace-chrome/search.svg").size(14)));
+    const tools = h_flex().gap(8).items_center().flex_none().child(search).child(choose("ws-set-add", "Choose folder…"));
     const list = rows.map((r, i) => {
       const on = !this.draft.has(r.path), fact = this.facts[r.path];
       const sw = stop(`sw:${r.path}`, (cx) => this.toggle(r.path, cx));
@@ -371,13 +543,18 @@ export class SettingsDialog {
           .on_click((_e, cx) => { this.focus = more; this.ask({ kind: "row", path: r.path }, cx); })
           .child(div().text_size(15).child("⋯")));
     });
-    return v_flex().flex_1().min_h(0).gap(10)
-      .child(h_flex().gap(8).items_center().flex_none()
-        .child(div().text_size(13).font_semibold().text_color(t.foreground).child("In the sidebar"))
-        .child(div().text_size(12.5).text_color(t.muted).child(`${shown} of ${rows.length} shown`)))
+    const body = rows.length
       // As tall as its rows (a scroll area would take the whole pane), shrinking under the caption when the dialog is short.
-      .child(v_flex().id("ws-set-list").h(rows.length * 39 + 1).flex_grow_0().flex_shrink_1().min_h(0).rounded(10).border_1().border_color(t.border).bg(t.background)
-        .overflow_y_scrollbar().track_scroll(this.scroll).children(list))
+      ? v_flex().id("ws-set-list").h(rows.length * 39 + 1).flex_grow_0().flex_shrink_1().min_h(0).rounded(10).border_1().border_color(t.border).bg(t.background)
+        .overflow_y_scrollbar().track_scroll(this.scroll).children(list)
+      : v_flex().h(150).flex_none().gap(8).items_center().justify_center().rounded(10).border_1().border_color(t.border).bg(t.background)
+        .child(svg("mods/workspace-chrome/search.svg").size(20).text_color(t.dim))
+        .child(div().text_size(13).font_semibold().text_color(t.foreground).child("No matching folders"))
+        .child(button("ws-set-clear", "Clear search", (cx) => this.clearSearch(cx), { small: true }));
+    return v_flex().flex_1().min_h(0).gap(10)
+      .child(head)
+      .child(tools)
+      .child(body)
       .child(div().flex_none().text_size(12).text_color(t.dim)
         .child("Save changes to update the sidebar. Hidden folders stay in the workspace menu, Agents and Specs."));
   }
@@ -412,7 +589,7 @@ export class SettingsDialog {
         .child(label);
     };
     const dismiss = (cx) => { this.sheet = null; this.focus = this.back ?? null; cx.notify(); };
-    const members = this.members().filter((p) => !this.removed.has(p));
+    const members = this.rowPaths();
     const label = s.path ? (projectRows(members).find((r) => r.path === s.path)?.label ?? s.path) : "";
     let head = "", words = "", buttons = [];
     if (s.kind === "discard") {
@@ -430,7 +607,11 @@ export class SettingsDialog {
       head = w.title; words = `${w.body} It's saved with Save changes.`;
       buttons = [btn("sh-keep", "Cancel", dismiss), w.hide
         ? btn("sh-hide", "Hide from Projects", (cx) => { this.draft.add(s.path); dismiss(cx); })
-        : btn("sh-removed", "Remove from workspace", (cx) => { this.removed.add(s.path); this.draft.delete(s.path); this.sheet = null; this.focus = "tab-projects"; cx.notify(); }, { danger: true })];
+        : btn("sh-removed", "Remove from workspace", (cx) => {
+          // A folder added in this draft just leaves it again; one from the file is taken out on Save changes.
+          if (this.added.includes(s.path)) this.added = this.added.filter((x) => x !== s.path); else this.removed.add(s.path);
+          this.draft.delete(s.path); this.sheet = null; this.focus = "tab-projects"; cx.notify();
+        }, { danger: true })];
     }
     this.sheetStops = stops;
     // The safe choice is lit first (Keep editing, Cancel, Close): Space or Enter never drops or removes by default.
