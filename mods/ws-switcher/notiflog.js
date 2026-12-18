@@ -65,10 +65,15 @@ export const USAGE_EVERY = 3000; // how often usage.jsonl is looked at
 
 export class NotifLog {
   // open(target, cx): goes to an item's thing (main.js openNotification()); act(ask, cx): an Allow, a
-  // Reply or a Hand to agent from the list (main.js bellAct()).
-  constructor(open, act = null) {
+  // Reply or a Hand to agent from the list (main.js bellAct()). role(): { lead, multi } (windows.js):
+  // with other Herdr windows open (multi), each logs the toasts it showed, only the one that leads reads
+  // usage, reviews and quotes into the file, and each takes what the others wrote (reread()).
+  constructor(open, act = null, role = null) {
     this.open = open;
     this.act = act;
+    this.role = role ?? (() => ({ lead: true, multi: false }));
+    this.rereadAt = 0;
+    this.rereadBusy = false;
     this.store = emptyStore();
     this.text = undefined;  // the file as last read or written (null: not there)
     this.loaded = false;
@@ -304,6 +309,8 @@ export class NotifLog {
     }
     const pushed = drainQueue(shared(PUSH_KEY), this.pushSeen, now, PUSH_TTL);
     this.pushSeen = pushed.seen;
+    // Every window logs the toasts it showed (a failed window open, its own Delete or Investigate is shown
+    // only there); one that every window showed is logged once, when the logs merge (mergeStore()).
     if (on()) for (const p of pushed.run) { const ev = classifyToast(p); if (ev) s = appendEvent(s, ev, now); }
     if (s !== this.store) { this.store = s; this.save(); this.publish(); }
   }
@@ -312,9 +319,12 @@ export class NotifLog {
   tick() {
     if (!this.loaded) return;
     const now = Date.now();
-    this.usage(now);
-    this.reviews(now);
-    this.quotes(now);
+    if (this.leads()) {
+      this.usage(now);
+      this.reviews(now);
+      this.quotes(now);
+    }
+    if (this.role().multi) this.reread(now);
     const off = !on();
     // What a read or dismissed row was about is over (an agent working again, a run's question
     // answered, a pull request fixed, a waiting agent's tab changed since): its next time is news.
@@ -337,6 +347,27 @@ export class NotifLog {
       this.save();
     }
     this.publish(items);
+  }
+
+  // This window reads usage, reviews and quotes (no other window open, or it leads).
+  leads() { const r = this.role(); return !r.multi || r.lead; }
+
+  // With other windows open: every 2 s, what they wrote to the file, merged in (the leading window's own
+  // quotes win; a window that doesn't lead takes the file's).
+  reread(now) {
+    if (this.rereadBusy || this.writing || now - this.rereadAt < 2000) return;
+    this.rereadAt = now;
+    this.rereadBusy = true;
+    (async () => {
+      try {
+        const text = await readTextFile(this.file()).catch(() => null);
+        if (text == null || text === this.text || this.writing) return;
+        const remote = parseStore(text);
+        this.store = this.leads() ? mergeStore(this.store, remote) : mergeStore(remote, this.store);
+        this.text = text;
+        this.publish();
+      } finally { this.rereadBusy = false; }
+    })();
   }
 
   publish(items = null) {

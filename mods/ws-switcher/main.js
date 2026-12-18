@@ -20,6 +20,12 @@
 //   workspaces.active    the chosen workspace's id, null for every space
 //   workspaces.assigned  space id -> workspace id (false: kept out of all of them)
 //   workspaces.last      workspace id -> the space last shown in it
+//   workspaces.windows   { at, held: { [workspace id]: { key, pending } } }: the workspaces other Herdr windows show
+//                        (windows.js, written by this sidebar copy every 5 s): choose() brings that window forward
+//                        instead of switching, and the switcher's rows draw a window glyph after their names
+//   workspaces.window.ask  [{ id, action: "open" | "raise", ws, at }]: the switcher's popup asks this sidebar copy to open
+//                        a workspace in a window of its own (Open in New Window) or bring its window forward, each id once
+//   workspaces.window.main  (in a workspace window) the first window's app home, whose settings.json it follows
 //   workspaces.create    a time: the menu asks this block to make a workspace
 //   workspaces.scratch   { at, name? }: the New scratch space dialog asks this block for a scratch space (scratch.js)
 //   workspaces.scratch.folders  the Scratch workspace's folders, newest first, for the menu and ws-spaces
@@ -323,6 +329,8 @@ import { splitArgv } from "./splitfacts.js";
 import { holderTabIds, realTabs, holderOnly } from "./holderfacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
 import { NotifLog } from "./notiflog.js";
+import { Windows, heldElsewhere, askWindow, windowsOn } from "./windows.js";
+import { mayClaim } from "./windowfacts.js";
 import { SpecsTell } from "./specstell.js";
 import { ANSWERS_KEY, allowVerdict, screenLines, sameScreen, putAnswer, hcWhy, isMenuScreen, claimReply, MENU_NOTE, PLAIN_NAME, SCREEN_MAX, REPLY_MAX, TEXT_MAX } from "./notif.js";
 import { rulePath, wsFilePath, appendRule, ruleText, instructionsStarter, briefStarter, fileRows, ruleTargets, ruleWhere, ruleToast, fileCommand } from "./rulesfacts.js";
@@ -608,8 +616,15 @@ function mark(def, defs, t, size) {
     .text_size(Math.round(size * 0.55)).font_bold().text_color("#ffffff").child([...def.name][0]?.toUpperCase() ?? "?");
 }
 
-// Show a workspace, and the space last shown in it (else its first).
+// Show a workspace, and the space last shown in it (else its first). One another window shows
+// (windows.js) isn't shown here too: that window comes forward, and this one stays as it was.
 function choose(id) {
+  if (id && heldElsewhere(id)) { askWindow("raise", id); return; }
+  showHere(id);
+}
+
+// Show a workspace here, whatever other windows show (choose() has asked).
+function showHere(id) {
   setShared("workspaces.active", id);
   if (!id) return;
   const assigned = shared("workspaces.assigned") ?? {};
@@ -815,6 +830,8 @@ export default class Workspaces extends View {
     // "ws-switcher.history-at/<app>/<id>[/<workspace>]" opens History at a conversation (a put-back wipe).
     // "ws-switcher.instructions/<workspace>", "ws-switcher.brief/<workspace>" and "ws-switcher.guide" open that
     // file floating in a window, made first when missing (Add rule's toast: openWsFile()).
+    // "ws-switcher.window/open/<workspace>" opens it in a Herdr window of its own, and
+    // "ws-switcher.window/raise/<workspace>" brings that window forward (windows.js, macOS).
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -824,8 +841,14 @@ export default class Workspaces extends View {
     // known: the switch has been read once (nothing runs here before that).
     // owner: the background runner runs them, not this copy.
     this.bg = { known: false, owner: false, rev: null, tries: 0, tried: 0, failed: false };
-    // The bell's log (notiflog.js): read once, then kept from the timers below.
-    this.notif = new NotifLog((target, cx) => this.openNotification(target, cx), (ask, cx) => this.bellAct(ask, cx));
+    // Workspace windows (windows.js): what the other windows show, the assignments they share, and
+    // which window runs what only one may (the automations, the watches, the bell's reads, the rings).
+    this.win = new Windows({ show: (id) => showHere(id) });
+    this.win.start(cx);
+    // The bell's log (notiflog.js): read once, then kept from the timers below. With other windows open,
+    // only the leading one reads what's new into it; the others take what it wrote.
+    this.notif = new NotifLog((target, cx) => this.openNotification(target, cx), (ask, cx) => this.bellAct(ask, cx),
+      () => ({ lead: this.win.leads() !== false, multi: this.win.loaded && this.win.multi() }));
     if (!checking()) cx.spawn(async (cx) => { await this.notif.load(); this.notif.tick(); cx.notify(); });
     // The person's shell, for a preset started into a split (startPreset()).
     if (!checking() && window()?.platform !== "windows") cx.spawn(async () => {
@@ -889,10 +912,11 @@ export default class Workspaces extends View {
       cx.timer.every(5000, () => setShared("workspaces.switcher.alive", { at: Date.now() }));
       this.updateInit(cx);
     }
-    cx.timer.every(500, (cx) => { this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
+    cx.timer.every(500, (cx) => { this.win.tick(cx); this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
   }
 
   async close() {
+    if (this.win) await this.win.close();
     if (!props()?.popup) return;
     const o = shared(SWITCHER_MENU);
     if (!o || o.overlay === (props()?.overlay ?? null)) setShared(SWITCHER_MENU, { overlay: null, closedAt: Date.now(), which: this.gear ? "gear" : "switcher" });
@@ -906,6 +930,10 @@ export default class Workspaces extends View {
       const file = fileCommand(c, (shared("workspaces.defs") ?? []).map((d) => d.id));
       if (c === "scratch-new") askScratch();
       else if (c.startsWith("scratch-new/")) await this.scratch.create(c.slice("scratch-new/".length));
+      // "window/open/<workspace>" opens it in a window of its own (or brings that one forward),
+      // "window/raise/<workspace>" brings its window forward (windows.js; a failed try's toast).
+      else if (c.startsWith("window/open/")) { const ws = c.slice("window/open/".length); if ((shared("workspaces.defs") ?? []).some((d) => d.id === ws)) await this.win.open(ws, cx); }
+      else if (c.startsWith("window/raise/")) { const ws = c.slice("window/raise/".length); if ((shared("workspaces.defs") ?? []).some((d) => d.id === ws)) await this.win.raise(ws, cx); }
       else if (screenOf(c) && !screenOf(c).space) this.toggleScreen(c, cx);
       else if (c.startsWith("scratch-keep/")) await this.scratch.keep(c);
       else if (c.startsWith("scratch-row/")) await this.scratch.setKept(c);
@@ -1251,10 +1279,14 @@ export default class Workspaces extends View {
         let alive = null;
         try { alive = JSON.parse((await readTextFile(`${at}/alive`)) ?? "null"); } catch {}
         const running = Boolean(alive && now - alive.at < 30000);
+        // With other windows open (windows.js), one leads: only it starts the background runner, runs them
+        // when that's off, and shows its notes. Not known yet (the windows' records are being read): wait.
+        const lead = this.win.leads();
+        if (lead === null) return;
         if (!on || running) { b.tries = 0; b.failed = false; }
         // On but not running (the computer restarted, or it stopped): start it. After
         // three tries, this copy runs them while Herdr is open, and says so once.
-        if (on && !running && !b.failed && now - b.tried > 20000) {
+        if (lead && on && !running && !b.failed && now - b.tried > 20000) {
           if (b.tries >= 3) {
             b.failed = true;
             notify({
@@ -1268,15 +1300,21 @@ export default class Workspaces extends View {
             b.why = r.code === 0 ? null : String(r.stderr ?? "").trim().split("\n").pop();
           }
         }
-        const owner = on && !b.failed;
+        // Who runs them: the background runner (on, and for a window that doesn't lead, running), else
+        // the leading window. owner: not this copy.
+        const bgRuns = on && !b.failed && (lead || running);
+        const owner = bgRuns || !lead;
         if (!b.known || owner !== b.owner) {
           b.known = true;
           b.owner = owner;
           b.rev = null;
+          this.win.stateText = undefined;
           // Ours again (or for the first time): from what the file remembers.
           if (!owner) { this.runner = new Runner(this.hooks); this.prs = new PrWatcher(); this.gh = new GhWatcher(); this.reload(cx); }
         }
-        if (owner && running && alive.rev !== b.rev) {
+        if (!bgRuns && !lead) await this.win.takeState();
+        else if (!bgRuns && this.win.others().length) this.win.publishState();
+        if (bgRuns && running && alive.rev !== b.rev) {
           let state = null;
           try { state = JSON.parse((await readTextFile(`${at}/state.json`)) ?? "null"); } catch {}
           if (state) {
@@ -1286,8 +1324,10 @@ export default class Workspaces extends View {
             }
           }
         }
-        await this.notes();
-        this.adopt();
+        if (lead) {
+          await this.notes();
+          this.adopt();
+        }
         // Start at login: its LaunchAgent file on macOS, its systemd user unit on Linux
         // (herdr-ws-runner --login on writes either). "plist" names whichever file it is.
         // Windows: its scheduled task, as Task Scheduler says (asked at most every 30 seconds,
@@ -1408,6 +1448,12 @@ export default class Workspaces extends View {
   sync() {
     const defs = shared("workspaces.defs") ?? [];
     let active = shared("workspaces.active") ?? null;
+    // A workspace window (windows.js) opens on its workspace's space, once its spaces are known.
+    if (this.win?.isWindow && !this.winShown && this.loaded && machines().every((m) => m.layout === "ready")) {
+      this.winShown = true;
+      this.shown = spaces().find((s) => s.active)?.id ?? null; // what Herdr picked isn't followed
+      if (active && defs.some((d) => d.id === active)) showHere(active);
+    }
     if (this.loaded && active && !defs.some((d) => d.id === active)) {
       active = null;
       setShared("workspaces.active", null);
@@ -1433,7 +1479,15 @@ export default class Workspaces extends View {
       if (fresh && now - (this.born[s.id] ??= now) < SETTLE) continue;
       const hit = s.machine ? null : match(placeOf(s, ps), defs);
       if (hit) { assigned[s.id] = hit; changed = true; }
-      else if (fresh && active) { assigned[s.id] = active; changed = true; }
+      else if (fresh && active) {
+        // With other windows open (windows.js), a space made while this workspace is shown is the one this
+        // window shows; one shown in another window is that window's to place (its pick comes through the
+        // shared assignments), and one nobody shows the leading window places a little later.
+        const age = now - this.born[s.id], multi = this.win?.loaded && this.win.multi();
+        if (!mayClaim({ multi, shownHere: s.active, lead: this.win?.leads() === true, age })) {
+          if (age < 15000) continue;
+        } else { assigned[s.id] = active; changed = true; }
+      }
       this.known.add(s.id);
     }
     // Spaces that are gone, once every machine's spaces are known.
@@ -1465,10 +1519,18 @@ export default class Workspaces extends View {
     // A tab made and shown in the covered space (Cmd-T while the empty block shows): go with it.
     const tabNow = sp.find((s) => s.id === shown)?.tabs?.find((c) => c.active)?.id ?? null;
     const madeTab = Boolean(this.cover?.tabs) && shown === this.shown && tabNow && !this.cover.tabs.has(tabNow);
-    if (shown && (shown !== this.shown || madeTab) && this.known.has(shown)) {
+    // A workspace window follows only once it has shown its own workspace (its first shown space is
+    // whatever Herdr picked).
+    const settled = !this.win?.isWindow || this.winShown;
+    if (settled && shown && (shown !== this.shown || madeTab) && this.known.has(shown)) {
+      const owner = ownerOf(shown), before = this.shown;
       this.shown = shown;
-      const owner = ownerOf(shown);
-      if (owner !== active) { active = owner; setShared("workspaces.active", active); }
+      // A space of a workspace another window shows (windows.js): that window comes forward, and this one
+      // goes back to the space it showed (none left: its workspace's empty block covers this one).
+      if (owner && owner !== active && heldElsewhere(owner)) {
+        askWindow("raise", owner);
+        if (before && sp.some((s) => s.id === before)) { run("space.select", { id: before }); return; }
+      } else if (owner !== active) { active = owner; setShared("workspaces.active", active); }
     }
     if (active && shown && assigned[shown] === active) {
       const last = shared("workspaces.last") ?? {};
@@ -2877,6 +2939,30 @@ export default class Workspaces extends View {
     };
     const askFor = (dialog, height, id) => openOverlay({ mod: "ws-switcher", kind: "dialog", modal: true, width: 420, height, props: { dialog, id } });
     const trashIcon = () => svg("mods/workspace-chrome/archive.svg").size(14).flex_none().text_color(t.blocked);
+    // A workspace's name in the switcher's rows: with a window glyph after it while another window shows it
+    // (windows.js), and the shown one's check while any other window is open, so the two read together.
+    const othersOpen = Object.keys(shared("workspaces.windows")?.held ?? {}).some((id) => heldElsewhere(id));
+    const named = (d) => {
+      const there = heldElsewhere(d.id), here = othersOpen && active?.id === d.id;
+      if (!there && !here) return div().flex_1().min_w(0).truncate().child(d.name);
+      return h_flex().flex_1().min_w(0).gap(5).items_center()
+        .child(div().flex_shrink(1).min_w(0).truncate().child(d.name))
+        .child(there ? div().id(`ws-win-${d.id}`).flex_none().tooltip("Open in another window").child(svg("mods/ws-switcher/window.svg").size(13).text_color(t.muted))
+          : svg("mods/workspace-chrome/check.svg").size(13).flex_none().text_color(t.accent));
+    };
+    // Open in New Window, or Bring Window to Front while another window shows it (not the shown one, not
+    // Scratch, not one whose file doesn't read): the sidebar copy does it (windows.js).
+    const windowRows = (d) => {
+      if (!windowsOn() || d.scratch || d.error || active?.id === d.id) return [];
+      const there = heldElsewhere(d.id);
+      const label = there ? "Bring Window to Front" : "Open in New Window";
+      const glyph = svg("mods/ws-switcher/window.svg").size(14).flex_none().text_color(t.muted);
+      return [switcherAway()
+        ? row("ws-m-window", glyph, label, hint("Show the sidebar to do this"), () => {}, { dim: true, keep: true })
+        : row("ws-m-window", glyph, label, div(), () => askWindow(there ? "raise" : "open", d.id),
+          { tip: there ? `${d.name} is open in another window: it comes forward, and this one stays as it is.`
+            : `${d.name} in a Herdr window of its own, with its spaces and agents. This window stays as it is.` }), line()];
+    };
     // Hide or Unhide a workspace (never Scratch): out of the switcher's list into Hidden, or back.
     const hideRow = (id, d) => {
       const on = cleanHidden(shared("workspaces.order")?.hidden).includes(d.id);
@@ -2890,7 +2976,8 @@ export default class Workspaces extends View {
       const owner = assigned[shown.id];
       const move = (to) => {
         setShared("workspaces.assigned", { ...(shared("workspaces.assigned") ?? {}), [shown.id]: to });
-        setShared("workspaces.active", to || null);
+        // Into a workspace another window shows (windows.js): it goes there, and this window stays.
+        if (!(to && heldElsewhere(to))) setShared("workspaces.active", to || null);
       };
       return frame([...back(), head(`Move “${shown.name}” to`),
         ...defs.map((d) => row(`ws-to-def-${d.id}`, mark(d, defs, t, 18), d.name, hint(check(owner === d.id)), () => move(d.id))),
@@ -2936,6 +3023,7 @@ export default class Workspaces extends View {
     if (owner) {
       const now = groupOf(owner);
       return frame([...back(), head(owner.name),
+        ...windowRows(owner),
         row("ws-m-rename", icon("square-pen"), `Rename ${owner.name}…`, div(), () => askFor("rename", 236, owner.id)),
         owner.scratch ? editRow("ws-m-files", `Edit ${owner.name}'s settings`, owner.dir, folderTip(owner.dir))
           : row("ws-m-settings", icon("settings"), "Workspace settings\u2026", div(), () => askWsSettings(owner.id), { tip: settingsTip(owner) }),
@@ -3031,7 +3119,7 @@ export default class Workspaces extends View {
     };
     // Something typed: one flat list of what matches (filterfacts.js), the first match lit; no group headers,
     // no folding, no dragging. A right-click still opens a row's own menu.
-    if (filtering) return frame(this.filtered(t, { defs, active, assigned, sp, ps, tree, row, hint, icon, grow: (n) => { height += n; } }), (() => {
+    if (filtering) return frame(this.filtered(t, { defs, active, assigned, sp, ps, tree, row, hint, icon, named, grow: (n) => { height += n; } }), (() => {
       if (this.sel === FIRST_ROW) this.sel = null; // nothing matched: Enter does nothing (the arrows still reach New workspace)
       return footer();
     })(), filterBox);
@@ -3120,7 +3208,7 @@ export default class Workspaces extends View {
       items.push(drag(h_flex().id(`ws-act-${d.id}`).h(26).px(8).gap(9).rounded(7).items_center().flex_none().cursor_pointer()
         .text_color(d.error ? t.dim : t.foreground)
         .tooltip(`${d.error ? `workspace.jsonc: ${d.error} · right-click for more` : workspaceTip(tilde(d.root), mine.length, status, false)}\n${ACTIVE_TIP}`)
-        .child(mark(d, defs, t, 18)).child(div().flex_1().min_w(0).truncate().child(d.name))
+        .child(mark(d, defs, t, 18)).child(named(d))
         .children(tag)
         .child(d.error ? hint(div().text_color(t.blocked).child("config error")) : hint(statusMark(status, t))),
         { key, kind: "active" }, () => { closeOverlay(props().overlay); choose(d.id); },
@@ -3232,7 +3320,7 @@ export default class Workspaces extends View {
       items.push(drag(h_flex().id(`ws-def-${d.id}`).h(26).px(8).when(Boolean(r.group) || Boolean(r.under), (el) => el.pl(24)).gap(9).rounded(7).items_center().flex_none().cursor_pointer()
         .text_color(d.error ? t.dim : quiet ? t.muted : t.foreground)
         .tooltip(d.error ? `workspace.jsonc: ${d.error} · right-click for more` : workspaceTip(tilde(d.root), mine.length, status))
-        .child(mark(d, defs, t, 18).when(quiet && !moving(r), (el) => el.opacity(0.5))).child(div().flex_1().min_w(0).truncate().child(d.name))
+        .child(mark(d, defs, t, 18).when(quiet && !moving(r), (el) => el.opacity(0.5))).child(named(d))
         // A workspace.jsonc that doesn't read: "config error" in red where its ring is (the tooltip says why).
         .child(d.error ? hint(...(tag ? [tag] : []), div().text_color(t.blocked).child("config error"))
           : hint(...(tag ? [tag] : []), statusMark(status, t))),
@@ -3246,7 +3334,7 @@ export default class Workspaces extends View {
   // The switcher's rows for a typed query (menu()): All spaces, the workspaces (a folded group's too, its
   // name beside each), Scratch, its open spaces and kept folders, as filterfacts.js keeps them, drawn
   // as menu rows (the lit row, no drag). "No workspaces match …" when none does.
-  filtered(t, { defs, active, assigned, sp, ps, tree, row, hint, icon, grow }) {
+  filtered(t, { defs, active, assigned, sp, ps, tree, row, hint, icon, named, grow }) {
     const scratch = this.scratchParts(tree);
     const found = filterRows(this.query, { tree, scratch: { def: scratch.def, open: scratch.open,
       kept: scratch.kept.map((f) => ({ folder: f, name: scratchLabel(f) ?? base(f) })) },
@@ -3281,7 +3369,7 @@ export default class Workspaces extends View {
       const status = urgent(mine);
       // A hidden one is found too (Hidden folded or not), "Hidden" dim beside it; choosing it doesn't unhide it.
       const tags = [[r.group, r.hidden && "Hidden"].filter(Boolean).join(" · ")].filter(Boolean);
-      items.push(row(r.key, mark(d, defs, t, 18), d.name,
+      items.push(row(r.key, mark(d, defs, t, 18), named(d),
         d.error ? hint(...tags, div().text_color(t.blocked).child("config error"))
           : hint(...tags, statusMark(status, t)),
         () => choose(d.id),
