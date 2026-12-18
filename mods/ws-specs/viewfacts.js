@@ -1326,17 +1326,6 @@ function stalledStrip(stalled, bd, B, refused = null) {
     body: refused ? `Put back didn't run: ${refused}` : `${stalledWho(stalled)}. Start again… picks another agent to carry on from there; Put back returns ${ids.length > 1 ? "them" : "it"} to ${first}.`,
     buttons: [back, again] };
 }
-// What Put back says once it ran (a toast, said once): spec unstart --json's answer. The kept branches by name
-// ("feat/workspace-windows kept on S1: 2 commits not on main"), else that the rows are clear.
-export function putBackToast(j) {
-  const xs = arr(j?.slices);
-  if (!xs.length) return null;
-  const to = statusWords(xs[0].to);
-  const kept = xs.filter((x) => x.kept && x.branch).map((x) => `${x.branch} kept on ${x.slice}: ${x.why}`);
-  const cleared = xs.filter((x) => x.branch && !x.kept).map((x) => `${x.branch} cleared from ${x.slice}: ${x.why}`);
-  return { title: `${listWords(xs.map((x) => x.slice))} back to ${to}`,
-    body: [...kept, ...cleared].join(". ") + (kept.length || cleared.length ? "." : "Nothing in git changed.") };
-}
 
 // A repo spec on a branch: its worktree, from its file (…/docs/specs/<slug>/spec.md).
 export function specWorktree(s) {

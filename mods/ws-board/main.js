@@ -102,7 +102,7 @@ import { programOf, startChoices, firstPick, overOf, whoStarts, firstMessage, co
 import { normShape, SHAPE_CHIPS, shapeNote, specGate, skillOk, readSpecShow, specLines, sliceRow, cardEndLine } from "./shapefacts.js";
 // boardplan.js: the board's card reading, columns, agents and plan; ws-specs has a byte copy (one rule for its count).
 import {
-  boardOf, split, field, cardFromText, sortCards, expandPath, folderPath as folderPathOf, folderChoices, realOf, agentOf, rowAgentOf, planOf as planOfRule, specInfoFrom, offersBuild,
+  boardOf, split, field, cardFromText, sortCards, expandPath, folderPath as folderPathOf, folderChoices, realOf, agentOf, rowAgentOf, planOf as planOfRule, specInfoFrom, offersBuild, putBackWords,
 } from "./boardplan.js";
 // slicefacts.js imports parentfacts.js, a byte-for-byte copy of ws-switcher's (mods can't import across mods).
 import { sliceView, slicesFor, sliceOfLine, sliceOfTip, foldTip, offersStart, sliceRows, rowLines, foldKey, isSpecCard, closedRows, bodyToSave, isGroupCard, boardCards } from "./slicefacts.js";
@@ -116,7 +116,7 @@ import {
 import { RunOn } from "./runon.js";
 import { agentKey } from "./runonfacts.js";
 import { checksStart, checksToggle, checksKept, checkedPlan, droppedLine } from "./buildfacts.js";
-import { cardActions, cardMenuHeight, menuAt, phaseOf, offersOpenPr } from "./cardmenufacts.js";
+import { cardActions, cardMenuHeight, menuAt, phaseOf, offersOpenPr, putBackGate } from "./cardmenufacts.js";
 // Open PR… on a card: who gets it, its words and greyed state, and the git facts' rules.
 import { openPrUnits, factsKey, checkoutOf, pickBase, BASE_REFS, porcelainCount, openPrButton, withOpened, openedHas, readPlan, changedCards, unitFolder, baseName as prBaseName } from "./openprfacts.js";
 import { refusal, barState, keptSelection, selectsOnClick, REFUSAL_MS, FLASH_MS } from "./selectfacts.js";
@@ -592,6 +592,8 @@ function brief(task, b) {
 // Build slices… (boardplan.js planOf, buildfacts.js): the plan for a parent card, from every card on the board
 // and the agents running now. The card's button, the start dialog and Specs all read it.
 const planOf = (def, parent, tasks, info, ag = agents(), tm = terminals(), extra = {}) => planOfRule(def, parent, tasks, info, ag, tm, extra, home());
+// Build slices…'s tooltip on a spec card with stalled slices (buildfacts.js stalled): whose builder closed, first.
+const stalledTip = (plan) => { const ids = (plan?.stalled ?? []).map((x) => x.slice); return ids.length ? `${andList(ids)}'s builder${ids.length > 1 ? "s" : ""} closed. ` : ""; };
 
 // Who builds: "build" in ~/.herdr/settings.jsonc (buildfacts.js parseBuildPick / withBuildPick), read
 // and written here only. A write goes only over the text it read (a few tries when the file changed
@@ -668,6 +670,7 @@ export default class Board extends View {
     this.workspace = (this.follow ? null : props()?.workspace) ?? shared("workspaces.active") ?? null;
     this.taskSearch = InputState.new({ value: "", placeholder: "Search tasks…" });
     this.taskSearch.on("change", (_e, cx) => cx.notify());
+    this.putGate = putBackGate(); // the cards whose Put back runs now (cardmenufacts.js): once at a time each
     this.reset();
     this.initGithub(cx);
     this.load(cx);
@@ -790,17 +793,57 @@ export default class Board extends View {
   }
 
   // What a card offers in its column (cardmenufacts.js): its buttons, whether "Agent ended" shows, its menu.
-  actionsOf(task, b, ag = agents(), tm = terminals()) {
+  // stalled: a spec card's stalled slices (stalledOf), asked only for its menu.
+  actionsOf(task, b, ag = agents(), tm = terminals(), stalled = []) {
     const a = agentOf(task, ag, tm);
     return cardActions({ column: b.columns.includes(task.status) ? task.status : b.columns[0], live: Boolean(a?.live), ended: Boolean(a && !a.live),
-      tree: Boolean(task.treeThere), parent: !offersStart(this.slices, task), openPr: this.openPrList(task).length > 0 }, b);
+      tree: Boolean(task.treeThere), parent: !offersStart(this.slices, task), openPr: this.openPrList(task).length > 0, stalled }, b);
+  }
+
+  // A spec card's stalled slices (a row in flight whose builder closed: planOf's stalled, the rule Build slices… and
+  // Specs read), for its menu's Put back; none with Specs off here (spec unstart is refused then), or for another card.
+  stalledOf(task, ag = agents(), tm = terminals()) {
+    const def = defOf(this.workspace);
+    if (!def || !task?.rows?.length || !String(task.spec ?? "").trim() || task.specsOn === false) return [];
+    const main = String(task.spec).trim().toLowerCase();
+    const info = this.tasks.find((x) => String(x.spec ?? "").toLowerCase() === main && x.specInfo)?.specInfo ?? null;
+    // None while its Put back runs: the card lists the slices until its file is read again, and a second press would
+    // only be refused (cardmenufacts.js putBackGate).
+    try { return this.putGate.hide(task.file, (planOf(def, task, this.tasks, info, ag, tm).stalled ?? []).map((x) => x.slice)); }
+    catch (e) { console.error(`ws-board: stalled slices on ${task.id}: ${message(e)}`); return []; }
+  }
+
+  // Put back S1… (a spec card's menu): herdr-ws-spec spec unstart for those slices, as Specs' Put back runs it. What it
+  // kept in git is said once (boardplan.js putBackWords); a refusal's words are said (a builder came on since the
+  // menu opened: who), and nothing changed. The card's file changing redraws the board. Once at a time for a card: a
+  // second pick while it runs is dropped.
+  putBack(task, slices) {
+    const ws = this.workspace, spec = String(task?.spec ?? "").trim();
+    if (!ws || !spec || !slices?.length) return;
+    const bin = specBin(), gate = this.putGate;
+    if (!gate.begin(task.file)) return;
+    exec(bin, ["spec", "unstart", spec, ...slices, "--workspace", ws, "--json"], { timeout: 30000 })
+      .catch((e) => ({ code: 1, stdout: "", stderr: message(e) }))
+      .then((r) => {
+        gate.end(task.file);
+        let j = null;
+        try { j = JSON.parse(String(r?.stdout ?? "").trim() || "null"); } catch {}
+        if (!j?.ok) {
+          const why = j?.message ?? (String(r?.stderr ?? "").trim().split("\n").pop() || "herdr-ws-spec refused it.");
+          notify({ title: `${task.id}: nothing was put back`, body: why, level: "error" });
+          return;
+        }
+        const w = putBackWords(j);
+        if (w) notify({ title: `${task.id}: ${w.title}`, body: w.body, level: "success" });
+      });
   }
 
   // The card's menu, from its ⋯ (at: under it) or its right-click (at the pointer).
   openCardMenu(task, at = null) {
     const def = defOf(this.workspace);
     if (!def) return;
-    const menu = this.actionsOf(task, boardOf(def)).menu;
+    const ag = agents(), tm = terminals();
+    const menu = this.actionsOf(task, boardOf(def), ag, tm, this.stalledOf(task, ag, tm)).menu;
     openOverlay({ mod: "ws-board", kind: "popup", width: 230, height: cardMenuHeight(menu), ...(at ? { at } : {}),
       props: { dialog: "menu", workspace: this.workspace, owner: this.copyId, task: { file: task.file, id: task.id, title: task.title }, menu } });
   }
@@ -816,6 +859,7 @@ export default class Board extends View {
     if (ask.act === "startwith") return this.openStartWith(task);
     if (ask.act === "open") return this.openTask(task);
     if (ask.act === "goto") return run("agent.focus", { terminal: task.terminal });
+    if (ask.act === "putback") return this.putBack(task, Array.isArray(ask.slices) ? ask.slices : []);
     if (ask.act === "move" && ask.column && ask.column !== task.status) { this.move(task, ask.column, cx); cx.notify(); }
   }
 
@@ -1731,7 +1775,7 @@ export default class Board extends View {
       if (!offersBuild(plan) && !prs.length) return null;
       return h_flex().gap(6).items_center().when(!inline, (el) => el.flex_wrap()).when(inline, (el) => el.justify_end())
         .when(ended && !inline, (el) => el.child(div().w_full().text_size(11.5).text_color(t.dim).child("Agent ended")))
-        .when(offersBuild(plan), (el) => el.child(small(`build-${task.id}`, plan.label, () => this.openBuild(task), `${ended && inline ? "Its agent ended. " : ""}Pick who builds, see the order, then start one agent for them all.`)))
+        .when(offersBuild(plan), (el) => el.child(small(`build-${task.id}`, plan.label, () => this.openBuild(task), `${ended && inline ? "Its agent ended. " : ""}${stalledTip(plan)}Pick who builds, see the order, then start one agent for them all.`)))
         .children(prs);
     }
     if (last || !acts.buttons.length) return null;
@@ -2985,7 +3029,7 @@ export default class Board extends View {
     const pick = (it) => {
       if (!it) return;
       const [act, column] = it.id.startsWith("move:") ? ["move", it.column] : [it.id, null];
-      setShared(MENU_ASK, { owner: p.owner, file: p.task?.file, act, column, at: Date.now() });
+      setShared(MENU_ASK, { owner: p.owner, file: p.task?.file, act, column, slices: it.slices ?? null, at: Date.now() });
       closeOverlay(p.overlay);
     };
     return v_flex().id("card-menu").track_focus(this.handle).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)

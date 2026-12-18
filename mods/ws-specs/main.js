@@ -57,7 +57,7 @@ import { theme, settings, shared, setShared, props, home, appHome, watchFolder, 
 import * as fsp from "fs/promises";
 // Build slices… counts as the board's own button does: boardplan.js and what it imports (buildfacts.js,
 // parentfacts.js, idfacts.js) are byte copies of ws-board's, checked by the sync script.
-import { cardFromText, specBuildFor, specInfoFrom, boardOf } from "./boardplan.js";
+import { cardFromText, specBuildFor, specInfoFrom, boardOf, putBackWords } from "./boardplan.js";
 import { openFloating } from "./floatfile.js";
 import { FLOAT_STAMPS, stampsSeen, stampsStart } from "./floatfacts.js";
 import { exec } from "./posix.js";
@@ -71,7 +71,7 @@ import {
   groupsOf, decisionsOf, keyOf, rowOf, firstPick, startScreen, subLine, coversTitle, textParts, plain, latestReviews, reviewCount, against,
   toldNow, toldState, who, whoName, when, clock, ago, statusLine, whereRows, alreadyLine, keepLine, onArgs, startLine, countWords, total, listWords,
   ownBranch, byLatest, filePlace, prProps, switcherAway, AWAY, detailSig, branchStrip, prWords, sendBackError, dropWords, branchPr, prNumber, besideRows, besideMeta, tooSoon, actionArgs, cliError, againstStrip, shortDir,
-  TABS, SPEC_GROUPS, DOC_GROUPS, specKey, specsOf, specRow, specGroupsOf, firstOf, specSub, specActions, specAgent, specToldNow, toldWords, goneQuotes, docBoxes, decisionBoxes, sliceBoxes, putBackToast,
+  TABS, SPEC_GROUPS, DOC_GROUPS, specKey, specsOf, specRow, specGroupsOf, firstOf, specSub, specActions, specAgent, specToldNow, toldWords, goneQuotes, docBoxes, decisionBoxes, sliceBoxes,
   criterionRows, criteriaRight, settledRows, shapedRight, openRows, roundLabel, specSection, madeWords, specActionArgs, specError, specSig, specPrProps, specWorktree, noCard,
   docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes, buildSig, refusalFor, pruneRefusals,
 } from "./viewfacts.js";
@@ -1250,7 +1250,7 @@ export default class Specs extends View {
   }
 
   // Put back (the strip of slices whose builder closed): spec unstart for them, as the strip shows them. What it kept
-  // in git is said once (putBackToast); a refusal's words stay in the strip until the next press, nothing changed.
+  // in git is said once (boardplan.js putBackWords); a refusal's words stay in the strip until the next press, nothing changed.
   putBack(s, cx) {
     const ids = (this.specBuildCtx(s)?.stalled ?? []).map((x) => x.slice);
     if (!s?.id || !ids.length || this.busy) return;
@@ -1263,7 +1263,7 @@ export default class Specs extends View {
       try {
         const r = await cli(ws, ["spec", "unstart", s.id, ...ids]);
         if (r.error || !r.json || r.json.ok === false) { this.putBackError[s.id] = r.json?.message ?? r.error ?? "herdr-ws-spec refused it."; return; }
-        const w = putBackToast(r.json);
+        const w = putBackWords(r.json);
         if (w) notify({ title: w.title, body: w.body, level: "success" });
         setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() });
       } finally {

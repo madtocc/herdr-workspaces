@@ -8,8 +8,9 @@
 // - agentOf(): whether a card's agent is live, as the card shows it.
 // - planOf(): the build plan for a parent card (buildfacts.js buildPlan), fed every card and the agents.
 // - specBuildFor(): for a spec in Specs, what Build slices… on its one card would do, and its stalled slices.
+// - putBackWords(): what Put back says once it ran (Specs' strip and the board's card menu alike).
 
-import { buildPlan, buildKindOf, repoOfPlace, colLabel } from "./buildfacts.js";
+import { buildPlan, buildKindOf, repoOfPlace, colLabel, andList } from "./buildfacts.js";
 import { sliceRows, terminalFits } from "./slicetable.js";
 
 export const COLUMNS = ["backlog", "todo", "doing", "review", "done"];
@@ -233,4 +234,16 @@ export function specBuildFor(def, spec, cardFile, cards, info, ag, tm, home = ""
     stalled: plan.stalled ?? [], cardAgent: own?.live ? { name: own.name, terminal: card.terminal } : null,
     firstWords: colLabel(boardOf(def).columns[0]),
     parentId: String(card.id), parentFile: card.file ?? null };
+}
+
+// What Put back says once it ran (a toast, said once), in Specs and on the board: herdr-ws-spec spec unstart --json's
+// answer. The kept branches by name ("feat/workspace-windows kept on S1: 2 commits not on main"), and the cleared
+// ones, else that nothing in git changed. { title, body }, or null for no slices.
+export function putBackWords(j) {
+  const xs = (Array.isArray(j?.slices) ? j.slices : []).filter((x) => x && x.slice);
+  if (!xs.length) return null;
+  const kept = xs.filter((x) => x.kept && x.branch).map((x) => `${x.branch} kept on ${x.slice}: ${x.why}`);
+  const cleared = xs.filter((x) => x.branch && !x.kept).map((x) => `${x.branch} cleared from ${x.slice}: ${x.why}`);
+  const said = [...kept, ...cleared];
+  return { title: `${andList(xs.map((x) => x.slice))} back to ${colLabel(xs[0].to)}`, body: said.length ? `${said.join(". ")}.` : "Nothing in git changed." };
 }
