@@ -14,7 +14,7 @@ When you're asked to do something later, on a schedule, or whenever something ha
 
 ## Secrets
 
-Never ask the person to paste a token, password or cookie into the chat, and never write one into a dotfile, script or repo. Use `herdr-ws-secret` (`--help` has `list`, `http` and `run`, plus `herdr-ws-run --add --secret-env`) to make calls or run commands without seeing the value. When the needed secret isn't there, ask the person to add it in Herdr's Secrets (in the sidebar) and say which name you'll use.
+Never ask the person to paste a token, password or cookie into the chat, and never write one into a dotfile, script or repo. Use `herdr-ws-secret` (`--help` has `list`, `http` and `run`, plus `herdr-ws-run --add --secret-env`) to make calls or run commands without seeing the value; `copy` is the person's (Secrets' Copy value) and refuses agents. When the needed secret isn't there, ask the person to add it in Herdr's Secrets (in the sidebar) and say which name you'll use.
 
 ## Helper agents: hc
 

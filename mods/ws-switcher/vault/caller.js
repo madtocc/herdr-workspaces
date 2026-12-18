@@ -48,11 +48,20 @@ const AGENTS = ["claude", "codex", "agy", "antigravity", "pi", "gemini", "grok",
 // that names the agent), so: what agent CLIs put in their commands' environment, else the
 // nearest parent process with a known agent's name, else the parent's own name.
 export function agentName(env = process.env) {
+  const k = knownAgent(env);
+  return k.agent || k.parent;
+}
+
+// { agent, parent }: agent is a known agent CLI's name when this runs under one (what agent CLIs put
+// in their commands' environment, else a parent process up to six levels with a known agent's
+// name), else null; parent is the nearest parent's own name. Only what the caller's environment and
+// process tree say: a process that clears those and leaves the tree (a double fork) isn't seen.
+export function knownAgent(env = process.env) {
   const ai = env.AI_AGENT || "";
-  if (ai) return ai.startsWith("claude") ? "claude" : ai.split(/[_\s]/)[0];
-  if (env.CLAUDECODE) return "claude";
-  if (Object.keys(env).some((k) => k.startsWith("CODEX_"))) return "codex";
-  if (env.GEMINI_CLI) return "gemini";
+  if (ai) return { agent: ai.startsWith("claude") ? "claude" : ai.split(/[_\s]/)[0], parent: null };
+  if (env.CLAUDECODE) return { agent: "claude", parent: null };
+  if (Object.keys(env).some((k) => k.startsWith("CODEX_"))) return { agent: "codex", parent: null };
+  if (env.GEMINI_CLI) return { agent: "gemini", parent: null };
   let pid = process.ppid;
   let first = null;
   for (let i = 0; i < 6 && pid > 1; i++) {
@@ -62,10 +71,10 @@ export function agentName(env = process.env) {
     if (!m) break;
     const name = path.basename(m[2]);
     if (first === null) first = name;
-    if (AGENTS.includes(name)) return name === "antigravity" ? "agy" : name;
+    if (AGENTS.includes(name)) return { agent: name === "antigravity" ? "agy" : name, parent: first };
     pid = Number(m[1]);
   }
-  return first;
+  return { agent: null, parent: first };
 }
 
 let cached = null;

@@ -49,7 +49,8 @@ For the person (and Herdr's Secrets screen), --json on each:
   herdr-ws-secret copy <name> [--workspace ID | --global] [--clear-after SECONDS]
                   puts a Standard value on the clipboard (never printed) and empties it after 30s
                   unless something replaced it. Only a secret not held to hosts or commands, which
-                  any command could already get through run; Protected ones never leave the broker
+                  any command could already get through run; Protected ones never leave the broker.
+                  It's yours: run by an agent, it's refused
   herdr-ws-secret rm <name> [--workspace ID | --global]
   herdr-ws-secret sync                         refresh the list of Protected secrets from the broker
   herdr-ws-secret broker install [--rebuild]|status|restart|uninstall

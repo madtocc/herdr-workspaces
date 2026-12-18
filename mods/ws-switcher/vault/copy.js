@@ -2,8 +2,11 @@
 // value), emptied again after COPY_CLEAR_S when nothing replaced it. Nothing is printed but the
 // name and where it went. Only a secret copyRefusal lets through: one any agent could already take
 // out by its own rules (run with any command, or HTTP to any host), so this widens nothing.
+// It's the person's: run by an agent (knownAgent: its environment or a parent process), it's refused.
+// That stops an agent that follows its guide or tries the easy way; one set on the value still has
+// `run`, as with any Standard secret (Protected is what keeps a value from agents).
 import { fail } from "./base.js";
-import { caller } from "./caller.js";
+import { caller, knownAgent } from "./caller.js";
 import { readMeta, standardValue } from "./store.js";
 import { noteUse, noteAttempt } from "./use.js";
 import { copyText, clearLater } from "./clip.js";
@@ -39,6 +42,11 @@ export async function copyEntry({ name, scope, clearAfter = COPY_CLEAR_S, worksp
   if (!entry) throw fail("not_found", `no secret named ${name} in ${where}`);
   const who = caller({ workspace, global });
   const use = { via: "copy", target: "clipboard", who };
+  const agent = knownAgent().agent;
+  if (agent) {
+    noteAttempt([{ name, entry }], { ...use, why: "refused" });
+    throw fail("refused", `copy is for the person, not agents (this runs under ${agent}): they use Copy value in Herdr's Secrets. Use the secret with herdr-ws-secret http or run`);
+  }
   const why = copyRefusal(entry, Date.now());
   if (why) {
     const kind = entry.tier !== "protected" && isExpired(entry, Date.now()) ? "expired" : "refused";
