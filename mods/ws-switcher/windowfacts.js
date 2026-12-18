@@ -152,3 +152,62 @@ export function mayClaim({ multi, shownHere, lead, age }) {
   if (!multi) return true;
   return shownHere || (lead && age >= CLAIM_LATE_MS);
 }
+
+// A destination for another window (a bell or Needs you row's target, a board or History command, an
+// Investigate, a space chosen from All spaces): that window opens it once, as its own click would.
+// Each is a file in the live folder named for the window it's for, taken (removed) when it's opened;
+// one older than GO_MS is dropped, so a window that was frozen doesn't jump later.
+export const GO_MS = 30000;
+const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const plain = (v) => PLAIN.test(String(v ?? ""));
+export const goName = (key, at, tag) => `.go-${key}-${at}-${tag}.json`;
+// The file's time when it's for window `key`, else null.
+export function goFor(name, key) {
+  const m = String(name ?? "").match(/^\.go-(.+)-(\d{13})-[a-z0-9]+\.json$/);
+  return m && m[1] === key ? Number(m[2]) : null;
+}
+// Any window's destination file's time (for dropping old ones), else null.
+export const goAt = (name) => { const m = String(name ?? "").match(/^\.go-.+-(\d{13})-[a-z0-9]+\.json$/); return m ? Number(m[1]) : null; };
+
+// The commands a destination may carry: a workspace's screen, a card on its board, Specs on a spec,
+// History at a conversation (main.js showScreen(), historyAt()). Nothing else runs from a file.
+const SHOW = /^ws-switcher\.(show\/[A-Za-z0-9._-]+\/[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*){0,2}|history-at\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*)$/;
+
+// A destination as read from a file: only the kinds and fields main.js opens, else null.
+export function cleanGo(go) {
+  if (!go || typeof go !== "object") return null;
+  const str = (v) => (typeof v === "string" && v.length < 300 ? v : null);
+  switch (go.kind) {
+    case "agent": return plain(go.terminal) ? { kind: "agent", terminal: go.terminal } : null;
+    case "tab": return plain(go.tab) ? { kind: "tab", tab: go.tab } : null;
+    case "space": return plain(go.space) ? { kind: "space", space: go.space, ...(plain(go.tab) ? { tab: go.tab } : {}), ...(plain(go.pane) ? { pane: go.pane } : {}) } : null;
+    case "history": return plain(go.ws) ? { kind: "history", ws: go.ws, runId: plain(go.runId) ? go.runId : "" } : null;
+    case "board": return plain(go.ws) && plain(go.taskId) ? { kind: "board", ws: go.ws, taskId: go.taskId } : null;
+    case "investigate": return plain(go.runId) ? { kind: "investigate", runId: go.runId, word: str(go.word) } : null;
+    case "action": {
+      if (!SHOW.test(String(go.name ?? ""))) return null;
+      const sp = go.specs && typeof go.specs === "object" && plain(go.specs.workspace) ? go.specs : null;
+      const specs = sp && str(sp.spec) ? { workspace: sp.workspace, spec: sp.spec } : sp && str(sp.id) ? { workspace: sp.workspace, id: sp.id } : null;
+      return { kind: "action", name: go.name, ...(specs ? { specs } : {}) };
+    }
+    default: return null;
+  }
+}
+
+// The workspace a destination is in: its agent's or tab's space's (the assignments), or the one it
+// names. null: none (All spaces, Needs you, a dialog), so it opens in the window it was chosen in.
+export function goWorkspace(go, { agents = [], spaces = [], assigned = {} } = {}) {
+  if (!go || typeof go !== "object") return null;
+  const owner = (space) => (space && typeof assigned[space] === "string" ? assigned[space] : null);
+  switch (go.kind) {
+    case "agent": return owner(agents.find((a) => a?.address === go.terminal)?.space);
+    case "tab": return owner(spaces.find((s) => (s?.tabs ?? []).some((t) => t?.id === go.tab))?.id);
+    case "space": return owner(go.space);
+    case "history": case "board": return plain(go.ws) ? go.ws : null;
+    case "action": {
+      const m = String(go.name ?? "").match(/^ws-switcher\.(?:show\/(?!inbox$)[A-Za-z0-9._-]+\/([A-Za-z0-9][A-Za-z0-9._-]*)|history-at\/[^/]+\/[^/]+\/([A-Za-z0-9][A-Za-z0-9._-]*))/);
+      return m ? m[1] ?? m[2] ?? null : null;
+    }
+    default: return null;
+  }
+}

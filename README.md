@@ -1009,7 +1009,8 @@ menu) when you hide one or bring it back,
 `~/.herdr/windows/` when you open a workspace in a window of its own (macOS: that window's
 own Herdr folder, made from a copy of your Herdr folder's mods, themes, keys and programs; each
 window's record of the workspace it shows; the space assignments the windows share; the leading
-window's automation state for the others), and to open one or bring it forward it runs `open`,
+window's automation state for the others; for a moment, where another window should go: an agent,
+a card or a space you picked for it), and to open one or bring it forward it runs `open`,
 `lsof`, `nc`, `lockf`, `rsync` and `osascript` (a one-line script that asks macOS to activate that window),
 task files in `~/.herdr/workspaces/<id>/tasks/` and automation files in
 `~/.herdr/workspaces/<id>/automations/` and `~/.herdr/automations/` (the

@@ -22,52 +22,52 @@
 //   as files in the inbox, as they do to the background runner. A workspace window's settings.json is
 //   the person's with Herdr's attention sounds and desktop notifications off unless it leads, so an
 //   agent needing you rings once.
+// - A destination in a workspace another window shows (a bell or Needs you row, a board card, History,
+//   Investigate, a space or agent chosen from All spaces) is sent to that window as a file in the live
+//   folder (goName()): it opens it once, as its own click would, and comes forward; the window it was
+//   chosen in stays as it was. A plain choice of the workspace sends nothing, so that window's view stays.
 //
 // Shared state (this window's copies):
-//   workspaces.windows      { at, held: { [workspace id]: { key, pending } } }: the workspaces other
-//                           windows show (pending: still opening), renewed every BEAT_MS
-//   workspaces.window.ask   [{ id, action: "open" | "raise", ws, at }]: the switcher's popup asks this
-//                           copy to open a workspace's window or bring it forward, each id once
+//   workspaces.windows      the workspaces other windows show, published here every BEAT_MS, and
+//   workspaces.window.ask   what any copy asks this one (the switcher's popup, Needs you, the status bar,
+//                           the lists): windowask.js, which those mods carry a copy of
 //   workspaces.window.main  (a workspace window's) the person's own app home, whose settings it follows
 
 import { home, appHome, shared, setShared, readTextFile, writeTextFile, watchFolder, notify, window, checking } from "herdr";
 import * as fs from "fs/promises";
 import { exec } from "./posix.js";
 import { drainAsks } from "./beside.js";
+import { HELD_KEY, ASK_KEY, heldElsewhere, askWindow, sendElsewhere } from "./windowask.js";
 import {
-  BEAT_MS, STALE_MS, LEAD_WAIT_MS, ASSIGNED_FILE, STATE_FILE, STATE_KEYS, windowsDir, liveDir, keyOf, isWindowHome, nameFor, validId,
+  BEAT_MS, LEAD_WAIT_MS, ASSIGNED_FILE, STATE_FILE, STATE_KEYS, windowsDir, liveDir, keyOf, isWindowHome, nameFor, validId,
   parseRecord, liveOf, holderOf, heldMap, leaderOf, merge3, sameMap, freshLayout, windowSettings, seedShared,
+  GO_MS, goName, goFor, goAt, cleanGo,
 } from "./windowfacts.js";
 
-export const HELD_KEY = "workspaces.windows";
-export const ASK_KEY = "workspaces.window.ask";
+// What any mod asks (windowask.js, copied into the mods that ask), for main.js too.
+export { HELD_KEY, ASK_KEY, heldElsewhere, askWindow, sendElsewhere };
 export const MAIN_KEY = "workspaces.window.main";
 
 const helper = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-window.sh`;
 const said = (e) => String(e?.message ?? e);
 const nameOf = (id) => (shared("workspaces.defs") ?? []).find((d) => d.id === id)?.name ?? id;
+// A file in the live folder removed (Herdr's fs writes only under its own app home); strict: false when
+// it was already gone or couldn't be removed.
+const drop = async (path, strict = false) => {
+  try { return (await exec("rm", strict ? ["--", path] : ["-f", "--", path])).code === 0; } catch { return false; }
+};
 const lastLine = (r) => String(r?.stderr ?? "").trim().split("\n").pop() || `It stopped (${r?.code}).`;
 
 export const windowsOn = () => window()?.platform === "macos";
 
-// Any copy: the other window that shows workspace `id` (as the sidebar copy last published), else null.
-export function heldElsewhere(id) {
-  const h = shared(HELD_KEY);
-  if (!id || !h || !(Date.now() - Number(h.at) < STALE_MS)) return null;
-  return h.held?.[id] ?? null;
-}
-
-// Any copy: ask the sidebar copy to open workspace `ws`'s window, or bring it forward.
-export function askWindow(action, ws) {
-  const now = Date.now();
-  const q = (Array.isArray(shared(ASK_KEY)) ? shared(ASK_KEY) : []).filter((a) => a && now - (a.at ?? 0) < 15000);
-  setShared(ASK_KEY, [...q, { id: `${now}-${Math.random().toString(36).slice(2, 7)}`, action, ws, at: now }].slice(-8));
-}
-
 export class Windows {
   // show(id): shows workspace `id` in this window (main.js show(), without asking about other windows).
-  constructor({ show }) {
+  // go(dest, cx): opens a destination here (main.js goHere()); ready(): this window may take one now.
+  constructor({ show, go = () => {}, ready = () => true }) {
     this.show = show;
+    this.go = go;
+    this.ready = ready;
+    this.goBusy = false;
     this.home = home();
     this.app = appHome();
     this.key = keyOf(this.app, this.home);
@@ -182,6 +182,7 @@ export class Windows {
     else this.assignedBase = null;
     if (this.isWindow && now - this.settingsSeen.at >= 2000) this.syncSettings();
     this.takeAsks(cx);
+    this.takeGo(cx);
   }
 
   // The popup's asks (askWindow()), each once.
@@ -191,7 +192,7 @@ export class Windows {
     for (const a of r.run) {
       if (!validId(a.ws)) continue;
       if (a.action === "open") this.open(a.ws, cx);
-      else if (a.action === "raise") this.raise(a.ws, cx);
+      else if (a.action === "raise") this.raise(a.ws, cx, cleanGo(a.go));
     }
   }
 
@@ -318,21 +319,65 @@ export class Windows {
     }
   }
 
-  // Bring forward the window that shows workspace `id`. None any more (it closed, or crashed): it's
-  // shown here, as a choice of a free workspace is.
-  async raise(id, cx) {
+  // Bring forward the window that shows workspace `id`, which opens `go` first when there is one. None
+  // any more (it closed, or crashed): it's shown here, as a choice of a free workspace is, and `go` too.
+  async raise(id, cx, go = null) {
     if (!validId(id) || this.busy.has(id) || checking()) return;
     const rec = this.elsewhere(id);
-    if (!rec) return this.show(id);
-    if (rec.pending) return notify({ title: `${nameOf(id)}'s window is still opening`, body: "It comes up in a moment.", level: "info" });
+    const here = () => { this.show(id); if (go) this.go(go, cx); };
+    if (!rec) return here();
+    // Sent before it comes forward, so it opens the destination as it does; a window still opening
+    // takes it once it shows its workspace.
+    const sent = go ? await this.send(rec.key, id, go) : null;
+    if (rec.pending) return notify({ title: `${nameOf(id)}'s window is still opening`, body: go ? "It opens that in a moment." : "It comes up in a moment.", level: "info" });
     this.busy.add(id);
     try {
       const r = await exec(helper(), ["raise", rec.home], { timeout: 20000 });
-      if (r.code === 2) { this.dead[rec.key] = rec.at; this.records = this.records.filter((x) => x.key !== rec.key); this.tick(cx); this.show(id); }
-      else if (r.code !== 0) this.failed(id, "raise", r);
+      if (r.code === 2) {
+        this.dead[rec.key] = rec.at; this.records = this.records.filter((x) => x.key !== rec.key); this.tick(cx);
+        if (sent) await drop(sent);
+        here();
+      } else if (r.code !== 0) {
+        // Not opened later by surprise: a window that didn't answer doesn't take it once it does.
+        if (sent) await drop(sent);
+        this.failed(id, "raise", r);
+      }
     } catch (e) {
       this.failed(id, "raise", { code: 1, stderr: said(e) });
     } finally { this.busy.delete(id); }
+  }
+
+  // A destination for the window `key`: its file (the path), else null.
+  async send(key, ws, go) {
+    const at = Date.now();
+    const path = `${this.dir}/${goName(key, at, Math.random().toString(36).slice(2, 8).replace(/[^a-z0-9]/g, "") || "x")}`;
+    try { await writeTextFile(path, JSON.stringify({ ws, go, at, from: this.key }), null); return path; }
+    catch (e) { console.log(`ws-switcher: couldn't send ${ws}'s window where to go: ${said(e)}`); return null; }
+  }
+
+  // The destinations other windows sent this one: each opened once (its file removed first), in the
+  // order they were sent; a stale one dropped, and so is any window's older than a few minutes.
+  async takeGo(cx) {
+    if (this.goBusy || !this.ready()) return;
+    this.goBusy = true;
+    try {
+      let names = [];
+      try { names = (await fs.readdir(this.dir)).filter((n) => n.startsWith(".go-")); } catch { return; }
+      const now = Date.now();
+      const mine = names.map((n) => ({ n, at: goFor(n, this.key) })).filter((x) => x.at != null).sort((a, b) => a.at - b.at);
+      for (const { n, at } of mine) {
+        const path = `${this.dir}/${n}`;
+        const text = await readTextFile(path).catch(() => null);
+        // Taken once: removed before it's opened (Herdr's fs writes only under its own app home).
+        if (!(await drop(path, true))) continue;
+        if (now - at > GO_MS) continue;
+        let msg = null;
+        try { msg = JSON.parse(text ?? "null"); } catch { msg = null; }
+        const go = cleanGo(msg?.go);
+        if (go) { try { this.go(go, cx); } catch (e) { console.log(`ws-switcher: couldn't open what another window sent: ${said(e)}`); } }
+      }
+      for (const n of names) { const at = goAt(n); if (at != null && now - at > 10 * GO_MS) await drop(`${this.dir}/${n}`); }
+    } finally { this.goBusy = false; }
   }
 
   // A toast that names the workspace; its click tries again.

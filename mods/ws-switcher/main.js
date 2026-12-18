@@ -23,8 +23,9 @@
 //   workspaces.windows   { at, held: { [workspace id]: { key, pending } } }: the workspaces other Herdr windows show
 //                        (windows.js, written by this sidebar copy every 5 s): choose() brings that window forward
 //                        instead of switching, and the switcher's rows draw a window glyph after their names
-//   workspaces.window.ask  [{ id, action: "open" | "raise", ws, at }]: the switcher's popup asks this sidebar copy to open
-//                        a workspace in a window of its own (Open in New Window) or bring its window forward, each id once
+//   workspaces.window.ask  [{ id, action: "open" | "raise", ws, go?, at }]: the switcher's popup asks this sidebar copy to open
+//                        a workspace in a window of its own (Open in New Window) or bring its window forward, each id once;
+//                        go (Needs you, the status bar, the spaces and agents lists): a destination that window opens once
 //   workspaces.window.main  (in a workspace window) the first window's app home, whose settings.json it follows
 //   workspaces.create    a time: the menu asks this block to make a workspace
 //   workspaces.scratch   { at, name? }: the New scratch space dialog asks this block for a scratch space (scratch.js)
@@ -329,8 +330,9 @@ import { splitArgv } from "./splitfacts.js";
 import { holderTabIds, realTabs, holderOnly } from "./holderfacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
 import { NotifLog } from "./notiflog.js";
-import { Windows, heldElsewhere, askWindow, windowsOn } from "./windows.js";
-import { mayClaim } from "./windowfacts.js";
+import { Windows, heldElsewhere, askWindow, sendElsewhere, windowsOn } from "./windows.js";
+import { mayClaim, goWorkspace } from "./windowfacts.js";
+import { OPEN_KEY as SPECS_OPEN_KEY } from "./tellfacts.js";
 import { SpecsTell } from "./specstell.js";
 import { ANSWERS_KEY, allowVerdict, screenLines, sameScreen, putAnswer, hcWhy, isMenuScreen, claimReply, MENU_NOTE, PLAIN_NAME, SCREEN_MAX, REPLY_MAX, TEXT_MAX } from "./notif.js";
 import { rulePath, wsFilePath, appendRule, ruleText, instructionsStarter, briefStarter, fileRows, ruleTargets, ruleWhere, ruleToast, fileCommand } from "./rulesfacts.js";
@@ -843,7 +845,9 @@ export default class Workspaces extends View {
     this.bg = { known: false, owner: false, rev: null, tries: 0, tried: 0, failed: false };
     // Workspace windows (windows.js): what the other windows show, the assignments they share, and
     // which window runs what only one may (the automations, the watches, the bell's reads, the rings).
-    this.win = new Windows({ show: (id) => showHere(id) });
+    // A destination another window sent (a bell row's, a board card, an agent) opens here once this
+    // window shows its own workspace (goHere()).
+    this.win = new Windows({ show: (id) => showHere(id), go: (dest, cx) => this.goHere(dest, cx), ready: () => !this.win?.isWindow || Boolean(this.winShown) });
     this.win.start(cx);
     // The bell's log (notiflog.js): read once, then kept from the timers below. With other windows open,
     // only the leading one reads what's new into it; the others take what it wrote.
@@ -950,6 +954,8 @@ export default class Workspaces extends View {
   // size gives way to the terminals for an agent or a tab.
   openNotification(target, cx) {
     if (!target || typeof target !== "object") return;
+    // In a workspace another window shows (windows.js): that window opens it and comes forward.
+    if (this.elsewhere(target)) return;
     const back = () => { if (shared("workspaces.screen")) setShared("workspaces.screen", null); };
     const id = (v) => (/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(v ?? "")) ? String(v) : null);
     switch (target.kind) {
@@ -996,6 +1002,38 @@ export default class Workspaces extends View {
         return;
       }
     }
+  }
+
+  // A destination's workspace, when another window shows it: sent there (true); else false, opened here.
+  elsewhere(dest) {
+    if (!this.win?.loaded) return false;
+    return this.away(goWorkspace(dest, { agents: agents(), spaces: spaces(), assigned: shared("workspaces.assigned") ?? {} }), dest);
+  }
+
+  // sendElsewhere(), but never for what another window sent here: that opens here, so two windows whose
+  // records are a moment old can't pass it back and forth.
+  away(ws, go) { return !this.goingHere && sendElsewhere(ws, go); }
+
+  // A destination another window sent (windows.js takeGo(), cleanGo()): opened here as its own click opens it.
+  goHere(dest, cx) {
+    this.goingHere = true;
+    try { this.goHereNow(dest, cx); } finally { this.goingHere = false; }
+  }
+
+  goHereNow(dest, cx) {
+    if (dest.kind === "investigate") return this.investigate(dest.runId, cx, dest.word ?? null);
+    if (dest.kind === "space") {
+      if (!spaces().some((s) => s.id === dest.space)) return;
+      if (shared("workspaces.screen")) setShared("workspaces.screen", null);
+      run("space.select", { id: dest.space });
+      if (dest.tab) run("tab.select", { id: dest.tab });
+      if (dest.pane && panes().some((p) => p.pane === dest.pane)) run("pane.focus", { pane: dest.pane });
+      return;
+    }
+    const sp = dest.specs;
+    if (sp?.spec) setShared(SPECS_OPEN_KEY, { workspace: sp.workspace, spec: sp.spec, at: Date.now() });
+    else if (sp?.id) setShared(SPECS_OPEN_KEY, { workspace: sp.workspace, id: sp.id, at: Date.now() });
+    this.openNotification(dest, cx);
   }
 
   // An Allow or a Reply from a row of the bell's list opened in place, or of Needs you's (ws-inbox), which asks the
@@ -1522,14 +1560,19 @@ export default class Workspaces extends View {
     // A workspace window follows only once it has shown its own workspace (its first shown space is
     // whatever Herdr picked).
     const settled = !this.win?.isWindow || this.winShown;
-    if (settled && shown && (shown !== this.shown || madeTab) && this.known.has(shown)) {
+    // The space just handed to another window is still shown for a moment: it isn't chosen again.
+    const handed = this.handed && this.handed.space === shown && Date.now() - this.handed.at < 1500;
+    if (settled && shown && (shown !== this.shown || madeTab) && this.known.has(shown) && !handed) {
       const owner = ownerOf(shown), before = this.shown;
       this.shown = shown;
-      // A space of a workspace another window shows (windows.js): that window comes forward, and this one
-      // goes back to the space it showed (none left: its workspace's empty block covers this one).
+      // A space of a workspace another window shows (windows.js): that window comes forward on it, and this
+      // one goes back to the space it showed, still what it was (none left: its workspace's empty block
+      // covers this one).
       if (owner && owner !== active && heldElsewhere(owner)) {
-        askWindow("raise", owner);
-        if (before && sp.some((s) => s.id === before)) { run("space.select", { id: before }); return; }
+        const fp = focused();
+        askWindow("raise", owner, { kind: "space", space: shown, ...(tabNow ? { tab: tabNow } : {}), ...(fp?.pane ? { pane: fp.pane } : {}) });
+        this.handed = { space: shown, at: Date.now() };
+        if (before && sp.some((s) => s.id === before)) { this.shown = before; run("space.select", { id: before }); return; }
       } else if (owner !== active) { active = owner; setShared("workspaces.active", active); }
     }
     if (active && shown && assigned[shown] === active) {
@@ -2098,6 +2141,8 @@ export default class Workspaces extends View {
     if (!r) { notify({ title: "That run isn't there any more", body: "Only an automation's last runs are kept, so there's nothing to investigate.", level: "warning" }); return; }
     const def = (shared("workspaces.defs") ?? []).find((d) => d.id === r.ws && !d.error) ?? null;
     if (!def) { notify({ title: `Couldn't investigate ${r.name}`, body: "Its workspace isn't there any more.", level: "warning" }); return; }
+    // Another window shows its workspace: the reviewer starts there, in front.
+    if (this.away(r.ws, { kind: "investigate", runId: id, word: typeof word === "string" ? word : null })) return;
     const preset = presetsFor(r.ws).find((x) => x.name === "reviewer");
     if (!preset) {
       notify({ title: `No reviewer preset in ${def.name}`, body: "Investigate starts the reviewer preset: add one in Agent presets, then press it again.", level: "warning" });
@@ -2765,6 +2810,7 @@ export default class Workspaces extends View {
     if (key === "inbox") return this.openInbox();
     if (!screenOf(key) || screenOf(key).space || !plain(ws)) return;
     if (!(shared("workspaces.defs") ?? []).some((d) => d.id === ws)) return;
+    if (this.away(ws, { kind: "action", name: `ws-switcher.${c}` })) return;
     this.openScreen(ws, key, cx);
     if (key === "board" && plain(card) && featureOn("board")) setShared("workspaces.board.open", { ws, taskId: card, at: Date.now(), ...(how === "reveal" ? { mode: "reveal" } : {}) });
     // show/specs/<workspace>/<home>/<slug>: Specs on that spec (the toast of answers an ended agent wasn't told).
@@ -2781,6 +2827,7 @@ export default class Workspaces extends View {
     const plain = (v) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(v ?? ""));
     if (!plain(app) || !plain(cid) || !featureOn("history")) return;
     const ws = plain(w) && (shared("workspaces.defs") ?? []).some((d) => d.id === w) ? w : null;
+    if (this.away(ws, { kind: "action", name: `ws-switcher.${c}` })) return;
     this.openHistory(ws, cx);
     setShared("workspaces.history.open", { ws, conversation: { app, id: cid }, at: Date.now() });
   }
@@ -2793,6 +2840,8 @@ export default class Workspaces extends View {
     if (!screenOf(key)) return;
     if (!find(layout(), "screens-body")?.children?.some((c) => c.id === `screen-${key}`)) return this.openBoard(id, cx, screenOf(key));
     if (!(shared("workspaces.defs") ?? []).some((d) => d.id === id)) return;
+    // Another window shows it: that window shows the screen.
+    if (this.away(id, { kind: "action", name: `ws-switcher.show/${key}/${id}` })) return;
     if (shared("workspaces.active") !== id) choose(id);
     setShared("workspaces.screen", { ws: id, screen: key, at: Date.now() });
   }

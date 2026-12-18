@@ -69,6 +69,8 @@ import * as fs from "fs/promises";
 import { claudeReportRows, agyReportRows, codexReportRows, codexRolloutRows, claudeStatusRows, barPlans, canTurnOff, customizeRows, planOn, unitOn, usageUnits, panelBlocks, barText, subBarText, hoverLines, resetsText, agoText, staleOf, followFeature, firstWaiting, isWarm, defaultAccounts, envArgs, accountLabel, pendingText } from "./usagefacts.js";
 import { SETTINGS_FILE, parseSettings, featureOn, withUsageSetting } from "./settingsfacts.js";
 import { askQueue } from "./drawerfacts.js";
+// Workspace windows (ws-switcher's windows.js): windowask.js is a copy of ws-switcher's (scripts/copies.txt).
+import { sendElsewhere } from "./windowask.js";
 
 // The bottom terminal panel (ws-tabs' drawer.js does it): Terminal asks the tab bar's main copy to toggle it
 // (shared "workspaces.terminal.ask") and is lit while it's open (shared "workspaces.terminal.state").
@@ -744,6 +746,8 @@ export default class WorkspaceStatus extends View {
         .when(needs > 0, el => el.child(div().id("agent-needs").ml(-4).px(4).rounded(4).text_color(t.blocked)
           .when(Boolean(wait), el => el.cursor_pointer().hover(s => s.bg(t.hover)).tooltip(wait.tip)
             .on_click(() => {
+              // Its workspace in another window: that window goes to it, and this one stays.
+              if (wait.terminal && sendElsewhere(wait.owner, { kind: "agent", terminal: wait.terminal })) return;
               if (shared("workspaces.screen")) setShared("workspaces.screen", null);
               // Its workspace first (firstWaiting()'s owner), so an empty one's block gives way.
               if ((shared("workspaces.active") ?? null) !== wait.owner) setShared("workspaces.active", wait.owner);
