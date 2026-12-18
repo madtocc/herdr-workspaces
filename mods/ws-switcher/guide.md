@@ -35,6 +35,10 @@ To hand work to another agent, use the `hc` skill (or read `hc --skill`) before 
 - A workspace's `BRIEF.md` (next to its `AGENTS.md`) says where its work stands. Read it when helpful.
 - When asked to note something for later, write `<workspace>/notes/<YYYY-MM-DD-HHMM>-<words>.md`: first line is the title, plain markdown, no front matter.
 
+## Running the app: leave a run button
+
+Once you've got the person's app or server running for them in a workspace (not Scratch, not Windows), also leave it as a run button in the tab bar. Its file is `commands.json` in the workspace's config folder (`~/.herdr/workspaces/<id>/`; make it `{ "commands": [] }` if missing, keep what's there). Unless an entry already has the same `command` and `subfolder`, add one with an `id` and `name` no other entry has, e.g. `{ "id": "web", "name": "Web", "command": "npm run dev", "folderMode": "space", "subfolder": "apps/web" }`: `"folderMode": "space"` runs it in whichever space (worktree) is shown, `subfolder` relative to the space's folder, the one you were started in (leave it out for that folder itself). Never write `.run-commands.json`: allowing a command is theirs. Say you added it, and that your own run is separate (stop it before using the button); its first click shows the exact command and asks Allow & Run.
+
 ## What's waiting for the person
 
 When asked what is waiting for them ("what needs me?"), run `herdr-ws-inbox --all` (without `--all`: this workspace; `--json` for fields) and answer from it. It is read-only; accepting, declining and allowing stay theirs in Herdr.

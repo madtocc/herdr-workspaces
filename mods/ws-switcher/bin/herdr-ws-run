@@ -147,6 +147,8 @@ Have an agent do something later, from a folder in the workspace:
                   The person has to allow a check you add before it runs:
                   Herdr asks them with a toast as soon as it's added, and
                   the automation doesn't start until they do. Tell them.
+                  When they allow it, an agent in a Herdr terminal that
+                  added it gets a line "Allowed: NAME in WORKSPACE".
   --card          also put a card for each run on the workspace's board
   --keep          leave each run's tab open when its agent finishes (the newest
                   three stay). Without it the tab closes a few seconds after
@@ -597,6 +599,13 @@ $usage" ;;
   fi
   [ -n "$desc" ] || desc=$(printf '%s\n' "$prompt" | sed -n '/[^[:space:]]/{p;q;}' | sed -E 's/^[[:space:]]+//; s/^(.{77}).+$/\1…/')
 
+  # The agent adding it, when it runs in a Herdr terminal and there's a check or a script for the
+  # person to allow: Herdr tells that agent "Allowed: …" when they do (only while it's still there).
+  adder=
+  if [ -n "$check" ] || [ -n "$shell" ]; then
+    case ${HC_TERMINAL_ID:-} in ""|[!A-Za-z0-9]*|*[!A-Za-z0-9_-]*) ;; *) adder=$HC_TERMINAL_ID ;; esac
+  fi
+
   # Written aside, then moved in, so Herdr never reads half a file.
   tmp=$autos/.$name.$$.tmp
   {
@@ -626,6 +635,10 @@ $usage" ;;
     [ -z "$card" ] || echo "card: true"
     [ -z "$keep" ] || echo "keep: true"
     [ -z "$remote" ] || echo "remote_control: true"
+    if [ -n "$adder" ]; then
+      echo "added_by: $adder"
+      echo "added_at: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    fi
     echo ---
     printf '%s\n' "$prompt"
   } > "$tmp"
@@ -664,6 +677,7 @@ $usage" ;;
   elif [ -n "$check" ]; then
     echo "The check needs the person's OK before it runs: Herdr asks them with a toast now, and Automations has Allow this check. Until then this automation doesn't start. Tell them."
   fi
+  [ -z "$adder" ] || echo "When they allow it, Herdr tells you here (\"Allowed: $name in …\"), so you needn't wait for them to say so."
   echo "File: $file"
   if [ -n "$glob" ]; then echo "To cancel: herdr-ws-run --off $name --global"
   else echo "To cancel: herdr-ws-run --off $name --workspace $wsid"; fi

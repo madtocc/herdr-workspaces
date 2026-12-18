@@ -74,10 +74,17 @@
 // 11. Merge… (mergedialog.js, mergefacts.js, copied from ws-switcher): the Merge pull request dialog, which is this mod
 //    with props { dialog: "merge", … }; a Worktrees row and a board card open it, nothing in Changes does. The switcher merges
 //    (ws-switcher/mergerun.js). close() has it say it's gone (shared "workspaces.pr.merge.open").
+// 12. Projects (ws-spaces): a folder pinned from a Projects row (shared "workspaces.changes.target", which the
+//    switcher's sidebar copy publishes for "workspaces.changes.open") is what it shows until ↩ (unpin()), as a Cmd-click
+//    pins Files; full size with no space of the workspace's (shared "workspaces.screen" folder, space null) too.
+// 13. Close (viewclose.js): the tab bar's × on Changes shown full size asks this copy (on its 400ms timer) to close:
+//    back to the terminals, and the pinned folder, the checkout picked, the filter and the open file are forgotten
+//    (resetView()); a commit message typed stays.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, Popup, h_resizable, resizable_panel, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, readTextFile, watchFolder, theme, settings, props, shared, setShared, checking, machines, home, window, openOverlay } from "herdr";
 import { exec } from "./posix.js";
+import { closeAskFor, takeClose, leaveView } from "./viewclose.js";
 import { locate, toRemember, placeKey } from "./follow.js";
 import { repoStatus, dueNow, statusRequest, settleRequest } from "./gitscan.js";
 import {
@@ -235,7 +242,44 @@ export default class Changes extends View {
     if (next) setShared("workspaces.follow", next);
   }
 
-  key() { return placeKey(this.place()); }
+  // Where it shows: the folder it follows, or the one a Projects row pinned it to (shared "workspaces.changes.target").
+  where() {
+    const loc = this.place();
+    return this.pin ? { ...loc, cwd: this.pin.root, on: this.pin.on } : loc;
+  }
+
+  key() { return placeKey(this.where()); }
+
+  // Whether a published pin (shared "workspaces.changes.target") is this copy's to take: fresh (15 s), not taken,
+  // not done here; "screen" for the full-size copy (of that space, when it names one), "tab"/"pane" for the pane
+  // beside that tab's terminals.
+  targetMine(tgt, now) {
+    if (!tgt || typeof tgt !== "object" || typeof tgt.id !== "string" || !tgt.path || tgt.taken) return false;
+    if (this.targetsDone?.has(tgt.id) || !(now - (tgt.at ?? 0) >= 0 && now - (tgt.at ?? 0) < 15000)) return false;
+    const p = props() ?? {};
+    if (tgt.scope === "screen") return Boolean(p.screen) && (!tgt.space || tgt.space === this.place().space);
+    if (tgt.scope === "tab" || tgt.scope === "pane") return Boolean(p.beside) && tgt.tab === p.tab;
+    return false;
+  }
+
+  // Changes as it opens the first time: no pinned folder (it follows the shown tab's checkout again), no checkout
+  // picked, the filter empty, no file open. A commit message typed stays (it's kept per checkout).
+  resetView(cx) {
+    this.pin = null; this.selectedPath = null; this.userPicked = false;
+    this.filterInput.set_value(""); this.filterQuery = "";
+    this.popOpen = false; this.popTook = false; this.rowMenu = null;
+    this.open = null; this.closed = false;
+    this.refresh(cx);
+    cx.notify();
+  }
+
+  // Back from a pinned folder to the checkout it follows.
+  unpin(cx) {
+    if (!this.pin) return;
+    this.pin = null;
+    this.refresh(cx);
+    cx.notify();
+  }
 
   // In sight: full size while it's the view shown, in the space it was opened in; a pane while its
   // tab is shown, no view covers the tabs and no terminal of that tab is zoomed over it.
@@ -255,6 +299,18 @@ export default class Changes extends View {
     const back = !this.shown;
     this.shown = true;
     if (back && props()?.screen) this.handle.focus();
+    // The tab bar's × (viewclose.js), full size only: back to the terminals, and what it showed is forgotten.
+    if (props()?.screen) { const a = closeAskFor("changes", this.closeSeen); if (a) { this.closeSeen = a.id; takeClose(a); this.resetView(cx); leaveView("changes"); return; } }
+    // A folder pinned from a Projects row (ws-spaces, through the switcher): shown from now on, with ↩ back.
+    const tgt = shared("workspaces.changes.target") ?? null, tnow = Date.now();
+    if (this.targetMine(tgt, tnow)) {
+      (this.targetsDone ??= new Set()).add(tgt.id);
+      setShared("workspaces.changes.target", { ...tgt, taken: tnow });
+      // The checkout it follows already: no pin (and so no ↩).
+      const here = this.place();
+      this.pin = here.cwd === tgt.path && (here.on ?? null) === (tgt.on ?? null) ? null : { root: tgt.path, on: tgt.on ?? null };
+      if (props()?.screen || props()?.beside) this.handle.focus();
+    }
     // A pull request was just opened (prdialog.js): GitHub is asked again, so Push & PR… goes.
     const opened = shared("workspaces.pr.opened")?.at ?? null;
     if (opened !== this.prOpenedAt) { this.prOpenedAt = opened; this.prForce = true; if (!back) { this.refresh(cx, { force: true }); return; } }
@@ -425,7 +481,7 @@ export default class Changes extends View {
   refresh(cx, { force = false, due = false } = {}) {
     if (!this.seen()) return; // hidden: no git, no watch
     if (force) this.prForce = true; // Refresh asks GitHub again too
-    const loc = this.place(), { cwd, on } = loc, next = placeKey(loc);
+    const loc = this.where(), { cwd, on } = loc, next = placeKey(loc);
     const visitChanged = next !== this.context?.key;
     if (visitChanged) {
       // A typed message waits for the new place's repo: the same repo on the same machine (a cd
@@ -1186,6 +1242,15 @@ export default class Changes extends View {
           .on_click((_e, cx) => this.selectCheckout(this.followedRoot, cx))
           .child(svg("mods/ws-files/undo.svg").size(12))
       : null;
+    // Pinned to a project's folder (a Projects row): ↩ back to the checkout it follows; none while the workspace has
+    // no space of its own (covered), where there's nothing to go back to.
+    const pinBtn = this.pin && !shared("workspaces.covered")
+      ? div().id("changes-unpin").size(24).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+          .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip("Back to the followed checkout")
+          .on_click((_e, cx) => this.unpin(cx))
+          .child(svg("mods/ws-files/undo.svg").size(12))
+      : null;
 
     if (!p.screen && !p.beside) {
       return h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
@@ -1193,6 +1258,7 @@ export default class Changes extends View {
         .when(showSwitcher, (e) => e.child(this.repoSwitcher(t, loc, activeEntry, true)))
         .when(!showSwitcher, (e) => e.child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(this.countWords())))
         .when(Boolean(returnBtn), (e) => e.child(returnBtn))
+        .when(Boolean(pinBtn), (e) => e.child(pinBtn))
         .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`));
     }
     const paneBranch = loc.pane ? panes().find((x) => x.pane === loc.pane)?.branch : null;
@@ -1210,6 +1276,7 @@ export default class Changes extends View {
         .when(showSwitcher, (e) => e.child(this.repoSwitcher(t, loc, activeEntry, false)))
         .when(!showSwitcher, (e) => e.child(div().min_w(0).flex_shrink(1).truncate().text_size(12).text_color(t.dim).child(where)))
         .when(Boolean(returnBtn), (e) => e.child(returnBtn))
+        .when(Boolean(pinBtn), (e) => e.child(pinBtn))
         .child(div().flex_1())
         .child(h_flex().flex_none().gap(6).text_size(12).children(totals));
     }
@@ -1217,6 +1284,7 @@ export default class Changes extends View {
       .when(showSwitcher, (e) => e.child(this.repoSwitcher(t, loc, activeEntry, true)))
       .when(!showSwitcher, (e) => e.child(div().min_w(0).flex_shrink(1).truncate().text_color(t.dim).child(where)))
       .when(Boolean(returnBtn), (e) => e.child(returnBtn))
+      .when(Boolean(pinBtn), (e) => e.child(pinBtn))
       .child(div().flex_1())
       .child(h_flex().flex_none().gap(6).children(totals));
   }
@@ -1279,7 +1347,7 @@ export default class Changes extends View {
   render(cx) {
     if (this.prd) return this.prd.render(cx);
     if (this.mgd) return this.mgd.render(cx);
-    const loc = this.place(); // a focus change is remembered at once
+    const loc = this.where(); // a focus change is remembered at once (place())
     const p = props() ?? {};
     const t = theme(), cfg = settings(), size = cfg.font_size;
     const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);

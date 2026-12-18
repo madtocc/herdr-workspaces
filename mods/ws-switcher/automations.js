@@ -118,14 +118,15 @@
 // as usual. On again it carries on from then (gate()): no catch-up, an `every` one waits its
 // interval, GitHub's first look only notes what's there (featuregate.js).
 
-import { spaces, agents, terminals, focused, run, shared, setShared, home, appHome, readTextFile, writeTextFile, watchFolder, notify, knownAgents, window } from "herdr";
+import { spaces, agents, terminals, focused, run, shared, setShared, home, appHome, readTextFile, writeTextFile, watchFolder, notify, knownAgents, window, hc } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { parseWhen, describe, due, nextAt, shortTime } from "./when.js";
 import { withKnobs, programOf } from "./knobs.js";
 import { accountAgent, accountValue, accountError, throughLauncher, withAccount, preflight, holdAgain, confirmDue } from "./pinfacts.js";
 import { runCheck, runShellScript, checkEnv, SCRIPT_MAX, secretArgv, toolFailure, secretProblem } from "./check.js";
-import { closeStep, helpersOf, lookingAt, providerOf, isTimedOut, countActive, terminalOf, withRemote } from "./runfacts.js";
+import { closeStep, helpersOf, lookingAt, providerOf, isTimedOut, countActive, terminalOf, withRemote, addedByOf, adderStep, withAdderTell, adderNote } from "./runfacts.js";
+import { createdOf } from "./tellfacts.js";
 import {
   splitFront, fieldValue, withFrontFields, normCheck, normScript, optionError, effectiveTimeout, effectiveNotify, shouldNotify, formatDuration,
   shellOf, findChainCycle, pruneRuns,
@@ -374,6 +375,8 @@ export function parseAutomation(name, file, text, scope = "workspace") {
     run: mode, shell: mode === "shell" ? low("shell") ?? "bash" : null, terminal: mode === "shell" && yes(get("terminal")),
     timeout: get("timeout")?.trim() || null, notify: low("notify"), missed: low("missed") ?? "run", dedupe: low("dedupe") ?? "changed",
     body: normScript(body),
+    // The agent that added it with herdr-ws-run --add (its terminal and when): told when you allow it.
+    addedBy: addedByOf(get("added_by"), get("added_at")),
     error: trigger.kind === "error" ? trigger.error : null,
   };
   // A value the runner can't follow is the automation's error, as a `when:` it can't read is.
@@ -507,6 +510,7 @@ export class Runner {
     this.queue = new Map();     // key -> the last of them
     this.recent = new Map();    // per task or agent: when it last set an automation off
     this.pending = [];          // missed schedules, started on the next tick
+    this.adderTells = [];       // "Allowed: …" notes waiting for the agent that added the automation (tellAdders())
     this.polled = 0;
     this.repos = {};            // "<workspace>\t<repo as written>" -> { repo, folder } or { error }
     this.ghWarn = {};           // repo -> why gh couldn't read it
@@ -649,9 +653,55 @@ export class Runner {
     if (!ask?.workspace || !ask.name) return false;
     const k = `${ask.workspace}/${ask.name}`;
     let took = false;
-    if (typeof ask.check === "string" && normCheck(ask.check)) { this.state.allowed[k] = normCheck(ask.check); took = true; }
-    if (typeof ask.script === "string" && normScript(ask.script)) { this.state.allowedScripts[k] = normScript(ask.script); took = true; }
+    const parts = []; // what waited and is allowed now (a Save of what was allowed already tells nobody)
+    if (typeof ask.check === "string" && normCheck(ask.check)) {
+      if (this.state.allowed[k] !== normCheck(ask.check)) parts.push("check");
+      this.state.allowed[k] = normCheck(ask.check); took = true;
+    }
+    if (typeof ask.script === "string" && normScript(ask.script)) {
+      if (this.state.allowedScripts[k] !== normScript(ask.script)) parts.push("script");
+      this.state.allowedScripts[k] = normScript(ask.script); took = true;
+    }
+    if (parts.length) this.adderAsk(ask.workspace, ask.name, parts);
     return took;
+  }
+  // The agent that added this automation (added_by) gets "Allowed: …" once it's free (tellAdders()).
+  adderAsk(ws, name, parts) {
+    const a = ws === "*"
+      ? Object.values(this.list).flat().find((x) => x.scope === "global" && x.name === name)
+      : (this.list[ws] ?? []).find((x) => x.scope !== "global" && x.name === name);
+    if (!a?.addedBy) return;
+    const global = ws === "*";
+    const wsName = global ? "" : this.def(ws)?.name ?? ws;
+    this.adderTells = withAdderTell(this.adderTells, { terminal: a.addedBy.terminal, since: a.addedBy.at, ws, wsName, global, name, parts, at: Date.now() });
+  }
+  // Each waiting note: dropped when its agent is gone (or its address is another terminal's now), sent with
+  // hc send once the agent is neither working nor asking. Nothing is shown either way.
+  tellAdders(cx, now) {
+    if (!this.adderTells.length) return;
+    if (!(terminals() ?? []).length) return; // herdr-core away: nobody can be seen, so nothing is decided
+    const ag = agents() ?? [];
+    const drop = (t) => { this.adderTells = this.adderTells.filter((x) => x !== t); };
+    for (const t of [...this.adderTells]) {
+      if (t.busy) continue;
+      const step = adderStep(t, ag.find((x) => String(x.address) === t.terminal) ?? null, now);
+      if (step === "drop") drop(t);
+      else if (step === "ask") {
+        t.busy = true;
+        cx.spawn(async () => {
+          try { const r = await hc(["get", "--json", "--", t.terminal]); t.created = r?.code === 0 ? createdOf(r.stdout) : null; }
+          catch { t.created = null; }
+          finally { t.asked = true; t.busy = false; }
+        });
+      } else if (step === "send") {
+        t.busy = true;
+        cx.spawn(async () => {
+          try { const r = await hc(["send", "--", t.terminal, adderNote(t)]); if (r?.code === 0) drop(t); else t.tried = Date.now(); }
+          catch { t.tried = Date.now(); }
+          finally { t.busy = false; }
+        });
+      }
+    }
   }
   // The screen's Create, Save and Allow this check: that line, for that automation.
   approvals() {
@@ -1246,6 +1296,7 @@ export class Runner {
     }
     if (now - this.polled >= 2000) { this.polled = now; this.inbox(cx); }
     this.lookAtVault(cx, now);
+    this.tellAdders(cx, now);
     if (on && now - this.ghPolled >= POLL) { this.ghPolled = now; this.github(cx); }
   }
 

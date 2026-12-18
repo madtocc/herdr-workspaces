@@ -23,8 +23,13 @@
 // People and agents change the same files: a note that changes on disk while open
 // is shown as it is now, unless you've typed since (then yours stays, nothing is
 // overwritten, and the bar asks which to keep).
+//
+// Close (viewclose.js): the tab bar's × on Notes shown full size asks this copy (on its 400ms timer) to close: back to
+// the terminals, and the search and a Delete asked once are forgotten. The note typed in is saved as the screen goes,
+// as any time it gives way.
 
 import { View, div, svg } from "gpui-kit";
+import { closeAskFor, takeClose, leaveView } from "./viewclose.js";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { theme, settings, shared, props, home, watchFolder, readTextFile, writeTextFile, notify, checking, window } from "herdr";
 import { exec } from "./posix.js";
@@ -247,6 +252,18 @@ export default class Notes extends View {
     }
     if (left && st.dirty) this.save(cx); // typing isn't lost when the screen gives way
     if (!showing) return;
+    // The tab bar's × (viewclose.js), full size only: the search and a Delete asked go, back to the terminals.
+    if (this.follow) {
+      const a = closeAskFor("notes", this.closeSeen);
+      if (a && this.busy !== "delete") {
+        this.closeSeen = a.id; takeClose(a);
+        if (this.query.value()) this.query.set_value("");
+        this.confirming = false; this.page = "note";
+        leaveView("notes");
+        cx.notify();
+        return;
+      }
+    }
     if (back) {
       if (this.stale) { this.stale = false; this.load(cx); }
       // In place of the terminals, it takes the keyboard from them: typing goes into the note.
