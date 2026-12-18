@@ -13,6 +13,14 @@
 #       That home's window comes forward, restored if minimized, with the keyboard.
 #   herdr-ws-window.sh release <home> <record>
 #       In the background: once that home's window has quit, its record in ~/.herdr/windows/live goes.
+#   herdr-ws-window.sh holder <workspace> <from-home>
+#       The home of a live window other than <from-home> that shows <workspace> (exit 2: none), from
+#       the windows themselves, not their records.
+#   herdr-ws-window.sh hidden <home>
+#       Exit 0 when that home's Herdr is hidden (its red button or Cmd+H), 1 when it isn't, 2: none.
+#   herdr-ws-window.sh forget <name>
+#       A deleted workspace's window homes (<name>, <name>-2 …) and their records go, where no window
+#       runs: the next workspace with its id starts afresh.
 #
 # One at a time (lockf on ~/.herdr/windows/.lock), so two asks for one workspace, from one window
 # or two, find one window. A window is live while a Herdr process holds its control socket (lsof):
@@ -70,19 +78,29 @@ app_of() {
   echo "$bin"
 }
 
+# The live window that shows <ws>, wherever its record says (or doesn't), other than <not>: every
+# window's home here, the default one and <also>.
+holder() {
+  ws=$1 not=$2 also=$3
+  for h in "$win"/w* "${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app" "$also"; do
+    [ -d "$h" ] && [ "$h" != "$not" ] || continue
+    pid_of "$h" >/dev/null || continue
+    [ "$(shows "$h")" = "$ws" ] || continue
+    echo "$h"
+    return 0
+  done
+  return 1
+}
+
 open_ws() {
   ws=$1 src=$2 name=$3 seed=$4
   mkdir -p "$live"
-  # The window that shows it already, wherever its record says (or doesn't): forward. The homes
-  # looked at: every window's here, the default one and the asking one.
-  for h in "$win"/w* "${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app" "$src"; do
-    [ -d "$h" ] || continue
-    pid_of "$h" >/dev/null || continue
-    [ "$(shows "$h")" = "$ws" ] || continue
+  # The window that shows it already: forward.
+  if h=$(holder "$ws" "" "$src"); then
     rm -rf "$seed"
     raise "$h"
     return
-  done
+  fi
   # Records of windows that aren't running (a crash, or a start that never finished): nothing holds them.
   for f in "$live"/*.json; do
     [ -f "$f" ] || continue
@@ -152,26 +170,60 @@ open_ws() {
 # record goes, so the others see its workspace free. A sidebar hidden, not quit, keeps it.
 release() {
   h=$1 rec=$2
-  i=0
-  while [ "$i" -lt 8 ]; do
+  i=0 gone=0
+  while [ "$i" -lt 10 ]; do
     sleep 0.5
-    pid_of "$h" >/dev/null || { rm -f "$rec"; return; }
+    # Gone twice in a row: one slow lsof never takes a running window's record.
+    if pid_of "$h" >/dev/null; then gone=0; else gone=$((gone + 1)); fi
+    [ "$gone" -ge 2 ] && { rm -f "$rec"; return; }
     i=$((i + 1))
   done
 }
 
+# A deleted workspace's homes where no window runs, and their records.
+forget() {
+  for h in "$win/$1" "$win/$1"-*; do
+    [ -d "$h" ] || continue
+    case ${h##*/} in "$1"|"$1"-[0-9]|"$1"-[0-9][0-9]) ;; *) continue ;; esac
+    pid_of "$h" >/dev/null && continue
+    rm -f "$live/${h##*/}.json"
+    rm -rf "$h"
+  done
+}
+
+valid_name() {
+  case $1 in w[0-9a-f]*) ;; *) fail 1 "Not a window name: $1" ;; esac
+  case $1 in *[!0-9a-fw]*) fail 1 "Not a window name: $1" ;; esac
+}
+
 case ${1:-} in
+  holder)
+    [ $# -eq 3 ] || fail 1 "usage: herdr-ws-window.sh holder <workspace> <from-home>"
+    holder "$2" "$3" "$3" || fail 2 "No other window shows it."
+    ;;
+  forget)
+    [ $# -eq 2 ] || fail 1 "usage: herdr-ws-window.sh forget <name>"
+    valid_name "$2"
+    mkdir -p "$win"
+    lockf -k -t 45 "$lock" sh "$0" --forget "$2" || exit $?
+    ;;
+  --forget) forget "$2" ;;
   release)
     [ $# -eq 3 ] || fail 1 "usage: herdr-ws-window.sh release <home> <record>"
     case $3 in "$live"/*.json) ;; *) fail 1 "Not a window record: $3" ;; esac
     release "$2" "$3" </dev/null >/dev/null 2>&1 &
     ;;
   raise) [ $# -eq 2 ] || fail 1 "usage: herdr-ws-window.sh raise <home>"; raise "$2" ;;
+  hidden)
+    [ $# -eq 2 ] || fail 1 "usage: herdr-ws-window.sh hidden <home>"
+    pid=$(pid_of "$2") || fail 2 "No window is open there."
+    said=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); function run(a) { const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(a[0])); return app.isNil() ? "none" : String(app.hidden); }' "$pid" 2>/dev/null) || said=""
+    [ "$said" = true ] || exit 1
+    ;;
   open)
     [ $# -eq 5 ] || fail 1 "usage: herdr-ws-window.sh open <workspace> <from-home> <name> <seed>"
     case $2 in ""|.*|*[!A-Za-z0-9._-]*) fail 1 "Not a workspace id: $2" ;; esac
-    case $4 in w[0-9a-f]*) ;; *) fail 1 "Not a window name: $4" ;; esac
-    case $4 in *[!0-9a-fw]*) fail 1 "Not a window name: $4" ;; esac
+    valid_name "$4"
     [ -d "$3/mods" ] || fail 1 "No Herdr home at $3"
     case $5 in "$win"/seed-*) ;; *) fail 1 "Not a seed folder: $5" ;; esac
     [ -f "$5/settings.json" ] && [ -f "$5/shared.json" ] || fail 1 "No seed at $5"
@@ -179,5 +231,5 @@ case ${1:-} in
     lockf -k -t 45 "$lock" sh "$0" --locked "$@" || exit $?
     ;;
   --locked) shift; shift; open_ws "$@" ;;
-  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

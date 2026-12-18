@@ -330,7 +330,7 @@ import { splitArgv } from "./splitfacts.js";
 import { holderTabIds, realTabs, holderOnly } from "./holderfacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
 import { NotifLog } from "./notiflog.js";
-import { Windows, heldElsewhere, askWindow, sendElsewhere, windowsOn } from "./windows.js";
+import { Windows, heldElsewhere, askWindow, sendElsewhere, windowsOn, forgetWindow } from "./windows.js";
 import { mayClaim, goWorkspace } from "./windowfacts.js";
 import { OPEN_KEY as SPECS_OPEN_KEY } from "./tellfacts.js";
 import { SpecsTell } from "./specstell.js";
@@ -833,7 +833,8 @@ export default class Workspaces extends View {
     // "ws-switcher.instructions/<workspace>", "ws-switcher.brief/<workspace>" and "ws-switcher.guide" open that
     // file floating in a window, made first when missing (Add rule's toast: openWsFile()).
     // "ws-switcher.window/open/<workspace>" opens it in a Herdr window of its own, and
-    // "ws-switcher.window/raise/<workspace>" brings that window forward (windows.js, macOS).
+    // "ws-switcher.window/raise/<workspace>" brings that window forward (windows.js, macOS), and
+    // "ws-switcher.window/next" brings the next open window forward (bind it to ⌘` in keys.json).
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -847,7 +848,8 @@ export default class Workspaces extends View {
     // which window runs what only one may (the automations, the watches, the bell's reads, the rings).
     // A destination another window sent (a bell row's, a board card, an agent) opens here once this
     // window shows its own workspace (goHere()).
-    this.win = new Windows({ show: (id) => showHere(id), go: (dest, cx) => this.goHere(dest, cx), ready: () => !this.win?.isWindow || Boolean(this.winShown) });
+    this.win = new Windows({ show: (id) => showHere(id), go: (dest, cx) => this.goHere(dest, cx), ready: () => !this.win?.isWindow || Boolean(this.winShown),
+      heldAtStart: (id) => this.heldAtStart(id) });
     this.win.start(cx);
     // The bell's log (notiflog.js): read once, then kept from the timers below. With other windows open,
     // only the leading one reads what's new into it; the others take what it wrote.
@@ -937,6 +939,8 @@ export default class Workspaces extends View {
       // "window/open/<workspace>" opens it in a window of its own (or brings that one forward),
       // "window/raise/<workspace>" brings its window forward (windows.js; a failed try's toast).
       else if (c.startsWith("window/open/")) { const ws = c.slice("window/open/".length); if ((shared("workspaces.defs") ?? []).some((d) => d.id === ws)) await this.win.open(ws, cx); }
+      // "window/next" brings the next open window forward (a key bound to ws-switcher.window/next).
+      else if (c === "window/next") await this.win.next(cx);
       else if (c.startsWith("window/raise/")) { const ws = c.slice("window/raise/".length); if ((shared("workspaces.defs") ?? []).some((d) => d.id === ws)) await this.win.raise(ws, cx); }
       else if (screenOf(c) && !screenOf(c).space) this.toggleScreen(c, cx);
       else if (c.startsWith("scratch-keep/")) await this.scratch.keep(c);
@@ -1013,6 +1017,26 @@ export default class Workspaces extends View {
   // sendElsewhere(), but never for what another window sent here: that opens here, so two windows whose
   // records are a moment old can't pass it back and forth.
   away(ws, go) { return !this.goingHere && sendElsewhere(ws, go); }
+
+  // Herdr reopened on workspace `id` while another window still shows it (windows.js): this window shows the
+  // one visited last that no window shows (else the first such), or All spaces on a space no other window's
+  // workspace has, and says so.
+  heldAtStart(id) {
+    const defs = (shared("workspaces.defs") ?? []).map((d) => d.id);
+    const free = (x) => x !== id && defs.includes(x) && !this.win.holds(x);
+    const next = (shared("workspaces.order")?.recent ?? []).find(free) ?? defs.find(free) ?? null;
+    showHere(next);
+    if (!next) {
+      const assigned = shared("workspaces.assigned") ?? {};
+      const other = (s) => assigned[s.id] === id || this.win.holds(assigned[s.id]);
+      const sp = spaces(), shown = sp.find((s) => s.active);
+      const to = shown && other(shown) ? sp.find((s) => !other(s)) : null;
+      if (to) { this.shown = to.id; run("space.select", { id: to.id }); }
+    }
+    const name = (x) => (shared("workspaces.defs") ?? []).find((d) => d.id === x)?.name ?? x;
+    notify({ title: `${name(id)} is open in its own window`, body: `This window shows ${next ? name(next) : "All spaces"}. Click to bring ${name(id)}'s window forward.`,
+      level: "info", action: { name: `ws-switcher.window/raise/${id}`, args: {} } });
+  }
 
   // A destination another window sent (windows.js takeGo(), cleanGo()): opened here as its own click opens it.
   goHere(dest, cx) {
@@ -1797,6 +1821,8 @@ export default class Workspaces extends View {
         delete last[d.id];
         setShared("workspaces.last", last);
         if (shared("workspaces.active") === d.id) setShared("workspaces.active", null);
+        // Its window's home (windows.js), unless a window still runs there: a workspace made later with its id starts afresh.
+        forgetWindow(d.id);
         notify({ title: `Deleted ${d.name}`, body: d.scratch
           ? (where === "Trash" ? `It and its scratch folders are in the ${trashName()}. It comes back, empty, with the next scratch space.` : `It and its scratch folders are in ${tilde(`${dir()}/.trash`)}.`)
           : where === "Trash" ? `Its folder is in the ${trashName()}.` : `Its folder is in ${tilde(where)}.`, level: "success" });

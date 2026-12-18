@@ -6,7 +6,9 @@
 // session, so the spaces, terminals and agents are the ones every window has. At most one live window
 // shows a workspace id. Each window says what it shows in a record, ~/.herdr/windows/live/<key>.json:
 //   { key, home, ws, at, since, main, pending? }   ws: the workspace shown (null: All spaces);
-//   at: renewed every BEAT_MS (older than STALE_MS: a window that's gone, a crash); since: when that
+//   at: renewed every BEAT_MS (older than STALE_MS: a window that's gone, a crash, for leading; its
+//   workspace stays held HOLD_MS, so a window slow to renew it never has its workspace shown twice:
+//   bringing it forward asks the helper, which finds it gone or there); since: when that
 //   window's switcher started; main: the person's own app home (not one under ~/.herdr/windows);
 //   pending: written by the helper while the window starts (held for it PENDING_MS).
 // Next to the records, two files every window reads (dot names: not records):
@@ -18,6 +20,7 @@
 export const STALE_MS = 15000;
 export const BEAT_MS = 5000;
 export const PENDING_MS = 45000;
+export const HOLD_MS = 60000;
 // A window next in line runs the automations (and rings) only after it's been next this long, so
 // two never do it at once while the one before hands over.
 export const LEAD_WAIT_MS = 3000;
@@ -60,9 +63,19 @@ export function parseRecord(text) {
   } catch { return null; }
 }
 
-// The records of windows that are there: renewed lately, or being opened.
-export function liveOf(records, now) {
-  return (records ?? []).filter((r) => r && now - r.at < (r.pending ? PENDING_MS : STALE_MS) && now - r.at > -STALE_MS);
+// The records of windows that are there: renewed within `within` ms, or being opened.
+export function liveOf(records, now, within = STALE_MS) {
+  return (records ?? []).filter((r) => r && now - r.at < (r.pending ? PENDING_MS : within) && now - r.at > -STALE_MS);
+}
+
+// The window that comes forward after mine (a key bound to ws-switcher.window/next): the live, opened
+// ones in the order they opened, your own window first, round to the first again. Null when mine is
+// the only one. `me` is my record as all() makes it.
+export function nextWindow(records, me, now) {
+  const order = [...liveOf(records, now).filter((r) => !r.pending && r.key !== me.key), me]
+    .sort((a, b) => Number(Boolean(b.main)) - Number(Boolean(a.main)) || (a.since ?? 0) - (b.since ?? 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  if (order.length < 2) return null;
+  return order[(order.findIndex((r) => r.key === me.key) + 1) % order.length];
 }
 
 // The other live window that shows (or is being opened for) workspace `id`, else null.
@@ -71,10 +84,10 @@ export function holderOf(records, id, myKey, now) {
   return liveOf(records, now).find((r) => r.key !== myKey && r.ws === id) ?? null;
 }
 
-// { [workspace id]: { key, pending } } for every workspace another live window shows.
+// { [workspace id]: { key, pending } } for every workspace another window shows (renewed within HOLD_MS).
 export function heldMap(records, myKey, now) {
   const out = {};
-  for (const r of liveOf(records, now)) if (r.key !== myKey && r.ws && !out[r.ws]) out[r.ws] = { key: r.key, pending: r.pending };
+  for (const r of liveOf(records, now, HOLD_MS)) if (r.key !== myKey && r.ws && !out[r.ws]) out[r.ws] = { key: r.key, pending: r.pending };
   return out;
 }
 

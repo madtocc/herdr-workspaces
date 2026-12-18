@@ -1010,8 +1010,9 @@ menu) when you hide one or bring it back,
 own Herdr folder, made from a copy of your Herdr folder's mods, themes, keys and programs; each
 window's record of the workspace it shows; the space assignments the windows share; the leading
 window's automation state for the others; for a moment, where another window should go: an agent,
-a card or a space you picked for it), and to open one or bring it forward it runs `open`,
-`lsof`, `nc`, `lockf`, `rsync` and `osascript` (a one-line script that asks macOS to activate that window),
+a card or a space you picked for it; a deleted workspace's window folder is removed unless its window
+is open), and to open one or bring it forward it runs `open`,
+`lsof`, `nc`, `lockf`, `rsync` and `osascript` (a one-line script that asks macOS to activate that window, or whether a window's Herdr was hidden by its red button, which then quits it),
 task files in `~/.herdr/workspaces/<id>/tasks/` and automation files in
 `~/.herdr/workspaces/<id>/automations/` and `~/.herdr/automations/` (the
 ones for every workspace; from the Automations screen, a ready-made one

@@ -26,6 +26,12 @@
 //   Investigate, a space or agent chosen from All spaces) is sent to that window as a file in the live
 //   folder (goName()): it opens it once, as its own click would, and comes forward; the window it was
 //   chosen in stays as it was. A plain choice of the workspace sends nothing, so that window's view stays.
+// - A workspace is shown here only once no other window shows it: a record gone quiet keeps it held for a
+//   minute (HOLD_MS), and without a record the helper looks at what the windows themselves show (holder).
+//   The person's own window starting on a workspace another window shows (Herdr reopened while a
+//   workspace window ran on) shows another instead (main.js heldAtStart()).
+// - A deleted workspace's window homes go where no window runs (forgetWindow()), so a workspace made later
+//   with its id doesn't open where the old one sat.
 //
 // Shared state (this window's copies):
 //   workspaces.windows      the workspaces other windows show, published here every BEAT_MS, and
@@ -33,14 +39,14 @@
 //                           the lists): windowask.js, which those mods carry a copy of
 //   workspaces.window.main  (a workspace window's) the person's own app home, whose settings it follows
 
-import { home, appHome, shared, setShared, readTextFile, writeTextFile, watchFolder, notify, window, checking } from "herdr";
+import { home, appHome, shared, setShared, readTextFile, writeTextFile, watchFolder, notify, window, checking, run as command } from "herdr";
 import * as fs from "fs/promises";
 import { exec } from "./posix.js";
 import { drainAsks } from "./beside.js";
 import { HELD_KEY, ASK_KEY, heldElsewhere, askWindow, sendElsewhere } from "./windowask.js";
 import {
   BEAT_MS, LEAD_WAIT_MS, ASSIGNED_FILE, STATE_FILE, STATE_KEYS, windowsDir, liveDir, keyOf, isWindowHome, nameFor, validId,
-  parseRecord, liveOf, holderOf, heldMap, leaderOf, merge3, sameMap, freshLayout, windowSettings, seedShared,
+  parseRecord, liveOf, holderOf, nextWindow, heldMap, leaderOf, merge3, sameMap, freshLayout, windowSettings, seedShared,
   GO_MS, goName, goFor, goAt, cleanGo,
 } from "./windowfacts.js";
 
@@ -60,13 +66,21 @@ const lastLine = (r) => String(r?.stderr ?? "").trim().split("\n").pop() || `It 
 
 export const windowsOn = () => window()?.platform === "macos";
 
+// Any copy (a workspace deleted): its window homes where no window runs, and their records.
+export async function forgetWindow(id) {
+  if (!validId(id) || checking() || !windowsOn()) return;
+  await exec(helper(), ["forget", nameFor(id)], { timeout: 50000 }).catch(() => {});
+}
+
 export class Windows {
   // show(id): shows workspace `id` in this window (main.js show(), without asking about other windows).
   // go(dest, cx): opens a destination here (main.js goHere()); ready(): this window may take one now.
-  constructor({ show, go = () => {}, ready = () => true }) {
+  // heldAtStart(id): the person's own window started on workspace `id`, which another window shows.
+  constructor({ show, go = () => {}, ready = () => true, heldAtStart = () => {} }) {
     this.show = show;
     this.go = go;
     this.ready = ready;
+    this.heldAtStart = heldAtStart;
     this.goBusy = false;
     this.home = home();
     this.app = appHome();
@@ -110,7 +124,12 @@ export class Windows {
     cx.spawn(async (cx) => {
       await exec("mkdir", ["-p", this.dir]).catch(() => {});
       await this.read();
+      // Herdr reopened on a workspace a window still running shows: this one shows another (before its
+      // record says it shows that one too).
+      const ws = shared("workspaces.active") ?? null;
+      const held = !this.isWindow && validId(ws) && Boolean(await this.holderHome(ws));
       this.loaded = true;
+      if (held) this.heldAtStart(ws);
       await this.beat();
       cx.notify();
       for (;;) {
@@ -143,6 +162,8 @@ export class Windows {
   others(now = Date.now()) { return liveOf(this.records, now); }
   multi(now = Date.now()) { return this.isWindow || this.others(now).length > 0; }
   elsewhere(id) { return this.loaded ? holderOf(this.all(), id, this.key, Date.now()) : null; }
+  // Whether another window holds workspace `id` as the held map says (one gone quiet too: HOLD_MS).
+  holds(id) { return this.loaded && Boolean(id) && Boolean(heldMap(this.all(), this.key, Date.now())[id]); }
 
   // Whether this window runs what one window runs (null until the records are read).
   leads() {
@@ -181,8 +202,27 @@ export class Windows {
     if (this.multi(now)) this.syncAssigned();
     else this.assignedBase = null;
     if (this.isWindow && now - this.settingsSeen.at >= 2000) this.syncSettings();
+    if (this.isWindow) this.quitWhenClosed(now);
     this.takeAsks(cx);
     this.takeGo(cx);
+  }
+
+  // A workspace window closed: on macOS Herdr's red button (and Cmd+H) hides the app instead of closing
+  // it, which would keep the workspace held and bring the same window back on the next choice. So a
+  // workspace window hidden while it was in front quits (close() releases its record; its terminals
+  // run on in the core). One hidden from outside (another app's Hide Others) or minimized stays.
+  quitWhenClosed(now) {
+    const w = window();
+    if (!w) return;
+    if (w.active) this.activeAt = now;
+    if (w.visible) { this.hideChecks = 0; return; }
+    if (this.quitting || this.hideBusy || now - (this.activeAt ?? 0) > 2500 || (this.hideChecks ?? 0) >= 4) return;
+    this.hideBusy = true;
+    this.hideChecks = (this.hideChecks ?? 0) + 1;
+    exec(helper(), ["hidden", this.app], { timeout: 3000 })
+      .then((r) => { if (r.code === 0 && !this.quitting) { this.quitting = true; command("app.quit"); } })
+      .catch(() => {})
+      .finally(() => { this.hideBusy = false; });
   }
 
   // The popup's asks (askWindow()), each once.
@@ -323,9 +363,15 @@ export class Windows {
   // any more (it closed, or crashed): it's shown here, as a choice of a free workspace is, and `go` too.
   async raise(id, cx, go = null) {
     if (!validId(id) || this.busy.has(id) || checking()) return;
-    const rec = this.elsewhere(id);
     const here = () => { this.show(id); if (go) this.go(go, cx); };
-    if (!rec) return here();
+    let rec = this.elsewhere(id);
+    if (!rec) {
+      // No live record (one gone quiet, or none): what the windows show decides, never the record alone.
+      this.busy.add(id);
+      const h = await this.holderHome(id).finally(() => this.busy.delete(id));
+      if (!h) return here();
+      rec = { key: keyOf(h, this.home), home: h, ws: id, at: null, pending: false };
+    }
     // Sent before it comes forward, so it opens the destination as it does; a window still opening
     // takes it once it shows its workspace.
     const sent = go ? await this.send(rec.key, id, go) : null;
@@ -334,7 +380,8 @@ export class Windows {
     try {
       const r = await exec(helper(), ["raise", rec.home], { timeout: 20000 });
       if (r.code === 2) {
-        this.dead[rec.key] = rec.at; this.records = this.records.filter((x) => x.key !== rec.key); this.tick(cx);
+        if (rec.at != null) this.dead[rec.key] = rec.at;
+        this.records = this.records.filter((x) => x.key !== rec.key); this.tick(cx);
         if (sent) await drop(sent);
         here();
       } else if (r.code !== 0) {
@@ -345,6 +392,32 @@ export class Windows {
     } catch (e) {
       this.failed(id, "raise", { code: 1, stderr: said(e) });
     } finally { this.busy.delete(id); }
+  }
+
+  // The next open window comes forward (a key bound to ws-switcher.window/next, such as ⌘`
+  // in keys.json): each window is its own Herdr, so macOS's own ⌘` can't go from one to the other.
+  async next(cx) {
+    if (!this.loaded || checking() || !windowsOn()) return;
+    const now = Date.now();
+    const to = nextWindow(this.records, this.all(now).at(-1), now);
+    if (!to || this.busy.has(to.key)) return;
+    this.busy.add(to.key);
+    try {
+      const r = await exec(helper(), ["raise", to.home], { timeout: 20000 });
+      if (r.code === 2) { this.dead[to.key] = to.at; this.records = this.records.filter((x) => x.key !== to.key); this.tick(cx); }
+      else if (r.code !== 0) notify({ title: "Couldn't bring the next window forward", body: lastLine(r), level: "error" });
+    } catch (e) {
+      notify({ title: "Couldn't bring the next window forward", body: said(e), level: "error" });
+    } finally { this.busy.delete(to.key); }
+  }
+
+  // The home of the live window other than this one that shows workspace `id` (the helper looks at the
+  // windows, not their records), else null.
+  async holderHome(id) {
+    try {
+      const r = await exec(helper(), ["holder", id, this.app], { timeout: 10000 });
+      return r.code === 0 ? String(r.stdout ?? "").trim() || null : null;
+    } catch { return null; }
   }
 
   // A destination for the window `key`: its file (the path), else null.
