@@ -21,6 +21,8 @@ import {
   SOURCE_TIMEOUT_MS, REVIEW_TIMEOUT_MS, isApproved, watchState, inHours, isDue,
   turnsLeft, useTurns, recordAttempt, recordFailure, recordWaiting, recordOk, reviewPrompt, reviewArgv, parseReviewOutput, blockerOf, DUE_WITHIN_MIN,
   pinSource, checkLockPath, CHECK_STALE_S, utf8Length,
+  chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer,
+  chatPrompt, chatArgv, parseChatOutput,
 } from "./alwaysfacts.js";
 import { preflight } from "./pinfacts.js";
 import { envFor } from "./accounts/facts.js";
@@ -277,31 +279,106 @@ export class AlwaysRunner {
     }
   }
 
-  // One review turn, its prompt in a private file removed afterwards. { ok, review } or { ok: false, error, kind }.
+  // One review turn (reviewPrompt, REVIEW_SCHEMA). { ok, review } or { ok: false, error, kind, used? }.
   async review(a, watch, obs, findings, now) {
+    const r = await this.model(a, reviewPrompt({ agent: a, watch, observations: obs, findings, now }), { argvOf: reviewArgv, file: ".review-prompt.txt", what: "review" });
+    if (!r.ok) return r;
+    const p = parseReviewOutput(r.stdout);
+    if (!p.ok) { const b = blockerOf(`${p.error} ${r.stderr ?? ""}`); return { ok: false, error: b ? `${b}: sign in to its account, then Check now` : "The review gave no usable answer: the page comes again on the next check", kind: b ? "access" : "review" }; }
+    return p;
+  }
+
+  // One tool-free claude -p turn for an agent, on its preset's account or not at all, its prompt in a private file in the
+  // agent's folder, removed afterwards. Its output is handed back to be parsed and classified, never kept as it is.
+  // { ok, stdout, stderr } or { ok: false, error, kind, used: false when nothing was sent }.
+  async model(a, prompt, { argvOf, file, what = "review", timeout = REVIEW_TIMEOUT_MS }) {
     const preset = this.presetsFor(a.ws).find((p) => p.name === a.preset) ?? { command: a.preset };
     const prog = presetProgram(preset);
-    const argv = reviewArgv({ program: prog.program, model: prog.model });
-    if (!argv) return { ok: false, error: `${a.preset} runs ${prog.program}: the background review needs a Claude Code preset`, kind: "review" };
-    const dir = `${this.root()}/${a.ws}/${a.id}`, file = `${dir}/.review-prompt.txt`;
+    const argv = argvOf({ program: prog.program, model: prog.model });
+    if (!argv) return { ok: false, used: false, error: `${a.preset} runs ${prog.program}: the ${what} needs a Claude Code preset`, kind: "review" };
+    const dir = `${this.root()}/${a.ws}/${a.id}`, path = `${dir}/${file}`;
     // Its account as the launcher would pick it (pinfacts preflight on Settings > Accounts): a pinned account that's
-    // missing or signed out stops the review, never falling back to another.
+    // missing or signed out stops it, never falling back to another.
     const look = await this.accountLook(a.account ?? prog.account ?? "");
     if (!look.go) return { ok: false, used: false, error: look.note ?? "Its account isn't available: nothing was sent", kind: "access" };
     const env = envFor("claude", look.id ?? "main", { home: this.home(), env: {} });
     const acct = Object.keys(env.set).length ? ["env", "-u", "CLAUDECODE", ...Object.entries(env.set).map(([k, v]) => `${k}=${v}`)] : [];
     try {
-      const old = await this.read(file);
-      await this.writeTextFile(file, reviewPrompt({ agent: a, watch, observations: obs, findings, now }), old);
-      let r;
-      try { r = await this.exec("sh", ["-c", 'f=$1; shift; exec "$@" <"$f"', "sh", file, ...acct, ...argv], { cwd: dir, timeout: REVIEW_TIMEOUT_MS }); }
-      catch (e) { return { ok: false, error: /took longer/i.test(String(e?.message ?? e)) ? "The review took over two minutes and was stopped (a sign-in or a permission may be waiting)" : "The review couldn't start", kind: "timeout" }; }
-      // Its words are only classified, never kept: they may quote the evidence.
-      const p = parseReviewOutput(r.stdout);
-      if (!p.ok) { const b = blockerOf(`${p.error} ${r.stderr ?? ""}`); return { ok: false, error: b ? `${b}: sign in to its account, then Check now` : "The review gave no usable answer: the page comes again on the next check", kind: b ? "access" : "review" }; }
-      return p;
+      await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
+      const old = await this.read(path);
+      await this.writeTextFile(path, prompt, old);
+      try {
+        const r = await this.exec("sh", ["-c", 'f=$1; shift; exec "$@" <"$f"', "sh", path, ...acct, ...argv], { cwd: dir, timeout });
+        return { ok: true, stdout: r.stdout, stderr: r.stderr };
+      } catch (e) {
+        return { ok: false, error: /took longer/i.test(String(e?.message ?? e)) ? `The ${what} took over ${Math.round(timeout / 60e3)} minutes and was stopped (a sign-in or a permission may be waiting)` : `The ${what} couldn't start`, kind: "timeout" };
+      }
     } finally {
-      await this.exec("rm", ["-f", file]).catch(() => {});
+      await this.exec("rm", ["-f", path]).catch(() => {});
     }
+  }
+
+  // --- the conversation: asked from the agent's screen, answered here, never waiting for a check nor counted as one ---
+
+  async chatLocked(a, fn) {
+    const lock = chatLockPath(this.home(), a);
+    await this.exec("mkdir", ["-p", "-m", "700", `${this.root()}/${a.ws}/${a.id}`]).catch(() => {});
+    const r = await this.exec("sh", ["-c", LOCK_SH, "sh", lock, "50", "300"], { timeout: 15000 }).catch(() => ({ code: 1 }));
+    if (r.code !== 0) throw new Error("the conversation is busy");
+    try { return await fn(); } finally { await this.exec("rm", ["-rf", lock]).catch(() => {}); }
+  }
+  async editChat(a, fn) {
+    return this.chatLocked(a, async () => {
+      const path = chatPath(this.home(), a);
+      const text = await this.read(path);
+      const c = text == null ? emptyChat(a) : parseChat(text);
+      if (c.corrupt) throw new Error(`the conversation's file is damaged (${c.corrupt}): it was left as it is`);
+      if (!chatBelongs(a, c)) throw new Error("this conversation belongs to an earlier agent of that name");
+      const next = await fn(c);
+      if (next && next !== c) await this.writeTextFile(path, serializeChat(next), text);
+      return next ?? c;
+    });
+  }
+  // The screen's requests (.chat-in/*.json) taken into chat.json, then removed. Returns how many.
+  async chatTake(a, now = this.clock()) {
+    const dir = chatInDir(this.home(), a);
+    const ls = await this.exec("sh", ["-c", 'cd "$1" 2>/dev/null && ls -1 | grep "\\.json$" | sort', "sh", dir]).catch(() => ({ code: 1, stdout: "" }));
+    const names = String(ls.stdout ?? "").split("\n").filter((n) => /^[A-Za-z0-9._-]+\.json$/.test(n));
+    if (!names.length) return 0;
+    const reqs = [];
+    for (const n of names) {
+      let j = null;
+      try { j = JSON.parse((await this.read(`${dir}/${n}`)) ?? "null"); } catch { j = null; }
+      const r = chatRequest(j);
+      reqs.push({ name: n, req: r.ok ? r.req : null });
+    }
+    await this.editChat(a, (c) => reqs.reduce((acc, x) => (x.req ? takeRequest(acc, x.req, now) : acc), c));
+    for (const x of reqs) await this.exec("rm", ["-f", `${dir}/${x.name}`]).catch(() => {});
+    return reqs.length;
+  }
+  // One waiting request answered (the oldest), from the saved report and the conversation so far. Returns its id or null.
+  async chatAnswer(a, now = this.clock()) {
+    let req = null;
+    await this.editChat(a, (c) => { req = nextRequest(c, now); return req ? startAnswer(c, req.id, now) : c; });
+    if (!req) return null;
+    const live = (a.sources ?? []).length > 0;
+    const st = parseState((await this.read(statePath(this.home(), a, { demo: !live }))) ?? "");
+    const findings = !st.corrupt && belongsTo(a, st) ? st.findings : {};
+    const c0 = parseChat((await this.read(chatPath(this.home(), a))) ?? "");
+    const watch = (a.watches ?? [])[0] ?? null;
+    const r = await this.model(a, chatPrompt({ agent: a, watch, findings, turns: c0.turns, request: req, now }), { argvOf: chatArgv, file: ".chat-prompt.txt", what: "answer" });
+    let answer;
+    if (!r.ok) answer = { error: r.error };
+    else {
+      const p = parseChatOutput(r.stdout);
+      answer = p.ok ? { reply: p.reply, draft: p.draft } : { error: blockerOf(`${p.error} ${r.stderr ?? ""}`) ? "Its account needs a sign-in: sign in, then ask again" : "No answer came back: ask again" };
+    }
+    await this.editChat(a, (c) => (c.running?.id === req.id || !c.running ? giveAnswer(c, req.id, answer, this.clock()) : c));
+    return req.id;
+  }
+  // Take what's asked, then answer it all, one at a time.
+  async chatPump(a) {
+    await this.chatTake(a);
+    for (let i = 0; i < 5; i++) if (!(await this.chatAnswer(a))) break;
   }
 }

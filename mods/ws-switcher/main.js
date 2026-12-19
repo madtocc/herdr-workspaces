@@ -872,7 +872,7 @@ export default class Workspaces extends View {
     this.win.start(cx);
     // Always-on agents' store (always.js): read and published in every window, written for this window's asks.
     this.always = new AlwaysStore({ home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify,
-      openFile: (path, line) => openFloating(path, { line }) });
+      openFile: (path, line) => openFloating(path, { line }), runner: () => this.alwaysRun ?? null });
     if (!checking()) this.always.start(cx);
     // Their checks (alwaysrun.js): here only while this copy runs the automations (mine()); else the background runner.
     this.alwaysRun = new AlwaysRunner({ home, exec, readTextFile, writeTextFile, defs: () => shared("workspaces.defs") ?? [], presetsFor,
@@ -2867,7 +2867,8 @@ export default class Workspaces extends View {
     if (key === "agent") {
       if (!plain(card) || !(shared("workspaces.defs") ?? []).some((d) => d.id === ws)) return;
       if (this.away(ws, { kind: "action", name: `ws-switcher.${c}` })) return;
-      setShared(ALWAYS_OPEN, { ws, agent: card, at: Date.now() });
+      // …/<finding>: Discuss on that finding (Needs you's Discuss, a notice): the same conversation, about it.
+      setShared(ALWAYS_OPEN, { ws, agent: card, ...(plain(how) ? { finding: how } : {}), at: Date.now() });
       return this.openScreen(ws, "agent", cx);
     }
     if (!(shared("workspaces.defs") ?? []).some((d) => d.id === ws)) return;

@@ -690,7 +690,8 @@ export default class Inbox extends View {
       const place = where(it, sec);
       const at = it.at ?? it.bell?.at ?? null;
       const b = it.bell ?? {};
-      const opener = b.allow ? smallBtn(`${id}-show`, "Show", open === "allow", (cx) => this.toggle(it, "allow", cx))
+      const opener = sec === "agents" ? smallBtn(`${id}-discuss`, "Discuss", false, (cx) => { if (!switcherHere()) { this.away = it.key; cx.notify(); return; } ask("open", { target: { kind: "action", name: `ws-switcher.show/agent/${it.workspace}/${it.agent}/${it.findingId}` } }); })
+        : b.allow ? smallBtn(`${id}-show`, "Show", open === "allow", (cx) => this.toggle(it, "allow", cx))
         : b.reply ? smallBtn(`${id}-reply`, "Reply", open === "reply", (cx) => this.toggle(it, "reply", cx))
         : b.investigate ? smallBtn(`${id}-investigate`, "Investigate", false, (cx) => this.pressInvestigate(it, cx)).tooltip("Start a reviewer that says why it failed, changing nothing")
         : b.button ? smallBtn(`${id}-button`, b.button.label, false, (cx) => this.pressButton(it, cx)).when(Boolean(b.button.tip), (el) => el.tooltip(b.button.tip))

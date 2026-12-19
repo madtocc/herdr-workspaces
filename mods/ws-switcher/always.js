@@ -30,14 +30,15 @@
 import {
   ROOT, SAMPLE, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, parseAgentsFile, serializeAgentsFile, agentsPath,
   refOk, stateFor, parseState, serializeState, corruptAside, statePath, replayStep, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
-  projectAgent, LOCK_SH, lockPath, newSource, approveSource, sourceIdentity, scriptPath, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, pinSource, pinUsable,
+  projectAgent, LOCK_SH, lockPath, newSource, approveSource, sourceIdentity, scriptPath, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, pinSource, pinUsable, snoozeFinding, handleFinding, markSeen, chatInDir,
 } from "./alwaysfacts.js";
 
 const ANSWER_KEEP_MS = 60e3;
 
 export class AlwaysStore {
-  constructor({ home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify, openFile }) {
-    Object.assign(this, { home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify, openFile });
+  constructor({ home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify, openFile, runner = () => null }) {
+    Object.assign(this, { home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify, openFile, runner });
+    this.chatting = new Set(); // agents whose conversation this window is answering now
     this.seen = drainAsks(shared(ASK_KEY), [], Date.now()).seen; // asks from before a reload aren't done again
     this.busy = false;
     this.dirty = true;
@@ -74,6 +75,7 @@ export class AlwaysStore {
         const hashes = {};
         for (const s of a.sources ?? []) hashes[s.id] = await this.scriptHash(s);
         agents.push(projectAgent(a, { live: live == null ? null : parseState(live), demo: demo == null ? null : parseState(demo) }, { now, hashes }));
+        this.chatSoon(a);
       }
       if (agents.length || file.corrupt) ws[d.id] = { agents, ...(file.corrupt ? { corrupt: file.corrupt } : {}) };
     }
@@ -100,6 +102,36 @@ export class AlwaysStore {
       if (!a) throw new Error("That agent isn't there any more");
       return { next: { ...file, agents: file.agents.map((x) => (x.id === id ? fn(x) : x)) }, out: { agent: id } };
     });
+  }
+
+  // The agent's conversation: when its screen dropped a request (.chat-in) and this window isn't answering it already,
+  // it's taken in and answered here (alwaysrun.js chatPump), in this window, never by the background runner.
+  chatSoon(a) {
+    const key = `${a.ws}/${a.id}`, run = this.runner();
+    if (!run || this.chatting.has(key)) return;
+    this.chatting.add(key);
+    Promise.resolve().then(async () => {
+      try {
+        const ls = await this.exec("sh", ["-c", 'ls -1 "$1" 2>/dev/null | head -1', "sh", chatInDir(this.home(), a)]).catch(() => ({ stdout: "" }));
+        const pend = await this.read(`${this.agentDir(a)}/chat.json`);
+        if (String(ls.stdout ?? "").trim() || /"pending": \[\s*"/.test(pend ?? "")) await run.chatPump(a);
+      } catch (e) { console.log(`always-on chat: ${String(e?.message ?? e)}`); }
+      finally { this.chatting.delete(key); }
+    });
+  }
+
+  // The state a finding lives in: the live report once the agent has a source, else its demo.
+  async editFindings(a, fn) {
+    const demo = !(a.sources ?? []).length;
+    const path = statePath(this.home(), a, { demo });
+    const text = await this.read(path);
+    const st = text == null ? stateFor(a) : parseState(text);
+    if (st.corrupt) throw new Error("Its saved report is damaged: nothing was changed");
+    if (!belongsTo(a, st)) throw new Error("Its saved report belongs to an earlier agent of that name");
+    const r = fn(st);
+    if (!r.ok) throw new Error(r.error);
+    if (r.state !== st) await this.writeTextFile(path, serializeState(r.state), text);
+    return { agent: a.id };
   }
 
   // fn while holding the workspace's lock (made with its folder, the person's alone).
@@ -197,6 +229,14 @@ export class AlwaysStore {
           return { next: updateAgent(file, ask.agent, (a) => renameAgent(a, ask.name)), out: { agent: ask.agent } };
         });
       case "demo": return this.demo(ws, ask);
+      // Snooze, Handled and Seen: the agent's own record only (nothing is sent, no source or ledger changes).
+      case "snooze": {
+        const a = await this.agentOf(ws, ask.agent);
+        const w = (a.watches ?? [])[0];
+        return this.editFindings(a, (st) => snoozeFinding(st, ask.finding, { until: ask.until, now: Date.now(), rev: ask.rev ?? null, hours: w?.hours ?? null }));
+      }
+      case "handled": { const a = await this.agentOf(ws, ask.agent); return this.editFindings(a, (st) => handleFinding(st, ask.finding, { now: Date.now() })); }
+      case "seen": { const a = await this.agentOf(ws, ask.agent); return this.editFindings(a, (st) => ({ ok: true, state: markSeen(st, ask.findings, Date.now()) })); }
       // A report's link: an https url on one of the agent's approved origins (the browser), or a path inside its source's
       // folder by its real path (Files' editor). Anything else is refused: a review never invents a destination.
       case "open-ref": {

@@ -14,10 +14,19 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { shared, setShared, theme, checking } from "herdr";
+import { shared, setShared, theme, checking, home, readTextFile, writeTextFile, exec } from "herdr";
 import {
   SAMPLE, STORE_KEY, ASK_KEY, ANSWER_KEY, OPEN_KEY, pushAsk, newAgent, newWatch, previewSample, resolveUntil, watchGaps,
+  chatPath, chatInDir, parseChat, chatBelongs, localIso,
 } from "./alwaysfacts.js";
+
+// Puts $1 on the clipboard (ws-agents' COPY, macOS and Linux and Windows).
+const COPY = `
+if command -v pbcopy >/dev/null 2>&1; then printf %s "$1" | pbcopy
+elif command -v wl-copy >/dev/null 2>&1; then printf %s "$1" | wl-copy >/dev/null 2>&1
+elif command -v xclip >/dev/null 2>&1; then printf %s "$1" | xclip -selection clipboard >/dev/null 2>&1
+elif command -v powershell >/dev/null 2>&1; then HERDR_CLIP=$1 powershell -NoProfile -NonInteractive -Command 'Set-Clipboard -Value $env:HERDR_CLIP'
+else exit 1; fi`;
 
 const defsNow = () => (shared("workspaces.defs") ?? []).filter((d) => d && !d.error);
 const defOf = (id) => defsNow().find((d) => d.id === id) ?? null;
@@ -69,6 +78,13 @@ export default class Agent extends View {
 
   tick(cx) {
     const o = this.open();
+    this.readChat(cx, o);
+    // Opening the report marks what it shows seen (once each; seen is neither handled nor resolved).
+    if (o && o.agent !== "new" && this.showing() && !this.pending && switcherHere()) {
+      const a = shared(STORE_KEY)?.ws?.[o.ws]?.agents?.find((x) => x.id === o.agent);
+      const unseen = (a?.report?.active ?? []).filter((f) => !f.looked).map((f) => f.id).filter((id) => !(this.seenAsked ??= new Set()).has(`${o.ws}/${o.agent}/${id}`));
+      if (unseen.length) { for (const id of unseen) this.seenAsked.add(`${o.ws}/${o.agent}/${id}`); ask({ action: "seen", ws: o.ws, agent: o.agent, findings: unseen }); }
+    }
     const key = o && this.showing() ? `${o.ws}/${o.agent}/${o.at}` : null;
     if (key !== this.shownKey) {
       this.shownKey = key;
@@ -76,6 +92,12 @@ export default class Agent extends View {
       this.preview = null;
       if (this.renameIn) { this.renameIn.release(); this.renameIn = null; }
       if (o?.agent === "new") this.setupBoxes(o.ws, cx);
+      this.about = o?.finding ?? null;   // Discuss from a report or Needs you: the conversation is about that finding
+      this.chat = null; this.chatText = null;
+      if (this.chatIn) { this.chatIn.release(); this.chatIn = null; }
+      for (const d of Object.values(this.drafts ?? {})) d.box.release();
+      this.drafts = {}; this.snoozing = null;
+      if (o && o.agent !== "new") this.makeChatIn(shared(STORE_KEY)?.ws?.[o.ws]?.agents?.find((x) => x.id === o.agent));
       if (key) this.handle.focus();
       cx.notify();
     }
@@ -207,28 +229,130 @@ export default class Agent extends View {
         .child(`The demo's saved report is damaged (${demo.damaged}). Nothing reads it or writes over it.`));
       body.push(h_flex().mt(12).child(btn("always-demo-again", "Keep it aside and start the demo again", true, (cx) => this.send({ action: "demo", ws: a.ws, agent: a.id, step: "start" }, "demo", cx), { off: busy })));
     } else if (live) {
-      body.push(...this.report(t, a, { link }));
+      body.push(...this.report(t, a, { link, btn }));
     } else if (!demo || demo.step == null) {
       body.push(div().text_size(14).font_semibold().child("Try it with the bundled sample"));
       body.push(div().mt(6).text_size(12.5).text_color(t.muted).child("Replays a fictional thread at 09:00, 09:10, 10:00 and 10:30, one check at a time. Nothing is read from your accounts and nothing is sent."));
       body.push(h_flex().mt(14).child(btn("always-demo-start", "Start sample demo", true, (cx) => this.send({ action: "demo", ws: a.ws, agent: a.id, step: "start" }, "demo", cx), { off: busy })));
     } else {
-      body.push(...this.report(t, a, { link }));
+      body.push(...this.report(t, a, { link, btn }));
       body.push(h_flex().mt(18).gap(8).items_center()
         .child(nextStep
           ? btn("always-demo-next", `Advance the demo to ${hhmm(nextStep.at)}`, true, (cx) => this.send({ action: "demo", ws: a.ws, agent: a.id, step: "next" }, "demo", cx), { off: busy })
           : btn("always-demo-restart", "Replay the demo from 09:00", false, (cx) => this.send({ action: "demo", ws: a.ws, agent: a.id, step: "start" }, "demo", cx), { off: busy }))
         .child(div().text_size(11.5).text_color(t.dim).child(busy ? "Checking…" : `Demo check ${demo.step + 1} of ${demo.steps} · its own saved report`)));
     }
-    return page(...header, rule("always-rule-1"), ...body, rule("always-rule-2"), ...this.controls(t, a, { btn, link, busy }), noteEl);
+    const talk = live || (demo && demo.step != null) ? [rule("always-rule-chat"), ...this.conversation(t, a, { btn, link })] : [];
+    return page(...header, rule("always-rule-1"), ...body, ...talk, rule("always-rule-2"), ...this.controls(t, a, { btn, link, busy }), noteEl);
+  }
+
+  // The conversation, read from its private file (never through shared state) every second while it's shown.
+  readChat(cx, o) {
+    if (!o || o.agent === "new" || !this.showing() || this.chatReading || Date.now() - (this.chatAt ?? 0) < 1000) return;
+    const a = shared(STORE_KEY)?.ws?.[o.ws]?.agents?.find((x) => x.id === o.agent);
+    if (!a) return;
+    this.chatReading = true;
+    cx.spawn(async (cx) => {
+      try {
+        const text = await readTextFile(chatPath(home(), a)).catch(() => null);
+        this.chatAt = Date.now();
+        if (text !== this.chatText) { this.chatText = text; const c = text == null ? null : parseChat(text); this.chat = c && (c.corrupt || chatBelongs(a, c)) ? c : null; this.syncDrafts(); cx.notify(); }
+      } finally { this.chatReading = false; }
+    });
+  }
+  // Each draft's box, made when the conversation is read (Herdr makes text states outside render only): a new or
+  // changed draft gets a fresh box; one the person is editing keeps its text until they keep or copy it.
+  syncDrafts() {
+    this.drafts ??= {};
+    for (const m of this.chat?.turns ?? []) {
+      if (!m.draft) continue;
+      const key = `${m.id}@${m.draft.at}`;
+      if (this.drafts[m.id]?.key === key) continue;
+      this.drafts[m.id]?.box.release();
+      this.drafts[m.id] = { key, box: TextareaState.new({ value: m.draft.text, rows: 4 }) };
+    }
+  }
+  // The conversation's box, made when an agent's screen comes up.
+  makeChatIn(a) {
+    if (this.chatIn) this.chatIn.release();
+    this.chatIn = InputState.new({ value: "", placeholder: `Ask ${a?.name ?? "it"}…` });
+    this.chatIn.on("submit", (_e, cx) => this.sendChat(cx));
+  }
+  // A form's boxes, made as it opens (a press): { key: [value, placeholder, rows] }.
+  openForm(form, boxes = {}) {
+    this.closeForm();
+    for (const [k, [value, placeholder, rows]] of Object.entries(boxes)) this.boxes[k] = rows ? TextareaState.new({ value, rows, placeholder }) : InputState.new({ value, placeholder });
+    this.form = form;
+  }
+
+  // A request for the conversation: a small private file the switcher's store takes in (alwaysrun.js chatTake).
+  request(a, fields, cx) {
+    const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const body = JSON.stringify({ id, at: Date.now(), ...fields });
+    cx.spawn(async (cx) => {
+      try { await writeTextFile(`${chatInDir(home(), a)}/${id}.json`, body, null); this.chatAt = 0; this.note = switcherHere() ? null : { text: "Kept: it's answered once the sidebar is back", tone: "muted" }; }
+      catch (e) { this.note = { text: `Couldn't keep that: ${String(e?.message ?? e).slice(0, 120)}`, tone: "blocked" }; }
+      cx.notify();
+    });
+  }
+  copy(text, cx) {
+    cx.spawn(async (cx) => {
+      const r = await exec("sh", ["-c", COPY, "sh", String(text ?? "")]).catch(() => ({ code: 1 }));
+      this.note = r.code === 0 ? { text: "Copied. It stays open until you mark it handled.", tone: "muted" } : { text: "Couldn't copy it", tone: "blocked" };
+      cx.notify();
+    });
+  }
+
+  // The conversation: the turns (the last 30), each draft editable beside its source, and the box.
+  conversation(t, a, { btn, link }) {
+    const out = [div().id("always-chat").text_size(14).font_semibold().child("Conversation"),
+      div().mt(4).mb(8).text_size(12).text_color(t.muted).child("Ask about this report or the day. Nothing here is sent anywhere.")];
+    const c = this.chat;
+    const findings = Object.fromEntries([...(a.report?.active ?? []), ...(a.report?.tracked ?? []), ...(a.report?.resolved ?? [])].map((f) => [f.id, f]));
+    if (c?.corrupt) out.push(div().id("always-chat-bad").text_size(12.5).text_color(t.blocked).child(`The conversation's file is damaged (${c.corrupt}). It's left as it is.`));
+    const turns = c?.turns ?? [];
+    if (turns.length > 30) out.push(div().id("always-chat-earlier").text_size(11.5).text_color(t.dim).child(`${turns.length - 30} earlier messages are kept and used`));
+    turns.slice(-30).forEach((m, i) => {
+      const id = `always-turn-${i}`;
+      const f = m.finding ? findings[m.finding] : null;
+      const el = v_flex().id(id).mt(8).pl(10).border_l(2).border_color(m.role === "me" ? t.accent : m.error ? t.blocked : t.border)
+        .child(div().text_size(11).text_color(t.dim).child(`${m.role === "me" ? "You" : a.name} · ${hhmm(m.at)}${f ? ` · about ${f.title}` : ""}`))
+        .child(div().mt(2).text_size(12.5).text_color(m.error ? t.blocked : t.foreground).child(m.text));
+      if (m.draft) {
+        const box = this.drafts?.[m.id]?.box;
+        if (!box) { out.push(el); return; }
+        const typed = String(box.value() ?? "");
+        el.child(v_flex().mt(6).p(8).rounded(6).bg(t.raised)
+          .child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim).child(`Draft reply${m.draft.edited ? " · edited" : ""}${f ? ` · for ${f.title}` : ""}`))
+          .child(div().mt(4).h(96).child(Textarea.new(box).size_full().p(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+          .child(h_flex().mt(6).gap(8)
+            .child(btn(`${id}-copy`, "Copy", false, (cx) => this.copy(box.value(), cx)))
+            .when(typed !== m.draft.text, (x) => x.child(btn(`${id}-save`, "Keep my edit", false, (cx) => this.request(a, { kind: "edit", draft: m.id, text: typed }, cx))))));
+      }
+      out.push(el);
+    });
+    const waiting = (c?.pending ?? []).length;
+    if (waiting) out.push(div().id("always-chat-wait").mt(8).text_size(12).text_color(t.dim).child(c.running ? `Answering…${waiting > 1 ? ` ${waiting - 1} more kept for after` : ""}` : `${waiting} waiting for an answer`));
+    // (made in tick when the screen came up)
+    const about = this.about ? findings[this.about] : null;
+    out.push(h_flex().id("always-chat-about").mt(10).gap(8).items_center()
+      .when(Boolean(about), (x) => x.child(div().text_size(11.5).text_color(t.muted).child(`About: ${about.title}`)).child(link("always-chat-about-x", "×", (cx) => { this.about = null; cx.notify(); }))));
+    if (this.chatIn) out.push(h_flex().id("always-chat-box").mt(6).h(34).px(10).items_center().rounded(6).border_1().border_color(t.input).bg(t.background)
+      .child(Input.new(this.chatIn).w_full().text_size(13).text_color(t.foreground)));
+    return out;
+  }
+  sendChat(cx) {
+    const o = this.open();
+    const a = shared(STORE_KEY)?.ws?.[o?.ws]?.agents?.find((x) => x.id === o?.agent);
+    const text = String(this.chatIn?.value() ?? "").trim();
+    if (!a || !text) return;
+    this.request(a, { kind: this.about ? "discuss" : "ask", text, finding: this.about ?? undefined }, cx);
+    this.chatIn.set_value("");
+    cx.notify();
   }
 
   // A text box for a form, kept by key while the form is open.
-  box(key, value = "", placeholder = "", rows = 0) {
-    this.boxes ??= {};
-    if (!this.boxes[key]) this.boxes[key] = rows ? TextareaState.new({ value, rows, placeholder }) : InputState.new({ value, placeholder });
-    return this.boxes[key];
-  }
+  box(key) { return this.boxes?.[key] ?? null; }
   closeForm(cx) { for (const b of Object.values(this.boxes ?? {})) b.release(); this.boxes = {}; this.form = null; cx?.notify(); }
   val(key) { return String(this.boxes?.[key]?.value() ?? "").trim(); }
 
@@ -238,10 +362,10 @@ export default class Agent extends View {
     const out = [];
     const sec = (id, title) => div().id(id).mt(4).mb(6).text_size(14).font_semibold().child(title);
     const line = (id, text, tone = "muted") => div().id(id).mt(3).text_size(12.2).text_color(t[tone] ?? t.muted).child(text);
-    const field = (key, label, value, placeholder, rows = 0) => v_flex().id(`always-f-${key}`).mt(8)
+    const field = (key, label, _value, _placeholder, rows = 0) => !this.box(key) ? div() : v_flex().id(`always-f-${key}`).mt(8)
       .child(div().mb(4).text_size(11.5).text_color(t.dim).child(label))
-      .child(rows ? div().h(20 * rows + 16).child(Textarea.new(this.box(key, value, placeholder, rows)).size_full().p(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground))
-        : h_flex().h(30).px(8).items_center().rounded(6).border_1().border_color(t.input).bg(t.background).child(Input.new(this.box(key, value, placeholder)).w_full().text_size(12.5).text_color(t.foreground)));
+      .child(rows ? div().h(20 * rows + 16).child(Textarea.new(this.box(key)).size_full().p(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground))
+        : h_flex().h(30).px(8).items_center().rounded(6).border_1().border_color(t.input).bg(t.background).child(Input.new(this.box(key)).w_full().text_size(12.5).text_color(t.foreground)));
     const send = (fields, what, cx) => this.send({ ws: a.ws, agent: a.id, ...fields }, what, cx);
     const sources = a.sources ?? [];
     const unapproved = sources.find((s) => !s.view.approved);
@@ -295,7 +419,7 @@ export default class Agent extends View {
           .child(btn("always-add-close", "Cancel", false, (cx) => this.closeForm(cx)))));
     } else {
       out.push(h_flex().mt(10).gap(8).items_center()
-        .child(btn("always-add-open", "Add source", !sources.length, (cx) => { this.closeForm(); this.form = { kind: "source" }; cx.notify(); }))
+        .child(btn("always-add-open", "Add source", !sources.length, (cx) => { this.openForm({ kind: "source" }, { sid: ["", "slack-roy"], stitle: ["", "Roy's thread"], scmd: ["", "./read-slack.mjs"], sfolder: ["", "~/work/acme/watch"], sscope: ["", "channel C0123ABC"], ssecrets: ["", "SLACK_TOKEN=slack-read"], sorigins: ["", "https://example.slack.com"], sfolders: ["", "notes"] }); cx.notify(); }))
         .when(sources.length > 0, (el) => el.child(btn("always-check-now", "Check now", false, (cx) => send({ action: "check-now" }, "check", cx), { off: busy || !sources.some((s) => s.view.approved), why: "Approve a source first" }))));
     }
 
@@ -327,7 +451,7 @@ export default class Agent extends View {
             .child(btn("always-watch-close", "Cancel", false, (cx) => this.closeForm(cx)))));
       } else {
         out.push(h_flex().mt(10).gap(8)
-          .child(btn("always-watch-editgo", "Edit", false, (cx) => { this.closeForm(); this.rulePreview = null; this.form = { kind: "watch" }; cx.notify(); }))
+          .child(btn("always-watch-editgo", "Edit", false, (cx) => { this.rulePreview = null; this.openForm({ kind: "watch" }, { winstr: [watch.instruction, "", 3], wcad: [String(watch.cadence), "10"], wdue: [String(ws0?.dueWithin ?? 120), "120"], wturns: [String(a.dailyTurns), "20"] }); cx.notify(); }))
           .child(ws0?.state === "paused"
             ? btn("always-watch-resume", "Resume", false, (cx) => send({ action: "watch", watch: watch.id, state: "active" }, "watch", cx), { off: busy })
             : btn("always-watch-pause", "Pause", false, (cx) => send({ action: "watch", watch: watch.id, state: "paused" }, "watch", cx), { off: busy || ws0?.state !== "active" }))
@@ -412,7 +536,7 @@ export default class Agent extends View {
   }
 
   // The report, one column: what needs you (reason, link, next step), what's tracked, what was resolved.
-  report(t, a, { link }) {
+  report(t, a, { link, btn = null }) {
     const rep = a.report ?? { active: [], tracked: [], resolved: [] };
     const out = [];
     const refLink = (id, ref, at, src = null) => {
@@ -439,10 +563,11 @@ export default class Agent extends View {
         .child(div().text_size(14).font_semibold().child(f.title))
         .child(div().mt(6).text_size(12.5).child(f.reason))
         .child(div().mt(2).text_size(12.5).text_color(t.muted).child(`Next: ${f.next}`))
-        .child(h_flex().mt(6).child(refLink(`always-active-${i}-ref`, f.ref, f.refAt, f.source))));
+        .child(h_flex().mt(6).child(refLink(`always-active-${i}-ref`, f.ref, f.refAt, f.source)))
+        .when(Boolean(btn), (el) => el.child(this.actions(t, a, f, `always-active-${i}`, { btn }))));
     });
     rep.tracked.forEach((f, i) => out.push(h_flex().id(`always-tracked-${i}`).mt(4).gap(6).items_center().text_size(12)
-      .child(div().text_color(t.muted).child(`Tracked: ${f.title}${f.due ? ` · due ${hhmm(f.due)}` : ""} ·`))
+      .child(div().text_color(t.muted).child(`Tracked: ${f.title}${f.due ? ` · due ${hhmm(f.due)}` : ""}${f.handled ? " · handled" : f.snoozed && Date.parse(f.snoozed.until) > Date.now() ? ` · snoozed until ${when(Date.parse(f.snoozed.until))}` : ""} ·`))
       .child(refLink(`always-tracked-${i}-ref`, f.firstRef, f.firstAt, f.source))));
     rep.resolved.forEach((f, i) => out.push(h_flex().id(`always-resolved-${i}`).mt(4).gap(6).items_center().text_size(12)
       .child(div().text_color(t.muted).child(`Resolved at ${hhmm(f.refAt)}: ${f.title} ·`))
@@ -450,6 +575,22 @@ export default class Agent extends View {
     const more = ["active", "tracked", "resolved"].map((k) => (rep.counts?.[k] ?? 0) - rep[k].length).reduce((x, y) => x + y, 0);
     if (more > 0) out.push(div().id("always-more").mt(6).text_size(11.5).text_color(t.dim).child(`${more} more not shown`));
     return out;
+  }
+
+  // Discuss, Draft reply, Snooze, Handled: nothing is sent, no source or ledger changes.
+  actions(t, a, f, id, { btn }) {
+    const busy = Boolean(this.pending);
+    const send = (fields, what, cx) => this.send({ ws: a.ws, agent: a.id, finding: f.id, ...fields }, what, cx);
+    const at = (h) => { const d = new Date(); d.setMinutes(0, 0, 0); d.setHours(d.getHours() + h); return d.getTime(); };
+    const tomorrow = () => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); return d.getTime(); };
+    const row = h_flex().mt(10).gap(6).items_center()
+      .child(btn(`${id}-discuss`, "Discuss", true, (cx) => { this.about = f.id; this.chatIn?.focus(); cx.notify(); }))
+      .child(btn(`${id}-draft`, "Draft reply", false, (cx) => this.request(a, { kind: "draft", finding: f.id, text: `Draft a reply for: ${f.title}` }, cx)))
+      .child(btn(`${id}-snooze`, this.snoozing === f.id ? "Snooze until…" : "Snooze", false, (cx) => { this.snoozing = this.snoozing === f.id ? null : f.id; cx.notify(); }))
+      .child(btn(`${id}-handled`, "Handled", false, (cx) => send({ action: "handled" }, "handled", cx), { off: busy }));
+    if (this.snoozing !== f.id) return row;
+    const choice = (k, label, t2) => btn(`${id}-snooze-${k}`, label, false, (cx) => { this.snoozing = null; send({ action: "snooze", until: localIso(t2), rev: f.updated }, "snooze", cx); }, { off: busy });
+    return v_flex().child(row).child(h_flex().mt(6).gap(6).child(choice("1h", "1 hour", at(1))).child(choice("3h", "3 hours", at(3))).child(choice("tm", "Tomorrow 09:00", tomorrow())));
   }
 
   openRename(a, cx) {
