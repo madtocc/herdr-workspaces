@@ -128,13 +128,15 @@ export function appendEvent(store, ev, now) {
 }
 
 // Two copies of the log (this one and the file's, written by another window meanwhile) as one: every
-// mark (the later time), every event once.
+// mark (the later time), every event once (one the other copy logged too, a toast both windows showed:
+// the same key within SAME_MS, as appendEvent() keeps it).
 export function mergeStore(a, b) {
   const x = a ?? emptyStore(), y = b ?? emptyStore();
   const marks = (m, n) => { const out = { ...obj(m) }; for (const [k, v] of Object.entries(obj(n))) out[k] = Math.max(out[k] ?? 0, v); return out; };
   const dismissed = marks(x.dismissed, y.dismissed);
   const events = [...(x.events ?? [])];
-  for (const e of y.events ?? []) if (!events.some((z) => z.id === e.id)) events.push(e);
+  const same = (z, e) => z.id === e.id || ((z.dedupeKey ?? z.id) === (e.dedupeKey ?? e.id) && Math.abs((z.at ?? 0) - (e.at ?? 0)) < SAME_MS);
+  for (const e of y.events ?? []) if (!events.some((z) => same(z, e))) events.push(e);
   // The usage cursor that has read further.
   const ux = usageCursor(x.usage), uy = usageCursor(y.usage);
   const usage = !ux ? uy : !uy ? ux : uy.at > ux.at ? uy : ux;

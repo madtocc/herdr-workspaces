@@ -48,6 +48,8 @@ import {
   HANDS_KEY, HAND_WAIT_MS, HAND_NOTE_MS, handPress, handDetail,
 } from "./notif.js";
 import { SECTIONS, EMPTY_WORDS, bellSections, specItems, reviewItem, finishOf, withToTry, scoped, totalOf, emptySections } from "./inboxfacts.js";
+// Workspace windows (ws-switcher's windows.js): windowask.js is a copy of ws-switcher's (scripts/copies.txt).
+import { heldElsewhere, sendElsewhere } from "./windowask.js";
 
 const settings = () => shared("workspaces.settings") ?? null;
 const featureOn = (key) => settings()?.features?.[key] !== false;
@@ -471,9 +473,11 @@ export default class Inbox extends View {
     if (!switcherHere()) { this.away = it.key; cx.notify(); return; }
     this.away = null;
     const active = shared("workspaces.active") ?? null;
-    // Another workspace's agent or tab: that workspace first, so an empty one's block gives way.
+    // Another workspace's agent or tab: that workspace first, so an empty one's block gives way. One another
+    // window shows: the switcher opens it there (the bell's target is sent as it is).
     const toWorkspace = () => { if (it.workspace && it.workspace !== active && defOf(it.workspace)) setShared("workspaces.active", it.workspace); };
     if (sec === "blocked" && it.kind === "agent" && it.terminal) {
+      if (sendElsewhere(it.workspace, { kind: "agent", terminal: String(it.terminal) })) return;
       setShared("workspaces.screen", null);
       toWorkspace();
       run("agent.focus", { terminal: String(it.terminal) });
@@ -483,7 +487,7 @@ export default class Inbox extends View {
     // so it leaves this list once it's been looked at; the rest stay while they wait.
     const group = it.bell?.group === "updates" ? "updates" : "needs";
     if (sec === "blocked" && it.status === "needs_you" && it.bell?.target) {
-      toWorkspace();
+      if (!heldElsewhere(it.workspace)) toWorkspace();
       ask("open", { item: it.key, target: it.bell.target, pinned: true, group });
       return;
     }
