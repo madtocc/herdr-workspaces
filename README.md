@@ -529,9 +529,9 @@ no agent is needed, and you read the draft before it's saved.
   most two agent runs at once (the rest queue), notification levels (problems
   only, results, everything, silent), quiet hours for the desktop sound, and
   what to do with a missed schedule.
-- **Seven ready-made ones** to start from (issue to pull request, PR review, a
-  broken default branch, a morning review and more): open one, read it, and
-  Create adds it.
+- **Eight ready-made ones** to start from (issue to pull request, PR review, a
+  broken default branch, a morning review, a what's-left list kept in step with
+  the board and more): open one, read it, and Create adds it.
 - **One workspace's own or for every workspace**
   (`~/.herdr/workspaces/<id>/automations/` or `~/.herdr/automations/`). A global
   one runs in each workspace as that workspace's own, a workspace's own of the

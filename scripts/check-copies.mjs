@@ -9,7 +9,7 @@
 //  2  copies that can't be byte copies (a pure file holds the same rule under another name): compared by running them
 //  3  copies inside main.js files (they import herdr, so they're compared as text)
 //  4  look constants: MARK, PALETTE, the demo colours in the drawing, the sidebar footer's height
-//  7  examples: skills' and presets' front matter, no model ids
+//  7  examples: skills' and presets' front matter, no model ids; the ready-made automations load and are counted right
 //  8a every pure file loads under plain Node
 //  12 every workspaces.* shared key is listed at the top of ws-switcher/main.js
 //  17 clock-skew-safe click/confirm guards (tooSoon unit test + naive 300/500ms ratchet)
@@ -350,6 +350,36 @@ await check("7 no model ids in examples", () => {
   for (const p of walk("examples")) read(p).split("\n").forEach((l, i) => {
     if (re.test(l)) fail(`${p}:${i + 1} names a model id (${l.match(re)[0]}…)`, "use an alias (opus, sonnet) or leave the model to the person");
   });
+});
+
+// The ready-made automations: each one loads as the Automations screen reads it (a name it takes, a
+// description, a `when:` that parses), and README and RECIPE count as many as the folder holds.
+await check("7 automation starters", async () => {
+  const { parseWhen } = await load("mods/ws-automations/when.js");
+  // Read as main.js's init reads them: autofacts.js's front matter, the when: line as one line.
+  const { splitFront, fieldValue } = await load("mods/ws-automations/autofacts.js");
+  const one = (s) => String(s ?? "").replace(/\s*\n\s*/g, " ").trim();
+  const dir = "mods/ws-automations/starters";
+  const names = readdirSync(at(dir)).filter((n) => n.endsWith(".md") && !n.startsWith("."));
+  for (const n of names) {
+    const p = `${dir}/${n}`, { entries } = splitFront(read(p));
+    const fm = entries.length ? { description: fieldValue(entries, "description"), when: one(fieldValue(entries, "when") ?? "") } : null;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(n.slice(0, -3))) fail(`${p}'s name isn't one the screen takes`, "use letters, digits, . _ and -");
+    if (!fm) { fail(`${p} has no --- front matter`, "give it description and when"); continue; }
+    if (!fm.description) fail(`${p} has no description`, "add one: its row's tooltip shows it");
+    if (!fm.when) { fail(`${p} has no when: line`, "add one: without it the screen reads it as a link"); continue; }
+    const w = parseWhen(fm.when);
+    if (w.kind === "error") fail(`${p}'s when: ${show(fm.when)} doesn't parse (${w.message ?? w.error ?? "error"})`, "the screen skips it; write a when: line Automations reads");
+    else if (w.kind === "board" && !["backlog", "todo", "doing", "review", "done"].includes(w.column)) fail(`${p} waits for the column ${show(w.column)}`, "use a column every board has: backlog, todo, doing, review or done");
+  }
+  const words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+  const want = words[names.length] ?? String(names.length);
+  const said = [["README.md", /\*\*(\w+) ready-made ones\*\*/i], ["RECIPE.md", /\*\*Ready-made ones\*\*: (\w+) come with/], ["RECIPE.md", /ends with "Ready-made" and (\w+) rows/]];
+  for (const [p, re] of said) {
+    const m = re.exec(read(p));
+    if (!m) fail(`${p} no longer says how many ready-made automations there are (${re})`, "keep the count, or change this check");
+    else if (m[1].toLowerCase() !== want) fail(`${p} says ${m[1]} ready-made automations, ${dir} has ${names.length}`, `write ${want}`);
+  }
 });
 
 // --- 8a: pure files load under plain Node ---
