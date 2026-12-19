@@ -341,6 +341,7 @@ import { rulePath, wsFilePath, appendRule, ruleText, instructionsStarter, briefS
 import { openFloating, openBrowser, guideStarter } from "./floatfile.js";
 // Always-on agents (always.js, alwaysfacts.js): this sidebar copy reads and writes ~/.herdr/always-on.
 import { AlwaysStore } from "./always.js";
+import { AlwaysRunner } from "./alwaysrun.js";
 import { OPEN_KEY as ALWAYS_OPEN } from "./alwaysfacts.js";
 import { STATE_KEY as UPDATES_KEY, ASK_KEY as UPDATES_ASK, ASK_WAIT, LOOKUP_SH, parseVersion, parseLookup, readyOf, readyWhileLooking, autoOn, lookDue, lookedLately } from "./updatefacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
@@ -873,6 +874,9 @@ export default class Workspaces extends View {
     this.always = new AlwaysStore({ home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify,
       openFile: (path, line) => openFloating(path, { line }) });
     if (!checking()) this.always.start(cx);
+    // Their checks (alwaysrun.js): here only while this copy runs the automations (mine()); else the background runner.
+    this.alwaysRun = new AlwaysRunner({ home, exec, readTextFile, writeTextFile, defs: () => shared("workspaces.defs") ?? [], presetsFor,
+      featureOn: (k) => this.features.on(k), log: (m) => console.log(m), secretCli: () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-secret` });
     // The bell's log (notiflog.js): read once, then kept from the timers below. With other windows open,
     // only the leading one reads what's new into it; the others take what it wrote.
     this.notif = new NotifLog((target, cx) => this.openNotification(target, cx), (ask, cx) => this.bellAct(ask, cx),
@@ -940,7 +944,7 @@ export default class Workspaces extends View {
       cx.timer.every(5000, () => setShared("workspaces.switcher.alive", { at: Date.now() }));
       this.updateInit(cx);
     }
-    cx.timer.every(500, (cx) => { this.win.tick(cx); this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (!checking()) this.always.tick(cx); if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
+    cx.timer.every(500, (cx) => { this.win.tick(cx); this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (!checking()) this.alwaysRun.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (!checking()) this.always.tick(cx); if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
   }
 
   async close() {

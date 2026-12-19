@@ -1,0 +1,307 @@
+// Always-on agents' checks (alwaysfacts.js has the rules): one executor, as automations have one (ADR: one window and
+// the runner share one owner of runs). The switcher's sidebar copy ticks it while it runs the automations (mine());
+// with the background runner on, runner/main.js ticks it instead, so it goes on with Herdr closed.
+//
+// Each tick, for every workspace's agents (not paused), each active watch in its hours, each of its sources that is
+// approved and due: one check (never two at once for a source; a newer ask leaves one follow-up). A check:
+//   1. the source's command, sh -c in its folder, its input JSON redirected in from a private file (cursor, now,
+//      limit, preview: false), $HERDR_ALWAYS_SCOPE set, its secrets bound by herdr-ws-secret; one minute at most;
+//   2. its page checked (version 1, 64 KiB, references approved, a repeated cursor refused); a failure records a
+//      warning and leaves the cursor;
+//   3. only new observations go to a review: one tool-free claude -p turn (no tools, no MCP, no hooks, no session
+//      kept), two minutes at most, counted against the agent's daily turns; at the limit the page isn't saved, so
+//      it stays eligible tomorrow;
+//   4. the review's findings checked against the observations it was given, then saved with the cursor and the
+//      deadlines raised, in one compare-and-swap under the workspace's lock. A source removed or changed while it ran
+//      has its result dropped.
+// Nothing of a page is kept but the bounded evidence alwaysfacts keeps; the input and prompt files are removed.
+import {
+  ROOT, plainId, parseAgentsFile, agentsPath, parseState, serializeState, stateFor, statePath, belongsTo, LOCK_SH, lockPath,
+  validatePage, freshItems, observation, validateReview, applyReview, raiseDue, PAGE_MAX_BYTES, PAGES_MAX, REVIEW_MAX,
+  SOURCE_TIMEOUT_MS, REVIEW_TIMEOUT_MS, isApproved, watchState, inHours, isDue,
+  turnsLeft, useTurns, recordAttempt, recordFailure, recordWaiting, recordOk, reviewPrompt, reviewArgv, parseReviewOutput, blockerOf, DUE_WITHIN_MIN,
+  pinSource, checkLockPath, CHECK_STALE_S, utf8Length,
+} from "./alwaysfacts.js";
+import { preflight } from "./pinfacts.js";
+import { envFor } from "./accounts/facts.js";
+
+const secretWords = (cli, ws, pairs, timeoutMs) => (pairs?.length
+  ? [cli, "run", "--workspace", ws, "--timeout", String(Math.max(1, Math.ceil(timeoutMs / 1000))), ...pairs.flatMap((p) => ["--env", `${p.env}=${p.name}`]), "--"] : []);
+// The program and model a preset's command names (env VAR=…, herdr-ws-agent and its flags skipped).
+export function presetProgram(preset) {
+  const w = String(preset?.command ?? "claude").trim().split(/\s+/);
+  let i = 0;
+  if (w[i] === "env") i++;
+  while (w[i] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[i])) i++;
+  if ((w[i] ?? "").split("/").pop() === "herdr-ws-agent") { i++; while (w[i]?.startsWith("--")) i += w[i].includes("=") ? 1 : 2; }
+  const program = (w[i] ?? "claude").split("/").pop();
+  const mi = w.indexOf("--model");
+  return { program, model: mi > 0 ? w[mi + 1] ?? null : preset?.model ?? null, account: preset?.account ?? null };
+}
+
+const SECRET_WORDS = {
+  not_found: "A secret it needs isn't in Secrets: add it there by the name it was approved with",
+  expired: "A secret it needs has expired: put it again in Secrets",
+  refused: "Secrets refused to hand a secret to it", denied: "Secrets refused to hand a secret to it",
+  broker_down: "Protected secrets' helper isn't running: start it in Settings > Secrets",
+  failed: "Its secrets couldn't be handed over",
+};
+
+export class AlwaysRunner {
+  constructor({ home, exec, readTextFile, writeTextFile, defs, presetsFor, featureOn, log = () => {}, secretCli, clock = () => Date.now() }) {
+    Object.assign(this, { home, exec, readTextFile, writeTextFile, defs, presetsFor, featureOn, log, secretCli });
+    this.queues = {};  // per agent: { running, pending: [{ sid, now }] }
+    this.clock = clock;
+    this.busy = false;
+    this.lastScan = 0;
+  }
+  root() { return `${this.home()}/${ROOT}`; }
+  // Settings > Accounts as preflight reads it, for Claude.
+  async accountLook(pinned) {
+    const h = this.home();
+    const read = async (f) => { try { return JSON.parse((await this.readTextFile(f)) ?? "null"); } catch { return null; } };
+    const store = await read(`${h}/.herdr/accounts.json`);
+    const ls = await this.exec("sh", ["-c", 'ls -1 "$1" 2>/dev/null', "sh", `${h}/.herdr/accounts/claude`]).catch(() => ({ code: 1, stdout: "" }));
+    const folders = ls.code === 0 && String(ls.stdout).trim() ? String(ls.stdout).split("\n").filter((n) => n && !n.startsWith(".")) : null;
+    const cache = await read(`${h}/.herdr/cache/accounts.json`);
+    return preflight({ agent: "claude", pinned: String(pinned ?? ""), store, folders, cache, launcher: true });
+  }
+  async read(p) { try { return await this.readTextFile(p); } catch { return null; } }
+
+  async locked(ws, fn) {
+    const lock = lockPath(this.home(), ws);
+    await this.exec("mkdir", ["-p", "-m", "700", `${this.root()}/${ws}`]).catch(() => {});
+    const r = await this.exec("sh", ["-c", LOCK_SH, "sh", lock, "100"], { timeout: 20000 }).catch(() => ({ code: 1 }));
+    if (r.code !== 0) throw new Error("the agents' files are busy");
+    try { return await fn(); } finally { await this.exec("rm", ["-rf", lock]).catch(() => {}); }
+  }
+  // The agent's live state changed by fn, under the lock and as a compare-and-swap; a damaged file is left alone.
+  async editState(a, fn) {
+    return this.locked(a.ws, async () => {
+      const path = statePath(this.home(), a);
+      const text = await this.read(path);
+      const st = text == null ? stateFor(a) : parseState(text);
+      if (st.corrupt) throw new Error(`its saved report is damaged (${st.corrupt})`);
+      if (!belongsTo(a, st)) throw new Error("its saved report belongs to an earlier agent of that name");
+      const next = await fn(st);
+      if (next && next !== st) await this.writeTextFile(path, serializeState(next), text);
+      return next ?? st;
+    });
+  }
+  async agents(ws) {
+    const f = parseAgentsFile(await this.read(agentsPath(this.home(), ws)));
+    return f.corrupt ? [] : f.agents;
+  }
+  scriptHash(src) { return pinSource(this.exec, src); }
+
+  // Every 10 s: what's due starts (Automations off: nothing).
+  tick(cx, now = this.clock()) {
+    if (this.busy || now - this.lastScan < 10000) return;
+    if (!this.featureOn("automations")) return;
+    this.lastScan = now;
+    this.busy = true;
+    cx.spawn(async (cx) => {
+      try {
+        for (const d of this.defs()) {
+          if (!d || d.error || !plainId(d.id)) continue;
+          for (const a of await this.agents(d.id)) {
+            if (a.paused || a.mode === "demo") continue;
+            const st = parseState((await this.read(statePath(this.home(), a))) ?? "");
+            const sources = new Set();
+            // Check now (the agent's screen): every source of a watch that isn't paused, stopped or expired, out of hours too.
+            const asked = `${this.root()}/${a.ws}/${a.id}/.check-now`;
+            if ((await this.read(asked)) != null) {
+              await this.exec("rm", ["-f", asked]).catch(() => {});
+              for (const w of a.watches ?? []) if (watchState(w, now) === "active") for (const sid of w.sources ?? []) if ((a.sources ?? []).some((s) => s.id === sid)) sources.add(sid);
+            }
+            for (const w of a.watches ?? []) {
+              if (watchState(w, now) !== "active" || !inHours(w.hours, now)) continue;
+              for (const sid of w.sources ?? []) if ((a.sources ?? []).some((s) => s.id === sid) && isDue(w, st.checks?.[sid], now)) sources.add(sid);
+            }
+            for (const sid of sources) this.ask(cx, a.ws, a.id, sid, now);
+          }
+        }
+      } catch (e) { this.log(`always-on: scan failed: ${String(e?.message ?? e)}`); }
+      finally { this.busy = false; }
+    });
+  }
+
+  // A check of a source (due, or asked for), queued per agent: its sources are checked one after another, never two
+  // at once, and a source asked for again while it waits or runs keeps one follow-up. Returns whether it started a drain.
+  ask(cx, ws, agentId, sid, now = null) {
+    const key = `${ws}/${agentId}`;
+    const q = (this.queues[key] ??= { running: false, pending: [] });
+    if (!q.pending.some((x) => x.sid === sid)) q.pending.push({ sid, now });
+    if (q.running) return false;
+    q.running = true;
+    cx.spawn(async () => {
+      try {
+        while (q.pending.length) {
+          const job = q.pending.shift();
+          try { await this.check(ws, agentId, job.sid, job.now != null ? { now: job.now } : {}); }
+          catch (e) { this.log(`always-on: ${key}/${job.sid}: ${String(e?.message ?? e)}`); }
+        }
+      } finally { q.running = false; if (!q.pending.length) delete this.queues[key]; }
+    });
+    return true;
+  }
+
+  // One check: pages drained from the saved position, each saved with its result, all under the agent's check lock
+  // (one check of an agent at a time, across the window and the background runner and a handoff between them).
+  // Before each fetch and inside each save the agent, its watch, the source's approval and its pinned script are
+  // looked at again: anything changed, paused, stopped or expired drops the result (F5). Returns a summary.
+  async check(ws, agentId, sid, { now = this.clock() } = {}) {
+    const a0 = (await this.agents(ws)).find((x) => x.id === agentId);
+    if (!a0) return { ok: false, error: "gone" };
+    const clock = checkLockPath(this.home(), a0);
+    await this.exec("mkdir", ["-p", "-m", "700", `${this.root()}/${ws}/${agentId}`]).catch(() => {});
+    const held = await this.exec("sh", ["-c", LOCK_SH, "sh", clock, "1", String(CHECK_STALE_S)], { timeout: 10000 }).catch(() => ({ code: 1 }));
+    if (held.code !== 0) return { ok: false, skipped: true, error: "another check of this agent is running" };
+    try { return await this.checkHeld(ws, agentId, sid, now); }
+    finally { await this.exec("rm", ["-rf", clock]).catch(() => {}); }
+  }
+
+  // The agent, watch and source as they are now, still approved with the same identity and pin; null when not.
+  async current(ws, agentId, gen, sid, identity, now) {
+    const a = (await this.agents(ws)).find((x) => x.id === agentId);
+    if (!a || a.gen !== gen || a.paused) return null;
+    const src = (a.sources ?? []).find((s) => s.id === sid);
+    const watch = (a.watches ?? []).find((w) => (w.sources ?? []).includes(sid)) ?? null;
+    if (!src || !watch || watchState(watch, now) !== "active") return null;
+    const pin = await pinSource(this.exec, src);
+    if (!isApproved(src, pin) || (identity && src.approval.identity !== identity)) return null;
+    return { a, src, watch, pin };
+  }
+
+  async checkHeld(ws, agentId, sid, now) {
+    const a0 = (await this.agents(ws)).find((x) => x.id === agentId);
+    const src0 = a0?.sources?.find((s) => s.id === sid);
+    if (!a0 || !src0) return { ok: false, error: "gone" };
+    let cur = await this.current(ws, agentId, a0.gen, sid, null, now);
+    if (!cur) {
+      const pin = await pinSource(this.exec, src0);
+      if (!isApproved(src0, pin)) {
+        const why = pin.startsWith("unpinnable") ? "Its command can't be pinned: change it to name its script" : pin.startsWith("missing") ? "Its program or script isn't there any more" : "Its command, folder, script or scope changed since it was approved: approve it again";
+        await this.editState(a0, (st) => recordFailure(st, sid, { error: why, kind: "approval", now }));
+        return { ok: false, error: "not approved" };
+      }
+      return { ok: false, error: "paused, stopped or expired" };
+    }
+    const identity = cur.src.approval.identity, gen = a0.gen;
+    await this.editState(cur.a, (st) => ({ ...recordAttempt(st, sid, now), checks: { ...st.checks, [sid]: { ...(st.checks?.[sid] ?? {}), lastAttempt: now, checking: now } } }));
+    let turns = 0, saved = 0, pages = 0, out = { ok: true };
+    const dropped = { ok: false, error: "the agent, its watch or the source changed while it ran: its result was dropped" };
+    try {
+      for (; pages < PAGES_MAX; pages++) {
+        if (pages > 0) { cur = await this.current(ws, agentId, gen, sid, identity, now); if (!cur) return dropped; }
+        const st0 = parseState((await this.read(statePath(this.home(), cur.a))) ?? "");
+        if (st0.corrupt || !belongsTo(cur.a, st0)) return { ok: false, error: "damaged" };
+        const cursor = st0.cursors?.[sid] ?? null;
+        const got = await this.fetchPage(cur.a, cur.src, cursor, now);
+        if (!got.ok) { await this.editState(cur.a, (st) => recordFailure(st, sid, { error: got.error, kind: got.kind ?? "failed", now })); return { ok: false, error: got.error }; }
+        const page = got.page;
+        const fresh = freshItems(st0, sid, page);
+        let ops = [], keep = fresh, next = page.next, more = page.more;
+        if (fresh.length) {
+          if (turnsLeft(cur.a, st0, now) <= 0) {
+            await this.editState(cur.a, (st) => recordWaiting(st, sid, { why: "Waiting: the daily limit on automatic turns is reached. New messages wait for tomorrow's turns.", now }));
+            return { ok: true, waiting: true, turns, saved };
+          }
+          const obs = fresh.slice(0, REVIEW_MAX).map((it) => observation(sid, it));
+          const r = await this.review(cur.a, cur.watch, obs, st0.findings, now);
+          if (r.used !== false) turns++;
+          if (!r.ok) {
+            await this.editState(cur.a, (st) => recordFailure(useTurns(st, r.used === false ? 0 : 1, now), sid, { error: r.error, kind: r.kind ?? "review", now }));
+            return { ok: false, error: r.error, turns };
+          }
+          const v = validateReview(r.review, obs, st0);
+          if (!v.ok) {
+            await this.editState(cur.a, (st) => recordFailure(useTurns(st, 1, now), sid, { error: "The review's answer was refused: it cited what it wasn't given or broke the format", kind: "review", now }));
+            return { ok: false, error: v.error, turns };
+          }
+          ops = v.ops;
+          // Only the reviewed part of a long page counts as seen: the position stays, so the rest comes again.
+          if (fresh.length > obs.length) { const ids = new Set(obs.map((o) => o.id)); keep = fresh.filter((it) => ids.has(it.id)); next = cursor; more = true; }
+        }
+        // Saved only if everything is still as approved, looked at again under the lock.
+        let lost = false;
+        await this.editState(cur.a, async (st) => {
+          const again = await this.current(ws, agentId, gen, sid, identity, now);
+          if (!again) { lost = true; return st; }
+          const mode = again.a.mode === "live" ? "live" : "trial";
+          let s2 = applyReview(st, { source: sid, page: { ...page, items: keep, next }, ops, now, mode });
+          if (fresh.length) s2 = useTurns(s2, 1, now);
+          return raiseDue(s2, now, { dueWithin: again.watch?.alert?.dueWithin ?? DUE_WITHIN_MIN, until: again.watch?.until ?? null, mode }).state;
+        });
+        if (lost) return dropped;
+        saved++;
+        if (!more) break;
+      }
+    } catch (e) {
+      // Herdr's own error (not the source's output): the warning says so, and the position is kept.
+      out = { ok: false, error: String(e?.message ?? e) };
+      await this.editState(a0, (st) => recordFailure(st, sid, { error: `The check stopped on an error in Herdr: ${String(e?.message ?? e).slice(0, 120)}`, kind: "failed", now })).catch(() => {});
+    } finally {
+      await this.editState(a0, (st) => { const c = { ...(st.checks?.[sid] ?? {}) }; delete c.checking; return { ...st, checks: { ...st.checks, [sid]: c } }; }).catch(() => {});
+    }
+    return { ...out, turns, saved, pages };
+  }
+
+  // The source's command, its input from a private file. { ok, page } or { ok: false, error, kind }.
+  async fetchPage(a, src, cursor, now) {
+    const dir = `${this.root()}/${a.ws}/${a.id}`;
+    const input = `${dir}/.input-${src.id}.json`;
+    const text = JSON.stringify({ version: 1, source: src.id, cursor, now: new Date(now).toISOString(), limit: src.limit, preview: false });
+    try {
+      await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
+      const old = await this.read(input);
+      await this.writeTextFile(input, text, old);
+      const argv = [...secretWords(this.secretCli(), a.ws, src.secretEnv, SOURCE_TIMEOUT_MS),
+        "env", `HERDR_ALWAYS_SCOPE=${src.scope}`, `HERDR_ALWAYS_SOURCE=${src.id}`, "sh", "-c", 'exec sh -c "$1" <"$2"', "sh", src.command, input];
+      let r;
+      try { r = await this.exec(argv[0], argv.slice(1), { cwd: src.folder, timeout: SOURCE_TIMEOUT_MS + (src.secretEnv?.length ? 5000 : 0) }); }
+      catch (e) { return { ok: false, error: /took longer|timed? ?out/i.test(String(e?.message ?? e)) ? "The check took over a minute and was stopped" : "The check couldn't start", kind: "timeout" }; }
+      // Never what it printed on stderr: only its exit, and herdr-ws-secret's refusal by its kind, in fixed words.
+      const refusal = r.code === 125 ? /^herdr-ws-secret: (not_found|expired|refused|denied|broker_down|failed): /m.exec(String(r.stderr ?? ""))?.[1] : null;
+      if (refusal) return { ok: false, error: SECRET_WORDS[refusal] ?? SECRET_WORDS.failed, kind: "access" };
+      if (r.code !== 0) return { ok: false, error: `The check ended with exit ${r.code}: the last position is kept`, kind: "failed" };
+      const bytes = utf8Length(r.stdout);
+      if (bytes > PAGE_MAX_BYTES) return { ok: false, error: `The check printed ${Math.round(bytes / 1024)} KiB, over 64 KiB: refused`, kind: "invalid" };
+      let page;
+      try { page = JSON.parse(String(r.stdout ?? "")); } catch { return { ok: false, error: "The check's page isn't complete JSON: refused, the last position kept", kind: "invalid" }; }
+      const v = validatePage(page, { limit: src.limit, cursor, bytes, folders: src.folders, origins: src.origins });
+      if (!v.ok) return { ok: false, error: `The check's page was refused: ${v.error}`, kind: "invalid" };
+      return { ok: true, page };
+    } finally {
+      await this.exec("rm", ["-f", input]).catch(() => {});
+    }
+  }
+
+  // One review turn, its prompt in a private file removed afterwards. { ok, review } or { ok: false, error, kind }.
+  async review(a, watch, obs, findings, now) {
+    const preset = this.presetsFor(a.ws).find((p) => p.name === a.preset) ?? { command: a.preset };
+    const prog = presetProgram(preset);
+    const argv = reviewArgv({ program: prog.program, model: prog.model });
+    if (!argv) return { ok: false, error: `${a.preset} runs ${prog.program}: the background review needs a Claude Code preset`, kind: "review" };
+    const dir = `${this.root()}/${a.ws}/${a.id}`, file = `${dir}/.review-prompt.txt`;
+    // Its account as the launcher would pick it (pinfacts preflight on Settings > Accounts): a pinned account that's
+    // missing or signed out stops the review, never falling back to another.
+    const look = await this.accountLook(a.account ?? prog.account ?? "");
+    if (!look.go) return { ok: false, used: false, error: look.note ?? "Its account isn't available: nothing was sent", kind: "access" };
+    const env = envFor("claude", look.id ?? "main", { home: this.home(), env: {} });
+    const acct = Object.keys(env.set).length ? ["env", "-u", "CLAUDECODE", ...Object.entries(env.set).map(([k, v]) => `${k}=${v}`)] : [];
+    try {
+      const old = await this.read(file);
+      await this.writeTextFile(file, reviewPrompt({ agent: a, watch, observations: obs, findings, now }), old);
+      let r;
+      try { r = await this.exec("sh", ["-c", 'f=$1; shift; exec "$@" <"$f"', "sh", file, ...acct, ...argv], { cwd: dir, timeout: REVIEW_TIMEOUT_MS }); }
+      catch (e) { return { ok: false, error: /took longer/i.test(String(e?.message ?? e)) ? "The review took over two minutes and was stopped (a sign-in or a permission may be waiting)" : "The review couldn't start", kind: "timeout" }; }
+      // Its words are only classified, never kept: they may quote the evidence.
+      const p = parseReviewOutput(r.stdout);
+      if (!p.ok) { const b = blockerOf(`${p.error} ${r.stderr ?? ""}`); return { ok: false, error: b ? `${b}: sign in to its account, then Check now` : "The review gave no usable answer: the page comes again on the next check", kind: b ? "access" : "review" }; }
+      return p;
+    } finally {
+      await this.exec("rm", ["-f", file]).catch(() => {});
+    }
+  }
+}

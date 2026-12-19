@@ -2496,7 +2496,7 @@ export default class Agents extends View {
     const open = shared(ALWAYS_OPEN);
     const lit = (id) => shared("workspaces.screen")?.screen === "agent" && open?.ws === ws.id && open?.agent === id;
     const go = (id) => run(`ws-switcher.show/agent/${ws.id}/${id}`, {});
-    const words = (r) => (r.status === "paused" ? "Paused" : r.status === "checking" ? "Checking…" : r.count ? `${r.count} needs you` : "Waiting for its next check");
+    const words = (r) => (r.status === "paused" || r.watch === "paused" ? "Paused" : r.watch === "stopped" ? "Stopped" : r.watch === "expired" ? "Expired" : r.status === "checking" ? "Checking…" : r.count ? `${r.count} needs you` : r.look ? "Needs a look: a source" : "Waiting for its next check");
     const rows = list.map((a) => {
       const r = a.row ?? { count: 0, status: "waiting" };
       const id = `ag-always-${a.id}`;
@@ -2505,7 +2505,7 @@ export default class Agents extends View {
         .tooltip(`${a.name}: always-on agent`)
         .on_click(() => go(a.id))
         .child(h_flex().gap(6).items_center()
-          .child(div().size(6).flex_none().rounded_full().bg(r.status === "attention" ? t.blocked : r.status === "paused" ? t.dim : r.status === "checking" ? t.working : t.border))
+          .child(div().size(6).flex_none().rounded_full().bg(r.status === "attention" || r.look ? t.blocked : r.status === "paused" ? t.dim : r.status === "checking" ? t.working : t.border))
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(a.name)))
         .child(div().pl(12).truncate().text_size(11).text_color(r.status === "attention" ? t.foreground : t.dim).child(words(r)));
     });

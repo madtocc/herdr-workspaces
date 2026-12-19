@@ -40,6 +40,7 @@ import { terminalOf } from "../runfacts.js";
 import { PrWatcher } from "../prs.js";
 import { GhWatcher } from "../ghboard.js";
 import { SpecsTell } from "../specstell.js";
+import { AlwaysRunner } from "../alwaysrun.js";
 import { dir, loadDefs, templatesDir, loadPresetDir, presetsFor, presetLaunch, withTask, notesOnly } from "../defs.js";
 import { SETTINGS_FILE, parseSettings, automationSetting } from "../settingsfacts.js";
 import { Features, flips, FOLLOWED } from "../featuregate.js";
@@ -192,7 +193,7 @@ async function alone() {
   try { process.kill(a.pid, 0); return false; } catch { return true; }
 }
 
-let prs = null, gh = null, tell = null;
+let prs = null, gh = null, tell = null, always = null;
 async function main() {
   await nfs.mkdir(runnerDir(), { recursive: true });
   await nfs.mkdir(`${dir()}/.inbox`, { recursive: true });
@@ -211,6 +212,9 @@ async function main() {
   prs = new PrWatcher();
   gh = new GhWatcher();
   tell = new SpecsTell();
+  // Always-on agents' checks (../alwaysrun.js): here while the runner is on, so they go on with Herdr closed.
+  always = new AlwaysRunner({ home, exec, readTextFile, writeTextFile, defs: () => shared("workspaces.defs") ?? [], presetsFor, featureOn: (k) => features.on(k),
+    log: (m) => log(m), secretCli: () => path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "herdr-ws-secret") });
   dirty = true;
   // Beside the watches, a look at the automation and workspace files once a minute (poll.js): a watch can
   // miss a save. Every reload goes through it, so it knows what the last one read.
@@ -254,7 +258,7 @@ async function main() {
     if (busy) return;
     busy = true;
     try { await refresh(); } catch {} // herdr-core is away: the schedules still tick
-    try { runner.tick(cx); if (features.on("board")) { prs.tick(cx); gh.tick(cx); } if (features.on("specs")) tell.tick(cx); } catch (e) { log("tick failed:", said(e)); }
+    try { runner.tick(cx); always?.tick(cx); if (features.on("board")) { prs.tick(cx); gh.tick(cx); } if (features.on("specs")) tell.tick(cx); } catch (e) { log("tick failed:", said(e)); }
     busy = false;
     if (dirty || noted) beat().catch(() => {});
   }, 500);

@@ -18,10 +18,19 @@
 //     rename { ws, agent, name }
 //     demo   { ws, agent, step: "start" | "next" }    the sample replayed in demo.json; start keeps a damaged one aside
 //     sample { ws, agent, path, line? }               open a sample file (written beside the demo) in Files' editor
+//     add-source { ws, agent, source: { id, title, command, folder, scope, secrets: "VAR=name …", origins, folders } }
+//                                                     a source, not approved; its id joins the agent's first watch
+//     approve { ws, agent, source, identity }         approved as shown: refused when it changed since (identity differs)
+//     remove-source { ws, agent, source }   mode { ws, agent, mode: "trial" | "live" }   pause { ws, agent, paused }
+//     watch { ws, agent, watch, state: "active" | "paused" | "stopped" }
+//     edit-watch { ws, agent, watch, instruction, until?, hours?, cadence?, dueWithin? }   limit { ws, agent, dailyTurns }
+//     check-now { ws, agent }                         its sources checked at once by whoever runs the checks
+//     removal { ws, agent }  -> { files }             what Remove would delete, for the confirmation
+//     remove { ws, agent, files }                     removed, only when files is still what it would delete
 import {
   ROOT, SAMPLE, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, parseAgentsFile, serializeAgentsFile, agentsPath,
-  stateFor, parseState, serializeState, corruptAside, statePath, replayStep, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
-  projectAgent, LOCK_SH, lockPath,
+  refOk, stateFor, parseState, serializeState, corruptAside, statePath, replayStep, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
+  projectAgent, LOCK_SH, lockPath, newSource, approveSource, sourceIdentity, scriptPath, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, pinSource, pinUsable,
 } from "./alwaysfacts.js";
 
 const ANSWER_KEEP_MS = 60e3;
@@ -62,7 +71,9 @@ export class AlwaysStore {
       for (const a of file.agents) {
         const live = await this.read(statePath(this.home(), a));
         const demo = await this.read(statePath(this.home(), a, { demo: true }));
-        agents.push(projectAgent(a, { live: live == null ? null : parseState(live), demo: demo == null ? null : parseState(demo) }, { now }));
+        const hashes = {};
+        for (const s of a.sources ?? []) hashes[s.id] = await this.scriptHash(s);
+        agents.push(projectAgent(a, { live: live == null ? null : parseState(live), demo: demo == null ? null : parseState(demo) }, { now, hashes }));
       }
       if (agents.length || file.corrupt) ws[d.id] = { agents, ...(file.corrupt ? { corrupt: file.corrupt } : {}) };
     }
@@ -72,6 +83,23 @@ export class AlwaysStore {
     this.sig = sig;
     this.data = { at: now, ws };
     this.setShared(STORE_KEY, this.data);
+  }
+
+  // A source's pin (alwaysfacts pinSource): its program's path and its scripts' contents, or why it can't be pinned.
+  scriptHash(src) { return pinSource(this.exec, src); }
+  agentDir(a) { return `${this.root()}/${a.ws}/${a.id}`; }
+  // What Remove deletes: the agent's folder's files (its saved reports, demo, sample), listed.
+  async removal(a) {
+    const r = await this.exec("sh", ["-c", 'cd "$1" 2>/dev/null && find . -type f | sed "s|^\\./||" | sort', "sh", this.agentDir(a)]).catch(() => ({ code: 1, stdout: "" }));
+    return String(r.stdout ?? "").split("\n").filter(Boolean);
+  }
+  // agents.json's agent changed by fn (one agent).
+  editAgent(ws, id, fn) {
+    return this.editAgents(ws, (file) => {
+      const a = file.agents.find((x) => x.id === id);
+      if (!a) throw new Error("That agent isn't there any more");
+      return { next: { ...file, agents: file.agents.map((x) => (x.id === id ? fn(x) : x)) }, out: { agent: id } };
+    });
   }
 
   // fn while holding the workspace's lock (made with its folder, the person's alone).
@@ -116,15 +144,19 @@ export class AlwaysStore {
   //   always/create/<ws>/<name>        a new agent (the workspace's first preset, else claude) with the sample watch
   //   always/demo-start/<ws>/<agent>   always/demo-next/<ws>/<agent>   always/rename/<ws>/<agent>/<name>
   //   always/sample/<ws>/<agent>/<line>  the sample thread, open at that line (what a report's link does)
+  //   always/ask/<ws>/<agent>/<JSON>     any of the screen's asks but create and remove (approve needs the identity shown)
   async command(c, presetOf = () => "claude") {
     const [, action, ws, x, y] = String(c).split("/");
     const dec = (v) => { try { return decodeURIComponent(String(v ?? "")); } catch { return String(v ?? ""); } };
     const ask = action === "create" ? { action, ws, name: dec(x), preset: presetOf(ws) }
       : action === "demo-start" || action === "demo-next" ? { action: "demo", ws, agent: x, step: action === "demo-start" ? "start" : "next" }
       : action === "rename" ? { action, ws, agent: x, name: dec(y) }
-      : action === "sample" ? { action, ws, agent: x, path: Object.keys(SAMPLE.files)[0], line: Number(y) || undefined } : null;
+      : action === "sample" ? { action, ws, agent: x, path: Object.keys(SAMPLE.files)[0], line: Number(y) || undefined }
+      // always/ask/<ws>/<agent>/<url-encoded JSON of the screen's ask>: what the screen asks, by a script (not remove).
+      : action === "ask" ? (() => { let j; try { j = JSON.parse(dec(y)); } catch { throw new Error("always/ask takes url-encoded JSON"); } if (!j || typeof j !== "object" || j.action === "remove" || j.action === "create") throw new Error("Not an ask a script makes"); return { ...j, ws, agent: x }; })()
+      : null;
     if (!ask) throw new Error(`Unknown always-on command ${action}`);
-    try { return await (ask.action === "sample" ? this.act(ask) : this.locked(ws, () => this.act(ask))); }
+    try { return await (ask.action === "sample" || ask.action === "removal" ? this.act(ask) : this.locked(ws, () => this.act(ask))); }
     finally { await this.load(); }
   }
 
@@ -153,7 +185,10 @@ export class AlwaysStore {
       case "create":
         return this.editAgents(ws, (file) => {
           const a = newAgent({ ws, name: ask.name, preset: ask.preset, account: ask.account ?? null, project: ask.project ?? null, taken: takenIds(file) });
-          a.watches = [newWatch({ instruction: ask.instruction || SAMPLE.instruction, sources: [SAMPLE.id], until: ask.until ?? SAMPLE.until })];
+          const instruction = ask.instruction || SAMPLE.instruction;
+          a.watches = [newWatch({ instruction, sources: [SAMPLE.id], until: ask.until ?? resolveUntil(instruction) ?? null })];
+          a.sources = [];
+          a.dailyTurns = DAILY_TURNS;
           return { next: addAgent(file, a), out: { agent: a.id } };
         });
       case "rename":
@@ -162,6 +197,84 @@ export class AlwaysStore {
           return { next: updateAgent(file, ask.agent, (a) => renameAgent(a, ask.name)), out: { agent: ask.agent } };
         });
       case "demo": return this.demo(ws, ask);
+      // A report's link: an https url on one of the agent's approved origins (the browser), or a path inside its source's
+      // folder by its real path (Files' editor). Anything else is refused: a review never invents a destination.
+      case "open-ref": {
+        const a = await this.agentOf(ws, ask.agent);
+        if (ask.url != null) {
+          if (!(a.sources ?? []).some((s) => refOk({ url: ask.url }, { origins: s.origins }))) throw new Error("That link isn't on an approved site: not opened");
+          const r = await this.exec("open", [String(ask.url)]).catch(() => ({ code: 1 }));
+          if (r.code !== 0) throw new Error("Couldn't open the link");
+          return { agent: a.id };
+        }
+        const src = (a.sources ?? []).find((s) => s.id === ask.source);
+        if (!src || !refOk({ path: ask.path, line: ask.line }, { folders: src.folders })) throw new Error("That reference isn't in an approved folder: not opened");
+        const rp = await this.exec("sh", ["-c", 'cd "$1" 2>/dev/null && pwd -P && realpath "$2"', "sh", src.folder, `${src.folder}/${ask.path}`]).catch(() => ({ code: 1, stdout: "" }));
+        const [base, file] = String(rp.stdout ?? "").trim().split("\n");
+        if (rp.code !== 0 || !base || !file || !file.startsWith(`${base}/`)) throw new Error("That reference leads outside its source's folder: not opened");
+        await this.openFile(file, Number.isInteger(ask.line) ? ask.line : undefined);
+        return { agent: a.id };
+      }
+      case "add-source": {
+        const x = ask.source ?? {};
+        const secretEnv = String(x.secrets ?? "").split(/[\s,]+/).filter(Boolean).map((p) => { const [env, name] = p.split("="); return { env, name }; });
+        const src = newSource({ id: x.id, title: x.title, command: x.command, folder: String(x.folder ?? "").trim().replace(/^~(?=\/|$)/, this.home()), scope: x.scope, secretEnv,
+          origins: String(x.origins ?? "").split(/[\s,]+/).filter(Boolean), folders: String(x.folders ?? "").split(/[\s,]+/).filter(Boolean) });
+        return this.editAgent(ws, ask.agent, (a) => {
+          if ((a.sources ?? []).some((s) => s.id === src.id)) throw new Error(`It has a source called ${src.id} already`);
+          const watches = (a.watches ?? []).map((w, i) => (i === 0 ? { ...w, sources: [...(w.sources ?? []).filter((id) => id !== SAMPLE.id), src.id] } : w));
+          return { ...a, sources: [...(a.sources ?? []), src], watches };
+        });
+      }
+      case "approve": {
+        const a = await this.agentOf(ws, ask.agent);
+        const src = (a.sources ?? []).find((s) => s.id === ask.source);
+        if (!src) throw new Error("That source isn't there any more");
+        const hash = await this.scriptHash(src);
+        if (!pinUsable(hash)) throw new Error(hash.startsWith("missing") ? "Its program or script isn't there: nothing was approved" : "Its command can't be pinned: nothing was approved");
+        if (sourceIdentity(src, hash) !== ask.identity) throw new Error("It changed since it was shown: look at it again before approving");
+        return this.editAgent(ws, ask.agent, (x) => ({ ...x, sources: x.sources.map((s) => (s.id === src.id ? approveSource(s, hash) : s)) }));
+      }
+      case "remove-source":
+        return this.editAgent(ws, ask.agent, (a) => ({ ...a, sources: (a.sources ?? []).filter((s) => s.id !== ask.source),
+          watches: (a.watches ?? []).map((w) => ({ ...w, sources: (w.sources ?? []).filter((id) => id !== ask.source) })) }));
+      case "mode":
+        if (ask.mode !== "trial" && ask.mode !== "live") throw new Error("Trial or Live");
+        return this.editAgent(ws, ask.agent, (a) => ({ ...a, mode: ask.mode }));
+      case "pause": return this.editAgent(ws, ask.agent, (a) => ({ ...a, paused: Boolean(ask.paused) }));
+      case "watch":
+        if (!["active", "paused", "stopped"].includes(ask.state)) throw new Error("Not a watch state");
+        return this.editAgent(ws, ask.agent, (a) => ({ ...a, watches: (a.watches ?? []).map((w) => (w.id === ask.watch ? { ...w, state: ask.state } : w)) }));
+      case "edit-watch":
+        return this.editAgent(ws, ask.agent, (a) => ({ ...a, watches: (a.watches ?? []).map((w) => {
+          if (w.id !== ask.watch) return w;
+          const instruction = String(ask.instruction ?? w.instruction).trim();
+          const until = ask.until !== undefined ? ask.until : resolveUntil(instruction) ?? w.until;
+          if (until != null && Number.isNaN(Date.parse(until))) throw new Error("The end time doesn't read");
+          const cadence = ask.cadence != null ? Math.max(5, Math.min(240, Number(ask.cadence) || w.cadence)) : w.cadence;
+          const dueWithin = ask.dueWithin != null ? Math.max(10, Math.min(1440, Number(ask.dueWithin) || 120)) : w.alert?.dueWithin;
+          return { ...w, instruction, until, cadence, hours: ask.hours ? { ...w.hours, ...ask.hours } : w.hours, alert: { ...w.alert, dueWithin } };
+        }) }));
+      case "limit": {
+        const n = Math.round(Number(ask.dailyTurns));
+        if (!(n >= 0 && n <= 500)) throw new Error("A daily limit is 0 to 500 turns");
+        return this.editAgent(ws, ask.agent, (a) => ({ ...a, dailyTurns: n }));
+      }
+      case "check-now": {
+        const a = await this.agentOf(ws, ask.agent);
+        await this.writeTextFile(`${this.agentDir(a)}/.check-now`, String(Date.now()), await this.read(`${this.agentDir(a)}/.check-now`));
+        return { agent: a.id };
+      }
+      case "removal": { const a = await this.agentOf(ws, ask.agent); return { agent: a.id, files: await this.removal(a) }; }
+      case "remove": {
+        const a = await this.agentOf(ws, ask.agent);
+        const files = await this.removal(a);
+        if (JSON.stringify(files) !== JSON.stringify(ask.files ?? null)) throw new Error("What it would delete changed since it was shown: look again");
+        await this.editAgents(ws, (file) => ({ next: removeAgent(file, a.id), out: {} }));
+        if (!plainId(a.id) || RESERVED_IDS.has(a.id)) throw new Error("Not an agent's folder");
+        await this.exec("rm", ["-rf", this.agentDir(a)]);
+        return { agent: a.id, removed: files.length };
+      }
       case "sample": {
         const a = await this.agentOf(ws, ask.agent);
         const rel = String(ask.path ?? "");
