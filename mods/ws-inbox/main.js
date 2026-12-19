@@ -1,4 +1,4 @@
-// ws-inbox: Needs you, everything waiting on you in five sections, full size. The layout holds one copy
+// ws-inbox: Needs you, everything waiting on you in six sections, full size. The layout holds one copy
 // (the block `screen-inbox`, props { screen: true }); the bell's Open full list (ws-switcher.show/inbox) and
 // the command palette's Show Needs you (ws-tabs.inbox) show it in place of the tabs, through the switcher
 // (shared "workspaces.screen" { screen: "inbox" }). It goes with Notifications in Settings > Features: off,
@@ -449,7 +449,7 @@ export default class Inbox extends View {
     ask("open", { target: b.target });
   }
 
-  // What the screen shows now: the scope's workspaces and the five sections kept for it.
+  // What the screen shows now: the scope's workspaces and the six sections kept for it.
   view() {
     const all = this.everywhere();
     const ids = this.scopeIds();

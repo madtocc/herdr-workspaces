@@ -2,8 +2,9 @@
 // the runner share one owner of runs). The switcher's sidebar copy ticks it while it runs the automations (mine());
 // with the background runner on, runner/main.js ticks it instead, so it goes on with Herdr closed.
 //
-// Each tick, for every workspace's agents (not paused), each active watch in its hours, each of its sources that is
-// approved and due: one check (never two at once for a source; a newer ask leaves one follow-up). A check:
+// Each tick, for every workspace's started agents (trial or live, not paused), each active watch in its hours, each of
+// its sources that is approved and due: a check, queued per agent (its sources one after another, under its check
+// lock; a newer ask leaves one follow-up per source). A check:
 //   1. the source's command, sh -c in its folder, its input JSON redirected in from a private file (cursor, now,
 //      limit, preview: false), $HERDR_ALWAYS_SCOPE set, its secrets bound by herdr-ws-secret; one minute at most;
 //   2. its page checked (version 1, 64 KiB, references approved, a repeated cursor refused); a failure records a
@@ -20,9 +21,9 @@ import {
   validatePage, freshItems, observation, validateReview, applyReview, raiseDue, PAGE_MAX_BYTES, PAGES_MAX, REVIEW_MAX,
   SOURCE_TIMEOUT_MS, REVIEW_TIMEOUT_MS, isApproved, watchState, inHours, isDue,
   turnsLeft, useTurns, recordAttempt, recordFailure, recordWaiting, recordOk, reviewPrompt, reviewArgv, parseReviewOutput, blockerOf, DUE_WITHIN_MIN,
-  pinSource, checkLockPath, CHECK_STALE_S, utf8Length,
+  pinSource, checkLockPath, CHECK_STALE_S, utf8Length, runsChecks, showsDemo,
   chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer,
-  chatPrompt, chatArgv, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, noticeOf, summaryDue, daySummary, noteSummary, dayEvidence, dayKey,
+  chatPrompt, chatArgv, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, noticeOf, summaryDue, summaryWhen, daySummary, noteSummary, dayEvidence, dayKey,
 } from "./alwaysfacts.js";
 import { preflight } from "./pinfacts.js";
 import { envFor } from "./accounts/facts.js";
@@ -111,7 +112,9 @@ export class AlwaysRunner {
   scriptHash(src) { return pinSource(this.exec, src); }
 
   // Every 10 s: what's due starts (Automations off: nothing).
-  tick(cx, now = this.clock()) {
+  // nowArg: a fixed time (tests); left out, each check reads the clock at each of its stages.
+  tick(cx, nowArg) {
+    const now = nowArg ?? this.clock();
     if (this.busy || now - this.lastScan < 10000) return;
     if (!this.featureOn("automations")) return;
     this.lastScan = now;
@@ -121,11 +124,16 @@ export class AlwaysRunner {
         for (const d of this.defs()) {
           if (!d || d.error || !plainId(d.id)) continue;
           for (const a of await this.agents(d.id)) {
-            if (a.paused || a.mode === "demo") continue;
+            const asked = `${this.root()}/${a.ws}/${a.id}/.check-now`;
+            if (a.paused || !runsChecks(a)) {
+              // setup: nothing is checked before Start trial. Paused: a Check now left from before is dropped, so
+              // resuming doesn't start one out of hours.
+              if ((await this.read(asked)) != null) await this.exec("rm", ["-f", asked]).catch(() => {});
+              continue;
+            }
             const st = parseState((await this.read(statePath(this.home(), a))) ?? "");
             const sources = new Set();
             // Check now (the agent's screen): every source of a watch that isn't paused, stopped or expired, out of hours too.
-            const asked = `${this.root()}/${a.ws}/${a.id}/.check-now`;
             if ((await this.read(asked)) != null) {
               await this.exec("rm", ["-f", asked]).catch(() => {});
               for (const w of a.watches ?? []) if (watchState(w, now) === "active") for (const sid of w.sources ?? []) if ((a.sources ?? []).some((s) => s.id === sid)) sources.add(sid);
@@ -134,7 +142,7 @@ export class AlwaysRunner {
               if (watchState(w, now) !== "active" || !inHours(w.hours, now)) continue;
               for (const sid of w.sources ?? []) if ((a.sources ?? []).some((s) => s.id === sid) && isDue(w, st.checks?.[sid], now)) sources.add(sid);
             }
-            for (const sid of sources) this.ask(cx, a.ws, a.id, sid, now);
+            for (const sid of sources) this.ask(cx, a.ws, a.id, sid, nowArg ?? null);
             // Notices once its checks are done (resolved items reconciled first), with a summary that's due.
             if (!sources.size && !this.queues[`${a.ws}/${a.id}`]) await this.deliver(a, now);
           }
@@ -168,14 +176,18 @@ export class AlwaysRunner {
   // (one check of an agent at a time, across the window and the background runner and a handoff between them).
   // Before each fetch and inside each save the agent, its watch, the source's approval and its pinned script are
   // looked at again: anything changed, paused, stopped or expired drops the result (F5). Returns a summary.
-  async check(ws, agentId, sid, { now = this.clock() } = {}) {
+  // now: a fixed time for every stage (tests); left out, each stage reads the clock as it starts, so a cutoff passed
+  // during a review stops the next page.
+  async check(ws, agentId, sid, { now = null } = {}) {
     const a0 = (await this.agents(ws)).find((x) => x.id === agentId);
     if (!a0) return { ok: false, error: "gone" };
+    // In Setup nothing is checked and nothing is saved: Start trial first.
+    if (!runsChecks(a0)) return { ok: false, error: "setup: start its trial first" };
     const clock = checkLockPath(this.home(), a0);
     await this.exec("mkdir", ["-p", "-m", "700", `${this.root()}/${ws}/${agentId}`]).catch(() => {});
     const held = await this.exec("sh", ["-c", LOCK_SH, "sh", clock, "1", String(CHECK_STALE_S)], { timeout: 10000 }).catch(() => ({ code: 1 }));
     if (held.code !== 0) return { ok: false, skipped: true, error: "another check of this agent is running" };
-    try { return await this.checkHeld(ws, agentId, sid, now); }
+    try { return await this.checkHeld(ws, agentId, sid, now == null ? () => this.clock() : () => now); }
     finally { await this.exec("rm", ["-rf", clock]).catch(() => {}); }
   }
 
@@ -184,7 +196,7 @@ export class AlwaysRunner {
   // alert window, the latest end.
   async current(ws, agentId, gen, sid, identity, now) {
     const a = (await this.agents(ws)).find((x) => x.id === agentId);
-    if (!a || a.gen !== gen || a.paused) return null;
+    if (!a || a.gen !== gen || a.paused || !runsChecks(a)) return null;
     const src = (a.sources ?? []).find((s) => s.id === sid);
     const watch = mergedWatch(a, sid, now);
     if (!src || !watch) return null;
@@ -192,8 +204,15 @@ export class AlwaysRunner {
     if (!isApproved(src, pin) || (identity && src.approval.identity !== identity)) return null;
     return { a, src, watch, pin };
   }
+  // Whether the check simply has no business going on (the agent gone, renewed, paused or back in Setup; the source
+  // removed; no active watch on it): then a page read meanwhile is dropped quietly, never a coverage gap.
+  async lapsed(ws, agentId, gen, sid, now) {
+    const a = (await this.agents(ws)).find((x) => x.id === agentId);
+    return !a || a.gen !== gen || a.paused || !runsChecks(a) || !(a.sources ?? []).some((s) => s.id === sid) || !mergedWatch(a, sid, now);
+  }
 
-  async checkHeld(ws, agentId, sid, now) {
+  async checkHeld(ws, agentId, sid, clock) {
+    let now = clock();
     const a0 = (await this.agents(ws)).find((x) => x.id === agentId);
     const src0 = a0?.sources?.find((s) => s.id === sid);
     if (!a0 || !src0) return { ok: false, error: "gone" };
@@ -213,6 +232,7 @@ export class AlwaysRunner {
     const dropped = { ok: false, error: "the agent, its watch or the source changed while it ran: its result was dropped" };
     try {
       for (; pages < PAGES_MAX; pages++) {
+        now = clock();
         if (pages > 0) { cur = await this.current(ws, agentId, gen, sid, identity, now); if (!cur) return dropped; }
         const st0 = parseState((await this.read(statePath(this.home(), cur.a))) ?? "");
         if (st0.corrupt || !belongsTo(cur.a, st0)) return { ok: false, error: "damaged" };
@@ -220,6 +240,17 @@ export class AlwaysRunner {
         const got = await this.fetchPage(cur.a, cur.src, cursor, now);
         if (!got.ok) { await this.editState(cur.a, (st) => recordFailure(st, sid, { error: got.error, kind: got.kind ?? "failed", now })); return { ok: false, error: got.error }; }
         const page = got.page;
+        // Looked at again before anything of the page goes further (a review included): the agent, its watch, the
+        // source's approval and pin, and the account and preset it reviews on. Paused, stopped or expired meanwhile:
+        // dropped quietly. Its approval, pin, account or preset changed: a gap. No cursor moved either way.
+        now = clock();
+        const after = await this.current(ws, agentId, gen, sid, identity, now);
+        if (!after && await this.lapsed(ws, agentId, gen, sid, now)) return dropped;
+        if (!after || after.a.account !== cur.a.account || after.a.preset !== cur.a.preset) {
+          await this.editState(cur.a, (st) => recordFailure(st, sid, { error: "The source, its agent or its watch changed while it was read: that page was dropped, nothing from it was reviewed", kind: "approval", now })).catch(() => {});
+          return dropped;
+        }
+        cur = after;
         const fresh = freshItems(st0, sid, page);
         let ops = [], keep = fresh, next = page.next, more = page.more;
         if (fresh.length) {
@@ -245,6 +276,7 @@ export class AlwaysRunner {
         }
         // Saved only if everything is still as approved, looked at again under the lock.
         let lost = false;
+        now = clock();
         await this.editState(cur.a, async (st) => {
           const again = await this.current(ws, agentId, gen, sid, identity, now);
           if (!again) { lost = true; return st; }
@@ -254,10 +286,15 @@ export class AlwaysRunner {
           const raised = raiseDue(s2, now, { dueWithin: again.watch?.alert?.dueWithin ?? DUE_WITHIN_MIN, until: again.watch?.until ?? null, mode });
           s2 = raised.state;
           // A new source's first read is a baseline: what it finds outstanding is in the report, with no burst of
-          // retrospective notices (its events are marked passed, quietly).
-          if (cursor === null && !(st.checks?.[sid]?.lastOk)) {
+          // retrospective notices (its events are marked passed, quietly). It lasts until its last page is saved, kept in
+          // the state (baseline[source]) across pages, daily limits and interrupted checks.
+          const inBaseline = Boolean(st.baseline?.[sid]) || (cursor === null && !(st.checks?.[sid]?.lastOk));
+          if (inBaseline) {
             const touched = new Set([...ops.map((o) => o.key), ...raised.raised]);
             s2 = markDelivered(s2, pendingEvents(again.a, s2, now).filter((e) => e.kind === "finding" && touched.has(e.id)).map((e) => e.key), now);
+            const b = { ...(s2.baseline ?? {}) };
+            if (more) b[sid] = true; else delete b[sid];
+            s2 = { ...s2, baseline: b };
           }
           return s2;
         });
@@ -389,7 +426,7 @@ export class AlwaysRunner {
     let req = null;
     await this.editChat(a, (c) => { req = nextRequest(c, now); return req ? startAnswer(c, req.id, now) : c; });
     if (!req) return null;
-    const live = (a.sources ?? []).length > 0;
+    const live = !showsDemo(a);
     const st = parseState((await this.read(statePath(this.home(), a, { demo: !live }))) ?? "");
     const findings = !st.corrupt && belongsTo(a, st) ? st.findings : {};
     const findingsState = !st.corrupt && belongsTo(a, st) ? st : null;
@@ -417,9 +454,11 @@ export class AlwaysRunner {
 
   // The agent's pending events (and a summary due now) as one notice, inside its watch's active hours. Marked first,
   // under the lock, then posted: a crash after marking loses a notice, never doubles one (the report keeps it).
+  // The one exception to the hours: a summary set right at their end (the closing summary) comes after they end, alone.
   async deliver(a0, now = this.clock()) {
     if (a0.mode !== "live" || a0.paused) return null;
-    if (!(a0.sources ?? []).some((s) => liveNow(a0, s.id, now))) return null;
+    const closing = (a) => ["morning", "evening"].some((k) => summaryWhen(a, k, now) === "closing");
+    if (!(a0.sources ?? []).some((s) => liveNow(a0, s.id, now)) && !closing(a0)) return null;
     const held = await this.exec("sh", ["-c", LOCK_SH, "sh", checkLockPath(this.home(), a0), "1", String(CHECK_STALE_S)], { timeout: 10000 }).catch(() => ({ code: 1 }));
     if (held.code !== 0) return null; // a check of it is running: after it
     let notice = null, summaryText = null, a = a0;
@@ -430,9 +469,9 @@ export class AlwaysRunner {
         a = (await this.agents(a0.ws)).find((x) => x.id === a0.id && x.gen === a0.gen) ?? null;
         if (!a || a.mode !== "live" || a.paused) return st;
         const ok = new Set((a.sources ?? []).filter((s) => liveNow(a, s.id, now)).map((s) => s.id));
-        if (!ok.size) return st;
         const events = pendingEvents(a, st, now).filter((e) => (e.kind === "gap" ? ok.has(e.id) : ok.has(st.findings[e.id]?.source)));
-        const due = summaryDue(a, st, now);
+        let due = summaryDue(a, st, now);
+        if (due && !ok.size && summaryWhen(a, due, now) !== "closing") due = null;
         const sum = due ? daySummary(a, st, due, now) : null;
         if (!events.length && !due) return st;
         let next = markDelivered(st, events.map((e) => e.key), now);

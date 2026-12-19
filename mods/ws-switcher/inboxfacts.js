@@ -1,4 +1,4 @@
-// Needs you: everything waiting on a person, in five sections, for herdr-ws-inbox (bin/herdr-ws-inbox)
+// Needs you: everything waiting on a person, in six sections, for herdr-ws-inbox (bin/herdr-ws-inbox)
 // and the Needs you screen (ws-inbox). No imports, so `node` can test it. Copied, the same, in
 // ws-switcher and ws-inbox; scripts/sync-from-home.sh refuses copies that differ.
 //

@@ -30,7 +30,7 @@
 import {
   ROOT, SAMPLE, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, parseAgentsFile, serializeAgentsFile, agentsPath,
   refOk, stateFor, parseState, serializeState, corruptAside, statePath, replayStep, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
-  projectAgent, LOCK_SH, lockPath, newSource, approveSource, sourceIdentity, scriptPath, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, pinSource, pinUsable, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit,
+  projectAgent, LOCK_SH, lockPath, newSource, approveSource, sourceIdentity, scriptPath, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, showsDemo, runsChecks, startGaps, isApproved, pinSource, pinUsable, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit, summaryFits, DEFAULT_HOURS, watchState,
 } from "./alwaysfacts.js";
 
 const ANSWER_KEEP_MS = 60e3;
@@ -122,10 +122,12 @@ export class AlwaysStore {
 
   // The state a finding lives in: the live report once the agent has a source, else its demo.
   async editFindings(a, fn) {
-    const demo = !(a.sources ?? []).length;
+    const demo = showsDemo(a);
     const path = statePath(this.home(), a, { demo });
     const text = await this.read(path);
-    const st = text == null ? stateFor(a) : parseState(text);
+    // No report yet: nothing to mark (a visit or a look never makes one).
+    if (text == null) return { agent: a.id };
+    const st = parseState(text);
     if (st.corrupt) throw new Error("Its saved report is damaged: nothing was changed");
     if (!belongsTo(a, st)) throw new Error("Its saved report belongs to an earlier agent of that name");
     const r = fn(st);
@@ -161,10 +163,17 @@ export class AlwaysStore {
         try { answer = { ok: true, ...(await (ask.action === "sample" ? this.act(ask) : this.locked(String(ask.ws ?? ""), () => this.act(ask)))) }; }
         catch (e) { answer = { ok: false, error: String(e?.message ?? e) }; }
         this.answer(ask.id, answer);
+        this.forget(ask.id);
       }
       try { await this.load(); } finally { this.busy = false; }
       cx.notify();
     });
+  }
+  // An answered ask leaves the shared queue at once (what it carried: a command, a folder, an instruction, a link),
+  // taken out of the queue as it is now, so an ask added meanwhile, here or by another window, stays.
+  forget(id) {
+    const q = this.shared(ASK_KEY);
+    if (Array.isArray(q) && q.some((a) => a?.id === id)) this.setShared(ASK_KEY, q.filter((a) => a?.id !== id));
   }
   answer(id, a) {
     const now = Date.now();
@@ -217,8 +226,9 @@ export class AlwaysStore {
       case "create":
         return this.editAgents(ws, (file) => {
           const a = newAgent({ ws, name: ask.name, preset: ask.preset, account: ask.account ?? null, project: ask.project ?? null, taken: takenIds(file) });
+          // Its end comes from its own words (the sample's clock is the sample's alone).
           const instruction = ask.instruction || SAMPLE.instruction;
-          a.watches = [newWatch({ instruction, sources: [SAMPLE.id], until: ask.until ?? resolveUntil(instruction) ?? null })];
+          a.watches = [newWatch({ instruction, sources: [SAMPLE.id], until: ask.until ?? resolveUntil(instruction) ?? null, hours: ask.hours ?? undefined })];
           a.sources = [];
           a.dailyTurns = DAILY_TURNS;
           return { next: addAgent(file, a), out: { agent: a.id } };
@@ -243,6 +253,13 @@ export class AlwaysStore {
       case "summaries": {
         const ok = (v) => v == null || v === "" || /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v));
         if (!ok(ask.morning) || !ok(ask.evening)) throw new Error("A summary time is HH:MM, such as 09:00");
+        // A time outside every watch's hours would never come: refused, with the hours (their end is the closing summary).
+        const a0 = await this.agentOf(ws, ask.agent), ws0 = (a0.watches ?? []);
+        for (const v of [ask.morning, ask.evening]) {
+          if (!v || !ws0.length || ws0.some((w) => summaryFits(w.hours, v))) continue;
+          const h = { ...DEFAULT_HOURS, ...(ws0[0].hours ?? {}) };
+          throw new Error(`A summary comes within its watch's hours (${h.from}–${h.to}) or right at their end (${h.to}): ${v} would never come`);
+        }
         return this.editAgent(ws, ask.agent, (a) => ({ ...a, summaries: { morning: ask.morning || null, evening: ask.evening || null } }));
       }
       case "seen": { const a = await this.agentOf(ws, ask.agent); return this.editFindings(a, (st) => ({ ok: true, state: markSeen(st, ask.findings, Date.now()) })); }
@@ -287,9 +304,17 @@ export class AlwaysStore {
       case "remove-source":
         return this.editAgent(ws, ask.agent, (a) => ({ ...a, sources: (a.sources ?? []).filter((s) => s.id !== ask.source),
           watches: (a.watches ?? []).map((w) => ({ ...w, sources: (w.sources ?? []).filter((id) => id !== ask.source) })) }));
-      case "mode":
+      // Start trial (setup -> trial) needs an approved source and a resolvable end; Go live needs a started trial.
+      case "mode": {
         if (ask.mode !== "trial" && ask.mode !== "live") throw new Error("Trial or Live");
+        const a0 = await this.agentOf(ws, ask.agent);
+        const approved = [];
+        for (const s of a0.sources ?? []) if (isApproved(s, await this.scriptHash(s))) approved.push(s.id);
+        const gaps = startGaps(a0, { approved });
+        if (gaps.length) throw new Error(`It needs ${gaps.join(" and ")} first`);
+        if (ask.mode === "live" && !runsChecks(a0)) throw new Error("Start its trial first");
         return this.editAgent(ws, ask.agent, (a) => ({ ...a, mode: ask.mode }));
+      }
       case "pause": return this.editAgent(ws, ask.agent, (a) => ({ ...a, paused: Boolean(ask.paused) }));
       // The account its reviews and answers run on (Settings > Accounts' id; "" for the preset's, else the default).
       case "account": {
@@ -299,16 +324,21 @@ export class AlwaysStore {
       }
       case "watch":
         if (!["active", "paused", "stopped"].includes(ask.state)) throw new Error("Not a watch state");
-        return this.editAgent(ws, ask.agent, (a) => ({ ...a, watches: (a.watches ?? []).map((w) => (w.id === ask.watch ? { ...w, state: ask.state } : w)) }));
+        // When it was paused or stopped is kept (stateAt): a snooze ending after it doesn't bring an item back.
+        return this.editAgent(ws, ask.agent, (a) => ({ ...a, watches: (a.watches ?? []).map((w) => (w.id === ask.watch ? { ...w, state: ask.state, stateAt: Date.now() } : w)) }));
       case "edit-watch":
-        return this.editAgent(ws, ask.agent, (a) => ({ ...a, watches: (a.watches ?? []).map((w) => {
-          if (w.id !== ask.watch) return w;
+        // The watch named, else (a script staging it) the agent's first.
+        return this.editAgent(ws, ask.agent, (a) => ({ ...a, watches: (a.watches ?? []).map((w, i) => {
+          if (ask.watch ? w.id !== ask.watch : i !== 0) return w;
           const instruction = String(ask.instruction ?? w.instruction).trim();
           const until = ask.until !== undefined ? ask.until : resolveUntil(instruction) ?? w.until;
           if (until != null && Number.isNaN(Date.parse(until))) throw new Error("The end time doesn't read");
           const cadence = ask.cadence != null ? Math.max(5, Math.min(240, Number(ask.cadence) || w.cadence)) : w.cadence;
           const dueWithin = ask.dueWithin != null ? Math.max(10, Math.min(1440, Number(ask.dueWithin) || 120)) : w.alert?.dueWithin;
-          return { ...w, instruction, until, cadence, hours: ask.hours ? { ...w.hours, ...ask.hours } : w.hours, alert: { ...w.alert, dueWithin } };
+          const hours = ask.hours ? { ...w.hours, ...ask.hours } : w.hours;
+          const hm = /^([01]\d|2[0-3]):[0-5]\d$/;
+          if (!hm.test(hours.from) || !hm.test(hours.to) || hours.from >= hours.to || !["weekdays", "every"].includes(hours.days)) throw new Error("Hours are HH:MM to a later HH:MM, on weekdays or every day");
+          return { ...w, instruction, until, cadence, hours, alert: { ...w.alert, dueWithin } };
         }) }));
       case "limit": {
         const n = Math.round(Number(ask.dailyTurns));
@@ -317,6 +347,9 @@ export class AlwaysStore {
       }
       case "check-now": {
         const a = await this.agentOf(ws, ask.agent);
+        if (a.paused) throw new Error("It's paused: resume it, then Check now");
+        if (!runsChecks(a)) throw new Error("Start its trial first: nothing is checked in Setup");
+        if (!(a.watches ?? []).some((w) => watchState(w, Date.now()) === "active")) throw new Error("Its watch is paused, stopped or expired: resume it or edit its end first");
         await this.writeTextFile(`${this.agentDir(a)}/.check-now`, String(Date.now()), await this.read(`${this.agentDir(a)}/.check-now`));
         return { agent: a.id };
       }
@@ -388,4 +421,3 @@ export class AlwaysStore {
     return { agent: a.id, step: i, turns: r.turns, raised: r.raised };
   }
 }
-

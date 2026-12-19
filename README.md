@@ -272,13 +272,13 @@ needs you and blue for unread updates only.
 
 ### Needs you
 
-![Needs you, everything waiting on you in five sections](previews/inbox.png)
+![Needs you, everything waiting on you in six sections](previews/inbox.png)
 
 **Open full list** at the top of the bell's list (or **Show Needs you** in the
-command palette) shows everything waiting on you, full size, in five sections
+command palette) shows everything waiting on you, full size, in six sections
 with their counts: blocked agents and failed runs (a run that failed, ended
 without an outcome or didn't start stays until you've read it in the bell),
-checks and scripts to allow, specs and decisions waiting for you, cards in Review with their unchecked
+what your always-on agents found, checks and scripts to allow, specs and decisions waiting for you, cards in Review with their unchecked
 To try steps, and pull requests needing attention. **This workspace |
 Everywhere** picks the scope.
 
@@ -293,6 +293,45 @@ Everywhere** picks the scope.
   "what is waiting for me?".
 
 The bell keeps its own two groups and its count as they were.
+
+### Always-on agents
+
+![An always-on agent: its report on top, then its conversation](previews/always.png)
+
+A named agent that watches what you choose all day and tells you only what needs you. **New always-on agent** in
+the Agents list starts one: give it a name, a preset (a Claude Code preset reviews) and what to watch ("Watch the demo
+thread until Friday at 17:00. Tell me if I owe someone a reply or if a promise is due in the next two hours."), and
+**Preview sample** shows what it would do with a bundled fictional thread: its scope, hours, time zone, end and example
+alerts, scheduling and sending nothing. **Create agent** keeps it in Setup, where **Start sample demo** replays the
+thread one check at a time into a report of its own (your real progress is never touched).
+
+- **Its row stays in Agents** while nothing runs, with what it's doing: checking, waiting for its next check, paused,
+  "1 needs you", or a source that needs a look. Renaming it or hiding its project keeps it; another workspace can
+  have one of the same name.
+- **Its screen** has its report on top (what needs you, with the reason, the next step and a link to where it came
+  from; what's tracked; what was resolved; While you were away since your last visit), its conversation under it,
+  then its sources, its watch, its account, its notices and Trial / Live.
+- **Sources** are read-only commands you approve exactly as shown: the command (plain words naming its script), its
+  folder, what it reads, the script's and the interpreter's identity, the secrets it binds by name, where its links
+  may point. Nothing runs before you approve it, and changing any of that needs a fresh approval (a secret renamed in
+  Secrets is followed). Each one prints a small JSON page per check; `examples/always-on/` has two with fictional data.
+- **Start trial** runs its checks on the watch's hours and cadence (weekdays 09:00 to 18:00, every 10 minutes, in this
+  Mac's time, all yours to change), reviewing only what's new in one tool-free turn on its preset's account, at most
+  20 automatic turns a day. The trial's report says what would alert, go to the recap or stay quiet, and nothing
+  reaches Needs you or a notice. **Go live** sends what needs you to Needs you, the bell and one desktop notice per
+  change (its preview hides message text unless you turn titles on), once whichever window or the background runner
+  holds the checks, inside its hours. After sleep it catches up once.
+- **Discuss**, **Draft reply**, **Snooze** and **Handled** on a report send nothing anywhere and change no source: a
+  draft stays editable beside its source until you copy it, a snooze takes the item out of the count until a time in
+  its hours, and handled keeps more of the same commitment quiet. Only evidence of completion resolves one.
+- **The conversation** is one per agent and survives restarts: ask "What did Avery say today?" or "shorten that
+  draft". Answers cite the saved evidence they rest on, as links, and say what couldn't be read. Morning and evening
+  summaries come from the same reports and interrupt only when something moved.
+- A source that fails shows one warning with its last good check and what to do, the others go on, and nothing
+  claims a period it couldn't read was clear.
+
+Everything an agent keeps is in `~/.herdr/always-on/` (yours alone): its report, its conversation and its sources'
+positions, never a source's raw pages.
 
 ### A task board
 

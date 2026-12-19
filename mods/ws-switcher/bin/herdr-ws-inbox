@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// herdr-ws-inbox: everything waiting on you, in one workspace or every one, in five sections (the Needs
-// you screen's): blocked agents and failed runs, checks and scripts to allow, specs and decisions waiting
+// herdr-ws-inbox: everything waiting on you, in one workspace or every one, in six sections (the Needs
+// you screen's): blocked agents and failed runs, what always-on agents found, checks and scripts to allow, specs and decisions waiting
 // for you, cards in Review to try, and pull requests needing attention. It only reads.
 //
 //   herdr-ws-inbox                 the workspace of the current folder
