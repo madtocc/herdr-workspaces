@@ -168,7 +168,7 @@ export default class Inbox extends View {
       agents: agents(), terminals: terminals(), spaces: spaces(),
       defs: shared("workspaces.defs") ?? [], assigned: shared("workspaces.assigned") ?? {},
       runs, automations: shared("workspaces.automations") ?? {}, prs, hands: shared(HANDS_KEY) ?? null, store: shared(STORE_KEY) ?? null,
-      restores: shared(RESTORES_KEY) ?? null, features: { ...(settings()?.features ?? {}), notifications: true, specs: specsOn() }, now: Date.now(),
+      restores: shared(RESTORES_KEY) ?? null, features: { ...(settings()?.features ?? {}), notifications: true, specs: specsOn() }, always: shared("workspaces.always") ?? null, now: Date.now(),
     });
     return bellSections(items, { runs, prs: prs ?? {} });
   }
@@ -690,7 +690,7 @@ export default class Inbox extends View {
       const place = where(it, sec);
       const at = it.at ?? it.bell?.at ?? null;
       const b = it.bell ?? {};
-      const opener = sec === "agents" ? smallBtn(`${id}-discuss`, "Discuss", false, (cx) => { if (!switcherHere()) { this.away = it.key; cx.notify(); return; } ask("open", { target: { kind: "action", name: `ws-switcher.show/agent/${it.workspace}/${it.agent}/${it.findingId}` } }); })
+      const opener = sec === "agents" && it.findingId ? smallBtn(`${id}-discuss`, "Discuss", false, (cx) => { if (!switcherHere()) { this.away = it.key; cx.notify(); return; } ask("open", { target: { kind: "action", name: `ws-switcher.show/agent/${it.workspace}/${it.agent}/${it.findingId}` } }); })
         : b.allow ? smallBtn(`${id}-show`, "Show", open === "allow", (cx) => this.toggle(it, "allow", cx))
         : b.reply ? smallBtn(`${id}-reply`, "Reply", open === "reply", (cx) => this.toggle(it, "reply", cx))
         : b.investigate ? smallBtn(`${id}-investigate`, "Investigate", false, (cx) => this.pressInvestigate(it, cx)).tooltip("Start a reviewer that says why it failed, changing nothing")

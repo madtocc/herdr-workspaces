@@ -17,7 +17,7 @@ import { v_flex, h_flex, ScrollHandle, InputState, Input, TextareaState, Textare
 import { shared, setShared, theme, checking, home, readTextFile, writeTextFile, exec } from "herdr";
 import {
   SAMPLE, STORE_KEY, ASK_KEY, ANSWER_KEY, OPEN_KEY, pushAsk, newAgent, newWatch, previewSample, resolveUntil, watchGaps,
-  chatPath, chatInDir, parseChat, chatBelongs, localIso,
+  chatPath, chatInDir, parseChat, chatBelongs, localIso, awayRecap, statePath, parseState,
 } from "./alwaysfacts.js";
 
 // Puts $1 on the clipboard (ws-agents' COPY, macOS and Linux and Windows).
@@ -79,6 +79,14 @@ export default class Agent extends View {
   tick(cx) {
     const o = this.open();
     this.readChat(cx, o);
+    if (o && o.agent !== "new" && this.showing() && this.awayFor !== `${o.ws}/${o.agent}/${o.at}`) {
+      const a = shared(STORE_KEY)?.ws?.[o.ws]?.agents?.find((x) => x.id === o.agent);
+      if (a && switcherHere()) {
+        this.awayFor = `${o.ws}/${o.agent}/${o.at}`;
+        this.away = a.away && (a.away.news || a.away.counts.open) ? a.away : null;
+        ask({ action: "visit", ws: o.ws, agent: o.agent });
+      }
+    }
     // Opening the report marks what it shows seen (once each; seen is neither handled nor resolved).
     if (o && o.agent !== "new" && this.showing() && !this.pending && switcherHere()) {
       const a = shared(STORE_KEY)?.ws?.[o.ws]?.agents?.find((x) => x.id === o.agent);
@@ -98,14 +106,18 @@ export default class Agent extends View {
       for (const d of Object.values(this.drafts ?? {})) d.box.release();
       this.drafts = {}; this.snoozing = null;
       if (o && o.agent !== "new") this.makeChatIn(shared(STORE_KEY)?.ws?.[o.ws]?.agents?.find((x) => x.id === o.agent));
+      // While you were away: kept as it was when the screen came up, and the visit moves on (nothing is handled).
+      this.away = null; this.awayPage = 0; this.awayFor = null;
       if (key) this.handle.focus();
       cx.notify();
     }
     if (this.pending) {
       const a = (shared(ANSWER_KEY) ?? {})[this.pending.id];
       if (a) {
-        const what = this.pending.what;
+        const what = this.pending.what, asked = this.pending.for;
         this.pending = null;
+        // Its answer belongs to the agent it was asked for: shown elsewhere now, only a create still moves on.
+        if (asked !== `${o?.ws}/${o?.agent}` && what !== "create") { cx.notify(); return; }
         if (!a.ok) this.note = { text: a.error || "That didn't work", tone: "blocked" };
         else if (what === "create" && a.agent) setShared(OPEN_KEY, { ws: o?.ws, agent: a.agent, at: Date.now() });
         else if (what === "rename" && this.renameIn) { this.renameIn.release(); this.renameIn = null; }
@@ -140,7 +152,7 @@ export default class Agent extends View {
     if (this.pending) return;
     if (!switcherHere()) { this.note = { text: "Show the sidebar to do this", tone: "blocked" }; cx.notify(); return; }
     this.note = null;
-    this.pending = { ...ask(fields), what };
+    this.pending = { ...ask(fields), what, for: `${this.open()?.ws}/${this.open()?.agent}` };
     cx.notify();
   }
 
@@ -243,6 +255,8 @@ export default class Agent extends View {
         .child(div().text_size(11.5).text_color(t.dim).child(busy ? "Checking…" : `Demo check ${demo.step + 1} of ${demo.steps} · its own saved report`)));
     }
     const talk = live || (demo && demo.step != null) ? [rule("always-rule-chat"), ...this.conversation(t, a, { btn, link })] : [];
+    const awayEls = this.awaySection(t, a, { btn, link });
+    if (awayEls.length) body.unshift(...awayEls, rule("always-rule-away"));
     return page(...header, rule("always-rule-1"), ...body, ...talk, rule("always-rule-2"), ...this.controls(t, a, { btn, link, busy }), noteEl);
   }
 
@@ -252,9 +266,13 @@ export default class Agent extends View {
     const a = shared(STORE_KEY)?.ws?.[o.ws]?.agents?.find((x) => x.id === o.agent);
     if (!a) return;
     this.chatReading = true;
+    const want = `${a.ws}/${a.id}/${a.gen}`;
     cx.spawn(async (cx) => {
       try {
         const text = await readTextFile(chatPath(home(), a)).catch(() => null);
+        // Another agent shown meanwhile (a fast switch): this read is dropped, never shown there.
+        const now = this.open(), b = now && shared(STORE_KEY)?.ws?.[now.ws]?.agents?.find((x) => x.id === now.agent);
+        if (!b || `${b.ws}/${b.id}/${b.gen}` !== want) return;
         this.chatAt = Date.now();
         if (text !== this.chatText) { this.chatText = text; const c = text == null ? null : parseChat(text); this.chat = c && (c.corrupt || chatBelongs(a, c)) ? c : null; this.syncDrafts(); cx.notify(); }
       } finally { this.chatReading = false; }
@@ -290,8 +308,11 @@ export default class Agent extends View {
     const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const body = JSON.stringify({ id, at: Date.now(), ...fields });
     cx.spawn(async (cx) => {
-      try { await writeTextFile(`${chatInDir(home(), a)}/${id}.json`, body, null); this.chatAt = 0; this.note = switcherHere() ? null : { text: "Kept: it's answered once the sidebar is back", tone: "muted" }; }
-      catch (e) { this.note = { text: `Couldn't keep that: ${String(e?.message ?? e).slice(0, 120)}`, tone: "blocked" }; }
+      let note = null;
+      try { await writeTextFile(`${chatInDir(home(), a)}/${id}.json`, body, null); note = switcherHere() ? null : { text: "Kept: it's answered once the sidebar is back", tone: "muted" }; }
+      catch (e) { note = { text: `Couldn't keep that: ${String(e?.message ?? e).slice(0, 120)}`, tone: "blocked" }; }
+      // Said only where it was asked: another agent shown meanwhile doesn't get this one's word.
+      if (this.open()?.ws === a.ws && this.open()?.agent === a.id) { this.chatAt = 0; this.note = note; }
       cx.notify();
     });
   }
@@ -306,7 +327,7 @@ export default class Agent extends View {
   // The conversation: the turns (the last 30), each draft editable beside its source, and the box.
   conversation(t, a, { btn, link }) {
     const out = [div().id("always-chat").text_size(14).font_semibold().child("Conversation"),
-      div().mt(4).mb(8).text_size(12).text_color(t.muted).child("Ask about this report or the day. Nothing here is sent anywhere.")];
+      div().mt(4).mb(8).text_size(12).text_color(t.muted).child("Your assistant sees the report. Drafts stay here until you copy them.")];
     const c = this.chat;
     const findings = Object.fromEntries([...(a.report?.active ?? []), ...(a.report?.tracked ?? []), ...(a.report?.resolved ?? [])].map((f) => [f.id, f]));
     if (c?.corrupt) out.push(div().id("always-chat-bad").text_size(12.5).text_color(t.blocked).child(`The conversation's file is damaged (${c.corrupt}). It's left as it is.`));
@@ -317,7 +338,17 @@ export default class Agent extends View {
       const f = m.finding ? findings[m.finding] : null;
       const el = v_flex().id(id).mt(8).pl(10).border_l(2).border_color(m.role === "me" ? t.accent : m.error ? t.blocked : t.border)
         .child(div().text_size(11).text_color(t.dim).child(`${m.role === "me" ? "You" : a.name} · ${hhmm(m.at)}${f ? ` · about ${f.title}` : ""}`))
-        .child(div().mt(2).text_size(12.5).text_color(m.error ? t.blocked : t.foreground).child(m.text));
+        .child(div().mt(2).text_size(12.5).text_color(m.error ? t.blocked : t.foreground).child(m.text))
+        // Its sources: only references checked against the saved evidence, each opening where it came from.
+        .when(Boolean(m.refs?.length), (x) => x.child(h_flex().mt(4).gap(10).flex_wrap().children(m.refs.map((r, j) => {
+          const label = `${r.author} · ${hhmm(r.at)}`;
+          const go = r.ref?.url ? (cx) => this.send({ action: "open-ref", ws: a.ws, agent: a.id, url: r.ref.url }, "ref", cx)
+            : r.source === SAMPLE.id ? (cx) => this.send({ action: "sample", ws: a.ws, agent: a.id, path: r.ref?.path, line: r.ref?.line }, "sample", cx)
+            : (cx) => this.send({ action: "open-ref", ws: a.ws, agent: a.id, source: r.source, path: r.ref?.path, line: r.ref?.line }, "ref", cx);
+          return link(`${id}-ref-${j}`, label, go);
+        }))))
+        // What it couldn't see, dated, from the checks themselves.
+        .when(Boolean(m.gaps?.length), (x) => x.children(m.gaps.map((g, j) => div().id(`${id}-gap-${j}`).mt(2).text_size(11.5).text_color(t.blocked).child(`Not covered: ${g.text}`))));
       if (m.draft) {
         const box = this.drafts?.[m.id]?.box;
         if (!box) { out.push(el); return; }
@@ -349,6 +380,33 @@ export default class Agent extends View {
     this.request(a, { kind: this.about ? "discuss" : "ask", text, finding: this.about ?? undefined }, cx);
     this.chatIn.set_value("");
     cx.notify();
+  }
+
+  // Another page of the recap, read from the agent's own file (not shared state) with the same since.
+  awayTurn(a, page, cx) {
+    const since = this.away?.since ?? null, key = this.awayFor;
+    cx.spawn(async (cx) => {
+      const text = await readTextFile(statePath(home(), a, { demo: Boolean(a.demoOn) })).catch(() => null);
+      if (this.awayFor !== key) return;
+      const r = text == null ? null : awayRecap(a, parseState(text), since, { page });
+      if (r) { this.away = { ...r, since }; this.awayPage = r.page; cx.notify(); }
+    });
+  }
+  awaySection(t, a, { btn, link }) {
+    const r = this.away;
+    if (!r) return [];
+    const out = [div().id("always-away").text_size(14).font_semibold().child("While you were away"),
+      div().mt(4).mb(6).text_size(12).text_color(t.muted).child(`${r.since ? `Since ${when(r.since)}` : "Since you last looked"} · ${r.counts.open} open · ${r.counts.changed} other ${r.counts.changed === 1 ? "change" : "changes"} · ${r.counts.resolved} resolved${r.counts.gaps ? ` · ${r.counts.gaps} not covered` : ""}`)];
+    for (const g of r.gaps ?? []) out.push(div().id(`always-away-gap-${g.id}`).mt(2).text_size(12.2).text_color(t.blocked).child(`Not covered: ${g.title}${g.lastOk ? ` since ${when(g.lastOk)}` : ""}. Nothing is known about it for that time.`));
+    const words = { open: "Open", changed: "Changed", resolved: "Resolved" };
+    r.rows.forEach((x, i) => out.push(h_flex().id(`always-away-${i}`).mt(3).gap(8).items_center().text_size(12.2)
+      .child(div().w(70).flex_none().text_size(11).text_color(x.group === "open" ? t.blocked : t.dim).child(words[x.group]))
+      .child(div().flex_1().min_w(0).truncate().tooltip(x.reason ?? "").child(x.title))));
+    if (r.pages > 1) out.push(h_flex().id("always-away-pages").mt(8).gap(10).items_center()
+      .child(div().text_size(11.5).text_color(t.dim).child(`${r.page * 20 + 1}–${Math.min(r.total, r.page * 20 + 20)} of ${r.total}`))
+      .when(r.page > 0, (el) => el.child(link("always-away-prev", "Earlier page", (cx) => this.awayTurn(a, r.page - 1, cx))))
+      .when(r.page < r.pages - 1, (el) => el.child(link("always-away-next", "Next 20", (cx) => this.awayTurn(a, r.page + 1, cx)))));
+    return out;
   }
 
   // A text box for a form, kept by key while the form is open.
@@ -459,6 +517,40 @@ export default class Agent extends View {
       }
     }
 
+    // Its account: shown, and what the reviews and answers run on (never another one in its place).
+    out.push(div().h(14));
+    out.push(sec("always-account", "Account"));
+    const presetAcct = (presetsFor(a.ws).find((p) => p.name === a.preset) ?? {}).account ?? null;
+    out.push(line("always-account-text", `${a.preset} reviews the evidence and answers you on ${a.account ? `account ${a.account}` : presetAcct ? `account ${presetAcct} (its preset's)` : "the default account in Settings > Accounts"}. If that account is missing or signed out, nothing runs on another.`));
+    if (f?.kind === "account") {
+      out.push(v_flex().id("always-account-edit").mt(8).p(12).rounded(8).bg(t.raised)
+        .child(field("acct", "Account id (main, 2, …; empty for the preset's)", "", ""))
+        .child(h_flex().mt(10).gap(8)
+          .child(btn("always-account-save", "Use this account", true, (cx) => send({ action: "account", account: this.val("acct") }, "form", cx), { off: busy }))
+          .child(btn("always-account-close", "Cancel", false, (cx) => this.closeForm(cx)))));
+    } else {
+      out.push(h_flex().mt(8).child(link("always-account-change", "Change account", (cx) => { this.openForm({ kind: "account" }, { acct: [a.account ?? "", "main"] }); cx.notify(); })));
+    }
+
+    // Notices and summaries
+    out.push(div().h(14));
+    out.push(sec("always-notices", "Notices"));
+    const al = a.alerts ?? { desktop: true, preview: false }, sm = a.summaries ?? {};
+    out.push(line("always-notices-text", `${al.desktop ? "A desktop notice for each change, during its hours" : "No desktop notices: the report and Needs you still show everything"} · ${al.preview ? "Its preview shows the item's title" : "Its preview hides message text"} · Summaries: ${[sm.morning ? `morning ${sm.morning}` : null, sm.evening ? `evening ${sm.evening}` : null].filter(Boolean).join(", ") || "none"}`));
+    if (f?.kind === "summaries") {
+      out.push(v_flex().id("always-summaries-edit").mt(8).p(12).rounded(8).bg(t.raised)
+        .child(field("smorning", "Morning summary at (HH:MM, empty for none)", "", ""))
+        .child(field("sevening", "Evening summary at (HH:MM, empty for none)", "", ""))
+        .child(h_flex().mt(10).gap(8)
+          .child(btn("always-summaries-save", "Save", true, (cx) => send({ action: "summaries", morning: this.val("smorning"), evening: this.val("sevening") }, "form", cx), { off: busy }))
+          .child(btn("always-summaries-close", "Cancel", false, (cx) => this.closeForm(cx)))));
+    } else {
+      out.push(h_flex().mt(8).gap(14)
+        .child(link("always-desktop", al.desktop ? "Turn desktop notices off" : "Turn desktop notices on", (cx) => send({ action: "alerts", desktop: !al.desktop, preview: al.preview }, "alerts", cx)))
+        .child(link("always-preview", al.preview ? "Hide titles in previews" : "Show titles in previews", (cx) => send({ action: "alerts", desktop: al.desktop, preview: !al.preview }, "alerts", cx)))
+        .child(link("always-summaries", "Summaries…", (cx) => { this.openForm({ kind: "summaries" }, { smorning: [sm.morning ?? "", "09:00"], sevening: [sm.evening ?? "", "17:30"] }); cx.notify(); })));
+    }
+
     // Trial and Live
     out.push(div().h(14));
     out.push(sec("always-mode", a.mode === "live" ? "Live" : "Trial"));
@@ -512,7 +604,7 @@ export default class Agent extends View {
       div().h(72).child(this.instrIn ? Textarea.new(this.instrIn).size_full().p(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground) : null),
       label("always-preset-label", "Preset"),
       h_flex().gap(6).flex_wrap().children(names.slice(0, 12).map(chip)),
-      div().mt(12).text_size(12.5).text_color(t.foreground).child(`${this.preset} · Default account · Bundled sample`),
+      div().mt(12).text_size(12.5).text_color(t.foreground).child(`${this.preset} · ${(presets.find((x) => x.name === this.preset) ?? {}).account ? `Account ${(presets.find((x) => x.name === this.preset) ?? {}).account}` : "Default account"} · Bundled sample`),
     ];
     if (p) {
       const line = (id, k, v) => h_flex().id(id).mt(6).gap(10).items_start().child(div().w(84).flex_none().text_size(12).text_color(t.dim).child(k)).child(div().flex_1().min_w(0).text_size(12.5).child(v));

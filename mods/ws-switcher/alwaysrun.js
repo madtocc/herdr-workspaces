@@ -22,7 +22,7 @@ import {
   turnsLeft, useTurns, recordAttempt, recordFailure, recordWaiting, recordOk, reviewPrompt, reviewArgv, parseReviewOutput, blockerOf, DUE_WITHIN_MIN,
   pinSource, checkLockPath, CHECK_STALE_S, utf8Length,
   chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer,
-  chatPrompt, chatArgv, parseChatOutput,
+  chatPrompt, chatArgv, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, noticeOf, summaryDue, daySummary, noteSummary, dayEvidence, dayKey,
 } from "./alwaysfacts.js";
 import { preflight } from "./pinfacts.js";
 import { envFor } from "./accounts/facts.js";
@@ -49,9 +49,23 @@ const SECRET_WORDS = {
   failed: "Its secrets couldn't be handed over",
 };
 
+// The active watches on a source as one (null when none is active).
+export function mergedWatch(a, sid, now) {
+  const ws = (a.watches ?? []).filter((w) => (w.sources ?? []).includes(sid) && watchState(w, now) === "active");
+  if (!ws.length) return null;
+  const untils = ws.map((w) => w.until);
+  return { ...ws[0], instruction: ws.map((w) => w.instruction).filter(Boolean).join(" / Also: "),
+    alert: { ...ws[0].alert, dueWithin: Math.max(...ws.map((w) => w.alert?.dueWithin ?? DUE_WITHIN_MIN)) },
+    until: untils.some((u) => !u) ? null : untils.sort().at(-1), hours: ws[0].hours, ids: ws.map((w) => w.id) };
+}
+// Whether a source has an active watch in its hours now (each watch's own hours).
+const liveNow = (a, sid, now) => (a.watches ?? []).some((w) => (w.sources ?? []).includes(sid) && watchState(w, now) === "active" && inHours(w.hours, now));
+
 export class AlwaysRunner {
-  constructor({ home, exec, readTextFile, writeTextFile, defs, presetsFor, featureOn, log = () => {}, secretCli, clock = () => Date.now() }) {
-    Object.assign(this, { home, exec, readTextFile, writeTextFile, defs, presetsFor, featureOn, log, secretCli });
+  constructor({ home, exec, readTextFile, writeTextFile, defs, presetsFor, featureOn, log = () => {}, secretCli, clock = () => Date.now(), post = null }) {
+    // post(notice): shows one notice ({ title, body, action }): the window's toast (and through it the desktop), or the
+    // background runner's herdr-ws-notify. null: nothing is posted (a test, or no one to show it).
+    Object.assign(this, { home, exec, readTextFile, writeTextFile, defs, presetsFor, featureOn, log, secretCli, post });
     this.queues = {};  // per agent: { running, pending: [{ sid, now }] }
     this.clock = clock;
     this.busy = false;
@@ -121,6 +135,8 @@ export class AlwaysRunner {
               for (const sid of w.sources ?? []) if ((a.sources ?? []).some((s) => s.id === sid) && isDue(w, st.checks?.[sid], now)) sources.add(sid);
             }
             for (const sid of sources) this.ask(cx, a.ws, a.id, sid, now);
+            // Notices once its checks are done (resolved items reconciled first), with a summary that's due.
+            if (!sources.size && !this.queues[`${a.ws}/${a.id}`]) await this.deliver(a, now);
           }
         }
       } catch (e) { this.log(`always-on: scan failed: ${String(e?.message ?? e)}`); }
@@ -163,13 +179,15 @@ export class AlwaysRunner {
     finally { await this.exec("rm", ["-rf", clock]).catch(() => {}); }
   }
 
-  // The agent, watch and source as they are now, still approved with the same identity and pin; null when not.
+  // The agent, its active watches on this source and the source as they are now, still approved with the same identity
+  // and pin; null when not. Several active watches on one source act as one: their instructions together, the widest
+  // alert window, the latest end.
   async current(ws, agentId, gen, sid, identity, now) {
     const a = (await this.agents(ws)).find((x) => x.id === agentId);
     if (!a || a.gen !== gen || a.paused) return null;
     const src = (a.sources ?? []).find((s) => s.id === sid);
-    const watch = (a.watches ?? []).find((w) => (w.sources ?? []).includes(sid)) ?? null;
-    if (!src || !watch || watchState(watch, now) !== "active") return null;
+    const watch = mergedWatch(a, sid, now);
+    if (!src || !watch) return null;
     const pin = await pinSource(this.exec, src);
     if (!isApproved(src, pin) || (identity && src.approval.identity !== identity)) return null;
     return { a, src, watch, pin };
@@ -233,7 +251,15 @@ export class AlwaysRunner {
           const mode = again.a.mode === "live" ? "live" : "trial";
           let s2 = applyReview(st, { source: sid, page: { ...page, items: keep, next }, ops, now, mode });
           if (fresh.length) s2 = useTurns(s2, 1, now);
-          return raiseDue(s2, now, { dueWithin: again.watch?.alert?.dueWithin ?? DUE_WITHIN_MIN, until: again.watch?.until ?? null, mode }).state;
+          const raised = raiseDue(s2, now, { dueWithin: again.watch?.alert?.dueWithin ?? DUE_WITHIN_MIN, until: again.watch?.until ?? null, mode });
+          s2 = raised.state;
+          // A new source's first read is a baseline: what it finds outstanding is in the report, with no burst of
+          // retrospective notices (its events are marked passed, quietly).
+          if (cursor === null && !(st.checks?.[sid]?.lastOk)) {
+            const touched = new Set([...ops.map((o) => o.key), ...raised.raised]);
+            s2 = markDelivered(s2, pendingEvents(again.a, s2, now).filter((e) => e.kind === "finding" && touched.has(e.id)).map((e) => e.key), now);
+          }
+          return s2;
         });
         if (lost) return dropped;
         saved++;
@@ -309,6 +335,8 @@ export class AlwaysRunner {
       await this.writeTextFile(path, prompt, old);
       try {
         const r = await this.exec("sh", ["-c", 'f=$1; shift; exec "$@" <"$f"', "sh", path, ...acct, ...argv], { cwd: dir, timeout });
+        // A nonzero exit is never an answer, whatever it printed: only its sign-in trouble is told apart.
+        if (r.code !== 0) return { ok: false, error: blockerOf(`${r.stdout ?? ""} ${r.stderr ?? ""}`) ? `The ${what}'s account needs a sign-in: sign in to it, then try again` : `The ${what} ended with exit ${r.code}: nothing was taken from it`, kind: blockerOf(`${r.stdout ?? ""} ${r.stderr ?? ""}`) ? "access" : "review" };
         return { ok: true, stdout: r.stdout, stderr: r.stderr };
       } catch (e) {
         return { ok: false, error: /took longer/i.test(String(e?.message ?? e)) ? `The ${what} took over ${Math.round(timeout / 60e3)} minutes and was stopped (a sign-in or a permission may be waiting)` : `The ${what} couldn't start`, kind: "timeout" };
@@ -364,14 +392,17 @@ export class AlwaysRunner {
     const live = (a.sources ?? []).length > 0;
     const st = parseState((await this.read(statePath(this.home(), a, { demo: !live }))) ?? "");
     const findings = !st.corrupt && belongsTo(a, st) ? st.findings : {};
+    const findingsState = !st.corrupt && belongsTo(a, st) ? st : null;
     const c0 = parseChat((await this.read(chatPath(this.home(), a))) ?? "");
     const watch = (a.watches ?? [])[0] ?? null;
-    const r = await this.model(a, chatPrompt({ agent: a, watch, findings, turns: c0.turns, request: req, now }), { argvOf: chatArgv, file: ".chat-prompt.txt", what: "answer" });
+    const day = dayEvidence(a, st.corrupt ? null : st, dayKey(now));
+    const r = await this.model(a, chatPrompt({ agent: a, watch, findings, turns: c0.turns, request: req, now, day }), { argvOf: chatArgv, file: ".chat-prompt.txt", what: "answer" });
     let answer;
     if (!r.ok) answer = { error: r.error };
     else {
       const p = parseChatOutput(r.stdout);
-      answer = p.ok ? { reply: p.reply, draft: p.draft } : { error: blockerOf(`${p.error} ${r.stderr ?? ""}`) ? "Its account needs a sign-in: sign in, then ask again" : "No answer came back: ask again" };
+      answer = p.ok ? { reply: p.reply, draft: p.draft, refs: citedRefs(findingsState, p.cites), gaps: coverageGaps(a, findingsState, now) }
+        : { error: blockerOf(`${p.error} ${r.stderr ?? ""}`) ? "Its account needs a sign-in: sign in, then ask again" : "No answer came back: ask again" };
     }
     await this.editChat(a, (c) => (c.running?.id === req.id || !c.running ? giveAnswer(c, req.id, answer, this.clock()) : c));
     return req.id;
@@ -380,5 +411,41 @@ export class AlwaysRunner {
   async chatPump(a) {
     await this.chatTake(a);
     for (let i = 0; i < 5; i++) if (!(await this.chatAnswer(a))) break;
+  }
+
+  // --- notices: each change once, from whoever runs the checks, under the lock ---
+
+  // The agent's pending events (and a summary due now) as one notice, inside its watch's active hours. Marked first,
+  // under the lock, then posted: a crash after marking loses a notice, never doubles one (the report keeps it).
+  async deliver(a0, now = this.clock()) {
+    if (a0.mode !== "live" || a0.paused) return null;
+    if (!(a0.sources ?? []).some((s) => liveNow(a0, s.id, now))) return null;
+    const held = await this.exec("sh", ["-c", LOCK_SH, "sh", checkLockPath(this.home(), a0), "1", String(CHECK_STALE_S)], { timeout: 10000 }).catch(() => ({ code: 1 }));
+    if (held.code !== 0) return null; // a check of it is running: after it
+    let notice = null, summaryText = null, a = a0;
+    try {
+      await this.editState(a0, async (st) => {
+        // Looked at again under the lock: the agent as it is now, live, not paused; only what belongs to a source whose
+        // watch is active (not paused, stopped or expired) and in its hours is noticed (F7), summaries included.
+        a = (await this.agents(a0.ws)).find((x) => x.id === a0.id && x.gen === a0.gen) ?? null;
+        if (!a || a.mode !== "live" || a.paused) return st;
+        const ok = new Set((a.sources ?? []).filter((s) => liveNow(a, s.id, now)).map((s) => s.id));
+        if (!ok.size) return st;
+        const events = pendingEvents(a, st, now).filter((e) => (e.kind === "gap" ? ok.has(e.id) : ok.has(st.findings[e.id]?.source)));
+        const due = summaryDue(a, st, now);
+        const sum = due ? daySummary(a, st, due, now) : null;
+        if (!events.length && !due) return st;
+        let next = markDelivered(st, events.map((e) => e.key), now);
+        if (due) next = noteSummary(next, due, now);
+        // No change since the last summary: noted quietly, no interruption.
+        const summary = sum?.changed ? sum : null;
+        if (summary) summaryText = summary.text;
+        notice = a.alerts?.desktop === false ? null : noticeOf(a, events, { preview: a.alerts?.preview === true, summary });
+        return next;
+      });
+    } finally { await this.exec("rm", ["-rf", checkLockPath(this.home(), a0)]).catch(() => {}); }
+    if (summaryText && a) await this.editChat(a, (c) => ({ ...c, turns: [...c.turns, { id: `sum-${now.toString(36)}`, role: "agent", kind: "summary", text: summaryText, at: now }] })).catch(() => {});
+    if (notice && this.post) { try { await this.post(notice); } catch (e) { this.log(`always-on: notice failed: ${String(e?.message ?? e)}`); } }
+    return notice;
   }
 }

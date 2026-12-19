@@ -274,18 +274,28 @@ export function applyReview(st, { source, page, ops = [], now, check = true, mod
     const old = findings[op.key];
     const ev = [...arr(old?.evidence)];
     for (const e of op.evidence) if (!ev.some((x) => evKey(x) === evKey(e))) ev.push(e);
-    const added = ev.length > arr(old?.evidence).length;
-    // A resolution needs evidence it hadn't seen: a reworded summary of the same evidence keeps its status.
-    const status = op.status === "resolved" && old?.status !== "resolved" && old && !added ? old.status : op.status;
+    const fresh = op.evidence.filter((e) => !arr(old?.evidence).some((x) => evKey(x) === evKey(e)));
+    const added = fresh.length > 0;
+    // A status changes only with evidence it hadn't seen, newer than what set the status now: a reworded summary of the
+    // same evidence, or a late copy of an older message (out of order), keeps the latest confirmed state (F4).
+    const newest = Math.max(0, ...fresh.map((e) => Date.parse(e.at) || 0));
+    const statusAt = Number(old?.statusAt ?? 0);
+    const status = !old || old.status === op.status ? op.status : added && newest > statusAt ? op.status : old.status;
     const f = {
       id: op.key, kind: op.kind, title: clip(op.title ?? old?.title ?? "", 120), who: clip(op.who ?? old?.who ?? "", 80),
       thread: old?.thread ?? op.evidence[0].thread, source: old?.source ?? source,
       status, alert: op.alert, reason: clip(op.reason ?? old?.reason ?? ""), next: clip(op.next ?? old?.next ?? ""),
       due: op.due ?? old?.due ?? null, evidence: ev.slice(-20),
       opened: old?.opened ?? t, updated: t, at: op.evidence[op.evidence.length - 1].at,
+      // When the evidence that set its status was written, and when it last opened (a reopening is a new event).
+      statusAt: !old || status !== old.status ? (newest || Date.parse(op.evidence[op.evidence.length - 1].at) || t) : statusAt,
+      openedAt: status === "open" && old?.status !== "open" ? t : old?.openedAt ?? (status === "open" ? t : null),
     };
-    if (status === "resolved") f.resolvedAt = old?.resolvedAt ?? t;
+    if (old && status === old.status && op.alert && op.alert !== old.alert && !added) f.alert = old.alert; // a rewording keeps its class
+    if (status === "resolved") f.resolvedAt = old?.status === "resolved" ? old.resolvedAt ?? t : t;
     for (const k of ["handled", "snoozed", "raisedAt", "seenAt", "trial"]) if (old?.[k] != null) f[k] = old[k];
+    // Reopened: its old raise and snooze belong to the earlier episode.
+    if (old && old.status === "resolved" && status === "open") { delete f.raisedAt; delete f.snoozed; }
     if (mode === "trial" && (!old || old.trial)) f.trial = true;
     else if (mode === "live" && added) delete f.trial;
     findings[op.key] = f;
@@ -472,7 +482,11 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
       // The watch's own state when none is active: paused, stopped or expired (the row and header say so).
       watch: arr(a.watches).some((w) => watchState(w, now) === "active") ? null : arr(a.watches).map((w) => watchState(w, now))[0] ?? null,
       look: arr(a.sources).some((s) => (live && belongsTo(a, live) && live.checks?.[s.id]?.lastError) || !isApproved(s, hashes[s.id] ?? "none")) || Boolean(live?.corrupt) },
-    items: st ? needsYouItems(a, st, { demo: demoOk, now }).slice(0, PROJECT_MAX).map((it) => ({ ...it, reason: it.reason })) : [],
+    items: st ? [...needsYouItems(a, st, { demo: demoOk, now }), ...(demoOk ? [] : gapItems(a, st))].slice(0, PROJECT_MAX) : [],
+    away: st ? awayRecap(a, st, st.visitAt ?? null, { now }) : null,
+    alerts: { desktop: a.alerts?.desktop !== false, preview: a.alerts?.preview === true },
+    summaries: { morning: a.summaries?.morning ?? null, evening: a.summaries?.evening ?? null },
+    demoOn: demoOk,
     report: { active: cut(rep.active), tracked: cut(rep.tracked), resolved: cut(rep.resolved), counts: { active: rep.active.length, tracked: rep.tracked.length, resolved: rep.resolved.length }, lastOk: rep.lastOk },
     demo: demo ? (demo.corrupt ? { damaged: demo.corrupt } : demoOk ? { step: demo.replay, at: stepAt, steps: SAMPLE.steps.length } : { other: true }) : null,
     dailyTurns: Number(a.dailyTurns) || DAILY_TURNS,
@@ -778,7 +792,7 @@ export function recordAttempt(st, source, now) {
 }
 export function recordFailure(st, source, { error, kind = "failed", now }) {
   const c = st.checks?.[source] ?? {};
-  return { ...st, checks: { ...st.checks, [source]: { ...c, lastAttempt: now, lastError: clip(error, 200), errorKind: kind, errorAt: now, failures: (Number(c.failures) || 0) + 1 } } };
+  return { ...st, checks: { ...st.checks, [source]: { ...c, lastAttempt: now, lastError: clip(error, 200), errorKind: kind, errorAt: now, firstErrorAt: c.firstErrorAt ?? now, failures: (Number(c.failures) || 0) + 1 } } };
 }
 export function recordWaiting(st, source, { why, now }) {
   const c = st.checks?.[source] ?? {};
@@ -787,7 +801,7 @@ export function recordWaiting(st, source, { why, now }) {
 // A good check: progress and the result together; its warning (if any) cleared.
 export function recordOk(st, source, now) {
   const c = { ...(st.checks?.[source] ?? {}), lastAttempt: now, lastOk: now, failures: 0 };
-  delete c.lastError; delete c.errorKind; delete c.errorAt; delete c.waiting; delete c.waitingAt;
+  delete c.lastError; delete c.errorKind; delete c.errorAt; delete c.firstErrorAt; delete c.waiting; delete c.waitingAt;
   return { ...st, checks: { ...st.checks, [source]: c } };
 }
 
@@ -909,23 +923,25 @@ export function nextRequest(c, now = Date.now()) {
   return c.turns.find((t) => t.id === c.pending[0]) ?? null;
 }
 export const startAnswer = (c, id, now = Date.now()) => ({ ...c, running: { id, at: now } });
-export function giveAnswer(c, id, { reply, draft = null, error = null }, now = Date.now()) {
+export function giveAnswer(c, id, { reply, draft = null, error = null, refs = [], gaps = [] }, now = Date.now()) {
   const me = c.turns.find((t) => t.id === id);
   const turn = { id: `${id}-a`, role: "agent", kind: me?.kind ?? "ask", text: clip(error ?? reply ?? "", CHAT_TEXT_MAX), finding: me?.finding ?? null, at: now,
-    ...(error ? { error: true } : {}), ...(!error && draft ? { draft: { text: String(draft).slice(0, CHAT_TEXT_MAX), edited: false, at: now } } : {}) };
+    ...(error ? { error: true } : {}), ...(!error && draft ? { draft: { text: String(draft).slice(0, CHAT_TEXT_MAX), edited: false, at: now } } : {}),
+    ...(!error && arr(refs).length ? { refs: arr(refs).slice(0, 12) } : {}), ...(!error && arr(gaps).length ? { gaps: arr(gaps).slice(0, 8) } : {}) };
   return { ...c, turns: [...c.turns.filter((t) => t.id !== turn.id), turn].slice(-CHAT_KEEP), pending: c.pending.filter((x) => x !== id), running: null };
 }
 
 export const CHAT_SCHEMA = {
   type: "object", additionalProperties: false, required: ["reply"],
-  properties: { reply: { type: "string", maxLength: 2000 }, draft: { type: ["string", "null"], maxLength: 2000 } },
+  properties: { reply: { type: "string", maxLength: 2000 }, draft: { type: ["string", "null"], maxLength: 2000 },
+    cites: { type: "array", maxItems: 12, items: { type: "string", maxLength: 160 } } },
 };
 // The prompt for one answer: who it is, what it watches, its saved report (titles, status, short evidence with authors
 // and times), the conversation so far (bounded) and the request. It has no tools and sends nothing.
-export function chatPrompt({ agent, watch, findings = {}, turns = [], request, now = Date.now() }) {
+export function chatPrompt({ agent, watch, findings = {}, turns = [], request, now = Date.now(), day = null }) {
   const rep = Object.values(findings).sort((x, y) => (y.updated ?? 0) - (x.updated ?? 0)).slice(0, CONTEXT_MAX).map((f) => ({
     key: f.id, kind: f.kind, title: f.title, who: f.who, status: f.status, due: f.due ?? null, handled: Boolean(f.handled), snoozedUntil: f.snoozed?.until ?? null,
-    reason: f.reason, evidence: arr(f.evidence).slice(-4).map((e) => ({ at: e.at, author: e.author, text: e.text })),
+    reason: f.reason, evidence: arr(f.evidence).slice(-4).map((e) => ({ id: `${e.source}:${e.id}`, at: e.at, author: e.author, text: e.text })),
   }));
   let past = arr(turns).filter((t) => t.id !== request.id).slice(-CHAT_CONTEXT_TURNS).map((t) => ({ who: t.role, text: t.text, ...(t.draft ? { draft: t.draft.text } : {}) }));
   while (past.length && JSON.stringify(past).length > CHAT_CONTEXT_BYTES) past = past.slice(1);
@@ -938,6 +954,9 @@ export function chatPrompt({ agent, watch, findings = {}, turns = [], request, n
     `Saved report: ${JSON.stringify(rep)}`,
     `Conversation so far: ${JSON.stringify(past)}`,
     about ? `About: ${JSON.stringify(about)}` : "",
+    day ? `Today (${day.day}), the saved evidence: ${JSON.stringify(day.evidence)}` : "",
+    day ? `Coverage: ${JSON.stringify(day.coverage)}` : "",
+    "Put in cites the evidence ids (source:id, as given) your answer rests on; never invent one. For a question about a person or a day: date the answer, tell what someone wrote (author) from a message that only mentions them, say plainly when nothing was found, and name any source that wasn't read (failing, or never read) as not covered: never call a period clear that wasn't read. Only what was saved is known: quiet chatter isn't kept.",
     `The person: ${clip(request.text, CHAT_TEXT_MAX)}`,
   ].filter(Boolean).join("\n");
 }
@@ -953,7 +972,7 @@ export function parseChatOutput(stdout) {
   if (!p.ok) return p;
   const r = p.review;
   if (typeof r.reply !== "string") return { ok: false, error: "no reply" };
-  return { ok: true, reply: r.reply, draft: typeof r.draft === "string" && r.draft.trim() ? r.draft : null };
+  return { ok: true, reply: r.reply, draft: typeof r.draft === "string" && r.draft.trim() ? r.draft : null, cites: arr(r.cites).filter((x) => typeof x === "string") };
 }
 
 // --- what the person does with a finding: never sent, never in a source or the ledger ---
@@ -986,4 +1005,139 @@ export function markSeen(st, ids, now = Date.now()) {
   const findings = { ...st.findings };
   for (const id of arr(ids)) if (findings[id] && !findings[id].seenAt) { findings[id] = { ...findings[id], seenAt: now }; changed = true; }
   return changed ? { ...st, findings } : st;
+}
+
+// ======================================================================================================
+// S4: delivered once, caught up after sleep, the away recap, the day's summaries and coverage.
+//
+// A change worth a notice is an event: an active live finding (by its id, its raise, its newest evidence and its snooze),
+// or a source's failure episode. state.delivered keeps the events noticed (or quietly passed when desktop alerts are
+// off), so the one executor posts each once, under the lock, whichever window or the runner holds the checks. Events
+// wait for the watch's active hours and for the agent's checks to finish (resolved items are reconciled first), and an
+// agent's pending events go out as one notice.
+
+export const DELIVERED_KEEP = 500;
+// A change worth a notice: it opened (or reopened), was raised, or came back from a snooze. More evidence for the same
+// status (another source confirming it, a reworded summary) is the same event: quiet.
+export const eventKey = (f) => ["f", f.id, f.openedAt ?? f.opened ?? "", f.raisedAt ?? "", f.snoozed?.until ?? ""].join("|");
+export const gapKey = (sid, c) => ["g", sid, c.firstErrorAt ?? c.errorAt ?? ""].join("|");
+// A failing source's Needs you item: one per failure episode, its last good time and what to do.
+export function gapItems(a, st) {
+  if (!belongsTo(a, st) || a.mode !== "live") return [];
+  return arr(a.sources).filter((s) => st.checks?.[s.id]?.lastError).map((s) => {
+    const c = st.checks[s.id];
+    return { key: `${KEY_PREFIX}${a.ws}/${a.id}/gap-${s.id}`, kind: "always-on", ws: a.ws, agent: a.id, gen: a.gen, agentName: a.name, findingId: null, source: s.id,
+      title: `${s.title} can't be read`, reason: `${c.lastError}${c.lastOk ? ` Last good check ${localIso(c.lastOk).slice(11, 16)}.` : " Never read yet."}`,
+      next: c.errorKind === "access" ? "Restore its access, then Check now" : "Check now, or look at what it runs", at: c.firstErrorAt ?? c.errorAt, text: `${a.name} — ${s.title} can't be read` };
+  });
+}
+// What's waiting to be noticed for a live agent now: [{ key, kind: "finding" | "gap", id, title }].
+export function pendingEvents(a, st, now = Date.now()) {
+  if (!belongsTo(a, st) || a.mode !== "live" || a.paused) return [];
+  const done = obj(st.delivered) ?? {};
+  const out = [];
+  for (const f of Object.values(st.findings ?? {})) if (isActive(f, { now }) && !f.trial && !done[eventKey(f)]) out.push({ key: eventKey(f), kind: "finding", id: f.id, title: f.title });
+  for (const s of arr(a.sources)) { const c = st.checks?.[s.id]; if (c?.lastError && !done[gapKey(s.id, c)]) out.push({ key: gapKey(s.id, c), kind: "gap", id: s.id, title: `${s.title} can't be read` }); }
+  return out;
+}
+export function markDelivered(st, keys, now = Date.now()) {
+  const d = { ...(obj(st.delivered) ?? {}) };
+  for (const k of arr(keys)) d[k] = now;
+  const kept = Object.entries(d).sort((x, y) => y[1] - x[1]).slice(0, DELIVERED_KEEP);
+  return { ...st, delivered: Object.fromEntries(kept) };
+}
+// One notice for an agent's events (and a summary due with them). The desktop sees no message text unless the person
+// turned previews on: only the agent's name and how many things.
+export function noticeOf(a, events, { preview = false, summary = null } = {}) {
+  const items = arr(events).filter((e) => e.kind === "finding"), gaps = arr(events).filter((e) => e.kind === "gap");
+  const parts = [];
+  if (items.length) parts.push(preview ? items.map((e) => e.title).join(" · ") : `${items.length} ${items.length === 1 ? "thing needs" : "things need"} you`);
+  if (gaps.length) parts.push(preview ? gaps.map((e) => e.title).join(" · ") : `${gaps.length === 1 ? "a source" : `${gaps.length} sources`} can't be read`);
+  if (summary) parts.push(summary.label);
+  if (!parts.length) return null;
+  const first = items[0];
+  return { title: a.name, body: parts.join(" · "), action: { name: `ws-switcher.show/agent/${a.ws}/${a.id}${first && items.length === 1 ? `/${first.id}` : ""}`, args: {} } };
+}
+
+// --- While you were away: since the last visit, grouped, paged ---
+
+export const AWAY_PAGE = 20;
+export function awayRecap(a, st, since, { now = Date.now(), page = 0, size = AWAY_PAGE } = {}) {
+  if (!belongsTo(a, st)) return null;
+  const all = Object.values(st.findings ?? {}).sort((x, y) => (y.updated ?? 0) - (x.updated ?? 0));
+  const after = (t) => Number(t ?? 0) > Number(since ?? 0);
+  const open = all.filter((f) => isActive(f, { now }) && !f.trial);
+  const resolved = all.filter((f) => f.status === "resolved" && after(f.resolvedAt));
+  const changed = all.filter((f) => after(f.updated) && !open.includes(f) && !resolved.includes(f));
+  const gaps = arr(a.sources).filter((s) => st.checks?.[s.id]?.lastError).map((s) => ({ id: s.id, title: s.title, error: st.checks[s.id].lastError, lastOk: st.checks[s.id].lastOk ?? null }));
+  const rows = [...open.map((f) => ["open", f]), ...changed.map((f) => ["changed", f]), ...resolved.map((f) => ["resolved", f])];
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  const p = Math.max(0, Math.min(pages - 1, page));
+  const shown = rows.slice(p * size, p * size + size).map(([group, f]) => ({ group, id: f.id, title: f.title, status: f.status, reason: f.reason, updated: f.updated, ref: f.evidence?.[f.evidence.length - 1]?.ref ?? null, source: f.source ?? null }));
+  return { since: since ?? null, counts: { open: open.length, changed: changed.length, resolved: resolved.length, gaps: gaps.length }, total: rows.length, page: p, pages, rows: shown, gaps,
+    news: changed.length + resolved.length + gaps.length > 0 };
+}
+
+// --- the day's summaries, from the same reports, at no model's cost ---
+
+// When a summary is due now: agent.summaries { morning: "HH:MM" | null, evening: "HH:MM" | null } and what was given
+// (state.summaries { morning: day, evening: day }). Returns "morning" | "evening" | null.
+export function summaryDue(a, st, now = Date.now()) {
+  const s = obj(a?.summaries) ?? {}, given = obj(st?.summaries) ?? {}, d = new Date(now), m = d.getHours() * 60 + d.getMinutes(), day = dayKey(now);
+  for (const k of ["morning", "evening"]) { const t = hm(s[k]); if (t != null && m >= t && m < t + 120 && given[k] !== day) return k; }
+  return null;
+}
+// The summary: what needs you, what's due today, what changed and resolved since the last one, and coverage. changed:
+// false when nothing moved since the last one (then nothing interrupts: it's noted quietly).
+export function daySummary(a, st, kind, now = Date.now()) {
+  const since = Number(st?.summaries?.lastAt ?? 0);
+  const all = Object.values(st?.findings ?? {});
+  const open = all.filter((f) => isActive(f, { now }) && !f.trial);
+  const today = dayKey(now);
+  const dueToday = all.filter((f) => f.status === "open" && !f.handled && f.due && dayKey(Date.parse(f.due)) === today);
+  const moved = all.filter((f) => Number(f.updated ?? 0) > since);
+  const resolved = moved.filter((f) => f.status === "resolved");
+  const gaps = arr(a.sources).filter((s) => st?.checks?.[s.id]?.lastError).map((s) => s.title);
+  const lines = [`${kind === "morning" ? "Morning" : "Evening"} summary, ${today}:`,
+    open.length ? `Needs you: ${open.map((f) => f.title).join("; ")}.` : "Nothing needs you.",
+    dueToday.length ? `Due today: ${dueToday.map((f) => `${f.title} (${String(f.due).slice(11, 16)})`).join("; ")}.` : null,
+    resolved.length ? `Resolved: ${resolved.map((f) => f.title).join("; ")}.` : null,
+    gaps.length ? `Not covered: ${gaps.join(", ")} couldn't be read, so this says nothing about them.` : null].filter(Boolean);
+  return { kind, text: lines.join("\n"), changed: moved.length > 0 || gaps.length > 0, label: `${kind === "morning" ? "Morning" : "Evening"} summary` };
+}
+export const noteSummary = (st, kind, now = Date.now()) => ({ ...st, summaries: { ...(obj(st.summaries) ?? {}), [kind]: dayKey(now), lastAt: now } });
+
+// The day's saved evidence for a question about a person or a day (author and mentions kept apart), with coverage.
+export function dayEvidence(a, st, day, { max = 80 } = {}) {
+  const ev = [];
+  for (const f of Object.values(st?.findings ?? {})) for (const e of arr(f.evidence)) if (dayKey(Date.parse(e.at)) === day) ev.push({ id: `${e.source}:${e.id}`, at: e.at, author: e.author, text: e.text, finding: f.title, status: f.status });
+  ev.sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
+  const coverage = coverageGaps(a, st, Date.now(), { all: true });
+  return { day, evidence: ev.slice(-max), coverage };
+}
+// Opening While you were away moves the visit time (nothing is handled).
+export const markVisit = (st, now = Date.now()) => ({ ...st, visitAt: now });
+
+// An answer's citations checked against the saved evidence: only ids that are there become references (with their
+// source, link, time and author); an invented one is dropped.
+export function citedRefs(st, cites) {
+  const byId = new Map();
+  for (const f of Object.values(st?.findings ?? {})) for (const e of arr(f.evidence)) byId.set(`${e.source}:${e.id}`, { id: `${e.source}:${e.id}`, source: e.source, ref: e.ref, at: e.at, author: e.author, finding: f.id });
+  const out = [];
+  for (const c of arr(cites)) { const r = byId.get(String(c)); if (r && !out.some((x) => x.id === r.id)) out.push(r); }
+  return out;
+}
+// Coverage, dated, worked out from the checks (never from a model): each source failing (since when, last good
+// read) or never read; all: every source, with its last good read.
+export function coverageGaps(a, st, now = Date.now(), { all = false } = {}) {
+  const out = [];
+  for (const s of arr(a?.sources)) {
+    const c = st?.checks?.[s.id] ?? {};
+    const failing = Boolean(c.lastError), never = !c.lastOk;
+    if (!all && !failing && !never) continue;
+    out.push({ source: s.title, lastOk: c.lastOk ? localIso(c.lastOk) : null, failingSince: failing ? localIso(c.firstErrorAt ?? c.errorAt ?? now) : null,
+      text: failing ? `${s.title} not read since ${c.lastOk ? localIso(c.lastOk).slice(0, 16).replace("T", " ") : "it was added"} (failing since ${localIso(c.firstErrorAt ?? c.errorAt ?? now).slice(0, 16).replace("T", " ")})`
+        : never ? `${s.title} hasn't been read yet` : `${s.title} read until ${localIso(c.lastOk).slice(0, 16).replace("T", " ")}` });
+  }
+  return out;
 }

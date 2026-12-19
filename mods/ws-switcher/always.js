@@ -30,7 +30,7 @@
 import {
   ROOT, SAMPLE, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, parseAgentsFile, serializeAgentsFile, agentsPath,
   refOk, stateFor, parseState, serializeState, corruptAside, statePath, replayStep, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
-  projectAgent, LOCK_SH, lockPath, newSource, approveSource, sourceIdentity, scriptPath, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, pinSource, pinUsable, snoozeFinding, handleFinding, markSeen, chatInDir,
+  projectAgent, LOCK_SH, lockPath, newSource, approveSource, sourceIdentity, scriptPath, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, pinSource, pinUsable, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit,
 } from "./alwaysfacts.js";
 
 const ANSWER_KEEP_MS = 60e3;
@@ -236,6 +236,15 @@ export class AlwaysStore {
         return this.editFindings(a, (st) => snoozeFinding(st, ask.finding, { until: ask.until, now: Date.now(), rev: ask.rev ?? null, hours: w?.hours ?? null }));
       }
       case "handled": { const a = await this.agentOf(ws, ask.agent); return this.editFindings(a, (st) => handleFinding(st, ask.finding, { now: Date.now() })); }
+      case "visit": { const a = await this.agentOf(ws, ask.agent); return this.editFindings(a, (st) => ({ ok: true, state: markVisit(st, Date.now()) })); }
+      // Notices: desktop alerts on or off (the report stays either way), message text in the preview (off unless asked).
+      case "alerts": return this.editAgent(ws, ask.agent, (a) => ({ ...a, alerts: { desktop: ask.desktop !== false, preview: ask.preview === true } }));
+      // Morning and evening summaries: "HH:MM" or empty for none.
+      case "summaries": {
+        const ok = (v) => v == null || v === "" || /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v));
+        if (!ok(ask.morning) || !ok(ask.evening)) throw new Error("A summary time is HH:MM, such as 09:00");
+        return this.editAgent(ws, ask.agent, (a) => ({ ...a, summaries: { morning: ask.morning || null, evening: ask.evening || null } }));
+      }
       case "seen": { const a = await this.agentOf(ws, ask.agent); return this.editFindings(a, (st) => ({ ok: true, state: markSeen(st, ask.findings, Date.now()) })); }
       // A report's link: an https url on one of the agent's approved origins (the browser), or a path inside its source's
       // folder by its real path (Files' editor). Anything else is refused: a review never invents a destination.
@@ -282,6 +291,12 @@ export class AlwaysStore {
         if (ask.mode !== "trial" && ask.mode !== "live") throw new Error("Trial or Live");
         return this.editAgent(ws, ask.agent, (a) => ({ ...a, mode: ask.mode }));
       case "pause": return this.editAgent(ws, ask.agent, (a) => ({ ...a, paused: Boolean(ask.paused) }));
+      // The account its reviews and answers run on (Settings > Accounts' id; "" for the preset's, else the default).
+      case "account": {
+        const id = String(ask.account ?? "").trim();
+        if (id && !/^(main|[a-z0-9][a-z0-9_-]{0,31})$/.test(id)) throw new Error("An account is its id from Settings > Accounts (main, 2, …)");
+        return this.editAgent(ws, ask.agent, (a) => ({ ...a, account: id || null }));
+      }
       case "watch":
         if (!["active", "paused", "stopped"].includes(ask.state)) throw new Error("Not a watch state");
         return this.editAgent(ws, ask.agent, (a) => ({ ...a, watches: (a.watches ?? []).map((w) => (w.id === ask.watch ? { ...w, state: ask.state } : w)) }));

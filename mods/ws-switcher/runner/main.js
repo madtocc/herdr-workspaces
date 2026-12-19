@@ -214,7 +214,10 @@ async function main() {
   tell = new SpecsTell();
   // Always-on agents' checks (../alwaysrun.js): here while the runner is on, so they go on with Herdr closed.
   always = new AlwaysRunner({ home, exec, readTextFile, writeTextFile, defs: () => shared("workspaces.defs") ?? [], presetsFor, featureOn: (k) => features.on(k),
-    log: (m) => log(m), secretCli: () => path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "herdr-ws-secret") });
+    log: (m) => log(m), secretCli: () => path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "herdr-ws-secret"),
+    // Herdr may be closed: the desktop notification itself (herdr-ws-notify), its click opens the agent.
+    post: (n) => exec(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "herdr-ws-notify"),
+      ["--group", `always-${n.action.name.split("/").slice(2, 4).join("-")}`, "--do", n.action.name, "{}", n.title, n.body], { timeout: 15000 }) });
   dirty = true;
   // Beside the watches, a look at the automation and workspace files once a minute (poll.js): a watch can
   // miss a save. Every reload goes through it, so it knows what the last one read.

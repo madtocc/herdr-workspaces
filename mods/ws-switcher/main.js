@@ -248,6 +248,12 @@
 //                        mode "reveal" (Specs' Open on board and its toast) shows it instead, with no dialog: the search
 //                        emptied when it hides the card, the card scrolled into view and its border lit (revealfacts.js)
 //
+//   workspaces.always    { at, ws: { [ws id]: { agents: [projection], corrupt? } } }: always-on agents (always.js reads
+//                        ~/.herdr/always-on and publishes alwaysfacts.js projectAgent's bounded projection, no source text),
+//                        for their Agents rows (ws-agents), their screen (ws-always), Needs you (ws-inbox) and the bell
+//   workspaces.always.ask     [{ id, at, action, ws, agent?, … }]: what their screen asks this copy's store (always.js)
+//   workspaces.always.answer  { [ask id]: { ok, error?, agent?, at } }: its answers
+//   workspaces.always.open    { ws, agent | "new", finding?, at }: which agent their screen shows ("show/agent/…")
 //   workspaces.usage     { <plan>: { rows, at, from, tried } }: each plan's usage, read by ws-status's bar for its panel
 //   workspaces.usage.ask { at }: ws-status's panel asks the bar to read the usage again
 //
@@ -876,7 +882,9 @@ export default class Workspaces extends View {
     if (!checking()) this.always.start(cx);
     // Their checks (alwaysrun.js): here only while this copy runs the automations (mine()); else the background runner.
     this.alwaysRun = new AlwaysRunner({ home, exec, readTextFile, writeTextFile, defs: () => shared("workspaces.defs") ?? [], presetsFor,
-      featureOn: (k) => this.features.on(k), log: (m) => console.log(m), secretCli: () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-secret` });
+      featureOn: (k) => this.features.on(k), log: (m) => console.log(m), secretCli: () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-secret`,
+      // One notice per agent and change: a toast here, which ws-toast puts on the desktop while Herdr isn't in front.
+      post: (n) => notify({ title: n.title, body: n.body, level: "info", action: n.action }) });
     // The bell's log (notiflog.js): read once, then kept from the timers below. With other windows open,
     // only the leading one reads what's new into it; the others take what it wrote.
     this.notif = new NotifLog((target, cx) => this.openNotification(target, cx), (ask, cx) => this.bellAct(ask, cx),

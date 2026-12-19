@@ -83,6 +83,8 @@ export function bellSections(items, { runs = [], prs = {} } = {}) {
   for (const it of arr(items)) {
     if (!it) continue;
     const id = String(it.id ?? "");
+    // An always-on agent's row (aoa:…) is Needs you's own agents section (alwaysSection): never twice.
+    if (id.startsWith("aoa:")) continue;
     const failedRun = it.group === "updates" && it.tone === "blocked" && it.unread === true && id.startsWith("run:");
     if (it.group !== "needs" && !failedRun) continue;
     const base = { key: id, workspace: it.ws ?? null, wsName: it.wsName ?? "", wsColor: it.wsColor ?? null, at: it.at ?? null, bell: it };
