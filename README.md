@@ -855,7 +855,7 @@ that copy.
 Or ask your agent to add this layout (Herdr's own guide, `~/.config/herdr-app/AGENTS.md`,
 says how), or by hand:
 
-1. Copy `layouts/workspaces.json` to `~/.config/herdr-app/layouts/` and the twenty-five
+1. Copy `layouts/workspaces.json` to `~/.config/herdr-app/layouts/` and the twenty-six
    folders in `mods/` to `~/.config/herdr-app/mods/` (rename them if a name is taken).
 2. For agent instructions from the + menu, put the launcher on your `PATH` and
    point Herdr's `~/.config/herdr-app/programs.json` at it. `herdr-ws-run` starts automations from other
@@ -1533,7 +1533,7 @@ mail too, watch the repo on GitHub for releases (Watch → Custom → Releases).
 - **You used the installer:** run the same line again (see Install). It
   replaces what changed and adds what's new.
 - **You copied the files as they are:** copy `layouts/workspaces.json` and the
-  twenty-five folders in `mods/` again, and do what the new versions' notes say
+  twenty-six folders in `mods/` again, and do what the new versions' notes say
   (a new script to link, say). Your workspaces, tasks, presets and automations
   live elsewhere and aren't touched.
 - **You or your agent changed them:** tell your agent "apply what's in this

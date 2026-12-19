@@ -17,6 +17,8 @@
 //   specs and decisions: `herdr-ws-spec list --json` and `spec list --json` (Specs off, or the command
 //     missing: none)
 //   cards in Review: each workspace's tasks/*.md in the board's finish column, with ## To try
+//   always-on agents: ~/.herdr/always-on/<workspace>/agents.json and each agent's state.json and demo.json (a damaged
+//     file shows nothing and says so in a note)
 // A row dismissed in the bell (~/.herdr/notifications.json) is left out, as the bell leaves it out; a run's red
 // update (failed, no outcome, didn't start, didn't run) counts while it's unread there.
 // Settings > Features: Automations off leaves runs out, Board off cards and pull requests. Notifications
@@ -25,6 +27,7 @@
 import * as I from "../inboxfacts.js";
 import { buildItems, parseStore, NOTIF_FILE } from "../notif.js";
 import { parseJsonc } from "../specfacts.js";
+import { parseAgentsFile, parseState, agentsPath, statePath, needsYouItems, belongsTo } from "../alwaysfacts.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -252,11 +255,29 @@ function main() {
     const sp = dec && dec.on !== false ? specJson(id, ["spec", "list"]) : null;
     sections.specs.push(...I.specItems(id, dec, sp, { wsName: w.name }));
     if (f.board !== false) sections.review.push(...reviewCards(w));
+    sections.agents.push(...I.alwaysSection(alwaysItems(id, notes), { names }));
   }
   const kept = I.scoped(sections, ids, o.all);
   const scope = o.all ? "all" : "workspace";
   if (o.json) process.stdout.write(JSON.stringify(I.inboxJson({ scope, workspaces: ids, sections: kept, notes }), null, 2) + "\n");
   else process.stdout.write(I.inboxText({ scope, workspaces: ids, sections: kept, names, notes }) + "\n");
+}
+
+// A workspace's always-on agents' active findings, live and sample demo (alwaysfacts.js); damaged files only a note.
+function alwaysItems(ws, notes) {
+  const file = parseAgentsFile(read(agentsPath(HOME, ws)));
+  if (file.corrupt) { notes.push(`${ws}'s always-on agents file is damaged (${file.corrupt}): left out.`); return []; }
+  const out = [];
+  for (const a of file.agents) {
+    for (const demo of [false, true]) {
+      const text = read(statePath(HOME, a, { demo }));
+      if (text == null) continue;
+      const st = parseState(text);
+      if (st.corrupt) { notes.push(`${a.name}'s ${demo ? "demo" : "saved"} report is damaged (${st.corrupt}): left out.`); continue; }
+      if (belongsTo(a, st)) out.push(...needsYouItems(a, st, { demo }));
+    }
+  }
+  return out;
 }
 
 try { main(); }

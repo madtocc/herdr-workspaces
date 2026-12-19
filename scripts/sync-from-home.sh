@@ -49,7 +49,7 @@ node "$dst/scripts/layout-from-home.mjs" "$src/layouts/workspaces.json" "$dst/la
   { rm -f "$dst/layouts/workspaces.json.new"; echo "layouts/workspaces.json wasn't synced" >&2; exit 1; }
 mv "$dst/layouts/workspaces.json.new" "$dst/layouts/workspaces.json"
 
-for mod in ws-switcher ws-spaces ws-agents ws-board ws-worktrees ws-history ws-notes ws-presets ws-chrome ws-automations ws-tabs ws-pane ws-new-menu ws-toast ws-status ws-settings ws-changes ws-files ws-open ws-notifications ws-vault ws-specs ws-inbox ws-empty-space ws-terminal; do
+for mod in ws-switcher ws-spaces ws-agents ws-board ws-worktrees ws-history ws-notes ws-presets ws-chrome ws-automations ws-tabs ws-pane ws-new-menu ws-toast ws-status ws-settings ws-changes ws-files ws-open ws-notifications ws-vault ws-specs ws-inbox ws-always ws-empty-space ws-terminal; do
   rm -rf "$dst/mods/$mod"
   mkdir -p "$dst/mods/$mod"
   (cd "$src/mods/$mod" && find . -type f ! -name jsconfig.json ! -name gpui-kit.d.ts ! -name '.*' ! -name '*.error') |

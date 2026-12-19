@@ -154,6 +154,8 @@ import { kidOrder } from "./kidfacts.js";
 import { headWord, gitFolders, shownBranches, watchedFolders, headMoved, recheckFolders, lineFit, branchWidth, projectOf, lineParts, projectGroups, withRoot } from "./branchfacts.js";
 // Workspace windows (ws-switcher's windows.js): windowask.js is a copy of ws-switcher's (scripts/copies.txt).
 import { sendElsewhere } from "./windowask.js";
+// Always-on agents (ws-switcher's always.js publishes them; alwaysfacts.js is a copy of its): a row each, kept while idle.
+import { STORE_KEY as ALWAYS_KEY, OPEN_KEY as ALWAYS_OPEN } from "./alwaysfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -2485,6 +2487,38 @@ export default class Agents extends View {
     return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : withAlpha(t.dim, "00"));
   }
 
+  // The shown workspace's always-on agents (ws-switcher's store), a row each whether or not anything runs: its name,
+  // then what it's doing (paused, checking, how many need you, else waiting), and New always-on agent. A click opens
+  // its screen (ws-always) through the switcher; the row it shows is lit.
+  alwaysRows(t, ws) {
+    const entry = shared(ALWAYS_KEY)?.ws?.[ws.id];
+    const list = entry?.agents ?? [];
+    const open = shared(ALWAYS_OPEN);
+    const lit = (id) => shared("workspaces.screen")?.screen === "agent" && open?.ws === ws.id && open?.agent === id;
+    const go = (id) => run(`ws-switcher.show/agent/${ws.id}/${id}`, {});
+    const words = (r) => (r.status === "paused" ? "Paused" : r.status === "checking" ? "Checking…" : r.count ? `${r.count} needs you` : "Waiting for its next check");
+    const rows = list.map((a) => {
+      const r = a.row ?? { count: 0, status: "waiting" };
+      const id = `ag-always-${a.id}`;
+      return v_flex().id(id).mx(8).px(8).py(5).flex_none().rounded(6).cursor_pointer()
+        .bg(lit(a.id) ? t.selected : t.chrome).hover((s) => s.bg(lit(a.id) ? t.selected : t.hover))
+        .tooltip(`${a.name}: always-on agent`)
+        .on_click(() => go(a.id))
+        .child(h_flex().gap(6).items_center()
+          .child(div().size(6).flex_none().rounded_full().bg(r.status === "attention" ? t.blocked : r.status === "paused" ? t.dim : r.status === "checking" ? t.working : t.border))
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(a.name)))
+        .child(div().pl(12).truncate().text_size(11).text_color(r.status === "attention" ? t.foreground : t.dim).child(words(r)));
+    });
+    // At most four rows tall (about 41 px each); more scroll inside, so the agents below keep their room.
+    return v_flex().id("ag-always").flex_none().pb(4)
+      .when(rows.length > 0, (el) => el.child(v_flex().id("ag-always-list").flex_none().max_h(168).overflow_y_scrollbar().children(rows)))
+      .when(Boolean(entry?.corrupt), (el) => el.child(div().id("ag-always-damaged").mx(16).py(2).text_size(11).text_color(t.blocked).child("The always-on agents file is damaged: left as it is")))
+      .child(h_flex().id("ag-always-new").mx(8).px(8).h(24).flex_none().gap(6).items_center().rounded(6).cursor_pointer()
+        .bg(lit("new") ? t.selected : t.chrome).hover((s) => s.bg(t.hover))
+        .text_size(12).text_color(t.dim).on_click(() => go("new"))
+        .child(svg("mods/workspace-chrome/plus.svg").size(11)).child("New always-on agent"));
+  }
+
   render(cx) {
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
@@ -2810,9 +2844,10 @@ export default class Agents extends View {
               "ag-new", "Start an agent"))),
         ),
       )
+      .when(!collapsed && Boolean(ws), (el) => el.child(this.alwaysRows(t, ws)))
       .when(Boolean(this.noNode) && !collapsed, (el) => el.child(div().id("agents-no-node").px(16).pb(6).text_size(11.5).text_color(t.dim)
         .child("Agent numbers, Fork, Copy conversation id and Wipe need Node (20.6 or newer) on your PATH.")))
-      .when(list.length === 0 && !collapsed, (el) =>
+      .when(list.length === 0 && !collapsed && !(ws && (shared(ALWAYS_KEY)?.ws?.[ws.id]?.agents ?? []).length), (el) =>
         el.child(div().px(12).text_size(12).text_color(t.dim).child(ws && everywhere
           ? `No agents in ${ws.name}. Agents in other workspaces show in theirs.`
           : "No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.")),

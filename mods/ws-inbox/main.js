@@ -47,7 +47,9 @@ import {
   ALLOW_WAIT_MS, REPLY_WAIT_MS, isMenuScreen, MENU_NOTE, allowPress, replyPress, SIDEBAR_NOTE,
   HANDS_KEY, HAND_WAIT_MS, HAND_NOTE_MS, handPress, handDetail,
 } from "./notif.js";
-import { SECTIONS, EMPTY_WORDS, bellSections, specItems, reviewItem, finishOf, withToTry, scoped, totalOf, emptySections } from "./inboxfacts.js";
+import { SECTIONS, EMPTY_WORDS, bellSections, specItems, reviewItem, finishOf, withToTry, scoped, totalOf, emptySections, alwaysSection } from "./inboxfacts.js";
+// Always-on agents' active findings: the switcher's store publishes each agent's (alwaysfacts.js projectAgent items).
+import { STORE_KEY as ALWAYS_KEY } from "./alwaysfacts.js";
 // Workspace windows (ws-switcher's windows.js): windowask.js is a copy of ws-switcher's (scripts/copies.txt).
 import { heldElsewhere, sendElsewhere } from "./windowask.js";
 
@@ -455,6 +457,10 @@ export default class Inbox extends View {
     // Specs turned off (everywhere, or for a workspace) counts at once, before the next read.
     sections.specs = specsOn() ? ids.filter((id) => defOf(id)?.specs === true).flatMap((id) => this.specs[id] ?? []) : [];
     sections.review = ids.flatMap((id) => this.cards[id] ?? []);
+    const defs = shared("workspaces.defs") ?? [];
+    const store = shared(ALWAYS_KEY)?.ws ?? {};
+    sections.agents = alwaysSection(Object.values(store).flatMap((w) => (w?.agents ?? []).flatMap((a) => a.items ?? [])),
+      { names: Object.fromEntries(defsNow().map((d) => [d.id, d.name])), colorOf: (id) => { const d = defOf(id); return d ? wsColorOf(d, defs) : null; } });
     return { all, ids, shown: scoped(sections, ids, all) };
   }
 
@@ -494,6 +500,11 @@ export default class Inbox extends View {
     if (sec === "blocked" || sec === "allow") {
       if (!it.name) return;
       ask("open", { item: it.key, target: { kind: "automation", ws: it.global || !it.workspace ? "*" : it.workspace, name: it.name }, pinned: true, group });
+      return;
+    }
+    // An always-on agent's finding: its agent's screen, with its saved report (the check that found it may be long over).
+    if (sec === "agents" && PLAIN.test(String(it.workspace ?? "")) && PLAIN.test(String(it.agent ?? ""))) {
+      ask("open", { target: { kind: "action", name: `ws-switcher.show/agent/${it.workspace}/${it.agent}` } });
       return;
     }
     if (sec === "specs" && PLAIN.test(String(it.workspace ?? ""))) {
@@ -548,20 +559,20 @@ export default class Inbox extends View {
         .child(h_flex().size(34).rounded(9).bg(t.raised).items_center().justify_center().text_color(t.dim).child(svg("mods/ws-inbox/bell.svg").size(15)))
         .child(div().pt(4).text_size(13).font_medium().text_color(t.foreground).child(reading ? "Reading…" : EMPTY_WORDS))
         .child(div().max_w(360).text_size(12).text_color(t.dim).text_center()
-          .child("Agents waiting on you, failed runs, checks to allow, specs waiting for you, cards in Review and pull requests needing attention show here.")));
+          .child("Agents waiting on you, what your always-on agents found, failed runs, checks to allow, specs waiting for you, cards in Review and pull requests needing attention show here.")));
     }
 
-    const tones = { blocked: t.blocked, allow: t.blocked, specs: t.working, review: t.done, prs: t.blocked };
+    const tones = { blocked: t.blocked, agents: t.blocked, allow: t.blocked, specs: t.working, review: t.done, prs: t.blocked };
     // A section's label (the bell's: small capitals, its count at the right).
     const label = (s, n) => h_flex().id(`inbox-sec-${s.key}`).h(28).flex_none().px(16).pt(10).pb(4).items_center().justify_between()
       .text_size(10.5).font_semibold().text_color(t.dim).child(s.title.toUpperCase()).child(String(n));
     const where = (it, sec) => {
-      const own = sec === "specs" ? (it.kind === "decision" ? "Specs · Decisions" : "Specs") : sec === "review" ? "Board · Review"
+      const own = sec === "agents" ? `${it.agentName}${it.demo ? " · Sample demo" : ""}` : sec === "specs" ? (it.kind === "decision" ? "Specs · Decisions" : "Specs") : sec === "review" ? "Board · Review"
         : sec === "prs" ? `Board · ${it.card ?? ""}` : it.bell?.place ?? "";
       return [all ? it.wsName || (it.global ? "Every workspace" : "") : "", own].filter(Boolean).join(" · ");
     };
-    const titleOf = (it, sec) => (sec === "specs" ? it.title || it.id : sec === "review" ? `${it.id} ${it.title}` : sec === "prs" ? `PR #${it.number ?? "?"}${it.title ? ` ${it.title}` : ""}` : it.bell?.title ?? it.text);
-    const detailOf = (it, sec) => (sec === "specs" ? it.text.replace(/^.*? — /, "") + (it.title ? ` · ${it.id}` : "")
+    const titleOf = (it, sec) => (sec === "agents" ? it.title : sec === "specs" ? it.title || it.id : sec === "review" ? `${it.id} ${it.title}` : sec === "prs" ? `PR #${it.number ?? "?"}${it.title ? ` ${it.title}` : ""}` : it.bell?.title ?? it.text);
+    const detailOf = (it, sec) => (sec === "agents" ? [it.reason, it.next ? `Next: ${it.next}` : ""].filter(Boolean).join(" · ") : sec === "specs" ? it.text.replace(/^.*? — /, "") + (it.title ? ` · ${it.id}` : "")
       : sec === "review" ? (it.toTryTotal ? `${it.toTryUnchecked} of ${it.toTryTotal} To try unchecked` : "No To try steps")
       : sec === "prs" ? it.reason : it.bell?.detail ?? "");
     // Rows that came, went or moved: a button may have slid under the pointer (no press for 500 ms).

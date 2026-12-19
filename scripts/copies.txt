@@ -167,3 +167,6 @@ arrange.js ws-switcher ws-spaces
 
 # Closing a view shown full size: the tab bar's × asks, the view's full-size copy takes the ask and starts over.
 viewclose.js ws-tabs ws-files ws-changes ws-board ws-notes ws-history ws-worktrees ws-specs
+
+# Always-on agents: the switcher's store, the agent's screen, its Agents row and Needs you read the same rules.
+alwaysfacts.js ws-switcher ws-agents ws-inbox ws-always
