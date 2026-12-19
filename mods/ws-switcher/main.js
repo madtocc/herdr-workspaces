@@ -179,6 +179,8 @@
 //                        ws-spaces' Workspace settings asks it after saving a group (projfacts.js groupAsk())
 //   workspaces.quick     [{ key: "prev" | "next-active", id, at }]: ws-tabs' Previous workspace and Next active workspace ask
 //                        this block to switch (a short list, newest last, each id done once: quickSwitch())
+//   workspaces.switcher.cycle  { dir: 1 | -1, at, id }: ws-tabs' Ctrl+Tab step while the switcher is open; the open
+//                        menu (cycling, opened with props.cycle) lights the next or previous Active row, each id once
 //
 //   workspaces.prs       task file -> its pull request's one status (prs.js), drawn by ws-board; a spec card's other
 //                        pull requests (its rows' other repos and branches) under "<task file>#<repo>|<branch>", with repo
@@ -324,7 +326,7 @@ import { SETTINGS_FILE, parseSettings, automationSetting, fileSetting, activeRec
 import { folderOpeners } from "./openwith.js";
 import { filterRows, queryOf, litKey } from "./filterfacts.js";
 import { cleanHidden, withHidden, hiddenShut, splitHidden, surfaces } from "./hiddenwsfacts.js";
-import { activeRows, activeKey, scratchKey, withVisit, withLeft, cleanRecent, quietRow, previousOf, nextActiveOf, shownFirst, homeKey, helperStatus, withHelpers } from "./activefacts.js";
+import { activeRows, activeKey, scratchKey, withVisit, withLeft, cleanRecent, quietRow, previousOf, nextActiveOf, shownFirst, homeKey, helperStatus, withHelpers, cycleStep, cycleBackKey } from "./activefacts.js";
 import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trusted, drainAsks } from "./beside.js";
 import { splitArgv } from "./splitfacts.js";
 import { holderTabIds, realTabs, holderOnly } from "./holderfacts.js";
@@ -386,6 +388,10 @@ const FIRST_ROW = Symbol("first row");
 // The switcher's lit row before its first draw (and again when its filter is emptied): the Active row after
 // yours, else yours, else All spaces (activefacts.js homeKey(), resolved in menu()).
 const HOME_ROW = Symbol("home row");
+// The lit row as Ctrl+Shift+Tab opens the switcher: the last Active row that isn't yours (cycleBackKey(), menu()).
+const CYCLE_BACK_ROW = Symbol("cycle back row");
+// Ctrl+Tab's steps while the switcher is open (ws-tabs writes it: { dir, at, id }); the open menu follows each id once.
+const SWITCHER_CYCLE = "workspaces.switcher.cycle";
 // The drop target under the list (the line above the footer): a dropped workspace or group goes to the end of the
 // list, with no group (dropAt()). Not a row's key.
 const END_DROP = "end:";
@@ -695,6 +701,12 @@ export default class Workspaces extends View {
       // works it out), the workspace menu's first row; the pointer takes it only when it moves (pointerRow()),
       // from where the press that opened the menu was (props.pointer).
       this.sel = this.gear ? FIRST_ROW : HOME_ROW;
+      // Opened by Ctrl+Tab (props.cycle 1) or Ctrl+Shift+Tab (-1): ⌘-Tab over Active. Each further press steps the
+      // lit row round Active's rows (shared SWITCHER_CYCLE, menu()), and letting go of Ctrl goes to the lit row
+      // (endCycle()). It stops cycling once you type, click or use the arrows: then Ctrl is just Ctrl again.
+      this.cycling = !this.gear && (props()?.cycle === 1 || props()?.cycle === -1);
+      if (this.cycling && props().cycle < 0) this.sel = CYCLE_BACK_ROW;
+      this.cycleSeen = shared(SWITCHER_CYCLE)?.id ?? null;
       this.pointerLast = pointKey(props()?.pointer);
       this.homeSel = this.sel; // the lit row again when the filter is emptied
       this.keyRows = [];
@@ -2969,6 +2981,8 @@ export default class Workspaces extends View {
     const filtering = !this.gear && Boolean(queryOf(this.query));
     const boxed = !this.gear && (this.query ?? "") !== "";
     const frame2 = (items, foot, top) => v_flex().id("ws-menu").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx)).on_key_up((e, cx) => this.keyUp(e, cx))
+      // Ctrl+Tab's cycle: letting go of Ctrl goes to the lit row (endCycle()).
+      .when(Boolean(this.cycling), (el) => el.on_modifiers_changed((e, cx) => { if (!e.modifiers?.control) this.endCycle(cx); }))
       // In a submenu (Move to, a workspace's own menu and its group, a group's own, a scratch folder's),
       // Herdr's Esc (overlay.close) goes back a level, as ‹ Back does; at the menu's top level Herdr closes it.
       .when(this.inSubmenu(), (el) => el.on_action("overlay.close", (_e, cx) => { cx.stop_propagation(); this.goBack(cx); }))
@@ -2980,6 +2994,7 @@ export default class Workspaces extends View {
       // focus under it): a click that keeps the switcher open (a group's or Scratch's fold, Keep, the padding)
       // gives the filter box the keyboard back, so typing still filters.
       .on_mouse_up("left", (_e, cx) => {
+        this.cycling = false;
         if (this.dragFrom) { this.dragFrom = this.dragOver = null; cx.notify(); }
         if (this.filterIn && !this.inSubmenu()) this.filterIn.focus();
       })
@@ -3223,7 +3238,17 @@ export default class Workspaces extends View {
     const rows = parts.rows;
     // Drawn with yours first (draw order only: activefacts.js shownFirst()); the switcher opens on the row after it.
     const drawn = shownFirst(onTop, active?.id ?? null);
+    // Ctrl+Tab's ring: Active's rows as drawn (the shown scratch space's first, when it's drawn there).
+    const ring = [...(hereScratch ? [scratchKey(hereScratch.id)] : []), ...drawn.map((a) => activeKey(a.def.id))];
+    if (this.sel === CYCLE_BACK_ROW) this.sel = cycleBackKey(ring, hereScratch ? scratchKey(hereScratch.id) : active ? activeKey(active.id) : null) ?? HOME_ROW;
     if (this.sel === HOME_ROW) this.sel = homeKey(drawn, active?.id ?? null, hereScratch?.id ?? null) ?? "ws-all";
+    // A Ctrl+Tab press while open (ws-tabs' step): the lit row moves round the ring, each step once.
+    const step = shared(SWITCHER_CYCLE);
+    if (step?.id && step.id !== this.cycleSeen) {
+      this.cycleSeen = step.id;
+      const to = this.cycling && Date.now() - (step.at ?? 0) < 2000 ? cycleStep(ring, this.sel, step.dir) : null;
+      if (to) { this.sel = to; this.reveal = true; }
+    }
     const drop = this.dropAt(rows);
     // Pressed, then let go on the same row: a click. On another: a drop there.
     const moving = (r) => this.dragOver && this.dragOver !== this.dragFrom && !r.kind.startsWith("scratch") && r.kind !== "active" && !r.under
@@ -3460,6 +3485,7 @@ export default class Workspaces extends View {
   // A key in the filter box changed what it holds (text: what it holds now; cleared: Esc emptied it).
   // The first match is lit; emptied, the row lit as the switcher opened is again.
   filterTyped(text, cx, cleared = false) {
+    this.cycling = false; // typing ends Ctrl+Tab's cycle
     if (cleared) this.filterIn.set_value("");
     const was = queryOf(this.query);
     this.query = cleared ? "" : text;
@@ -3749,6 +3775,7 @@ export default class Workspaces extends View {
   // key here: menu() claims it in a submenu and while the filter holds something.)
   key(e, cx) {
     if (e.modifiers?.control || e.modifiers?.platform || e.modifiers?.alt) return;
+    this.cycling = false; // a key of its own (an arrow, a letter, Enter): Ctrl's release no longer goes anywhere
     const boxed = Boolean(this.grouping || this.renaming);
     if ((e.key === "down" || e.key === "up") && !boxed) {
       const rows = this.keyRows ?? [];
@@ -3764,6 +3791,15 @@ export default class Workspaces extends View {
       // folder picker it opens never gets this key's repeats.
       if (!e.is_held && (this.keyRows ?? []).some((x) => x.id === this.sel)) { this.enterPressed(cx); cx.stop_propagation(); }
     }
+  }
+
+  // Ctrl let go while cycling (Ctrl+Tab): the lit row runs, as a click on it would (an Active row shows its
+  // workspace and closes the menu; yours just closes it). Once only.
+  endCycle(cx) {
+    if (!this.cycling) return;
+    this.cycling = false;
+    const r = (this.keyRows ?? []).find((x) => x.id === this.sel);
+    if (r) { cx?.stop_propagation?.(); r.act(cx); }
   }
 
   // Enter let go on the row it was pressed on: that row runs.
