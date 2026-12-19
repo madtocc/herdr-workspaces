@@ -135,6 +135,9 @@ filesfacts.js ws-files ws-open
 # sorts its Needs you rows into sections.
 notif.js ws-switcher ws-notifications ws-inbox
 
+# Workspace windows: the asks any mod makes for another window (the switcher's sidebar copy runs them).
+windowask.js ws-switcher ws-agents ws-inbox ws-spaces ws-status
+
 # Needs you's sections: herdr-ws-inbox (ws-switcher) and the Needs you screen (ws-inbox) read by the same rules.
 inboxfacts.js ws-switcher ws-inbox
 

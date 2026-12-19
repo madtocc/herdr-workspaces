@@ -66,6 +66,8 @@ import { projectsMode, projectPaths, projectRows, blockPx, projectAsk, pushAsk, 
 import { agentHere, atShell, handPlan, presetsOf, startPlan } from "./handfacts.js";
 import { openFloating } from "./floatfile.js";
 import { SettingsDialog, RemoveDialog, SETTINGS_SIZE } from "./wssettings.js";
+// Workspace windows (ws-switcher's windows.js): windowask.js is a copy of ws-switcher's (scripts/copies.txt).
+import { sendElsewhere } from "./windowask.js";
 
 // What the Projects popups (the +'s menu, a row's right-click menu) ask the list's own copy to do: a short list,
 // newest last, each id done once (takeAsks()): { id, action: "add" | "choose" | "remove" | "hide" | "show" | "pull" | "refresh", ws, path?, at }.
@@ -615,7 +617,7 @@ export default class Spaces extends View {
         if (from !== null && over === w.id && from !== w.id) {
           const index = spaces().findIndex(s => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
-        } else if (from === w.id) { showTabs(); run("space.select", { id: w.id }); }
+        } else if (from === w.id && !sendElsewhere((shared("workspaces.assigned") ?? {})[w.id], { kind: "space", space: w.id })) { showTabs(); run("space.select", { id: w.id }); }
         cx.notify();
       })
       .on_mouse_down("right", () => this.menu(w))
@@ -643,7 +645,7 @@ export default class Spaces extends View {
       .when(w.active, (el) => el.bg(t.selected))
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .tooltip(w.name)
-      .on_click(() => { showTabs(); run("space.select", { id: w.id }); })
+      .on_click(() => { if (sendElsewhere((shared("workspaces.assigned") ?? {})[w.id], { kind: "space", space: w.id })) return; showTabs(); run("space.select", { id: w.id }); })
       .child(div().text_color(w.active ? t.foreground : t.muted).child(String(i + 1)))
       .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
   }

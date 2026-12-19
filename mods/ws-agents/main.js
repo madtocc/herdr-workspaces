@@ -152,6 +152,8 @@ import { withAlpha } from "./alphafacts.js";
 import { replyStart, REPLY_MAX } from "./replyfacts.js";
 import { kidOrder } from "./kidfacts.js";
 import { headWord, gitFolders, shownBranches, watchedFolders, headMoved, recheckFolders, lineFit, branchWidth, projectOf, lineParts, projectGroups, withRoot } from "./branchfacts.js";
+// Workspace windows (ws-switcher's windows.js): windowask.js is a copy of ws-switcher's (scripts/copies.txt).
+import { sendElsewhere } from "./windowask.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -2599,7 +2601,7 @@ export default class Agents extends View {
           .gap(4)
           .when(lit(a), (el) => el.bg(t.selected))
           .hover((s) => s.bg(t.hover))
-          .on_click(() => { if (focusInPanel(a.address)) return; showTabs(); run("pane.focus", { pane: a.pane }); })
+          .on_click(() => { if (focusInPanel(a.address)) return; if (sendElsewhere(wsOfSpace(a.space), { kind: "agent", terminal: a.address })) return; showTabs(); run("pane.focus", { pane: a.pane }); })
           // Its tooltip goes while its own menu is open (quietTip()), until the pointer leaves the row.
           .on_mouse_down("right", (e, cx) => { cx.stop_propagation(); this.tipOff = `ag-${a.address}`; cx.notify(); this.menuAt(cx, a, label(a) || a.space_name, a.status, true, null, pressAt(e)); })
           .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(lit(a) ? t.foreground : t.muted).child(String(i + 1)))
@@ -2664,7 +2666,7 @@ export default class Agents extends View {
         })
         .when(this.dragging(a.address), (el) => el.opacity(0.45))
         .on_mouse_down("left", (e) => this.pressRow(e, { terminal: a.address, label: full && more ? `${name} · ${more}` : String(name || a.address), icon: a.program?.icon ?? null, tint: a.program?.tint ?? true }))
-        .on_click(() => { if (this.clickSuppressed()) return; if (focusInPanel(a.address)) return; showTabs(); run("pane.focus", { pane: a.pane }); })
+        .on_click(() => { if (this.clickSuppressed()) return; if (focusInPanel(a.address)) return; if (sendElsewhere(wsOfSpace(a.space), { kind: "agent", terminal: a.address })) return; showTabs(); run("pane.focus", { pane: a.pane }); })
         .on_mouse_down("right", (e, cx) => { cx.stop_propagation(); this.tipOff = `ag-${a.address}`; cx.notify(); this.menuAt(cx, a, full && more ? `${name} · ${more}` : name, a.status, true, null, pressAt(e)); })
         .when(Boolean(pic), el => el.child(div().id(`agent-fold-${a.address}`)
           .when(subs.length > 0, el => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => {

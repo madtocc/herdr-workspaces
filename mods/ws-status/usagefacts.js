@@ -517,7 +517,7 @@ export function firstWaiting(list, tabOf = () => null, assigned = {}, defs = [])
   const name = agentName(tabOf(a), a) || "it";
   const ws = assigned?.[a.space];
   const owner = ws && (defs ?? []).some((d) => d?.id === ws) ? ws : null;
-  return { pane: a.pane, owner, tip: `Go to ${name}${a.space_name ? ` in ${a.space_name}` : ""}` };
+  return { pane: a.pane, terminal: a.address ?? null, owner, tip: `Go to ${name}${a.space_name ? ` in ${a.space_name}` : ""}` };
 }
 
 // An agent's name as ws-agents' row gives it (its title() and clean(), Herdr 0.1.15-0.1.17): the
