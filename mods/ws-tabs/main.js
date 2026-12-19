@@ -25,6 +25,8 @@
 //   "ws-tabs.workspace-menu" its workspace menu (the gear's popup), and closes it when it's open,
 //   "ws-tabs.workspace-prev" and "ws-tabs.workspace-next-active" ask the switcher to show the workspace
 //   visited before, or the next one with a live agent (shared "workspaces.quick"),
+//   "ws-tabs.workspace-cycle" and "ws-tabs.workspace-cycle-back" (Ctrl+Tab, Ctrl+Shift+Tab) open the switcher
+//   cycling its Active rows, or step the open one (shared "workspaces.switcher.cycle"),
 //   "ws-tabs.inbox" shows Needs you (ws-inbox) full size, and goes back to the terminals when it's shown,
 //   "ws-tabs.scratch-new" the New scratch space dialog, "ws-tabs.add-rule" the switcher's Add rule dialog for
 //   the shown workspace, "ws-tabs.settings/<section>" our Settings on that
@@ -425,6 +427,20 @@ export default class Tabs extends View {
           if (blocked) { tell(blocked); continue; }
           setShared("workspaces.quick", pushAsk(shared("workspaces.quick"), { key: text === "workspace-prev" ? "prev" : "next-active" },
             now, `${now}-${++asked}-${Math.random().toString(36).slice(2, 7)}`));
+          continue;
+        }
+        // Ctrl+Tab / Ctrl+Shift+Tab (bound in keys.json): ⌘-Tab over the switcher's Active rows. The first press
+        // opens the switcher with the next (or, back, the last) Active row lit; a press while it's open steps the lit
+        // row (shared "workspaces.switcher.cycle", which the open menu follows); letting go of Ctrl goes there (the
+        // menu's own on_modifiers_changed). With the switcher not running, the same toast as Switch workspace….
+        if (text === "workspace-cycle" || text === "workspace-cycle-back") {
+          if (!once(text, 40)) continue;
+          const now = Date.now(), blocked = askBlocker(text, { alive: shared(ALIVE), now });
+          if (blocked) { tell(blocked); continue; }
+          const dir = text === "workspace-cycle" ? 1 : -1, m = shared("workspaces.switcher.menu");
+          const up = Boolean(m?.overlay) && (m.at ?? 0) >= this.startedAt && (m.which ?? "switcher") === "switcher";
+          if (up) setShared("workspaces.switcher.cycle", { dir, at: now, id: `${now}-${++asked}` });
+          else this.openSwitcher(false, dir);
           continue;
         }
         // The palette's Add workspace rule…: the switcher's Add rule dialog for the shown workspace (All
@@ -1023,7 +1039,8 @@ export default class Tabs extends View {
   // layout's px are those over the zoom. gear: its workspace menu, at the same place, which closes
   // when it's the one open (a toggle). One at a time: the other one open closes first (shared
   // "workspaces.switcher.menu" says which is: which "switcher" or "gear").
-  openSwitcher(gear = false) {
+  // cycle: opened by Ctrl+Tab (1) or Ctrl+Shift+Tab (-1), the menu's cycling mode (ws-switcher).
+  openSwitcher(gear = false, cycle = 0) {
     const m = shared("workspaces.switcher.menu"), which = gear ? "gear" : "switcher";
     const up = Boolean(m?.overlay) && (m.at ?? 0) >= this.startedAt;
     if (up && gear && (m.which ?? "switcher") === which) {
@@ -1035,7 +1052,7 @@ export default class Tabs extends View {
     const root = layout(), zoom = settings().zoom || 1, sidebar = find(root, "sidebar");
     const top = (find(root, "brand")?.size?.px ?? 46) + (find(root, "workspace-switcher")?.size?.px ?? 44);
     const rail = sidebar && !sidebar.hidden && (sidebar.size?.px ?? Infinity) < 160;
-    openOverlay({ mod: "ws-switcher", kind: "popup", width: 288, height: 600, at: { x: (rail ? 4 : 8) * zoom, y: (top - 4) * zoom }, props: { popup: true, ...(gear ? { gear: true } : {}) } });
+    openOverlay({ mod: "ws-switcher", kind: "popup", width: 288, height: 600, at: { x: (rail ? 4 : 8) * zoom, y: (top - 4) * zoom }, props: { popup: true, ...(gear ? { gear: true } : {}), ...(cycle ? { cycle } : {}) } });
   }
 
   // The bell's list, under the bell, its right edge on the bell's (as the Views menu); as tall as what

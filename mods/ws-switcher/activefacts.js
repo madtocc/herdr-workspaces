@@ -215,3 +215,22 @@ export function withHelpers(spaces = [], extra = {}) {
     return h && tier(h) < tier(s.status) ? { ...s, status: h } : s;
   });
 }
+
+// Ctrl+Tab's cycle (ws-tabs' "workspace-cycle" commands, the switcher opened with props.cycle): ⌘-Tab over Active.
+// ring: the keys of the rows Active draws, in draw order (yours, or the shown scratch space, first). A step goes
+// from the lit row to the next (dir 1) or the one before (-1), round the ring; from a row outside it, to the
+// first (1) or the last (-1). Gives null with no ring: the lit row stays.
+export function cycleStep(ring, sel, dir) {
+  const list = Array.isArray(ring) ? ring.filter(Boolean) : [];
+  if (!list.length) return null;
+  const at = list.indexOf(sel);
+  if (at < 0) return dir < 0 ? list[list.length - 1] : list[0];
+  return list[(at + (dir < 0 ? -1 : 1) + list.length) % list.length];
+}
+
+// The row lit as Ctrl+Shift+Tab opens the switcher: the last Active row that isn't yours (mine: your row's key),
+// so a tap goes the other way round from Ctrl+Tab's homeKey(); null with none (the caller falls back to homeKey()).
+export function cycleBackKey(ring, mine = null) {
+  const others = (Array.isArray(ring) ? ring : []).filter((k) => k && k !== mine);
+  return others.length ? others[others.length - 1] : null;
+}

@@ -55,6 +55,8 @@ needs you elsewhere is in the tab bar's bell (below), not on the switcher.
   list stays as you arranged it, the ones with no space open quieter. Typing in the filter puts the busiest matches first.
   Previous workspace and Next active workspace in the command palette switch
   without opening it (back and forth, or round the ones with an agent at work).
+  Bind Ctrl+Tab to `ws-tabs.workspace-cycle` to go round Active like ⌘-Tab:
+  hold Ctrl, press Tab to step, let go to switch.
 - **Scratch**, a link at the foot of the switcher (its + makes one), holds throwaway spaces for ideas that
   belong to no project. You name each one as you make it, and it gets a fresh
   folder carrying that name, tidied away when you're done unless you keep it.
