@@ -95,6 +95,12 @@
 # naming the linked Specify project. It comes from herdr-ws-spec agent-block, beside this script,
 # which prints nothing when there's nothing to give.
 #
+# Claude, Codex, Antigravity and Pi are also told where the person's PR rules are, to read before
+# writing a pull request: the workspace's PR.md (inside one), then ~/.herdr/PR.md, the same files
+# Generate in Open a pull request follows, and the workspace's wins where they disagree. Only the
+# ones with text outside their HTML comments are named (a fresh one holds only its starter comment);
+# with none, nothing is added.
+#
 # Inside a workspace, Claude, Codex, Antigravity and Pi are also told which secrets they can
 # use by name (Available secrets): the workspace's and every workspace's that haven't expired,
 # each with its scope, note, hosts, commands and expiry, from the vault's meta.json (never a
@@ -633,6 +639,36 @@ told() {
          sub(/^[ \t\r\n]+/, "", s); sub(/[ \t\r\n]+$/, "", s); printf "%s", s }' "$1"
 }
 
+# Whether a PR.md says anything, as Generate in the Open a pull request dialog decides it (the
+# ws-changes mod's prdrafter.js hasRuleText): its first 64 KB, without a leading BOM, without
+# front matter only when that's closed and holds only "key: value", indented or blank lines
+# (one key at least), and without <!-- comments --> (an unclosed one to the end).
+prsays() {
+  head -c 65536 "$1" 2>/dev/null | awk -v bom="$(printf '\357\273\277')" '
+    { sub(/\r$/, ""); if (NR == 1 && index($0, bom) == 1) $0 = substr($0, length(bom) + 1); line[NR] = $0 }
+    END {
+      start = 1
+      if (NR > 1 && line[1] ~ /^---[ \t]*$/) {
+        for (i = 2; i <= NR; i++) if (line[i] ~ /^---[ \t]*$/) break
+        if (i <= NR) {
+          keys = 0; ok = 1
+          for (j = 2; j < i; j++) {
+            if (line[j] ~ /^[A-Za-z0-9_-]+[ \t]*:/) keys++
+            else if (line[j] !~ /^[ \t]*$/ && line[j] !~ /^[ \t]+[^ \t]/) ok = 0
+          }
+          if (ok && keys) start = i + 1
+        }
+      }
+      s = ""
+      for (i = start; i <= NR; i++) s = s line[i] "\n"
+      while ((i = index(s, "<!--")) > 0) {
+        rest = substr(s, i + 4); j = index(rest, "-->")
+        s = substr(s, 1, i - 1) (j ? substr(rest, j + 3) : "")
+      }
+      exit !(s ~ /[^ \t\n]/)
+    }'
+}
+
 # The instructions are built a block at a time. addblock LABEL TEXT puts TEXT after what's
 # there, a blank line apart, which is all a start uses ($text). With --print-instructions it
 # also keeps TEXT under its label (showblock), and leftout WHY keeps a line on what wasn't given.
@@ -1065,6 +1101,24 @@ EOF
       esac
     fi
   elif [ -n "$ws" ]; then leftout "Specs and decisions: they need Node and herdr-ws-spec beside this script"
+  fi
+  # The person's PR rules, the ones the Open a pull request dialog's Generate follows: the
+  # workspace's PR.md, then ~/.herdr/PR.md (every workspace, so outside one too). Only named,
+  # and only those that say something by Generate's own test (prsays), so a fresh one, which
+  # holds only its starter comment, isn't.
+  prrules= prwhy= prn=0
+  for prfile in ${ws:+"$wsdir/PR.md"} "$HOME/.herdr/PR.md"; do
+    if [ -r "$prfile" ] && prsays "$prfile"; then prrules="$prrules${prrules:+, then }$prfile" prn=$((prn + 1))
+    elif [ -e "$prfile" ] && [ ! -r "$prfile" ]; then prwhy="$prwhy${prwhy:+; }$prfile can't be read"
+    elif [ -e "$prfile" ]; then prwhy="$prwhy${prwhy:+; }$prfile has only comments"
+    fi
+  done
+  if [ -n "$prrules" ]; then
+    if [ "$prn" -gt 1 ]; then prhow="follow what they say outside their HTML comments (those are only notes). Where they disagree, the first one wins."
+    else prhow="follow what it says outside its HTML comments (those are only notes)."; fi
+    addblock "PR rules (PR.md)" "Before you write a pull request's title or description, read $prrules and $prhow They're the person's own rules for pull requests, the same ones Herdr's Open a pull request dialog follows when it drafts one."
+  elif [ -n "$ws" ]; then leftout "PR rules: ${prwhy:-no PR.md in this workspace or in ~/.herdr}"
+  else leftout "PR rules: ${prwhy:-no ~/.herdr/PR.md}"
   fi
   # Where the workspace's work stands: its BRIEF.md, whole for an agent with no
   # preset, a pointer for a preset's agent (and for a brief too long to hand over).
