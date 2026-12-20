@@ -75,14 +75,41 @@ export function newAgentId(name, taken = []) {
 }
 const newGen = (now) => `${Math.floor(now).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
-export function newAgent({ ws, name, preset, account = null, project = null, id = null, now = Date.now(), taken = [], gen = null } = {}) {
+// What reviews and answers run on: a preset (its command names the program, and maybe a model, an effort and an
+// account), or a provider picked directly, with an optional model, effort and account over the preset's. Only
+// these three have a headless mode Herdr can isolate (no tools, no person's settings or instructions, no session).
+export const SUPPORTED_PROVIDERS = ["claude", "codex", "pi"];
+export const PROVIDER_NAMES = { claude: "Claude", codex: "Codex", pi: "Pi" };
+// The providers whose sign-ins Settings > Accounts keeps (Pi has none of its own there).
+export const ACCOUNT_PROVIDERS = ["claude", "codex"];
+const MODEL_WORD = /^[A-Za-z0-9._:/@-]{1,120}$/;
+const EFFORT_WORD = /^[a-z][a-z0-9-]{0,23}$/;
+const ACCOUNT_ID = /^(main|[a-z0-9][a-z0-9_-]{0,31})$/;
+// The engine fields checked and made plain: { preset, provider, model, effort, account }, each null when not set.
+// levels: the provider's effort levels (knobs.js), when known: an effort must be one of them.
+export function engineFields({ preset = null, provider = null, model = null, effort = null, account = null } = {}, { levels = null } = {}) {
+  const p = str(preset).trim() || null, pv = str(provider).trim() || null;
+  const m = str(model).trim() || null, e = str(effort).trim() || null, ac = str(account).trim() || null;
+  if (!p && !pv) throw new Error("an agent needs a preset or a provider");
+  if (pv && !SUPPORTED_PROVIDERS.includes(pv)) throw new Error(`${pv} has no isolated headless mode: pick Claude, Codex or Pi`);
+  if (m && !MODEL_WORD.test(m)) throw new Error("a model is one word, such as sonnet or gpt-5.1");
+  if (e && (!EFFORT_WORD.test(e) || (Array.isArray(levels) && levels.length && !levels.includes(e)))) throw new Error(`not an effort level${Array.isArray(levels) && levels.length ? ` (${levels.join(", ")})` : ""}`);
+  if (ac && !ACCOUNT_ID.test(ac)) throw new Error("An account is its id from Settings > Accounts (main, 2, …)");
+  return { preset: p, provider: pv, model: m, effort: e, account: ac };
+}
+// An agent with new engine fields (the store's "engine" ask): the rest of it as it was.
+export function withEngine(a, fields, opts = {}) {
+  return { ...a, ...engineFields(fields, opts) };
+}
+
+export function newAgent({ ws, name, preset = null, provider = null, model = null, effort = null, account = null, project = null, id = null, now = Date.now(), taken = [], gen = null, levels = null } = {}) {
   if (!plainId(ws)) throw new Error("an agent needs a workspace");
   const nm = String(name ?? "").trim();
   if (!nm) throw new Error("an agent needs a name");
-  if (!str(preset).trim()) throw new Error("an agent needs a preset");
+  const eng = engineFields({ preset, provider, model, effort, account }, { levels });
   const aid = id ?? newAgentId(nm, taken);
   if (!plainId(aid) || RESERVED_IDS.has(aid)) throw new Error("not an agent id");
-  return { v: VERSION, id: aid, gen: gen ?? newGen(now), ws, name: nm.slice(0, 80), preset: String(preset).trim(), account, project, created: now, mode: "setup", paused: false, watches: [] };
+  return { v: VERSION, id: aid, gen: gen ?? newGen(now), ws, name: nm.slice(0, 80), preset: eng.preset, provider: eng.provider, model: eng.model, effort: eng.effort, account: eng.account, project, created: now, mode: "setup", paused: false, watches: [] };
 }
 export const agentKey = (a) => `${a?.ws}/${a?.id}`;
 // An agent's modes: "setup" (new: its sample demo, sources added and approved, nothing checked), then "trial" (Start
@@ -508,15 +535,25 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
   const t = stepAt ? Date.parse(stepAt) : now;
   const rep = st ? reportOf(a, st, { now, demo: demoOk }) : { active: [], tracked: [], resolved: [], lastOk: null };
   const cut = (l) => l.slice(0, PROJECT_MAX).map((f) => shortFinding(f, t));
+  const row = { ...agentRow(a, st, { now, demo: demoOk, checking: Boolean(live && belongsTo(a, live) && Object.values(live.checks ?? {}).some((c) => c.checking && now - c.checking < 15 * 60e3)) }),
+    // A source with a warning, or one waiting for approval: the row says it needs a look.
+    // The watch's own state when none is active: paused, stopped or expired (the row and header say so).
+    watch: arr(a.watches).some((w) => watchState(w, now) === "active") ? null : arr(a.watches).map((w) => watchState(w, now))[0] ?? null,
+    // A failure counts only while it's a coverage gap (not paused, a watch on it active).
+    look: arr(a.sources).some((s) => (live && belongsTo(a, live) && failingSources(a, live, now).includes(s)) || !isApproved(s, hashes[s.id] ?? "none")) || Boolean(live?.corrupt) };
+  const lc = live && belongsTo(a, live) ? live.checks ?? {} : {};
+  const scheduled = !a.paused && runsChecks(a) && arr(a.sources).some((s) => {
+    const w = arr(a.watches).find((x) => arr(x.sources).includes(s.id));
+    return w && isApproved(s, hashes[s.id] ?? "none") && nextAttempt(w, lc[s.id] ?? {}, now) != null;
+  });
+  row.label = rowLabel(row, { demo: demoOk && demo.replay >= 0, unapproved: arr(a.sources).some((s) => !isApproved(s, hashes[s.id] ?? "none")), scheduled });
   return {
-    id: a.id, gen: a.gen, ws: a.ws, name: a.name, preset: a.preset, account: a.account ?? null, mode: a.mode, paused: Boolean(a.paused), project: a.project ?? null,
+    id: a.id, gen: a.gen, ws: a.ws, name: a.name, preset: a.preset ?? null, provider: a.provider ?? null, model: a.model ?? null, effort: a.effort ?? null,
+    account: a.account ?? null, mode: a.mode, paused: Boolean(a.paused), project: a.project ?? null,
     watches: arr(a.watches).map((w) => ({ id: w.id, instruction: clip(w.instruction, 400), sources: w.sources, until: w.until, hours: w.hours, cadence: w.cadence, state: w.state })),
-    row: { ...agentRow(a, st, { now, demo: demoOk, checking: Boolean(live && belongsTo(a, live) && Object.values(live.checks ?? {}).some((c) => c.checking && now - c.checking < 15 * 60e3)) }),
-      // A source with a warning, or one waiting for approval: the row says it needs a look.
-      // The watch's own state when none is active: paused, stopped or expired (the row and header say so).
-      watch: arr(a.watches).some((w) => watchState(w, now) === "active") ? null : arr(a.watches).map((w) => watchState(w, now))[0] ?? null,
-      // A failure counts only while it's a coverage gap (not paused, a watch on it active).
-      look: arr(a.sources).some((s) => (live && belongsTo(a, live) && failingSources(a, live, now).includes(s)) || !isApproved(s, hashes[s.id] ?? "none")) || Boolean(live?.corrupt) },
+    row,
+    // A morning or evening summary no watch's hours hold any more: it would never come (the screen says so).
+    stranded: strandedSummaries(a),
     items: st ? [...needsYouItems(a, st, { demo: demoOk, now }), ...(demoOk ? [] : gapItems(a, st, now))].slice(0, PROJECT_MAX) : [],
     away: st ? awayRecap(a, st, st.visitAt ?? null, { now }) : null,
     alerts: { desktop: a.alerts?.desktop !== false, preview: a.alerts?.preview === true },
@@ -572,10 +609,28 @@ export const CHECK_STALE_S = 1200;
 export const checkLockPath = (home, a) => `${home}/${ROOT}/${a.ws}/${a.id}/.check-lock`;
 
 // The Agents row: paused, checking, needs attention (an active item), else waiting for its next check.
+// mode: the agent's (setup, trial, live); trialCount: what its trial would alert now (never counted as needing you).
 export function agentRow(a, st, { now = Date.now(), checking = false, demo = false } = {}) {
-  const count = belongsTo(a, st) ? Object.values(st.findings).filter((f) => isActive(f, { now, agent: demo ? null : a }) && !f.trial).length : 0;
+  const own = belongsTo(a, st);
+  const active = own ? Object.values(st.findings).filter((f) => isActive(f, { now, agent: demo ? null : a })) : [];
+  const count = active.filter((f) => !f.trial).length, trialCount = active.filter((f) => f.trial).length;
   const status = a.paused ? "paused" : checking ? "checking" : count ? "attention" : "waiting";
-  return { name: a.name, count, status };
+  return { name: a.name, count, status, mode: runsChecks(a) ? a.mode : "setup", trialCount };
+}
+// The words under an agent's name (its Agents row and its screen's header), most pressing first:
+// row: agentRow's, with the projection's watch ("paused" | "stopped" | "expired" | null) and look (a source warning);
+// demo: its sample demo has started; unapproved: a source waits for approval; scheduled: a next check is set.
+export function rowLabel(row, { demo = false, unapproved = false, scheduled = false } = {}) {
+  const r = row ?? {};
+  if (r.status === "paused" || r.watch === "paused") return "Paused";
+  if (r.watch === "stopped") return "Stopped";
+  if (r.watch === "expired") return "Expired";
+  if (r.status === "checking") return "Checking…";
+  if (r.count > 0) return `${r.count} needs you`;
+  if (r.mode !== "trial" && r.mode !== "live") return demo ? "Sample demo" : unapproved ? "Setup · needs approval" : "Setup";
+  if (r.look) return "Needs a look: a source";
+  if (r.mode === "trial") return r.trialCount > 0 ? `Trial · ${r.trialCount} would alert` : "Trial · waiting";
+  return scheduled ? "Waiting for next check" : "No check scheduled";
 }
 
 // What the sample would do with this watch: scope, timing, expiry and example alerts, run in memory on a
@@ -894,11 +949,85 @@ export const ISOLATED_SETTINGS = { disableAllHooks: true, autoMemoryEnabled: fal
   claudeMdExcludes: ["**/CLAUDE.md", "**/CLAUDE.local.md", "**/.claude/rules/**", "**/rules/**"] };
 // The review command for a preset's program: only Claude Code reviews, with no tools, no MCP, no hooks, no memory or
 // instructions of the person's own, no session kept.
-export function reviewArgv({ program = "claude", model = null } = {}) {
+export function reviewArgv({ program = "claude", model = null, effort = null } = {}) {
   if (!/^claude(\b|-code)/.test(String(program))) return null;
   return ["claude", "-p", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--disallowedTools", "mcp__*",
     "--setting-sources", "", "--settings", JSON.stringify(ISOLATED_SETTINGS), "--disable-slash-commands", "--no-session-persistence", "--output-format", "json",
-    "--json-schema", JSON.stringify(REVIEW_SCHEMA), ...(model ? ["--model", String(model)] : [])];
+    "--json-schema", JSON.stringify(REVIEW_SCHEMA), ...(model ? ["--model", String(model)] : []), ...(effort ? ["--effort", String(effort)] : [])];
+}
+// A schema as Codex's --output-schema takes it (strict structured output): every property required, the optional
+// ones nullable, and only the keywords it reads. The answer is still checked by validateReview / parseChatOutput.
+export function strictSchema(s, optional = false) {
+  if (!obj(s)) return s;
+  const out = {};
+  const type = s.type;
+  if (type === "object") {
+    const props = obj(s.properties) ?? {}, req = new Set(arr(s.required));
+    out.type = optional ? ["object", "null"] : "object";
+    out.properties = Object.fromEntries(Object.entries(props).map(([k, v]) => [k, strictSchema(v, !req.has(k))]));
+    out.required = Object.keys(props);
+    out.additionalProperties = false;
+    return out;
+  }
+  const types = arr(type).length ? arr(type) : [type];
+  out.type = optional && !types.includes("null") ? [...types, "null"] : types.length === 1 ? types[0] : types;
+  if (type === "array" || types.includes("array")) out.items = strictSchema(s.items);
+  if (Array.isArray(s.enum)) out.enum = optional ? [...s.enum, null] : [...s.enum];
+  return out;
+}
+// The Codex features turned off for every turn (Codex 0.179.0's names): its shell and exec tools, apps, plugins, the
+// browser and computer tools, images, hooks, sleep and sub-agents. Web search is off by its own key.
+export const CODEX_OFF = ["shell_tool", "unified_exec", "apps", "plugins", "browser_use", "computer_use", "in_app_browser", "image_generation", "hooks", "view_image", "sleep_tool", "multi_agent"];
+// How each supported provider runs one isolated, tool-free turn. The prompt always comes on standard input (never in
+// argv, where other processes could read it). kind: "review" | "chat". For Codex, schemaFile holds strictSchema's
+// answer shape, outFile gets its last message and emptyDir is a fresh empty folder it works in (read-only sandbox,
+// every tool, hook and extension off, the person's config and rules ignored; the runner also gives it a throwaway
+// CODEX_HOME holding only the account's auth.json). Pi has no schema flag: the prompt says the shape (engineNote) and the
+// answer's JSON is read out of its text. null for any other provider.
+export function engineArgv({ provider, model = null, effort = null, kind = "review", schemaFile = null, outFile = null, emptyDir = null } = {}) {
+  if (provider === "claude") {
+    const a = reviewArgv({ program: "claude", model, effort });
+    if (kind === "chat") a[a.indexOf("--json-schema") + 1] = JSON.stringify(CHAT_SCHEMA);
+    return a;
+  }
+  if (provider === "pi") {
+    return ["pi", "-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files", "--no-mcp", "--no-prompt-templates", "--no-themes", "--no-approve",
+      "--system-prompt", "You answer with one JSON object only. You have no tools.",
+      ...(model ? ["--model", String(model)] : []), ...(effort ? ["--thinking", String(effort)] : [])];
+  }
+  if (provider === "codex") {
+    if (!schemaFile || !outFile || !emptyDir) return null;
+    return ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--ignore-user-config", "--ignore-rules", "--no-subagents",
+      ...CODEX_OFF.flatMap((f) => ["--disable", f]), "-c", 'web_search="disabled"', "--color", "never", "--output-schema", schemaFile, "-o", outFile, "-C", emptyDir,
+      ...(model ? ["-m", String(model)] : []), ...(effort ? ["-c", `model_reasoning_effort="${String(effort)}"`] : []), "-"];
+  }
+  return null;
+}
+// The schema a provider's turn answers in (kind "review" | "chat").
+export const engineSchema = (kind) => (kind === "chat" ? CHAT_SCHEMA : REVIEW_SCHEMA);
+// The line Pi's prompt ends with: the answer's shape, since it has no schema flag.
+export const engineNote = (kind) => `Answer with exactly one JSON object and nothing else (no prose, no code fence), matching this JSON Schema: ${JSON.stringify(engineSchema(kind))}`;
+// The JSON object in a plain-text answer: the whole text, a fenced ```json block, or the outermost {…}. null when none
+// parses. Nulls are dropped (Codex's strict schema sends null for what was left out).
+export function jsonAnswer(text) {
+  const s = String(text ?? "").trim();
+  const tries = [s];
+  const fence = /```(?:json)?\s*\n([\s\S]*?)\n?```/i.exec(s);
+  if (fence) tries.push(fence[1].trim());
+  const i = s.indexOf("{"), j = s.lastIndexOf("}");
+  if (i >= 0 && j > i) tries.push(s.slice(i, j + 1));
+  for (const x of tries) {
+    try { const v = JSON.parse(x); if (obj(v)) return dropNulls(v); } catch { /* the next way */ }
+  }
+  return null;
+}
+const dropNulls = (v) => (Array.isArray(v) ? v.map(dropNulls) : obj(v) ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null).map(([k, x]) => [k, dropNulls(x)])) : v);
+// A provider's answer as { ok, review } (the parsed object; its fields are checked by the caller): Claude's JSON result
+// (parseReviewOutput), Codex's last message (its -o file's text) or Pi's printed text.
+export function parseEngineOutput(provider, stdout, lastMessage = null) {
+  if (provider === "claude") return parseReviewOutput(stdout);
+  const v = jsonAnswer(provider === "codex" ? lastMessage : stdout);
+  return v ? { ok: true, review: v } : { ok: false, error: `the ${provider} answer has no JSON object` };
 }
 // claude -p's JSON answer: { ok, review } or { ok: false, error } (signed out, refused, cut short, no structured output).
 // It comes as one result object, or as the turn's messages in an array with the result last: only that terminal
@@ -1021,15 +1150,16 @@ export function chatPrompt({ agent, watch, findings = {}, turns = [], request, n
     `The person: ${clip(request.text, CHAT_TEXT_MAX)}`,
   ].filter(Boolean).join("\n");
 }
-export function chatArgv({ program = "claude", model = null } = {}) {
-  const a = reviewArgv({ program, model });
+export function chatArgv({ program = "claude", model = null, effort = null } = {}) {
+  const a = reviewArgv({ program, model, effort });
   if (!a) return null;
   const i = a.indexOf("--json-schema");
   a[i + 1] = JSON.stringify(CHAT_SCHEMA);
   return a;
 }
-export function parseChatOutput(stdout) {
-  const p = parseReviewOutput(stdout);
+// provider / lastMessage: as parseEngineOutput takes them (Claude's JSON result when left out).
+export function parseChatOutput(stdout, provider = "claude", lastMessage = null) {
+  const p = parseEngineOutput(provider, stdout, lastMessage);
   if (!p.ok) return p;
   const r = p.review;
   if (typeof r.reply !== "string") return { ok: false, error: "no reply" };
@@ -1159,6 +1289,13 @@ export function summaryFits(hours, time) {
   const h = { ...DEFAULT_HOURS, ...(obj(hours) ?? {}) }, t = hm(time), from = hm(h.from) ?? 540, to = hm(h.to) ?? 1080;
   if (t == null) return null;
   return t >= from && t < to ? "hours" : t === to ? "closing" : null;
+}
+// The summaries set that no watch's hours hold (summaryFits null for every watch): they'd never come.
+// watches: the agent's, or the ones it would have after an edit. [{ kind, time }].
+export function strandedSummaries(a, watches = a?.watches) {
+  const s = obj(a?.summaries) ?? {}, ws = arr(watches);
+  if (!ws.length) return [];
+  return ["morning", "evening"].filter((k) => hm(s[k]) != null && !ws.some((w) => summaryFits(w.hours, s[k]))).map((k) => ({ kind: k, time: s[k] }));
 }
 const onDay = (hours, t) => { const h = { ...DEFAULT_HOURS, ...(obj(hours) ?? {}) }, d = new Date(t).getDay(); return !(h.days === "weekdays" && (d === 0 || d === 6)); };
 // How an agent's summary is given today: "hours" when its time is inside an active watch's hours, "closing" when it's

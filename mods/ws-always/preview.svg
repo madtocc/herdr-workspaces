@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800" font-family="Geist, -apple-system, 'Helvetica Neue', sans-serif">
-  <!-- An always-on agent (ws-always): its name and where it stands, its report (what needs you, its link and its next step; Discuss, Draft reply, Snooze, Handled), then its conversation. Demo names only. -->
+  <!-- An always-on agent (ws-always): its name and where it stands, Check now, Pause and its mode, the Activity tab: its report (what needs you, its link and its next step; Discuss, Draft reply, Snooze, Handled), then its conversation. Demo names only. -->
   <defs>
     <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
       <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000" flood-opacity="0.45"/>
@@ -31,20 +31,28 @@
   <g transform="translate(20 182) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g><text x="46" y="194" fill="#e8e9eb" font-size="14">web</text><text x="246" y="194" fill="#7d8089" font-size="11.5" text-anchor="end">billing</text><text x="268" y="194" fill="#e5534b" font-size="11.5" text-anchor="end">↓3</text>
   <g transform="translate(20 212) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g><text x="46" y="224" fill="#e8e9eb" font-size="14">docs</text><text x="268" y="224" fill="#7d8089" font-size="11.5" text-anchor="end">main <tspan fill="#3fae6a">↑1</tspan></text>
 
-  <!-- agents: an always-on agent's row stays while it's idle (no terminal), with what it's doing; New always-on agent under it -->
+  <!-- agents: the header's Sort and New always-on agent icons; the folding Always-on group, a row each while idle (no terminal), with what it's doing -->
   <g transform="translate(0 -174)">
   <rect y="420" width="288" height="1" fill="#25272b"/>
   <text x="19" y="454" fill="#7d8089" font-size="12">Agents</text>
-  <circle cx="260" cy="450" r="5.5" stroke="#7d8089" stroke-width="1.3" fill="none"/><path d="M260 447 v3 l2 1.3" stroke="#7d8089" stroke-width="1.3" fill="none" stroke-linecap="round"/>
-  <rect x="10" y="468" width="268" height="44" rx="6" fill="#1f2a3d"/>
-  <circle cx="24" cy="485" r="3" fill="#e5534b"/>
-  <text x="34" y="489" fill="#e8e9eb" font-size="12.5">Release watch</text>
-  <text x="34" y="505" fill="#e8e9eb" font-size="11">1 needs you</text>
-  <circle cx="24" cy="527" r="3" fill="#2f3137"/>
-  <text x="34" y="531" fill="#e8e9eb" font-size="12.5">Docs watch</text>
-  <text x="34" y="547" fill="#7d8089" font-size="11">Waiting for its next check</text>
-  <path d="M22 568h8M26 564v8" stroke="#7d8089" stroke-width="1.3" stroke-linecap="round"/>
-  <text x="34" y="572" fill="#7d8089" font-size="12">New always-on agent</text>
+  <circle cx="236" cy="450" r="5.5" stroke="#7d8089" stroke-width="1.3" fill="none"/><path d="M236 447 v3 l2 1.3" stroke="#7d8089" stroke-width="1.3" fill="none" stroke-linecap="round"/>
+  <g transform="translate(253 443) scale(0.5833)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></g>
+  <text x="19" y="482" fill="#7d8089" font-size="11" font-weight="500">Always-on</text><text x="79" y="482" fill="#7d8089" font-size="11">3</text>
+  <rect x="10" y="490" width="268" height="40" rx="8" fill="#26272c"/>
+  <g transform="translate(18 503) scale(0.5833)" fill="none" stroke="#e5534b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></g>
+  <text x="40" y="506" fill="#e8e9eb" font-size="12.5">Release watch</text>
+  <text x="40" y="522" fill="#e8e9eb" font-size="11">1 needs you</text>
+  <rect x="254" y="502" width="16" height="16" rx="8" fill="#e5534b"/><text x="262" y="514" fill="#111215" font-size="10" font-weight="600" text-anchor="middle">1</text>
+  <g transform="translate(18 543) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></g>
+  <text x="40" y="546" fill="#e8e9eb" font-size="12.5">Launch watch</text>
+  <text x="40" y="562" fill="#7d8089" font-size="11">Trial · waiting</text>
+  <circle cx="262" cy="550" r="3.2" stroke="#7d8089" stroke-width="1.4" fill="none"/>
+  <g transform="translate(18 583) scale(0.5833)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></g>
+  <text x="40" y="586" fill="#a5a8ae" font-size="12.5">Docs watch</text>
+  <text x="40" y="602" fill="#7d8089" font-size="11">Paused</text>
+  <circle cx="262" cy="590" r="3.2" stroke="#7d8089" stroke-width="1.4" fill="none"/>
+  </g>
+  <g transform="translate(0 -138)">
   <rect x="20" y="589" width="16" height="16" rx="4" fill="#d97757"/>
   <text x="46" y="594" fill="#e8e9eb" font-size="13.5">api</text><text x="74" y="594" fill="#7d8089" font-size="13">· Fix login redirect</text>
   <text x="46" y="611" fill="#7d8089" font-size="11">Fable 5.2</text>
@@ -86,8 +94,15 @@
   <!-- header: its name and Rename, its workspace, mode, next check, turns today and what it's doing -->
   <text x="344" y="98" fill="#e8e9eb" font-size="20" font-weight="600">Release watch</text>
   <text x="1036" y="96" fill="#8fb3ff" font-size="12.5" text-decoration="underline">Rename</text>
-  <text x="344" y="122" fill="#a5a8ae" font-size="12">Acme · Live · Next check 10:10 · 3 of 20 turns today · 1 needs you</text>
-  <rect x="344" y="140" width="736" height="1" fill="#25272b"/>
+  <text x="344" y="122" fill="#a5a8ae" font-size="12">Acme · Next check 10:10 · 3 of 20 turns today · 1 needs you</text>
+  <!-- quick actions and the mode; then Activity | Settings -->
+  <rect x="344" y="136" width="88" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="388" y="156" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Check now</text>
+  <rect x="438" y="136" width="62" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="469" y="156" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Pause</text>
+  <rect x="1036" y="139" width="44" height="24" rx="12" fill="none" stroke="#5b8def"/><text x="1058" y="155" fill="#e8e9eb" font-size="11.5" text-anchor="middle">Live</text>
+  <text x="346" y="198" fill="#e8e9eb" font-size="12.8" font-weight="500">Activity</text><rect x="344" y="208" width="52" height="2" fill="#e8e9eb"/>
+  <text x="414" y="198" fill="#a5a8ae" font-size="12.8" font-weight="500">Settings</text>
+  <rect x="344" y="210" width="736" height="1" fill="#25272b"/>
+  <g transform="translate(0 62)">
   <!-- the report: what needs you, with its reason, next step and link (its saved report: the check that found it is long over) -->
   <text x="344" y="174" fill="#e8e9eb" font-size="14" font-weight="600">Ask for the tester list by noon</text>
   <text x="344" y="198" fill="#e8e9eb" font-size="12.5">You promised to ask for the tester list by noon. Two hours remain.</text>
@@ -115,13 +130,9 @@
   <text x="376" y="528" fill="#e8e9eb" font-size="12.5">Hi! Could you send me the tester list?</text>
   <text x="376" y="546" fill="#e8e9eb" font-size="12.5">I'd like to share it by noon.</text>
   <rect x="366" y="560" width="60" height="24" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="396" y="576" fill="#e8e9eb" font-size="12" text-anchor="middle">Copy</text>
-  <rect x="344" y="612" width="736" height="34" rx="6" fill="#111215" stroke="#2f3137"/><text x="356" y="634" fill="#7d8089" font-size="13">Ask Release watch…</text>
-  <rect x="344" y="666" width="736" height="1" fill="#25272b"/>
-  <!-- below: Sources (each approved exactly as shown, its last good check), the watch, Account, Notices, Trial / Live -->
-  <text x="344" y="696" fill="#e8e9eb" font-size="14" font-weight="600">Sources</text>
-  <rect x="344" y="708" width="2" height="42" fill="#2f3137"/>
-  <text x="356" y="722" fill="#e8e9eb" font-size="12.8" font-weight="500">Demo thread</text><text x="446" y="722" fill="#7d8089" font-size="11.5">Last good check 10:00</text>
-  <text x="356" y="742" fill="#a5a8ae" font-size="12.2">Next check 10:10</text>
+  <rect x="344" y="612" width="664" height="34" rx="6" fill="#111215" stroke="#2f3137"/><text x="356" y="634" fill="#7d8089" font-size="13">Ask Release watch…</text>
+  <rect x="1016" y="614" width="64" height="30" rx="6" fill="#e8e9eb"/><text x="1048" y="634" fill="#111215" font-size="12.5" font-weight="500" text-anchor="middle">Send</text>
+  </g>
   <!-- status bar: each plan's most used limit before the commands hint (ws-status: Claude, Antigravity); a click opens the usage popup -->
   <rect x="288" y="772" width="992" height="28" fill="#111215"/><rect x="288" y="772" width="992" height="1" fill="#25272b"/>
   <g transform="translate(302 779.5) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M8.5 20h7M12 16v4"/></g>

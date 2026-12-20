@@ -20,26 +20,51 @@ import {
   ROOT, plainId, parseAgentsFile, agentsPath, parseState, serializeState, stateFor, statePath, belongsTo, LOCK_SH, lockPath,
   validatePage, freshItems, observation, validateReview, applyReview, raiseDue, PAGE_MAX_BYTES, PAGES_MAX, REVIEW_MAX,
   SOURCE_TIMEOUT_MS, REVIEW_TIMEOUT_MS, isApproved, watchState, inHours, isDue,
-  turnsLeft, useTurns, recordAttempt, recordFailure, recordWaiting, recordOk, reviewPrompt, reviewArgv, parseReviewOutput, blockerOf, DUE_WITHIN_MIN,
+  turnsLeft, useTurns, recordAttempt, recordFailure, recordWaiting, recordOk, reviewPrompt, blockerOf, DUE_WITHIN_MIN,
   pinSource, checkLockPath, CHECK_STALE_S, utf8Length, runsChecks, showsDemo,
   chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer,
-  chatPrompt, chatArgv, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, noticeOf, summaryDue, summaryWhen, daySummary, noteSummary, dayEvidence, dayKey,
+  chatPrompt, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, noticeOf, summaryDue, summaryWhen, daySummary, noteSummary, dayEvidence, dayKey,
+  SUPPORTED_PROVIDERS, ACCOUNT_PROVIDERS, PROVIDER_NAMES, engineArgv, engineSchema, engineNote, strictSchema, parseEngineOutput,
 } from "./alwaysfacts.js";
 import { preflight } from "./pinfacts.js";
-import { envFor } from "./accounts/facts.js";
+import { envFor, accountDir } from "./accounts/facts.js";
+import { words, programOf, knobsIn } from "./knobs.js";
 
 const secretWords = (cli, ws, pairs, timeoutMs) => (pairs?.length
   ? [cli, "run", "--workspace", ws, "--timeout", String(Math.max(1, Math.ceil(timeoutMs / 1000))), ...pairs.flatMap((p) => ["--env", `${p.env}=${p.name}`]), "--"] : []);
-// The program and model a preset's command names (env VAR=…, herdr-ws-agent and its flags skipped).
+// What a preset's command runs: its program (past env, VAR=x and herdr-ws-agent with its options) and the model and
+// effort its words set (knobs.js: `--model x`, `--model=x`, `-m x`, `--effort x`, `-c model_reasoning_effort=…`,
+// `--thinking x`), and the account it names (its own `account`, else herdr-ws-agent's `--account`).
+export function presetEngine(preset) {
+  const all = words(String(preset?.command ?? "claude").trim());
+  // herdr-ws-agent's own options (they come in pairs before the program): its --account, --model and --effort count.
+  const at = all.findIndex((w) => w.split("/").pop() === "herdr-ws-agent");
+  const opts = {};
+  let argv = all;
+  if (at >= 0) {
+    let i = at + 1;
+    while (/^--(account|instructions|task|remote|model|effort)$/.test(all[i] ?? "")) { opts[all[i].slice(2)] = all[i + 1] ?? null; i += 2; }
+    argv = all.slice(i);
+  }
+  const program = programOf(argv) || "claude";
+  const k = knobsIn(argv);
+  return { program, model: k.model ?? opts.model ?? preset?.model ?? null, effort: k.effort ?? opts.effort ?? preset?.effort ?? null, account: preset?.account ?? null, launcherAccount: opts.account ?? null };
+}
+// The program and model a preset's command names (the older shape).
 export function presetProgram(preset) {
-  const w = String(preset?.command ?? "claude").trim().split(/\s+/);
-  let i = 0;
-  if (w[i] === "env") i++;
-  while (w[i] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[i])) i++;
-  if ((w[i] ?? "").split("/").pop() === "herdr-ws-agent") { i++; while (w[i]?.startsWith("--")) i += w[i].includes("=") ? 1 : 2; }
-  const program = (w[i] ?? "claude").split("/").pop();
-  const mi = w.indexOf("--model");
-  return { program, model: mi > 0 ? w[mi + 1] ?? null : preset?.model ?? null, account: preset?.account ?? null };
+  const e = presetEngine(preset);
+  return { program: e.program, model: e.model, account: e.account };
+}
+// What an agent's reviews and answers run on: its own provider, model, effort and account over its preset's. A
+// provider of its own that isn't the preset's program takes nothing from the preset (its model or effort is
+// another program's). { provider, model, effort, account, preset } (preset: the preset found, or null).
+export function engineOf(a, presets = []) {
+  const p = a?.preset ? (presets.find((x) => x?.name === a.preset) ?? { name: a.preset, command: a.preset }) : null;
+  const pe = p ? presetEngine(p) : null;
+  const provider = a?.provider || pe?.program || "claude";
+  const same = Boolean(pe) && pe.program === provider;
+  return { provider, model: a?.model || (same ? pe.model : null) || null, effort: a?.effort || (same ? pe.effort : null) || null,
+    account: a?.account || (same ? pe.account || pe.launcherAccount : null) || null, preset: p };
 }
 
 const SECRET_WORDS = {
@@ -62,6 +87,10 @@ export function mergedWatch(a, sid, now) {
 // Whether a source has an active watch in its hours now (each watch's own hours).
 const liveNow = (a, sid, now) => (a.watches ?? []).some((w) => (w.sources ?? []).includes(sid) && watchState(w, now) === "active" && inHours(w.hours, now));
 
+// A Codex config that keeps the login in the keyring (or may: auto).
+const KEYRING = /^\s*cli_auth_credentials_store\s*=\s*"(keyring|auto)"/m;
+export const CODEX_KEYRING_NOTE = "This Codex account stores its sign-in in the keyring only (no auth.json): isolated always-on runs need auth.json, or use Claude or Pi";
+
 export class AlwaysRunner {
   constructor({ home, exec, readTextFile, writeTextFile, defs, presetsFor, featureOn, log = () => {}, secretCli, clock = () => Date.now(), post = null }) {
     // post(notice): shows one notice ({ title, body, action }): the window's toast (and through it the desktop), or the
@@ -73,16 +102,41 @@ export class AlwaysRunner {
     this.lastScan = 0;
   }
   root() { return `${this.home()}/${ROOT}`; }
-  // Settings > Accounts as preflight reads it, for Claude.
-  async accountLook(pinned) {
+  // Settings > Accounts as preflight reads it, for Claude or Codex (Pi keeps no accounts there: always go). For Codex
+  // a cache that says signed out is looked at again in its home (an auth.json, or a login kept in the keyring), as
+  // the automations' runner does, since its cache can say so when its app-server only didn't answer. A Codex turn
+  // runs in a throwaway home holding only the account's auth.json, so an account without that file (its login kept
+  // in the keyring only) can't run one: refused here, with authFile set when it can.
+  async accountLook(provider, pinned) {
+    if (!ACCOUNT_PROVIDERS.includes(provider)) return { go: true, account: null };
     const h = this.home();
     const read = async (f) => { try { return JSON.parse((await this.readTextFile(f)) ?? "null"); } catch { return null; } };
     const store = await read(`${h}/.herdr/accounts.json`);
-    const ls = await this.exec("sh", ["-c", 'ls -1 "$1" 2>/dev/null', "sh", `${h}/.herdr/accounts/claude`]).catch(() => ({ code: 1, stdout: "" }));
-    const folders = ls.code === 0 && String(ls.stdout).trim() ? String(ls.stdout).split("\n").filter((n) => n && !n.startsWith(".")) : null;
+    // The account folders found (an empty folder lists none: a second account's folder gone is signed out); null when
+    // the folder can't be read at all (no evidence either way).
+    const ls = await this.exec("sh", ["-c", 'cd "$1" 2>/dev/null && ls -1', "sh", `${h}/.herdr/accounts/${provider}`]).catch(() => ({ code: 1, stdout: "" }));
+    const folders = ls.code === 0 ? String(ls.stdout ?? "").split("\n").filter((n) => n && !n.startsWith(".")) : null;
     const cache = await read(`${h}/.herdr/cache/accounts.json`);
-    return preflight({ agent: "claude", pinned: String(pinned ?? ""), store, folders, cache, launcher: true });
+    let v = preflight({ agent: provider, pinned: String(pinned ?? ""), store, folders, cache, launcher: true });
+    if (provider === "codex" && !v.go && v.why === "signed_out" && v.confirm) {
+      const dir = !v.account || v.account === "main" ? `${h}/.codex` : `${h}/.herdr/accounts/codex/${v.account}`;
+      const config = await this.read(`${dir}/config.toml`);
+      const auth = await this.exec("test", ["-f", `${dir}/auth.json`]).then((r) => r.code === 0).catch(() => null);
+      v = preflight({ agent: provider, pinned: String(pinned ?? ""), store, folders, cache, launcher: true, codex: { authFile: auth, keyring: KEYRING.test(config ?? "") } });
+    }
+    if (provider === "codex" && v.go) {
+      const id = v.id ?? "main", dir = id === "main" ? `${h}/.codex` : accountDir(h, "codex", id);
+      const authFile = `${dir}/auth.json`;
+      if (await this.exec("test", ["-f", authFile]).then((r) => r.code === 0).catch(() => false)) return { ...v, authFile };
+      const keyring = KEYRING.test((await this.read(`${dir}/config.toml`)) ?? "");
+      const label = v.label ?? "This Codex account";
+      return { go: false, why: keyring ? "keyring_only" : "signed_out", agent: "codex", account: v.account ?? null, label,
+        note: keyring ? CODEX_KEYRING_NOTE : `${label} has no auth.json: sign in to it in Settings > Accounts, or use Claude or Pi` };
+    }
+    return v;
   }
+  // The agent's engine as it runs now (engineOf over the workspace's presets).
+  engine(a) { return engineOf(a, this.presetsFor(a.ws) ?? []); }
   async read(p) { try { return await this.readTextFile(p); } catch { return null; } }
 
   async locked(ws, fn) {
@@ -241,12 +295,13 @@ export class AlwaysRunner {
         if (!got.ok) { await this.editState(cur.a, (st) => recordFailure(st, sid, { error: got.error, kind: got.kind ?? "failed", now })); return { ok: false, error: got.error }; }
         const page = got.page;
         // Looked at again before anything of the page goes further (a review included): the agent, its watch, the
-        // source's approval and pin, and the account and preset it reviews on. Paused, stopped or expired meanwhile:
-        // dropped quietly. Its approval, pin, account or preset changed: a gap. No cursor moved either way.
+        // source's approval and pin, and the preset, provider, model, effort and account it reviews on. Paused, stopped
+        // or expired meanwhile: dropped quietly. Its approval, pin or engine changed: a gap. No cursor moved either way.
         now = clock();
         const after = await this.current(ws, agentId, gen, sid, identity, now);
         if (!after && await this.lapsed(ws, agentId, gen, sid, now)) return dropped;
-        if (!after || after.a.account !== cur.a.account || after.a.preset !== cur.a.preset) {
+        const engineMoved = (x, y) => ["account", "preset", "provider", "model", "effort"].some((k) => (x[k] ?? null) !== (y[k] ?? null));
+        if (!after || engineMoved(after.a, cur.a)) {
           await this.editState(cur.a, (st) => recordFailure(st, sid, { error: "The source, its agent or its watch changed while it was read: that page was dropped, nothing from it was reviewed", kind: "approval", now })).catch(() => {});
           return dropped;
         }
@@ -344,42 +399,59 @@ export class AlwaysRunner {
 
   // One review turn (reviewPrompt, REVIEW_SCHEMA). { ok, review } or { ok: false, error, kind, used? }.
   async review(a, watch, obs, findings, now) {
-    const r = await this.model(a, reviewPrompt({ agent: a, watch, observations: obs, findings, now }), { argvOf: reviewArgv, file: ".review-prompt.txt", what: "review" });
+    const r = await this.model(a, reviewPrompt({ agent: a, watch, observations: obs, findings, now }), { kind: "review", file: ".review-prompt.txt", what: "review" });
     if (!r.ok) return r;
-    const p = parseReviewOutput(r.stdout);
+    const p = parseEngineOutput(r.provider, r.stdout, r.last);
     if (!p.ok) { const b = blockerOf(`${p.error} ${r.stderr ?? ""}`); return { ok: false, error: b ? `${b}: sign in to its account, then Check now` : "The review gave no usable answer: the page comes again on the next check", kind: b ? "access" : "review" }; }
     return p;
   }
 
-  // One tool-free claude -p turn for an agent, on its preset's account or not at all, its prompt in a private file in the
-  // agent's folder, removed afterwards. Its output is handed back to be parsed and classified, never kept as it is.
-  // { ok, stdout, stderr } or { ok: false, error, kind, used: false when nothing was sent }.
-  async model(a, prompt, { argvOf, file, what = "review", timeout = REVIEW_TIMEOUT_MS }) {
-    const preset = this.presetsFor(a.ws).find((p) => p.name === a.preset) ?? { command: a.preset };
-    const prog = presetProgram(preset);
-    const argv = argvOf({ program: prog.program, model: prog.model });
-    if (!argv) return { ok: false, used: false, error: `${a.preset} runs ${prog.program}: the ${what} needs a Claude Code preset`, kind: "review" };
+  // One isolated, tool-free turn for an agent (engineArgv: Claude, Codex or Pi), on its account or not at all, its
+  // prompt in a private file in the agent's folder handed on standard input, removed afterwards (with Codex's answer
+  // shape, its last message, its empty working folder and its throwaway home). Its output is handed back to be parsed and classified,
+  // never kept as it is. { ok, stdout, stderr, last, provider } or { ok: false, error, kind, used: false when nothing
+  // was sent }.
+  async model(a, prompt, { kind = "review", file, what = "review", timeout = REVIEW_TIMEOUT_MS }) {
+    const eng = this.engine(a);
+    const provider = eng.provider;
+    const runs = eng.preset && !a.provider ? `${a.preset} runs ${provider}` : `${PROVIDER_NAMES[provider] ?? provider} isn't one`;
+    if (!SUPPORTED_PROVIDERS.includes(provider)) return { ok: false, used: false, error: `${runs}: the ${what} needs Claude, Codex or Pi, which run isolated and without tools`, kind: "review" };
     const dir = `${this.root()}/${a.ws}/${a.id}`, path = `${dir}/${file}`;
     // Its account as the launcher would pick it (pinfacts preflight on Settings > Accounts): a pinned account that's
-    // missing or signed out stops it, never falling back to another.
-    const look = await this.accountLook(a.account ?? prog.account ?? "");
+    // missing or signed out stops it, never falling back to another. Pi has no accounts there.
+    const look = await this.accountLook(provider, eng.account ?? "");
     if (!look.go) return { ok: false, used: false, error: look.note ?? "Its account isn't available: nothing was sent", kind: "access" };
-    const env = envFor("claude", look.id ?? "main", { home: this.home(), env: {} });
-    const acct = Object.keys(env.set).length ? ["env", "-u", "CLAUDECODE", ...Object.entries(env.set).map(([k, v]) => `${k}=${v}`)] : [];
+    const env = ACCOUNT_PROVIDERS.includes(provider) ? envFor(provider, look.id ?? "main", { home: this.home(), env: {} }) : { set: {} };
+    // Codex: its answer's shape, its last message, an empty folder of its own (0700) it starts in, and a throwaway
+    // CODEX_HOME (0700) holding only a link to the account's auth.json, so none of the person's instructions, skills,
+    // hooks or config in the account's own home reach the turn.
+    const tag = file.replace(/^\.|\.txt$/g, "");
+    const schemaFile = `${dir}/.${tag}-schema.json`, outFile = `${dir}/.${tag}-last.txt`, emptyDir = `${dir}/.${tag}-empty`, codexHome = `${dir}/.${tag}-codex-home`;
+    if (provider === "codex") env.set = { ...env.set, CODEX_HOME: codexHome };
+    const acct = ["env", "-u", "CLAUDECODE", ...Object.entries(env.set).map(([k, v]) => `${k}=${v}`)];
+    const argv = engineArgv({ provider, model: eng.model, effort: eng.effort, kind, schemaFile, outFile, emptyDir });
+    const text = provider === "pi" ? `${prompt}\n${engineNote(kind)}` : prompt;
     try {
       await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
-      const old = await this.read(path);
-      await this.writeTextFile(path, prompt, old);
+      await this.writeTextFile(path, text, await this.read(path));
+      if (provider === "codex") {
+        await this.exec("rm", ["-rf", emptyDir, outFile, codexHome]).catch(() => {});
+        await this.exec("mkdir", ["-m", "700", emptyDir, codexHome]);
+        await this.exec("ln", ["-s", look.authFile, `${codexHome}/auth.json`]);
+        await this.writeTextFile(schemaFile, JSON.stringify(strictSchema(engineSchema(kind))), await this.read(schemaFile));
+      }
       try {
-        const r = await this.exec("sh", ["-c", 'f=$1; shift; exec "$@" <"$f"', "sh", path, ...acct, ...argv], { cwd: dir, timeout });
+        const r = await this.exec("sh", ["-c", 'f=$1; shift; exec "$@" <"$f"', "sh", path, ...acct, ...argv], { cwd: provider === "codex" ? emptyDir : dir, timeout });
         // A nonzero exit is never an answer, whatever it printed: only its sign-in trouble is told apart.
-        if (r.code !== 0) return { ok: false, error: blockerOf(`${r.stdout ?? ""} ${r.stderr ?? ""}`) ? `The ${what}'s account needs a sign-in: sign in to it, then try again` : `The ${what} ended with exit ${r.code}: nothing was taken from it`, kind: blockerOf(`${r.stdout ?? ""} ${r.stderr ?? ""}`) ? "access" : "review" };
-        return { ok: true, stdout: r.stdout, stderr: r.stderr };
+        const said = `${r.stdout ?? ""} ${r.stderr ?? ""}`;
+        if (r.code !== 0) return { ok: false, error: blockerOf(said) ? `The ${what}'s account needs a sign-in: sign in to it, then try again` : `The ${what} ended with exit ${r.code}: nothing was taken from it`, kind: blockerOf(said) ? "access" : "review" };
+        const last = provider === "codex" ? await this.read(outFile) : null;
+        return { ok: true, stdout: r.stdout, stderr: r.stderr, last, provider };
       } catch (e) {
         return { ok: false, error: /took longer/i.test(String(e?.message ?? e)) ? `The ${what} took over ${Math.round(timeout / 60e3)} minutes and was stopped (a sign-in or a permission may be waiting)` : `The ${what} couldn't start`, kind: "timeout" };
       }
     } finally {
-      await this.exec("rm", ["-f", path]).catch(() => {});
+      await this.exec("rm", ["-rf", path, schemaFile, outFile, emptyDir, codexHome]).catch(() => {});
     }
   }
 
@@ -433,11 +505,11 @@ export class AlwaysRunner {
     const c0 = parseChat((await this.read(chatPath(this.home(), a))) ?? "");
     const watch = (a.watches ?? [])[0] ?? null;
     const day = dayEvidence(a, st.corrupt ? null : st, dayKey(now));
-    const r = await this.model(a, chatPrompt({ agent: a, watch, findings, turns: c0.turns, request: req, now, day }), { argvOf: chatArgv, file: ".chat-prompt.txt", what: "answer" });
+    const r = await this.model(a, chatPrompt({ agent: a, watch, findings, turns: c0.turns, request: req, now, day }), { kind: "chat", file: ".chat-prompt.txt", what: "answer" });
     let answer;
     if (!r.ok) answer = { error: r.error };
     else {
-      const p = parseChatOutput(r.stdout);
+      const p = parseChatOutput(r.stdout, r.provider, r.last);
       answer = p.ok ? { reply: p.reply, draft: p.draft, refs: citedRefs(findingsState, p.cites), gaps: coverageGaps(a, findingsState, now) }
         : { error: blockerOf(`${p.error} ${r.stderr ?? ""}`) ? "Its account needs a sign-in: sign in, then ask again" : "No answer came back: ask again" };
     }

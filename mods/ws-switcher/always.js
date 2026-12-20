@@ -14,12 +14,16 @@
 // Writes take the workspace's lock (alwaysfacts LOCK_SH, a folder only one process can make), so the switcher in
 // another window and the background runner never interleave a read and a write.
 //   workspaces.always.ask  [{ id, at, action, ws, agent?, … }]:
-//     create { ws, name, preset, account?, instruction, until?, project? }   a new agent, trial, with the sample watch
+//     create { ws, name, preset?, provider?, model?, effort?, account?, instruction, until?, hours?, cadence?, dueWithin?,
+//              dailyTurns?, project? }          a new agent, in setup, with the sample watch (a preset or a provider)
+//     engine { ws, agent, preset, provider, model, effort, account }   what its reviews and answers run on
 //     rename { ws, agent, name }
 //     demo   { ws, agent, step: "start" | "next" }    the sample replayed in demo.json; start keeps a damaged one aside
 //     sample { ws, agent, path, line? }               open a sample file (written beside the demo) in Files' editor
-//     add-source { ws, agent, source: { id, title, command, folder, scope, secrets: "VAR=name …", origins, folders } }
-//                                                     a source, not approved; its id joins the agent's first watch
+//     add-source { ws, agent, source: { id?, title, command, folder, scope, secrets: "VAR=name …", origins, folders } }
+//                                                     a source, not approved; its id (else its name's slug) joins the
+//                                                     agent's first watch
+//     edit-source { ws, agent, source: { id, … as add-source } }   changed in place; its approval goes (approve again)
 //     approve { ws, agent, source, identity }         approved as shown: refused when it changed since (identity differs)
 //     remove-source { ws, agent, source }   mode { ws, agent, mode: "trial" | "live" }   pause { ws, agent, paused }
 //     watch { ws, agent, watch, state: "active" | "paused" | "stopped" }
@@ -31,7 +35,25 @@ import {
   ROOT, SAMPLE, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, parseAgentsFile, serializeAgentsFile, agentsPath,
   refOk, stateFor, parseState, serializeState, corruptAside, statePath, replayStep, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
   projectAgent, LOCK_SH, lockPath, newSource, approveSource, sourceIdentity, scriptPath, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, showsDemo, runsChecks, startGaps, isApproved, pinSource, pinUsable, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit, summaryFits, DEFAULT_HOURS, watchState,
+  withEngine, strandedSummaries, slug,
 } from "./alwaysfacts.js";
+import { KNOBS } from "./knobs.js";
+
+// The effort levels a provider takes (knobs.js), for checking an effort picked with it.
+const levelsOf = (provider) => (provider ? KNOBS[provider]?.effort?.levels ?? null : null);
+const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
+// A watch's hours as asked, checked: HH:MM to a later HH:MM, on weekdays or every day.
+function hoursOf(h, base = DEFAULT_HOURS) {
+  const hours = { ...base, ...(h ?? {}) };
+  if (!HM.test(hours.from) || !HM.test(hours.to) || hours.from >= hours.to || !["weekdays", "every"].includes(hours.days)) throw new Error("Hours are HH:MM to a later HH:MM, on weekdays or every day");
+  return hours;
+}
+// A source's fields as the screen sends them (secrets "VAR=name …", origins and folders as words), made a source.
+function sourceOf(x, home, id) {
+  const secretEnv = String(x.secrets ?? "").split(/[\s,]+/).filter(Boolean).map((p) => { const [env, name] = p.split("="); return { env, name }; });
+  return newSource({ id, title: x.title, command: x.command, folder: String(x.folder ?? "").trim().replace(/^~(?=\/|$)/, home), scope: x.scope, secretEnv,
+    origins: String(x.origins ?? "").split(/[\s,]+/).filter(Boolean), folders: String(x.folders ?? "").split(/[\s,]+/).filter(Boolean) });
+}
 
 const ANSWER_KEEP_MS = 60e3;
 
@@ -225,12 +247,20 @@ export class AlwaysStore {
     switch (ask.action) {
       case "create":
         return this.editAgents(ws, (file) => {
-          const a = newAgent({ ws, name: ask.name, preset: ask.preset, account: ask.account ?? null, project: ask.project ?? null, taken: takenIds(file) });
+          const a = newAgent({ ws, name: ask.name, preset: ask.preset ?? null, provider: ask.provider ?? null, model: ask.model ?? null, effort: ask.effort ?? null,
+            account: ask.account ?? null, project: ask.project ?? null, taken: takenIds(file), levels: levelsOf(ask.provider) });
           // Its end comes from its own words (the sample's clock is the sample's alone).
           const instruction = ask.instruction || SAMPLE.instruction;
-          a.watches = [newWatch({ instruction, sources: [SAMPLE.id], until: ask.until ?? resolveUntil(instruction) ?? null, hours: ask.hours ?? undefined })];
+          const until = ask.until ?? resolveUntil(instruction) ?? null;
+          if (/\buntil\b/i.test(instruction) && !until) throw new Error("Until when? Say a day and time, such as “until Friday at 17:00”.");
+          // Schedule & limits, when set on the way in: the same checks as Edit watch and the daily limit.
+          const cadence = ask.cadence != null ? Math.max(5, Math.min(240, Number(ask.cadence) || 10)) : undefined;
+          const dueWithin = ask.dueWithin != null ? Math.max(10, Math.min(1440, Number(ask.dueWithin) || 120)) : undefined;
+          a.watches = [newWatch({ instruction, sources: [SAMPLE.id], until, hours: ask.hours ? hoursOf(ask.hours) : undefined, cadence, dueWithin })];
           a.sources = [];
-          a.dailyTurns = DAILY_TURNS;
+          const turns = ask.dailyTurns != null ? Math.round(Number(ask.dailyTurns)) : DAILY_TURNS;
+          if (!(turns >= 0 && turns <= 500)) throw new Error("A daily limit is 0 to 500 turns");
+          a.dailyTurns = turns;
           return { next: addAgent(file, a), out: { agent: a.id } };
         });
       case "rename":
@@ -283,13 +313,31 @@ export class AlwaysStore {
       }
       case "add-source": {
         const x = ask.source ?? {};
-        const secretEnv = String(x.secrets ?? "").split(/[\s,]+/).filter(Boolean).map((p) => { const [env, name] = p.split("="); return { env, name }; });
-        const src = newSource({ id: x.id, title: x.title, command: x.command, folder: String(x.folder ?? "").trim().replace(/^~(?=\/|$)/, this.home()), scope: x.scope, secretEnv,
-          origins: String(x.origins ?? "").split(/[\s,]+/).filter(Boolean), folders: String(x.folders ?? "").split(/[\s,]+/).filter(Boolean) });
         return this.editAgent(ws, ask.agent, (a) => {
-          if ((a.sources ?? []).some((s) => s.id === src.id)) throw new Error(`It has a source called ${src.id} already`);
-          const watches = (a.watches ?? []).map((w, i) => (i === 0 ? { ...w, sources: [...(w.sources ?? []).filter((id) => id !== SAMPLE.id), src.id] } : w));
+          const taken = new Set((a.sources ?? []).map((s) => s.id));
+          // No id given: its name's slug, made free (demo-thread, demo-thread-2, …).
+          let id = String(x.id ?? "").trim();
+          if (!id) {
+            if (!String(x.title ?? "").trim()) throw new Error("Give the source a name");
+            const base = slug(x.title).slice(0, 40);
+            id = base;
+            for (let i = 2; taken.has(id); i++) id = `${base}-${i}`;
+          }
+          const src = sourceOf(x, this.home(), id);
+          if (taken.has(src.id)) throw new Error(`It has a source called ${src.id} already`);
+          const watches = (a.watches ?? []).map((w, i) => (i === 0 ? { ...w, sources: [...(w.sources ?? []).filter((sid) => sid !== SAMPLE.id), src.id] } : w));
           return { ...a, sources: [...(a.sources ?? []), src], watches };
+        });
+      }
+      // A source changed in place (its id stays, so its watch and its report keep it). Its approval goes: whatever
+      // changed, Herdr runs nothing of it until it's approved again as shown.
+      case "edit-source": {
+        const x = ask.source ?? {};
+        return this.editAgent(ws, ask.agent, (a) => {
+          const old = (a.sources ?? []).find((s) => s.id === x.id);
+          if (!old) throw new Error("That source isn't there any more");
+          const src = { ...sourceOf(x, this.home(), old.id), limit: old.limit, approval: null };
+          return { ...a, sources: a.sources.map((s) => (s.id === old.id ? src : s)) };
         });
       }
       case "approve": {
@@ -322,24 +370,38 @@ export class AlwaysStore {
         if (id && !/^(main|[a-z0-9][a-z0-9_-]{0,31})$/.test(id)) throw new Error("An account is its id from Settings > Accounts (main, 2, …)");
         return this.editAgent(ws, ask.agent, (a) => ({ ...a, account: id || null }));
       }
+      // What its reviews and answers run on: a preset, or a provider of its own, with a model, effort and account over
+      // the preset's (each empty for the preset's, else the provider's default). A check reading meanwhile drops its page.
+      case "engine":
+        return this.editAgent(ws, ask.agent, (a) => withEngine(a, { preset: ask.preset ?? null, provider: ask.provider ?? null, model: ask.model ?? null,
+          effort: ask.effort ?? null, account: ask.account ?? null }, { levels: levelsOf(ask.provider) }));
       case "watch":
         if (!["active", "paused", "stopped"].includes(ask.state)) throw new Error("Not a watch state");
         // When it was paused or stopped is kept (stateAt): a snooze ending after it doesn't bring an item back.
         return this.editAgent(ws, ask.agent, (a) => ({ ...a, watches: (a.watches ?? []).map((w) => (w.id === ask.watch ? { ...w, state: ask.state, stateAt: Date.now() } : w)) }));
       case "edit-watch":
         // The watch named, else (a script staging it) the agent's first.
-        return this.editAgent(ws, ask.agent, (a) => ({ ...a, watches: (a.watches ?? []).map((w, i) => {
-          if (ask.watch ? w.id !== ask.watch : i !== 0) return w;
-          const instruction = String(ask.instruction ?? w.instruction).trim();
-          const until = ask.until !== undefined ? ask.until : resolveUntil(instruction) ?? w.until;
-          if (until != null && Number.isNaN(Date.parse(until))) throw new Error("The end time doesn't read");
-          const cadence = ask.cadence != null ? Math.max(5, Math.min(240, Number(ask.cadence) || w.cadence)) : w.cadence;
-          const dueWithin = ask.dueWithin != null ? Math.max(10, Math.min(1440, Number(ask.dueWithin) || 120)) : w.alert?.dueWithin;
-          const hours = ask.hours ? { ...w.hours, ...ask.hours } : w.hours;
-          const hm = /^([01]\d|2[0-3]):[0-5]\d$/;
-          if (!hm.test(hours.from) || !hm.test(hours.to) || hours.from >= hours.to || !["weekdays", "every"].includes(hours.days)) throw new Error("Hours are HH:MM to a later HH:MM, on weekdays or every day");
-          return { ...w, instruction, until, cadence, hours, alert: { ...w.alert, dueWithin } };
-        }) }));
+        return this.editAgent(ws, ask.agent, (a) => {
+          const watches = (a.watches ?? []).map((w, i) => {
+            if (ask.watch ? w.id !== ask.watch : i !== 0) return w;
+            const instruction = String(ask.instruction ?? w.instruction).trim();
+            const until = ask.until !== undefined ? ask.until : resolveUntil(instruction) ?? w.until;
+            if (until != null && Number.isNaN(Date.parse(until))) throw new Error("The end time doesn't read");
+            const cadence = ask.cadence != null ? Math.max(5, Math.min(240, Number(ask.cadence) || w.cadence)) : w.cadence;
+            const dueWithin = ask.dueWithin != null ? Math.max(10, Math.min(1440, Number(ask.dueWithin) || 120)) : w.alert?.dueWithin;
+            const hours = ask.hours ? hoursOf(ask.hours, w.hours) : w.hours;
+            return { ...w, instruction, until, cadence, hours, alert: { ...w.alert, dueWithin } };
+          });
+          // New hours that leave a morning or evening summary outside every watch's hours would silence it: refused,
+          // naming it, unless it was already left out before this edit (then the screen's Notices line says so).
+          const before = new Set(strandedSummaries(a).map((x) => x.kind));
+          const lost = strandedSummaries(a, watches).filter((x) => !before.has(x.kind));
+          if (lost.length) {
+            const h = watches.find((w) => (ask.watch ? w.id === ask.watch : true))?.hours ?? DEFAULT_HOURS;
+            throw new Error(`The ${lost.map((x) => `${x.kind} summary at ${x.time}`).join(" and ")} would never come with hours ${h.from}–${h.to}: change Summaries first, or keep it within the hours or at their end`);
+          }
+          return { ...a, watches };
+        });
       case "limit": {
         const n = Math.round(Number(ask.dailyTurns));
         if (!(n >= 0 && n <= 500)) throw new Error("A daily limit is 0 to 500 turns");

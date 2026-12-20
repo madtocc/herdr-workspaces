@@ -155,7 +155,12 @@ import { headWord, gitFolders, shownBranches, watchedFolders, headMoved, recheck
 // Workspace windows (ws-switcher's windows.js): windowask.js is a copy of ws-switcher's (scripts/copies.txt).
 import { sendElsewhere } from "./windowask.js";
 // Always-on agents (ws-switcher's always.js publishes them; alwaysfacts.js is a copy of its): a row each, kept while idle.
-import { STORE_KEY as ALWAYS_KEY, OPEN_KEY as ALWAYS_OPEN } from "./alwaysfacts.js";
+import { STORE_KEY as ALWAYS_KEY, OPEN_KEY as ALWAYS_OPEN, ASK_KEY as ALWAYS_ASK, pushAsk } from "./alwaysfacts.js";
+// What another screen asks the agent's screen to open on (ws-always reads it as it comes up): Remove… opens Setup with
+// its removal's confirmation, never deleting anything itself.
+const ALWAYS_INTENT = "workspaces.always.intent";
+// An ask of the always-on store (the switcher's always.js), as the agent's screen makes one.
+const alwaysAsk = (fields) => { const now = Date.now(); setShared(ALWAYS_ASK, pushAsk(shared(ALWAYS_ASK), fields, now, `${now}-ag-${Math.random().toString(36).slice(2, 8)}`)); };
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -475,6 +480,13 @@ export default class Agents extends View {
       this.handle = cx.focus_handle();
       this.handle.focus();
       this.at = Math.max(0, SORTS.findIndex((s) => s.id === sortOf().id));
+      this.pointerLast = pointKey(p.pointer);
+      return;
+    }
+    if (p?.alwaysMenu) {
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      this.at = 0;
       this.pointerLast = pointKey(p.pointer);
       return;
     }
@@ -2487,42 +2499,138 @@ export default class Agents extends View {
     return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : withAlpha(t.dim, "00"));
   }
 
-  // The shown workspace's always-on agents (ws-switcher's store), a row each whether or not anything runs: its name,
-  // then what it's doing (paused, checking, how many need you, else waiting), and New always-on agent. A click opens
-  // its screen (ws-always) through the switcher; the row it shows is lit.
+  // The shown workspace's always-on agents (ws-switcher's store), a row each whether or not anything runs, under a
+  // folding "Always-on" heading like the groups below it: its icon tinted by what it's doing, its name, what it's doing
+  // (alwaysfacts rowLabel: Setup, Sample demo, Trial, N needs you, Paused, …), then on hover ⋯ (the right-click menu's),
+  // and its state at the far right. A click opens its screen (ws-always) through the switcher; the row it shows is lit.
+  // With none (and its file readable) nothing at all is drawn here: New always-on agent is the header's icon.
   alwaysRows(t, ws) {
     const entry = shared(ALWAYS_KEY)?.ws?.[ws.id];
     const list = entry?.agents ?? [];
+    if (!list.length && !entry?.corrupt) return null;
     const open = shared(ALWAYS_OPEN);
     const lit = (id) => shared("workspaces.screen")?.screen === "agent" && open?.ws === ws.id && open?.agent === id;
     const go = (id) => run(`ws-switcher.show/agent/${ws.id}/${id}`, {});
-    const words = (r) => (r.status === "paused" || r.watch === "paused" ? "Paused" : r.watch === "stopped" ? "Stopped" : r.watch === "expired" ? "Expired" : r.status === "checking" ? "Checking…" : r.count ? `${r.count} needs you` : r.look ? "Needs a look: a source" : "Waiting for its next check");
-    const rows = list.map((a) => {
+    const fold = "always-on";
+    const folded = this.folded.has(fold);
+    // A source waiting for approval is Setup's next step, not trouble: only a started agent's look is urgent.
+    const looks = (r) => Boolean(r?.look) && (r.mode === "trial" || r.mode === "live");
+    const urgent = list.some((a) => (a.row?.count ?? 0) > 0 || looks(a.row));
+    const header = h_flex().id("ag-always-head").px(8).pt(8).h(30).flex_none().gap(6).items_center().text_size(11).font_medium().cursor_pointer()
+      .hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => this.toggleFold(fold, cx))
+      .child(div().truncate().text_color(t.dim).child("Always-on"))
+      .child(div().text_color(t.dim).child(String(list.length)))
+      .child(div().flex_1())
+      .when(folded, (el) => el
+        .when(urgent, (el) => el.child(this.status(t, { status: "blocked" }, true)))
+        .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)));
+    const rows = folded ? [] : list.map((a) => {
       const r = a.row ?? { count: 0, status: "waiting" };
       const id = `ag-always-${a.id}`;
-      return v_flex().id(id).mx(8).px(8).py(5).flex_none().rounded(6).cursor_pointer()
-        .bg(lit(a.id) ? t.selected : t.chrome).hover((s) => s.bg(lit(a.id) ? t.selected : t.hover))
-        .tooltip(`${a.name}: always-on agent`)
+      const words = r.label ?? (r.status === "paused" ? "Paused" : r.status === "checking" ? "Checking…" : r.count ? `${r.count} needs you` : "Waiting");
+      const off = r.status === "paused" || r.watch === "paused" || r.watch === "stopped" || r.watch === "expired";
+      const hot = r.count > 0 || looks(r);
+      const tint = hot ? t.blocked : r.status === "checking" ? t.working : off ? t.dim : t.muted;
+      const quiet = this.tipOff === id;
+      const menu = (cx, at, press) => { this.tipOff = id; cx.notify(); this.alwaysMenuAt(ws, a, at, press); };
+      return h_flex().id(id).h(40).px(8).flex_none().rounded(8).items_center().gap(9).cursor_pointer()
+        .when(lit(a.id), (el) => el.bg(t.selected))
+        .hover((s) => s.bg(t.hover))
+        .on_hover((on, cx) => {
+          if (on) this.hovered = id;
+          else if (this.hovered === id) { this.hovered = null; this.tipOff = null; }
+          cx.notify();
+        })
         .on_click(() => go(a.id))
-        .child(h_flex().gap(6).items_center()
-          .child(div().size(6).flex_none().rounded_full().bg(r.status === "attention" || r.look ? t.blocked : r.status === "paused" ? t.dim : r.status === "checking" ? t.working : t.border))
-          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(a.name)))
-        .child(div().pl(12).truncate().text_size(11).text_color(r.status === "attention" ? t.foreground : t.dim).child(words(r)));
+        .on_mouse_down("right", (e, cx) => { cx.stop_propagation(); menu(cx, null, pressAt(e)); })
+        .child(svg("mods/ws-agents/always-on.svg").size(14).flex_none().text_color(tint))
+        .child(v_flex().flex_1().min_w(0).gap(2)
+          .child(div().id(`${id}-name`).min_w(0).truncate().text_size(12.5).text_color(off ? t.muted : t.foreground).when(!quiet, (el) => el.tooltip(`${a.name}: always-on agent`)).child(a.name))
+          .child(div().min_w(0).truncate().text_size(11).text_color(hot ? t.foreground : t.dim).child(words)))
+        .when(this.hovered === id, (el) => el.child(this.more(t, `more-${id}`, (cx, at, press) => menu(cx, at, press), id)))
+        .child(this.alwaysState(t, { ...r, look: looks(r) }));
     });
-    // At most four rows tall (about 41 px each); more scroll inside, so the agents below keep their room.
-    return v_flex().id("ag-always").flex_none().pb(4)
-      .when(rows.length > 0, (el) => el.child(v_flex().id("ag-always-list").flex_none().max_h(168).overflow_y_scrollbar().children(rows)))
-      .when(Boolean(entry?.corrupt), (el) => el.child(div().id("ag-always-damaged").mx(16).py(2).text_size(11).text_color(t.blocked).child("The always-on agents file is damaged: left as it is")))
-      .child(h_flex().id("ag-always-new").mx(8).px(8).h(24).flex_none().gap(6).items_center().rounded(6).cursor_pointer()
-        .bg(lit("new") ? t.selected : t.chrome).hover((s) => s.bg(t.hover))
-        .text_size(12).text_color(t.dim).on_click(() => go("new"))
-        .child(svg("mods/workspace-chrome/plus.svg").size(11)).child("New always-on agent"));
+    // At most four rows tall; more scroll inside, so the agents below keep their room.
+    return v_flex().id("ag-always").flex_none().px(8).pb(4)
+      .child(header)
+      .when(rows.length > 0, (el) => el.child(v_flex().id("ag-always-list").flex_none().max_h(184).overflow_y_scrollbar().children(rows)))
+      .when(Boolean(entry?.corrupt) && !folded, (el) => el.child(div().id("ag-always-damaged").px(8).py(2).text_size(11).text_color(t.blocked).child("The always-on agents file is damaged: left as it is")));
+  }
+  // An always-on row's state at its far right: checking spins; something for you is its count (or !); else a dot.
+  alwaysState(t, r) {
+    if (r.status === "checking") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
+    if (r.count > 0) return div().h(16).min_w(16).px(4).flex_none().rounded(8).bg(t.blocked).flex().items_center().justify_center().text_size(10).font_medium().text_color(t.solid_foreground ?? t.background).child(String(r.count));
+    if (r.look) return div().size(7).mx(3).flex_none().rounded(4).bg(t.blocked);
+    const off = r.status === "paused" || r.watch;
+    return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(off ? t.dim : t.idle ?? t.dim);
+  }
+  // Its menu (⋯ or right-click): Open, Check now (when it can), Pause or Resume, Remove… (opens its confirmation).
+  alwaysMenuAt(ws, a, at, press) {
+    const r = a.row ?? {};
+    const active = (a.watchStates ?? []).some((w) => w.state === "active");
+    const started = a.mode === "trial" || a.mode === "live";
+    const canCheck = started && !a.paused && active && (a.sources ?? []).some((s) => s.view?.approved);
+    const f = { ws: ws.id, agent: a.id, name: a.name, paused: Boolean(a.paused), canCheck, label: r.label ?? "" };
+    openOverlay({ mod: "ws-agents", kind: "popup", width: 220, height: 4 * 31 + 40, ...(at ? { at } : {}), props: { alwaysMenu: f, pointer: press ?? null } });
+  }
+  alwaysMenu(t) {
+    const f = props().alwaysMenu;
+    const items = [
+      { id: "open", label: "Open", icon: "mods/ws-agents/always-on.svg" },
+      { id: "check", label: "Check now", icon: "mods/ws-agents/refresh.svg", disabled: !f.canCheck },
+      { id: "pause", label: f.paused ? "Resume" : "Pause", icon: f.paused ? "mods/ws-agents/play.svg" : "mods/ws-agents/pause.svg" },
+      { id: "remove", label: "Remove…", icon: "mods/ws-agents/trash.svg", danger: true, sep: true },
+    ];
+    const act = (it) => {
+      if (!it || it.disabled) return;
+      closeOverlay(props().overlay);
+      if (it.id === "open") return run(`ws-switcher.show/agent/${f.ws}/${f.agent}`, {});
+      if (it.id === "check") return alwaysAsk({ action: "check-now", ws: f.ws, agent: f.agent });
+      if (it.id === "pause") return alwaysAsk({ action: "pause", ws: f.ws, agent: f.agent, paused: !f.paused });
+      // Remove…: the agent's screen, on Setup with what it would delete, asking first.
+      setShared(ALWAYS_INTENT, { ws: f.ws, agent: f.agent, tab: "setup", remove: true, at: Date.now() });
+      run(`ws-switcher.show/agent/${f.ws}/${f.agent}`, {});
+    };
+    return v_flex()
+      .id("always-menu")
+      .track_focus(this.handle)
+      .w_full()
+      .min_h(0)
+      .p(5)
+      .bg(t.popover)
+      .text_size(12.8)
+      .on_key_down((e, cx) => {
+        if (e.key === "down") this.at = (this.at + 1) % items.length;
+        else if (e.key === "up") this.at = (this.at + items.length - 1) % items.length;
+        else if (e.key === "enter") return act(items[this.at]);
+        else return;
+        cx.notify();
+      })
+      .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(f.label ? `${f.name} · ${f.label}` : f.name))
+      .children(items.map((it, i) => v_flex()
+        .when(Boolean(it.sep), (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+        .child(h_flex()
+          .id(`alm-${it.id}`)
+          .h(31)
+          .px(8)
+          .gap(9)
+          .rounded(7)
+          .items_center()
+          .text_color(it.danger ? t.blocked : it.disabled ? t.dim : t.foreground)
+          .when(i === this.at, (el) => el.bg(t.selected))
+          .on_mouse_move((e, cx) => this.pointerRow(i, e, cx))
+          .on_click(() => act(it))
+          .when(Boolean(it.disabled), (el) => el.tooltip("Only a started agent that isn't paused, with an approved source and an active watch"))
+          .child(svg(it.icon).size(14).flex_none().text_color(it.danger ? t.blocked : it.disabled ? t.dim : t.muted))
+          .child(div().flex_1().min_w(0).truncate().child(it.label)))));
   }
 
   render(cx) {
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
     if (props()?.agentMenu) return this.agentMenu(t);
+    if (props()?.alwaysMenu) return this.alwaysMenu(t);
     if (props()?.accountMenu) return this.accountMenu(t);
     if (props()?.send) return this.sendDialog(t);
     if (props()?.handoff) return this.handoffDialog(t);
@@ -2825,6 +2933,22 @@ export default class Agents extends View {
                 .on_click((_e, cx) => { this.tipOff = "ag-sort"; openOverlay({ mod: "ws-agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true, pointer: this.sortPress ?? null } }); cx.notify(); })
                 .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
               "ag-sort", `Sort agents: ${sortLabel(sort)}`))
+            // New always-on agent: its setup screen (ws-always), lit while that's what's shown.
+            .when(Boolean(ws), (el) => el.child(this.quietTip(
+              div()
+                .id("ag-always-new")
+                .ml(2)
+                .size(22)
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(5)
+                .text_color(t.dim)
+                .when(shared("workspaces.screen")?.screen === "agent" && shared(ALWAYS_OPEN)?.ws === ws?.id && shared(ALWAYS_OPEN)?.agent === "new", (el) => el.bg(t.selected).text_color(t.foreground))
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .on_click((_e, cx) => { this.tipOff = "ag-always-new"; run(`ws-switcher.show/agent/${ws.id}/new`, {}); cx.notify(); })
+                .child(svg("mods/ws-agents/always-on.svg").size(14)),
+              "ag-always-new", "New always-on agent")))
             // + : the + menu with only the agents and presets, starting in the shown space. Only in Scratch
             // and All spaces: with Projects, each project row has its own + (ws-spaces), so a start says its folder.
             // Not while the workspace has no space: the tab bar's + makes one.
@@ -2844,7 +2968,8 @@ export default class Agents extends View {
               "ag-new", "Start an agent"))),
         ),
       )
-      .when(!collapsed && Boolean(ws), (el) => el.child(this.alwaysRows(t, ws)))
+      // Nothing at all while the workspace has no always-on agent (alwaysRows gives null then).
+      .when(!collapsed && Boolean(ws), (el) => { const always = this.alwaysRows(t, ws); return always ? el.child(always) : el; })
       .when(Boolean(this.noNode) && !collapsed, (el) => el.child(div().id("agents-no-node").px(16).pb(6).text_size(11.5).text_color(t.dim)
         .child("Agent numbers, Fork, Copy conversation id and Wipe need Node (20.6 or newer) on your PATH.")))
       .when(list.length === 0 && !collapsed && !(ws && (shared(ALWAYS_KEY)?.ws?.[ws.id]?.agents ?? []).length), (el) =>
