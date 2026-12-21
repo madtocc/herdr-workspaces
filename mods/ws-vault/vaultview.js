@@ -475,16 +475,20 @@ export function footNote(form, { status = null, mac = true } = {}) {
 // The scope's name for the pill and the chips: the workspace's name, or "Every workspace".
 export const scopeName = (scope, wsName) => (scope === "global" ? "Every workspace" : wsName || scopeWorkspace(scope) || scope);
 
-// When an existing secret was added (for the header's second line), or null when createdAt is absent:
-// "Added 17 Dec" this year, "Added 25 Nov 2025" another year, with the full date and time on hover.
+// When an existing secret was added, or last changed (for the header's second line), or null when
+// createdAt is absent: "Added 17 Dec" this year, "Added 25 Nov 2025" another year; once it was
+// changed after it was made (updatedAt more than CHANGED_AFTER_MS past createdAt: making one writes
+// both, sometimes a moment apart), "Updated 19 Dec" in its place. The hover gives the full date and
+// time of each: "Added 17 Dec 2026, 09:05 · Updated 19 Dec 2026, 14:30".
+export const CHANGED_AFTER_MS = 60 * 1000;
 export function addedLabel(e, now = Date.now()) {
   if (!e || typeof e.createdAt !== "number" || !Number.isFinite(e.createdAt)) return null;
-  const d = new Date(e.createdAt);
   const cur = new Date(now);
-  const day = `${d.getDate()} ${MONTHS[d.getMonth()]}`;
-  const text = d.getFullYear() === cur.getFullYear() ? `Added ${day}` : `Added ${day} ${d.getFullYear()}`;
-  const tip = `Added ${day} ${d.getFullYear()}, ${two(d.getHours())}:${two(d.getMinutes())}`;
-  return { text, tip };
+  const short = (ms) => { const d = new Date(ms); const day = `${d.getDate()} ${MONTHS[d.getMonth()]}`; return d.getFullYear() === cur.getFullYear() ? day : `${day} ${d.getFullYear()}`; };
+  const full = (ms) => { const d = new Date(ms); return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${two(d.getHours())}:${two(d.getMinutes())}`; };
+  const changed = typeof e.updatedAt === "number" && Number.isFinite(e.updatedAt) && e.updatedAt - e.createdAt > CHANGED_AFTER_MS;
+  if (!changed) return { text: `Added ${short(e.createdAt)}`, tip: `Added ${full(e.createdAt)}` };
+  return { text: `Updated ${short(e.updatedAt)}`, tip: `Added ${full(e.createdAt)} · Updated ${full(e.updatedAt)}` };
 }
 
 // ---- the header: Copy name and Rename ----
