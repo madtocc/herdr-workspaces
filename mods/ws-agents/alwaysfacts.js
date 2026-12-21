@@ -878,7 +878,7 @@ export const SLACK_READ_WORDS = "read user profile, read channel, read thread";
 export function connectorSlackScope(m) {
   const base = slackScope({ ...m, team: m.teamName || m.team });
   const who = `${m.connectionName ? `${m.connectionName}: ` : ""}${m.teamName || m.team} as ${m.meName || m.me}`;
-  return `Connected account ${who} · ${base.replace(/^Slack [^:]*: /, "")} · one read run on Haiku through the Claude account's Slack connector, allowed only ${SLACK_READ_WORDS}; nothing that writes`.slice(0, 500);
+  return `Connected account ${who} · ${base.replace(/^Slack [^:]*: /, "")} · read runs on Haiku through the Claude account's Slack connector, allowed only ${SLACK_READ_WORDS}; nothing that writes`.slice(0, 500);
 }
 export function connectorSlackSource({ id, title, script, dir, ws, agent, ...fields }) {
   const { meta, config } = connectorSlackConfig(fields, { ws, agent, id });
@@ -941,7 +941,7 @@ export const CALENDAR_READ_WORDS = "list events, get event";
 // What approval shows for one: the account, its calendars, the range and what's read, and how.
 export function connectorCalendarScope(m) {
   const c = Object.values(m.calendars);
-  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}Google Calendar as ${m.me} · ${c.slice(0, 6).join(", ")}${c.length > 6 ? ` and ${c.length - 6} more` : ""} · ${calendarRangeWords(m.range)} · events added, moved or cancelled after the source starts, with their local time and time zone · one read run on Haiku through the Claude account's Google Calendar connector, allowed only ${CALENDAR_READ_WORDS}; nothing that writes`.slice(0, 500);
+  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}Google Calendar as ${m.me} · ${c.slice(0, 6).join(", ")}${c.length > 6 ? ` and ${c.length - 6} more` : ""} · ${calendarRangeWords(m.range)} · events added, moved or cancelled after the source starts, with their local time and time zone · read runs on Haiku through the Claude account's Google Calendar connector, allowed only ${CALENDAR_READ_WORDS}; nothing that writes`.slice(0, 500);
 }
 export function connectorCalendarSource({ id, title, script, dir, ws, agent, ...fields }) {
   const { meta, config } = connectorCalendarConfig(fields, { ws, agent, id });
@@ -1791,7 +1791,7 @@ export function callsPerCheck(src) {
   const m = sourceMeta(src?.meta);
   if (m?.kind === "slack") {
     const n = Object.keys(m.channels ?? {}).length;
-    if (m.connection) return { via: "claude", service: "slack", runs: 1, calls: null, basis: `1 read run on Haiku: the profile, then ${n} conversation${n === 1 ? "" : "s"} and their new replies` };
+    if (m.connection) return { via: "claude", service: "slack", runs: 1, calls: null, basis: `1 read run on Haiku: the profile, then ${n} conversation${n === 1 ? "" : "s"} and their new replies; more when there's a lot new` };
     return { via: "slack", runs: 0, calls: 1 + n, basis: `1 identity check + ${n} history read${n === 1 ? "" : "s"}, one per conversation` };
   }
   if (m?.kind === "github") {
@@ -1804,13 +1804,13 @@ export function callsPerCheck(src) {
     // One read run: who the account is, then each calendar's events over the range. A followed meeting that left the
     // range is asked for by its id in a second run, on that check only.
     const n = Object.keys(m.calendars ?? {}).length;
-    return { via: "claude", service: "googlecalendar", runs: 1, calls: null, basis: `1 read run on Haiku: the account, then ${n === 1 ? "1 calendar's" : `${n} calendars'`} events over the dates; 1 more run on a check where a followed meeting left them` };
+    return { via: "claude", service: "googlecalendar", runs: 1, calls: null, basis: `1 read run on Haiku: the account, then ${n === 1 ? "1 calendar's" : `${n} calendars'`} events over the dates; 1 more run on a check where a followed meeting left them, and more when there's a lot new` };
   }
   if (m?.kind === "gmail") {
     // One read run: who the account is, its labels, then each label's recent messages (ids, dates and labels only). A
     // check that finds new messages opens them in a second run (sender, subject and snippet).
     const n = Object.keys(m.labels ?? {}).length;
-    return { via: "claude", service: "gmail", runs: 1, calls: null, basis: `1 read run on Haiku: the account, then ${n === 1 ? "1 label's" : `${n} labels'`} recent messages; 1 more run on a check with new mail, to open it` };
+    return { via: "claude", service: "gmail", runs: 1, calls: null, basis: `1 read run on Haiku: the account, then ${n === 1 ? "1 label's" : `${n} labels'`} recent messages; 1 more run on a check with new mail, to open it, and more when there's a lot new` };
   }
   if (m?.kind === "markdown") return { via: "local", runs: 0, calls: 0, basis: "reads a file on this Mac" };
   return { via: "local", runs: 0, calls: null, basis: "a command of your own: its calls aren't known" };

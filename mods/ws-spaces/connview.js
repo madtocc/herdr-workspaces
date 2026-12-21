@@ -4,7 +4,7 @@
 // "workspaces.connectors.ask").
 //
 // Top: what this Mac has to read through: its Claude accounts (Settings > Accounts) and gh's logins, when they were last
-// looked at, and Check again. Then the four services, each with its accounts (name, verified identity, the Claude
+// looked at, and Check again. Then the four services, each with its accounts (name, identity, the Claude
 // account it's read through, who uses it, its state, Rename, Remove) and the next action: Add account, or why no
 // account can be added (no Claude account, the claude.ai connector not authorized for any, gh not signed in) with the
 // way to fix it (Settings > Accounts, claude.ai's connectors, gh auth login). Herdr asks for no key, token or password.
@@ -14,6 +14,10 @@
 // GitHub's GET user through gh as that login (no model), and gh's active account isn't switched. An account whose connector stopped answering or that reported another
 // identity says why, when it last read, and Check again. Remove first shows what stops and what stays (connfacts
 // disconnectPreview). A plan limit on a Claude account or a rate limit says what waits and until when.
+// Gmail's connector doesn't name its account, so its address is never called verified: "Sends mail as" and how Herdr
+// knows it (GMAIL_NOTE); with several senders the person picks the account's own (none picked for them), and one that
+// starts sending as another address stops until the person says it's the same mailbox.
+// Every control goes through stop() (Tab's walk, in drawn order: build them in that order) and lit().
 //
 // Above the list, Accounts | Usage. Accounts also lists agents' one-time lookups waiting for you (Review opens the
 // request's prompt, connrequest.js). Usage lists this workspace's usage.jsonl (wssettings loadUsage, every 4 s while
@@ -23,8 +27,12 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { shared, setShared, openOverlay, run } from "herdr";
 import { STORE_KEY, ASK_KEY, ANSWER_KEY, SERVICES, serviceOf, identityLabel, connectionNameProblem, dependents, usedByLabel, lastRead, disconnectPreview, holdFor, holdWords,
-  askWords, usageWords, USAGE_SHOWN, serviceNeed, usableAccounts, viaLabel, CLAUDE_CONNECTORS_URL, toolWords, READ_MODEL, connectionTrouble } from "./connfacts.js";
+  askWords, usageWords, USAGE_SHOWN, serviceNeed, usableAccounts, viaLabel, CLAUDE_CONNECTORS_URL, toolWords, READ_MODEL, connectionTrouble, GMAIL_NOTE, identityMatches, uniqueName, seenKey } from "./connfacts.js";
 
+// A label as wide as the widest of its words (Check again / Checking…; Save changes / Saving… / Retry save), so the
+// buttons beside it don't move as it changes.
+export const steady = (shown, all) => v_flex().items_center().child(div().child(shown))
+  .children(all.filter((w) => w !== shown).map((w) => div().h(0).overflow_hidden().invisible().child(w)));
 const rid = () => Math.random().toString(36).slice(2, 12).padEnd(8, "0");
 const minutesLeft = (at) => Math.max(0, Math.ceil((at - Date.now()) / 60e3));
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -82,6 +90,16 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
       .when(i > 0, (el) => el.border_t_1().border_color(t.border))
       .child(div().w(120).flex_none().text_size(12.5).text_color(t.muted).child(k))
       .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.foreground).child(v))));
+  // One of a list to pick from (a Claude account, a gh login, an address): ✓ on the picked one, the accent border on the lit one.
+  const pickRow = (id, label, on, pick, { note = null, off = false } = {}) => {
+    if (!off) stop(id, pick);
+    return h_flex().id(id).h(32).px(10).gap(8).items_center().rounded(6).border_1()
+      .border_color(lit(id) ? t.accent : on ? t.input : t.border).when(on, (el) => el.bg(t.selected))
+      .when(!off, (el) => el.cursor_pointer().hover((st) => st.bg(t.selected)).on_click((_e, cx) => { dlg.focus = id; pick(cx); }))
+      .child(div().w(14).flex_none().text_color(on ? t.accent : t.dim).child(on ? "✓" : "○"))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(label))
+      .when(Boolean(note), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.muted).child(note)));
+  };
 
   // Adding an account (criterion 2), in place of the list: the Claude account, then who it is, then its name.
   if (dlg.connAdd) {
@@ -93,18 +111,28 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
         : `${wsName} only: other workspaces don't see it. Herdr reads it through the Claude account you pick, with that account's claude.ai ${s?.name} connector. It asks for no password or token.`, "dim"));
     if (a.step === "named" && a.pending) {
       const p = a.pending;
-      const nameProblem = p.already ? `Already in ${wsName} as ${p.already}` : connectionNameProblem(dlg.connNameIn.value(), mine.connections, null);
+      // A Gmail account whose sent mail comes from several addresses: which one is its own is the person's to say.
+      const senders = a.service === "gmail" ? p.identity.senders ?? [] : [], several = senders.length > 1;
+      const own = several ? a.address ?? null : p.identity.user;
+      const already = several ? mine.connections.find((c) => c.service === p.service && own && identityMatches(c.identity, { ...p.identity, user: own }))?.name : p.already;
+      const nameProblem = already ? `Already in ${wsName} as ${already}` : connectionNameProblem(dlg.connNameIn.value(), mine.connections, null);
+      // The name offered follows the picked address, unless the person typed one.
+      const pickSender = (x) => (cx) => {
+        const offered = a.offered ?? p.suggested ?? "", next = uniqueName(x, mine.connections);
+        if (dlg.connNameIn.value() === offered) dlg.connNameIn.set_value(next);
+        dlg.connAdd = { ...a, address: x, offered: next }; dlg.connError = null; cx.notify();
+      };
       return v_flex().flex_1().min_h(0).gap(12).child(head)
         .child(v_flex().id("conn-add-body").flex_1().min_h(0).overflow_y_scrollbar().gap(10)
-        .child(rowsBox(gh ? [
-          ["Verified as", `@${p.identity.userName} on GitHub (user id ${p.identity.user})`],
-          ["Read through", viaLabel(p.via, accounts)],
-        ] : [
-          ["Verified as", `${p.identity.userName} (${p.identity.user})`],
-          ["Slack workspace", p.identity.teamName],
-          ...(p.identity.email ? [["Email", p.identity.email]] : []),
+        .child(rowsBox([
+          ...(gh ? [["Verified as", `@${p.identity.userName} on GitHub (user id ${p.identity.user})`]]
+            : a.service === "slack" ? [["Verified as", `${p.identity.userName} (${p.identity.user})`], ["Slack workspace", p.identity.teamName], ...(p.identity.email ? [["Email", p.identity.email]] : [])]
+              : a.service === "gmail" ? [["Sends mail as", several ? `${senders.length} addresses, ${p.identity.top} the most` : p.identity.user], ["Not verified", `${GMAIL_NOTE}. Save it only if that's the mailbox you mean.`]]
+                : [["Verified as", p.identity.user]]),
           ["Read through", viaLabel(p.via, accounts)],
         ], "conn-add-who"))
+        .when(several, (el) => el.child(div().text_size(12.5).font_medium().text_color(t.foreground).child("Which address is this account's own?"))
+          .child(v_flex().gap(4).children(senders.map((x, i) => pickRow(`conn-add-from-${i}`, x, own === x, pickSender(x), { off: busy })))))
         .child(div().text_size(12).text_color(t.muted).child("Name it (agents' Setup shows this name)"))
         .child(h_flex().id(stop("ws-set-conn-name", () => dlg.connNameIn.focus())).w(260).h(30).items_center()
           .child(Input.new(dlg.connNameIn).w_full().h(30).px(8).rounded(6).border_1().border_color(lit("ws-set-conn-name") ? t.accent : t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
@@ -113,7 +141,7 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
         .child(line("conn-add-expire", `Not saved until you press Save (this check is kept ${minutesLeft(p.expiresAt)} more minutes). Saving starts no watch: agents pick the account in Setup.`, "dim")))
         .child(h_flex().flex_none().gap(8).justify_end()
           .child(button("conn-add-cancel", "Cancel", back, { off: busy }))
-          .child(button("conn-add-save", "Save", (cx) => connAsk(dlg, { action: "add", ws, pending: p.id, name: dlg.connNameIn.value() }, cx), { primary: true, off: busy || Boolean(nameProblem) })));
+          .child(button("conn-add-save", "Save", (cx) => connAsk(dlg, { action: "add", ws, pending: p.id, name: dlg.connNameIn.value(), ...(several ? { address: own } : {}) }, cx), { primary: true, off: busy || !own || Boolean(nameProblem) })));
     }
     const reading = a.step === "reading" && busy;
     // GitHub: the logins gh is signed in to (none picked for the person).
@@ -122,12 +150,7 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
       return v_flex().flex_1().min_h(0).gap(12).child(head)
         .child(v_flex().id("conn-add-body").flex_1().min_h(0).overflow_y_scrollbar().gap(10)
         .child(div().text_size(12.5).font_medium().text_color(t.foreground).child("Which gh login?"))
-        .child(v_flex().gap(4).children(logins.map((l) => h_flex().id(`conn-add-gh-${l}`).h(32).px(10).gap(8).items_center().rounded(6).cursor_pointer().border_1()
-          .border_color(a.login === l ? t.accent : t.border).when(a.login === l, (el) => el.bg(t.selected)).hover((st) => st.bg(t.selected))
-          .on_click((_e, cx) => { if (!reading) { dlg.connAdd = { ...a, login: l }; cx.notify(); } })
-          .child(div().w(14).flex_none().text_color(a.login === l ? t.accent : t.dim).child(a.login === l ? "✓" : "○"))
-          .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(`gh: ${l}`))
-          .child(div().flex_none().text_size(11.5).text_color(t.muted).child("signed in")))))
+        .child(v_flex().gap(4).children(logins.map((l) => pickRow(`conn-add-gh-${l}`, `gh: ${l}`, a.login === l, (cx) => { dlg.connAdd = { ...a, login: l }; cx.notify(); }, { note: "signed in", off: reading }))))
         .when(!logins.length, (el) => el.child(line("conn-add-none", serviceNeed(accounts, a.service)?.words ?? "gh isn't signed in to GitHub: run gh auth login in a terminal, then Check again.", "blocked")))
         .child(line("conn-add-how", "Herdr asks GitHub who that login is (one GET call through gh, no model) and shows it before anything is saved. gh's active account stays as it is.", "dim"))
         .when(reading, (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(13).flex_none().text_color(t.muted))
@@ -142,12 +165,7 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
     return v_flex().flex_1().min_h(0).gap(12).child(head)
       .child(v_flex().id("conn-add-body").flex_1().min_h(0).overflow_y_scrollbar().gap(10)
       .child(div().text_size(12.5).font_medium().text_color(t.foreground).child("Which Claude account?"))
-      .child(v_flex().gap(4).children(usable.map((x) => h_flex().id(`conn-add-acc-${x.id}`).h(32).px(10).gap(8).items_center().rounded(6).cursor_pointer().border_1()
-        .border_color(a.account === x.id ? t.accent : t.border).when(a.account === x.id, (el) => el.bg(t.selected)).hover((st) => st.bg(t.selected))
-        .on_click((_e, cx) => { if (!reading) { dlg.connAdd = { ...a, account: x.id }; cx.notify(); } })
-        .child(div().w(14).flex_none().text_color(a.account === x.id ? t.accent : t.dim).child(a.account === x.id ? "✓" : "○"))
-        .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(`Claude: ${x.label}`))
-        .child(div().flex_none().text_size(11.5).text_color(t.muted).child(`${s?.name} connector answers`)))))
+      .child(v_flex().gap(4).children(usable.map((x) => pickRow(`conn-add-acc-${x.id}`, `Claude: ${x.label}`, a.account === x.id, (cx) => { dlg.connAdd = { ...a, account: x.id }; cx.notify(); }, { note: `${s?.name} connector answers`, off: reading }))))
       .children(others.map((x) => line(`conn-add-off-${x.id}`, `Claude: ${x.label} · ${x.signedIn === false ? "signed out" : x.servers?.[a.service] === "needs-auth" ? `its ${s?.name} connector isn't authorized` : x.servers?.[a.service] ? `its ${s?.name} connector isn't available` : "not looked at yet"}`, "dim")))
       .when(!usable.length, (el) => el.child(line("conn-add-none", serviceNeed(accounts, a.service)?.words ?? "No Claude account can read it yet.", "blocked")))
       .child(line("conn-add-how", `Herdr runs one identity read on that account (a short Claude run on ${READ_MODEL === "haiku" ? "Haiku" : READ_MODEL}, allowed only ${toolWords(a.service, "identity")}) and shows who it is before anything is saved.`, "dim"))
@@ -169,12 +187,23 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
       return v_flex().flex_1().min_h(0).gap(12)
         .child(div().flex_none().text_size(14).font_semibold().text_color(t.foreground).child(pv.title))
         .child(div().text_size(12).text_color(t.muted).child(`${serviceOf(c.service)?.name ?? c.service} · ${identityLabel(c)} · ${viaLabel(c.via, accounts)}`))
-        .child(rowsBox(pv.rows, "conn-dc"))
-        .child(h_flex().gap(8).justify_end()
+        .child(v_flex().id("conn-dc-body").flex_1().min_h(0).overflow_y_scrollbar().child(rowsBox(pv.rows, "conn-dc")))
+        .child(h_flex().flex_none().gap(8).justify_end()
           .child(button("conn-dc-cancel", "Keep it", (cx) => { dlg.connDisconnect = null; cx.notify(); }))
           .child(button("conn-dc-go", pv.go, (cx) => { const id = dlg.connDisconnect; dlg.connDisconnect = null; dlg.connError = null; connAsk(dlg, { action: "disconnect", ws, connection: id }, cx); }, { danger: true, off: busy })));
     }
   }
+
+  // Accounts | Usage. Built before what's under it, and Usage returned first, so Tab walks only what's drawn, in order.
+  const paneBtn = (id, label) => {
+    const sid = `conn-pane-${id}`, on = (dlg.connPane ?? "accounts") === id;
+    const act = (cx) => { dlg.connPane = id; if (id === "usage") dlg.loadUsage?.(cx, true); cx.notify(); };
+    stop(sid, act);
+    return h_flex().id(sid).h(28).px(12).items_center().rounded(7).border_1().border_color(lit(sid) ? t.accent : "#00000000").cursor_pointer().text_size(12.5)
+      .bg(on ? t.selected : t.raised).text_color(on ? t.foreground : t.muted).on_click((_e, cx) => { dlg.focus = sid; act(cx); }).child(label);
+  };
+  const panes = h_flex().id("conn-panes").gap(6).flex_none().child(paneBtn("accounts", "Accounts")).child(paneBtn("usage", "Usage"));
+  if (dlg.connPane === "usage") return v_flex().flex_1().min_h(0).gap(10).child(panes).child(usageView(dlg, t, { line, agentsHere, stop, lit }));
 
   // What this Mac reads through: its Claude accounts and gh, when they were looked at, Check again.
   const checking = Boolean(store?.checking);
@@ -186,15 +215,8 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
         .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.muted).child(!accounts
           ? (checking ? "Looking at this Mac's Claude accounts and gh…" : "Herdr hasn't looked at this Mac's Claude accounts yet.")
           : `Read through ${claudeNames.length ? `Claude: ${claudeNames.join(", ")}` : "no signed-in Claude account"}${accounts.gh?.logins?.length ? ` · gh: ${accounts.gh.logins.join(", ")}` : ""} · looked at ${when(accounts.at)}`))
-        .child(button("conn-look", checking ? "Checking…" : "Check again", (cx) => { dlg.connError = null; connAsk(dlg, { action: "accounts" }, cx); }, { small: true, off: checking || busy })))
+        .child(button("conn-look", steady(checking ? "Checking…" : "Check again", ["Check again", "Checking…"]),(cx) => { dlg.connError = null; connAsk(dlg, { action: "accounts" }, cx); }, { small: true, off: checking || busy })))
       .child(div().text_size(11.5).text_color(t.dim).child("Herdr keeps no password or token: each read runs on a Claude account's own claude.ai connectors (or gh), and only that service's read tools are allowed."));
-
-  // Accounts | Usage.
-  const paneBtn = (id, label) => h_flex().id(`conn-pane-${id}`).h(28).px(12).items_center().rounded(7).cursor_pointer().text_size(12.5)
-    .bg((dlg.connPane ?? "accounts") === id ? t.selected : t.raised).text_color((dlg.connPane ?? "accounts") === id ? t.foreground : t.muted)
-    .on_click((_e, cx) => { dlg.connPane = id; if (id === "usage") dlg.loadUsage?.(cx, true); cx.notify(); }).child(label);
-  const panes = h_flex().id("conn-panes").gap(6).flex_none().child(paneBtn("accounts", "Accounts")).child(paneBtn("usage", "Usage"));
-  if (dlg.connPane === "usage") return v_flex().flex_1().min_h(0).gap(10).child(panes).child(usageView(dlg, t, { line, agentsHere }));
 
   // Agents' one-time lookups waiting for the person here: Review opens the prompt (the only place they're answered).
   const asks = (mine.requests ?? []).filter((r) => r.state === "pending").sort((a, b) => a.at - b.at);
@@ -217,12 +239,12 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
   const rows = SERVICES.map((s) => {
     const conns = mine.connections.filter((c) => c.service === s.id);
     const need = serviceNeed(accounts, s.id);
-    const action = !s.ready ? div().flex_none().text_size(12).text_color(t.dim).child("Adding comes in a later update")
-      : button(`conn-add-${s.id}`, conns.length ? "Add another account" : "Add account", (cx) => { dlg.connAdd = { service: s.id, step: "pick", account: null }; dlg.connError = null; dlg.connSaid = null; cx.notify(); },
+    const action = !s.ready ? null : button(`conn-add-${s.id}`, conns.length ? "Add another account" : "Add account", (cx) => { dlg.connAdd = { service: s.id, step: "pick", account: null }; dlg.connError = null; dlg.connSaid = null; cx.notify(); },
         { small: true, primary: !need && !conns.length, off: Boolean(need) || busy, why: need?.words });
+    const fix = s.ready ? fixButton(s, need) : null; // once: each call is a stop of Tab's walk
     const needRow = need && (s.ready || need.why !== "unchecked") ? h_flex().id(`conn-need-${s.id}`).pl(28).pr(12).py(8).gap(10).items_center().border_t_1().border_color(t.border)
       .child(div().flex_1().min_w(0).text_size(12).text_color(s.ready ? t.working : t.dim).child(need.words))
-      .when(Boolean(fixButton(s, need)) && s.ready, (el) => el.child(fixButton(s, need))) : null;
+      .when(Boolean(fix), (el) => el.child(fix)) : null;
     const accountsRows = conns.map((c, i) => {
       const renaming = dlg.connRenaming === c.id;
       const nameProblem = renaming ? connectionNameProblem(dlg.connNameIn.value(), mine.connections, c.id) : null;
@@ -258,10 +280,12 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
         // What stopped, the last good read, then the place to fix it and Check again (criterion 10, F1).
         .when(attention, (el) => el.child(h_flex().id(`conn-att-${c.id}`).gap(10).items_start()
           .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.working)
-            .child(`${trouble?.words ?? c.why ?? "It stopped answering"}${c.attentionAt ? ` (seen ${when(c.attentionAt)})` : ""} · ${last ? `Last successful read ${when(last)}` : deps.length ? "No successful read yet" : "No agent reads through it yet"}. Nothing reads through it until Check again finds the same account.`))
+            .child(`${trouble?.words ?? c.why ?? "It stopped answering"}${c.attentionAt ? ` (seen ${when(c.attentionAt)})` : ""} · ${last ? `Last successful read ${when(last)}` : deps.length ? "No successful read yet" : "No agent reads through it yet"}. ${trouble?.fix === "confirm" ? "Nothing reads through it until you confirm it's the same mailbox; if it isn't, remove it." : "Nothing reads through it until Check again finds the same account."}`))
+          // Only for what's shown here: other senders found meanwhile are shown and asked about again.
+          .when(trouble?.fix === "confirm", (e2) => e2.child(button(`conn-same-${i}`, "It's the same mailbox", (cx) => { dlg.connError = null; connAsk(dlg, { action: "check", ws, connection: c.id, confirm: seenKey(c.seen) }, cx); }, { small: true, off: busy })))
           .when(trouble?.fix === "accounts", (e2) => e2.child(button(`conn-fix-acc-${i}`, "Open Settings > Accounts", (cx) => openAccounts(cx), { small: true })))
           .when(trouble?.fix === "claude-connectors", (e2) => e2.child(button(`conn-fix-acc-${i}`, "Open claude.ai connectors", (cx) => cx.open_url(CLAUDE_CONNECTORS_URL), { small: true })))
-          .child(button(`conn-check-${i}`, "Check again", (cx) => { dlg.connError = null; connAsk(dlg, { action: "check", ws, connection: c.id }, cx); }, { small: true, primary: true, off: busy }))))
+          .child(button(`conn-check-${i}`, "Check again", (cx) => { dlg.connError = null; connAsk(dlg, { action: "check", ws, connection: c.id }, cx); }, { small: true, primary: trouble?.fix !== "confirm", off: busy }))))
         .when(Boolean(hold), (el) => el.child(div().id(`conn-hold-${c.id}`).text_size(11.5).text_color(t.working).child(holdWords(hold, c.name, viaLabel(c.via, accounts)))));
     });
     return v_flex().id(`conn-svc-${s.id}`).flex_none()
@@ -269,7 +293,7 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
         .child(v_flex().flex_1().min_w(0)
           .child(div().text_size(13).font_semibold().text_color(s.ready ? t.foreground : t.muted).child(s.name))
           .child(div().truncate().text_size(11.5).text_color(t.dim).child(`${s.what} · through ${s.via === "gh" ? "gh" : `a Claude account's ${s.name} connector`}`)))
-        .child(action))
+        .when(Boolean(action), (el) => el.child(action)))
       .when(Boolean(needRow), (el) => el.child(needRow))
       .children(accountsRows);
   });
@@ -287,7 +311,7 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
 }
 
 // Connectors > Usage: this month per service, then the newest rows. Words only, never a payload.
-function usageView(dlg, t, { line, agentsHere }) {
+function usageView(dlg, t, { line, agentsHere, stop, lit }) {
   const u = dlg.usage;
   if (!u) return line("conn-usage-loading", "Reading usage…");
   // Scheduled rows name an agent and a source by id: their names from the always-on projection.
@@ -322,8 +346,12 @@ function usageView(dlg, t, { line, agentsHere }) {
         .children(lines.map(([k, w]) => div().id(`conn-usum-${s.id}-${k}`).text_size(12).text_color(t.muted).child(w))));
   });
   const kind = dlg.usageKind ?? "all";
-  const chip = (id, label) => h_flex().id(`conn-ukind-${id}`).h(24).px(10).items_center().rounded(6).cursor_pointer().text_size(12)
-    .bg(kind === id ? t.selected : t.background).text_color(kind === id ? t.foreground : t.muted).on_click((_e, cx) => { dlg.usageKind = id; cx.notify(); }).child(label);
+  const chip = (id, label) => {
+    const sid = `conn-ukind-${id}`, act = (cx) => { dlg.usageKind = id; cx.notify(); };
+    stop(sid, act);
+    return h_flex().id(sid).h(24).px(10).items_center().rounded(6).border_1().border_color(lit(sid) ? t.accent : "#00000000").cursor_pointer().text_size(12)
+      .bg(kind === id ? t.selected : t.background).text_color(kind === id ? t.foreground : t.muted).on_click((_e, cx) => { dlg.focus = sid; act(cx); }).child(label);
+  };
   const list = u.lists[kind] ?? u.lists.all, total = u.counts[kind] ?? u.counts.all;
   const shown = list.map(named);
   const hm = (t0) => { const d = new Date(t0), now = new Date(); const h = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; return d.toDateString() === now.toDateString() ? h : `${d.getDate()}/${d.getMonth() + 1} ${h}`; };

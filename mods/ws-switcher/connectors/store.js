@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { DIR, parseConnections, serializeConnections, plainWs, parseHolds, serializeHolds, noteHold, accountKey, parseAccounts, serializeAccounts,
-  parseRequests, serializeRequests, requestId, USAGE_BYTES, USAGE_KEEP, parseMeasured, serializeMeasured, noteMeasured } from "../connfacts.js";
+  parseRequests, serializeRequests, requestId, USAGE_BYTES, USAGE_KEEP, parseMeasured, serializeMeasured, noteMeasured, seenKey } from "../connfacts.js";
 
 export class ConnectorError extends Error {
   constructor(kind, message) { super(message); this.kind = kind; }
@@ -85,25 +85,28 @@ export async function liftHold({ via = null, ws = null, connection = null } = {}
 // A connection whose connector stopped answering (the Claude account signed out, the connector no longer authorized)
 // or that reported another identity: marked for attention with why, so Connectors says what stopped and how to fix it.
 // Only while it's still reached the same way (via): a connection changed meanwhile isn't touched. A good read marks it
-// connected again (markConnected).
-export async function markAttention(ws, connection, via, why, now = Date.now()) {
+// connected again (markConnected). me: the identity read instead; one Herdr isn't sure of (Gmail, connfacts gmailSenders)
+// is kept as `seen`, for the person to confirm. identity (markConnected): the identity as the person just confirmed it.
+export async function markAttention(ws, connection, via, why, { me = null, now = Date.now() } = {}) {
+  const seen = me?.unsure ? { senders: me.senders, top: me.top } : null;
   return withLock(() => {
     const f = readConnections(ws);
     const c = f.connections.find((x) => x.id === connection);
-    if (!c || JSON.stringify(c.via) !== JSON.stringify(via) || (c.status !== "connected" && c.why === why)) return false;
-    writeConnections(ws, { ...f, connections: f.connections.map((x) => (x.id === connection ? { ...x, status: "attention", why, attentionAt: now } : x)) });
+    if (!c || JSON.stringify(c.via) !== JSON.stringify(via) || (c.status !== "connected" && c.why === why && seenKey(c.seen) === seenKey(seen))) return false;
+    const { seen: _old, ...rest } = c;
+    writeConnections(ws, { ...f, connections: f.connections.map((x) => (x.id === connection ? { ...rest, status: "attention", why, attentionAt: now, ...(seen ? { seen } : {}) } : x)) });
     return true;
   });
 }
-export async function markConnected(ws, connection, via, now = Date.now()) {
+export async function markConnected(ws, connection, via, { identity = null, now = Date.now() } = {}) {
   const c0 = readConnections(ws).connections.find((x) => x.id === connection);
   if (!c0 || c0.status === "connected") return false;
   return withLock(() => {
     const f = readConnections(ws);
     const c = f.connections.find((x) => x.id === connection);
     if (!c || JSON.stringify(c.via) !== JSON.stringify(via)) return false;
-    const next = { ...c, status: "connected", verifiedAt: now };
-    delete next.why; delete next.attentionAt;
+    const next = { ...c, ...(identity ? { identity } : {}), status: "connected", verifiedAt: now };
+    delete next.why; delete next.attentionAt; delete next.seen;
     writeConnections(ws, { ...f, connections: f.connections.map((x) => (x.id === connection ? next : x)) });
     return true;
   });

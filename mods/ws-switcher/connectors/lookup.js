@@ -35,7 +35,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   ENDED, END_WORDS, LOOKUPS, LOOKUP_MAX, LOOKUP_BYTES, LOOKUP_GH_PAGES, READ_MODEL, plainWs, connId, requestId, label, pruneRequests, shownOf,
-  identityMatches, identityLabel, holdFor, holdWords, viaLabel, dayStart, runUseOf,
+  identityMatches, mismatchWords, slackId, SLACK_ID_WHY, holdFor, holdWords, viaLabel, dayStart, runUseOf,
 } from "../connfacts.js";
 import { ConnectorError, withLock, readConnections, readRequests, writeRequests, writeResult, dropResult, resultIds, appendUsage, readHolds, holdReads, markAttention } from "./store.js";
 import { RunError } from "./claude.js";
@@ -192,10 +192,11 @@ export const FIND_RUNS = 2;
 // --- what a step used: read runs (with what they used, as Claude reported it) and tool calls, or gh calls ---
 const tally = () => ({ runs: 0, calls: 0, run: null });
 const USE_KEYS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "costUSD", "turns", "ms"];
-// One reader's answer (or a RunError that carries its run's usage): a read run, counted with its tool calls.
+// One reader's answer, or the RunError it ended with (a run that started counts, whatever became of its answer): a read
+// run, counted with its tool calls.
 function took(t, x) {
   const u = runUseOf(x?.usage);
-  if (x?.usage) t.runs++;
+  if (x?.usage || x?.ran) t.runs++;
   if (u) { if (!t.run) t.run = { ...u }; else for (const k of USE_KEYS) if (u[k] != null) t.run[k] = (t.run[k] ?? 0) + u[k]; t.run.model ??= u.model; }
   t.calls += Number(x?.calls) || 0;
 }
@@ -212,8 +213,8 @@ const acct = (c) => (c.via?.kind === "gh" ? c.via.login : c.via?.account);
 // (Connectors says which identity it reads as now) and nothing is read or delivered.
 async function same(c, me) {
   if (me && identityMatches(me, c.identity)) return;
-  const words = me ? `${c.name} now reads as ${identityLabel({ service: c.service, identity: me })}, not the account it was added as (${identityLabel(c)})` : `${c.name} didn't say which account it is`;
-  await markAttention(c.ws, c.id, c.via, words).catch(() => {});
+  const words = me ? mismatchWords(c, me) : `${c.name} didn't say which account it is`;
+  await markAttention(c.ws, c.id, c.via, words, { me }).catch(() => {});
   throw new ConnectorError("identity", `${words}: nothing was read. Check it in Workspace settings > Connectors`);
 }
 const ghWho = (u) => (u && /^[1-9][0-9]{0,14}$/.test(String(u.id ?? "")) ? { team: "github.com", user: String(u.id), userName: String(u.login ?? "") } : null);
@@ -241,6 +242,8 @@ function refusalOf(e, c) {
       "not-authorized": `${c.name}'s claude.ai connector isn't ${e.state === "needs-auth" ? "authorized" : e.state === "absent" ? "set up" : "answering"} for its Claude account: check it in claude.ai (Settings > Connectors)`,
       plan: `${c.name}'s Claude account reached its plan's usage limit: ask again later`, rate: `${c.name} is being asked too often just now: ask again in a few minutes`,
       tool: e.message, output: "The read run's answer wasn't in the expected shape", timeout: "The read run took too long and was stopped",
+      // Steered by something it read, or listing what its tools never returned for the approved resource.
+      stray: e.why === "denied" ? e.message : "The read run went outside the approved resource, so the whole result was withheld",
       no_permission: `${c.name}: ${e.message}`, usage: e.message }[e.kind] ?? e.message;
   }
   return "The read stopped on an error in Herdr";
@@ -262,7 +265,7 @@ const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 function oneOf(c, hits, asked) {
   const L = LOOKUPS[c.service];
   return hits.length === 1 ? { resource: hits[0] }
-    : hits.length ? { error: "ambiguous", why: `${hits.length} ${L.what}s in ${c.name} match "${label(asked, 60)}": ask for a narrower request (its id)` }
+    : hits.length ? { error: "ambiguous", why: `${hits.length} ${L.what}s in ${c.name} match "${label(asked, 60)}": ask for a narrower request (${c.service === "slack" ? "a conversation with a name of its own" : "its id"})` }
       : { error: "not_found", why: `${c.name} has no ${L.what} "${label(asked, 60)}" it can read` };
 }
 // { resource: { id, name } } or { error: not_found | ambiguous, why }; throws RunError, GhError or ConnectorError.
@@ -283,13 +286,8 @@ export async function findResource(c, asked, t) {
   }
   const a = acct(c);
   if (c.service === "slack") {
-    if (/^[CG][A-Z0-9]{6,}$/.test(raw)) {
-      // A conversation named by its id: the id is exact; the account is checked, nothing listed.
-      const who = await slack.identity(a);
-      took(t, who);
-      await same(c, who.identity);
-      return { resource: { id: raw, name: raw } };
-    }
+    // Refused when the agent asks too (checkAsk): a request file written by hand gets no further. Nothing is asked of Slack.
+    if (slackId(raw)) return { error: "usage", why: SLACK_ID_WHY };
     const want = norm(raw).replace(/^#/, "");
     if (!want) return oneOf(c, [], raw);
     let after = null, hits = [];
@@ -320,7 +318,7 @@ export async function findResource(c, asked, t) {
   }
   let from = 0;
   for (let i = 0; i < FIND_RUNS; i++) {
-    const b = await gmail.browse(a, { expect: c.identity.user, from });
+    const b = await gmail.browse(a, { expect: c.identity, from });
     took(t, b);
     await same(c, b.me);
     hits = b.labels.filter((x) => norm(x.id) === want || norm(x.name) === want).map((x) => ({ id: x.id, name: x.name }));
@@ -430,7 +428,7 @@ async function readCalendar(c, res, n, page, t, r) {
 async function readGmail(c, res, n, page, t) {
   const query = gmail.gmailQuery(res.id, res.name);
   if (!query) throw new ConnectorError("not_found", `Gmail's search can't name the label ${res.name}`);
-  const k = page?.k ?? 0, expect = c.identity.user;
+  const k = page?.k ?? 0, expect = c.identity;
   const list = await gmail.recent(acct(c), { label: { id: res.id, name: res.name, query }, pageSize: Math.min(50, k + n), pageToken: page?.t ?? null, expect });
   took(t, list);
   await same(c, list.me);
@@ -449,7 +447,7 @@ async function readGmail(c, res, n, page, t) {
       if (o.labelIds.length && !o.labelIds.includes(res.id)) throw outOfScope();
       const ms = o.ms ?? (m.minute != null ? m.minute * 60e3 : null);
       items.push({ from: clean(o.senderName && o.sender ? `${o.senderName} <${o.sender}>` : o.sender ?? o.senderName, 120) || "unknown sender", subject: clean(o.subject, 160) || "(no subject)",
-        at: ms ? iso(ms) : null, excerpt: clean(o.snippet, 160), url: `https://mail.google.com/mail/u/${encodeURIComponent(expect)}/#all/${m.id}`, _i: k + i });
+        at: ms ? iso(ms) : null, excerpt: clean(o.snippet, 160), url: `https://mail.google.com/mail/u/${encodeURIComponent(c.identity.user)}/#all/${m.id}`, _i: k + i });
     });
     if (got.messages.some((x) => !pick.some((m) => m.id === x.id))) throw outOfScope();
   }
@@ -506,6 +504,7 @@ export async function preview({ ws, request, connection, who = null, fetchFn, no
   let res;
   try { res = await findResource(c, r.in, t); }
   catch (e) {
+    if (e instanceof RunError) took(t, e);
     await noteTrouble(c, e);
     const why = refusalOf(e, c);
     const { after } = await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection ? { ...x, resolveError: why, nameUse: plusNames(x.nameUse, t) } : null));
@@ -530,8 +529,10 @@ export async function answer({ ws, request, decision, limit = null, shown = null
   if (!plainWs(ws) || !requestId(request) || !["allow", "deny", "dismiss", "narrow"].includes(decision)) throw new ConnectorError("usage", "answer needs --ws, --request rq-… and --decision allow|deny|dismiss|narrow");
   if (decision !== "allow") {
     const state = decision === "deny" ? "denied" : decision === "dismiss" ? "dismissed" : "refused";
-    const why = decision === "narrow" ? "The person asks for a narrower request: name the resource exactly (its id)" : null;
-    const { before, after } = await change(ws, request, (x) => (x.state === "pending" ? ended({ ...x, ...(who ? { who: label(who, 60) } : {}) }, state, now, why) : null));
+    // Slack's conversations are named, never asked for by id.
+    const whyOf = (x) => (decision === "narrow" ? `The person asks for a narrower request: name the resource exactly${x.service === "slack" ? "" : " (its id)"}` : null);
+    const { before, after } = await change(ws, request, (x) => (x.state === "pending" ? ended({ ...x, ...(who ? { who: label(who, 60) } : {}) }, state, now, whyOf(x)) : null));
+    const why = before ? whyOf(before) : null;
     if (!before) return { ok: false, outcome: "gone", error: "That request isn't waiting any more" };
     if (before.state !== "pending") return { ok: false, outcome: "answered", error: "That request was already answered" };
     note(after, { decision: state, outcome: "none", ...useOf(after.nameUse), results: 0, ...(why ? { why } : {}) });
@@ -574,7 +575,7 @@ export async function answer({ ws, request, decision, limit = null, shown = null
   if (hold) return fail("failed", `${holdWords(hold, c.name, viaLabel(c.via))} Nothing was read`);
   let out;
   try { out = await readOnce(c, r, r.resource, n, t); }
-  catch (e) { await noteTrouble(c, e); return fail("failed", refusalOf(e, c)); }
+  catch (e) { if (e instanceof RunError) took(t, e); await noteTrouble(c, e); return fail("failed", refusalOf(e, c)); }
   // Dropped if the account changed during the read, or nobody waits for it any more (never another terminal).
   const now2 = readConnections(ws).connections.find((x) => x.id === r.connection);
   if (!now2 || printOf(now2) !== r.print) return fail("failed", "The account was disconnected, replaced or edited during the read: the result was dropped");

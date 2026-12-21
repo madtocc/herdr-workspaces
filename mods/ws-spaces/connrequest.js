@@ -7,6 +7,8 @@
 // or GitHub's GET calls through gh) and what reaches the agent. Allow once reads once; Deny, closing
 // it (Esc, ×: dismissed) and "Ask for a narrower request" read nothing. Answers go to the switcher's connector store
 // (shared "workspaces.connectors.ask"), which is the only one that runs anything.
+// Keys: Tab and Shift-Tab walk ×, the accounts, − and + and the buttons; Space or Enter presses the lit one. Nothing is
+// lit when it opens and a click lights nothing, so a stray Enter never allows a read.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, shared, setShared, props, closeOverlay } from "herdr";
@@ -26,6 +28,7 @@ export class RequestDialog {
     this.picked = null;    // the account picked here
     this.limit = null;     // the limit, lowered here
     this.error = null;
+    this.focus = null;     // the lit control (Tab's walk)
     this.handle = cx.focus_handle();
     this.handle.focus();
   }
@@ -67,14 +70,31 @@ export class RequestDialog {
     const r = this.req();
     const store = shared(STORE_KEY);
     const wsName = (shared("workspaces.defs") ?? []).find((d) => d.id === this.ws)?.name ?? this.ws;
+    // What Tab walks, in drawn order (build them in it): { id, act }.
+    const stops = [];
+    const stop = (id, act) => { stops.push({ id, act }); return id; };
+    const lit = (id) => this.focus === id;
+    const keys = (e, cx) => {
+      if (e.key === "tab" && stops.length) {
+        const at = stops.findIndex((s) => s.id === this.focus), by = e.modifiers?.shift ? -1 : 1;
+        this.focus = stops[at < 0 ? (by < 0 ? stops.length - 1 : 0) : (at + by + stops.length) % stops.length].id;
+        cx.stop_propagation(); cx.notify();
+      } else if ((e.key === "space" || e.key === "enter") && !e.is_held) {
+        const s = stops.find((x) => x.id === this.focus);
+        if (s) { s.act(cx); cx.stop_propagation(); }
+      }
+    };
     // minW: a button whose label changes while it works keeps its width (as wide from the start as the longer label).
-    const button = (id, label, act, { primary = false, danger = false, off = false, minW = 0 } = {}) => h_flex().id(id).h(32).px(14).gap(6).flex_none().items_center().justify_center().rounded(8).border_1()
-      .when(minW > 0, (el) => el.min_w(minW))
-      .border_color(danger ? t.blocked : primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
-      .text_color(primary ? t.solid_foreground : danger ? t.blocked : t.foreground).text_size(12.5).font_medium()
-      .when(off, (el) => el.opacity(0.45))
-      .when(!off, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => act(cx)))
-      .child(label);
+    const button = (id, label, act, { primary = false, danger = false, off = false, minW = 0 } = {}) => {
+      if (!off) stop(id, act);
+      return h_flex().id(id).h(32).px(14).gap(6).flex_none().items_center().justify_center().rounded(8).border_1()
+        .when(minW > 0, (el) => el.min_w(minW))
+        .border_color(lit(id) ? t.accent : danger ? t.blocked : primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
+        .text_color(primary ? t.solid_foreground : danger ? t.blocked : t.foreground).text_size(12.5).font_medium()
+        .when(off, (el) => el.opacity(0.45))
+        .when(!off, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => act(cx)))
+        .child(label);
+    };
     const row = (id, k, v, tone = "foreground") => h_flex().id(id).px(12).py(9).gap(12).items_start().border_t_1().border_color(t.border)
       .child(div().w(128).flex_none().text_size(12.5).text_color(t.muted).child(k))
       .child(typeof v === "string" ? div().flex_1().min_w(0).text_size(12.5).text_color(t[tone] ?? t.foreground).child(v) : div().flex_1().min_w(0).child(v));
@@ -83,11 +103,13 @@ export class RequestDialog {
     const title = h_flex().px(20).pt(16).pb(10).gap(10).items_center().flex_none()
       .child(svg("mods/workspace-chrome/layers.svg").size(18).flex_none().text_color(t.muted))
       .child(div().id("rq-title").flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(r ? `${who} wants to read ${svc} once` : "Connector request"))
-      .child(h_flex().id("rq-x").size(28).flex_none().items_center().justify_center().rounded(6).cursor_pointer().text_color(t.muted)
+      .child(h_flex().id(stop("rq-x", (cx) => this.close(cx))).size(28).flex_none().items_center().justify_center().rounded(6).cursor_pointer().text_color(t.muted)
+        .when(lit("rq-x"), (el) => el.border_1().border_color(t.accent))
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(r?.state === "pending" ? "Dismiss: nothing is read" : "Close")
         .on_click((_e, cx) => this.close(cx)).child(svg("mods/workspace-chrome/x.svg").size(14)));
     const frame = (body, foot) => v_flex().id("rq").track_focus(this.handle).size_full().min_h(0).bg(t.popover).text_size(13)
       .on_action("overlay.close", (_e, cx) => { cx.stop_propagation(); this.close(cx); }).on_action("tab.close", (_e, cx) => this.close(cx))
+      .on_key_down(keys)
       .child(title).child(v_flex().flex_1().min_h(0).px(20).pb(6).gap(10).overflow_y_scrollbar().child(body))
       .child(h_flex().px(20).py(14).gap(8).flex_none().items_center().border_t_1().border_color(t.border).children(foot));
 
@@ -121,9 +143,10 @@ export class RequestDialog {
     const deciding = this.waiting?.action === "lookup-answer";
     const accounts = v_flex().id("rq-accounts").gap(2).flex_1().min_w(0)
       .children(conns.length ? conns.map((c, i) => {
-        const on = picked === c.id, ok = c.status === "connected";
-        return h_flex().id(`rq-acc-${i}`).h(30).px(8).gap(8).items_center().rounded(6).border_1().border_color(on ? t.accent : "#00000000").bg(on ? t.selected : t.background)
-          .when(ok && !this.waiting && !away, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pick(c, cx)))
+        const on = picked === c.id, ok = c.status === "connected", id = `rq-acc-${i}`, open = ok && !this.waiting && !away;
+        if (open) stop(id, (cx) => this.pick(c, cx));
+        return h_flex().id(id).h(30).px(8).gap(8).items_center().rounded(6).border_1().border_color(lit(id) ? t.accent : "#00000000").bg(on ? t.selected : t.background)
+          .when(open, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pick(c, cx)))
           .when(!ok, (el) => el.opacity(0.55))
           .child(h_flex().size(14).flex_none().items_center().justify_center().rounded_full().border_1().border_color(on ? t.accent : t.input)
             .when(on, (el) => el.child(div().size(6).rounded_full().bg(t.accent))))
@@ -136,8 +159,12 @@ export class RequestDialog {
         : r.resolveError ? div().id("rq-res").text_size(12.5).text_color(t.blocked).child(r.resolveError)
           : div().id("rq-res").text_size(12.5).text_color(t.foreground).child(`${r.resource.name} in ${r.account}`);
     const limit = Math.min(this.limit ?? r.limit, r.limit);
-    const step = (id, label, to, off) => h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(6).border_1().border_color(t.input).bg(t.raised)
-      .text_size(13).text_color(t.foreground).when(off, (el) => el.opacity(0.4)).when(!off, (el) => el.cursor_pointer().on_click((_e, cx) => { this.limit = to; cx.notify(); })).child(label);
+    const step = (id, label, to, off) => {
+      const act = (cx) => { this.limit = to; cx.notify(); };
+      if (!off) stop(id, act);
+      return h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(6).border_1().border_color(lit(id) ? t.accent : t.input).bg(t.raised)
+        .text_size(13).text_color(t.foreground).when(off, (el) => el.opacity(0.4)).when(!off, (el) => el.cursor_pointer().on_click((_e, cx) => act(cx))).child(label);
+    };
     const limitRow = h_flex().gap(8).items_center().flex_1()
       .child(step("rq-less", "−", limit - 1, limit <= 1 || deciding))
       .child(div().id("rq-limit").w(24).text_center().text_size(13).font_medium().text_color(t.foreground).child(String(limit)))

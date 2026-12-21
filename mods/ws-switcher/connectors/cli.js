@@ -13,7 +13,8 @@
 //   node cli.js identify --ws W --service github --login <gh login> --pending p-…
 //                                                        an identity read on that account: who it is in the service, kept as
 //                                                        pending in W (not a connection) until add or cancel
-//   node cli.js add     --ws W --pending p-… --name N    the pending identity saved as W's connection under that name
+//   node cli.js add     --ws W --pending p-… --name N [--address A]   the pending identity saved as W's connection under that
+//                                                        name (A: a Gmail account's own address, when its mail shows several)
 //   node cli.js cancel  --ws W --pending p-…             the pending identity dropped; W's connections untouched
 //   node cli.js rename  --ws W --connection c-… --name N
 //   node cli.js browse  --ws W --connection c-… --query Q [--after N]   Slack: conversations and people matching Q (names
@@ -25,8 +26,9 @@
 //                                                        Each --after is one more read run (gh: one more gh api call),
 //                                                        asked only when the person presses Search further.
 //                                                        A list the service refused: outcome no_permission.
-//   node cli.js check   --ws W --connection c-…          the identity read again: connected when it's the same, else what
-//                                                        needs attention (signed out, not authorized, another identity)
+//   node cli.js check   --ws W --connection c-… [--confirm S]   the identity read again: connected when it's the same, else
+//                                                        what needs attention (signed out, not authorized, another identity).
+//                                                        S: the Gmail senders the person confirmed as the same mailbox's
 //   node cli.js disconnect --ws W --connection c-…       removed from W at once (the connector itself stays authorized)
 //   node cli.js sweep   --ws W --boot B [--elsewhere rq-…=W2,…]   one-time lookups (lookup.js): new requests shown by this window,
 //   node cli.js preview --ws W --request rq-… --connection c-…        the account the person picked, checked; the answer
@@ -36,8 +38,8 @@
 import { realpathSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
-  SERVICES, serviceOf, PENDING_MS, connectionNameProblem, savePending, prunePending, suggestedName, identityMatches, identityLabel, connId, pendingId, plainWs, label,
-  claudeAccountId, CONNECTOR_SERVER, viaLabel, connectionTrouble, ghLogin, GITHUB_ORIGIN,
+  SERVICES, serviceOf, PENDING_MS, connectionNameProblem, savePending, prunePending, suggestedName, identityMatches, connId, pendingId, plainWs, label,
+  claudeAccountId, CONNECTOR_SERVER, viaLabel, connectionTrouble, ghLogin, GITHUB_ORIGIN, mismatchWords, seenKey,
 } from "../connfacts.js";
 import { ConnectorError, withLock, readConnections, writeConnections, newId, readAccounts, writeAccounts, markAttention, markConnected, liftHold, holdReads, root } from "./store.js";
 import { claudeBin, claudeAccounts, authStatus, probe, connectorState, RunError } from "./claude.js";
@@ -48,8 +50,8 @@ import * as calendar from "./calendar.js";
 import * as gmail from "./gmail.js";
 import { knownAgent } from "../vault/caller.js";
 
-// The identity read through a Claude account's connector, for the service: { identity, usage }. expect: the address a
-// Gmail account was added as (Gmail's is read from sent mail, where a send-as alias can show too).
+// The identity read through a Claude account's connector, for the service: { identity, usage }. expect: the identity a
+// Gmail account was confirmed with (Gmail's is told by its sent mail, where a send-as alias can show too).
 const claudeIdentity = (service, account, runOpts, expect = null) => (service === "googlecalendar" ? calendar.identity(account, runOpts)
   : service === "gmail" ? gmail.identity(account, { expect }, runOpts) : slack.identity(account, runOpts));
 import { sweep, preview, answer } from "./lookup.js";
@@ -59,7 +61,7 @@ export function parse(argv) {
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i], v = argv[i + 1];
     if (a === "--refresh") { o.refresh = true; continue; }
-    if (!/^--(ws|service|account|login|pending|connection|name|query|after|request|decision|limit|boot|who|elsewhere|shown)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
+    if (!/^--(ws|service|account|login|pending|connection|name|query|after|request|decision|limit|boot|who|elsewhere|shown|address|confirm)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
     o[a.slice(2)] = v; i++;
   }
   return o;
@@ -113,7 +115,7 @@ async function noteAccountTrouble(accounts, now) {
     for (const c of f.connections) {
       if (c.status !== "connected") continue;
       const t = connectionTrouble(c, accounts);
-      if (t) await markAttention(ws, c.id, c.via, t.words, now).catch(() => {});
+      if (t) await markAttention(ws, c.id, c.via, t.words, { now }).catch(() => {});
     }
   }
 }
@@ -144,6 +146,7 @@ export function runRefusal(e, name = "This account") {
     case "plan": return { outcome: "plan", error: `${name}'s Claude account reached its plan's usage limit: try again later` };
     case "rate": return { outcome: "rate", error: `${name} is being asked too often just now: try again in a few minutes` };
     case "tool": return { outcome: "tool", error: `${e.message}. Nothing was read` };
+    case "stray": return { outcome: "stray", error: `${name}: ${e.message}` };
     case "no_permission": return { outcome: "no_permission", error: `${name}: ${e.message}` };
     case "usage": return { outcome: "usage", error: e.message };
     default: return { outcome: "failed", error: `${e.message}. Nothing was saved` };
@@ -174,7 +177,7 @@ export async function identify({ ws, service, account, login, pending, now = Dat
   if (!s && plainWs(ws)) throw new ConnectorError("usage", `no service ${service}`);
   if (!plainWs(ws) || !pendingId(pending) || !(s?.via === "gh" ? ghLogin(login) : claudeAccountId(account)))
     throw new ConnectorError("usage", "identify needs --ws, --service, --account (or GitHub's --login) and --pending p-…");
-  if (!s.ready) return { ok: false, outcome: "later", error: `${s.name} is added in a later update` };
+  if (!s.ready) return { ok: false, outcome: "later", error: `${s.name} accounts can't be added here` };
   const who = await readIdentity(s, { account, login }, runOpts);
   if (who.refused) return { ok: false, ...who.refused };
   const p = { id: pending, service, via: who.via, identity: who.identity, at: now, expiresAt: now + PENDING_MS };
@@ -188,10 +191,10 @@ export async function identify({ ws, service, account, login, pending, now = Dat
   return { ok: true, pending: { id: pending, service, via: p.via, identity: who.identity, suggested: suggestedName(file, p), already: same ? same.name : null, expiresAt: p.expiresAt }, usage: who.usage };
 }
 
-export async function add({ ws, pending, name, now = Date.now() }) {
+export async function add({ ws, pending, name, address = null, now = Date.now() }) {
   if (!plainWs(ws) || !pendingId(pending)) throw new ConnectorError("usage", "add needs --ws, --pending p-… and --name");
   return withLock(() => {
-    const r = savePending(readConnections(ws), { pending, name, now, newId: newId("c") });
+    const r = savePending(readConnections(ws), { pending, name, address, now, newId: newId("c") });
     if (r.error) return { ok: false, outcome: r.outcome, error: r.error };
     writeConnections(ws, r.file);
     return { ok: true, connection: { id: r.connection.id, name: r.connection.name, service: r.connection.service, identity: r.connection.identity } };
@@ -229,14 +232,23 @@ async function noteRefusal(ws, c, e) {
   if (e instanceof RunError && e.kind === "plan") await holdReads({ kind: "plan", via: c.via, until: e.until ?? null }).catch(() => {});
   if (e instanceof RunError && e.kind === "rate") await holdReads({ kind: "rate", ws, connection: c.id }).catch(() => {});
 }
-const otherWords = (c, id) => `${c.name} now reads as ${identityLabel({ service: c.service, identity: id })}, not the account it was added as (${identityLabel(c)})`;
+// Another identity than the one added (or one Herdr can't be sure of): the connection is marked for attention. Returns why.
+async function notTheSame(ws, c, me) {
+  const why = mismatchWords(c, me);
+  await markAttention(ws, c.id, c.via, why, { me });
+  return why;
+}
 
 // The identity read again on a connection: the same identity marks it connected (and lifts its holds); another one, or
 // a connector that doesn't answer, marks it for attention with why. Nothing is ever moved to another identity.
-export async function check({ ws, connection, runOpts = {} }) {
+// confirm: the person says a Gmail account that sends as other addresses now is still the same mailbox. It's what the
+// screen showed them (connfacts seenKey), and it's read once more: only that very answer is kept as the account's.
+export async function check({ ws, connection, confirm = null, runOpts = {} }) {
   if (!plainWs(ws) || !connId(connection)) throw new ConnectorError("usage", "check needs --ws and --connection c-…");
   const c = readConnections(ws).connections.find((x) => x.id === connection);
   if (!c) return { ok: false, outcome: "gone", error: "That account isn't in this workspace any more" };
+  if (confirm != null && (!c.seen || seenKey(c.seen) !== confirm)) return { ok: false, outcome: "changed", error: `What ${c.name}'s sent mail shows changed since: look at it again` };
+  const expect = confirm != null ? { ...c.identity, senders: [...new Set([c.identity.user, ...c.seen.senders, ...c.identity.senders])], top: c.seen.top } : c.identity;
   let who;
   if (c.via.kind === "gh") {
     // gh signed out of that login: attention with the fix (gh auth login); never another login. Else GitHub's GET user
@@ -250,15 +262,14 @@ export async function check({ ws, connection, runOpts = {} }) {
     try { who = { identity: ghIdentity((await github.identity(c.via.login, runOpts)).identity) }; }
     catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...(e instanceof GhError ? ghRefusal(e, c.name, c.via.login) : runRefusal(e, c.name)) }; }
   } else {
-    try { who = await claudeIdentity(c.service, c.via.account, runOpts, c.identity.user); }
+    try { who = await claudeIdentity(c.service, c.via.account, runOpts, expect); }
     catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...runRefusal(e, c.name) }; }
   }
   if (!identityMatches(who.identity, c.identity)) {
-    const why = otherWords(c, who.identity);
-    await markAttention(ws, c.id, c.via, why);
-    return { ok: false, outcome: "identity", error: `${why}: nothing reads through it. Remove it, or add that account under its own name` };
+    const why = await notTheSame(ws, c, who.identity);
+    return { ok: false, outcome: "identity", error: `${why}: nothing reads through it. ${who.identity.unsure ? "Confirm it's the same mailbox, or remove it" : "Remove it, or add that account under its own name"}` };
   }
-  await markConnected(ws, c.id, c.via);
+  await markConnected(ws, c.id, c.via, confirm != null ? { identity: { ...c.identity, senders: expect.senders, top: expect.top } } : {});
   await liftHold({ via: c.via, ws, connection: c.id });
   return { ok: true, identity: who.identity };
 }
@@ -270,7 +281,7 @@ export async function browse({ ws, connection, query = "", after = null, runOpts
   const c = readConnections(ws).connections.find((x) => x.id === connection);
   if (!c) return { ok: false, outcome: "gone", error: "That account isn't in this workspace" };
   if (c.status !== "connected") return { ok: false, outcome: "attention", error: `${c.name} needs attention in Workspace settings > Connectors${c.why ? `: ${c.why}` : ""}` };
-  if (!["slack", "github", "googlecalendar", "gmail"].includes(c.service)) return { ok: false, outcome: "later", error: `${serviceOf(c.service)?.name ?? "This service"}'s list comes in a later update` };
+  if (!["slack", "github", "googlecalendar", "gmail"].includes(c.service)) return { ok: false, outcome: "later", error: `${serviceOf(c.service)?.name ?? "This service"} has no list here` };
   const from = after == null ? null : unpackNext(after, c.service);
   if (after != null && !from) throw new ConnectorError("usage", "browse --after takes the next an earlier browse of this account gave");
   if (c.service === "gmail") return browseGmail(ws, c, from, runOpts);
@@ -281,8 +292,7 @@ export async function browse({ ws, connection, query = "", after = null, runOpts
   try { got = await slack.browse(c.via.account, { query: from?.q ?? query, after: from }, runOpts); }
   catch (e) { await noteRefusal(ws, c, e); const r = runRefusal(e, c.name); return { ok: false, outcome: r.outcome === "attention" ? "attention" : r.outcome, error: r.error }; }
   if (!identityMatches(got.me, c.identity)) {
-    const why = otherWords(c, got.me);
-    await markAttention(ws, c.id, c.via, why);
+    const why = await notTheSame(ws, c, got.me);
     return { ok: false, outcome: "identity", error: `${why}: nothing was listed` };
   }
   const q = label(from?.q ?? query, 80);
@@ -309,8 +319,7 @@ async function browseGithub(ws, c, from, runOpts) {
   }
   const me = ghIdentity(got.me);
   if (!identityMatches(me, c.identity)) {
-    const why = otherWords(c, me);
-    await markAttention(ws, c.id, c.via, why);
+    const why = await notTheSame(ws, c, me);
     return { ok: false, outcome: "identity", error: `${why}: nothing was listed` };
   }
   const next = got.more ? packNext({ s: "github", p: got.page + 1 }) : null;
@@ -324,8 +333,7 @@ async function browseCalendar(ws, c, from, runOpts) {
   try { got = await calendar.browse(c.via.account, { after: from?.t ?? null }, runOpts); }
   catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...runRefusal(e, c.name) }; }
   if (!identityMatches(got.me, c.identity)) {
-    const why = otherWords(c, got.me);
-    await markAttention(ws, c.id, c.via, why);
+    const why = await notTheSame(ws, c, got.me);
     return { ok: false, outcome: "identity", error: `${why}: nothing was listed` };
   }
   const next = got.next ? packNext({ s: "googlecalendar", t: got.next }) : null;
@@ -339,11 +347,10 @@ async function browseCalendar(ws, c, from, runOpts) {
 // or a name no search can name) are left out.
 async function browseGmail(ws, c, from, runOpts) {
   let got;
-  try { got = await gmail.browse(c.via.account, { expect: c.identity.user, from: from?.o ?? 0 }, runOpts); }
+  try { got = await gmail.browse(c.via.account, { expect: c.identity, from: from?.o ?? 0 }, runOpts); }
   catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...runRefusal(e, c.name) }; }
   if (!identityMatches(got.me, c.identity)) {
-    const why = otherWords(c, got.me);
-    await markAttention(ws, c.id, c.via, why);
+    const why = await notTheSame(ws, c, got.me);
     return { ok: false, outcome: "identity", error: `${why}: nothing was listed` };
   }
   const next = got.next != null ? packNext({ s: "gmail", o: got.next }) : null;

@@ -828,14 +828,14 @@ export default class Agent extends View {
               // How it's read (criterion 4): the Claude account, the model and the only tools the read run may call.
               .when(Boolean(s.meta.via), (e2) => e2.child(row("Read by", s.meta.via.kind === "gh"
                 ? `${viaLabel(s.meta.via)} · GET calls through gh, no model, gh's active account unchanged · only: ${toolWords(s.meta.kind, "watch")} · nothing that writes`
-                : `${viaLabel(s.meta.via, shared(CONNECTORS_KEY)?.accounts)} · one read run on Haiku a check · allowed only: ${toolWords(s.meta.kind, "watch")} · nothing that writes`)))
+                : `${viaLabel(s.meta.via, shared(CONNECTORS_KEY)?.accounts)} · 1 read run on Haiku a check, more when there's a lot new${s.meta.kind === "gmail" ? " or mail to open" : s.meta.kind === "googlecalendar" ? " or a followed meeting left the dates" : ""} · allowed only: ${toolWords(s.meta.kind, "watch")} · nothing that writes`)))
               .child(row("Schedule", w ? `${w.hours?.days === "every" ? "Every day" : "Weekdays"} ${w.hours?.from}–${w.hours?.to}, every ${w.cadence} minutes, while its trial or live run is on` : "Not in a watch yet: nothing is read"))
               .when(Boolean(w), (e2) => e2.child(h_flex().mt(4).gap(10).items_start().child(div().w(96).flex_none().text_size(11.5).text_color(t.dim).child("Estimate"))
                 .child(div().flex_1().min_w(0).child(estimateView(t, `${id}-est`, usageEstimate({ hours: w.hours, cadence: w.cadence, sources: [s], dailyTurns: a.dailyTurns, othersMonthly: othersMonthly(shared(STORE_KEY), `${a.ws}/${a.id}`) }))))));
           })
           .child(row("Command", v.command)).child(row("Folder", v.folder)).child(row("Scope", v.scope)).child(row("Script", v.script))
           .child(row("Secrets", v.secrets.length ? v.secrets.join(", ") : "None")).child(row("Links to", [...v.origins, ...v.folders.map((x) => `${x}/…`)].join(", ") || "Nothing: its items can't link"))
-          .child(row("Page", `${v.limit} items, 64 KiB at most, one minute`))
+          .child(row("Page", `${v.limit} items, 64 KiB at most; stopped after ${s.meta?.connection ? "200 seconds" : "one minute"}`))
           .child(div().mt(8).text_size(11.5).text_color(t.dim).child("A change to the command, folder, scope, script or secrets needs a fresh approval. A secret renamed in Secrets is followed."))
           .child(h_flex().mt(10).gap(8)
             .when(!v.approved, (el) => el.child(btn(`${id}-approve-go`, "Approve exactly this", true, (cx) => { send({ action: "approve", source: s.id, identity: this.identityOf(s) }, "approve", cx); }, { off: busy })))
@@ -861,11 +861,9 @@ export default class Agent extends View {
       const slackFirst = !sources.length && !(a.suggestedSources ?? []).length;
       out.push(h_flex().id("always-add-kinds").mt(10).gap(8).flex_wrap().items_center()
         .child(btn("always-add-slack", "+ Slack", slackFirst, (cx) => { this.openSlackForm(a, null, null, cx); cx.notify(); }, { tip: "Selected channels and DMs, read-only, on a connected account or with a token from Secrets" }))
-        // Its slice of this build reads it through gh or Claude's connectors: shown once that service is ready.
+        // The connected services, each read through gh or a Claude account's connector.
         .when(Boolean(connService("github")?.ready), (el) => el.child(btn("always-add-github", "+ GitHub", false, (cx) => { this.openKind(a, "github", null, cx); cx.notify(); }, { tip: "Pull requests waiting for your review in repositories you pick, read-only, on a connected GitHub account" })))
-        // Its slice of this build reads it through gh or Claude's connectors: shown once that service is ready.
         .when(Boolean(connService("googlecalendar")?.ready), (el) => el.child(btn("always-add-calendar", "+ Google Calendar", false, (cx) => { this.openKind(a, "googlecalendar", null, cx); cx.notify(); }, { tip: "Meetings added, moved or cancelled on calendars you pick, within a date range, read-only, on a connected Google account" })))
-        // Its slice of this build reads it through gh or Claude's connectors: shown once that service is ready.
         .when(Boolean(connService("gmail")?.ready), (el) => el.child(btn("always-add-gmail", "+ Gmail", false, (cx) => { this.openKind(a, "gmail", null, cx); cx.notify(); }, { tip: "Messages that arrive under labels you pick, read-only, on a connected Gmail account: never an attachment, nothing marked read" })))
         .child(btn("always-add-markdown", "+ Markdown file", false, (cx) => { this.openMarkdownForm(a, null, null, cx); this.pickMarkdown(cx); cx.notify(); }, { tip: "A markdown task or notes file: its - [ ] and - [x] items" }))
         .child(btn("always-add-open", "+ Custom command", false, (cx) => { this.openSourceForm(a, null, cx); cx.notify(); }, { tip: "A read-only script of your own that prints a version 1 page" }))
@@ -1063,14 +1061,14 @@ export default class Agent extends View {
       : way.fix === "add" ? btn(`${idp}-connect`, way.button, true, () => this.connectHere(a, f.kind, st.conns))
         : way.fix === "accounts" ? btn(`${idp}-fix`, way.button, true, () => { this.park(a, st.conns); run(ACCOUNTS, {}); })
           : way.fix === "claude-connectors" ? btn(`${idp}-fix`, way.button, true, (cx) => { this.park(a, st.conns); cx.open_url(CLAUDE_CONNECTORS_URL); })
-            : way.fix === "gh-login" ? btn(`${idp}-fix`, this.copied === `${idp}-fix` ? "Copied" : way.button, true, (cx) => this.copy(`${idp}-fix`, GH_LOGIN_COMMAND, cx))
-              : way.fix === "check" ? btn(`${idp}-fix`, looking ? "Checking…" : way.button, true, () => this.lookConnectors(), { off: looking }) : null;
+            : way.fix === "gh-login" ? btn(`${idp}-fix`, this.copied === `${idp}-fix` ? steady("Copied", way.button) : steady(way.button, "Copied"), true, (cx) => this.copy(`${idp}-fix`, GH_LOGIN_COMMAND, cx))
+              : way.fix === "check" ? btn(`${idp}-fix`, looking ? steady("Checking…", way.button) : steady(way.button, "Checking…"), true, () => this.lookConnectors(), { off: looking }) : null;
     if (way) {
       return v_flex()
         .child(note(`${idp}-noconn`, way.fix === "add" ? `No ${name} account is added in this workspace yet. ${way.words}` : `No ${name} account can be added yet. ${way.words}${way.fix === "gh-login" ? " This form waits here as it is." : ""}`, way.fix === "add" ? "muted" : "blocked"))
         .child(h_flex().mt(6).gap(10).items_center()
           .when(Boolean(wayBtn), (el) => el.child(wayBtn))
-          .when(way.fix !== "add" && way.fix !== "check", (el) => el.child(link(`${idp}-recheck`, looking ? "Checking…" : "Check again", () => { if (!looking) this.lookConnectors(); })))
+          .when(way.fix !== "add" && way.fix !== "check", (el) => el.child(link(`${idp}-recheck`, looking ? steady("Checking…", "Check again") : steady("Check again", "Checking…"),() => { if (!looking) this.lookConnectors(); })))
           .when(way.fix !== "add", (el) => el.child(link(`${idp}-connectors`, "Open Connectors", () => this.connectHere(a, f.kind, st.conns)))));
     }
     return v_flex()
@@ -1169,7 +1167,7 @@ export default class Agent extends View {
     const ways = h_flex().mt(6).gap(10).items_center()
       .when(has("connectors"), (el) => el.child(link(`${idp}-connectors`, "Open Connectors", () => openConnectors(a.ws))))
       .when(has("claude-connectors"), (el) => el.child(link(`${idp}-regrant`, "Open claude.ai connectors", (cx) => cx.open_url(CLAUDE_CONNECTORS_URL))))
-      .when(has("gh-refresh"), (el) => el.child(link(`${idp}-regrant`, this.copied === `${idp}-regrant` ? "Copied" : `Copy ${GH_REFRESH_COMMAND}`, (cx) => this.copy(`${idp}-regrant`, GH_REFRESH_COMMAND, cx))))
+      .when(has("gh-refresh"), (el) => el.child(link(`${idp}-regrant`, this.copied === `${idp}-regrant` ? steady("Copied", `Copy ${GH_REFRESH_COMMAND}`) : steady(`Copy ${GH_REFRESH_COMMAND}`, "Copied"),(cx) => this.copy(`${idp}-regrant`, GH_REFRESH_COMMAND, cx))))
       .when(has("clear"), (el) => el.child(link(`${idp}-clear`, "Clear search", (cx) => { this.box(searchKey)?.set_value(""); cx.notify(); })))
       .when(has("further"), (el) => el.child(btn(`${idp}-further`, steady(more ? "Listing more…" : q || searches ? "Search further" : `List more ${p.many}`, `List more ${p.many}`), v.state === "no_match", (cx) => this.loadBrowse(a, cx, { more: true }), { off: more, why: FURTHER_COST[f.kind] })));
     const listedWords = !d ? "" : searches ? `Found for “${d.query}” in ${d.teamName ?? account}: ${v.list.length} ${v.list.length === 1 ? p.one : p.many}${d.next ? " so far (Slack has more: Search further reads the next page, " + FURTHER_COST.slack + ")" : ""}`

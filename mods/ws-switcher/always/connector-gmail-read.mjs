@@ -46,10 +46,10 @@ import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 import { watch, open, gmailQuery, OPEN_MAX } from "../connectors/gmail.js";
-import { RunError } from "../connectors/claude.js";
+import { RunError, CHECK_MS } from "../connectors/claude.js";
 import { readConnections, holdReads, liftHold, markAttention, markConnected, readHolds, appendUsage, recordMeasured } from "../connectors/store.js";
 import { runRefusal } from "../connectors/cli.js";
-import { identityMatches, holdFor, accessOf, identityLabel, GOOGLE_EMAIL, gmailLabelOk } from "../connfacts.js";
+import { identityMatches, holdFor, accessOf, identityLabel, mismatchWords, GOOGLE_EMAIL, gmailLabelOk } from "../connfacts.js";
 import { parseAgentsFile, agentsPath, sourceIdentity, GMAIL_LABELS_MAX } from "../alwaysfacts.js";
 
 const LATE_MIN = 3 * 24 * 60;  // a label given within 3 days of a message's arrival still counts
@@ -124,11 +124,14 @@ if (conn.status !== "connected") fail(13, `${conn.name} needs attention in Works
 if (cn.access !== accessOf("gmail")) fail(14, "Herdr's Gmail read tools or model changed since this source was approved: approve it again in Setup. Nothing was read");
 if (holdFor(readHolds(), cn.ws, cn.connection, Date.now(), cn.via)) fail(15, "its reads are waiting (a plan limit or a rate limit): nothing was read");
 
+// Both runs together stay under Herdr's limit for a check, so a slow one ends here, with its usage line and its reason.
+const opts = { deadline: usage.started + CHECK_MS };
 // A read run that stopped: what it means for the account, then the exit (the position stays).
 async function stopped(e) {
   if (e instanceof RunError && e.usage) addRun(e.usage);
   if (!(e instanceof RunError)) fail(9, "the read stopped on an error");
-  usage.runs += e.kind === "missing" || e.kind === "not-authorized" || e.kind === "signed-out" ? 0 : 1;
+  usage.runs += e.ran || e.usage ? 1 : 0;
+  usage.tools += Number(e.calls) || 0;
   const words = runRefusal(e, conn.name).error;
   if (e.kind === "signed-out" || e.kind === "not-authorized") { await markAttention(cn.ws, conn.id, conn.via, words).catch(() => {}); fail(13, words); }
   if (e.kind === "plan") { await holdReads({ kind: "plan", via: conn.via, until: e.until ?? null }).catch(() => {}); fail(12, words); }
@@ -140,8 +143,8 @@ async function stopped(e) {
 // Who a run read as: the same Google account, else nothing of it is used.
 async function sameAccount(who) {
   if (identityMatches(who, conn.identity)) return;
-  const why = `${conn.name} now reads as ${identityLabel({ service: "gmail", identity: who })}, not the account it was added as`;
-  await markAttention(cn.ws, conn.id, conn.via, why).catch(() => {});
+  const why = mismatchWords(conn, who);
+  await markAttention(cn.ws, conn.id, conn.via, why, { me: who }).catch(() => {});
   fail(5, `${why}: nothing was handed over`);
 }
 
@@ -190,7 +193,7 @@ for (const [id, name] of Object.entries(labels)) {
 const listed = new Map();
 let got = null;
 if (asks.length) {
-  try { got = await watch(cn.via.account, { labels: asks, after: utcDay((floor0 - 24 * 60) * 60e3), expect: me }); }
+  try { got = await watch(cn.via.account, { labels: asks, after: utcDay((floor0 - 24 * 60) * 60e3), expect: conn.identity }, opts); }
   catch (e) { await stopped(e); }
   usage.runs = 1;
   addRun(got.usage);
@@ -233,7 +236,7 @@ if (!saved) {
   if (fresh.length > pick.length) { more = true; for (const [, x] of fresh.slice(limit)) if (x.minute != null) waiting.push(x.minute); }
   if (pick.length) {
     let r;
-    try { r = await open(cn.via.account, { ids: pick.map(([id]) => id), expect: me }); }
+    try { r = await open(cn.via.account, { ids: pick.map(([id]) => id), expect: conn.identity }, opts); }
     catch (e) { await stopped(e); }
     usage.runs += 1;
     addRun(r.usage);

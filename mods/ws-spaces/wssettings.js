@@ -28,7 +28,8 @@
 // again. Esc, × and Cancel ask before dropping edits; nothing closes it while it writes.
 //
 // Connectors (connview.js): the workspace's connected accounts, read through this Mac's Claude accounts' connectors and
-// gh. It acts at once through the switcher's connector store; nothing there is part of Save changes.
+// gh. It acts at once through the switcher's connector store; nothing there is part of Save changes. While it adds or
+// removes an account, that step's own two buttons take the footer's place (its Cancel drops the step, not the dialog).
 //
 // Keys: Tab and Shift-Tab walk every control (the two sections, Repos only, Show all, the search field, Choose
 // folder…, each row's switch and …; the name, group and hex fields, each group, Clear and each swatch; Undo and
@@ -46,7 +47,7 @@ import { exec } from "./posix.js";
 import { projectPaths, projectRows, hiddenNow, settingsText, removeWords, parseJsonc, matchRows, bulkHidden,
   hexColor, detailsNow, detailsText, groupHint, groupAsk, groupNames, rootChange, rootText, scanDue } from "./projfacts.js";
 import { openFloating } from "./floatfile.js";
-import { connectorsView } from "./connview.js";
+import { connectorsView, steady } from "./connview.js";
 import { serviceOf, usageRows, usageDigest, monthStartOf } from "./connfacts.js";
 
 export const SETTINGS_SIZE = { width: 640, height: 600 };
@@ -59,10 +60,6 @@ const sameSet = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
 const LOOK_MS = 1000;
 // How long Reading folders… waits before it offers Retry (a slow disk, a network folder).
 const SLOW_MS = 3000;
-// A label as wide as the widest of its words (Save changes / Saving… / Retry save / Review root change), so the
-// footer's buttons don't move as it changes.
-const steady = (shown, all) => v_flex().items_center().child(div().child(shown))
-  .children(all.filter((w) => w !== shown).map((w) => div().h(0).overflow_hidden().invisible().child(w)));
 const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 
 export class SettingsDialog {
@@ -173,6 +170,8 @@ export class SettingsDialog {
   query() { return this.searchIn.value().trim(); }
   // The search field has the keyboard: it said so, or Tab lit it (the field's own focus event may come late).
   inSearch() { return this.searching || this.focus === "ws-set-search"; }
+  // Connectors is adding or removing an account (connview.js), with its own two buttons.
+  connStep() { return this.view === "settings" && this.tab === "connectors" && Boolean(this.connAdd || this.connDisconnect); }
   // The text fields Tab walks into, by their stop's id.
   inputs() { return { "ws-set-search": this.searchIn, "ws-set-name": this.nameIn, "ws-set-group": this.groupIn, "ws-set-hex": this.colorIn, "ws-set-conn-name": this.connNameIn }; }
   // A text field has the keyboard (Space and Enter type there): the one that said so, or the lit stop's.
@@ -536,7 +535,9 @@ export class SettingsDialog {
     } });
   }
   // The main button (and ⌘/Ctrl-Enter): with a new root, the review, then its confirm; else Save changes.
+  // Nothing while Connectors adds or removes an account: Save changes isn't there to see.
   primary(cx) {
+    if (this.connStep()) return;
     if (this.view === "review") this.confirmRoot(cx);
     else if (this.root) this.review(cx);
     else this.save(cx);
@@ -683,16 +684,18 @@ export class SettingsDialog {
         }));
       const banner = this.conflict ? "This workspace changed elsewhere. Reload to replace your draft with what's saved now."
         : this.saveError ?? (this.tab === "projects" ? this.note : null);
-      const pane = v_flex().flex_1().min_h(0).px(20).pt(14).pb(6)
+      // Drawn first: an answer it takes here can end its Add or Remove, and the footer is there again.
+      const shown = this.tab === "projects" ? this.projects(t, d, { stop, lit, button }) : this.tab === "connectors" ? connectorsView(this, t, d, { stop, lit, button }) : this.detailsView(t, d, { stop, lit, button });
+      const pane = v_flex().flex_1().min_h(0).px(20).pt(14).pb(this.connStep() ? 14 : 6)
         .when(Boolean(banner), (el) => el.child(div().mb(10).px(12).py(8).rounded(8).border_1()
           .border_color(this.conflict ? t.working : this.saveError ? t.blocked : t.input)
           .text_size(12.5).text_color(t.foreground).child(banner)))
-        .child(this.tab === "projects" ? this.projects(t, d, { stop, lit, button }) : this.tab === "connectors" ? connectorsView(this, t, d, { stop, lit, button }) : this.detailsView(t, d, { stop, lit, button }));
+        .child(shown);
       const rs = this.root?.state;
       const msg = this.saving ? `Saving ${d.name}…` : this.conflict ? "Changed elsewhere" : this.detailsBad() ? "Check Workspace details."
         : rs === "checking" ? "Reading the new root…" : rs === "unreadable" ? "Can't read the new root" : rs ? "Root folder will change"
         : this.dirty() ? "Unsaved changes" : "";
-      foot = this.footer(t, msg, [
+      foot = this.connStep() ? null : this.footer(t, msg, [
         button("ws-set-cancel", "Cancel", (cx) => this.close(cx), { off: this.saving }),
         this.conflict
           ? button("ws-set-reload", "Reload…", (cx) => this.ask({ kind: "reload" }, cx))
@@ -707,7 +710,7 @@ export class SettingsDialog {
     return v_flex().id("ws-settings").track_focus(this.handle).size_full().min_h(0).relative().bg(t.popover).text_size(13)
       .on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose)
       .on_key_down((e, cx) => (this.sheet ? this.sheetKeys(e, cx) : keys(e, cx)))
-      .child(title).child(body).child(foot)
+      .child(title).child(body).when(Boolean(foot), (el) => el.child(foot))
       .when(Boolean(sheet), (el) => el.child(sheet));
   }
 

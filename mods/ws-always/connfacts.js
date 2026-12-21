@@ -17,7 +17,10 @@
 //                   (Slack: team the workspace's name as the connector's profile gives it, lowercase; teamName as given;
 //                   user the person's Slack user id; userName their display name; origin https://<name>.slack.com once a
 //                   listing has shown it. GitHub: team "github.com", user the numeric GitHub user id (it stays through a
-//                   login rename), userName the login, origin https://github.com)
+//                   login rename), userName the login, origin https://github.com. Google: user and userName the address.
+//                   Gmail names no account, so its address comes from the account's latest sent mail: senders are the
+//                   addresses that mail came from, top the one most of it came from, both as last confirmed)
+//                   seen? { senders, top }: what a Gmail check found instead, for the person to confirm (gmailSenders)
 //     pending     { id: "p-…", service, via, identity, at, expiresAt }   an identity read the person hasn't saved yet: never
 //                 a connection (nothing reads through it), gone on Cancel, Save or after 10 minutes
 //   holds.json               { v: 1, accounts: { "claude:<id>": hold }, connections: { "<ws>/<c-…>": hold } }   reads waiting
@@ -63,7 +66,7 @@ export const label = (v, max = 80) => str(v).replace(/[\u0000-\u001f\u007f]/g, "
 // --- services ---
 
 // The four services the spec names, in their order. `via` is what reaches them: a Claude account's claude.ai connector,
-// or gh. A service not ready yet is listed with "Coming in a later update", so the list doesn't change shape when it arrives.
+// or gh. ready: it can be added and watched (one that isn't is listed with no way to add it).
 export const SERVICES = [
   { id: "slack", name: "Slack", via: "claude", ready: true, what: "Conversations: messages and replies with author, time, excerpt and link" },
   { id: "github", name: "GitHub", via: "gh", ready: true, what: "Pull requests waiting for your review" },
@@ -220,6 +223,34 @@ export const viaLabel = (via, accounts = null) => {
 
 // --- a workspace's connections ---
 
+// A Gmail account's senders as kept, { senders, top }, or null.
+const SENDERS_MAX = 20;
+const addresses = (v) => arr(v).map((x) => str(x).trim().toLowerCase()).filter((x) => GOOGLE_EMAIL.test(x));
+function sendersOf(v) {
+  const senders = [...new Set(addresses(v?.senders))].slice(0, SENDERS_MAX);
+  return senders.length ? { senders, top: senders.includes(v.top) ? v.top : senders[0] } : null;
+}
+// Who a mailbox is, from the senders of its latest sent mail (sent: one per message, newest first): { user, userName,
+// senders, top }. An address proves little by itself: another mailbox can send as it too (a send-as alias). So a known
+// account (expect: its identity) is the same one only while every sender is one it was confirmed with and the same one
+// is used most. A new sender, or another one used most, comes back `unsure`: it may be another mailbox, and only the
+// person can say. None of its senders: another account.
+export function gmailSenders(sent, expect = null) {
+  const list = addresses(sent), n = {};
+  for (const x of list) n[x] = (n[x] ?? 0) + 1;
+  const known = expect ? sendersOf(expect) ?? { senders: [expect.user], top: expect.user } : null;
+  const most = Math.max(0, ...Object.values(n));
+  const top = known && n[known.top] === most ? known.top : list.find((x) => n[x] === most) ?? null;
+  const senders = [...new Set([top, ...list])].filter(Boolean).slice(0, SENDERS_MAX);
+  if (!known || !senders.some((x) => known.senders.includes(x))) return { user: top, userName: top, senders, top };
+  const sure = top === known.top && senders.every((x) => known.senders.includes(x));
+  return { user: expect.user, userName: expect.user, ...(sure ? known : { senders, top, unsure: true }) };
+}
+// What the person confirms, as one text: the prompt sends back what it showed, and only that is taken as confirmed.
+export const seenKey = (s) => (s ? `${s.top} ${[...s.senders].sort().join(",")}` : "");
+// Gmail's note wherever its address is shown: how Herdr knows it, and that the connector doesn't say.
+export const GMAIL_NOTE = "Gmail's connector doesn't name the account: Herdr reads the address from its latest sent mail";
+
 // A verified identity in its service's shape, or null.
 function identityOf(v, service = "slack") {
   const i = obj(v);
@@ -230,7 +261,8 @@ function identityOf(v, service = "slack") {
   }
   if (service === "googlecalendar" || service === "gmail") {
     const email = str(i.user).toLowerCase();
-    return GOOGLE_EMAIL.test(email) ? { team: "google.com", teamName: "Google", user: email, userName: email, origin: service === "gmail" ? GMAIL_ORIGIN : GOOGLECALENDAR_ORIGIN } : null;
+    return GOOGLE_EMAIL.test(email) ? { team: "google.com", teamName: "Google", user: email, userName: email, origin: service === "gmail" ? GMAIL_ORIGIN : GOOGLECALENDAR_ORIGIN,
+      ...(service === "gmail" ? sendersOf(i) ?? { senders: [email], top: email } : {}) } : null;
   }
   const user = SLACK_USER.test(str(i.user)) ? i.user : null;
   if (!user) return null;
@@ -254,7 +286,8 @@ function connectionOf(v) {
   const via = viaOf(c.via), identity = identityOf(c.identity, c.service);
   if (!via || !identity) return null;
   return { id: c.id, service: c.service, name: label(c.name, NAME_MAX) || nameBase(identity, c.service), via, identity,
-    status: c.status === "connected" ? "connected" : "attention", ...(c.status !== "connected" ? { why: label(c.why, 240) || null, attentionAt: num(c.attentionAt) } : {}),
+    status: c.status === "connected" ? "connected" : "attention",
+    ...(c.status !== "connected" ? { why: label(c.why, 240) || null, attentionAt: num(c.attentionAt), ...(c.service === "gmail" && sendersOf(c.seen) ? { seen: sendersOf(c.seen) } : {}) } : {}),
     connectedAt: num(c.connectedAt), verifiedAt: num(c.verifiedAt) };
 }
 function pendingOf(v) {
@@ -278,8 +311,15 @@ export const serializeConnections = (f) => JSON.stringify(f, null, 2) + "\n";
 
 // A new connection's name: Slack's workspace name, GitHub's login, a Google account's address.
 const nameBase = (id, service) => (service === "github" || service === "googlecalendar" || service === "gmail" ? id.userName : id.teamName);
-// Two identities are the same account: the same team and the same person in it (GitHub: the same user id).
-export const identityMatches = (a, b) => Boolean(a && b && a.team === b.team && a.user === b.user);
+// Two identities are the same account: the same team and the same person in it (GitHub: the same user id). One Herdr
+// isn't sure of (gmailSenders) matches nothing.
+export const identityMatches = (a, b) => Boolean(a && b && !a.unsure && !b.unsure && a.team === b.team && a.user === b.user);
+// Why a read's identity (me) isn't a connection's, in the words Connectors and Activity show.
+export function mismatchWords(c, me) {
+  if (!me?.unsure) return `${c.name} now reads as ${identityLabel({ service: c.service, identity: me })}, not the account it was added as (${identityLabel(c)})`;
+  const others = me.senders.length - 1;
+  return `${c.name} may be another mailbox now: its latest sent mail comes ${others ? "mostly " : ""}from ${me.top}${others ? ` (and ${others === 1 ? me.senders[1] : `${others} more addresses`})` : ""}, which isn't how it was confirmed`;
+}
 // "Acme · Alex (U0123ABC)": the verified identity, as pickers and rows show it.
 export const identityLabel = (c) => (!c?.identity ? "" : c.service === "github" ? `@${c.identity.userName} on GitHub (id ${c.identity.user})`
   : c.service === "googlecalendar" ? `${c.identity.userName} on Google Calendar` : c.service === "gmail" ? `${c.identity.userName} on Gmail`
@@ -307,17 +347,23 @@ export const suggestedName = (file, p) => uniqueName(nameBase(p.identity, p.serv
 
 // A pending identity saved as a connection under the person's name (criterion 2). The same verified identity of the
 // same service already here (through any Claude account) is refused: one connection per identity, so two names never
-// stand for one account. { file, connection } or { error, outcome }.
-export function savePending(file, { pending, name, now, newId }) {
+// stand for one account. address: which of a Gmail account's senders is its own, said by the person when its sent mail
+// comes from more than one. { file, connection } or { error, outcome }.
+export function savePending(file, { pending, name, address = null, now, newId }) {
   if (!file || !pendingId(pending)) return { error: "No such identity check", outcome: "gone" };
   const p = file.pending.find((x) => x.id === pending);
   if (!p) return { error: "This identity check was cancelled or has expired: add the account again", outcome: "gone" };
   if (now >= p.expiresAt) return { error: "This identity check is over 10 minutes old: add the account again", outcome: "expired" };
   const why = connectionNameProblem(name, file.connections, null);
   if (why) return { error: why, outcome: "name" };
-  const same = file.connections.find((c) => c.service === p.service && identityMatches(c.identity, p.identity));
+  const identity = { ...p.identity };
+  if ((identity.senders?.length ?? 0) > 1) {
+    if (!identity.senders.includes(address)) return { error: "Its sent mail comes from more than one address: pick the one that is this account's", outcome: "address" };
+    Object.assign(identity, { user: address, userName: address });
+  }
+  const same = file.connections.find((c) => c.service === p.service && identityMatches(c.identity, identity));
   if (same) return { error: `${same.name} is already this account (${identityLabel(same)}): nothing was added`, outcome: "duplicate" };
-  const connection = { id: newId, service: p.service, name: label(name, NAME_MAX), via: { ...p.via }, identity: { ...p.identity }, status: "connected", connectedAt: now, verifiedAt: now };
+  const connection = { id: newId, service: p.service, name: label(name, NAME_MAX), via: { ...p.via }, identity, status: "connected", connectedAt: now, verifiedAt: now };
   return { file: { ...file, pending: file.pending.filter((x) => x.id !== pending), connections: [...file.connections, connection] }, connection };
 }
 // Pending identities past their time, dropped.
@@ -331,7 +377,7 @@ export function wsView(file, error = null) {
   if (!file) return { connections: [], pending: [], error: error ?? "connections.json can't be read" };
   return {
     connections: file.connections.map((c) => ({ id: c.id, service: c.service, name: c.name, via: { ...c.via }, identity: { ...c.identity }, status: c.status, why: c.why ?? null,
-      attentionAt: c.attentionAt ?? null, connectedAt: c.connectedAt })),
+      attentionAt: c.attentionAt ?? null, ...(c.seen ? { seen: c.seen } : {}), connectedAt: c.connectedAt })),
     pending: file.pending.map((p) => ({ id: p.id, service: p.service, via: { ...p.via }, identity: { ...p.identity }, expiresAt: p.expiresAt })),
     ...(error ? { error } : {}),
   };
@@ -593,7 +639,8 @@ export function noteMeasured(m, { service, kind, run, at }) {
 // --- what stopped a connection, and where it's fixed (criterion 10, F1) ---
 // From the last look at this Mac's accounts (accounts.json) and the connection's own attention: { words, fix } with fix
 // "accounts" (Settings > Accounts), "claude-connectors" (claude.ai's connectors page), "gh-login" (gh auth login in a
-// terminal) or null (another identity: nothing to fix there; remove it, or add that account under its own name). Null when
+// terminal), "confirm" (a Gmail account that may be another mailbox: the person says it's the same one, or removes it) or
+// null (another identity: nothing to fix there; remove it, or add that account under its own name). Null when
 // nothing is wrong. Only what the look found for certain counts (signed out, gone, not authorized), never a failed start.
 export function connectionTrouble(c, accounts) {
   if (!c) return null;
@@ -612,6 +659,8 @@ export function connectionTrouble(c, accounts) {
   }
   if (c.status === "connected") return null;
   const why = str(c.why) || "It stopped answering";
+  // Maybe another mailbox (Gmail): only the person can say, from the addresses its sent mail came from.
+  if (c.seen) return { words: why, fix: "confirm" };
   const fix = /signed out|Settings > Accounts/.test(why) ? "accounts" : /claude\.ai/.test(why) ? "claude-connectors" : /gh auth login/.test(why) ? "gh-login" : null;
   return { words: why, fix };
 }
@@ -693,6 +742,10 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 export const dayStart = (s) => { if (!DAY.test(str(s))) return null; const [y, m, d] = s.split("-").map(Number); const t = new Date(y, m - 1, d).getTime(); return new Date(t).getDate() === d ? t : null; };
 const ymd = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 
+// A Slack id instead of a name (a channel's name has no capitals): refused, since the prompt would show the person an id
+// they can't read, and Slack's connector can't look one up.
+export const slackId = (s) => /^#?[CGDUW][A-Z0-9]{6,}$/.test(str(s).trim());
+export const SLACK_ID_WHY = "Name the Slack conversation (for example #launch), not its id: the person has to see which conversation they allow";
 // What a request asks, checked: { ok, service, op, in, from?, to?, limit, page? } or { ok: false, why }. Nothing names an
 // account, a workspace, a key or a tool: Herdr picks the account with the person.
 export function checkAsk({ service, op, in: what, from = null, to = null, limit = null, page = null }, now = Date.now()) {
@@ -702,6 +755,7 @@ export function checkAsk({ service, op, in: what, from = null, to = null, limit 
   if (op !== L.op) return { ok: false, why: `${L.arg} offers only "${L.op}" (herdr-ws-connector request ${L.arg} ${L.op} --in …)` };
   const name = label(what, 200);
   if (!name) return { ok: false, why: `--in names the ${L.what} to read` };
+  if (svc === "slack" && slackId(name)) return { ok: false, why: SLACK_ID_WHY };
   const n = limit == null ? 10 : Number(limit);
   if (!Number.isInteger(n) || n < 1 || n > LOOKUP_MAX) return { ok: false, why: `--limit is 1 to ${LOOKUP_MAX}: more needs another request` };
   const out = { ok: true, service: svc, op, in: name, limit: n };
@@ -760,7 +814,7 @@ const dayWords = (s) => { const t = dayStart(s); if (t == null) return s; const 
 export function askWords(r, { limit = null, resource = null } = {}) {
   const L = LOOKUPS[r?.service];
   if (!L) return "";
-  const n = limit ?? r.limit, where = resource ?? (r.service === "slack" && !/^[#@]/.test(r.in) && !/^[CGD][A-Z0-9]{6,}$/.test(r.in) ? `#${r.in}` : r.in);
+  const n = limit ?? r.limit, where = resource ?? (r.service === "slack" && !/^[#@]/.test(r.in) && !slackId(r.in) ? `#${r.in}` : r.in);
   const next = r.page ? ", the page after the one already returned" : "";
   if (r.service === "slack") return `the latest ${n} ${n === 1 ? "message" : "messages"} in ${where}${next}`;
   if (r.service === "gmail") return `the latest ${n} ${n === 1 ? "message" : "messages"} under ${where}${next}`;

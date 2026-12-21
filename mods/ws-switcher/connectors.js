@@ -6,9 +6,11 @@
 //                                      and gh's logins (also done once by itself when nothing was ever looked at)
 //   identify { ws, service, account | login, pending }   an identity read on that Claude account (GitHub: that gh login):
 //                                      kept as pending in ws (never a connection) for the person to name and save, or cancel
-//   add     { ws, pending, name }      that identity saved as ws's connection
+//   add     { ws, pending, name, address? }   that identity saved as ws's connection (address: a Gmail account's own, picked
+//                                      by the person when its sent mail comes from several)
 //   cancel  { ws, pending }            dropped; nothing else in ws changes
-//   check   { ws, connection }         its identity read again: connected again, or what needs attention
+//   check   { ws, connection, confirm? }   its identity read again: connected again, or what needs attention (confirm: the
+//                                      Gmail senders shown, which the person says are still the same mailbox's)
 //   rename  { ws, connection, name }
 //   disconnect { ws, connection }      removed from ws at once (its connector stays authorized in claude.ai)
 //   lookup-preview { ws, request, connection, who }   one-time lookups (connectors/lookup.js): the account the person picked
@@ -186,7 +188,7 @@ export class ConnectorStore {
       }
       case "add": {
         if (!plainWs(ws) || !pendingId(ask.pending)) return { ok: false, error: "Not an account to add" };
-        const r = await this.cli(["add", "--ws", ws, "--pending", ask.pending, "--name", String(ask.name ?? "")]);
+        const r = await this.cli(["add", "--ws", ws, "--pending", ask.pending, "--name", String(ask.name ?? ""), ...(typeof ask.address === "string" ? ["--address", ask.address] : [])]);
         return r.ok ? { ok: true, connection: r.connection } : { ok: false, outcome: r.outcome ?? null, error: r.error };
       }
       case "cancel": {
@@ -197,7 +199,7 @@ export class ConnectorStore {
       case "check":
       case "disconnect": {
         if (!plainWs(ws) || !connId(ask.connection)) return { ok: false, error: "Not an account" };
-        const r = await this.cli([ask.action, "--ws", ws, "--connection", ask.connection], RUN_WAIT_MS);
+        const r = await this.cli([ask.action, "--ws", ws, "--connection", ask.connection, ...(ask.action === "check" && typeof ask.confirm === "string" ? ["--confirm", ask.confirm] : [])], RUN_WAIT_MS);
         return r.ok ? { ok: true } : { ok: false, outcome: r.outcome ?? null, error: r.error };
       }
       case "rename": {

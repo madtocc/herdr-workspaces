@@ -47,10 +47,10 @@ import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 import { watch, lookup, CALENDAR_ID } from "../connectors/calendar.js";
-import { RunError } from "../connectors/claude.js";
+import { RunError, CHECK_MS } from "../connectors/claude.js";
 import { readConnections, holdReads, liftHold, markAttention, markConnected, readHolds, appendUsage, recordMeasured, readEventIds, writeEventIds } from "../connectors/store.js";
 import { runRefusal } from "../connectors/cli.js";
-import { identityMatches, holdFor, accessOf, identityLabel, GOOGLE_EMAIL } from "../connfacts.js";
+import { identityMatches, holdFor, accessOf, identityLabel, mismatchWords, GOOGLE_EMAIL } from "../connfacts.js";
 import { parseAgentsFile, agentsPath, sourceIdentity, calendarRangeOf, calendarWindow, CALENDARS_MAX } from "../alwaysfacts.js";
 
 const CURSOR_MAX = 500;
@@ -124,11 +124,14 @@ if (conn.status !== "connected") fail(13, `${conn.name} needs attention in Works
 if (cn.access !== accessOf("googlecalendar")) fail(14, "Herdr's Google Calendar read tools or model changed since this source was approved: approve it again in Setup. Nothing was read");
 if (holdFor(readHolds(), cn.ws, cn.connection, Date.now(), cn.via)) fail(15, "its reads are waiting (a plan limit or a rate limit): nothing was read");
 
+// Both runs together stay under Herdr's limit for a check, so a slow one ends here, with its usage line and its reason.
+const opts = { deadline: usage.started + CHECK_MS };
 // A read run that stopped: what it means for the account, then the exit (the position stays).
 async function stopped(e) {
   if (e instanceof RunError && e.usage) addRun(e.usage);
   if (!(e instanceof RunError)) fail(9, "the read stopped on an error");
-  usage.runs += e.kind === "missing" || e.kind === "not-authorized" || e.kind === "signed-out" ? 0 : 1;
+  usage.runs += e.ran || e.usage ? 1 : 0;
+  usage.tools += Number(e.calls) || 0;
   const words = runRefusal(e, conn.name).error;
   if (e.kind === "signed-out" || e.kind === "not-authorized") { await markAttention(cn.ws, conn.id, conn.via, words).catch(() => {}); fail(13, words); }
   if (e.kind === "plan") { await holdReads({ kind: "plan", via: conn.via, until: e.until ?? null }).catch(() => {}); fail(12, words); }
@@ -140,7 +143,7 @@ async function stopped(e) {
 // Who a run read as: the same Google account, else nothing of it is used.
 async function sameAccount(me) {
   if (identityMatches(me, conn.identity)) return;
-  const why = `${conn.name} now reads as ${identityLabel({ service: "googlecalendar", identity: me })}, not the account it was added as`;
+  const why = mismatchWords(conn, me);
   await markAttention(cn.ws, conn.id, conn.via, why).catch(() => {});
   fail(5, `${why}: nothing was handed over`);
 }
@@ -220,7 +223,7 @@ const scheduled = (e) => e?.status !== "cancelled";
 // --- the read: one run over every selected calendar ---
 let got = null;
 if (win) {
-  try { got = await watch(cn.via.account, { calendars: Object.keys(calendars), from: iso(win.from), to: iso(win.to) }); }
+  try { got = await watch(cn.via.account, { calendars: Object.keys(calendars), from: iso(win.from), to: iso(win.to) }, opts); }
   catch (e) { await stopped(e); }
   usage.runs = 1;
   addRun(got.usage);
@@ -321,7 +324,7 @@ if (goneAll.length && items.length < limit) {
   let found = [];
   if (asks.length) {
     let r;
-    try { r = await lookup(cn.via.account, { events: asks }); }
+    try { r = await lookup(cn.via.account, { events: asks }, opts); }
     catch (e) { await stopped(e); }
     usage.runs += 1;
     addRun(r.usage);

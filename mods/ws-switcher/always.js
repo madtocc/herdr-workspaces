@@ -602,7 +602,7 @@ export class AlwaysStore {
     // The connection a connected-account source names: only one of this workspace's own, of that service, connected.
     const connectionFor = async (service) => {
       // A service that isn't ready (none in this build) has no sources yet.
-      if (!connService(service)?.ready) throw new Error(`${connService(service)?.name ?? service} sources come in a later update`);
+      if (!connService(service)?.ready) throw new Error(`${connService(service)?.name ?? service} sources can't be added here`);
       const r = parseConnections(await this.read(`${this.home()}/${CONNECTORS_DIR}/${ws}/connections.json`));
       const c = r.file?.connections.find((k) => k.id === x.connection && k.service === service) ?? null;
       if (!c) throw new Error("That account isn't in this workspace: add it in Workspace settings > Connectors");

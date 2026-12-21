@@ -27,7 +27,8 @@ The four reads, and nothing else:
   google-calendar changes   events in one calendar between two dates, most recently changed first
   gmail messages            the latest messages under one label (sender, subject, time, short excerpt, link)
 
---in      the one resource, by name or id (a conversation, owner/repository, calendar, label)
+--in      the one resource: a Slack conversation by its name (#launch), owner/repository, or a calendar or
+          label by name or id
 --limit   1 to ${LOOKUP_MAX} items (default 10); a result also stays under 64 KiB
 --from, --to   google-calendar only: dates, 92 days at most (default: the next 14 days)
 --page    the "next" an earlier result gave, for the page after it: a new request, asked again
