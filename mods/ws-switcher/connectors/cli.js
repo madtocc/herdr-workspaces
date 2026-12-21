@@ -5,14 +5,14 @@
 //
 //   node cli.js status
 //   node cli.js verify                                   the key in Secrets is a working key of the same project
-//   node cli.js connect --ws W --service slack|github|googlecalendar --attempt a-… [--for c-…]   a sign-in for W: the link opened in the
+//   node cli.js connect --ws W --service slack|github|googlecalendar|gmail --attempt a-… [--for c-…]   a sign-in for W: the link opened in the
 //                                                        browser here (--for: Reconnect that account, same identity only)
 //   node cli.js finish  --ws W --attempt a-… [--wait S]  waits (S seconds at most) for that sign-in, verifies it, saves it
 //   node cli.js cancel  --ws W --attempt a-…             the sign-in taken back; W's connections untouched
 //   node cli.js rename  --ws W --connection c-… --name N
 //   node cli.js browse  --ws W --connection c-…          Slack: channels and people; GitHub: repositories; Google
-//                                                        Calendar: calendars (names and ids, never a message, a pull
-//                                                        request or an event)
+//                                                        Calendar: calendars; Gmail: labels (names and ids, never a
+//                                                        message, a pull request or an event)
 //   node cli.js disconnect --ws W --connection c-…       off here at once, then Composio asked to revoke the sign-in
 //   node cli.js revoke  --ws W --connection c-…          that revocation tried again (access here stays off)
 //
@@ -21,7 +21,7 @@ import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
-  SERVICES, serviceOf, scopesOf, ATTEMPT_MS, GITHUB_ORIGIN, GOOGLECALENDAR_ORIGIN, GOOGLE_EMAIL, composioUser, bindingOf, projectView, finishAttempt, connectionNameProblem,
+  SERVICES, serviceOf, scopesOf, ATTEMPT_MS, GITHUB_ORIGIN, GOOGLECALENDAR_ORIGIN, GMAIL_ORIGIN, GOOGLE_EMAIL, gmailLabelOk, composioUser, bindingOf, projectView, finishAttempt, connectionNameProblem,
   identityMatches, identityLabel, attemptId, connId, plainWs, label, accessOf,
 } from "../connfacts.js";
 import { client, ComposioError, listIn } from "./composio.js";
@@ -31,9 +31,9 @@ import {
 } from "./store.js";
 import { knownAgent } from "../vault/caller.js";
 
-const TOOLKIT = { slack: "slack", github: "github", googlecalendar: "googlecalendar" };
+const TOOLKIT = { slack: "slack", github: "github", googlecalendar: "googlecalendar", gmail: "gmail" };
 // Where an auth config takes its scopes: Slack's user token scopes, GitHub's and Google's OAuth scopes.
-const SCOPE_FIELD = { slack: "user_scopes", github: "scopes", googlecalendar: "scopes" };
+const SCOPE_FIELD = { slack: "user_scopes", github: "scopes", googlecalendar: "scopes", gmail: "scopes" };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function parse(argv) {
@@ -74,9 +74,17 @@ export async function calendarIdentity(api, account) {
   if (!GOOGLE_EMAIL.test(email)) throw new ConnectorError("identity", "Google didn't say which account this is");
   return { team: "google.com", teamName: "Google", user: email, userName: email, origin: GOOGLECALENDAR_ORIGIN, timeZone: typeof c.timeZone === "string" ? c.timeZone.slice(0, 64) : null };
 }
+// The Google account a Gmail sign-in is (GMAIL_GET_PROFILE for "me"): its address.
+export async function gmailIdentity(api, account) {
+  const d = await api.tool("GMAIL_GET_PROFILE", account, { user_id: "me" });
+  const p = objectWith(d, "emailAddress");
+  const email = String(p?.emailAddress ?? "").toLowerCase();
+  if (!GOOGLE_EMAIL.test(email)) throw new ConnectorError("identity", "Google didn't say which account this is");
+  return { team: "google.com", teamName: "Google", user: email, userName: email, origin: GMAIL_ORIGIN };
+}
 // Who an account of a service signs in as.
 export const identityFor = (api, service, account) => (service === "github" ? githubIdentity(api, account)
-  : service === "googlecalendar" ? calendarIdentity(api, account) : slackIdentity(api, account));
+  : service === "googlecalendar" ? calendarIdentity(api, account) : service === "gmail" ? gmailIdentity(api, account) : slackIdentity(api, account));
 
 // The Composio account is this workspace's, in this project, active: else ConnectorError (nothing read).
 export async function checkAccount(api, project, ws, service, account) {
@@ -276,6 +284,7 @@ export async function browse({ ws, connection, fetchFn }) {
     if (!identityMatches(id, c.identity)) return { ok: false, outcome: "identity", error: `${c.name} now signs in as ${identityLabel({ service: c.service, identity: id })}, not the account it was connected as: nothing was listed` };
     if (c.service === "github") return githubRepos(api, c);
     if (c.service === "googlecalendar") return calendarList(api, c, id.timeZone);
+    if (c.service === "gmail") return gmailLabels(api, c);
     const pages = async (slug, args, key, max) => {
       const out = [];
       let cursor = null;
@@ -361,6 +370,25 @@ async function calendarList(api, c, timeZone) {
     if (page === 4) more = true;
   }
   return { ok: true, service: "googlecalendar", me: { id: c.identity.user, name: c.identity.userName }, timeZone, calendars, freeBusy, more };
+}
+
+// A Gmail account's labels for Setup: id, name and whether it's one of Gmail's own (Inbox, Starred…), never a message
+// or a count. GMAIL_LIST_LABELS (one unpaginated answer). Labels a watch can't select (Drafts, Spam, Trash, Unread,
+// Chat) are left out: what's under them isn't mail that arrives, or would depend on read state.
+const SYSTEM_LABELS = { INBOX: "Inbox", STARRED: "Starred", IMPORTANT: "Important", SENT: "Sent", CATEGORY_PERSONAL: "Primary", CATEGORY_SOCIAL: "Social",
+  CATEGORY_PROMOTIONS: "Promotions", CATEGORY_UPDATES: "Updates", CATEGORY_FORUMS: "Forums" };
+async function gmailLabels(api, c) {
+  const d = await api.tool("GMAIL_LIST_LABELS", c.account, { user_id: "me" });
+  const labels = [];
+  for (const x of listIn(d, ["labels"]) ?? []) {
+    const id = String(x?.id ?? "");
+    if (!gmailLabelOk(id) || labels.some((l) => l.id === id) || labels.length >= 1000) continue;
+    const system = String(x.type ?? "").toLowerCase() === "system" || Object.hasOwn(SYSTEM_LABELS, id);
+    if (system && !Object.hasOwn(SYSTEM_LABELS, id)) continue;
+    labels.push({ id, name: system ? SYSTEM_LABELS[id] : label(x.name) || id, system });
+  }
+  labels.sort((a, b) => Number(b.system) - Number(a.system) || a.name.localeCompare(b.name));
+  return { ok: true, service: "gmail", me: { id: c.identity.user, name: c.identity.userName }, labels };
 }
 
 // Disconnect: the connection leaves this workspace at once (under the lock, so no read starts from it and a read

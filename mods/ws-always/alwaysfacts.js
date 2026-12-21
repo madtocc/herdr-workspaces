@@ -713,8 +713,9 @@ export function newSource({ id, title = "", command, folder, scope = "", secretE
 // teamName, origin, channels { id: label }, people { id: name }, me, lookbackDays } | { kind: "github", connection,
 // connectionName, me (the numeric GitHub user id), meName (the login), repos { "<repository id>": "owner/name" } } |
 // { kind: "googlecalendar", connection, connectionName, me (the Google account's address), calendars { "<calendar id>":
-// name }, range { days } | { from, to } } | { kind: "markdown", file } | { kind: "custom" }. Bounded: 200 channels and
-// 200 people at most, 30 repositories, 10 calendars, labels 80 characters. null when it isn't one.
+// name }, range { days } | { from, to } } | { kind: "gmail", connection, connectionName, me (the address), labels
+// { "<label id>": name } } | { kind: "markdown", file } | { kind: "custom" }. Bounded: 200 channels and 200 people at
+// most, 30 repositories, 10 calendars, 10 labels, labels 80 characters. null when it isn't one.
 export const SOURCE_KINDS = ["slack", "markdown", "custom"];
 const SLACK_TEAM = /^T[A-Z0-9]{6,}$/, SLACK_ORIGIN = /^https:\/\/[a-z0-9-]+\.slack\.com$/, SLACK_CHANNEL = /^[CGD][A-Z0-9]{6,}$/, SLACK_USER = /^[UW][A-Z0-9]{6,}$/;
 const SLACK_MAX = 200;
@@ -722,6 +723,10 @@ const SLACK_CONNECTION = /^c-[a-z0-9]{6,20}$/;
 const GITHUB_ID = /^[1-9][0-9]{0,14}$/, GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, GITHUB_REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 // A GitHub source reads each repository's open pull requests on every check: 30 keeps one check near 31 calls.
 export const GITHUB_REPOS_MAX = 30;
+// A Gmail source lists each label's recent messages on every check: 10 keeps one check near 11 calls.
+export const GMAIL_LABELS_MAX = 10;
+// A Gmail label a source can select (connfacts gmailLabelOk's rule): never Drafts, Spam, Trash, Unread or Chat.
+const gmailLabelOk = (id) => typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id) && !/^(DRAFT|SPAM|TRASH|UNREAD|CHAT)$/.test(id);
 // A Google Calendar source lists each calendar's range on every check: 10 keeps one check near 11 calls.
 export const CALENDARS_MAX = 10;
 const CALENDAR_ID = /^[A-Za-z0-9._%+#-]{1,200}@[A-Za-z0-9.-]{1,200}$/, GOOGLE_EMAIL = /^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/;
@@ -784,6 +789,12 @@ export function sourceMeta(m) {
     const me = str(x.me).toLowerCase();
     return { kind: "googlecalendar", connection: conn, connectionName: labelOf(x.connectionName) || null, me: GOOGLE_EMAIL.test(me) ? me : null,
       calendars, range: calendarRangeOf(x.range) ?? { days: RANGE_DAYS } };
+  }
+  if (x.kind === "gmail") {
+    const conn = SLACK_CONNECTION.test(str(x.connection)) ? x.connection : null;
+    const labels = Object.fromEntries(Object.entries(obj(x.labels) ?? {}).filter(([k]) => gmailLabelOk(k)).slice(0, GMAIL_LABELS_MAX).map(([k, v]) => [k, labelOf(v) || k]));
+    const me = str(x.me).toLowerCase();
+    return { kind: "gmail", connection: conn, connectionName: labelOf(x.connectionName) || null, me: GOOGLE_EMAIL.test(me) ? me : null, labels };
   }
   if (x.kind === "markdown") return { kind: "markdown", file: str(x.file).slice(0, 1000) };
   if (x.kind === "custom") return { kind: "custom" };
@@ -916,6 +927,35 @@ export function connectorCalendarSource({ id, title, script, dir, ws, agent, ...
   const { meta, config } = connectorCalendarConfig(fields, { ws, agent, id });
   const src = newSource({ id, title: String(title ?? "").trim() || `Google Calendar · ${meta.connectionName || meta.me}`, command: `node ${shellQuote(script)} ./src-${id}.json`, folder: dir,
     scope: connectorCalendarScope(meta), secretEnv: [], origins: ["https://www.google.com", "https://calendar.google.com"], folders: [], meta });
+  return { source: src, config };
+}
+// A Gmail source on a connected account: the connectors' Gmail reader (connector-gmail-read.mjs) on its config
+// (./src-<id>.json: the workspace, agent, source, connection, the verified address and the access it's approved with,
+// and the labels by id and name; never a key, token or Composio account id). It reports each message that arrives
+// under one of those labels after the source starts, once, with its sender, subject, time, a short excerpt and a link;
+// never an attachment, another message of its conversation, or a change to the mailbox. Approval pins node, the reader
+// and the config, as the other connected sources' does.
+export function connectorGmailConfig(input, { ws, agent, id }) {
+  const x = obj(input) ?? {};
+  if (!SLACK_CONNECTION.test(str(x.connection))) throw new Error("Pick a connected Gmail account");
+  if (!GOOGLE_EMAIL.test(str(x.me).toLowerCase())) throw new Error("Load labels from the account first");
+  const given = Object.entries(obj(x.labels) ?? {});
+  if (given.some(([k]) => !gmailLabelOk(k))) throw new Error("A label is its Gmail label id (not Drafts, Spam, Trash, Unread or Chat): load labels again");
+  if (given.length > GMAIL_LABELS_MAX) throw new Error(`${GMAIL_LABELS_MAX} labels at most in one source: add another source for more`);
+  const m = sourceMeta({ ...x, kind: "gmail" });
+  if (!Object.keys(m.labels).length) throw new Error("Pick at least one label");
+  const access = str(x.access).slice(0, 600) || null;
+  return { meta: m, config: { version: 1, connector: { ws, agent, source: id, connection: m.connection, user: m.me, access }, account: m.me, labels: m.labels } };
+}
+// What approval shows for one: the account, its labels and what's read (and what isn't).
+export function connectorGmailScope(m) {
+  const l = Object.values(m.labels);
+  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}Gmail as ${m.me} · ${l.slice(0, 6).join(", ")}${l.length > 6 ? ` and ${l.length - 6} more` : ""} · each message that arrives under these labels after the source starts, once: sender, subject, time, a short excerpt and its link · never an attachment or the rest of its conversation · reads only (Composio's named Gmail reads, Gmail's read-only access): no label changes, nothing marked read`.slice(0, 500);
+}
+export function connectorGmailSource({ id, title, script, dir, ws, agent, ...fields }) {
+  const { meta, config } = connectorGmailConfig(fields, { ws, agent, id });
+  const src = newSource({ id, title: String(title ?? "").trim() || `Gmail · ${meta.connectionName || meta.me}`, command: `node ${shellQuote(script)} ./src-${id}.json`, folder: dir,
+    scope: connectorGmailScope(meta), secretEnv: [], origins: ["https://mail.google.com"], folders: [], meta });
   return { source: src, config };
 }
 const MD_FILE = /\.(md|markdown|mdx|txt)$/i;
@@ -1739,6 +1779,10 @@ export function callsPerCheck(src) {
   if (m?.kind === "googlecalendar") {
     const n = Object.keys(m.calendars ?? {}).length;
     return { via: "composio", calls: 1 + n, basis: `1 identity check + ${n} event list${n === 1 ? "" : "s"}, one per calendar; 1 more for a calendar an event leaves` };
+  }
+  if (m?.kind === "gmail") {
+    const n = Object.keys(m.labels ?? {}).length;
+    return { via: "composio", calls: 1 + n, basis: `1 identity check + ${n} message list${n === 1 ? "" : "s"}, one per label; 1 more for each new message` };
   }
   if (m?.kind === "markdown") return { via: "local", calls: 0, basis: "reads a file on this Mac" };
   return { via: "local", calls: null, basis: "a command of your own: its calls aren't known" };
