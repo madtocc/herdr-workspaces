@@ -11,9 +11,10 @@
 //   watch(account, { reads, threadsAfter, threads })   the profile, slack_read_channel on each selected
 //                                     conversation over its own times, slack_read_thread on threads with replies since
 //                                     threadsAfter: the messages, transcribed, with each conversation's error if any.
-// Slack's own answers are kept in memory until the run's is checked: the author and text of each message listed are
-// compared with them, and a message they hold that isn't listed is noticed (messagesOf, leftOut).
-import { readRun, RunError, listRefused, invented, shortened, misshapen } from "./claude.js";
+// Slack's answers are kept in memory until the run's is checked, and a message is handed over with their words and
+// their person, never the run's copy. Only where an answer can't be read message by message is the copy compared with it.
+// A message Herdr can't match is given up alone; the others are handed over (messagesOf).
+import { readRun, RunError, listRefused, invented, shortened, reworded, misshapen } from "./claude.js";
 import { holds, outer } from "./guard.js";
 import { slackIdentityOf, label } from "../connfacts.js";
 
@@ -36,88 +37,157 @@ function meOf(r, o) {
 }
 // A message's ts as the connector gives it, or as its link does (p1766318400000100).
 const tsIn = (text, ts) => holds(text, ts) || holds(text, `p${ts.replace(".", "")}`);
-// --- what a read really returned, to compare the run's copy with ---
-// The messages in one answer of slack_read_channel or slack_read_thread: [{ ts, user, bot, head, body, thread }] (head: the
-// lines over its text, body: its text's lines). Slack's connector gives them as JSON or as one text with a "Message TS:"
-// line each. An answer worded another way still gives each ts in it, with the whole answer as its text (any: true).
+// --- what a read really returned: whose words are handed over ---
 const TS_LINE = /^\W{0,6}message[ _]?ts\W{1,4}(\d{6,12}\.\d{1,6})\b/i, RULE = /^\W*(={3}|-{3}|#{2} )/, FIELD = /^\W{0,4}[A-Za-z][A-Za-z ]{0,20}:/;
 const lastUser = (s) => [...s.matchAll(/\b([UW][A-Z0-9]{6,})\b/g)].at(-1)?.[1] ?? null;
-function rawOf(c) {
+// The person's name over a message: what stands before their id ("=== Message from Sam (U…) ===").
+const nameIn = (head) => label(/(?:\bfrom\b|\b(?:author|user|sender)\s*:)[\s:*_]*(.+?)[\s*_]*\([UW][A-Z0-9]{6,}\)[^(]*$/im.exec(head)?.[1], 80) || null;
+// The longest run of entries in the order Slack gives them (down: newest first), from the first one: [entry]. Slack's own
+// are always in order; one quoted inside a message is older or newer than its place. Between two that can't both stand,
+// the newer stays (a message quotes what came before it), then the one listed where Slack would have it.
+function inOrder(list, down) {
+  const best = list.map(() => ({ n: 1, next: -1 }));
+  for (let i = list.length - 1; i >= 0; i--) {
+    for (let j = i + 1; j < list.length; j++) {
+      if (down ? !(list[j].t < list[i].t) : !(list[j].t > list[i].t)) continue;
+      const b = best[i], n = best[j].n + 1, t = list[b.next]?.t;
+      if (n > b.n || (n === b.n && (list[j].t > t || (list[j].t === t && down)))) best[i] = { n, next: j };
+    }
+  }
+  const out = [];
+  for (let i = list.length ? 0 : -1; i >= 0; i = best[i].next) out.push(list[i]);
+  return out;
+}
+// The messages in one answer of slack_read_channel or slack_read_thread: { list: [{ ts, user, name, bot, head, body, thread,
+// host }], quotes: [ts] } (head: the lines over its text, body: its text's lines, host: the message before it). Slack's
+// connector gives them as JSON or as one text with a "Message TS:" line each. An answer worded another way still gives
+// each ts in it, with the whole answer as its text (any: true). copies: the run's copy of each message it listed.
+//   quotes   In one text, a message can hold the connector's own layout ("=== Message from Kim … / Message TS: …"), which
+//            would read as a message by Kim. The first message is always Slack's own; after it, one without the lines
+//            Slack puts over a message, outside the time asked for, out of Slack's order, or that the run's own copy shows
+//            inside the message before it, is that message's text and stays in it.
+function rawOf(c, copies = new Map()) {
   const o = outer(c);
   if (Array.isArray(o?.messages)) {
-    return o.messages.filter((m) => m && typeof m === "object" && TS.test(str(m.ts ?? m.message_ts))).map((m) => ({ ts: m.ts ?? m.message_ts,
-      user: [m.user, m.user?.id, m.user_id].find((u) => USER.test(str(u))) ?? null, bot: Boolean(m.bot_id || m.bot || m.is_bot) || m.subtype === "bot_message",
-      head: JSON.stringify({ ...m, text: undefined }), body: [str(m.text)], thread: TS.test(str(m.thread_ts)) ? m.thread_ts : null }));
+    return { quotes: [], list: o.messages.filter((m) => m && typeof m === "object" && TS.test(str(m.ts ?? m.message_ts))).map((m) => ({ ts: m.ts ?? m.message_ts, json: true, host: null,
+      user: [m.user, m.user?.id, m.user_id].find((u) => USER.test(str(u))) ?? null, name: null, system: Boolean(m.subtype), bot: Boolean(m.bot_id || m.bot || m.is_bot) || m.subtype === "bot_message",
+      head: JSON.stringify({ ...m, text: undefined }), body: [str(m.text)], thread: TS.test(str(m.thread_ts)) ? m.thread_ts : null, replies: Number(m.reply_count) > 0 })) };
   }
   const text = typeof o?.messages === "string" ? o.messages : c.text, lines = text.split("\n");
   const at = lines.flatMap((l, i) => (TS_LINE.test(l) ? [i] : []));
   if (at.length) {
     // A message starts at the lines over its ts: up to the ruled one ("=== Message from …"), or the fields next to it.
-    const starts = at.map((i, k) => { let s = i; while (s > (at[k - 1] ?? -1) + 1 && i - s < 5) { if (RULE.test(lines[s - 1])) { s--; break; } if (!FIELD.test(lines[s - 1])) break; s--; } return s; });
-    return at.map((i, k) => {
-      const head = lines.slice(starts[k], i).join("\n");
-      return { ts: TS_LINE.exec(lines[i])[1], user: lastUser(head), bot: /\bbot\b|\(B[A-Z0-9]{6,}\)/i.test(head), head, body: lines.slice(i + 1, starts[k + 1] ?? lines.length), thread: null };
+    const all = at.map((i, k) => {
+      let s = i;
+      while (s > (at[k - 1] ?? -1) + 1 && i - s < 5) { if (RULE.test(lines[s - 1])) { s--; break; } if (!FIELD.test(lines[s - 1])) break; s--; }
+      const ts = TS_LINE.exec(lines[i])[1];
+      return { i, s, ts, t: Number(ts), over: i > s, ruled: i > s && RULE.test(lines[s]) };
     });
+    const first = all[0], inThread = c.tool === "slack_read_thread";
+    const low = Number(inThread ? c.input.message_ts : c.input.oldest) || 0, high = Number(c.input.latest) || Infinity;
+    const real = inOrder(all.filter((x) => x === first || ((x.over || !first.over) && (inThread || x.ruled || !first.ruled) && x.t >= low && x.t <= high)), !inThread);
+    const kept = [];
+    for (const x of real) {
+      const h = kept.at(-1), said = h ? copies.get(h.ts)?.split("\n").some((l) => TS_LINE.exec(l)?.[1] === x.ts) : false;
+      // Shown inside the copy of the message before, and not because that one quotes it apart from Slack's own.
+      if (!said || all.some((q) => q.i > h.i && q.i < x.i && q.ts === x.ts)) kept.push(x);
+    }
+    const list = kept.map((x, k) => {
+      const head = lines.slice(x.s, x.i).join("\n"), body = lines.slice(x.i + 1, kept[k + 1]?.s ?? lines.length);
+      return { ts: x.ts, user: lastUser(head), name: nameIn(head), bot: /\bbot\b|\(B[A-Z0-9]{6,}\)/i.test(head), head, body, thread: null, replies: body.some((l) => /^\W{0,4}(thread|repl(y|ies))\b[^\n]*[1-9]/i.test(l)) };
+    });
+    list.forEach((x, k) => { x.host = list[k - 1] ?? null; });
+    return { list, quotes: [...new Set(all.map((x) => x.ts))].filter((ts) => !kept.some((x) => x.ts === ts)) };
   }
   const asked = Object.values(c.input).map(String);
   const found = [...text.matchAll(/\b(\d{10}\.\d{6})\b/g)].map((m) => m[1]).concat([...text.matchAll(/\bp(\d{10})(\d{6})\b/g)].map((m) => `${m[1]}.${m[2]}`));
-  return [...new Set(found)].filter((ts) => !asked.includes(ts)).map((ts) => ({ ts, user: null, bot: false, head: text, body: [text], thread: null, any: true }));
+  return { quotes: [], list: [...new Set(found)].filter((ts) => !asked.includes(ts)).map((ts) => ({ ts, user: null, name: null, bot: false, head: text, body: [text], thread: null, host: null, any: true })) };
 }
-// A text without what a copy may word differently: spaces, Slack's marks, quote and dash shapes, escapes.
-const bare = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").normalize("NFKC").replace(/[\u2018\u2019\u201b]/g, "'").replace(/[\u201c\u201d]/g, "\"")
+// A text without what a copy may word differently: a link's address beside its words, spaces, Slack's marks, quote and
+// dash shapes, escapes.
+const bare = (s) => s.replace(/<(?:https?:|mailto:)[^<>|\s]*\|([^<>]*)>/g, "$1").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").normalize("NFKC").replace(/[\u2018\u2019\u201b]/g, "'").replace(/[\u201c\u201d]/g, "\"")
   .replace(/[\u2010-\u2015]/g, "-").replace(/[\s*_~`<>\u200b-\u200d\ufe0e\ufe0f\ufeff]+/g, "");
 // A line Slack's connector adds around a message's text (how many replies, reactions, files), not the text itself.
-const EXTRA = /^\W{0,4}(thread|repl(y|ies)|reactions?|files?|attachments?|permalink|link|edited)\b[^:\n]{0,30}:|^\s*$/i;
-// Whether a copy is a message's text: all of it, or its beginning when it's a long one (a run copies the first 500
-// characters, counted loosely: COPIED of them without the spaces are enough).
-const COPIED = 300;
-function sameText(copy, raw) {
-  const g = bare(copy);
-  if (raw.any) return bare(raw.body[0]).includes(g);
-  const L = raw.body, cut = g.replace(/\.{3}$/, "");
-  // With or without the connector's own lines before and after the text.
-  for (let from = 0; ; from++) {
-    for (let to = L.length; to >= from; to--) {
-      const whole = bare(L.slice(from, to).join("\n"));
-      if (whole === g || (cut.length >= COPIED && whole.startsWith(cut))) return true;
+const EXTRA = /^\W{0,4}(thread|repl(y|ies)|reactions?|files?|attachments?|permalink|link|edited)\b[^:\n]{0,30}:|^\s*$/i, EXTRAS = 8;
+// A copy this long can be a longer message's beginning (a run copies the first 500 characters, counted loosely).
+const LONG = 300;
+// A message's own words, from its body: { text, whole }. The connector's lines before and after the text are left out only
+// where the run's copy shows they aren't the text. whole: the copy is all of it (not its beginning, or other words).
+function wordsOf(copy, body) {
+  let a = 0, z = body.length;
+  while (a < z && !body[a].trim()) a++;
+  while (z > a && !body[z - 1].trim()) z--;
+  const L = body.slice(a, z), g = bare(copy), cut = g.replace(/\.{3}$/, "");
+  let begins = null;
+  for (let from = 0; from <= EXTRAS; from++) {
+    for (let to = L.length; to >= from && L.length - to <= EXTRAS; to--) {
+      const text = L.slice(from, to).join("\n"), b = bare(text);
+      if (b === g) return { text: text.trim(), whole: true };
+      if (cut && begins == null && b.startsWith(cut)) begins = text.trim();
       if (to === from || !EXTRA.test(L[to - 1])) break;
     }
-    if (from >= L.length || !EXTRA.test(L[from])) return false;
+    if (from >= L.length || !EXTRA.test(L[from])) break;
   }
+  return { text: begins ?? L.join("\n"), whole: false };
 }
-// The messages of a run's answer, each checked: Slack's ids, and its ts in what was really read from the conversation it's
-// listed under (so one of another conversation, or one the model made up, rejects the whole answer). altered: the
-// conversations with a message whose text or person isn't what Slack returned.
-function messagesOf(r, list) {
-  const read = new Map(), altered = new Set();
-  const from = (channel) => {
-    if (!read.has(channel)) read.set(channel, r.ledger.of(["slack_read_channel", "slack_read_thread"], (i) => i.channel_id === channel).filter((c) => !c.isError).map((c) => ({ c, raw: rawOf(c) })));
-    return read.get(channel);
-  };
-  const messages = arr(list).map((m) => {
+// The messages of a run's answer: { messages, unmatched, missed }. Each has Slack's ids, and its ts is in what was really
+// read from the conversation it's listed under (one of another conversation, or one the model made up, rejects the whole
+// answer); its person, name and words are Slack's own.
+//   unmatched  [{ channel, ts, why }]: messages given up, each alone: listed as one although it's inside another's text
+//              (quoted), or with words or a person that can't be matched with an answer Herdr can't read by message (words).
+//   missed     what Slack returned and the run didn't list, among those `counts` (x, call) names: { messages: those Slack's
+//              answer gives whole, unmatched: those it doesn't (they may be the rest of the long message before them) }.
+function messagesOf(r, list, counts = () => true) {
+  const copies = new Map(), read = new Map(), unmatched = [], listed = new Set();
+  for (const m of arr(list)) {
     if (!m || typeof m !== "object") throw misshapen(r, "The read run's answer had a message that isn't one");
-    const channel = str(m.channel).trim(), ts = str(m.ts).trim(), th = str(m.thread_ts).trim(), user = str(m.user).trim(), text = str(m.text);
-    if (!CHANNEL.test(channel) || !TS.test(ts) || (th && !TS.test(th)) || (user && !USER.test(user))) throw misshapen(r, "The read run's answer had a message without Slack's ids");
-    const calls = from(channel), own = calls.flatMap(({ c, raw }) => raw.filter((x) => x.ts === ts).map((x) => ({ ...x, in: str(c.input.message_ts) || null })));
+    const channel = str(m.channel).trim(), ts = str(m.ts).trim();
+    if (!CHANNEL.test(channel) || !TS.test(ts)) throw misshapen(r, "The read run's answer had a message without Slack's ids");
+    if (!copies.has(channel)) copies.set(channel, new Map());
+    copies.get(channel).set(ts, str(m.text));
+    listed.add(`${channel} ${ts}`);
+  }
+  for (const c of r.ledger.of(["slack_read_channel", "slack_read_thread"]).filter((x) => !x.isError)) {
+    const id = str(c.input.channel_id);
+    if (!read.has(id)) read.set(id, []);
+    read.get(id).push({ c, ...rawOf(c, copies.get(id)) });
+  }
+  // Its thread is the one it was read in; the author's name and "a bot sent it" only as the read says them.
+  const made = (channel, own, m) => {
+    const x = own.find((y) => !y.any && y.user) ?? own.find((y) => !y.any) ?? own[0], ts = x.ts, th = str(m?.thread_ts).trim(), author = label(m?.author, 80);
+    const parent = own.map((y) => y.thread ?? y.in).find((p) => p && p !== ts) ?? (th && th !== ts && own.some((y) => holds(y.head, th)) ? th : null);
+    return { channel, ts, thread: parent, user: (x.any ? str(m?.user).trim() : x.user) || null, author: x.name ?? (author && own.some((y) => y.head.includes(author)) ? author : null),
+      text: (x.any ? str(m?.text) : wordsOf(str(m?.text), x.body).text).slice(0, 4000), bot: m?.bot === true && own.some((y) => y.bot),
+      replies: Number.isInteger(m?.replies) && m.replies > 0 ? Math.min(m.replies, 100000) : 0 };
+  };
+  const ownOf = (channel, ts) => (read.get(channel) ?? []).flatMap(({ c, list: l }) => l.filter((x) => x.ts === ts).map((x) => ({ ...x, in: str(c.input.message_ts) || null })));
+  const messages = [];
+  for (const m of arr(list)) {
+    const channel = str(m.channel).trim(), ts = str(m.ts).trim(), th = str(m.thread_ts).trim(), user = str(m.user).trim();
+    if ((th && !TS.test(th)) || (user && !USER.test(user))) throw misshapen(r, "The read run's answer had a message without Slack's ids");
+    const calls = read.get(channel) ?? [], own = ownOf(channel, ts);
+    if (!own.length && calls.some((x) => x.quotes.includes(ts))) { unmatched.push({ channel, ts, why: "quoted" }); continue; }
     if (!own.length) throw invented(r, "a message");
     if (th && th !== ts && !calls.some(({ c }) => c.input.message_ts === th || tsIn(c.text, th))) throw invented(r, "a thread");
-    // The same person and the same words, as one of the reads gave them. A person whose id a read doesn't show can't be told.
-    const same = own.some((x) => (x.user ? x.user === user || (x.bot && !user) : !user || holds(x.head, user)) && sameText(text, x));
-    if (!same) altered.add(channel);
-    // Its thread is the one it was read in; the author's name and "a bot sent it" only as the read says them.
-    const parent = own.map((x) => x.thread ?? x.in).find((p) => p && p !== ts) ?? (th && th !== ts && own.some((x) => holds(x.head, th)) ? th : null);
-    const author = label(m.author, 80);
-    return { channel, ts, thread: parent, user: user || null, author: author && own.some((x) => x.head.includes(author)) ? author : null, text: text.slice(0, 4000), bot: m.bot === true && own.some((x) => x.bot),
-      replies: Number.isInteger(m.replies) && m.replies > 0 ? Math.min(m.replies, 100000) : 0 };
-  });
-  return { messages, altered };
-}
-// Whether the reads of a conversation returned a person's message the run didn't list. counts: which of a call's messages it
-// had to list.
-function leftOut(r, channel, messages, counts = () => true) {
-  const listed = new Set(messages.filter((m) => m.channel === channel).map((m) => m.ts));
-  return r.ledger.of(["slack_read_channel", "slack_read_thread"], (i) => i.channel_id === channel).filter((c) => !c.isError)
-    .some((c) => rawOf(c).some((x) => !x.bot && !listed.has(x.ts) && counts(x, c)));
+    // Slack's answer names its person (or that it has none); read as one text, the copy's person and words must be in it.
+    const told = own.some((x) => (x.any ? (user ? holds(x.head, user) : m.bot === true) && bare(x.body[0]).includes(bare(str(m.text)).replace(/\.{3}$/, "")) : x.user || x.bot || x.json));
+    if (told) messages.push(made(channel, own, m)); else unmatched.push({ channel, ts, why: "words" });
+  }
+  const missed = { messages: [], unmatched: [] };
+  for (const [channel, calls] of read) for (const { c, list: l, quotes } of calls) {
+    for (const x of l) {
+      const key = `${channel} ${x.ts}`;
+      if (x.bot || (!x.user && x.system) || listed.has(key) || !counts(x, c)) continue;
+      listed.add(key);
+      // After a message whose copy names it, or stops short as a long one's does, it may be the rest of that one's text.
+      const copy = x.host ? copies.get(channel)?.get(x.host.ts) : null;
+      if (x.any || !x.user || (copy != null && (copy.includes(x.ts) || (copy.length >= LONG && !wordsOf(copy, x.host.body).whole)))) missed.unmatched.push({ channel, ts: x.ts, why: "left out" });
+      else missed.messages.push({ ...made(channel, ownOf(channel, x.ts), null), unopened: x.replies === true });
+    }
+    // Taken as inside another message, though it has a time of its own in what was asked for: said, in case it was one.
+    for (const ts of quotes) if (!listed.has(`${channel} ${ts}`) && counts({ ts }, c) && !ownOf(channel, ts).length) { listed.add(`${channel} ${ts}`); missed.unmatched.push({ channel, ts, why: "quoted" }); }
+  }
+  return { messages, unmatched, missed };
 }
 // What a channel search returned, section by section: [{ id, name }] (each has a "Name: #x" line and a link that ends in
 // the conversation's id). Empty when the connector words its answer another way.
@@ -192,11 +262,13 @@ const cursorLeft = (c) => Boolean(c) && paging(outer(c));
 // Slack ts, both left out themselves), and replies since threadsAfter in threads that have them: those the channel read
 // shows, and the older threads the caller still follows (`threads`: [{ channel, ts }], from the source's position, so a
 // late reply to a message read on an earlier check is found). { me, messages: [{ channel, ts, thread, user, author, text,
-// bot, replies }], errors: [{ channel, error }], partial: [channel], cut: [channel], more, usage, calls }, or RunError.
-// partial: the conversations whose answer isn't what Slack returned (a message left out, or with other words or another
-// person; a followed thread not opened, or not read to its end): nothing of them is to be used. cut: the conversations
-// with more in that time than WATCH_PAGES pages held: slack_read_channel answers newest first, so what's missing is
-// their oldest part. more: threads were left unread. threadsBefore: only replies before it (a shorter stretch of time).
+// bot, replies }], errors: [{ channel, error }], partial: [channel], unmatched: [{ channel, ts }], cut: [channel],
+// more, unopened: [{ channel, ts }], usage, calls }, or RunError. The messages are Slack's own words, with those the run
+// left out. unmatched: messages given up, each alone (messagesOf). partial: the conversations with nothing to use: not
+// read, a followed thread not opened or not read to its end, or no message Herdr could match. cut: the conversations with
+// more in that time than WATCH_PAGES pages held: slack_read_channel answers newest first, so what's missing is their
+// oldest part. more: threads were left unread (unopened: those known of). threadsBefore: only replies before it (a shorter
+// stretch of time).
 export const WATCH_PAGES = 3, WATCH_THREADS = 30, WATCH_PAGE = 100;
 export async function watch(account, { reads, threadsAfter = null, threadsBefore = null, threads = [] }, opts = {}) {
   const asks = arr(reads).filter((x) => CHANNEL.test(str(x?.channel)) && TS.test(str(x?.oldest)));
@@ -224,7 +296,14 @@ export async function watch(account, { reads, threadsAfter = null, threadsBefore
     "A conversation that can't be read goes in errors with Slack's error code (for example channel_not_found, not_in_channel). Never read a conversation the task doesn't list.";
   const r = await readRun({ ...opts, account, service: "slack", op: "watch", task: { words, spec, rules }, schema });
   const me = meOf(r, r.output?.me);
-  const { messages, altered } = messagesOf(r, r.output.messages);
+  // What a call was asked for: a read's edges weren't, and a thread's answer starts with the message it's on.
+  const mine = (m, c) => {
+    const x = asks.find((a) => a.channel === c.input.channel_id), t = Number(m.ts);
+    if (c.tool === "slack_read_thread") return Boolean(x) && m.ts !== c.input.message_ts && t > Number(threadsAfter) && !(t >= Number(threadsBefore ?? Infinity));
+    return Boolean(x) && t > Number(x.oldest) && !(t >= Number(x.latest ?? Infinity));
+  };
+  const { messages: listed, unmatched: refused, missed } = messagesOf(r, r.output.messages, mine);
+  const messages = [...listed, ...missed.messages.map(({ unopened: _, ...m }) => m)], unmatched = [...refused, ...missed.unmatched].map(({ channel, ts }) => ({ channel, ts }));
   const errors = arr(r.output.errors).filter((e) => CHANNEL.test(str(e?.channel))).map((e) => ({ channel: e.channel, error: str(e.error).replace(/[^a-z0-9_]/gi, "").slice(0, 40) || "unreadable" }));
   // Cut short: as the run says, or as its calls show (every page used and full, or the last page naming a cursor nobody
   // asked with). Said once too often costs one more read; never said, the oldest messages would be passed over.
@@ -234,7 +313,7 @@ export async function watch(account, { reads, threadsAfter = null, threadsBefore
     const pages = r.ledger.of("slack_read_channel", (i) => i.channel_id === id).filter((c) => !c.isError);
     return cursorLeft(pages.at(-1)) || messages.filter((m) => m.channel === id && !m.thread).length >= WATCH_PAGES * WATCH_PAGE;
   });
-  // What the run left out or worded differently, conversation by conversation, told from what its calls returned.
+  // What the run left unread, conversation by conversation, told from its calls.
   const opened = (id, ts) => r.ledger.of("slack_read_thread", (i) => i.channel_id === id && i.message_ts === ts);
   const full = new Set(r.ledger.of("slack_read_thread").map((c) => `${c.input.channel_id} ${c.input.message_ts}`)).size >= WATCH_THREADS;
   const toOpen = [...known.map((k) => [k.channel_id, k.message_ts]), ...(threadsAfter ? messages.filter((m) => !m.thread && m.replies > 0 && Number(m.ts) > Number(threadsAfter)).map((m) => [m.channel, m.ts]) : [])];
@@ -242,13 +321,13 @@ export async function watch(account, { reads, threadsAfter = null, threadsBefore
   const partial = asks.filter((x) => {
     const id = x.channel;
     if (errors.some((e) => e.channel === id)) return false;
-    // A read's edge isn't asked for; a thread's answer starts with the message it's on.
-    const mine = (m, c) => (c.tool === "slack_read_thread" ? m.ts !== c.input.message_ts && Number(m.ts) > Number(threadsAfter) && !(Number(m.ts) >= Number(threadsBefore ?? Infinity))
-      : Number(m.ts) > Number(x.oldest) && !(Number(m.ts) >= Number(x.latest ?? Infinity)));
-    return altered.has(id) || !r.ledger.of("slack_read_channel", (i) => i.channel_id === id).some((c) => !c.isError) || leftOut(r, id, messages, mine)
+    return !r.ledger.of("slack_read_channel", (i) => i.channel_id === id).some((c) => !c.isError)
+      || (unmatched.some((m) => m.channel === id) && !messages.some((m) => m.channel === id))
       || (!more && unopened.some(([c]) => c === id)) || toOpen.concat(messages.filter((m) => m.thread).map((m) => [m.channel, m.thread])).some(([c, ts]) => c === id && cursorLeft(opened(c, ts).filter((k) => !k.isError).at(-1)));
   }).map((x) => x.channel);
-  return { me, messages, errors, partial, cut, more, usage: r.usage, calls: r.calls, toolErrors: r.errors };
+  // A message the run left out can have replies it didn't look for.
+  const alone = missed.messages.filter((m) => m.unopened && !m.thread && !opened(m.channel, m.ts).length).map((m) => [m.channel, m.ts]);
+  return { me, messages, errors, partial, unmatched, cut, more, unopened: [...unopened, ...alone].map(([channel, ts]) => ({ channel, ts })), usage: r.usage, calls: r.calls, toolErrors: r.errors };
 }
 
 // A one-time lookup the person allowed once: one conversation's latest messages (before `latest`, a Slack ts, for the page
@@ -272,11 +351,12 @@ export async function recent(account, { channel, limit, latest = null }, opts = 
   const r = await readRun({ ...opts, account, service: "slack", op: "lookup",
     task: { words, spec, rules: [PROFILE_RULE, { tool: "slack_read_channel", args: from, loose: { limit: n, response_format: null } }] }, schema });
   const me = meOf(r, r.output?.me);
-  const { messages, altered } = messagesOf(r, r.output.messages);
+  const { messages, unmatched, missed } = messagesOf(r, r.output.messages);
   const error = str(r.output.error).replace(/[^a-z0-9_]/gi, "").slice(0, 40) || null;
   const pages = r.ledger.of("slack_read_channel", (i) => i.channel_id === channel).filter((c) => !c.isError);
-  // Handed to an agent once: one message left out, or with other words or another person, and nothing of it is.
-  if (altered.size) throw invented(r, "a message with other words");
-  if (!error && (!pages.length || leftOut(r, channel, messages))) throw shortened(r, "a message");
+  // Handed to an agent once: with a message left out, or one that can't be matched with Slack's answer, nothing of it is.
+  // One quoted inside another message is there already, in that message's text.
+  if (unmatched.some((m) => m.why === "words")) throw reworded(r, "a message");
+  if (!error && (!pages.length || missed.messages.length || missed.unmatched.some((m) => m.why === "left out"))) throw shortened(r, "a message");
   return { me, messages, more: r.output.more === true || cursorLeft(pages.at(-1)), error, usage: r.usage, calls: r.calls, toolErrors: r.errors };
 }

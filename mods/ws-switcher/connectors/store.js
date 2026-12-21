@@ -167,7 +167,9 @@ export function writeEventIds(ws, agent, source, ids) {
   writeAtomic(eventIdsFile(ws, agent, source), JSON.stringify({ v: 1, ids }) + "\n");
 }
 
-// How long a stretch of time (seconds) a Slack source's next read asks for, after one that ran out of time: { v: 1, s }.
+// How long a stretch of time (seconds) a Slack source's next read asks for, after one that ran out of time: { v: 1, s, r, n, m }.
+// r: whether its replies end with the stretch too (0 no, they're read up to now; 1 from the next read on; 2 already so).
+// n: the reads that ended in time since it last changed. m: the longest that did before a longer one ran out of time.
 // Not a position: without it a read asks for everything since the position. Gone once the source has caught up.
 // <ws>/stretch/<agent>.<source>.json, 0600.
 const stretchFile = (ws, agent, source) => {
@@ -175,10 +177,10 @@ const stretchFile = (ws, agent, source) => {
   return path.join(wsDir(ws), "stretch", `${agent}.${source}.json`);
 };
 export function readStretch(ws, agent, source) {
-  try { const s = JSON.parse(readText(stretchFile(ws, agent, source)) ?? "null")?.s; return Number.isInteger(s) && s > 0 ? s : null; } catch { return null; }
+  try { const o = JSON.parse(readText(stretchFile(ws, agent, source)) ?? "null"), int = (v) => (Number.isInteger(v) && v > 0 ? v : 0); return int(o?.s) ? { s: o.s, r: Math.min(2, int(o.r)), n: int(o.n), m: int(o.m) } : null; } catch { return null; }
 }
-export function writeStretch(ws, agent, source, s) {
-  if (s != null) writeAtomic(stretchFile(ws, agent, source), JSON.stringify({ v: 1, s }) + "\n");
+export function writeStretch(ws, agent, source, v) {
+  if (v) writeAtomic(stretchFile(ws, agent, source), JSON.stringify({ v: 1, s: v.s, r: v.r, n: v.n, m: v.m }) + "\n");
   else try { fs.unlinkSync(stretchFile(ws, agent, source)); } catch { /* none was kept */ }
 }
 

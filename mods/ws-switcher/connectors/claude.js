@@ -289,5 +289,8 @@ export async function readRun({ account, service, op, task, schema, bin = claude
 }
 // An answer that lists something its tools didn't return for that resource: rejected whole (r: readRun's own answer).
 export const invented = (r, what) => new RunError("stray", `The read run listed ${what} that its tools didn't return for what was asked, ${STRAY}`, { why: "answer", usage: r.usage, calls: r.calls });
-// One that leaves out something they did return: a one-time read is rejected whole (a watch keeps its position and says so).
+// One that lists something in other words than they did, where only the run's copy is there to go by: a one-time read is
+// rejected whole (a watch goes on without that message and says so).
+export const reworded = (r, what) => new RunError("stray", `The read run listed ${what} that Herdr couldn't match with what its tools returned, ${STRAY}`, { why: "words", usage: r.usage, calls: r.calls });
+// One that leaves out something they did return: a one-time read is rejected whole (a watch hands it over or says so).
 export const shortened = (r, what) => new RunError("stray", `The read run left out ${what} that its tools returned, ${STRAY}`, { why: "short", usage: r.usage, calls: r.calls });
