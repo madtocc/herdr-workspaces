@@ -597,11 +597,11 @@ export class AlwaysStore {
       const r = parseConnections(await this.read(`${this.home()}/${CONNECTORS_DIR}/${ws}/connections.json`));
       const c = r.file?.connections.find((k) => k.id === x.connection && k.service === "slack") ?? null;
       if (!c) throw new Error("That account isn't connected in this workspace: connect it in Workspace settings > Connectors");
-      if (c.status !== "connected") throw new Error(`${c.name} needs attention in Workspace settings > Connectors`);
+      if (c.status !== "connected") throw new Error(c.status === "expired" ? `${c.name}'s sign-in has expired: Reconnect it in Workspace settings > Connectors` : `${c.name} needs attention in Workspace settings > Connectors`);
       if (x.team && x.team !== c.identity.team) throw new Error(`The channels were listed for another account than ${c.name}: load them again`);
       const dir = this.agentDir(a);
       const { source, config } = connectorSlackSource({ id, title: x.title, script: script("connector-slack"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name,
-        team: c.identity.team, teamName: c.identity.teamName, origin: c.identity.origin, me: c.identity.user, meName: c.identity.userName,
+        team: c.identity.team, teamName: c.identity.teamName, origin: c.identity.origin, me: c.identity.user, meName: c.identity.userName, access: c.access,
         channels: x.channels, people: x.people ?? {}, lookbackDays: x.lookbackDays });
       await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
       const path = `${dir}/src-${id}.json`;

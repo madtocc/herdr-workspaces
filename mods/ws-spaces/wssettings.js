@@ -123,7 +123,7 @@ export class SettingsDialog {
     this.connNameIn.on("change", (_e, cx) => cx.notify());
     this.connNameIn.on("focus", (_e, cx) => { this.typing = "ws-set-conn-name"; this.focus = "ws-set-conn-name"; cx.notify(); });
     this.connNameIn.on("blur", (_e, cx) => { if (this.typing === "ws-set-conn-name") this.typing = null; cx.notify(); });
-    this.connStart = null; this.connRenaming = null; this.connWaiting = null; this.connError = null;
+    this.connStart = null; this.connRenaming = null; this.connWaiting = null; this.connError = null; this.connDisconnect = null;
     this.read(cx);
     this.scanRoot(cx);
     cx.timer.every(LOOK_MS, (cx) => this.look(cx));

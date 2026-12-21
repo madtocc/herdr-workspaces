@@ -5,11 +5,16 @@
 //   connect { ws, service, attempt }   a sign-in for ws: cli.js connect opens the link in the browser itself (the
 //                                      link never reaches shared state), then finish waits for it in the background
 //   cancel  { ws, attempt }            that sign-in taken back; nothing else in ws changes
+//   reconnect { ws, connection, attempt }  a sign-in that can only restore that account (the same verified identity):
+//                                      its sources keep their approval and position
 //   rename  { ws, connection, name }
-//   verify  {}                         the key in Secrets checked with Composio (also done once by itself when it changed)
+//   disconnect { ws, connection }      off here at once, then Composio asked to revoke the sign-in
+//   revoke  { ws, connection }         a revocation that failed, tried again (access here stays off)
+//   verify  {}                         the key in Secrets checked with Composio (also done once by itself when it changed;
+//                                      a pass also lifts a hold on the project's allowance)
 // A sign-in still open after a reload or a restart is waited for again (finish), in the workspace that started it.
 // Every operation is idempotent by its attempt id, so two windows doing one ask is harmless.
-import { STORE_KEY, ASK_KEY, ANSWER_KEY, DIR, parseConnections, parseProject, projectState, projectView, wsView, plainWs, attemptId, connId } from "./connfacts.js";
+import { STORE_KEY, ASK_KEY, ANSWER_KEY, DIR, parseConnections, parseProject, projectState, projectView, wsView, plainWs, attemptId, connId, parseHolds } from "./connfacts.js";
 import { parseMeta } from "./vaultfacts.js";
 import { drainAsks } from "./alwaysfacts.js";
 
@@ -53,6 +58,8 @@ export class ConnectorStore {
     const meta = parseMeta(await this.read(`${this.home()}/.herdr/vault/meta.json`));
     const project = parseProject(await this.read(`${this.root()}/project.json`)).project;
     const st = projectState(meta.entries, project);
+    // Reads waiting (holds.json): the project's allowance, and each connection's rate limit, with when they end.
+    const holds = parseHolds(await this.read(`${this.root()}/holds.json`));
     const ws = {};
     for (const d of defs) {
       const r = parseConnections(await this.read(`${this.root()}/${d.id}/connections.json`));
@@ -62,7 +69,7 @@ export class ConnectorStore {
       // Open sign-ins with a link made: waited for here (once per window).
       if (st.state === "ready") for (const a of r.file?.attempts ?? []) if (a.account) this.wait(d.id, a.id, cx);
     }
-    this.setShared(STORE_KEY, { at: Date.now(), project: projectView(st), ws });
+    this.setShared(STORE_KEY, { at: Date.now(), project: projectView(st), holds, ws });
     this.loadedAt = Date.now();
     // A changed key is checked once by itself: reads stay stopped until it passes.
     const sig = st.key ? `${st.key.name}/${st.key.createdAt}/${st.key.updatedAt}` : null;
@@ -80,7 +87,7 @@ export class ConnectorStore {
       const r = await this.cli(["finish", "--ws", ws, "--attempt", attempt, "--wait", String(FINISH_WAIT_S)], (FINISH_WAIT_S + 60) * 1000);
       this.finishing.delete(key);
       if (r.outcome !== "waiting") {
-        this.said.set(key, r.ok ? { ok: true, name: r.connection?.name ?? null, reused: Boolean(r.reused), at: Date.now() } : { ok: false, outcome: r.outcome ?? null, error: String(r.error ?? "The sign-in didn't finish").slice(0, 240), at: Date.now() });
+        this.said.set(key, r.ok ? { ok: true, name: r.connection?.name ?? null, reused: Boolean(r.reused), accessChanged: Boolean(r.accessChanged), at: Date.now() } : { ok: false, outcome: r.outcome ?? null, error: String(r.error ?? "The sign-in didn't finish").slice(0, 240), at: Date.now() });
       }
       await this.load(cx);
       cx.notify();
@@ -122,6 +129,20 @@ export class ConnectorStore {
         if (!plainWs(ws) || !attemptId(ask.attempt)) return { ok: false, error: "Not a sign-in" };
         const r = await this.cli(["cancel", "--ws", ws, "--attempt", ask.attempt]);
         this.said.set(`${ws}/${ask.attempt}`, { ok: false, outcome: "cancelled", error: "Sign-in cancelled. Nothing changed.", at: Date.now() });
+        return r.ok ? { ok: true } : { ok: false, error: r.error };
+      }
+      case "reconnect": {
+        if (!plainWs(ws) || !connId(ask.connection) || !attemptId(ask.attempt)) return { ok: false, error: "Not an account" };
+        this.said.delete(`${ws}/${ask.attempt}`);
+        const r = await this.cli(["connect", "--ws", ws, "--attempt", ask.attempt, "--for", ask.connection]);
+        if (r.ok) { await this.load(cx); this.wait(ws, ask.attempt, cx); }
+        else this.said.set(`${ws}/${ask.attempt}`, { ok: false, outcome: r.outcome ?? null, error: String(r.error ?? "The sign-in couldn't start").slice(0, 240), at: Date.now() });
+        return r.ok ? { ok: true } : { ok: false, error: r.error };
+      }
+      case "disconnect":
+      case "revoke": {
+        if (!plainWs(ws) || !connId(ask.connection)) return { ok: false, error: "Not an account" };
+        const r = await this.cli([ask.action, "--ws", ws, "--connection", ask.connection]);
         return r.ok ? { ok: true } : { ok: false, error: r.error };
       }
       case "rename": {

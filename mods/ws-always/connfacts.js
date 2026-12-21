@@ -6,10 +6,14 @@
 // What is kept, under ~/.herdr/connectors (0700; files 0600; never a key, token or sign-in link):
 //   project.json             { v: 1, install, secret: { scope, name, createdAt, updatedAt }, authConfigs: { slack: "ac_…" },
 //                              verifiedAt, state?: "invalid" | "other-project", why? }   the installation's one project
-//   <ws>/connections.json    { v: 1, connections: [connection], attempts: [attempt], done: [attempt id] }   a workspace's own
+//   <ws>/connections.json    { v: 1, connections: [connection], attempts: [attempt], done: [attempt id], revoking: [revoke] }
 //     connection  { id: "c-…", service, name, account: "ca_…", identity: { team, teamName, user, userName, origin },
-//                   status: "connected", connectedAt, verifiedAt }
-//     attempt     { id: "a-…", service, account: "ca_…" | null, startedAt, expiresAt }   a sign-in still open
+//                   access: "<auth config>:<scopes>", status: "connected" | "expired", expiredAt?, connectedAt, verifiedAt }
+//     attempt     { id: "a-…", service, account: "ca_…" | null, for: "c-…" | null, startedAt, expiresAt }   a sign-in still
+//                 open (for: Reconnect of that connection, which only the same verified identity can finish)
+//     revoke      { id: "c-…", service, name, account, at, error? }   disconnected here; Composio's sign-in still to revoke
+//   holds.json               { v: 1, project: hold | null, connections: { "<ws>/<c-…>": hold } }   reads waiting
+//     hold        { kind: "allowance" | "rate", at, until, tries }   (the project's allowance used up; a rate limit)
 // A workspace's accounts are its own: Composio holds them under the user id herdr-<install>-<ws>, and nothing here
 // lists another workspace's file.
 
@@ -21,6 +25,8 @@ export const PURPOSE = "composio";
 export const ATTEMPT_MS = 10 * 60e3; // Composio's sign-in link lasts 10 minutes
 export const DONE_KEEP = 50;
 export const NAME_MAX = 40;
+export const RATE_HOLD_MS = 10 * 60e3;     // a rate limit with no Retry-After: the reads wait this long
+export const ALLOWANCE_HOLD_MS = 60 * 60e3; // the allowance used up: one try an hour, then 2, 4… (a day at most)
 
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 export const plainWs = (id) => typeof id === "string" && PLAIN.test(id);
@@ -155,14 +161,21 @@ function connectionOf(v) {
   const identity = identityOf(c.identity);
   if (!identity) return null;
   return { id: c.id, service: c.service, name: label(c.name, NAME_MAX) || identity.teamName, account: c.account, identity,
-    status: c.status === "connected" ? "connected" : "attention", connectedAt: num(c.connectedAt), verifiedAt: num(c.verifiedAt) };
+    access: typeof c.access === "string" ? c.access.slice(0, 600) : null,
+    status: c.status === "connected" ? "connected" : c.status === "expired" ? "expired" : "attention", ...(c.status === "expired" ? { expiredAt: num(c.expiredAt) } : {}),
+    connectedAt: num(c.connectedAt), verifiedAt: num(c.verifiedAt) };
+}
+function revokeOf(v) {
+  const r = obj(v);
+  if (!r || !connId(r.id) || !serviceOf(r.service) || !accountId(r.account)) return null;
+  return { id: r.id, service: r.service, name: label(r.name, NAME_MAX) || r.id, account: r.account, at: num(r.at) ?? 0, ...(r.error ? { error: label(r.error, 240) } : {}) };
 }
 function attemptOf(v) {
   const a = obj(v);
   if (!a || !attemptId(a.id) || !serviceOf(a.service)) return null;
-  return { id: a.id, service: a.service, account: accountId(a.account) ? a.account : null, startedAt: num(a.startedAt) ?? 0, expiresAt: num(a.expiresAt) ?? 0 };
+  return { id: a.id, service: a.service, account: accountId(a.account) ? a.account : null, for: connId(a.for) ? a.for : null, startedAt: num(a.startedAt) ?? 0, expiresAt: num(a.expiresAt) ?? 0 };
 }
-export const emptyConnections = () => ({ v: 1, connections: [], attempts: [], done: [] });
+export const emptyConnections = () => ({ v: 1, connections: [], attempts: [], done: [], revoking: [] });
 export function parseConnections(text) {
   if (text == null || !String(text).trim()) return { file: emptyConnections(), error: null };
   let o;
@@ -170,7 +183,7 @@ export function parseConnections(text) {
   const f = obj(o);
   if (!f || f.v !== 1) return { file: null, error: "connections.json isn't version 1" };
   return { file: { v: 1, connections: arr(f.connections).map(connectionOf).filter(Boolean), attempts: arr(f.attempts).map(attemptOf).filter(Boolean),
-    done: arr(f.done).filter(attemptId).slice(-DONE_KEEP) }, error: null };
+    done: arr(f.done).filter(attemptId).slice(-DONE_KEEP), revoking: arr(f.revoking).map(revokeOf).filter(Boolean) }, error: null };
 }
 export const serializeConnections = (f) => JSON.stringify(f, null, 2) + "\n";
 
@@ -197,10 +210,15 @@ export function connectionNameProblem(name, connections, id) {
   return null;
 }
 
+// What a connection may read, as its sources pin it: the auth config it was made under and the scopes asked for. A
+// reconnect under other access keeps the connection, but its sources' approvals no longer match (approve again).
+export const accessOf = (authConfig, scopes) => `${String(authConfig ?? "")}:${arr(scopes).join(",")}`.slice(0, 600);
+
 // A finished sign-in written into its own workspace's file: the attempt goes (and is remembered as done, so it can't
-// finish twice); a verified identity already connected here takes the new account (its id and its sources stay);
-// else a new connection. { file, connection, reused } or { error } when the attempt isn't open any more.
-export function finishAttempt(file, { attempt, account, identity, now, newId }) {
+// finish twice); a verified identity already connected here takes the new account (its id, its sources and their
+// positions stay); else a new connection. A Reconnect (attempt.for) finishes only for that connection's identity.
+// { file, connection, reused, oldAccount, accessChanged } or { error, outcome? } when it can't.
+export function finishAttempt(file, { attempt, account, identity, now, newId, access = null }) {
   if (!file || !attemptId(attempt)) return { error: "No such sign-in" };
   if (file.done.includes(attempt)) return { error: "This sign-in already finished" };
   const a = file.attempts.find((x) => x.id === attempt);
@@ -210,12 +228,19 @@ export function finishAttempt(file, { attempt, account, identity, now, newId }) 
   const done = [...file.done, attempt].slice(-DONE_KEEP);
   const attempts = file.attempts.filter((x) => x.id !== attempt);
   const same = file.connections.find((c) => c.service === a.service && identityMatches(c.identity, id));
-  if (same) {
-    const connection = { ...same, account, identity: { ...id }, status: "connected", verifiedAt: now };
-    return { file: { ...file, attempts, done, connections: file.connections.map((c) => (c.id === same.id ? connection : c)) }, connection, reused: true };
+  if (a.for) {
+    const target = file.connections.find((c) => c.id === a.for);
+    if (!target) return { error: "The account this sign-in was reconnecting was disconnected meanwhile: nothing changed", outcome: "gone" };
+    if (!identityMatches(target.identity, id)) return { error: `That signed in as ${id.teamName} · ${id.userName}, not ${target.name}'s account (${target.identity.teamName} · ${target.identity.userName}): nothing changed. Use Add another account to connect it as its own.`, outcome: "other-account" };
   }
-  const connection = { id: newId, service: a.service, name: uniqueName(id.teamName, file.connections), account, identity: id, status: "connected", connectedAt: now, verifiedAt: now };
-  return { file: { ...file, attempts, done, connections: [...file.connections, connection] }, connection, reused: false };
+  if (same) {
+    const connection = { ...same, account, identity: { ...id }, access: access ?? same.access ?? null, status: "connected", verifiedAt: now };
+    delete connection.expiredAt;
+    return { file: { ...file, attempts, done, connections: file.connections.map((c) => (c.id === same.id ? connection : c)) }, connection, reused: true,
+      oldAccount: same.account !== account ? same.account : null, accessChanged: Boolean(same.access && access && same.access !== access) };
+  }
+  const connection = { id: newId, service: a.service, name: uniqueName(id.teamName, file.connections), account, identity: id, access, status: "connected", connectedAt: now, verifiedAt: now };
+  return { file: { ...file, attempts, done, connections: [...file.connections, connection] }, connection, reused: false, oldAccount: null, accessChanged: false };
 }
 // Open attempts that have passed their time.
 export const expiredAttempts = (file, now) => arr(file?.attempts).filter((a) => now >= a.expiresAt);
@@ -228,13 +253,97 @@ export function projectView(st) {
   return { state: st.state, words: st.words, action: st.action, keyName: st.key?.name ?? null };
 }
 export function wsView(file, error = null) {
-  if (!file) return { connections: [], attempts: [], error: error ?? "connections.json can't be read" };
+  if (!file) return { connections: [], attempts: [], revoking: [], error: error ?? "connections.json can't be read" };
   return {
-    connections: file.connections.map((c) => ({ id: c.id, service: c.service, name: c.name, identity: { ...c.identity }, status: c.status, connectedAt: c.connectedAt })),
-    attempts: file.attempts.map((a) => ({ id: a.id, service: a.service, expiresAt: a.expiresAt })),
+    connections: file.connections.map((c) => ({ id: c.id, service: c.service, name: c.name, identity: { ...c.identity }, status: c.status, connectedAt: c.connectedAt, expiredAt: c.expiredAt ?? null })),
+    attempts: file.attempts.map((a) => ({ id: a.id, service: a.service, for: a.for ?? null, expiresAt: a.expiresAt })),
+    revoking: arr(file.revoking).map((r) => ({ id: r.id, service: r.service, name: r.name, at: r.at, error: r.error ?? null })),
     ...(error ? { error } : {}),
   };
 }
 // A workspace's connections of a service, as a picker lists them (name order). Never preselected: the person picks.
 export const pickable = (view, service) => arr(view?.connections).filter((c) => c.service === service && c.status === "connected")
   .sort((a, b) => a.name.localeCompare(b.name));
+
+// --- reads waiting: the project's allowance used up, or one account rate limited (holds.json) ---
+
+// A reader that met either writes a hold; while it lasts no check runs the reader again (the runner records why and
+// when it tries again), so a used-up allowance or a rate limit isn't hammered. Local sources and other accounts go on.
+export const emptyHolds = () => ({ v: 1, project: null, connections: {} });
+function holdOf(v) {
+  const h = obj(v);
+  if (!h || !["allowance", "rate"].includes(h.kind) || num(h.until) == null) return null;
+  return { kind: h.kind, at: num(h.at) ?? 0, until: h.until, tries: Math.max(1, Math.min(20, num(h.tries) ?? 1)) };
+}
+export function parseHolds(text) {
+  let o = null;
+  try { o = text == null || !String(text).trim() ? null : JSON.parse(String(text)); } catch { o = null; }
+  const f = obj(o);
+  if (!f || f.v !== 1) return emptyHolds();
+  const connections = {};
+  for (const [k, v] of Object.entries(obj(f.connections) ?? {})) { const h = holdOf(v); if (h && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\/c-[a-z0-9]{6,20}$/.test(k)) connections[k] = h; }
+  return { v: 1, project: holdOf(f.project), connections };
+}
+export const serializeHolds = (h) => JSON.stringify(h, null, 2) + "\n";
+// A hold noted: the project's allowance (backing off 1, 2, 4… hours, a day at most) or one connection's rate limit
+// (its Retry-After, else 10 minutes).
+export function noteHold(holds, { kind, ws = null, connection = null, retryAfterS = null, now }) {
+  const h = { ...emptyHolds(), ...(holds ?? {}), connections: { ...(holds?.connections ?? {}) } };
+  if (kind === "allowance") {
+    const tries = (h.project?.kind === "allowance" ? h.project.tries : 0) + 1;
+    h.project = { kind, at: now, until: now + Math.min(24 * 3600e3, ALLOWANCE_HOLD_MS * 2 ** (tries - 1)), tries };
+  } else if (plainWs(ws) && connId(connection)) {
+    const ms = Number(retryAfterS) > 0 ? Math.min(24 * 3600e3, Number(retryAfterS) * 1000) : RATE_HOLD_MS;
+    h.connections[`${ws}/${connection}`] = { kind: "rate", at: now, until: now + ms, tries: 1 };
+  }
+  return h;
+}
+// What holds a connection's reads now: the project's, else its own. null when nothing.
+export function holdFor(holds, ws, connection, now) {
+  const p = holds?.project;
+  if (p && now < p.until) return { ...p, scope: "project" };
+  const c = holds?.connections?.[`${ws}/${connection}`];
+  return c && now < c.until ? { ...c, scope: "connection" } : null;
+}
+const hhmm = (t) => { const d = new Date(t); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+// The hold in words: what's affected, since when, when Herdr tries again.
+export function holdWords(h, name = "this account") {
+  if (!h) return "";
+  return h.kind === "allowance"
+    ? `Composio's allowance for your project is used up (seen ${hhmm(h.at)}). Connected accounts wait; Herdr tries again at ${hhmm(h.until)}.`
+    : `${name} is rate limited (seen ${hhmm(h.at)}). Its reads wait until ${hhmm(h.until)}; other accounts go on.`;
+}
+
+// --- who depends on a connection (from the always-on agents' projection, shared "workspaces.always") ---
+
+// Each source on the connection, with its agent: [{ agent, agentName, source, title, mode, lastOk }], agent name order.
+export function dependents(alwaysWs, connection) {
+  const out = [];
+  for (const a of arr(alwaysWs?.agents)) for (const s of arr(a?.sources)) {
+    if (s?.meta?.connection !== connection) continue;
+    out.push({ agent: a.id, agentName: label(a.name) || a.id, source: s.id, title: label(s.title) || s.id, mode: a.mode ?? null, lastOk: num(s.lastOk) });
+  }
+  return out.sort((x, y) => x.agentName.localeCompare(y.agentName) || x.title.localeCompare(y.title));
+}
+// "Used by 2 agents", "Used by Launch watch", "Not used by an agent yet".
+export function usedByLabel(deps) {
+  const agents = [...new Set(arr(deps).map((d) => d.agentName))];
+  if (!agents.length) return "Not used by an agent yet";
+  return agents.length === 1 ? `Used by ${agents[0]}` : `Used by ${agents.length} agents`;
+}
+// The last successful read through a connection: its sources' latest good check.
+export const lastRead = (deps) => arr(deps).reduce((m, d) => (d.lastOk && d.lastOk > (m ?? 0) ? d.lastOk : m), null);
+// What Disconnect shows before anything changes.
+export function disconnectPreview(c, deps) {
+  const list = arr(deps);
+  return {
+    title: `Disconnect ${c?.name ?? "this account"}?`,
+    rows: [
+      ["Stops", list.length ? list.map((d) => `${d.agentName} (${d.title})`).join(", ") : "No agent reads through it"],
+      ["Keeps", "What those agents found stays in their reports. Their sources stay in Setup and read nothing until you edit them onto another account."],
+      ["Reads", "None start from now. A read already running is dropped before it's saved."],
+      ["Composio", "Herdr asks Composio to revoke this sign-in. If that fails you can retry; access here stays off either way."],
+    ],
+    go: "Disconnect",
+  };
+}

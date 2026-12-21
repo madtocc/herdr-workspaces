@@ -244,6 +244,11 @@ export function validatePage(page, { limit = PAGE_LIMIT, cursor = null, bytes = 
   if (!(p.next === null || (typeof p.next === "string" && p.next.length <= 512))) return { ok: false, error: "next isn't a string or null" };
   if (typeof p.more !== "boolean") return { ok: false, error: "more isn't true or false" };
   if (p.more && (p.next == null || p.next === cursor)) return { ok: false, error: "the page says there's more but repeats its cursor" };
+  // Optional: what it couldn't read this time (a coverage gap): [{ ref, name, why }], 50 at most.
+  if (p.gaps !== undefined) {
+    if (!Array.isArray(p.gaps) || p.gaps.length > 50) return { ok: false, error: "gaps isn't a list of 50 at most" };
+    for (const g of p.gaps) if (!obj(g) || !plainId(str(g.ref)) || str(g.name).length > 80 || !/^[a-z0-9_]{1,40}$/.test(str(g.why))) return { ok: false, error: "a gap isn't { ref, name, why }" };
+  }
   const ids = new Set();
   for (const [i, it] of p.items.entries()) {
     const at = `item ${i + 1}`;
@@ -570,6 +575,7 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
       const checking = c.checking && now - c.checking < SOURCE_TIMEOUT_MS * PAGES_MAX + REVIEW_TIMEOUT_MS * PAGES_MAX ? c.checking : null;
       return { id: s.id, title: s.title, meta: sourceMeta(s.meta), view: approvalView(s, hashes[s.id] ?? "none"), lastOk: c.lastOk ?? null, lastAttempt: c.lastAttempt ?? null,
         lastError: c.lastError ?? null, errorKind: c.errorKind ?? null, waiting: c.waiting ?? null, checking,
+        missing: arr(c.missing).slice(0, 10).map((g) => ({ name: clip(g?.name, 80), why: clip(g?.why, 40), since: typeof g?.since === "number" ? g.since : null })),
         gap: Boolean(c.lastError) && !a.paused && sourceWatched(a, s.id, now),
         next: a.paused || !runsChecks(a) || !w || !isApproved(s, hashes[s.id] ?? "none") ? null : nextAttempt(w, c, now) };
     }),
@@ -780,7 +786,9 @@ export function connectorSlackConfig(input, { ws, agent, id }) {
   if (Object.keys(obj(x.channels) ?? {}).length > SLACK_MAX || Object.keys(obj(x.people) ?? {}).length > SLACK_MAX) throw new Error(`${SLACK_MAX} channels and ${SLACK_MAX} people at most`);
   const m = sourceMeta({ ...x, kind: "slack", secret: null });
   if (!Object.keys(m.channels).length) throw new Error("Pick at least one channel to watch");
-  return { meta: m, config: { version: 1, connector: { ws, agent, source: id, connection: m.connection, team: m.team, user: m.me }, team: m.team, origin: m.origin,
+  // The access it's approved with (the connection's auth config and scopes): a reconnect under other access stops it.
+  const access = str(x.access).slice(0, 600) || null;
+  return { meta: m, config: { version: 1, connector: { ws, agent, source: id, connection: m.connection, team: m.team, user: m.me, access }, team: m.team, origin: m.origin,
     channels: m.channels, people: m.people, me: m.me, lookbackDays: m.lookbackDays } };
 }
 // What approval shows for one: the account by its name and verified identity, what's read and how.
@@ -906,6 +914,10 @@ export function sourceIdentity(src, scriptHash = "none") {
   return JSON.stringify({ command: src.command, folder: src.folder, scope: src.scope, script: scriptHash ?? "none",
     secrets: arr(src.secretEnv).map((p) => `${p.env}=${p.name}`).sort(), origins: [...arr(src.origins)].sort(), folders: [...arr(src.folders)].sort(), limit: src.limit });
 }
+// Whose position a source's cursor is: a connected account's source keeps one per connection and verified identity, so
+// a source edited onto another account (or another team or person) starts from its own baseline and never inherits
+// the previous one's position or seen items. null for every other source (its position is as it always was).
+export const positionOwner = (src) => (src?.meta?.connection ? `${src.meta.connection}/${src.meta.team ?? ""}/${src.meta.me ?? ""}` : null);
 export const isApproved = (src, scriptHash = "none") => pinUsable(scriptHash) && Boolean(src?.approval?.identity) && src.approval.identity === sourceIdentity(src, scriptHash);
 export const approveSource = (src, scriptHash = "none", now = Date.now()) => ({ ...src, approval: { identity: sourceIdentity(src, scriptHash), at: now } });
 // What the approval screen shows, word for word.
@@ -1571,4 +1583,98 @@ export function draftOf(v) {
 export function parseDraftOutput(provider, stdout, lastMessage = null) {
   const p = parseEngineOutput(provider, stdout, lastMessage);
   return p.ok ? draftOf(p.review) : p;
+}
+
+// ======================================================================================================
+// Usage before a watch starts: how many scheduled checks its hours and cadence make in a month, how many provider calls
+// its sources make on each, and what that is against the allowances known for a Composio project. An estimate with its
+// basis, never a measurement: Herdr can't see what's left of a project's allowance, and which allowance Composio counts
+// these named reads against isn't verified yet.
+
+export const MONTH_DAYS = { weekdays: 22, every: 30 };
+// Allowances listed on Composio's pricing pages on 2026-12-21 (composio.dev/pricing). They overlap and can change.
+export const COMPOSIO_LIMITS = [
+  { plan: "Platform Hobby", what: "Proxy Execute calls", monthly: 1000 },
+  { plan: "Platform Hobby", what: "calls outside a session", monthly: 10000 },
+  { plan: "For You Free", what: "tool calls", monthly: 10000 },
+  { plan: "Platform Hobby", what: "calls to Composio-managed apps", monthly: 20000 },
+  { plan: "Platform Hobby", what: "calls overall", monthly: 100000 },
+];
+export const LIMITS_AS_OF = "2026-12-21";
+// 1188 -> "1,188" (QuickJS has no grouping in toLocaleString).
+const fmt = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+// Checks in one day of a watch's hours at its cadence (09:00–18:00 every 10 minutes: 54).
+export function checksPerDay(hours, cadence) {
+  const h = { ...DEFAULT_HOURS, ...(obj(hours) ?? {}) }, from = hm(h.from) ?? 540, to = hm(h.to) ?? 1080, c = Number(cadence) > 0 ? Number(cadence) : DEFAULT_CADENCE;
+  return to > from ? Math.ceil((to - from) / c) : 0;
+}
+// What one check of a source asks a provider at least: { via: "composio" | "slack" | "local", calls, basis }.
+export function callsPerCheck(src) {
+  const m = sourceMeta(src?.meta);
+  if (m?.kind === "slack") {
+    const n = Object.keys(m.channels ?? {}).length;
+    const basis = `1 identity check + ${n} history read${n === 1 ? "" : "s"}, one per conversation`;
+    return m.connection ? { via: "composio", calls: 1 + n, basis } : { via: "slack", calls: 1 + n, basis };
+  }
+  if (m?.kind === "markdown") return { via: "local", calls: 0, basis: "reads a file on this Mac" };
+  return { via: "local", calls: null, basis: "a command of your own: its calls aren't known" };
+}
+// The estimate for one watch (its hours and cadence) over the sources given, and what other connected watches on this
+// Mac's project already take (othersMonthly, estimated the same way). { perDay, days, checksMonth, basis, sources:
+// [{ id, title, via, perCheck, month, basis }], composioMonth, slackMonth, unknown, turnsDay, turnsMonth, othersMonthly,
+// over: [{ plan, what, monthly, checksOver }] }.
+export function usageEstimate({ hours = DEFAULT_HOURS, cadence = DEFAULT_CADENCE, sources = [], dailyTurns = DAILY_TURNS, othersMonthly = 0 } = {}) {
+  const h = { ...DEFAULT_HOURS, ...(obj(hours) ?? {}) };
+  const perDay = checksPerDay(h, cadence), days = h.days === "every" ? MONTH_DAYS.every : MONTH_DAYS.weekdays;
+  const checksMonth = perDay * days;
+  const list = arr(sources).map((s) => { const c = callsPerCheck(s); return { id: s.id, title: s.title, via: c.via, perCheck: c.calls, month: c.calls == null ? null : c.calls * checksMonth, basis: c.basis }; });
+  const sum = (via) => list.filter((x) => x.via === via && x.month != null).reduce((n, x) => n + x.month, 0);
+  const composioMonth = sum("composio");
+  const turnsDay = Math.max(0, Number(dailyTurns) || DAILY_TURNS);
+  const total = composioMonth + Math.max(0, Number(othersMonthly) || 0);
+  const anyComposio = list.some((x) => x.via === "composio");
+  return {
+    perDay, days, checksMonth, sources: list, composioMonth, slackMonth: sum("slack"), unknown: list.some((x) => x.month == null),
+    turnsDay, turnsMonth: turnsDay * days, othersMonthly: Math.max(0, Number(othersMonthly) || 0),
+    basis: `${h.days === "every" ? "Every day" : "Weekdays"} ${h.from}–${h.to} every ${Number(cadence) || DEFAULT_CADENCE} minutes: ${perDay} checks a day × ${days} days`,
+    // Each known allowance below this estimate (with what the project's other watches take): a warning, the scheduled
+    // checks alone named when even one call per check is over it (1,188 against Proxy Execute's 1,000).
+    over: anyComposio ? COMPOSIO_LIMITS.filter((l) => l.monthly < total).map((l) => ({ ...l, checksOver: checksMonth > l.monthly })) : [],
+  };
+}
+// The estimate as the screens say it: [{ key, text, tone: "muted" | "blocked" }]. Provider calls, model turns, the
+// shared project and what isn't known are said apart.
+export function estimateLines(e) {
+  if (!e) return [];
+  const out = [{ key: "checks", text: `${fmt(e.checksMonth)} scheduled checks a month (${e.basis})`, tone: "muted" }];
+  for (const s of e.sources) {
+    const who = s.via === "composio" ? "Composio calls (your project)" : s.via === "slack" ? "Slack API calls (its own token, no Composio)" : "provider calls";
+    out.push({ key: `src-${s.id}`, text: s.month == null ? `${s.title}: provider calls unknown (${s.basis})` : s.via === "local" ? `${s.title}: no provider calls (${s.basis})`
+      : `${s.title}: about ${fmt(s.month)} ${who} a month, ${s.perCheck} a check (${s.basis}), more with extra pages, threads and names`, tone: "muted" });
+  }
+  out.push({ key: "turns", text: `Model turns: none on a quiet check; at most ${e.turnsDay} a day (${fmt(e.turnsMonth)} a month), counted apart from provider calls`, tone: "muted" });
+  if (e.composioMonth) {
+    out.push({ key: "shared", text: `Your Composio project is shared by every workspace on this Mac${e.othersMonthly ? `: its other watches take about ${fmt(e.othersMonthly)} calls a month` : ""}. What's left of its allowance isn't known to Herdr (see Composio's usage page), nor which allowance these named reads count against.`, tone: "muted" });
+    for (const l of e.over) out.push({ key: `over-${l.what}`, tone: "blocked",
+      text: `${l.plan}'s ${fmt(l.monthly)} ${l.what} a month is below this estimate${l.checksOver ? `: even one call per check (${fmt(e.checksMonth)}) is over it` : ` (${fmt(e.composioMonth + e.othersMonthly)})`}, if Composio counts these reads there. Listed ${LIMITS_AS_OF}.` });
+  }
+  return out;
+}
+// What other approved, started connected-account watches on this Mac take a month (the shared project), from the
+// always-on projection (shared "workspaces.always": { ws: { [ws]: { agents } } }), leaving out one agent.
+export function othersMonthly(alwaysData, except = null) {
+  let n = 0;
+  for (const [ws, w] of Object.entries(obj(alwaysData?.ws) ?? {})) for (const a of arr(w?.agents)) {
+    if (except && `${ws}/${a.id}` === except) continue;
+    if (!runsChecks(a) || a.paused) continue;
+    for (const s of arr(a.sources)) {
+      if (!s?.meta?.connection || !s.view?.approved) continue;
+      const wt = arr(a.watches).find((x) => arr(x.sources).includes(s.id) && x.state !== "stopped");
+      if (!wt) continue;
+      const c = callsPerCheck(s);
+      n += (c.calls ?? 0) * checksPerDay(wt.hours, wt.cadence) * (wt.hours?.days === "every" ? MONTH_DAYS.every : MONTH_DAYS.weekdays);
+    }
+  }
+  return n;
 }

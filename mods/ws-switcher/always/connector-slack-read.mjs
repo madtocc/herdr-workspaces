@@ -9,34 +9,43 @@
 // The config (Herdr writes it beside the agent's report, 0600; approval pins it, so a changed selection or account
 // needs approving again). No key, token or Composio account id in it:
 //   { "version": 1, "connector": { "ws": "<workspace>", "agent": "<agent id>", "source": "<source id>",
-//     "connection": "c-…", "team": "T…", "user": "U…" }, "team": "T…", "origin": "https://<name>.slack.com",
+//     "connection": "c-…", "team": "T…", "user": "U…", "access": "<auth config>:<scopes>" }, "team": "T…",
+//     "origin": "https://<name>.slack.com",
 //     "channels": { "C…": "general" }, "people": { "U…": "Avery" }, "me": "U…", "lookbackDays": 7 }
 //
 // Before anything is read: this exact config is the one approved for that source in the workspace's agents.json
 // (an agent running this by hand on a config of its own reads nothing); the connection is still in that workspace,
-// connected, with the same verified team and person; the project key in Secrets is ready (the connectors' own key,
+// connected, with the same verified team and person and the same access (auth config and scopes) it was approved
+// with; no hold (holds.json: the allowance used up, a rate limit) is on it; the project key in Secrets is ready (the connectors' own key,
 // read by connectors/store.js and sent only to Composio); Composio says the account is active under that workspace's
 // user and this project's auth config (another project's key gets "not found"); and Slack names the same team and
 // person. Anything else stops with nothing read.
 //
 // After that, the same passes, cursor (v2) and bounds as the direct Slack reader (slack-read.mjs, kept as it is so
 // its approvals stay valid): baseline first, then what came after the cursor, late replies too; 25 thread reads, about
-// 40 reads once a channel is done, or a full page per run; 20 pages per list at most.
+// 40 reads once a channel is done, or a full page per run; 20 pages per list at most. A conversation that can't be
+// read (gone, left, archived, no permission) is a coverage gap: the others are read, the page lists it in `gaps`, and
+// the position stays where it was (the next check reads that conversation again from there; what the others gave is
+// seen already). The selection is never widened.
 //
 // Exit codes (stderr: one short reason, never a key, a token or a message): 2 usage or a config outside the folder,
 // 3 a config that doesn't read, 4 this config isn't the approved one, 5 the account isn't the connected one any more
 // (removed, another team or person, another workspace's), 6 Composio couldn't be reached, 7 a redirect (refused),
 // 8 rate limited, 9 Slack or Composio refused a read, 10 more than 20 pages, 11 the Composio project isn't ready
 // (no key, expired, refused, changed or another project's), 12 the project's allowance is used up, 13 the account's
-// sign-in is no longer active.
+// sign-in is no longer active (marked expired in Connectors), 14 the account's access (auth config or scopes) changed
+// since this source was approved, 15 its reads wait on a hold (the allowance or a rate limit).
+//
+// On the allowance used up (Composio 402) or a rate limit (Composio 429, Slack's ratelimited) a hold is written
+// (connfacts noteHold), so the next checks wait instead of asking again; a good read lifts the project's hold.
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 import { client, ComposioError } from "../connectors/composio.js";
-import { readConnections, readProject, projectKey, ConnectorError } from "../connectors/store.js";
+import { readConnections, readProject, projectKey, ConnectorError, holdReads, liftHold, markExpired, readHolds } from "../connectors/store.js";
 import { checkAccount, slackIdentity } from "../connectors/cli.js";
-import { identityMatches } from "../connfacts.js";
+import { identityMatches, holdFor } from "../connfacts.js";
 import { parseAgentsFile, agentsPath, sourceIdentity } from "../alwaysfacts.js";
 
 const PAGES_MAX = 20;
@@ -54,7 +63,9 @@ const TOOLS = {
 };
 
 const fail = (code, why) => { process.stderr.write(`connector-slack-read: ${why}\n`); process.exit(code); };
-let calls = 0, api = null, account = null;
+let calls = 0, api = null, account = null, cn = null;
+// The project's allowance used up, or this account rate limited: noted (holds.json) before the exit.
+const hold = async (kind, retryAfterS = null) => { try { await holdReads({ kind, ws: cn?.ws, connection: cn?.connection, retryAfterS }); } catch { /* the exit says it anyway */ } };
 const slackNow = null;
 
 // One named Slack read on the connected account. Slack's answer (its JSON), or an exit.
@@ -68,17 +79,19 @@ async function slack(method, params = {}, { soft = [] } = {}) {
   if (j.ok === false) {
     const err = String(j.error ?? "unknown").replace(/[^a-z0-9_]/gi, "").slice(0, 40);
     if (soft.includes(err)) return { ok: false, error: err };
-    if (err === "ratelimited") fail(8, "Slack is rate limiting this account: the next check tries again");
+    if (err === "ratelimited") { await hold("rate"); fail(8, "Slack is rate limiting this account: its reads wait"); }
     fail(9, `Slack refused ${method}: ${err}`);
   }
   return { ...j, ok: true };
 }
-function out(e) {
+async function out(e) {
   if (e instanceof ConnectorError) {
     if (["missing", "ambiguous", "expired", "invalid", "other-project", "unverified"].includes(e.kind)) fail(11, e.message);
     fail(5, e.message);
   }
   if (e instanceof ComposioError) {
+    if (e.kind === "payment") await hold("allowance");
+    if (e.kind === "rate") await hold("rate", e.retryAfter);
     const code = { unreachable: 6, redirect: 7, rate: 8, payment: 12, unauthorized: 11, not_found: 11, forbidden: 9 }[e.kind] ?? 9;
     fail(code, e.message);
   }
@@ -112,7 +125,7 @@ let bytes, cfg;
 try { bytes = fs.readFileSync(target); cfg = JSON.parse(bytes.toString("utf8")); } catch { fail(3, "the config isn't JSON"); }
 const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);
 if (!isObj(cfg) || cfg.version !== 1 || !isObj(cfg.connector)) fail(3, "the config isn't a version 1 connector config");
-const cn = cfg.connector;
+cn = cfg.connector;
 if (![cn.ws, cn.agent, cn.source].every((x) => PLAIN.test(String(x ?? ""))) || !/^c-[a-z0-9]{6,20}$/.test(String(cn.connection ?? ""))) fail(3, "the config doesn't name its workspace, agent, source and connection");
 if (!TEAM.test(String(cfg.team ?? "")) || cfg.team !== cn.team || !USER.test(String(cn.user ?? ""))) fail(3, "the config's team and person aren't Slack ids");
 if (!ORIGIN.test(String(cfg.origin ?? ""))) fail(3, "the config's origin isn't https://<name>.slack.com");
@@ -153,16 +166,19 @@ try { conn = readConnections(cn.ws).connections.find((c) => c.id === cn.connecti
 if (!conn || conn.service !== "slack") fail(5, "the connected account isn't in this workspace any more: nothing was read");
 if (conn.status !== "connected") fail(13, `${conn.name} needs attention in Workspace settings > Connectors: nothing was read`);
 if (conn.identity.team !== cn.team || conn.identity.user !== cn.user) fail(5, `${conn.name} is now ${conn.identity.teamName} · ${conn.identity.userName}, not the account this source was approved for: nothing was read`);
+if (!cn.access || conn.access !== cn.access) fail(14, `${conn.name}'s access changed since this source was approved: edit the source and approve it again. Nothing was read`);
+// The allowance used up or this account rate limited: nothing is asked until the hold passes.
+if (holdFor(readHolds(), cn.ws, cn.connection, Date.now())) fail(15, "its reads are waiting (the project's allowance or a rate limit): nothing was read");
 try {
   const k = projectKey();
   api = client({ key: k.value });
   account = conn.account;
   const acc = await checkAccount(api, readProject(), cn.ws, "slack", account);
-  if (acc.status !== "ACTIVE") fail(13, `${conn.name}'s sign-in is no longer active (${acc.status.toLowerCase() || "unknown"}): connect it again in Workspace settings > Connectors`);
+  if (acc.status !== "ACTIVE") { await markExpired(cn.ws, conn.id, account).catch(() => {}); fail(13, `${conn.name}'s sign-in is no longer active (${acc.status.toLowerCase() || "unknown"}): Reconnect it in Workspace settings > Connectors`); }
   calls++;
   const who = await slackIdentity(api, account);
   if (!identityMatches(who, conn.identity)) fail(5, `${conn.name} now signs in as ${who.teamName} · ${who.userName}, not the account it was connected as: nothing was read`);
-} catch (e) { out(e); }
+} catch (e) { await out(e); }
 
 // --- the read: as slack-read.mjs reads, through the connected account ---
 const nowMs = Number.isNaN(Date.parse(input.now)) ? Date.now() : Date.parse(input.now);
@@ -200,10 +216,14 @@ const limit = Math.max(1, Math.min(100, Number(input.limit) || 20));
 const list = [], handed = new Set();
 let replies = 0, stopped = false, ci = order.indexOf(pass.ch), P = pass.P, U = pass.U, Q = pass.Q;
 const first = ci;
+// Slack's answers that mean this one conversation can't be read now (a coverage gap, never the end of it).
+const GAP = ["channel_not_found", "not_in_channel", "is_archived", "missing_scope", "access_denied", "team_access_not_granted", "no_permission"];
+const gaps = [];
 channels: for (; ci < order.length; ci++) {
   const ch = order[ci];
   if (ci > first && calls >= CALLS_SOFT) { stopped = true; break; }
-  const h = await all("conversations.history", { channel: ch, oldest: tsOf(lookback), limit: 200, inclusive: false }, "messages", PAGES_MAX);
+  const h = await all("conversations.history", { channel: ch, oldest: tsOf(lookback), limit: 200, inclusive: false }, "messages", PAGES_MAX, { soft: GAP });
+  if (h.error) { gaps.push({ ref: ch, name: String(channels[ch] ?? ch).slice(0, 80), why: h.error }); P = null; U = null; Q = null; continue; }
   if (h.truncated) fail(10, `#${String(channels[ch]).slice(0, 40) || ch} has more than ${PAGES_MAX} pages since the lookback: nothing was handed over`);
   // Top-level messages (a reply sent to the channel too counts as one), oldest first; a thread is read under its parent.
   const tops = h.items.filter((m) => us(m?.ts) != null && (!m.thread_ts || m.thread_ts === m.ts || m.subtype === "thread_broadcast")).sort((a, b) => us(a.ts) - us(b.ts));
@@ -276,5 +296,8 @@ for (const { ch, m, th } of list.sort((a, b) => us(a.m.ts) - us(b.m.ts) || a.ch.
     url: `${cfg.origin}/archives/${ch}/p${tsNoDot}${th ? `?thread_ts=${th}&cid=${ch}` : ""}` });
 }
 const more = stopped;
-const next = more ? `v2:${b36(G)}/${b36(pass.S)}/${order[ci]}/${b36(P)}/${b36(U)}/${b36(Q)}` : `v2:${b36(Math.max(G ?? 0, pass.S))}`;
-process.stdout.write(JSON.stringify({ version: 1, items, next, more }));
+// A gap holds the position (G) where it was, so the conversation is read from there once it's back.
+const next = more ? `v2:${b36(G)}/${b36(pass.S)}/${order[ci]}/${b36(P)}/${b36(U)}/${b36(Q)}` : gaps.length ? `v2:${b36(G)}` : `v2:${b36(Math.max(G ?? 0, pass.S))}`;
+// A good read: the project's allowance is back (its hold lifted).
+await liftHold({ project: true }).catch(() => {});
+process.stdout.write(JSON.stringify({ version: 1, items, next, more, ...(gaps.length ? { gaps } : {}) }));

@@ -5,11 +5,14 @@
 //
 //   node cli.js status
 //   node cli.js verify                                   the key in Secrets is a working key of the same project
-//   node cli.js connect --ws W --service slack --attempt a-…   a sign-in for W: the link opened in the browser here
+//   node cli.js connect --ws W --service slack --attempt a-… [--for c-…]   a sign-in for W: the link opened in the
+//                                                        browser here (--for: Reconnect that account, same identity only)
 //   node cli.js finish  --ws W --attempt a-… [--wait S]  waits (S seconds at most) for that sign-in, verifies it, saves it
 //   node cli.js cancel  --ws W --attempt a-…             the sign-in taken back; W's connections untouched
 //   node cli.js rename  --ws W --connection c-… --name N
 //   node cli.js browse  --ws W --connection c-…          channels and people (names and ids, never a message)
+//   node cli.js disconnect --ws W --connection c-…       off here at once, then Composio asked to revoke the sign-in
+//   node cli.js revoke  --ws W --connection c-…          that revocation tried again (access here stays off)
 //
 // Exit 0 with { ok: true, … } or { ok: false, outcome, error }; 2 a usage mistake; 5 refused (run by an agent).
 import { execFile } from "node:child_process";
@@ -17,11 +20,12 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   SERVICES, serviceOf, SLACK_USER_SCOPES, ATTEMPT_MS, composioUser, bindingOf, projectView, finishAttempt, connectionNameProblem,
-  identityMatches, attemptId, connId, plainWs, label,
+  identityMatches, attemptId, connId, plainWs, label, accessOf,
 } from "../connfacts.js";
 import { client, ComposioError } from "./composio.js";
 import {
   ConnectorError, withLock, readProject, writeProject, ensureProject, readConnections, writeConnections, newId, projectNow, projectKey,
+  markExpired, liftHold,
 } from "./store.js";
 import { knownAgent } from "../vault/caller.js";
 
@@ -32,7 +36,7 @@ export function parse(argv) {
   const o = { op: argv[0] ?? null };
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i], v = argv[i + 1];
-    if (!/^--(ws|service|attempt|connection|name|wait)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
+    if (!/^--(ws|service|attempt|connection|name|wait|for)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
     o[a.slice(2)] = v; i++;
   }
   return o;
@@ -75,7 +79,7 @@ export async function verify({ fetchFn } = {}) {
   const configs = Object.values(project0?.authConfigs ?? {});
   let state = null, why = "";
   try {
-    if (configs.length) for (const id of configs) await api.getAuthConfig(id);
+    if (configs.length) { for (const id of configs) await api.getAuthConfig(id); }
     else await api.listAuthConfigs();
   } catch (e) {
     if (!(e instanceof ComposioError)) throw e;
@@ -89,13 +93,22 @@ export async function verify({ fetchFn } = {}) {
     else { delete p.state; delete p.why; delete p.stateKey; p.secret = bindingOf(k.entry); p.verifiedAt = Date.now(); }
     writeProject(p);
   });
+  // Check again also lifts a hold on the project's allowance: the next scheduled read tries once more.
+  if (!state) await liftHold({ project: true });
   return { ok: !state, project: projectView(projectNow()), ...(state ? { outcome: state, error: projectNow().words } : {}) };
 }
 
 // A sign-in for ws: registered first (so it belongs to ws whatever is on screen later), then the link made and
 // opened in the browser here. The same attempt id twice does nothing the second time.
-export async function connect({ ws, service, attempt, fetchFn, open = openUrl, now = Date.now() }) {
+export async function connect({ ws, service, attempt, for: target = null, fetchFn, open = openUrl, now = Date.now() }) {
   if (!plainWs(ws) || !attemptId(attempt)) throw new ConnectorError("usage", "connect needs --ws and --attempt a-…");
+  if (target != null && !connId(target)) throw new ConnectorError("usage", "--for is a connection c-…");
+  if (target) {
+    // Reconnect: the service is the connection's own; it must still be connected (or expired) here.
+    const c = readConnections(ws).connections.find((x) => x.id === target);
+    if (!c) return { ok: false, outcome: "gone", error: "That account isn't connected in this workspace any more" };
+    service = c.service;
+  }
   const s = serviceOf(service);
   if (!s) throw new ConnectorError("usage", `no service ${service}`);
   if (!s.ready) return { ok: false, outcome: "later", error: `${s.name} connects in a later update` };
@@ -103,7 +116,7 @@ export async function connect({ ws, service, attempt, fetchFn, open = openUrl, n
   const fresh = await withLock(() => {
     const f = readConnections(ws);
     if (f.done.includes(attempt) || f.attempts.some((a) => a.id === attempt)) return false;
-    writeConnections(ws, { ...f, attempts: [...f.attempts, { id: attempt, service, account: null, startedAt: now, expiresAt: now + ATTEMPT_MS }] });
+    writeConnections(ws, { ...f, attempts: [...f.attempts, { id: attempt, service, account: null, for: target, startedAt: now, expiresAt: now + ATTEMPT_MS }] });
     ensureProject();
     return true;
   });
@@ -171,15 +184,21 @@ export async function finish({ ws, attempt, wait = 600, fetchFn, nowFn = Date.no
         let identity;
         try { identity = await slackIdentity(api, a.account); }
         catch (e) { if (e instanceof ComposioError || e instanceof ConnectorError) return end("identity", `The sign-in finished but Slack didn't say which account it is (${e.message}): nothing was connected`, a.account); throw e; }
+        const access = accessOf(acc.authConfig || readProject()?.authConfigs?.[a.service], SLACK_USER_SCOPES);
         const r = await withLock(() => {
           const f2 = readConnections(ws);
-          const out = finishAttempt(f2, { attempt, account: a.account, identity, now: nowFn(), newId: newId("c") });
+          const out = finishAttempt(f2, { attempt, account: a.account, identity, now: nowFn(), newId: newId("c"), access });
           if (out.error) return out;
           writeConnections(ws, out.file);
           return out;
         });
-        if (r.error) return { ok: false, outcome: "gone", error: r.error };
-        return { ok: true, connection: { id: r.connection.id, name: r.connection.name, service: r.connection.service, identity: r.connection.identity }, reused: r.reused };
+        // A Reconnect that signed in as someone else: nothing changes, that account is taken back.
+        if (r.error && r.outcome === "other-account") return end("other-account", r.error, a.account);
+        if (r.error) return { ok: false, outcome: r.outcome ?? "gone", error: r.error };
+        // The account it replaced (an expired sign-in) is taken back at Composio; its rate limit goes with it.
+        if (r.oldAccount) await api.deleteAccount(r.oldAccount).catch(() => {});
+        if (r.reused) await liftHold({ ws, connection: r.connection.id });
+        return { ok: true, connection: { id: r.connection.id, name: r.connection.name, service: r.connection.service, identity: r.connection.identity }, reused: r.reused, accessChanged: r.accessChanged };
       }
       if (acc && ["FAILED", "EXPIRED", "REVOKED", "INACTIVE", "DELETED"].includes(acc.status)) return end("failed", "The sign-in didn't complete in the browser. Nothing changed.", a.account);
     }
@@ -225,7 +244,7 @@ export async function browse({ ws, connection, fetchFn }) {
   const api = client({ key: k.value, fetchFn });
   try {
     const acc = await checkAccount(api, readProject(), ws, c.service, c.account);
-    if (acc.status !== "ACTIVE") return { ok: false, outcome: "expired", error: `${c.name}'s sign-in is no longer active: connect it again in Workspace settings > Connectors` };
+    if (acc.status !== "ACTIVE") { await markExpired(ws, c.id, c.account); return { ok: false, outcome: "expired", error: `${c.name}'s sign-in is no longer active: Reconnect it in Workspace settings > Connectors` }; }
     const id = await slackIdentity(api, c.account);
     if (!identityMatches(id, c.identity)) return { ok: false, outcome: "identity", error: `${c.name} now signs in as ${id.teamName} · ${id.userName}, not the account it was connected as: nothing was listed` };
     const pages = async (slug, args, key, max) => {
@@ -271,13 +290,52 @@ export async function browse({ ws, connection, fetchFn }) {
   }
 }
 
+// Disconnect: the connection leaves this workspace at once (under the lock, so no read starts from it and a read
+// already running is dropped before it's saved: the runner looks at the connection again), kept only as "to revoke";
+// then Composio is asked to delete the sign-in. A failed revocation stays listed with its reason for Retry (revoke);
+// access here is never restored by it. Other connections aren't touched.
+export async function disconnect({ ws, connection, fetchFn, now = Date.now() }) {
+  if (!plainWs(ws) || !connId(connection)) throw new ConnectorError("usage", "disconnect needs --ws and --connection c-…");
+  const c = await withLock(() => {
+    const f = readConnections(ws);
+    const hit = f.connections.find((x) => x.id === connection) ?? null;
+    if (!hit) return null;
+    writeConnections(ws, { ...f, connections: f.connections.filter((x) => x.id !== connection),
+      attempts: f.attempts.filter((x) => x.for !== connection),
+      revoking: [...f.revoking.filter((x) => x.id !== connection), { id: hit.id, service: hit.service, name: hit.name, account: hit.account, at: now }] });
+    return hit;
+  });
+  if (!c) return { ok: false, outcome: "gone", error: "That account isn't connected in this workspace any more" };
+  await liftHold({ ws, connection });
+  return revoke({ ws, connection, fetchFn });
+}
+export async function revoke({ ws, connection, fetchFn }) {
+  if (!plainWs(ws) || !connId(connection)) throw new ConnectorError("usage", "revoke needs --ws and --connection c-…");
+  const r = readConnections(ws).revoking.find((x) => x.id === connection);
+  if (!r) return { ok: true, revoked: true, already: true };
+  let error = null;
+  try {
+    const k = projectKey();
+    await client({ key: k.value, fetchFn }).deleteAccount(r.account);
+  } catch (e) {
+    // Already gone at Composio counts as revoked.
+    if (!(e instanceof ComposioError && e.kind === "not_found")) error = e instanceof ConnectorError || e instanceof ComposioError ? e.message : "Herdr stopped on an error";
+  }
+  await withLock(() => {
+    const f = readConnections(ws);
+    writeConnections(ws, { ...f, revoking: error ? f.revoking.map((x) => (x.id === connection ? { ...x, error } : x)) : f.revoking.filter((x) => x.id !== connection) });
+  });
+  return error ? { ok: false, outcome: "revoke", disconnected: true, error: `${r.name} is disconnected here, but Composio couldn't revoke its sign-in (${error}). Retry when Composio is reachable; nothing reads through it meanwhile.` }
+    : { ok: true, disconnected: true, revoked: true };
+}
+
 // The sign-in link opened in the person's browser, from here: it's never printed or handed to a screen.
 export function openUrl(url) {
   const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
   return new Promise((resolve) => execFile(cmd, [url], { timeout: 15000 }, (err) => resolve(!err)));
 }
 
-const OPS = { status, verify, connect, finish, cancel, rename, browse };
+const OPS = { status, verify, connect, finish, cancel, rename, browse, disconnect, revoke };
 
 async function main() {
   let o;
@@ -285,7 +343,7 @@ async function main() {
   const agent = knownAgent().agent;
   if (agent) { process.stdout.write(JSON.stringify({ ok: false, outcome: "refused", error: `Connectors are set up by the person in Herdr, not by agents (this runs under ${agent})` }) + "\n"); process.exit(5); }
   const fn = OPS[o.op];
-  if (!fn) { process.stdout.write(JSON.stringify({ ok: false, outcome: "usage", error: `no operation ${o.op ?? ""} (status, verify, connect, finish, cancel, rename, browse)` }) + "\n"); process.exit(2); }
+  if (!fn) { process.stdout.write(JSON.stringify({ ok: false, outcome: "usage", error: `no operation ${o.op ?? ""} (status, verify, connect, finish, cancel, rename, browse, disconnect, revoke)` }) + "\n"); process.exit(2); }
   try {
     const r = await fn(o);
     process.stdout.write(JSON.stringify(r) + "\n");

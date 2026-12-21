@@ -8,6 +8,7 @@ import { caller } from "./caller.js";
 import { readMeta, writeMeta, readMetaSoft, readEnc, writeEnc, seal, open, masterKey, standardValue } from "./store.js";
 import { request as brokerRequest, brokerStatus } from "./broker.js";
 import { renameRefs, refsText } from "./refs.js";
+import { followRename } from "../connectors/store.js";
 import {
   validName, nameProblem, scopeKey, entryKey, ttlMs, TTL_CHOICES, parseHosts, parseCommands, validateEntry,
   usageLabel, expiryLabel, makeRedactor, filterEntries, validScope, resolveEntry, oneLine, FILE_MAX, PURPOSES,
@@ -493,6 +494,8 @@ export async function renameEntry({ name, newName, scope }) {
     else saved = renameStandard(old, oldKey, newKey, newName);
     writeMeta(entries.map((x) => (x === old ? saved : x)));
     if (old.tier !== "protected") dropEnc(oldKey);
+    // The connectors' project key: their binding follows the rename (nothing to verify, no account changes).
+    if (old.purpose) await followRename(old, saved).catch(() => false);
     moveUnfinished(old, newKey);
     // The secret is renamed whatever happens to the files that name it: each one that can't be
     // written is in failed.

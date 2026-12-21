@@ -25,8 +25,9 @@ import {
   chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer,
   chatPrompt, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, noticeOf, summaryDue, summaryWhen, daySummary, noteSummary, dayEvidence, dayKey,
   SUPPORTED_PROVIDERS, ACCOUNT_PROVIDERS, PROVIDER_NAMES, engineArgv, engineSchema, engineNote, strictSchema, parseEngineOutput,
-  draftPrompt, parseDraftOutput, DRAFT_TEXT_MAX,
+  draftPrompt, parseDraftOutput, DRAFT_TEXT_MAX, positionOwner,
 } from "./alwaysfacts.js";
+import { DIR as CONNECTORS_DIR, parseConnections, parseHolds, holdFor, holdWords } from "./connfacts.js";
 import { preflight } from "./pinfacts.js";
 import { envFor, accountDir } from "./accounts/facts.js";
 import { words, programOf, knobsIn } from "./knobs.js";
@@ -40,8 +41,11 @@ const CONNECTOR_EXIT = {
   9: "Slack or Composio refused a read",
   11: "The Composio project isn't ready (Workspace settings > Connectors says why). Nothing was read",
   12: "The Composio project's allowance is used up. Nothing was read",
-  13: "The account's sign-in is no longer active: connect it again in Workspace settings > Connectors",
+  13: "The account's sign-in has expired. Reconnect it in Workspace settings > Connectors. Nothing was read",
+  14: "The account's access changed since this source was approved: edit the source and approve it again. Nothing was read",
+  15: "Its reads are waiting on the project's allowance or a rate limit. Nothing was read",
 };
+const CONNECTION_MOVED = "The connected account was disconnected, reconnected or changed while it was read: that page was dropped and the position kept";
 const secretWords = (cli, ws, pairs, timeoutMs) => (pairs?.length
   ? [cli, "run", "--workspace", ws, "--timeout", String(Math.max(1, Math.ceil(timeoutMs / 1000))), ...pairs.flatMap((p) => ["--env", `${p.env}=${p.name}`]), "--"] : []);
 // What a preset's command runs: its program (past env, VAR=x and herdr-ws-agent with its options) and the model and
@@ -260,7 +264,9 @@ export class AlwaysRunner {
   // The agent, its active watches on this source and the source as they are now, still approved with the same identity
   // and pin; null when not. Several active watches on one source act as one: their instructions together, the widest
   // alert window, the latest end.
-  async current(ws, agentId, gen, sid, identity, now) {
+  // print: a connected account's source's connection as it was when the check started (connPrint): disconnected,
+  // reconnected or changed since, and the result is dropped (F6).
+  async current(ws, agentId, gen, sid, identity, now, print = null) {
     const a = (await this.agents(ws)).find((x) => x.id === agentId);
     if (!a || a.gen !== gen || a.paused || !runsChecks(a)) return null;
     const src = (a.sources ?? []).find((s) => s.id === sid);
@@ -268,7 +274,17 @@ export class AlwaysRunner {
     if (!src || !watch) return null;
     const pin = await pinSource(this.exec, src);
     if (!isApproved(src, pin) || (identity && src.approval.identity !== identity)) return null;
+    if (print && (await this.connPrint(ws, src)) !== print) return null;
     return { a, src, watch, pin };
+  }
+  // A connected account's source's connection now, as one string (its account, identity, access and status), or null
+  // when it isn't connected here; "" for a source that isn't on one.
+  async connPrint(ws, src) {
+    const id = src?.meta?.connection;
+    if (!id) return "";
+    const f = parseConnections(await this.read(`${this.home()}/${CONNECTORS_DIR}/${ws}/connections.json`)).file;
+    const c = f?.connections.find((x) => x.id === id);
+    return c && c.status === "connected" ? JSON.stringify([c.id, c.account, c.identity.team, c.identity.user, c.access, c.status]) : null;
   }
   // Whether the check simply has no business going on (the agent gone, renewed, paused or back in Setup; the source
   // removed; no active watch on it): then a page read meanwhile is dropped quietly, never a coverage gap.
@@ -293,15 +309,31 @@ export class AlwaysRunner {
       return { ok: false, error: "paused, stopped or expired" };
     }
     const identity = cur.src.approval.identity, gen = a0.gen;
+    // A connected account's source waits while its project's allowance is used up or it's rate limited (holds.json):
+    // said with when it tries again, and the reader isn't run, so the limit isn't asked again each check (F5).
+    if (cur.src.meta?.connection) {
+      const h = holdFor(parseHolds(await this.read(`${this.home()}/${CONNECTORS_DIR}/holds.json`)), ws, cur.src.meta.connection, now);
+      if (h) {
+        await this.editState(cur.a, (st) => recordWaiting(st, sid, { why: holdWords(h, cur.src.meta.connectionName ?? "This account"), now }));
+        return { ok: true, waiting: true, held: h.scope };
+      }
+    }
+    const print = cur.src.meta?.connection ? await this.connPrint(ws, cur.src) : null;
+    // Whose position this is (a connected account's identity): another one's cursor and seen items are never used.
+    const owner = positionOwner(cur.src);
+    const fresh = (st) => (owner && (st.owners?.[sid] ?? null) !== owner
+      ? { ...st, cursors: { ...st.cursors, [sid]: null }, seen: { ...st.seen, [sid]: {} }, baseline: { ...(st.baseline ?? {}), [sid]: true }, owners: { ...(st.owners ?? {}), [sid]: owner } } : st);
     await this.editState(cur.a, (st) => ({ ...recordAttempt(st, sid, now), checks: { ...st.checks, [sid]: { ...(st.checks?.[sid] ?? {}), lastAttempt: now, checking: now } } }));
     let turns = 0, saved = 0, pages = 0, out = { ok: true };
+    const gapsNow = [];
     const dropped = { ok: false, error: "the agent, its watch or the source changed while it ran: its result was dropped" };
     try {
       for (; pages < PAGES_MAX; pages++) {
         now = clock();
-        if (pages > 0) { cur = await this.current(ws, agentId, gen, sid, identity, now); if (!cur) return dropped; }
-        const st0 = parseState((await this.read(statePath(this.home(), cur.a))) ?? "");
-        if (st0.corrupt || !belongsTo(cur.a, st0)) return { ok: false, error: "damaged" };
+        if (pages > 0) { cur = await this.current(ws, agentId, gen, sid, identity, now, print); if (!cur) return dropped; }
+        const stRead = parseState((await this.read(statePath(this.home(), cur.a))) ?? "");
+        if (stRead.corrupt || !belongsTo(cur.a, stRead)) return { ok: false, error: "damaged" };
+        const st0 = fresh(stRead);
         const cursor = st0.cursors?.[sid] ?? null;
         const got = await this.fetchPage(cur.a, cur.src, cursor, now);
         if (!got.ok) { await this.editState(cur.a, (st) => recordFailure(st, sid, { error: got.error, kind: got.kind ?? "failed", now })); return { ok: false, error: got.error }; }
@@ -310,22 +342,27 @@ export class AlwaysRunner {
         // source's approval and pin, and the preset, provider, model, effort and account it reviews on. Paused, stopped
         // or expired meanwhile: dropped quietly. Its approval, pin or engine changed: a gap. No cursor moved either way.
         now = clock();
-        const after = await this.current(ws, agentId, gen, sid, identity, now);
+        const after = await this.current(ws, agentId, gen, sid, identity, now, print);
         if (!after && await this.lapsed(ws, agentId, gen, sid, now)) return dropped;
+        if (!after && print && (await this.connPrint(ws, cur.src)) !== print) {
+          await this.editState(cur.a, (st) => recordFailure(st, sid, { error: CONNECTION_MOVED, kind: "access", now })).catch(() => {});
+          return dropped;
+        }
         const engineMoved = (x, y) => ["account", "preset", "provider", "model", "effort"].some((k) => (x[k] ?? null) !== (y[k] ?? null));
         if (!after || engineMoved(after.a, cur.a)) {
           await this.editState(cur.a, (st) => recordFailure(st, sid, { error: "The source, its agent or its watch changed while it was read: that page was dropped, nothing from it was reviewed", kind: "approval", now })).catch(() => {});
           return dropped;
         }
         cur = after;
-        const fresh = freshItems(st0, sid, page);
-        let ops = [], keep = fresh, next = page.next, more = page.more;
-        if (fresh.length) {
+        for (const g of page.gaps ?? []) if (!gapsNow.some((x) => x.ref === g.ref)) gapsNow.push(g);
+        const freshNow = freshItems(st0, sid, page);
+        let ops = [], keep = freshNow, next = page.next, more = page.more;
+        if (freshNow.length) {
           if (turnsLeft(cur.a, st0, now) <= 0) {
             await this.editState(cur.a, (st) => recordWaiting(st, sid, { why: "Waiting: the daily limit on automatic turns is reached. New messages wait for tomorrow's turns.", now }));
             return { ok: true, waiting: true, turns, saved };
           }
-          const obs = fresh.slice(0, REVIEW_MAX).map((it) => observation(sid, it));
+          const obs = freshNow.slice(0, REVIEW_MAX).map((it) => observation(sid, it));
           const r = await this.review(cur.a, cur.watch, obs, st0.findings, now);
           if (r.used !== false) turns++;
           if (!r.ok) {
@@ -339,17 +376,25 @@ export class AlwaysRunner {
           }
           ops = v.ops;
           // Only the reviewed part of a long page counts as seen: the position stays, so the rest comes again.
-          if (fresh.length > obs.length) { const ids = new Set(obs.map((o) => o.id)); keep = fresh.filter((it) => ids.has(it.id)); next = cursor; more = true; }
+          if (freshNow.length > obs.length) { const ids = new Set(obs.map((o) => o.id)); keep = freshNow.filter((it) => ids.has(it.id)); next = cursor; more = true; }
         }
         // Saved only if everything is still as approved, looked at again under the lock.
         let lost = false;
         now = clock();
-        await this.editState(cur.a, async (st) => {
-          const again = await this.current(ws, agentId, gen, sid, identity, now);
-          if (!again) { lost = true; return st; }
+        await this.editState(cur.a, async (stLocked) => {
+          const again = await this.current(ws, agentId, gen, sid, identity, now, print);
+          if (!again) { lost = true; return stLocked; }
+          const st = fresh(stLocked);
           const mode = again.a.mode === "live" ? "live" : "trial";
           let s2 = applyReview(st, { source: sid, page: { ...page, items: keep, next }, ops, now, mode });
-          if (fresh.length) s2 = useTurns(s2, 1, now);
+          if (freshNow.length) s2 = useTurns(s2, 1, now);
+          // What it couldn't read (coverage gaps): kept with when each began, the selection as it was; cleared once a
+          // whole pass reads everything.
+          const prev = st.checks?.[sid]?.missing ?? [];
+          const missing = gapsNow.map((g) => ({ ref: g.ref, name: g.name, why: g.why, since: prev.find((p) => p.ref === g.ref)?.since ?? now }));
+          const c2 = { ...s2.checks[sid] };
+          if (missing.length) c2.missing = missing; else if (!more) delete c2.missing;
+          s2 = { ...s2, checks: { ...s2.checks, [sid]: c2 } };
           const raised = raiseDue(s2, now, { dueWithin: again.watch?.alert?.dueWithin ?? DUE_WITHIN_MIN, until: again.watch?.until ?? null, mode });
           s2 = raised.state;
           // A new source's first read is a baseline: what it finds outstanding is in the report, with no burst of
@@ -365,7 +410,10 @@ export class AlwaysRunner {
           }
           return s2;
         });
-        if (lost) return dropped;
+        if (lost) {
+          if (print && (await this.connPrint(ws, cur.src)) !== print) await this.editState(cur.a, (st) => recordFailure(st, sid, { error: CONNECTION_MOVED, kind: "access", now })).catch(() => {});
+          return dropped;
+        }
         saved++;
         if (!more) break;
       }

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { DIR, parseProject, serializeProject, parseConnections, serializeConnections, projectState, plainWs, newInstallId } from "../connfacts.js";
+import { DIR, PURPOSE, parseProject, serializeProject, parseConnections, serializeConnections, projectState, plainWs, newInstallId, parseHolds, serializeHolds, noteHold } from "../connfacts.js";
 import { readMetaSoft, standardValue } from "../vault/store.js";
 
 export class ConnectorError extends Error {
@@ -90,4 +90,54 @@ export function projectKey({ allowUnverified = false } = {}) {
   const st = projectNow();
   if (st.state !== "ready" && !(allowUnverified && ["unverified", "invalid", "other-project"].includes(st.state))) throw new ConnectorError(st.state, st.words);
   return { value: standardValue(st.key), entry: st.key, state: st };
+}
+
+// --- holds (connfacts noteHold): reads waiting on the project's allowance or one account's rate limit ---
+
+export const holdsFile = () => path.join(root(), "holds.json");
+export const readHolds = () => parseHolds(readText(holdsFile()));
+export async function holdReads({ kind, ws = null, connection = null, retryAfterS = null, now = Date.now() }) {
+  return withLock(() => { const h = noteHold(readHolds(), { kind, ws, connection, retryAfterS, now }); writeAtomic(holdsFile(), serializeHolds(h)); return h; });
+}
+// A good read (or a passed verify) lifts the project's hold; scope "connection" lifts one connection's.
+export async function liftHold({ project = false, ws = null, connection = null } = {}) {
+  const h0 = readHolds();
+  const key = ws && connection ? `${ws}/${connection}` : null;
+  if (!(project && h0.project) && !(key && h0.connections[key])) return;
+  await withLock(() => {
+    const h = readHolds();
+    if (project) h.project = null;
+    if (key) delete h.connections[key];
+    writeAtomic(holdsFile(), serializeHolds(h));
+  });
+}
+
+// A connection whose Composio sign-in is no longer active: marked expired (once), so Connectors offers Reconnect.
+// Only while it's still the same account: a reconnect that finished meanwhile isn't undone.
+export async function markExpired(ws, connection, account, now = Date.now()) {
+  return withLock(() => {
+    const f = readConnections(ws);
+    const c = f.connections.find((x) => x.id === connection);
+    if (!c || c.account !== account || c.status === "expired") return false;
+    writeConnections(ws, { ...f, connections: f.connections.map((x) => (x.id === connection ? { ...x, status: "expired", expiredAt: now } : x)) });
+    return true;
+  });
+}
+
+// The project key renamed in Secrets (vault/ops.js renameEntry): the binding follows it when it was this very
+// secret (same created time and, before the rename, the same last change), so nothing needs verifying again and no
+// connection changes. Anything else (another secret, a changed value) is left for verify.
+export async function followRename(old, saved) {
+  if (!old || !saved || old.purpose !== PURPOSE || old.scope !== "global") return false;
+  let p;
+  try { p = readProject(); } catch { return false; }
+  const b = p?.secret;
+  if (!b || b.name !== old.name || b.createdAt !== (old.createdAt ?? null) || b.updatedAt !== (old.updatedAt ?? null)) return false;
+  return withLock(() => {
+    const q = readProject();
+    if (!q?.secret || q.secret.name !== old.name) return false;
+    q.secret = { ...q.secret, name: saved.name, updatedAt: saved.updatedAt ?? null };
+    writeProject(q);
+    return true;
+  });
 }

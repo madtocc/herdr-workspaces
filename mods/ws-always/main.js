@@ -25,6 +25,7 @@ import {
   SAMPLE, STORE_KEY, ASK_KEY, ANSWER_KEY, OPEN_KEY, pushAsk, newAgent, newWatch, previewSample, resolveUntil, watchGaps,
   chatPath, chatInDir, parseChat, chatBelongs, localIso, awayRecap, statePath, parseState,
   SUPPORTED_PROVIDERS, PROVIDER_NAMES, ACCOUNT_PROVIDERS, DEFAULT_HOURS, DEFAULT_CADENCE, DUE_WITHIN_MIN, DAILY_TURNS, summaryFits,
+  usageEstimate, estimateLines, othersMonthly,
 } from "./alwaysfacts.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
@@ -41,6 +42,13 @@ else exit 1; fi`;
 // Asks other screens leave for this one (the Agents row's menu: Remove…): { ws, agent, tab?, remove?, at }.
 const INTENT_KEY = "workspaces.always.intent";
 const ACCOUNTS = "ws-switcher.settings/accounts";
+// Workspace settings on its Connectors tab (a connected account's sign-in, access or hold).
+const openConnectors = (ws) => openOverlay({ mod: "ws-spaces", kind: "dialog", modal: true, width: 640, height: 600, props: { settings: { ws, tab: "connectors" } } });
+// The usage estimate's lines (alwaysfacts estimateLines) under an id: provider calls, model turns, the shared project,
+// what isn't known, and a warning for each known allowance below it. Recomputed on every render from what's shown.
+function estimateView(t, id, e) {
+  return v_flex().id(id).mt(4).gap(2).children(estimateLines(e).map((l) => div().id(`${id}-${l.key}`).text_size(11.8).text_color(l.tone === "blocked" ? t.blocked : t.muted).child(l.text)));
+}
 const NO_HEADLESS = "Only Claude, Codex and Pi have an isolated headless mode";
 const CODEX_NOTE = "Runs read-only in an empty folder with its tools, hooks and web search off, in a throwaway Codex home that holds only the account's sign-in. Needs a sign-in kept in auth.json.";
 
@@ -766,8 +774,12 @@ export default class Agent extends View {
       out.push(v_flex().id(id).mt(6).pl(10).border_l(2).border_color(!s.view.approved || (s.lastError && s.gap !== false) ? t.blocked : t.border)
         .child(h_flex().gap(8).items_center().child(div().text_size(12.8).font_medium().child(s.title)).child(div().text_size(11.5).text_color(t.dim).child(state)))
         .when(Boolean(s.lastError), (el) => el.child(line(`${id}-err`, `${s.lastError}${s.lastOk ? ` · Last good check ${when(s.lastOk)}` : ""}`, idleErr ? "muted" : "blocked")))
-        .when(Boolean(s.lastError) && (s.errorKind === "access" || signInTrouble(s.lastError)), (el) => el.child(h_flex().mt(4).child(link(`${id}-accounts`, "Open Accounts", () => run(ACCOUNTS, {})))))
-        .when(Boolean(s.waiting), (el) => el.child(line(`${id}-wait`, s.waiting)))
+        .when(Boolean(s.lastError) && !s.meta?.connection && (s.errorKind === "access" || signInTrouble(s.lastError)), (el) => el.child(h_flex().mt(4).child(link(`${id}-accounts`, "Open Accounts", () => run(ACCOUNTS, {})))))
+        // A connected account's sign-in, access or hold: Connectors is where it's restored.
+        .when(Boolean(s.meta?.connection) && (Boolean(s.lastError) || Boolean(s.waiting)), (el) => el.child(h_flex().mt(4).child(link(`${id}-connectors`, "Open Connectors", () => openConnectors(a.ws)))))
+        .when(Boolean(s.waiting), (el) => el.child(line(`${id}-wait`, `${s.waiting}${s.lastOk ? ` · Last good check ${when(s.lastOk)}` : ""}`)))
+        // What it couldn't read last time (gone, left, no permission): the selection stays as it is, nothing is assumed.
+        .children((s.missing ?? []).map((g, gi) => line(`${id}-gap-${gi}`, `Not covered: ${s.meta?.kind === "slack" ? "#" : ""}${g.name} can't be read (${g.why.replace(/_/g, " ")})${g.since ? ` since ${when(g.since)}` : ""}. Its selection is kept; nothing from it is known meanwhile.`, "blocked")))
         .when(Boolean(s.view.approved && s.next), (el) => el.child(line(`${id}-next`, `Next check ${when(s.next)}`)))
         .child(h_flex().mt(6).gap(10)
           .child(s.view.approved
@@ -791,7 +803,9 @@ export default class Agent extends View {
           .when(Boolean(s.meta?.connection), (el) => {
             const w = (a.watches ?? []).find((x) => (x.sources ?? []).includes(s.id)) ?? null;
             return el.child(row("Account", `Slack · ${s.meta.connectionName ?? s.meta.connection} — ${s.meta.teamName ?? s.meta.team} · ${s.meta.meName ?? s.meta.me} (${s.meta.team})`))
-              .child(row("Schedule", w ? `${w.hours?.days === "every" ? "Every day" : "Weekdays"} ${w.hours?.from}–${w.hours?.to}, every ${w.cadence} minutes, while its trial or live run is on` : "Not in a watch yet: nothing is read"));
+              .child(row("Schedule", w ? `${w.hours?.days === "every" ? "Every day" : "Weekdays"} ${w.hours?.from}–${w.hours?.to}, every ${w.cadence} minutes, while its trial or live run is on` : "Not in a watch yet: nothing is read"))
+              .when(Boolean(w), (e2) => e2.child(h_flex().mt(4).gap(10).items_start().child(div().w(96).flex_none().text_size(11.5).text_color(t.dim).child("Estimate"))
+                .child(div().flex_1().min_w(0).child(estimateView(t, `${id}-est`, usageEstimate({ hours: w.hours, cadence: w.cadence, sources: [s], dailyTurns: a.dailyTurns, othersMonthly: othersMonthly(shared(STORE_KEY), `${a.ws}/${a.id}`) }))))));
           })
           .child(row("Command", v.command)).child(row("Folder", v.folder)).child(row("Scope", v.scope)).child(row("Script", v.script))
           .child(row("Secrets", v.secrets.length ? v.secrets.join(", ") : "None")).child(row("Links to", [...v.origins, ...v.folders.map((x) => `${x}/…`)].join(", ") || "Nothing: its items can't link"))
@@ -833,6 +847,12 @@ export default class Agent extends View {
         : a.mode === "trial"
           ? "Checks run and the report shows what would alert, go to the recap or stay quiet. Nothing reaches Needs you or a notice. Going live keeps this report and replays none of it."
           : `Nothing is checked yet. Start trial checks ${approvedN ? `${approvedN} approved source${approvedN === 1 ? "" : "s"}` : "its approved sources"} on schedule, reviewed by ${who}; what it finds stays in its report.`));
+      // Before it starts (and while it runs): scheduled checks, provider calls, model turns and the shared project.
+      if (watch && sources.length) {
+        const inWatch = sources.filter((s) => (watch.sources ?? []).includes(s.id));
+        out.push(div().id("always-est-head").mt(8).text_size(11.5).text_color(t.dim).child("Estimated usage"));
+        out.push(estimateView(t, "always-est", usageEstimate({ hours: watch.hours, cadence: watch.cadence, sources: inWatch.length ? inWatch : sources, dailyTurns: a.dailyTurns, othersMonthly: othersMonthly(shared(STORE_KEY), `${a.ws}/${a.id}`) })));
+      }
       out.push(h_flex().mt(10).gap(8)
         .child(a.mode === "live"
           ? btn("always-trial", "Back to Trial", false, (cx) => send({ action: "mode", mode: "trial" }, "mode", cx), { off: busy })
@@ -863,6 +883,11 @@ export default class Agent extends View {
             .child(field("wcad", "Every how many minutes", String(watch.cadence), "10"))
             .child(field("wdue", "Alert how many minutes before a promise is due", String(ws0?.dueWithin ?? 120), "120"))
             .child(field("wturns", "Automatic turns a day, at most", String(a.dailyTurns), "20"))
+            // The estimate as these boxes say it (hours, days, cadence, turns), before Save.
+            .child(div().mt(10).text_size(11.5).text_color(t.dim).child("Estimated usage with these settings"))
+            .child(estimateView(t, "always-watch-est", usageEstimate({ hours: { from: /^\d\d:\d\d$/.test(this.val("whfrom")) ? this.val("whfrom") : watch.hours?.from, to: /^\d\d:\d\d$/.test(this.val("whto")) ? this.val("whto") : watch.hours?.to, days: f.days === "every" ? "every" : "weekdays" },
+              cadence: Math.max(5, Math.min(240, Number(this.val("wcad")) || watch.cadence)), sources: sources.filter((s) => (watch.sources ?? []).includes(s.id)), dailyTurns: Number(this.val("wturns")) || a.dailyTurns,
+              othersMonthly: othersMonthly(shared(STORE_KEY), `${a.ws}/${a.id}`) })))
             .when(Boolean(rulePreview), (el) => el.child(line("always-watch-pv", rulePreview.alerts.length ? `On the sample: ${rulePreview.alerts.map((x) => `${hhmm(x.at)} ${x.title}`).join(" · ")}` : "On the sample: no alert")))
             .child(h_flex().mt(10).gap(8)
               .child(btn("always-watch-pvgo", "Preview on the sample", false, (cx) => { this.rulePreview = previewSample(a, { ...watch, alert: { dueWithin: Number(this.val("wdue")) || 120 } }, SAMPLE); cx.notify(); }))
@@ -1104,6 +1129,12 @@ export default class Agent extends View {
       .when(!f.everyone && Boolean(b), (el) => el.child(search("slpeople")).child(list("pp", b.users, (u) => Object.hasOwn(f.people, u.id), (u) => { if (Object.hasOwn(f.people, u.id)) delete f.people[u.id]; else f.people[u.id] = u.displayName; }, (u) => `${u.displayName}${u.name && u.name !== u.displayName ? ` · @${u.name}` : ""}`)))
       .when(!f.everyone, (el) => el.child(note("always-sl-me", `Your own messages${f.meName ? ` (@${f.meName})` : ""} are always included so promises and replies are tracked.`)))
       .when(f.everyone, (el) => el.child(note("always-sl-all", "Every person's messages in the picked channels (never a bot's), and yours.")))
+      .when(Boolean(f.connection) && chans > 0, (el) => {
+        const w = (a.watches ?? [])[0];
+        const e = usageEstimate({ hours: w?.hours ?? DEFAULT_HOURS, cadence: w?.cadence ?? DEFAULT_CADENCE, sources: [{ id: "picked", title: "These conversations", meta: { kind: "slack", connection: f.connection, channels: f.chans } }], dailyTurns: a.dailyTurns,
+          othersMonthly: othersMonthly(shared(STORE_KEY), `${a.ws}/${a.id}`) });
+        return el.child(estimateView(t, "always-sl-est", e));
+      })
       .child(div().mt(12).mb(6).text_size(11.5).text_color(t.dim).child("Look back"))
       .child(this.chips(t, [3, 7, 14].map((d) => ({ id: `always-sl-back-${d}`, label: `${d} days`, on: f.lookback === d, go: () => { f.lookback = d; } }))))
       .when(!f.connection, (el) => el.child(h_flex().mt(12).child(link("always-sl-manual", f.manual ? "Hide the Slack ids" : "Or enter Slack IDs manually", (cx) => { f.manual = !f.manual; cx.notify(); }))))
@@ -1323,9 +1354,17 @@ export default class Agent extends View {
     const idle = srcs.filter((s) => s.lastError && s.gap === false && s.view?.approved);
     failing.forEach((s, i) => out.push(div().id(`always-gap-${i}`).mb(4).text_size(12.5).text_color(t.blocked)
       .child(!s.view?.approved ? `${s.title} isn't approved: nothing from it is known` : `Coverage gap: ${s.title} ${s.lastOk ? `since its last good check, ${when(s.lastOk)}` : "has never been read"}. ${s.lastError}`)));
+    // A connected account's source failing or waiting (its sign-in, access, the allowance, a rate limit): what waits,
+    // until when, the last good check, and where it's restored. Conversations it couldn't read: each one, kept.
+    const waits = srcs.filter((s) => s.view?.approved && s.waiting && !s.lastError && s.meta?.connection);
+    waits.forEach((s, i) => out.push(div().id(`always-wait-${i}`).mb(4).text_size(12.5).text_color(t.working).child(`${s.title}: ${s.waiting}${s.lastOk ? ` Last good check ${when(s.lastOk)}.` : ""}`)));
+    const partial = srcs.filter((s) => s.view?.approved && (s.missing ?? []).length);
+    partial.forEach((s, i) => out.push(div().id(`always-part-${i}`).mb(4).text_size(12.5).text_color(t.blocked)
+      .child(`Not covered in ${s.title}: ${s.missing.map((g) => `${s.meta?.kind === "slack" ? "#" : ""}${g.name} (${g.why.replace(/_/g, " ")}${g.since ? ` since ${when(g.since)}` : ""})`).join(", ")}. Its selection is kept; nothing from ${s.missing.length === 1 ? "it" : "them"} is known meanwhile.`)));
+    if ([...failing, ...waits].some((s) => s.view?.approved && s.meta?.connection)) out.push(h_flex().id("always-gap-conn").mb(6).child(link("always-gap-connectors", "Open Connectors", () => openConnectors(a.ws))));
     idle.forEach((s, i) => out.push(div().id(`always-idle-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(`${s.title}: its last read failed, and nothing is read ${a.paused ? "while the agent is paused" : "until a watch on it is active"}`)));
     unchecked.filter((s) => s.view?.approved).forEach((s, i) => out.push(div().id(`always-unchecked-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(`${s.title}: not checked yet`)));
-    const covered = srcs.length === 0 || (!failing.length && !unchecked.length && !idle.length);
+    const covered = srcs.length === 0 || (!failing.length && !unchecked.length && !idle.length && !partial.length && !waits.length);
     if (!rep.active.length && covered) out.push(div().id("always-none").text_size(12.5).text_color(t.muted).child("Nothing needs you right now."));
     if (!rep.active.length && !covered && srcs.length) out.push(div().id("always-none-partial").mt(4).text_size(12.5).text_color(t.muted).child("Nothing needs you from what could be read."));
     rep.active.forEach((f, i) => {
