@@ -23,9 +23,12 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const at = (p) => join(root, p);
 const load = (p) => import(pathToFileURL(at(p)).href);
 let failed = 0;
+const noted = new Set();
 const fail = (what, fix) => { failed++; console.log(`check: ${what} — ${fix}`); };
 
 const N = 200;
+// What an untimed screen's ceiling is held to: the board's real-card 30 (a real card with an agent costs about 1 ms).
+const REAL_CARD_ROWS = 30;
 // n rows with ids <prefix>-0 …
 const rows = (n, prefix) => Array.from({ length: n }, (_, i) => ({ id: `${prefix}-${i}` }));
 // The board's columns as a workspace with no board settings has them (boardplan.js), and a narrower one of three.
@@ -57,19 +60,19 @@ function boardCases(m) {
     const label = vlabel + cname;
     for (const [name, counts] of shps) {
       const secs = m.sectionsOf(cols, cardsOf(counts), (x) => x.status, (c) => shut.includes(c));
-      const ceiling = m.ceilingOf(view);
-      out.push({ name: `Board, ${label}: ${name}`, ceiling, draw: drawOf(view, secs) });
-      out.push({ name: `Board, ${label}: ${name}, a search typed`, ceiling, search: true, draw: drawOf(view, secs, { searching: true }) });
-      out.push({ name: `Board, ${label}: ${name}, a card landed past the drawn ones`, ceiling, pin: true, draw: drawOf(view, secs, { pin: `${cols[0]}-150` }) });
+      const ceiling = m.ceilingOf(view), timed = m.timedOf(view);
+      out.push({ name: `Board, ${label}: ${name}`, ceiling, timed, draw: drawOf(view, secs) });
+      out.push({ name: `Board, ${label}: ${name}, a search typed`, ceiling, timed, search: true, draw: drawOf(view, secs, { searching: true }) });
+      out.push({ name: `Board, ${label}: ${name}, a card landed past the drawn ones`, ceiling, timed, pin: true, draw: drawOf(view, secs, { pin: `${cols[0]}-150` }) });
       // Every drawn card a GROUP card unfolded on 200 slice rows.
-      out.push({ name: `Board, ${label}: ${name}, every card's fold open on 200 rows`, ceiling, draw: drawOf(view, secs, { foldsOf: () => N }) });
+      out.push({ name: `Board, ${label}: ${name}, every card's fold open on 200 rows`, ceiling, timed, draw: drawOf(view, secs, { foldsOf: () => N }) });
     }
   }
   for (const [label, names, shut] of [["GitHub view", ["Todo", "In Progress", "Done"], ["Done"]], ["GitHub view, Done open", ["Todo", "In Progress", "Done"], []],
     ...[7, 10, 12].map((n) => [`GitHub view (${n} columns)`, many(n), []])]) {
     const secs = names.map((key) => ({ key, items: rows(N, key), shut: shut.includes(key) }));
-    out.push({ name: `Board, ${label}: 200 items in each column`, ceiling: m.ceilingOf("github"), draw: drawOf("github", secs) });
-    out.push({ name: `Board, ${label}: 200 items in each column, a search typed`, ceiling: m.ceilingOf("github"), search: true, draw: drawOf("github", secs, { searching: true }) });
+    out.push({ name: `Board, ${label}: 200 items in each column`, ceiling: m.ceilingOf("github"), timed: m.timedOf("github"), draw: drawOf("github", secs) });
+    out.push({ name: `Board, ${label}: 200 items in each column, a search typed`, ceiling: m.ceilingOf("github"), timed: m.timedOf("github"), search: true, draw: drawOf("github", secs, { searching: true }) });
   }
   return out;
 }
@@ -127,9 +130,9 @@ async function specsCases(m) {
       };
       const last = items[items.length - 1];
       const label = `Specs, ${t.tab} tab: ${name}${dname ? `, ${dname}` : ""}`;
-      out.push({ name: label, ceiling: m.SPECS_CEILING, draw: draw("", null) });
-      out.push({ name: `${label}, a filter typed`, ceiling: m.SPECS_CEILING, search: true, draw: draw("e", null) });
-      out.push({ name: `${label}, the selected row is past the drawn ones`, ceiling: m.SPECS_CEILING, pin: true, draw: draw("", t.keyOf(last)) });
+      out.push({ name: label, ceiling: m.SPECS_CEILING, timed: m.SPECS_TIMED, draw: draw("", null) });
+      out.push({ name: `${label}, a filter typed`, ceiling: m.SPECS_CEILING, timed: m.SPECS_TIMED, search: true, draw: draw("e", null) });
+      out.push({ name: `${label}, the selected row is past the drawn ones`, ceiling: m.SPECS_CEILING, timed: m.SPECS_TIMED, pin: true, draw: draw("", t.keyOf(last)) });
     }
   }
   return out;
@@ -157,9 +160,94 @@ function specsGuards(main) {
   return bad;
 }
 
+// The bell (ws-notifications): notiflistfacts.js bellDraw over its two sections, as main.js builds them (the rows of
+// buildItems split by group). Rows are { id, group }; pin is the row opened in place or the one the keyboard is on.
+function bellCases(m) {
+  const out = [];
+  const shapes = [
+    ["200 Needs you rows and 200 read updates", { needs: N, updates: N }],
+    ["200 Needs you rows, 3 updates", { needs: N, updates: 3 }],
+    ["3 Needs you rows, 200 updates", { needs: 3, updates: N }],
+    ["200 updates, no Needs you rows", { needs: 0, updates: N }],
+    ["25 Needs you rows and 25 updates", { needs: 25, updates: 25 }],
+  ];
+  for (const [name, counts] of shapes) {
+    const secs = ["needs", "updates"].map((key) => ({ key, items: rows(counts[key], key) }));
+    const draw = (pin) => (paged) => {
+      const d = m.bellDraw(secs, { paged, pin });
+      return { windows: d.map((x) => x.w), count: m.drawnRows(d), pinDrawn: pin == null ? undefined : d.some((x) => x.rows.some((r) => r.id === pin)) };
+    };
+    out.push({ name: `Bell: ${name}`, ceiling: m.BELL_CEILING, timed: m.BELL_TIMED, draw: draw(null) });
+    // A Reply panel open on the last Needs you row, or the keyboard on the last update, past the drawn rows.
+    if (counts.needs > 30) out.push({ name: `Bell: ${name}, a Reply open on a Needs you row past the drawn ones`, ceiling: m.BELL_CEILING, timed: m.BELL_TIMED, pin: true, draw: draw(`needs-${counts.needs - 1}`) });
+    if (counts.updates > 30) out.push({ name: `Bell: ${name}, the keyboard on an update past the drawn ones`, ceiling: m.BELL_CEILING, timed: m.BELL_TIMED, pin: true, draw: draw(`updates-${counts.updates - 1}`) });
+  }
+  return out;
+}
+
+// main.js draws every row from bellDraw's rows, walks only those with ↑ ↓, and its height adds up what it draws.
+function bellGuards(main) {
+  const bad = [];
+  if (!/bellDraw\(\[[^\]]*needs[^\]]*updates[^\]]*\]/.test(main)) bad.push("no bellDraw([needs, updates], …) found (renamed? update bellGuards)");
+  if (!/pin: this\.open\?\.id \?\? this\.sel/.test(main)) bad.push("the row opened in place (and the one ↑ ↓ is on) isn't passed to bellDraw as its pin: it could be cut past the drawn rows");
+  if (!/this\.rows = drawn\.flatMap\(\(\w+\) => \w+\.rows\)/.test(main)) bad.push("this.rows (what ↑ ↓ walk) isn't the drawn rows");
+  if (!/for \(const it of s\.rows\) list\.push\(row\(it,/.test(main)) bad.push("the rows aren't drawn from the section's drawn rows (for (const it of s.rows) … row(it, …))");
+  for (const v of ["needs", "updates", "shown"]) if (new RegExp(String.raw`for \(const it of ${v}\)|${v}\.(forEach|map)\(\(?it\b[^)]*\)? => [^;]*row\(`).test(main)) bad.push(`a section is drawn from ${v}, not the drawn rows`);
+  if (!/drawn\.reduce\(\(a, s\) => a \+ \(s\.items\.length \? SIZES\.section \+ s\.rows\.reduce/.test(main)) bad.push("the list's height isn't added up over the drawn rows");
+  return bad;
+}
+
+// Needs you (ws-inbox): inboxlistfacts.js inboxDraw over the six sections, as main.js builds them: inboxfacts.js scoped()
+// keeps This workspace's rows or Everywhere's.
+async function inboxCases(m) {
+  const f = await load("mods/ws-inbox/inboxfacts.js");
+  const out = [];
+  const wss = ["acme", "blog", "cora"];
+  const item = (key, ws, i, steps = 0) => ({ key: `${key}:${ws}:${i}`, workspace: ws, ...(steps ? { toTryItems: Array.from({ length: steps }, (_, n) => ({ text: `step ${n}`, checked: false })) } : {}) });
+  // Every section of this many rows (200 in Review: with that many To try steps each).
+  const withSteps = (steps) => Object.fromEntries(f.SECTIONS.map((x) => [x.key, wss.flatMap((w) => Array.from({ length: x.key === "review" ? N : 3 }, (_, i) => item(x.key, w, i, x.key === "review" ? steps : 0)))]));
+  const shapes = [
+    ["200 cards in Review in every workspace (600)", Object.fromEntries(f.SECTIONS.map((x) => [x.key, x.key === "review" ? wss.flatMap((w) => Array.from({ length: N }, (_, i) => item(x.key, w, i))) : []]))],
+    ["200 rows in every section, in every workspace", Object.fromEntries(f.SECTIONS.map((x) => [x.key, wss.flatMap((w) => Array.from({ length: N }, (_, i) => item(x.key, w, i)))]))],
+    ["200 cards in Review across workspaces and 200 blocked agents", Object.fromEntries(f.SECTIONS.map((x) => [x.key, x.key === "review" ? wss.flatMap((w) => Array.from({ length: Math.ceil(N / 3) }, (_, i) => item(x.key, w, i))) : x.key === "blocked" ? Array.from({ length: N }, (_, i) => item(x.key, "acme", i)) : []]))],
+    ["200 cards in Review in every workspace with 10 To try steps each", withSteps(10)],
+    ["200 cards in Review in every workspace with 3 To try steps each", withSteps(3)],
+    ["a few rows in every section", Object.fromEntries(f.SECTIONS.map((x) => [x.key, Array.from({ length: 3 }, (_, i) => item(x.key, "acme", i))]))],
+  ];
+  for (const [name, all] of shapes) for (const [where, ids, everywhere] of [["This workspace", ["acme"], false], ["Everywhere", wss, true]]) {
+    const shown = f.scoped(all, ids, everywhere);
+    const secs = f.SECTIONS.map((x) => ({ key: x.key, items: shown[x.key] }));
+    const draw = (pin) => (paged) => {
+      // A To try step's own "Show N more" pages that card's steps (paged.fold), a section's the section.
+      const d = m.inboxDraw(secs, { paged: paged && !paged.fold ? paged : null, pin, stepsOf: (x) => x?.toTryItems?.length ?? 0, stepPaged: paged?.fold ? paged : null });
+      return { windows: [...d.sections.map((x) => x.w), ...[...d.steps.values()].map((w) => ({ ...w, fold: true }))], count: m.drawnRows(d), pinDrawn: pin == null ? undefined : d.sections.some((x) => x.rows.some((r) => r.key === pin)) };
+    };
+    out.push({ name: `Needs you, ${where}: ${name}`, ceiling: m.INBOX_CEILING, timed: m.INBOX_TIMED, draw: draw(null) });
+    // A Reply or a Show open on the last row of the longest section, past the drawn rows.
+    const long = secs.reduce((a, x) => (x.items.length > a.items.length ? x : a), secs[0]);
+    if (long.items.length > m.INBOX_CEILING) out.push({ name: `Needs you, ${where}: ${name}, a row opened in place past the drawn ones`, ceiling: m.INBOX_CEILING, timed: m.INBOX_TIMED, pin: true, draw: draw(long.items[long.items.length - 1].key) });
+  }
+  return out;
+}
+
+// main.js draws every section's rows from inboxDraw, all six sections of SECTIONS go through it, and the open row is its pin.
+function inboxGuards(main) {
+  const bad = [];
+  if (!/inboxDraw\(SECTIONS\.map\(/.test(main)) bad.push("no inboxDraw(SECTIONS.map(…), …) found: every section must be laid out by it (renamed? update inboxGuards)");
+  if (!/pin: this\.open\?\.key \?\? null/.test(main)) bad.push("the row opened in place isn't passed to inboxDraw as its pin: it could be cut past the drawn rows");
+  if (!/\bd\.rows\.forEach\(\(it\) => list\.push\(row\(it, s\.key\)\)\)/.test(main)) bad.push("the rows aren't drawn from the section's drawn rows (d.rows.forEach … row(it, s.key))");
+  if (!/inboxDraw\([^;]*stepsOf:/.test(main)) bad.push("inboxDraw isn't given stepsOf: a card's To try steps would be drawn outside the ceiling");
+  if (!/drawnOf\(steps,/.test(main)) bad.push("a card's To try steps aren't drawn through drawnOf(steps, …): they would draw whole");
+  if (/children\(it\.toTryItems\.map\(/.test(main)) bad.push("a card's To try steps are drawn whole (it.toTryItems.map(…))");
+  if (/shown\[[^\]]*\][^;\n]*\.forEach\(/.test(main)) bad.push("a section is drawn whole from shown[…], not from the drawn rows");
+  return bad;
+}
+
 const SCREENS = [
   { screen: "the board (ws-board)", mod: "ws-board", file: "boardlistfacts.js", uses: ["boardDraw", "sectionsOf"], guards: boardGuards, cases: boardCases },
   { screen: "Specs (ws-specs)", mod: "ws-specs", file: "speclistfacts.js", uses: ["specsDraw"], guards: specsGuards, cases: specsCases },
+  { screen: "the bell (ws-notifications)", mod: "ws-notifications", file: "notiflistfacts.js", uses: ["bellDraw"], guards: bellGuards, cases: bellCases },
+  { screen: "Needs you (ws-inbox)", mod: "ws-inbox", file: "inboxlistfacts.js", uses: ["inboxDraw"], guards: inboxGuards, cases: inboxCases },
 ];
 
 for (const s of SCREENS) {
@@ -176,9 +264,14 @@ for (const s of SCREENS) {
   for (const c of cases) {
     const most = c.ceiling + (c.pin ? 1 : 0);
     const over = (d, how) => {
+      if (c.pin && d.pinDrawn === false) { fail(`${s.screen}: ${c.name}${how} doesn't draw the pinned row`, `keep the row opened in place or selected drawn (longlistfacts.js layout's pin)`); return true; }
       if (d.count > most) { fail(`${s.screen}: ${c.name}${how} draws ${d.count} rows, over its ceiling of ${c.ceiling}${c.pin ? " plus the pinned one" : ""}`, `draw by ${s.file}, or lower what it gives`); return true; }
       return false;
     };
+    // A ceiling past the rows really timed for the screen has no timing behind it; an untimed screen is held to the real-card 30.
+    const limit = c.timed ?? REAL_CARD_ROWS;
+    if (c.timed == null && !noted.has(s.screen)) { noted.add(s.screen); console.log(`note: ${s.screen} is untimed (its facts file's *_TIMED is null): its ceiling is held to ${REAL_CARD_ROWS} rows until it's measured`); }
+    if (!(c.ceiling >= 1 && c.ceiling <= limit)) { fail(`${s.screen}: ${c.name}: its ceiling is ${c.ceiling} rows, past the ${limit} ${c.timed == null ? "held for a screen not timed yet" : "timed for it"}`, `lower it, or time the rows (30 ms or less) and raise the *_TIMED beside it`); continue; }
     const first = c.draw(null);
     if (over(first, "")) continue;
     if (!first.windows.some((w) => w.to > w.from) && first.windows.some((w) => w.total > 0)) fail(`${s.screen}: ${c.name} draws no rows`, `give each list at least its first rows in ${s.file}`);

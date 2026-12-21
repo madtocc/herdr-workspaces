@@ -8,6 +8,9 @@ import { rooms, windowOf, drawnOf, layout } from "./longlistfacts.js";
 // to the board's 30. NOT timed on Specs itself yet: the sandbox window wouldn't show the Specs screen on 2026-12-21,
 // so put the figure for 200 rows in one group of each tab here once it's measured.
 export const SPECS_CEILING = 30;
+// How many Specs rows were really timed: null, untimed (see above). scripts/check-long-lists.mjs says so and holds an untimed
+// ceiling to the board's real-card 30; put the count here once it's measured, and the check holds the ceiling to it.
+export const SPECS_TIMED = null;
 // The selected item's own lists that grow (a decision's "Checked in reviews" and "Not reviewed yet", a map's
 // "Components") are drawn in the same render as the list: together they draw at most this many rows, taken out of the
 // ceiling, as the board takes its folds' rows (boardlistfacts.js FOLD_ROWS). Each one past its share ends with its own

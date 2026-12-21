@@ -15,8 +15,17 @@ export const LIST_CEILING = 30;
 // card; not timed (the sandbox has no GitHub sign-in), so held to the cards' 30.
 export const GITHUB_CEILING = 30;
 
+// How many rows of each were really timed, which scripts/check-long-lists.mjs holds the ceiling to (it fails when a ceiling is
+// over it). A real card with an agent, a pull request and its chips costs about 1 ms (see BOARD_CEILING), so plain cards'
+// 100 in 18-19 ms don't count: the figure is 30, the real-card one. Raise it only with a timing of real cards.
+export const BOARD_TIMED = 30;
+export const LIST_TIMED = 30;
+export const GITHUB_TIMED = 30;
+
 const CEILINGS = { board: BOARD_CEILING, list: LIST_CEILING, github: GITHUB_CEILING };
+const TIMED = { board: BOARD_TIMED, list: LIST_TIMED, github: GITHUB_TIMED };
 export const ceilingOf = (view) => CEILINGS[view] ?? BOARD_CEILING;
+export const timedOf = (view) => TIMED[view] ?? BOARD_TIMED;
 
 // An unfolded GROUP or spec card's slice rows, all folds together: at most this many in one render, taken out of the
 // view's ceiling (a slim row costs less than a card; counted as one all the same). Each fold past its share ends
