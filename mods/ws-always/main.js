@@ -28,6 +28,7 @@ import {
 } from "./alwaysfacts.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
+import { STORE_KEY as CONNECTORS_KEY, pickable, identityLabel } from "./connfacts.js";
 
 // Puts $1 on the clipboard (ws-agents' COPY, macOS and Linux and Windows).
 const COPY = `
@@ -169,13 +170,14 @@ export default class Agent extends View {
       cx.notify();
     });
   }
-  // Secrets' names and scopes (~/.herdr/vault/meta.json; it holds no values): the shown workspace's and every workspace's.
+  // Secrets' names and scopes (~/.herdr/vault/meta.json; it holds no values): the shown workspace's and every workspace's,
+  // never one kept for Herdr itself (the Composio project key: no source can be given it).
   lookSecrets(ws, cx) {
     cx.spawn(async (cx) => {
       let names = [];
       try {
         const m = JSON.parse((await readTextFile(`${home()}/.herdr/vault/meta.json`).catch(() => null)) ?? "null");
-        names = (Array.isArray(m?.entries) ? m.entries : []).filter((e) => e && typeof e.name === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(e.name) && (e.scope === "global" || e.scope === `ws:${ws}`)).map((e) => e.name);
+        names = (Array.isArray(m?.entries) ? m.entries : []).filter((e) => e && typeof e.name === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(e.name) && !e.purpose && (e.scope === "global" || e.scope === `ws:${ws}`)).map((e) => e.name);
       } catch { names = []; }
       this.secrets = [...new Set(names)].sort().slice(0, 24);
       cx.notify();
@@ -785,6 +787,12 @@ export default class Agent extends View {
         const row = (k, val) => h_flex().mt(4).gap(10).items_start().child(div().w(96).flex_none().text_size(11.5).text_color(t.dim).child(k)).child(div().flex_1().min_w(0).text_size(12).font_family("JetBrains Mono").child(val));
         out.push(v_flex().id(`${id}-approve`).mt(8).p(12).rounded(8).bg(t.raised)
           .child(div().text_size(12.5).font_medium().child(v.approved ? "Approved exactly as below" : "Herdr will run exactly this, read-only, only after you approve it"))
+          // A connected account's source: which account (its name and verified identity) and when it reads, first.
+          .when(Boolean(s.meta?.connection), (el) => {
+            const w = (a.watches ?? []).find((x) => (x.sources ?? []).includes(s.id)) ?? null;
+            return el.child(row("Account", `Slack · ${s.meta.connectionName ?? s.meta.connection} — ${s.meta.teamName ?? s.meta.team} · ${s.meta.meName ?? s.meta.me} (${s.meta.team})`))
+              .child(row("Schedule", w ? `${w.hours?.days === "every" ? "Every day" : "Weekdays"} ${w.hours?.from}–${w.hours?.to}, every ${w.cadence} minutes, while its trial or live run is on` : "Not in a watch yet: nothing is read"));
+          })
           .child(row("Command", v.command)).child(row("Folder", v.folder)).child(row("Scope", v.scope)).child(row("Script", v.script))
           .child(row("Secrets", v.secrets.length ? v.secrets.join(", ") : "None")).child(row("Links to", [...v.origins, ...v.folders.map((x) => `${x}/…`)].join(", ") || "Nothing: its items can't link"))
           .child(row("Page", `${v.limit} items, 64 KiB at most, one minute`))
@@ -806,7 +814,7 @@ export default class Agent extends View {
       // is the one filled then).
       const slackFirst = !sources.length && !(a.suggestedSources ?? []).length;
       out.push(h_flex().id("always-add-kinds").mt(10).gap(8).flex_wrap().items_center()
-        .child(btn("always-add-slack", "+ Slack", slackFirst, (cx) => { this.openSlackForm(a, null, null, cx); cx.notify(); }, { tip: "Selected channels and DMs, read-only, with a token from Secrets" }))
+        .child(btn("always-add-slack", "+ Slack", slackFirst, (cx) => { this.openSlackForm(a, null, null, cx); cx.notify(); }, { tip: "Selected channels and DMs, read-only, on a connected account or with a token from Secrets" }))
         .child(btn("always-add-markdown", "+ Markdown file", false, (cx) => { this.openMarkdownForm(a, null, null, cx); this.pickMarkdown(cx); cx.notify(); }, { tip: "A markdown task or notes file: its - [ ] and - [x] items" }))
         .child(btn("always-add-open", "+ Custom command", false, (cx) => { this.openSourceForm(a, null, cx); cx.notify(); }, { tip: "A read-only script of your own that prints a version 1 page" }))
         .child(link("always-add-build", "Build with an agent", (cx) => { this.openForm({ kind: "build" }, { bidea: ["", "What do you want to watch? (e.g. Linear issues, GitHub PRs)"] }); cx.notify(); })));
@@ -973,7 +981,7 @@ export default class Agent extends View {
   // Slack lists (read-only: names and ids, never a message), or typed as ids. Its boxes are made here, on the press.
   openSlackForm(a, src, suggestion, cx) {
     const m = src?.meta?.kind === "slack" ? src.meta : null;
-    this.openForm({ kind: "slack", edit: src?.id ?? null, suggestion: suggestion ?? null, secret: m?.secret ?? null, browse: null, team: m?.team ?? null, teamName: m?.teamName ?? null,
+    this.openForm({ kind: "slack", edit: src?.id ?? null, suggestion: suggestion ?? null, secret: m?.secret ?? null, connection: m?.connection ?? null, browse: null, team: m?.team ?? null, teamName: m?.teamName ?? null,
       origin: m?.origin ?? null, me: m?.me ?? null, meName: null, chans: { ...(m?.channels ?? {}) }, people: { ...(m?.people ?? {}) },
       everyone: m ? !Object.keys(m.people ?? {}).length : true, lookback: m?.lookbackDays ?? 7, manual: false }, {
       slname: [src?.title ?? "", "Slack · your workspace"], slchan: ["", "Search channels"], slpeople: ["", "Search people"],
@@ -985,15 +993,21 @@ export default class Agent extends View {
   // Load channels & people: the built-in reader's --browse, its token bound by herdr-ws-secret (never seen here).
   loadSlack(a, cx) {
     const f = this.form;
-    if (f?.kind !== "slack" || !f.secret || f.browse?.loading) return;
+    if (f?.kind !== "slack" || (!f.secret && !f.connection) || f.browse?.loading) return;
+    const conn = f.connection;
     const secret = f.secret;
     f.browse = { loading: true };
     const app = appHome();
     cx.spawn(async (cx) => {
-      const r = await exec(`${app}/mods/ws-switcher/bin/herdr-ws-secret`, ["run", "--workspace", a.ws, "--timeout", "20", "--env", `SLACK_TOKEN=${secret}`, "--",
-        "node", `${app}/mods/ws-switcher/always/slack-read.mjs`, "--browse"], { timeout: 30000 }).catch(() => null);
-      // Another form, or another token picked meanwhile: this answer is the old token's workspace, dropped.
+      // A connected account: the connectors' browse (names and ids only, after checking it's still the verified
+      // account). A token: the built-in reader's --browse with the token bound by herdr-ws-secret.
+      const r = conn
+        ? await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${app}/mods/ws-switcher/connectors/cli.js`, "browse", "--ws", a.ws, "--connection", conn], { timeout: 90000 }).catch(() => null)
+        : await exec(`${app}/mods/ws-switcher/bin/herdr-ws-secret`, ["run", "--workspace", a.ws, "--timeout", "20", "--env", `SLACK_TOKEN=${secret}`, "--",
+          "node", `${app}/mods/ws-switcher/always/slack-read.mjs`, "--browse"], { timeout: 30000 }).catch(() => null);
+      // Another form, or another account or token picked meanwhile: this answer is the old one's, dropped.
       if (this.form !== f || f.secret !== secret) return;
+      if (f.connection !== conn) return;
       let j = null;
       try { j = JSON.parse(String(r?.stdout ?? "").trim() || "null"); } catch { j = null; }
       const refusal = r?.code === 125 ? /herdr-ws-secret: ([a-z_]+):/.exec(String(r?.stderr ?? ""))?.[1] : null;
@@ -1009,7 +1023,7 @@ export default class Agent extends View {
         // No answer from the reader at all, and Node named (herdr-ws-secret exits 127 without it): Node, not the token.
         const noNode = !j && r && (r.code === 127 || /\bnode\b/i.test(String(r.stderr ?? "")));
         f.browse = { error: refusal ? SECRET_WHY[refusal] ?? "Secrets couldn't hand the token over" : noNode ? "Node 20 or newer isn't on Herdr's PATH"
-          : String(j?.error ?? (r ? "Slack couldn't be read with that token" : "Slack took too long to answer: try again")).slice(0, 160) };
+          : String(j?.error ?? (r ? (conn ? "The account couldn't be listed" : "Slack couldn't be read with that token") : "Slack took too long to answer: try again")).slice(0, 160) };
       }
       cx.notify();
     });
@@ -1017,6 +1031,10 @@ export default class Agent extends View {
   slackForm(t, a, { btn, link, busy, field, send }) {
     const f = this.form, editing = Boolean(f.edit);
     const b = f.browse?.data ?? null, loading = Boolean(f.browse?.loading);
+    // This workspace's connected Slack accounts (Workspace settings > Connectors), none picked for the person.
+    const conns = pickable(shared(CONNECTORS_KEY)?.ws?.[a.ws], "slack");
+    // Another account or token: what was listed and picked for the old one goes.
+    const cleared = { browse: null, team: null, teamName: null, origin: null, me: null, meName: null, chans: {}, people: {} };
     const step = (id, text) => div().id(id).mt(14).mb(6).text_size(11.5).font_medium().text_color(t.muted).child(text);
     const note = (id, text, tone = "dim") => div().id(id).mt(4).text_size(11.5).text_color(t[tone] ?? t.dim).child(text);
     const search = (key) => h_flex().mt(6).h(28).px(8).items_center().rounded(6).border_1().border_color(t.input).bg(t.background).child(this.box(key) ? Input.new(this.box(key)).w_full().text_size(12.5).text_color(t.foreground) : null);
@@ -1045,25 +1063,36 @@ export default class Agent extends View {
     const fields = () => {
       const chs = { ...f.chans, ...(f.manual ? pairs(v("slchids"), /^[CGD][A-Z0-9]{6,}$/) : {}) };
       const ppl = { ...f.people, ...(f.manual ? pairs(v("slpids"), /^[UW][A-Z0-9]{6,}$/) : {}) };
+      if (f.connection) return { kind: "slack", id: f.edit ?? undefined, title: v("slname"), connection: f.connection, team: f.team, channels: chs, people: f.everyone ? {} : ppl, lookbackDays: f.lookback };
       return { kind: "slack", id: f.edit ?? undefined, title: v("slname"), secret: f.secret, team: (f.manual && v("slteam")) || f.team, teamName: f.teamName,
         origin: ((f.manual && v("slorigin")) || f.origin || "").replace(/\/+$/, "").toLowerCase(), channels: chs, people: f.everyone ? {} : ppl, me: (f.manual && v("slme")) || f.me || null, lookbackDays: f.lookback };
     };
-    const why = !f.secret ? "Pick the Slack token first" : !chans && !(f.manual && v("slchids")) ? "Pick at least one channel"
+    const why = !f.secret && !f.connection ? "Pick a connected account or a Slack token first" : f.connection && !f.team ? "Load channels & people from the account first" : !chans && !(f.manual && v("slchids")) ? "Pick at least one channel"
       : !f.everyone && !Object.keys(fields().people).length ? "Pick at least one person, or choose Everyone" : null;
     return v_flex().id(editing ? "always-slack-edit" : "always-slack").mt(8).p(12).rounded(8).bg(t.raised)
       .child(div().text_size(12.5).font_medium().child(editing ? "Edit Slack source (it needs your approval again)" : "Slack source (read-only, approved before it runs)"))
-      .child(step("always-sl-token", "1 · Slack token, from Secrets"))
+      .child(step("always-sl-account", "1 · Slack account"))
+      .child(v_flex().gap(4).children(conns.map((c) => h_flex().id(`always-sl-conn-${c.id}`).h(30).px(8).gap(8).items_center().rounded(6).cursor_pointer().border_1()
+        .border_color(f.connection === c.id ? t.accent : t.border).when(f.connection === c.id, (el) => el.bg(t.selected)).hover((st) => st.bg(t.selected))
+        .on_click((_e, cx) => { if (f.connection !== c.id) Object.assign(f, { connection: c.id, secret: null, ...cleared }); cx.notify(); })
+        .child(div().w(14).flex_none().text_color(f.connection === c.id ? t.accent : t.dim).child(f.connection === c.id ? "✓" : "○"))
+        .child(div().flex_none().text_size(12.5).font_medium().child(`Slack · ${c.name}`))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(identityLabel(c))))))
+      .when(!conns.length, (el) => el.child(note("always-sl-noconn", "No Slack account connected in this workspace yet.", "muted")))
+      .when(Boolean(f.connection) && !conns.some((c) => c.id === f.connection), (el) => el.child(note("always-sl-conn-gone", "The account this source used isn't connected here any more: pick one, or connect it again.", "blocked")))
+      .child(h_flex().mt(4).gap(10).child(link("always-sl-connect", conns.length ? "Connect another account" : "Connect an account", () => openOverlay({ mod: "ws-spaces", kind: "dialog", modal: true, width: 640, height: 600, props: { settings: { ws: a.ws, tab: "connectors" } } }))))
+      .child(div().mt(10).mb(4).text_size(11.5).text_color(t.dim).child("Or a Slack token from Secrets"))
       .child(h_flex().gap(6).flex_wrap().items_center()
-        .child(this.chips(t, this.secrets.map((n) => ({ id: `always-sl-secret-${n}`, label: n, on: f.secret === n, go: () => { if (f.secret !== n) Object.assign(f, { secret: n, browse: null, team: null, teamName: null, origin: null, me: null, meName: null, chans: {}, people: {} }); } }))))
+        .child(this.chips(t, this.secrets.map((n) => ({ id: `always-sl-secret-${n}`, label: n, on: f.secret === n, go: () => { if (f.connection) Object.assign(f, { connection: null, secret: null }); if (f.secret !== n) Object.assign(f, { secret: n, browse: null, team: null, teamName: null, origin: null, me: null, meName: null, chans: {}, people: {} }); } }))))
         .child(link("always-sl-secrets", "Open Secrets", () => openOverlay({ mod: "ws-vault", kind: "dialog", modal: true, width: 940, height: 680, props: { workspace: a.ws } })))
         .child(link("always-sl-refresh", "Refresh", (cx) => this.lookSecrets(a.ws, cx))))
-      .when(!this.secrets.length, (el) => el.child(note("always-sl-nosecret", "No secrets yet: add your Slack token in Secrets (only its name is kept here), then Refresh.", "muted")))
+      .when(!this.secrets.length && !f.connection, (el) => el.child(note("always-sl-nosecret", "No secrets yet: add your Slack token in Secrets (only its name is kept here), then Refresh.", "muted")))
       .child(step("always-sl-load-step", "2 · Channels and people"))
       .child(h_flex().gap(10).items_center()
-        .child(btn("always-sl-load", steady(loading ? "Loading…" : b ? "Load again" : "Load channels & people", "Load channels & people"), !b, (cx) => this.loadSlack(a, cx), { off: !f.secret || loading, why: "Pick the Slack token first" }))
+        .child(btn("always-sl-load", steady(loading ? "Loading…" : b ? "Load again" : "Load channels & people", "Load channels & people"), !b, (cx) => this.loadSlack(a, cx), { off: (!f.secret && !f.connection) || loading, why: "Pick an account or a token first" }))
         .child(div().flex_1().text_size(11.5).text_color(t.dim).child("Read-only workspace, channel and user list — no messages are read")))
       .when(Boolean(f.browse?.error), (el) => el.child(note("always-sl-error", f.browse?.error, "blocked")))
-      .when(Boolean(b), (el) => el.child(note("always-sl-connected", `Connected to ${b.teamName} (${b.origin})${b.me ? ` · You: @${b.me.name}` : ""}`, "foreground"))
+      .when(Boolean(b), (el) => el.child(note("always-sl-connected", `${f.connection ? "Listed from" : "Connected to"} ${b.teamName} (${b.origin})${b.me ? ` · You: @${b.me.name}` : ""}`, "foreground"))
         .when(Boolean(b.missingScopes?.length), (x) => x.child(note("always-sl-scopes", `This token can't list everything (it lacks ${b.missingScopes.join(", ")}): what it can list is below, or type ids below.`))))
       .when(!b && Boolean(f.team), (el) => el.child(note("always-sl-team", `${f.teamName || f.team} (${f.origin ?? "no address yet"})`, "muted")))
       .child(div().mt(10).text_size(11.5).text_color(t.dim).child(`Channels to watch${chans ? ` · ${chans} picked` : ""}`))
@@ -1077,8 +1106,8 @@ export default class Agent extends View {
       .when(f.everyone, (el) => el.child(note("always-sl-all", "Every person's messages in the picked channels (never a bot's), and yours.")))
       .child(div().mt(12).mb(6).text_size(11.5).text_color(t.dim).child("Look back"))
       .child(this.chips(t, [3, 7, 14].map((d) => ({ id: `always-sl-back-${d}`, label: `${d} days`, on: f.lookback === d, go: () => { f.lookback = d; } }))))
-      .child(h_flex().mt(12).child(link("always-sl-manual", f.manual ? "Hide the Slack ids" : "Or enter Slack IDs manually", (cx) => { f.manual = !f.manual; cx.notify(); })))
-      .when(f.manual, (el) => el
+      .when(!f.connection, (el) => el.child(h_flex().mt(12).child(link("always-sl-manual", f.manual ? "Hide the Slack ids" : "Or enter Slack IDs manually", (cx) => { f.manual = !f.manual; cx.notify(); }))))
+      .when(f.manual && !f.connection, (el) => el
         .child(field("slteam", "Team id (T…)", "", ""))
         .child(field("slorigin", "Workspace address (https://<name>.slack.com)", "", ""))
         .child(field("slchids", "Channel ids (C…, G… or D…), comma-separated, =label optional", "", ""))

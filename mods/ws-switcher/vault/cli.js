@@ -36,9 +36,12 @@ command changed some other way.
 For the person (and Herdr's Secrets screen), --json on each:
   herdr-ws-secret put <name> [--workspace ID | --global] [--tier standard|protected] [--mode http|http+cli]
                   [--hosts h1,h2] [--commands c1,c2] [--allow-shells] [--ttl 4h|24h|7d|30d|never] [--note TEXT]
+                  [--purpose composio|none]   (composio: the Composio Platform project key, every workspace,
+                  Standard, HTTP to backend.composio.dev; only Herdr's connectors use it: http, run, copy
+                  and the browser refuse it, and agents aren't told about it)
                   (--value-stdin, or it asks with echo off)
   herdr-ws-secret edit <name> [--workspace ID | --global] [--mode …] [--hosts …] [--commands …]
-                  [--[no-]allow-shells] [--ttl …] [--note …]
+                  [--[no-]allow-shells] [--ttl …] [--note …] [--purpose …]
   herdr-ws-secret migrate <name> [--workspace ID | --global] --tier standard|protected
   herdr-ws-secret rename <name> <new-name> [--workspace ID | --global]
                   keeps its value, rules, expiry and note; a name taken in its scope is refused. The

@@ -31,6 +31,17 @@ import { preflight } from "./pinfacts.js";
 import { envFor, accountDir } from "./accounts/facts.js";
 import { words, programOf, knobsIn } from "./knobs.js";
 
+// connector-slack-read.mjs's exit codes, as Activity says them.
+const CONNECTOR_EXIT = {
+  4: "This source isn't the one approved: approve it again in Setup. Nothing was read",
+  5: "The connected account isn't the one this source was approved for (removed, or another team or person). Nothing was read",
+  6: "Composio couldn't be reached",
+  8: "Rate limited for now",
+  9: "Slack or Composio refused a read",
+  11: "The Composio project isn't ready (Workspace settings > Connectors says why). Nothing was read",
+  12: "The Composio project's allowance is used up. Nothing was read",
+  13: "The account's sign-in is no longer active: connect it again in Workspace settings > Connectors",
+};
 const secretWords = (cli, ws, pairs, timeoutMs) => (pairs?.length
   ? [cli, "run", "--workspace", ws, "--timeout", String(Math.max(1, Math.ceil(timeoutMs / 1000))), ...pairs.flatMap((p) => ["--env", `${p.env}=${p.name}`]), "--"] : []);
 // What a preset's command runs: its program (past env, VAR=x and herdr-ws-agent with its options) and the model and
@@ -385,7 +396,11 @@ export class AlwaysRunner {
       // Never what it printed on stderr: only its exit, and herdr-ws-secret's refusal by its kind, in fixed words.
       const refusal = r.code === 125 ? /^herdr-ws-secret: (not_found|expired|refused|denied|broker_down|failed): /m.exec(String(r.stderr ?? ""))?.[1] : null;
       if (refusal) return { ok: false, error: SECRET_WORDS[refusal] ?? SECRET_WORDS.failed, kind: "access" };
-      if (r.code !== 0) return { ok: false, error: `The check ended with exit ${r.code}: the last position is kept`, kind: "failed" };
+      if (r.code !== 0) {
+        // A connected account's reader says why in fixed words (connector-slack-read.mjs's exit codes), never its stderr.
+        const said = src.meta?.connection ? CONNECTOR_EXIT[r.code] : null;
+        return { ok: false, error: said ? `${said}: the last position is kept` : `The check ended with exit ${r.code}: the last position is kept`, kind: said && r.code !== 6 && r.code !== 8 ? "access" : "failed" };
+      }
       const bytes = utf8Length(r.stdout);
       if (bytes > PAGE_MAX_BYTES) return { ok: false, error: `The check printed ${Math.round(bytes / 1024)} KiB, over 64 KiB: refused`, kind: "invalid" };
       let page;

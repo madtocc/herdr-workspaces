@@ -707,6 +707,7 @@ export function newSource({ id, title = "", command, folder, scope = "", secretE
 export const SOURCE_KINDS = ["slack", "markdown", "custom"];
 const SLACK_TEAM = /^T[A-Z0-9]{6,}$/, SLACK_ORIGIN = /^https:\/\/[a-z0-9-]+\.slack\.com$/, SLACK_CHANNEL = /^[CGD][A-Z0-9]{6,}$/, SLACK_USER = /^[UW][A-Z0-9]{6,}$/;
 const SLACK_MAX = 200;
+const SLACK_CONNECTION = /^c-[a-z0-9]{6,20}$/;
 const labelOf = (v) => str(v).replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 80);
 export const lookbackOf = (v) => Math.max(1, Math.min(14, Number.isInteger(Number(v)) && v !== "" && v != null ? Number(v) : 7));
 export function sourceMeta(m) {
@@ -714,9 +715,12 @@ export function sourceMeta(m) {
   if (!x) return null;
   if (x.kind === "slack") {
     const pick = (o, re) => Object.fromEntries(Object.entries(obj(o) ?? {}).filter(([k]) => re.test(k)).slice(0, SLACK_MAX).map(([k, v]) => [k, labelOf(v) || k]));
-    return { kind: "slack", secret: SECRET_NAME.test(str(x.secret)) ? x.secret : null, team: SLACK_TEAM.test(str(x.team)) ? x.team : null, teamName: labelOf(x.teamName) || null,
+    // On a connected account (Workspace settings > Connectors): its connection id and name, never a secret.
+    const conn = SLACK_CONNECTION.test(str(x.connection)) ? x.connection : null;
+    return { kind: "slack", secret: !conn && SECRET_NAME.test(str(x.secret)) ? x.secret : null, team: SLACK_TEAM.test(str(x.team)) ? x.team : null, teamName: labelOf(x.teamName) || null,
       origin: SLACK_ORIGIN.test(str(x.origin)) ? x.origin : null, channels: pick(x.channels, SLACK_CHANNEL), people: pick(x.people, SLACK_USER),
-      me: SLACK_USER.test(str(x.me)) ? x.me : null, lookbackDays: lookbackOf(x.lookbackDays) };
+      me: SLACK_USER.test(str(x.me)) ? x.me : null, lookbackDays: lookbackOf(x.lookbackDays),
+      ...(conn ? { connection: conn, connectionName: labelOf(x.connectionName) || null, meName: labelOf(x.meName) || null } : {}) };
   }
   if (x.kind === "markdown") return { kind: "markdown", file: str(x.file).slice(0, 1000) };
   if (x.kind === "custom") return { kind: "custom" };
@@ -759,6 +763,36 @@ export function slackSource({ id, title, script, dir, ...fields }) {
   const { meta, config } = slackConfig(fields);
   const src = newSource({ id, title: String(title ?? "").trim() || `Slack · ${meta.teamName || meta.team}`, command: `node ${shellQuote(script)} ./src-${id}.json`, folder: dir,
     scope: slackScope(meta), secretEnv: [{ env: "SLACK_TOKEN", name: meta.secret }], origins: [meta.origin], folders: [], meta });
+  return { source: src, config };
+}
+// A Slack source on a connected account (Workspace settings > Connectors): the connectors' reader
+// (connector-slack-read.mjs) on its config (./src-<id>.json: the workspace, agent, source, connection and the verified
+// team and person; never a key, token or Composio account id). No secret is bound: the reader gets the project key
+// itself and uses only that connection. Approval pins node, the reader and the config, so another account, another
+// selection or another reader needs approving again. ws, agent: where the source lives (the reader checks it).
+export function connectorSlackConfig(input, { ws, agent, id }) {
+  const x = obj(input) ?? {};
+  if (!SLACK_CONNECTION.test(str(x.connection))) throw new Error("Pick a connected Slack account");
+  if (!SLACK_TEAM.test(str(x.team)) || !SLACK_USER.test(str(x.me))) throw new Error("Load channels & people from the account first");
+  if (!SLACK_ORIGIN.test(str(x.origin))) throw new Error("The account's Slack address is missing: load channels & people again");
+  if (Object.keys(obj(x.channels) ?? {}).some((k) => !SLACK_CHANNEL.test(k))) throw new Error("A channel id is C, G or D followed by letters and digits");
+  if (Object.keys(obj(x.people) ?? {}).some((k) => !SLACK_USER.test(k))) throw new Error("A person's id is U or W followed by letters and digits");
+  if (Object.keys(obj(x.channels) ?? {}).length > SLACK_MAX || Object.keys(obj(x.people) ?? {}).length > SLACK_MAX) throw new Error(`${SLACK_MAX} channels and ${SLACK_MAX} people at most`);
+  const m = sourceMeta({ ...x, kind: "slack", secret: null });
+  if (!Object.keys(m.channels).length) throw new Error("Pick at least one channel to watch");
+  return { meta: m, config: { version: 1, connector: { ws, agent, source: id, connection: m.connection, team: m.team, user: m.me }, team: m.team, origin: m.origin,
+    channels: m.channels, people: m.people, me: m.me, lookbackDays: m.lookbackDays } };
+}
+// What approval shows for one: the account by its name and verified identity, what's read and how.
+export function connectorSlackScope(m) {
+  const base = slackScope(m);
+  const who = `${m.connectionName ? `${m.connectionName}: ` : ""}${m.teamName || m.team} as ${m.meName || m.me}`;
+  return `Connected account ${who} · ${base.replace(/^Slack [^:]*: /, "")} · reads messages and replies only (Composio's named Slack reads), nothing that writes`.slice(0, 500);
+}
+export function connectorSlackSource({ id, title, script, dir, ws, agent, ...fields }) {
+  const { meta, config } = connectorSlackConfig(fields, { ws, agent, id });
+  const src = newSource({ id, title: String(title ?? "").trim() || `Slack · ${meta.connectionName || meta.teamName || meta.team}`, command: `node ${shellQuote(script)} ./src-${id}.json`, folder: dir,
+    scope: connectorSlackScope(meta), secretEnv: [], origins: [meta.origin], folders: [], meta });
   return { source: src, config };
 }
 const MD_FILE = /\.(md|markdown|mdx|txt)$/i;

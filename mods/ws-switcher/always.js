@@ -26,6 +26,10 @@
 //               source: { kind: "slack", id?, title?, secret, team, teamName?, origin, channels: { id: label }, people:
 //                         { id: name }, me?, lookbackDays? }   the built-in Slack reader on a config written beside the
 //                                                     agent's report (src-<id>.json, 0600, no token in it)
+//               source: { kind: "slack", connection: "c-…", id?, title?, team?, channels, people, lookbackDays? }   the
+//                                                     connectors' Slack reader on one of the workspace's connected
+//                                                     accounts (Workspace settings > Connectors); team, person and
+//                                                     address taken from that connection, never from the ask
 //               source: { kind: "markdown", id?, title?, file }   the built-in markdown reader in the file's folder
 //     edit-source { ws, agent, source: { id, … as add-source } }   changed in place; its approval goes (approve again)
 //     demo-agent { ws }  -> { agent }                  Work assistant (2, 3… when that name is taken), its demo at 09:00
@@ -44,8 +48,9 @@ import {
   ROOT, SAMPLE, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, parseAgentsFile, serializeAgentsFile, agentsPath,
   refOk, stateFor, parseState, serializeState, corruptAside, statePath, replayStep, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
   projectAgent, LOCK_SH, lockPath, newSource, approveSource, sourceIdentity, scriptPath, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, showsDemo, runsChecks, startGaps, isApproved, pinSource, pinUsable, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit, summaryFits, DEFAULT_HOURS, watchState,
-  withEngine, strandedSummaries, slug, slackSource, markdownSource, suggestionsOf, answerSuggestion,
+  withEngine, strandedSummaries, slug, slackSource, markdownSource, suggestionsOf, answerSuggestion, connectorSlackSource,
 } from "./alwaysfacts.js";
+import { DIR as CONNECTORS_DIR, parseConnections } from "./connfacts.js";
 import { KNOBS } from "./knobs.js";
 
 // The effort levels a provider takes (knobs.js), for checking an effort picked with it.
@@ -586,7 +591,24 @@ export class AlwaysStore {
     }
     if (!plainId(id)) throw new Error("a source needs a plain id");
     let src;
-    if (x.kind === "slack") {
+    if (x.kind === "slack" && x.connection != null) {
+      // A connected account: only one of this workspace's own (its connections.json), and the team and person it was
+      // verified as, whatever the screen sent. A selection listed for another account is refused.
+      const r = parseConnections(await this.read(`${this.home()}/${CONNECTORS_DIR}/${ws}/connections.json`));
+      const c = r.file?.connections.find((k) => k.id === x.connection && k.service === "slack") ?? null;
+      if (!c) throw new Error("That account isn't connected in this workspace: connect it in Workspace settings > Connectors");
+      if (c.status !== "connected") throw new Error(`${c.name} needs attention in Workspace settings > Connectors`);
+      if (x.team && x.team !== c.identity.team) throw new Error(`The channels were listed for another account than ${c.name}: load them again`);
+      const dir = this.agentDir(a);
+      const { source, config } = connectorSlackSource({ id, title: x.title, script: script("connector-slack"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name,
+        team: c.identity.team, teamName: c.identity.teamName, origin: c.identity.origin, me: c.identity.user, meName: c.identity.userName,
+        channels: x.channels, people: x.people ?? {}, lookbackDays: x.lookbackDays });
+      await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
+      const path = `${dir}/src-${id}.json`;
+      await this.writeTextFile(path, `${JSON.stringify(config, null, 1)}\n`, await this.read(path));
+      await this.exec("chmod", ["600", path]).catch(() => {});
+      src = source;
+    } else if (x.kind === "slack") {
       const dir = this.agentDir(a);
       const { source, config } = slackSource({ id, title: x.title, script: script("slack"), dir, secret: x.secret, team: x.team, teamName: x.teamName, origin: x.origin,
         channels: x.channels, people: x.people ?? {}, me: x.me ?? null, lookbackDays: x.lookbackDays });

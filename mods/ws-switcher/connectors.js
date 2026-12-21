@@ -1,0 +1,149 @@
+// Workspace connectors' store in the switcher (connfacts.js has the rules, connectors/cli.js does the work): reads
+// ~/.herdr/connectors and Secrets' meta.json (names and rules only), publishes what the screens show in shared
+// "workspaces.connectors", and does what Workspace settings > Connectors asks (shared "workspaces.connectors.ask",
+// answered in "workspaces.connectors.answer" { [ask id]: { ok, error?, at } }):
+//   connect { ws, service, attempt }   a sign-in for ws: cli.js connect opens the link in the browser itself (the
+//                                      link never reaches shared state), then finish waits for it in the background
+//   cancel  { ws, attempt }            that sign-in taken back; nothing else in ws changes
+//   rename  { ws, connection, name }
+//   verify  {}                         the key in Secrets checked with Composio (also done once by itself when it changed)
+// A sign-in still open after a reload or a restart is waited for again (finish), in the workspace that started it.
+// Every operation is idempotent by its attempt id, so two windows doing one ask is harmless.
+import { STORE_KEY, ASK_KEY, ANSWER_KEY, DIR, parseConnections, parseProject, projectState, projectView, wsView, plainWs, attemptId, connId } from "./connfacts.js";
+import { parseMeta } from "./vaultfacts.js";
+import { drainAsks } from "./alwaysfacts.js";
+
+const ANSWER_KEEP_MS = 60e3;
+const FINISH_WAIT_S = 600;
+
+export class ConnectorStore {
+  constructor({ home, exec, readTextFile, watchFolder, shared, setShared, appHome }) {
+    Object.assign(this, { home, exec, readTextFile, watchFolder, shared, setShared, appHome });
+    this.seen = drainAsks(shared(ASK_KEY), [], Date.now()).seen;
+    this.finishing = new Set(); // "<ws>/<attempt>" this window is waiting for
+    this.said = new Map(); // "<ws>/<attempt>" -> the outcome of its sign-in, for the screen
+    this.verifiedFor = null; // the key change verify last ran for
+    this.busy = false;
+    this.loadedAt = 0;
+  }
+  root() { return `${this.home()}/${DIR}`; }
+  async read(path) { try { return await this.readTextFile(path); } catch { return null; } }
+  cli(args, timeout = 60e3) {
+    return this.exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${this.appHome()}/mods/ws-switcher/connectors/cli.js`, ...args], { timeout })
+      .then((r) => { try { return JSON.parse(String(r.stdout ?? "").trim().split("\n").pop() || "null") ?? { ok: false, error: "No answer" }; } catch { return { ok: false, error: r.code === 127 ? "Node 20 or newer isn't on Herdr's PATH" : "The connector gave no answer" }; } })
+      .catch((e) => ({ ok: false, error: /took longer/i.test(String(e?.message ?? e)) ? "The connector took too long" : "The connector couldn't start" }));
+  }
+
+  start(cx) {
+    cx.spawn(async (cx) => {
+      await this.exec("mkdir", ["-p", "-m", "700", this.root()]).catch(() => {});
+      await this.load(cx);
+      cx.notify();
+      for (;;) {
+        try { await this.watchFolder(this.root()); } catch { return; } // the 5 s tick reads it anyway
+        await this.load(cx);
+        cx.notify();
+      }
+    });
+  }
+
+  // Every workspace's connections, the project's state and any sign-in to wait for again.
+  async load(cx) {
+    const defs = (this.shared("workspaces.defs") ?? []).filter((d) => d && !d.error && plainWs(d.id));
+    const meta = parseMeta(await this.read(`${this.home()}/.herdr/vault/meta.json`));
+    const project = parseProject(await this.read(`${this.root()}/project.json`)).project;
+    const st = projectState(meta.entries, project);
+    const ws = {};
+    for (const d of defs) {
+      const r = parseConnections(await this.read(`${this.root()}/${d.id}/connections.json`));
+      const v = wsView(r.file, r.error);
+      v.said = Object.fromEntries([...this.said].filter(([k]) => k.startsWith(`${d.id}/`)).map(([k, x]) => [k.slice(d.id.length + 1), x]));
+      ws[d.id] = v;
+      // Open sign-ins with a link made: waited for here (once per window).
+      if (st.state === "ready") for (const a of r.file?.attempts ?? []) if (a.account) this.wait(d.id, a.id, cx);
+    }
+    this.setShared(STORE_KEY, { at: Date.now(), project: projectView(st), ws });
+    this.loadedAt = Date.now();
+    // A changed key is checked once by itself: reads stay stopped until it passes.
+    const sig = st.key ? `${st.key.name}/${st.key.createdAt}/${st.key.updatedAt}` : null;
+    if (st.state === "unverified" && sig && this.verifiedFor !== sig && cx) {
+      this.verifiedFor = sig;
+      cx.spawn(async (cx) => { await this.cli(["verify"]); await this.load(cx); cx.notify(); });
+    }
+  }
+
+  wait(ws, attempt, cx) {
+    const key = `${ws}/${attempt}`;
+    if (this.finishing.has(key) || !cx) return;
+    this.finishing.add(key);
+    cx.spawn(async (cx) => {
+      const r = await this.cli(["finish", "--ws", ws, "--attempt", attempt, "--wait", String(FINISH_WAIT_S)], (FINISH_WAIT_S + 60) * 1000);
+      this.finishing.delete(key);
+      if (r.outcome !== "waiting") {
+        this.said.set(key, r.ok ? { ok: true, name: r.connection?.name ?? null, reused: Boolean(r.reused), at: Date.now() } : { ok: false, outcome: r.outcome ?? null, error: String(r.error ?? "The sign-in didn't finish").slice(0, 240), at: Date.now() });
+      }
+      await this.load(cx);
+      cx.notify();
+    });
+  }
+
+  tick(cx) {
+    if (this.busy) return;
+    if (Date.now() - this.loadedAt > 5000) { this.busy = true; cx.spawn(async (cx) => { try { await this.load(cx); } finally { this.busy = false; } cx.notify(); }); return; }
+    const { run, seen } = drainAsks(this.shared(ASK_KEY), this.seen, Date.now());
+    this.seen = seen;
+    if (!run.length) return;
+    this.busy = true;
+    cx.spawn(async (cx) => {
+      for (const ask of run) {
+        this.forget(ask.id);
+        let answer;
+        try { answer = await this.act(ask, cx); } catch (e) { answer = { ok: false, error: String(e?.message ?? e) }; }
+        this.answer(ask.id, answer);
+        await this.load(cx);
+        cx.notify();
+      }
+      this.busy = false;
+    });
+  }
+
+  async act(ask, cx) {
+    const ws = String(ask.ws ?? "");
+    switch (ask.action) {
+      case "connect": {
+        if (!plainWs(ws) || !attemptId(ask.attempt)) return { ok: false, error: "Not a sign-in" };
+        this.said.delete(`${ws}/${ask.attempt}`);
+        const r = await this.cli(["connect", "--ws", ws, "--service", String(ask.service ?? ""), "--attempt", ask.attempt]);
+        if (r.ok) { await this.load(cx); this.wait(ws, ask.attempt, cx); }
+        else this.said.set(`${ws}/${ask.attempt}`, { ok: false, outcome: r.outcome ?? null, error: String(r.error ?? "The sign-in couldn't start").slice(0, 240), at: Date.now() });
+        return r.ok ? { ok: true } : { ok: false, error: r.error };
+      }
+      case "cancel": {
+        if (!plainWs(ws) || !attemptId(ask.attempt)) return { ok: false, error: "Not a sign-in" };
+        const r = await this.cli(["cancel", "--ws", ws, "--attempt", ask.attempt]);
+        this.said.set(`${ws}/${ask.attempt}`, { ok: false, outcome: "cancelled", error: "Sign-in cancelled. Nothing changed.", at: Date.now() });
+        return r.ok ? { ok: true } : { ok: false, error: r.error };
+      }
+      case "rename": {
+        if (!plainWs(ws) || !connId(ask.connection)) return { ok: false, error: "Not an account" };
+        const r = await this.cli(["rename", "--ws", ws, "--connection", ask.connection, "--name", String(ask.name ?? "")]);
+        return r.ok ? { ok: true } : { ok: false, error: r.error };
+      }
+      case "verify": {
+        const r = await this.cli(["verify"]);
+        return r.ok ? { ok: true } : { ok: false, error: r.error };
+      }
+      default: return { ok: false, error: `Unknown ask ${ask.action}` };
+    }
+  }
+
+  forget(id) {
+    const q = this.shared(ASK_KEY);
+    if (Array.isArray(q) && q.some((a) => a?.id === id)) this.setShared(ASK_KEY, q.filter((a) => a?.id !== id));
+  }
+  answer(id, a) {
+    const now = Date.now();
+    const old = Object.fromEntries(Object.entries(this.shared(ANSWER_KEY) ?? {}).filter(([, v]) => now - (v?.at ?? 0) < ANSWER_KEEP_MS));
+    this.setShared(ANSWER_KEY, { ...old, [id]: { ...a, at: now } });
+  }
+}

@@ -171,3 +171,7 @@ viewclose.js ws-tabs ws-files ws-changes ws-board ws-notes ws-history ws-worktre
 
 # Always-on agents: the switcher's store, the agent's screen, its Agents row and Needs you read the same rules.
 alwaysfacts.js ws-switcher ws-agents ws-inbox ws-always
+
+# Workspace connectors: the switcher's store and its Node operations, Workspace settings > Connectors and an always-on
+# agent's Slack account picker read the same files and projection.
+connfacts.js ws-switcher ws-spaces ws-always

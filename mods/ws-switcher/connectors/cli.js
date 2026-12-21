@@ -1,0 +1,301 @@
+// Workspace connectors' operations, for Herdr's own screens (the switcher's connectors.js runs them): one JSON line
+// on stdout, never a key, a token, a sign-in link or a provider's raw answer. They're the person's: run under an agent
+// (vault caller.js knownAgent), every one is refused, as herdr-ws-secret copy is. Agents get connector data only
+// through an approved always-on source, or (later) a lookup the person allows once.
+//
+//   node cli.js status
+//   node cli.js verify                                   the key in Secrets is a working key of the same project
+//   node cli.js connect --ws W --service slack --attempt a-…   a sign-in for W: the link opened in the browser here
+//   node cli.js finish  --ws W --attempt a-… [--wait S]  waits (S seconds at most) for that sign-in, verifies it, saves it
+//   node cli.js cancel  --ws W --attempt a-…             the sign-in taken back; W's connections untouched
+//   node cli.js rename  --ws W --connection c-… --name N
+//   node cli.js browse  --ws W --connection c-…          channels and people (names and ids, never a message)
+//
+// Exit 0 with { ok: true, … } or { ok: false, outcome, error }; 2 a usage mistake; 5 refused (run by an agent).
+import { execFile } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import {
+  SERVICES, serviceOf, SLACK_USER_SCOPES, ATTEMPT_MS, composioUser, bindingOf, projectView, finishAttempt, connectionNameProblem,
+  identityMatches, attemptId, connId, plainWs, label,
+} from "../connfacts.js";
+import { client, ComposioError } from "./composio.js";
+import {
+  ConnectorError, withLock, readProject, writeProject, ensureProject, readConnections, writeConnections, newId, projectNow, projectKey,
+} from "./store.js";
+import { knownAgent } from "../vault/caller.js";
+
+const TOOLKIT = { slack: "slack" };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export function parse(argv) {
+  const o = { op: argv[0] ?? null };
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i], v = argv[i + 1];
+    if (!/^--(ws|service|attempt|connection|name|wait)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
+    o[a.slice(2)] = v; i++;
+  }
+  return o;
+}
+
+// The Slack identity an account signs in as (SLACK_TEST_AUTH): { team, teamName, user, userName, origin }.
+export async function slackIdentity(api, account) {
+  const d = await api.tool("SLACK_TEST_AUTH", account, {});
+  if (!d || d.ok === false) throw new ConnectorError("identity", "Slack didn't say which account this is");
+  const origin = String(d.url ?? "").replace(/\/+$/, "").toLowerCase();
+  return { team: String(d.team_id ?? ""), teamName: label(d.team) || String(d.team_id ?? ""), user: String(d.user_id ?? ""), userName: label(d.user) || String(d.user_id ?? ""),
+    origin: /^https:\/\/[a-z0-9-]+\.slack\.com$/.test(origin) ? origin : null };
+}
+
+// The Composio account is this workspace's, in this project, active: else ConnectorError (nothing read).
+export async function checkAccount(api, project, ws, service, account) {
+  let a;
+  try { a = await api.account(account); }
+  catch (e) {
+    if (e instanceof ComposioError && e.kind === "not_found") throw new ConnectorError("other-project", "Composio doesn't know this account in the project the key in Secrets belongs to: nothing was read");
+    throw e;
+  }
+  if (a.user && a.user !== composioUser(project.install, ws)) throw new ConnectorError("identity", "This account belongs to another workspace's sign-in: nothing was read");
+  if (a.authConfig && project.authConfigs[service] && a.authConfig !== project.authConfigs[service]) throw new ConnectorError("identity", "This account was made under another auth config: nothing was read");
+  return a;
+}
+
+// --- the operations ---
+
+export async function status() {
+  return { ok: true, project: projectView(projectNow()), services: SERVICES.map((s) => ({ id: s.id, name: s.name, ready: s.ready })) };
+}
+
+// The key in Secrets is checked with Composio: a key it refuses is invalid; a project without the auth configs the
+// connections were made with is another project. Either stops every read until a working key of the same project is back.
+export async function verify({ fetchFn } = {}) {
+  const k = projectKey({ allowUnverified: true });
+  const api = client({ key: k.value, fetchFn });
+  const project0 = readProject();
+  const configs = Object.values(project0?.authConfigs ?? {});
+  let state = null, why = "";
+  try {
+    if (configs.length) for (const id of configs) await api.getAuthConfig(id);
+    else await api.listAuthConfigs();
+  } catch (e) {
+    if (!(e instanceof ComposioError)) throw e;
+    if (e.kind === "unauthorized") { state = "invalid"; why = "it may have been revoked or mistyped"; }
+    else if (e.kind === "not_found") state = "other-project";
+    else return { ok: false, outcome: "unreachable", error: e.message };
+  }
+  await withLock(() => {
+    const p = ensureProject();
+    if (state) Object.assign(p, { state, why, stateKey: { createdAt: k.entry.createdAt ?? null, updatedAt: k.entry.updatedAt ?? null } });
+    else { delete p.state; delete p.why; delete p.stateKey; p.secret = bindingOf(k.entry); p.verifiedAt = Date.now(); }
+    writeProject(p);
+  });
+  return { ok: !state, project: projectView(projectNow()), ...(state ? { outcome: state, error: projectNow().words } : {}) };
+}
+
+// A sign-in for ws: registered first (so it belongs to ws whatever is on screen later), then the link made and
+// opened in the browser here. The same attempt id twice does nothing the second time.
+export async function connect({ ws, service, attempt, fetchFn, open = openUrl, now = Date.now() }) {
+  if (!plainWs(ws) || !attemptId(attempt)) throw new ConnectorError("usage", "connect needs --ws and --attempt a-…");
+  const s = serviceOf(service);
+  if (!s) throw new ConnectorError("usage", `no service ${service}`);
+  if (!s.ready) return { ok: false, outcome: "later", error: `${s.name} connects in a later update` };
+  const k = projectKey();
+  const fresh = await withLock(() => {
+    const f = readConnections(ws);
+    if (f.done.includes(attempt) || f.attempts.some((a) => a.id === attempt)) return false;
+    writeConnections(ws, { ...f, attempts: [...f.attempts, { id: attempt, service, account: null, startedAt: now, expiresAt: now + ATTEMPT_MS }] });
+    ensureProject();
+    return true;
+  });
+  if (!fresh) return { ok: true, already: true };
+  const api = client({ key: k.value, fetchFn });
+  const drop = () => withLock(() => { const f = readConnections(ws); writeConnections(ws, { ...f, attempts: f.attempts.filter((a) => a.id !== attempt) }); });
+  let link;
+  try {
+    let project = readProject();
+    if (!project.authConfigs[service]) {
+      const id = await api.createAuthConfig(TOOLKIT[service], SLACK_USER_SCOPES, `Herdr ${s.name} (read-only)`);
+      project = await withLock(() => { const p = ensureProject(); if (!p.authConfigs[service]) { p.authConfigs[service] = id; writeProject(p); } return p; });
+    }
+    // The first use of a key binds it: later a different key under any name has to be verified first.
+    if (!project.secret) await withLock(() => { const p = ensureProject(); if (!p.secret) { p.secret = bindingOf(k.entry); p.verifiedAt = Date.now(); writeProject(p); } });
+    link = await api.link({ authConfig: project.authConfigs[service], user: composioUser(project.install, ws) });
+  } catch (e) {
+    await drop();
+    if (e instanceof ComposioError) return { ok: false, outcome: e.kind, error: e.message };
+    throw e;
+  }
+  // Cancelled while the link was being made: the account is taken back and nothing opens.
+  const kept = await withLock(() => {
+    const f = readConnections(ws);
+    const a = f.attempts.find((x) => x.id === attempt);
+    if (!a) return false;
+    a.account = link.account;
+    if (link.expiresAt && link.expiresAt < a.expiresAt) a.expiresAt = link.expiresAt;
+    writeConnections(ws, f);
+    return a;
+  });
+  if (!kept) { await api.deleteAccount(link.account).catch(() => {}); return { ok: false, outcome: "cancelled", error: "The sign-in was cancelled" }; }
+  const opened = await open(link.url);
+  return { ok: true, attempt, expiresAt: kept.expiresAt, opened };
+}
+
+// Waits for a sign-in started in ws, then saves it there, once. The workspace comes from the attempt's own file,
+// never the screen; only an active account under ws's Composio user and this project's auth config, whose identity
+// the service names, is connected.
+export async function finish({ ws, attempt, wait = 600, fetchFn, nowFn = Date.now, pollMs = 3000 }) {
+  if (!plainWs(ws) || !attemptId(attempt)) throw new ConnectorError("usage", "finish needs --ws and --attempt a-…");
+  const k = projectKey();
+  const api = client({ key: k.value, fetchFn });
+  const until = nowFn() + Math.max(0, Number(wait) || 0) * 1000;
+  const end = async (outcome, error, account) => {
+    await withLock(() => { const f = readConnections(ws); writeConnections(ws, { ...f, attempts: f.attempts.filter((a) => a.id !== attempt), done: f.done.includes(attempt) ? f.done : [...f.done, attempt].slice(-50) }); });
+    if (account) await api.deleteAccount(account).catch(() => {});
+    return { ok: false, outcome, error };
+  };
+  for (;;) {
+    const f = readConnections(ws);
+    if (f.done.includes(attempt)) return { ok: false, outcome: "done", error: "This sign-in already finished" };
+    const a = f.attempts.find((x) => x.id === attempt);
+    if (!a) return { ok: false, outcome: "gone", error: "This sign-in was cancelled" };
+    if (nowFn() >= a.expiresAt) return end("expired", "The sign-in wasn't finished in 10 minutes. Nothing changed: connect again to try once more.", a.account);
+    if (a.account) {
+      let acc;
+      try { acc = await checkAccount(api, readProject(), ws, a.service, a.account); }
+      catch (e) {
+        if (e instanceof ConnectorError) return end("mismatch", e.message, null);
+        if (e instanceof ComposioError && e.kind !== "unreachable" && e.kind !== "rate") return { ok: false, outcome: e.kind, error: e.message };
+        acc = null;
+      }
+      if (acc?.status === "ACTIVE") {
+        let identity;
+        try { identity = await slackIdentity(api, a.account); }
+        catch (e) { if (e instanceof ComposioError || e instanceof ConnectorError) return end("identity", `The sign-in finished but Slack didn't say which account it is (${e.message}): nothing was connected`, a.account); throw e; }
+        const r = await withLock(() => {
+          const f2 = readConnections(ws);
+          const out = finishAttempt(f2, { attempt, account: a.account, identity, now: nowFn(), newId: newId("c") });
+          if (out.error) return out;
+          writeConnections(ws, out.file);
+          return out;
+        });
+        if (r.error) return { ok: false, outcome: "gone", error: r.error };
+        return { ok: true, connection: { id: r.connection.id, name: r.connection.name, service: r.connection.service, identity: r.connection.identity }, reused: r.reused };
+      }
+      if (acc && ["FAILED", "EXPIRED", "REVOKED", "INACTIVE", "DELETED"].includes(acc.status)) return end("failed", "The sign-in didn't complete in the browser. Nothing changed.", a.account);
+    }
+    if (nowFn() + pollMs > until) return { ok: false, outcome: "waiting", error: "Still waiting for the sign-in in the browser" };
+    await sleep(pollMs);
+  }
+}
+
+export async function cancel({ ws, attempt, fetchFn }) {
+  if (!plainWs(ws) || !attemptId(attempt)) throw new ConnectorError("usage", "cancel needs --ws and --attempt a-…");
+  const a = await withLock(() => {
+    const f = readConnections(ws);
+    const hit = f.attempts.find((x) => x.id === attempt) ?? null;
+    writeConnections(ws, { ...f, attempts: f.attempts.filter((x) => x.id !== attempt), done: f.done.includes(attempt) ? f.done : [...f.done, attempt].slice(-50) });
+    return hit;
+  });
+  if (a?.account) {
+    try { const k = projectKey(); await client({ key: k.value, fetchFn }).deleteAccount(a.account); } catch { /* the attempt is gone here either way */ }
+  }
+  return { ok: true, cancelled: Boolean(a) };
+}
+
+export async function rename({ ws, connection, name }) {
+  if (!plainWs(ws) || !connId(connection)) throw new ConnectorError("usage", "rename needs --ws, --connection c-… and --name");
+  return withLock(() => {
+    const f = readConnections(ws);
+    const c = f.connections.find((x) => x.id === connection);
+    if (!c) return { ok: false, outcome: "gone", error: "That account isn't connected here any more" };
+    const why = connectionNameProblem(name, f.connections, connection);
+    if (why) return { ok: false, outcome: "name", error: why };
+    writeConnections(ws, { ...f, connections: f.connections.map((x) => (x.id === connection ? { ...x, name: label(name, 40) } : x)) });
+    return { ok: true };
+  });
+}
+
+// For Setup: the account's channels and people, by name and id (never a message), after checking it's still the
+// verified account it was connected as. The same shape as the direct Slack reader's --browse.
+export async function browse({ ws, connection, fetchFn }) {
+  if (!plainWs(ws) || !connId(connection)) throw new ConnectorError("usage", "browse needs --ws and --connection c-…");
+  const c = readConnections(ws).connections.find((x) => x.id === connection);
+  if (!c) return { ok: false, outcome: "gone", error: "That account isn't connected in this workspace" };
+  const k = projectKey();
+  const api = client({ key: k.value, fetchFn });
+  try {
+    const acc = await checkAccount(api, readProject(), ws, c.service, c.account);
+    if (acc.status !== "ACTIVE") return { ok: false, outcome: "expired", error: `${c.name}'s sign-in is no longer active: connect it again in Workspace settings > Connectors` };
+    const id = await slackIdentity(api, c.account);
+    if (!identityMatches(id, c.identity)) return { ok: false, outcome: "identity", error: `${c.name} now signs in as ${id.teamName} · ${id.userName}, not the account it was connected as: nothing was listed` };
+    const pages = async (slug, args, key, max) => {
+      const out = [];
+      let cursor = null;
+      for (let i = 0; i < max; i++) {
+        const d = await api.tool(slug, c.account, { ...args, ...(cursor ? { cursor } : {}) });
+        if (d?.ok === false) return { items: out, error: String(d.error ?? "refused").replace(/[^a-z0-9_]/gi, "").slice(0, 40) };
+        out.push(...(Array.isArray(d?.[key]) ? d[key] : []));
+        cursor = d?.response_metadata?.next_cursor || null;
+        if (!cursor) break;
+      }
+      return { items: out };
+    };
+    const missingScopes = [];
+    const users = [];
+    const u = await pages("SLACK_LIST_ALL_USERS", { limit: 200 }, "members", 5);
+    if (u.error) missingScopes.push("users:read");
+    for (const m of u.items) {
+      if (!m || m.deleted || m.is_bot || m.id === "USLACKBOT" || !/^[UW][A-Z0-9]{6,}$/.test(String(m.id))) continue;
+      users.push({ id: m.id, name: label(m.name), displayName: label(m.profile?.display_name || m.profile?.real_name || m.real_name || m.name || m.id) });
+      if (users.length >= 1000) break;
+    }
+    const nameOf = new Map(users.map((x) => [x.id, x.displayName]));
+    const channels = [];
+    const ch = await pages("SLACK_LIST_ALL_CHANNELS", { types: "public_channel,private_channel", exclude_archived: true, limit: 200 }, "channels", 5);
+    if (ch.error) missingScopes.push("channels:read");
+    for (const x of ch.items) {
+      if (!x || !/^[CG][A-Z0-9]{6,}$/.test(String(x.id)) || channels.length >= 1000) continue;
+      channels.push({ id: x.id, name: label(x.name) || x.id, kind: x.is_private || x.is_group ? "private" : "public", member: Boolean(x.is_member) });
+    }
+    const dm = await pages("SLACK_LIST_ALL_CHANNELS", { types: "im", exclude_archived: true, limit: 200 }, "channels", 2);
+    if (dm.error) missingScopes.push("im:read");
+    for (const x of dm.items) {
+      if (!x || !/^D[A-Z0-9]{6,}$/.test(String(x.id)) || channels.length >= 1000 || x.user === "USLACKBOT") continue;
+      const who = /^[UW][A-Z0-9]{6,}$/.test(String(x.user ?? "")) ? x.user : null;
+      channels.push({ id: x.id, name: `DM: ${(who && nameOf.get(who)) || who || x.id}`, kind: "dm", member: true, ...(who ? { user: who } : {}) });
+    }
+    return { ok: true, team: c.identity.team, teamName: c.identity.teamName, origin: c.identity.origin, me: { id: c.identity.user, name: c.identity.userName }, channels, users, missingScopes };
+  } catch (e) {
+    if (e instanceof ConnectorError || e instanceof ComposioError) return { ok: false, outcome: e.kind, error: e.message };
+    throw e;
+  }
+}
+
+// The sign-in link opened in the person's browser, from here: it's never printed or handed to a screen.
+export function openUrl(url) {
+  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
+  return new Promise((resolve) => execFile(cmd, [url], { timeout: 15000 }, (err) => resolve(!err)));
+}
+
+const OPS = { status, verify, connect, finish, cancel, rename, browse };
+
+async function main() {
+  let o;
+  try { o = parse(process.argv.slice(2)); } catch (e) { process.stdout.write(JSON.stringify({ ok: false, outcome: "usage", error: e.message }) + "\n"); process.exit(2); }
+  const agent = knownAgent().agent;
+  if (agent) { process.stdout.write(JSON.stringify({ ok: false, outcome: "refused", error: `Connectors are set up by the person in Herdr, not by agents (this runs under ${agent})` }) + "\n"); process.exit(5); }
+  const fn = OPS[o.op];
+  if (!fn) { process.stdout.write(JSON.stringify({ ok: false, outcome: "usage", error: `no operation ${o.op ?? ""} (status, verify, connect, finish, cancel, rename, browse)` }) + "\n"); process.exit(2); }
+  try {
+    const r = await fn(o);
+    process.stdout.write(JSON.stringify(r) + "\n");
+  } catch (e) {
+    const kind = e instanceof ConnectorError || e instanceof ComposioError ? e.kind : "failed";
+    const msg = e instanceof ConnectorError || e instanceof ComposioError ? e.message : "The connector stopped on an error in Herdr";
+    process.stdout.write(JSON.stringify({ ok: false, outcome: kind, error: msg }) + "\n");
+    process.exit(kind === "usage" ? 2 : 0);
+  }
+}
+
+const self = (p) => { try { return realpathSync(p); } catch { return p; } };
+if (process.argv[1] && self(fileURLToPath(import.meta.url)) === self(process.argv[1])) main();

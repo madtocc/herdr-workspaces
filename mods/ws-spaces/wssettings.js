@@ -27,6 +27,9 @@
 // over: it opens floating in Files' one-file editor, stacked on this dialog. A file or workspace gone is never made
 // again. Esc, × and Cancel ask before dropping edits; nothing closes it while it writes.
 //
+// Connectors (connview.js): the workspace's connected accounts and the installation's Composio project. It acts at
+// once through the switcher's connector store; nothing there is part of Save changes.
+//
 // Keys: Tab and Shift-Tab walk every control (the two sections, Repos only, Show all, the search field, Choose
 // folder…, each row's switch and …; the name, group and hex fields, each group, Clear and each swatch; Undo and
 // Change…; the buttons), Space or Enter presses the lit one, ↑ ↓ move between the rows' switches (↓ from the search
@@ -43,6 +46,7 @@ import { exec } from "./posix.js";
 import { projectPaths, projectRows, hiddenNow, settingsText, removeWords, parseJsonc, matchRows, bulkHidden,
   hexColor, detailsNow, detailsText, groupHint, groupAsk, groupNames, rootChange, rootText, scanDue } from "./projfacts.js";
 import { openFloating } from "./floatfile.js";
+import { connectorsView } from "./connview.js";
 
 export const SETTINGS_SIZE = { width: 640, height: 600 };
 
@@ -70,7 +74,7 @@ export class SettingsDialog {
     this.dir = def?.dir ?? null;
     this.file = this.dir ? `${this.dir}/workspace.jsonc` : null;
     this.name = def?.name ?? this.wsId;
-    this.tab = p.settings?.tab === "details" ? "details" : "projects";
+    this.tab = ["details", "connectors"].includes(p.settings?.tab) ? p.settings.tab : "projects";
     this.handle = cx.focus_handle();
     this.handle.focus();
     this.scroll = ScrollHandle.new();
@@ -114,6 +118,12 @@ export class SettingsDialog {
     this.view = "settings"; // "review": Review root change, over both sections
     this.reviewed = null; // the preview (its key) the person was shown; Change root and save writes only that one
     this.reviewNote = null; // why the preview changed before it was confirmed
+    // Connectors (connview.js): the rename field, the sign-in being explained, the last ask and its error.
+    this.connNameIn = InputState.new({ value: "", placeholder: "Account name" });
+    this.connNameIn.on("change", (_e, cx) => cx.notify());
+    this.connNameIn.on("focus", (_e, cx) => { this.typing = "ws-set-conn-name"; this.focus = "ws-set-conn-name"; cx.notify(); });
+    this.connNameIn.on("blur", (_e, cx) => { if (this.typing === "ws-set-conn-name") this.typing = null; cx.notify(); });
+    this.connStart = null; this.connRenaming = null; this.connWaiting = null; this.connError = null;
     this.read(cx);
     this.scanRoot(cx);
     cx.timer.every(LOOK_MS, (cx) => this.look(cx));
@@ -161,7 +171,7 @@ export class SettingsDialog {
   // The search field has the keyboard: it said so, or Tab lit it (the field's own focus event may come late).
   inSearch() { return this.searching || this.focus === "ws-set-search"; }
   // The text fields Tab walks into, by their stop's id.
-  inputs() { return { "ws-set-search": this.searchIn, "ws-set-name": this.nameIn, "ws-set-group": this.groupIn, "ws-set-hex": this.colorIn }; }
+  inputs() { return { "ws-set-search": this.searchIn, "ws-set-name": this.nameIn, "ws-set-group": this.groupIn, "ws-set-hex": this.colorIn, "ws-set-conn-name": this.connNameIn }; }
   // A text field has the keyboard (Space and Enter type there): the one that said so, or the lit stop's.
   inInput() { return this.inSearch() || Boolean(this.typing) || this.focus in this.inputs(); }
 
@@ -248,6 +258,8 @@ export class SettingsDialog {
   // Each second: the file as it is now. A clean dialog follows it; a draft made on older text keeps its edits and
   // can't save until Reload… (the conflict). Not while it writes: its own write isn't someone else's.
   look(cx) {
+    // Connectors follows the switcher's store (sign-ins finishing, minutes left): drawn again each second while shown.
+    if (this.tab === "connectors" && this.view === "settings") cx.notify();
     if (this.saving || !this.file) return;
     this.followRoot(cx);
     cx.spawn(async (cx) => {
@@ -638,7 +650,7 @@ export class SettingsDialog {
       ]);
     } else {
       const nav = h_flex().px(20).gap(18).flex_none().border_b_1().border_color(t.border)
-        .children([["projects", "mods/workspace-chrome/folder.svg", "Projects"], ["details", "mods/workspace-chrome/settings.svg", "Workspace details"]].map(([id, ic, label]) => {
+        .children([["projects", "mods/workspace-chrome/folder.svg", "Projects"], ["details", "mods/workspace-chrome/settings.svg", "Workspace details"], ["connectors", "mods/workspace-chrome/layers.svg", "Connectors"]].map(([id, ic, label]) => {
           const sid = stop(`tab-${id}`, (cx) => { this.tab = id; cx.notify(); });
           const on = this.tab === id;
           return h_flex().id(sid).h(36).gap(7).items_center().cursor_pointer().border_b_2().border_color(on ? t.accent : "#00000000")
@@ -653,7 +665,7 @@ export class SettingsDialog {
         .when(Boolean(banner), (el) => el.child(div().mb(10).px(12).py(8).rounded(8).border_1()
           .border_color(this.conflict ? t.working : this.saveError ? t.blocked : t.input)
           .text_size(12.5).text_color(t.foreground).child(banner)))
-        .child(this.tab === "projects" ? this.projects(t, d, { stop, lit, button }) : this.detailsView(t, d, { stop, lit, button }));
+        .child(this.tab === "projects" ? this.projects(t, d, { stop, lit, button }) : this.tab === "connectors" ? connectorsView(this, t, d, { stop, lit, button }) : this.detailsView(t, d, { stop, lit, button }));
       const rs = this.root?.state;
       const msg = this.saving ? `Saving ${d.name}…` : this.conflict ? "Changed elsewhere" : this.detailsBad() ? "Check Workspace details."
         : rs === "checking" ? "Reading the new root…" : rs === "unreadable" ? "Can't read the new root" : rs ? "Root folder will change"
