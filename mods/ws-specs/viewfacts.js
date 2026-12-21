@@ -18,10 +18,6 @@ export const GROUPS = [
   { key: "declined", title: "Declined" },
   { key: "replaced", title: "Replaced" },
 ];
-// A group longer than LONG shows its first FIRST rows and "N more" until opened.
-export const LONG = 8;
-export const FIRST = 5;
-
 // A program's short name, as the Agents list says it ("claude-code" is claude).
 const APPS = { "claude-code": "claude", claude: "claude", codex: "codex", agy: "agy", antigravity: "agy", pi: "pi", gemini: "gemini" };
 // Who, from a recorded "claude t2a" / "you" / null: { name, terminal, you }.
@@ -166,9 +162,9 @@ export function acceptedWords(d, now = Date.now()) {
   return `Accepted by ${by?.name ?? "you"}${d.accepted_at ? ` · ${when(d.accepted_at, now)}` : ""}`;
 }
 
-// The list as drawn: [{ key, title, total, rows: [decision], more }]. q: the filter (title, id,
-// meta). open: the groups opened past FIRST. sel: the selected id (always shown).
-export function groupsOf(decisions, { q = "", open = new Set(), sel = null, ctx = {} } = {}) {
+// The list's groups: [{ key, title, total, rows: [decision] }], rows every decision that matches q (title, id, meta), in
+// order. How many of them are drawn is speclistfacts.js's (specsDraw), never this.
+export function groupsOf(decisions, { q = "", ctx = {} } = {}) {
   const words = String(q).toLowerCase().split(/\s+/).filter(Boolean);
   const hit = (d) => {
     if (!words.length) return true;
@@ -180,11 +176,7 @@ export function groupsOf(decisions, { q = "", open = new Set(), sel = null, ctx 
   for (const g of GROUPS) {
     const all = decisions.filter((d) => d.group === g.key && hit(d));
     if (!all.length) continue;
-    const cut = !words.length && !open.has(g.key) && all.length > LONG;
-    let rows = cut ? all.slice(0, FIRST) : all;
-    const s = sel ? all.find((d) => keyOf(d) === sel) : null;
-    if (cut && s && !rows.includes(s)) rows = [...rows, s];
-    out.push({ key: g.key, title: g.title, total: all.length, rows, more: cut ? all.length - rows.length : 0 });
+    out.push({ key: g.key, title: g.title, total: all.length, rows: all });
   }
   return out;
 }
@@ -968,25 +960,22 @@ function specRow0(s, ctx = {}) {
   }
 }
 
-// Items grouped as drawn: [{ key, title, total, rows, more }]. groups: SPEC_GROUPS or DOC_GROUPS;
-// groupOf(item) its group's key; keyOf(item); text(item) what the filter looks in.
-export function groupItems(items, groups, { groupOf, key, text, q = "", open = new Set(), sel = null }) {
+// Items grouped: [{ key, title, total, rows }], rows every item that matches the filter, in order (how many are drawn is
+// speclistfacts.js's specsDraw). groups: SPEC_GROUPS, DOC_GROUPS or MAP_GROUPS; groupOf(item) its group's key; text(item)
+// what the filter looks in.
+export function groupItems(items, groups, { groupOf, text, q = "" }) {
   const words = String(q).toLowerCase().split(/\s+/).filter(Boolean);
   const hit = (x) => !words.length || words.every((w) => String(text(x)).toLowerCase().includes(w));
   const out = [];
   for (const g of groups) {
     const all = items.filter((x) => groupOf(x) === g.key && hit(x));
     if (!all.length) continue;
-    const cut = !words.length && !open.has(g.key) && all.length > LONG;
-    let rows = cut ? all.slice(0, FIRST) : all;
-    const s = sel ? all.find((x) => key(x) === sel) : null;
-    if (cut && s && !rows.includes(s)) rows = [...rows, s];
-    out.push({ key: g.key, title: g.title, total: all.length, rows, more: cut ? all.length - rows.length : 0 });
+    out.push({ key: g.key, title: g.title, total: all.length, rows: all });
   }
   return out;
 }
 export const specGroupsOf = (specs, o = {}) => groupItems(specs, SPEC_GROUPS, {
-  groupOf: (s) => s.group, key: specKey, text: (s) => { const r = specRow(s, o.ctx ?? {}); return `${s.title ?? ""} ${s.id ?? ""} ${r.line} ${r.meta}`; }, ...o,
+  groupOf: (s) => s.group, text: (s) => { const r = specRow(s, o.ctx ?? {}); return `${s.title ?? ""} ${s.id ?? ""} ${r.line} ${r.meta}`; }, ...o,
 });
 // The first row of the first group (or the one picked before, if it's still there).
 export function firstOf(items, groups, groupOf, key, before) {
@@ -1813,7 +1802,7 @@ export function docRow(d, now = Date.now()) {
   return { line, meta: `${d.added_at ?? d.changed_at ? `added ${when(d.added_at ?? d.changed_at, now)}` : "not quoted yet"}${notText ? " · not a text file" : ""}`, tone: "idle" };
 }
 export const docGroupsOf = (docs, o = {}) => groupItems(docs, DOC_GROUPS, {
-  groupOf: docGroup, key: docKey, text: (d) => { const r = docRow(d); return `${d.name} ${r.line} ${r.meta}`; }, ...o,
+  groupOf: docGroup, text: (d) => { const r = docRow(d); return `${d.name} ${r.line} ${r.meta}`; }, ...o,
 });
 // The document's head line, { mono, rest }: "docs/checkout-prd.md" then "in Acme's own folder · changed 26 Nov".
 export function docSub(d, { name = "the workspace", docsDir = null, workspace = null, now = Date.now() } = {}) {

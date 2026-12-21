@@ -113,7 +113,7 @@ long() {
   set_file="$HOME/.herdr/settings.jsonc"
   if [ ! -e "$set_file" ]; then
     printf '{ "experimental": { "specs": true } }\n' >"$set_file" && echo "#settings" >>"$made"
-  elif ! grep -q '"specs"' "$set_file"; then
+  elif ! grep -Eq '"specs"[[:space:]]*:[[:space:]]*true' "$set_file"; then
     echo "sandbox: Specs wasn't turned on in Settings ($set_file is there already): turn it on in Settings > Experimental"
   fi
   # The bell: 200 updates in its log (ids long-sample-…), the last 100 read. Herdr trims its log to the newest 50

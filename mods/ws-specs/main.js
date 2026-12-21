@@ -81,6 +81,8 @@ import { gearTitle, gearLine, acceptLine, styleRow, stylePress, styleError, styl
 import { agentRowLines } from "./pickfacts.js";
 import { roundView, takeRecommendations, withPick, keptPicks, answerArgs, questionKey, openRows as roundRows, agentEnded, agentThereFrom, changePicks, unchangedPicks, saveArgs, answeredNumbers } from "./viewfacts.js";
 import { buildRowLines } from "./buildfacts.js";
+import { specsDraw, detailDraw, SPECS_CEILING } from "./speclistfacts.js";
+import { moreLine, earlierLine, pressMore, pressEarlier, drawnOf } from "./longlistfacts.js";
 import { mapsOf, mapKey, mapRow, mapGroupsOf, firstMap, mapSub, componentRows, componentsRight, drillRows, engineState, engineNote, engineError, openAnswer, makeMapPlan, updateMapPlan, mapBranch, mapStem, visualState, visualBranch } from "./mapviewfacts.js";
 
 const bin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
@@ -193,7 +195,8 @@ export default class Specs extends View {
     this.builderSeen = null; // the shown spec's builder as last drawn, to redraw when it starts or ends
     this.scanned = null;     // scan's notReviewed
     this.prs = {};           // id -> { number, state } for a decision's own branch
-    this.opened = new Set(); // groups opened past their first rows
+    this.paged = {};         // tab -> { key, end }: the group "Show 20 more" / "Show 20 earlier" was last pressed on
+    this.detailPaged = null; // { key, end, at }: the selected item's list (reviews, components) last pressed on
     this.busy = null;        // what's running: "load", an action's name
     this.error = null;       // what went wrong last, over the detail
     this.loadedAt = 0;
@@ -1905,6 +1908,53 @@ export default class Specs extends View {
     return el;
   }
 
+  // Under a list that isn't drawn whole: "180 more · Show 20 more" (accent link; with a filter typed "narrow the search").
+  // page: keeps what was pressed. pad: the line has the list rows' side padding.
+  moreRow(id, w, searching, t, page, pad = false) {
+    const m = moreLine(w, searching);
+    if (!m) return null;
+    return h_flex().flex_none().gap(4).items_center().when(pad, (el) => el.px(8)).py(4).text_size(12).text_color(t.dim).child(`${m.count} ·`)
+      .child(m.action ? div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8))
+        .on_click((_e, cx) => { page(pressMore(w)); cx.notify(); }).child(m.action) : div().child(m.note));
+  }
+  // Above a list whose first rows gave way: "Show 20 earlier".
+  earlierRow(id, w, t, page, pad = false) {
+    const text = earlierLine(w);
+    if (!text) return null;
+    return h_flex().flex_none().items_center().when(pad, (el) => el.px(8)).py(4).text_size(12)
+      .child(div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8))
+        .on_click((_e, cx) => { page(pressEarlier(w)); cx.notify(); }).child(text));
+  }
+
+  // A decision's reviews (the latest answer for each pull request or branch first, then the earlier ones) and the
+  // branches nobody reviewed yet, as its detail draws them.
+  decisionLists(d) {
+    const s = this.shows[keyOf(d)] ?? null;
+    const reviews = byLatest(s?.reviews);
+    const { latest, earlier } = latestReviews(reviews);
+    const nr = [...(s?.notReviewed ?? []), ...(this.scanned ?? []).filter((x) => x.id === d.id)];
+    const seen = new Set();
+    const notReviewed = nr.filter((x) => { const k = `${x.branch}|${x.worktree}`; if (seen.has(k)) return false; seen.add(k); return true; });
+    return { reviews, earlier, ordered: [...latest, ...reviews.filter((r) => earlier.has(r))], notReviewed };
+  }
+
+  // What the selected item's own lists that grow draw (speclistfacts.js detailDraw): a decision's reviews and unreviewed
+  // branches, a map's components. Their rows come out of the tab's ceiling; the list pane takes the rest.
+  detailDrawn() {
+    let lists = [], at = null;
+    if (this.tab === "decisions") {
+      const d = this.decisions.find((x) => keyOf(x) === this.sel);
+      if (d && d.group !== "unreadable") { const l = this.decisionLists(d); lists = [{ key: "reviews", total: l.ordered.length }, { key: "notReviewed", total: l.notReviewed.length }]; at = `d:${this.sel}`; }
+    } else if (this.tab === "maps") {
+      const m = this.selectedMap();
+      if (m && m.group !== "unreadable") { lists = [{ key: "components", total: componentRows(m).length }]; at = `m:${this.mapSel}`; }
+    }
+    const p = this.detailPaged;
+    return detailDraw(lists, { paged: p && at && p.at === at ? p : null });
+  }
+  // Keeps what was pressed under or over one of the selected item's lists.
+  detailPage(p) { this.detailPaged = { ...p, at: this.tab === "maps" ? `m:${this.mapSel}` : `d:${this.sel}` }; }
+
   // The list: Filter and + New (per tab), the tabs, the groups.
   listPane(t, narrow) {
     const alert = shared("workspaces.specs.alert")?.[this.workspace] ?? null;
@@ -1912,44 +1962,48 @@ export default class Specs extends View {
     const rows = [];
     const groupHead = (g) => h_flex().h(30).flex_none().px(8).pt(8).items_center().text_size(11.5).text_color(t.dim)
       .child(div().flex_1().child(g.title)).child(div().flex_none().child(String(g.total)));
-    const more = (g, set) => div().id(`specs-more-${this.tab}-${g.key}`).flex_none().px(8).py(4).text_size(11.5).text_color(t.dim).cursor_pointer()
-      .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => { set.add(g.key); cx.notify(); }).child(`${g.more} more`);
+    // Under a cut group: "180 more · Show 20 more" (link in accent), or with a filter typed "180 more · narrow the search".
+    // At the top of a group slid past its first rows: "Show 20 earlier" (longlistfacts.js).
+    const page = (p) => { (this.paged ??= {})[this.tab] = p; };
+    const more = (g) => this.moreRow(`specs-more-${this.tab}-${g.key}`, g.w, g.searching, t, page, true);
+    const earlier = (g) => this.earlierRow(`specs-earlier-${this.tab}-${g.key}`, g.w, t, page, true);
+    // Each tab's groups cut to what one render draws (speclistfacts.js), less the room the selected item's own long lists
+    // take; the selected row is always drawn.
+    const ceiling = SPECS_CEILING - this.detailDrawn().room;
+    const cut = (groups, sel, keyOf) => specsDraw(groups, { paged: this.paged?.[this.tab] ?? null, q, ceiling, sel, keyOf });
     let empty = null;
     if (this.tab === "specs") {
       const ctx = this.specRowCtx();
-      this.openedSpecs ??= new Set();
-      const groups = specGroupsOf(this.specs, { q, open: this.openedSpecs, sel: this.specSel, ctx });
+      const groups = cut(specGroupsOf(this.specs, { q, ctx }), this.specSel, specKey);
       for (const g of groups) {
-        rows.push(groupHead(g));
+        rows.push(groupHead(g), earlier(g));
         for (const x of g.rows) { const k = specKey(x); rows.push(this.rowEl(t, `specs-srow-${k}`, x.title || k, specRow(x, ctx), k === this.specSel, (cx) => this.selectSpec(k, cx))); }
-        if (g.more) rows.push(more(g, this.openedSpecs));
+        rows.push(more(g));
       }
       if (!groups.length) empty = this.specError ? `Specs can't be read: ${this.specError}` : q.trim() ? "No specs like that." : "No specs yet";
     } else if (this.tab === "docs") {
-      this.openedDocs ??= new Set();
-      const groups = docGroupsOf(this.docs ?? [], { q, open: this.openedDocs, sel: this.docSel });
+      const groups = cut(docGroupsOf(this.docs ?? [], { q }), this.docSel, docKey);
       for (const g of groups) {
-        rows.push(groupHead(g));
+        rows.push(groupHead(g), earlier(g));
         for (const x of g.rows) { const k = docKey(x); rows.push(this.rowEl(t, `specs-drow-${k}`, x.name, docRow(x), k === this.docSel, (cx) => this.selectDoc(k, cx))); }
-        if (g.more) rows.push(more(g, this.openedDocs));
+        rows.push(more(g));
       }
       if (!groups.length) empty = this.docError ? `The documents can't be read: ${this.docError}` : this.docs === null ? "Reading…" : q.trim() ? "No documents like that." : "No documents yet";
     } else if (this.tab === "maps") {
-      this.openedMaps ??= new Set();
-      const groups = mapGroupsOf(this.maps, { q, open: this.openedMaps, sel: this.mapSel });
+      const groups = cut(mapGroupsOf(this.maps, { q }), this.mapSel, mapKey);
       for (const g of groups) {
-        rows.push(groupHead(g));
+        rows.push(groupHead(g), earlier(g));
         for (const x of g.rows) { const k = mapKey(x); rows.push(this.rowEl(t, `specs-mrow-${k}`, x.title || k, mapRow(x), k === this.mapSel, (cx) => this.selectMap(k, cx))); }
-        if (g.more) rows.push(more(g, this.openedMaps));
+        rows.push(more(g));
       }
       if (!groups.length) empty = this.mapError ? `Maps can't be read: ${this.mapError}` : this.mapList === null ? "Reading…" : q.trim() ? "No maps like that." : "No maps yet";
     } else {
       const ctx = this.rowCtx();
-      const groups = groupsOf(this.decisions, { q, open: this.opened, sel: this.sel, ctx });
+      const groups = cut(groupsOf(this.decisions, { q, ctx }), this.sel, keyOf);
       for (const g of groups) {
-        rows.push(groupHead(g));
+        rows.push(groupHead(g), earlier(g));
         for (const d of g.rows) rows.push(this.row(t, d, ctx));
-        if (g.more) rows.push(more(g, this.opened));
+        rows.push(more(g));
       }
       if (!groups.length) empty = q.trim() ? "No decisions like that." : "No decisions yet";
     }
@@ -1986,7 +2040,7 @@ export default class Specs extends View {
         .child(this.gearButton(t))
         .child(add))
       .child(h_flex().flex_none().px(10).pb(4).gap(4).items_center().children(TABS.map((x) => tab(x.key, x.title))))
-      .child(v_flex().id(`specs-list-${this.tab}`).flex_1().min_h(0).overflow_y_scrollbar().px(6).pb(10).gap(1).children(rows));
+      .child(v_flex().id(`specs-list-${this.tab}`).flex_1().min_h(0).overflow_y_scrollbar().px(6).pb(10).gap(1).children(rows.filter(Boolean)));
   }
 
   // The Specs rows' context: what each waiting spec's agent was told, the pull requests of spec branches.
@@ -2398,13 +2452,13 @@ export default class Specs extends View {
     }
 
     // Checked in reviews, and what nobody reviewed yet.
-    const nr = [...(s?.notReviewed ?? []), ...(this.scanned ?? []).filter((x) => x.id === d.id)];
-    const seenNr = new Set();
-    const notReviewed = nr.filter((x) => { const k = `${x.branch}|${x.worktree}`; if (seenNr.has(k)) return false; seenNr.add(k); return true; });
+    const { ordered, earlier, notReviewed } = this.decisionLists(d);
     if (reviews.length || notReviewed.length) {
-      const { earlier } = latestReviews(reviews);
+      const dd = this.detailDrawn().windows;
+      const rw = dd.get("reviews"), nw = dd.get("notReviewed");
       out.push(this.section(t, "Checked in reviews", reviewCount(reviews), [
-        ...reviews.map((r, i) => v_flex().flex_none().gap(3).when(earlier.has(r), (el) => el.opacity(0.6))
+        this.earlierRow(`specs-rev-earlier-${key}`, rw, t, (p) => this.detailPage(p)),
+        ...(rw ? drawnOf(ordered, rw) : []).map((r, i) => v_flex().flex_none().gap(3).when(earlier.has(r), (el) => el.opacity(0.6))
           .child(h_flex().gap(10).items_center()
             .child(div().flex_none().px(6).py(1).rounded(5).border_1().text_size(11.5)
               .border_color(alpha(r.verdict === "against" ? t.blocked : green(t), "88")).text_color(r.verdict === "against" ? t.blocked : green(t))
@@ -2412,8 +2466,11 @@ export default class Specs extends View {
             .child(div().flex_1().min_w(0).truncate().text_size(12.5).child([r.pr != null ? `PR #${r.pr}` : r.branch ?? "", r.card ? `${r.card}${this.cards[r.card]?.title ? ` ${this.cards[r.card].title}` : ""}` : ""].filter(Boolean).join(" · ")))
             .child(div().flex_none().text_size(11.5).text_color(t.dim).child(`${whoName(r.by) ?? r.by ?? ""} · ${when(r.at)}${earlier.has(r) ? " · earlier" : ""}`)))
           .when(Boolean(r.said), (el) => el.child(div().pl(2).text_size(12).text_color(t.muted).child(`“${r.said}”`)))),
-        ...notReviewed.map((x) => this.quiet(t, `Not reviewed yet: ${x.branch}${x.card ? ` (${x.card})` : ""} changes ${listWords((x.files ?? []).slice(0, 3))}${(x.files ?? []).length > 3 ? ` and ${x.files.length - 3} more` : ""}.`)),
-      ]));
+        this.moreRow(`specs-rev-more-${key}`, rw, false, t, (p) => this.detailPage(p)),
+        this.earlierRow(`specs-nr-earlier-${key}`, nw, t, (p) => this.detailPage(p)),
+        ...(nw ? drawnOf(notReviewed, nw) : []).map((x) => this.quiet(t, `Not reviewed yet: ${x.branch}${x.card ? ` (${x.card})` : ""} changes ${listWords((x.files ?? []).slice(0, 3))}${(x.files ?? []).length > 3 ? ` and ${x.files.length - 3} more` : ""}.`)),
+        this.moreRow(`specs-nr-more-${key}`, nw, false, t, (p) => this.detailPage(p)),
+      ].filter(Boolean)));
     }
 
     // Waiting on it: the card it was proposed on, and whether its agent is there.
@@ -2772,7 +2829,12 @@ export default class Specs extends View {
     ]));
     out.pinned = out.length;
     if (msg?.ok && msg.warnings.length) out.push(v_flex().flex_none().pt(10).gap(2).children(msg.warnings.map((w) => this.quiet(t, `Note: ${w}`))));
-    out.push(this.section(t, "Components", componentsRight(m), componentRows(m).map((c, i) => this.componentEl(t, key, c, i))));
+    const cw = this.detailDrawn().windows.get("components");
+    out.push(this.section(t, "Components", componentsRight(m), [
+      this.earlierRow(`specs-c-earlier-${key}`, cw, t, (p) => this.detailPage(p)),
+      ...(cw ? drawnOf(componentRows(m), cw) : []).map((c, i) => this.componentEl(t, key, c, i)),
+      this.moreRow(`specs-c-more-${key}`, cw, false, t, (p) => this.detailPage(p)),
+    ].filter(Boolean)));
     const dr = drillRows(m);
     if (dr.length) out.push(this.section(t, "Drills down to", null, dr.map((d, i) => {
       const go = d.target && this.maps.some((x) => x.id === d.target);

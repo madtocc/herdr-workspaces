@@ -89,8 +89,77 @@ function boardGuards(main) {
   return bad;
 }
 
+// Specs' four tabs (Decisions, Specs, Docs, Maps): speclistfacts.js specsDraw, with the groups built by viewfacts.js
+// groupsOf / groupItems as main.js builds them.
+async function specsCases(m) {
+  const v = await load("mods/ws-specs/viewfacts.js"), mv = await load("mods/ws-specs/mapviewfacts.js");
+  const tabs = [
+    { tab: "Decisions", keys: v.GROUPS.map((g) => g.key), item: (g, i) => ({ id: `d-${g}-${i}`, title: `Decision ${g} ${i}`, group: g, status: "accepted" }),
+      groups: (items, q) => v.groupsOf(items, { q }), keyOf: v.keyOf,
+      detail: [["the selected decision has 200 reviews and 200 unreviewed branches", [{ key: "reviews", total: N }, { key: "notReviewed", total: N }]], ["the selected decision has 3 reviews", [{ key: "reviews", total: 3 }]]] },
+    { tab: "Specs", keys: v.SPEC_GROUPS.map((g) => g.key), item: (g, i) => ({ id: `s-${g}-${i}`, title: `Spec ${g} ${i}`, group: g, status: "accepted", file: `s-${g}-${i}/spec.md`, slices: [] }),
+      groups: (items, q) => v.specGroupsOf(items, { q, ctx: {} }), keyOf: v.specKey },
+    { tab: "Docs", keys: v.DOC_GROUPS.map((g) => g.key), item: (g, i) => ({ name: `doc-${g}-${i}.md`, group: g, home: "acme", where: "docs", quoted: [] }),
+      groups: (items, q) => v.docGroupsOf(items, { q }), keyOf: v.docKey },
+    { tab: "Maps", keys: mv.MAP_GROUPS.map((g) => g.key), item: (g, i) => ({ id: `m-${g}-${i}`, title: `Map ${g} ${i}`, group: g, repo: g === "repo" ? "api" : null, home: "acme", file: `m-${g}-${i}.architecture.json`, components: [] }),
+      groups: (items, q) => mv.mapGroupsOf(items, { q }), keyOf: mv.mapKey,
+      detail: [["the selected map has 200 components", [{ key: "components", total: N }]]] },
+  ];
+  const out = [];
+  for (const t of tabs) {
+    const shapes = [
+      [`200 rows in ${t.keys[1]}`, [[t.keys[1], N]]],
+      ["200 rows in every group", t.keys.map((g) => [g, N])],
+      ["8 rows in every group (none cut by LONG)", t.keys.map((g) => [g, 8])],
+      ["9 rows in every group (all cut to their first rows)", t.keys.map((g) => [g, 9])],
+      [`200 rows in ${t.keys[1]}, a few in the others`, t.keys.map((g, i) => [g, i === 1 ? N : 3])],
+    ];
+    // The selected item's own long lists (a decision's reviews and unreviewed branches, a map's components) share
+    // DETAIL_ROWS of the tab's ceiling: speclistfacts.js detailDraw, its windows counted beside the list's.
+    const details = [[], ...(t.detail ?? [])];
+    for (const [name, counts] of shapes) for (const [dname, dlists] of details) {
+      const items = counts.flatMap(([g, n]) => Array.from({ length: n }, (_, i) => t.item(g, i)));
+      const draw = (q, sel) => (paged) => {
+        const dd = m.detailDraw(dlists, { paged: paged?.fold ? paged : null });
+        const d = m.specsDraw(t.groups(items, q), { paged: paged && !paged.fold ? paged : null, q, ceiling: m.SPECS_CEILING - dd.room, sel, keyOf: t.keyOf });
+        const drawn = [...dd.windows.values()].reduce((a, w) => a + (w.to - w.from), 0);
+        return { windows: [...d.map((g) => g.w), ...[...dd.windows.values()].map((w) => ({ ...w, fold: true }))], count: m.drawnRows(d) + drawn };
+      };
+      const last = items[items.length - 1];
+      const label = `Specs, ${t.tab} tab: ${name}${dname ? `, ${dname}` : ""}`;
+      out.push({ name: label, ceiling: m.SPECS_CEILING, draw: draw("", null) });
+      out.push({ name: `${label}, a filter typed`, ceiling: m.SPECS_CEILING, search: true, draw: draw("e", null) });
+      out.push({ name: `${label}, the selected row is past the drawn ones`, ceiling: m.SPECS_CEILING, pin: true, draw: draw("", t.keyOf(last)) });
+    }
+  }
+  return out;
+}
+
+// main.js draws every group of every tab through specsDraw, and from its rows.
+function specsGuards(main) {
+  const bad = [];
+  const cut = /const cut = \(groups, sel, keyOf\) => specsDraw\(groups, \{([^}]*)\}\)/.exec(main);
+  if (!cut) bad.push("no `const cut = (groups, sel, keyOf) => specsDraw(groups, { … })` found (renamed? update specsGuards)");
+  else {
+    if (!/\bq\b/.test(cut[1])) bad.push("specsDraw isn't given the typed filter (q): a filtered tab would page instead of saying \"narrow the search\"");
+    if (!/ceiling/.test(cut[1]) || !/SPECS_CEILING - this\.detailDrawn\(\)\.room/.test(main)) bad.push("the list isn't drawn within SPECS_CEILING less detailDrawn().room: the selected item's lists would add to it");
+  }
+  if (!/detailDraw\(lists,/.test(main)) bad.push("no detailDraw(lists, …) found (renamed? update specsGuards)");
+  for (const v of ["ordered", "notReviewed", "componentRows(m)"]) if (!new RegExp(String.raw`drawnOf\(${v.replace(/[()]/g, "\\$&")},`).test(main)) bad.push(`the selected item's ${v} isn't drawn through drawnOf(${v}, …): it would draw whole`);
+  for (const f of ["groupsOf", "specGroupsOf", "docGroupsOf", "mapGroupsOf"]) {
+    const calls = [...main.matchAll(new RegExp(String.raw`(^|[^\w.])${f}\(`, "g"))];
+    if (!calls.length) bad.push(`no ${f}( call found (renamed? update specsGuards)`);
+    for (const c of calls) if (!main.slice(0, c.index + c[1].length).endsWith("cut(")) bad.push(`${f}( isn't drawn through cut( (specsDraw): the tab would draw its whole list`);
+  }
+  const loops = [...main.matchAll(/for \(const \w+ of (\w+)\.rows\)/g)].filter((x) => x[1] === "g");
+  if (loops.length < 4) bad.push(`${loops.length} of the 4 tabs' rows are drawn from the groups' rows (for (const … of g.rows)): a tab draws from somewhere else`);
+  if (/\bg\.more\b/.test(main)) bad.push("a group's `.more` is drawn: the old \"N more\" that opened the whole group");
+  return bad;
+}
+
 const SCREENS = [
   { screen: "the board (ws-board)", mod: "ws-board", file: "boardlistfacts.js", uses: ["boardDraw", "sectionsOf"], guards: boardGuards, cases: boardCases },
+  { screen: "Specs (ws-specs)", mod: "ws-specs", file: "speclistfacts.js", uses: ["specsDraw"], guards: specsGuards, cases: specsCases },
 ];
 
 for (const s of SCREENS) {
@@ -102,7 +171,7 @@ for (const s of SCREENS) {
   for (const g of s.guards ? s.guards(main) : []) fail(`${s.screen}: mods/${s.mod}/main.js: ${g}`, `draw each list from ${s.file}'s result`);
   let m, r;
   try { m = await load(path); r = await load(rule); } catch (e) { fail(`${s.screen}: ${path} doesn't load (${String(e?.message ?? e).split("\n")[0]})`, "fix it: it must load under plain Node"); continue; }
-  const cases = s.cases(m);
+  const cases = await s.cases(m);
   if (!cases.length) fail(`${s.screen}: no cases`, "give it at least one list of 200 in scripts/check-long-lists.mjs");
   for (const c of cases) {
     const most = c.ceiling + (c.pin ? 1 : 0);
