@@ -317,6 +317,148 @@ export function wsView(file, error = null) {
 export const pickable = (view, service) => arr(view?.connections).filter((c) => c.service === service && c.status === "connected")
   .sort((a, b) => a.name.localeCompare(b.name));
 
+// --- Setup's pickers (ws-always): one account, picked by the person, then that account's resources ---
+//
+// A form holds { kind, connection, secret? (Slack's token path), browse, gen, <field>: { id: name } }. browse is null
+// (nothing listed), { loading: true }, { data, loadingMore?, moreError? } or { error, why }. gen counts the form's
+// account changes and loads: an answer is kept only when the ticket it was asked with still fits (takeBrowse), so a
+// late answer for an account no longer picked, or for an older load, changes nothing.
+
+// What each service's source picks: the browse answer's list, the form's field, and the words for one and many.
+export const PICKS = {
+  slack: { list: "channels", field: "chans", one: "conversation", many: "conversations", load: "Load channels & people" },
+  github: { list: "repos", field: "repos", one: "repository", many: "repositories", load: "Load repositories" },
+  googlecalendar: { list: "calendars", field: "calendars", one: "calendar", many: "calendars", load: "Load calendars" },
+  gmail: { list: "labels", field: "labels", one: "label", many: "labels", load: "Load labels" },
+};
+// The order a list is shown in, set once when it arrives (never in a render).
+const ORDER = {
+  slack: (x, y) => (x.kind === "dm" ? 2 : x.member ? 0 : 1) - (y.kind === "dm" ? 2 : y.member ? 0 : 1) || String(x.name).localeCompare(String(y.name)),
+  github: (x, y) => Number(x.archived) - Number(y.archived) || String(x.name).localeCompare(String(y.name)),
+  googlecalendar: (x, y) => Number(y.primary) - Number(x.primary) || String(x.name).localeCompare(String(y.name)),
+  gmail: (x, y) => Number(y.system) - Number(x.system) || String(x.name).localeCompare(String(y.name)),
+};
+// What search matches on, made once per item when it arrives.
+const keyOf = (x) => `${str(x?.name)} ${str(x?.displayName)} ${str(x?.id)}`.toLowerCase();
+
+// The account step: this workspace's connected accounts of the service (none preselected) and how the form's pick
+// stands: "none" (no account connected here), "choose" (accounts, none picked), "picked", "expired" (picked, its
+// sign-in ended: Reconnect keeps the selection) or "gone" (picked, not connected here any more).
+export function accountStep(view, service, picked) {
+  const conns = pickable(view, service);
+  const c = picked ? arr(view?.connections).find((x) => x.id === picked && x.service === service) ?? null : null;
+  const state = !picked ? (conns.length ? "choose" : "none") : !c ? "gone" : c.status !== "connected" ? "expired" : "picked";
+  return { conns, state, connection: c };
+}
+// Accounts connected since the person pressed Connect from this form (known: the ids there then), so the form can say
+// which one is new. Still not picked for them.
+export const newAccounts = (conns, known) => (Array.isArray(known) ? arr(conns).filter((c) => !known.includes(c.id)) : []);
+
+// Another account (or, for Slack, a token from Secrets) picked: what was listed and picked for the old one goes and
+// an answer still coming for it no longer fits. The same one again changes nothing. Returns whether it changed.
+export function pickAccount(f, id, { secret = null } = {}) {
+  if (!f || ((f.connection ?? null) === (id ?? null) && (f.secret ?? null) === (secret ?? null))) return false;
+  const p = PICKS[f.kind];
+  Object.assign(f, { connection: id ?? null, browse: null, me: null, meName: null, gen: (num(f.gen) ?? 0) + 1, ...(p ? { [p.field]: {} } : {}) });
+  if (f.kind === "slack") Object.assign(f, { secret: secret ?? null, team: null, teamName: null, origin: null, people: {} });
+  return true;
+}
+// A load starting (more: the next page of what's listed): the ticket its answer must still fit.
+export function browseTicket(f, { more = false } = {}) {
+  f.gen = (num(f.gen) ?? 0) + 1;
+  const after = more ? f.browse?.data?.next ?? null : null;
+  f.browse = after ? { ...f.browse, loadingMore: true, moreError: null } : { loading: true };
+  return { gen: f.gen, connection: f.connection ?? null, secret: f.secret ?? null, after };
+}
+export const ticketFits = (f, t) => Boolean(f && t && f.gen === t.gen && (f.connection ?? null) === t.connection && (f.secret ?? null) === t.secret);
+// An answer (the connectors' browse JSON, or { ok: false, outcome, error } when none came) into the form, if its
+// ticket still fits: a list sorted and made searchable, a later page joined to it (each id once), a refusal kept with
+// its kind (no_permission, expired, identity, rate, …). Returns whether it was taken.
+export function takeBrowse(f, t, answer) {
+  if (!ticketFits(f, t)) return false;
+  const p = PICKS[f.kind], j = obj(answer);
+  const prev = t.after ? f.browse?.data ?? null : null;
+  if (!p || !j?.ok || !Array.isArray(j[p.list])) {
+    const error = label(j?.error, 200) || `The ${p?.many ?? "list"} couldn't be listed`;
+    f.browse = prev ? { data: prev, moreError: error } : { error, why: str(j?.outcome) || "failed" };
+    return true;
+  }
+  const prep = (list) => arr(list).filter((x) => obj(x) && typeof x.id === "string").map((x) => ({ ...x, key: keyOf(x) }));
+  const join = (old, add) => { const seen = new Set(old.map((x) => x.id)); return [...old, ...add.filter((x) => !seen.has(x.id) && seen.add(x.id))]; };
+  const list = prev ? join(prev[p.list], prep(j[p.list])) : prep(j[p.list]);
+  list.sort(ORDER[f.kind]);
+  const data = { ...j, [p.list]: list };
+  if (f.kind === "slack") data.users = (prev ? join(arr(prev.users), prep(j.users)) : prep(j.users)).sort((x, y) => str(x.displayName).localeCompare(str(y.displayName)));
+  data.next = typeof j.next === "string" ? j.next : null;
+  f.browse = { data };
+  return true;
+}
+// Search over what's listed, kept between renders while neither the words nor the list change.
+export function searchHits(f, query, list) {
+  const q = str(query).trim().toLowerCase();
+  if (!q) return arr(list);
+  const m = f.hitsMemo;
+  if (m && m.q === q && m.list === list) return m.hits;
+  const hits = arr(list).filter((x) => (x.key ?? keyOf(x)).includes(q));
+  f.hitsMemo = { q, list, hits };
+  return hits;
+}
+// How each service's account gets a missing permission back.
+const REGRANT = {
+  slack: "Reconnect it in Connectors and allow Herdr to list its channels",
+  github: "Reconnect it in Connectors and grant access to its repositories (for an organization, ask its owner to approve Composio's app)",
+  googlecalendar: "Reconnect it in Connectors and tick “See your calendars” when Google asks",
+  gmail: "Reconnect it in Connectors and tick “Read your email messages and settings” when Google asks",
+};
+const EMPTY = {
+  slack: (n) => `${n} lists no channel or DM Herdr can watch. Join or start one in Slack, then Load again.`,
+  github: (n) => `${n} can't see any repository. Create one or get access on GitHub, then Load again, or pick another account.`,
+  googlecalendar: (n, d) => `${n} has no calendar whose events can be read${d.freeBusy ? ` (${d.freeBusy} show free/busy only)` : ""}. Ask for “See all event details” on one, then Load again.`,
+  gmail: (n) => `${n} has no label a watch can use. Make one in Gmail, then Load again.`,
+};
+// The resource step as it stands (render reads this; it never asks anything): { state, text?, actions, hits, list,
+// next }. state: idle · loading · no_permission · expired · identity · rate · error · empty · no_match · list. Each
+// state that stops the person has its own words and its own way on (actions: load, further, clear, reconnect,
+// connectors, other).
+export function pickerView(f, { query = "", account = "This account" } = {}) {
+  const p = PICKS[f?.kind];
+  const b = f?.browse ?? null;
+  if (!p || !b) return { state: "idle", actions: ["load"], hits: [], list: [], next: null };
+  if (b.loading) return { state: "loading", actions: [], hits: [], list: [], next: null };
+  if (b.error) {
+    if (b.why === "no_permission") return { state: "no_permission", text: `${b.error}. ${REGRANT[f.kind]}, or pick another account. What you picked stays.`, actions: ["reconnect", "load", "other"], hits: [], list: [], next: null };
+    if (b.why === "expired") return { state: "expired", text: `${b.error}. What you picked stays.`, actions: ["reconnect", "other"], hits: [], list: [], next: null };
+    if (b.why === "identity") return { state: "identity", text: `${b.error}. Check that account in Connectors; nothing falls back to another one.`, actions: ["connectors", "other"], hits: [], list: [], next: null };
+    if (b.why === "rate") return { state: "rate", text: b.error, actions: ["load"], hits: [], list: [], next: null };
+    return { state: "error", text: b.error, actions: ["load"], hits: [], list: [], next: null };
+  }
+  const d = b.data, list = arr(d?.[p.list]), next = d?.next ?? null;
+  if (f.kind === "slack" && !list.length && arr(d?.missingScopes).includes("channels:read"))
+    return { state: "no_permission", text: `${account} didn't allow listing its channels (missing permission). ${REGRANT.slack}, or pick another account. What you picked stays.`, actions: ["reconnect", "load", "other"], hits: [], list, next };
+  if (!list.length && !next) return { state: "empty", text: EMPTY[f.kind](account, d ?? {}), actions: ["load", "other"], hits: [], list, next };
+  const hits = searchHits(f, query, list);
+  const q = str(query).trim();
+  if (q && !hits.length) return { state: "no_match", text: next ? `No ${p.one} matches “${q}” among the ${list.length} listed so far. Search further to look through the rest of ${account}.`
+    : `No ${p.one} matches “${q}” in ${account}${f.kind === "gmail" ? "'s labels (all of them are listed)" : ""}. Check the spelling, or clear the search.`, actions: next ? ["further", "clear"] : ["clear"], hits, list, next };
+  return { state: "list", actions: next ? ["further"] : [], hits, list, next };
+}
+// What's picked but not in the account's list, once the whole list is there (no next): gone, or no longer visible to
+// that account. It stays picked (never swapped for anything else); the watch says it isn't covered. Names, 5 at most.
+export function unlisted(f) {
+  const p = PICKS[f?.kind], d = f?.browse?.data;
+  if (!p || !d || d.next) return [];
+  const have = d.ids ?? (d.ids = new Set(arr(d[p.list]).map((x) => x.id)));
+  return Object.entries(obj(f[p.field]) ?? {}).filter(([id]) => !have.has(id)).slice(0, 5).map(([id, n]) => str(n) || id);
+}
+// Why a source can't be added yet (null when it can). An empty selection never stands for everything: it's refused.
+export function selectionWhy(f) {
+  const p = PICKS[f?.kind];
+  if (!p) return "Pick a kind of source";
+  if (!f.connection && !(f.kind === "slack" && f.secret)) return f.kind === "slack" ? "Pick a connected account or a Slack token first" : `Pick a connected ${serviceOf(f.kind)?.name ?? f.kind} account first`;
+  if (!Object.keys(obj(f[p.field]) ?? {}).length) return `Pick at least one ${p.one}: none picked never means all of them`;
+  return null;
+}
+
 // --- reads waiting: the project's allowance used up, or one account rate limited (holds.json) ---
 
 // A reader that met either writes a hold; while it lasts no check runs the reader again (the runner records why and

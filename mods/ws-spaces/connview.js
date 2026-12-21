@@ -59,7 +59,9 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
   const busy = Boolean(dlg.connWaiting);
   const line = (id, text, tone = "muted") => div().id(id).text_size(12).text_color(t[tone] ?? t.muted).child(text);
 
-  // The disclosure before a sign-in (criterion 2), in place of the list.
+  // The disclosure before a sign-in (criterion 2), in place of the list. Without a working project there's no sign-in
+  // to explain: the list says how to set it up.
+  if (dlg.connStart && store && !ready) dlg.connStart = null;
   if (dlg.connStart) {
     const dis = disclosure({ wsName, service: dlg.connStart });
     return v_flex().flex_1().min_h(0).gap(12)

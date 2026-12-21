@@ -254,6 +254,8 @@
 //   workspaces.always.ask     [{ id, at, action, ws, agent?, … }]: what their screen asks this copy's store (always.js)
 //   workspaces.always.answer  { [ask id]: { ok, error?, agent?, at } }: its answers
 //   workspaces.always.open    { ws, agent | "new", finding?, at }: which agent their screen shows ("show/agent/…")
+//   workspaces.always.intent  { ws, agent, tab, add?, approve?, at }: "show/agent/<ws>/<agent>/setup/…" asks ws-always for its
+//                             Setup with a kind's source form (add) or a source's approval (approve) open
 //   workspaces.usage     { <plan>: { rows, at, from, tried } }: each plan's usage, read by ws-status's bar for its panel
 //   workspaces.usage.ask { at }: ws-status's panel asks the bar to read the usage again
 //
@@ -2894,6 +2896,16 @@ export default class Workspaces extends View {
     if (key === "agent") {
       if (!plain(card) || !(shared("workspaces.defs") ?? []).some((d) => d.id === ws)) return;
       if (this.away(ws, { kind: "action", name: `ws-switcher.${c}` })) return;
+      // …/setup/<slack | github | googlecalendar | gmail>: its Setup with that kind's source form open; …/setup/approve-<source>:
+      // that source's approval (what it runs), open. Nothing is added or approved by the address itself.
+      const what = c.split("/")[5];
+      if (how === "setup" && card !== "new") {
+        const add = ["slack", "github", "googlecalendar", "gmail"].includes(what) ? what : null;
+        const approve = /^approve-[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(what ?? "")) ? what.slice(8) : null;
+        setShared("workspaces.always.intent", { ws, agent: card, tab: "setup", ...(add ? { add } : {}), ...(approve ? { approve } : {}), at: Date.now() });
+        setShared(ALWAYS_OPEN, { ws, agent: card, at: Date.now() });
+        return this.openScreen(ws, "agent", cx);
+      }
       // …/<finding>: Discuss on that finding (Needs you's Discuss, a notice): the same conversation, about it.
       setShared(ALWAYS_OPEN, { ws, agent: card, ...(plain(how) ? { finding: how } : {}), at: Date.now() });
       return this.openScreen(ws, "agent", cx);

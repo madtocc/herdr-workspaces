@@ -47,6 +47,7 @@ import { projectPaths, projectRows, hiddenNow, settingsText, removeWords, parseJ
   hexColor, detailsNow, detailsText, groupHint, groupAsk, groupNames, rootChange, rootText, scanDue } from "./projfacts.js";
 import { openFloating } from "./floatfile.js";
 import { connectorsView } from "./connview.js";
+import { serviceOf } from "./connfacts.js";
 
 export const SETTINGS_SIZE = { width: 640, height: 600 };
 
@@ -124,6 +125,8 @@ export class SettingsDialog {
     this.connNameIn.on("focus", (_e, cx) => { this.typing = "ws-set-conn-name"; this.focus = "ws-set-conn-name"; cx.notify(); });
     this.connNameIn.on("blur", (_e, cx) => { if (this.typing === "ws-set-conn-name") this.typing = null; cx.notify(); });
     this.connStart = null; this.connRenaming = null; this.connWaiting = null; this.connError = null; this.connDisconnect = null;
+    // Opened from a source's Setup (Connect a Gmail account…): straight on that service's sign-in, its disclosure first.
+    if (this.tab === "connectors" && serviceOf(p.settings?.connect)?.ready) this.connStart = p.settings.connect;
     this.read(cx);
     this.scanRoot(cx);
     cx.timer.every(LOOK_MS, (cx) => this.look(cx));

@@ -10,9 +10,10 @@
 //   node cli.js finish  --ws W --attempt a-… [--wait S]  waits (S seconds at most) for that sign-in, verifies it, saves it
 //   node cli.js cancel  --ws W --attempt a-…             the sign-in taken back; W's connections untouched
 //   node cli.js rename  --ws W --connection c-… --name N
-//   node cli.js browse  --ws W --connection c-…          Slack: channels and people; GitHub: repositories; Google
+//   node cli.js browse  --ws W --connection c-… [--after N]   Slack: channels and people; GitHub: repositories; Google
 //                                                        Calendar: calendars; Gmail: labels (names and ids, never a
-//                                                        message, a pull request or an event)
+//                                                        message, a pull request or an event). An answer that stops
+//                                                        short names where to go on (next); --after next lists on.
 //   node cli.js disconnect --ws W --connection c-…       off here at once, then Composio asked to revoke the sign-in
 //   node cli.js revoke  --ws W --connection c-…          that revocation tried again (access here stays off)
 //
@@ -40,7 +41,7 @@ export function parse(argv) {
   const o = { op: argv[0] ?? null };
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i], v = argv[i + 1];
-    if (!/^--(ws|service|attempt|connection|name|wait|for)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
+    if (!/^--(ws|service|attempt|connection|name|wait|for|after)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
     o[a.slice(2)] = v; i++;
   }
   return o;
@@ -271,10 +272,13 @@ export async function rename({ ws, connection, name }) {
 
 // For Setup: the account's channels and people, by name and id (never a message), after checking it's still the
 // verified account it was connected as. The same shape as the direct Slack reader's --browse.
-export async function browse({ ws, connection, fetchFn }) {
+export async function browse({ ws, connection, after = null, fetchFn }) {
   if (!plainWs(ws) || !connId(connection)) throw new ConnectorError("usage", "browse needs --ws and --connection c-…");
   const c = readConnections(ws).connections.find((x) => x.id === connection);
   if (!c) return { ok: false, outcome: "gone", error: "That account isn't connected in this workspace" };
+  // Where an earlier answer stopped (its next): only this service's own, else nothing is read.
+  const from = after == null ? null : unpackNext(after, c.service);
+  if (after != null && !from) throw new ConnectorError("usage", "browse --after takes the next an earlier browse of this account gave");
   const k = projectKey();
   const api = client({ key: k.value, fetchFn });
   try {
@@ -282,24 +286,26 @@ export async function browse({ ws, connection, fetchFn }) {
     if (acc.status !== "ACTIVE") { await markExpired(ws, c.id, c.account); return { ok: false, outcome: "expired", error: `${c.name}'s sign-in is no longer active: Reconnect it in Workspace settings > Connectors` }; }
     const id = await identityFor(api, c.service, c.account);
     if (!identityMatches(id, c.identity)) return { ok: false, outcome: "identity", error: `${c.name} now signs in as ${identityLabel({ service: c.service, identity: id })}, not the account it was connected as: nothing was listed` };
-    if (c.service === "github") return githubRepos(api, c);
-    if (c.service === "googlecalendar") return calendarList(api, c, id.timeZone);
-    if (c.service === "gmail") return gmailLabels(api, c);
-    const pages = async (slug, args, key, max) => {
+    if (c.service === "github") return await githubRepos(api, c, from);
+    if (c.service === "googlecalendar") return await calendarList(api, c, id.timeZone, from);
+    if (c.service === "gmail") return await gmailLabels(api, c);
+    // Slack: users and channels each go on from their own cursor (--after: only what was left; DMs come whole the first time).
+    const pages = async (slug, args, key, max, start) => {
       const out = [];
-      let cursor = null;
+      let cursor = start ?? null;
       for (let i = 0; i < max; i++) {
         const d = await api.tool(slug, c.account, { ...args, ...(cursor ? { cursor } : {}) });
-        if (d?.ok === false) return { items: out, error: String(d.error ?? "refused").replace(/[^a-z0-9_]/gi, "").slice(0, 40) };
+        if (d?.ok === false) return { items: out, cursor: null, error: String(d.error ?? "refused").replace(/[^a-z0-9_]/gi, "").slice(0, 40) };
         out.push(...(Array.isArray(d?.[key]) ? d[key] : []));
         cursor = d?.response_metadata?.next_cursor || null;
         if (!cursor) break;
       }
-      return { items: out };
+      return { items: out, cursor };
     };
     const missingScopes = [];
     const users = [];
-    const u = await pages("SLACK_LIST_ALL_USERS", { limit: 200 }, "members", 5);
+    const none = { items: [], cursor: null };
+    const u = from && !from.us ? none : await pages("SLACK_LIST_ALL_USERS", { limit: 200 }, "members", 5, from?.us);
     if (u.error) missingScopes.push("users:read");
     for (const m of u.items) {
       if (!m || m.deleted || m.is_bot || m.id === "USLACKBOT" || !/^[UW][A-Z0-9]{6,}$/.test(String(m.id))) continue;
@@ -308,35 +314,62 @@ export async function browse({ ws, connection, fetchFn }) {
     }
     const nameOf = new Map(users.map((x) => [x.id, x.displayName]));
     const channels = [];
-    const ch = await pages("SLACK_LIST_ALL_CHANNELS", { types: "public_channel,private_channel", exclude_archived: true, limit: 200 }, "channels", 5);
+    const ch = from && !from.ch ? none : await pages("SLACK_LIST_ALL_CHANNELS", { types: "public_channel,private_channel", exclude_archived: true, limit: 200 }, "channels", 5, from?.ch);
     if (ch.error) missingScopes.push("channels:read");
     for (const x of ch.items) {
       if (!x || !/^[CG][A-Z0-9]{6,}$/.test(String(x.id)) || channels.length >= 1000) continue;
       channels.push({ id: x.id, name: label(x.name) || x.id, kind: x.is_private || x.is_group ? "private" : "public", member: Boolean(x.is_member) });
     }
-    const dm = await pages("SLACK_LIST_ALL_CHANNELS", { types: "im", exclude_archived: true, limit: 200 }, "channels", 2);
+    const dm = from ? none : await pages("SLACK_LIST_ALL_CHANNELS", { types: "im", exclude_archived: true, limit: 200 }, "channels", 2);
     if (dm.error) missingScopes.push("im:read");
     for (const x of dm.items) {
       if (!x || !/^D[A-Z0-9]{6,}$/.test(String(x.id)) || channels.length >= 1000 || x.user === "USLACKBOT") continue;
       const who = /^[UW][A-Z0-9]{6,}$/.test(String(x.user ?? "")) ? x.user : null;
       channels.push({ id: x.id, name: `DM: ${(who && nameOf.get(who)) || who || x.id}`, kind: "dm", member: true, ...(who ? { user: who } : {}) });
     }
-    return { ok: true, team: c.identity.team, teamName: c.identity.teamName, origin: c.identity.origin, me: { id: c.identity.user, name: c.identity.userName }, channels, users, missingScopes };
+    const next = u.cursor || ch.cursor ? packNext({ s: "slack", us: u.cursor || null, ch: ch.cursor || null }) : null;
+    return { ok: true, team: c.identity.team, teamName: c.identity.teamName, origin: c.identity.origin, me: { id: c.identity.user, name: c.identity.userName }, channels, users, missingScopes, next, more: Boolean(next) };
   } catch (e) {
-    if (e instanceof ConnectorError || e instanceof ComposioError) return { ok: false, outcome: e.kind, error: e.message };
+    if (e instanceof ConnectorError || e instanceof ComposioError) return listRefusal(e, c) ?? { ok: false, outcome: e.kind, error: e.message };
     throw e;
   }
 }
 
+// Where a list stopped, for browse --after: "n1." and base64url JSON { s: service, … } (a provider's page cursor or
+// number, never anything of the account's). Read back only for the same service; anything else is no position.
+export const packNext = (o) => `n1.${Buffer.from(JSON.stringify(o)).toString("base64url")}`;
+export function unpackNext(v, service) {
+  if (typeof v !== "string" || !/^n1\.[A-Za-z0-9_-]{4,2400}$/.test(v)) return null;
+  let o;
+  try { o = JSON.parse(Buffer.from(v.slice(3), "base64url").toString("utf8")); } catch { return null; }
+  if (!o || typeof o !== "object" || Array.isArray(o) || o.s !== service) return null;
+  const cur = (x) => x == null || (typeof x === "string" && x.length > 0 && x.length <= 1200 && !/[\u0000-\u001f]/.test(x));
+  if (service === "slack") return cur(o.us) && cur(o.ch) && (o.us || o.ch) ? { us: o.us ?? null, ch: o.ch ?? null } : null;
+  if (service === "github") return Number.isInteger(o.page) && o.page >= 2 && o.page <= 1000 ? { page: o.page } : null;
+  if (service === "googlecalendar") return cur(o.t) && o.t ? { t: o.t } : null;
+  return null;
+}
+// A list the account refused: missing permission and a rate limit each said as such (Setup gives each its own way
+// back); anything else is left to the caller.
+const PERMISSION = /forbidden|\b403\b|permission|insufficient|not accessible|access_denied|access denied|missing_scope|saml/i;
+function listRefusal(e, c) {
+  if (!(e instanceof ComposioError && e.kind === "tool")) return null;
+  const what = { github: "repositories", googlecalendar: "calendars", gmail: "labels" }[c.service] ?? "conversations";
+  if (/rate.?limit|quota|\b429\b|too many requests/i.test(e.message)) return { ok: false, outcome: "rate", error: `${c.name} is being asked too often just now: list its ${what} again in a few minutes` };
+  if (PERMISSION.test(e.message)) return { ok: false, outcome: "no_permission", error: `${c.name} didn't allow listing its ${what} (missing permission)` };
+  return null;
+}
+
 // A GitHub account's repositories for Setup: full name, numeric id and whether it's private, never a pull request.
-// GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER, 100 a page, 10 pages at most (more: there are others to type).
-async function githubRepos(api, c) {
+// GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER, 100 a page, 10 pages an answer; next goes on from the page after.
+async function githubRepos(api, c, from = null) {
   const repos = [];
-  let more = false;
-  for (let page = 1; page <= 10; page++) {
+  let next = null;
+  const first = from?.page ?? 1;
+  for (let page = first; page < first + 10; page++) {
     let d;
     try { d = await api.tool("GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER", c.account, { per_page: 100, page, sort: "full_name" }); }
-    catch (e) { if (e instanceof ComposioError && e.kind === "tool" && repos.length) { more = true; break; } throw e; }
+    catch (e) { if (e instanceof ComposioError && e.kind === "tool" && repos.length) { next = { s: "github", page }; break; } throw e; }
     const list = listIn(d, ["repositories"]) ?? [];
     for (const r of list) {
       const id = String(r?.id ?? ""), full = String(r?.full_name ?? "");
@@ -344,18 +377,19 @@ async function githubRepos(api, c) {
       repos.push({ id, name: full, private: Boolean(r.private), archived: Boolean(r.archived) });
     }
     if (list.length < 100) break;
-    if (page === 10) more = true;
+    if (page === first + 9) next = { s: "github", page: page + 1 };
   }
-  return { ok: true, service: "github", me: { id: c.identity.user, name: c.identity.userName }, repos, more };
+  const n = next ? packNext(next) : null;
+  return { ok: true, service: "github", me: { id: c.identity.user, name: c.identity.userName }, repos, next: n, more: Boolean(n) };
 }
 
 // A Google account's calendars for Setup: id, name, its time zone and whether it's the primary one, never an event.
-// GOOGLECALENDAR_LIST_CALENDARS, 250 a page, 4 pages at most. A free/busy-only calendar is left out (no titles to
-// read) and counted.
+// GOOGLECALENDAR_LIST_CALENDARS, 250 a page, 4 pages an answer; next goes on from Google's page token. A
+// free/busy-only calendar is left out (no titles to read) and counted.
 export const CALENDAR_ID = /^[A-Za-z0-9._%+#-]{1,200}@[A-Za-z0-9.-]{1,200}$/;
-async function calendarList(api, c, timeZone) {
+async function calendarList(api, c, timeZone, from = null) {
   const calendars = [];
-  let more = false, freeBusy = 0, token = null;
+  let more = false, freeBusy = 0, token = from?.t ?? null;
   for (let page = 1; page <= 4; page++) {
     const d = await api.tool("GOOGLECALENDAR_LIST_CALENDARS", c.account, { max_results: 250, ...(token ? { page_token: token } : {}) });
     const list = listIn(d, ["items", "calendars"]) ?? [];
@@ -369,26 +403,30 @@ async function calendarList(api, c, timeZone) {
     if (!token) break;
     if (page === 4) more = true;
   }
-  return { ok: true, service: "googlecalendar", me: { id: c.identity.user, name: c.identity.userName }, timeZone, calendars, freeBusy, more };
+  const next = more && token ? packNext({ s: "googlecalendar", t: String(token) }) : null;
+  return { ok: true, service: "googlecalendar", me: { id: c.identity.user, name: c.identity.userName }, timeZone, calendars, freeBusy, next, more: Boolean(next) };
 }
 
 // A Gmail account's labels for Setup: id, name and whether it's one of Gmail's own (Inbox, Starred…), never a message
-// or a count. GMAIL_LIST_LABELS (one unpaginated answer). Labels a watch can't select (Drafts, Spam, Trash, Unread,
+// or a count. GMAIL_LIST_LABELS: Gmail's labels list has no pages, every label comes in one answer (complete: true),
+// so Setup's search covers them all without asking again. Labels a watch can't select (Drafts, Spam, Trash, Unread,
 // Chat) are left out: what's under them isn't mail that arrives, or would depend on read state.
 const SYSTEM_LABELS = { INBOX: "Inbox", STARRED: "Starred", IMPORTANT: "Important", SENT: "Sent", CATEGORY_PERSONAL: "Primary", CATEGORY_SOCIAL: "Social",
   CATEGORY_PROMOTIONS: "Promotions", CATEGORY_UPDATES: "Updates", CATEGORY_FORUMS: "Forums" };
 async function gmailLabels(api, c) {
   const d = await api.tool("GMAIL_LIST_LABELS", c.account, { user_id: "me" });
-  const labels = [];
+  const labels = [], had = new Set();
+  // Gmail holds at most 10,000 labels a mailbox: all of them are kept.
   for (const x of listIn(d, ["labels"]) ?? []) {
     const id = String(x?.id ?? "");
-    if (!gmailLabelOk(id) || labels.some((l) => l.id === id) || labels.length >= 1000) continue;
+    if (!gmailLabelOk(id) || had.has(id) || labels.length >= 10000) continue;
+    had.add(id);
     const system = String(x.type ?? "").toLowerCase() === "system" || Object.hasOwn(SYSTEM_LABELS, id);
     if (system && !Object.hasOwn(SYSTEM_LABELS, id)) continue;
     labels.push({ id, name: system ? SYSTEM_LABELS[id] : label(x.name) || id, system });
   }
   labels.sort((a, b) => Number(b.system) - Number(a.system) || a.name.localeCompare(b.name));
-  return { ok: true, service: "gmail", me: { id: c.identity.user, name: c.identity.userName }, labels };
+  return { ok: true, service: "gmail", me: { id: c.identity.user, name: c.identity.userName }, labels, next: null, more: false, complete: true };
 }
 
 // Disconnect: the connection leaves this workspace at once (under the lock, so no read starts from it and a read
