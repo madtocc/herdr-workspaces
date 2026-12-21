@@ -43,7 +43,7 @@ import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 import { client, ComposioError } from "../connectors/composio.js";
-import { readConnections, readProject, projectKey, ConnectorError, holdReads, liftHold, markExpired, readHolds } from "../connectors/store.js";
+import { readConnections, readProject, projectKey, ConnectorError, holdReads, liftHold, markExpired, readHolds, appendUsage } from "../connectors/store.js";
 import { checkAccount, slackIdentity } from "../connectors/cli.js";
 import { identityMatches, holdFor } from "../connfacts.js";
 import { parseAgentsFile, agentsPath, sourceIdentity } from "../alwaysfacts.js";
@@ -159,6 +159,13 @@ if (src && src.meta?.connection === cn.connection && src.approval?.identity) {
   } catch { approved = false; }
 }
 if (!approved) fail(4, "this config isn't the one approved for its source: approve the source in the agent's Setup. Nothing was read");
+// Each approved check leaves one usage line (Connectors > Usage): its tool calls, how many items it handed over, and
+// how it ended. Never a payload.
+const usage = { started: Date.now(), tools: 0, handed: null };
+process.on("exit", (code) => {
+  try { appendUsage(cn.ws, { kind: "scheduled", at: usage.started, ws: cn.ws, agent: cn.agent, source: cn.source, connection: cn.connection, service: "slack", calls: usage.tools,
+    results: usage.handed ?? 0, outcome: code === 0 ? (usage.handed ? "ok" : "quiet") : "stopped", code }); } catch { /* the check's own result stands */ }
+});
 
 // The connection, the project, the account and who it is.
 let conn;
@@ -171,7 +178,7 @@ if (!cn.access || conn.access !== cn.access) fail(14, `${conn.name}'s access cha
 if (holdFor(readHolds(), cn.ws, cn.connection, Date.now())) fail(15, "its reads are waiting (the project's allowance or a rate limit): nothing was read");
 try {
   const k = projectKey();
-  api = client({ key: k.value });
+  api = client({ key: k.value, onCall: (what) => { if (what === "tool") usage.tools++; } });
   account = conn.account;
   const acc = await checkAccount(api, readProject(), cn.ws, "slack", account);
   if (acc.status !== "ACTIVE") { await markExpired(cn.ws, conn.id, account).catch(() => {}); fail(13, `${conn.name}'s sign-in is no longer active (${acc.status.toLowerCase() || "unknown"}): Reconnect it in Workspace settings > Connectors`); }
@@ -300,4 +307,5 @@ const more = stopped;
 const next = more ? `v2:${b36(G)}/${b36(pass.S)}/${order[ci]}/${b36(P)}/${b36(U)}/${b36(Q)}` : gaps.length ? `v2:${b36(G)}` : `v2:${b36(Math.max(G ?? 0, pass.S))}`;
 // A good read: the project's allowance is back (its hold lifted).
 await liftHold({ project: true }).catch(() => {});
+usage.handed = items.length;
 process.stdout.write(JSON.stringify({ version: 1, items, next, more, ...(gaps.length ? { gaps } : {}) }));

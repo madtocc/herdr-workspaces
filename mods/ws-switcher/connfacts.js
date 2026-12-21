@@ -541,3 +541,182 @@ export function disconnectPreview(c, deps) {
     go: "Disconnect",
   };
 }
+
+// --- one-time lookups: an ordinary agent asks (herdr-ws-connector request), the person allows one bounded read ---
+//
+// Kept beside the workspace's connections (same folder rules):
+//   <ws>/requests.json  { v: 1, requests: [request] }: the lookups waiting in that workspace, and those that ended in the
+//                       last 15 minutes (for the screens). A request belongs to the workspace and the terminal it came from.
+//     request { id: "rq-…", ws, agent, terminal, pid, pidStart, service, op, in, from?, to?, limit, page?, at, expiresAt,
+//               state: "pending" | "reading" | "done" | "denied" | "dismissed" | "expired" | "closed" | "refused" | "failed",
+//               shownBy?: "<pid>@<start>" (the Herdr window that showed it), connection?: "c-…", account?: name,
+//               resource?: { id, name }, nameCalls?, approvedLimit?, why?, endedAt? }
+//   <ws>/results/<id>.json  the result, written only while its requester still waits, read and removed by it.
+//   <ws>/usage.jsonl    one line per step of a lookup (an id's last line says where it stands) and one per scheduled read
+//                       of an always-on source. Never a payload, a credential or a prompt.
+// The person's answer comes only from Herdr's prompt: the request file is never read as an approval.
+
+export const REQUEST_MS = 10 * 60e3;     // a prompt nobody answers expires after 10 minutes
+export const REQUEST_KEEP_MS = 15 * 60e3; // ended requests stay listed this long
+export const LOOKUP_MAX = 20;            // items in one result (the watch page's limit)
+export const LOOKUP_BYTES = 64 * 1024;   // and its size
+export const PENDING_MAX = 8;            // requests waiting at once in one workspace
+const REQUEST_ID = /^rq-[a-z0-9]{8,20}$/;
+export const requestId = (s) => typeof s === "string" && REQUEST_ID.test(s);
+export const ENDED = ["done", "denied", "dismissed", "expired", "closed", "refused", "failed"];
+// The four reads an agent can ask for, one per service, and what reaches the agent from each.
+export const LOOKUPS = {
+  slack: { arg: "slack", op: "messages", what: "conversation", noun: "messages",
+    reaches: "For each message: author, time, an excerpt (500 characters at most) and its link. Nothing else from the account." },
+  github: { arg: "github", op: "reviews", what: "repository", noun: "pull requests waiting for review",
+    reaches: "For each open pull request waiting for this account's review: repository, number, title, author, state and link." },
+  googlecalendar: { arg: "google-calendar", op: "changes", what: "calendar", noun: "event changes", range: true,
+    reaches: "For each event in the range, most recently changed first: title, confirmed or cancelled, local time and time zone, calendar and link." },
+  gmail: { arg: "gmail", op: "messages", what: "label", noun: "messages",
+    reaches: "For each message: sender, subject, time, a short excerpt (160 characters) and its link. No body, attachment or other message of its thread." },
+};
+export const lookupService = (arg) => Object.keys(LOOKUPS).find((k) => LOOKUPS[k].arg === arg || k === arg) ?? null;
+export const RANGE_DAYS_MAX = 92;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+// "2026-12-21" as this computer's local midnight, or null.
+export const dayStart = (s) => { if (!DAY.test(str(s))) return null; const [y, m, d] = s.split("-").map(Number); const t = new Date(y, m - 1, d).getTime(); return new Date(t).getDate() === d ? t : null; };
+const ymd = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+
+// What a request asks, checked: { ok, service, op, in, from?, to?, limit, page? } or { ok: false, why }. Nothing names an
+// account, a workspace, a key or a tool: Herdr picks the account with the person.
+export function checkAsk({ service, op, in: what, from = null, to = null, limit = null, page = null }, now = Date.now()) {
+  const svc = lookupService(str(service));
+  if (!svc) return { ok: false, why: `${service ?? ""} isn't a service here: slack, github, google-calendar or gmail` };
+  const L = LOOKUPS[svc];
+  if (op !== L.op) return { ok: false, why: `${L.arg} offers only "${L.op}" (herdr-ws-connector request ${L.arg} ${L.op} --in …)` };
+  const name = label(what, 200);
+  if (!name) return { ok: false, why: `--in names the ${L.what} to read` };
+  const n = limit == null ? 10 : Number(limit);
+  if (!Number.isInteger(n) || n < 1 || n > LOOKUP_MAX) return { ok: false, why: `--limit is 1 to ${LOOKUP_MAX}: more needs another request` };
+  const out = { ok: true, service: svc, op, in: name, limit: n };
+  if (L.range) {
+    const f = from == null ? dayStart(ymd(now)) : dayStart(from), tt = to == null ? (f == null ? null : dayStart(ymd(f + 14 * 864e5))) : dayStart(to);
+    if (f == null || tt == null) return { ok: false, why: "--from and --to are dates (YYYY-MM-DD)" };
+    if (tt < f) return { ok: false, why: "--to is before --from" };
+    if ((tt - f) / 864e5 > RANGE_DAYS_MAX) return { ok: false, why: `a range covers ${RANGE_DAYS_MAX} days at most` };
+    Object.assign(out, { from: ymd(f), to: ymd(tt) });
+  } else if (from != null || to != null) return { ok: false, why: `${L.arg} ${L.op} takes no --from or --to` };
+  if (page != null) {
+    if (typeof page !== "string" || !/^p1\.[A-Za-z0-9_-]{4,600}$/.test(page)) return { ok: false, why: "--page takes the next an earlier result gave" };
+    out.page = page;
+  }
+  return out;
+}
+
+export const emptyRequests = () => ({ v: 1, requests: [] });
+const REQ_STATES = ["pending", "reading", ...ENDED];
+export function parseRequests(text) {
+  if (text == null || text === "") return { file: emptyRequests() };
+  let j;
+  try { j = JSON.parse(text); } catch { return { file: null, error: "requests.json isn't valid JSON" }; }
+  if (!obj(j) || j.v !== 1) return { file: null, error: "requests.json isn't a version 1 file" };
+  const requests = arr(j.requests).filter((r) => obj(r) && requestId(r.id) && plainWs(r.ws) && LOOKUPS[r.service] && REQ_STATES.includes(r.state)
+    && num(r.at) != null && num(r.expiresAt) != null && Number.isInteger(r.limit) && r.limit >= 1 && r.limit <= LOOKUP_MAX);
+  return { file: { v: 1, requests } };
+}
+export const serializeRequests = (f) => JSON.stringify(f, null, 2) + "\n";
+// Ended requests past their keep, gone.
+export const pruneRequests = (f, now) => ({ ...f, requests: arr(f?.requests).filter((r) => !ENDED.includes(r.state) || now - (r.endedAt ?? r.at) < REQUEST_KEEP_MS) });
+
+// The tool calls a lookup is expected to make (Composio's account check is one call more, not a tool): { min, max, words }.
+export function expectedCalls(service, limit) {
+  const n = Math.max(1, Math.min(LOOKUP_MAX, Number(limit) || 1));
+  const c = {
+    slack: { min: 2, max: 2 + n, words: `1 identity check, 1 history read and up to ${n} name ${n === 1 ? "lookup" : "lookups"} for authors` },
+    github: { min: 2, max: 4, words: "1 identity check and 1 to 3 pages of open pull requests" },
+    googlecalendar: { min: 2, max: 5, words: "1 identity check and 1 to 4 pages of events" },
+    gmail: { min: 2, max: 2 + n, words: `1 identity check, 1 list and up to ${n} message ${n === 1 ? "header" : "headers"}` },
+  }[service] ?? { min: 0, max: 0, words: "" };
+  return { ...c, words: `${c.min === c.max ? c.min : `${c.min}–${c.max}`} tool calls: ${c.words}` };
+}
+
+// "the latest 3 messages in #launch", "pull requests waiting for review in acme/store (up to 5)", "event changes in
+// Launch from 21 Dec to 22 Dec (up to 5)": what a request asks, in words.
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const dayWords = (s) => { const t = dayStart(s); if (t == null) return s; const d = new Date(t); return `${d.getDate()} ${SHORT_MONTHS[d.getMonth()]} ${d.getFullYear()}`; };
+export function askWords(r, { limit = null, resource = null } = {}) {
+  const L = LOOKUPS[r?.service];
+  if (!L) return "";
+  const n = limit ?? r.limit, where = resource ?? (r.service === "slack" && !/^[#@]/.test(r.in) && !/^[CGD][A-Z0-9]{6,}$/.test(r.in) ? `#${r.in}` : r.in);
+  const next = r.page ? ", the page after the one already returned" : "";
+  if (r.service === "slack") return `the latest ${n} ${n === 1 ? "message" : "messages"} in ${where}${next}`;
+  if (r.service === "gmail") return `the latest ${n} ${n === 1 ? "message" : "messages"} under ${where}${next}`;
+  if (r.service === "github") return `up to ${n} pull ${n === 1 ? "request" : "requests"} waiting for review in ${where}${next}`;
+  return `up to ${n} event ${n === 1 ? "change" : "changes"} in ${where} from ${dayWords(r.from)} to ${dayWords(r.to)}${next}`;
+}
+
+// What the requester is told for each way a request ends (status), never anything of the account's.
+export const END_WORDS = {
+  denied: "The person denied this request. Nothing was read.",
+  dismissed: "The person closed the prompt without allowing it. Nothing was read.",
+  expired: "Nobody answered in time, or Herdr restarted while it waited. Nothing was read.",
+  closed: "The requesting terminal went away. Nothing was read or delivered.",
+};
+
+// --- usage (<ws>/usage.jsonl): what Connectors > Usage lists ---
+//   lookup    { v: 1, kind: "lookup", id, at (asked), t (this step), ws, agent, terminal, service, op, asked (the resource
+//               as asked, 80 characters), limit, connection?, account?, resource?, decision: waiting | allowed | denied |
+//               dismissed | expired | closed | refused, outcome: none | reading | ok | partial | failed,
+//               calls: { names, content }, results, more?, why? }
+//   scheduled { v: 1, kind: "scheduled", at, ws, agent, source, connection, service, calls, results, outcome: ok | quiet | stopped, code }
+export const USAGE_ROWS_MAX = 2000; // lines read back (the newest)
+export const USAGE_SHOWN = 40;      // rows one screen draws
+export function usageRows(text, { max = USAGE_ROWS_MAX } = {}) {
+  const lines = str(text).split("\n");
+  const from = Math.max(0, lines.length - max);
+  const byId = new Map(), rows = [];
+  for (let i = from; i < lines.length; i++) {
+    const s = lines[i];
+    if (!s) continue;
+    let j;
+    try { j = JSON.parse(s); } catch { continue; }
+    if (!obj(j) || j.v !== 1 || num(j.at) == null || !LOOKUPS[j.service]) continue;
+    if (j.kind === "scheduled") { rows.push({ ...j, calls: num(j.calls) ?? 0, results: num(j.results) ?? 0 }); continue; }
+    if (j.kind !== "lookup" || !requestId(j.id)) continue;
+    const had = byId.get(j.id);
+    if (had) { Object.assign(had, j, { at: had.at, calls: { ...had.calls, ...(obj(j.calls) ?? {}) } }); continue; }
+    const r = { ...j, calls: { names: 0, content: 0, ...(obj(j.calls) ?? {}) } };
+    byId.set(j.id, r);
+    rows.push(r);
+  }
+  return rows.sort((a, b) => b.at - a.at);
+}
+const DECISION_WORDS = { waiting: "Waiting for you", allowed: "Allowed once", denied: "Denied", dismissed: "Dismissed", expired: "Expired", closed: "Requester closed", refused: "Refused" };
+// One row in words: { time, who, account, scope, decision, outcome, calls }.
+export function usageWords(r) {
+  const svc = serviceOf(r.service)?.name ?? r.service;
+  const acct = r.account ? `${r.account} ${svc}` : svc;
+  if (r.kind === "scheduled") {
+    return { who: label(r.agentName ?? r.agent, 60) || "Always-on agent", account: acct, scope: label(r.sourceTitle ?? r.source, 60) || "a source", decision: "Scheduled read",
+      outcome: r.outcome === "stopped" ? `Stopped (exit ${r.code ?? "?"})` : r.outcome === "quiet" ? "Nothing new" : `${r.results} ${r.results === 1 ? "result" : "results"}`,
+      calls: `${r.calls} ${r.calls === 1 ? "call" : "calls"}` };
+  }
+  const content = r.calls?.content ?? 0, names = r.calls?.names ?? 0;
+  const incomplete = r.outcome === "reading";
+  const outcome = incomplete ? "Incomplete: the read's record wasn't finished, so nothing was delivered"
+    : r.outcome === "ok" || r.outcome === "partial" ? `${r.results} ${r.results === 1 ? "result" : "results"}${r.more ? " (more exist)" : ""}`
+      : r.outcome === "failed" ? `Failed${r.why ? `: ${label(r.why, 120)}` : ""}` : r.decision === "refused" && r.why ? label(r.why, 120) : r.decision === "waiting" ? "Not answered yet" : "No data";
+  return { who: label(r.agentName ?? r.agent, 60) || "An agent", account: acct, scope: label(r.resource?.name ?? r.asked, 80),
+    decision: DECISION_WORDS[r.decision] ?? r.decision, outcome,
+    calls: `${content} content ${content === 1 ? "call" : "calls"}${names ? ` · ${names} name ${names === 1 ? "lookup" : "lookups"}` : ""}` };
+}
+// Per service, since `since`: scheduled checks (quiet and with new data apart) and lookups (allowed, not allowed), with
+// their tool calls. Composio's billing category for these calls isn't known here: the screen says "unknown".
+export function usageSummary(rows, since = 0) {
+  const out = {};
+  for (const s of SERVICES) out[s.id] = { quiet: { n: 0, calls: 0 }, data: { n: 0, calls: 0 }, stopped: { n: 0, calls: 0 }, allowed: { n: 0, calls: 0 }, other: { n: 0, calls: 0, content: 0 } };
+  for (const r of arr(rows)) {
+    if (!(r.at >= since) || !out[r.service]) continue;
+    const o = out[r.service];
+    if (r.kind === "scheduled") { const b = r.outcome === "quiet" ? o.quiet : r.outcome === "ok" ? o.data : o.stopped; b.n++; b.calls += r.calls; continue; }
+    const c = (r.calls?.content ?? 0) + (r.calls?.names ?? 0);
+    if (r.decision === "allowed") { o.allowed.n++; o.allowed.calls += c; }
+    else if (r.decision !== "waiting") { o.other.n++; o.other.calls += c; o.other.content += r.calls?.content ?? 0; }
+  }
+  return out;
+}

@@ -47,7 +47,7 @@ import { projectPaths, projectRows, hiddenNow, settingsText, removeWords, parseJ
   hexColor, detailsNow, detailsText, groupHint, groupAsk, groupNames, rootChange, rootText, scanDue } from "./projfacts.js";
 import { openFloating } from "./floatfile.js";
 import { connectorsView } from "./connview.js";
-import { serviceOf } from "./connfacts.js";
+import { serviceOf, usageRows } from "./connfacts.js";
 
 export const SETTINGS_SIZE = { width: 640, height: 600 };
 
@@ -258,11 +258,24 @@ export class SettingsDialog {
     else if (due === "slow") { this.scan.slow = true; cx.notify(); }
   }
 
+  // Connectors > Usage: this workspace's usage.jsonl read again every 4 s while it's shown (outside render).
+  loadUsage(cx, force = false) {
+    if (this.usageLoading || (!force && Date.now() - (this.usage?.at ?? 0) < 4000)) return;
+    this.usageLoading = true;
+    cx.spawn(async (cx) => {
+      try {
+        const text = await readTextFile(`${home()}/.herdr/connectors/${this.wsId}/usage.jsonl`).catch(() => null);
+        this.usage = { at: Date.now(), rows: usageRows(text ?? "") };
+      } finally { this.usageLoading = false; }
+      cx.notify();
+    });
+  }
+
   // Each second: the file as it is now. A clean dialog follows it; a draft made on older text keeps its edits and
   // can't save until Reload… (the conflict). Not while it writes: its own write isn't someone else's.
   look(cx) {
     // Connectors follows the switcher's store (sign-ins finishing, minutes left): drawn again each second while shown.
-    if (this.tab === "connectors" && this.view === "settings") cx.notify();
+    if (this.tab === "connectors" && this.view === "settings") { cx.notify(); if (this.connPane === "usage") this.loadUsage(cx); }
     if (this.saving || !this.file) return;
     this.followRoot(cx);
     cx.spawn(async (cx) => {

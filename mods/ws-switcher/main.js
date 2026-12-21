@@ -899,7 +899,15 @@ export default class Workspaces extends View {
       } });
     if (!checking()) this.always.start(cx);
     // Workspace connectors (connectors.js): what Workspace settings > Connectors shows, and its sign-ins.
-    this.connectors = new ConnectorStore({ home, exec, readTextFile, watchFolder, shared, setShared, appHome });
+    this.connectors = new ConnectorStore({ home, exec, readTextFile, watchFolder, shared, setShared, appHome, notify,
+      // A request's terminal, named as its tab is (a tab nobody named: none, the agent's name is shown).
+      who: (t) => {
+        const a = agents().find((x) => x.address === t);
+        if (a) return a.tab_name || null;
+        const p = panes().find((x) => x.terminal === t);
+        const tab = p ? spaces().flatMap((sp) => sp.tabs).find((x) => x.id === p.tab) : null;
+        return tab?.named ? tab.name : null;
+      } });
     if (!checking()) this.connectors.start(cx);
     // Their checks (alwaysrun.js): here only while this copy runs the automations (mine()); else the background runner.
     this.alwaysRun = new AlwaysRunner({ home, exec, readTextFile, writeTextFile, defs: () => shared("workspaces.defs") ?? [], presetsFor,
@@ -2891,6 +2899,14 @@ export default class Workspaces extends View {
     const plain = (v) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(v ?? ""));
     // "show/inbox": Needs you, over whatever workspace is shown (the bell's Open full list).
     if (key === "inbox") return this.openInbox();
+    // "show/connector/<workspace>/<request id>": an agent's one-time lookup waiting for the person (its toast's click),
+    // in the window that shows that workspace. The prompt (ws-spaces connrequest.js) is the only place it's answered.
+    if (key === "connector") {
+      if (!plain(ws) || !/^rq-[a-z0-9]{8,20}$/.test(String(card ?? "")) || !(shared("workspaces.defs") ?? []).some((d) => d.id === ws)) return;
+      if (this.away(ws, { kind: "action", name: `ws-switcher.${c}` })) return;
+      openOverlay({ mod: "ws-spaces", kind: "dialog", modal: true, width: 560, height: 640, props: { connectorRequest: { ws, id: card } } });
+      return;
+    }
     if (!screenOf(key) || screenOf(key).space || !plain(ws)) return;
     // "show/agent/<workspace>/<agent id | new>": that always-on agent's screen (ws-always), or its setup.
     if (key === "agent") {

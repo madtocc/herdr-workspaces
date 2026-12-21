@@ -5,7 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { DIR, PURPOSE, parseProject, serializeProject, parseConnections, serializeConnections, projectState, plainWs, newInstallId, parseHolds, serializeHolds, noteHold } from "../connfacts.js";
+import { DIR, PURPOSE, parseProject, serializeProject, parseConnections, serializeConnections, projectState, plainWs, newInstallId, parseHolds, serializeHolds, noteHold,
+  parseRequests, serializeRequests, requestId } from "../connfacts.js";
 import { readMetaSoft, standardValue } from "../vault/store.js";
 
 export class ConnectorError extends Error {
@@ -140,4 +141,39 @@ export async function followRename(old, saved) {
     writeProject(q);
     return true;
   });
+}
+
+// --- one-time lookups (connfacts "one-time lookups"): requests, results, usage ---
+
+export const requestsFile = (ws) => path.join(wsDir(ws), "requests.json");
+export function readRequests(ws) {
+  const r = parseRequests(readText(requestsFile(ws)));
+  if (r.error) throw new ConnectorError("failed", `${r.error}: move ~/.herdr/connectors/${ws}/requests.json aside`);
+  return r.file;
+}
+export function writeRequests(ws, file) { writeAtomic(requestsFile(ws), serializeRequests(file)); }
+const resultFile = (ws, id) => {
+  if (!requestId(id)) throw new ConnectorError("usage", "not a request id");
+  return path.join(wsDir(ws), "results", `${id}.json`);
+};
+export function writeResult(ws, id, value) { writeAtomic(resultFile(ws, id), JSON.stringify(value) + "\n"); }
+export function readResult(ws, id) { const t = readText(resultFile(ws, id)); try { return t == null ? null : JSON.parse(t); } catch { return null; } }
+export function dropResult(ws, id) { try { fs.unlinkSync(resultFile(ws, id)); } catch { /* not there */ } }
+
+// usage.jsonl: one JSON line appended (O_APPEND, 0600), never a payload. Throws when it can't be written: a lookup is
+// then refused before anything is read. Kept to its newest lines once it passes USAGE_BYTES (under the lock).
+export const usageFile = (ws) => path.join(wsDir(ws), "usage.jsonl");
+const USAGE_BYTES = 512 * 1024, USAGE_KEEP = 3000;
+export function appendUsage(ws, rec) {
+  const file = usageFile(ws);
+  ensureDir(path.dirname(file));
+  const line = JSON.stringify({ v: 1, ...rec, t: Date.now() }) + "\n";
+  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT, 0o600);
+  try { fs.writeSync(fd, line); } finally { fs.closeSync(fd); }
+  let size = 0;
+  try { size = fs.statSync(file).size; } catch { /* gone meanwhile */ }
+  if (size > USAGE_BYTES) {
+    const lines = readText(file).split("\n").filter(Boolean);
+    writeAtomic(file, lines.slice(-USAGE_KEEP).join("\n") + "\n");
+  }
 }

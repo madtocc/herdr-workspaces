@@ -42,7 +42,7 @@ import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 import { client, ComposioError, listIn } from "../connectors/composio.js";
-import { readConnections, readProject, projectKey, ConnectorError, holdReads, liftHold, markExpired, readHolds } from "../connectors/store.js";
+import { readConnections, readProject, projectKey, ConnectorError, holdReads, liftHold, markExpired, readHolds, appendUsage } from "../connectors/store.js";
 import { checkAccount, calendarIdentity, CALENDAR_ID } from "../connectors/cli.js";
 import { identityMatches, holdFor, GOOGLE_EMAIL } from "../connfacts.js";
 import { parseAgentsFile, agentsPath, sourceIdentity, calendarRangeOf, calendarWindow, CALENDARS_MAX } from "../alwaysfacts.js";
@@ -126,6 +126,13 @@ if (src && src.meta?.connection === cn.connection && src.approval?.identity) {
   } catch { approved = false; }
 }
 if (!approved) fail(4, "this config isn't the one approved for its source: approve the source in the agent's Setup. Nothing was read");
+// Each approved check leaves one usage line (Connectors > Usage): its tool calls, how many items it handed over, and
+// how it ended. Never a payload.
+const usage = { started: Date.now(), tools: 0, handed: null };
+process.on("exit", (code) => {
+  try { appendUsage(cn.ws, { kind: "scheduled", at: usage.started, ws: cn.ws, agent: cn.agent, source: cn.source, connection: cn.connection, service: "googlecalendar", calls: usage.tools,
+    results: usage.handed ?? 0, outcome: code === 0 ? (usage.handed ? "ok" : "quiet") : "stopped", code }); } catch { /* the check's own result stands */ }
+});
 
 // The connection, the project, the account and who it is.
 let conn;
@@ -138,7 +145,7 @@ if (holdFor(readHolds(), cn.ws, cn.connection, Date.now())) fail(15, "its reads 
 let homeZone = null;
 try {
   const k = projectKey();
-  api = client({ key: k.value });
+  api = client({ key: k.value, onCall: (what) => { if (what === "tool") usage.tools++; } });
   account = conn.account;
   const acc = await checkAccount(api, readProject(), cn.ws, "googlecalendar", account);
   if (acc.status !== "ACTIVE") { await markExpired(cn.ws, conn.id, account).catch(() => {}); fail(13, `${conn.name}'s sign-in is no longer active (${acc.status.toLowerCase() || "unknown"}): Reconnect it in Workspace settings > Connectors`); }
@@ -340,4 +347,5 @@ items.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b
 if (more && cursor === String(input.cursor ?? "")) more = false;
 // A good read: the project's allowance is back (its hold lifted).
 await liftHold({ project: true }).catch(() => {});
+usage.handed = items.length;
 process.stdout.write(JSON.stringify({ version: 1, items, next: cursor, more, ...(gaps.length ? { gaps: [...new Map(gaps.map((g) => [g.ref, g])).values()] } : {}) }));

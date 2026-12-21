@@ -101,6 +101,9 @@
 # ones with text outside their HTML comments are named (a fresh one holds only its starter comment);
 # with none, nothing is added.
 #
+# Inside a workspace with a connected account (Workspace settings > Connectors), they're also
+# told which services they can ask for a one-time read and how (Connected accounts: herdr-ws-connector
+# request; never an account's name), by the ws-switcher mod's connectors/catalog.js.
 # Inside a workspace, Claude, Codex, Antigravity and Pi are also told which secrets they can
 # use by name (Available secrets): the workspace's and every workspace's that haven't expired,
 # each with its scope, note, hosts, commands and expiry, from the vault's meta.json (never a
@@ -1015,6 +1018,16 @@ secrets_known() {
   [ -r "$catalog" ] || return 0
   node "$catalog" "$1" </dev/null 2>/dev/null || :
 }
+# One-time reads from the workspace's connected accounts (the Connected accounts section): the
+# ws-switcher mod's connectors/catalog.js reads ~/.herdr/connectors/<ws>/connections.json (no account
+# names or ids go into the section) and prints nothing without a connected account. Not even Node is
+# started without that file; any failure says nothing.
+connectors_known() {
+  [ -n "$1" ] && [ -s "$HOME/.herdr/connectors/$1/connections.json" ] && command -v node >/dev/null 2>&1 || return 0
+  conncat=$(dirname "$self")/../connectors/catalog.js
+  [ -r "$conncat" ] || return 0
+  node "$conncat" "$1" </dev/null 2>/dev/null || :
+}
 # Why secrets_known said nothing, for --print-instructions.
 secrets_why() {
   if [ ! -s "${HERDR_VAULT_DIR:-$HOME/.herdr/vault}/meta.json" ]; then echo "none saved"
@@ -1148,6 +1161,10 @@ EOF
     more=$(secrets_known "$ws")
     if [ -n "$more" ]; then addblock "Available secrets (the ws-switcher mod's vault/catalog.js)" "$more"
     elif [ -n "$printing" ]; then leftout "Available secrets: $(secrets_why)"
+    fi
+    conn=$(connectors_known "$ws")
+    if [ -n "$conn" ]; then addblock "Connected accounts (the ws-switcher mod's connectors/catalog.js)" "$conn"
+    elif [ -n "$printing" ]; then leftout "Connected accounts: none connected in this workspace (Workspace settings > Connectors)"
     fi
   fi
   # The whole workspace is the agent's to read and edit, and its folders that live elsewhere.

@@ -12,9 +12,17 @@
 //   revoke  { ws, connection }         a revocation that failed, tried again (access here stays off)
 //   verify  {}                         the key in Secrets checked with Composio (also done once by itself when it changed;
 //                                      a pass also lifts a hold on the project's allowance)
+//   lookup-preview { ws, request, connection, who }   one-time lookups (connectors/lookup.js): the account the person picked
+//                                      in the request's prompt, checked, and the asked resource found by name
+//   lookup-answer  { ws, request, decision: allow | deny | dismiss | narrow, limit?, who }   the person's answer from that
+//                                      prompt (the only way a request is answered); allow reads once and hands it back
+// Requests (<ws>/requests.json) are published per workspace (no result, no account content). A new one is stamped with
+// this window (its Herdr process, `boot`) and shown with a toast whose click opens its prompt; one whose window is gone
+// (Herdr restarted), whose requester went away or whose 10 minutes passed is ended by a sweep, reading nothing.
 // A sign-in still open after a reload or a restart is waited for again (finish), in the workspace that started it.
 // Every operation is idempotent by its attempt id, so two windows doing one ask is harmless.
-import { STORE_KEY, ASK_KEY, ANSWER_KEY, DIR, parseConnections, parseProject, projectState, projectView, wsView, plainWs, attemptId, connId, parseHolds } from "./connfacts.js";
+import { STORE_KEY, ASK_KEY, ANSWER_KEY, DIR, parseConnections, parseProject, projectState, projectView, wsView, plainWs, attemptId, connId, parseHolds,
+  parseRequests, requestId, askWords, serviceOf, label } from "./connfacts.js";
 import { parseMeta } from "./vaultfacts.js";
 import { drainAsks } from "./alwaysfacts.js";
 
@@ -22,8 +30,11 @@ const ANSWER_KEEP_MS = 60e3;
 const FINISH_WAIT_S = 600;
 
 export class ConnectorStore {
-  constructor({ home, exec, readTextFile, watchFolder, shared, setShared, appHome }) {
-    Object.assign(this, { home, exec, readTextFile, watchFolder, shared, setShared, appHome });
+  constructor({ home, exec, readTextFile, watchFolder, shared, setShared, appHome, notify = () => {}, who = () => null }) {
+    Object.assign(this, { home, exec, readTextFile, watchFolder, shared, setShared, appHome, notify, who });
+    this.boot = null; // this window's Herdr process, "<pid>@<start>": the requests it shows
+    this.swept = new Map(); // ws -> when its requests were last swept
+    this.sweeping = new Set();
     this.seen = drainAsks(shared(ASK_KEY), [], Date.now()).seen;
     this.finishing = new Set(); // "<ws>/<attempt>" this window is waiting for
     this.said = new Map(); // "<ws>/<attempt>" -> the outcome of its sign-in, for the screen
@@ -42,6 +53,10 @@ export class ConnectorStore {
   start(cx) {
     cx.spawn(async (cx) => {
       await this.exec("mkdir", ["-p", "-m", "700", this.root()]).catch(() => {});
+      // This window's Herdr process (the parent of what exec starts) and its start time: a prompt it showed ends with it.
+      const b = await this.exec("sh", ["-c", 'p=$PPID; printf "%s@%s" "$p" "$(/bin/ps -o lstart= -p "$p")"']).catch(() => null);
+      const m = /^(\d+)@(.+)$/.exec(String(b?.stdout ?? "").trim());
+      if (m) this.boot = `${m[1]}@${m[2].trim()}`;
       await this.load(cx);
       cx.notify();
       for (;;) {
@@ -64,6 +79,9 @@ export class ConnectorStore {
     for (const d of defs) {
       const r = parseConnections(await this.read(`${this.root()}/${d.id}/connections.json`));
       const v = wsView(r.file, r.error);
+      const q = parseRequests(await this.read(`${this.root()}/${d.id}/requests.json`));
+      v.requests = (q.file?.requests ?? []).map((x) => this.requestView(x));
+      this.sweepSoon(d.id, q.file?.requests ?? [], cx);
       v.said = Object.fromEntries([...this.said].filter(([k]) => k.startsWith(`${d.id}/`)).map(([k, x]) => [k.slice(d.id.length + 1), x]));
       ws[d.id] = v;
       // Open sign-ins with a link made: waited for here (once per window).
@@ -77,6 +95,40 @@ export class ConnectorStore {
       this.verifiedFor = sig;
       cx.spawn(async (cx) => { await this.cli(["verify"]); await this.load(cx); cx.notify(); });
     }
+  }
+
+  // What the prompt and Connectors show of a request: never a result, an account id or a payload.
+  requestView(x) {
+    return { id: x.id, agent: label(x.agent, 40), who: label(this.who(x.terminal) ?? x.who ?? "", 60) || null, terminal: x.terminal, service: x.service, op: x.op, in: label(x.in, 200),
+      from: x.from ?? null, to: x.to ?? null, limit: x.limit, page: Boolean(x.page), at: x.at, expiresAt: x.expiresAt, state: x.state, mine: Boolean(this.boot && x.shownBy === this.boot),
+      connection: x.connection ?? null, account: x.account ?? null, resource: x.resource ? { name: label(x.resource.name, 120) } : null, resolveError: x.resolveError ?? null,
+      nameCalls: x.nameCalls ?? 0, approvedLimit: x.approvedLimit ?? null, results: x.results ?? null, more: x.more ?? null, why: x.why ? label(x.why, 240) : null, endedAt: x.endedAt ?? null };
+  }
+
+  // A workspace's waiting requests looked at again (cli.js sweep): new ones shown here (a toast), the others ended
+  // when their time, their requester or the window that showed them is gone. Every 10 s while any waits; at once for
+  // a new one or one past its time.
+  sweepSoon(ws, requests, cx) {
+    if (!cx || !this.boot || this.sweeping.has(ws)) return;
+    const now = Date.now();
+    const waiting = requests.filter((x) => x.state === "pending");
+    if (!waiting.length) return;
+    const urgent = waiting.some((x) => !x.shownBy || now >= x.expiresAt);
+    if (!urgent && now - (this.swept.get(ws) ?? 0) < 10e3) return;
+    this.sweeping.add(ws);
+    this.swept.set(ws, now);
+    cx.spawn(async (cx) => {
+      const r = await this.cli(["sweep", "--ws", ws, "--boot", this.boot]);
+      this.sweeping.delete(ws);
+      for (const id of r.ok ? r.fresh ?? [] : []) {
+        const x = requests.find((y) => y.id === id);
+        if (!x) continue;
+        const svc = serviceOf(x.service)?.name ?? x.service, who = this.who(x.terminal) ?? x.agent;
+        this.notify({ title: `${who} asks to read ${svc} once`, body: `${askWords(x).replace(/^./, (c) => c.toUpperCase())}. Nothing is read until you allow it.`, level: "warning",
+          action: { name: `ws-switcher.show/connector/${ws}/${id}`, args: {} } });
+      }
+      if (r.ok && ((r.fresh ?? []).length || (r.ended ?? []).length)) { await this.load(cx); cx.notify(); }
+    });
   }
 
   wait(ws, attempt, cx) {
@@ -154,9 +206,23 @@ export class ConnectorStore {
         const r = await this.cli(["verify"]);
         return r.ok ? { ok: true } : { ok: false, error: r.error };
       }
+      // A request's prompt (ws-spaces connrequest.js): the person's account pick, then their answer. Nothing else answers.
+      case "lookup-preview": {
+        if (!plainWs(ws) || !requestId(ask.request) || !connId(ask.connection)) return { ok: false, error: "Not a request" };
+        const r = await this.cli(["preview", "--ws", ws, "--request", ask.request, "--connection", ask.connection, ...this.whoArgs(ask)]);
+        return r.ok ? { ok: true } : { ok: false, outcome: r.outcome ?? null, error: r.error };
+      }
+      case "lookup-answer": {
+        if (!plainWs(ws) || !requestId(ask.request) || !["allow", "deny", "dismiss", "narrow"].includes(ask.decision)) return { ok: false, error: "Not a request" };
+        const lim = Number.isInteger(ask.limit) ? ["--limit", String(ask.limit)] : [];
+        const r = await this.cli(["answer", "--ws", ws, "--request", ask.request, "--decision", ask.decision, ...lim, ...this.whoArgs(ask)], 6 * 60e3);
+        return r.ok ? { ok: true, state: r.state ?? null } : { ok: false, outcome: r.outcome ?? null, error: r.error };
+      }
       default: return { ok: false, error: `Unknown ask ${ask.action}` };
     }
   }
+
+  whoArgs(ask) { const w = label(ask.who ?? "", 60); return w ? ["--who", w] : []; }
 
   forget(id) {
     const q = this.shared(ASK_KEY);

@@ -11,10 +11,16 @@
 // when it last read and offers Reconnect (only the same verified identity can finish it). Disconnect first shows what
 // stops and what stays (connfacts disconnectPreview); a revocation Composio refused stays listed with Retry. A hold on
 // the project's allowance or an account's rate limit says what waits and until when.
+//
+// Above the list, Accounts | Usage. Accounts also lists agents' one-time lookups waiting for you (Review opens the
+// request's prompt, connrequest.js). Usage lists this workspace's usage.jsonl (wssettings loadUsage, every 4 s while
+// shown): this month per service (scheduled checks, quiet and with new data apart; lookups allowed and not; their tool
+// calls; billing category unknown), then the newest rows (lookups and scheduled reads, or one kind), never content.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { shared, setShared, openOverlay } from "herdr";
-import { STORE_KEY, ASK_KEY, ANSWER_KEY, SERVICES, serviceOf, disclosure, identityLabel, connectionNameProblem, dependents, usedByLabel, lastRead, disconnectPreview, holdFor, holdWords } from "./connfacts.js";
+import { STORE_KEY, ASK_KEY, ANSWER_KEY, SERVICES, serviceOf, disclosure, identityLabel, connectionNameProblem, dependents, usedByLabel, lastRead, disconnectPreview, holdFor, holdWords,
+  askWords, usageWords, usageSummary, USAGE_SHOWN } from "./connfacts.js";
 
 const rid = () => Math.random().toString(36).slice(2, 12).padEnd(8, "0");
 const minutesLeft = (at) => Math.max(0, Math.ceil((at - Date.now()) / 60e3));
@@ -110,6 +116,24 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
       .when(Boolean(store?.holds?.project && now < store.holds.project.until), (el) => el.child(div().id("conn-hold").text_size(12).text_color(t.working).child(holdWords(store.holds.project)))
         .when(ready, (e2) => e2.child(h_flex().child(button("conn-hold-check", "Try now", (cx) => connAsk(dlg, { action: "verify" }, cx), { small: true, off: busy })))));
 
+  // Accounts | Usage.
+  const paneBtn = (id, label) => h_flex().id(`conn-pane-${id}`).h(28).px(12).items_center().rounded(7).cursor_pointer().text_size(12.5)
+    .bg((dlg.connPane ?? "accounts") === id ? t.selected : t.raised).text_color((dlg.connPane ?? "accounts") === id ? t.foreground : t.muted)
+    .on_click((_e, cx) => { dlg.connPane = id; if (id === "usage") dlg.loadUsage?.(cx, true); cx.notify(); }).child(label);
+  const panes = h_flex().id("conn-panes").gap(6).flex_none().child(paneBtn("accounts", "Accounts")).child(paneBtn("usage", "Usage"));
+  if (dlg.connPane === "usage") return v_flex().flex_1().min_h(0).gap(10).child(panes).child(usageView(dlg, t, { line, agentsHere }));
+
+  // Agents' one-time lookups waiting for the person here: Review opens the prompt (the only place they're answered).
+  const asks = (mine.requests ?? []).filter((r) => r.state === "pending").sort((a, b) => a.at - b.at);
+  const askList = asks.length ? v_flex().id("conn-asks").rounded(10).border_1().border_color(t.working).bg(t.raised).flex_none()
+    .child(div().px(12).pt(9).pb(4).text_size(12.5).font_semibold().text_color(t.foreground).child(`Waiting for you: ${asks.length === 1 ? "an agent asks" : `${asks.length} agents ask`} to read once`))
+    .children(asks.slice(0, 6).map((r, i) => h_flex().id(`conn-ask-${i}`).px(12).py(7).gap(10).items_center().border_t_1().border_color(t.border)
+      .child(v_flex().flex_1().min_w(0)
+        .child(div().truncate().text_size(12.5).text_color(t.foreground).child(`${r.who ?? r.agent}: ${askWords(r)}`))
+        .child(div().truncate().text_size(11.5).text_color(t.muted).child(`${serviceOf(r.service)?.name ?? r.service} · ${r.agent} · terminal ${r.terminal} · ${minutesLeft(r.expiresAt)} min left`)))
+      .child(button(`conn-ask-review-${i}`, "Review", () => openOverlay({ mod: "ws-spaces", kind: "dialog", modal: true, width: 560, height: 640, props: { connectorRequest: { ws, id: r.id } } }), { small: true, primary: true }))))
+    : null;
+
   const rows = SERVICES.map((s) => {
     const conns = mine.connections.filter((c) => c.service === s.id);
     const waiting = mine.attempts.filter((a) => a.service === s.id);
@@ -176,10 +200,64 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
   });
 
   return v_flex().flex_1().min_h(0).gap(10)
+    .child(panes)
     .child(head)
+    .when(Boolean(askList), (el) => el.child(askList))
     .when(Boolean(dlg.connError), (el) => el.child(line("conn-error", dlg.connError, "blocked")))
     .child(v_flex().id("conn-list").flex_grow_0().flex_shrink_1().min_h(0).overflow_y_scrollbar().rounded(10).border_1().border_color(t.border).bg(t.background)
       .children(rows.map((r, i) => r.when(i > 0, (el) => el.border_t_1().border_color(t.border)))))
     .child(div().flex_none().text_size(12).text_color(t.dim)
       .child(`Accounts connected here are ${wsName}'s only. Always-on agents pick one by name in Setup; connecting never starts a watch.`));
+}
+
+// Connectors > Usage: this month per service, then the newest rows. Words only, never a payload.
+const startOfMonth = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); };
+function usageView(dlg, t, { line, agentsHere }) {
+  const u = dlg.usage;
+  if (!u) return line("conn-usage-loading", "Reading usage…");
+  // Scheduled rows name an agent and a source by id: their names from the always-on projection.
+  const agents = new Map((agentsHere?.agents ?? []).map((a) => [a.id, a]));
+  const named = (r) => (r.kind !== "scheduled" ? r : { ...r, agentName: agents.get(r.agent)?.name ?? r.agent, sourceTitle: (agents.get(r.agent)?.sources ?? []).find((s) => s.id === r.source)?.title ?? r.source });
+  const sum = usageSummary(u.rows, startOfMonth());
+  const n = (x, one, many) => `${x} ${x === 1 ? one : many}`;
+  // Services used this month, a row each; the others in one line.
+  const used = SERVICES.filter((s) => { const o = sum[s.id]; return o.quiet.n + o.data.n + o.stopped.n + o.allowed.n + o.other.n > 0; });
+  const idle = SERVICES.filter((s) => !used.includes(s)).map((s) => s.name);
+  const svcRows = used.map((s) => {
+    const o = sum[s.id];
+    const sched = o.quiet.n + o.data.n + o.stopped.n;
+    const parts = [];
+    if (sched) parts.push(`Scheduled: ${n(sched, "check", "checks")}, ${n(o.quiet.calls + o.data.calls + o.stopped.calls, "call", "calls")} (nothing new ${n(o.quiet.n, "check", "checks")} · ${o.quiet.calls}; with new data ${n(o.data.n, "check", "checks")} · ${o.data.calls}${o.stopped.n ? `; stopped ${o.stopped.n} · ${o.stopped.calls}` : ""})`);
+    const lk = [o.allowed.n ? `${o.allowed.n} allowed · ${n(o.allowed.calls, "call", "calls")}` : null, o.other.n ? `${o.other.n} not allowed · ${n(o.other.content, "content call", "content calls")}` : null].filter(Boolean);
+    if (lk.length) parts.push(`Lookups: ${lk.join("; ")}`);
+    return h_flex().id(`conn-usum-${s.id}`).px(12).py(6).gap(12).items_start().border_t_1().border_color(t.border)
+      .child(div().w(120).flex_none().text_size(12.5).font_medium().text_color(t.foreground).child(s.name))
+      .child(v_flex().flex_1().min_w(0).child(div().text_size(12).text_color(t.muted).child(parts.join(" · ")))
+        .child(div().text_size(11.5).text_color(t.dim).child("Billing category: unknown (not verified with Composio)")));
+  });
+  const kind = dlg.usageKind ?? "all";
+  const chip = (id, label) => h_flex().id(`conn-ukind-${id}`).h(24).px(10).items_center().rounded(6).cursor_pointer().text_size(12)
+    .bg(kind === id ? t.selected : t.background).text_color(kind === id ? t.foreground : t.muted).on_click((_e, cx) => { dlg.usageKind = id; cx.notify(); }).child(label);
+  const list = u.rows.filter((r) => kind === "all" || (kind === "lookups" ? r.kind === "lookup" : r.kind === "scheduled"));
+  const shown = list.slice(0, USAGE_SHOWN).map(named);
+  const hm = (t0) => { const d = new Date(t0), now = new Date(); const h = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; return d.toDateString() === now.toDateString() ? h : `${d.getDate()}/${d.getMonth() + 1} ${h}`; };
+  const rows = shown.map((r, i) => {
+    const w = usageWords(r);
+    return h_flex().id(`conn-urow-${i}`).px(12).py(7).gap(10).items_start().when(i > 0, (el) => el.border_t_1().border_color(t.border))
+      .child(div().w(64).flex_none().text_size(12).text_color(t.muted).child(hm(r.at)))
+      .child(v_flex().flex_1().min_w(0)
+        .child(div().truncate().text_size(12.5).text_color(t.foreground).child(`${w.who} · ${w.account} · ${w.scope}`))
+        .child(div().truncate().text_size(11.5).text_color(r.outcome === "reading" || r.outcome === "failed" ? t.blocked : t.muted).child(`${w.decision} · ${w.outcome} · ${w.calls}`)));
+  });
+  return v_flex().flex_1().min_h(0).gap(10)
+    .child(v_flex().id("conn-usum").rounded(10).border_1().border_color(t.border).bg(t.background).flex_none()
+      .child(div().px(12).py(8).text_size(12.5).font_semibold().text_color(t.foreground).child("This month"))
+      .children(svcRows)
+      .when(idle.length > 0, (el) => el.child(div().id("conn-usum-idle").px(12).py(6).border_t_1().border_color(t.border).text_size(12).text_color(t.dim)
+        .child(`Nothing yet: ${idle.join(", ")}`))))
+    .child(div().flex_none().text_size(11.5).text_color(t.dim).child("Calls are the tool calls Herdr made through your Composio project; compare them with the project's usage at composio.dev. Which allowance they count against isn't verified."))
+    .child(h_flex().gap(6).flex_none().child(chip("all", "All")).child(chip("lookups", "Lookups")).child(chip("scheduled", "Scheduled reads")))
+    .child(v_flex().id("conn-ulist").flex_grow_0().flex_shrink_1().min_h(0).overflow_y_scrollbar().rounded(10).border_1().border_color(t.border).bg(t.background)
+      .children(rows.length ? rows : [div().id("conn-uempty").px(12).py(10).text_size(12.5).text_color(t.muted).child("Nothing recorded yet.")]))
+    .when(list.length > USAGE_SHOWN, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(`${list.length - USAGE_SHOWN} older rows aren't shown here; they're in ~/.herdr/connectors/<workspace>/usage.jsonl.`)));
 }

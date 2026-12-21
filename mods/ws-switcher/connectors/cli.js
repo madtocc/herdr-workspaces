@@ -1,7 +1,7 @@
 // Workspace connectors' operations, for Herdr's own screens (the switcher's connectors.js runs them): one JSON line
 // on stdout, never a key, a token, a sign-in link or a provider's raw answer. They're the person's: run under an agent
 // (vault caller.js knownAgent), every one is refused, as herdr-ws-secret copy is. Agents get connector data only
-// through an approved always-on source, or (later) a lookup the person allows once.
+// through an approved always-on source, or a lookup the person allows once (herdr-ws-connector request, lookup.js).
 //
 //   node cli.js status
 //   node cli.js verify                                   the key in Secrets is a working key of the same project
@@ -16,6 +16,9 @@
 //                                                        short names where to go on (next); --after next lists on.
 //   node cli.js disconnect --ws W --connection c-…       off here at once, then Composio asked to revoke the sign-in
 //   node cli.js revoke  --ws W --connection c-…          that revocation tried again (access here stays off)
+//   node cli.js sweep   --ws W --boot B                  one-time lookups (lookup.js): new requests shown by this window,
+//   node cli.js preview --ws W --request rq-… --connection c-…        the account the person picked, checked, and the
+//   node cli.js answer  --ws W --request rq-… --decision allow|deny|dismiss|narrow [--limit N]   resource found; the answer
 //
 // Exit 0 with { ok: true, … } or { ok: false, outcome, error }; 2 a usage mistake; 5 refused (run by an agent).
 import { execFile } from "node:child_process";
@@ -31,6 +34,7 @@ import {
   markExpired, liftHold,
 } from "./store.js";
 import { knownAgent } from "../vault/caller.js";
+import { sweep, preview, answer } from "./lookup.js";
 
 const TOOLKIT = { slack: "slack", github: "github", googlecalendar: "googlecalendar", gmail: "gmail" };
 // Where an auth config takes its scopes: Slack's user token scopes, GitHub's and Google's OAuth scopes.
@@ -41,7 +45,7 @@ export function parse(argv) {
   const o = { op: argv[0] ?? null };
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i], v = argv[i + 1];
-    if (!/^--(ws|service|attempt|connection|name|wait|for|after)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
+    if (!/^--(ws|service|attempt|connection|name|wait|for|after|request|decision|limit|boot|who)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
     o[a.slice(2)] = v; i++;
   }
   return o;
@@ -362,7 +366,7 @@ function listRefusal(e, c) {
 
 // A GitHub account's repositories for Setup: full name, numeric id and whether it's private, never a pull request.
 // GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER, 100 a page, 10 pages an answer; next goes on from the page after.
-async function githubRepos(api, c, from = null) {
+export async function githubRepos(api, c, from = null) {
   const repos = [];
   let next = null;
   const first = from?.page ?? 1;
@@ -387,7 +391,7 @@ async function githubRepos(api, c, from = null) {
 // GOOGLECALENDAR_LIST_CALENDARS, 250 a page, 4 pages an answer; next goes on from Google's page token. A
 // free/busy-only calendar is left out (no titles to read) and counted.
 export const CALENDAR_ID = /^[A-Za-z0-9._%+#-]{1,200}@[A-Za-z0-9.-]{1,200}$/;
-async function calendarList(api, c, timeZone, from = null) {
+export async function calendarList(api, c, timeZone, from = null) {
   const calendars = [];
   let more = false, freeBusy = 0, token = from?.t ?? null;
   for (let page = 1; page <= 4; page++) {
@@ -413,7 +417,7 @@ async function calendarList(api, c, timeZone, from = null) {
 // Chat) are left out: what's under them isn't mail that arrives, or would depend on read state.
 const SYSTEM_LABELS = { INBOX: "Inbox", STARRED: "Starred", IMPORTANT: "Important", SENT: "Sent", CATEGORY_PERSONAL: "Primary", CATEGORY_SOCIAL: "Social",
   CATEGORY_PROMOTIONS: "Promotions", CATEGORY_UPDATES: "Updates", CATEGORY_FORUMS: "Forums" };
-async function gmailLabels(api, c) {
+export async function gmailLabels(api, c) {
   const d = await api.tool("GMAIL_LIST_LABELS", c.account, { user_id: "me" });
   const labels = [], had = new Set();
   // Gmail holds at most 10,000 labels a mailbox: all of them are kept.
@@ -474,7 +478,7 @@ export function openUrl(url) {
   return new Promise((resolve) => execFile(cmd, [url], { timeout: 15000 }, (err) => resolve(!err)));
 }
 
-const OPS = { status, verify, connect, finish, cancel, rename, browse, disconnect, revoke };
+const OPS = { status, verify, connect, finish, cancel, rename, browse, disconnect, revoke, sweep, preview, answer };
 
 async function main() {
   let o;
@@ -482,7 +486,7 @@ async function main() {
   const agent = knownAgent().agent;
   if (agent) { process.stdout.write(JSON.stringify({ ok: false, outcome: "refused", error: `Connectors are set up by the person in Herdr, not by agents (this runs under ${agent})` }) + "\n"); process.exit(5); }
   const fn = OPS[o.op];
-  if (!fn) { process.stdout.write(JSON.stringify({ ok: false, outcome: "usage", error: `no operation ${o.op ?? ""} (status, verify, connect, finish, cancel, rename, browse, disconnect, revoke)` }) + "\n"); process.exit(2); }
+  if (!fn) { process.stdout.write(JSON.stringify({ ok: false, outcome: "usage", error: `no operation ${o.op ?? ""} (status, verify, connect, finish, cancel, rename, browse, disconnect, revoke, sweep, preview, answer)` }) + "\n"); process.exit(2); }
   try {
     const r = await fn(o);
     process.stdout.write(JSON.stringify(r) + "\n");
