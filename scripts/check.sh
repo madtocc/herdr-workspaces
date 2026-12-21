@@ -193,6 +193,9 @@ syntax() {
   return $f
 }
 
+# 19: no screen draws more rows than its ceiling for lists of 200 (check-long-lists.mjs, which names the screen).
+longlists() { node scripts/check-long-lists.mjs; }
+
 # 1-4, 7, 8a, 12: check-copies.mjs, which counts its own checks (its last line: tally <passed> <total>).
 out=$(node scripts/check-copies.mjs 2>&1)
 printf '%s\n' "$out" | grep -v '^tally '
@@ -210,6 +213,7 @@ step 13 changelog
 step 14 herdrcopies
 step 15 generated
 step 16 syntax
+step 19 longlists
 
 if [ "$passed" -eq "$total" ]; then
   echo "check: all $total checks pass"

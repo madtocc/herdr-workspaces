@@ -11,6 +11,13 @@
 #   sandbox.sh run ...   any command with the sandbox's environment
 #   sandbox.sh quit      close its window; its core and background runner keep going
 #   sandbox.sh down      end its window, core and terminals, and delete it
+#   sandbox.sh long      fill it with long lists: 200 cards in Acme's Todo, 200 in Blog's
+#                        Review, and in Acme 200 specs (one group), decisions, documents and
+#                        maps, and 200 bell updates (Specs turned on for Acme if it was off).
+#                        The bell keeps only its newest 50 updates (it trims its log the next
+#                        time it writes it), and Needs you rows come from live agents and runs,
+#                        so for those the 200 cards in Blog's Review are the long list
+#   sandbox.sh long --undo   take exactly those away again (what the demo had stays)
 #
 # Agents aren't signed in there (it has another HOME): Claude stops at its
 # first-run questions, which is enough to see a run start, show in its tab and
@@ -69,7 +76,98 @@ demo() {
   [ -e "$HOME/.config/herdr-core/templates/reviewer.md" ] || printf -- '---\ndescription: Reviews a change\ncommand: claude\n---\nReview what you are given and say what you would change.\n' >"$HOME/.config/herdr-core/templates/reviewer.md"
 }
 
+# What `long` made, one path a line (files, then the folders it made), so --undo takes exactly those away; and
+# "#settings" or "#bell" when it made ~/.herdr/settings.jsonc or the bell's log, which --undo then takes care of.
+made="$root/long.made"
+# The line `long` puts in Acme's workspace.jsonc to turn Specs on there; --undo takes that line out.
+mark='// sandbox.sh long'
+
+long() {
+  [ -e "$made" ] && { echo "sandbox: it's filled already (sandbox.sh long --undo first)" >&2; exit 1; }
+  [ -d "$HOME/.herdr/workspaces/acme" ] && [ -d "$HOME/.herdr/workspaces/blog" ] || { echo "sandbox: no demo workspaces (sandbox.sh up first)" >&2; exit 1; }
+  : >"$made"
+  acme="$HOME/.herdr/workspaces/acme" blog="$HOME/.herdr/workspaces/blog"
+  # dir <path>: made if it isn't there yet, and noted so --undo takes it away when it's empty again.
+  dir() { [ -d "$1" ] || { mkdir -p "$1" && echo "$1/" >>"$made"; }; }
+  # put <path>: stdin into a new file, noted (never over one that's there).
+  put() { [ -e "$1" ] && { cat >/dev/null; return 0; }; cat >"$1" && echo "$1" >>"$made"; }
+  dir "$acme/tasks"; dir "$blog/tasks"; dir "$acme/specs"; dir "$acme/decisions"; dir "$acme/docs"; dir "$acme/maps"
+  i=1
+  while [ "$i" -le 200 ]; do
+    n=$(printf '%03d' "$i")
+    printf -- '---\nid: long-%s\ntitle: "Long list card %s"\nstatus: todo\npriority: medium\ncreated: 2026-12-20\n---\nA card sandbox.sh long made.\n' "$n" "$n" | put "$acme/tasks/long-$n.md"
+    printf -- '---\nid: long-%s\ntitle: "Long list card %s in review"\nstatus: review\ncreated: 2026-12-20\n---\nA card sandbox.sh long made.\n' "$n" "$n" | put "$blog/tasks/long-$n.md"
+    dir "$acme/specs/long-sample-$n"
+    printf -- '---\ntitle: "Long list spec %s"\nstatus: accepted\nproposed_by: sandbox\naccepted_by: you\naccepted_at: 2026-12-20\ndecisions: []\ndocuments: []\n---\n\n# Long list spec %s\n\n## Problem\n\nA spec sandbox.sh long made.\n' "$n" "$n" | put "$acme/specs/long-sample-$n/spec.md"
+    printf -- '---\nid: ADR-%s\ntitle: Long list decision %s\nstatus: accepted\naccepted_by: you\naccepted_at: 2026-12-20\nproposed_by: sandbox\nproposed_at: 2026-12-20T00:00:00Z\ncovers: []\n---\n\n# Long list decision %s\n\nA decision sandbox.sh long made.\n' "$(printf '%04d' "$i")" "$n" "$n" | put "$acme/decisions/ADR-$(printf '%04d' "$i")-long-sample-$n.md"
+    printf '# Long list document %s\n\nA document sandbox.sh long made.\n' "$n" | put "$acme/docs/long-sample-$n.md"
+    printf '{"schema_version":1,"diagram_type":"architecture","meta":{"title":"Long list map %s"},"components":[{"id":"api","type":"service","label":"API"}]}\n' "$n" | put "$acme/maps/long-sample-$n.architecture.json"
+    i=$((i + 1))
+  done
+  # Specs: on for Acme (a decisions block) and in Settings > Experimental, unless it was already.
+  ws="$acme/workspace.jsonc"
+  if ! grep -q '"decisions"' "$ws"; then
+    awk -v line="  \"decisions\": {}, $mark" '{ a[NR] = $0 } END { for (i = 1; i <= NR; i++) { if (i == NR && a[i] ~ /^}/) print line; print a[i] } }' "$ws" >"$ws.tmp" && mv "$ws.tmp" "$ws"
+  fi
+  # Settings > Experimental's Specs: a settings.jsonc of its own when there's none; one that's there is left alone.
+  set_file="$HOME/.herdr/settings.jsonc"
+  if [ ! -e "$set_file" ]; then
+    printf '{ "experimental": { "specs": true } }\n' >"$set_file" && echo "#settings" >>"$made"
+  elif ! grep -q '"specs"' "$set_file"; then
+    echo "sandbox: Specs wasn't turned on in Settings ($set_file is there already): turn it on in Settings > Experimental"
+  fi
+  # The bell: 200 updates in its log (ids long-sample-…), the last 100 read. Herdr trims its log to the newest 50
+  # (notif.js MAX_EVENTS) the next time it writes it.
+  [ -e "$HOME/.herdr/notifications.json" ] || echo "#bell" >>"$made"
+  node -e '
+    const fs = require("fs"), f = process.argv[1], now = Date.now();
+    let s = {}; try { s = JSON.parse(fs.readFileSync(f, "utf8")); } catch {}
+    s.events = Array.isArray(s.events) ? s.events : []; s.read = s.read && typeof s.read === "object" ? s.read : {};
+    for (let i = 1; i <= 200; i++) {
+      const id = `long-sample-${i}`;
+      s.events.push({ id, dedupeKey: id, at: now - i * 60e3, seenAt: now, kind: "system", tone: "done", title: `Long list update ${i}`, detail: "A bell item sandbox.sh long made." });
+      if (i > 100) s.read[id] = now;
+    }
+    fs.mkdirSync(require("path").dirname(f), { recursive: true });
+    fs.writeFileSync(f, JSON.stringify(s));' "$HOME/.herdr/notifications.json"
+  echo "sandbox: filled (Acme: 200 cards in Todo, 200 specs, decisions, documents and maps; Blog: 200 cards in Review; the bell: 200 updates)"
+}
+
+unlong() {
+  [ -e "$made" ] || { echo "sandbox: nothing to undo (no $made)"; return 0; }
+  # Files first, then the folders `long` made, deepest first, only once they're empty.
+  grep -v '/$' "$made" | grep -v '^#' | while IFS= read -r f; do rm -f "$f"; done
+  grep '/$' "$made" | sort -r | while IFS= read -r d; do rmdir "$d" 2>/dev/null || true; done
+  ws="$HOME/.herdr/workspaces/acme/workspace.jsonc"
+  [ -e "$ws" ] && grep -vF "$mark" "$ws" >"$ws.tmp" && mv "$ws.tmp" "$ws"
+  # The bell's log: its long-sample entries out; the file itself gone when `long` made it and nothing else is in it.
+  f="$HOME/.herdr/notifications.json"
+  [ -e "$f" ] && node -e '
+    const fs = require("fs"), f = process.argv[1], made = process.argv[2] === "1";
+    let s; try { s = JSON.parse(fs.readFileSync(f, "utf8")); } catch { process.exit(0); }
+    const ours = (k) => /^long-sample-\d+$/.test(k);
+    if (Array.isArray(s.events)) s.events = s.events.filter((e) => !ours(String(e?.id ?? "")));
+    for (const m of ["read", "dismissed"]) if (s[m] && typeof s[m] === "object") for (const k of Object.keys(s[m])) if (ours(k)) delete s[m][k];
+    const empty = Object.entries(s).every(([, v]) => v == null || (Array.isArray(v) ? !v.length : typeof v === "object" ? !Object.keys(v).length : false));
+    if (made && empty) fs.unlinkSync(f); else fs.writeFileSync(f, JSON.stringify(s));' "$f" "$(grep -qx '#bell' "$made" && echo 1)"
+  # settings.jsonc, when `long` made it: gone if it still says only what `long` wrote, else only its Specs line taken
+  # out (or, when it isn't plain JSON any more, left with a note).
+  f="$HOME/.herdr/settings.jsonc"
+  if grep -qx '#settings' "$made" && [ -e "$f" ]; then
+    if [ "$(cat "$f")" = '{ "experimental": { "specs": true } }' ]; then rm -f "$f"
+    else node -e '
+      const fs = require("fs"), f = process.argv[1];
+      let s; try { s = JSON.parse(fs.readFileSync(f, "utf8")); } catch { console.log(`sandbox: left ${f} (it changed): take "experimental": { "specs": true } out by hand`); process.exit(0); }
+      if (s.experimental && typeof s.experimental === "object") { delete s.experimental.specs; if (!Object.keys(s.experimental).length) delete s.experimental; }
+      fs.writeFileSync(f, JSON.stringify(s, null, 2) + "\n");' "$f"
+    fi
+  fi
+  rm -f "$made"
+  echo "sandbox: the long lists are gone"
+}
+
 case ${1:-} in
+  long) if [ "${2:-}" = "--undo" ]; then unlong; else long; fi ;;
   up)
     sync; demo
     if running; then echo "sandbox: its window is open already"; exit 0; fi
@@ -94,5 +192,5 @@ case ${1:-} in
     hc server stop >/dev/null 2>&1 || true
     case $root in /tmp/*|/private/tmp/*|/var/tmp/*) rm -rf "$root" ;; *) echo "sandbox: left $root in place (not under /tmp)" ;; esac
     ;;
-  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,/^set -eu/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
