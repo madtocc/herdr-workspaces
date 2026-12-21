@@ -145,6 +145,25 @@ export function resultIds(ws) {
 
 // usage.jsonl: one JSON line appended (O_APPEND, 0600), never a payload. Throws when it can't be written: a lookup is
 // then refused before anything is read. Kept to its newest lines once it passes USAGE_BYTES (under the lock).
+// A Google Calendar source's followed meetings by Google's event id: { "<item key>": "<event id>" } (ids only, never a
+// title or a time). Google's list of events leaves out a cancelled or deleted one, so a followed meeting that leaves the
+// range is looked up by its id (get_event) to say whether it was cancelled or moved. Not a position: a missing entry
+// only makes the words vaguer ("no longer in range"). <ws>/events/<agent>.<source>.json, 0600.
+const eventIdsFile = (ws, agent, source) => {
+  if (!plainWs(agent) || !plainWs(source)) throw new ConnectorError("usage", "not an agent or source id");
+  return path.join(wsDir(ws), "events", `${agent}.${source}.json`);
+};
+const EVENT_KEY = /^[0-9a-z]{9}$/;
+export function readEventIds(ws, agent, source) {
+  let o = null;
+  try { o = JSON.parse(readText(eventIdsFile(ws, agent, source)) ?? "null"); } catch { o = null; }
+  const ids = o && typeof o === "object" && o.v === 1 && o.ids && typeof o.ids === "object" ? o.ids : {};
+  return Object.fromEntries(Object.entries(ids).filter(([k, v]) => EVENT_KEY.test(k) && typeof v === "string" && /^[A-Za-z0-9_.@-]{1,1024}$/.test(v)));
+}
+export function writeEventIds(ws, agent, source, ids) {
+  writeAtomic(eventIdsFile(ws, agent, source), JSON.stringify({ v: 1, ids }) + "\n");
+}
+
 export const usageFile = (ws) => path.join(wsDir(ws), "usage.jsonl");
 export function appendUsage(ws, rec) {
   const file = usageFile(ws);

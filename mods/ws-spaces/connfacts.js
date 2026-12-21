@@ -67,7 +67,7 @@ export const label = (v, max = 80) => str(v).replace(/[\u0000-\u001f\u007f]/g, "
 export const SERVICES = [
   { id: "slack", name: "Slack", via: "claude", ready: true, what: "Conversations: messages and replies with author, time, excerpt and link" },
   { id: "github", name: "GitHub", via: "gh", ready: true, what: "Pull requests waiting for your review" },
-  { id: "googlecalendar", name: "Google Calendar", via: "claude", ready: false, what: "New, moved and cancelled events" },
+  { id: "googlecalendar", name: "Google Calendar", via: "claude", ready: true, what: "New, moved and cancelled events" },
   { id: "gmail", name: "Gmail", via: "claude", ready: false, what: "Messages under labels you pick" },
 ];
 export const serviceOf = (id) => SERVICES.find((s) => s.id === id) ?? null;
@@ -80,18 +80,29 @@ export const TOOL_PREFIX = { slack: "mcp__claude_ai_Slack__", googlecalendar: "m
 // The read tools each operation may call, by exact name. A tool this list doesn't name is refused in the run (Claude's
 // dontAsk mode refuses what isn't allowed, and every other tool the connector offers is denied by name), so a new or
 // renamed connector tool never becomes callable by itself. identity: who the account is; browse: Setup's search of
-// conversations and people (names and ids, no message); watch: an approved source's read. Gmail and Google Calendar's
-// lists come with their slices.
+// conversations and people (names and ids, no message); watch: an approved source's read. Gmail's list comes with its
+// slice.
+// Google Calendar's connector is Google's own Calendar MCP server (calendarmcp.googleapis.com/mcp/v1); its names here are
+// Google's published ones (list_events, get_event, list_calendars). identity: list_events on the primary calendar over
+// an empty instant (its title is the account's address; no event comes back); browse: that, and list_calendars (names
+// and ids, never an event); watch: list_events over the source's dates, and get_event for a followed meeting that left
+// them. search_events and suggest_time are reads Herdr doesn't need: refused like any tool not named here.
 export const READ_TOOLS = {
   slack: {
     identity: ["slack_read_user_profile"],
     browse: ["slack_read_user_profile", "slack_search_channels", "slack_search_users"],
     watch: ["slack_read_user_profile", "slack_read_channel", "slack_read_thread"],
   },
+  googlecalendar: {
+    identity: ["list_events"],
+    browse: ["list_events", "list_calendars"],
+    watch: ["list_events", "get_event"],
+  },
 };
 // The tools that write, named so they are denied even if a person's own settings allow them. Never in any read list.
 export const WRITE_TOOLS = {
   slack: ["slack_send_message", "slack_send_message_draft", "slack_schedule_message", "slack_create_canvas", "slack_update_canvas"],
+  googlecalendar: ["create_event", "update_event", "delete_event", "respond_to_event"],
 };
 // GitHub is read through gh, not a model: `gh api` GET calls on these paths only ({owner}, {repo} and {number} filled
 // in, a query string of plain words after them). Anything else is refused before gh is started (connectors/github.js).

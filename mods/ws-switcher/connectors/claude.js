@@ -175,7 +175,9 @@ export async function readRun({ account, service, op, task, schema, bin = claude
   if (state !== "connected") throw new RunError("not-authorized", `The claude.ai connector isn't ${state === "needs-auth" ? "authorized" : state === "absent" ? "set up" : "answering"} for this Claude account`, { state });
   const offered = p.tools.filter((t) => t.startsWith(TOOL_PREFIX[service]));
   const missing = allowed.filter((t) => !offered.includes(t));
-  if (missing.length) throw new RunError("tool", `The connector no longer offers ${missing.map((t) => t.slice(TOOL_PREFIX[service].length)).join(", ")}: Herdr's read list needs updating`);
+  // A tool Herdr's list names that the connector doesn't offer (renamed, removed, or never published under that name):
+  // the connector's tools differ from Herdr's read list, and nothing is read until the list names the real ones.
+  if (missing.length) throw new RunError("tool", `The connector's tools differ from Herdr's read list: it doesn't offer ${missing.map((t) => t.slice(TOOL_PREFIX[service].length)).join(", ")}, so Herdr's list needs updating`, { missing: missing.map((t) => t.slice(TOOL_PREFIX[service].length)) });
   const denied = [...new Set([...writeToolNames(service), ...offered.filter((t) => !allowed.includes(t))])];
   const others = p.servers.map((s) => s.name).filter((n) => n !== CONNECTOR_SERVER[service]);
   const settings = { ...SETTINGS, deniedMcpServers: others.map((serverName) => ({ serverName })) };

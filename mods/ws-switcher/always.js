@@ -632,8 +632,9 @@ export class AlwaysStore {
       const c = await connectionFor("googlecalendar");
       if (x.me && String(x.me).toLowerCase() !== c.identity.user) throw new Error(`The calendars were listed for another account than ${c.name}: load them again`);
       const dir = this.agentDir(a);
+      // Read through the Claude account it was added with; the model and read tools approved are Herdr's own list.
       const { source, config } = connectorCalendarSource({ id, title: x.title, script: script("connector-calendar"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name,
-        me: c.identity.user, access: c.access, calendars: x.calendars, range: x.range });
+        via: c.via, me: c.identity.user, access: accessOf("googlecalendar"), calendars: x.calendars, range: x.range });
       await writeConfig(dir, config);
       src = source;
     } else if (x.kind === "gmail") {

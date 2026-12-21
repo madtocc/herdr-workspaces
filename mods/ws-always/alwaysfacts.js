@@ -793,8 +793,10 @@ export function sourceMeta(m) {
     const conn = SLACK_CONNECTION.test(str(x.connection)) ? x.connection : null;
     const calendars = Object.fromEntries(Object.entries(obj(x.calendars) ?? {}).filter(([k]) => CALENDAR_ID.test(k)).slice(0, CALENDARS_MAX).map(([k, v]) => [k, labelOf(v) || k]));
     const me = str(x.me).toLowerCase();
+    // Read through one Claude account's Google Calendar connector: the account it was added with.
+    const via = conn && obj(x.via)?.kind === "claude" && /^(main|[a-z0-9][a-z0-9_-]{0,31})$/.test(str(x.via.account)) ? { kind: "claude", account: x.via.account } : null;
     return { kind: "googlecalendar", connection: conn, connectionName: labelOf(x.connectionName) || null, me: GOOGLE_EMAIL.test(me) ? me : null,
-      calendars, range: calendarRangeOf(x.range) ?? { days: RANGE_DAYS } };
+      calendars, range: calendarRangeOf(x.range) ?? { days: RANGE_DAYS }, ...(via ? { via } : {}) };
   }
   if (x.kind === "gmail") {
     const conn = SLACK_CONNECTION.test(str(x.connection)) ? x.connection : null;
@@ -912,14 +914,15 @@ export function connectorGithubSource({ id, title, script, dir, ws, agent, ...fi
   return { source: src, config };
 }
 // A Google Calendar source on a connected account: the connectors' calendar reader (connector-calendar-read.mjs) on its
-// config (./src-<id>.json: the workspace, agent, source, connection, the verified address and the access it's approved
-// with, the calendars by id and name, and the date range; never a key or token). It reports the
-// events in that range that are added, moved, cancelled or moved out of it after the source starts. Approval pins node,
-// the reader and the config, as the other connected sources' does.
+// config (./src-<id>.json, version 2: the workspace, agent, source, connection, the Claude account it's read through,
+// the verified address and the model and read tools it's approved with, the calendars by id and name, and the date
+// range; never a token). It reports the events in that range that are added, moved, cancelled or moved out of it after
+// the source starts. Approval pins node, the reader and the config, as the other connected sources' does.
 export function connectorCalendarConfig(input, { ws, agent, id }) {
   const x = obj(input) ?? {};
   if (!SLACK_CONNECTION.test(str(x.connection))) throw new Error("Pick a connected Google Calendar account");
   if (!GOOGLE_EMAIL.test(str(x.me).toLowerCase())) throw new Error("Load calendars from the account first");
+  if (obj(x.via)?.kind !== "claude") throw new Error("The account's Claude account isn't known: add it again in Workspace settings > Connectors");
   const given = Object.entries(obj(x.calendars) ?? {});
   if (given.some(([k]) => !CALENDAR_ID.test(k))) throw new Error("A calendar is its Google Calendar id: load calendars again");
   if (given.length > CALENDARS_MAX) throw new Error(`${CALENDARS_MAX} calendars at most in one source: add another source for more`);
@@ -927,13 +930,16 @@ export function connectorCalendarConfig(input, { ws, agent, id }) {
   const m = sourceMeta({ ...x, kind: "googlecalendar" });
   if (!Object.keys(m.calendars).length) throw new Error("Pick at least one calendar");
   if (!calendarWindow(m.range)) throw new Error("Those dates are over: pick a range that hasn't ended");
+  if (!m.via) throw new Error("The account's Claude account isn't known: add it again in Workspace settings > Connectors");
   const access = str(x.access).slice(0, 600) || null;
-  return { meta: m, config: { version: 1, connector: { ws, agent, source: id, connection: m.connection, user: m.me, access }, account: m.me, calendars: m.calendars, range: m.range } };
+  return { meta: m, config: { version: 2, connector: { ws, agent, source: id, connection: m.connection, via: m.via, user: m.me, access }, account: m.me, calendars: m.calendars, range: m.range } };
 }
-// What approval shows for one: the account, its calendars, the range and what's read.
+// The read tools a calendar watch's read runs may call (connfacts READ_TOOLS.googlecalendar.watch), in words.
+export const CALENDAR_READ_WORDS = "list events, get event";
+// What approval shows for one: the account, its calendars, the range and what's read, and how.
 export function connectorCalendarScope(m) {
   const c = Object.values(m.calendars);
-  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}Google Calendar as ${m.me} · ${c.slice(0, 6).join(", ")}${c.length > 6 ? ` and ${c.length - 6} more` : ""} · ${calendarRangeWords(m.range)} · events added, moved or cancelled after the source starts, with their local time and time zone · reads these calendars' events only, nothing that writes`.slice(0, 500);
+  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}Google Calendar as ${m.me} · ${c.slice(0, 6).join(", ")}${c.length > 6 ? ` and ${c.length - 6} more` : ""} · ${calendarRangeWords(m.range)} · events added, moved or cancelled after the source starts, with their local time and time zone · one read run on Haiku through the Claude account's Google Calendar connector, allowed only ${CALENDAR_READ_WORDS}; nothing that writes`.slice(0, 500);
 }
 export function connectorCalendarSource({ id, title, script, dir, ws, agent, ...fields }) {
   const { meta, config } = connectorCalendarConfig(fields, { ws, agent, id });
@@ -1788,7 +1794,13 @@ export function callsPerCheck(src) {
     const n = Object.keys(m.repos ?? {}).length;
     return { via: "gh", service: "github", runs: 0, calls: 1 + n, basis: `1 identity check + ${n} open pull request list${n === 1 ? "" : "s"}, one per repository, and 1 more for each request that ended` };
   }
-  if (m?.kind === "googlecalendar" || m?.kind === "gmail") return { via: "claude", service: m.kind, runs: 1, calls: null, basis: "comes in a later update" };
+  if (m?.kind === "googlecalendar") {
+    // One read run: who the account is, then each calendar's events over the range. A followed meeting that left the
+    // range is asked for by its id in a second run, on that check only.
+    const n = Object.keys(m.calendars ?? {}).length;
+    return { via: "claude", service: "googlecalendar", runs: 1, calls: null, basis: `1 read run on Haiku: the account, then ${n === 1 ? "1 calendar's" : `${n} calendars'`} events over the dates; 1 more run on a check where a followed meeting left them` };
+  }
+  if (m?.kind === "gmail") return { via: "claude", service: m.kind, runs: 1, calls: null, basis: "comes in a later update" };
   if (m?.kind === "markdown") return { via: "local", runs: 0, calls: 0, basis: "reads a file on this Mac" };
   return { via: "local", runs: 0, calls: null, basis: "a command of your own: its calls aren't known" };
 }

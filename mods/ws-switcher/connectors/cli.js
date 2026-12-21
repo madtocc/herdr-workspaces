@@ -9,7 +9,7 @@
 //
 //   node cli.js status [--refresh]                       this Mac's Claude accounts, each connector's state on each, and
 //                                                        gh's logins (--refresh looks again: no model turn; else the last look)
-//   node cli.js identify --ws W --service slack --account <Claude account id> --pending p-…
+//   node cli.js identify --ws W --service slack|googlecalendar --account <Claude account id> --pending p-…
 //   node cli.js identify --ws W --service github --login <gh login> --pending p-…
 //                                                        an identity read on that account: who it is in the service, kept as
 //                                                        pending in W (not a connection) until add or cancel
@@ -20,6 +20,7 @@
 //                                                        and ids, never a message), after checking it's still the verified
 //                                                        account. An answer that stops short names where to go on (next).
 //                                                        GitHub: no query; the repositories the login can see, 100 a page.
+//                                                        Google Calendar: no query; the account's calendars (never an event).
 //   node cli.js check   --ws W --connection c-…          the identity read again: connected when it's the same, else what
 //                                                        needs attention (signed out, not authorized, another identity)
 //   node cli.js disconnect --ws W --connection c-…       removed from W at once (the connector itself stays authorized)
@@ -39,7 +40,11 @@ import { claudeBin, claudeAccounts, authStatus, probe, connectorState, RunError 
 import { ghStatus, GhError } from "./github.js";
 import * as github from "./github.js";
 import * as slack from "./slack.js";
+import * as calendar from "./calendar.js";
 import { knownAgent } from "../vault/caller.js";
+
+// The identity read through a Claude account's connector, for the service: { identity, usage }.
+const claudeIdentity = (service, account, runOpts) => (service === "googlecalendar" ? calendar.identity(account, runOpts) : slack.identity(account, runOpts));
 import { sweep, preview, answer } from "./lookup.js";
 
 export function parse(argv) {
@@ -152,7 +157,7 @@ async function readIdentity(s, { account, login }, runOpts) {
     catch (e) { return { refused: e instanceof GhError ? ghRefusal(e, `gh: ${login}`, login) : runRefusal(e) }; }
   }
   if (!claudeAccounts().some((a) => a.id === account)) return { refused: { outcome: "gone", error: "That Claude account isn't in Settings > Accounts any more" } };
-  try { const who = await slack.identity(account, runOpts); return { identity: who.identity, via: { kind: "claude", account }, usage: who.usage }; }
+  try { const who = await claudeIdentity(s.id, account, runOpts); return { identity: who.identity, via: { kind: "claude", account }, usage: who.usage }; }
   catch (e) { return { refused: runRefusal(e, viaLabel({ kind: "claude", account })) }; }
 }
 
@@ -237,7 +242,7 @@ export async function check({ ws, connection, runOpts = {} }) {
     try { who = { identity: ghIdentity((await github.identity(c.via.login, runOpts)).identity) }; }
     catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...(e instanceof GhError ? ghRefusal(e, c.name, c.via.login) : runRefusal(e, c.name)) }; }
   } else {
-    try { who = await slack.identity(c.via.account, runOpts); }
+    try { who = await claudeIdentity(c.service, c.via.account, runOpts); }
     catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...runRefusal(e, c.name) }; }
   }
   if (!identityMatches(who.identity, c.identity)) {
@@ -257,10 +262,11 @@ export async function browse({ ws, connection, query = "", after = null, runOpts
   const c = readConnections(ws).connections.find((x) => x.id === connection);
   if (!c) return { ok: false, outcome: "gone", error: "That account isn't in this workspace" };
   if (c.status !== "connected") return { ok: false, outcome: "attention", error: `${c.name} needs attention in Workspace settings > Connectors${c.why ? `: ${c.why}` : ""}` };
-  if (c.service !== "slack" && c.service !== "github") return { ok: false, outcome: "later", error: `${serviceOf(c.service)?.name ?? "This service"}'s list comes in a later update` };
+  if (!["slack", "github", "googlecalendar"].includes(c.service)) return { ok: false, outcome: "later", error: `${serviceOf(c.service)?.name ?? "This service"}'s list comes in a later update` };
   const from = after == null ? null : unpackNext(after, c.service);
   if (after != null && !from) throw new ConnectorError("usage", "browse --after takes the next an earlier browse of this account gave");
   if (c.service === "github") return browseGithub(ws, c, from, runOpts);
+  if (c.service === "googlecalendar") return browseCalendar(ws, c, from, runOpts);
   if (!label(query, 80) && !from?.q) return { ok: false, outcome: "usage", error: "Type part of a channel's or a person's name, then Search" };
   let got;
   try { got = await slack.browse(c.via.account, { query: from?.q ?? query, after: from }, runOpts); }
@@ -298,9 +304,25 @@ async function browseGithub(ws, c, from, runOpts) {
   return { ok: true, service: "github", me: { id: me.user, name: me.userName }, repos: got.repos, next, more: Boolean(next), complete: !next };
 }
 
+// Google Calendar's list for Setup: one read run that reads who the account is (the same address as added, else nothing
+// is listed), then its calendars by name, id and zone (never an event). The primary calendar is the account's address.
+async function browseCalendar(ws, c, from, runOpts) {
+  let got;
+  try { got = await calendar.browse(c.via.account, { after: from?.t ?? null }, runOpts); }
+  catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...runRefusal(e, c.name) }; }
+  if (!identityMatches(got.me, c.identity)) {
+    const why = otherWords(c, got.me);
+    await markAttention(ws, c.id, c.via, why);
+    return { ok: false, outcome: "identity", error: `${why}: nothing was listed` };
+  }
+  const next = got.next ? packNext({ s: "googlecalendar", t: got.next }) : null;
+  return { ok: true, service: "googlecalendar", me: { id: c.identity.user, name: c.identity.userName }, timeZone: got.timeZone, calendars: got.calendars, freeBusy: 0,
+    next, more: Boolean(next), complete: !next, usage: got.usage };
+}
+
 // Where a list stopped, for browse --after: "n1." and base64url JSON { s: service, q: the words, ch, us: the searches'
-// cursors } (GitHub: { s, p: the next page }), never anything of the account's. Read back only for the same service;
-// anything else is no position.
+// cursors } (GitHub: { s, p: the next page }; Google Calendar: { s, t: Google's page token }), never anything of the
+// account's. Read back only for the same service; anything else is no position.
 export const packNext = (o) => `n1.${Buffer.from(JSON.stringify(o)).toString("base64url")}`;
 export function unpackNext(v, service) {
   if (typeof v !== "string" || !/^n1\.[A-Za-z0-9_-]{4,2400}$/.test(v)) return null;
@@ -310,6 +332,7 @@ export function unpackNext(v, service) {
   const cur = (x) => x == null || (typeof x === "string" && x.length > 0 && x.length <= 1200 && !/[\u0000-\u001f]/.test(x));
   if (service === "slack") return cur(o.us) && cur(o.ch) && (o.us || o.ch) && label(o.q, 80) ? { q: label(o.q, 80), us: o.us ?? null, ch: o.ch ?? null } : null;
   if (service === "github") return Number.isInteger(o.p) && o.p >= 2 && o.p <= 50 ? { p: o.p } : null;
+  if (service === "googlecalendar") return cur(o.t) && o.t ? { t: o.t } : null;
   return null;
 }
 

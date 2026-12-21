@@ -32,7 +32,8 @@ import { preflight } from "./pinfacts.js";
 import { envFor, accountDir } from "./accounts/facts.js";
 import { words, programOf, knobsIn } from "./knobs.js";
 
-// The connector readers' exit codes (connector-slack-read.mjs, connector-github-read.mjs), as Activity says them.
+// The connector readers' exit codes (connector-slack-read.mjs, connector-github-read.mjs, connector-calendar-read.mjs),
+// as Activity says them.
 const CONNECTOR_EXIT = {
   4: "This source isn't the one approved: approve it again in Setup. Nothing was read",
   5: "The account isn't the one this source was approved for (removed, or another workspace or person). Nothing was read",
@@ -43,6 +44,7 @@ const CONNECTOR_EXIT = {
   14: "Herdr's read tools or model changed since this source was approved: approve it again in Setup. Nothing was read",
   15: "Its reads are waiting on a plan or rate limit. Nothing was read",
   16: "The program it's read through isn't installed (Claude Code, or gh for GitHub), so nothing can be read",
+  17: "The connector's tools differ from Herdr's read list (a read tool Herdr names isn't offered: renamed or removed), so nothing was read until Herdr's list is updated",
 };
 // A connector source's read run (a Claude start and one short run) gets this long, not a plain source's minute.
 const CONNECTOR_TIMEOUT_MS = 200e3;
