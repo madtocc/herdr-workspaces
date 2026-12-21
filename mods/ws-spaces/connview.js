@@ -301,17 +301,25 @@ function usageView(dlg, t, { line, agentsHere }) {
   // Services used this month, a row each; the others in one line.
   const used = SERVICES.filter((s) => { const o = sum[s.id]; return o.quiet.n + o.data.n + o.stopped.n + o.allowed.n + o.other.n > 0; });
   const idle = SERVICES.filter((s) => !used.includes(s)).map((s) => s.name);
+  // Per service: scheduled checks with nothing new and with new data apart (their read runs and model, and what the newest
+  // measured one used), then lookups. GitHub reads through gh: calls, no model. What Claude didn't report is "unknown".
   const svcRows = used.map((s) => {
     const o = sum[s.id];
-    const sched = o.quiet.n + o.data.n + o.stopped.n;
-    const parts = [];
-    if (sched) parts.push(`Scheduled: ${n(sched, "check", "checks")}, ${n(o.quiet.runs + o.data.runs + o.stopped.runs, "read run", "read runs")} (nothing new ${n(o.quiet.n, "check", "checks")} · ${o.quiet.runs}; with new data ${n(o.data.n, "check", "checks")} · ${o.data.runs}${o.stopped.n ? `; stopped ${o.stopped.n} · ${o.stopped.runs}` : ""})`);
-    const lk = [o.allowed.n ? `${o.allowed.n} allowed · ${n(o.allowed.calls, "call", "calls")}` : null, o.other.n ? `${o.other.n} not allowed · ${n(o.other.content, "content call", "content calls")}` : null].filter(Boolean);
-    if (lk.length) parts.push(`Lookups: ${lk.join("; ")}`);
+    const gh = s.via === "gh";
+    const last = (b) => (b.last ? `${b.last.model}, the latest used ${b.last.use}` : "unknown: not measured yet");
+    const bucket = (b, what) => (gh ? `${what}: ${n(b.n, "check", "checks")} · ${n(b.calls, "GitHub call", "GitHub calls")} through gh, no model`
+      : `${what}: ${n(b.n, "check", "checks")} · ${n(b.runs, "read run", "read runs")} on ${last(b)}`);
+    const lines = [];
+    if (o.quiet.n) lines.push(["quiet", bucket(o.quiet, "Nothing new")]);
+    if (o.data.n) lines.push(["data", bucket(o.data, "With new data")]);
+    if (o.stopped.n) lines.push(["stopped", gh ? `Stopped: ${n(o.stopped.n, "check", "checks")}` : `Stopped: ${n(o.stopped.n, "check", "checks")} · ${n(o.stopped.runs, "read run", "read runs")}`]);
+    const lk = [o.allowed.n ? `${o.allowed.n} allowed · ${gh ? n(o.allowed.calls, "GitHub call", "GitHub calls") : `${n(o.allowed.runs, "read run", "read runs")}${o.allowed.last ? ` on ${o.allowed.last.model}` : ""}`}` : null,
+      o.other.n ? `${o.other.n} not allowed · ${gh ? "no read" : n(o.other.content, "read run", "read runs")}` : null].filter(Boolean);
+    if (lk.length) lines.push(["lookups", `Lookups: ${lk.join("; ")}`]);
     return h_flex().id(`conn-usum-${s.id}`).px(12).py(6).gap(12).items_start().border_t_1().border_color(t.border)
       .child(div().w(120).flex_none().text_size(12.5).font_medium().text_color(t.foreground).child(s.name))
-      .child(v_flex().flex_1().min_w(0).child(div().text_size(12).text_color(t.muted).child(parts.join(" · ")))
-        .child(div().text_size(11.5).text_color(t.dim).child(o.measured ? `One read run measured: ${o.measured}` : "Plan use of one read run: not measured yet")));
+      .child(v_flex().flex_1().min_w(0)
+        .children(lines.map(([k, w]) => div().id(`conn-usum-${s.id}-${k}`).text_size(12).text_color(t.muted).child(w))));
   });
   const kind = dlg.usageKind ?? "all";
   const chip = (id, label) => h_flex().id(`conn-ukind-${id}`).h(24).px(10).items_center().rounded(6).cursor_pointer().text_size(12)
@@ -328,14 +336,14 @@ function usageView(dlg, t, { line, agentsHere }) {
         .child(div().truncate().text_size(11.5).text_color(r.outcome === "reading" || r.outcome === "failed" ? t.blocked : t.muted).child(`${w.decision} · ${w.outcome} · ${w.calls}`)));
   });
   return v_flex().flex_1().min_h(0).gap(10)
-    .child(v_flex().id("conn-usum").rounded(10).border_1().border_color(t.border).bg(t.background).flex_none()
+    .child(v_flex().id("conn-usum").rounded(10).border_1().border_color(t.border).bg(t.background).flex_grow_0().flex_shrink_1().min_h(80).overflow_y_scrollbar()
       .child(div().id("conn-usum-title").px(12).py(8).text_size(12.5).font_semibold().text_color(t.foreground)
         .when(since !== null, (el) => el.tooltip(`The first record kept here is from ${since}: nothing was written before it, or ~/.herdr/connectors/<workspace>/usage.jsonl dropped its oldest lines.`))
         .child(since === null ? "This month" : `This month from ${since}`))
       .children(svcRows)
       .when(idle.length > 0, (el) => el.child(div().id("conn-usum-idle").px(12).py(6).border_t_1().border_color(t.border).text_size(12).text_color(t.dim)
         .child(`Nothing yet: ${idle.join(", ")}`))))
-    .child(div().flex_none().text_size(11.5).text_color(t.dim).child("Read runs are short Claude runs on Haiku on the account's Claude account: they count against that account's plan (Herdr's status bar shows its usage). Tool calls are the connector tools those runs called."))
+    .child(div().id("conn-unote").flex_none().text_size(11.5).text_color(t.dim).child("Read runs count against their Claude account's plan; share of the plan: unknown (Claude reports tokens and list price, not plan share). GitHub reads are gh calls, no model. An agent's own claude.ai connectors aren't listed here."))
     .child(h_flex().gap(6).flex_none().child(chip("all", "All")).child(chip("lookups", "Lookups")).child(chip("scheduled", "Scheduled reads")))
     .child(v_flex().id("conn-ulist").flex_grow_0().flex_shrink_1().min_h(0).overflow_y_scrollbar().rounded(10).border_1().border_color(t.border).bg(t.background)
       .children(rows.length ? rows : [div().id("conn-uempty").px(12).py(10).text_size(12.5).text_color(t.muted).child("Nothing recorded yet.")]))

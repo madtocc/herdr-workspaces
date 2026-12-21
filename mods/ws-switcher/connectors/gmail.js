@@ -158,10 +158,38 @@ export async function watch(account, { labels, after, expect = null }, opts = {}
   return { me, labels: found, results, usage: r.usage, calls: r.calls, denied: r.denied, toolErrors: r.errors };
 }
 
+// A one-time lookup the person allowed once, its first run: one page of one label's latest threads (search_threads,
+// metadata only: ids, dates and labels; pageToken: where an earlier answer stopped), its run allowed only search_threads
+// and get_message (opts.op "lookup"; the second run opens what Herdr picks with open()). label: { id, name, query }
+// (gmailQuery). { me, messages: [{ id, thread, minute, labelIds }], next (Gmail's nextPageToken) , error, usage, calls }.
+export async function recent(account, { label: l, pageSize, pageToken = null, expect = null }, opts = {}) {
+  if (!gmailLabelOk(l?.id) || !str(l?.query)) throw new RunError("usage", "Not a label Gmail's search can name");
+  const size = Math.max(1, Math.min(PAGE_SIZE, Number(pageSize) || 1));
+  const spec = { op: "recent", identity: IDENTITY_CALL, search: { label: l.id, tool: "search_threads", args: { query: l.query, pageSize: size, view: "THREAD_VIEW_METADATA_ONLY", ...(pageToken ? { pageToken } : {}) } } };
+  const schema = { type: "object", required: ["me", "messages"], properties: {
+    me: ME,
+    messages: { type: "array", items: { type: "object", required: ["id", "thread"], properties: { id: { type: "string" }, thread: { type: "string" }, date: { type: "string" }, labelIds: { type: "array", items: { type: "string" } } } } },
+    nextPageToken: { type: "string" }, error: { type: "string" } } };
+  const words = `${ME_WORDS} Then call search_threads once with exactly the search's arguments (one page; don't follow nextPageToken). ` +
+    "As messages, give every message of every thread it returned: its id, its thread's id as thread, its date as given, and its labelIds. Copy its nextPageToken if it gave one. " +
+    "If it couldn't be read, give Gmail's error in error. Never call get_message or anything else in this run.";
+  const r = await readRun({ ...opts, account, service: "gmail", op: "lookup", task: { words, spec }, schema });
+  const me = need(r.output?.me, expect);
+  const messages = [];
+  for (const m of arr(r.output.messages)) {
+    const mid = str(m?.id).trim(), thread = str(m?.thread).trim();
+    if (!MESSAGE_ID.test(mid) || !MESSAGE_ID.test(thread)) throw new RunError("output", "The read run's answer had a message without Gmail's ids");
+    if (messages.some((x) => x.id === mid)) continue;
+    messages.push({ id: mid, thread, minute: minuteOf(m.date), labelIds: arr(m.labelIds).map((v) => str(v)).filter((v) => /^[A-Za-z0-9_-]{1,64}$/.test(v)).slice(0, 50) });
+  }
+  const next = str(r.output.nextPageToken);
+  return { me, messages, next: next && next.length <= 400 && /^[\x21-\x7e]+$/.test(next) ? next : null, error: str(r.output.error) ? errWord(r.output.error) : null, usage: r.usage, calls: r.calls, denied: r.denied };
+}
+
 // The new messages a watch found, each opened once in MINIMAL format: { me, messages: [{ id, found, error?, sender,
 // senderName, subject, snippet, ms, labelIds }], usage, calls }. found false: Gmail has no such message any more
 // (deleted, or gone to Trash); error: the get itself failed (asked again next check).
-export async function open(account, { ids, expect = null }, opts = {}) {
+export async function open(account, { ids, expect = null }, { op = "watch", ...opts } = {}) {
   const asks = [...new Set(arr(ids).filter((x) => MESSAGE_ID.test(str(x))))].slice(0, OPEN_MAX);
   const spec = { op: "open", identity: IDENTITY_CALL, messages: asks.map((id) => ({ tool: "get_message", args: { messageId: id, messageFormat: "MINIMAL" } })) };
   const schema = { type: "object", required: ["me", "messages"], properties: { me: ME, messages: { type: "array", items: { type: "object", required: ["id"], properties: {
@@ -170,7 +198,7 @@ export async function open(account, { ids, expect = null }, opts = {}) {
   const words = `${ME_WORDS} Then call get_message once for each message in the task, with exactly its arguments (MINIMAL: no body, no attachment). ` +
     "List one answer per call: its id, found true, sender, senderName (the sender's display name from addressDisplayNames, if it has one), subject and snippet (each copied word for word, the first 300 characters), date as given, and labelIds. " +
     "When Gmail said it doesn't exist, set found to false; when the call failed otherwise, give its error. Call nothing else.";
-  const r = await readRun({ ...opts, account, service: "gmail", op: "watch", task: { words, spec }, schema });
+  const r = await readRun({ ...opts, account, service: "gmail", op: op === "lookup" ? "lookup" : "watch", task: { words, spec }, schema });
   const me = need(r.output?.me, expect);
   const out = [];
   for (const m of arr(r.output.messages)) {

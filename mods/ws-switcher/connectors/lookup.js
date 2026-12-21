@@ -9,24 +9,42 @@
 //                                           names them from its panes, or the requester doesn't run inside it, by its
 //                                           processes: preview and answer check that again). Nothing is read, and a result
 //                                           nobody can collect is dropped.
-//   preview --ws W --request rq-… --connection c-…   the account the person picked: checked (this workspace's, active,
-//                                           the same verified identity) and the asked resource found by name in its
-//                                           lists (names and ids only: what Setup lists too). No content is read.
+//   preview --ws W --request rq-… --connection c-…   the account the person picked: checked (this workspace's, connected,
+//                                           not held by a plan or rate limit) and the asked resource found by name in its
+//                                           lists, as Setup lists them: one read run of the service's browse tools (names
+//                                           and ids, the identity first: the same verified one), or for GitHub GET user and
+//                                           GET repos/<owner>/<name> through gh. No content is read.
 //   answer  --ws W --request rq-… --decision allow|deny|dismiss|narrow [--limit N] [--shown S]   the person's answer. Allow (S: what
 //                                           the prompt rendered, sent back by the prompt; it reads only if the file says the same) claims
 //                                           the request once (two windows can't both run it), records it, reads once
 //                                           within the bounds and hands the result to the waiting requester only.
 //
+// The read itself (Allow once): Slack, Google Calendar and Gmail through the picked Claude account's own claude.ai
+// connector, in read runs on Haiku allowed only the service's lookup tools (connfacts READ_TOOLS[service].lookup:
+// claude.js readRun); GitHub through gh as the picked login (GET calls on GH_READS.lookup, no model). Every run and every
+// gh session starts by reading who the account is: another identity stops it (the connection is marked for attention),
+// and nothing is ever read through another account. An answer holding anything outside the approved resource is
+// withheld whole.
+//
 // Usage (<ws>/usage.jsonl) gets a line before anything is asked of the provider; a lookup whose line can't be written is
-// refused there, and a result whose last line can't be written is withheld (its record stays visibly incomplete).
+// refused there, and a result whose last line can't be written is withheld (its record stays visibly incomplete). Lines
+// count read runs (and the model and what they used) and tool calls, or GitHub's gh calls, never a payload.
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import {
-  ENDED, END_WORDS, plainWs, connId, requestId, label, pruneRequests, shownOf,
+  ENDED, END_WORDS, LOOKUPS, LOOKUP_MAX, LOOKUP_BYTES, LOOKUP_GH_PAGES, READ_MODEL, plainWs, connId, requestId, label, pruneRequests, shownOf,
+  identityMatches, identityLabel, holdFor, holdWords, viaLabel, dayStart, runUseOf,
 } from "../connfacts.js";
-import { ConnectorError, withLock, readConnections, readRequests, writeRequests, writeResult, dropResult, resultIds, appendUsage } from "./store.js";
+import { ConnectorError, withLock, readConnections, readRequests, writeRequests, writeResult, dropResult, resultIds, appendUsage, readHolds, holdReads, markAttention } from "./store.js";
+import { RunError } from "./claude.js";
+import * as slack from "./slack.js";
+import * as calendar from "./calendar.js";
+import * as gmail from "./gmail.js";
+import * as github from "./github.js";
+
+const { GhError } = github;
 
 // --- processes: the requester, and the Herdr window that showed the prompt ---
 
@@ -168,11 +186,149 @@ function connectionFor(r, connection) {
 const printOf = (c) => crypto.createHash("sha256").update(JSON.stringify([c.id, c.via, c.identity?.team, c.identity?.user, c.status])).digest("hex").slice(0, 24);
 // A result waits for its requester at most this long: it polls every 300 ms and gives a read up after 5 minutes.
 const RESULT_KEEP_MS = 6 * 60e3;
-// Lookups read through a Claude account's connectors in a later update of this build (its one-time lookup slice): until
-// then the account is checked and the request is answered with this, nothing read.
-export const LATER = "Herdr's one-time lookups read through Claude's connectors in a later update: nothing was read. Deny this request for now";
-// The read itself, once allowed: { status, account, service, resource, more, items, next? } within LOOKUP_MAX items.
-async function readThrough() { throw new ConnectorError("later", LATER); }
+// Read runs (or Setup list pages) finding a resource by name may take, at most.
+export const FIND_RUNS = 2;
+
+// --- what a step used: read runs (with what they used, as Claude reported it) and tool calls, or gh calls ---
+const tally = () => ({ runs: 0, calls: 0, run: null });
+const USE_KEYS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "costUSD", "turns", "ms"];
+// One reader's answer (or a RunError that carries its run's usage): a read run, counted with its tool calls.
+function took(t, x) {
+  const u = runUseOf(x?.usage);
+  if (x?.usage) t.runs++;
+  if (u) { if (!t.run) t.run = { ...u }; else for (const k of USE_KEYS) if (u[k] != null) t.run[k] = (t.run[k] ?? 0) + u[k]; t.run.model ??= u.model; }
+  t.calls += Number(x?.calls) || 0;
+}
+// A tally as a usage line's fields: { runs: { names, content }, calls: { names, content }, model?, run? }.
+const useOf = (names, t = tally()) => ({ runs: { names: names?.runs ?? 0, content: t.runs }, calls: { names: names?.calls ?? 0, content: t.calls },
+  ...(t.runs ? { model: label(t.run?.model ?? READ_MODEL, 40) } : {}), ...(t.run ? { run: t.run } : {}) });
+const plusNames = (a, t) => ({ runs: (a?.runs ?? 0) + t.runs, calls: (a?.calls ?? 0) + t.calls });
+
+// --- the account, the same one; refusals in words ---
+
+// The account a connection reads through, for the readers: a Claude account's id, or a gh login.
+const acct = (c) => (c.via?.kind === "gh" ? c.via.login : c.via?.account);
+// The identity a run (or gh's GET user) reported must be the one the connection was added as: else it's marked for attention
+// (Connectors says which identity it reads as now) and nothing is read or delivered.
+async function same(c, me) {
+  if (me && identityMatches(me, c.identity)) return;
+  const words = me ? `${c.name} now reads as ${identityLabel({ service: c.service, identity: me })}, not the account it was added as (${identityLabel(c)})` : `${c.name} didn't say which account it is`;
+  await markAttention(c.ws, c.id, c.via, words).catch(() => {});
+  throw new ConnectorError("identity", `${words}: nothing was read. Check it in Workspace settings > Connectors`);
+}
+const ghWho = (u) => (u && /^[1-9][0-9]{0,14}$/.test(String(u.id ?? "")) ? { team: "github.com", user: String(u.id), userName: String(u.login ?? "") } : null);
+// A stop the account itself should show (signed out, connector not authorized, plan or rate limit), noted where the
+// scheduled reads note it, so Connectors and the watches say it too.
+async function noteTrouble(c, e) {
+  try {
+    if (e instanceof GhError && (e.kind === "signed-out" || e.kind === "missing")) await markAttention(c.ws, c.id, c.via, refusalOf(e, c));
+    else if (e instanceof GhError && e.kind === "rate") await holdReads({ kind: "rate", ws: c.ws, connection: c.id });
+    else if (e instanceof RunError && (e.kind === "signed-out" || e.kind === "not-authorized")) await markAttention(c.ws, c.id, c.via, refusalOf(e, c));
+    else if (e instanceof RunError && e.kind === "plan") await holdReads({ kind: "plan", via: c.via, until: e.until ?? null });
+    else if (e instanceof RunError && e.kind === "rate") await holdReads({ kind: "rate", ws: c.ws, connection: c.id });
+  } catch { /* the refusal itself still stands */ }
+}
+// Why a step stopped, in the words the prompt, Usage and the requester see: never a provider's text.
+function refusalOf(e, c) {
+  if (e instanceof ConnectorError) return e.message;
+  if (e instanceof GhError) {
+    return { missing: "The gh command isn't installed on this Mac", "signed-out": `gh isn't signed in as ${c.via?.login} any more: run gh auth login in a terminal (as ${c.via?.login}), then Check again`,
+      rate: `GitHub is rate limiting ${c.name} just now: ask again later`, not_found: `GitHub doesn't show that repository to ${c.name}`, no_permission: `${c.name} has no permission to read that repository on GitHub`,
+      path: "A GitHub read outside Herdr's read list was refused", timeout: "GitHub took too long to answer" }[e.kind] ?? "GitHub refused the read";
+  }
+  if (e instanceof RunError) {
+    return { missing: e.message, "signed-out": `${c.name}'s Claude account is signed out: sign in again in Settings > Accounts`,
+      "not-authorized": `${c.name}'s claude.ai connector isn't ${e.state === "needs-auth" ? "authorized" : e.state === "absent" ? "set up" : "answering"} for its Claude account: check it in claude.ai (Settings > Connectors)`,
+      plan: `${c.name}'s Claude account reached its plan's usage limit: ask again later`, rate: `${c.name} is being asked too often just now: ask again in a few minutes`,
+      tool: e.message, output: "The read run's answer wasn't in the expected shape", timeout: "The read run took too long and was stopped",
+      no_permission: `${c.name}: ${e.message}`, usage: e.message }[e.kind] ?? e.message;
+  }
+  return "The read stopped on an error in Herdr";
+}
+// A service's own refusal of the resource, in one word (Slack's error code, Google's error), as a ConnectorError.
+function resourceRefused(word, c, res) {
+  const w = String(word ?? "").toLowerCase();
+  if (/rate|quota|too.?many|429/.test(w)) return new ConnectorError("rate", `${c.name} is rate limited just now: ask again later`);
+  if (/not.?found|404|410|gone|deleted|archived|invalid/.test(w)) return new ConnectorError("not_found", `${res.name} can't be found in ${c.name} any more`);
+  if (/permission|forbidden|403|denied|access|not_in_channel|missing_scope|insufficient/.test(w)) return new ConnectorError("no_permission", `${c.name} may not read ${res.name}`);
+  return new ConnectorError("failed", `${c.name}'s ${LOOKUPS[c.service]?.what ?? "resource"} couldn't be read`);
+}
+const outOfScope = () => new ConnectorError("scope", "The answer held something outside the approved resource, so the whole result was withheld");
+
+// --- the resource, found by name in the account's own lists (names and ids only) ---
+
+const norm = (s) => String(s ?? "").trim().toLowerCase();
+const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+function oneOf(c, hits, asked) {
+  const L = LOOKUPS[c.service];
+  return hits.length === 1 ? { resource: hits[0] }
+    : hits.length ? { error: "ambiguous", why: `${hits.length} ${L.what}s in ${c.name} match "${label(asked, 60)}": ask for a narrower request (its id)` }
+      : { error: "not_found", why: `${c.name} has no ${L.what} "${label(asked, 60)}" it can read` };
+}
+// { resource: { id, name } } or { error: not_found | ambiguous, why }; throws RunError, GhError or ConnectorError.
+export async function findResource(c, asked, t) {
+  const raw = String(asked ?? "").trim();
+  if (c.service === "github") {
+    const name = raw.replace(/^https:\/\/github\.com\//, "").replace(/\/+$/, "");
+    if (!REPO.test(name)) return { error: "not_found", why: `Name the repository as owner/name (for example acme/store): "${label(asked, 60)}" isn't one` };
+    const s = await github.session(c.via.login, "lookup");
+    try {
+      await same(c, ghWho(await s.api("user")));
+      let d;
+      try { d = await s.api(`repos/${name}`); }
+      catch (e) { if (e instanceof GhError && (e.kind === "not_found" || e.kind === "no_permission")) return oneOf(c, [], name); throw e; }
+      if (!/^[1-9][0-9]{0,14}$/.test(String(d?.id ?? "")) || !REPO.test(String(d?.full_name ?? ""))) throw new ConnectorError("failed", "GitHub's answer about the repository wasn't in the expected shape");
+      return { resource: { id: String(d.id), name: d.full_name } };
+    } finally { t.calls += s.calls(); }
+  }
+  const a = acct(c);
+  if (c.service === "slack") {
+    if (/^[CG][A-Z0-9]{6,}$/.test(raw)) {
+      // A conversation named by its id: the id is exact; the account is checked, nothing listed.
+      const who = await slack.identity(a);
+      took(t, who);
+      await same(c, who.identity);
+      return { resource: { id: raw, name: raw } };
+    }
+    const want = norm(raw).replace(/^#/, "");
+    if (!want) return oneOf(c, [], raw);
+    let after = null, hits = [];
+    for (let i = 0; i < FIND_RUNS; i++) {
+      const b = await slack.browse(a, { query: want, after });
+      took(t, b);
+      await same(c, b.me);
+      // The workspace's address (for the messages' links) comes from the channels' own links, when the search gave them.
+      hits = b.channels.filter((x) => norm(x.name) === want && !x.archived).map((x) => ({ id: x.id, name: `#${x.name}`, ...(b.origin ? { origin: b.origin } : {}) }));
+      if (hits.length || !b.cursors.ch) break;
+      after = { ch: b.cursors.ch };
+    }
+    return oneOf(c, hits, raw);
+  }
+  const want = norm(raw);
+  let hits = [];
+  if (c.service === "googlecalendar") {
+    let after = null;
+    for (let i = 0; i < FIND_RUNS; i++) {
+      const b = await calendar.browse(a, { after });
+      took(t, b);
+      await same(c, b.me);
+      hits = b.calendars.filter((x) => (want === "primary" ? x.primary : norm(x.id) === want || norm(x.name) === want)).map((x) => ({ id: x.id, name: x.name }));
+      if (hits.length || !b.next) break;
+      after = b.next;
+    }
+    return oneOf(c, hits, raw);
+  }
+  let from = 0;
+  for (let i = 0; i < FIND_RUNS; i++) {
+    const b = await gmail.browse(a, { expect: c.identity.user, from });
+    took(t, b);
+    await same(c, b.me);
+    hits = b.labels.filter((x) => norm(x.id) === want || norm(x.name) === want).map((x) => ({ id: x.id, name: x.name }));
+    if (hits.length || b.next == null) break;
+    from = b.next;
+  }
+  return oneOf(c, hits, raw);
+}
 
 // --- the four reads ---
 
@@ -184,9 +340,140 @@ export function unpackPage(v, service, resourceId) {
   try { o = JSON.parse(Buffer.from(v.slice(3), "base64url").toString("utf8")); } catch { return null; }
   if (!o || typeof o !== "object" || o.s !== service || o.r !== resourceId) return null;
   if (service === "slack") return /^\d{6,12}\.\d{1,8}$/.test(String(o.latest ?? "")) ? { latest: o.latest } : null;
-  if (service === "gmail") return typeof o.t === "string" && o.t && o.t.length <= 400 ? { t: o.t } : null;
+  if (service === "gmail") {
+    // t: Gmail's page token the page started from (null: the first page); k: how many of its labelled messages were returned.
+    const tOk = o.t == null || (typeof o.t === "string" && o.t.length > 0 && o.t.length <= 400 && /^[\x21-\x7e]+$/.test(o.t));
+    const k = o.k ?? 0;
+    return tOk && Number.isInteger(k) && k >= 0 && k <= 1000 && (o.t != null || k > 0) ? { t: o.t ?? null, k } : null;
+  }
   return Number.isInteger(o.skip) && o.skip > 0 && o.skip <= 400 ? { skip: o.skip } : null;
 }
+const clean = (s, max) => { const v = String(s ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim(); return v.length > max ? `${v.slice(0, max - 1)}…` : v; };
+function iso(ms) {
+  const d = new Date(ms), m = -d.getTimezoneOffset(), sg = m >= 0 ? "+" : "-", a = Math.abs(m), p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${sg}${p(Math.floor(a / 60))}:${p(a % 60)}`;
+}
+
+// Slack: one page of slack_read_channel (the conversation's newest messages before `latest`), people's messages only.
+async function readSlack(c, res, n, page, t) {
+  const got = await slack.recent(acct(c), { channel: res.id, limit: Math.min(100, n * 2 + 5), latest: page?.latest ?? null });
+  took(t, got);
+  await same(c, got.me);
+  if (got.error) throw resourceRefused(got.error, c, res);
+  if (got.messages.some((m) => m.channel !== res.id)) throw outOfScope();
+  const keep = got.messages.filter((m) => m.user && !m.bot && !m.thread).sort((a, b) => Number(b.ts) - Number(a.ts));
+  const origin = [c.identity?.origin, res.origin].find((o) => /^https:\/\/[a-z0-9-]+\.slack\.com$/.test(String(o ?? ""))) ?? null;
+  const items = keep.slice(0, n).map((m) => ({ author: label(m.author ?? m.user, 80), at: iso(Number(m.ts) * 1000), excerpt: clean(m.text, 500),
+    ...(origin ? { url: `${origin}/archives/${res.id}/p${m.ts.replace(".", "")}` } : {}), _ts: m.ts }));
+  return { items, more: keep.length > n || got.more, nextOf: (kept) => (kept.length ? { latest: kept[kept.length - 1]._ts } : null) };
+}
+
+// GitHub: GET user (the same login), then the repository's open pull requests, newest first, LOOKUP_GH_PAGES pages at most.
+async function readGithub(c, res, n, page, t) {
+  const s = await github.session(c.via.login, "lookup");
+  const list = [];
+  let truncated = false;
+  try {
+    await same(c, ghWho(await s.api("user")));
+    for (let p = 1; p <= LOOKUP_GH_PAGES; p++) {
+      const d = await s.api(`repos/${res.name}/pulls?state=open&sort=created&direction=desc&per_page=100&page=${p}`);
+      if (!Array.isArray(d)) throw new ConnectorError("failed", "GitHub's answer wasn't a list of pull requests");
+      list.push(...d);
+      if (d.length < 100) break;
+      if (p === LOOKUP_GH_PAGES) truncated = true;
+    }
+  } finally { t.calls += s.calls(); }
+  // Every pull request must be the approved repository's, by its id (a name can be reused).
+  if (list.some((p) => String(p?.base?.repo?.id ?? "") !== res.id)) throw outOfScope();
+  const me = c.identity.user;
+  const opened = (p) => { const x = Date.parse(p?.created_at ?? ""); return Number.isNaN(x) ? 0 : x; };
+  const waiting = list.filter((p) => Number.isInteger(p?.number) && p.state === "open" && Array.isArray(p.requested_reviewers) && p.requested_reviewers.some((u) => String(u?.id ?? "") === me))
+    .sort((a, b) => opened(b) - opened(a) || b.number - a.number);
+  const skip = page?.skip ?? 0;
+  const items = waiting.slice(skip, skip + n).map((p) => ({ repository: res.name, number: p.number, title: clean(p.title, 200), author: clean(p.user?.login, 40), state: "open, waiting for your review",
+    url: `https://github.com/${res.name}/pull/${p.number}` }));
+  return { items, more: waiting.length > skip + n || truncated, nextOf: (kept) => ({ skip: skip + kept.length }) };
+}
+
+// Google Calendar: one read run of list_events over the range, most recently changed first.
+const zoneOk = (z) => { if (typeof z !== "string" || !z || z.length > 64) return false; try { new Intl.DateTimeFormat("en-GB", { timeZone: z }); return true; } catch { return false; } };
+function whenText(e, zone) {
+  if (e.allDay) return `${e.start}, all day`;
+  const s = Date.parse(e.start ?? ""), u = Date.parse(e.end ?? "");
+  if (Number.isNaN(s)) return "";
+  const fmt = (ms) => Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "longOffset" })
+    .formatToParts(new Date(ms)).map((p) => [p.type, p.value]));
+  const p = fmt(s), q = Number.isNaN(u) ? null : fmt(u);
+  return `${p.weekday} ${p.day} ${p.month} ${p.year} ${p.hour}:${p.minute}${q ? `–${q.hour}:${q.minute}` : ""} ${zone} (UTC${p.timeZoneName === "GMT" ? "+00:00" : p.timeZoneName.replace(/^GMT/, "")})`;
+}
+async function readCalendar(c, res, n, page, t, r) {
+  const from = dayStart(r.from), to = dayStart(r.to);
+  if (from == null || to == null) throw new ConnectorError("usage", "The request's dates don't read");
+  const got = await calendar.watch(acct(c), { calendars: [res.id], from: iso(from), to: iso(to + 864e5) }, { op: "lookup" });
+  took(t, got);
+  await same(c, got.me);
+  if (Object.keys(got.calendars).some((k) => k !== res.id) || got.events.some((e) => e.calendar !== res.id)) throw outOfScope();
+  const info = got.calendars[res.id] ?? {};
+  if (info.error) throw resourceRefused(info.error, c, res);
+  const sorted = [...got.events].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0) || a.id.localeCompare(b.id));
+  const skip = page?.skip ?? 0;
+  const items = sorted.slice(skip, skip + n).map((e) => {
+    const z = [e.timeZone, info.timeZone].find(zoneOk) ?? "UTC";
+    return { title: clean(e.title, 120) || "(no title)", status: e.status === "tentative" ? "tentative" : "confirmed", when: whenText(e, z), timeZone: z, calendar: clean(res.name, 80),
+      changed: e.updated ? iso(e.updated) : null, ...(e.link ? { url: e.link } : {}) };
+  });
+  return { items, more: sorted.length > skip + n || info.truncated === true, nextOf: (kept) => ({ skip: skip + kept.length }) };
+}
+
+// Gmail: run 1 lists one page of the label's latest threads (ids, dates and labels); Herdr picks the newest messages that
+// carry the label itself (a thread's other messages stay out); run 2 opens only those (sender, subject, snippet).
+async function readGmail(c, res, n, page, t) {
+  const query = gmail.gmailQuery(res.id, res.name);
+  if (!query) throw new ConnectorError("not_found", `Gmail's search can't name the label ${res.name}`);
+  const k = page?.k ?? 0, expect = c.identity.user;
+  const list = await gmail.recent(acct(c), { label: { id: res.id, name: res.name, query }, pageSize: Math.min(50, k + n), pageToken: page?.t ?? null, expect });
+  took(t, list);
+  await same(c, list.me);
+  if (list.error) throw resourceRefused(list.error, c, res);
+  const labelled = list.messages.filter((m) => m.labelIds.includes(res.id)).sort((a, b) => (b.minute ?? 0) - (a.minute ?? 0) || a.id.localeCompare(b.id));
+  const pick = labelled.slice(k, k + n);
+  const items = [];
+  if (pick.length) {
+    const got = await gmail.open(acct(c), { ids: pick.map((m) => m.id), expect }, { op: "lookup" });
+    took(t, got);
+    await same(c, got.me);
+    pick.forEach((m, i) => {
+      const o = got.messages.find((x) => x.id === m.id);
+      if (!o || !o.found || o.error) return; // gone meanwhile, or not opened: left out
+      // Judged again on its own labels as get_message gave them: a message without the label withholds the whole result.
+      if (o.labelIds.length && !o.labelIds.includes(res.id)) throw outOfScope();
+      const ms = o.ms ?? (m.minute != null ? m.minute * 60e3 : null);
+      items.push({ from: clean(o.senderName && o.sender ? `${o.senderName} <${o.sender}>` : o.sender ?? o.senderName, 120) || "unknown sender", subject: clean(o.subject, 160) || "(no subject)",
+        at: ms ? iso(ms) : null, excerpt: clean(o.snippet, 160), url: `https://mail.google.com/mail/u/${encodeURIComponent(expect)}/#all/${m.id}`, _i: k + i });
+    });
+    if (got.messages.some((x) => !pick.some((m) => m.id === x.id))) throw outOfScope();
+  }
+  const more = labelled.length > k + n || Boolean(list.next);
+  return { items, more, nextOf: (kept) => {
+    const upTo = kept.length ? kept[kept.length - 1]._i + 1 : k + pick.length;
+    return labelled.length > upTo ? { t: page?.t ?? null, k: upTo } : list.next ? { t: list.next, k: 0 } : null;
+  } };
+}
+
+// The read, within its bounds: at most `limit` items and LOOKUP_BYTES of JSON; a page that stops short says more exists.
+export async function readOnce(c, r, res, limit, t) {
+  const page = r.page ? unpackPage(r.page, r.service, res.id) : null;
+  if (r.page && !page) throw new ConnectorError("usage", "--page belongs to another resource or service: nothing was read");
+  const n = Math.max(1, Math.min(LOOKUP_MAX, limit));
+  const got = r.service === "slack" ? await readSlack(c, res, n, page, t) : r.service === "github" ? await readGithub(c, res, n, page, t)
+    : r.service === "googlecalendar" ? await readCalendar(c, res, n, page, t, r) : await readGmail(c, res, n, page, t);
+  let items = got.items.slice(0, n), more = got.more || got.items.length > n;
+  const shape = (list, m) => ({ status: "ok", account: c.name, service: LOOKUPS[r.service].arg, resource: res.name, more: m, items: list.map(({ _ts, _i, ...rest }) => rest) });
+  while (items.length && Buffer.byteLength(JSON.stringify(shape(items, true))) > LOOKUP_BYTES - 1024) { items = items.slice(0, -1); more = true; }
+  const nx = more ? got.nextOf(items) : null;
+  return { ...shape(items, more), ...(nx ? { next: packPage({ s: r.service, r: res.id, ...nx }) } : {}) };
+}
+
 // --- preview: the account the person picked, and the resource it holds by that name ---
 export async function preview({ ws, request, connection, who = null, fetchFn, now = Date.now() }) {
   if (!plainWs(ws) || !requestId(request) || !connId(connection)) throw new ConnectorError("usage", "preview needs --ws, --request rq-… and --connection c-…");
@@ -203,21 +490,37 @@ export async function preview({ ws, request, connection, who = null, fetchFn, no
   if (got.error) { await change(ws, r.id, (x) => (x.state === "pending" ? { ...x, connection: null, resource: null, resolveError: got.why } : null)); return { ok: false, outcome: got.error, error: got.why }; }
   const c = { ...got.c, ws };
   // The usage record first: names are asked of the provider only once it's written.
-  if (!note({ ...r, connection, account: c.name }, { decision: "waiting", outcome: "none", calls: { names: 0, content: 0 }, results: 0 })) {
+  if (!note({ ...r, connection, account: c.name }, { decision: "waiting", outcome: "none", ...useOf(r.nameUse), results: 0 })) {
     await change(ws, r.id, (x) => (x.state === "pending" ? ended(x, "refused", now, "Herdr couldn't write the usage record, so nothing was asked of the provider") : null));
     return { ok: false, outcome: "usage", error: "Herdr couldn't write the usage record (~/.herdr/connectors/<workspace>/usage.jsonl): the request was refused and nothing was read" };
   }
   await change(ws, r.id, pick);
-  await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection ? { ...x, resolveError: LATER } : null));
-  return { ok: false, outcome: "later", error: LATER };
+  // An account held by its plan's usage limit or a rate limit isn't asked anything until the hold ends.
+  const hold = holdFor(readHolds(), ws, c.id, now, c.via);
+  if (hold) {
+    const why = holdWords(hold, c.name, viaLabel(c.via));
+    await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection ? { ...x, resolveError: why } : null));
+    return { ok: false, outcome: hold.kind, error: why };
+  }
+  const t = tally();
+  let res;
+  try { res = await findResource(c, r.in, t); }
+  catch (e) {
+    await noteTrouble(c, e);
+    const why = refusalOf(e, c);
+    const { after } = await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection ? { ...x, resolveError: why, nameUse: plusNames(x.nameUse, t) } : null));
+    note({ ...r, connection, account: c.name }, { decision: "waiting", outcome: "none", ...useOf(after?.nameUse ?? plusNames(r.nameUse, t)) });
+    return { ok: false, outcome: e.kind ?? "failed", error: why };
+  }
+  return pinResource(ws, r, connection, c, res, t);
 }
-// What preview does once lookups read again (kept for that slice): the resource found, the request pinned to it.
-export async function pinResource(ws, r, connection, c, res, nameCalls) {
+// The resource found (or why not), the request pinned to it and to the connection as it is now (its print).
+async function pinResource(ws, r, connection, c, res, t) {
   // The resource was found for this very ask, so the file must still say it when the result is written back.
   const want = res.resource ? JSON.stringify(shownOf({ ...r, connection, resource: res.resource })) : null;
   const { after } = await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection && (!want || JSON.stringify(shownOf({ ...x, resource: res.resource })) === want)
-    ? { ...x, resource: res.resource ?? null, resolveError: res.error ? res.why : null, nameCalls, print: printOf(c) } : null));
-  note({ ...r, connection, account: c.name, ...(res.resource ? { resource: res.resource } : {}) }, { decision: "waiting", outcome: "none", calls: { names: nameCalls, content: 0 } });
+    ? { ...x, resource: res.resource ?? null, resolveError: res.error ? res.why : null, nameUse: plusNames(x.nameUse, t), print: printOf(c) } : null));
+  note({ ...r, connection, account: c.name, ...(res.resource ? { resource: res.resource } : {}) }, { decision: "waiting", outcome: "none", ...useOf(after?.nameUse ?? plusNames(r.nameUse, t)) });
   if (after?.connection !== connection || (want && JSON.stringify(shownOf(after)) !== want)) return { ok: false, outcome: "answered", error: "That request changed meanwhile" };
   return res.error ? { ok: false, outcome: res.error, error: res.why } : { ok: true, resource: { name: res.resource.name } };
 }
@@ -231,7 +534,7 @@ export async function answer({ ws, request, decision, limit = null, shown = null
     const { before, after } = await change(ws, request, (x) => (x.state === "pending" ? ended({ ...x, ...(who ? { who: label(who, 60) } : {}) }, state, now, why) : null));
     if (!before) return { ok: false, outcome: "gone", error: "That request isn't waiting any more" };
     if (before.state !== "pending") return { ok: false, outcome: "answered", error: "That request was already answered" };
-    note(after, { decision: state, outcome: "none", calls: { names: after.nameCalls ?? 0, content: 0 }, results: 0, ...(why ? { why } : {}) });
+    note(after, { decision: state, outcome: "none", ...useOf(after.nameUse), results: 0, ...(why ? { why } : {}) });
     return { ok: true, state };
   }
   const r0 = readRequests(ws).requests.find((x) => x.id === request);
@@ -254,31 +557,33 @@ export async function answer({ ws, request, decision, limit = null, shown = null
   if (!before || before.state !== "pending") return { ok: false, outcome: "answered", error: "That request was already answered" };
   if (ENDED.includes(r.state)) { note(r, { decision: r.state, outcome: "none", results: 0 }); return { ok: false, outcome: r.state, error: r.why ?? END_WORDS[r.state] }; }
   if (r.state !== "reading") return { ok: false, outcome: "usage", error: "Pick an account that has the resource first" };
-  const fail = async (state, why, calls, usage = true) => {
+  const t = tally();
+  const fail = async (state, why, usage = true) => {
     await change(ws, request, (x) => (x.state === "reading" ? ended(x, state, Date.now(), why) : null));
-    if (usage) note(r, { decision: "allowed", outcome: state === "closed" ? "none" : "failed", calls: { names: r.nameCalls ?? 0, content: calls }, results: 0, why: label(why, 160) });
-    return { ok: false, outcome: state, error: why };
+    if (usage) note(r, { decision: "allowed", outcome: state === "closed" ? "none" : "failed", ...useOf(r.nameUse, t), results: 0, why: label(why, 160) });
+    return { ok: false, outcome: state, error: why, runs: t.runs };
   };
   // Recorded before the provider is contacted; a record that can't be written stops it here.
-  try { appendUsage(ws, { ...usageBase(r), decision: "allowed", outcome: "reading", limit: n, calls: { names: r.nameCalls ?? 0, content: 0 }, results: 0 }); }
-  catch { return fail("failed", "Herdr couldn't write the usage record, so nothing was read", 0, false); }
+  try { appendUsage(ws, { ...usageBase(r), decision: "allowed", outcome: "reading", limit: n, ...useOf(r.nameUse), results: 0 }); }
+  catch { return fail("failed", "Herdr couldn't write the usage record, so nothing was read", false); }
   // The account as it was previewed, still: else nothing is read (another account never stands in).
   const got = connectionFor(r, r.connection);
-  if (got.error || printOf(got.c) !== r.print) return fail("failed", got.why ?? "The account changed after it was picked: nothing was read", 0);
+  if (got.error || printOf(got.c) !== r.print) return fail("failed", got.why ?? "The account changed after it was picked: nothing was read");
   const c = { ...got.c, ws };
+  const hold = holdFor(readHolds(), ws, c.id, Date.now(), c.via);
+  if (hold) return fail("failed", `${holdWords(hold, c.name, viaLabel(c.via))} Nothing was read`);
   let out;
-  const calls = 0;
-  try { out = await readThrough(c, r, n); }
-  catch (e) { return fail("failed", e instanceof ConnectorError ? e.message : "The read stopped on an error", calls); }
+  try { out = await readOnce(c, r, r.resource, n, t); }
+  catch (e) { await noteTrouble(c, e); return fail("failed", refusalOf(e, c)); }
   // Dropped if the account changed during the read, or nobody waits for it any more (never another terminal).
   const now2 = readConnections(ws).connections.find((x) => x.id === r.connection);
-  if (!now2 || printOf(now2) !== r.print) return fail("failed", "The account was disconnected, replaced or edited during the read: the result was dropped", calls);
-  if (!alive(r.pid, r.pidStart)) return fail("closed", "The agent that asked went away before the result was ready: nothing was delivered", calls);
+  if (!now2 || printOf(now2) !== r.print) return fail("failed", "The account was disconnected, replaced or edited during the read: the result was dropped");
+  if (!alive(r.pid, r.pidStart)) return fail("closed", "The agent that asked went away before the result was ready: nothing was delivered");
   writeResult(ws, request, { id: request, ...out });
-  try { appendUsage(ws, { ...usageBase(r), decision: "allowed", outcome: out.more ? "partial" : "ok", limit: n, calls: { names: r.nameCalls ?? 0, content: calls }, results: out.items.length, more: out.more }); }
-  catch { dropResult(ws, request); return fail("failed", "Herdr couldn't complete the usage record, so the result was withheld", calls, false); }
+  try { appendUsage(ws, { ...usageBase(r), decision: "allowed", outcome: out.more ? "partial" : "ok", limit: n, ...useOf(r.nameUse, t), results: out.items.length, more: out.more }); }
+  catch { dropResult(ws, request); return fail("failed", "Herdr couldn't complete the usage record, so the result was withheld", false); }
   await change(ws, request, (x) => (x.state === "reading" ? { ...ended(x, "done", Date.now()), results: out.items.length, more: out.more } : null));
   // The requester may have gone between the check above and now: nobody would collect the result, so it isn't left on disk.
   if (!alive(r.pid, r.pidStart)) dropResult(ws, request);
-  return { ok: true, state: "done", results: out.items.length, more: out.more, calls };
+  return { ok: true, state: "done", results: out.items.length, more: out.more, runs: t.runs, calls: t.calls };
 }

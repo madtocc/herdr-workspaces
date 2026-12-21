@@ -114,3 +114,34 @@ export async function watch(account, { channels, oldest, threadsAfter = null, th
   const errors = arr(r.output.errors).filter((e) => CHANNEL.test(str(e?.channel))).map((e) => ({ channel: e.channel, error: str(e.error).replace(/[^a-z0-9_]/gi, "").slice(0, 40) || "unreadable" }));
   return { me, messages, errors, more: r.output.more === true, usage: r.usage, calls: r.calls, denied: r.denied, toolErrors: r.errors };
 }
+
+// A one-time lookup the person allowed once: one conversation's latest messages (before `latest`, a Slack ts, for the page
+// after an earlier answer), one page of slack_read_channel and nothing else (no thread, no other conversation).
+// { me, messages (as watch's, newest first as Slack gives them), more, error, usage, calls }. The caller checks every
+// message against the conversation.
+export async function recent(account, { channel, limit, latest = null }, opts = {}) {
+  if (!CHANNEL.test(str(channel))) throw new RunError("usage", "Not a Slack conversation id");
+  const n = Math.max(1, Math.min(100, Number(limit) || 1));
+  const spec = { op: "lookup", profile: { tool: "slack_read_user_profile", args: {} },
+    channel: { tool: "slack_read_channel", args: { channel_id: channel, limit: n, response_format: "detailed", ...(latest && TS.test(latest) ? { latest } : {}) } } };
+  const schema = { type: "object", required: ["me", "messages"], properties: {
+    me: PROFILE,
+    messages: { type: "array", items: { type: "object", required: ["channel", "ts", "text"], properties: {
+      channel: { type: "string" }, ts: { type: "string" }, thread_ts: { type: "string" }, user: { type: "string" }, author: { type: "string" }, text: { type: "string" }, bot: { type: "boolean" } } } },
+    more: { type: "boolean" }, error: { type: "string" } } };
+  const words = `${PROFILE_WORDS} Then call slack_read_channel once with exactly the task's arguments (one page; don't follow a cursor). ` +
+    "List every message it returned as given: its channel id, its ts, its thread_ts if it's a reply, the author's user id and name, whether a bot sent it, and its text copied word for word (the first 500 characters). " +
+    "Set more to true if the answer gave a next-page cursor or said it has more. If the conversation can't be read, give Slack's error code in error (for example channel_not_found, not_in_channel). Call nothing else.";
+  const r = await readRun({ ...opts, account, service: "slack", op: "lookup", task: { words, spec }, schema });
+  const me = meOf(r.output?.me);
+  if (!me) throw new RunError("output", "Slack's connector didn't say which account this is");
+  const messages = [];
+  for (const m of arr(r.output.messages)) {
+    if (!m || typeof m !== "object") throw new RunError("output", "The read run's answer had a message that isn't one");
+    const ch = str(m.channel).trim(), ts = str(m.ts).trim(), th = str(m.thread_ts).trim(), user = str(m.user).trim();
+    if (!CHANNEL.test(ch) || !TS.test(ts) || (th && !TS.test(th)) || (user && !USER.test(user))) throw new RunError("output", "The read run's answer had a message without Slack's ids");
+    messages.push({ channel: ch, ts, thread: th && th !== ts ? th : null, user: user || null, author: label(m.author, 80) || null, text: str(m.text).slice(0, 4000), bot: m.bot === true });
+  }
+  const error = str(r.output.error).replace(/[^a-z0-9_]/gi, "").slice(0, 40) || null;
+  return { me, messages, more: r.output.more === true, error, usage: r.usage, calls: r.calls, denied: r.denied, toolErrors: r.errors };
+}

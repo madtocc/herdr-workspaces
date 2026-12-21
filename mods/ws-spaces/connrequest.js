@@ -3,13 +3,14 @@
 // It's the only place a request is answered. It shows who asks (the agent and its terminal) from which workspace and
 // what; the person picks one of that workspace's verified accounts of the service (none picked to start with), which
 // the switcher checks and searches by name for the asked resource (names only); then the exact resource, the range,
-// the limit (lower it here), the calls it should take and what reaches the agent. Allow once reads once; Deny, closing
+// the limit (lower it here), the read (its runs on Haiku through that Claude account and the only tools they may call,
+// or GitHub's GET calls through gh) and what reaches the agent. Allow once reads once; Deny, closing
 // it (Esc, ×: dismissed) and "Ask for a narrower request" read nothing. Answers go to the switcher's connector store
 // (shared "workspaces.connectors.ask"), which is the only one that runs anything.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, shared, setShared, props, closeOverlay } from "herdr";
-import { STORE_KEY, ASK_KEY, ANSWER_KEY, LOOKUPS, LOOKUP_BYTES, serviceOf, identityLabel, askWords, expectedCalls, dayStart } from "./connfacts.js";
+import { STORE_KEY, ASK_KEY, ANSWER_KEY, LOOKUPS, LOOKUP_BYTES, serviceOf, identityLabel, askWords, lookupRun, viaLabel, dayStart } from "./connfacts.js";
 
 const rid = () => Math.random().toString(36).slice(2, 12).padEnd(8, "0");
 const hhmm = (t) => { const d = new Date(t); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
@@ -142,7 +143,13 @@ export class RequestDialog {
       .child(div().id("rq-limit").w(24).text_center().text_size(13).font_medium().text_color(t.foreground).child(String(limit)))
       .child(step("rq-more", "+", limit + 1, limit >= r.limit || deciding))
       .child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).child(`at most ${limit} ${limit === 1 ? "item" : "items"} and ${LOOKUP_BYTES / 1024} KiB; more needs another request`));
-    const calls = expectedCalls(r.service, limit);
+    // How Allow once reads, through the account picked (its Claude account and model, or gh), and what finding the
+    // resource by name took (Setup's lists: names only).
+    const pickedConn = conns.find((c) => c.id === picked) ?? null;
+    const run = lookupRun(r.service, limit, pickedConn ? viaLabel(pickedConn.via, store?.accounts ?? null) : null);
+    const nu = r.nameUse ?? { runs: 0, calls: 0 };
+    const found = r.service === "github" ? (nu.calls ? ` Finding it by name took ${nu.calls} GitHub ${nu.calls === 1 ? "call" : "calls"}.` : "")
+      : nu.runs ? ` Finding it by name took ${nu.runs} read ${nu.runs === 1 ? "run" : "runs"} (names only).` : "";
     const body = v_flex().gap(10)
       .child(sub)
       .when(Boolean(away), (el) => el.child(div().id("rq-elsewhere").text_size(12.5).text_color(t.blocked)
@@ -156,7 +163,7 @@ export class RequestDialog {
         .child(row("rq-res-row", L.what[0].toUpperCase() + L.what.slice(1), resource))
         .when(Boolean(L.range), (el) => el.child(row("rq-range", "Dates", `${day(r.from)} to ${day(r.to)}, in this Mac's days`)))
         .child(row("rq-limit-row", "Result limit", limitRow))
-        .child(row("rq-calls", "Expected calls", `${calls.words}${r.nameCalls ? `. Finding it by name took ${r.nameCalls} ${r.nameCalls === 1 ? "call" : "calls"}.` : ""}`))
+        .child(row("rq-calls", "The read", `${run.words}${found}`))
         .child(row("rq-reaches", "Reaches the agent", L.reaches)))
       .child(div().id("rq-note").text_size(12).text_color(t.dim).child(`Only this read, once, for this terminal. It starts no watch, changes nothing in ${svc}, and the agent can't pick another account or page on without asking again.`))
       .when(Boolean(this.error), (el) => el.child(div().id("rq-error").text_size(12.5).text_color(t.blocked).child(this.error)));

@@ -80,7 +80,8 @@ export const TOOL_PREFIX = { slack: "mcp__claude_ai_Slack__", googlecalendar: "m
 // The read tools each operation may call, by exact name. A tool this list doesn't name is refused in the run (Claude's
 // dontAsk mode refuses what isn't allowed, and every other tool the connector offers is denied by name), so a new or
 // renamed connector tool never becomes callable by itself. identity: who the account is; browse: Setup's search of
-// conversations and people (names and ids, no message); watch: an approved source's read.
+// conversations and people (names and ids, no message); watch: an approved source's read; lookup: an agent's one-time
+// read the person allowed once (herdr-ws-connector request): the fewest tools that read it.
 // Google Calendar's connector is Google's own Calendar MCP server (calendarmcp.googleapis.com/mcp/v1); its names here are
 // Google's published ones (list_events, get_event, list_calendars). identity: list_events on the primary calendar over
 // an empty instant (its title is the account's address; no event comes back); browse: that, and list_calendars (names
@@ -97,16 +98,19 @@ export const READ_TOOLS = {
     identity: ["slack_read_user_profile"],
     browse: ["slack_read_user_profile", "slack_search_channels", "slack_search_users"],
     watch: ["slack_read_user_profile", "slack_read_channel", "slack_read_thread"],
+    lookup: ["slack_read_user_profile", "slack_read_channel"],
   },
   googlecalendar: {
     identity: ["list_events"],
     browse: ["list_events", "list_calendars"],
     watch: ["list_events", "get_event"],
+    lookup: ["list_events"],
   },
   gmail: {
     identity: ["search_threads"],
     browse: ["search_threads", "list_labels"],
     watch: ["search_threads", "list_labels", "get_message"],
+    lookup: ["search_threads", "get_message"],
   },
 };
 // The tools that write, named so they are denied even if a person's own settings allow them. Never in any read list.
@@ -127,9 +131,12 @@ export const GH_READS = {
   identity: ["user"],
   browse: ["user", "user/repos"],
   watch: ["user", "repos/{owner}/{repo}/pulls", "repos/{owner}/{repo}/pulls/{number}", "repos/{owner}/{repo}/pulls/{number}/reviews"],
+  // A one-time lookup: who the login is, the asked repository by its name (its id, to check every pull request against),
+  // and its open pull requests.
+  lookup: ["user", "repos/{owner}/{repo}", "repos/{owner}/{repo}/pulls"],
 };
 const GH_WORDS = { "user": "who the login is", "user/repos": "the repositories it can see (names only)", "repos/{owner}/{repo}/pulls": "a picked repository's open pull requests",
-  "repos/{owner}/{repo}/pulls/{number}": "one of those pull requests", "repos/{owner}/{repo}/pulls/{number}/reviews": "its reviews" };
+  "repos/{owner}/{repo}/pulls/{number}": "one of those pull requests", "repos/{owner}/{repo}/pulls/{number}/reviews": "its reviews", "repos/{owner}/{repo}": "the repository by its name" };
 // The model every read run uses (spec Q7, Q8): the smallest, so a check uses little of the account's plan.
 export const READ_MODEL = "haiku";
 export const toolNames = (service, op) => arr(READ_TOOLS[service]?.[op]).map((t) => `${TOOL_PREFIX[service]}${t}`);
@@ -653,7 +660,8 @@ export function disconnectPreview(c, deps, accounts = null) {
 //     request { id: "rq-…", ws, agent, terminal, pid, pidStart, service, op, in, from?, to?, limit, page?, at, expiresAt,
 //               state: "pending" | "reading" | "done" | "denied" | "dismissed" | "expired" | "closed" | "refused" | "failed",
 //               shownBy?: "<pid>@<start>" (the Herdr window that showed it), connection?: "c-…", account?: name,
-//               resource?: { id, name }, nameCalls?, approvedLimit?, why?, endedAt? }
+//               resource?: { id, name }, nameUse?: { runs, calls } (finding the resource by name: read runs, and their
+//               tool calls or GitHub's gh calls), print?, approvedLimit?, why?, endedAt? }
 //   <ws>/results/<id>.json  the result, written only while its requester still waits, read and removed by it.
 //   <ws>/usage.jsonl    one line per step of a lookup (an id's last line says where it stands) and one per scheduled read
 //                       of an always-on source. Never a payload, a credential or a prompt.
@@ -674,7 +682,7 @@ export const LOOKUPS = {
   github: { arg: "github", op: "reviews", what: "repository", noun: "pull requests waiting for review",
     reaches: "For each open pull request waiting for this account's review: repository, number, title, author, state and link." },
   googlecalendar: { arg: "google-calendar", op: "changes", what: "calendar", noun: "event changes", range: true,
-    reaches: "For each event in the range, most recently changed first: title, confirmed or cancelled, local time and time zone, calendar and link." },
+    reaches: "For each event in the range, most recently changed first: title, local time and time zone, calendar and link. Google's connector leaves cancelled events out." },
   gmail: { arg: "gmail", op: "messages", what: "label", noun: "messages",
     reaches: "For each message: sender, subject, time, a short excerpt (160 characters) and its link. No body, attachment or other message of its thread." },
 };
@@ -726,16 +734,23 @@ export const serializeRequests = (f) => JSON.stringify(f, null, 2) + "\n";
 // Ended requests past their keep, gone.
 export const pruneRequests = (f, now) => ({ ...f, requests: arr(f?.requests).filter((r) => !ENDED.includes(r.state) || now - (r.endedAt ?? r.at) < REQUEST_KEEP_MS) });
 
-// The tool calls a lookup is expected to make: { min, max, words }.
-export function expectedCalls(service, limit) {
+// How Allow once reads (what the prompt shows before it): { runs: read runs on READ_MODEL (0 for GitHub), calls: { min,
+// max } gh calls (GitHub only), tools: the only tools or GET paths it may use, words }. `through` names the account's way
+// in (viaLabel). A run's own first call checks it's still the same account (Slack's profile, Google's address, GitHub's
+// user), so nothing is read through another one.
+export const LOOKUP_GMAIL_RUNS = 2, LOOKUP_GH_PAGES = 3;
+export function lookupRun(service, limit, through = null) {
   const n = Math.max(1, Math.min(LOOKUP_MAX, Number(limit) || 1));
-  const c = {
-    slack: { min: 2, max: 2 + n, words: `1 identity check, 1 history read and up to ${n} name ${n === 1 ? "lookup" : "lookups"} for authors` },
-    github: { min: 2, max: 4, words: "1 identity check and 1 to 3 pages of open pull requests" },
-    googlecalendar: { min: 2, max: 5, words: "1 identity check and 1 to 4 pages of events" },
-    gmail: { min: 2, max: 2 + n, words: `1 identity check, 1 list and up to ${n} message ${n === 1 ? "header" : "headers"}` },
-  }[service] ?? { min: 0, max: 0, words: "" };
-  return { ...c, words: `${c.min === c.max ? c.min : `${c.min}–${c.max}`} tool calls: ${c.words}` };
+  const via = through ? ` through ${through}` : "";
+  if (service === "github") {
+    return { runs: 0, calls: { min: 2, max: 1 + LOOKUP_GH_PAGES }, tools: toolWords("github", "lookup"),
+      words: `2 to ${1 + LOOKUP_GH_PAGES} GET calls${via}, no model: who the login is, then the repository's open pull requests (${LOOKUP_GH_PAGES} pages at most). Nothing else is called.` };
+  }
+  const runs = service === "gmail" ? LOOKUP_GMAIL_RUNS : 1;
+  const tools = toolWords(service, "lookup");
+  const what = service === "gmail" ? `the first lists the label's latest messages (ids and labels only), the second opens at most ${n} of them (sender, subject, snippet; no body or attachment)`
+    : service === "slack" ? "it checks the profile, then reads the conversation's latest messages" : "it reads the calendar's events between the dates";
+  return { runs, calls: null, tools, words: `${runs === 1 ? "1 read run" : `${runs} read runs`} on ${READ_MODEL[0].toUpperCase()}${READ_MODEL.slice(1)}${via}, allowed only: ${tools}. ${what[0].toUpperCase()}${what.slice(1)}. No other tool, nothing written.` };
 }
 
 // "the latest 3 messages in #launch", "pull requests waiting for review in acme/store (up to 5)", "event changes in
@@ -772,8 +787,10 @@ export const END_WORDS = {
 //   lookup    { v: 1, kind: "lookup", id, at (asked), t (this step), ws, agent, terminal, service, op, asked (the resource
 //               as asked, 80 characters), limit, connection?, account?, resource?, decision: waiting | allowed | denied |
 //               dismissed | expired | closed | refused, outcome: none | reading | ok | partial | failed,
-//               calls: { names, content }, results, more?, why? }
-//   scheduled { v: 1, kind: "scheduled", at, ws, agent, source, connection, service, calls, results, outcome: ok | quiet | stopped, code }
+//               runs: { names, content } (read runs: finding the resource by name, and the read itself; GitHub: 0),
+//               calls: { names, content } (the tool calls those runs made, or GitHub's gh calls), model? (the read runs'),
+//               run? (what the content runs used, as Claude reported it: runUseOf), results, more?, why? }
+//   scheduled { v: 1, kind: "scheduled", at, ws, agent, source, connection, service, runs, run?, calls, results, outcome: ok | quiet | stopped, code }
 // How much of usage.jsonl is kept and read back. Every scheduled check writes a line and a lookup three to five: a month of
 // the spec's own cadence (a check every 10 minutes, 09:00 to 18:00 on 22 weekdays is 1,188 a source) is a few thousand lines
 // for a few sources, so "This month" must see all that the file holds. Past USAGE_BYTES the file drops its oldest lines down
@@ -796,8 +813,8 @@ export function usageRows(text, { max = USAGE_ROWS_MAX } = {}) {
     if (j.kind === "scheduled") { rows.push({ ...j, calls: num(j.calls) ?? 0, runs: num(j.runs) ?? 0, run: obj(j.run), results: num(j.results) ?? 0 }); continue; }
     if (j.kind !== "lookup" || !requestId(j.id)) continue;
     const had = byId.get(j.id);
-    if (had) { Object.assign(had, j, { at: had.at, calls: { ...had.calls, ...(obj(j.calls) ?? {}) } }); continue; }
-    const r = { ...j, calls: { names: 0, content: 0, ...(obj(j.calls) ?? {}) } };
+    if (had) { Object.assign(had, j, { at: had.at, calls: { ...had.calls, ...(obj(j.calls) ?? {}) }, runs: { ...had.runs, ...(obj(j.runs) ?? {}) }, run: runUseOf(j.run) ?? had.run }); continue; }
+    const r = { ...j, calls: { names: 0, content: 0, ...(obj(j.calls) ?? {}) }, runs: { names: 0, content: 0, ...(obj(j.runs) ?? {}) }, run: runUseOf(j.run) };
     byId.set(j.id, r);
     rows.push(r);
   }
@@ -811,16 +828,28 @@ export function usageWords(r) {
   if (r.kind === "scheduled") {
     return { who: label(r.agentName ?? r.agent, 60) || "Always-on agent", account: acct, scope: label(r.sourceTitle ?? r.source, 60) || "a source", decision: "Scheduled read",
       outcome: r.outcome === "stopped" ? `Stopped (exit ${r.code ?? "?"})` : r.outcome === "quiet" ? "Nothing new" : `${r.results} ${r.results === 1 ? "result" : "results"}`,
-      calls: `${r.runs ?? 0} read ${(r.runs ?? 0) === 1 ? "run" : "runs"}${r.run?.model ? ` on ${label(r.run.model, 40)}` : ""} · ${r.calls} tool ${r.calls === 1 ? "call" : "calls"}${runUse(r.run) ? ` · ${runUse(r.run)}` : ""}` };
+      calls: r.service === "github" ? `${r.calls} GitHub ${r.calls === 1 ? "call" : "calls"} through gh, no model`
+        : `${r.runs ?? 0} read ${(r.runs ?? 0) === 1 ? "run" : "runs"}${r.run?.model ? ` on ${label(r.run.model, 40)}` : ""} · ${r.calls} tool ${r.calls === 1 ? "call" : "calls"} · ${runUse(r.run) || "use unknown (not measured)"}` };
   }
-  const content = r.calls?.content ?? 0, names = r.calls?.names ?? 0;
   const incomplete = r.outcome === "reading";
   const outcome = incomplete ? "Incomplete: the read's record wasn't finished, so nothing was delivered"
     : r.outcome === "ok" || r.outcome === "partial" ? `${r.results} ${r.results === 1 ? "result" : "results"}${r.more ? " (more exist)" : ""}`
       : r.outcome === "failed" ? `Failed${r.why ? `: ${label(r.why, 120)}` : ""}` : r.decision === "refused" && r.why ? label(r.why, 120) : r.decision === "waiting" ? "Not answered yet" : "No data";
   return { who: label(r.agentName ?? r.agent, 60) || "An agent", account: acct, scope: label(r.resource?.name ?? r.asked, 80),
-    decision: DECISION_WORDS[r.decision] ?? r.decision, outcome,
-    calls: `${content} content ${content === 1 ? "call" : "calls"}${names ? ` · ${names} name ${names === 1 ? "lookup" : "lookups"}` : ""}` };
+    decision: DECISION_WORDS[r.decision] ?? r.decision, outcome, calls: lookupUseWords(r) };
+}
+// What a lookup used, in words: its read runs and their model (GitHub: gh calls, no model), then what finding the resource
+// by name took (Setup's lists: names only). A request that wasn't allowed has no read run of its own.
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+export function lookupUseWords(r) {
+  const runs = num(r?.runs?.content) ?? 0, nameRuns = num(r?.runs?.names) ?? 0, calls = num(r?.calls?.content) ?? 0, nameCalls = num(r?.calls?.names) ?? 0;
+  if (r?.service === "github") {
+    const main = calls ? `${plural(calls, "GitHub call", "GitHub calls")} through gh, no model` : "No GitHub call";
+    return `${main}${nameCalls ? ` · finding it by name: ${plural(nameCalls, "call", "calls")}` : ""}`;
+  }
+  const use = runUse(r?.run);
+  const main = runs ? `${plural(runs, "read run", "read runs")} on ${label(r.run?.model ?? r.model ?? READ_MODEL, 40)} · ${plural(calls, "tool call", "tool calls")}${use ? ` · ${use}` : ""}` : "No read run";
+  return `${main}${nameRuns ? ` · finding it by name: ${plural(nameRuns, "run", "runs")}` : ""}`;
 }
 // When the records this screen holds start, if that is a day or more after `since` (the month's start): "This month" then
 // counts from there, whether nothing older was ever written or the file was trimmed. Null when they reach back before it.
@@ -847,22 +876,30 @@ export function runUse(u) {
   const inTok = (num(u.inputTokens) ?? 0) + (num(u.cacheReadTokens) ?? 0) + (num(u.cacheCreationTokens) ?? 0);
   return `${groups(inTok)} tokens in, ${groups(u.outputTokens)} out${num(u.costUSD) != null ? `, $${u.costUSD.toFixed(4)} at list price` : ""}`;
 }
-// Per service, since `since`: scheduled checks (quiet and with new data apart) and lookups (allowed, not allowed), with
-// their tool calls and read runs; measured: the newest scheduled read run's use in words (runUse), or null.
+// Per service, since `since`: scheduled checks (quiet, with new data and stopped apart) and lookups (allowed, not allowed),
+// with their read runs and tool calls (GitHub: gh calls); each bucket's `last`: the newest of its checks or lookups whose
+// runs Claude measured, { model, use (runUse), at }, or null (unknown: not measured yet). measured: the newest of all.
 export function usageSummary(rows, since = 0) {
   const out = {};
-  for (const s of SERVICES) out[s.id] = { quiet: { n: 0, calls: 0, runs: 0 }, data: { n: 0, calls: 0, runs: 0 }, stopped: { n: 0, calls: 0, runs: 0 }, allowed: { n: 0, calls: 0 }, other: { n: 0, calls: 0, content: 0 }, measured: null, measuredAt: 0 };
+  const bucket = () => ({ n: 0, calls: 0, runs: 0, last: null });
+  for (const s of SERVICES) out[s.id] = { quiet: bucket(), data: bucket(), stopped: bucket(), allowed: bucket(), other: { ...bucket(), content: 0 }, measured: null, measuredAt: 0 };
+  const seen = (o, b, r) => {
+    const use = runUse(r.run);
+    if (!use) return;
+    if (!b.last || r.at > b.last.at) b.last = { model: label(r.run.model ?? READ_MODEL, 40), use, at: r.at };
+    if (r.at > o.measuredAt) { o.measured = use; o.measuredAt = r.at; }
+  };
   for (const r of arr(rows)) {
     if (!(r.at >= since) || !out[r.service]) continue;
     const o = out[r.service];
     if (r.kind === "scheduled") {
       const b = r.outcome === "quiet" ? o.quiet : r.outcome === "ok" ? o.data : o.stopped; b.n++; b.calls += r.calls; b.runs += r.runs ?? 0;
-      if (runUse(r.run) && r.at > o.measuredAt) { o.measured = runUse(r.run); o.measuredAt = r.at; }
+      seen(o, b, r);
       continue;
     }
-    const c = (r.calls?.content ?? 0) + (r.calls?.names ?? 0);
-    if (r.decision === "allowed") { o.allowed.n++; o.allowed.calls += c; }
-    else if (r.decision !== "waiting") { o.other.n++; o.other.calls += c; o.other.content += r.calls?.content ?? 0; }
+    const runs = (r.runs?.content ?? 0) + (r.runs?.names ?? 0), calls = (r.calls?.content ?? 0) + (r.calls?.names ?? 0);
+    if (r.decision === "allowed") { o.allowed.n++; o.allowed.calls += calls; o.allowed.runs += runs; seen(o, o.allowed, r); }
+    else if (r.decision !== "waiting") { o.other.n++; o.other.calls += calls; o.other.runs += runs; o.other.content += r.runs?.content ?? 0; }
   }
   return out;
 }

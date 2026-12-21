@@ -114,7 +114,7 @@ export class ConnectorStore {
     return { id: x.id, agent: label(x.agent, 40), who: label(this.who(x.terminal) ?? x.who ?? "", 60) || null, terminal: x.terminal, service: x.service, op: x.op, in: label(x.in, 200),
       from: x.from ?? null, to: x.to ?? null, limit: x.limit, page: Boolean(x.page), at: x.at, expiresAt: x.expiresAt, state: x.state, mine: Boolean(this.boot && x.shownBy === this.boot),
       connection: x.connection ?? null, account: x.account ?? null, resource: x.resource ? { name: label(x.resource.name, 120) } : null, resolveError: x.resolveError ?? null,
-      nameCalls: x.nameCalls ?? 0, approvedLimit: x.approvedLimit ?? null, results: x.results ?? null, more: x.more ?? null, why: x.why ? label(x.why, 240) : null, endedAt: x.endedAt ?? null,
+      nameUse: { runs: Number(x.nameUse?.runs) || 0, calls: Number(x.nameUse?.calls) || 0 }, approvedLimit: x.approvedLimit ?? null, results: x.results ?? null, more: x.more ?? null, why: x.why ? label(x.why, 240) : null, endedAt: x.endedAt ?? null,
       elsewhere: x.state === "pending" ? this.away(x) : null,
       // What this view draws, kept for Allow once: the prompt sends it back and the answer reads only if the file still says it.
       shown: JSON.stringify(shownOf(x)) };

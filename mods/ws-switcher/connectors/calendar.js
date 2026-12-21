@@ -104,8 +104,9 @@ const errWord = (s) => {
 
 // An approved watch's read: the events of each selected calendar between from and to (ISO dateTimes with this Mac's
 // offset). { me, calendars: { [id]: { timeZone, accessRole, truncated, error } }, events: [event], usage, calls, denied }.
-// The caller checks every event against the selection.
-export async function watch(account, { calendars, from, to }, opts = {}) {
+// The caller checks every event against the selection. A one-time lookup reads one calendar the same way, its run allowed
+// only list_events (opts.op "lookup").
+export async function watch(account, { calendars, from, to }, { op = "watch", ...opts } = {}) {
   const ids = arr(calendars).filter((c) => CALENDAR_ID.test(c));
   const spec = { op: "watch", identity: IDENTITY_CALL, pagesPerCalendar: LIST_PAGES,
     calendars: ids.map((id) => ({ tool: "list_events", args: { calendarId: id, startTime: from, endTime: to, orderBy: "startTime", pageSize: PAGE_SIZE } })) };
@@ -116,7 +117,7 @@ export async function watch(account, { calendars, from, to }, opts = {}) {
   const words = `${ME_WORDS} Then, for each calendar in the task, call list_events with exactly its arguments; while an answer gives a nextPageToken, call it again with that pageToken, at most pagesPerCalendar calls a calendar. ` +
     "In calendars, give each calendar its answer's timeZone and accessRole, truncated: true if a nextPageToken was left, or error with Google's error (for example notFound, forbidden, rateLimitExceeded) if it couldn't be read. " +
     `List every event every call returned. ${EVENT_WORDS} Never read a calendar the task doesn't list.`;
-  const r = await readRun({ ...opts, account, service: "googlecalendar", op: "watch", task: { words, spec }, schema });
+  const r = await readRun({ ...opts, account, service: "googlecalendar", op: op === "lookup" ? "lookup" : "watch", task: { words, spec }, schema });
   const me = meOf(r.output?.me);
   if (!me) throw new RunError("output", NOT_ME);
   const cals = {};
