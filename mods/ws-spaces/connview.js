@@ -14,7 +14,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { shared, setShared, openOverlay } from "herdr";
-import { STORE_KEY, ASK_KEY, ANSWER_KEY, SERVICES, disclosure, identityLabel, connectionNameProblem, dependents, usedByLabel, lastRead, disconnectPreview, holdFor, holdWords } from "./connfacts.js";
+import { STORE_KEY, ASK_KEY, ANSWER_KEY, SERVICES, serviceOf, disclosure, identityLabel, connectionNameProblem, dependents, usedByLabel, lastRead, disconnectPreview, holdFor, holdWords } from "./connfacts.js";
 
 const rid = () => Math.random().toString(36).slice(2, 12).padEnd(8, "0");
 const minutesLeft = (at) => Math.max(0, Math.ceil((at - Date.now()) / 60e3));
@@ -83,7 +83,7 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
       const pv = disconnectPreview(c, dependents(agentsHere, c.id));
       return v_flex().flex_1().min_h(0).gap(12)
         .child(div().text_size(14).font_semibold().text_color(t.foreground).child(pv.title))
-        .child(div().text_size(12).text_color(t.muted).child(`${c.service === "slack" ? "Slack" : c.service} · ${identityLabel(c)}`))
+        .child(div().text_size(12).text_color(t.muted).child(`${serviceOf(c.service)?.name ?? c.service} · ${identityLabel(c)}`))
         .child(v_flex().rounded(10).border_1().border_color(t.border).bg(t.background)
           .children(pv.rows.map(([k, v], i) => h_flex().id(`conn-dc-${i}`).px(12).py(10).gap(12).items_start()
             .when(i > 0, (el) => el.border_t_1().border_color(t.border))

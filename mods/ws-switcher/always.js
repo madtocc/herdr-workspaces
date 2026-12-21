@@ -26,6 +26,8 @@
 //               source: { kind: "slack", id?, title?, secret, team, teamName?, origin, channels: { id: label }, people:
 //                         { id: name }, me?, lookbackDays? }   the built-in Slack reader on a config written beside the
 //                                                     agent's report (src-<id>.json, 0600, no token in it)
+//               source: { kind: "github", connection: "c-…", id?, title?, me?, repos: { "<id>": "owner/name" } }   the
+//                                                    connectors' GitHub reader on one of the workspace's GitHub accounts
 //               source: { kind: "slack", connection: "c-…", id?, title?, team?, channels, people, lookbackDays? }   the
 //                                                     connectors' Slack reader on one of the workspace's connected
 //                                                     accounts (Workspace settings > Connectors); team, person and
@@ -48,7 +50,7 @@ import {
   ROOT, SAMPLE, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, parseAgentsFile, serializeAgentsFile, agentsPath,
   refOk, stateFor, parseState, serializeState, corruptAside, statePath, replayStep, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
   projectAgent, LOCK_SH, lockPath, newSource, approveSource, sourceIdentity, scriptPath, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, showsDemo, runsChecks, startGaps, isApproved, pinSource, pinUsable, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit, summaryFits, DEFAULT_HOURS, watchState,
-  withEngine, strandedSummaries, slug, slackSource, markdownSource, suggestionsOf, answerSuggestion, connectorSlackSource,
+  withEngine, strandedSummaries, slug, slackSource, markdownSource, suggestionsOf, answerSuggestion, connectorSlackSource, connectorGithubSource,
 } from "./alwaysfacts.js";
 import { DIR as CONNECTORS_DIR, parseConnections } from "./connfacts.js";
 import { KNOBS } from "./knobs.js";
@@ -427,7 +429,7 @@ export class AlwaysStore {
       }
       case "add-source": {
         const x = ask.source ?? {};
-        if (x.kind === "slack" || x.kind === "markdown") return this.builtIn(ws, ask.agent, x, { suggestion: ask.suggestion ?? null });
+        if (x.kind === "slack" || x.kind === "github" || x.kind === "markdown") return this.builtIn(ws, ask.agent, x, { suggestion: ask.suggestion ?? null });
         let added = null;
         const out = await this.editAgent(ws, ask.agent, (a) => {
           const taken = new Set((a.sources ?? []).map((s) => s.id));
@@ -452,7 +454,7 @@ export class AlwaysStore {
       case "edit-source": {
         const x = ask.source ?? {};
         if (!String(x.id ?? "").trim()) throw new Error("That source isn't there any more");
-        if (x.kind === "slack" || x.kind === "markdown") return this.builtIn(ws, ask.agent, x, { edit: String(x.id) });
+        if (x.kind === "slack" || x.kind === "github" || x.kind === "markdown") return this.builtIn(ws, ask.agent, x, { edit: String(x.id) });
         const out = await this.editAgent(ws, ask.agent, (a) => {
           const old = (a.sources ?? []).find((s) => s.id === x.id);
           if (!old) throw new Error("That source isn't there any more");
@@ -582,7 +584,7 @@ export class AlwaysStore {
       const taken = new Set((a.sources ?? []).map((s) => s.id));
       id = String(x.id ?? "").trim();
       if (!id) {
-        const name = String(x.title ?? "").trim() || (x.kind === "slack" ? `slack ${x.teamName || x.team || ""}` : String(x.file ?? "").split("/").pop().replace(/\.[a-z]+$/i, ""));
+        const name = String(x.title ?? "").trim() || (x.kind === "slack" ? `slack ${x.teamName || x.team || ""}` : x.kind === "github" ? "github reviews" : String(x.file ?? "").split("/").pop().replace(/\.[a-z]+$/i, ""));
         const base = slug(name).slice(0, 40);
         id = base;
         for (let i = 2; taken.has(id); i++) id = `${base}-${i}`;
@@ -591,7 +593,31 @@ export class AlwaysStore {
     }
     if (!plainId(id)) throw new Error("a source needs a plain id");
     let src;
-    if (x.kind === "slack" && x.connection != null) {
+    // The connection a connected-account source names: only one of this workspace's own, of that service, connected.
+    const connectionFor = async (service) => {
+      const r = parseConnections(await this.read(`${this.home()}/${CONNECTORS_DIR}/${ws}/connections.json`));
+      const c = r.file?.connections.find((k) => k.id === x.connection && k.service === service) ?? null;
+      if (!c) throw new Error("That account isn't connected in this workspace: connect it in Workspace settings > Connectors");
+      if (c.status !== "connected") throw new Error(c.status === "expired" ? `${c.name}'s sign-in has expired: Reconnect it in Workspace settings > Connectors` : `${c.name} needs attention in Workspace settings > Connectors`);
+      return c;
+    };
+    const writeConfig = async (dir, config) => {
+      await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
+      const path = `${dir}/src-${id}.json`;
+      await this.writeTextFile(path, `${JSON.stringify(config, null, 1)}\n`, await this.read(path));
+      await this.exec("chmod", ["600", path]).catch(() => {});
+    };
+    if (x.kind === "github") {
+      // A connected GitHub account: the user id and login it was verified as, whatever the screen sent; repositories
+      // listed for another account are refused.
+      const c = await connectionFor("github");
+      if (x.me && String(x.me) !== c.identity.user) throw new Error(`The repositories were listed for another account than ${c.name}: load them again`);
+      const dir = this.agentDir(a);
+      const { source, config } = connectorGithubSource({ id, title: x.title, script: script("connector-github"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name,
+        me: c.identity.user, meName: c.identity.userName, access: c.access, repos: x.repos });
+      await writeConfig(dir, config);
+      src = source;
+    } else if (x.kind === "slack" && x.connection != null) {
       // A connected account: only one of this workspace's own (its connections.json), and the team and person it was
       // verified as, whatever the screen sent. A selection listed for another account is refused.
       const r = parseConnections(await this.read(`${this.home()}/${CONNECTORS_DIR}/${ws}/connections.json`));

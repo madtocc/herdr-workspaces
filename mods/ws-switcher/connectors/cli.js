@@ -5,12 +5,13 @@
 //
 //   node cli.js status
 //   node cli.js verify                                   the key in Secrets is a working key of the same project
-//   node cli.js connect --ws W --service slack --attempt a-… [--for c-…]   a sign-in for W: the link opened in the
+//   node cli.js connect --ws W --service slack|github --attempt a-… [--for c-…]   a sign-in for W: the link opened in the
 //                                                        browser here (--for: Reconnect that account, same identity only)
 //   node cli.js finish  --ws W --attempt a-… [--wait S]  waits (S seconds at most) for that sign-in, verifies it, saves it
 //   node cli.js cancel  --ws W --attempt a-…             the sign-in taken back; W's connections untouched
 //   node cli.js rename  --ws W --connection c-… --name N
-//   node cli.js browse  --ws W --connection c-…          channels and people (names and ids, never a message)
+//   node cli.js browse  --ws W --connection c-…          Slack: channels and people; GitHub: repositories (names and
+//                                                        ids, never a message or a pull request)
 //   node cli.js disconnect --ws W --connection c-…       off here at once, then Composio asked to revoke the sign-in
 //   node cli.js revoke  --ws W --connection c-…          that revocation tried again (access here stays off)
 //
@@ -19,17 +20,19 @@ import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
-  SERVICES, serviceOf, SLACK_USER_SCOPES, ATTEMPT_MS, composioUser, bindingOf, projectView, finishAttempt, connectionNameProblem,
-  identityMatches, attemptId, connId, plainWs, label, accessOf,
+  SERVICES, serviceOf, scopesOf, ATTEMPT_MS, GITHUB_ORIGIN, composioUser, bindingOf, projectView, finishAttempt, connectionNameProblem,
+  identityMatches, identityLabel, attemptId, connId, plainWs, label, accessOf,
 } from "../connfacts.js";
-import { client, ComposioError } from "./composio.js";
+import { client, ComposioError, listIn } from "./composio.js";
 import {
   ConnectorError, withLock, readProject, writeProject, ensureProject, readConnections, writeConnections, newId, projectNow, projectKey,
   markExpired, liftHold,
 } from "./store.js";
 import { knownAgent } from "../vault/caller.js";
 
-const TOOLKIT = { slack: "slack" };
+const TOOLKIT = { slack: "slack", github: "github" };
+// Where an auth config takes its scopes: Slack's user token scopes, GitHub's OAuth scopes.
+const SCOPE_FIELD = { slack: "user_scopes", github: "scopes" };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function parse(argv) {
@@ -50,6 +53,18 @@ export async function slackIdentity(api, account) {
   return { team: String(d.team_id ?? ""), teamName: label(d.team) || String(d.team_id ?? ""), user: String(d.user_id ?? ""), userName: label(d.user) || String(d.user_id ?? ""),
     origin: /^https:\/\/[a-z0-9-]+\.slack\.com$/.test(origin) ? origin : null };
 }
+
+// The GitHub identity an account signs in as (GITHUB_GET_THE_AUTHENTICATED_USER): its numeric id (stable through a
+// login rename) and login, in the connections' identity shape.
+export async function githubIdentity(api, account) {
+  const d = await api.tool("GITHUB_GET_THE_AUTHENTICATED_USER", account, {});
+  const u = d && typeof d === "object" && d.login ? d : d?.user ?? d?.details ?? null;
+  const id = String(u?.id ?? ""), login = String(u?.login ?? "");
+  if (!/^[1-9][0-9]{0,14}$/.test(id) || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(login)) throw new ConnectorError("identity", "GitHub didn't say which account this is");
+  return { team: "github.com", teamName: "GitHub", user: id, userName: login, origin: GITHUB_ORIGIN };
+}
+// Who an account of a service signs in as.
+export const identityFor = (api, service, account) => (service === "github" ? githubIdentity(api, account) : slackIdentity(api, account));
 
 // The Composio account is this workspace's, in this project, active: else ConnectorError (nothing read).
 export async function checkAccount(api, project, ws, service, account) {
@@ -127,7 +142,7 @@ export async function connect({ ws, service, attempt, for: target = null, fetchF
   try {
     let project = readProject();
     if (!project.authConfigs[service]) {
-      const id = await api.createAuthConfig(TOOLKIT[service], SLACK_USER_SCOPES, `Herdr ${s.name} (read-only)`);
+      const id = await api.createAuthConfig(TOOLKIT[service], scopesOf(service), `Herdr ${s.name} (read-only)`, SCOPE_FIELD[service]);
       project = await withLock(() => { const p = ensureProject(); if (!p.authConfigs[service]) { p.authConfigs[service] = id; writeProject(p); } return p; });
     }
     // The first use of a key binds it: later a different key under any name has to be verified first.
@@ -182,9 +197,9 @@ export async function finish({ ws, attempt, wait = 600, fetchFn, nowFn = Date.no
       }
       if (acc?.status === "ACTIVE") {
         let identity;
-        try { identity = await slackIdentity(api, a.account); }
-        catch (e) { if (e instanceof ComposioError || e instanceof ConnectorError) return end("identity", `The sign-in finished but Slack didn't say which account it is (${e.message}): nothing was connected`, a.account); throw e; }
-        const access = accessOf(acc.authConfig || readProject()?.authConfigs?.[a.service], SLACK_USER_SCOPES);
+        try { identity = await identityFor(api, a.service, a.account); }
+        catch (e) { if (e instanceof ComposioError || e instanceof ConnectorError) return end("identity", `The sign-in finished but ${serviceOf(a.service)?.name ?? "the service"} didn't say which account it is (${e.message}): nothing was connected`, a.account); throw e; }
+        const access = accessOf(acc.authConfig || readProject()?.authConfigs?.[a.service], scopesOf(a.service));
         const r = await withLock(() => {
           const f2 = readConnections(ws);
           const out = finishAttempt(f2, { attempt, account: a.account, identity, now: nowFn(), newId: newId("c"), access });
@@ -245,8 +260,9 @@ export async function browse({ ws, connection, fetchFn }) {
   try {
     const acc = await checkAccount(api, readProject(), ws, c.service, c.account);
     if (acc.status !== "ACTIVE") { await markExpired(ws, c.id, c.account); return { ok: false, outcome: "expired", error: `${c.name}'s sign-in is no longer active: Reconnect it in Workspace settings > Connectors` }; }
-    const id = await slackIdentity(api, c.account);
-    if (!identityMatches(id, c.identity)) return { ok: false, outcome: "identity", error: `${c.name} now signs in as ${id.teamName} · ${id.userName}, not the account it was connected as: nothing was listed` };
+    const id = await identityFor(api, c.service, c.account);
+    if (!identityMatches(id, c.identity)) return { ok: false, outcome: "identity", error: `${c.name} now signs in as ${identityLabel({ service: c.service, identity: id })}, not the account it was connected as: nothing was listed` };
+    if (c.service === "github") return githubRepos(api, c);
     const pages = async (slug, args, key, max) => {
       const out = [];
       let cursor = null;
@@ -288,6 +304,27 @@ export async function browse({ ws, connection, fetchFn }) {
     if (e instanceof ConnectorError || e instanceof ComposioError) return { ok: false, outcome: e.kind, error: e.message };
     throw e;
   }
+}
+
+// A GitHub account's repositories for Setup: full name, numeric id and whether it's private, never a pull request.
+// GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER, 100 a page, 10 pages at most (more: there are others to type).
+async function githubRepos(api, c) {
+  const repos = [];
+  let more = false;
+  for (let page = 1; page <= 10; page++) {
+    let d;
+    try { d = await api.tool("GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER", c.account, { per_page: 100, page, sort: "full_name" }); }
+    catch (e) { if (e instanceof ComposioError && e.kind === "tool" && repos.length) { more = true; break; } throw e; }
+    const list = listIn(d, ["repositories"]) ?? [];
+    for (const r of list) {
+      const id = String(r?.id ?? ""), full = String(r?.full_name ?? "");
+      if (!/^[1-9][0-9]{0,14}$/.test(id) || !/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(full)) continue;
+      repos.push({ id, name: full, private: Boolean(r.private), archived: Boolean(r.archived) });
+    }
+    if (list.length < 100) break;
+    if (page === 10) more = true;
+  }
+  return { ok: true, service: "github", me: { id: c.identity.user, name: c.identity.userName }, repos, more };
 }
 
 // Disconnect: the connection leaves this workspace at once (under the lock, so no read starts from it and a read

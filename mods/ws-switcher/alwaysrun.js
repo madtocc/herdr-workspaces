@@ -32,7 +32,7 @@ import { preflight } from "./pinfacts.js";
 import { envFor, accountDir } from "./accounts/facts.js";
 import { words, programOf, knobsIn } from "./knobs.js";
 
-// connector-slack-read.mjs's exit codes, as Activity says them.
+// The connector readers' exit codes (connector-slack-read.mjs, connector-github-read.mjs), as Activity says them.
 const CONNECTOR_EXIT = {
   4: "This source isn't the one approved: approve it again in Setup. Nothing was read",
   5: "The connected account isn't the one this source was approved for (removed, or another team or person). Nothing was read",
@@ -446,7 +446,7 @@ export class AlwaysRunner {
       if (refusal) return { ok: false, error: SECRET_WORDS[refusal] ?? SECRET_WORDS.failed, kind: "access" };
       if (r.code !== 0) {
         // A connected account's reader says why in fixed words (connector-slack-read.mjs's exit codes), never its stderr.
-        const said = src.meta?.connection ? CONNECTOR_EXIT[r.code] : null;
+        const said = src.meta?.connection ? CONNECTOR_EXIT[r.code]?.replace(/^Slack\b/, src.meta.kind === "github" ? "GitHub" : "Slack") : null;
         return { ok: false, error: said ? `${said}: the last position is kept` : `The check ended with exit ${r.code}: the last position is kept`, kind: said && r.code !== 6 && r.code !== 8 ? "access" : "failed" };
       }
       const bytes = utf8Length(r.stdout);

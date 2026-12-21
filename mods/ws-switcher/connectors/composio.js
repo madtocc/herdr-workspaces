@@ -3,7 +3,8 @@
 // line carries the key (errors are fixed words, the status and Composio's short error text with the key cut out).
 //
 // The calls (Composio API v3.1, docs.composio.dev/reference/api-reference, read 2026-12-21):
-//   POST   /api/v3.1/auth_configs                      a Composio-managed auth config for a toolkit, read-only scopes
+//   POST   /api/v3.1/auth_configs                      a Composio-managed auth config for a toolkit, its scopes (Slack's as
+//                                                      credentials.user_scopes, GitHub's as credentials.scopes)
 //   GET    /api/v3.1/auth_configs/{id}                 the project still has it (a different project's key gets 404)
 //   POST   /api/v3.1/connected_accounts/link           a sign-in link (10 minutes) and the account it will become
 //   GET    /api/v3.1/connected_accounts/{id}           its status, user_id and auth config
@@ -51,6 +52,14 @@ function safeText(v, key) {
     .replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
 }
 
+// A list in a tool's data: the data itself when it's a list, else the first of these keys that holds one (Composio's
+// GitHub reads answer with GitHub's list, sometimes wrapped). null when there's none.
+export function listIn(d, keys = []) {
+  if (Array.isArray(d)) return d;
+  for (const k of [...keys, "details", "items", "data"]) if (Array.isArray(d?.[k])) return d[k];
+  return null;
+}
+
 export function client({ key, base = baseUrl(), fetchFn = globalThis.fetch, onCall = () => {} } = {}) {
   if (!key) throw new ComposioError("unauthorized", "No Composio project key");
   async function call(method, route, body, what) {
@@ -82,10 +91,10 @@ export function client({ key, base = baseUrl(), fetchFn = globalThis.fetch, onCa
     return j;
   }
   return {
-    async createAuthConfig(toolkit, userScopes, name) {
+    async createAuthConfig(toolkit, scopes, name, field = "user_scopes") {
       const j = await call("POST", "/api/v3.1/auth_configs", {
         toolkit: { slug: toolkit },
-        auth_config: { type: "use_composio_managed_auth", name, credentials: { user_scopes: userScopes.join(",") } },
+        auth_config: { type: "use_composio_managed_auth", name, credentials: { [field]: scopes.join(",") } },
       }, "auth-config");
       const id = j?.auth_config?.id ?? j?.id;
       if (typeof id !== "string" || !id) throw new ComposioError("bad", "Composio didn't name the new auth config");

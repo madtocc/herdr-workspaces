@@ -708,12 +708,17 @@ export function newSource({ id, title = "", command, folder, scope = "", secretE
 // --- the built-in sources: Slack conversations and a markdown file (mods/ws-switcher/always/*.mjs) ---
 
 // What a source is, for the screen's forms (never a token, never message text): { kind: "slack", secret, team,
-// teamName, origin, channels { id: label }, people { id: name }, me, lookbackDays } | { kind: "markdown", file } |
-// { kind: "custom" }. Bounded: 200 channels and 200 people at most, labels 80 characters. null when it isn't one.
+// teamName, origin, channels { id: label }, people { id: name }, me, lookbackDays } | { kind: "github", connection,
+// connectionName, me (the numeric GitHub user id), meName (the login), repos { "<repository id>": "owner/name" } } |
+// { kind: "markdown", file } | { kind: "custom" }. Bounded: 200 channels and 200 people at most, 30 repositories,
+// labels 80 characters. null when it isn't one.
 export const SOURCE_KINDS = ["slack", "markdown", "custom"];
 const SLACK_TEAM = /^T[A-Z0-9]{6,}$/, SLACK_ORIGIN = /^https:\/\/[a-z0-9-]+\.slack\.com$/, SLACK_CHANNEL = /^[CGD][A-Z0-9]{6,}$/, SLACK_USER = /^[UW][A-Z0-9]{6,}$/;
 const SLACK_MAX = 200;
 const SLACK_CONNECTION = /^c-[a-z0-9]{6,20}$/;
+const GITHUB_ID = /^[1-9][0-9]{0,14}$/, GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, GITHUB_REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+// A GitHub source reads each repository's open pull requests on every check: 30 keeps one check near 31 calls.
+export const GITHUB_REPOS_MAX = 30;
 const labelOf = (v) => str(v).replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 80);
 export const lookbackOf = (v) => Math.max(1, Math.min(14, Number.isInteger(Number(v)) && v !== "" && v != null ? Number(v) : 7));
 export function sourceMeta(m) {
@@ -727,6 +732,12 @@ export function sourceMeta(m) {
       origin: SLACK_ORIGIN.test(str(x.origin)) ? x.origin : null, channels: pick(x.channels, SLACK_CHANNEL), people: pick(x.people, SLACK_USER),
       me: SLACK_USER.test(str(x.me)) ? x.me : null, lookbackDays: lookbackOf(x.lookbackDays),
       ...(conn ? { connection: conn, connectionName: labelOf(x.connectionName) || null, meName: labelOf(x.meName) || null } : {}) };
+  }
+  if (x.kind === "github") {
+    const conn = SLACK_CONNECTION.test(str(x.connection)) ? x.connection : null;
+    const repos = Object.fromEntries(Object.entries(obj(x.repos) ?? {}).filter(([k, v]) => GITHUB_ID.test(k) && GITHUB_REPO.test(str(v))).slice(0, GITHUB_REPOS_MAX));
+    return { kind: "github", connection: conn, connectionName: labelOf(x.connectionName) || null, me: GITHUB_ID.test(str(x.me)) ? x.me : null,
+      meName: GITHUB_LOGIN.test(str(x.meName)) ? x.meName : null, repos };
   }
   if (x.kind === "markdown") return { kind: "markdown", file: str(x.file).slice(0, 1000) };
   if (x.kind === "custom") return { kind: "custom" };
@@ -801,6 +812,34 @@ export function connectorSlackSource({ id, title, script, dir, ws, agent, ...fie
   const { meta, config } = connectorSlackConfig(fields, { ws, agent, id });
   const src = newSource({ id, title: String(title ?? "").trim() || `Slack · ${meta.connectionName || meta.teamName || meta.team}`, command: `node ${shellQuote(script)} ./src-${id}.json`, folder: dir,
     scope: connectorSlackScope(meta), secretEnv: [], origins: [meta.origin], folders: [], meta });
+  return { source: src, config };
+}
+// A GitHub source on a connected account: the connectors' GitHub reader (connector-github-read.mjs) on its config
+// (./src-<id>.json: the workspace, agent, source, connection, the verified user id and the access it's approved with,
+// the login and the repositories by id and full name; never a key, token or Composio account id). It reports the
+// pull requests in those repositories that wait for that account's review, and how each request ends. Approval pins
+// node, the reader and the config, as a connected Slack source's does.
+export function connectorGithubConfig(input, { ws, agent, id }) {
+  const x = obj(input) ?? {};
+  if (!SLACK_CONNECTION.test(str(x.connection))) throw new Error("Pick a connected GitHub account");
+  if (!GITHUB_ID.test(str(x.me)) || !GITHUB_LOGIN.test(str(x.meName))) throw new Error("Load repositories from the account first");
+  const given = Object.entries(obj(x.repos) ?? {});
+  if (given.some(([k, v]) => !GITHUB_ID.test(k) || !GITHUB_REPO.test(str(v)))) throw new Error("A repository is its GitHub id and owner/name: load repositories again");
+  if (given.length > GITHUB_REPOS_MAX) throw new Error(`${GITHUB_REPOS_MAX} repositories at most in one source: add another source for more`);
+  const m = sourceMeta({ ...x, kind: "github" });
+  if (!Object.keys(m.repos).length) throw new Error("Pick at least one repository");
+  const access = str(x.access).slice(0, 600) || null;
+  return { meta: m, config: { version: 1, connector: { ws, agent, source: id, connection: m.connection, user: m.me, access }, login: m.meName, repos: m.repos } };
+}
+// What approval shows for one: the account, its repositories, and what's read.
+export function connectorGithubScope(m) {
+  const r = Object.values(m.repos);
+  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}GitHub as @${m.meName ?? m.me} · ${r.slice(0, 8).join(", ")}${r.length > 8 ? ` and ${r.length - 8} more` : ""} · pull requests waiting for @${m.meName ?? m.me}'s review, and when a request is removed, reviewed, closed or merged · reads open pull requests, a pull request and its reviews only (Composio's named GitHub reads), nothing that writes`.slice(0, 500);
+}
+export function connectorGithubSource({ id, title, script, dir, ws, agent, ...fields }) {
+  const { meta, config } = connectorGithubConfig(fields, { ws, agent, id });
+  const src = newSource({ id, title: String(title ?? "").trim() || `GitHub · ${meta.connectionName || meta.meName}`, command: `node ${shellQuote(script)} ./src-${id}.json`, folder: dir,
+    scope: connectorGithubScope(meta), secretEnv: [], origins: ["https://github.com"], folders: [], meta });
   return { source: src, config };
 }
 const MD_FILE = /\.(md|markdown|mdx|txt)$/i;
@@ -1616,6 +1655,10 @@ export function callsPerCheck(src) {
     const n = Object.keys(m.channels ?? {}).length;
     const basis = `1 identity check + ${n} history read${n === 1 ? "" : "s"}, one per conversation`;
     return m.connection ? { via: "composio", calls: 1 + n, basis } : { via: "slack", calls: 1 + n, basis };
+  }
+  if (m?.kind === "github") {
+    const n = Object.keys(m.repos ?? {}).length;
+    return { via: "composio", calls: 1 + n, basis: `1 identity check + ${n} open pull request list${n === 1 ? "" : "s"}, one per repository; 1 or 2 more for each request that ends` };
   }
   if (m?.kind === "markdown") return { via: "local", calls: 0, basis: "reads a file on this Mac" };
   return { via: "local", calls: null, basis: "a command of your own: its calls aren't known" };
