@@ -22,7 +22,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { shared, setShared, openOverlay, run } from "herdr";
 import { STORE_KEY, ASK_KEY, ANSWER_KEY, SERVICES, serviceOf, identityLabel, connectionNameProblem, dependents, usedByLabel, lastRead, disconnectPreview, holdFor, holdWords,
-  askWords, usageWords, USAGE_SHOWN, serviceNeed, usableAccounts, viaLabel, CLAUDE_CONNECTORS_URL, toolWords, READ_MODEL } from "./connfacts.js";
+  askWords, usageWords, USAGE_SHOWN, serviceNeed, usableAccounts, viaLabel, CLAUDE_CONNECTORS_URL, toolWords, READ_MODEL, connectionTrouble } from "./connfacts.js";
 
 const rid = () => Math.random().toString(36).slice(2, 12).padEnd(8, "0");
 const minutesLeft = (at) => Math.max(0, Math.ceil((at - Date.now()) / 60e3));
@@ -138,7 +138,7 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
     const c = mine.connections.find((x) => x.id === dlg.connDisconnect);
     if (!c) dlg.connDisconnect = null;
     else {
-      const pv = disconnectPreview(c, dependents(agentsHere, c.id));
+      const pv = disconnectPreview(c, dependents(agentsHere, c.id), accounts);
       return v_flex().flex_1().min_h(0).gap(12)
         .child(div().flex_none().text_size(14).font_semibold().text_color(t.foreground).child(pv.title))
         .child(div().text_size(12).text_color(t.muted).child(`${serviceOf(c.service)?.name ?? c.service} · ${identityLabel(c)} · ${viaLabel(c.via, accounts)}`))
@@ -200,7 +200,10 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
       const renaming = dlg.connRenaming === c.id;
       const nameProblem = renaming ? connectionNameProblem(dlg.connNameIn.value(), mine.connections, c.id) : null;
       const deps = dependents(agentsHere, c.id);
-      const attention = c.status !== "connected";
+      // What stopped it (the connection's own attention, or what the last look at this Mac's accounts found) and its fix.
+      const trouble = connectionTrouble(c, accounts);
+      const attention = c.status !== "connected" || Boolean(trouble);
+      const last = lastRead(deps);
       const hold = holdFor(store?.holds ?? {}, ws, c.id, now, c.via);
       const names = [...new Set(deps.map((x) => x.agentName))];
       const uses = names.length > 1 ? `${usedByLabel(deps)}: ${names.join(", ")}` : usedByLabel(deps);
@@ -220,14 +223,18 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
           ? [button(`conn-ren-cancel-${i}`, "Cancel", (cx) => { dlg.connRenaming = null; cx.notify(); }, { small: true }),
             button(`conn-ren-save-${i}`, "Save", (cx) => connAsk(dlg, { action: "rename", ws, connection: c.id, name: dlg.connNameIn.value() }, cx), { small: true, primary: true, off: Boolean(nameProblem) || busy })]
           : [
-            ...(attention ? [button(`conn-check-${i}`, "Check again", (cx) => { dlg.connError = null; connAsk(dlg, { action: "check", ws, connection: c.id }, cx); }, { small: true, primary: true, off: busy })] : []),
             button(`conn-ren-${i}`, "Rename", (cx) => { dlg.connRenaming = c.id; dlg.connNameIn.set_value(c.name); dlg.connNameIn.focus(); cx.notify(); }, { small: true, off: busy }),
             button(`conn-dc-${i}`, "Remove", (cx) => { dlg.connDisconnect = c.id; dlg.connError = null; cx.notify(); }, { small: true, off: busy }),
           ]);
       return v_flex().id(`conn-acc-${c.id}`).pl(28).pr(12).py(8).gap(4).border_t_1().border_color(t.border)
         .child(row)
-        .when(attention, (el) => el.child(div().id(`conn-att-${c.id}`).text_size(11.5).text_color(t.working)
-          .child(`${c.why ?? "It stopped answering"}${c.attentionAt ? ` (seen ${when(c.attentionAt)})` : ""} · Last successful read ${when(lastRead(deps))}. Nothing reads through it until Check again finds the same account.`)))
+        // What stopped, the last good read, then the place to fix it and Check again (criterion 10, F1).
+        .when(attention, (el) => el.child(h_flex().id(`conn-att-${c.id}`).gap(10).items_start()
+          .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.working)
+            .child(`${trouble?.words ?? c.why ?? "It stopped answering"}${c.attentionAt ? ` (seen ${when(c.attentionAt)})` : ""} · ${last ? `Last successful read ${when(last)}` : deps.length ? "No successful read yet" : "No agent reads through it yet"}. Nothing reads through it until Check again finds the same account.`))
+          .when(trouble?.fix === "accounts", (e2) => e2.child(button(`conn-fix-acc-${i}`, "Open Settings > Accounts", (cx) => openAccounts(cx), { small: true })))
+          .when(trouble?.fix === "claude-connectors", (e2) => e2.child(button(`conn-fix-acc-${i}`, "Open claude.ai connectors", (cx) => cx.open_url(CLAUDE_CONNECTORS_URL), { small: true })))
+          .child(button(`conn-check-${i}`, "Check again", (cx) => { dlg.connError = null; connAsk(dlg, { action: "check", ws, connection: c.id }, cx); }, { small: true, primary: true, off: busy }))))
         .when(Boolean(hold), (el) => el.child(div().id(`conn-hold-${c.id}`).text_size(11.5).text_color(t.working).child(holdWords(hold, c.name, viaLabel(c.via, accounts)))));
     });
     return v_flex().id(`conn-svc-${s.id}`).flex_none()

@@ -75,23 +75,27 @@ export async function browse(account, { query, after = null } = {}, opts = {}) {
 }
 
 // An approved watch's read: what each selected conversation holds since `oldest` (Slack ts), and replies since
-// threadsAfter in threads that have them. { me, messages: [{ channel, ts, thread, user, author, text }], errors:
-// [{ channel, error }], usage, calls, denied }, or RunError. The caller checks every message against the selection.
-export const WATCH_PAGES = 3, WATCH_THREADS = 10;
-export async function watch(account, { channels, oldest, threadsAfter = null }, opts = {}) {
+// threadsAfter in threads that have them: those the channel read shows, and the older threads the caller still follows
+// (`threads`: [{ channel, ts }], from the source's position, so a late reply to a message read on an earlier check is
+// found). { me, messages: [{ channel, ts, thread, user, author, text, bot, replies }], errors: [{ channel, error }], usage,
+// calls, denied }, or RunError. The caller checks every message against the selection.
+export const WATCH_PAGES = 3, WATCH_THREADS = 30;
+export async function watch(account, { channels, oldest, threadsAfter = null, threads = [] }, opts = {}) {
   const ids = Object.keys(channels).filter((c) => CHANNEL.test(c));
+  const known = threadsAfter ? arr(threads).filter((x) => ids.includes(x?.channel) && TS.test(str(x?.ts))).map((x) => ({ channel_id: x.channel, message_ts: x.ts })) : [];
   const spec = { op: "watch", profile: { tool: "slack_read_user_profile", args: {} },
     channels: ids.map((id) => ({ tool: "slack_read_channel", args: { channel_id: id, oldest, limit: 100, response_format: "detailed" } })),
-    pagesPerChannel: WATCH_PAGES, threads: threadsAfter ? { tool: "slack_read_thread", repliesAfter: threadsAfter, max: WATCH_THREADS } : null };
+    pagesPerChannel: WATCH_PAGES, threads: threadsAfter ? { tool: "slack_read_thread", repliesAfter: threadsAfter, max: WATCH_THREADS, known } : null };
   const schema = { type: "object", required: ["me", "messages"], properties: {
     me: PROFILE,
     messages: { type: "array", items: { type: "object", required: ["channel", "ts", "text"], properties: {
-      channel: { type: "string" }, ts: { type: "string" }, thread_ts: { type: "string" }, user: { type: "string" }, author: { type: "string" }, text: { type: "string" }, bot: { type: "boolean" } } } },
+      channel: { type: "string" }, ts: { type: "string" }, thread_ts: { type: "string" }, user: { type: "string" }, author: { type: "string" }, text: { type: "string" }, bot: { type: "boolean" },
+      replies: { type: "integer" } } } },
     errors: { type: "array", items: { type: "object", required: ["channel", "error"], properties: { channel: { type: "string" }, error: { type: "string" } } } },
     more: { type: "boolean" } } };
   const words = `${PROFILE_WORDS} Then, for each conversation in the task, call slack_read_channel with exactly its arguments; if the answer gives a next-page cursor, call it again with that cursor, at most pagesPerChannel pages a conversation, and set more to true if a cursor is left. ` +
-    (threadsAfter ? "For a message whose thread has a reply after repliesAfter (a Slack ts), call slack_read_thread with its channel_id and message_ts and oldest set to repliesAfter, for at most max threads (more: true if any are left), and list those replies with thread_ts set to the parent message's ts. " : "Don't read threads. ") +
-    "List every message as it was given: its channel id, its ts, its thread_ts if it's a reply, the author's user id and name, whether a bot sent it, and its text copied word for word (the first 500 characters). " +
+    (threadsAfter ? "For each thread in threads.known, and for a message whose thread has a reply after repliesAfter (a Slack ts), call slack_read_thread with its channel_id and message_ts and oldest set to repliesAfter, for at most max threads (more: true if any are left), and list the replies after repliesAfter with thread_ts set to the parent message's ts. " : "Don't read threads. ") +
+    "List every message as it was given: its channel id, its ts, its thread_ts if it's a reply, the author's user id and name, whether a bot sent it, how many replies its thread has (replies, 0 if none), and its text copied word for word (the first 500 characters). " +
     "A conversation that can't be read goes in errors with Slack's error code (for example channel_not_found, not_in_channel). Never read a conversation the task doesn't list.";
   const r = await readRun({ ...opts, account, service: "slack", op: "watch", task: { words, spec }, schema });
   const me = meOf(r.output?.me);
@@ -101,7 +105,8 @@ export async function watch(account, { channels, oldest, threadsAfter = null }, 
     if (!m || typeof m !== "object") throw new RunError("output", "The read run's answer had a message that isn't one");
     const channel = str(m.channel).trim(), ts = str(m.ts).trim(), th = str(m.thread_ts).trim(), user = str(m.user).trim();
     if (!CHANNEL.test(channel) || !TS.test(ts) || (th && !TS.test(th)) || (user && !USER.test(user))) throw new RunError("output", "The read run's answer had a message without Slack's ids");
-    messages.push({ channel, ts, thread: th && th !== ts ? th : null, user: user || null, author: label(m.author, 80) || null, text: str(m.text).slice(0, 4000), bot: m.bot === true });
+    messages.push({ channel, ts, thread: th && th !== ts ? th : null, user: user || null, author: label(m.author, 80) || null, text: str(m.text).slice(0, 4000), bot: m.bot === true,
+      replies: Number.isInteger(m.replies) && m.replies > 0 ? Math.min(m.replies, 100000) : 0 });
   }
   const errors = arr(r.output.errors).filter((e) => CHANNEL.test(str(e?.channel))).map((e) => ({ channel: e.channel, error: str(e.error).replace(/[^a-z0-9_]/gi, "").slice(0, 40) || "unreadable" }));
   return { me, messages, errors, more: r.output.more === true, usage: r.usage, calls: r.calls, denied: r.denied, toolErrors: r.errors };

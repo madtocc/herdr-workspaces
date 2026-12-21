@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { DIR, parseConnections, serializeConnections, plainWs, parseHolds, serializeHolds, noteHold, accountKey, parseAccounts, serializeAccounts,
-  parseRequests, serializeRequests, requestId, USAGE_BYTES, USAGE_KEEP } from "../connfacts.js";
+  parseRequests, serializeRequests, requestId, USAGE_BYTES, USAGE_KEEP, parseMeasured, serializeMeasured, noteMeasured } from "../connfacts.js";
 
 export class ConnectorError extends Error {
   constructor(kind, message) { super(message); this.kind = kind; }
@@ -107,6 +107,17 @@ export async function markConnected(ws, connection, via, now = Date.now()) {
     writeConnections(ws, { ...f, connections: f.connections.map((x) => (x.id === connection ? next : x)) });
     return true;
   });
+}
+
+// --- measured.json (connfacts noteMeasured): what the newest read runs used, for Setup's estimate ---
+// Written by a reader as it ends (synchronously: it runs in the exit handler), whole and atomically. Two readers ending at
+// once may each keep their own run: either is a real measurement, so no lock is taken.
+export const measuredFile = () => path.join(root(), "measured.json");
+export const readMeasured = () => parseMeasured(readText(measuredFile()));
+export function recordMeasured({ service, kind, run, at }) {
+  const before = readMeasured();
+  const next = noteMeasured(before, { service, kind, run, at });
+  if (next !== before) writeAtomic(measuredFile(), serializeMeasured(next));
 }
 
 // --- one-time lookups (connfacts "one-time lookups"): requests, results, usage ---

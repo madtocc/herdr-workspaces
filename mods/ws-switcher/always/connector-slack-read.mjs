@@ -19,10 +19,13 @@
 // profile must name the same person and workspace, and every message must come from a selected conversation, with
 // Slack's ids: anything else rejects the whole page, and the position stays.
 //
-// The cursor: "c1:<G>" (G the newest Slack ts read, in microseconds, base 36). A baseline (no cursor) reads the lookback;
-// later checks read what came after G (a margin back, seen items are never handed twice) and replies since G in threads
-// that have them. A conversation that can't be read (gone, left, archived, no permission) is a coverage gap: the
-// others are read, the page lists it in `gaps`, and G stays where it was.
+// The cursor: "c2:<G>:<threads>" (G the newest Slack ts read, in microseconds, base 36; threads the newest THREADS_MAX
+// messages within the lookback whose thread it follows, "<channel>_<ts µs base 36>" joined by ","); "c1:<G>" (S1's) reads
+// as no threads. A baseline (no cursor) reads the lookback; later checks read what came after G (a margin back, seen items
+// are never handed twice) and replies since G in the threads the channel read shows and in the ones the cursor follows, so
+// a late reply to an older message within the lookback comes once. The threads move with the position: saved only with
+// the page. A conversation that can't be read (gone, left, archived, no permission) is a coverage gap: the others are
+// read, the page lists it in `gaps`, and G stays where it was.
 //
 // Exit codes (stderr: one short reason, never a message or a run's output): 2 usage or a config outside the folder,
 // 3 a config that doesn't read, 4 this config isn't the approved one, 5 the account isn't the connected one any more
@@ -36,13 +39,14 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { watch } from "../connectors/slack.js";
 import { RunError } from "../connectors/claude.js";
-import { readConnections, holdReads, liftHold, markAttention, markConnected, readHolds, appendUsage } from "../connectors/store.js";
+import { readConnections, holdReads, liftHold, markAttention, markConnected, readHolds, appendUsage, recordMeasured } from "../connectors/store.js";
 import { runRefusal } from "../connectors/cli.js";
 import { identityMatches, holdFor, accessOf, identityLabel } from "../connfacts.js";
 import { parseAgentsFile, agentsPath, sourceIdentity } from "../alwaysfacts.js";
 
 const TEXT_MAX = 500;
 const MARGIN_S = 120;
+const THREADS_MAX = 20;
 const ORIGIN = /^https:\/\/[a-z0-9-]+\.slack\.com$/, CHANNEL = /^[CGD][A-Z0-9]{6,}$/, USER = /^[UW][A-Z0-9]{6,}$/;
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -98,6 +102,8 @@ const usage = { started: Date.now(), runs: 0, tools: 0, handed: null, run: null 
 process.on("exit", (code) => {
   try { appendUsage(cn.ws, { kind: "scheduled", at: usage.started, ws: cn.ws, agent: cn.agent, source: cn.source, connection: cn.connection, service: "slack", calls: usage.tools,
     runs: usage.runs, ...(usage.run ? { run: usage.run } : {}), results: usage.handed ?? 0, outcome: code === 0 ? (usage.handed ? "ok" : "quiet") : "stopped", code }); } catch { /* the check's own result stands */ }
+  // What one check used, for Setup's estimate: a whole read run as it reported itself (quiet and with new data apart).
+  try { if (code === 0 && usage.run) recordMeasured({ service: "slack", kind: usage.handed ? "data" : "quiet", run: usage.run, at: usage.started }); } catch { /* an estimate, not the check */ }
 });
 
 // The connection: still here, connected, the same Claude account and identity, the approved access still Herdr's.
@@ -116,13 +122,16 @@ const nowMs = Number.isNaN(Date.parse(input.now)) ? Date.now() : Date.parse(inpu
 const us = (ts) => { const m = /^(\d{1,12})\.(\d{1,6})$/.exec(String(ts ?? "")); return m ? Number(m[1]) * 1e6 + Number(m[2].padEnd(6, "0")) : null; };
 const tsOf = (u) => `${Math.floor(u / 1e6)}.${String(u % 1e6).padStart(6, "0")}`;
 const lookback = Math.floor((nowMs - lookbackDays * 86400e3) / 1000) * 1e6;
-const m0 = /^c1:([0-9a-z]{1,12})$/.exec(String(input.cursor ?? ""));
-const G = m0 ? parseInt(m0[1], 36) : null, baseline = G == null;
+const m0 = /^c([12]):([0-9a-z]{1,12})(?::((?:[CGD][A-Z0-9]{6,20}_[0-9a-z]{1,12},?){0,20}))?$/.exec(String(input.cursor ?? ""));
+const G = m0 ? parseInt(m0[2], 36) : null, baseline = G == null;
+// The threads the position follows: still selected, still within the lookback.
+const followed = (m0?.[3] ?? "").split(",").filter(Boolean).map((x) => { const [channel, t] = x.split("_"); return { channel, us: parseInt(t, 36) }; })
+  .filter((x) => Object.hasOwn(channels, x.channel) && Number.isFinite(x.us) && x.us > lookback);
 const after = Math.max(G ?? 0, lookback);
 // A margin back from G: a message that landed just before the last read finished is read again (seen ones aren't handed twice).
 const oldest = Math.max(lookback, (G ?? 0) - MARGIN_S * 1e6);
 let got;
-try { got = await watch(cn.via.account, { channels, oldest: tsOf(oldest), threadsAfter: baseline ? null : tsOf(after) }); }
+try { got = await watch(cn.via.account, { channels, oldest: tsOf(oldest), threadsAfter: baseline ? null : tsOf(after), threads: followed.map((x) => ({ channel: x.channel, ts: tsOf(x.us) })) }); }
 catch (e) {
   if (e instanceof RunError && e.usage) usage.run = e.usage;
   if (e instanceof RunError) {
@@ -188,7 +197,18 @@ const gaps = got.errors.map((x) => ({ ref: x.channel, name: String(channels[x.ch
 const more = list.length > page.length || got.more;
 const newest = page.reduce((n, m) => Math.max(n, us(m.ts)), G ?? 0);
 const startedAt = Math.floor(usage.started / 1000 - MARGIN_S) * 1e6;
-const next = gaps.length ? (G == null ? null : `c1:${G.toString(36)}`) : `c1:${(more ? newest : Math.max(newest, Math.min(startedAt, Math.floor(nowMs / 1000) * 1e6))).toString(36)}`;
+// The threads to follow from here: those followed already, each message read that has replies or that the page could
+// hand (a reply may come later), and the parents of replies read; the newest THREADS_MAX within the lookback.
+const follow = new Map(followed.map((x) => [`${x.channel}_${x.us}`, x]));
+for (const m of got.messages) {
+  const t = us(m.thread ?? m.ts);
+  if (t == null || t <= lookback) continue;
+  if (m.thread || m.replies > 0 || keep(m)) follow.set(`${m.channel}_${t}`, { channel: m.channel, us: t });
+}
+const threadList = [...follow.values()].sort((a, b) => b.us - a.us).slice(0, THREADS_MAX).map((x) => `${x.channel}_${x.us.toString(36)}`);
+while (threadList.join(",").length > 480) threadList.pop();
+const pos = (g) => `c2:${g.toString(36)}${threadList.length ? `:${threadList.join(",")}` : ""}`;
+const next = gaps.length ? (G == null ? null : pos(G)) : pos(more ? newest : Math.max(newest, Math.min(startedAt, Math.floor(nowMs / 1000) * 1e6)));
 // A good read: the account is answering (its attention, plan and rate holds lifted).
 await markConnected(cn.ws, conn.id, conn.via).catch(() => {});
 await liftHold({ via: conn.via, ws: cn.ws, connection: conn.id }).catch(() => {});

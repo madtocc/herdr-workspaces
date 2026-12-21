@@ -50,8 +50,10 @@ const openConnectors = (ws, service = null) => openOverlay({ mod: "ws-spaces", k
 const PARK_MS = 30 * 60e3;
 // The usage estimate's lines (alwaysfacts estimateLines) under an id: provider calls, model turns, the shared project,
 // what isn't known, and a warning for each known allowance below it. Recomputed on every render from what's shown.
+// What one check used comes from the connectors projection (`measured`: each service's newest measured read runs).
 function estimateView(t, id, e) {
-  return v_flex().id(id).mt(4).gap(2).children(estimateLines(e).map((l) => div().id(`${id}-${l.key}`).text_size(11.8).text_color(l.tone === "blocked" ? t.blocked : t.muted).child(l.text)));
+  const est = e && !e.measured ? { ...e, measured: shared(CONNECTORS_KEY)?.measured ?? null } : e;
+  return v_flex().id(id).mt(4).gap(2).children(estimateLines(est).map((l) => div().id(`${id}-${l.key}`).text_size(11.8).text_color(l.tone === "blocked" ? t.blocked : t.muted).child(l.text)));
 }
 const NO_HEADLESS = "Only Claude, Codex and Pi have an isolated headless mode";
 const CODEX_NOTE = "Runs read-only in an empty folder with its tools, hooks and web search off, in a throwaway Codex home that holds only the account's sign-in. Needs a sign-in kept in auth.json.";
@@ -298,7 +300,7 @@ export default class Agent extends View {
     this.instrIn = TextareaState.new({ value: "", rows: 4, placeholder: WATCH_EXAMPLE });
     this.draft = null;      // Draft setup's answer: { summaries, suggestedSources, note } (its other fields fill the boxes)
     const mk = (value, placeholder) => InputState.new({ value, placeholder });
-    this.schedIn = { from: mk(DEFAULT_HOURS.from, "09:00"), to: mk(DEFAULT_HOURS.to, "18:00"), cad: mk(String(DEFAULT_CADENCE), "10"), due: mk(String(DUE_WITHIN_MIN), "120"), turns: mk(String(DAILY_TURNS), "20") };
+    this.schedIn = { from: mk(DEFAULT_HOURS.from, "09:00"), to: mk(DEFAULT_HOURS.to, "18:00"), cad: mk(String(DEFAULT_CADENCE), "30"), due: mk(String(DUE_WITHIN_MIN), "120"), turns: mk(String(DAILY_TURNS), "20") };
     this.sched = { open: false, days: DEFAULT_HOURS.days };
     // A change after a preview makes it stale: Preview sample again to see this watch's.
     const stale = (_e, cx) => { if (this.preview) this.preview = null; cx.notify(); };
@@ -913,7 +915,7 @@ export default class Agent extends View {
             .child(div().mt(10).mb(6).text_size(11.5).text_color(t.dim).child("Days"))
             .child(this.chips(t, [{ id: "always-days-weekdays", label: "Weekdays", on: f.days !== "every", go: () => { f.days = "weekdays"; } }, { id: "always-days-every", label: "Every day", on: f.days === "every", go: () => { f.days = "every"; } }]))
             .child(line("always-watch-tz", `Hours and the end are this Mac's local time${tzName() ? ` (${tzName()})` : ""}.`))
-            .child(field("wcad", "Every how many minutes", String(watch.cadence), "10"))
+            .child(field("wcad", "Every how many minutes", String(watch.cadence), "30"))
             .child(field("wdue", "Alert how many minutes before a promise is due", String(ws0?.dueWithin ?? 120), "120"))
             .child(field("wturns", "Automatic turns a day, at most", String(a.dailyTurns), "20"))
             // The estimate as these boxes say it (hours, days, cadence, turns), before Save.

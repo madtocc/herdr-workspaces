@@ -20,7 +20,7 @@
 // (Herdr restarted), whose requester went away or whose 10 minutes passed is ended by a sweep, reading nothing.
 // Every operation is idempotent by its ids (pending, connection), so two windows doing one ask is harmless.
 import { STORE_KEY, ASK_KEY, ANSWER_KEY, DIR, parseConnections, parseAccounts, wsView, plainWs, pendingId, connId, claudeAccountId, parseHolds,
-  parseRequests, requestId, askWords, serviceOf, label, shownOf } from "./connfacts.js";
+  parseRequests, requestId, askWords, serviceOf, label, shownOf, parseMeasured } from "./connfacts.js";
 import { drainAsks } from "./alwaysfacts.js";
 
 const ANSWER_KEEP_MS = 60e3;
@@ -78,7 +78,9 @@ export class ConnectorStore {
       this.sweepSoon(d.id, q.file?.requests ?? [], cx);
       ws[d.id] = v;
     }
-    this.setShared(STORE_KEY, { at: Date.now(), accounts, checking: this.checking, holds, ws });
+    // What the newest read runs used, per service (measured.json): Setup's estimate shows it.
+    const measured = parseMeasured(await this.read(`${this.root()}/measured.json`)).services;
+    this.setShared(STORE_KEY, { at: Date.now(), accounts, checking: this.checking, holds, measured, ws });
     this.loadedAt = Date.now();
     // Never looked at this Mac's accounts: once by itself (Claude started on each and stopped before any model turn).
     if (!accounts && !this.lookedOnce && cx) { this.lookedOnce = true; this.lookAccounts(cx); }

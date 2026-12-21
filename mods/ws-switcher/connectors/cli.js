@@ -25,13 +25,13 @@
 //   node cli.js answer  --ws W --request rq-… --decision allow|deny|dismiss|narrow [--limit N] [--shown S]
 //
 // Exit 0 with { ok: true, … } or { ok: false, outcome, error }; 2 a usage mistake; 5 refused (run by an agent).
-import { realpathSync } from "node:fs";
+import { realpathSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   SERVICES, serviceOf, PENDING_MS, connectionNameProblem, savePending, prunePending, suggestedName, identityMatches, identityLabel, connId, pendingId, plainWs, label,
-  claudeAccountId, CONNECTOR_SERVER, viaLabel,
+  claudeAccountId, CONNECTOR_SERVER, viaLabel, connectionTrouble,
 } from "../connfacts.js";
-import { ConnectorError, withLock, readConnections, writeConnections, newId, readAccounts, writeAccounts, markAttention, markConnected, liftHold, holdReads } from "./store.js";
+import { ConnectorError, withLock, readConnections, writeConnections, newId, readAccounts, writeAccounts, markAttention, markConnected, liftHold, holdReads, root } from "./store.js";
 import { claudeBin, claudeAccounts, authStatus, probe, connectorState, ghStatus, RunError } from "./claude.js";
 import * as slack from "./slack.js";
 import { knownAgent } from "../vault/caller.js";
@@ -78,7 +78,27 @@ export async function status({ refresh = false, now = Date.now() } = {}) {
   const gh = await ghStatus().catch(() => ({ installed: false, logins: [] }));
   const accounts = { v: 1, at: now, installed: Boolean(bin), claude, gh: { ...gh, checkedAt: now } };
   await withLock(() => writeAccounts(accounts));
-  return { ok: true, accounts: readAccounts() };
+  const seen = readAccounts();
+  await noteAccountTrouble(seen, now);
+  return { ok: true, accounts: seen };
+}
+
+// After a look at this Mac's accounts: each workspace's connection whose way in is certainly broken now (its Claude account
+// signed out or gone from Settings > Accounts, its connector not authorized, gh no longer signed in as it) is marked for
+// attention with what to fix, so Connectors and the checks say what stopped before a read is tried. One that works again is
+// left to Check again, which reads the identity before anything reads through it.
+async function noteAccountTrouble(accounts, now) {
+  let names = [];
+  try { names = readdirSync(root()); } catch { return; }
+  for (const ws of names.filter(plainWs)) {
+    let f;
+    try { f = readConnections(ws); } catch { continue; }
+    for (const c of f.connections) {
+      if (c.status !== "connected") continue;
+      const t = connectionTrouble(c, accounts);
+      if (t) await markAttention(ws, c.id, c.via, t.words, now).catch(() => {});
+    }
+  }
 }
 
 // A RunError as the screens say it: { outcome, error }. attention: the account needs fixing where it lives.
@@ -165,7 +185,17 @@ export async function check({ ws, connection, runOpts = {} }) {
   if (!plainWs(ws) || !connId(connection)) throw new ConnectorError("usage", "check needs --ws and --connection c-…");
   const c = readConnections(ws).connections.find((x) => x.id === connection);
   if (!c) return { ok: false, outcome: "gone", error: "That account isn't in this workspace any more" };
-  if (c.via.kind !== "claude") return { ok: false, outcome: "later", error: `${serviceOf(c.service)?.name} is checked in a later update` };
+  if (c.via.kind === "gh") {
+    // gh signed out of that login: attention with the fix (gh auth login); never another login. Reading the identity
+    // again through gh comes with GitHub's reads.
+    const gh = await ghStatus().catch(() => ({ installed: false, logins: [] }));
+    if (!gh.logins.includes(c.via.login)) {
+      const why = gh.installed ? `gh isn't signed in as ${c.via.login} any more: run gh auth login in a terminal (as ${c.via.login}), then Check again` : "The gh command isn't installed: install GitHub's CLI, sign in with gh auth login, then Check again";
+      await markAttention(ws, c.id, c.via, why);
+      return { ok: false, outcome: "attention", error: why };
+    }
+    return { ok: false, outcome: "later", error: "gh is signed in as that login; GitHub's identity check comes in a later update" };
+  }
   let who;
   try { who = await slack.identity(c.via.account, runOpts); }
   catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...runRefusal(e, c.name) }; }

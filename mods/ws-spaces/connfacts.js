@@ -476,6 +476,72 @@ export function holdWords(h, name = "this account", accountName = "its Claude ac
     : `${name} is rate limited (seen ${hhmm(h.at)}). Its reads wait until ${hhmm(h.until)}; other accounts go on.`;
 }
 
+// --- what one read run used (measured.json, written by the readers; Setup's estimate shows it) ---
+// { v: 1, services: { [service]: { quiet?: { at, run }, data?: { at, run } } } }: per service the newest scheduled read run
+// that found nothing new and the newest that handed something over, each as the run reported it at its end (tokens, and
+// the cost Claude prints at list price). Never a payload. Mac-wide: what a read costs doesn't depend on the workspace.
+const RUN_KEYS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "costUSD", "turns", "ms"];
+export function runUseOf(v) {
+  const u = obj(v);
+  if (!u || num(u.outputTokens) == null) return null;
+  const out = {};
+  for (const k of RUN_KEYS) if (num(u[k]) != null && u[k] >= 0) out[k] = u[k];
+  if (str(u.model)) out.model = label(u.model, 60);
+  return out;
+}
+export const emptyMeasured = () => ({ v: 1, services: {} });
+export function parseMeasured(text) {
+  let o = null;
+  try { o = text == null || !String(text).trim() ? null : JSON.parse(String(text)); } catch { o = null; }
+  const f = obj(o);
+  if (!f || f.v !== 1) return emptyMeasured();
+  const services = {};
+  for (const s of SERVICES) {
+    const m = obj(obj(f.services)?.[s.id]);
+    if (!m) continue;
+    const one = {};
+    for (const k of ["quiet", "data"]) { const run = runUseOf(m[k]?.run); if (run && num(m[k].at) != null) one[k] = { at: m[k].at, run }; }
+    if (one.quiet || one.data) services[s.id] = one;
+  }
+  return { v: 1, services };
+}
+export const serializeMeasured = (m) => JSON.stringify(m, null, 2) + "\n";
+// One more measured run: kind "quiet" (nothing new) or "data" (something handed over); an older one changes nothing.
+export function noteMeasured(m, { service, kind, run, at }) {
+  const use = runUseOf(run);
+  if (!serviceOf(service) || !["quiet", "data"].includes(kind) || !use || num(at) == null) return m ?? emptyMeasured();
+  const f = m?.v === 1 ? m : emptyMeasured();
+  const cur = f.services?.[service] ?? {};
+  if (cur[kind] && cur[kind].at > at) return f;
+  return { v: 1, services: { ...f.services, [service]: { ...cur, [kind]: { at, run: use } } } };
+}
+
+// --- what stopped a connection, and where it's fixed (criterion 10, F1) ---
+// From the last look at this Mac's accounts (accounts.json) and the connection's own attention: { words, fix } with fix
+// "accounts" (Settings > Accounts), "claude-connectors" (claude.ai's connectors page), "gh-login" (gh auth login in a
+// terminal) or null (another identity: nothing to fix there; remove it, or add that account under its own name). Null when
+// nothing is wrong. Only what the look found for certain counts (signed out, gone, not authorized), never a failed start.
+export function connectionTrouble(c, accounts) {
+  if (!c) return null;
+  const name = serviceOf(c.service)?.name ?? c.service;
+  if (c.via?.kind === "gh") {
+    if (accounts?.gh && accounts.gh.installed && !accounts.gh.logins.includes(c.via.login))
+      return { words: `gh isn't signed in as ${c.via.login} any more: run gh auth login in a terminal (as ${c.via.login}), then Check again`, fix: "gh-login" };
+  } else if (c.via?.kind === "claude" && accounts) {
+    const a = arr(accounts.claude).find((x) => x.id === c.via.account);
+    const who = viaLabel(c.via, accounts);
+    if (!a && arr(accounts.claude).length) return { words: `${who} isn't in Settings > Accounts any more: add it again there, then Check again`, fix: "accounts" };
+    if (a?.signedIn === false) return { words: `${who} is signed out: sign in again in Settings > Accounts, then Check again`, fix: "accounts" };
+    const st = a?.servers?.[c.service];
+    if (a && (st === "needs-auth" || st === "absent"))
+      return { words: `The claude.ai ${name} connector isn't ${st === "absent" ? "set up" : "authorized"} for ${who}: ${st === "absent" ? "add" : "authorize"} it in claude.ai (Settings > Connectors), signed in as that account, then Check again`, fix: "claude-connectors" };
+  }
+  if (c.status === "connected") return null;
+  const why = str(c.why) || "It stopped answering";
+  const fix = /signed out|Settings > Accounts/.test(why) ? "accounts" : /claude\.ai/.test(why) ? "claude-connectors" : /gh auth login/.test(why) ? "gh-login" : null;
+  return { words: why, fix };
+}
+
 // --- who depends on a connection (from the always-on agents' projection, shared "workspaces.always") ---
 
 // Each source on the connection, with its agent: [{ agent, agentName, source, title, mode, lastOk }], agent name order.
@@ -496,15 +562,16 @@ export function usedByLabel(deps) {
 // The last successful read through a connection: its sources' latest good check.
 export const lastRead = (deps) => arr(deps).reduce((m, d) => (d.lastOk && d.lastOk > (m ?? 0) ? d.lastOk : m), null);
 // What Disconnect shows before anything changes.
-export function disconnectPreview(c, deps) {
+export function disconnectPreview(c, deps, accounts = null) {
   const list = arr(deps);
-  const where = c?.via?.kind === "gh" ? "gh stays signed in: gh auth logout removes it" : `The claude.ai ${serviceOf(c?.service)?.name ?? ""} connector stays authorized for that Claude account: remove it in claude.ai (Settings > Connectors) if you want it gone`;
+  const where = c?.via?.kind === "gh" ? `gh stays signed in as ${c.via.login}: gh auth logout --user ${c.via.login} in a terminal signs it out.`
+    : `The claude.ai ${serviceOf(c?.service)?.name ?? ""} connector stays authorized for ${viaLabel(c?.via, accounts)}, and other workspaces' accounts on it keep working. To remove it, open claude.ai > Settings > Connectors signed in as that account.`;
   return {
     title: `Remove ${c?.name ?? "this account"} from this workspace?`,
     rows: [
       ["Stops", list.length ? list.map((d) => `${d.agentName} (${d.title})`).join(", ") : "No agent reads through it"],
       ["Keeps", "What those agents found stays in their reports. Their sources stay in Setup and read nothing until you edit them onto another account."],
-      ["Reads", "None start from now. A read already running is dropped before it's saved."],
+      ["Reads", "None start from now. A read already running is dropped before it's saved; other accounts go on."],
       ["Elsewhere", where],
     ],
     go: "Remove",

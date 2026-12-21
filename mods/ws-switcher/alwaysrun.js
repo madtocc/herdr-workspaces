@@ -448,7 +448,13 @@ export class AlwaysRunner {
       if (refusal) return { ok: false, error: SECRET_WORDS[refusal] ?? SECRET_WORDS.failed, kind: "access" };
       if (r.code !== 0) {
         // A connected account's reader says why in fixed words (connector-slack-read.mjs's exit codes), never its stderr.
-        const said = src.meta?.connection ? CONNECTOR_EXIT[r.code] ?? null : null;
+        let said = src.meta?.connection ? CONNECTOR_EXIT[r.code] ?? null : null;
+        // Needs attention: what Herdr wrote on the connection (which account, what stopped, where it's fixed), when there is.
+        if (said && r.code === 13) {
+          const f = parseConnections(await this.read(`${this.home()}/${CONNECTORS_DIR}/${a.ws}/connections.json`)).file;
+          const why = f?.connections.find((x) => x.id === src.meta.connection)?.why;
+          if (why) said = `${why}. Nothing was read`;
+        }
         return { ok: false, error: said ? `${said}: the last position is kept` : `The check ended with exit ${r.code}: the last position is kept`, kind: said && r.code !== 6 && r.code !== 8 ? "access" : "failed" };
       }
       const bytes = utf8Length(r.stdout);

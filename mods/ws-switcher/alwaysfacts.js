@@ -31,7 +31,9 @@ export const PAGE_LIMIT = 20;
 export const TEXT_MAX = 280;
 export const DUE_WITHIN_MIN = 120;
 export const DEFAULT_HOURS = { from: "09:00", to: "18:00", days: "weekdays" };
-export const DEFAULT_CADENCE = 10;
+// Every 30 minutes by default: a connected account's check is a read run on its Claude account's plan (Haiku), so 396
+// a month per source on weekdays 09:00-18:00, against 1,188 at 10. A watch keeps the cadence it was saved with.
+export const DEFAULT_CADENCE = 30;
 export const DAILY_TURNS = 20;
 export const ROOT = ".herdr/always-on";
 export const KEY_PREFIX = "aoa:";
@@ -1716,7 +1718,7 @@ export function draftPrompt({ text, now = Date.now() }) {
     "- name: 2 to 4 words naming the watch, such as \"Work radar\".",
     "- instruction: clear watch instructions in their voice (\"me\" is them): whose messages and which work to watch, what should interrupt them, what waits for the recap. Keep every rule they gave. Write any end as \"until <weekday> at HH:MM\".",
     "- hours: when checks run, their local time, HH:MM to a later HH:MM, on weekdays or every day (default 09:00 to 18:00 on weekdays).",
-    "- cadence: minutes between checks, 5 to 240 (default 10). dueWithin: alert this many minutes before a promise is due, 10 to 1440 (default 120). dailyTurns: automatic model turns a day, 5 to 500 (default 20).",
+    "- cadence: minutes between checks, 5 to 240 (default 30). dueWithin: alert this many minutes before a promise is due, 10 to 1440 (default 120). dailyTurns: automatic model turns a day, 5 to 500 (default 20).",
     "- summaries: a morning and an evening summary time (HH:MM) within the hours (the evening one may be right at their end), or null for none. Only when they ask for a recap or summary.",
     "- suggestedSources: up to 4 sources to connect: kind slack for Slack conversations, github for pull requests waiting for their review in GitHub repositories, googlecalendar for meetings added, moved or cancelled on Google calendars, gmail for mail arriving under Gmail labels, markdown for a markdown task or notes file, custom for anything else (an issue tracker, another mail or calendar service); a short title and a one-line hint of what to pick in it (which repositories, calendars, labels or channels, by the names they gave).",
     "- note: one short plain sentence of what you assumed or what they should check.",
@@ -1754,14 +1756,16 @@ export function parseDraftOutput(provider, stdout, lastMessage = null) {
 // Usage before a watch starts: how many scheduled checks its hours and cadence make in a month, and what each source
 // asks on a check: a connected account's read run (a short Claude run on its Claude account, on Haiku: it counts against
 // that account's plan, there's no separate bill), a direct Slack token's API calls, or nothing outside this Mac. An
-// estimate with its basis. What one read run uses of a plan is shown once Herdr has measured one (Connectors > Usage
-// keeps each run's tokens and the cost Claude reports); until then it says so.
+// estimate with its basis. What one read run uses of a plan is shown once Herdr has measured one: each scheduled read
+// run's own report (the tokens and the list-price cost Claude prints at its end) is kept, the newest quiet one and the
+// newest with new data per service (~/.herdr/connectors/measured.json, the switcher's connectors projection
+// `measured`); until then it says "not measured yet".
 
 export const MONTH_DAYS = { weekdays: 22, every: 30 };
 // 1188 -> "1,188" (QuickJS has no grouping in toLocaleString).
 const fmt = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
-// Checks in one day of a watch's hours at its cadence (09:00–18:00 every 10 minutes: 54).
+// Checks in one day of a watch's hours at its cadence (09:00–18:00 every 30 minutes: 18; every 10: 54).
 export function checksPerDay(hours, cadence) {
   const h = { ...DEFAULT_HOURS, ...(obj(hours) ?? {}) }, from = hm(h.from) ?? 540, to = hm(h.to) ?? 1080, c = Number(cadence) > 0 ? Number(cadence) : DEFAULT_CADENCE;
   return to > from ? Math.ceil((to - from) / c) : 0;
@@ -1772,21 +1776,23 @@ export function callsPerCheck(src) {
   const m = sourceMeta(src?.meta);
   if (m?.kind === "slack") {
     const n = Object.keys(m.channels ?? {}).length;
-    if (m.connection) return { via: "claude", runs: 1, calls: null, basis: `1 read run on Haiku: the profile, then ${n} conversation${n === 1 ? "" : "s"} and their new replies` };
+    if (m.connection) return { via: "claude", service: "slack", runs: 1, calls: null, basis: `1 read run on Haiku: the profile, then ${n} conversation${n === 1 ? "" : "s"} and their new replies` };
     return { via: "slack", runs: 0, calls: 1 + n, basis: `1 identity check + ${n} history read${n === 1 ? "" : "s"}, one per conversation` };
   }
-  if (m?.kind === "github" || m?.kind === "googlecalendar" || m?.kind === "gmail") return { via: m.kind === "github" ? "gh" : "claude", runs: m.kind === "github" ? 0 : 1, calls: null, basis: "comes in a later update" };
+  if (m?.kind === "github" || m?.kind === "googlecalendar" || m?.kind === "gmail") return { via: m.kind === "github" ? "gh" : "claude", service: m.kind, runs: m.kind === "github" ? 0 : 1, calls: null, basis: "comes in a later update" };
   if (m?.kind === "markdown") return { via: "local", runs: 0, calls: 0, basis: "reads a file on this Mac" };
   return { via: "local", runs: 0, calls: null, basis: "a command of your own: its calls aren't known" };
 }
 // The estimate for one watch (its hours and cadence) over the sources given. { perDay, days, checksMonth, basis,
 // sources: [{ id, title, via, runs, perCheck, month, runsMonth, basis }], runsMonth, slackMonth, unknown, turnsDay,
-// turnsMonth, othersMonthly (read runs other watches on this Mac already make), measured (one read run's use, or null) }.
+// turnsMonth, othersMonthly (read runs other watches on this Mac already make), measured: per service the newest
+// measured read runs { [service]: { quiet: { at, run }, data: { at, run } } } (run: { inputTokens, outputTokens,
+// cacheReadTokens, cacheCreationTokens, costUSD }), or null }.
 export function usageEstimate({ hours = DEFAULT_HOURS, cadence = DEFAULT_CADENCE, sources = [], dailyTurns = DAILY_TURNS, othersMonthly = 0, measured = null } = {}) {
   const h = { ...DEFAULT_HOURS, ...(obj(hours) ?? {}) };
   const perDay = checksPerDay(h, cadence), days = h.days === "every" ? MONTH_DAYS.every : MONTH_DAYS.weekdays;
   const checksMonth = perDay * days;
-  const list = arr(sources).map((s) => { const c = callsPerCheck(s); return { id: s.id, title: s.title, via: c.via, runs: c.runs, perCheck: c.calls, month: c.calls == null ? null : c.calls * checksMonth, runsMonth: c.runs * checksMonth, basis: c.basis }; });
+  const list = arr(sources).map((s) => { const c = callsPerCheck(s); return { id: s.id, title: s.title, via: c.via, service: c.service ?? null, runs: c.runs, perCheck: c.calls, month: c.calls == null ? null : c.calls * checksMonth, runsMonth: c.runs * checksMonth, basis: c.basis }; });
   const turnsDay = Math.max(0, Number(dailyTurns) || DAILY_TURNS);
   return {
     perDay, days, checksMonth, sources: list, runsMonth: list.reduce((n, x) => n + x.runsMonth, 0), slackMonth: list.filter((x) => x.via === "slack").reduce((n, x) => n + (x.month ?? 0), 0),
@@ -1808,12 +1814,31 @@ export function estimateLines(e) {
     out.push({ key: `src-${s.id}`, text, tone: "muted" });
   }
   if (e.runsMonth) {
-    const m = e.measured;
-    out.push({ key: "plan", tone: "muted", text: `Read runs count against the Claude account's plan (no separate bill)${e.othersMonthly ? `; other watches on this Mac make about ${fmt(e.othersMonthly)} more a month` : ""}. One read run: ${m ? `about ${fmt((m.inputTokens ?? 0) + (m.cacheReadTokens ?? 0) + (m.cacheCreationTokens ?? 0))} input and ${fmt(m.outputTokens ?? 0)} output tokens${typeof m.costUSD === "number" ? ` (Claude reports $${m.costUSD.toFixed(4)} at list price)` : ""}, measured` : "not measured yet"}.` });
+    out.push({ key: "plan", tone: "muted", text: `Read runs count against the Claude account's plan (no separate bill)${e.othersMonthly ? `; other watches on this Mac make about ${fmt(e.othersMonthly)} more a month` : ""}.` });
+    // What one check used, per service read through a Claude account: measured from a real read run's own report, else not yet.
+    const services = [...new Set(e.sources.filter((s) => s.via === "claude" && s.runs).map((s) => s.service ?? "slack"))];
+    for (const sv of services) {
+      const m = obj(obj(e.measured)?.[sv]), name = SERVICE_NAMES[sv] ?? sv;
+      const q = runOf(m?.quiet), d = runOf(m?.data);
+      if (!q && !d) { out.push({ key: `measured-${sv}`, tone: "muted", text: `One ${name} check's plan use: not measured yet (shown once a read run has reported its tokens)` }); continue; }
+      const runsMonth = e.sources.filter((s) => s.via === "claude" && (s.service ?? "slack") === sv).reduce((n, s) => n + s.runsMonth, 0);
+      const base = q ?? d;
+      const month = base.costUSD != null ? `. At that rate ${fmt(runsMonth)} read runs come to about $${(base.costUSD * runsMonth).toFixed(2)} a month at list price, counted against the plan, not billed` : "";
+      out.push({ key: `measured-${sv}`, tone: "muted", text: `One ${name} check, measured from its read run's own report: ${[q ? `nothing new ${runText(q)}` : null, d ? `with new data ${runText(d)}` : null].filter(Boolean).join("; ")}${month}` });
+    }
   }
   out.push({ key: "turns", text: `Model turns for reviews: none on a quiet check; at most ${e.turnsDay} a day (${fmt(e.turnsMonth)} a month), counted apart from read runs`, tone: "muted" });
   return out;
 }
+// A measured run's use { inTok, outTok, costUSD }, or null; in words: "3,304 tokens in, 300 out, $0.0004".
+const SERVICE_NAMES = { slack: "Slack", github: "GitHub", googlecalendar: "Google Calendar", gmail: "Gmail" };
+function runOf(x) {
+  const r = obj(x?.run);
+  if (!r || typeof r.outputTokens !== "number") return null;
+  const n = (v) => (typeof v === "number" && isFinite(v) && v >= 0 ? v : 0);
+  return { inTok: n(r.inputTokens) + n(r.cacheReadTokens) + n(r.cacheCreationTokens), outTok: n(r.outputTokens), costUSD: typeof r.costUSD === "number" && isFinite(r.costUSD) ? r.costUSD : null };
+}
+const runText = (r) => `${fmt(r.inTok)} tokens in, ${fmt(r.outTok)} out${r.costUSD != null ? `, $${r.costUSD.toFixed(4)}` : ""}`;
 // The read runs other approved, started connected-account watches on this Mac make a month (each on its own Claude
 // account's plan), from the always-on projection (shared "workspaces.always": { ws: { [ws]: { agents } } }), leaving out one agent.
 export function othersMonthly(alwaysData, except = null) {
