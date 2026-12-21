@@ -909,8 +909,10 @@ export default class Workspaces extends View {
         return tab?.named ? tab.name : null;
       },
       // The workspace a request's terminal is in: its pane's space, as assigned (the folder the agent runs a command from
-      // says nothing about it). A terminal in no space, or in one kept out of every workspace, isn't placed.
+      // says nothing about it). null: no space holds it, or the space is kept out of every workspace (the request is refused);
+      // undefined: Herdr has no panes yet, so it can't tell.
       where: (t) => {
+        if (!panes().length) return undefined;
         const p = panes().find((x) => x.terminal === t);
         const sp = p ? spaces().find((s) => (s.tabs ?? []).some((c) => c.id === p.tab)) : null;
         const w = sp ? (shared("workspaces.assigned") ?? {})[sp.id] : null;

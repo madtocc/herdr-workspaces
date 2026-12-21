@@ -4,13 +4,16 @@
 //
 //   sweep   --ws W --boot B [--elsewhere rq-…=W2,…]   stamps new requests with the Herdr window that shows them, and
 //                                           ends those whose requester went away (closed), whose time ran out, whose
-//                                           window is gone (Herdr restarted: expired), or whose terminal is in another
-//                                           workspace than W (refused: the window names them, from its panes). Nothing is
-//                                           read, and a result nobody can collect is dropped.
+//                                           window is gone (Herdr restarted: expired), or that aren't tied to their terminal
+//                                           (refused: its pane is in another workspace than W or in no space, as the window
+//                                           names them from its panes, or the requester doesn't run inside it, by its
+//                                           processes: preview and answer check that again). Nothing is read, and a result
+//                                           nobody can collect is dropped.
 //   preview --ws W --request rq-… --connection c-…   the account the person picked: checked (this workspace's, active,
 //                                           the same verified identity) and the asked resource found by name in its
 //                                           lists (names and ids only: what Setup lists too). No content is read.
-//   answer  --ws W --request rq-… --decision allow|deny|dismiss|narrow [--limit N]   the person's answer. Allow claims
+//   answer  --ws W --request rq-… --decision allow|deny|dismiss|narrow [--limit N] [--shown S]   the person's answer. Allow (S: what
+//                                           the prompt rendered, sent back by the prompt; it reads only if the file says the same) claims
 //                                           the request once (two windows can't both run it), records it, reads once
 //                                           within the bounds and hands the result to the waiting requester only.
 //
@@ -18,8 +21,10 @@
 // refused there, and a result whose last line can't be written is withheld (its record stays visibly incomplete).
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
+import os from "node:os";
+import path from "node:path";
 import {
-  LOOKUPS, LOOKUP_MAX, LOOKUP_BYTES, ENDED, END_WORDS, plainWs, connId, requestId, label, identityMatches, identityLabel, gmailLabelOk, pruneRequests, dayStart,
+  LOOKUPS, LOOKUP_MAX, LOOKUP_BYTES, ENDED, END_WORDS, plainWs, connId, requestId, label, identityMatches, identityLabel, gmailLabelOk, pruneRequests, dayStart, shownOf,
 } from "../connfacts.js";
 import { client, ComposioError, listIn } from "./composio.js";
 import { ConnectorError, withLock, readConnections, readProject, projectKey, markExpired, readRequests, writeRequests, writeResult, dropResult, resultIds, appendUsage } from "./store.js";
@@ -33,6 +38,40 @@ export function startOf(pid) {
   try { return execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || null; } catch { return null; }
 }
 export const alive = (pid, start) => Boolean(start) && startOf(pid) === start;
+// A process's parent, or null.
+function parentOf(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  try { const n = Number(execFileSync("/bin/ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()); return Number.isInteger(n) && n > 0 ? n : null; } catch { return null; }
+}
+// The process Herdr started a terminal's shell as (`hc get <t> --json`: pid), while the terminal is live; else null. Every
+// process that runs in that terminal descends from it. Only a terminal's own id is taken (not a name another one was given).
+function terminalRoot(t) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(String(t ?? ""))) return null;
+  for (const bin of ["hc", path.join(os.homedir(), ".local", "bin", "hc")]) {
+    try {
+      const j = JSON.parse(execFileSync(bin, ["get", t, "--json"], { encoding: "utf8", timeout: 8000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }));
+      return j && j.address === t && j.state === "live" && Number.isInteger(j.pid) && j.pid > 1 ? j.pid : null;
+    } catch (e) { if (e?.code !== "ENOENT") return null; }
+  }
+  return null;
+}
+// Where those two answers come from; tests, which run in this process, stand in for the terminals and their processes here.
+export const hooks = { rootOf: terminalRoot, parentOf };
+// Does `pid` run inside the process `root` started: is root it or one of its ancestors (64 levels at most)?
+export function descendsFrom(pid, root) {
+  let p = pid;
+  for (let i = 0; i < 64 && Number.isInteger(p) && p > 1; i++) { if (p === root) return true; p = hooks.parentOf(p); }
+  return false;
+}
+// The result goes to the process that asked, and the prompt names the terminal it asked from: the request's own words (its
+// terminal id comes from the requester's environment, which it can set to any terminal's) prove neither. The requester has to
+// run inside that terminal, which Herdr found and started. { ok } or { ok: false, why }.
+export function bound(r) {
+  const root = hooks.rootOf(r.terminal);
+  if (!root) return { ok: false, why: `Terminal ${label(r.terminal, 40)} couldn't be found, so Herdr can't tell where this request comes from` };
+  if (!descendsFrom(r.pid, root)) return { ok: false, why: `This request doesn't come from terminal ${label(r.terminal, 40)}: the process that asked isn't running inside it, so the result can't be tied to that terminal` };
+  return { ok: true };
+}
 // "<pid>@<start>": a Herdr window (the process that runs its mods), alive while that very process runs.
 const bootAlive = (boot) => { const m = /^(\d+)@(.+)$/.exec(String(boot ?? "")); return Boolean(m) && alive(Number(m[1]), m[2]); };
 
@@ -40,6 +79,13 @@ const usageBase = (r) => ({ kind: "lookup", id: r.id, at: r.at, ws: r.ws, agent:
   asked: label(r.in, 80), limit: r.limit, ...(r.connection ? { connection: r.connection, account: r.account } : {}), ...(r.resource ? { resource: { id: label(r.resource.id, 200), name: label(r.resource.name, 80) } } : {}) });
 // The usage line, best effort (an end with no read: the request's own state is what counts).
 const note = (r, extra) => { try { appendUsage(r.ws, { ...usageBase(r), ...extra }); return true; } catch { return false; } };
+
+// A request that isn't tied to its terminal ends refused (never read): { ok: false, outcome: "refused", error }.
+async function refuseBound(ws, r, why, now) {
+  const { before, after } = await change(ws, r.id, (x) => (x.state === "pending" ? ended(x, "refused", now, why) : null), now);
+  if (before?.state === "pending") note(after, { decision: "refused", outcome: "none", results: 0, why: label(why, 160) });
+  return { ok: false, outcome: "refused", error: why };
+}
 
 // One request changed under the lock: fn(request) returns the new request (or null: unchanged). { before, after }.
 async function change(ws, id, fn, now = Date.now()) {
@@ -57,8 +103,10 @@ const ended = (r, state, now, why = null) => ({ ...r, state, endedAt: now, ...(w
 // --- sweep ---
 export async function sweep({ ws, boot, elsewhere = "", now = Date.now() }) {
   if (!plainWs(ws) || !/^\d+@.{4,80}$/.test(String(boot ?? ""))) throw new ConnectorError("usage", "sweep needs --ws and --boot");
-  // request id -> the workspace its terminal is really in, when that isn't this one (the window knows its panes and spaces).
-  const away = new Map(String(elsewhere ?? "").split(",").map((p) => p.split("=")).filter(([id, w]) => requestId(id) && plainWs(w) && w !== ws));
+  // request id -> the workspace its terminal is really in when that isn't this one, or "?" when no space holds the terminal
+  // (the window knows its panes, spaces and assignments).
+  const away = new Map(String(elsewhere ?? "").split(",").map((p) => p.split("=")).filter(([id, w]) => requestId(id) && (w === "?" || (plainWs(w) && w !== ws))));
+  const whys = new Map();
   // Who's alive is asked outside the lock (ps); the lock then only writes what was decided.
   const f0 = readRequests(ws);
   const verdict = new Map();
@@ -69,8 +117,17 @@ export async function sweep({ ws, boot, elsewhere = "", now = Date.now() }) {
     if (now >= r.expiresAt) verdict.set(r.id, "expired");
     else if (!alive(r.pid, r.pidStart)) verdict.set(r.id, "closed");
     else if (r.shownBy && r.shownBy !== boot && !bootAlive(r.shownBy)) verdict.set(r.id, "expired");
-    else if (away.has(r.id)) verdict.set(r.id, "elsewhere");
-    else if (!r.shownBy) verdict.set(r.id, "show");
+    else if (away.has(r.id)) {
+      const w = away.get(r.id);
+      whys.set(r.id, w === "?" ? `Terminal ${label(r.terminal, 40)} isn't in any workspace's space, so Herdr can't tell which workspace this request is for: ask from a terminal in one of ${ws}'s spaces`
+        // A request is for the workspace its terminal is in: one made from another workspace's folder is never shown or read.
+        : `This terminal (${label(r.terminal, 40)}) is in workspace ${w}, not ${ws}: a request is for the workspace its terminal is in, so ask from one of ${ws}'s own terminals`);
+      verdict.set(r.id, "refuse");
+    } else {
+      const b = bound(r);
+      if (!b.ok) { whys.set(r.id, b.why); verdict.set(r.id, "refuse"); }
+      else if (!r.shownBy) verdict.set(r.id, "show");
+    }
   }
   const fresh = [], endedNow = [];
   await withLock(() => {
@@ -81,8 +138,7 @@ export async function sweep({ ws, boot, elsewhere = "", now = Date.now() }) {
       if (!v || r.state !== "pending") return r;
       changed = true;
       if (v === "show") { if (r.shownBy) return r; fresh.push(r.id); return { ...r, shownBy: boot }; }
-      // A request is for the workspace its terminal is in: one made from another workspace's folder is never shown or read.
-      const e = v === "elsewhere" ? ended(r, "refused", now, `This terminal (${label(r.terminal, 40)}) is in workspace ${away.get(r.id)}, not ${ws}: a request is for the workspace its terminal is in, so ask from one of ${ws}'s own terminals`) : ended(r, v, now);
+      const e = v === "refuse" ? ended(r, "refused", now, whys.get(r.id)) : ended(r, v, now);
       endedNow.push(e);
       return e;
     });
@@ -117,10 +173,6 @@ function connectionFor(r, connection) {
 }
 // What a connection is at a moment: changed (another account, identity or access) means a read through it is dropped.
 const printOf = (c) => crypto.createHash("sha256").update(JSON.stringify([c.id, c.account, c.identity?.team, c.identity?.user, c.access ?? null, c.status])).digest("hex").slice(0, 24);
-// What the prompt shows of a request: what was asked, the account and the resource found for it. Fixed when the person's pick
-// is previewed. The request file is the requester's to write (same user), so Allow once reads only if the file still says
-// what was shown: a changed range, page, limit, resource or ask ends the request refused, unread.
-const shownOf = (r) => crypto.createHash("sha256").update(JSON.stringify([r.service, r.op, r.in, r.from ?? null, r.to ?? null, r.limit, r.page ?? null, r.connection ?? null, r.resource?.id ?? null, r.resource?.name ?? null])).digest("hex").slice(0, 24);
 // A result waits for its requester at most this long: it polls every 300 ms and gives a read up after 5 minutes.
 const RESULT_KEEP_MS = 6 * 60e3;
 // Composio and the provider agree it's the same verified account; else a ConnectorError (nothing read).
@@ -358,6 +410,8 @@ export async function preview({ ws, request, connection, who = null, fetchFn, no
   if (r.state !== "pending") return { ok: false, outcome: "answered", error: "That request was already answered" };
   if (now >= r.expiresAt) return { ok: false, outcome: "expired", error: "That request expired" };
   if (!alive(r.pid, r.pidStart)) { await change(ws, r.id, (x) => (x.state === "pending" ? ended(x, "closed", now) : null)); note(r, { decision: "closed", outcome: "none", results: 0 }); return { ok: false, outcome: "closed", error: "The agent that asked isn't waiting any more" }; }
+  const tie = bound(r);
+  if (!tie.ok) return refuseBound(ws, r, tie.why, now);
   const got = connectionFor(r, connection);
   const pick = (x) => (x.state === "pending" ? { ...x, ...(r.who ? { who: r.who } : {}), connection, account: got.c?.name ?? null, resource: null, resolveError: null } : null);
   if (got.error) { await change(ws, r.id, (x) => (x.state === "pending" ? { ...x, connection: null, resource: null, resolveError: got.why } : null)); return { ok: false, outcome: got.error, error: got.why }; }
@@ -381,17 +435,17 @@ export async function preview({ ws, request, connection, who = null, fetchFn, no
     return { ok: false, outcome: e.kind ?? "failed", error: why };
   }
   const nameCalls = (r.nameCalls ?? 0) + n.tools;
-  // What the person is shown from here on: the resource was found for this very ask, so the file must still say it.
-  const want = res.resource ? shownOf({ ...r, connection, resource: res.resource }) : null;
-  const { after } = await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection && (!want || shownOf({ ...x, resource: res.resource }) === want)
-    ? { ...x, resource: res.resource ?? null, resolveError: res.error ? res.why : null, nameCalls, print: printOf(got.c), shown: want } : null));
+  // The resource was found for this very ask, so the file must still say it when the result is written back.
+  const want = res.resource ? JSON.stringify(shownOf({ ...r, connection, resource: res.resource })) : null;
+  const { after } = await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection && (!want || JSON.stringify(shownOf({ ...x, resource: res.resource })) === want)
+    ? { ...x, resource: res.resource ?? null, resolveError: res.error ? res.why : null, nameCalls, print: printOf(got.c) } : null));
   note({ ...r, connection, account: c.name, ...(res.resource ? { resource: res.resource } : {}) }, { decision: "waiting", outcome: "none", calls: { names: nameCalls, content: 0 } });
-  if (after?.connection !== connection || (want && after.shown !== want)) return { ok: false, outcome: "answered", error: "That request changed meanwhile" };
+  if (after?.connection !== connection || (want && JSON.stringify(shownOf(after)) !== want)) return { ok: false, outcome: "answered", error: "That request changed meanwhile" };
   return res.error ? { ok: false, outcome: res.error, error: res.why } : { ok: true, resource: { name: res.resource.name } };
 }
 
 // --- answer ---
-export async function answer({ ws, request, decision, limit = null, who = null, fetchFn, now = Date.now() }) {
+export async function answer({ ws, request, decision, limit = null, shown = null, who = null, fetchFn, now = Date.now() }) {
   if (!plainWs(ws) || !requestId(request) || !["allow", "deny", "dismiss", "narrow"].includes(decision)) throw new ConnectorError("usage", "answer needs --ws, --request rq-… and --decision allow|deny|dismiss|narrow");
   if (decision !== "allow") {
     const state = decision === "deny" ? "denied" : decision === "dismiss" ? "dismissed" : "refused";
@@ -407,13 +461,16 @@ export async function answer({ ws, request, decision, limit = null, who = null, 
   const n = limit == null ? r0.limit : Number(limit);
   if (!Number.isInteger(n) || n < 1 || n > r0.limit) return { ok: false, outcome: "usage", error: `The limit can only go down from ${r0.limit}` };
   const live = alive(r0.pid, r0.pidStart);
+  if (r0.state === "pending" && live) { const tie = bound(r0); if (!tie.ok) return refuseBound(ws, r0, tie.why, now); }
   // The one claim: pending -> reading, under the lock. A second answer (another window) finds it taken.
   const { before, after: r } = await change(ws, request, (x) => {
     if (x.state !== "pending") return null;
     if (now >= x.expiresAt) return ended(x, "expired", now);
     if (!live) return ended(x, "closed", now);
     if (!x.connection || !x.resource || x.resolveError) return null;
-    if (!x.shown || shownOf(x) !== x.shown) return ended(x, "refused", now, "The request changed after it was shown to you: nothing was read");
+    // Only what the prompt rendered is read, as it sent it back with this answer (the request file can't vouch for itself).
+    if (typeof shown !== "string") return ended(x, "refused", now, "The prompt didn't say what it showed: nothing was read");
+    if (shown !== JSON.stringify(shownOf(x))) return ended(x, "refused", now, "The request changed after it was shown to you: nothing was read");
     return { ...x, ...(who ? { who: label(who, 60) } : {}), state: "reading", approvedLimit: n, answeredAt: now };
   });
   if (!before || before.state !== "pending") return { ok: false, outcome: "answered", error: "That request was already answered" };

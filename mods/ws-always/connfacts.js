@@ -650,6 +650,13 @@ export function askWords(r, { limit = null, resource = null } = {}) {
   return `up to ${n} event ${n === 1 ? "change" : "changes"} in ${where} from ${dayWords(r.from)} to ${dayWords(r.to)}${next}`;
 }
 
+// What a prompt renders of a request, as one list: what was asked (the service, the read, the resource as asked, the dates, the
+// limit, the page), the account picked and the resource found for it. The switcher puts JSON.stringify of it on the view the
+// prompt draws, the prompt sends it back with Allow once, and the answer reads only if the request file still says the same:
+// a reference kept outside the file the requester writes, so a file edited (and edited to look consistent) is refused.
+export const shownOf = (r) => [r?.service ?? null, r?.op ?? null, r?.in ?? null, r?.from ?? null, r?.to ?? null, r?.limit ?? null, r?.page ?? null,
+  r?.connection ?? null, r?.resource?.id ?? null, r?.resource?.name ?? null];
+
 // What the requester is told for each way a request ends (status), never anything of the account's.
 export const END_WORDS = {
   denied: "The person denied this request. Nothing was read.",
@@ -718,6 +725,17 @@ export function usageFrom(rows, since) {
   let oldest = null;
   for (const r of arr(rows)) if (num(r?.at) != null && (oldest === null || r.at < oldest)) oldest = r.at;
   return oldest !== null && oldest - since >= 864e5 ? oldest : null;
+}
+// The first of the month (this Mac's), as ms.
+export const monthStartOf = (now) => { const d = new Date(now); return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); };
+// What Connectors > Usage draws, worked out once when the file is read (never in render, which may take 50 ms): the month's
+// summary per service, the day the records start (usageFrom), and the newest USAGE_SHOWN rows of each list with each list's
+// size. The thousands of rows themselves aren't kept.
+export function usageDigest(rows, month) {
+  const all = arr(rows);
+  const take = (f) => { const out = []; let n = 0; for (const r of all) if (f(r)) { n++; if (out.length < USAGE_SHOWN) out.push(r); } return { out, n }; };
+  const a = take(() => true), l = take((r) => r.kind === "lookup"), c = take((r) => r.kind === "scheduled");
+  return { month, sum: usageSummary(all, month), from: usageFrom(all, month), lists: { all: a.out, lookups: l.out, scheduled: c.out }, counts: { all: a.n, lookups: l.n, scheduled: c.n } };
 }
 // Per service, since `since`: scheduled checks (quiet and with new data apart) and lookups (allowed, not allowed), with
 // their tool calls. Composio's billing category for these calls isn't known here: the screen says "unknown".

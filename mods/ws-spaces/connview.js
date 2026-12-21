@@ -20,7 +20,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { shared, setShared, openOverlay } from "herdr";
 import { STORE_KEY, ASK_KEY, ANSWER_KEY, SERVICES, serviceOf, disclosure, identityLabel, connectionNameProblem, dependents, usedByLabel, lastRead, disconnectPreview, holdFor, holdWords,
-  askWords, usageWords, usageSummary, usageFrom, USAGE_SHOWN } from "./connfacts.js";
+  askWords, usageWords, USAGE_SHOWN } from "./connfacts.js";
 
 const rid = () => Math.random().toString(36).slice(2, 12).padEnd(8, "0");
 const minutesLeft = (at) => Math.max(0, Math.ceil((at - Date.now()) / 60e3));
@@ -211,18 +211,16 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
 }
 
 // Connectors > Usage: this month per service, then the newest rows. Words only, never a payload.
-const startOfMonth = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); };
 function usageView(dlg, t, { line, agentsHere }) {
   const u = dlg.usage;
   if (!u) return line("conn-usage-loading", "Reading usage…");
   // Scheduled rows name an agent and a source by id: their names from the always-on projection.
   const agents = new Map((agentsHere?.agents ?? []).map((a) => [a.id, a]));
   const named = (r) => (r.kind !== "scheduled" ? r : { ...r, agentName: agents.get(r.agent)?.name ?? r.agent, sourceTitle: (agents.get(r.agent)?.sources ?? []).find((s) => s.id === r.source)?.title ?? r.source });
-  const month = startOfMonth();
-  const sum = usageSummary(u.rows, month);
-  // The records may start after the 1st (nothing older was written, or the file was trimmed): "This month" says from when.
-  const from = usageFrom(u.rows, month);
-  const since = from == null ? null : `${new Date(from).getDate()} ${MONTHS[new Date(from).getMonth()]}`;
+  // Render only reads what wssettings' loadUsage worked out when the file was read (usageDigest): the month's summary, the day
+  // the records start (the 1st or later: "This month" says from when) and the newest rows of each list. Never the thousands of rows.
+  const sum = u.sum;
+  const since = u.from == null ? null : `${new Date(u.from).getDate()} ${MONTHS[new Date(u.from).getMonth()]}`;
   const n = (x, one, many) => `${x} ${x === 1 ? one : many}`;
   // Services used this month, a row each; the others in one line.
   const used = SERVICES.filter((s) => { const o = sum[s.id]; return o.quiet.n + o.data.n + o.stopped.n + o.allowed.n + o.other.n > 0; });
@@ -242,8 +240,8 @@ function usageView(dlg, t, { line, agentsHere }) {
   const kind = dlg.usageKind ?? "all";
   const chip = (id, label) => h_flex().id(`conn-ukind-${id}`).h(24).px(10).items_center().rounded(6).cursor_pointer().text_size(12)
     .bg(kind === id ? t.selected : t.background).text_color(kind === id ? t.foreground : t.muted).on_click((_e, cx) => { dlg.usageKind = id; cx.notify(); }).child(label);
-  const list = u.rows.filter((r) => kind === "all" || (kind === "lookups" ? r.kind === "lookup" : r.kind === "scheduled"));
-  const shown = list.slice(0, USAGE_SHOWN).map(named);
+  const list = u.lists[kind] ?? u.lists.all, total = u.counts[kind] ?? u.counts.all;
+  const shown = list.map(named);
   const hm = (t0) => { const d = new Date(t0), now = new Date(); const h = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; return d.toDateString() === now.toDateString() ? h : `${d.getDate()}/${d.getMonth() + 1} ${h}`; };
   const rows = shown.map((r, i) => {
     const w = usageWords(r);
@@ -265,5 +263,5 @@ function usageView(dlg, t, { line, agentsHere }) {
     .child(h_flex().gap(6).flex_none().child(chip("all", "All")).child(chip("lookups", "Lookups")).child(chip("scheduled", "Scheduled reads")))
     .child(v_flex().id("conn-ulist").flex_grow_0().flex_shrink_1().min_h(0).overflow_y_scrollbar().rounded(10).border_1().border_color(t.border).bg(t.background)
       .children(rows.length ? rows : [div().id("conn-uempty").px(12).py(10).text_size(12.5).text_color(t.muted).child("Nothing recorded yet.")]))
-    .when(list.length > USAGE_SHOWN, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(`${list.length - USAGE_SHOWN} older rows aren't shown here; they're in ~/.herdr/connectors/<workspace>/usage.jsonl.`)));
+    .when(total > USAGE_SHOWN, (el) => el.child(div().id("conn-ulist-more").flex_none().text_size(11.5).text_color(t.dim).child(`${total - USAGE_SHOWN} older rows aren't shown here; they're in ~/.herdr/connectors/<workspace>/usage.jsonl.`)));
 }

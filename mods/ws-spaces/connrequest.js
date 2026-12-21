@@ -99,7 +99,7 @@ export class RequestDialog {
     // workspace's is read for it, so the account rows and Allow once are off.
     const away = r.state === "pending" ? r.elsewhere ?? null : null;
     const sub = div().id("rq-who").text_size(12).text_color(t.muted)
-      .child(`${r.agent}${r.who ? ` in ${r.who}` : ""} · terminal ${r.terminal} · ${away ? `${away.name} workspace (asked from ${wsName}'s folder)` : `${wsName} workspace`} · asked ${hhmm(r.at)}${r.state === "pending" ? ` · ${Math.max(0, Math.ceil((r.expiresAt - Date.now()) / 60e3))} min left` : ""}`);
+      .child(`${r.agent}${r.who ? ` in ${r.who}` : ""} · terminal ${r.terminal} · ${away ? (away.id === null ? `in no workspace's space (asked from ${wsName}'s folder)` : `${away.name} workspace (asked from ${wsName}'s folder)`) : `${wsName} workspace`} · asked ${hhmm(r.at)}${r.state === "pending" ? ` · ${Math.max(0, Math.ceil((r.expiresAt - Date.now()) / 60e3))} min left` : ""}`);
 
     // Ended (answered here or elsewhere, expired, closed): what came of it, and Close.
     if (r.state !== "pending") {
@@ -146,7 +146,8 @@ export class RequestDialog {
     const body = v_flex().gap(10)
       .child(sub)
       .when(Boolean(away), (el) => el.child(div().id("rq-elsewhere").text_size(12.5).text_color(t.blocked)
-        .child(`Terminal ${r.terminal} is in the ${away.name} workspace, not ${wsName}: Herdr reads none of ${wsName}'s accounts for it. Deny it.`)))
+        .child(away.id === null ? `Terminal ${r.terminal} isn't in any workspace's space, so Herdr can't tell which workspace it belongs to: Herdr reads none of ${wsName}'s accounts for it. Deny it.`
+          : `Terminal ${r.terminal} is in the ${away.name} workspace, not ${wsName}: Herdr reads none of ${wsName}'s accounts for it. Deny it.`)))
       .child(v_flex().id("rq-card").rounded(10).border_1().border_color(t.border).bg(t.background)
         .child(h_flex().px(12).py(9).gap(12).items_start()
           .child(div().w(128).flex_none().text_size(12.5).text_color(t.muted).child("It asks for"))
@@ -164,7 +165,7 @@ export class RequestDialog {
       button("rq-deny", "Deny", (cx) => this.ask({ action: "lookup-answer", decision: "deny" }, cx), { off: deciding }),
       div().flex_1(),
       ...(ambiguous ? [button("rq-narrow", "Ask for a narrower request", (cx) => this.ask({ action: "lookup-answer", decision: "narrow" }, cx), { off: deciding })] : []),
-      button("rq-allow", deciding && this.waiting?.decision === "allow" ? "Reading…" : "Allow once", (cx) => this.ask({ action: "lookup-answer", decision: "allow", limit }, cx), { primary: true, off: !ready || deciding, minW: 104 }),
+      button("rq-allow", deciding && this.waiting?.decision === "allow" ? "Reading…" : "Allow once", (cx) => this.ask({ action: "lookup-answer", decision: "allow", limit, shown: r.shown ?? null }, cx), { primary: true, off: !ready || deciding, minW: 104 }),
     ]);
   }
 }

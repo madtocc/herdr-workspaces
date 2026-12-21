@@ -22,7 +22,7 @@
 // A sign-in still open after a reload or a restart is waited for again (finish), in the workspace that started it.
 // Every operation is idempotent by its attempt id, so two windows doing one ask is harmless.
 import { STORE_KEY, ASK_KEY, ANSWER_KEY, DIR, parseConnections, parseProject, projectState, projectView, wsView, plainWs, attemptId, connId, parseHolds,
-  parseRequests, requestId, askWords, serviceOf, label } from "./connfacts.js";
+  parseRequests, requestId, askWords, serviceOf, label, shownOf } from "./connfacts.js";
 import { parseMeta } from "./vaultfacts.js";
 import { drainAsks } from "./alwaysfacts.js";
 
@@ -30,7 +30,7 @@ const ANSWER_KEEP_MS = 60e3;
 const FINISH_WAIT_S = 600;
 
 export class ConnectorStore {
-  constructor({ home, exec, readTextFile, watchFolder, shared, setShared, appHome, notify = () => {}, who = () => null, where = () => null }) {
+  constructor({ home, exec, readTextFile, watchFolder, shared, setShared, appHome, notify = () => {}, who = () => null, where = () => undefined }) {
     Object.assign(this, { home, exec, readTextFile, watchFolder, shared, setShared, appHome, notify, who, where });
     this.boot = null; // this window's Herdr process, "<pid>@<start>": the requests it shows
     this.swept = new Map(); // ws -> when its requests were last swept
@@ -97,11 +97,14 @@ export class ConnectorStore {
     }
   }
 
-  // The workspace a request's terminal is really in, when that isn't the one its folder named: { id, name }, else null (the
-  // terminal is in that workspace, or in no space the switcher can place).
+  // Where a request's terminal really is, when that isn't the workspace its folder named: { id, name } for another workspace,
+  // { id: null } for a terminal no space holds (its folder says nothing about its workspace, so it isn't asked), else null
+  // (it is in this workspace, or the switcher can't tell yet: `where` answers undefined while it has no panes).
   away(x) {
-    const at = x?.ws ? this.where(x.terminal) : null;
-    if (!at || at === x.ws) return null;
+    if (!x?.ws) return null;
+    const at = this.where(x.terminal);
+    if (at === undefined || at === x.ws) return null;
+    if (at === null) return { id: null, name: null };
     return { id: at, name: label((this.shared("workspaces.defs") ?? []).find((d) => d?.id === at)?.name ?? at, 60) };
   }
 
@@ -111,7 +114,9 @@ export class ConnectorStore {
       from: x.from ?? null, to: x.to ?? null, limit: x.limit, page: Boolean(x.page), at: x.at, expiresAt: x.expiresAt, state: x.state, mine: Boolean(this.boot && x.shownBy === this.boot),
       connection: x.connection ?? null, account: x.account ?? null, resource: x.resource ? { name: label(x.resource.name, 120) } : null, resolveError: x.resolveError ?? null,
       nameCalls: x.nameCalls ?? 0, approvedLimit: x.approvedLimit ?? null, results: x.results ?? null, more: x.more ?? null, why: x.why ? label(x.why, 240) : null, endedAt: x.endedAt ?? null,
-      elsewhere: x.state === "pending" ? this.away(x) : null };
+      elsewhere: x.state === "pending" ? this.away(x) : null,
+      // What this view draws, kept for Allow once: the prompt sends it back and the answer reads only if the file still says it.
+      shown: JSON.stringify(shownOf(x)) };
   }
 
   // A workspace's waiting requests looked at again (cli.js sweep): new ones shown here (a toast), the others ended
@@ -129,7 +134,7 @@ export class ConnectorStore {
     this.sweeping.add(ws);
     this.swept.set(ws, now);
     // Requests whose terminal is in another workspace than their folder says are ended refused, never shown.
-    const away = waiting.map((x) => [x.id, this.away(x)]).filter(([, a]) => a).map(([id, a]) => `${id}=${a.id}`).join(",");
+    const away = waiting.map((x) => [x.id, this.away(x)]).filter(([, a]) => a).map(([id, a]) => `${id}=${a.id ?? "?"}`).join(",");
     cx.spawn(async (cx) => {
       const r = await this.cli(["sweep", "--ws", ws, "--boot", this.boot, ...(away ? ["--elsewhere", away] : [])]);
       this.sweeping.delete(ws);
@@ -232,20 +237,23 @@ export class ConnectorStore {
         const away = ask.decision === "allow" ? this.awayWords(ws, ask.request) : null;
         if (away) return { ok: false, outcome: "refused", error: away };
         const lim = Number.isInteger(ask.limit) ? ["--limit", String(ask.limit)] : [];
-        const r = await this.cli(["answer", "--ws", ws, "--request", ask.request, "--decision", ask.decision, ...lim, ...this.whoArgs(ask)], 6 * 60e3);
+        const shown = typeof ask.shown === "string" && ask.shown.length <= 4000 ? ["--shown", ask.shown] : [];
+        const r = await this.cli(["answer", "--ws", ws, "--request", ask.request, "--decision", ask.decision, ...lim, ...shown, ...this.whoArgs(ask)], 6 * 60e3);
         return r.ok ? { ok: true, state: r.state ?? null } : { ok: false, outcome: r.outcome ?? null, error: r.error };
       }
       default: return { ok: false, error: `Unknown ask ${ask.action}` };
     }
   }
 
-  // Why a request can't be answered with an account: its terminal is in another workspace now (its space was moved, or the
-  // request came from another workspace's folder). Null when it can.
+  // Why a request can't be answered with an account: its terminal is in another workspace (the request came from that
+  // workspace's folder, or its space was moved since) or in no space. Null when it can.
   awayWords(ws, id) {
     const x = (this.shared(STORE_KEY)?.ws?.[ws]?.requests ?? []).find((y) => y.id === id);
     const a = x ? this.away({ ws, terminal: x.terminal }) : null;
+    if (!a) return null;
     const here = label((this.shared("workspaces.defs") ?? []).find((d) => d?.id === ws)?.name ?? ws, 60);
-    return a ? `Terminal ${label(x.terminal, 40)} is in the ${a.name} workspace, not ${here}: Herdr reads none of ${here}'s accounts for it. Deny it.` : null;
+    return a.id === null ? `Terminal ${label(x.terminal, 40)} isn't in any workspace's space, so Herdr can't tell which workspace it belongs to: Herdr reads none of ${here}'s accounts for it. Deny it.`
+      : `Terminal ${label(x.terminal, 40)} is in the ${a.name} workspace, not ${here}: Herdr reads none of ${here}'s accounts for it. Deny it.`;
   }
 
   whoArgs(ask) { const w = label(ask.who ?? "", 60); return w ? ["--who", w] : []; }

@@ -47,7 +47,7 @@ import { projectPaths, projectRows, hiddenNow, settingsText, removeWords, parseJ
   hexColor, detailsNow, detailsText, groupHint, groupAsk, groupNames, rootChange, rootText, scanDue } from "./projfacts.js";
 import { openFloating } from "./floatfile.js";
 import { connectorsView } from "./connview.js";
-import { serviceOf, usageRows } from "./connfacts.js";
+import { serviceOf, usageRows, usageDigest, monthStartOf } from "./connfacts.js";
 
 export const SETTINGS_SIZE = { width: 640, height: 600 };
 
@@ -265,9 +265,12 @@ export class SettingsDialog {
     cx.spawn(async (cx) => {
       try {
         const text = await readTextFile(`${home()}/.herdr/connectors/${this.wsId}/usage.jsonl`).catch(() => null);
-        // Thousands of lines at most, appended to: read again only when the file changed (its length and last bytes).
-        const stamp = `${text == null ? -1 : text.length}:${text == null ? "" : text.slice(-120)}`;
-        this.usage = this.usageStamp === stamp && this.usage ? { ...this.usage, at: Date.now() } : { at: Date.now(), rows: usageRows(text ?? "") };
+        // Thousands of lines, appended to: worked out again only when the file changed (its length and last bytes) or the month
+        // turned. The digest (the month's summary per service, the day the records start, the newest rows of each list) is what
+        // render reads: render has 50 ms and never walks the rows.
+        const month = monthStartOf(Date.now());
+        const stamp = `${month}:${text == null ? -1 : text.length}:${text == null ? "" : text.slice(-120)}`;
+        this.usage = this.usageStamp === stamp && this.usage ? { ...this.usage, at: Date.now() } : { at: Date.now(), ...usageDigest(usageRows(text ?? ""), month) };
         this.usageStamp = stamp;
       } finally { this.usageLoading = false; }
       cx.notify();
