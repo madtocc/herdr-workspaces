@@ -30,8 +30,8 @@ const ANSWER_KEEP_MS = 60e3;
 const FINISH_WAIT_S = 600;
 
 export class ConnectorStore {
-  constructor({ home, exec, readTextFile, watchFolder, shared, setShared, appHome, notify = () => {}, who = () => null }) {
-    Object.assign(this, { home, exec, readTextFile, watchFolder, shared, setShared, appHome, notify, who });
+  constructor({ home, exec, readTextFile, watchFolder, shared, setShared, appHome, notify = () => {}, who = () => null, where = () => null }) {
+    Object.assign(this, { home, exec, readTextFile, watchFolder, shared, setShared, appHome, notify, who, where });
     this.boot = null; // this window's Herdr process, "<pid>@<start>": the requests it shows
     this.swept = new Map(); // ws -> when its requests were last swept
     this.sweeping = new Set();
@@ -97,12 +97,21 @@ export class ConnectorStore {
     }
   }
 
+  // The workspace a request's terminal is really in, when that isn't the one its folder named: { id, name }, else null (the
+  // terminal is in that workspace, or in no space the switcher can place).
+  away(x) {
+    const at = x?.ws ? this.where(x.terminal) : null;
+    if (!at || at === x.ws) return null;
+    return { id: at, name: label((this.shared("workspaces.defs") ?? []).find((d) => d?.id === at)?.name ?? at, 60) };
+  }
+
   // What the prompt and Connectors show of a request: never a result, an account id or a payload.
   requestView(x) {
     return { id: x.id, agent: label(x.agent, 40), who: label(this.who(x.terminal) ?? x.who ?? "", 60) || null, terminal: x.terminal, service: x.service, op: x.op, in: label(x.in, 200),
       from: x.from ?? null, to: x.to ?? null, limit: x.limit, page: Boolean(x.page), at: x.at, expiresAt: x.expiresAt, state: x.state, mine: Boolean(this.boot && x.shownBy === this.boot),
       connection: x.connection ?? null, account: x.account ?? null, resource: x.resource ? { name: label(x.resource.name, 120) } : null, resolveError: x.resolveError ?? null,
-      nameCalls: x.nameCalls ?? 0, approvedLimit: x.approvedLimit ?? null, results: x.results ?? null, more: x.more ?? null, why: x.why ? label(x.why, 240) : null, endedAt: x.endedAt ?? null };
+      nameCalls: x.nameCalls ?? 0, approvedLimit: x.approvedLimit ?? null, results: x.results ?? null, more: x.more ?? null, why: x.why ? label(x.why, 240) : null, endedAt: x.endedAt ?? null,
+      elsewhere: x.state === "pending" ? this.away(x) : null };
   }
 
   // A workspace's waiting requests looked at again (cli.js sweep): new ones shown here (a toast), the others ended
@@ -112,13 +121,17 @@ export class ConnectorStore {
     if (!cx || !this.boot || this.sweeping.has(ws)) return;
     const now = Date.now();
     const waiting = requests.filter((x) => x.state === "pending");
-    if (!waiting.length) return;
+    // A read in flight, or one that finished a moment ago, may have left a result its requester can't collect.
+    const results = requests.filter((x) => x.state === "reading" || (x.state === "done" && now - (x.endedAt ?? 0) < 90e3));
+    if (!waiting.length && !results.length) return;
     const urgent = waiting.some((x) => !x.shownBy || now >= x.expiresAt);
     if (!urgent && now - (this.swept.get(ws) ?? 0) < 10e3) return;
     this.sweeping.add(ws);
     this.swept.set(ws, now);
+    // Requests whose terminal is in another workspace than their folder says are ended refused, never shown.
+    const away = waiting.map((x) => [x.id, this.away(x)]).filter(([, a]) => a).map(([id, a]) => `${id}=${a.id}`).join(",");
     cx.spawn(async (cx) => {
-      const r = await this.cli(["sweep", "--ws", ws, "--boot", this.boot]);
+      const r = await this.cli(["sweep", "--ws", ws, "--boot", this.boot, ...(away ? ["--elsewhere", away] : [])]);
       this.sweeping.delete(ws);
       for (const id of r.ok ? r.fresh ?? [] : []) {
         const x = requests.find((y) => y.id === id);
@@ -209,17 +222,30 @@ export class ConnectorStore {
       // A request's prompt (ws-spaces connrequest.js): the person's account pick, then their answer. Nothing else answers.
       case "lookup-preview": {
         if (!plainWs(ws) || !requestId(ask.request) || !connId(ask.connection)) return { ok: false, error: "Not a request" };
+        const away = this.awayWords(ws, ask.request);
+        if (away) return { ok: false, outcome: "refused", error: away };
         const r = await this.cli(["preview", "--ws", ws, "--request", ask.request, "--connection", ask.connection, ...this.whoArgs(ask)]);
         return r.ok ? { ok: true } : { ok: false, outcome: r.outcome ?? null, error: r.error };
       }
       case "lookup-answer": {
         if (!plainWs(ws) || !requestId(ask.request) || !["allow", "deny", "dismiss", "narrow"].includes(ask.decision)) return { ok: false, error: "Not a request" };
+        const away = ask.decision === "allow" ? this.awayWords(ws, ask.request) : null;
+        if (away) return { ok: false, outcome: "refused", error: away };
         const lim = Number.isInteger(ask.limit) ? ["--limit", String(ask.limit)] : [];
         const r = await this.cli(["answer", "--ws", ws, "--request", ask.request, "--decision", ask.decision, ...lim, ...this.whoArgs(ask)], 6 * 60e3);
         return r.ok ? { ok: true, state: r.state ?? null } : { ok: false, outcome: r.outcome ?? null, error: r.error };
       }
       default: return { ok: false, error: `Unknown ask ${ask.action}` };
     }
+  }
+
+  // Why a request can't be answered with an account: its terminal is in another workspace now (its space was moved, or the
+  // request came from another workspace's folder). Null when it can.
+  awayWords(ws, id) {
+    const x = (this.shared(STORE_KEY)?.ws?.[ws]?.requests ?? []).find((y) => y.id === id);
+    const a = x ? this.away({ ws, terminal: x.terminal }) : null;
+    const here = label((this.shared("workspaces.defs") ?? []).find((d) => d?.id === ws)?.name ?? ws, 60);
+    return a ? `Terminal ${label(x.terminal, 40)} is in the ${a.name} workspace, not ${here}: Herdr reads none of ${here}'s accounts for it. Deny it.` : null;
   }
 
   whoArgs(ask) { const w = label(ask.who ?? "", 60); return w ? ["--who", w] : []; }

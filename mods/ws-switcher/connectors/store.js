@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { DIR, PURPOSE, parseProject, serializeProject, parseConnections, serializeConnections, projectState, plainWs, newInstallId, parseHolds, serializeHolds, noteHold,
-  parseRequests, serializeRequests, requestId } from "../connfacts.js";
+  parseRequests, serializeRequests, requestId, USAGE_BYTES, USAGE_KEEP } from "../connfacts.js";
 import { readMetaSoft, standardValue } from "../vault/store.js";
 
 export class ConnectorError extends Error {
@@ -159,11 +159,16 @@ const resultFile = (ws, id) => {
 export function writeResult(ws, id, value) { writeAtomic(resultFile(ws, id), JSON.stringify(value) + "\n"); }
 export function readResult(ws, id) { const t = readText(resultFile(ws, id)); try { return t == null ? null : JSON.parse(t); } catch { return null; } }
 export function dropResult(ws, id) { try { fs.unlinkSync(resultFile(ws, id)); } catch { /* not there */ } }
+// The ids of the results on disk (a request's, once read and until its requester takes it).
+export function resultIds(ws) {
+  let names;
+  try { names = fs.readdirSync(path.join(wsDir(ws), "results")); } catch { return []; }
+  return names.map((n) => /^(rq-[a-z0-9]{8,20})\.json$/.exec(n)?.[1]).filter(Boolean);
+}
 
 // usage.jsonl: one JSON line appended (O_APPEND, 0600), never a payload. Throws when it can't be written: a lookup is
 // then refused before anything is read. Kept to its newest lines once it passes USAGE_BYTES (under the lock).
 export const usageFile = (ws) => path.join(wsDir(ws), "usage.jsonl");
-const USAGE_BYTES = 512 * 1024, USAGE_KEEP = 3000;
 export function appendUsage(ws, rec) {
   const file = usageFile(ws);
   ensureDir(path.dirname(file));
@@ -174,6 +179,11 @@ export function appendUsage(ws, rec) {
   try { size = fs.statSync(file).size; } catch { /* gone meanwhile */ }
   if (size > USAGE_BYTES) {
     const lines = readText(file).split("\n").filter(Boolean);
-    writeAtomic(file, lines.slice(-USAGE_KEEP).join("\n") + "\n");
+    // The newest lines that fit in three quarters of the cap (and at most USAGE_KEEP), so a month of checks is kept and the
+    // next appends don't rewrite the file again at once.
+    const cap = Math.floor(USAGE_BYTES * 3 / 4);
+    let from = lines.length, bytes = 0;
+    while (from > 0 && lines.length - from < USAGE_KEEP && bytes + lines[from - 1].length + 1 <= cap) { from--; bytes += lines[from].length + 1; }
+    writeAtomic(file, lines.slice(from).join("\n") + "\n");
   }
 }

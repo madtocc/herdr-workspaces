@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fail, vaultDir, vaultFile, ensureVaultDir, withLock, remember, readText, writeAtomic } from "./base.js";
-import { caller } from "./caller.js";
+import { caller, knownAgent } from "./caller.js";
 import { readMeta, writeMeta, readMetaSoft, readEnc, writeEnc, seal, open, masterKey, standardValue } from "./store.js";
 import { request as brokerRequest, brokerStatus } from "./broker.js";
 import { renameRefs, refsText } from "./refs.js";
@@ -272,18 +272,34 @@ async function readValue(o) {
   return value;
 }
 
+// ---- a secret kept for Herdr ----
+
+// A secret with a purpose (today the Composio project key) is only Herdr's own: http, run, copy and the browser refuse
+// it. That holds only while its purpose does, so changing or removing it is the person's, never an agent's: put (over
+// it), edit (--purpose none, or a mode and commands that would hand it out), migrate and rm refuse to run under an agent
+// (vault/caller.js knownAgent: the caller's environment or a parent process), as copy does. Secrets' own screen reaches
+// the same operations through ingest, run by Herdr itself, so it isn't in the way; an agent that writes the screen's
+// handoff file and runs ingest is refused here too. `agent` is who is asking: undefined asks the process (the CLI and
+// ingest), null says nobody is an agent (Herdr's own code, in-process), a name is that agent.
+function refuseReserved(old, agent) {
+  if (!old || !old.purpose) return;
+  const who = agent === undefined ? knownAgent().agent : agent;
+  if (who) throw fail("refused", `${old.name} is kept for Herdr's connectors: the person changes or removes it in Herdr's Secrets, not agents (this runs under ${who})`);
+}
+
 // ---- put ----
 
 // Creates or replaces a secret's value and policy. Flags not given keep an existing entry's
 // policy; the expiry, when not given, is kept unless it has passed (then the default again).
 // fromFile: the value came from a file (ingest's valueFile), kept on the entry so "How agents use it"
 // names run --file; a typed value clears it. The broker never gets it: it's the mirror's own field.
-export async function putEntry({ name, scope, set, value, fromFile = false }) {
+export async function putEntry({ name, scope, set, value, fromFile = false, agent }) {
   remember(name, value);
   const defs = await vaultDefaults();
   const f = fieldsFrom(set);
   const entries = readMeta();
   const old = entries.find((x) => x.scope === scope && x.name === name) || null;
+  refuseReserved(old, agent);
   const now = Date.now();
   const tier = f.tier || (old ? old.tier : defs["default-tier"]);
   const keepOld = old && old.tier === tier;
@@ -333,12 +349,13 @@ export async function putEntry({ name, scope, set, value, fromFile = false }) {
 
 // ---- edit ----
 
-export async function editEntry({ name, scope, set }) {
+export async function editEntry({ name, scope, set, agent }) {
   const f = fieldsFrom(set);
   if (f.tier !== undefined) throw fail("usage", "edit doesn't change the tier: herdr-ws-secret migrate <name> --tier …");
   if (!Object.keys(f).length) throw fail("usage", "nothing to change");
   const old = readMeta().find((x) => x.scope === scope && x.name === name);
   if (!old) throw fail("not_found", `no secret named ${name} in ${scope === "global" ? "every workspace" : scope.slice(3)}`);
+  refuseReserved(old, agent);
   let saved;
   if (old.tier === "protected") {
     const patch = { ...f };
@@ -361,10 +378,11 @@ export async function editEntry({ name, scope, set }) {
 
 // ---- migrate ----
 
-export async function migrateEntry({ name, scope, tier }) {
+export async function migrateEntry({ name, scope, tier, agent }) {
   if (!["standard", "protected"].includes(tier)) throw fail("usage", "--tier is standard or protected");
   const old = readMeta().find((x) => x.scope === scope && x.name === name);
   if (!old) throw fail("not_found", `no secret named ${name} in ${scope === "global" ? "every workspace" : scope.slice(3)}`);
+  refuseReserved(old, agent);
   if (old.tier === tier) return old;
   const key = entryKey(scope, name);
   let saved;
@@ -409,11 +427,12 @@ export async function migrateEntry({ name, scope, tier }) {
 
 // ---- rm ----
 
-export async function removeEntry({ name, scope }) {
+export async function removeEntry({ name, scope, agent }) {
   return withLock(async () => {
     const entries = readMeta();
     const old = entries.find((x) => x.scope === scope && x.name === name);
     if (!old) throw fail("not_found", `no secret named ${name} in ${scope === "global" ? "every workspace" : scope.slice(3)}`);
+    refuseReserved(old, agent);
     if (old.tier === "protected") {
       try {
         await brokerRequest("delete", { caller: caller({}), name, scope });
@@ -575,12 +594,12 @@ export async function syncMirror() {
 // The file must be <vault>/.inbox-*, a regular file of ours, 0600. It is read and unlinked
 // before anything else happens; one that doesn't pass is refused and left alone. The answer:
 // { entry }, and for a rename what else it changed ({ entry, updated, mentions, unchanged, failed }).
-export async function ingest(file) {
-  const r = await ingestOp(file);
+export async function ingest(file, { agent } = {}) {
+  const r = await ingestOp(file, agent);
   return r && r.entry && "updated" in r ? r : { entry: r };
 }
 
-async function ingestOp(file) {
+async function ingestOp(file, agent) {
   if (!file) throw fail("usage", "ingest needs the inbox file");
   const dir = fs.realpathSync(ensureVaultDir());
   let fd;
@@ -619,14 +638,14 @@ async function ingestOp(file) {
       // valueFile: a file the person picked; this reads it (the screen never holds its contents).
       if (req.valueFile !== undefined && req.valueFile !== null) {
         if (req.value !== undefined) throw fail("usage", "put takes a value or a valueFile, not both");
-        return putEntry({ name, scope, set, value: readValueFile(req.valueFile, name), fromFile: true });
+        return putEntry({ name, scope, set, value: readValueFile(req.valueFile, name), fromFile: true, agent });
       }
       if (typeof req.value !== "string" || !req.value) throw fail("usage", "put needs a value");
-      return putEntry({ name, scope, set, value: req.value });
+      return putEntry({ name, scope, set, value: req.value, agent });
     }
-    case "edit": return editEntry({ name, scope, set });
-    case "migrate": return migrateEntry({ name, scope, tier: req.tier });
-    case "rm": return removeEntry({ name, scope });
+    case "edit": return editEntry({ name, scope, set, agent });
+    case "migrate": return migrateEntry({ name, scope, tier: req.tier, agent });
+    case "rm": return removeEntry({ name, scope, agent });
     // Names only: the value is opened and sealed again by the CLI, never handed over.
     case "rename": {
       if (typeof req.newName !== "string") throw fail("usage", "rename needs a newName");

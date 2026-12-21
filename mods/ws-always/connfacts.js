@@ -664,10 +664,17 @@ export const END_WORDS = {
 //               dismissed | expired | closed | refused, outcome: none | reading | ok | partial | failed,
 //               calls: { names, content }, results, more?, why? }
 //   scheduled { v: 1, kind: "scheduled", at, ws, agent, source, connection, service, calls, results, outcome: ok | quiet | stopped, code }
-export const USAGE_ROWS_MAX = 2000; // lines read back (the newest)
+// How much of usage.jsonl is kept and read back. Every scheduled check writes a line and a lookup three to five: a month of
+// the spec's own cadence (a check every 10 minutes, 09:00 to 18:00 on 22 weekdays is 1,188 a source) is a few thousand lines
+// for a few sources, so "This month" must see all that the file holds. Past USAGE_BYTES the file drops its oldest lines down
+// to three quarters of it (and never keeps more than USAGE_KEEP), so it isn't rewritten on every append.
+export const USAGE_BYTES = 4 * 1024 * 1024;
+export const USAGE_KEEP = 12000;
+export const USAGE_ROWS_MAX = USAGE_KEEP; // lines read back (the newest)
 export const USAGE_SHOWN = 40;      // rows one screen draws
 export function usageRows(text, { max = USAGE_ROWS_MAX } = {}) {
   const lines = str(text).split("\n");
+  if (lines.length && lines[lines.length - 1] === "") lines.pop(); // the newline ending the last line isn't a line
   const from = Math.max(0, lines.length - max);
   const byId = new Map(), rows = [];
   for (let i = from; i < lines.length; i++) {
@@ -704,6 +711,13 @@ export function usageWords(r) {
   return { who: label(r.agentName ?? r.agent, 60) || "An agent", account: acct, scope: label(r.resource?.name ?? r.asked, 80),
     decision: DECISION_WORDS[r.decision] ?? r.decision, outcome,
     calls: `${content} content ${content === 1 ? "call" : "calls"}${names ? ` · ${names} name ${names === 1 ? "lookup" : "lookups"}` : ""}` };
+}
+// When the records this screen holds start, if that is a day or more after `since` (the month's start): "This month" then
+// counts from there, whether nothing older was ever written or the file was trimmed. Null when they reach back before it.
+export function usageFrom(rows, since) {
+  let oldest = null;
+  for (const r of arr(rows)) if (num(r?.at) != null && (oldest === null || r.at < oldest)) oldest = r.at;
+  return oldest !== null && oldest - since >= 864e5 ? oldest : null;
 }
 // Per service, since `since`: scheduled checks (quiet and with new data apart) and lookups (allowed, not allowed), with
 // their tool calls. Composio's billing category for these calls isn't known here: the screen says "unknown".

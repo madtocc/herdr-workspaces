@@ -66,7 +66,9 @@ export class RequestDialog {
     const r = this.req();
     const store = shared(STORE_KEY);
     const wsName = (shared("workspaces.defs") ?? []).find((d) => d.id === this.ws)?.name ?? this.ws;
-    const button = (id, label, act, { primary = false, danger = false, off = false } = {}) => h_flex().id(id).h(32).px(14).gap(6).flex_none().items_center().rounded(8).border_1()
+    // minW: a button whose label changes while it works keeps its width (as wide from the start as the longer label).
+    const button = (id, label, act, { primary = false, danger = false, off = false, minW = 0 } = {}) => h_flex().id(id).h(32).px(14).gap(6).flex_none().items_center().justify_center().rounded(8).border_1()
+      .when(minW > 0, (el) => el.min_w(minW))
       .border_color(danger ? t.blocked : primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
       .text_color(primary ? t.solid_foreground : danger ? t.blocked : t.foreground).text_size(12.5).font_medium()
       .when(off, (el) => el.opacity(0.45))
@@ -93,8 +95,11 @@ export class RequestDialog {
         [div().flex_1(), button("rq-close", "Close", () => closeOverlay(props()?.overlay), { primary: true })]);
     }
     const L = LOOKUPS[r.service];
+    // The terminal's own workspace (its pane's space), when it isn't the one the folder it asked from names: nothing of this
+    // workspace's is read for it, so the account rows and Allow once are off.
+    const away = r.state === "pending" ? r.elsewhere ?? null : null;
     const sub = div().id("rq-who").text_size(12).text_color(t.muted)
-      .child(`${r.agent}${r.who ? ` in ${r.who}` : ""} · terminal ${r.terminal} · ${wsName} workspace · asked ${hhmm(r.at)}${r.state === "pending" ? ` · ${Math.max(0, Math.ceil((r.expiresAt - Date.now()) / 60e3))} min left` : ""}`);
+      .child(`${r.agent}${r.who ? ` in ${r.who}` : ""} · terminal ${r.terminal} · ${away ? `${away.name} workspace (asked from ${wsName}'s folder)` : `${wsName} workspace`} · asked ${hhmm(r.at)}${r.state === "pending" ? ` · ${Math.max(0, Math.ceil((r.expiresAt - Date.now()) / 60e3))} min left` : ""}`);
 
     // Ended (answered here or elsewhere, expired, closed): what came of it, and Close.
     if (r.state !== "pending") {
@@ -117,14 +122,14 @@ export class RequestDialog {
       .children(conns.length ? conns.map((c, i) => {
         const on = picked === c.id, ok = c.status === "connected";
         return h_flex().id(`rq-acc-${i}`).h(30).px(8).gap(8).items_center().rounded(6).border_1().border_color(on ? t.accent : "#00000000").bg(on ? t.selected : t.background)
-          .when(ok && !this.waiting, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pick(c, cx)))
+          .when(ok && !this.waiting && !away, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pick(c, cx)))
           .when(!ok, (el) => el.opacity(0.55))
           .child(h_flex().size(14).flex_none().items_center().justify_center().rounded_full().border_1().border_color(on ? t.accent : t.input)
             .when(on, (el) => el.child(div().size(6).rounded_full().bg(t.accent))))
           .child(div().flex_none().text_size(12.5).font_medium().text_color(t.foreground).child(c.name))
           .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(ok ? identityLabel(c) : "Sign-in expired: Reconnect it in Connectors"));
       }) : [div().id("rq-none").text_size(12.5).text_color(t.blocked).child(`No ${svc} account is connected in ${wsName}. Deny, or connect one in Workspace settings > Connectors and ask the agent again.`)]);
-    const ready = Boolean(picked && r.connection === picked && r.resource && !r.resolveError && !previewing);
+    const ready = Boolean(picked && r.connection === picked && r.resource && !r.resolveError && !previewing && !away);
     const resource = !picked ? div().id("rq-res").text_size(12.5).text_color(t.dim).child(`Pick the account first: Herdr then finds "${r.in}" in it by name (names only, nothing inside is read).`)
       : previewing || r.connection !== picked ? div().id("rq-res").text_size(12.5).text_color(t.muted).child(`Checking the account and finding "${r.in}"…`)
         : r.resolveError ? div().id("rq-res").text_size(12.5).text_color(t.blocked).child(r.resolveError)
@@ -140,6 +145,8 @@ export class RequestDialog {
     const calls = expectedCalls(r.service, limit);
     const body = v_flex().gap(10)
       .child(sub)
+      .when(Boolean(away), (el) => el.child(div().id("rq-elsewhere").text_size(12.5).text_color(t.blocked)
+        .child(`Terminal ${r.terminal} is in the ${away.name} workspace, not ${wsName}: Herdr reads none of ${wsName}'s accounts for it. Deny it.`)))
       .child(v_flex().id("rq-card").rounded(10).border_1().border_color(t.border).bg(t.background)
         .child(h_flex().px(12).py(9).gap(12).items_start()
           .child(div().w(128).flex_none().text_size(12.5).text_color(t.muted).child("It asks for"))
@@ -157,7 +164,7 @@ export class RequestDialog {
       button("rq-deny", "Deny", (cx) => this.ask({ action: "lookup-answer", decision: "deny" }, cx), { off: deciding }),
       div().flex_1(),
       ...(ambiguous ? [button("rq-narrow", "Ask for a narrower request", (cx) => this.ask({ action: "lookup-answer", decision: "narrow" }, cx), { off: deciding })] : []),
-      button("rq-allow", deciding && this.waiting?.decision === "allow" ? "Reading…" : "Allow once", (cx) => this.ask({ action: "lookup-answer", decision: "allow", limit }, cx), { primary: true, off: !ready || deciding }),
+      button("rq-allow", deciding && this.waiting?.decision === "allow" ? "Reading…" : "Allow once", (cx) => this.ask({ action: "lookup-answer", decision: "allow", limit }, cx), { primary: true, off: !ready || deciding, minW: 104 }),
     ]);
   }
 }

@@ -265,7 +265,10 @@ export class SettingsDialog {
     cx.spawn(async (cx) => {
       try {
         const text = await readTextFile(`${home()}/.herdr/connectors/${this.wsId}/usage.jsonl`).catch(() => null);
-        this.usage = { at: Date.now(), rows: usageRows(text ?? "") };
+        // Thousands of lines at most, appended to: read again only when the file changed (its length and last bytes).
+        const stamp = `${text == null ? -1 : text.length}:${text == null ? "" : text.slice(-120)}`;
+        this.usage = this.usageStamp === stamp && this.usage ? { ...this.usage, at: Date.now() } : { at: Date.now(), rows: usageRows(text ?? "") };
+        this.usageStamp = stamp;
       } finally { this.usageLoading = false; }
       cx.notify();
     });

@@ -20,7 +20,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { shared, setShared, openOverlay } from "herdr";
 import { STORE_KEY, ASK_KEY, ANSWER_KEY, SERVICES, serviceOf, disclosure, identityLabel, connectionNameProblem, dependents, usedByLabel, lastRead, disconnectPreview, holdFor, holdWords,
-  askWords, usageWords, usageSummary, USAGE_SHOWN } from "./connfacts.js";
+  askWords, usageWords, usageSummary, usageFrom, USAGE_SHOWN } from "./connfacts.js";
 
 const rid = () => Math.random().toString(36).slice(2, 12).padEnd(8, "0");
 const minutesLeft = (at) => Math.max(0, Math.ceil((at - Date.now()) / 60e3));
@@ -218,7 +218,11 @@ function usageView(dlg, t, { line, agentsHere }) {
   // Scheduled rows name an agent and a source by id: their names from the always-on projection.
   const agents = new Map((agentsHere?.agents ?? []).map((a) => [a.id, a]));
   const named = (r) => (r.kind !== "scheduled" ? r : { ...r, agentName: agents.get(r.agent)?.name ?? r.agent, sourceTitle: (agents.get(r.agent)?.sources ?? []).find((s) => s.id === r.source)?.title ?? r.source });
-  const sum = usageSummary(u.rows, startOfMonth());
+  const month = startOfMonth();
+  const sum = usageSummary(u.rows, month);
+  // The records may start after the 1st (nothing older was written, or the file was trimmed): "This month" says from when.
+  const from = usageFrom(u.rows, month);
+  const since = from == null ? null : `${new Date(from).getDate()} ${MONTHS[new Date(from).getMonth()]}`;
   const n = (x, one, many) => `${x} ${x === 1 ? one : many}`;
   // Services used this month, a row each; the others in one line.
   const used = SERVICES.filter((s) => { const o = sum[s.id]; return o.quiet.n + o.data.n + o.stopped.n + o.allowed.n + o.other.n > 0; });
@@ -251,7 +255,9 @@ function usageView(dlg, t, { line, agentsHere }) {
   });
   return v_flex().flex_1().min_h(0).gap(10)
     .child(v_flex().id("conn-usum").rounded(10).border_1().border_color(t.border).bg(t.background).flex_none()
-      .child(div().px(12).py(8).text_size(12.5).font_semibold().text_color(t.foreground).child("This month"))
+      .child(div().id("conn-usum-title").px(12).py(8).text_size(12.5).font_semibold().text_color(t.foreground)
+        .when(since !== null, (el) => el.tooltip(`The first record kept here is from ${since}: nothing was written before it, or ~/.herdr/connectors/<workspace>/usage.jsonl dropped its oldest lines.`))
+        .child(since === null ? "This month" : `This month from ${since}`))
       .children(svcRows)
       .when(idle.length > 0, (el) => el.child(div().id("conn-usum-idle").px(12).py(6).border_t_1().border_color(t.border).text_size(12).text_color(t.dim)
         .child(`Nothing yet: ${idle.join(", ")}`))))

@@ -907,6 +907,14 @@ export default class Workspaces extends View {
         const p = panes().find((x) => x.terminal === t);
         const tab = p ? spaces().flatMap((sp) => sp.tabs).find((x) => x.id === p.tab) : null;
         return tab?.named ? tab.name : null;
+      },
+      // The workspace a request's terminal is in: its pane's space, as assigned (the folder the agent runs a command from
+      // says nothing about it). A terminal in no space, or in one kept out of every workspace, isn't placed.
+      where: (t) => {
+        const p = panes().find((x) => x.terminal === t);
+        const sp = p ? spaces().find((s) => (s.tabs ?? []).some((c) => c.id === p.tab)) : null;
+        const w = sp ? (shared("workspaces.assigned") ?? {})[sp.id] : null;
+        return typeof w === "string" && w ? w : null;
       } });
     if (!checking()) this.connectors.start(cx);
     // Their checks (alwaysrun.js): here only while this copy runs the automations (mine()); else the background runner.

@@ -16,7 +16,7 @@
 //                                                        short names where to go on (next); --after next lists on.
 //   node cli.js disconnect --ws W --connection c-…       off here at once, then Composio asked to revoke the sign-in
 //   node cli.js revoke  --ws W --connection c-…          that revocation tried again (access here stays off)
-//   node cli.js sweep   --ws W --boot B                  one-time lookups (lookup.js): new requests shown by this window,
+//   node cli.js sweep   --ws W --boot B [--elsewhere rq-…=W2,…]   one-time lookups (lookup.js): new requests shown by this window,
 //   node cli.js preview --ws W --request rq-… --connection c-…        the account the person picked, checked, and the
 //   node cli.js answer  --ws W --request rq-… --decision allow|deny|dismiss|narrow [--limit N]   resource found; the answer
 //
@@ -45,7 +45,7 @@ export function parse(argv) {
   const o = { op: argv[0] ?? null };
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i], v = argv[i + 1];
-    if (!/^--(ws|service|attempt|connection|name|wait|for|after|request|decision|limit|boot|who)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
+    if (!/^--(ws|service|attempt|connection|name|wait|for|after|request|decision|limit|boot|who|elsewhere)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
     o[a.slice(2)] = v; i++;
   }
   return o;

@@ -2,9 +2,11 @@
 // agent made with herdr-ws-connector request (connectors/request.js). Node only; run by the switcher through cli.js
 // (sweep, preview, answer), never by the requester: cli.js refuses to run under an agent.
 //
-//   sweep   --ws W --boot B                 stamps new requests with the Herdr window that shows them, and ends those
-//                                           whose requester went away (closed), whose time ran out, or whose window
-//                                           is gone (Herdr restarted: expired). Nothing is read.
+//   sweep   --ws W --boot B [--elsewhere rq-…=W2,…]   stamps new requests with the Herdr window that shows them, and
+//                                           ends those whose requester went away (closed), whose time ran out, whose
+//                                           window is gone (Herdr restarted: expired), or whose terminal is in another
+//                                           workspace than W (refused: the window names them, from its panes). Nothing is
+//                                           read, and a result nobody can collect is dropped.
 //   preview --ws W --request rq-… --connection c-…   the account the person picked: checked (this workspace's, active,
 //                                           the same verified identity) and the asked resource found by name in its
 //                                           lists (names and ids only: what Setup lists too). No content is read.
@@ -20,7 +22,7 @@ import {
   LOOKUPS, LOOKUP_MAX, LOOKUP_BYTES, ENDED, END_WORDS, plainWs, connId, requestId, label, identityMatches, identityLabel, gmailLabelOk, pruneRequests, dayStart,
 } from "../connfacts.js";
 import { client, ComposioError, listIn } from "./composio.js";
-import { ConnectorError, withLock, readConnections, readProject, projectKey, markExpired, readRequests, writeRequests, writeResult, dropResult, appendUsage } from "./store.js";
+import { ConnectorError, withLock, readConnections, readProject, projectKey, markExpired, readRequests, writeRequests, writeResult, dropResult, resultIds, appendUsage } from "./store.js";
 import { checkAccount, identityFor, githubRepos, calendarList, gmailLabels, CALENDAR_ID } from "./cli.js";
 
 // --- processes: the requester, and the Herdr window that showed the prompt ---
@@ -53,16 +55,21 @@ async function change(ws, id, fn, now = Date.now()) {
 const ended = (r, state, now, why = null) => ({ ...r, state, endedAt: now, ...(why ? { why } : {}) });
 
 // --- sweep ---
-export async function sweep({ ws, boot, now = Date.now() }) {
+export async function sweep({ ws, boot, elsewhere = "", now = Date.now() }) {
   if (!plainWs(ws) || !/^\d+@.{4,80}$/.test(String(boot ?? ""))) throw new ConnectorError("usage", "sweep needs --ws and --boot");
+  // request id -> the workspace its terminal is really in, when that isn't this one (the window knows its panes and spaces).
+  const away = new Map(String(elsewhere ?? "").split(",").map((p) => p.split("=")).filter(([id, w]) => requestId(id) && plainWs(w) && w !== ws));
   // Who's alive is asked outside the lock (ps); the lock then only writes what was decided.
   const f0 = readRequests(ws);
   const verdict = new Map();
+  const waited = new Map(); // reading and done: is its requester still there (a result is kept only for one that is)
+  for (const r of f0.requests) if (r.state === "reading" || r.state === "done") waited.set(r.id, alive(r.pid, r.pidStart));
   for (const r of f0.requests) {
     if (r.state !== "pending") continue;
     if (now >= r.expiresAt) verdict.set(r.id, "expired");
     else if (!alive(r.pid, r.pidStart)) verdict.set(r.id, "closed");
     else if (r.shownBy && r.shownBy !== boot && !bootAlive(r.shownBy)) verdict.set(r.id, "expired");
+    else if (away.has(r.id)) verdict.set(r.id, "elsewhere");
     else if (!r.shownBy) verdict.set(r.id, "show");
   }
   const fresh = [], endedNow = [];
@@ -74,14 +81,23 @@ export async function sweep({ ws, boot, now = Date.now() }) {
       if (!v || r.state !== "pending") return r;
       changed = true;
       if (v === "show") { if (r.shownBy) return r; fresh.push(r.id); return { ...r, shownBy: boot }; }
-      const e = ended(r, v, now);
+      // A request is for the workspace its terminal is in: one made from another workspace's folder is never shown or read.
+      const e = v === "elsewhere" ? ended(r, "refused", now, `This terminal (${label(r.terminal, 40)}) is in workspace ${away.get(r.id)}, not ${ws}: a request is for the workspace its terminal is in, so ask from one of ${ws}'s own terminals`) : ended(r, v, now);
       endedNow.push(e);
       return e;
     });
     const pruned = pruneRequests({ ...f, requests }, now);
     if (changed || pruned.requests.length !== f.requests.length) writeRequests(ws, pruned);
+    // A result is written only for a request that was claimed (reading) and is taken away by its requester. One left for a
+    // request that is gone or ended another way, whose requester has exited, or that nobody collected within a few
+    // minutes would keep provider content on disk: dropped. (Under the lock, so a claim in flight is seen as reading.)
+    for (const id of resultIds(ws)) {
+      const x = pruned.requests.find((y) => y.id === id);
+      const since = x?.state === "reading" ? x.answeredAt : x?.state === "done" ? x.endedAt : null;
+      if (!(Number.isFinite(since) && now - since < RESULT_KEEP_MS && waited.get(id) !== false)) dropResult(ws, id);
+    }
   });
-  for (const r of endedNow) note(r, { decision: r.state, outcome: "none", results: 0 });
+  for (const r of endedNow) note(r, { decision: r.state, outcome: "none", results: 0, ...(r.why ? { why: label(r.why, 160) } : {}) });
   return { ok: true, fresh, ended: endedNow.map((r) => ({ id: r.id, state: r.state })) };
 }
 
@@ -101,6 +117,12 @@ function connectionFor(r, connection) {
 }
 // What a connection is at a moment: changed (another account, identity or access) means a read through it is dropped.
 const printOf = (c) => crypto.createHash("sha256").update(JSON.stringify([c.id, c.account, c.identity?.team, c.identity?.user, c.access ?? null, c.status])).digest("hex").slice(0, 24);
+// What the prompt shows of a request: what was asked, the account and the resource found for it. Fixed when the person's pick
+// is previewed. The request file is the requester's to write (same user), so Allow once reads only if the file still says
+// what was shown: a changed range, page, limit, resource or ask ends the request refused, unread.
+const shownOf = (r) => crypto.createHash("sha256").update(JSON.stringify([r.service, r.op, r.in, r.from ?? null, r.to ?? null, r.limit, r.page ?? null, r.connection ?? null, r.resource?.id ?? null, r.resource?.name ?? null])).digest("hex").slice(0, 24);
+// A result waits for its requester at most this long: it polls every 300 ms and gives a read up after 5 minutes.
+const RESULT_KEEP_MS = 6 * 60e3;
 // Composio and the provider agree it's the same verified account; else a ConnectorError (nothing read).
 async function checkSame(api, c) {
   const acc = await checkAccount(api, readProject(), c.ws ?? null, c.service, c.account);
@@ -359,10 +381,12 @@ export async function preview({ ws, request, connection, who = null, fetchFn, no
     return { ok: false, outcome: e.kind ?? "failed", error: why };
   }
   const nameCalls = (r.nameCalls ?? 0) + n.tools;
-  const { after } = await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection
-    ? { ...x, resource: res.resource ?? null, resolveError: res.error ? res.why : null, nameCalls, print: printOf(got.c) } : null));
+  // What the person is shown from here on: the resource was found for this very ask, so the file must still say it.
+  const want = res.resource ? shownOf({ ...r, connection, resource: res.resource }) : null;
+  const { after } = await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection && (!want || shownOf({ ...x, resource: res.resource }) === want)
+    ? { ...x, resource: res.resource ?? null, resolveError: res.error ? res.why : null, nameCalls, print: printOf(got.c), shown: want } : null));
   note({ ...r, connection, account: c.name, ...(res.resource ? { resource: res.resource } : {}) }, { decision: "waiting", outcome: "none", calls: { names: nameCalls, content: 0 } });
-  if (after?.connection !== connection) return { ok: false, outcome: "answered", error: "That request changed meanwhile" };
+  if (after?.connection !== connection || (want && after.shown !== want)) return { ok: false, outcome: "answered", error: "That request changed meanwhile" };
   return res.error ? { ok: false, outcome: res.error, error: res.why } : { ok: true, resource: { name: res.resource.name } };
 }
 
@@ -389,10 +413,11 @@ export async function answer({ ws, request, decision, limit = null, who = null, 
     if (now >= x.expiresAt) return ended(x, "expired", now);
     if (!live) return ended(x, "closed", now);
     if (!x.connection || !x.resource || x.resolveError) return null;
+    if (!x.shown || shownOf(x) !== x.shown) return ended(x, "refused", now, "The request changed after it was shown to you: nothing was read");
     return { ...x, ...(who ? { who: label(who, 60) } : {}), state: "reading", approvedLimit: n, answeredAt: now };
   });
   if (!before || before.state !== "pending") return { ok: false, outcome: "answered", error: "That request was already answered" };
-  if (ENDED.includes(r.state)) { note(r, { decision: r.state, outcome: "none", results: 0 }); return { ok: false, outcome: r.state, error: END_WORDS[r.state] }; }
+  if (ENDED.includes(r.state)) { note(r, { decision: r.state, outcome: "none", results: 0 }); return { ok: false, outcome: r.state, error: r.why ?? END_WORDS[r.state] }; }
   if (r.state !== "reading") return { ok: false, outcome: "usage", error: "Pick an account that has the resource first" };
   const fail = async (state, why, calls, usage = true) => {
     await change(ws, request, (x) => (x.state === "reading" ? ended(x, state, Date.now(), why) : null));
@@ -424,5 +449,7 @@ export async function answer({ ws, request, decision, limit = null, who = null, 
   try { appendUsage(ws, { ...usageBase(r), decision: "allowed", outcome: out.more ? "partial" : "ok", limit: n, calls: { names: r.nameCalls ?? 0, content: calls }, results: out.items.length, more: out.more }); }
   catch { dropResult(ws, request); return fail("failed", "Herdr couldn't complete the usage record, so the result was withheld", calls, false); }
   await change(ws, request, (x) => (x.state === "reading" ? { ...ended(x, "done", Date.now()), results: out.items.length, more: out.more } : null));
+  // The requester may have gone between the check above and now: nobody would collect the result, so it isn't left on disk.
+  if (!alive(r.pid, r.pidStart)) dropResult(ws, request);
   return { ok: true, state: "done", results: out.items.length, more: out.more, calls };
 }
