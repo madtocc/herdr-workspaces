@@ -44,7 +44,9 @@
 // ran out of time once the stretch had grown again waits a few reads before it's tried again. Replies are
 // read up to now all the same, unless the shorter read ran out of time too: then only up to the stretch's end, and the
 // threads that may have later ones are kept ("_o") until those are read. One there's no room for is a gap
-// ("too_many_threads").
+// ("too_many_threads"). So is any other that newer ones push out of the THREADS_MAX followed, a message nobody has
+// answered yet included, since a later reply to it won't come ("only_newest_20_followed"). Setup and the approval card
+// say so (ws-always/main.js SLACK_THREADS).
 //
 // Exit codes (stderr: one short reason, never a message or a run's output): 2 usage or a config outside the folder,
 // 3 a config that doesn't read, 4 this config isn't the approved one, 5 the account isn't the connected one any more
@@ -314,8 +316,11 @@ for (const u of got.unopened) {
   if (reached > Math.max(after, x.us)) short.add(x.channel);
 }
 const threads = [...follow.values()].map((x) => ({ ...x, rank: again(x) ? 2 : x.owed ? 0 : 1 })).sort((a, b) => a.rank - b.rank || b.us - a.us);
-for (const x of threads.slice(THREADS_MAX)) if (x.rank === 0) short.add(x.channel);
+// Pushed out of the list: a gap too (one whose message comes again is judged then).
+const dropped = new Set();
+for (const x of threads.slice(THREADS_MAX)) if (x.rank < 2) (x.rank === 0 ? short : dropped).add(x.channel);
 for (const id of short) if (!unread.has(id)) gaps.push({ ref: `${id}-threads`, name: inName(id, "replies in a thread"), why: "too_many_threads" });
+for (const id of dropped) if (!unread.has(id)) gaps.push({ ref: `${id}-older`, name: inName(id, "later replies in older threads"), why: `only_newest_${THREADS_MAX}_followed` });
 const threadList = threads.slice(0, THREADS_MAX).map((x) => `${x.channel}_${x.us.toString(36)}${x.rank === 0 ? "_o" : ""}`);
 const pos = () => `${behind.length ? `c3:${front.toString(36)}:${behind.join(",")}` : `c2:${front.toString(36)}`}${threadList.length ? `:${threadList.join(",")}` : ""}`;
 const next = pos();

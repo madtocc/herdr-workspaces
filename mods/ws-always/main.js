@@ -98,6 +98,8 @@ const waitFor = (what) => (what === "draft" ? 125000 : ASK_WAIT_MS);
 const WATCH_EXAMPLE = "Watch a teammate's messages in selected channels and my open tasks. Tell me when they ask for something, priorities change, or a promise is due soon. Keep the rest for my daily recap.";
 // Lists drawn in one render (channels, people): the first matches, then "N more — type to filter" (the 50 ms budget).
 const LIST_CAP = 30;
+// How many threads a connected Slack source follows for later replies (connector-slack-read.mjs THREADS_MAX).
+const SLACK_THREADS = 20;
 const KIND_NAMES = { slack: "Slack", github: "GitHub", googlecalendar: "Google Calendar", gmail: "Gmail", markdown: "Markdown", custom: "Custom" };
 // herdr-ws-secret's refusals (exit 125), in the person's words; anything else is the reader's own { ok: false, error }.
 const SECRET_WHY = { not_found: "That secret isn't in Secrets any more: pick another, or add it", expired: "That secret has expired: put it again in Secrets",
@@ -829,6 +831,7 @@ export default class Agent extends View {
               .when(Boolean(s.meta.via), (e2) => e2.child(row("Read by", s.meta.via.kind === "gh"
                 ? `${viaLabel(s.meta.via)} · GET calls through gh, no model, gh's active account unchanged · only: ${toolWords(s.meta.kind, "watch")} · nothing that writes`
                 : `${viaLabel(s.meta.via, shared(CONNECTORS_KEY)?.accounts)} · 1 read run on Haiku a check, more when there's a lot new${s.meta.kind === "gmail" ? " or mail to open" : s.meta.kind === "googlecalendar" ? " or a followed meeting left the dates" : ""} · allowed only: ${toolWords(s.meta.kind, "watch")} · nothing that writes`)))
+              .when(s.meta.kind === "slack", (e2) => e2.child(row("Replies", `Followed in the newest ${SLACK_THREADS} threads across these conversations; a thread dropped from that list shows as not covered`)))
               .child(row("Schedule", w ? `${w.hours?.days === "every" ? "Every day" : "Weekdays"} ${w.hours?.from}–${w.hours?.to}, every ${w.cadence} minutes, while its trial or live run is on` : "Not in a watch yet: nothing is read"))
               .when(Boolean(w), (e2) => e2.child(h_flex().mt(4).gap(10).items_start().child(div().w(96).flex_none().text_size(11.5).text_color(t.dim).child("Estimate"))
                 .child(div().flex_1().min_w(0).child(estimateView(t, `${id}-est`, usageEstimate({ hours: w.hours, cadence: w.cadence, sources: [s], dailyTurns: a.dailyTurns, othersMonthly: othersMonthly(shared(STORE_KEY), `${a.ws}/${a.id}`) }))))));
@@ -1285,6 +1288,7 @@ export default class Agent extends View {
       .when(Boolean(f.connection) && chans > 0, (el) => el.child(this.pickedEstimate(t, a, "always-sl-est", { kind: "slack", connection: f.connection, channels: f.chans }, "These conversations")))
       .child(div().mt(12).mb(6).text_size(11.5).text_color(t.dim).child("Look back"))
       .child(this.chips(t, [3, 7, 14].map((d) => ({ id: `always-sl-back-${d}`, label: `${d} days`, on: f.lookback === d, go: () => { f.lookback = d; } }))))
+      .when(Boolean(f.connection), (el) => el.child(note("always-sl-threads", `Replies are followed in the newest ${SLACK_THREADS} threads across the picked conversations. A thread dropped from that list shows as not covered.`)))
       .when(!f.connection, (el) => el.child(h_flex().mt(12).child(link("always-sl-manual", f.manual ? "Hide the Slack ids" : "Or enter Slack IDs manually", (cx) => { f.manual = !f.manual; cx.notify(); }))))
       .when(f.manual && !f.connection, (el) => el
         .child(field("slteam", "Team id (T…)", "", ""))
