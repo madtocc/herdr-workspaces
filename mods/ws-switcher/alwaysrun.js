@@ -32,20 +32,20 @@ import { preflight } from "./pinfacts.js";
 import { envFor, accountDir } from "./accounts/facts.js";
 import { words, programOf, knobsIn } from "./knobs.js";
 
-// The connector readers' exit codes (connector-slack-read.mjs, connector-github-read.mjs, connector-calendar-read.mjs,
-// connector-gmail-read.mjs), as Activity says them.
+// The connector reader's exit codes (connector-slack-read.mjs), as Activity says them.
 const CONNECTOR_EXIT = {
   4: "This source isn't the one approved: approve it again in Setup. Nothing was read",
-  5: "The connected account isn't the one this source was approved for (removed, or another team or person). Nothing was read",
-  6: "Composio couldn't be reached",
+  5: "The account isn't the one this source was approved for (removed, or another workspace or person). Nothing was read",
   8: "Rate limited for now",
-  9: "Slack or Composio refused a read",
-  11: "The Composio project isn't ready (Workspace settings > Connectors says why). Nothing was read",
-  12: "The Composio project's allowance is used up. Nothing was read",
-  13: "The account's sign-in has expired. Reconnect it in Workspace settings > Connectors. Nothing was read",
-  14: "The account's access changed since this source was approved: edit the source and approve it again. Nothing was read",
-  15: "Its reads are waiting on the project's allowance or a rate limit. Nothing was read",
+  9: "The read was refused, or its answer was rejected (something outside the selection)",
+  12: "The Claude account reached its plan's usage limit. Nothing was read",
+  13: "The account needs attention: its Claude account is signed out or its claude.ai connector isn't authorized (Workspace settings > Connectors says which). Nothing was read",
+  14: "Herdr's read tools or model changed since this source was approved: approve it again in Setup. Nothing was read",
+  15: "Its reads are waiting on a plan or rate limit. Nothing was read",
+  16: "Claude Code isn't installed, so nothing can be read through a Claude account",
 };
+// A connector source's read run (a Claude start and one short run) gets this long, not a plain source's minute.
+const CONNECTOR_TIMEOUT_MS = 200e3;
 const CONNECTION_MOVED = "The connected account was disconnected, reconnected or changed while it was read: that page was dropped and the position kept";
 const secretWords = (cli, ws, pairs, timeoutMs) => (pairs?.length
   ? [cli, "run", "--workspace", ws, "--timeout", String(Math.max(1, Math.ceil(timeoutMs / 1000))), ...pairs.flatMap((p) => ["--env", `${p.env}=${p.name}`]), "--"] : []);
@@ -285,7 +285,7 @@ export class AlwaysRunner {
     if (!id) return "";
     const f = parseConnections(await this.read(`${this.home()}/${CONNECTORS_DIR}/${ws}/connections.json`)).file;
     const c = f?.connections.find((x) => x.id === id);
-    return c && c.status === "connected" ? JSON.stringify([c.id, c.account, c.identity.team, c.identity.user, c.access, c.status]) : null;
+    return c && c.status === "connected" ? JSON.stringify([c.id, c.via, c.identity.team, c.identity.user, c.status]) : null;
   }
   // Whether the check simply has no business going on (the agent gone, renewed, paused or back in Setup; the source
   // removed; no active watch on it): then a page read meanwhile is dropped quietly, never a coverage gap.
@@ -310,12 +310,12 @@ export class AlwaysRunner {
       return { ok: false, error: "paused, stopped or expired" };
     }
     const identity = cur.src.approval.identity, gen = a0.gen;
-    // A connected account's source waits while its project's allowance is used up or it's rate limited (holds.json):
+    // A connected account's source waits while its Claude account's plan limit is reached or it's rate limited (holds.json):
     // said with when it tries again, and the reader isn't run, so the limit isn't asked again each check (F5).
     if (cur.src.meta?.connection) {
-      const h = holdFor(parseHolds(await this.read(`${this.home()}/${CONNECTORS_DIR}/holds.json`)), ws, cur.src.meta.connection, now);
+      const h = holdFor(parseHolds(await this.read(`${this.home()}/${CONNECTORS_DIR}/holds.json`)), ws, cur.src.meta.connection, now, cur.src.meta.via ?? null);
       if (h) {
-        await this.editState(cur.a, (st) => recordWaiting(st, sid, { why: holdWords(h, cur.src.meta.connectionName ?? "This account"), now }));
+        await this.editState(cur.a, (st) => recordWaiting(st, sid, { why: holdWords(h, cur.src.meta.connectionName ?? "This account", "Its Claude account"), now }));
         return { ok: true, waiting: true, held: h.scope };
       }
     }
@@ -440,14 +440,15 @@ export class AlwaysRunner {
       const argv = [...secretWords(this.secretCli(), a.ws, src.secretEnv, SOURCE_TIMEOUT_MS),
         "env", `HERDR_ALWAYS_SCOPE=${src.scope}`, `HERDR_ALWAYS_SOURCE=${src.id}`, "sh", "-c", 'exec sh -c "$1" <"$2"', "sh", src.command, input];
       let r;
-      try { r = await this.exec(argv[0], argv.slice(1), { cwd: src.folder, timeout: SOURCE_TIMEOUT_MS + (src.secretEnv?.length ? 5000 : 0) }); }
-      catch (e) { return { ok: false, error: /took longer|timed? ?out/i.test(String(e?.message ?? e)) ? "The check took over a minute and was stopped" : "The check couldn't start", kind: "timeout" }; }
+      const limit = src.meta?.connection ? CONNECTOR_TIMEOUT_MS : SOURCE_TIMEOUT_MS + (src.secretEnv?.length ? 5000 : 0);
+      try { r = await this.exec(argv[0], argv.slice(1), { cwd: src.folder, timeout: limit }); }
+      catch (e) { return { ok: false, error: /took longer|timed? ?out/i.test(String(e?.message ?? e)) ? `The check took over ${limit > SOURCE_TIMEOUT_MS + 5000 ? `${Math.round(limit / 60e3)} minutes` : "a minute"} and was stopped` : "The check couldn't start", kind: "timeout" }; }
       // Never what it printed on stderr: only its exit, and herdr-ws-secret's refusal by its kind, in fixed words.
       const refusal = r.code === 125 ? /^herdr-ws-secret: (not_found|expired|refused|denied|broker_down|failed): /m.exec(String(r.stderr ?? ""))?.[1] : null;
       if (refusal) return { ok: false, error: SECRET_WORDS[refusal] ?? SECRET_WORDS.failed, kind: "access" };
       if (r.code !== 0) {
         // A connected account's reader says why in fixed words (connector-slack-read.mjs's exit codes), never its stderr.
-        const said = src.meta?.connection ? CONNECTOR_EXIT[r.code]?.replace(/^Slack\b/, { github: "GitHub", googlecalendar: "Google Calendar", gmail: "Gmail" }[src.meta.kind] ?? "Slack") : null;
+        const said = src.meta?.connection ? CONNECTOR_EXIT[r.code] ?? null : null;
         return { ok: false, error: said ? `${said}: the last position is kept` : `The check ended with exit ${r.code}: the last position is kept`, kind: said && r.code !== 6 && r.code !== 8 ? "access" : "failed" };
       }
       const bytes = utf8Length(r.stdout);

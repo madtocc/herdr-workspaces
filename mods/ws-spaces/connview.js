@@ -1,26 +1,28 @@
 // Workspace settings > Connectors (wssettings.js draws it as its third tab): this workspace's connected accounts,
 // from the switcher's connector store (shared "workspaces.connectors", connfacts.js projection). Nothing here is part
-// of Save changes: Connect, Cancel and Rename go at once, as asks to the store (shared "workspaces.connectors.ask").
+// of Save changes: Add, Save, Cancel, Rename, Check again and Remove go at once, as asks to the store (shared
+// "workspaces.connectors.ask").
 //
-// Top: where the installation's Composio project stands (Set up opens Secrets on a new key kept for the connectors;
-// Open Secrets or Check again to repair one). Then the four services, each with its accounts (name, verified identity
-// and status, Rename), a sign-in waiting in the browser (Cancel), what the last sign-in came to, and the next action:
-// Connect (Add another account), or "Coming in a later update". Connect first shows where the account goes, who
-// handles the sign-in and what it may read (connfacts disclosure); Continue in browser starts it for this workspace.
-// Each account says who uses it (the always-on agents' projection, shared "workspaces.always"); an expired one says
-// when it last read and offers Reconnect (only the same verified identity can finish it). Disconnect first shows what
-// stops and what stays (connfacts disconnectPreview); a revocation Composio refused stays listed with Retry. A hold on
-// the project's allowance or an account's rate limit says what waits and until when.
+// Top: what this Mac has to read through: its Claude accounts (Settings > Accounts) and gh's logins, when they were last
+// looked at, and Check again. Then the four services, each with its accounts (name, verified identity, the Claude
+// account it's read through, who uses it, its state, Rename, Remove) and the next action: Add account, or why no
+// account can be added (no Claude account, the claude.ai connector not authorized for any, gh not signed in) with the
+// way to fix it (Settings > Accounts, claude.ai's connectors, gh auth login). Herdr asks for no key, token or password.
+// Add: pick one of the Claude accounts whose connector answers (none preselected); Herdr runs an identity read (a short
+// Claude run on Haiku, only the profile tool) and shows who the account is in the service; the person names it and
+// saves it, or cancels (nothing changes). An account whose connector stopped answering or that reported another
+// identity says why, when it last read, and Check again. Remove first shows what stops and what stays (connfacts
+// disconnectPreview). A plan limit on a Claude account or a rate limit says what waits and until when.
 //
 // Above the list, Accounts | Usage. Accounts also lists agents' one-time lookups waiting for you (Review opens the
 // request's prompt, connrequest.js). Usage lists this workspace's usage.jsonl (wssettings loadUsage, every 4 s while
-// shown): this month per service (scheduled checks, quiet and with new data apart; lookups allowed and not; their tool
-// calls; billing category unknown), then the newest rows (lookups and scheduled reads, or one kind), never content.
+// shown): this month per service (scheduled checks, quiet and with new data apart, with their read runs; lookups allowed
+// and not), then the newest rows (lookups and scheduled reads, or one kind), never content.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
-import { shared, setShared, openOverlay } from "herdr";
-import { STORE_KEY, ASK_KEY, ANSWER_KEY, SERVICES, serviceOf, disclosure, identityLabel, connectionNameProblem, dependents, usedByLabel, lastRead, disconnectPreview, holdFor, holdWords,
-  askWords, usageWords, USAGE_SHOWN } from "./connfacts.js";
+import { shared, setShared, openOverlay, run } from "herdr";
+import { STORE_KEY, ASK_KEY, ANSWER_KEY, SERVICES, serviceOf, identityLabel, connectionNameProblem, dependents, usedByLabel, lastRead, disconnectPreview, holdFor, holdWords,
+  askWords, usageWords, USAGE_SHOWN, serviceNeed, usableAccounts, viaLabel, CLAUDE_CONNECTORS_URL, toolWords, READ_MODEL } from "./connfacts.js";
 
 const rid = () => Math.random().toString(36).slice(2, 12).padEnd(8, "0");
 const minutesLeft = (at) => Math.max(0, Math.ceil((at - Date.now()) / 60e3));
@@ -51,70 +53,114 @@ function answered(dlg) {
   return { ...a, action: w.action };
 }
 
+// Settings on Accounts (ws-settings), as ws-status opens it.
+function openAccounts(cx) {
+  const at = Date.now();
+  setShared("workspaces.settings.section", { id: "accounts", at });
+  run("mod.open", { name: "ws-settings" });
+  cx?.timer?.after(400, () => { if (shared("workspaces.settings.section")?.at === at) run("mod.open", { name: "ws-settings" }); });
+}
+
 export function connectorsView(dlg, t, d, { stop, lit, button }) {
   const store = shared(STORE_KEY);
   const ws = dlg.wsId, wsName = d?.name ?? ws;
   const got = answered(dlg);
-  if (got && !got.ok) dlg.connError = got.error ?? "That didn't work";
-  if (got?.ok && got.action === "rename") { dlg.connRenaming = null; dlg.connError = null; }
-  const mine = store?.ws?.[ws] ?? { connections: [], attempts: [], revoking: [], said: {} };
+  if (got && !got.ok) { dlg.connError = got.error ?? "That didn't work"; if (got.action === "identify" && dlg.connAdd) dlg.connAdd.step = "pick"; }
+  if (got?.ok) dlg.connError = null;
+  if (got?.ok && got.action === "rename") dlg.connRenaming = null;
+  if (got?.ok && got.action === "identify" && dlg.connAdd) { dlg.connAdd = { ...dlg.connAdd, step: "named", pending: got.pending }; dlg.connNameIn.set_value(got.pending?.suggested ?? ""); dlg.connNameIn.focus(); }
+  if (got?.ok && (got.action === "add" || got.action === "cancel")) { dlg.connAdd = null; if (got.action === "add") dlg.connSaid = `${got.connection?.name ?? "The account"} is added to ${wsName}.`; }
+  const mine = store?.ws?.[ws] ?? { connections: [], pending: [] };
+  const accounts = store?.accounts ?? null;
   const agentsHere = shared("workspaces.always")?.ws?.[ws] ?? null;
   const now = Date.now();
-  const project = store?.project ?? null;
-  const ready = project?.state === "ready";
   const busy = Boolean(dlg.connWaiting);
   const line = (id, text, tone = "muted") => div().id(id).text_size(12).text_color(t[tone] ?? t.muted).child(text);
+  const rowsBox = (rows, idp) => v_flex().rounded(10).border_1().border_color(t.border).bg(t.background)
+    .children(rows.map(([k, v], i) => h_flex().id(`${idp}-${i}`).px(12).py(10).gap(12).items_start()
+      .when(i > 0, (el) => el.border_t_1().border_color(t.border))
+      .child(div().w(120).flex_none().text_size(12.5).text_color(t.muted).child(k))
+      .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.foreground).child(v))));
 
-  // The disclosure before a sign-in (criterion 2), in place of the list. Without a working project there's no sign-in
-  // to explain: the list says how to set it up.
-  if (dlg.connStart && store && !ready) dlg.connStart = null;
-  if (dlg.connStart) {
-    const dis = disclosure({ wsName, service: dlg.connStart });
-    return v_flex().flex_1().min_h(0).gap(12)
-      .child(div().text_size(14).font_semibold().text_color(t.foreground).child(dis.title))
-      .child(v_flex().rounded(10).border_1().border_color(t.border).bg(t.background)
-        .children(dis.rows.map(([k, v], i) => h_flex().id(`conn-dis-${i}`).px(12).py(10).gap(12).items_start()
-          .when(i > 0, (el) => el.border_t_1().border_color(t.border))
-          .child(div().w(120).flex_none().text_size(12.5).text_color(t.muted).child(k))
-          .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.foreground).child(v)))))
-      .child(line("conn-dis-note", "The sign-in belongs to this workspace even if you switch workspaces before it finishes. It expires after 10 minutes.", "dim"))
-      .child(h_flex().gap(8).justify_end()
-        .child(button("conn-dis-back", "Back", (cx) => { dlg.connStart = null; cx.notify(); }))
-        .child(button("conn-dis-go", dis.go, (cx) => { const service = dlg.connStart; dlg.connStart = null; dlg.connError = null; connAsk(dlg, { action: "connect", ws, service, attempt: `a-${rid()}` }, cx); }, { primary: true, off: !ready || busy })));
+  // Adding an account (criterion 2), in place of the list: the Claude account, then who it is, then its name.
+  if (dlg.connAdd) {
+    const a = dlg.connAdd, s = serviceOf(a.service);
+    const usable = usableAccounts(accounts, a.service);
+    const back = (cx) => { if (a.pending?.id) connAsk(dlg, { action: "cancel", ws, pending: a.pending.id }, cx); else { dlg.connAdd = null; dlg.connError = null; cx.notify(); } };
+    const head = v_flex().gap(4).child(div().text_size(14).font_semibold().text_color(t.foreground).child(`Add a ${s?.name ?? ""} account to ${wsName}`))
+      .child(line("conn-add-sub", `${wsName} only: other workspaces don't see it. Herdr reads it through the Claude account you pick, with that account's claude.ai ${s?.name} connector. It asks for no password or token.`, "dim"));
+    if (a.step === "named" && a.pending) {
+      const p = a.pending;
+      const nameProblem = p.already ? `Already in ${wsName} as ${p.already}` : connectionNameProblem(dlg.connNameIn.value(), mine.connections, null);
+      return v_flex().flex_1().min_h(0).gap(12).child(head)
+        .child(v_flex().id("conn-add-body").flex_1().min_h(0).overflow_y_scrollbar().gap(10)
+        .child(rowsBox([
+          ["Verified as", `${p.identity.userName} (${p.identity.user})`],
+          ["Slack workspace", p.identity.teamName],
+          ...(p.identity.email ? [["Email", p.identity.email]] : []),
+          ["Read through", viaLabel(p.via, accounts)],
+        ], "conn-add-who"))
+        .child(div().text_size(12).text_color(t.muted).child("Name it (agents' Setup shows this name)"))
+        .child(h_flex().id(stop("ws-set-conn-name", () => dlg.connNameIn.focus())).w(260).h(30).items_center()
+          .child(Input.new(dlg.connNameIn).w_full().h(30).px(8).rounded(6).border_1().border_color(lit("ws-set-conn-name") ? t.accent : t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+        .when(Boolean(nameProblem), (el) => el.child(line("conn-add-name-why", nameProblem, "blocked")))
+        .when(Boolean(dlg.connError), (el) => el.child(line("conn-error", dlg.connError, "blocked")))
+        .child(line("conn-add-expire", `Not saved until you press Save (this check is kept ${minutesLeft(p.expiresAt)} more minutes). Saving starts no watch: agents pick the account in Setup.`, "dim")))
+        .child(h_flex().flex_none().gap(8).justify_end()
+          .child(button("conn-add-cancel", "Cancel", back, { off: busy }))
+          .child(button("conn-add-save", "Save", (cx) => connAsk(dlg, { action: "add", ws, pending: p.id, name: dlg.connNameIn.value() }, cx), { primary: true, off: busy || Boolean(nameProblem) })));
+    }
+    const reading = a.step === "reading" && busy;
+    const others = (accounts?.claude ?? []).filter((x) => !usable.some((u) => u.id === x.id));
+    return v_flex().flex_1().min_h(0).gap(12).child(head)
+      .child(v_flex().id("conn-add-body").flex_1().min_h(0).overflow_y_scrollbar().gap(10)
+      .child(div().text_size(12.5).font_medium().text_color(t.foreground).child("Which Claude account?"))
+      .child(v_flex().gap(4).children(usable.map((x) => h_flex().id(`conn-add-acc-${x.id}`).h(32).px(10).gap(8).items_center().rounded(6).cursor_pointer().border_1()
+        .border_color(a.account === x.id ? t.accent : t.border).when(a.account === x.id, (el) => el.bg(t.selected)).hover((st) => st.bg(t.selected))
+        .on_click((_e, cx) => { if (!reading) { dlg.connAdd = { ...a, account: x.id }; cx.notify(); } })
+        .child(div().w(14).flex_none().text_color(a.account === x.id ? t.accent : t.dim).child(a.account === x.id ? "✓" : "○"))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(`Claude: ${x.label}`))
+        .child(div().flex_none().text_size(11.5).text_color(t.muted).child(`${s?.name} connector answers`)))))
+      .children(others.map((x) => line(`conn-add-off-${x.id}`, `Claude: ${x.label} · ${x.signedIn === false ? "signed out" : x.servers?.[a.service] === "needs-auth" ? `its ${s?.name} connector isn't authorized` : x.servers?.[a.service] ? `its ${s?.name} connector isn't available` : "not looked at yet"}`, "dim")))
+      .when(!usable.length, (el) => el.child(line("conn-add-none", serviceNeed(accounts, a.service)?.words ?? "No Claude account can read it yet.", "blocked")))
+      .child(line("conn-add-how", `Herdr runs one identity read on that account (a short Claude run on ${READ_MODEL === "haiku" ? "Haiku" : READ_MODEL}, allowed only ${toolWords(a.service, "identity")}) and shows who it is before anything is saved.`, "dim"))
+      .when(reading, (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(13).flex_none().text_color(t.muted))
+        .child(div().text_size(12.5).text_color(t.foreground).child(`Reading who this account is in ${s?.name}…`))))
+      .when(Boolean(dlg.connError), (el) => el.child(line("conn-error", dlg.connError, "blocked"))))
+      .child(h_flex().flex_none().gap(8).justify_end()
+        .child(button("conn-add-back", "Cancel", (cx) => { dlg.connAdd = null; dlg.connError = null; cx.notify(); }, { off: reading }))
+        .child(button("conn-add-read", "Check identity", (cx) => { const pending = `p-${rid()}`; dlg.connAdd = { ...a, step: "reading", pendingId: pending }; dlg.connError = null; connAsk(dlg, { action: "identify", ws, service: a.service, account: a.account, pending }, cx); },
+          { primary: true, off: busy || !a.account || !usable.some((u) => u.id === a.account) })));
   }
 
-  // Disconnect's preview (criterion 10), in place of the list: what stops, what stays. Cancel changes nothing.
+  // Remove's preview (criterion 10), in place of the list: what stops, what stays. Cancel changes nothing.
   if (dlg.connDisconnect) {
     const c = mine.connections.find((x) => x.id === dlg.connDisconnect);
     if (!c) dlg.connDisconnect = null;
     else {
       const pv = disconnectPreview(c, dependents(agentsHere, c.id));
       return v_flex().flex_1().min_h(0).gap(12)
-        .child(div().text_size(14).font_semibold().text_color(t.foreground).child(pv.title))
-        .child(div().text_size(12).text_color(t.muted).child(`${serviceOf(c.service)?.name ?? c.service} · ${identityLabel(c)}`))
-        .child(v_flex().rounded(10).border_1().border_color(t.border).bg(t.background)
-          .children(pv.rows.map(([k, v], i) => h_flex().id(`conn-dc-${i}`).px(12).py(10).gap(12).items_start()
-            .when(i > 0, (el) => el.border_t_1().border_color(t.border))
-            .child(div().w(120).flex_none().text_size(12.5).text_color(t.muted).child(k))
-            .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.foreground).child(v)))))
+        .child(div().flex_none().text_size(14).font_semibold().text_color(t.foreground).child(pv.title))
+        .child(div().text_size(12).text_color(t.muted).child(`${serviceOf(c.service)?.name ?? c.service} · ${identityLabel(c)} · ${viaLabel(c.via, accounts)}`))
+        .child(rowsBox(pv.rows, "conn-dc"))
         .child(h_flex().gap(8).justify_end()
-          .child(button("conn-dc-cancel", "Keep connected", (cx) => { dlg.connDisconnect = null; cx.notify(); }))
+          .child(button("conn-dc-cancel", "Keep it", (cx) => { dlg.connDisconnect = null; cx.notify(); }))
           .child(button("conn-dc-go", pv.go, (cx) => { const id = dlg.connDisconnect; dlg.connDisconnect = null; dlg.connError = null; connAsk(dlg, { action: "disconnect", ws, connection: id }, cx); }, { danger: true, off: busy })));
     }
   }
 
-  const openSecrets = (preset) => openOverlay({ mod: "ws-vault", kind: "dialog", modal: true, width: 940, height: 680, props: { workspace: ws, ...(preset ? { preset: "composio" } : {}) } });
+  // What this Mac reads through: its Claude accounts and gh, when they were looked at, Check again.
+  const checking = Boolean(store?.checking);
+  const claudeNames = (accounts?.claude ?? []).filter((x) => x.signedIn !== false).map((x) => x.label);
   const head = !store
     ? line("conn-loading", "Reading connections…")
-    : v_flex().id("conn-project").gap(8).px(12).py(10).rounded(10).border_1().flex_none()
-      .border_color(ready ? t.border : project?.state === "missing" ? t.input : t.working).bg(ready ? t.background : t.raised)
-      .child(div().text_size(12.5).text_color(ready ? t.muted : t.foreground).child(project?.words ?? ""))
-      .when(project?.action === "setup", (el) => el.child(h_flex().child(button("conn-setup", "Set up", () => openSecrets(true), { primary: true }))))
-      .when(project?.action === "open-secrets", (el) => el.child(h_flex().child(button("conn-secrets", "Open Secrets", () => openSecrets(true), { primary: true }))))
-      .when(project?.action === "verify", (el) => el.child(h_flex().child(button("conn-verify", "Check again", (cx) => connAsk(dlg, { action: "verify" }, cx), { off: busy }))))
-      // The project's allowance used up: every connected account waits (local sources go on), until when.
-      .when(Boolean(store?.holds?.project && now < store.holds.project.until), (el) => el.child(div().id("conn-hold").text_size(12).text_color(t.working).child(holdWords(store.holds.project)))
-        .when(ready, (e2) => e2.child(h_flex().child(button("conn-hold-check", "Try now", (cx) => connAsk(dlg, { action: "verify" }, cx), { small: true, off: busy })))));
+    : v_flex().id("conn-macs").gap(6).px(12).py(10).rounded(10).border_1().flex_none().border_color(t.border).bg(t.background)
+      .child(h_flex().gap(10).items_center()
+        .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.muted).child(!accounts
+          ? (checking ? "Looking at this Mac's Claude accounts and gh…" : "Herdr hasn't looked at this Mac's Claude accounts yet.")
+          : `Read through ${claudeNames.length ? `Claude: ${claudeNames.join(", ")}` : "no signed-in Claude account"}${accounts.gh?.logins?.length ? ` · gh: ${accounts.gh.logins.join(", ")}` : ""} · looked at ${when(accounts.at)}`))
+        .child(button("conn-look", checking ? "Checking…" : "Check again", (cx) => { dlg.connError = null; connAsk(dlg, { action: "accounts" }, cx); }, { small: true, off: checking || busy })))
+      .child(div().text_size(11.5).text_color(t.dim).child("Herdr keeps no password or token: each read runs on a Claude account's own claude.ai connectors (or gh), and only that service's read tools are allowed."));
 
   // Accounts | Usage.
   const paneBtn = (id, label) => h_flex().id(`conn-pane-${id}`).h(28).px(12).items_center().rounded(7).cursor_pointer().text_size(12.5)
@@ -134,24 +180,31 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
       .child(button(`conn-ask-review-${i}`, "Review", () => openOverlay({ mod: "ws-spaces", kind: "dialog", modal: true, width: 560, height: 640, props: { connectorRequest: { ws, id: r.id } } }), { small: true, primary: true }))))
     : null;
 
+  const fixButton = (s, need) => {
+    if (!need) return null;
+    if (need.fix === "accounts") return button(`conn-fix-${s.id}`, "Open Settings > Accounts", (cx) => openAccounts(cx), { small: true });
+    if (need.fix === "claude-connectors") return button(`conn-fix-${s.id}`, "Open claude.ai connectors", (cx) => cx.open_url(CLAUDE_CONNECTORS_URL), { small: true });
+    if (need.fix === "check") return button(`conn-fix-${s.id}`, "Check accounts", (cx) => connAsk(dlg, { action: "accounts" }, cx), { small: true, off: checking || busy });
+    return null;
+  };
   const rows = SERVICES.map((s) => {
     const conns = mine.connections.filter((c) => c.service === s.id);
-    const waiting = mine.attempts.filter((a) => a.service === s.id);
-    const said = Object.entries(mine.said ?? {}).map(([, v]) => v).sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0];
-    const action = !s.ready ? div().flex_none().text_size(12).text_color(t.dim).child("Coming in a later update")
-      : button(`conn-add-${s.id}`, conns.length ? "Add another account" : "Connect", (cx) => { dlg.connStart = s.id; dlg.connError = null; cx.notify(); },
-        { small: true, primary: ready && !conns.length, off: !ready || busy || waiting.length > 0 });
-    const accounts = conns.map((c, i) => {
+    const need = serviceNeed(accounts, s.id);
+    const action = !s.ready ? div().flex_none().text_size(12).text_color(t.dim).child("Adding comes in a later update")
+      : button(`conn-add-${s.id}`, conns.length ? "Add another account" : "Add account", (cx) => { dlg.connAdd = { service: s.id, step: "pick", account: null }; dlg.connError = null; dlg.connSaid = null; cx.notify(); },
+        { small: true, primary: !need && !conns.length, off: Boolean(need) || busy, why: need?.words });
+    const needRow = need && (s.ready || need.why !== "unchecked") ? h_flex().id(`conn-need-${s.id}`).pl(28).pr(12).py(8).gap(10).items_center().border_t_1().border_color(t.border)
+      .child(div().flex_1().min_w(0).text_size(12).text_color(s.ready ? t.working : t.dim).child(need.words))
+      .when(Boolean(fixButton(s, need)) && s.ready, (el) => el.child(fixButton(s, need))) : null;
+    const accountsRows = conns.map((c, i) => {
       const renaming = dlg.connRenaming === c.id;
       const nameProblem = renaming ? connectionNameProblem(dlg.connNameIn.value(), mine.connections, c.id) : null;
       const deps = dependents(agentsHere, c.id);
-      const expired = c.status === "expired";
-      const rate = holdFor({ connections: store?.holds?.connections ?? {} }, ws, c.id, now);
-      const reconnecting = waiting.some((a) => a.for === c.id);
-      // Who uses it (agents by name when there are several); an expired one, when it last read.
-      const names = [...new Set(deps.map((d) => d.agentName))];
+      const attention = c.status !== "connected";
+      const hold = holdFor(store?.holds ?? {}, ws, c.id, now, c.via);
+      const names = [...new Set(deps.map((x) => x.agentName))];
       const uses = names.length > 1 ? `${usedByLabel(deps)}: ${names.join(", ")}` : usedByLabel(deps);
-      const stateWords = expired ? "Sign-in expired" : c.status === "connected" ? (rate ? `Rate limited until ${when(rate.until)}` : "Connected") : "Needs attention";
+      const stateWords = attention ? "Needs attention" : hold ? (hold.kind === "plan" ? "Plan limit reached" : `Rate limited until ${when(hold.until)}`) : "Connected";
       const row = h_flex().id(`conn-${c.id}`).gap(10).items_center()
         .child(renaming
           ? h_flex().flex_1().min_w(0).gap(8).items_center()
@@ -160,43 +213,31 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
             .when(Boolean(nameProblem), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.blocked).child(nameProblem)))
           : v_flex().flex_1().min_w(0)
             .child(div().truncate().text_size(12.5).font_medium().text_color(t.foreground).child(c.name))
-            .child(div().truncate().text_size(11.5).text_color(t.muted).child(`${identityLabel(c)}`))
+            .child(div().truncate().text_size(11.5).text_color(t.muted).child(`${identityLabel(c)} · ${viaLabel(c.via, accounts)}`))
             .child(div().id(`conn-uses-${c.id}`).truncate().text_size(11.5).text_color(t.dim).child(uses)))
-        .child(div().flex_none().text_size(11.5).text_color(c.status === "connected" && !rate ? t.muted : t.working).child(stateWords))
+        .child(div().flex_none().text_size(11.5).text_color(!attention && !hold ? t.muted : t.working).child(stateWords))
         .children(renaming
           ? [button(`conn-ren-cancel-${i}`, "Cancel", (cx) => { dlg.connRenaming = null; cx.notify(); }, { small: true }),
             button(`conn-ren-save-${i}`, "Save", (cx) => connAsk(dlg, { action: "rename", ws, connection: c.id, name: dlg.connNameIn.value() }, cx), { small: true, primary: true, off: Boolean(nameProblem) || busy })]
           : [
-            ...(c.status !== "connected" ? [button(`conn-recon-${i}`, "Reconnect", (cx) => { dlg.connError = null; connAsk(dlg, { action: "reconnect", ws, connection: c.id, attempt: `a-${rid()}` }, cx); }, { small: true, primary: true, off: !ready || busy || reconnecting })] : []),
+            ...(attention ? [button(`conn-check-${i}`, "Check again", (cx) => { dlg.connError = null; connAsk(dlg, { action: "check", ws, connection: c.id }, cx); }, { small: true, primary: true, off: busy })] : []),
             button(`conn-ren-${i}`, "Rename", (cx) => { dlg.connRenaming = c.id; dlg.connNameIn.set_value(c.name); dlg.connNameIn.focus(); cx.notify(); }, { small: true, off: busy }),
-            button(`conn-dc-${i}`, "Disconnect", (cx) => { dlg.connDisconnect = c.id; dlg.connError = null; cx.notify(); }, { small: true, off: busy }),
+            button(`conn-dc-${i}`, "Remove", (cx) => { dlg.connDisconnect = c.id; dlg.connError = null; cx.notify(); }, { small: true, off: busy }),
           ]);
       return v_flex().id(`conn-acc-${c.id}`).pl(28).pr(12).py(8).gap(4).border_t_1().border_color(t.border)
         .child(row)
-        .when(expired, (el) => el.child(div().id(`conn-exp-${c.id}`).text_size(11.5).text_color(t.working)
-          .child(`Sign-in expired${c.expiredAt ? ` ${when(c.expiredAt)}` : ""} · Last successful read ${when(lastRead(deps))}. Reconnect signs in to this same account; its sources keep their approval and place.`)));
+        .when(attention, (el) => el.child(div().id(`conn-att-${c.id}`).text_size(11.5).text_color(t.working)
+          .child(`${c.why ?? "It stopped answering"}${c.attentionAt ? ` (seen ${when(c.attentionAt)})` : ""} · Last successful read ${when(lastRead(deps))}. Nothing reads through it until Check again finds the same account.`)))
+        .when(Boolean(hold), (el) => el.child(div().id(`conn-hold-${c.id}`).text_size(11.5).text_color(t.working).child(holdWords(hold, c.name, viaLabel(c.via, accounts)))));
     });
-    // Disconnected here, Composio's sign-in not revoked yet: why, and Retry. Access here stays off meanwhile.
-    const revoking = (mine.revoking ?? []).filter((r) => r.service === s.id).map((r, i) => h_flex().id(`conn-rev-${s.id}-${i}`).pl(28).pr(12).py(8).gap(10).items_center().border_t_1().border_color(t.border)
-      .child(div().flex_1().min_w(0).text_size(12).text_color(r.error ? t.blocked : t.muted)
-        .child(r.error ? `${r.name} is disconnected here, but Composio hasn't revoked its sign-in: ${r.error}. Nothing reads through it.` : `${r.name} is disconnected here; revoking its sign-in at Composio…`))
-      .when(Boolean(r.error), (el) => el.child(button(`conn-rev-retry-${s.id}-${i}`, "Retry", (cx) => connAsk(dlg, { action: "revoke", ws, connection: r.id }, cx), { small: true, off: busy || !ready }))));
-    const pending = waiting.map((a, i) => h_flex().id(`conn-wait-${s.id}-${i}`).pl(28).pr(12).py(8).gap(10).items_center().border_t_1().border_color(t.border)
-      .child(svg("mods/workspace-chrome/spinner.svg").size(13).flex_none().text_color(t.muted))
-      .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.foreground).child(`Waiting for you to sign in${a.for ? ` again to ${conns.find((c) => c.id === a.for)?.name ?? s.name}` : ` to ${s.name}`} in your browser · ${minutesLeft(a.expiresAt)} min left`))
-      .child(button(`conn-wait-cancel-${s.id}-${i}`, "Cancel", (cx) => connAsk(dlg, { action: "cancel", ws, attempt: a.id }, cx), { small: true, off: busy })));
-    const outcome = s.ready && said && Date.now() - (said.at ?? 0) < 10 * 60e3 && !waiting.length
-      ? div().id(`conn-said-${s.id}`).pl(28).pr(12).py(6).border_t_1().border_color(t.border).text_size(12).text_color(said.ok ? t.muted : t.blocked)
-        .child(said.ok ? `${said.name ?? "The account"} ${said.reused ? said.accessChanged ? "signed in again with other access: approve its sources again in each agent's Setup" : "signed in again: its sources keep their approval and place" : "is connected"}.` : said.error)
-      : null;
     return v_flex().id(`conn-svc-${s.id}`).flex_none()
       .child(h_flex().px(12).py(10).gap(10).items_center()
         .child(v_flex().flex_1().min_w(0)
           .child(div().text_size(13).font_semibold().text_color(s.ready ? t.foreground : t.muted).child(s.name))
-          .child(div().truncate().text_size(11.5).text_color(t.dim).child(s.what)))
+          .child(div().truncate().text_size(11.5).text_color(t.dim).child(`${s.what} · through ${s.via === "gh" ? "gh" : `a Claude account's ${s.name} connector`}`)))
         .child(action))
-      .children(accounts).children(pending).children(revoking)
-      .when(Boolean(outcome), (el) => el.child(outcome));
+      .when(Boolean(needRow), (el) => el.child(needRow))
+      .children(accountsRows);
   });
 
   return v_flex().flex_1().min_h(0).gap(10)
@@ -204,10 +245,11 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
     .child(head)
     .when(Boolean(askList), (el) => el.child(askList))
     .when(Boolean(dlg.connError), (el) => el.child(line("conn-error", dlg.connError, "blocked")))
+    .when(Boolean(dlg.connSaid) && !dlg.connError, (el) => el.child(line("conn-said", dlg.connSaid, "muted")))
     .child(v_flex().id("conn-list").flex_grow_0().flex_shrink_1().min_h(0).overflow_y_scrollbar().rounded(10).border_1().border_color(t.border).bg(t.background)
       .children(rows.map((r, i) => r.when(i > 0, (el) => el.border_t_1().border_color(t.border)))))
     .child(div().flex_none().text_size(12).text_color(t.dim)
-      .child(`Accounts connected here are ${wsName}'s only. Always-on agents pick one by name in Setup; connecting never starts a watch.`));
+      .child(`Accounts added here are ${wsName}'s only. Always-on agents pick one by name in Setup; adding one never starts a watch.`));
 }
 
 // Connectors > Usage: this month per service, then the newest rows. Words only, never a payload.
@@ -229,13 +271,13 @@ function usageView(dlg, t, { line, agentsHere }) {
     const o = sum[s.id];
     const sched = o.quiet.n + o.data.n + o.stopped.n;
     const parts = [];
-    if (sched) parts.push(`Scheduled: ${n(sched, "check", "checks")}, ${n(o.quiet.calls + o.data.calls + o.stopped.calls, "call", "calls")} (nothing new ${n(o.quiet.n, "check", "checks")} · ${o.quiet.calls}; with new data ${n(o.data.n, "check", "checks")} · ${o.data.calls}${o.stopped.n ? `; stopped ${o.stopped.n} · ${o.stopped.calls}` : ""})`);
+    if (sched) parts.push(`Scheduled: ${n(sched, "check", "checks")}, ${n(o.quiet.runs + o.data.runs + o.stopped.runs, "read run", "read runs")} (nothing new ${n(o.quiet.n, "check", "checks")} · ${o.quiet.runs}; with new data ${n(o.data.n, "check", "checks")} · ${o.data.runs}${o.stopped.n ? `; stopped ${o.stopped.n} · ${o.stopped.runs}` : ""})`);
     const lk = [o.allowed.n ? `${o.allowed.n} allowed · ${n(o.allowed.calls, "call", "calls")}` : null, o.other.n ? `${o.other.n} not allowed · ${n(o.other.content, "content call", "content calls")}` : null].filter(Boolean);
     if (lk.length) parts.push(`Lookups: ${lk.join("; ")}`);
     return h_flex().id(`conn-usum-${s.id}`).px(12).py(6).gap(12).items_start().border_t_1().border_color(t.border)
       .child(div().w(120).flex_none().text_size(12.5).font_medium().text_color(t.foreground).child(s.name))
       .child(v_flex().flex_1().min_w(0).child(div().text_size(12).text_color(t.muted).child(parts.join(" · ")))
-        .child(div().text_size(11.5).text_color(t.dim).child("Billing category: unknown (not verified with Composio)")));
+        .child(div().text_size(11.5).text_color(t.dim).child(o.measured ? `One read run measured: ${o.measured}` : "Plan use of one read run: not measured yet")));
   });
   const kind = dlg.usageKind ?? "all";
   const chip = (id, label) => h_flex().id(`conn-ukind-${id}`).h(24).px(10).items_center().rounded(6).cursor_pointer().text_size(12)
@@ -259,7 +301,7 @@ function usageView(dlg, t, { line, agentsHere }) {
       .children(svcRows)
       .when(idle.length > 0, (el) => el.child(div().id("conn-usum-idle").px(12).py(6).border_t_1().border_color(t.border).text_size(12).text_color(t.dim)
         .child(`Nothing yet: ${idle.join(", ")}`))))
-    .child(div().flex_none().text_size(11.5).text_color(t.dim).child("Calls are the tool calls Herdr made through your Composio project; compare them with the project's usage at composio.dev. Which allowance they count against isn't verified."))
+    .child(div().flex_none().text_size(11.5).text_color(t.dim).child("Read runs are short Claude runs on Haiku on the account's Claude account: they count against that account's plan (Herdr's status bar shows its usage). Tool calls are the connector tools those runs called."))
     .child(h_flex().gap(6).flex_none().child(chip("all", "All")).child(chip("lookups", "Lookups")).child(chip("scheduled", "Scheduled reads")))
     .child(v_flex().id("conn-ulist").flex_grow_0().flex_shrink_1().min_h(0).overflow_y_scrollbar().rounded(10).border_1().border_color(t.border).bg(t.background)
       .children(rows.length ? rows : [div().id("conn-uempty").px(12).py(10).text_size(12.5).text_color(t.muted).child("Nothing recorded yet.")]))

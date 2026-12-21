@@ -1,46 +1,47 @@
-// Workspace connectors' rules (connected accounts through the installation's Composio project), kept apart from
-// everything that reads files or talks to Composio so `node --test` can check them. Pure: no imports, nothing
-// Node-only. Copied byte for byte to ws-spaces (Workspace settings > Connectors) and ws-always (Setup's account
-// picker); the switcher's connectors.js and connectors/*.js (Node) use this copy.
+// Workspace connectors' rules (connected accounts read through a Claude account's own claude.ai connectors, or an
+// account the gh CLI is signed in to), kept apart from everything that reads files or runs a program so `node --test`
+// can check them. Pure: no imports, nothing Node-only. Copied byte for byte to ws-spaces (Workspace settings >
+// Connectors) and ws-always (Setup's account picker); the switcher's connectors.js and connectors/*.js (Node) use this copy.
 //
-// What is kept, under ~/.herdr/connectors (0700; files 0600; never a key, token or sign-in link):
-//   project.json             { v: 1, install, secret: { scope, name, createdAt, updatedAt }, authConfigs: { slack: "ac_…" },
-//                              verifiedAt, state?: "invalid" | "other-project", why? }   the installation's one project
-//   <ws>/connections.json    { v: 1, connections: [connection], attempts: [attempt], done: [attempt id], revoking: [revoke] }
-//     connection  { id: "c-…", service, name, account: "ca_…", identity: { team, teamName, user, userName, origin },
-//                   (Slack: the team id and name, the person's user id and name, https://<name>.slack.com; GitHub: team
-//                   "github.com", teamName "GitHub", user the numeric GitHub user id, userName the login,
-//                   origin https://github.com: the id stays when a login is renamed; Google Calendar: team "google.com",
-//                   teamName "Google", user and userName the primary calendar's address (the Google account's email,
-//                   lowercase), origin https://calendar.google.com; Gmail: the same, but the profile's address and
-//                   origin https://mail.google.com)
-//                   access: "<auth config>:<scopes>", status: "connected" | "expired", expiredAt?, connectedAt, verifiedAt }
-//     attempt     { id: "a-…", service, account: "ca_…" | null, for: "c-…" | null, startedAt, expiresAt }   a sign-in still
-//                 open (for: Reconnect of that connection, which only the same verified identity can finish)
-//     revoke      { id: "c-…", service, name, account, at, error? }   disconnected here; Composio's sign-in still to revoke
-//   holds.json               { v: 1, project: hold | null, connections: { "<ws>/<c-…>": hold } }   reads waiting
-//     hold        { kind: "allowance" | "rate", at, until, tries }   (the project's allowance used up; a rate limit)
-// A workspace's accounts are its own: Composio holds them under the user id herdr-<install>-<ws>, and nothing here
-// lists another workspace's file.
+// Herdr keeps no provider token, key or password: a read is a short headless `claude -p` run on the Claude account the
+// person picked (Settings > Accounts), on Haiku, allowed only that service's read tools by exact name (READ_TOOLS), or
+// (GitHub, a later slice) `gh api` under one signed-in login.
+//
+// What is kept, under ~/.herdr/connectors (0700; files 0600; never a token, a raw run output or a prompt):
+//   accounts.json            { v: 1, at, claude: [{ id, label, signedIn, servers: { slack: state, … }, checkedAt }], gh: {…} }
+//                            what the last look at this Mac's accounts found (cli.js status); a cache for the screens
+//   <ws>/connections.json    { v: 2, connections: [connection], pending: [pending] }
+//     connection  { id: "c-…", service, name, via: { kind: "claude", account: "<Settings > Accounts id>" },
+//                   identity: { team, teamName, user, userName, email?, origin? }, status: "connected" | "attention",
+//                   why?, attentionAt?, connectedAt, verifiedAt }
+//                   (Slack: team the workspace's name as the connector's profile gives it, lowercase; teamName as given;
+//                   user the person's Slack user id; userName their display name; origin https://<name>.slack.com once a
+//                   listing has shown it)
+//     pending     { id: "p-…", service, via, identity, at, expiresAt }   an identity read the person hasn't saved yet: never
+//                 a connection (nothing reads through it), gone on Cancel, Save or after 10 minutes
+//   holds.json               { v: 1, accounts: { "claude:<id>": hold }, connections: { "<ws>/<c-…>": hold } }   reads waiting
+//     hold        { kind: "plan" | "rate", at, until, tries }   (a Claude account's plan limit reached; a provider's rate limit)
+// A workspace's accounts are its own: nothing here lists another workspace's file. A version 1 connections.json (the
+// first build's, which read through another service) is read as empty: none of it is used.
 
 export const DIR = ".herdr/connectors";
 export const STORE_KEY = "workspaces.connectors";
 export const ASK_KEY = "workspaces.connectors.ask";
 export const ANSWER_KEY = "workspaces.connectors.answer";
-export const PURPOSE = "composio";
-export const ATTEMPT_MS = 10 * 60e3; // Composio's sign-in link lasts 10 minutes
-export const DONE_KEEP = 50;
+export const PENDING_MS = 10 * 60e3;       // an identity read waits this long to be saved
 export const NAME_MAX = 40;
-export const RATE_HOLD_MS = 10 * 60e3;     // a rate limit with no Retry-After: the reads wait this long
-export const ALLOWANCE_HOLD_MS = 60 * 60e3; // the allowance used up: one try an hour, then 2, 4… (a day at most)
+export const RATE_HOLD_MS = 10 * 60e3;     // a rate limit with no time to retry: the reads wait this long
+export const PLAN_HOLD_MS = 60 * 60e3;     // a Claude account's plan limit with no reset time: one try an hour, then 2, 4… (a day at most)
 
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 export const plainWs = (id) => typeof id === "string" && PLAIN.test(id);
-const CONN_ID = /^c-[a-z0-9]{6,20}$/, ATTEMPT_ID = /^a-[a-z0-9]{6,20}$/, ACCOUNT_ID = /^[A-Za-z0-9_-]{3,80}$/, AC_ID = /^[A-Za-z0-9_-]{3,80}$/;
+const CONN_ID = /^c-[a-z0-9]{6,20}$/, PENDING_ID = /^p-[a-z0-9]{6,20}$/;
 export const connId = (s) => typeof s === "string" && CONN_ID.test(s);
-export const attemptId = (s) => typeof s === "string" && ATTEMPT_ID.test(s);
-export const accountId = (s) => typeof s === "string" && ACCOUNT_ID.test(s);
-const SLACK_TEAM = /^T[A-Z0-9]{6,}$/, SLACK_USER = /^[UW][A-Z0-9]{6,}$/, SLACK_ORIGIN = /^https:\/\/[a-z0-9-]+\.slack\.com$/;
+export const pendingId = (s) => typeof s === "string" && PENDING_ID.test(s);
+// An account id as Settings > Accounts keeps it (accounts/facts.js validId): main, or 1-32 of a-z, 0-9, - and _.
+export const claudeAccountId = (s) => s === "main" || (typeof s === "string" && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(s));
+const SLACK_USER = /^[UW][A-Z0-9]{6,}$/, SLACK_ORIGIN = /^https:\/\/[a-z0-9-]+\.slack\.com$/;
+export const slackOrigin = (s) => typeof s === "string" && SLACK_ORIGIN.test(s);
 const GITHUB_ID = /^[1-9][0-9]{0,14}$/, GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 export const GITHUB_ORIGIN = "https://github.com";
 export const GOOGLECALENDAR_ORIGIN = "https://calendar.google.com";
@@ -48,7 +49,7 @@ export const GMAIL_ORIGIN = "https://mail.google.com";
 // A Gmail label a watch can select: a label of the person's own (Label_…) or one of Gmail's that mail arrives under.
 // Never Drafts, Spam, Trash, Unread or Chat (nothing arrives there, or membership follows read state).
 export const gmailLabelOk = (id) => typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id) && !/^(DRAFT|SPAM|TRASH|UNREAD|CHAT)$/.test(id);
-// A Google account's address, as its primary calendar's id names it (lowercase).
+// A Google account's address (lowercase).
 export const GOOGLE_EMAIL = /^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/;
 
 const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : null);
@@ -59,135 +60,104 @@ export const label = (v, max = 80) => str(v).replace(/[\u0000-\u001f\u007f]/g, "
 
 // --- services ---
 
-// The four services the spec names, in their order, all four working in this release. (A service not ready yet would
-// be listed with "Coming in a later update", so the list doesn't change shape when it arrives.)
+// The four services the spec names, in their order. `via` is what reaches them: a Claude account's claude.ai connector,
+// or gh. A service not ready yet is listed with "Coming in a later update", so the list doesn't change shape when it arrives.
 export const SERVICES = [
-  { id: "slack", name: "Slack", ready: true, what: "Conversations: messages and replies with author, time, excerpt and link" },
-  { id: "github", name: "GitHub", ready: true, what: "Pull requests waiting for your review" },
-  { id: "googlecalendar", name: "Google Calendar", ready: true, what: "New, moved and cancelled events" },
-  { id: "gmail", name: "Gmail", ready: true, what: "Messages under labels you pick" },
+  { id: "slack", name: "Slack", via: "claude", ready: true, what: "Conversations: messages and replies with author, time, excerpt and link" },
+  { id: "github", name: "GitHub", via: "gh", ready: false, what: "Pull requests waiting for your review" },
+  { id: "googlecalendar", name: "Google Calendar", via: "claude", ready: false, what: "New, moved and cancelled events" },
+  { id: "gmail", name: "Gmail", via: "claude", ready: false, what: "Messages under labels you pick" },
 ];
 export const serviceOf = (id) => SERVICES.find((s) => s.id === id) ?? null;
 
-// Slack's user-token scopes Herdr asks for: lists and history, never a write.
-export const SLACK_USER_SCOPES = ["channels:read", "channels:history", "groups:read", "groups:history", "im:read", "im:history", "mpim:read", "users:read"];
-// GitHub's OAuth scope Herdr asks for: "repo" is the only one that reaches private repositories' pull requests, and
-// GitHub can't limit it to reading. Herdr only runs the named GitHub reads through it (connector-github-read.mjs).
-export const GITHUB_SCOPES = ["repo"];
-export const GITHUB_PERMISSIONS = [
-  "See your repositories, their pull requests, review requests and reviews",
-  "GitHub can't limit this sign-in to reading private repositories: what it grants could also change them. Herdr only runs GitHub's reads through it, never one that comments, reviews, merges or edits",
-];
-// Google Calendar's OAuth scope Herdr asks for: read-only, calendars and their events (Google can't write through it).
-export const GOOGLECALENDAR_SCOPES = ["https://www.googleapis.com/auth/calendar.readonly"];
-export const GOOGLECALENDAR_PERMISSIONS = [
-  "See your calendars' names and the events in them: titles, times, time zones and whether they're cancelled",
-  "Read-only: Google doesn't let this sign-in create, change, accept or delete an event",
-];
-// Gmail's OAuth scope Herdr asks for: read-only. Google refuses every change through it: no label added or removed,
-// nothing marked read, moved, sent or deleted.
-export const GMAIL_SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"];
-export const GMAIL_PERMISSIONS = [
-  "See your labels and the messages in your mailbox: sender, subject, time and text",
-  "Read-only: Google doesn't let this sign-in send, delete or move mail, change its labels or mark it read. Herdr reads only the messages under the labels a watch selects, and never their attachments",
-];
-// The scopes asked for each service's sign-in.
-export const scopesOf = (service) => (service === "github" ? GITHUB_SCOPES : service === "slack" ? SLACK_USER_SCOPES : service === "googlecalendar" ? GOOGLECALENDAR_SCOPES
-  : service === "gmail" ? GMAIL_SCOPES : []);
-// The same, as the person reads them before signing in.
-export const SLACK_PERMISSIONS = [
-  "See the names of your channels, direct messages and people",
-  "Read messages and replies in channels, private channels and direct messages you're in",
-  "Nothing that posts, edits, deletes, reacts or marks anything read",
-];
+// --- the read run: which claude.ai connector, which tools ---
 
-// What the person sees before Connect opens the browser (the spec's criterion 2): where the account lands, the
-// service, who handles the credentials and what's read, and the permissions asked for.
-export function disclosure({ wsName, service }) {
+// The connector's server as a Claude run lists it (its init event's mcp_servers), and the prefix of its tools' names.
+export const CONNECTOR_SERVER = { slack: "claude.ai Slack", googlecalendar: "claude.ai Google Calendar", gmail: "claude.ai Gmail" };
+export const TOOL_PREFIX = { slack: "mcp__claude_ai_Slack__", googlecalendar: "mcp__claude_ai_Google_Calendar__", gmail: "mcp__claude_ai_Gmail__" };
+// The read tools each operation may call, by exact name. A tool this list doesn't name is refused in the run (Claude's
+// dontAsk mode refuses what isn't allowed, and every other tool the connector offers is denied by name), so a new or
+// renamed connector tool never becomes callable by itself. identity: who the account is; browse: Setup's search of
+// conversations and people (names and ids, no message); watch: an approved source's read. Gmail and Google Calendar's
+// lists come with their slices.
+export const READ_TOOLS = {
+  slack: {
+    identity: ["slack_read_user_profile"],
+    browse: ["slack_read_user_profile", "slack_search_channels", "slack_search_users"],
+    watch: ["slack_read_user_profile", "slack_read_channel", "slack_read_thread"],
+  },
+};
+// The tools that write, named so they are denied even if a person's own settings allow them. Never in any read list.
+export const WRITE_TOOLS = {
+  slack: ["slack_send_message", "slack_send_message_draft", "slack_schedule_message", "slack_create_canvas", "slack_update_canvas"],
+};
+// The model every read run uses (spec Q7, Q8): the smallest, so a check uses little of the account's plan.
+export const READ_MODEL = "haiku";
+export const toolNames = (service, op) => arr(READ_TOOLS[service]?.[op]).map((t) => `${TOOL_PREFIX[service]}${t}`);
+export const writeToolNames = (service) => arr(WRITE_TOOLS[service]).map((t) => `${TOOL_PREFIX[service]}${t}`);
+// What a source's approval pins of its reads: the model and the exact tools. A change to either (Herdr's list or the
+// model) needs the source approved again.
+export const accessOf = (service, op = "watch") => `${READ_MODEL}:${toolNames(service, op).join(",")}`.slice(0, 600);
+// "Slack's read tools: read user profile, read channel, read thread": the tools in words, for approval.
+export const toolWords = (service, op = "watch") => arr(READ_TOOLS[service]?.[op]).map((t) => t.replace(/^slack_/, "").replace(/_/g, " ")).join(", ");
+
+// A connector's state on one Claude account, as the account check found it: "connected" (its tools answer),
+// "needs-auth" (added in claude.ai but not authorized), "absent" (not set up for this account), "failed" (it didn't
+// connect), or null (not looked at yet).
+export const CONNECTOR_STATES = ["connected", "needs-auth", "absent", "failed"];
+// Where each fix is made.
+export const CLAUDE_CONNECTORS_URL = "https://claude.ai/settings/connectors";
+
+// --- this Mac's accounts (accounts.json, written by cli.js status) ---
+
+export function parseAccounts(text) {
+  let o = null;
+  try { o = text == null || !String(text).trim() ? null : JSON.parse(String(text)); } catch { o = null; }
+  const f = obj(o);
+  if (!f || f.v !== 1) return null;
+  const claude = arr(f.claude).filter((a) => obj(a) && claudeAccountId(a.id)).map((a) => {
+    const servers = {};
+    for (const [k, v] of Object.entries(obj(a.servers) ?? {})) if (CONNECTOR_SERVER[k] && CONNECTOR_STATES.includes(v)) servers[k] = v;
+    return { id: a.id, label: label(a.label, 60) || a.id, signedIn: a.signedIn === true ? true : a.signedIn === false ? false : null, servers, checkedAt: num(a.checkedAt), ...(a.error ? { error: label(a.error, 200) } : {}) };
+  });
+  const g = obj(f.gh);
+  const gh = g ? { installed: g.installed === true, logins: arr(g.logins).filter((l) => GITHUB_LOGIN.test(str(l))), checkedAt: num(g.checkedAt) } : null;
+  return { v: 1, at: num(f.at), installed: f.installed !== false, claude, gh };
+}
+export const serializeAccounts = (a) => JSON.stringify(a, null, 2) + "\n";
+
+// Why a service has no usable account on this Mac, with the way to fix it, or null when one is usable (Criterion 1).
+//   { why, words, fix: "accounts" | "claude-connectors" | "gh-login" | "install" | "check" }
+// The words name each Claude account whose connector isn't usable (by its Settings > Accounts name).
+export function serviceNeed(accounts, service) {
   const s = serviceOf(service);
   if (!s) return null;
-  return {
-    title: `Connect ${s.name} to ${wsName}`,
-    rows: [
-      ["Workspace", `${wsName} only. Other workspaces don't see this account.`],
-      ["Service", `${s.name}, read-only`],
-      ["Who handles it", `Your browser signs in to ${s.name}. Composio, under your own project, keeps the credentials and passes read results to this Mac. Herdr never sees your password or token.`],
-      ["Permissions", s.id === "slack" ? SLACK_PERMISSIONS.join(". ") + "." : s.id === "github" ? GITHUB_PERMISSIONS.join(". ") + "."
-        : s.id === "googlecalendar" ? GOOGLECALENDAR_PERMISSIONS.join(". ") + "." : s.id === "gmail" ? GMAIL_PERMISSIONS.join(". ") + "." : "Read-only"],
-    ],
-    go: "Continue in browser",
-  };
-}
-
-// --- the project (one per installation) ---
-
-// The Composio user id a workspace's accounts are kept under.
-export const composioUser = (install, ws) => `herdr-${install}-${ws}`;
-export const newInstallId = (rand) => String(rand).replace(/[^a-z0-9]/g, "").slice(0, 12).padEnd(12, "0");
-
-export function parseProject(text) {
-  if (text == null || !String(text).trim()) return { project: null, error: null };
-  let o;
-  try { o = JSON.parse(String(text)); } catch { return { project: null, error: "project.json isn't valid JSON" }; }
-  const p = obj(o);
-  if (!p || p.v !== 1) return { project: null, error: "project.json isn't version 1" };
-  const sec = obj(p.secret);
-  const authConfigs = {};
-  for (const [k, v] of Object.entries(obj(p.authConfigs) ?? {})) if (serviceOf(k) && AC_ID.test(str(v))) authConfigs[k] = v;
-  return {
-    project: {
-      v: 1, install: /^[a-z0-9]{12}$/.test(str(p.install)) ? p.install : null,
-      secret: sec && str(sec.name) ? { scope: str(sec.scope) || "global", name: sec.name, createdAt: num(sec.createdAt), updatedAt: num(sec.updatedAt) } : null,
-      authConfigs, verifiedAt: num(p.verifiedAt),
-      // A failed check, and the key value it was made on (a changed value is checked again).
-      ...(["invalid", "other-project"].includes(p.state) ? { state: p.state, why: label(p.why, 200), stateKey: { createdAt: num(obj(p.stateKey)?.createdAt), updatedAt: num(obj(p.stateKey)?.updatedAt) } } : {}),
-    },
-    error: null,
-  };
-}
-export const serializeProject = (p) => JSON.stringify(p, null, 2) + "\n";
-
-// The project key's secret among the vault's entries (vaultfacts parseMeta's): the global Standard ones kept for
-// the connectors. A workspace's own secret of the same name never counts.
-export const projectKeys = (entries) => arr(entries).filter((e) => e && e.purpose === PURPOSE && e.scope === "global");
-
-// Where the project stands, for Connectors' head line and before every connector operation:
-//   { state, words, action: "setup" | "open-secrets" | "verify" | null, key: entry | null }
-//   missing       no key: Set up
-//   ambiguous     more than one key kept for the connectors: keep one
-//   expired       the key's expiry passed
-//   invalid       Composio refused the key (last check)
-//   other-project the key now in Secrets belongs to another project than the connections were made in
-//   unverified    the key changed since the connections were made: verify it's the same project before reads go on
-//   ready         set up (verified, or never used yet)
-export function projectState(entries, project, now = Date.now()) {
-  const keys = projectKeys(entries);
-  if (!keys.length) {
-    return { state: "missing", key: null, action: "setup",
-      words: project?.secret ? `The Composio project key (${project.secret.name}) isn't in Secrets any more. Set up adds it again; connections stay stopped until then.`
-        : "Connectors sign in through your own Composio Platform project. Set up adds its project key to Secrets, once for this Mac; then each workspace connects its own accounts." };
+  if (!accounts) return { why: "unchecked", words: "Herdr hasn't looked at this Mac's accounts yet.", fix: "check" };
+  if (s.via === "gh") {
+    if (!accounts.gh?.installed) return { why: "no-gh", words: "The gh command isn't installed: install GitHub's CLI, then sign in with gh auth login.", fix: "gh-login" };
+    if (!accounts.gh.logins.length) return { why: "gh-signed-out", words: "gh isn't signed in to GitHub: run gh auth login in a terminal, then Check again.", fix: "gh-login" };
+    return null;
   }
-  if (keys.length > 1) return { state: "ambiguous", key: null, action: "open-secrets", words: `Secrets holds ${keys.length} Composio project keys (${keys.map((k) => k.name).join(", ")}). Keep one: connectors stop until then.` };
-  const key = keys[0];
-  if (typeof key.expiresAt === "number" && now >= key.expiresAt) return { state: "expired", key, action: "open-secrets", words: `The Composio project key (${key.name}) has expired. Replace its value or extend it in Secrets.` };
-  const failed = project?.state && !boundChanged(project.stateKey, key);
-  if (project?.state && !failed) return { state: "unverified", key, action: "verify", words: `The Composio project key (${key.name}) changed. Herdr checks it before any read goes on.` };
-  if (project?.state === "invalid") return { state: "invalid", key, action: "open-secrets", words: `Composio refused the project key (${key.name})${project.why ? `: ${project.why}` : ""}. Replace its value in Secrets with a working Platform project key.` };
-  if (project?.state === "other-project") return { state: "other-project", key, action: "open-secrets", words: `The key in Secrets (${key.name}) belongs to a different Composio project than these connections. Put the original project's key back; reads stay stopped until then.` };
-  if (project?.secret && boundChanged(project.secret, key)) return { state: "unverified", key, action: "verify", words: `The Composio project key (${key.name}) changed. Herdr checks it's the same project before any read goes on.` };
-  return { state: "ready", key, action: null, words: project?.verifiedAt ? "Your Composio project is set up for every workspace on this Mac." : "Your Composio project key is in Secrets. Connect an account to check it." };
+  if (!accounts.installed) return { why: "no-claude", words: "Claude Code isn't installed on this Mac: Herdr reads through a Claude account's connectors.", fix: "install" };
+  const signed = accounts.claude.filter((a) => a.signedIn !== false);
+  if (!signed.length) return { why: "no-account", words: "No Claude account is signed in. Add or sign in to one in Settings > Accounts.", fix: "accounts" };
+  if (signed.some((a) => a.servers[service] === "connected")) return null;
+  const name = s.name;
+  const off = signed.map((a) => `${a.label}${a.servers[service] === "needs-auth" ? " (not authorized)" : a.servers[service] === "failed" ? " (didn't connect)" : a.servers[service] ? "" : " (not checked)"}`);
+  return { why: "not-authorized", words: `The claude.ai ${name} connector isn't authorized for ${off.join(", ")}. Authorize it in claude.ai (Settings > Connectors), signed in as that account, then Check again.`, fix: "claude-connectors" };
 }
-// The bound secret is still the same one, unchanged: same created time (a rename keeps it) and same last change.
-export function boundChanged(bound, key) {
-  if (!bound || !key) return true;
-  if (bound.createdAt != null && key.createdAt != null && bound.createdAt !== key.createdAt) return true;
-  return bound.updatedAt != null && key.updatedAt != null && bound.updatedAt !== key.updatedAt;
-}
-export const bindingOf = (key) => ({ scope: key.scope, name: key.name, createdAt: key.createdAt ?? null, updatedAt: key.updatedAt ?? null });
+// The Claude accounts a service can be added from (its connector answers), main first.
+export const usableAccounts = (accounts, service) => arr(accounts?.claude).filter((a) => a.signedIn !== false && a.servers?.[service] === "connected");
+// "Claude: Work": a Claude account as the rows name it.
+export const viaLabel = (via, accounts = null) => {
+  if (via?.kind === "gh") return `gh: ${via.login}`;
+  const a = arr(accounts?.claude).find((x) => x.id === via?.account);
+  return `Claude: ${a?.label ?? (via?.account === "main" ? "main account" : `account ${via?.account ?? "?"}`)}`;
+};
 
 // --- a workspace's connections ---
 
-// A verified identity in its service's shape, or null. GitHub's: its numeric user id (stable) and login.
+// A verified identity in its service's shape, or null.
 function identityOf(v, service = "slack") {
   const i = obj(v);
   if (!i) return null;
@@ -199,50 +169,58 @@ function identityOf(v, service = "slack") {
     const email = str(i.user).toLowerCase();
     return GOOGLE_EMAIL.test(email) ? { team: "google.com", teamName: "Google", user: email, userName: email, origin: service === "gmail" ? GMAIL_ORIGIN : GOOGLECALENDAR_ORIGIN } : null;
   }
-  const team = SLACK_TEAM.test(str(i.team)) ? i.team : null, user = SLACK_USER.test(str(i.user)) ? i.user : null;
-  if (!team || !user) return null;
-  return { team, teamName: label(i.teamName) || team, user, userName: label(i.userName) || user, origin: SLACK_ORIGIN.test(str(i.origin)) ? i.origin : null };
+  const user = SLACK_USER.test(str(i.user)) ? i.user : null;
+  if (!user) return null;
+  const teamName = label(i.teamName, 80);
+  const email = label(i.email, 200).toLowerCase();
+  return { team: label(i.team, 80).toLowerCase() || teamName.toLowerCase() || "slack", teamName: teamName || "Slack", user, userName: label(i.userName) || user,
+    ...(/^[^@\s]{1,64}@[^@\s]{1,200}$/.test(email) ? { email } : {}), origin: slackOrigin(i.origin) ? i.origin : null };
+}
+// A Slack identity from the connector's profile answer (the read run's structured output): { user, userName, teamName,
+// email }. The workspace's name is its team (lowercase): another workspace, or another person, is another identity.
+export const slackIdentityOf = (o) => identityOf({ user: str(o?.user).trim(), userName: o?.userName, teamName: o?.teamName, team: o?.teamName, email: o?.email }, "slack");
+function viaOf(v) {
+  const x = obj(v);
+  if (x?.kind === "claude" && claudeAccountId(x.account)) return { kind: "claude", account: x.account };
+  if (x?.kind === "gh" && GITHUB_LOGIN.test(str(x.login))) return { kind: "gh", login: x.login };
+  return null;
 }
 function connectionOf(v) {
   const c = obj(v);
-  if (!c || !connId(c.id) || !serviceOf(c.service) || !accountId(c.account)) return null;
-  const identity = identityOf(c.identity, c.service);
-  if (!identity) return null;
-  return { id: c.id, service: c.service, name: label(c.name, NAME_MAX) || nameBase(identity, c.service), account: c.account, identity,
-    access: typeof c.access === "string" ? c.access.slice(0, 600) : null,
-    status: c.status === "connected" ? "connected" : c.status === "expired" ? "expired" : "attention", ...(c.status === "expired" ? { expiredAt: num(c.expiredAt) } : {}),
+  if (!c || !connId(c.id) || !serviceOf(c.service)) return null;
+  const via = viaOf(c.via), identity = identityOf(c.identity, c.service);
+  if (!via || !identity) return null;
+  return { id: c.id, service: c.service, name: label(c.name, NAME_MAX) || nameBase(identity, c.service), via, identity,
+    status: c.status === "connected" ? "connected" : "attention", ...(c.status !== "connected" ? { why: label(c.why, 240) || null, attentionAt: num(c.attentionAt) } : {}),
     connectedAt: num(c.connectedAt), verifiedAt: num(c.verifiedAt) };
 }
-function revokeOf(v) {
-  const r = obj(v);
-  if (!r || !connId(r.id) || !serviceOf(r.service) || !accountId(r.account)) return null;
-  return { id: r.id, service: r.service, name: label(r.name, NAME_MAX) || r.id, account: r.account, at: num(r.at) ?? 0, ...(r.error ? { error: label(r.error, 240) } : {}) };
+function pendingOf(v) {
+  const p = obj(v);
+  if (!p || !pendingId(p.id) || !serviceOf(p.service)) return null;
+  const via = viaOf(p.via), identity = identityOf(p.identity, p.service);
+  return via && identity ? { id: p.id, service: p.service, via, identity, at: num(p.at) ?? 0, expiresAt: num(p.expiresAt) ?? 0 } : null;
 }
-function attemptOf(v) {
-  const a = obj(v);
-  if (!a || !attemptId(a.id) || !serviceOf(a.service)) return null;
-  return { id: a.id, service: a.service, account: accountId(a.account) ? a.account : null, for: connId(a.for) ? a.for : null, startedAt: num(a.startedAt) ?? 0, expiresAt: num(a.expiresAt) ?? 0 };
-}
-export const emptyConnections = () => ({ v: 1, connections: [], attempts: [], done: [], revoking: [] });
+export const emptyConnections = () => ({ v: 2, connections: [], pending: [] });
 export function parseConnections(text) {
   if (text == null || !String(text).trim()) return { file: emptyConnections(), error: null };
   let o;
   try { o = JSON.parse(String(text)); } catch { return { file: null, error: "connections.json isn't valid JSON" }; }
   const f = obj(o);
-  if (!f || f.v !== 1) return { file: null, error: "connections.json isn't version 1" };
-  return { file: { v: 1, connections: arr(f.connections).map(connectionOf).filter(Boolean), attempts: arr(f.attempts).map(attemptOf).filter(Boolean),
-    done: arr(f.done).filter(attemptId).slice(-DONE_KEEP), revoking: arr(f.revoking).map(revokeOf).filter(Boolean) }, error: null };
+  // The first build's file (version 1): nothing in it is used; it's replaced on the next change.
+  if (f && f.v === 1) return { file: emptyConnections(), error: null, old: true };
+  if (!f || f.v !== 2) return { file: null, error: "connections.json isn't version 2" };
+  return { file: { v: 2, connections: arr(f.connections).map(connectionOf).filter(Boolean), pending: arr(f.pending).map(pendingOf).filter(Boolean) }, error: null };
 }
 export const serializeConnections = (f) => JSON.stringify(f, null, 2) + "\n";
 
-// A new connection's name: Slack's team name, GitHub's login, a Google account's address.
+// A new connection's name: Slack's workspace name, GitHub's login, a Google account's address.
 const nameBase = (id, service) => (service === "github" || service === "googlecalendar" || service === "gmail" ? id.userName : id.teamName);
 // Two identities are the same account: the same team and the same person in it (GitHub: the same user id).
 export const identityMatches = (a, b) => Boolean(a && b && a.team === b.team && a.user === b.user);
-// "Acme · Alex (T0123ABC)": the verified identity, as pickers and rows show it.
+// "Acme · Alex (U0123ABC)": the verified identity, as pickers and rows show it.
 export const identityLabel = (c) => (!c?.identity ? "" : c.service === "github" ? `@${c.identity.userName} on GitHub (id ${c.identity.user})`
   : c.service === "googlecalendar" ? `${c.identity.userName} on Google Calendar` : c.service === "gmail" ? `${c.identity.userName} on Gmail`
-  : `${c.identity.teamName} · ${c.identity.userName} (${c.identity.team})`);
+  : `${c.identity.teamName} · ${c.identity.userName} (${c.identity.user})`);
 // "Slack · Acme": the account by its name and service.
 export const connectionLabel = (c) => `${serviceOf(c?.service)?.name ?? c?.service} · ${c?.name ?? ""}`;
 
@@ -261,55 +239,37 @@ export function connectionNameProblem(name, connections, id) {
   if (arr(connections).some((c) => c.id !== id && c.name.toLowerCase() === n.toLowerCase())) return "Another account here has that name";
   return null;
 }
+// The name a pending identity is offered under: the workspace's name, made unique here.
+export const suggestedName = (file, p) => uniqueName(nameBase(p.identity, p.service), file?.connections ?? []);
 
-// What a connection may read, as its sources pin it: the auth config it was made under and the scopes asked for. A
-// reconnect under other access keeps the connection, but its sources' approvals no longer match (approve again).
-export const accessOf = (authConfig, scopes) => `${String(authConfig ?? "")}:${arr(scopes).join(",")}`.slice(0, 600);
-
-// A finished sign-in written into its own workspace's file: the attempt goes (and is remembered as done, so it can't
-// finish twice); a verified identity already connected here takes the new account (its id, its sources and their
-// positions stay); else a new connection. A Reconnect (attempt.for) finishes only for that connection's identity.
-// { file, connection, reused, oldAccount, accessChanged } or { error, outcome? } when it can't.
-export function finishAttempt(file, { attempt, account, identity, now, newId, access = null }) {
-  if (!file || !attemptId(attempt)) return { error: "No such sign-in" };
-  if (file.done.includes(attempt)) return { error: "This sign-in already finished" };
-  const a = file.attempts.find((x) => x.id === attempt);
-  if (!a) return { error: "This sign-in was cancelled or has expired" };
-  const id = identityOf(identity, a.service);
-  if (!id) return { error: "The service didn't say which account signed in" };
-  const done = [...file.done, attempt].slice(-DONE_KEEP);
-  const attempts = file.attempts.filter((x) => x.id !== attempt);
-  const same = file.connections.find((c) => c.service === a.service && identityMatches(c.identity, id));
-  if (a.for) {
-    const target = file.connections.find((c) => c.id === a.for);
-    if (!target) return { error: "The account this sign-in was reconnecting was disconnected meanwhile: nothing changed", outcome: "gone" };
-    if (!identityMatches(target.identity, id)) return { error: `That signed in as ${identityLabel({ service: a.service, identity: id })}, not ${target.name}'s account (${identityLabel(target)}): nothing changed. Use Add another account to connect it as its own.`, outcome: "other-account" };
-  }
-  if (same) {
-    const connection = { ...same, account, identity: { ...id }, access: access ?? same.access ?? null, status: "connected", verifiedAt: now };
-    delete connection.expiredAt;
-    return { file: { ...file, attempts, done, connections: file.connections.map((c) => (c.id === same.id ? connection : c)) }, connection, reused: true,
-      oldAccount: same.account !== account ? same.account : null, accessChanged: Boolean(same.access && access && same.access !== access) };
-  }
-  const connection = { id: newId, service: a.service, name: uniqueName(nameBase(id, a.service), file.connections), account, identity: id, access, status: "connected", connectedAt: now, verifiedAt: now };
-  return { file: { ...file, attempts, done, connections: [...file.connections, connection] }, connection, reused: false, oldAccount: null, accessChanged: false };
+// A pending identity saved as a connection under the person's name (criterion 2). The same verified identity of the
+// same service already here (through any Claude account) is refused: one connection per identity, so two names never
+// stand for one account. { file, connection } or { error, outcome }.
+export function savePending(file, { pending, name, now, newId }) {
+  if (!file || !pendingId(pending)) return { error: "No such identity check", outcome: "gone" };
+  const p = file.pending.find((x) => x.id === pending);
+  if (!p) return { error: "This identity check was cancelled or has expired: add the account again", outcome: "gone" };
+  if (now >= p.expiresAt) return { error: "This identity check is over 10 minutes old: add the account again", outcome: "expired" };
+  const why = connectionNameProblem(name, file.connections, null);
+  if (why) return { error: why, outcome: "name" };
+  const same = file.connections.find((c) => c.service === p.service && identityMatches(c.identity, p.identity));
+  if (same) return { error: `${same.name} is already this account (${identityLabel(same)}): nothing was added`, outcome: "duplicate" };
+  const connection = { id: newId, service: p.service, name: label(name, NAME_MAX), via: { ...p.via }, identity: { ...p.identity }, status: "connected", connectedAt: now, verifiedAt: now };
+  return { file: { ...file, pending: file.pending.filter((x) => x.id !== pending), connections: [...file.connections, connection] }, connection };
 }
-// Open attempts that have passed their time.
-export const expiredAttempts = (file, now) => arr(file?.attempts).filter((a) => now >= a.expiresAt);
+// Pending identities past their time, dropped.
+export const prunePending = (file, now) => ({ ...file, pending: arr(file?.pending).filter((p) => now < p.expiresAt) });
 
 // --- what the screens get (shared "workspaces.connectors") ---
 
-// { at, project: { state, words, action, keyName }, ws: { [ws]: { connections: [{ id, service, name, identity, status,
-// connectedAt }], attempts: [{ id, service, expiresAt }], error? } } }. No Composio account id, nothing secret.
-export function projectView(st) {
-  return { state: st.state, words: st.words, action: st.action, keyName: st.key?.name ?? null };
-}
+// { at, accounts (parseAccounts, or null), checking, holds, ws: { [ws]: { connections: [{ id, service, name, via,
+// identity, status, why, connectedAt }], pending: [{ id, service, via, identity, expiresAt }], error? } } }. Nothing secret.
 export function wsView(file, error = null) {
-  if (!file) return { connections: [], attempts: [], revoking: [], error: error ?? "connections.json can't be read" };
+  if (!file) return { connections: [], pending: [], error: error ?? "connections.json can't be read" };
   return {
-    connections: file.connections.map((c) => ({ id: c.id, service: c.service, name: c.name, identity: { ...c.identity }, status: c.status, connectedAt: c.connectedAt, expiredAt: c.expiredAt ?? null })),
-    attempts: file.attempts.map((a) => ({ id: a.id, service: a.service, for: a.for ?? null, expiresAt: a.expiresAt })),
-    revoking: arr(file.revoking).map((r) => ({ id: r.id, service: r.service, name: r.name, at: r.at, error: r.error ?? null })),
+    connections: file.connections.map((c) => ({ id: c.id, service: c.service, name: c.name, via: { ...c.via }, identity: { ...c.identity }, status: c.status, why: c.why ?? null,
+      attentionAt: c.attentionAt ?? null, connectedAt: c.connectedAt })),
+    pending: file.pending.map((p) => ({ id: p.id, service: p.service, via: { ...p.via }, identity: { ...p.identity }, expiresAt: p.expiresAt })),
     ...(error ? { error } : {}),
   };
 }
@@ -342,15 +302,16 @@ const ORDER = {
 const keyOf = (x) => `${str(x?.name)} ${str(x?.displayName)} ${str(x?.id)}`.toLowerCase();
 
 // The account step: this workspace's connected accounts of the service (none preselected) and how the form's pick
-// stands: "none" (no account connected here), "choose" (accounts, none picked), "picked", "expired" (picked, its
-// sign-in ended: Reconnect keeps the selection) or "gone" (picked, not connected here any more).
+// stands: "none" (no account connected here), "choose" (accounts, none picked), "picked", "attention" (picked, its
+// connector stopped answering or it reported another identity: fixed in Connectors, the selection stays) or "gone"
+// (picked, not connected here any more).
 export function accountStep(view, service, picked) {
   const conns = pickable(view, service);
   const c = picked ? arr(view?.connections).find((x) => x.id === picked && x.service === service) ?? null : null;
-  const state = !picked ? (conns.length ? "choose" : "none") : !c ? "gone" : c.status !== "connected" ? "expired" : "picked";
+  const state = !picked ? (conns.length ? "choose" : "none") : !c ? "gone" : c.status !== "connected" ? "attention" : "picked";
   return { conns, state, connection: c };
 }
-// Accounts connected since the person pressed Connect from this form (known: the ids there then), so the form can say
+// Accounts added since the person pressed Add from this form (known: the ids there then), so the form can say
 // which one is new. Still not picked for them.
 export const newAccounts = (conns, known) => (Array.isArray(known) ? arr(conns).filter((c) => !known.includes(c.id)) : []);
 
@@ -364,16 +325,19 @@ export function pickAccount(f, id, { secret = null } = {}) {
   return true;
 }
 // A load starting (more: the next page of what's listed): the ticket its answer must still fit.
-export function browseTicket(f, { more = false } = {}) {
+// query: the words a connector search asks for (Slack's connector finds conversations and people by name; it has no
+// "list everything").
+export function browseTicket(f, { more = false, query = null } = {}) {
   f.gen = (num(f.gen) ?? 0) + 1;
   const after = more ? f.browse?.data?.next ?? null : null;
-  f.browse = after ? { ...f.browse, loadingMore: true, moreError: null } : { loading: true };
-  return { gen: f.gen, connection: f.connection ?? null, secret: f.secret ?? null, after };
+  const q = more ? f.browse?.data?.query ?? null : label(query, 80) || null;
+  f.browse = after ? { ...f.browse, loadingMore: true, moreError: null } : { loading: true, query: q };
+  return { gen: f.gen, connection: f.connection ?? null, secret: f.secret ?? null, after, query: q };
 }
 export const ticketFits = (f, t) => Boolean(f && t && f.gen === t.gen && (f.connection ?? null) === t.connection && (f.secret ?? null) === t.secret);
 // An answer (the connectors' browse JSON, or { ok: false, outcome, error } when none came) into the form, if its
 // ticket still fits: a list sorted and made searchable, a later page joined to it (each id once), a refusal kept with
-// its kind (no_permission, expired, identity, rate, …). Returns whether it was taken.
+// its kind (no_permission, attention, identity, rate, …). Returns whether it was taken.
 export function takeBrowse(f, t, answer) {
   if (!ticketFits(f, t)) return false;
   const p = PICKS[f.kind], j = obj(answer);
@@ -387,7 +351,7 @@ export function takeBrowse(f, t, answer) {
   const join = (old, add) => { const seen = new Set(old.map((x) => x.id)); return [...old, ...add.filter((x) => !seen.has(x.id) && seen.add(x.id))]; };
   const list = prev ? join(prev[p.list], prep(j[p.list])) : prep(j[p.list]);
   list.sort(ORDER[f.kind]);
-  const data = { ...j, [p.list]: list };
+  const data = { ...j, [p.list]: list, query: t.query ?? null };
   if (f.kind === "slack") data.users = (prev ? join(arr(prev.users), prep(j.users)) : prep(j.users)).sort((x, y) => str(x.displayName).localeCompare(str(y.displayName)));
   data.next = typeof j.next === "string" ? j.next : null;
   f.browse = { data };
@@ -405,20 +369,20 @@ export function searchHits(f, query, list) {
 }
 // How each service's account gets a missing permission back.
 const REGRANT = {
-  slack: "Reconnect it in Connectors and allow Herdr to list its channels",
-  github: "Reconnect it in Connectors and grant access to its repositories (for an organization, ask its owner to approve Composio's app)",
-  googlecalendar: "Reconnect it in Connectors and tick “See your calendars” when Google asks",
-  gmail: "Reconnect it in Connectors and tick “Read your email messages and settings” when Google asks",
+  slack: "Check its Slack connector in claude.ai (Settings > Connectors), signed in as that Claude account",
+  github: "Check that gh's sign-in for it can see the repositories (gh auth refresh; for an organization, its owner may need to approve GitHub CLI)",
+  googlecalendar: "Check its Google Calendar connector in claude.ai (Settings > Connectors), signed in as that Claude account",
+  gmail: "Check its Gmail connector in claude.ai (Settings > Connectors), signed in as that Claude account",
 };
 const EMPTY = {
-  slack: (n) => `${n} lists no channel or DM Herdr can watch. Join or start one in Slack, then Load again.`,
+  slack: (n, d) => d.query ? `No conversation or person in ${n} matches “${d.query}”. Try other words (a channel's name, a person's name), then Search again.` : `${n} lists no channel or DM Herdr can watch. Join or start one in Slack, then Load again.`,
   github: (n) => `${n} can't see any repository. Create one or get access on GitHub, then Load again, or pick another account.`,
   googlecalendar: (n, d) => `${n} has no calendar whose events can be read${d.freeBusy ? ` (${d.freeBusy} show free/busy only)` : ""}. Ask for “See all event details” on one, then Load again.`,
   gmail: (n) => `${n} has no label a watch can use. Make one in Gmail, then Load again.`,
 };
 // The resource step as it stands (render reads this; it never asks anything): { state, text?, actions, hits, list,
-// next }. state: idle · loading · no_permission · expired · identity · rate · error · empty · no_match · list. Each
-// state that stops the person has its own words and its own way on (actions: load, further, clear, reconnect,
+// next }. state: idle · loading · no_permission · attention · identity · rate · error · empty · no_match · list. Each
+// state that stops the person has its own words and its own way on (actions: load, further, clear,
 // connectors, other).
 export function pickerView(f, { query = "", account = "This account" } = {}) {
   const p = PICKS[f?.kind];
@@ -426,15 +390,13 @@ export function pickerView(f, { query = "", account = "This account" } = {}) {
   if (!p || !b) return { state: "idle", actions: ["load"], hits: [], list: [], next: null };
   if (b.loading) return { state: "loading", actions: [], hits: [], list: [], next: null };
   if (b.error) {
-    if (b.why === "no_permission") return { state: "no_permission", text: `${b.error}. ${REGRANT[f.kind]}, or pick another account. What you picked stays.`, actions: ["reconnect", "load", "other"], hits: [], list: [], next: null };
-    if (b.why === "expired") return { state: "expired", text: `${b.error}. What you picked stays.`, actions: ["reconnect", "other"], hits: [], list: [], next: null };
+    if (b.why === "no_permission") return { state: "no_permission", text: `${b.error}. ${REGRANT[f.kind]}, or pick another account. What you picked stays.`, actions: ["connectors", "load", "other"], hits: [], list: [], next: null };
+    if (b.why === "attention") return { state: "attention", text: `${b.error}. What you picked stays.`, actions: ["connectors", "other"], hits: [], list: [], next: null };
     if (b.why === "identity") return { state: "identity", text: `${b.error}. Check that account in Connectors; nothing falls back to another one.`, actions: ["connectors", "other"], hits: [], list: [], next: null };
     if (b.why === "rate") return { state: "rate", text: b.error, actions: ["load"], hits: [], list: [], next: null };
     return { state: "error", text: b.error, actions: ["load"], hits: [], list: [], next: null };
   }
   const d = b.data, list = arr(d?.[p.list]), next = d?.next ?? null;
-  if (f.kind === "slack" && !list.length && arr(d?.missingScopes).includes("channels:read"))
-    return { state: "no_permission", text: `${account} didn't allow listing its channels (missing permission). ${REGRANT.slack}, or pick another account. What you picked stays.`, actions: ["reconnect", "load", "other"], hits: [], list, next };
   if (!list.length && !next) return { state: "empty", text: EMPTY[f.kind](account, d ?? {}), actions: ["load", "other"], hits: [], list, next };
   const hits = searchHits(f, query, list);
   const q = str(query).trim();
@@ -459,14 +421,14 @@ export function selectionWhy(f) {
   return null;
 }
 
-// --- reads waiting: the project's allowance used up, or one account rate limited (holds.json) ---
+// --- reads waiting: a Claude account's plan limit reached, or one account rate limited (holds.json) ---
 
 // A reader that met either writes a hold; while it lasts no check runs the reader again (the runner records why and
-// when it tries again), so a used-up allowance or a rate limit isn't hammered. Local sources and other accounts go on.
-export const emptyHolds = () => ({ v: 1, project: null, connections: {} });
+// when it tries again), so a limit isn't hammered. Local sources and other accounts go on.
+export const emptyHolds = () => ({ v: 1, accounts: {}, connections: {} });
 function holdOf(v) {
   const h = obj(v);
-  if (!h || !["allowance", "rate"].includes(h.kind) || num(h.until) == null) return null;
+  if (!h || !["plan", "rate"].includes(h.kind) || num(h.until) == null) return null;
   return { kind: h.kind, at: num(h.at) ?? 0, until: h.until, tries: Math.max(1, Math.min(20, num(h.tries) ?? 1)) };
 }
 export function parseHolds(text) {
@@ -474,37 +436,43 @@ export function parseHolds(text) {
   try { o = text == null || !String(text).trim() ? null : JSON.parse(String(text)); } catch { o = null; }
   const f = obj(o);
   if (!f || f.v !== 1) return emptyHolds();
-  const connections = {};
+  const connections = {}, accounts = {};
   for (const [k, v] of Object.entries(obj(f.connections) ?? {})) { const h = holdOf(v); if (h && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\/c-[a-z0-9]{6,20}$/.test(k)) connections[k] = h; }
-  return { v: 1, project: holdOf(f.project), connections };
+  for (const [k, v] of Object.entries(obj(f.accounts) ?? {})) { const h = holdOf(v); if (h && /^claude:[a-z0-9][a-z0-9_-]{0,31}$/.test(k)) accounts[k] = h; }
+  return { v: 1, accounts, connections };
 }
 export const serializeHolds = (h) => JSON.stringify(h, null, 2) + "\n";
-// A hold noted: the project's allowance (backing off 1, 2, 4… hours, a day at most) or one connection's rate limit
-// (its Retry-After, else 10 minutes).
-export function noteHold(holds, { kind, ws = null, connection = null, retryAfterS = null, now }) {
-  const h = { ...emptyHolds(), ...(holds ?? {}), connections: { ...(holds?.connections ?? {}) } };
-  if (kind === "allowance") {
-    const tries = (h.project?.kind === "allowance" ? h.project.tries : 0) + 1;
-    h.project = { kind, at: now, until: now + Math.min(24 * 3600e3, ALLOWANCE_HOLD_MS * 2 ** (tries - 1)), tries };
-  } else if (plainWs(ws) && connId(connection)) {
+// The key a Claude account's plan hold is kept under.
+export const accountKey = (via) => (via?.kind === "claude" && claudeAccountId(via.account) ? `claude:${via.account}` : null);
+// A hold noted: a Claude account's plan limit (until its reset when the run said it, else backing off 1, 2, 4… hours,
+// a day at most), or one connection's rate limit (its retry time, else 10 minutes).
+export function noteHold(holds, { kind, ws = null, connection = null, via = null, retryAfterS = null, until = null, now }) {
+  const h = { ...emptyHolds(), ...(holds ?? {}), accounts: { ...(holds?.accounts ?? {}) }, connections: { ...(holds?.connections ?? {}) } };
+  const key = accountKey(via);
+  if (kind === "plan" && key) {
+    const tries = (h.accounts[key]?.tries ?? 0) + 1;
+    const end = Number(until) > now ? Math.min(now + 7 * 24 * 3600e3, Number(until)) : now + Math.min(24 * 3600e3, PLAN_HOLD_MS * 2 ** (tries - 1));
+    h.accounts[key] = { kind, at: now, until: end, tries };
+  } else if (kind === "rate" && plainWs(ws) && connId(connection)) {
     const ms = Number(retryAfterS) > 0 ? Math.min(24 * 3600e3, Number(retryAfterS) * 1000) : RATE_HOLD_MS;
     h.connections[`${ws}/${connection}`] = { kind: "rate", at: now, until: now + ms, tries: 1 };
   }
   return h;
 }
-// What holds a connection's reads now: the project's, else its own. null when nothing.
-export function holdFor(holds, ws, connection, now) {
-  const p = holds?.project;
-  if (p && now < p.until) return { ...p, scope: "project" };
+// What holds a connection's reads now: its Claude account's plan limit, else its own rate limit. null when nothing.
+export function holdFor(holds, ws, connection, now, via = null) {
+  const key = accountKey(via);
+  const a = key ? holds?.accounts?.[key] : null;
+  if (a && now < a.until) return { ...a, scope: "account" };
   const c = holds?.connections?.[`${ws}/${connection}`];
   return c && now < c.until ? { ...c, scope: "connection" } : null;
 }
 const hhmm = (t) => { const d = new Date(t); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 // The hold in words: what's affected, since when, when Herdr tries again.
-export function holdWords(h, name = "this account") {
+export function holdWords(h, name = "this account", accountName = "its Claude account") {
   if (!h) return "";
-  return h.kind === "allowance"
-    ? `Composio's allowance for your project is used up (seen ${hhmm(h.at)}). Connected accounts wait; Herdr tries again at ${hhmm(h.until)}.`
+  return h.kind === "plan"
+    ? `${accountName} reached its plan's usage limit (seen ${hhmm(h.at)}). Reads through it wait; Herdr tries again at ${hhmm(h.until)}.`
     : `${name} is rate limited (seen ${hhmm(h.at)}). Its reads wait until ${hhmm(h.until)}; other accounts go on.`;
 }
 
@@ -530,15 +498,16 @@ export const lastRead = (deps) => arr(deps).reduce((m, d) => (d.lastOk && d.last
 // What Disconnect shows before anything changes.
 export function disconnectPreview(c, deps) {
   const list = arr(deps);
+  const where = c?.via?.kind === "gh" ? "gh stays signed in: gh auth logout removes it" : `The claude.ai ${serviceOf(c?.service)?.name ?? ""} connector stays authorized for that Claude account: remove it in claude.ai (Settings > Connectors) if you want it gone`;
   return {
-    title: `Disconnect ${c?.name ?? "this account"}?`,
+    title: `Remove ${c?.name ?? "this account"} from this workspace?`,
     rows: [
       ["Stops", list.length ? list.map((d) => `${d.agentName} (${d.title})`).join(", ") : "No agent reads through it"],
       ["Keeps", "What those agents found stays in their reports. Their sources stay in Setup and read nothing until you edit them onto another account."],
       ["Reads", "None start from now. A read already running is dropped before it's saved."],
-      ["Composio", "Herdr asks Composio to revoke this sign-in. If that fails you can retry; access here stays off either way."],
+      ["Elsewhere", where],
     ],
-    go: "Disconnect",
+    go: "Remove",
   };
 }
 
@@ -623,7 +592,7 @@ export const serializeRequests = (f) => JSON.stringify(f, null, 2) + "\n";
 // Ended requests past their keep, gone.
 export const pruneRequests = (f, now) => ({ ...f, requests: arr(f?.requests).filter((r) => !ENDED.includes(r.state) || now - (r.endedAt ?? r.at) < REQUEST_KEEP_MS) });
 
-// The tool calls a lookup is expected to make (Composio's account check is one call more, not a tool): { min, max, words }.
+// The tool calls a lookup is expected to make: { min, max, words }.
 export function expectedCalls(service, limit) {
   const n = Math.max(1, Math.min(LOOKUP_MAX, Number(limit) || 1));
   const c = {
@@ -690,7 +659,7 @@ export function usageRows(text, { max = USAGE_ROWS_MAX } = {}) {
     let j;
     try { j = JSON.parse(s); } catch { continue; }
     if (!obj(j) || j.v !== 1 || num(j.at) == null || !LOOKUPS[j.service]) continue;
-    if (j.kind === "scheduled") { rows.push({ ...j, calls: num(j.calls) ?? 0, results: num(j.results) ?? 0 }); continue; }
+    if (j.kind === "scheduled") { rows.push({ ...j, calls: num(j.calls) ?? 0, runs: num(j.runs) ?? 0, run: obj(j.run), results: num(j.results) ?? 0 }); continue; }
     if (j.kind !== "lookup" || !requestId(j.id)) continue;
     const had = byId.get(j.id);
     if (had) { Object.assign(had, j, { at: had.at, calls: { ...had.calls, ...(obj(j.calls) ?? {}) } }); continue; }
@@ -708,7 +677,7 @@ export function usageWords(r) {
   if (r.kind === "scheduled") {
     return { who: label(r.agentName ?? r.agent, 60) || "Always-on agent", account: acct, scope: label(r.sourceTitle ?? r.source, 60) || "a source", decision: "Scheduled read",
       outcome: r.outcome === "stopped" ? `Stopped (exit ${r.code ?? "?"})` : r.outcome === "quiet" ? "Nothing new" : `${r.results} ${r.results === 1 ? "result" : "results"}`,
-      calls: `${r.calls} ${r.calls === 1 ? "call" : "calls"}` };
+      calls: `${r.runs ?? 0} read ${(r.runs ?? 0) === 1 ? "run" : "runs"}${r.run?.model ? ` on ${label(r.run.model, 40)}` : ""} · ${r.calls} tool ${r.calls === 1 ? "call" : "calls"}${runUse(r.run) ? ` · ${runUse(r.run)}` : ""}` };
   }
   const content = r.calls?.content ?? 0, names = r.calls?.names ?? 0;
   const incomplete = r.outcome === "reading";
@@ -737,15 +706,26 @@ export function usageDigest(rows, month) {
   const a = take(() => true), l = take((r) => r.kind === "lookup"), c = take((r) => r.kind === "scheduled");
   return { month, sum: usageSummary(all, month), from: usageFrom(all, month), lists: { all: a.out, lookups: l.out, scheduled: c.out }, counts: { all: a.n, lookups: l.n, scheduled: c.n } };
 }
+// One read run's use as Claude reported it: "1,234 tokens in, 56 out, $0.0004 at list price", or "" when not measured.
+const groups = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+export function runUse(u) {
+  if (!obj(u) || num(u.outputTokens) == null) return "";
+  const inTok = (num(u.inputTokens) ?? 0) + (num(u.cacheReadTokens) ?? 0) + (num(u.cacheCreationTokens) ?? 0);
+  return `${groups(inTok)} tokens in, ${groups(u.outputTokens)} out${num(u.costUSD) != null ? `, $${u.costUSD.toFixed(4)} at list price` : ""}`;
+}
 // Per service, since `since`: scheduled checks (quiet and with new data apart) and lookups (allowed, not allowed), with
-// their tool calls. Composio's billing category for these calls isn't known here: the screen says "unknown".
+// their tool calls and read runs; measured: the newest scheduled read run's use in words (runUse), or null.
 export function usageSummary(rows, since = 0) {
   const out = {};
-  for (const s of SERVICES) out[s.id] = { quiet: { n: 0, calls: 0 }, data: { n: 0, calls: 0 }, stopped: { n: 0, calls: 0 }, allowed: { n: 0, calls: 0 }, other: { n: 0, calls: 0, content: 0 } };
+  for (const s of SERVICES) out[s.id] = { quiet: { n: 0, calls: 0, runs: 0 }, data: { n: 0, calls: 0, runs: 0 }, stopped: { n: 0, calls: 0, runs: 0 }, allowed: { n: 0, calls: 0 }, other: { n: 0, calls: 0, content: 0 }, measured: null, measuredAt: 0 };
   for (const r of arr(rows)) {
     if (!(r.at >= since) || !out[r.service]) continue;
     const o = out[r.service];
-    if (r.kind === "scheduled") { const b = r.outcome === "quiet" ? o.quiet : r.outcome === "ok" ? o.data : o.stopped; b.n++; b.calls += r.calls; continue; }
+    if (r.kind === "scheduled") {
+      const b = r.outcome === "quiet" ? o.quiet : r.outcome === "ok" ? o.data : o.stopped; b.n++; b.calls += r.calls; b.runs += r.runs ?? 0;
+      if (runUse(r.run) && r.at > o.measuredAt) { o.measured = runUse(r.run); o.measuredAt = r.at; }
+      continue;
+    }
     const c = (r.calls?.content ?? 0) + (r.calls?.names ?? 0);
     if (r.decision === "allowed") { o.allowed.n++; o.allowed.calls += c; }
     else if (r.decision !== "waiting") { o.other.n++; o.other.calls += c; o.other.content += r.calls?.content ?? 0; }

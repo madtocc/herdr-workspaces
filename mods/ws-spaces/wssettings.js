@@ -27,8 +27,8 @@
 // over: it opens floating in Files' one-file editor, stacked on this dialog. A file or workspace gone is never made
 // again. Esc, × and Cancel ask before dropping edits; nothing closes it while it writes.
 //
-// Connectors (connview.js): the workspace's connected accounts and the installation's Composio project. It acts at
-// once through the switcher's connector store; nothing there is part of Save changes.
+// Connectors (connview.js): the workspace's connected accounts, read through this Mac's Claude accounts' connectors and
+// gh. It acts at once through the switcher's connector store; nothing there is part of Save changes.
 //
 // Keys: Tab and Shift-Tab walk every control (the two sections, Repos only, Show all, the search field, Choose
 // folder…, each row's switch and …; the name, group and hex fields, each group, Clear and each swatch; Undo and
@@ -119,14 +119,14 @@ export class SettingsDialog {
     this.view = "settings"; // "review": Review root change, over both sections
     this.reviewed = null; // the preview (its key) the person was shown; Change root and save writes only that one
     this.reviewNote = null; // why the preview changed before it was confirmed
-    // Connectors (connview.js): the rename field, the sign-in being explained, the last ask and its error.
+    // Connectors (connview.js): the name field (rename, or a new account's name), the account being added, the last ask and its error.
     this.connNameIn = InputState.new({ value: "", placeholder: "Account name" });
     this.connNameIn.on("change", (_e, cx) => cx.notify());
     this.connNameIn.on("focus", (_e, cx) => { this.typing = "ws-set-conn-name"; this.focus = "ws-set-conn-name"; cx.notify(); });
     this.connNameIn.on("blur", (_e, cx) => { if (this.typing === "ws-set-conn-name") this.typing = null; cx.notify(); });
-    this.connStart = null; this.connRenaming = null; this.connWaiting = null; this.connError = null; this.connDisconnect = null;
-    // Opened from a source's Setup (Connect a Gmail account…): straight on that service's sign-in, its disclosure first.
-    if (this.tab === "connectors" && serviceOf(p.settings?.connect)?.ready) this.connStart = p.settings.connect;
+    this.connAdd = null; this.connRenaming = null; this.connWaiting = null; this.connError = null; this.connDisconnect = null; this.connSaid = null;
+    // Opened from a source's Setup (Add a Slack account…): straight on adding that service's account.
+    if (this.tab === "connectors" && serviceOf(p.settings?.connect)?.ready) this.connAdd = { service: p.settings.connect, step: "pick", account: null };
     this.read(cx);
     this.scanRoot(cx);
     cx.timer.every(LOOK_MS, (cx) => this.look(cx));
@@ -280,7 +280,7 @@ export class SettingsDialog {
   // Each second: the file as it is now. A clean dialog follows it; a draft made on older text keeps its edits and
   // can't save until Reload… (the conflict). Not while it writes: its own write isn't someone else's.
   look(cx) {
-    // Connectors follows the switcher's store (sign-ins finishing, minutes left): drawn again each second while shown.
+    // Connectors follows the switcher's store (an identity read finishing, accounts looked at): drawn again each second while shown.
     if (this.tab === "connectors" && this.view === "settings") { cx.notify(); if (this.connPane === "usage") this.loadUsage(cx); }
     if (this.saving || !this.file) return;
     this.followRoot(cx);

@@ -88,7 +88,6 @@ export function isExpired(entry, now) {
 // agents can do with a secret, only saves the person a command line.
 export function copyRefusal(entry, now = Date.now()) {
   if (!entry) return "no such secret";
-  if (reservedFor(entry)) return `It's kept for ${reservedFor(entry)}: only Herdr uses it, so it can't be copied`;
   if (entry.tier === "protected") return "Protected values never leave the broker, so they can't be copied";
   if (isExpired(entry, now)) return "It has expired: replace the value or extend it first";
   const hosts = (entry.hosts || []).length > 0;
@@ -260,21 +259,6 @@ export function commandAllowed(entry, argv0) {
   return { ok: false, why: `${name} isn't one of the commands ${entry.name} may run with` };
 }
 
-// ---- a secret kept for Herdr itself ----
-
-// A secret with a purpose is Herdr's own: the Composio Platform project key (purpose "composio") is used only by
-// Herdr's connectors (mods/ws-switcher/connectors/key.js). herdr-ws-secret http, run, copy, the browser and the agent
-// catalog refuse or leave it out, so no agent command, automation or source can send it anywhere.
-export const PURPOSES = ["composio"];
-export const COMPOSIO_HOST = "backend.composio.dev";
-// Who a secret is kept for, in words ("Herdr's connectors"), or null for an ordinary one.
-export function reservedFor(entry) {
-  return entry && entry.purpose === "composio" ? "Herdr's connectors" : null;
-}
-// What Workspace settings > Connectors' Set up puts in a new secret's form (the value is still the person's to paste).
-export const COMPOSIO_PRESET = { name: "composio-platform", scope: "global", tier: "standard", mode: "http", hosts: [COMPOSIO_HOST],
-  purpose: "composio", note: "Composio Platform project key, used only by Herdr's connectors" };
-
 // ---- an entry as a whole ----
 
 const MODES = ["http", "http+cli"];
@@ -304,15 +288,6 @@ export function validateEntry(entry, opts) {
   if (e.note !== undefined && e.note !== null) {
     if (typeof e.note !== "string" || /[\r\n]/.test(e.note)) add("note", "The note is one line");
     else if (e.note.length > 200) add("note", "The note is at most 200 characters");
-  }
-  if (e.purpose !== undefined && e.purpose !== null && e.purpose !== "") {
-    if (!PURPOSES.includes(e.purpose)) add("purpose", "A secret kept for Herdr is for its connectors (composio)");
-    else {
-      if (e.scope !== "global") add("scope", "The Composio project key is for every workspace: one per installation");
-      if (e.tier !== "standard") add("tier", "The Composio project key is Standard: Herdr's connectors read it themselves");
-      if (e.mode !== "http") add("mode", "The Composio project key is for HTTP only");
-      if (hosts.length !== 1 || String(hosts[0]).toLowerCase() !== COMPOSIO_HOST) add("hosts", `The Composio project key goes only to ${COMPOSIO_HOST}`);
-    }
   }
   if (e.tier === "protected") {
     if (opts && opts.brokerUp === false) add("tier", "Protected needs the broker: turn it on in Settings > Secrets");
@@ -1014,7 +989,7 @@ export function catalogLine(entry) {
 // not expired, the workspace's first (filterEntries' order). None without a workspace.
 export function catalogEntries(entries, ws, now) {
   if (!validWorkspace(ws)) return [];
-  return filterEntries(entries, { ws }).filter((e) => !isExpired(e, now) && !reservedFor(e));
+  return filterEntries(entries, { ws }).filter((e) => !isExpired(e, now));
 }
 
 // The notes are the person's (or another agent's) words: said to be descriptions, not instructions.
@@ -1051,8 +1026,6 @@ function normEntry(e) {
     note: typeof e.note === "string" ? e.note : "",
     // Saved from a file (Secrets' From file…): only when true, so other entries keep their shape.
     ...(e.fromFile === true ? { fromFile: true } : {}),
-    // Kept for Herdr itself (reservedFor): only when set, so other entries keep their shape.
-    ...(PURPOSES.includes(e.purpose) ? { purpose: e.purpose } : {}),
   };
 }
 

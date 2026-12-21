@@ -24,11 +24,9 @@ import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import {
-  LOOKUPS, LOOKUP_MAX, LOOKUP_BYTES, ENDED, END_WORDS, plainWs, connId, requestId, label, identityMatches, identityLabel, gmailLabelOk, pruneRequests, dayStart, shownOf,
+  ENDED, END_WORDS, plainWs, connId, requestId, label, pruneRequests, shownOf,
 } from "../connfacts.js";
-import { client, ComposioError, listIn } from "./composio.js";
-import { ConnectorError, withLock, readConnections, readProject, projectKey, markExpired, readRequests, writeRequests, writeResult, dropResult, resultIds, appendUsage } from "./store.js";
-import { checkAccount, identityFor, githubRepos, calendarList, gmailLabels, CALENDAR_ID } from "./cli.js";
+import { ConnectorError, withLock, readConnections, readRequests, writeRequests, writeResult, dropResult, resultIds, appendUsage } from "./store.js";
 
 // --- processes: the requester, and the Herdr window that showed the prompt ---
 
@@ -159,77 +157,22 @@ export async function sweep({ ws, boot, elsewhere = "", now = Date.now() }) {
 
 // --- the account, checked; the resource, found by name ---
 
-// The tool calls a client makes are counted (Composio's account check isn't a tool).
-function counted(key, fetchFn) {
-  const n = { tools: 0 };
-  return { api: client({ key, fetchFn, onCall: (what) => { if (what === "tool") n.tools++; } }), n };
-}
 // The connection the person picked, as it is now: this workspace's, of the request's service, connected.
 function connectionFor(r, connection) {
   const c = readConnections(r.ws).connections.find((x) => x.id === connection) ?? null;
   if (!c || c.service !== r.service) return { error: "gone", why: "That account isn't connected in this workspace" };
-  if (c.status !== "connected") return { error: "expired", why: `${c.name}'s sign-in expired: Reconnect it in Workspace settings > Connectors` };
+  if (c.status !== "connected") return { error: "attention", why: `${c.name} needs attention in Workspace settings > Connectors${c.why ? `: ${c.why}` : ""}` };
   return { c };
 }
 // What a connection is at a moment: changed (another account, identity or access) means a read through it is dropped.
-const printOf = (c) => crypto.createHash("sha256").update(JSON.stringify([c.id, c.account, c.identity?.team, c.identity?.user, c.access ?? null, c.status])).digest("hex").slice(0, 24);
+const printOf = (c) => crypto.createHash("sha256").update(JSON.stringify([c.id, c.via, c.identity?.team, c.identity?.user, c.status])).digest("hex").slice(0, 24);
 // A result waits for its requester at most this long: it polls every 300 ms and gives a read up after 5 minutes.
 const RESULT_KEEP_MS = 6 * 60e3;
-// Composio and the provider agree it's the same verified account; else a ConnectorError (nothing read).
-async function checkSame(api, c) {
-  const acc = await checkAccount(api, readProject(), c.ws ?? null, c.service, c.account);
-  if (acc.status !== "ACTIVE") { await markExpired(c.ws, c.id, c.account); throw new ConnectorError("expired", `${c.name}'s sign-in is no longer active: Reconnect it in Workspace settings > Connectors`); }
-  const id = await identityFor(api, c.service, c.account);
-  if (!identityMatches(id, c.identity)) throw new ConnectorError("identity", `${c.name} now signs in as ${identityLabel({ service: c.service, identity: id })}, not the account it was connected as: nothing was read`);
-  return id;
-}
-
-const norm = (s) => String(s ?? "").trim().toLowerCase();
-// The asked resource in the account's own lists: { resource: { id, name } } or { error: not_found | ambiguous, why }.
-export async function resolveResource(api, c, asked, timeZone = null) {
-  const L = LOOKUPS[c.service];
-  const one = (hits, name) => (hits.length === 1 ? { resource: hits[0] }
-    : hits.length ? { error: "ambiguous", why: `${hits.length} ${L.what}s in ${c.name} match "${label(asked, 60)}": ask for a narrower request (its id)` }
-      : { error: "not_found", why: `${c.name} has no ${L.what} "${label(name ?? asked, 60)}" it can read` });
-  if (c.service === "slack") {
-    const want = norm(asked).replace(/^#/, ""), byId = /^[CG][A-Z0-9]{6,}$/.test(String(asked).trim()) ? String(asked).trim() : null;
-    const list = [];
-    let cursor = null;
-    for (let i = 0; i < 10; i++) {
-      const d = await api.tool("SLACK_LIST_ALL_CHANNELS", c.account, { types: "public_channel,private_channel", exclude_archived: true, limit: 200, ...(cursor ? { cursor } : {}) });
-      if (d?.ok === false) throw new ConnectorError("no_permission", `${c.name} didn't allow listing its conversations`);
-      for (const x of Array.isArray(d?.channels) ? d.channels : []) if (/^[CG][A-Z0-9]{6,}$/.test(String(x?.id))) list.push({ id: x.id, name: `#${label(x.name) || x.id}` });
-      cursor = d?.response_metadata?.next_cursor || null;
-      if (!cursor || list.some((x) => (byId ? x.id === byId : norm(x.name) === `#${want}`))) break;
-    }
-    return one(list.filter((x) => (byId ? x.id === byId : norm(x.name) === `#${want}`)));
-  }
-  if (c.service === "github") {
-    const want = norm(asked), byId = /^[1-9][0-9]{0,14}$/.test(want) ? want : null;
-    let from = null, hits = [];
-    for (let i = 0; i < 5; i++) {
-      const got = await githubRepos(api, c, from);
-      hits = got.repos.filter((x) => (byId ? x.id === byId : norm(x.name) === want)).map((x) => ({ id: x.id, name: x.name }));
-      if (hits.length || !got.next) break;
-      from = { page: JSON.parse(Buffer.from(got.next.slice(3), "base64url").toString("utf8")).page };
-    }
-    return one(hits);
-  }
-  if (c.service === "googlecalendar") {
-    const want = norm(asked);
-    let from = null, hits = [];
-    for (let i = 0; i < 3; i++) {
-      const got = await calendarList(api, c, timeZone, from);
-      hits = got.calendars.filter((x) => (want === "primary" ? x.primary : norm(x.id) === want || norm(x.name) === want)).map((x) => ({ id: x.id, name: x.name, timeZone: x.timeZone }));
-      if (hits.length || !got.next) break;
-      from = { t: JSON.parse(Buffer.from(got.next.slice(3), "base64url").toString("utf8")).t };
-    }
-    return one(hits);
-  }
-  const got = await gmailLabels(api, c);
-  const want = norm(asked);
-  return one(got.labels.filter((x) => norm(x.id) === want || norm(x.name) === want).map((x) => ({ id: x.id, name: x.name })));
-}
+// Lookups read through a Claude account's connectors in a later update of this build (its one-time lookup slice): until
+// then the account is checked and the request is answered with this, nothing read.
+export const LATER = "Herdr's one-time lookups read through Claude's connectors in a later update: nothing was read. Deny this request for now";
+// The read itself, once allowed: { status, account, service, resource, more, items, next? } within LOOKUP_MAX items.
+async function readThrough() { throw new ConnectorError("later", LATER); }
 
 // --- the four reads ---
 
@@ -244,163 +187,6 @@ export function unpackPage(v, service, resourceId) {
   if (service === "gmail") return typeof o.t === "string" && o.t && o.t.length <= 400 ? { t: o.t } : null;
   return Number.isInteger(o.skip) && o.skip > 0 && o.skip <= 400 ? { skip: o.skip } : null;
 }
-const clean = (s, max) => { const v = String(s ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim(); return v.length > max ? `${v.slice(0, max - 1)}…` : v; };
-function iso(ms) {
-  const d = new Date(ms), m = -d.getTimezoneOffset(), sg = m >= 0 ? "+" : "-", a = Math.abs(m), p = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${sg}${p(Math.floor(a / 60))}:${p(a % 60)}`;
-}
-const outOfScope = () => new ConnectorError("scope", "The provider's answer held something outside the approved resource: the whole result was withheld");
-// A tool's own refusal (rate limit, missing permission, gone) as a ConnectorError that says it plainly.
-function toolRefusal(e, c, what) {
-  if (!(e instanceof ComposioError && e.kind === "tool")) return e;
-  if (/rate.?limit|quota|\b429\b|too many requests|ratelimited/i.test(e.message)) return new ConnectorError("rate", `${c.name} is rate limited just now: ask again later`);
-  if (/not found|\b404\b|channel_not_found|notFound/i.test(e.message)) return new ConnectorError("not_found", `${what} can't be found in ${c.name} any more`);
-  if (/forbidden|\b403\b|permission|not_in_channel|missing_scope|access/i.test(e.message)) return new ConnectorError("no_permission", `${c.name} may not read ${what}`);
-  return new ConnectorError("failed", `${c.name}'s provider refused the read`);
-}
-
-async function readSlack(api, c, res, n, page) {
-  const d = await api.tool("SLACK_FETCH_CONVERSATION_HISTORY", c.account, { channel: res.id, limit: Math.min(100, n * 2 + 5), inclusive: false, ...(page ? { latest: page.latest } : {}) });
-  if (d?.ok === false) {
-    const err = String(d.error ?? "").replace(/[^a-z0-9_]/gi, "").slice(0, 40);
-    if (err === "ratelimited") throw new ConnectorError("rate", `${c.name} is rate limited just now: ask again later`);
-    throw new ConnectorError(["channel_not_found", "not_in_channel", "is_archived", "missing_scope", "access_denied"].includes(err) ? "no_permission" : "failed", `Slack refused reading ${res.name} (${err || "no reason"})`);
-  }
-  const msgs = Array.isArray(d?.messages) ? d.messages : [];
-  if (msgs.some((m) => m?.channel && m.channel !== res.id)) throw outOfScope();
-  const us = (ts) => (/^\d{6,12}\.\d{1,8}$/.test(String(ts ?? "")) ? ts : null);
-  const keep = msgs.filter((m) => us(m?.ts) && m.user && !m.bot_id && (!m.subtype || ["thread_broadcast", "file_share", "me_message"].includes(m.subtype)))
-    .sort((a, b) => Number(b.ts) - Number(a.ts));
-  const page1 = keep.slice(0, n);
-  const more = keep.length > n || Boolean(d?.has_more);
-  const names = new Map();
-  const nameOf = async (id) => {
-    if (id === c.identity.user) return c.identity.userName;
-    if (names.has(id)) return names.get(id);
-    let nm = id;
-    if (/^[UW][A-Z0-9]{6,}$/.test(id)) {
-      const u = await api.tool("SLACK_RETRIEVE_DETAILED_USER_INFORMATION", c.account, { user: id }).catch(() => null);
-      nm = clean(u?.user?.profile?.display_name || u?.user?.profile?.real_name || u?.user?.name || id, 80);
-    }
-    names.set(id, nm);
-    return nm;
-  };
-  const text = (raw) => clean(String(raw ?? "").replace(/<@([UW][A-Z0-9]+)(?:\|([^>]*))?>/g, (_, id, nm) => `@${nm || (id === c.identity.user ? c.identity.userName : id)}`)
-    .replace(/<#([CGD][A-Z0-9]+)\|([^>]*)>/g, "#$2").replace(/<!(here|channel|everyone)(?:\|[^>]*)?>/g, "@$1").replace(/<([^<>|]+)\|([^<>]+)>/g, "$2").replace(/<([^<>]+)>/g, "$1")
-    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"), 500);
-  const items = [];
-  for (const m of page1) {
-    const tsNoDot = m.ts.replace(".", ""), th = m.thread_ts && m.thread_ts !== m.ts ? m.thread_ts : null;
-    items.push({ author: await nameOf(m.user), at: iso(Number(m.ts) * 1000), excerpt: text(m.text),
-      url: `${c.identity.origin}/archives/${res.id}/p${tsNoDot}${th ? `?thread_ts=${th}&cid=${res.id}` : ""}`, _ts: m.ts });
-  }
-  return { items, more, nextOf: (kept) => (kept.length ? { latest: kept[kept.length - 1]._ts } : null) };
-}
-
-async function readGithub(api, c, res, n, page) {
-  const [owner, repo] = res.name.split("/");
-  const list = [];
-  let truncated = false;
-  for (let p = 1; p <= 3; p++) {
-    const d = await api.tool("GITHUB_LIST_PULL_REQUESTS", c.account, { owner, repo, state: "open", sort: "created", direction: "desc", per_page: 100, page: p });
-    const got = listIn(d, ["pull_requests"]);
-    if (!got) throw new ConnectorError("failed", "GitHub's answer didn't read");
-    list.push(...got);
-    if (got.length < 100) break;
-    if (p === 3) truncated = true;
-  }
-  for (const p of list) { const full = p?.base?.repo?.full_name; if (full && norm(full) !== norm(res.name)) throw outOfScope(); }
-  const me = c.identity.user;
-  // Newest first, whatever order the list came in (by when it was opened, else its number).
-  const opened = (p) => { const t = Date.parse(p?.created_at ?? ""); return Number.isNaN(t) ? 0 : t; };
-  const waiting = list.filter((p) => Number.isInteger(p?.number) && p.state === "open" && Array.isArray(p.requested_reviewers) && p.requested_reviewers.some((u) => String(u?.id ?? "") === me))
-    .sort((a, b) => opened(b) - opened(a) || b.number - a.number);
-  const skip = page?.skip ?? 0;
-  const slice = waiting.slice(skip, skip + n);
-  const items = slice.map((p) => ({ repository: res.name, number: p.number, title: clean(p.title, 200), author: clean(p.user?.login, 40), state: "open, waiting for your review",
-    url: `https://github.com/${res.name}/pull/${p.number}` }));
-  return { items, more: waiting.length > skip + n || truncated, nextOf: (kept) => ({ skip: skip + kept.length }) };
-}
-
-const zoneOk = (z) => { if (typeof z !== "string" || !z || z.length > 64) return false; try { new Intl.DateTimeFormat("en-GB", { timeZone: z }); return true; } catch { return false; } };
-function whenText(e, zone) {
-  const allDay = !e?.start?.dateTime && Boolean(e?.start?.date);
-  if (allDay) return `${e.start.date}, all day`;
-  const t = Date.parse(e?.start?.dateTime ?? ""), u = Date.parse(e?.end?.dateTime ?? "");
-  if (Number.isNaN(t)) return "";
-  const fmt = (ms) => Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "longOffset" })
-    .formatToParts(new Date(ms)).map((p) => [p.type, p.value]));
-  const p = fmt(t), q = Number.isNaN(u) ? null : fmt(u);
-  return `${p.weekday} ${p.day} ${p.month} ${p.year} ${p.hour}:${p.minute}${q ? `–${q.hour}:${q.minute}` : ""} ${zone} (UTC${p.timeZoneName === "GMT" ? "+00:00" : p.timeZoneName.replace(/^GMT/, "")})`;
-}
-async function readCalendar(api, c, res, n, page, r) {
-  const from = dayStart(r.from), to = dayStart(r.to) + 864e5;
-  const list = [];
-  let token = null, zone = null, truncated = false;
-  for (let p = 1; p <= 4; p++) {
-    const d = await api.tool("GOOGLECALENDAR_EVENTS_LIST", c.account, { calendarId: res.id, timeMin: iso(from), timeMax: iso(to), singleEvents: true, showDeleted: true, maxResults: 250, ...(token ? { pageToken: token } : {}) });
-    const got = listIn(d, ["items", "events"]);
-    if (!got) throw new ConnectorError("failed", "Google's answer didn't read");
-    list.push(...got.filter((e) => typeof e?.id === "string" && e.id));
-    zone ??= typeof d?.timeZone === "string" ? d.timeZone : null;
-    token = d?.nextPageToken ?? d?.next_page_token ?? null;
-    if (!token) break;
-    if (p === 4) truncated = true;
-  }
-  for (const e of list) if (e?.calendarId && e.calendarId !== res.id) throw outOfScope();
-  const upd = (e) => { const t = Date.parse(e?.updated ?? ""); return Number.isNaN(t) ? 0 : t; };
-  const sorted = list.sort((a, b) => upd(b) - upd(a) || String(a.id).localeCompare(String(b.id)));
-  const skip = page?.skip ?? 0;
-  const items = sorted.slice(skip, skip + n).map((e) => {
-    const z = [e?.start?.timeZone, zone, res.timeZone].find(zoneOk) ?? "UTC";
-    const link = typeof e.htmlLink === "string" && /^https:\/\/(www\.google\.com|calendar\.google\.com)\//.test(e.htmlLink) ? e.htmlLink : null;
-    return { title: clean(e.summary, 120) || "(no title)", status: e.status === "cancelled" ? "cancelled" : "confirmed", when: whenText(e, z), timeZone: z, calendar: clean(res.name, 80),
-      changed: upd(e) ? iso(upd(e)) : null, ...(link ? { url: link } : {}) };
-  });
-  return { items, more: sorted.length > skip + n || truncated, nextOf: (kept) => ({ skip: skip + kept.length }) };
-}
-
-async function readGmail(api, c, res, n, page) {
-  const d = await api.tool("GMAIL_FETCH_EMAILS", c.account, { user_id: "me", label_ids: [res.id], ids_only: false, verbose: false, include_payload: false, include_spam_trash: false,
-    max_results: n, ...(page ? { page_token: page.t } : {}) });
-  const list = listIn(d, ["messages"]);
-  if (!list) throw new ConnectorError("failed", "Gmail's answer didn't read");
-  const token = d?.nextPageToken ?? d?.next_page_token ?? null;
-  const ID = /^[A-Za-z0-9_-]{6,64}$/;
-  const items = [];
-  for (const x of list.slice(0, n)) {
-    const id = String(x?.messageId ?? x?.id ?? "");
-    if (!ID.test(id)) continue;
-    const m0 = await api.tool("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", c.account, { user_id: "me", message_id: id, format: "metadata" });
-    const m = [m0, m0?.message, m0?.data].find((v) => v && typeof v === "object" && String(v.id ?? v.messageId ?? "") === id) ?? m0 ?? {};
-    const labels = Array.isArray(m.labelIds) ? m.labelIds.map(String) : null;
-    if (labels && !labels.includes(res.id)) throw outOfScope();
-    const header = (name) => (Array.isArray(m?.payload?.headers) ? m.payload.headers.find((h) => String(h?.name ?? "").toLowerCase() === name)?.value : null);
-    const t = Number(m.internalDate) || Date.parse(String(x.messageTimestamp ?? "")) || null;
-    const un = (s) => String(s ?? "").replace(/&#(\d{1,6});/g, (_m, k) => String.fromCodePoint(Number(k))).replace(/&quot;/g, "\"").replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-    items.push({ from: clean(m.sender ?? m.from ?? header("from") ?? x.sender, 120) || "unknown sender", subject: clean(m.subject ?? header("subject") ?? x.subject, 160) || "(no subject)",
-      at: t ? iso(t) : null, excerpt: clean(un(m.snippet ?? ""), 160), url: `https://mail.google.com/mail/u/${encodeURIComponent(c.identity.user)}/#all/${id}` });
-  }
-  return { items, more: Boolean(token) || list.length > n, nextOf: (kept) => (kept.length === items.length && token ? { t: String(token) } : null) };
-}
-
-// The read, within its bounds: at most `limit` items and LOOKUP_BYTES of JSON; a page that stops short says more exists.
-export async function readOnce(api, c, r, res, limit) {
-  const page = r.page ? unpackPage(r.page, r.service, res.id) : null;
-  if (r.page && !page) throw new ConnectorError("usage", "--page belongs to another resource or service: nothing was read");
-  const n = Math.max(1, Math.min(LOOKUP_MAX, limit));
-  let got;
-  try {
-    got = r.service === "slack" ? await readSlack(api, c, res, n, page) : r.service === "github" ? await readGithub(api, c, res, n, page)
-      : r.service === "googlecalendar" ? await readCalendar(api, c, res, n, page, r) : await readGmail(api, c, res, n, page);
-  } catch (e) { throw toolRefusal(e, c, res.name); }
-  let items = got.items.slice(0, n), more = got.more || got.items.length > n;
-  const shape = (list, m) => ({ status: "ok", account: c.name, service: LOOKUPS[r.service].arg, resource: res.name, more: m, items: list.map(({ _ts, ...rest }) => rest) });
-  while (items.length && Buffer.byteLength(JSON.stringify(shape(items, true))) > LOOKUP_BYTES - 1024) { items = items.slice(0, -1); more = true; }
-  const nx = more ? got.nextOf(items) : null;
-  return { ...shape(items, more), ...(nx ? { next: packPage({ s: r.service, r: res.id, ...nx }) } : {}) };
-}
-
 // --- preview: the account the person picked, and the resource it holds by that name ---
 export async function preview({ ws, request, connection, who = null, fetchFn, now = Date.now() }) {
   if (!plainWs(ws) || !requestId(request) || !connId(connection)) throw new ConnectorError("usage", "preview needs --ws, --request rq-… and --connection c-…");
@@ -422,23 +208,15 @@ export async function preview({ ws, request, connection, who = null, fetchFn, no
     return { ok: false, outcome: "usage", error: "Herdr couldn't write the usage record (~/.herdr/connectors/<workspace>/usage.jsonl): the request was refused and nothing was read" };
   }
   await change(ws, r.id, pick);
-  const k = projectKey();
-  const { api, n } = counted(k.value, fetchFn);
-  let res, tz = null;
-  try {
-    tz = (await checkSame(api, c)).timeZone ?? null;
-    res = await resolveResource(api, c, r.in, tz);
-  } catch (e) {
-    const why = e instanceof ConnectorError || e instanceof ComposioError ? e.message : "The account couldn't be checked";
-    await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection ? { ...x, resolveError: why, nameCalls: (x.nameCalls ?? 0) + n.tools } : null));
-    note({ ...r, connection, account: c.name }, { decision: "waiting", outcome: "none", calls: { names: (r.nameCalls ?? 0) + n.tools, content: 0 } });
-    return { ok: false, outcome: e.kind ?? "failed", error: why };
-  }
-  const nameCalls = (r.nameCalls ?? 0) + n.tools;
+  await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection ? { ...x, resolveError: LATER } : null));
+  return { ok: false, outcome: "later", error: LATER };
+}
+// What preview does once lookups read again (kept for that slice): the resource found, the request pinned to it.
+export async function pinResource(ws, r, connection, c, res, nameCalls) {
   // The resource was found for this very ask, so the file must still say it when the result is written back.
   const want = res.resource ? JSON.stringify(shownOf({ ...r, connection, resource: res.resource })) : null;
   const { after } = await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection && (!want || JSON.stringify(shownOf({ ...x, resource: res.resource })) === want)
-    ? { ...x, resource: res.resource ?? null, resolveError: res.error ? res.why : null, nameCalls, print: printOf(got.c) } : null));
+    ? { ...x, resource: res.resource ?? null, resolveError: res.error ? res.why : null, nameCalls, print: printOf(c) } : null));
   note({ ...r, connection, account: c.name, ...(res.resource ? { resource: res.resource } : {}) }, { decision: "waiting", outcome: "none", calls: { names: nameCalls, content: 0 } });
   if (after?.connection !== connection || (want && JSON.stringify(shownOf(after)) !== want)) return { ok: false, outcome: "answered", error: "That request changed meanwhile" };
   return res.error ? { ok: false, outcome: res.error, error: res.why } : { ok: true, resource: { name: res.resource.name } };
@@ -488,16 +266,10 @@ export async function answer({ ws, request, decision, limit = null, shown = null
   const got = connectionFor(r, r.connection);
   if (got.error || printOf(got.c) !== r.print) return fail("failed", got.why ?? "The account changed after it was picked: nothing was read", 0);
   const c = { ...got.c, ws };
-  let out, calls = 0;
-  try {
-    const k = projectKey();
-    const cl = counted(k.value, fetchFn);
-    try { await checkSame(cl.api, c); out = await readOnce(cl.api, c, r, r.resource, n); }
-    finally { calls = cl.n.tools; }
-  } catch (e) {
-    const why = e instanceof ConnectorError || e instanceof ComposioError ? e.message : "The read stopped on an error";
-    return fail("failed", why, calls);
-  }
+  let out;
+  const calls = 0;
+  try { out = await readThrough(c, r, n); }
+  catch (e) { return fail("failed", e instanceof ConnectorError ? e.message : "The read stopped on an error", calls); }
   // Dropped if the account changed during the read, or nobody waits for it any more (never another terminal).
   const now2 = readConnections(ws).connections.find((x) => x.id === r.connection);
   if (!now2 || printOf(now2) !== r.print) return fail("failed", "The account was disconnected, replaced or edited during the read: the result was dropped", calls);

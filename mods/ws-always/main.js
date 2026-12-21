@@ -30,7 +30,7 @@ import {
 } from "./alwaysfacts.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
-import { STORE_KEY as CONNECTORS_KEY, pickable, identityLabel, PICKS, accountStep, newAccounts, pickAccount, browseTicket, takeBrowse, pickerView, selectionWhy, unlisted } from "./connfacts.js";
+import { STORE_KEY as CONNECTORS_KEY, pickable, identityLabel, viaLabel, toolWords, serviceOf as connService, PICKS, accountStep, newAccounts, pickAccount, browseTicket, takeBrowse, pickerView, selectionWhy, unlisted } from "./connfacts.js";
 
 // Puts $1 on the clipboard (ws-agents' COPY, macOS and Linux and Windows).
 const COPY = `
@@ -43,10 +43,10 @@ else exit 1; fi`;
 // Asks other screens leave for this one (the Agents row's menu: Remove…): { ws, agent, tab?, remove?, at }.
 const INTENT_KEY = "workspaces.always.intent";
 const ACCOUNTS = "ws-switcher.settings/accounts";
-// Workspace settings on its Connectors tab (a connected account's sign-in, access or hold); with a service, straight on
-// that service's sign-in (what it reads, then Continue in browser).
+// Workspace settings on its Connectors tab (a connected account that needs attention, or a hold); with a service,
+// straight on adding an account of that service (pick a Claude account, check who it is, name it).
 const openConnectors = (ws, service = null) => openOverlay({ mod: "ws-spaces", kind: "dialog", modal: true, width: 640, height: 600, props: { settings: { ws, tab: "connectors", ...(service ? { connect: service } : {}) } } });
-// A form left for Connect comes back on this agent's Setup for this long (the sign-in itself expires after 10 minutes).
+// A form left for Add comes back on this agent's Setup for this long (an identity check waits 10 minutes to be saved).
 const PARK_MS = 30 * 60e3;
 // The usage estimate's lines (alwaysfacts estimateLines) under an id: provider calls, model turns, the shared project,
 // what isn't known, and a warning for each known allowance below it. Recomputed on every render from what's shown.
@@ -183,7 +183,7 @@ export default class Agent extends View {
     });
   }
   // Secrets' names and scopes (~/.herdr/vault/meta.json; it holds no values): the shown workspace's and every workspace's,
-  // never one kept for Herdr itself (the Composio project key: no source can be given it).
+  // never one kept for Herdr itself (no source can be given it).
   lookSecrets(ws, cx) {
     cx.spawn(async (cx) => {
       let names = [];
@@ -821,7 +821,9 @@ export default class Agent extends View {
             return el.child(row("Account", s.meta.kind === "github" ? `GitHub · ${s.meta.connectionName ?? s.meta.connection} — @${s.meta.meName ?? s.meta.me} (id ${s.meta.me})`
               : s.meta.kind === "googlecalendar" ? `Google Calendar · ${s.meta.connectionName ?? s.meta.connection} — ${s.meta.me}`
               : s.meta.kind === "gmail" ? `Gmail · ${s.meta.connectionName ?? s.meta.connection} — ${s.meta.me}`
-              : `Slack · ${s.meta.connectionName ?? s.meta.connection} — ${s.meta.teamName ?? s.meta.team} · ${s.meta.meName ?? s.meta.me} (${s.meta.team})`))
+              : `Slack · ${s.meta.connectionName ?? s.meta.connection} — ${s.meta.teamName ?? s.meta.team} · ${s.meta.meName ?? s.meta.me} (${s.meta.me})`))
+              // How it's read (criterion 4): the Claude account, the model and the only tools the read run may call.
+              .when(Boolean(s.meta.via), (e2) => e2.child(row("Read by", `${viaLabel(s.meta.via, shared(CONNECTORS_KEY)?.accounts)} · one read run on Haiku a check · allowed only: ${toolWords(s.meta.kind, "watch")} · nothing that writes`)))
               .child(row("Schedule", w ? `${w.hours?.days === "every" ? "Every day" : "Weekdays"} ${w.hours?.from}–${w.hours?.to}, every ${w.cadence} minutes, while its trial or live run is on` : "Not in a watch yet: nothing is read"))
               .when(Boolean(w), (e2) => e2.child(h_flex().mt(4).gap(10).items_start().child(div().w(96).flex_none().text_size(11.5).text_color(t.dim).child("Estimate"))
                 .child(div().flex_1().min_w(0).child(estimateView(t, `${id}-est`, usageEstimate({ hours: w.hours, cadence: w.cadence, sources: [s], dailyTurns: a.dailyTurns, othersMonthly: othersMonthly(shared(STORE_KEY), `${a.ws}/${a.id}`) }))))));
@@ -854,9 +856,12 @@ export default class Agent extends View {
       const slackFirst = !sources.length && !(a.suggestedSources ?? []).length;
       out.push(h_flex().id("always-add-kinds").mt(10).gap(8).flex_wrap().items_center()
         .child(btn("always-add-slack", "+ Slack", slackFirst, (cx) => { this.openSlackForm(a, null, null, cx); cx.notify(); }, { tip: "Selected channels and DMs, read-only, on a connected account or with a token from Secrets" }))
-        .child(btn("always-add-github", "+ GitHub", false, (cx) => { this.openKind(a, "github", null, cx); cx.notify(); }, { tip: "Pull requests waiting for your review in repositories you pick, read-only, on a connected GitHub account" }))
-        .child(btn("always-add-calendar", "+ Google Calendar", false, (cx) => { this.openKind(a, "googlecalendar", null, cx); cx.notify(); }, { tip: "Meetings added, moved or cancelled on calendars you pick, within a date range, read-only, on a connected Google account" }))
-        .child(btn("always-add-gmail", "+ Gmail", false, (cx) => { this.openKind(a, "gmail", null, cx); cx.notify(); }, { tip: "Messages that arrive under labels you pick, read-only, on a connected Gmail account: never an attachment, nothing marked read" }))
+        // Its slice of this build reads it through gh or Claude's connectors: shown once that service is ready.
+        .when(Boolean(connService("github")?.ready), (el) => el.child(btn("always-add-github", "+ GitHub", false, (cx) => { this.openKind(a, "github", null, cx); cx.notify(); }, { tip: "Pull requests waiting for your review in repositories you pick, read-only, on a connected GitHub account" })))
+        // Its slice of this build reads it through gh or Claude's connectors: shown once that service is ready.
+        .when(Boolean(connService("googlecalendar")?.ready), (el) => el.child(btn("always-add-calendar", "+ Google Calendar", false, (cx) => { this.openKind(a, "googlecalendar", null, cx); cx.notify(); }, { tip: "Meetings added, moved or cancelled on calendars you pick, within a date range, read-only, on a connected Google account" })))
+        // Its slice of this build reads it through gh or Claude's connectors: shown once that service is ready.
+        .when(Boolean(connService("gmail")?.ready), (el) => el.child(btn("always-add-gmail", "+ Gmail", false, (cx) => { this.openKind(a, "gmail", null, cx); cx.notify(); }, { tip: "Messages that arrive under labels you pick, read-only, on a connected Gmail account: never an attachment, nothing marked read" })))
         .child(btn("always-add-markdown", "+ Markdown file", false, (cx) => { this.openMarkdownForm(a, null, null, cx); this.pickMarkdown(cx); cx.notify(); }, { tip: "A markdown task or notes file: its - [ ] and - [x] items" }))
         .child(btn("always-add-open", "+ Custom command", false, (cx) => { this.openSourceForm(a, null, cx); cx.notify(); }, { tip: "A read-only script of your own that prints a version 1 page" }))
         .child(link("always-add-build", "Build with an agent", (cx) => { this.openForm({ kind: "build" }, { bidea: ["", "What do you want to watch? (e.g. Linear issues, GitHub PRs)"] }); cx.notify(); })));
@@ -1018,7 +1023,7 @@ export default class Agent extends View {
   suggestionCards(t, a, { btn, link, busy }) {
     return (a.suggestedSources ?? []).map((x, i) => {
       const id = `always-sug-${i}`;
-      const go = PICKS[x.kind] ? [{ slack: "Set up Slack", github: "Set up GitHub", googlecalendar: "Set up Google Calendar", gmail: "Set up Gmail" }[x.kind], (cx) => { this.openKind(a, x.kind, null, cx, x.id); cx.notify(); }]
+      const go = PICKS[x.kind] && connService(x.kind)?.ready !== false ? [{ slack: "Set up Slack", github: "Set up GitHub", googlecalendar: "Set up Google Calendar", gmail: "Set up Gmail" }[x.kind], (cx) => { this.openKind(a, x.kind, null, cx, x.id); cx.notify(); }]
         : x.kind === "markdown" ? ["Pick file…", (cx) => { this.openMarkdownForm(a, null, x.id, cx); this.pickMarkdown(cx); cx.notify(); }]
           : ["Build with an agent", (cx) => { this.openForm({ kind: "build", suggestion: x.id }, { bidea: [`${x.title}${x.hint ? `: ${x.hint}` : ""}`.slice(0, 300), "What do you want to watch? (e.g. Linear issues, GitHub PRs)"] }); cx.notify(); }];
       return h_flex().id(id).mt(8).p(10).gap(10).items_center().rounded(8).border_1().border_color(t.border)
@@ -1038,7 +1043,7 @@ export default class Agent extends View {
     else if (kind === "gmail") this.openGmailForm(a, src, suggestion);
   }
   // A connected-account form's step 1: this workspace's accounts of the service, none picked for the person, and how
-  // the pick stands (sign-in ended, no longer connected). Connect opens that service's sign-in in Connectors; this form
+  // the pick stands (needs attention, no longer here). Add opens adding that service's account in Connectors; this form
   // stays as it is (and comes back if the screen is left meanwhile), and says which account is new, still unpicked.
   accountPart(t, a, f, idp, { btn, link, note }) {
     const name = KIND_NAMES[f.kind];
@@ -1051,18 +1056,18 @@ export default class Agent extends View {
         .child(div().w(14).flex_none().text_color(f.connection === c.id ? t.accent : t.dim).child(f.connection === c.id ? "✓" : "○"))
         .child(div().flex_none().text_size(12.5).font_medium().child(`${name} · ${c.name}`))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(identityLabel(c))))))
-      .when(st.state === "none", (el) => el.child(note(`${idp}-noconn`, `No ${name} account is connected in this workspace yet. Connect one: this form waits here as it is, and you pick the account after.`, "muted")))
-      .when(fresh.length > 0, (el) => el.child(note(`${idp}-fresh`, `${fresh.map((c) => c.name).join(", ")} ${fresh.length === 1 ? "is" : "are"} connected now: pick ${fresh.length === 1 ? "it" : "one"} above to go on.`, "foreground")))
-      .when(st.state === "expired", (el) => el.child(note(`${idp}-expired`, `${st.connection?.name}'s sign-in has ended: reconnect it in Connectors. What you picked here stays.`, "blocked")))
-      .when(st.state === "gone", (el) => el.child(note(`${idp}-conn-gone`, "The account this source used isn't connected here any more: pick one, or connect it again.", "blocked")))
+      .when(st.state === "none", (el) => el.child(note(`${idp}-noconn`, `No ${name} account is added in this workspace yet. Add one: this form waits here as it is, and you pick the account after.`, "muted")))
+      .when(fresh.length > 0, (el) => el.child(note(`${idp}-fresh`, `${fresh.map((c) => c.name).join(", ")} ${fresh.length === 1 ? "is" : "are"} added now: pick ${fresh.length === 1 ? "it" : "one"} above to go on.`, "foreground")))
+      .when(st.state === "attention", (el) => el.child(note(`${idp}-attention`, `${st.connection?.name} needs attention${st.connection?.why ? `: ${st.connection.why}` : ""}. Check it in Connectors; what you picked here stays.`, "blocked")))
+      .when(st.state === "gone", (el) => el.child(note(`${idp}-conn-gone`, "The account this source used isn't in this workspace any more: pick one, or add it again.", "blocked")))
       .child(h_flex().mt(6).gap(10).items_center().child(st.state === "none"
-        ? btn(`${idp}-connect`, `Connect a ${name} account`, true, () => this.connectHere(a, f.kind, st.conns))
-        : st.state === "expired"
-          ? btn(`${idp}-connect`, `Reconnect ${st.connection?.name ?? "it"}`, true, () => this.connectHere(a, null, st.conns))
-          : link(`${idp}-connect`, "Connect another account", () => this.connectHere(a, f.kind, st.conns))));
+        ? btn(`${idp}-connect`, `Add a ${name} account`, true, () => this.connectHere(a, f.kind, st.conns))
+        : st.state === "attention"
+          ? btn(`${idp}-connect`, `Check ${st.connection?.name ?? "it"} in Connectors`, true, () => this.connectHere(a, null, st.conns))
+          : link(`${idp}-connect`, "Add another account", () => this.connectHere(a, f.kind, st.conns))));
   }
-  // Connect from a form: the accounts there now are remembered (so the new one can be named) and the form is kept for
-  // this agent; Connectors opens on that service's sign-in (service null: on the list, for Reconnect).
+  // Add from a form: the accounts there now are remembered (so the new one can be named) and the form is kept for
+  // this agent; Connectors opens on adding that service's account (service null: on the list, to check one).
   connectHere(a, service, conns) {
     const f = this.form;
     if (f) {
@@ -1079,12 +1084,15 @@ export default class Agent extends View {
     const f = this.form;
     if (!f || !PICKS[f.kind] || (!f.connection && !f.secret) || f.browse?.loading || f.browse?.loadingMore) return;
     if (more && !f.browse?.data?.next) return;
-    const t = browseTicket(f, { more }), secret = t.secret;
+    // A Slack account read through its connector searches (it has no "list everything"): the words in the search box.
+    const query = f.kind === "slack" && f.connection && !more ? this.val("slchan") : null;
+    if (f.kind === "slack" && f.connection && !more && !String(query ?? "").trim()) return;
+    const t = browseTicket(f, { more, query }), secret = t.secret;
     const app = appHome(), name = KIND_NAMES[f.kind];
     cx.notify();
     cx.spawn(async (cx) => {
       const r = t.connection
-        ? await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${app}/mods/ws-switcher/connectors/cli.js`, "browse", "--ws", a.ws, "--connection", t.connection, ...(t.after ? ["--after", t.after] : [])], { timeout: 90000 }).catch(() => null)
+        ? await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${app}/mods/ws-switcher/connectors/cli.js`, "browse", "--ws", a.ws, "--connection", t.connection, ...(t.query ? ["--query", t.query] : []), ...(t.after ? ["--after", t.after] : [])], { timeout: 240000 }).catch(() => null)
         : await exec(`${app}/mods/ws-switcher/bin/herdr-ws-secret`, ["run", "--workspace", a.ws, "--timeout", "20", "--env", `SLACK_TOKEN=${secret}`, "--",
           "node", `${app}/mods/ws-switcher/always/slack-read.mjs`, "--browse"], { timeout: 30000 }).catch(() => null);
       if (this.form !== f) return;
@@ -1097,6 +1105,7 @@ export default class Agent extends View {
         j = { ok: false, outcome: "failed", error: refusal ? SECRET_WHY[refusal] ?? "Secrets couldn't hand the token over" : noNode ? "Node 20 or newer isn't on Herdr's PATH" : j?.error ?? (r ? "Slack couldn't be read with that token" : "Slack took too long to answer: try again") };
       }
       if (!j) j = { ok: false, outcome: r ? "failed" : "unreachable", error: r ? `The account's ${PICKS[f.kind].many} couldn't be listed` : `${name} took too long to answer: try again` };
+      if (j && !j.ok && j.outcome === "identity") j = { ...j, outcome: "identity" };
       if (!takeBrowse(f, t, j)) return;
       const d = f.browse?.data;
       if (d && !t.after) {
@@ -1120,21 +1129,24 @@ export default class Agent extends View {
     const gone = unlisted(f);
     const st = shared(CONNECTORS_KEY)?.ws?.[a.ws];
     const ways = h_flex().mt(6).gap(10).items_center()
-      .when(has("reconnect"), (el) => el.child(btn(`${idp}-reconnect`, "Reconnect in Connectors", true, () => this.connectHere(a, null, pickable(st, f.kind)))))
       .when(has("connectors"), (el) => el.child(link(`${idp}-connectors`, "Open Connectors", () => openConnectors(a.ws))))
       .when(has("clear"), (el) => el.child(link(`${idp}-clear`, "Clear search", (cx) => { this.box(searchKey)?.set_value(""); cx.notify(); })))
       .when(has("further"), (el) => el.child(btn(`${idp}-further`, steady(more ? "Listing more…" : q ? "Search further" : `List more ${p.many}`, `List more ${p.many}`), v.state === "no_match", (cx) => this.loadBrowse(a, cx, { more: true }), { off: more })));
-    const searchBox = searchKey && this.box(searchKey) && d && v.list.length > 0 ? h_flex().id(`${idp}-search`).mt(6).h(28).px(8).items_center().rounded(6).border_1().border_color(t.input).bg(t.background)
+    // A connector's Slack account is searched by name, so its box is there before anything is listed.
+    const searches = f.kind === "slack" && Boolean(f.connection);
+    const searchBox = searchKey && this.box(searchKey) && (searches || (d && v.list.length > 0)) ? h_flex().id(`${idp}-search`).mt(6).h(28).px(8).items_center().rounded(6).border_1().border_color(t.input).bg(t.background)
       .child(Input.new(this.box(searchKey)).w_full().text_size(12.5).text_color(t.foreground)) : null;
     return v_flex()
-      .child(h_flex().gap(10).items_center()
-        .child(btn(`${idp}-load`, steady(loading ? "Loading…" : d || b.error ? "Load again" : p.load, p.load), !d && !b.error, (cx) => this.loadBrowse(a, cx), { off: (!f.connection && !f.secret) || loading || more, why: "Pick an account first" }))
+      .when(searches && Boolean(searchBox), (el) => el.child(searchBox))
+      .child(h_flex().mt(searches ? 6 : 0).gap(10).items_center()
+        .child(btn(`${idp}-load`, searches ? steady(loading ? "Searching…" : "Search", "Search") : steady(loading ? "Loading…" : d || b.error ? "Load again" : p.load, p.load), !d && !b.error, (cx) => this.loadBrowse(a, cx),
+          { off: (!f.connection && !f.secret) || loading || more || (searches && !q.trim()), why: searches && f.connection ? "Type part of a channel's or a person's name" : "Pick an account first" }))
         .child(div().flex_1().text_size(11.5).text_color(t.dim).child(hint)))
       .when(Boolean(v.text) && v.state !== "no_match", (el) => el.child(note(`${idp}-${v.state === "empty" ? "none" : v.state === "error" || v.state === "rate" ? "error" : v.state}`, v.text, v.state === "empty" ? "muted" : "blocked")))
       .when(Boolean(d) && v.list.length > 0, (el) => el.child(note(`${idp}-listed`, `Listed for ${d.me?.name ? (f.kind === "github" ? `@${d.me.name}` : d.me.name) : d.teamName ?? account}: ${v.list.length} ${v.list.length === 1 ? p.one : p.many}${d.next ? " so far (more exist: search further to reach them)" : d.complete ? " (all of them)" : ""}${side ? side(d) : ""}`, "foreground")))
       .when(Boolean(b.moreError), (el) => el.child(note(`${idp}-more-error`, `${b.moreError}: what's listed stays. Try again.`, "blocked")))
       .when(gone.length > 0, (el) => el.child(note(`${idp}-unlisted`, `${account} doesn't list ${gone.join(", ")} now. ${gone.length === 1 ? "It stays" : "They stay"} picked and nothing is read in ${gone.length === 1 ? "its" : "their"} place: the watch shows ${gone.length === 1 ? "it" : "them"} as not covered. Take ${gone.length === 1 ? "it" : "them"} out with × if that's for good.`, "blocked")))
-      .when(Boolean(searchBox), (el) => el.child(searchBox))
+      .when(Boolean(searchBox) && !searches, (el) => el.child(searchBox))
       .when(v.state === "list" || v.state === "no_match", (el) => el.child(v_flex().id(`${idp}-list`).mt(4).flex_none()
         .children(hits.slice(0, LIST_CAP).map((x, i) => h_flex().id(`${idp}-row-${i}`).h(26).px(8).gap(8).items_center().rounded(4).cursor_pointer()
           .when(on(x), (e2) => e2.bg(t.selected)).hover((s2) => s2.bg(t.selected)).text_size(12.2)
@@ -1168,7 +1180,7 @@ export default class Agent extends View {
     this.openForm({ kind: "slack", edit: src?.id ?? null, suggestion: suggestion ?? null, secret: m?.secret ?? null, connection: m?.connection ?? null, browse: null, gen: 0, team: m?.team ?? null, teamName: m?.teamName ?? null,
       origin: m?.origin ?? null, me: m?.me ?? null, meName: null, chans: { ...(m?.channels ?? {}) }, people: { ...(m?.people ?? {}) },
       everyone: m ? !Object.keys(m.people ?? {}).length : true, lookback: m?.lookbackDays ?? 7, manual: false }, {
-      slname: [src?.title ?? "", "Slack · your workspace"], slchan: ["", "Search channels"], slpeople: ["", "Search people"],
+      slname: [src?.title ?? "", "Slack · your workspace"], slchan: ["", "Channel or person name, e.g. launch"], slpeople: ["", "Search people"],
       slteam: [m?.team ?? "", "T0123ABCD"], slorigin: [m?.origin ?? "", "https://acme.slack.com"], slchids: ["", "C0123ABCD=general, D0456EFGH=DM: Avery"],
       slpids: ["", "U0123ABCD=Avery, U0456EFGH=Sam"], slme: [m?.me ?? "", "U0789WXYZ"],
     });
@@ -1196,7 +1208,7 @@ export default class Agent extends View {
     const pq = v("slpeople").toLowerCase();
     const users = b?.users ?? [];
     const uhits = pq ? users.filter((x) => (x.key ?? `${x.name} ${x.displayName}`.toLowerCase()).includes(pq)) : users;
-    const why = !f.secret && !f.connection ? "Pick a connected account or a Slack token first" : f.connection && !f.team ? "Load channels & people from the account first" : !chans && !(f.manual && v("slchids")) ? "Pick at least one channel: none picked never means all of them"
+    const why = !f.secret && !f.connection ? "Pick a connected account or a Slack token first" : f.connection && !f.team ? "Search the account's channels first" : !chans && !(f.manual && v("slchids")) ? "Pick at least one channel: none picked never means all of them"
       : !f.everyone && !Object.keys(fields().people).length ? "Pick at least one person, or choose Everyone" : null;
     return v_flex().id(editing ? "always-slack-edit" : "always-slack").mt(8).p(12).rounded(8).bg(t.raised)
       .child(div().text_size(12.5).font_medium().child(editing ? "Edit Slack source (it needs your approval again)" : "Slack source (read-only, approved before it runs)"))
@@ -1213,7 +1225,7 @@ export default class Agent extends View {
       .when(!b && Boolean(f.team), (el) => el.child(note("always-sl-team", `${f.teamName || f.team} (${f.origin ?? "no address yet"})`, "muted")))
       .child(div().mt(10).text_size(11.5).text_color(t.dim).child(`Channels to watch${chans ? ` · ${chans} picked` : ""}`))
       .when(chans > 0, (el) => el.child(this.pickedChips(t, "always-sl-ch", f.chans, fmtCh, note)))
-      .child(this.resourcePart(t, a, f, "always-sl-ch", { btn, link, note }, { searchKey: "slchan", hint: "Read-only workspace, channel and user list — no messages are read",
+      .child(this.resourcePart(t, a, f, "always-sl-ch", { btn, link, note }, { searchKey: "slchan", hint: f.connection ? "Finds channels and people by name through the account's Slack connector (one short read run) — no message is read" : "Read-only workspace, channel and user list — no messages are read",
         account: st.connection?.name ?? f.secret ?? "This account",
         on: (c) => Object.hasOwn(f.chans, c.id), toggle: (c) => { if (Object.hasOwn(f.chans, c.id)) delete f.chans[c.id]; else f.chans[c.id] = c.name; }, label: chanLabel,
         side: (d) => ` · ${d.teamName} (${d.origin})${d.me ? ` · You: @${d.me.name}` : ""}` }))

@@ -770,12 +770,14 @@ export function sourceMeta(m) {
   if (!x) return null;
   if (x.kind === "slack") {
     const pick = (o, re) => Object.fromEntries(Object.entries(obj(o) ?? {}).filter(([k]) => re.test(k)).slice(0, SLACK_MAX).map(([k, v]) => [k, labelOf(v) || k]));
-    // On a connected account (Workspace settings > Connectors): its connection id and name, never a secret.
+    // On a connected account (Workspace settings > Connectors): its connection id and name and the Claude account it's
+    // read through, never a secret. Its team is the workspace's name as Slack's connector gives it (lowercase).
     const conn = SLACK_CONNECTION.test(str(x.connection)) ? x.connection : null;
-    return { kind: "slack", secret: !conn && SECRET_NAME.test(str(x.secret)) ? x.secret : null, team: SLACK_TEAM.test(str(x.team)) ? x.team : null, teamName: labelOf(x.teamName) || null,
+    const via = conn && obj(x.via)?.kind === "claude" && /^(main|[a-z0-9][a-z0-9_-]{0,31})$/.test(str(x.via.account)) ? { kind: "claude", account: x.via.account } : null;
+    return { kind: "slack", secret: !conn && SECRET_NAME.test(str(x.secret)) ? x.secret : null, team: conn ? labelOf(x.team).toLowerCase() || null : SLACK_TEAM.test(str(x.team)) ? x.team : null, teamName: labelOf(x.teamName) || null,
       origin: SLACK_ORIGIN.test(str(x.origin)) ? x.origin : null, channels: pick(x.channels, SLACK_CHANNEL), people: pick(x.people, SLACK_USER),
       me: SLACK_USER.test(str(x.me)) ? x.me : null, lookbackDays: lookbackOf(x.lookbackDays),
-      ...(conn ? { connection: conn, connectionName: labelOf(x.connectionName) || null, meName: labelOf(x.meName) || null } : {}) };
+      ...(conn ? { connection: conn, connectionName: labelOf(x.connectionName) || null, meName: labelOf(x.meName) || null, via } : {}) };
   }
   if (x.kind === "github") {
     const conn = SLACK_CONNECTION.test(str(x.connection)) ? x.connection : null;
@@ -828,7 +830,7 @@ export function slackScope(m) {
   const ch = Object.values(m.channels).map((l) => (/^DM\b/.test(l) ? l : `#${l.replace(/^#/, "")}`));
   const ppl = Object.values(m.people);
   const who = ppl.length ? `messages by ${ppl.slice(0, 6).join(", ")}${ppl.length > 6 ? ` and ${ppl.length - 6} more` : ""} and you` : "everyone's messages (no bots)";
-  return `Slack ${m.teamName || m.team} (${m.team}): ${ch.slice(0, 8).join(", ")}${ch.length > 8 ? ` and ${ch.length - 8} more` : ""} · ${who} · ${m.lookbackDays} days back`.slice(0, 500);
+  return `Slack ${m.teamName || m.team}${m.team && m.team !== m.teamName ? ` (${m.team})` : ""}: ${ch.slice(0, 8).join(", ")}${ch.length > 8 ? ` and ${ch.length - 8} more` : ""} · ${who} · ${m.lookbackDays} days back`.slice(0, 500);
 }
 // A Slack source: the built-in reader (script, by its full path) on its config (./src-<id>.json in the agent's folder
 // dir), the token bound from Secrets as $SLACK_TOKEN, links only to that workspace. Approval pins node, the reader
@@ -840,30 +842,35 @@ export function slackSource({ id, title, script, dir, ...fields }) {
   return { source: src, config };
 }
 // A Slack source on a connected account (Workspace settings > Connectors): the connectors' reader
-// (connector-slack-read.mjs) on its config (./src-<id>.json: the workspace, agent, source, connection and the verified
-// team and person; never a key, token or Composio account id). No secret is bound: the reader gets the project key
-// itself and uses only that connection. Approval pins node, the reader and the config, so another account, another
-// selection or another reader needs approving again. ws, agent: where the source lives (the reader checks it).
+// (connector-slack-read.mjs) on its config (./src-<id>.json, version 2: the workspace, agent, source, connection, the
+// Claude account it's read through, the verified team and person, and the model and read tools it's approved with;
+// never a token). No secret is bound: the reader runs one read run on that Claude account through its claude.ai Slack
+// connector, allowed only Slack's read tools. Approval pins node, the reader and the config, so another account,
+// another selection, another model or tool list or another reader needs approving again. ws, agent: where the source
+// lives (the reader checks it).
 export function connectorSlackConfig(input, { ws, agent, id }) {
   const x = obj(input) ?? {};
   if (!SLACK_CONNECTION.test(str(x.connection))) throw new Error("Pick a connected Slack account");
-  if (!SLACK_TEAM.test(str(x.team)) || !SLACK_USER.test(str(x.me))) throw new Error("Load channels & people from the account first");
-  if (!SLACK_ORIGIN.test(str(x.origin))) throw new Error("The account's Slack address is missing: load channels & people again");
+  if (!labelOf(x.team) || !SLACK_USER.test(str(x.me))) throw new Error("Search the account's channels first");
+  if (!SLACK_ORIGIN.test(str(x.origin))) throw new Error("The account's Slack address isn't known yet: search for a channel, so Slack's answer shows it");
   if (Object.keys(obj(x.channels) ?? {}).some((k) => !SLACK_CHANNEL.test(k))) throw new Error("A channel id is C, G or D followed by letters and digits");
   if (Object.keys(obj(x.people) ?? {}).some((k) => !SLACK_USER.test(k))) throw new Error("A person's id is U or W followed by letters and digits");
   if (Object.keys(obj(x.channels) ?? {}).length > SLACK_MAX || Object.keys(obj(x.people) ?? {}).length > SLACK_MAX) throw new Error(`${SLACK_MAX} channels and ${SLACK_MAX} people at most`);
   const m = sourceMeta({ ...x, kind: "slack", secret: null });
+  if (!m.via) throw new Error("The account's Claude account isn't known: add it again in Workspace settings > Connectors");
   if (!Object.keys(m.channels).length) throw new Error("Pick at least one channel to watch");
-  // The access it's approved with (the connection's auth config and scopes): a reconnect under other access stops it.
+  // What it's approved to read with (the model and the exact read tools): another list or model stops it.
   const access = str(x.access).slice(0, 600) || null;
-  return { meta: m, config: { version: 1, connector: { ws, agent, source: id, connection: m.connection, team: m.team, user: m.me, access }, team: m.team, origin: m.origin,
+  return { meta: m, config: { version: 2, connector: { ws, agent, source: id, connection: m.connection, via: m.via, team: m.team, user: m.me, access }, origin: m.origin,
     channels: m.channels, people: m.people, me: m.me, lookbackDays: m.lookbackDays } };
 }
+// The read tools a Slack watch's read run may call (connfacts READ_TOOLS.slack.watch), in words.
+export const SLACK_READ_WORDS = "read user profile, read channel, read thread";
 // What approval shows for one: the account by its name and verified identity, what's read and how.
 export function connectorSlackScope(m) {
-  const base = slackScope(m);
+  const base = slackScope({ ...m, team: m.teamName || m.team });
   const who = `${m.connectionName ? `${m.connectionName}: ` : ""}${m.teamName || m.team} as ${m.meName || m.me}`;
-  return `Connected account ${who} · ${base.replace(/^Slack [^:]*: /, "")} · reads messages and replies only (Composio's named Slack reads), nothing that writes`.slice(0, 500);
+  return `Connected account ${who} · ${base.replace(/^Slack [^:]*: /, "")} · one read run on Haiku through the Claude account's Slack connector, allowed only ${SLACK_READ_WORDS}; nothing that writes`.slice(0, 500);
 }
 export function connectorSlackSource({ id, title, script, dir, ws, agent, ...fields }) {
   const { meta, config } = connectorSlackConfig(fields, { ws, agent, id });
@@ -873,7 +880,7 @@ export function connectorSlackSource({ id, title, script, dir, ws, agent, ...fie
 }
 // A GitHub source on a connected account: the connectors' GitHub reader (connector-github-read.mjs) on its config
 // (./src-<id>.json: the workspace, agent, source, connection, the verified user id and the access it's approved with,
-// the login and the repositories by id and full name; never a key, token or Composio account id). It reports the
+// the login and the repositories by id and full name; never a key or token). It reports the
 // pull requests in those repositories that wait for that account's review, and how each request ends. Approval pins
 // node, the reader and the config, as a connected Slack source's does.
 export function connectorGithubConfig(input, { ws, agent, id }) {
@@ -891,7 +898,7 @@ export function connectorGithubConfig(input, { ws, agent, id }) {
 // What approval shows for one: the account, its repositories, and what's read.
 export function connectorGithubScope(m) {
   const r = Object.values(m.repos);
-  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}GitHub as @${m.meName ?? m.me} · ${r.slice(0, 8).join(", ")}${r.length > 8 ? ` and ${r.length - 8} more` : ""} · pull requests waiting for @${m.meName ?? m.me}'s review, and when a request is removed, reviewed, closed or merged · reads open pull requests, a pull request and its reviews only (Composio's named GitHub reads), nothing that writes`.slice(0, 500);
+  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}GitHub as @${m.meName ?? m.me} · ${r.slice(0, 8).join(", ")}${r.length > 8 ? ` and ${r.length - 8} more` : ""} · pull requests waiting for @${m.meName ?? m.me}'s review, and when a request is removed, reviewed, closed or merged · reads open pull requests, a pull request and its reviews only, nothing that writes`.slice(0, 500);
 }
 export function connectorGithubSource({ id, title, script, dir, ws, agent, ...fields }) {
   const { meta, config } = connectorGithubConfig(fields, { ws, agent, id });
@@ -901,7 +908,7 @@ export function connectorGithubSource({ id, title, script, dir, ws, agent, ...fi
 }
 // A Google Calendar source on a connected account: the connectors' calendar reader (connector-calendar-read.mjs) on its
 // config (./src-<id>.json: the workspace, agent, source, connection, the verified address and the access it's approved
-// with, the calendars by id and name, and the date range; never a key, token or Composio account id). It reports the
+// with, the calendars by id and name, and the date range; never a key or token). It reports the
 // events in that range that are added, moved, cancelled or moved out of it after the source starts. Approval pins node,
 // the reader and the config, as the other connected sources' does.
 export function connectorCalendarConfig(input, { ws, agent, id }) {
@@ -921,7 +928,7 @@ export function connectorCalendarConfig(input, { ws, agent, id }) {
 // What approval shows for one: the account, its calendars, the range and what's read.
 export function connectorCalendarScope(m) {
   const c = Object.values(m.calendars);
-  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}Google Calendar as ${m.me} · ${c.slice(0, 6).join(", ")}${c.length > 6 ? ` and ${c.length - 6} more` : ""} · ${calendarRangeWords(m.range)} · events added, moved or cancelled after the source starts, with their local time and time zone · reads these calendars' events only (Composio's named Google Calendar reads), nothing that writes`.slice(0, 500);
+  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}Google Calendar as ${m.me} · ${c.slice(0, 6).join(", ")}${c.length > 6 ? ` and ${c.length - 6} more` : ""} · ${calendarRangeWords(m.range)} · events added, moved or cancelled after the source starts, with their local time and time zone · reads these calendars' events only, nothing that writes`.slice(0, 500);
 }
 export function connectorCalendarSource({ id, title, script, dir, ws, agent, ...fields }) {
   const { meta, config } = connectorCalendarConfig(fields, { ws, agent, id });
@@ -931,7 +938,7 @@ export function connectorCalendarSource({ id, title, script, dir, ws, agent, ...
 }
 // A Gmail source on a connected account: the connectors' Gmail reader (connector-gmail-read.mjs) on its config
 // (./src-<id>.json: the workspace, agent, source, connection, the verified address and the access it's approved with,
-// and the labels by id and name; never a key, token or Composio account id). It reports each message that arrives
+// and the labels by id and name; never a key or token). It reports each message that arrives
 // under one of those labels after the source starts, once, with its sender, subject, time, a short excerpt and a link;
 // never an attachment, another message of its conversation, or a change to the mailbox. Approval pins node, the reader
 // and the config, as the other connected sources' does.
@@ -950,7 +957,7 @@ export function connectorGmailConfig(input, { ws, agent, id }) {
 // What approval shows for one: the account, its labels and what's read (and what isn't).
 export function connectorGmailScope(m) {
   const l = Object.values(m.labels);
-  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}Gmail as ${m.me} · ${l.slice(0, 6).join(", ")}${l.length > 6 ? ` and ${l.length - 6} more` : ""} · each message that arrives under these labels after the source starts, once: sender, subject, time, a short excerpt and its link · never an attachment or the rest of its conversation · reads only (Composio's named Gmail reads, Gmail's read-only access): no label changes, nothing marked read`.slice(0, 500);
+  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}Gmail as ${m.me} · ${l.slice(0, 6).join(", ")}${l.length > 6 ? ` and ${l.length - 6} more` : ""} · each message that arrives under these labels after the source starts, once: sender, subject, time, a short excerpt and its link · never an attachment or the rest of its conversation · reads only: no label changes, nothing marked read`.slice(0, 500);
 }
 export function connectorGmailSource({ id, title, script, dir, ws, agent, ...fields }) {
   const { meta, config } = connectorGmailConfig(fields, { ws, agent, id });
@@ -1744,21 +1751,13 @@ export function parseDraftOutput(provider, stdout, lastMessage = null) {
 }
 
 // ======================================================================================================
-// Usage before a watch starts: how many scheduled checks its hours and cadence make in a month, how many provider calls
-// its sources make on each, and what that is against the allowances known for a Composio project. An estimate with its
-// basis, never a measurement: Herdr can't see what's left of a project's allowance, and which allowance Composio counts
-// these named reads against isn't verified yet.
+// Usage before a watch starts: how many scheduled checks its hours and cadence make in a month, and what each source
+// asks on a check: a connected account's read run (a short Claude run on its Claude account, on Haiku: it counts against
+// that account's plan, there's no separate bill), a direct Slack token's API calls, or nothing outside this Mac. An
+// estimate with its basis. What one read run uses of a plan is shown once Herdr has measured one (Connectors > Usage
+// keeps each run's tokens and the cost Claude reports); until then it says so.
 
 export const MONTH_DAYS = { weekdays: 22, every: 30 };
-// Allowances listed on Composio's pricing pages on 2026-12-21 (composio.dev/pricing). They overlap and can change.
-export const COMPOSIO_LIMITS = [
-  { plan: "Platform Hobby", what: "Proxy Execute calls", monthly: 1000 },
-  { plan: "Platform Hobby", what: "calls outside a session", monthly: 10000 },
-  { plan: "For You Free", what: "tool calls", monthly: 10000 },
-  { plan: "Platform Hobby", what: "calls to Composio-managed apps", monthly: 20000 },
-  { plan: "Platform Hobby", what: "calls overall", monthly: 100000 },
-];
-export const LIMITS_AS_OF = "2026-12-21";
 // 1188 -> "1,188" (QuickJS has no grouping in toLocaleString).
 const fmt = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
@@ -1767,72 +1766,56 @@ export function checksPerDay(hours, cadence) {
   const h = { ...DEFAULT_HOURS, ...(obj(hours) ?? {}) }, from = hm(h.from) ?? 540, to = hm(h.to) ?? 1080, c = Number(cadence) > 0 ? Number(cadence) : DEFAULT_CADENCE;
   return to > from ? Math.ceil((to - from) / c) : 0;
 }
-// What one check of a source asks a provider at least: { via: "composio" | "slack" | "local", calls, basis }.
+// What one check of a source asks at least: { via: "claude" | "slack" | "local", runs, calls, basis }. runs: read runs on
+// a Claude account (model turns on its plan); calls: a provider's API calls (a direct token's).
 export function callsPerCheck(src) {
   const m = sourceMeta(src?.meta);
   if (m?.kind === "slack") {
     const n = Object.keys(m.channels ?? {}).length;
-    const basis = `1 identity check + ${n} history read${n === 1 ? "" : "s"}, one per conversation`;
-    return m.connection ? { via: "composio", calls: 1 + n, basis } : { via: "slack", calls: 1 + n, basis };
+    if (m.connection) return { via: "claude", runs: 1, calls: null, basis: `1 read run on Haiku: the profile, then ${n} conversation${n === 1 ? "" : "s"} and their new replies` };
+    return { via: "slack", runs: 0, calls: 1 + n, basis: `1 identity check + ${n} history read${n === 1 ? "" : "s"}, one per conversation` };
   }
-  if (m?.kind === "github") {
-    const n = Object.keys(m.repos ?? {}).length;
-    return { via: "composio", calls: 1 + n, basis: `1 identity check + ${n} open pull request list${n === 1 ? "" : "s"}, one per repository; 1 or 2 more for each request that ends` };
-  }
-  if (m?.kind === "googlecalendar") {
-    const n = Object.keys(m.calendars ?? {}).length;
-    return { via: "composio", calls: 1 + n, basis: `1 identity check + ${n} event list${n === 1 ? "" : "s"}, one per calendar; 1 more for a calendar an event leaves` };
-  }
-  if (m?.kind === "gmail") {
-    const n = Object.keys(m.labels ?? {}).length;
-    return { via: "composio", calls: 1 + n, basis: `1 identity check + ${n} message list${n === 1 ? "" : "s"}, one per label; 1 more for each new message` };
-  }
-  if (m?.kind === "markdown") return { via: "local", calls: 0, basis: "reads a file on this Mac" };
-  return { via: "local", calls: null, basis: "a command of your own: its calls aren't known" };
+  if (m?.kind === "github" || m?.kind === "googlecalendar" || m?.kind === "gmail") return { via: m.kind === "github" ? "gh" : "claude", runs: m.kind === "github" ? 0 : 1, calls: null, basis: "comes in a later update" };
+  if (m?.kind === "markdown") return { via: "local", runs: 0, calls: 0, basis: "reads a file on this Mac" };
+  return { via: "local", runs: 0, calls: null, basis: "a command of your own: its calls aren't known" };
 }
-// The estimate for one watch (its hours and cadence) over the sources given, and what other connected watches on this
-// Mac's project already take (othersMonthly, estimated the same way). { perDay, days, checksMonth, basis, sources:
-// [{ id, title, via, perCheck, month, basis }], composioMonth, slackMonth, unknown, turnsDay, turnsMonth, othersMonthly,
-// over: [{ plan, what, monthly, checksOver }] }.
-export function usageEstimate({ hours = DEFAULT_HOURS, cadence = DEFAULT_CADENCE, sources = [], dailyTurns = DAILY_TURNS, othersMonthly = 0 } = {}) {
+// The estimate for one watch (its hours and cadence) over the sources given. { perDay, days, checksMonth, basis,
+// sources: [{ id, title, via, runs, perCheck, month, runsMonth, basis }], runsMonth, slackMonth, unknown, turnsDay,
+// turnsMonth, othersMonthly (read runs other watches on this Mac already make), measured (one read run's use, or null) }.
+export function usageEstimate({ hours = DEFAULT_HOURS, cadence = DEFAULT_CADENCE, sources = [], dailyTurns = DAILY_TURNS, othersMonthly = 0, measured = null } = {}) {
   const h = { ...DEFAULT_HOURS, ...(obj(hours) ?? {}) };
   const perDay = checksPerDay(h, cadence), days = h.days === "every" ? MONTH_DAYS.every : MONTH_DAYS.weekdays;
   const checksMonth = perDay * days;
-  const list = arr(sources).map((s) => { const c = callsPerCheck(s); return { id: s.id, title: s.title, via: c.via, perCheck: c.calls, month: c.calls == null ? null : c.calls * checksMonth, basis: c.basis }; });
-  const sum = (via) => list.filter((x) => x.via === via && x.month != null).reduce((n, x) => n + x.month, 0);
-  const composioMonth = sum("composio");
+  const list = arr(sources).map((s) => { const c = callsPerCheck(s); return { id: s.id, title: s.title, via: c.via, runs: c.runs, perCheck: c.calls, month: c.calls == null ? null : c.calls * checksMonth, runsMonth: c.runs * checksMonth, basis: c.basis }; });
   const turnsDay = Math.max(0, Number(dailyTurns) || DAILY_TURNS);
-  const total = composioMonth + Math.max(0, Number(othersMonthly) || 0);
-  const anyComposio = list.some((x) => x.via === "composio");
   return {
-    perDay, days, checksMonth, sources: list, composioMonth, slackMonth: sum("slack"), unknown: list.some((x) => x.month == null),
-    turnsDay, turnsMonth: turnsDay * days, othersMonthly: Math.max(0, Number(othersMonthly) || 0),
+    perDay, days, checksMonth, sources: list, runsMonth: list.reduce((n, x) => n + x.runsMonth, 0), slackMonth: list.filter((x) => x.via === "slack").reduce((n, x) => n + (x.month ?? 0), 0),
+    unknown: list.some((x) => x.via === "local" && x.month == null), turnsDay, turnsMonth: turnsDay * days, othersMonthly: Math.max(0, Number(othersMonthly) || 0),
+    measured: obj(measured) ?? null,
     basis: `${h.days === "every" ? "Every day" : "Weekdays"} ${h.from}–${h.to} every ${Number(cadence) || DEFAULT_CADENCE} minutes: ${perDay} checks a day × ${days} days`,
-    // Each known allowance below this estimate (with what the project's other watches take): a warning, the scheduled
-    // checks alone named when even one call per check is over it (1,188 against Proxy Execute's 1,000).
-    over: anyComposio ? COMPOSIO_LIMITS.filter((l) => l.monthly < total).map((l) => ({ ...l, checksOver: checksMonth > l.monthly })) : [],
   };
 }
-// The estimate as the screens say it: [{ key, text, tone: "muted" | "blocked" }]. Provider calls, model turns, the
-// shared project and what isn't known are said apart.
+// The estimate as the screens say it: [{ key, text, tone: "muted" | "blocked" }]. Read runs, provider calls, model turns
+// for reviews and what isn't measured are said apart.
 export function estimateLines(e) {
   if (!e) return [];
   const out = [{ key: "checks", text: `${fmt(e.checksMonth)} scheduled checks a month (${e.basis})`, tone: "muted" }];
   for (const s of e.sources) {
-    const who = s.via === "composio" ? "Composio calls (your project)" : s.via === "slack" ? "Slack API calls (its own token, no Composio)" : "provider calls";
-    out.push({ key: `src-${s.id}`, text: s.month == null ? `${s.title}: provider calls unknown (${s.basis})` : s.via === "local" ? `${s.title}: no provider calls (${s.basis})`
-      : `${s.title}: about ${fmt(s.month)} ${who} a month, ${s.perCheck} a check (${s.basis}), more with extra pages, threads and names`, tone: "muted" });
+    const text = s.via === "claude" ? `${s.title}: about ${fmt(s.runsMonth)} read runs a month on Haiku, ${s.runs} a check (${s.basis})`
+      : s.via === "slack" ? `${s.title}: about ${fmt(s.month)} Slack API calls a month with its own token, ${s.perCheck} a check (${s.basis})`
+        : s.via === "gh" ? `${s.title}: GitHub reads through gh (${s.basis})`
+          : s.month == null ? `${s.title}: provider calls unknown (${s.basis})` : `${s.title}: no provider calls (${s.basis})`;
+    out.push({ key: `src-${s.id}`, text, tone: "muted" });
   }
-  out.push({ key: "turns", text: `Model turns: none on a quiet check; at most ${e.turnsDay} a day (${fmt(e.turnsMonth)} a month), counted apart from provider calls`, tone: "muted" });
-  if (e.composioMonth) {
-    out.push({ key: "shared", text: `Your Composio project is shared by every workspace on this Mac${e.othersMonthly ? `: its other watches take about ${fmt(e.othersMonthly)} calls a month` : ""}. What's left of its allowance isn't known to Herdr (see Composio's usage page), nor which allowance these named reads count against.`, tone: "muted" });
-    for (const l of e.over) out.push({ key: `over-${l.what}`, tone: "blocked",
-      text: `${l.plan}'s ${fmt(l.monthly)} ${l.what} a month is below this estimate${l.checksOver ? `: even one call per check (${fmt(e.checksMonth)}) is over it` : ` (${fmt(e.composioMonth + e.othersMonthly)})`}, if Composio counts these reads there. Listed ${LIMITS_AS_OF}.` });
+  if (e.runsMonth) {
+    const m = e.measured;
+    out.push({ key: "plan", tone: "muted", text: `Read runs count against the Claude account's plan (no separate bill)${e.othersMonthly ? `; other watches on this Mac make about ${fmt(e.othersMonthly)} more a month` : ""}. One read run: ${m ? `about ${fmt((m.inputTokens ?? 0) + (m.cacheReadTokens ?? 0) + (m.cacheCreationTokens ?? 0))} input and ${fmt(m.outputTokens ?? 0)} output tokens${typeof m.costUSD === "number" ? ` (Claude reports $${m.costUSD.toFixed(4)} at list price)` : ""}, measured` : "not measured yet"}.` });
   }
+  out.push({ key: "turns", text: `Model turns for reviews: none on a quiet check; at most ${e.turnsDay} a day (${fmt(e.turnsMonth)} a month), counted apart from read runs`, tone: "muted" });
   return out;
 }
-// What other approved, started connected-account watches on this Mac take a month (the shared project), from the
-// always-on projection (shared "workspaces.always": { ws: { [ws]: { agents } } }), leaving out one agent.
+// The read runs other approved, started connected-account watches on this Mac make a month (each on its own Claude
+// account's plan), from the always-on projection (shared "workspaces.always": { ws: { [ws]: { agents } } }), leaving out one agent.
 export function othersMonthly(alwaysData, except = null) {
   let n = 0;
   for (const [ws, w] of Object.entries(obj(alwaysData?.ws) ?? {})) for (const a of arr(w?.agents)) {
@@ -1842,8 +1825,7 @@ export function othersMonthly(alwaysData, except = null) {
       if (!s?.meta?.connection || !s.view?.approved) continue;
       const wt = arr(a.watches).find((x) => arr(x.sources).includes(s.id) && x.state !== "stopped");
       if (!wt) continue;
-      const c = callsPerCheck(s);
-      n += (c.calls ?? 0) * checksPerDay(wt.hours, wt.cadence) * (wt.hours?.days === "every" ? MONTH_DAYS.every : MONTH_DAYS.weekdays);
+      n += callsPerCheck(s).runs * checksPerDay(wt.hours, wt.cadence) * (wt.hours?.days === "every" ? MONTH_DAYS.every : MONTH_DAYS.weekdays);
     }
   }
   return n;

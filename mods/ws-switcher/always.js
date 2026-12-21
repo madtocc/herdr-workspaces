@@ -57,7 +57,7 @@ import {
   projectAgent, LOCK_SH, lockPath, newSource, approveSource, sourceIdentity, scriptPath, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, showsDemo, runsChecks, startGaps, isApproved, pinSource, pinUsable, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit, summaryFits, DEFAULT_HOURS, watchState,
   withEngine, strandedSummaries, slug, slackSource, markdownSource, suggestionsOf, answerSuggestion, connectorSlackSource, connectorGithubSource, connectorCalendarSource, connectorGmailSource,
 } from "./alwaysfacts.js";
-import { DIR as CONNECTORS_DIR, parseConnections } from "./connfacts.js";
+import { DIR as CONNECTORS_DIR, parseConnections, serviceOf as connService, accessOf } from "./connfacts.js";
 import { KNOBS } from "./knobs.js";
 
 // The effort levels a provider takes (knobs.js), for checking an effort picked with it.
@@ -600,10 +600,12 @@ export class AlwaysStore {
     let src;
     // The connection a connected-account source names: only one of this workspace's own, of that service, connected.
     const connectionFor = async (service) => {
+      // GitHub, Google Calendar and Gmail read through Claude's connectors and gh in their own slices of this build.
+      if (!connService(service)?.ready) throw new Error(`${connService(service)?.name ?? service} sources come in a later update`);
       const r = parseConnections(await this.read(`${this.home()}/${CONNECTORS_DIR}/${ws}/connections.json`));
       const c = r.file?.connections.find((k) => k.id === x.connection && k.service === service) ?? null;
-      if (!c) throw new Error("That account isn't connected in this workspace: connect it in Workspace settings > Connectors");
-      if (c.status !== "connected") throw new Error(c.status === "expired" ? `${c.name}'s sign-in has expired: Reconnect it in Workspace settings > Connectors` : `${c.name} needs attention in Workspace settings > Connectors`);
+      if (!c) throw new Error("That account isn't in this workspace: add it in Workspace settings > Connectors");
+      if (c.status !== "connected") throw new Error(`${c.name} needs attention in Workspace settings > Connectors`);
       return c;
     };
     const writeConfig = async (dir, config) => {
@@ -643,16 +645,14 @@ export class AlwaysStore {
       await writeConfig(dir, config);
       src = source;
     } else if (x.kind === "slack" && x.connection != null) {
-      // A connected account: only one of this workspace's own (its connections.json), and the team and person it was
-      // verified as, whatever the screen sent. A selection listed for another account is refused.
-      const r = parseConnections(await this.read(`${this.home()}/${CONNECTORS_DIR}/${ws}/connections.json`));
-      const c = r.file?.connections.find((k) => k.id === x.connection && k.service === "slack") ?? null;
-      if (!c) throw new Error("That account isn't connected in this workspace: connect it in Workspace settings > Connectors");
-      if (c.status !== "connected") throw new Error(c.status === "expired" ? `${c.name}'s sign-in has expired: Reconnect it in Workspace settings > Connectors` : `${c.name} needs attention in Workspace settings > Connectors`);
-      if (x.team && x.team !== c.identity.team) throw new Error(`The channels were listed for another account than ${c.name}: load them again`);
+      // A connected account: only one of this workspace's own (its connections.json), the Claude account it's reached
+      // through and the team and person it was verified as, whatever the screen sent. A selection listed for another
+      // account is refused. The model and read tools approved are Herdr's own list (connfacts accessOf).
+      const c = await connectionFor("slack");
+      if (x.team && x.team !== c.identity.team) throw new Error(`The channels were listed for another account than ${c.name}: search them again`);
       const dir = this.agentDir(a);
-      const { source, config } = connectorSlackSource({ id, title: x.title, script: script("connector-slack"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name,
-        team: c.identity.team, teamName: c.identity.teamName, origin: c.identity.origin, me: c.identity.user, meName: c.identity.userName, access: c.access,
+      const { source, config } = connectorSlackSource({ id, title: x.title, script: script("connector-slack"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name, via: c.via,
+        team: c.identity.team, teamName: c.identity.teamName, origin: c.identity.origin, me: c.identity.user, meName: c.identity.userName, access: accessOf("slack"),
         channels: x.channels, people: x.people ?? {}, lookbackDays: x.lookbackDays });
       await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
       const path = `${dir}/src-${id}.json`;

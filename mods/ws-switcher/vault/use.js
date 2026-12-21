@@ -1,7 +1,7 @@
 // Finding the secrets a request names, in the caller's scope, and noting a use that worked.
 import { fail, withLock } from "./base.js";
 import { readMeta, writeMeta, appendUsage, standardValue } from "./store.js";
-import { resolveEntry, isExpired, entryKey, hostMatches, reservedFor } from "../vaultfacts.js";
+import { resolveEntry, isExpired, entryKey, hostMatches } from "../vaultfacts.js";
 
 // Each name's entry (the workspace's first, then the global one); not found and expired
 // throw (an expired Standard one gets an ok: false usage line when `use` says how it was
@@ -18,11 +18,6 @@ export function lookup(names, who, use) {
       throw fail("not_found", ids.length === 1 ? `${where}. Workspace ${ids[0]} has one: add --workspace ${ids[0]}`
         : ids.length > 1 ? `${where}. Workspaces ${ids.join(", ")} each have one: add --workspace and one of them`
         : `${where} (herdr-ws-secret list shows them)`);
-    }
-    // Kept for Herdr itself (the Composio project key): no agent command, automation, source or browser gets it.
-    if (reservedFor(entry)) {
-      if (use) noteAttempt([{ name, entry }], { ...use, who, why: "refused" });
-      throw fail("refused", `${name} is kept for ${reservedFor(entry)}: commands, requests and agents can't use it`);
     }
     if (isExpired(entry, now)) {
       if (use) noteAttempt([{ name, entry }], { ...use, who, why: "expired" });

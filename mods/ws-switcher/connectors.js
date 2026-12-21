@@ -1,17 +1,16 @@
 // Workspace connectors' store in the switcher (connfacts.js has the rules, connectors/cli.js does the work): reads
-// ~/.herdr/connectors and Secrets' meta.json (names and rules only), publishes what the screens show in shared
-// "workspaces.connectors", and does what Workspace settings > Connectors asks (shared "workspaces.connectors.ask",
-// answered in "workspaces.connectors.answer" { [ask id]: { ok, error?, at } }):
-//   connect { ws, service, attempt }   a sign-in for ws: cli.js connect opens the link in the browser itself (the
-//                                      link never reaches shared state), then finish waits for it in the background
-//   cancel  { ws, attempt }            that sign-in taken back; nothing else in ws changes
-//   reconnect { ws, connection, attempt }  a sign-in that can only restore that account (the same verified identity):
-//                                      its sources keep their approval and position
+// ~/.herdr/connectors, publishes what the screens show in shared "workspaces.connectors", and does what Workspace
+// settings > Connectors asks (shared "workspaces.connectors.ask", answered in "workspaces.connectors.answer"
+// { [ask id]: { ok, error?, at, … } }):
+//   accounts {}                        look at this Mac's Claude accounts again (each connector's state, no model turn)
+//                                      and gh's logins (also done once by itself when nothing was ever looked at)
+//   identify { ws, service, account, pending }   an identity read on that Claude account: kept as pending in ws (never a
+//                                      connection) for the person to name and save, or cancel
+//   add     { ws, pending, name }      that identity saved as ws's connection
+//   cancel  { ws, pending }            dropped; nothing else in ws changes
+//   check   { ws, connection }         its identity read again: connected again, or what needs attention
 //   rename  { ws, connection, name }
-//   disconnect { ws, connection }      off here at once, then Composio asked to revoke the sign-in
-//   revoke  { ws, connection }         a revocation that failed, tried again (access here stays off)
-//   verify  {}                         the key in Secrets checked with Composio (also done once by itself when it changed;
-//                                      a pass also lifts a hold on the project's allowance)
+//   disconnect { ws, connection }      removed from ws at once (its connector stays authorized in claude.ai)
 //   lookup-preview { ws, request, connection, who }   one-time lookups (connectors/lookup.js): the account the person picked
 //                                      in the request's prompt, checked, and the asked resource found by name
 //   lookup-answer  { ws, request, decision: allow | deny | dismiss | narrow, limit?, who }   the person's answer from that
@@ -19,15 +18,13 @@
 // Requests (<ws>/requests.json) are published per workspace (no result, no account content). A new one is stamped with
 // this window (its Herdr process, `boot`) and shown with a toast whose click opens its prompt; one whose window is gone
 // (Herdr restarted), whose requester went away or whose 10 minutes passed is ended by a sweep, reading nothing.
-// A sign-in still open after a reload or a restart is waited for again (finish), in the workspace that started it.
-// Every operation is idempotent by its attempt id, so two windows doing one ask is harmless.
-import { STORE_KEY, ASK_KEY, ANSWER_KEY, DIR, parseConnections, parseProject, projectState, projectView, wsView, plainWs, attemptId, connId, parseHolds,
+// Every operation is idempotent by its ids (pending, connection), so two windows doing one ask is harmless.
+import { STORE_KEY, ASK_KEY, ANSWER_KEY, DIR, parseConnections, parseAccounts, wsView, plainWs, pendingId, connId, claudeAccountId, parseHolds,
   parseRequests, requestId, askWords, serviceOf, label, shownOf } from "./connfacts.js";
-import { parseMeta } from "./vaultfacts.js";
 import { drainAsks } from "./alwaysfacts.js";
 
 const ANSWER_KEEP_MS = 60e3;
-const FINISH_WAIT_S = 600;
+const RUN_WAIT_MS = 4 * 60e3; // an identity read or an account check: a few Claude starts
 
 export class ConnectorStore {
   constructor({ home, exec, readTextFile, watchFolder, shared, setShared, appHome, notify = () => {}, who = () => null, where = () => undefined }) {
@@ -36,9 +33,8 @@ export class ConnectorStore {
     this.swept = new Map(); // ws -> when its requests were last swept
     this.sweeping = new Set();
     this.seen = drainAsks(shared(ASK_KEY), [], Date.now()).seen;
-    this.finishing = new Set(); // "<ws>/<attempt>" this window is waiting for
-    this.said = new Map(); // "<ws>/<attempt>" -> the outcome of its sign-in, for the screen
-    this.verifiedFor = null; // the key change verify last ran for
+    this.checking = false; // looking at this Mac's accounts now
+    this.lookedOnce = false;
     this.busy = false;
     this.loadedAt = 0;
   }
@@ -67,13 +63,11 @@ export class ConnectorStore {
     });
   }
 
-  // Every workspace's connections, the project's state and any sign-in to wait for again.
+  // Every workspace's connections and requests, and what the last look at this Mac's accounts found.
   async load(cx) {
     const defs = (this.shared("workspaces.defs") ?? []).filter((d) => d && !d.error && plainWs(d.id));
-    const meta = parseMeta(await this.read(`${this.home()}/.herdr/vault/meta.json`));
-    const project = parseProject(await this.read(`${this.root()}/project.json`)).project;
-    const st = projectState(meta.entries, project);
-    // Reads waiting (holds.json): the project's allowance, and each connection's rate limit, with when they end.
+    const accounts = parseAccounts(await this.read(`${this.root()}/accounts.json`));
+    // Reads waiting (holds.json): a Claude account's plan limit, and each connection's rate limit, with when they end.
     const holds = parseHolds(await this.read(`${this.root()}/holds.json`));
     const ws = {};
     for (const d of defs) {
@@ -82,19 +76,24 @@ export class ConnectorStore {
       const q = parseRequests(await this.read(`${this.root()}/${d.id}/requests.json`));
       v.requests = (q.file?.requests ?? []).map((x) => this.requestView(x));
       this.sweepSoon(d.id, q.file?.requests ?? [], cx);
-      v.said = Object.fromEntries([...this.said].filter(([k]) => k.startsWith(`${d.id}/`)).map(([k, x]) => [k.slice(d.id.length + 1), x]));
       ws[d.id] = v;
-      // Open sign-ins with a link made: waited for here (once per window).
-      if (st.state === "ready") for (const a of r.file?.attempts ?? []) if (a.account) this.wait(d.id, a.id, cx);
     }
-    this.setShared(STORE_KEY, { at: Date.now(), project: projectView(st), holds, ws });
+    this.setShared(STORE_KEY, { at: Date.now(), accounts, checking: this.checking, holds, ws });
     this.loadedAt = Date.now();
-    // A changed key is checked once by itself: reads stay stopped until it passes.
-    const sig = st.key ? `${st.key.name}/${st.key.createdAt}/${st.key.updatedAt}` : null;
-    if (st.state === "unverified" && sig && this.verifiedFor !== sig && cx) {
-      this.verifiedFor = sig;
-      cx.spawn(async (cx) => { await this.cli(["verify"]); await this.load(cx); cx.notify(); });
-    }
+    // Never looked at this Mac's accounts: once by itself (Claude started on each and stopped before any model turn).
+    if (!accounts && !this.lookedOnce && cx) { this.lookedOnce = true; this.lookAccounts(cx); }
+  }
+
+  lookAccounts(cx) {
+    if (this.checking) return Promise.resolve({ ok: true, already: true });
+    this.checking = true;
+    return new Promise((resolve) => cx.spawn(async (cx) => {
+      const r = await this.cli(["status", "--refresh"], RUN_WAIT_MS);
+      this.checking = false;
+      await this.load(cx);
+      cx.notify();
+      resolve(r);
+    }));
   }
 
   // Where a request's terminal really is, when that isn't the workspace its folder named: { id, name } for another workspace,
@@ -149,21 +148,6 @@ export class ConnectorStore {
     });
   }
 
-  wait(ws, attempt, cx) {
-    const key = `${ws}/${attempt}`;
-    if (this.finishing.has(key) || !cx) return;
-    this.finishing.add(key);
-    cx.spawn(async (cx) => {
-      const r = await this.cli(["finish", "--ws", ws, "--attempt", attempt, "--wait", String(FINISH_WAIT_S)], (FINISH_WAIT_S + 60) * 1000);
-      this.finishing.delete(key);
-      if (r.outcome !== "waiting") {
-        this.said.set(key, r.ok ? { ok: true, name: r.connection?.name ?? null, reused: Boolean(r.reused), accessChanged: Boolean(r.accessChanged), at: Date.now() } : { ok: false, outcome: r.outcome ?? null, error: String(r.error ?? "The sign-in didn't finish").slice(0, 240), at: Date.now() });
-      }
-      await this.load(cx);
-      cx.notify();
-    });
-  }
-
   tick(cx) {
     if (this.busy) return;
     if (Date.now() - this.loadedAt > 5000) { this.busy = true; cx.spawn(async (cx) => { try { await this.load(cx); } finally { this.busy = false; } cx.notify(); }); return; }
@@ -187,41 +171,34 @@ export class ConnectorStore {
   async act(ask, cx) {
     const ws = String(ask.ws ?? "");
     switch (ask.action) {
-      case "connect": {
-        if (!plainWs(ws) || !attemptId(ask.attempt)) return { ok: false, error: "Not a sign-in" };
-        this.said.delete(`${ws}/${ask.attempt}`);
-        const r = await this.cli(["connect", "--ws", ws, "--service", String(ask.service ?? ""), "--attempt", ask.attempt]);
-        if (r.ok) { await this.load(cx); this.wait(ws, ask.attempt, cx); }
-        else this.said.set(`${ws}/${ask.attempt}`, { ok: false, outcome: r.outcome ?? null, error: String(r.error ?? "The sign-in couldn't start").slice(0, 240), at: Date.now() });
+      case "accounts": {
+        const r = await this.lookAccounts(cx);
         return r.ok ? { ok: true } : { ok: false, error: r.error };
+      }
+      case "identify": {
+        if (!plainWs(ws) || !pendingId(ask.pending) || !claudeAccountId(ask.account) || !serviceOf(ask.service)) return { ok: false, error: "Not an account to add" };
+        const r = await this.cli(["identify", "--ws", ws, "--service", ask.service, "--account", ask.account, "--pending", ask.pending], RUN_WAIT_MS);
+        return r.ok ? { ok: true, pending: r.pending } : { ok: false, outcome: r.outcome ?? null, error: r.error };
+      }
+      case "add": {
+        if (!plainWs(ws) || !pendingId(ask.pending)) return { ok: false, error: "Not an account to add" };
+        const r = await this.cli(["add", "--ws", ws, "--pending", ask.pending, "--name", String(ask.name ?? "")]);
+        return r.ok ? { ok: true, connection: r.connection } : { ok: false, outcome: r.outcome ?? null, error: r.error };
       }
       case "cancel": {
-        if (!plainWs(ws) || !attemptId(ask.attempt)) return { ok: false, error: "Not a sign-in" };
-        const r = await this.cli(["cancel", "--ws", ws, "--attempt", ask.attempt]);
-        this.said.set(`${ws}/${ask.attempt}`, { ok: false, outcome: "cancelled", error: "Sign-in cancelled. Nothing changed.", at: Date.now() });
+        if (!plainWs(ws) || !pendingId(ask.pending)) return { ok: false, error: "Not an account to add" };
+        const r = await this.cli(["cancel", "--ws", ws, "--pending", ask.pending]);
         return r.ok ? { ok: true } : { ok: false, error: r.error };
       }
-      case "reconnect": {
-        if (!plainWs(ws) || !connId(ask.connection) || !attemptId(ask.attempt)) return { ok: false, error: "Not an account" };
-        this.said.delete(`${ws}/${ask.attempt}`);
-        const r = await this.cli(["connect", "--ws", ws, "--attempt", ask.attempt, "--for", ask.connection]);
-        if (r.ok) { await this.load(cx); this.wait(ws, ask.attempt, cx); }
-        else this.said.set(`${ws}/${ask.attempt}`, { ok: false, outcome: r.outcome ?? null, error: String(r.error ?? "The sign-in couldn't start").slice(0, 240), at: Date.now() });
-        return r.ok ? { ok: true } : { ok: false, error: r.error };
-      }
-      case "disconnect":
-      case "revoke": {
+      case "check":
+      case "disconnect": {
         if (!plainWs(ws) || !connId(ask.connection)) return { ok: false, error: "Not an account" };
-        const r = await this.cli([ask.action, "--ws", ws, "--connection", ask.connection]);
-        return r.ok ? { ok: true } : { ok: false, error: r.error };
+        const r = await this.cli([ask.action, "--ws", ws, "--connection", ask.connection], RUN_WAIT_MS);
+        return r.ok ? { ok: true } : { ok: false, outcome: r.outcome ?? null, error: r.error };
       }
       case "rename": {
         if (!plainWs(ws) || !connId(ask.connection)) return { ok: false, error: "Not an account" };
         const r = await this.cli(["rename", "--ws", ws, "--connection", ask.connection, "--name", String(ask.name ?? "")]);
-        return r.ok ? { ok: true } : { ok: false, error: r.error };
-      }
-      case "verify": {
-        const r = await this.cli(["verify"]);
         return r.ok ? { ok: true } : { ok: false, error: r.error };
       }
       // A request's prompt (ws-spaces connrequest.js): the person's account pick, then their answer. Nothing else answers.

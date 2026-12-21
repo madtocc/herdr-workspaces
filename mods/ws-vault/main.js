@@ -29,7 +29,7 @@ import { exec } from "./posix.js";
 import { parseMeta, exampleFor, lastUsedLabel, expiryDetail, TTL_CHOICES } from "./vaultfacts.js";
 import { vaultSetting, featureOn } from "./settingsfacts.js";
 import { cookiesInit, cookiesRender, cookiesClose } from "./cookies.js";
-import { composioForm, VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_HINT, VALUE_FORMAT_HINT, withFile, fileLine, fileName, sizeFromWc, droppedFile, NOTE_SUB, agentPreview, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, valueEye, scopeName, addedLabel, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks, copyNameView, copyValueButton, renamePencil, renameCheck, renameReady, goneWords, COPIED_MS, RENAME_DIRTY_TIP, renamedView } from "./vaultview.js";
+import { VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_HINT, VALUE_FORMAT_HINT, withFile, fileLine, fileName, sizeFromWc, droppedFile, NOTE_SUB, agentPreview, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, valueEye, scopeName, addedLabel, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks, copyNameView, copyValueButton, renamePencil, renameCheck, renameReady, goneWords, COPIED_MS, RENAME_DIRTY_TIP, renamedView } from "./vaultview.js";
 import { withAlpha } from "./alphafacts.js";
 
 const vaultDir = () => `${home()}/${VAULT_DIR}`;
@@ -138,9 +138,9 @@ export default class Vault extends View {
       await this.readMeta();
       await this.readUnfinished();
       this.loaded = true;
-      if (!this.openPreset()) this.pickFirst();
+      this.pickFirst();
       // Secrets to look through: typing goes to the search box.
-      if (!props()?.preset && visibleEntries(this.entries, this.ws).length) this.searchIn.focus();
+      if (visibleEntries(this.entries, this.ws).length) this.searchIn.focus();
       cx.notify();
       await runSecret(["sync", "--json"]);
       await this.readMeta();
@@ -399,20 +399,6 @@ export default class Vault extends View {
   }
 
   // The first secret in the list, open; none: nothing open.
-  // Opened by Workspace settings > Connectors' Set up (props { preset: "composio" }): the Composio project key's own
-  // secret when there is one (to replace its value), else a new one filled in for it. Once, on open.
-  openPreset() {
-    if (props()?.preset !== "composio" || this.presetDone) return false;
-    this.presetDone = true;
-    const e = this.entries.find((x) => x.purpose === "composio" && x.scope === "global");
-    this.tab = "all";
-    if (e) { this.sel = `${e.scope}/${e.name}`; this.load(formFrom(e)); return true; }
-    this.sel = null;
-    this.load(composioForm());
-    this.valueIn.focus();
-    return true;
-  }
-
   pickFirst() {
     const groups = listGroups(this.entries, { ws: this.ws, tab: this.tab, query: this.searchIn.value() });
     const row = groups[0]?.rows[0];

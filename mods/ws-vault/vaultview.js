@@ -4,7 +4,7 @@
 // whether macOS will ask, and how the CLI's answer reads. No host calls, so `node --test`
 // runs it; its one import is vaultfacts.js (pure too, copied from ws-switcher).
 
-import { copyRefusal, COPY_CLEAR_S, nameProblem, renameUpdatedWords, failedLine, mentionLabel, mentionsTitle, unchangedGroups, scopeKey, scopeWorkspace, ttlMs, isExpired, parseHosts, parseCommands, isShellName, validateEntry, isWidening, expiryLabel, filterEntries, catalogLine, TTL_CHOICES, FILE_MAX, COMPOSIO_PRESET } from "./vaultfacts.js";
+import { copyRefusal, COPY_CLEAR_S, nameProblem, renameUpdatedWords, failedLine, mentionLabel, mentionsTitle, unchangedGroups, scopeKey, scopeWorkspace, ttlMs, isExpired, parseHosts, parseCommands, isShellName, validateEntry, isWidening, expiryLabel, filterEntries, catalogLine, TTL_CHOICES, FILE_MAX } from "./vaultfacts.js";
 
 export const VAULT_DIR = ".herdr/vault"; // under home; the CLI's HERDR_VAULT_DIR (for tests) isn't seen by a mod
 
@@ -123,21 +123,12 @@ export function newForm({ ws = null, tier = "standard", ttl = "24h", mac = true 
     hosts: "", commands: "", allowShells: false, ttlPick: TTL_CHOICES.includes(ttl) ? ttl : "24h", note: "", replacing: true, file: null };
 }
 
-// Workspace settings > Connectors' Set up: a new secret filled in as the Composio project key (vaultfacts
-// COMPOSIO_PRESET: every workspace, Standard, HTTP only to its one host, kept for Herdr's connectors), never
-// expiring. Only the value is left to paste.
-export function composioForm() {
-  const p = COMPOSIO_PRESET;
-  return { isNew: true, name: p.name, scope: p.scope, tier: p.tier, mode: p.mode, modeTouched: true, hosts: p.hosts.join(", "), commands: "",
-    allowShells: false, ttlPick: "never", note: p.note, replacing: true, file: null, purpose: p.purpose };
-}
-
 // An existing secret's form: what it has now; no expiry picked (the chips show inferTtl), the value
 // not being replaced.
 export function formFrom(e) {
   return { isNew: false, name: e.name, scope: e.scope, tier: e.tier, mode: e.mode, modeTouched: true,
     hosts: (e.hosts || []).join(", "), commands: (e.commands || []).map((c) => (typeof c === "string" ? c : c.name)).join(", "),
-    allowShells: e.allowShells === true, ttlPick: null, note: e.note || "", replacing: false, file: null, ...(e.purpose ? { purpose: e.purpose } : {}) };
+    allowShells: e.allowShells === true, ttlPick: null, note: e.note || "", replacing: false, file: null };
 }
 
 // ---- a value from a file (From file…, or a file dropped on the box) ----
@@ -309,7 +300,7 @@ export function saveSteps(form, e, { valueLen = 0, defaultTtl = "24h" } = {}) {
     allowShells: f.tier === "protected" && f.mode === "http+cli" && Boolean(f.allowShells), note: f.note || "" });
   const source = form.file ? { valueFile: form.file.path, withValue: false } : { withValue: true };
   if (form.isNew) {
-    return [{ op: "put", name: form.name, scope: form.scope, tier: form.tier, ...policy(form), ttl: form.ttlPick || defaultTtl, ...(form.purpose ? { purpose: form.purpose } : {}), ...source }];
+    return [{ op: "put", name: form.name, scope: form.scope, tier: form.tier, ...policy(form), ttl: form.ttlPick || defaultTtl, ...source }];
   }
   const steps = [];
   const ch = changes(form, e);
@@ -758,9 +749,6 @@ export function agentPreview(form, e, now = Date.now(), valueLen = 0) {
   const expiresAt = form.ttlPick ? f.expiresAt : e && typeof e.expiresAt === "number" ? e.expiresAt : null;
   if (typeof expiresAt === "number" && now >= expiresAt) {
     return { title, line: null, words: "Nothing while it's expired: agents are only told about secrets they can use." };
-  }
-  if (form.purpose === "composio") {
-    return { title, line: null, words: "Nothing: it's kept for Herdr's connectors. Agents, commands, automations and the browser can't use it; connected accounts are set up in Workspace settings > Connectors." };
   }
   const name = form.isNew ? (String(form.name || "").trim() || "<name>") : form.name;
   const fromFile = form.file ? true : form.isNew || (form.replacing && valueLen > 0) ? false : Boolean(e && e.fromFile);

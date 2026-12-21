@@ -1,13 +1,12 @@
-// The connectors' files (connfacts.js has their shapes) and the one place the Composio project key is read.
-// Node only. Everything under ~/.herdr/connectors is the person's alone: folders 0700, files 0600, each written whole
+// The connectors' files (connfacts.js has their shapes). Node only. No credential is kept here: reads go through a
+// Claude account's own connectors (claude.js). Everything under ~/.herdr/connectors is the person's alone: folders 0700, files 0600, each written whole
 // (a 0600 temp file renamed over it) under one lock (a folder only one process can make; stale after 30 s).
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { DIR, PURPOSE, parseProject, serializeProject, parseConnections, serializeConnections, projectState, plainWs, newInstallId, parseHolds, serializeHolds, noteHold,
+import { DIR, parseConnections, serializeConnections, plainWs, parseHolds, serializeHolds, noteHold, accountKey, parseAccounts, serializeAccounts,
   parseRequests, serializeRequests, requestId, USAGE_BYTES, USAGE_KEEP } from "../connfacts.js";
-import { readMetaSoft, standardValue } from "../vault/store.js";
 
 export class ConnectorError extends Error {
   constructor(kind, message) { super(message); this.kind = kind; }
@@ -18,7 +17,7 @@ const wsDir = (ws) => {
   if (!plainWs(ws)) throw new ConnectorError("usage", "not a workspace id");
   return path.join(root(), ws);
 };
-export const projectFile = () => path.join(root(), "project.json");
+export const accountsFile = () => path.join(root(), "accounts.json");
 export const connectionsFile = (ws) => path.join(wsDir(ws), "connections.json");
 
 function ensureDir(dir) {
@@ -52,93 +51,60 @@ export async function withLock(fn) {
   try { return await fn(); } finally { try { fs.rmdirSync(lock); } catch { /* already gone */ } }
 }
 
-export function readProject() {
-  const r = parseProject(readText(projectFile()));
-  if (r.error) throw new ConnectorError("failed", `${r.error}: fix or remove ~/.herdr/connectors/project.json`);
-  return r.project;
-}
-export function writeProject(p) { writeAtomic(projectFile(), serializeProject(p)); }
-// The project as it is, made with this installation's own id when there's none yet (under the lock).
-export function ensureProject() {
-  const p = readProject() ?? { v: 1, install: null, secret: null, authConfigs: {}, verifiedAt: null };
-  if (!p.install) { p.install = newInstallId(crypto.randomBytes(16).toString("hex").replace(/[^a-z0-9]/g, "")); writeProject(p); }
-  return p;
-}
-
 export function readConnections(ws) {
   const r = parseConnections(readText(connectionsFile(ws)));
   if (r.error) throw new ConnectorError("failed", `${r.error}: fix it, or move ~/.herdr/connectors/${ws}/connections.json aside`);
   return r.file;
 }
+// What the last look at this Mac's accounts found (cli.js status), or null.
+export const readAccounts = () => parseAccounts(readText(accountsFile()));
+export function writeAccounts(a) { writeAtomic(accountsFile(), serializeAccounts(a)); }
 export function writeConnections(ws, file) { writeAtomic(connectionsFile(ws), serializeConnections(file)); }
 export const newId = (prefix) => `${prefix}-${crypto.randomBytes(8).toString("hex").replace(/[^a-z0-9]/g, "").slice(0, 12)}`;
 
-// The vault's entries (names and rules, never values).
-export function vaultEntries() {
-  const m = readMetaSoft();
-  if (m.error) throw new ConnectorError("failed", `Secrets can't be read (${m.error})`);
-  return m.entries;
-}
-
-// Where the project stands now (connfacts projectState), from Secrets and project.json.
-export function projectNow(now = Date.now()) {
-  return projectState(vaultEntries(), readProject(), now);
-}
-
-// The project key's value, for one connector operation: only when the project is ready (or, for verify, changed and
-// waiting to be checked). Kept in this process's memory; vault/store.js remembers it so no error can show it.
-export function projectKey({ allowUnverified = false } = {}) {
-  const st = projectNow();
-  if (st.state !== "ready" && !(allowUnverified && ["unverified", "invalid", "other-project"].includes(st.state))) throw new ConnectorError(st.state, st.words);
-  return { value: standardValue(st.key), entry: st.key, state: st };
-}
-
-// --- holds (connfacts noteHold): reads waiting on the project's allowance or one account's rate limit ---
+// --- holds (connfacts noteHold): reads waiting on a Claude account's plan limit or one account's rate limit ---
 
 export const holdsFile = () => path.join(root(), "holds.json");
 export const readHolds = () => parseHolds(readText(holdsFile()));
-export async function holdReads({ kind, ws = null, connection = null, retryAfterS = null, now = Date.now() }) {
-  return withLock(() => { const h = noteHold(readHolds(), { kind, ws, connection, retryAfterS, now }); writeAtomic(holdsFile(), serializeHolds(h)); return h; });
+export async function holdReads({ kind, ws = null, connection = null, via = null, retryAfterS = null, until = null, now = Date.now() }) {
+  return withLock(() => { const h = noteHold(readHolds(), { kind, ws, connection, via, retryAfterS, until, now }); writeAtomic(holdsFile(), serializeHolds(h)); return h; });
 }
-// A good read (or a passed verify) lifts the project's hold; scope "connection" lifts one connection's.
-export async function liftHold({ project = false, ws = null, connection = null } = {}) {
+// A good read lifts its Claude account's plan hold (via) and, with ws and connection, that connection's rate hold.
+export async function liftHold({ via = null, ws = null, connection = null } = {}) {
   const h0 = readHolds();
-  const key = ws && connection ? `${ws}/${connection}` : null;
-  if (!(project && h0.project) && !(key && h0.connections[key])) return;
+  const akey = accountKey(via), key = ws && connection ? `${ws}/${connection}` : null;
+  if (!(akey && h0.accounts[akey]) && !(key && h0.connections[key])) return;
   await withLock(() => {
     const h = readHolds();
-    if (project) h.project = null;
+    if (akey) delete h.accounts[akey];
     if (key) delete h.connections[key];
     writeAtomic(holdsFile(), serializeHolds(h));
   });
 }
 
-// A connection whose Composio sign-in is no longer active: marked expired (once), so Connectors offers Reconnect.
-// Only while it's still the same account: a reconnect that finished meanwhile isn't undone.
-export async function markExpired(ws, connection, account, now = Date.now()) {
+// A connection whose connector stopped answering (the Claude account signed out, the connector no longer authorized)
+// or that reported another identity: marked for attention with why, so Connectors says what stopped and how to fix it.
+// Only while it's still reached the same way (via): a connection changed meanwhile isn't touched. A good read marks it
+// connected again (markConnected).
+export async function markAttention(ws, connection, via, why, now = Date.now()) {
   return withLock(() => {
     const f = readConnections(ws);
     const c = f.connections.find((x) => x.id === connection);
-    if (!c || c.account !== account || c.status === "expired") return false;
-    writeConnections(ws, { ...f, connections: f.connections.map((x) => (x.id === connection ? { ...x, status: "expired", expiredAt: now } : x)) });
+    if (!c || JSON.stringify(c.via) !== JSON.stringify(via) || (c.status !== "connected" && c.why === why)) return false;
+    writeConnections(ws, { ...f, connections: f.connections.map((x) => (x.id === connection ? { ...x, status: "attention", why, attentionAt: now } : x)) });
     return true;
   });
 }
-
-// The project key renamed in Secrets (vault/ops.js renameEntry): the binding follows it when it was this very
-// secret (same created time and, before the rename, the same last change), so nothing needs verifying again and no
-// connection changes. Anything else (another secret, a changed value) is left for verify.
-export async function followRename(old, saved) {
-  if (!old || !saved || old.purpose !== PURPOSE || old.scope !== "global") return false;
-  let p;
-  try { p = readProject(); } catch { return false; }
-  const b = p?.secret;
-  if (!b || b.name !== old.name || b.createdAt !== (old.createdAt ?? null) || b.updatedAt !== (old.updatedAt ?? null)) return false;
+export async function markConnected(ws, connection, via, now = Date.now()) {
+  const c0 = readConnections(ws).connections.find((x) => x.id === connection);
+  if (!c0 || c0.status === "connected") return false;
   return withLock(() => {
-    const q = readProject();
-    if (!q?.secret || q.secret.name !== old.name) return false;
-    q.secret = { ...q.secret, name: saved.name, updatedAt: saved.updatedAt ?? null };
-    writeProject(q);
+    const f = readConnections(ws);
+    const c = f.connections.find((x) => x.id === connection);
+    if (!c || JSON.stringify(c.via) !== JSON.stringify(via)) return false;
+    const next = { ...c, status: "connected", verifiedAt: now };
+    delete next.why; delete next.attentionAt;
+    writeConnections(ws, { ...f, connections: f.connections.map((x) => (x.id === connection ? next : x)) });
     return true;
   });
 }

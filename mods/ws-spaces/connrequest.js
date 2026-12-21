@@ -127,8 +127,8 @@ export class RequestDialog {
           .child(h_flex().size(14).flex_none().items_center().justify_center().rounded_full().border_1().border_color(on ? t.accent : t.input)
             .when(on, (el) => el.child(div().size(6).rounded_full().bg(t.accent))))
           .child(div().flex_none().text_size(12.5).font_medium().text_color(t.foreground).child(c.name))
-          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(ok ? identityLabel(c) : "Sign-in expired: Reconnect it in Connectors"));
-      }) : [div().id("rq-none").text_size(12.5).text_color(t.blocked).child(`No ${svc} account is connected in ${wsName}. Deny, or connect one in Workspace settings > Connectors and ask the agent again.`)]);
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(ok ? identityLabel(c) : "Needs attention: check it in Connectors"));
+      }) : [div().id("rq-none").text_size(12.5).text_color(t.blocked).child(`No ${svc} account is added in ${wsName}. Deny, or add one in Workspace settings > Connectors and ask the agent again.`)]);
     const ready = Boolean(picked && r.connection === picked && r.resource && !r.resolveError && !previewing && !away);
     const resource = !picked ? div().id("rq-res").text_size(12.5).text_color(t.dim).child(`Pick the account first: Herdr then finds "${r.in}" in it by name (names only, nothing inside is read).`)
       : previewing || r.connection !== picked ? div().id("rq-res").text_size(12.5).text_color(t.muted).child(`Checking the account and finding "${r.in}"…`)
