@@ -25,6 +25,7 @@ import {
   chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer,
   chatPrompt, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, noticeOf, summaryDue, summaryWhen, daySummary, noteSummary, dayEvidence, dayKey,
   SUPPORTED_PROVIDERS, ACCOUNT_PROVIDERS, PROVIDER_NAMES, engineArgv, engineSchema, engineNote, strictSchema, parseEngineOutput,
+  draftPrompt, parseDraftOutput, DRAFT_TEXT_MAX,
 } from "./alwaysfacts.js";
 import { preflight } from "./pinfacts.js";
 import { envFor, accountDir } from "./accounts/facts.js";
@@ -411,12 +412,13 @@ export class AlwaysRunner {
   // shape, its last message, its empty working folder and its throwaway home). Its output is handed back to be parsed and classified,
   // never kept as it is. { ok, stdout, stderr, last, provider } or { ok: false, error, kind, used: false when nothing
   // was sent }.
-  async model(a, prompt, { kind = "review", file, what = "review", timeout = REVIEW_TIMEOUT_MS }) {
+  // dir: the private folder its files go in (the agent's own, else a draft's throwaway one).
+  async model(a, prompt, { kind = "review", file, what = "review", timeout = REVIEW_TIMEOUT_MS, dir: inDir = null }) {
     const eng = this.engine(a);
     const provider = eng.provider;
     const runs = eng.preset && !a.provider ? `${a.preset} runs ${provider}` : `${PROVIDER_NAMES[provider] ?? provider} isn't one`;
     if (!SUPPORTED_PROVIDERS.includes(provider)) return { ok: false, used: false, error: `${runs}: the ${what} needs Claude, Codex or Pi, which run isolated and without tools`, kind: "review" };
-    const dir = `${this.root()}/${a.ws}/${a.id}`, path = `${dir}/${file}`;
+    const dir = inDir ?? `${this.root()}/${a.ws}/${a.id}`, path = `${dir}/${file}`;
     // Its account as the launcher would pick it (pinfacts preflight on Settings > Accounts): a pinned account that's
     // missing or signed out stops it, never falling back to another. Pi has no accounts there.
     const look = await this.accountLook(provider, eng.account ?? "");
@@ -452,6 +454,31 @@ export class AlwaysRunner {
       }
     } finally {
       await this.exec("rm", ["-rf", path, schemaFile, outFile, emptyDir, codexHome]).catch(() => {});
+    }
+  }
+
+  // Draft setup (New always-on agent): the person's words turned into a setup by one isolated, tool-free turn on the
+  // engine they picked (the same isolation, account look and throwaway Codex home as a review), in a private
+  // throwaway folder (0700) removed afterwards. Nothing is saved: { ok, draft } (alwaysfacts draftOf) or { ok: false, error }.
+  async draftSetup(ws, { text, provider = null, preset = null, model = null, effort = null, account = null } = {}) {
+    if (!plainId(ws)) return { ok: false, error: "No such workspace" };
+    const words = String(text ?? "").trim();
+    if (!words) return { ok: false, error: "Say what it should watch first" };
+    if (words.length > DRAFT_TEXT_MAX) return { ok: false, error: `That's over ${DRAFT_TEXT_MAX} characters: say it shorter` };
+    const a = { ws, id: "_draft", gen: "draft", name: "Draft setup", preset: preset || null, provider: provider || null, model: model || null, effort: effort || null, account: account || null };
+    if (!a.preset && !a.provider) a.provider = "claude";
+    const dir = `${this.root()}/${ws}/.draft-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      await this.exec("mkdir", ["-p", "-m", "700", `${this.root()}/${ws}`]).catch(() => {});
+      const mk = await this.exec("mkdir", ["-m", "700", dir]).catch(() => ({ code: 1 }));
+      if (mk.code !== 0) return { ok: false, error: "Couldn't make a private folder for the draft" };
+      const r = await this.model(a, draftPrompt({ text: words, now: this.clock() }), { kind: "draft", file: ".draft-prompt.txt", what: "draft", dir });
+      if (!r.ok) return { ok: false, error: r.error };
+      const p = parseDraftOutput(r.provider, r.stdout, r.last);
+      if (!p.ok) return { ok: false, error: blockerOf(`${p.error} ${r.stderr ?? ""}`) ? "Its account needs a sign-in: sign in, then try again" : "No usable draft came back: try again, or fill the fields yourself" };
+      return p;
+    } finally {
+      await this.exec("rm", ["-rf", dir]).catch(() => {});
     }
   }
 

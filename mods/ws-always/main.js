@@ -20,11 +20,11 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { shared, setShared, theme, checking, home, appHome, readTextFile, writeTextFile, exec, run, knownAgents, pickFolder } from "herdr";
+import { shared, setShared, theme, checking, home, appHome, readTextFile, writeTextFile, exec, run, knownAgents, pickFolder, pickFiles, openOverlay } from "herdr";
 import {
   SAMPLE, STORE_KEY, ASK_KEY, ANSWER_KEY, OPEN_KEY, pushAsk, newAgent, newWatch, previewSample, resolveUntil, watchGaps,
   chatPath, chatInDir, parseChat, chatBelongs, localIso, awayRecap, statePath, parseState,
-  SUPPORTED_PROVIDERS, PROVIDER_NAMES, ACCOUNT_PROVIDERS, DEFAULT_HOURS, DEFAULT_CADENCE, DUE_WITHIN_MIN, DAILY_TURNS,
+  SUPPORTED_PROVIDERS, PROVIDER_NAMES, ACCOUNT_PROVIDERS, DEFAULT_HOURS, DEFAULT_CADENCE, DUE_WITHIN_MIN, DAILY_TURNS, summaryFits,
 } from "./alwaysfacts.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
@@ -76,6 +76,16 @@ const steady = (shown, other) => v_flex().items_center().child(div().child(shown
 const tzName = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone ?? null; } catch { return null; } };
 const switcherHere = () => Date.now() - Number(shared("workspaces.switcher.alive")?.at ?? 0) <= 15000;
 const ASK_WAIT_MS = 15000;
+// A draft is a model turn (two minutes at most): its answer is waited for longer.
+const waitFor = (what) => (what === "draft" ? 125000 : ASK_WAIT_MS);
+// What the empty Watch instructions box shows: a real example of what people write.
+const WATCH_EXAMPLE = "Watch a teammate's messages in selected channels and my open tasks. Tell me when they ask for something, priorities change, or a promise is due soon. Keep the rest for my daily recap.";
+// Lists drawn in one render (channels, people): the first matches, then "N more — type to filter" (the 50 ms budget).
+const LIST_CAP = 30;
+const KIND_NAMES = { slack: "Slack", markdown: "Markdown", custom: "Custom" };
+// herdr-ws-secret's refusals (exit 125), in the person's words; anything else is the reader's own { ok: false, error }.
+const SECRET_WHY = { not_found: "That secret isn't in Secrets any more: pick another, or add it", expired: "That secret has expired: put it again in Secrets",
+  refused: "Secrets refused to hand that secret over", denied: "Secrets refused to hand that secret over", broker_down: "Protected secrets' helper isn't running: start it in Settings > Secrets" };
 // A time as the person reads it: an ISO time with its own offset shows its own clock (the sample's), a number the Mac's.
 const hhmm = (v) => {
   if (typeof v === "string" && /T\d\d:\d\d/.test(v)) return v.slice(11, 16);
@@ -204,6 +214,7 @@ export default class Agent extends View {
       if (o && it && it.ws === o.ws && it.agent === o.agent && Date.now() - Number(it.at ?? 0) < 10000) {
         setShared(INTENT_KEY, null);
         if (it.tab === "setup") this.tab = "setup";
+        if (it.tab === "activity") this.tab = "activity";
         if (it.remove && a0) { this.tab = "setup"; this.form = { kind: "remove", files: null }; this.send({ action: "removal", ws: a0.ws, agent: a0.id }, "removal", cx); }
       }
       if (o && Date.now() - (this.accountsAt ?? 0) > 60e3) this.lookAccounts(cx);
@@ -234,16 +245,22 @@ export default class Agent extends View {
         const left = { ...(shared(ANSWER_KEY) ?? {}) }; delete left[this.pending.id]; setShared(ANSWER_KEY, left);
         this.pending = null;
         // Its answer belongs to the agent it was asked for: shown elsewhere now, only a create still moves on.
-        if (asked !== `${o?.ws}/${o?.agent}` && what !== "create") { cx.notify(); return; }
+        if (asked !== `${o?.ws}/${o?.agent}` && what !== "create" && what !== "demo-agent") { cx.notify(); return; }
         if (!a.ok) this.note = { text: a.error || "That didn't work", tone: "blocked" };
         else if (what === "create" && a.agent) setShared(OPEN_KEY, { ws: o?.ws, agent: a.agent, at: Date.now() });
+        // Try built-in demo: its agent opens on Activity, at 09:00.
+        else if (what === "demo-agent" && a.agent) { setShared(INTENT_KEY, { ws: o?.ws, agent: a.agent, tab: "activity", at: Date.now() }); setShared(OPEN_KEY, { ws: o?.ws, agent: a.agent, at: Date.now() }); }
+        else if (what === "draft" && a.draft) this.applyDraft(a.draft);
+        // A source added or saved: its approval opens at once (one press to approve).
+        else if (what === "added") { this.closeForm(); if (a.source) this.form = { kind: "approve", source: a.source }; }
+        else if (what === "build") { this.closeForm(); this.note = { text: a.copied ? "The task is on the clipboard: paste it into an agent. It stages the source here for your approval." : `Opened ${a.preset ?? "an agent"} in a new tab: it writes the source and stages it here for your approval.`, tone: "muted" }; }
         else if (what === "rename" && this.renameIn) { this.renameIn.release(); this.renameIn = null; }
         else if (what === "removal" && this.form?.kind === "remove") this.form = { ...this.form, files: a.files ?? [] };
         else if (what === "remove") { this.closeForm(); setShared(OPEN_KEY, { ws: o?.ws, agent: "new", at: Date.now() }); }
         else if (what === "form" || what === "approve" || what === "source") this.closeForm();
         if (a.ok && this.queued) { const q = this.queued; this.queued = null; this.pending = { ...ask(q), what: "limit", for: asked }; }
         cx.notify();
-      } else if (Date.now() - this.pending.at > ASK_WAIT_MS) {
+      } else if (Date.now() - this.pending.at > waitFor(this.pending.what)) {
         this.pending = null;
         this.note = { text: switcherHere() ? "No answer from the sidebar: try again" : "Show the sidebar to do this", tone: "blocked" };
         cx.notify();
@@ -254,7 +271,8 @@ export default class Agent extends View {
   setupBoxes(ws, cx) {
     for (const b of [this.nameIn, this.instrIn, ...Object.values(this.schedIn)]) b?.release();
     this.nameIn = InputState.new({ value: "", placeholder: "Release watch" });
-    this.instrIn = TextareaState.new({ value: SAMPLE.instruction, rows: 3, placeholder: "What to watch, until when, and when to tell you" });
+    this.instrIn = TextareaState.new({ value: "", rows: 4, placeholder: WATCH_EXAMPLE });
+    this.draft = null;      // Draft setup's answer: { summaries, suggestedSources, note } (its other fields fill the boxes)
     const mk = (value, placeholder) => InputState.new({ value, placeholder });
     this.schedIn = { from: mk(DEFAULT_HOURS.from, "09:00"), to: mk(DEFAULT_HOURS.to, "18:00"), cad: mk(String(DEFAULT_CADENCE), "10"), due: mk(String(DUE_WITHIN_MIN), "120"), turns: mk(String(DAILY_TURNS), "20") };
     this.sched = { open: false, days: DEFAULT_HOURS.days };
@@ -308,7 +326,37 @@ export default class Agent extends View {
     const s = this.setupNow();
     if (s.why) { this.note = { text: s.why, tone: "blocked" }; if (!s.name) this.nameIn?.focus(); cx.notify(); return; }
     const sched = this.sched?.open ? { hours: s.hours, cadence: s.cadence, dueWithin: s.dueWithin, dailyTurns: s.dailyTurns } : {};
-    this.send({ action: "create", ws: o.ws, name: s.name, instruction: s.instruction, ...this.eng, ...sched }, "create", cx);
+    // A draft's summaries (those its hours still hold) and suggested sources go with it.
+    const sums = this.draftSummaries(s.hours);
+    const extra = this.draft ? { ...(sums.morning || sums.evening ? { summaries: sums } : {}), ...(this.draft.suggestedSources?.length ? { suggestedSources: this.draft.suggestedSources } : {}) } : {};
+    this.send({ action: "create", ws: o.ws, name: s.name, instruction: s.instruction, ...this.eng, ...sched, ...extra }, "create", cx);
+  }
+  // A draft's summaries that the hours as set now still hold (a changed hour drops one rather than refusing Create).
+  draftSummaries(hours) {
+    const sm = this.draft?.summaries ?? {};
+    const fit = (v) => (v && summaryFits(hours, v) ? v : null);
+    return { morning: fit(sm.morning), evening: fit(sm.evening) };
+  }
+  // Draft setup: the words typed, on the engine picked, made a setup by one tool-free turn (nothing saved).
+  draftNow(cx) {
+    const o = this.open();
+    if (!o || o.agent !== "new") return;
+    const text = String(this.instrIn?.value() ?? "").trim();
+    if (!text) { this.note = { text: "Say what it should watch first", tone: "blocked" }; this.instrIn?.focus(); cx.notify(); return; }
+    this.send({ action: "draft-setup", ws: o.ws, text, ...this.eng }, "draft", cx);
+  }
+  // A draft's answer into the boxes: the name (unless one was typed), the refined instructions, Schedule & limits
+  // (opened, so Create takes them), and its summaries, suggested sources and note kept for Create.
+  applyDraft(d) {
+    if (this.open()?.agent !== "new" || !this.nameIn || !this.instrIn) return;
+    const typed = String(this.nameIn.value() ?? "").trim();
+    if (!typed || typed === this.draft?.name || typed === "Sample watch") this.nameIn.set_value(d.name);
+    this.instrIn.set_value(d.instruction);
+    const put = (k, v) => this.schedIn[k]?.set_value(String(v));
+    put("from", d.hours.from); put("to", d.hours.to); put("cad", d.cadence); put("due", d.dueWithin); put("turns", d.dailyTurns);
+    this.sched = { open: true, days: d.hours.days === "every" ? "every" : "weekdays" };
+    this.draft = { name: d.name, summaries: d.summaries ?? {}, suggestedSources: d.suggestedSources ?? [], note: d.note || "Drafted from your words: check it, then Create agent." };
+    this.preview = null;
   }
 
   render(cx) {
@@ -330,11 +378,12 @@ export default class Agent extends View {
       .child(v_flex().w_full().max_w(720).px(32).pt(28).pb(32).children(kids.filter(Boolean))));
     const rule = (id) => div().id(id).h(1).my(18).flex_none().bg(t.border);
     const stop = (_e, cx) => cx.stop_propagation();
-    const btn = (id, label, main, go, { off = false, why = null } = {}) => h_flex().id(id).h(30).px(12).flex_none().rounded(6).items_center().justify_center()
+    const btn = (id, label, main, go, { off = false, why = null, tip = null } = {}) => h_flex().id(id).h(30).px(12).flex_none().rounded(6).items_center().justify_center()
       .text_size(12.5).font_medium().border(1).border_color(main ? t.solid : t.input).bg(main ? t.solid : t.raised).text_color(main ? t.solid_foreground : t.foreground)
       .when(off, (el) => el.opacity(0.45))
       .when(!off, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)))
       .when(off && Boolean(why), (el) => el.tooltip(why))
+      .when(!off && Boolean(tip), (el) => el.tooltip(tip))
       .on_mouse_down("left", stop)
       .on_click((_e, cx) => { cx.stop_propagation(); if (!off) go(cx); })
       .child(label);
@@ -483,7 +532,10 @@ export default class Agent extends View {
   // A form's boxes, made as it opens (a press): { key: [value, placeholder, rows] }.
   openForm(form, boxes = {}) {
     this.closeForm();
-    for (const [k, [value, placeholder, rows]] of Object.entries(boxes)) this.boxes[k] = rows ? TextareaState.new({ value, rows, placeholder }) : InputState.new({ value, placeholder });
+    for (const [k, [value, placeholder, rows]] of Object.entries(boxes)) {
+      this.boxes[k] = rows ? TextareaState.new({ value, rows, placeholder }) : InputState.new({ value, placeholder });
+      this.boxes[k].on("change", (_e, cx) => cx.notify());
+    }
     this.form = form;
   }
 
@@ -697,10 +749,13 @@ export default class Agent extends View {
     const watch = (a.watches ?? [])[0] ?? null;
     const ws0 = (a.watchStates ?? [])[0] ?? null;
     const f = this.form;
+    const cur = { preset: a.preset ?? null, provider: a.provider ?? null, model: a.model ?? null, effort: a.effort ?? null, account: a.account ?? null };
 
-    // Sources
-    out.push(sec("always-sources", "Sources"));
-    if (!sources.length) out.push(line("always-no-source", "None yet. A source is a read-only command you approve: Herdr runs exactly what you approve, in its folder, and nothing before."));
+    const setup = a.mode !== "trial" && a.mode !== "live";
+    // Sources (in Setup, step 1 of 2: then Start trial, right below; the rest is optional and comes after)
+    out.push(sec("always-sources", setup ? "Step 1 · Add and approve a source" : "Sources"));
+    if (!sources.length) out.push(line("always-no-source", "None yet. A source is read-only and runs only after you approve exactly what it runs: pick Slack conversations, a markdown task file, or a command of your own."));
+    out.push(...this.suggestionCards(t, a, { btn, link, busy }));
     sources.forEach((s, i) => {
       const id = `always-src-${i}`;
       // A failure while nothing is read (paused, or no active watch on it) isn't a warning: said in muted.
@@ -716,7 +771,7 @@ export default class Agent extends View {
           .child(s.view.approved
             ? link(`${id}-show`, "What it runs", (cx) => { this.closeForm(); this.form = { kind: "approve", source: s.id }; cx.notify(); })
             : btn(`${id}-show`, "Review and approve", true, (cx) => { this.closeForm(); this.form = { kind: "approve", source: s.id }; cx.notify(); }))
-          .child(link(`${id}-edit`, "Edit", (cx) => { this.openSourceForm(a, s, cx); cx.notify(); }))
+          .child(link(`${id}-edit`, "Edit", (cx) => { if (s.meta?.kind === "slack") this.openSlackForm(a, s, null, cx); else if (s.meta?.kind === "markdown") this.openMarkdownForm(a, s, null, cx); else this.openSourceForm(a, s, cx); cx.notify(); }))
           .child(link(`${id}-remove`, "Remove", (cx) => { this.closeForm(); this.form = { kind: "remove-source", source: s.id }; cx.notify(); }))));
       if (f?.kind === "remove-source" && f.source === s.id) {
         out.push(v_flex().id(`${id}-remove-ask`).mt(6).p(10).rounded(8).bg(t.raised)
@@ -739,140 +794,345 @@ export default class Agent extends View {
             .child(btn(`${id}-approve-close`, "Close", false, (cx) => this.closeForm(cx)))));
       }
       if (f?.kind === "source" && f.edit === s.id) out.push(this.sourceForm(t, a, { btn, link, busy, field, send }));
+      if (f?.kind === "slack" && f.edit === s.id) out.push(this.slackForm(t, a, { btn, link, busy, field, send }));
+      if (f?.kind === "markdown" && f.edit === s.id) out.push(this.markdownForm(t, a, { btn, link, busy, field, send }));
     });
     if (f?.kind === "source" && !f.edit) out.push(this.sourceForm(t, a, { btn, link, busy, field, send }));
-    else if (f?.kind !== "source") {
-      out.push(h_flex().mt(10).gap(8).items_center()
-        .child(btn("always-add-open", "Add source", !sources.length, (cx) => { this.openSourceForm(a, null, cx); cx.notify(); })));
+    else if (f?.kind === "slack" && !f.edit) out.push(this.slackForm(t, a, { btn, link, busy, field, send }));
+    else if (f?.kind === "markdown" && !f.edit) out.push(this.markdownForm(t, a, { btn, link, busy, field, send }));
+    else if (f?.kind === "build") out.push(this.buildForm(t, a, { btn, link, busy, field, send }));
+    else if (!["source", "slack", "markdown"].includes(f?.kind)) {
+      // The kinds of source, one press each: Slack first while there's none and no suggestion card (whose own button
+      // is the one filled then).
+      const slackFirst = !sources.length && !(a.suggestedSources ?? []).length;
+      out.push(h_flex().id("always-add-kinds").mt(10).gap(8).flex_wrap().items_center()
+        .child(btn("always-add-slack", "+ Slack", slackFirst, (cx) => { this.openSlackForm(a, null, null, cx); cx.notify(); }, { tip: "Selected channels and DMs, read-only, with a token from Secrets" }))
+        .child(btn("always-add-markdown", "+ Markdown file", false, (cx) => { this.openMarkdownForm(a, null, null, cx); this.pickMarkdown(cx); cx.notify(); }, { tip: "A markdown task or notes file: its - [ ] and - [x] items" }))
+        .child(btn("always-add-open", "+ Custom command", false, (cx) => { this.openSourceForm(a, null, cx); cx.notify(); }, { tip: "A read-only script of your own that prints a version 1 page" }))
+        .child(link("always-add-build", "Build with an agent", (cx) => { this.openForm({ kind: "build" }, { bidea: ["", "What do you want to watch? (e.g. Linear issues, GitHub PRs)"] }); cx.notify(); })));
     }
 
-    // The bundled sample, while it's in setup: a demo replayed into its own report, never its live progress.
-    if (a.mode !== "trial" && a.mode !== "live") {
-      const started = a.demo && a.demo.step != null && a.demo.step >= 0;
-      out.push(v_flex().id("always-sample").mt(16).p(12).rounded(8).bg(t.raised)
-        .child(div().text_size(12.8).font_medium().child("Try it with the bundled sample"))
-        .child(line("always-sample-text", started ? `Its demo is at ${hhmm(a.demo.at)}: its report and Advance are in Activity.` : "Replays a fictional thread at 09:00, 09:10, 10:00 and 10:30, one check at a time, into a report of its own. Nothing is read from your accounts and nothing is sent."))
-        .child(h_flex().mt(10).gap(8)
-          .child(started
-            ? btn("always-sample-open", "Open the demo", false, (cx) => { this.tab = "activity"; cx.notify(); })
-            : btn("always-sample-start", "Try sample demo", false, (cx) => { this.tab = "activity"; this.send({ action: "demo", ws: a.ws, agent: a.id, step: "start" }, "demo", cx); }, { off: busy }))));
-    }
-
-    // The watch
-    if (watch) {
+    const modePart = (out) => {
+      // Trial and Live
       out.push(div().h(14));
-      out.push(sec("always-watch", "Watch"));
-      const stateWords = { active: "Active", paused: "Paused", stopped: "Stopped", expired: "Expired: it starts nothing more" }[ws0?.state] ?? "Active";
-      out.push(line("always-watch-text", watch.instruction, "foreground"));
-      out.push(line("always-watch-when", `${stateWords} · ${watch.hours?.days === "weekdays" ? "Weekdays" : "Every day"} ${watch.hours?.from}–${watch.hours?.to}, every ${watch.cadence} minutes · Ends ${watch.until ? dayAt(watch.until) : "when you stop it"} · Alerts ${ws0?.dueWithin ?? 120} minutes before a promise is due`));
-      if (f?.kind === "watch") {
-        const until = this.val("winstr") ? resolveUntil(this.val("winstr")) : null;
-        const gaps = watchGaps({ instruction: this.val("winstr"), sources: (watch.sources ?? []).filter((x) => x !== SAMPLE.id).length ? watch.sources : sources.map((s) => s.id), until });
-        const rulePreview = this.rulePreview;
-        out.push(v_flex().id("always-watch-edit").mt(8).p(12).rounded(8).bg(t.raised)
-          .child(field("winstr", "Watch instructions", watch.instruction, "", 3))
-          .child(line("always-watch-ends", until ? `Ends ${dayAt(until)} (${until.slice(19)})` : gaps.includes("cutoff") ? "Until when? Say a day and time, such as “until Friday at 17:00”." : `Ends ${watch.until ? dayAt(watch.until) : "when you stop it"}`, gaps.includes("cutoff") ? "blocked" : "muted"))
-          .when(gaps.includes("source"), (el) => el.child(line("always-watch-nosource", "Which source? Add one above first.", "blocked")))
-          .child(h_flex().gap(12).child(div().w(140).child(field("whfrom", "Active from (HH:MM)", "", ""))).child(div().w(140).child(field("whto", "Active until (HH:MM)", "", ""))))
-          .child(div().mt(10).mb(6).text_size(11.5).text_color(t.dim).child("Days"))
-          .child(this.chips(t, [{ id: "always-days-weekdays", label: "Weekdays", on: f.days !== "every", go: () => { f.days = "weekdays"; } }, { id: "always-days-every", label: "Every day", on: f.days === "every", go: () => { f.days = "every"; } }]))
-          .child(line("always-watch-tz", `Hours and the end are this Mac's local time${tzName() ? ` (${tzName()})` : ""}.`))
-          .child(field("wcad", "Every how many minutes", String(watch.cadence), "10"))
-          .child(field("wdue", "Alert how many minutes before a promise is due", String(ws0?.dueWithin ?? 120), "120"))
-          .child(field("wturns", "Automatic turns a day, at most", String(a.dailyTurns), "20"))
-          .when(Boolean(rulePreview), (el) => el.child(line("always-watch-pv", rulePreview.alerts.length ? `On the sample: ${rulePreview.alerts.map((x) => `${hhmm(x.at)} ${x.title}`).join(" · ")}` : "On the sample: no alert")))
-          .child(h_flex().mt(10).gap(8)
-            .child(btn("always-watch-pvgo", "Preview on the sample", false, (cx) => { this.rulePreview = previewSample(a, { ...watch, alert: { dueWithin: Number(this.val("wdue")) || 120 } }, SAMPLE); cx.notify(); }))
-            .child(btn("always-watch-save", "Save", true, (cx) => {
-              send({ action: "edit-watch", watch: watch.id, instruction: this.val("winstr"), ...(until ? { until } : {}), cadence: Number(this.val("wcad")), dueWithin: Number(this.val("wdue")),
-                hours: { from: this.val("whfrom"), to: this.val("whto"), days: f.days === "every" ? "every" : "weekdays" } }, "form", cx);
-              if (Number(this.val("wturns")) !== a.dailyTurns) this.queued = { action: "limit", ws: a.ws, agent: a.id, dailyTurns: Number(this.val("wturns")) };
-            }, { off: busy || gaps.includes("cutoff"), why: "Say until when first" }))
-            .child(btn("always-watch-close", "Cancel", false, (cx) => this.closeForm(cx)))));
-      } else {
-        out.push(h_flex().mt(10).gap(8)
-          .child(btn("always-watch-editgo", "Edit", false, (cx) => { this.rulePreview = null; this.openForm({ kind: "watch", days: watch.hours?.days === "every" ? "every" : "weekdays" }, { winstr: [watch.instruction, "", 3], whfrom: [watch.hours?.from ?? "09:00", "09:00"], whto: [watch.hours?.to ?? "18:00", "18:00"], wcad: [String(watch.cadence), "10"], wdue: [String(ws0?.dueWithin ?? 120), "120"], wturns: [String(a.dailyTurns), "20"] }); cx.notify(); }))
-          .child(ws0?.state === "paused"
-            ? btn("always-watch-resume", "Resume", false, (cx) => send({ action: "watch", watch: watch.id, state: "active" }, "watch", cx), { off: busy })
-            : btn("always-watch-pause", "Pause", false, (cx) => send({ action: "watch", watch: watch.id, state: "paused" }, "watch", cx), { off: busy || ws0?.state !== "active" }))
-          .child(btn("always-watch-stop", "Stop", false, (cx) => send({ action: "watch", watch: watch.id, state: "stopped" }, "watch", cx), { off: busy || ws0?.state === "stopped", why: "Stopped: its reports stay" })));
+      out.push(sec("always-mode", a.mode === "live" ? "Live" : a.mode === "trial" ? "Trial" : "Step 2 · Start trial"));
+      const who = this.engineLine(a.ws, cur);
+      const approvedN = sources.filter((s) => s.view.approved).length;
+      const needsEnd = (a.watches ?? []).some((w) => !w.until && /\buntil\b/i.test(String(w.instruction ?? "")) && !resolveUntil(w.instruction));
+      const startWhy = !approvedN ? "Approve a source first" : needsEnd ? "Say until when first (Edit the watch)" : null;
+      out.push(line("always-mode-text", a.mode === "live"
+        ? "Alerts go to Needs you and the bell. Back to Trial keeps every report."
+        : a.mode === "trial"
+          ? "Checks run and the report shows what would alert, go to the recap or stay quiet. Nothing reaches Needs you or a notice. Going live keeps this report and replays none of it."
+          : `Nothing is checked yet. Start trial checks ${approvedN ? `${approvedN} approved source${approvedN === 1 ? "" : "s"}` : "its approved sources"} on schedule, reviewed by ${who}; what it finds stays in its report.`));
+      out.push(h_flex().mt(10).gap(8)
+        .child(a.mode === "live"
+          ? btn("always-trial", "Back to Trial", false, (cx) => send({ action: "mode", mode: "trial" }, "mode", cx), { off: busy })
+          : setup
+            ? btn("always-start", "Start trial", !startWhy, (cx) => send({ action: "mode", mode: "trial" }, "mode", cx), { off: busy || Boolean(startWhy), why: startWhy })
+            : btn("always-live", "Go live", !unapproved, (cx) => send({ action: "mode", mode: "live" }, "mode", cx), { off: busy || !approvedN, why: "Approve a source first" })));
+    };
+    const watchPart = (out) => {
+      // The watch
+      if (watch) {
+        out.push(div().h(14));
+        out.push(sec("always-watch", "Watch"));
+        const stateWords = { active: "Active", paused: "Paused", stopped: "Stopped", expired: "Expired: it starts nothing more" }[ws0?.state] ?? "Active";
+        out.push(line("always-watch-text", watch.instruction, "foreground"));
+        out.push(line("always-watch-when", `${stateWords} · ${watch.hours?.days === "weekdays" ? "Weekdays" : "Every day"} ${watch.hours?.from}–${watch.hours?.to}, every ${watch.cadence} minutes · Ends ${watch.until ? dayAt(watch.until) : "when you stop it"} · Alerts ${ws0?.dueWithin ?? 120} minutes before a promise is due`));
+        if (f?.kind === "watch") {
+          const until = this.val("winstr") ? resolveUntil(this.val("winstr")) : null;
+          const gaps = watchGaps({ instruction: this.val("winstr"), sources: (watch.sources ?? []).filter((x) => x !== SAMPLE.id).length ? watch.sources : sources.map((s) => s.id), until });
+          const rulePreview = this.rulePreview;
+          out.push(v_flex().id("always-watch-edit").mt(8).p(12).rounded(8).bg(t.raised)
+            .child(field("winstr", "Watch instructions", watch.instruction, "", 3))
+            .child(line("always-watch-ends", until ? `Ends ${dayAt(until)} (${until.slice(19)})` : gaps.includes("cutoff") ? "Until when? Say a day and time, such as “until Friday at 17:00”." : `Ends ${watch.until ? dayAt(watch.until) : "when you stop it"}`, gaps.includes("cutoff") ? "blocked" : "muted"))
+            .when(gaps.includes("source"), (el) => el.child(line("always-watch-nosource", "Which source? Add one above first.", "blocked")))
+            .child(h_flex().gap(12).child(div().w(140).child(field("whfrom", "Active from (HH:MM)", "", ""))).child(div().w(140).child(field("whto", "Active until (HH:MM)", "", ""))))
+            .child(div().mt(10).mb(6).text_size(11.5).text_color(t.dim).child("Days"))
+            .child(this.chips(t, [{ id: "always-days-weekdays", label: "Weekdays", on: f.days !== "every", go: () => { f.days = "weekdays"; } }, { id: "always-days-every", label: "Every day", on: f.days === "every", go: () => { f.days = "every"; } }]))
+            .child(line("always-watch-tz", `Hours and the end are this Mac's local time${tzName() ? ` (${tzName()})` : ""}.`))
+            .child(field("wcad", "Every how many minutes", String(watch.cadence), "10"))
+            .child(field("wdue", "Alert how many minutes before a promise is due", String(ws0?.dueWithin ?? 120), "120"))
+            .child(field("wturns", "Automatic turns a day, at most", String(a.dailyTurns), "20"))
+            .when(Boolean(rulePreview), (el) => el.child(line("always-watch-pv", rulePreview.alerts.length ? `On the sample: ${rulePreview.alerts.map((x) => `${hhmm(x.at)} ${x.title}`).join(" · ")}` : "On the sample: no alert")))
+            .child(h_flex().mt(10).gap(8)
+              .child(btn("always-watch-pvgo", "Preview on the sample", false, (cx) => { this.rulePreview = previewSample(a, { ...watch, alert: { dueWithin: Number(this.val("wdue")) || 120 } }, SAMPLE); cx.notify(); }))
+              .child(btn("always-watch-save", "Save", true, (cx) => {
+                send({ action: "edit-watch", watch: watch.id, instruction: this.val("winstr"), ...(until ? { until } : {}), cadence: Number(this.val("wcad")), dueWithin: Number(this.val("wdue")),
+                  hours: { from: this.val("whfrom"), to: this.val("whto"), days: f.days === "every" ? "every" : "weekdays" } }, "form", cx);
+                if (Number(this.val("wturns")) !== a.dailyTurns) this.queued = { action: "limit", ws: a.ws, agent: a.id, dailyTurns: Number(this.val("wturns")) };
+              }, { off: busy || gaps.includes("cutoff"), why: "Say until when first" }))
+              .child(btn("always-watch-close", "Cancel", false, (cx) => this.closeForm(cx)))));
+        } else {
+          out.push(h_flex().mt(10).gap(8)
+            .child(btn("always-watch-editgo", "Edit", false, (cx) => { this.rulePreview = null; this.openForm({ kind: "watch", days: watch.hours?.days === "every" ? "every" : "weekdays" }, { winstr: [watch.instruction, "", 3], whfrom: [watch.hours?.from ?? "09:00", "09:00"], whto: [watch.hours?.to ?? "18:00", "18:00"], wcad: [String(watch.cadence), "10"], wdue: [String(ws0?.dueWithin ?? 120), "120"], wturns: [String(a.dailyTurns), "20"] }); cx.notify(); }))
+            .child(ws0?.state === "paused"
+              ? btn("always-watch-resume", "Resume", false, (cx) => send({ action: "watch", watch: watch.id, state: "active" }, "watch", cx), { off: busy })
+              : btn("always-watch-pause", "Pause", false, (cx) => send({ action: "watch", watch: watch.id, state: "paused" }, "watch", cx), { off: busy || ws0?.state !== "active" }))
+            .child(btn("always-watch-stop", "Stop", false, (cx) => send({ action: "watch", watch: watch.id, state: "stopped" }, "watch", cx), { off: busy || ws0?.state === "stopped", why: "Stopped: its reports stay" })));
+        }
       }
-    }
-
-    // Model & account: what the reviews and answers run on (never another account in its place).
-    out.push(div().h(14));
-    out.push(sec("always-account", "Model & account"));
-    const cur = { preset: a.preset ?? null, provider: a.provider ?? null, model: a.model ?? null, effort: a.effort ?? null, account: a.account ?? null };
-    const curR = resolved(a.ws, cur);
-    out.push(line("always-account-text", `${this.engineLine(a.ws, cur)} reviews the evidence and answers you. If that account is missing or signed out, nothing runs on another.`));
-    if (!SUPPORTED_PROVIDERS.includes(curR.provider)) out.push(line("always-account-unsupported", `${a.preset} runs ${curR.provider}. ${NO_HEADLESS}: pick one of them to review and answer.`, "blocked"));
-    if (f?.kind === "engine") {
-      out.push(v_flex().id("always-account-edit").mt(8).p(12).rounded(8).bg(t.raised)
-        .children(this.enginePicker(t, a.ws, f.eng, "always-eng", { link }))
-        .child(line("always-account-summary", this.engineLine(a.ws, f.eng), "foreground"))
-        .child(h_flex().mt(10).gap(8)
-          .child(btn("always-account-save", "Save", true, (cx) => send({ action: "engine", ...f.eng }, "form", cx), { off: busy }))
-          .child(btn("always-account-close", "Cancel", false, (cx) => this.closeForm(cx)))));
-    } else {
-      out.push(h_flex().mt(8).child(link("always-account-change", "Change model or account", (cx) => { this.closeForm(); this.modelIn.set_value(""); this.form = { kind: "engine", eng: { ...cur } }; cx.notify(); })));
-    }
-
-    // Notices and summaries
-    out.push(div().h(14));
-    out.push(sec("always-notices", "Notices"));
-    const al = a.alerts ?? { desktop: true, preview: false }, sm = a.summaries ?? {};
-    out.push(line("always-notices-text", `${al.desktop ? "A desktop notice for each change, during its hours" : "No desktop notices: the report and Needs you still show everything"} · ${al.preview ? "Its preview shows the item's title" : "Its preview hides message text"} · Summaries: ${[sm.morning ? `morning ${sm.morning}` : null, sm.evening ? `evening ${sm.evening}` : null].filter(Boolean).join(", ") || "none"}`));
-    // A summary its watch's hours don't hold any more never comes: said, with what to change.
-    for (const x of a.stranded ?? []) out.push(line(`always-stranded-${x.kind}`, `The ${x.kind} summary at ${x.time} is outside the watch's hours, so it never comes: change it in Summaries, or the watch's hours.`, "working"));
-    if (f?.kind === "summaries") {
-      out.push(v_flex().id("always-summaries-edit").mt(8).p(12).rounded(8).bg(t.raised)
-        .child(field("smorning", "Morning summary at (HH:MM, empty for none)", "", ""))
-        .child(field("sevening", "Evening summary at (HH:MM, empty for none)", "", ""))
-        .child(h_flex().mt(10).gap(8)
-          .child(btn("always-summaries-save", "Save", true, (cx) => send({ action: "summaries", morning: this.val("smorning"), evening: this.val("sevening") }, "form", cx), { off: busy }))
-          .child(btn("always-summaries-close", "Cancel", false, (cx) => this.closeForm(cx)))));
-    } else {
-      out.push(h_flex().mt(8).gap(14)
-        .child(link("always-desktop", al.desktop ? "Turn desktop notices off" : "Turn desktop notices on", (cx) => send({ action: "alerts", desktop: !al.desktop, preview: al.preview }, "alerts", cx)))
-        .child(link("always-preview", al.preview ? "Hide titles in previews" : "Show titles in previews", (cx) => send({ action: "alerts", desktop: al.desktop, preview: !al.preview }, "alerts", cx)))
-        .child(link("always-summaries", "Summaries…", (cx) => { this.openForm({ kind: "summaries" }, { smorning: [sm.morning ?? "", "09:00"], sevening: [sm.evening ?? "", "17:30"] }); cx.notify(); })));
-    }
-
-    // Trial and Live
-    out.push(div().h(14));
-    const setup = a.mode !== "trial" && a.mode !== "live";
-    out.push(sec("always-mode", a.mode === "live" ? "Live" : a.mode === "trial" ? "Trial" : "Setup"));
-    const who = this.engineLine(a.ws, cur);
-    const approvedN = sources.filter((s) => s.view.approved).length;
-    const needsEnd = (a.watches ?? []).some((w) => !w.until && /\buntil\b/i.test(String(w.instruction ?? "")) && !resolveUntil(w.instruction));
-    const startWhy = !approvedN ? "Approve a source first" : needsEnd ? "Say until when first (Edit the watch)" : null;
-    out.push(line("always-mode-text", a.mode === "live"
-      ? "Alerts go to Needs you and the bell. Back to Trial keeps every report."
-      : a.mode === "trial"
-        ? "Checks run and the report shows what would alert, go to the recap or stay quiet. Nothing reaches Needs you or a notice. Going live keeps this report and replays none of it."
-        : `Nothing is checked yet. Start trial checks ${approvedN ? `${approvedN} approved source${approvedN === 1 ? "" : "s"}` : "its approved sources"} on schedule, reviewed by ${who}; what it finds stays in its report.`));
-    out.push(h_flex().mt(10).gap(8)
-      .child(a.mode === "live"
-        ? btn("always-trial", "Back to Trial", false, (cx) => send({ action: "mode", mode: "trial" }, "mode", cx), { off: busy })
-        : setup
-          ? btn("always-start", "Start trial", !startWhy, (cx) => send({ action: "mode", mode: "trial" }, "mode", cx), { off: busy || Boolean(startWhy), why: startWhy })
-          : btn("always-live", "Go live", !unapproved, (cx) => send({ action: "mode", mode: "live" }, "mode", cx), { off: busy || !approvedN, why: "Approve a source first" })));
-
-    // The agent
-    out.push(div().h(14));
-    if (f?.kind === "remove") {
-      const files = f.files ?? null;
-      out.push(v_flex().id("always-remove").p(12).rounded(8).bg(t.raised)
-        .child(div().text_size(12.5).font_medium().child(`Remove ${a.name}?`))
-        .child(line("always-remove-what", files == null ? "Reading what it would delete…" : files.length ? `It deletes its local history: ${files.length} file${files.length === 1 ? "" : "s"} (${files.slice(0, 6).join(", ")}${files.length > 6 ? ", …" : ""}). Its name can be used again; nothing of this one comes back.` : "It has no local history yet. Its name can be used again."))
-        .child(h_flex().mt(10).gap(8)
-          .child(btn("always-remove-go", "Remove agent", true, (cx) => send({ action: "remove", files }, "remove", cx), { off: busy || files == null }))
-          .child(btn("always-remove-close", "Cancel", false, (cx) => this.closeForm(cx)))));
-    } else {
-      out.push(h_flex().gap(14)
-        .child(link("always-remove-open", "Remove agent…", (cx) => { this.closeForm(); this.form = { kind: "remove", files: null }; send({ action: "removal" }, "removal", cx); cx.notify(); })));
-    }
+    };
+    const modelPart = (out) => {
+      // Model & account: what the reviews and answers run on (never another account in its place).
+      out.push(div().h(14));
+      out.push(sec("always-account", "Model & account"));
+      const curR = resolved(a.ws, cur);
+      out.push(line("always-account-text", `${this.engineLine(a.ws, cur)} reviews the evidence and answers you. If that account is missing or signed out, nothing runs on another.`));
+      if (!SUPPORTED_PROVIDERS.includes(curR.provider)) out.push(line("always-account-unsupported", `${a.preset} runs ${curR.provider}. ${NO_HEADLESS}: pick one of them to review and answer.`, "blocked"));
+      if (f?.kind === "engine") {
+        out.push(v_flex().id("always-account-edit").mt(8).p(12).rounded(8).bg(t.raised)
+          .children(this.enginePicker(t, a.ws, f.eng, "always-eng", { link }))
+          .child(line("always-account-summary", this.engineLine(a.ws, f.eng), "foreground"))
+          .child(h_flex().mt(10).gap(8)
+            .child(btn("always-account-save", "Save", true, (cx) => send({ action: "engine", ...f.eng }, "form", cx), { off: busy }))
+            .child(btn("always-account-close", "Cancel", false, (cx) => this.closeForm(cx)))));
+      } else {
+        out.push(h_flex().mt(8).child(link("always-account-change", "Change model or account", (cx) => { this.closeForm(); this.modelIn.set_value(""); this.form = { kind: "engine", eng: { ...cur } }; cx.notify(); })));
+      }
+    };
+    const noticesPart = (out) => {
+      // Notices and summaries
+      out.push(div().h(14));
+      out.push(sec("always-notices", "Notices"));
+      const al = a.alerts ?? { desktop: true, preview: false }, sm = a.summaries ?? {};
+      out.push(line("always-notices-text", `${al.desktop ? "A desktop notice for each change, during its hours" : "No desktop notices: the report and Needs you still show everything"} · ${al.preview ? "Its preview shows the item's title" : "Its preview hides message text"} · Summaries: ${[sm.morning ? `morning ${sm.morning}` : null, sm.evening ? `evening ${sm.evening}` : null].filter(Boolean).join(", ") || "none"}`));
+      // A summary its watch's hours don't hold any more never comes: said, with what to change.
+      for (const x of a.stranded ?? []) out.push(line(`always-stranded-${x.kind}`, `The ${x.kind} summary at ${x.time} is outside the watch's hours, so it never comes: change it in Summaries, or the watch's hours.`, "working"));
+      if (f?.kind === "summaries") {
+        out.push(v_flex().id("always-summaries-edit").mt(8).p(12).rounded(8).bg(t.raised)
+          .child(field("smorning", "Morning summary at (HH:MM, empty for none)", "", ""))
+          .child(field("sevening", "Evening summary at (HH:MM, empty for none)", "", ""))
+          .child(h_flex().mt(10).gap(8)
+            .child(btn("always-summaries-save", "Save", true, (cx) => send({ action: "summaries", morning: this.val("smorning"), evening: this.val("sevening") }, "form", cx), { off: busy }))
+            .child(btn("always-summaries-close", "Cancel", false, (cx) => this.closeForm(cx)))));
+      } else {
+        out.push(h_flex().mt(8).gap(14)
+          .child(link("always-desktop", al.desktop ? "Turn desktop notices off" : "Turn desktop notices on", (cx) => send({ action: "alerts", desktop: !al.desktop, preview: al.preview }, "alerts", cx)))
+          .child(link("always-preview", al.preview ? "Hide titles in previews" : "Show titles in previews", (cx) => send({ action: "alerts", desktop: al.desktop, preview: !al.preview }, "alerts", cx)))
+          .child(link("always-summaries", "Summaries…", (cx) => { this.openForm({ kind: "summaries" }, { smorning: [sm.morning ?? "", "09:00"], sevening: [sm.evening ?? "", "17:30"] }); cx.notify(); })));
+      }
+    };
+    const samplePart = (out) => {
+      // The bundled sample, while it's in setup: a demo replayed into its own report, never its live progress.
+      if (a.mode !== "trial" && a.mode !== "live") {
+        const started = a.demo && a.demo.step != null && a.demo.step >= 0;
+        out.push(div().h(14));
+        out.push(v_flex().id("always-sample").p(12).rounded(8).bg(t.raised)
+          .child(div().text_size(12.8).font_medium().child("Try it with the bundled sample"))
+          .child(line("always-sample-text", started ? `Its demo is at ${hhmm(a.demo.at)}: its report and Advance are in Activity.` : "Replays a fictional thread at 09:00, 09:10, 10:00 and 10:30, one check at a time, into a report of its own. Nothing is read from your accounts and nothing is sent."))
+          .child(h_flex().mt(10).gap(8)
+            .child(started
+              ? btn("always-sample-open", "Open the demo", false, (cx) => { this.tab = "activity"; cx.notify(); })
+              : btn("always-sample-start", "Try sample demo", false, (cx) => { this.tab = "activity"; this.send({ action: "demo", ws: a.ws, agent: a.id, step: "start" }, "demo", cx); }, { off: busy }))));
+      }
+    };
+    const agentPart = (out) => {
+      // The agent
+      out.push(div().h(14));
+      if (f?.kind === "remove") {
+        const files = f.files ?? null;
+        out.push(v_flex().id("always-remove").p(12).rounded(8).bg(t.raised)
+          .child(div().text_size(12.5).font_medium().child(`Remove ${a.name}?`))
+          .child(line("always-remove-what", files == null ? "Reading what it would delete…" : files.length ? `It deletes its local history: ${files.length} file${files.length === 1 ? "" : "s"} (${files.slice(0, 6).join(", ")}${files.length > 6 ? ", …" : ""}). Its name can be used again; nothing of this one comes back.` : "It has no local history yet. Its name can be used again."))
+          .child(h_flex().mt(10).gap(8)
+            .child(btn("always-remove-go", "Remove agent", true, (cx) => send({ action: "remove", files }, "remove", cx), { off: busy || files == null }))
+            .child(btn("always-remove-close", "Cancel", false, (cx) => this.closeForm(cx)))));
+      } else {
+        out.push(h_flex().gap(14)
+          .child(link("always-remove-open", "Remove agent…", (cx) => { this.closeForm(); this.form = { kind: "remove", files: null }; send({ action: "removal" }, "removal", cx); cx.notify(); })));
+      }
+    };
+    if (setup) {
+      // Setup, top to bottom: 1 a source, approved; 2 Start trial. Then what's optional, then the sample.
+      modePart(out);
+      out.push(div().id("always-optional").mt(22).mb(2).text_size(11.5).text_color(t.dim).child("Optional: the watch, the model and notices (sensible defaults are set)"));
+      watchPart(out); modelPart(out); noticesPart(out); samplePart(out); agentPart(out);
+    } else { watchPart(out); modelPart(out); noticesPart(out); modePart(out); agentPart(out); }
     return out;
+  }
+
+  // Draft setup's suggested sources: one card each, its setup one press away, or dismissed (×).
+  suggestionCards(t, a, { btn, link, busy }) {
+    return (a.suggestedSources ?? []).map((x, i) => {
+      const id = `always-sug-${i}`;
+      const go = x.kind === "slack" ? ["Set up Slack", (cx) => { this.openSlackForm(a, null, x.id, cx); cx.notify(); }]
+        : x.kind === "markdown" ? ["Pick file…", (cx) => { this.openMarkdownForm(a, null, x.id, cx); this.pickMarkdown(cx); cx.notify(); }]
+          : ["Build with an agent", (cx) => { this.openForm({ kind: "build", suggestion: x.id }, { bidea: [`${x.title}${x.hint ? `: ${x.hint}` : ""}`.slice(0, 300), "What do you want to watch? (e.g. Linear issues, GitHub PRs)"] }); cx.notify(); }];
+      return h_flex().id(id).mt(8).p(10).gap(10).items_center().rounded(8).border_1().border_color(t.border)
+        .child(v_flex().flex_1().min_w(0)
+          .child(div().text_size(12.5).font_medium().child(`Suggested: ${x.title} (${KIND_NAMES[x.kind] ?? x.kind})`))
+          .when(Boolean(x.hint), (el) => el.child(div().mt(2).text_size(11.5).text_color(t.muted).child(x.hint))))
+        .child(btn(`${id}-go`, go[0], i === 0, go[1], { off: busy }))
+        .child(link(`${id}-x`, "×", (cx) => this.send({ action: "dismiss-suggestion", ws: a.ws, agent: a.id, suggestion: x.id }, "dismiss", cx)));
+    });
+  }
+
+  // + Slack (src null) or a Slack source's Edit: the token from Secrets, then its channels and people picked from what
+  // Slack lists (read-only: names and ids, never a message), or typed as ids. Its boxes are made here, on the press.
+  openSlackForm(a, src, suggestion, cx) {
+    const m = src?.meta?.kind === "slack" ? src.meta : null;
+    this.openForm({ kind: "slack", edit: src?.id ?? null, suggestion: suggestion ?? null, secret: m?.secret ?? null, browse: null, team: m?.team ?? null, teamName: m?.teamName ?? null,
+      origin: m?.origin ?? null, me: m?.me ?? null, meName: null, chans: { ...(m?.channels ?? {}) }, people: { ...(m?.people ?? {}) },
+      everyone: m ? !Object.keys(m.people ?? {}).length : true, lookback: m?.lookbackDays ?? 7, manual: false }, {
+      slname: [src?.title ?? "", "Slack · your workspace"], slchan: ["", "Search channels"], slpeople: ["", "Search people"],
+      slteam: [m?.team ?? "", "T0123ABCD"], slorigin: [m?.origin ?? "", "https://acme.slack.com"], slchids: ["", "C0123ABCD=general, D0456EFGH=DM: Avery"],
+      slpids: ["", "U0123ABCD=Avery, U0456EFGH=Sam"], slme: [m?.me ?? "", "U0789WXYZ"],
+    });
+    this.lookSecrets(a.ws, cx);
+  }
+  // Load channels & people: the built-in reader's --browse, its token bound by herdr-ws-secret (never seen here).
+  loadSlack(a, cx) {
+    const f = this.form;
+    if (f?.kind !== "slack" || !f.secret || f.browse?.loading) return;
+    const secret = f.secret;
+    f.browse = { loading: true };
+    const app = appHome();
+    cx.spawn(async (cx) => {
+      const r = await exec(`${app}/mods/ws-switcher/bin/herdr-ws-secret`, ["run", "--workspace", a.ws, "--timeout", "20", "--env", `SLACK_TOKEN=${secret}`, "--",
+        "node", `${app}/mods/ws-switcher/always/slack-read.mjs`, "--browse"], { timeout: 30000 }).catch(() => null);
+      // Another form, or another token picked meanwhile: this answer is the old token's workspace, dropped.
+      if (this.form !== f || f.secret !== secret) return;
+      let j = null;
+      try { j = JSON.parse(String(r?.stdout ?? "").trim() || "null"); } catch { j = null; }
+      const refusal = r?.code === 125 ? /herdr-ws-secret: ([a-z_]+):/.exec(String(r?.stderr ?? ""))?.[1] : null;
+      if (j?.ok && Array.isArray(j.channels) && Array.isArray(j.users)) {
+        // Sorted once here (never in render): channels you're in first, then by name; DMs last.
+        const rank = (c) => (c.kind === "dm" ? 2 : c.member ? 0 : 1);
+        j.channels.sort((x, y) => rank(x) - rank(y) || String(x.name).localeCompare(String(y.name)));
+        j.users.sort((x, y) => String(x.displayName).localeCompare(String(y.displayName)));
+        f.browse = { data: j };
+        Object.assign(f, { team: j.team, teamName: j.teamName, origin: j.origin, me: j.me?.id ?? f.me, meName: j.me?.name ?? null });
+        if (!this.val("slname")) this.box("slname")?.set_value(`Slack · ${j.teamName}`);
+      } else {
+        // No answer from the reader at all, and Node named (herdr-ws-secret exits 127 without it): Node, not the token.
+        const noNode = !j && r && (r.code === 127 || /\bnode\b/i.test(String(r.stderr ?? "")));
+        f.browse = { error: refusal ? SECRET_WHY[refusal] ?? "Secrets couldn't hand the token over" : noNode ? "Node 20 or newer isn't on Herdr's PATH"
+          : String(j?.error ?? (r ? "Slack couldn't be read with that token" : "Slack took too long to answer: try again")).slice(0, 160) };
+      }
+      cx.notify();
+    });
+  }
+  slackForm(t, a, { btn, link, busy, field, send }) {
+    const f = this.form, editing = Boolean(f.edit);
+    const b = f.browse?.data ?? null, loading = Boolean(f.browse?.loading);
+    const step = (id, text) => div().id(id).mt(14).mb(6).text_size(11.5).font_medium().text_color(t.muted).child(text);
+    const note = (id, text, tone = "dim") => div().id(id).mt(4).text_size(11.5).text_color(t[tone] ?? t.dim).child(text);
+    const search = (key) => h_flex().mt(6).h(28).px(8).items_center().rounded(6).border_1().border_color(t.input).bg(t.background).child(this.box(key) ? Input.new(this.box(key)).w_full().text_size(12.5).text_color(t.foreground) : null);
+    // A list capped at LIST_CAP rows per render: the rest are found by typing.
+    const list = (idp, items, on, toggle, label) => {
+      const q = this.val(idp === "ch" ? "slchan" : "slpeople").toLowerCase();
+      const hits = q ? items.filter((x) => String(x.name).toLowerCase().includes(q) || String(x.displayName ?? "").toLowerCase().includes(q)) : items;
+      const rows = hits.slice(0, LIST_CAP).map((x, i) => h_flex().id(`always-sl-${idp}-${i}`).h(26).px(8).gap(8).items_center().rounded(4).cursor_pointer()
+        .when(on(x), (el) => el.bg(t.selected)).hover((st) => st.bg(t.selected)).text_size(12.2)
+        .on_click((_e, cx) => { toggle(x); cx.notify(); })
+        .child(div().w(14).flex_none().text_color(on(x) ? t.accent : t.dim).child(on(x) ? "✓" : "○"))
+        .child(div().flex_1().min_w(0).truncate().child(label(x))));
+      return v_flex().id(`always-sl-${idp}-list`).mt(4).flex_none().children(rows)
+        .when(hits.length > LIST_CAP, (el) => el.child(note(`always-sl-${idp}-more`, `${hits.length - LIST_CAP} more — type to filter`)))
+        .when(!hits.length, (el) => el.child(note(`always-sl-${idp}-none`, q ? "None match" : "None listed")));
+    };
+    const chanLabel = (c) => (c.kind === "dm" ? c.name : c.kind === "private" ? `🔒 ${c.name}` : `#${c.name}`);
+    const picked = (o, idp, fmt) => h_flex().mt(6).gap(6).flex_wrap().items_center().children(Object.entries(o).slice(0, 40).map(([id, l], i) => h_flex().id(`always-sl-${idp}-on-${i}`).h(24).px(8).gap(6).flex_none().items_center().rounded(12)
+      .border_1().border_color(t.accent).bg(t.selected).text_size(11.8).cursor_pointer().tooltip(`${id}: press to take it out`)
+      .on_click((_e, cx) => { delete o[id]; cx.notify(); }).child(fmt(l)).child(div().text_color(t.dim).child("×"))))
+      .when(Object.keys(o).length > 40, (el) => el.child(note(`always-sl-${idp}-on-more`, `and ${Object.keys(o).length - 40} more`)));
+    const fmtCh = (l) => (/^DM\b/.test(l) ? l : `#${String(l).replace(/^#/, "")}`);
+    const chans = Object.keys(f.chans).length;
+    const v = (k) => this.val(k);
+    const pairs = (text, re) => Object.fromEntries(String(text).split(/[,\n]+/).map((x) => x.trim()).filter(Boolean).map((x) => { const i = x.indexOf("="); const id = (i < 0 ? x : x.slice(0, i)).trim(); return [id, (i < 0 ? id : x.slice(i + 1)).trim() || id]; }).filter(([id]) => re.test(id)));
+    const fields = () => {
+      const chs = { ...f.chans, ...(f.manual ? pairs(v("slchids"), /^[CGD][A-Z0-9]{6,}$/) : {}) };
+      const ppl = { ...f.people, ...(f.manual ? pairs(v("slpids"), /^[UW][A-Z0-9]{6,}$/) : {}) };
+      return { kind: "slack", id: f.edit ?? undefined, title: v("slname"), secret: f.secret, team: (f.manual && v("slteam")) || f.team, teamName: f.teamName,
+        origin: ((f.manual && v("slorigin")) || f.origin || "").replace(/\/+$/, "").toLowerCase(), channels: chs, people: f.everyone ? {} : ppl, me: (f.manual && v("slme")) || f.me || null, lookbackDays: f.lookback };
+    };
+    const why = !f.secret ? "Pick the Slack token first" : !chans && !(f.manual && v("slchids")) ? "Pick at least one channel"
+      : !f.everyone && !Object.keys(fields().people).length ? "Pick at least one person, or choose Everyone" : null;
+    return v_flex().id(editing ? "always-slack-edit" : "always-slack").mt(8).p(12).rounded(8).bg(t.raised)
+      .child(div().text_size(12.5).font_medium().child(editing ? "Edit Slack source (it needs your approval again)" : "Slack source (read-only, approved before it runs)"))
+      .child(step("always-sl-token", "1 · Slack token, from Secrets"))
+      .child(h_flex().gap(6).flex_wrap().items_center()
+        .child(this.chips(t, this.secrets.map((n) => ({ id: `always-sl-secret-${n}`, label: n, on: f.secret === n, go: () => { if (f.secret !== n) Object.assign(f, { secret: n, browse: null, team: null, teamName: null, origin: null, me: null, meName: null, chans: {}, people: {} }); } }))))
+        .child(link("always-sl-secrets", "Open Secrets", () => openOverlay({ mod: "ws-vault", kind: "dialog", modal: true, width: 940, height: 680, props: { workspace: a.ws } })))
+        .child(link("always-sl-refresh", "Refresh", (cx) => this.lookSecrets(a.ws, cx))))
+      .when(!this.secrets.length, (el) => el.child(note("always-sl-nosecret", "No secrets yet: add your Slack token in Secrets (only its name is kept here), then Refresh.", "muted")))
+      .child(step("always-sl-load-step", "2 · Channels and people"))
+      .child(h_flex().gap(10).items_center()
+        .child(btn("always-sl-load", steady(loading ? "Loading…" : b ? "Load again" : "Load channels & people", "Load channels & people"), !b, (cx) => this.loadSlack(a, cx), { off: !f.secret || loading, why: "Pick the Slack token first" }))
+        .child(div().flex_1().text_size(11.5).text_color(t.dim).child("Read-only workspace, channel and user list — no messages are read")))
+      .when(Boolean(f.browse?.error), (el) => el.child(note("always-sl-error", f.browse?.error, "blocked")))
+      .when(Boolean(b), (el) => el.child(note("always-sl-connected", `Connected to ${b.teamName} (${b.origin})${b.me ? ` · You: @${b.me.name}` : ""}`, "foreground"))
+        .when(Boolean(b.missingScopes?.length), (x) => x.child(note("always-sl-scopes", `This token can't list everything (it lacks ${b.missingScopes.join(", ")}): what it can list is below, or type ids below.`))))
+      .when(!b && Boolean(f.team), (el) => el.child(note("always-sl-team", `${f.teamName || f.team} (${f.origin ?? "no address yet"})`, "muted")))
+      .child(div().mt(10).text_size(11.5).text_color(t.dim).child(`Channels to watch${chans ? ` · ${chans} picked` : ""}`))
+      .when(chans > 0, (el) => el.child(picked(f.chans, "ch", fmtCh)))
+      .when(Boolean(b), (el) => el.child(search("slchan")).child(list("ch", b.channels, (c) => Object.hasOwn(f.chans, c.id), (c) => { if (Object.hasOwn(f.chans, c.id)) delete f.chans[c.id]; else f.chans[c.id] = c.name; }, chanLabel)))
+      .child(div().mt(12).mb(6).text_size(11.5).text_color(t.dim).child("People to watch"))
+      .child(this.chips(t, [{ id: "always-sl-everyone", label: "Everyone in those channels", on: f.everyone, go: () => { f.everyone = true; } }, { id: "always-sl-specific", label: "Specific people", on: !f.everyone, go: () => { f.everyone = false; } }]))
+      .when(!f.everyone && Object.keys(f.people).length > 0, (el) => el.child(picked(f.people, "pp", (l) => l)))
+      .when(!f.everyone && Boolean(b), (el) => el.child(search("slpeople")).child(list("pp", b.users, (u) => Object.hasOwn(f.people, u.id), (u) => { if (Object.hasOwn(f.people, u.id)) delete f.people[u.id]; else f.people[u.id] = u.displayName; }, (u) => `${u.displayName}${u.name && u.name !== u.displayName ? ` · @${u.name}` : ""}`)))
+      .when(!f.everyone, (el) => el.child(note("always-sl-me", `Your own messages${f.meName ? ` (@${f.meName})` : ""} are always included so promises and replies are tracked.`)))
+      .when(f.everyone, (el) => el.child(note("always-sl-all", "Every person's messages in the picked channels (never a bot's), and yours.")))
+      .child(div().mt(12).mb(6).text_size(11.5).text_color(t.dim).child("Look back"))
+      .child(this.chips(t, [3, 7, 14].map((d) => ({ id: `always-sl-back-${d}`, label: `${d} days`, on: f.lookback === d, go: () => { f.lookback = d; } }))))
+      .child(h_flex().mt(12).child(link("always-sl-manual", f.manual ? "Hide the Slack ids" : "Or enter Slack IDs manually", (cx) => { f.manual = !f.manual; cx.notify(); })))
+      .when(f.manual, (el) => el
+        .child(field("slteam", "Team id (T…)", "", ""))
+        .child(field("slorigin", "Workspace address (https://<name>.slack.com)", "", ""))
+        .child(field("slchids", "Channel ids (C…, G… or D…), comma-separated, =label optional", "", ""))
+        .child(field("slpids", "People ids (U…=Name), comma-separated (with Specific people)", "", ""))
+        .child(field("slme", "Your user id (U…)", "", "")))
+      .child(field("slname", "Name", "", ""))
+      .child(h_flex().mt(10).gap(8)
+        .child(btn(editing ? "always-sl-save" : "always-sl-add", editing ? "Save Slack source" : "Add Slack source", true, (cx) => send({ action: editing ? "edit-source" : "add-source", ...(f.suggestion ? { suggestion: f.suggestion } : {}), source: fields() }, "added", cx), { off: busy || Boolean(why), why }))
+        .child(btn(editing ? "always-sl-close-edit" : "always-sl-close", "Cancel", false, (cx) => this.closeForm(cx))));
+  }
+
+  // + Markdown file (src null) or a markdown source's Edit: Pick file… (or a typed path) and a name from the file's.
+  openMarkdownForm(a, src, suggestion, _cx) {
+    const m = src?.meta?.kind === "markdown" ? src.meta : null;
+    const home0 = home(), tilde = (p) => (p && p.startsWith(`${home0}/`) ? `~${p.slice(home0.length)}` : p ?? "");
+    this.openForm({ kind: "markdown", edit: src?.id ?? null, suggestion: suggestion ?? null, autoName: !src }, { mdfile: [tilde(m?.file ?? ""), "~/notes/open-tasks.md"], mdname: [src?.title ?? "", "Open tasks"] });
+  }
+  pickMarkdown(cx) {
+    const f = this.form;
+    cx.spawn(async (cx) => {
+      let files = null;
+      try { files = await pickFiles({ prompt: "Choose a markdown file to watch", multiple: false }); } catch { files = null; }
+      if (this.form !== f || !Array.isArray(files) || !files[0]) return;
+      const p = String(files[0]), home0 = home();
+      this.box("mdfile")?.set_value(p.startsWith(`${home0}/`) ? `~${p.slice(home0.length)}` : p);
+      if (f.autoName || !this.val("mdname")) { this.box("mdname")?.set_value(p.split("/").pop().replace(/\.(md|markdown|mdx|txt)$/i, "")); f.autoName = true; }
+      cx.notify();
+    });
+  }
+  markdownForm(t, a, { btn, link, busy, field, send }) {
+    const f = this.form, editing = Boolean(f.edit);
+    const file = this.val("mdfile");
+    return v_flex().id(editing ? "always-md-edit" : "always-md").mt(8).p(12).rounded(8).bg(t.raised)
+      .child(div().text_size(12.5).font_medium().child(editing ? "Edit markdown source (it needs your approval again)" : "Markdown file (read-only, approved before it runs)"))
+      .child(field("mdfile", "File", "", "", 0, btn("always-md-pick", "Pick file…", !file, (cx) => this.pickMarkdown(cx))))
+      .child(field("mdname", "Name", "", ""))
+      .child(div().mt(8).text_size(11.5).text_color(t.dim).child("Reads - [ ] / - [x] items as a snapshot. Unchanged files cost zero turns, and links open at the exact line."))
+      .child(h_flex().mt(10).gap(8)
+        .child(btn(editing ? "always-md-save" : "always-md-add", editing ? "Save markdown source" : "Add markdown source", true,
+          (cx) => send({ action: editing ? "edit-source" : "add-source", ...(f.suggestion ? { suggestion: f.suggestion } : {}), source: { kind: "markdown", id: f.edit ?? undefined, title: this.val("mdname"), file } }, "added", cx),
+          { off: busy || !file, why: "Pick the file first" }))
+        .child(btn(editing ? "always-md-close-edit" : "always-md-close", "Cancel", false, (cx) => this.closeForm(cx))));
+  }
+
+  // Build with an agent: one line of what to watch, then an agent tab that writes a read-only source and stages it here.
+  buildForm(t, a, { btn, busy, field, send }) {
+    const idea = this.val("bidea");
+    return v_flex().id("always-build").mt(8).p(12).rounded(8).bg(t.raised)
+      .child(div().text_size(12.5).font_medium().child("Build a source with an agent"))
+      .child(field("bidea", "What do you want to watch? (e.g. Linear issues, GitHub PRs)", "", ""))
+      .child(div().mt(6).text_size(11.5).text_color(t.dim).child("It opens an agent tab with the source contract. The agent writes a read-only script and stages it here; nothing runs until you approve it."))
+      .child(h_flex().mt(10).gap(8)
+        .child(btn("always-build-go", "Open agent tab", true, (cx) => send({ action: "build-source", idea }, "build", cx), { off: busy || !idea, why: "Say what it should watch first" }))
+        .child(btn("always-build-close", "Cancel", false, (cx) => this.closeForm(cx))));
   }
 
   // Add source (src null) or Edit source (its fields filled in; saving it asks for a fresh approval).
@@ -919,14 +1179,17 @@ export default class Agent extends View {
       .child(field("sorigins", "Link origins (https://host)", "", ""))
       .child(field("sfolders", "Link folders (relative to its folder)", "", "notes"))
       .child(h_flex().mt(10).gap(8)
-        .child(btn(editing ? "always-edit-src-go" : "always-add-go", editing ? "Save source" : "Add source", true, (cx) => send({ action: editing ? "edit-source" : "add-source", source: fields() }, "form", cx), { off: busy }))
+        .child(btn(editing ? "always-edit-src-go" : "always-add-go", editing ? "Save source" : "Add source", true, (cx) => send({ action: editing ? "edit-source" : "add-source", source: fields() }, "added", cx), { off: busy }))
         .child(btn(editing ? "always-edit-src-close" : "always-add-close", "Cancel", false, (cx) => this.closeForm(cx))));
   }
 
   // The identity Approve is for: what's shown (approvalView's words, the script's hash) as the store will compute it.
   identityOf(s) { return s.view.identity; }
 
-  setup(t, def, { rule, btn, link, busy, noteEl }) {
+  setup(t, def, { rule, btn, link, busy: anyBusy, noteEl }) {
+    // Create's own busy (its label); any other ask in flight (a draft) only keeps it off.
+    const busy = anyBusy && this.pending?.what === "create";
+    const drafting = this.pending?.what === "draft";
     const label = (id, text) => div().id(id).mt(14).mb(6).text_size(12).text_color(t.muted).child(text);
     const eng = this.eng ?? { preset: null, provider: "claude", model: null, effort: null, account: null };
     const s = this.setupNow();
@@ -937,20 +1200,30 @@ export default class Agent extends View {
       .child(st ? Input.new(st).w_full().text_size(12.5).text_color(t.foreground) : null);
     const small = (id, text, st, w = 120) => v_flex().id(id).mt(8).child(div().mb(4).text_size(11.5).text_color(t.dim).child(text)).child(box(st, w));
     const h = s.hours;
+    const dr = this.draft;
     const out = [
-      div().text_size(20).font_semibold().child("New always-on agent"),
+      // The one-press demo: an agent named Work assistant, its sample replay started at 09:00, opened on Activity.
+      h_flex().id("always-new-head").gap(10).items_center()
+        .child(div().flex_1().text_size(20).font_semibold().child("New always-on agent"))
+        .child(btn("always-demo-agent", "Try built-in demo", false, (cx) => this.send({ action: "demo-agent", ws: def.id }, "demo-agent", cx),
+          { off: anyBusy, why: "Wait for the last step to finish", tip: "Creates Work assistant and starts the 09:00 interactive demo immediately" })),
       div().mt(4).text_size(12).text_color(t.muted).child(`${def.name} · It starts in Setup: nothing is checked until you add a source and start its trial`),
       rule("always-rule-setup"),
+      // What it should watch first: paste a paragraph, Draft setup fills the rest.
+      h_flex().id("always-instr-head").mb(6).gap(12).items_center()
+        .child(div().flex_1().text_size(12).text_color(t.muted).child("What should it watch?"))
+        .child(link("always-instr-sample", "Use sample", (cx) => { this.instrIn?.set_value(SAMPLE.instruction); if (!String(this.nameIn?.value() ?? "").trim()) this.nameIn?.set_value("Sample watch"); this.preview = null; cx.notify(); }))
+        .when(Boolean(instr.trim()), (el) => el.child(link("always-instr-clear", "Clear", (cx) => { this.instrIn?.set_value(""); this.draft = null; this.preview = null; this.instrIn?.focus(); cx.notify(); }))),
+      div().id("always-instr").h(92).child(this.instrIn ? Textarea.new(this.instrIn).size_full().p(8).rounded(6).border_1().border_color(/\buntil\b/i.test(instr) && !s.until ? t.blocked : t.input).bg(t.background).text_size(12.5).text_color(t.foreground) : null),
+      /\buntil\b/i.test(instr) && !s.until ? div().id("always-instr-until").mt(4).text_size(11.5).text_color(t.blocked).child("Until when? Say a day and time, such as “until Friday at 17:00”.") : null,
+      h_flex().id("always-draft-row").mt(8).gap(10).items_center()
+        .child(btn("always-draft", steady(drafting ? "Drafting…" : "Draft setup", drafting ? "Draft setup" : "Drafting…"), false, (cx) => this.draftNow(cx),
+          { off: anyBusy || !instr.trim(), why: instr.trim() ? "Wait for the last step to finish" : "Say what it should watch first" }))
+        .child(div().flex_1().text_size(11.5).text_color(t.dim).child(drafting ? `${this.engineLine(def.id, eng).split(" · ")[0]} is reading your words: nothing is saved yet` : "Fills the name, schedule, summaries and sources to set up from your words, on the model below")),
+      dr?.note ? div().id("always-draft-note").mt(6).text_size(11.5).text_color(t.muted).child(dr.note) : null,
       label("always-name-label", "Name"),
       h_flex().id("always-name-box").h(32).px(10).items_center().rounded(6).border_1().border_color(t.input).bg(t.background)
         .child(this.nameIn ? Input.new(this.nameIn).w_full().text_size(13).text_color(t.foreground) : null),
-      h_flex().id("always-instr-head").mt(14).mb(6).gap(10).items_center()
-        .child(div().flex_1().text_size(12).text_color(t.muted).child("Watch instructions"))
-        .child(instr.trim()
-          ? link("always-instr-clear", "Clear", (cx) => { this.instrIn?.set_value(""); this.preview = null; this.instrIn?.focus(); cx.notify(); })
-          : link("always-instr-sample", "Use sample watch", (cx) => { this.instrIn?.set_value(SAMPLE.instruction); this.preview = null; cx.notify(); })),
-      div().h(72).child(this.instrIn ? Textarea.new(this.instrIn).size_full().p(8).rounded(6).border_1().border_color(/\buntil\b/i.test(instr) && !s.until ? t.blocked : t.input).bg(t.background).text_size(12.5).text_color(t.foreground) : null),
-      /\buntil\b/i.test(instr) && !s.until ? div().id("always-instr-until").mt(4).text_size(11.5).text_color(t.blocked).child("Until when? Say a day and time, such as “until Friday at 17:00”.") : null,
       ...this.enginePicker(t, def.id, eng, "always-new", { link }),
       // Schedule & limits: closed by default (the defaults are what most watches want).
       h_flex().id("always-sched-toggle").mt(16).gap(6).items_center().cursor_pointer().text_size(12).text_color(t.muted).hover((st) => st.text_color(t.foreground))
@@ -970,11 +1243,15 @@ export default class Agent extends View {
     }
     // What it would be, as typed: what runs, when, until when.
     const ends = s.until ? `Ends ${dayAt(s.until)}${tzName() ? ` (${tzName()})` : ""}` : /\buntil\b/i.test(instr) ? "Until when?" : "Ends when you stop it";
-    out.push(div().id("always-summary").mt(16).p(10).rounded(8).border_1().border_color(t.border).text_size(12.5).text_color(t.foreground)
-      .child(`${this.engineLine(def.id, eng)} · ${h.days === "every" ? "Every day" : "Weekdays"} ${h.from}–${h.to}, every ${s.cadence}m · ${ends}`));
+    const sums = this.draftSummaries(h);
+    const sug = dr?.suggestedSources ?? [];
+    out.push(v_flex().id("always-summary").mt(16).p(10).rounded(8).border_1().border_color(t.border).text_size(12.5).text_color(t.foreground)
+      .child(`${this.engineLine(def.id, eng)} · ${h.days === "every" ? "Every day" : "Weekdays"} ${h.from}–${h.to}, every ${s.cadence}m · ${ends}`)
+      .when(Boolean(sums.morning || sums.evening), (el) => el.child(div().mt(4).text_size(12).text_color(t.muted).child(`Summaries: ${[sums.morning ? `morning ${sums.morning}` : null, sums.evening ? `evening ${sums.evening}` : null].filter(Boolean).join(", ")}`)))
+      .when(sug.length > 0, (el) => el.child(div().mt(4).text_size(12).text_color(t.muted).child(`Sources to set up next: ${sug.map((x) => `${x.title} (${KIND_NAMES[x.kind] ?? x.kind})`).join(", ")}`))));
     out.push(h_flex().mt(14).gap(8).items_center()
-      .child(btn("always-create", steady(busy ? "Creating…" : "Create agent", busy ? "Create agent" : "Creating…"), true, (cx) => this.create(cx), { off: busy || Boolean(s.why), why: s.why }))
-      .child(btn("always-preview-sample", "Preview sample", false, (cx) => this.previewNow(cx), { off: busy }))
+      .child(btn("always-create", steady(busy ? "Creating…" : "Create agent", busy ? "Create agent" : "Creating…"), true, (cx) => this.create(cx), { off: anyBusy || Boolean(s.why), why: s.why ?? "Wait for the last step to finish" }))
+      .child(btn("always-preview-sample", "Preview sample", false, (cx) => this.previewNow(cx), { off: anyBusy }))
       .child(div().text_size(11.5).text_color(t.dim).child("Preview uses only the bundled sample: it schedules, saves and sends nothing.")));
     out.push(noteEl);
     if (p) {

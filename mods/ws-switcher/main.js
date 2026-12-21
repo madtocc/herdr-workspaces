@@ -472,7 +472,7 @@ let userShell = null;
 // picker): beside that pane instead, in a pane named after the preset (pane.split runs argv as it is,
 // so it goes through the person's shell: splitfacts.js splitArgv). A pane that's gone: a tab as usual.
 // at ({ space, folder }, Investigate's): that space (shown by the tab it makes) and folder instead of the
-// shown space; no space, a new one in that folder.
+// shown space; no space, a new one in that folder; at.name, the tab's name there (else the preset's).
 function startPreset(preset, active, prompt = "", split = null, cx = null, at = null) {
   const shown = spaces().find((s) => s.active);
   const launch = presetLaunch(preset, prompt);
@@ -494,8 +494,9 @@ function startPreset(preset, active, prompt = "", split = null, cx = null, at = 
     return;
   }
   if (at) {
-    if (at.space) run("tab.new", { space: at.space, name: preset.name, argv, ...(at.folder ? { folder: at.folder } : {}), ...(task ? { task } : {}) });
-    else run("space.new", { ...(at.folder || active?.root ? { folder: at.folder || active.root } : {}), tab: preset.name, argv, ...(task ? { task } : {}) });
+    const name = at.name || preset.name;
+    if (at.space) run("tab.new", { space: at.space, name, argv, ...(at.folder ? { folder: at.folder } : {}), ...(task ? { task } : {}) });
+    else run("space.new", { ...(at.folder || active?.root ? { folder: at.folder || active.root } : {}), tab: name, argv, ...(task ? { task } : {}) });
     return;
   }
   if (shown) run("tab.new", { space: shown.id, name: preset.name, argv, ...(task ? { task } : {}) });
@@ -878,7 +879,21 @@ export default class Workspaces extends View {
     this.win.start(cx);
     // Always-on agents' store (always.js): read and published in every window, written for this window's asks.
     this.always = new AlwaysStore({ home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify,
-      openFile: (path, line) => openFloating(path, { line }), runner: () => this.alwaysRun ?? null });
+      openFile: (path, line) => openFloating(path, { line }), runner: () => this.alwaysRun ?? null, appHome,
+      // Build with an agent: the workspace's implementer preset (else its first, else Claude) as a tab in its shown
+      // space, else a new space in its root; with neither, the task goes on the clipboard.
+      openBuildTab: async ({ ws, prompt, name }) => {
+        const def = (shared("workspaces.defs") ?? []).find((d) => d.id === ws) ?? null;
+        const all = presetsFor(ws);
+        const preset = all.find((p) => p.name === "implementer") ?? all[0] ?? { name: "claude", command: "claude" };
+        const assigned = shared("workspaces.assigned") ?? {};
+        const mine = spaces().filter((s) => assigned[s.id] === ws && !s.machine);
+        const space = mine.find((s) => s.active) ?? mine.find((s) => s.id === (shared("workspaces.last") ?? {})[ws]) ?? mine[0] ?? null;
+        if (space || def?.root) { startPreset(preset, def, prompt, null, null, { space: space?.id ?? null, folder: space ? null : def.root, name }); return { opened: true, preset: preset.name }; }
+        const r = await exec("sh", ["-c", 'printf %s "$1" | pbcopy', "sh", prompt]).catch(() => ({ code: 1 }));
+        if (r.code !== 0) throw new Error("No space to open it in, and the task couldn't be copied");
+        return { copied: true };
+      } });
     if (!checking()) this.always.start(cx);
     // Their checks (alwaysrun.js): here only while this copy runs the automations (mine()); else the background runner.
     this.alwaysRun = new AlwaysRunner({ home, exec, readTextFile, writeTextFile, defs: () => shared("workspaces.defs") ?? [], presetsFor,
