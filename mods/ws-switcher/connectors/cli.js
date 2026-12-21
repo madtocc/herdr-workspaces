@@ -4,11 +4,13 @@
 // through an approved always-on source, or a lookup the person allows once (herdr-ws-connector request, lookup.js).
 //
 // Reads go through a Claude account's own claude.ai connector (claude.js readRun: Haiku, that operation's read tools by
-// exact name, nothing else), or gh for GitHub. Herdr keeps no provider credential.
+// exact name, nothing else), or gh for GitHub (github.js: GET calls on the paths connfacts GH_READS names, as one login,
+// with that login's token for that process only; gh's active account never changes). Herdr keeps no provider credential.
 //
 //   node cli.js status [--refresh]                       this Mac's Claude accounts, each connector's state on each, and
 //                                                        gh's logins (--refresh looks again: no model turn; else the last look)
 //   node cli.js identify --ws W --service slack --account <Claude account id> --pending p-…
+//   node cli.js identify --ws W --service github --login <gh login> --pending p-…
 //                                                        an identity read on that account: who it is in the service, kept as
 //                                                        pending in W (not a connection) until add or cancel
 //   node cli.js add     --ws W --pending p-… --name N    the pending identity saved as W's connection under that name
@@ -17,6 +19,7 @@
 //   node cli.js browse  --ws W --connection c-… --query Q [--after N]   Slack: conversations and people matching Q (names
 //                                                        and ids, never a message), after checking it's still the verified
 //                                                        account. An answer that stops short names where to go on (next).
+//                                                        GitHub: no query; the repositories the login can see, 100 a page.
 //   node cli.js check   --ws W --connection c-…          the identity read again: connected when it's the same, else what
 //                                                        needs attention (signed out, not authorized, another identity)
 //   node cli.js disconnect --ws W --connection c-…       removed from W at once (the connector itself stays authorized)
@@ -29,10 +32,12 @@ import { realpathSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   SERVICES, serviceOf, PENDING_MS, connectionNameProblem, savePending, prunePending, suggestedName, identityMatches, identityLabel, connId, pendingId, plainWs, label,
-  claudeAccountId, CONNECTOR_SERVER, viaLabel, connectionTrouble,
+  claudeAccountId, CONNECTOR_SERVER, viaLabel, connectionTrouble, ghLogin, GITHUB_ORIGIN,
 } from "../connfacts.js";
 import { ConnectorError, withLock, readConnections, writeConnections, newId, readAccounts, writeAccounts, markAttention, markConnected, liftHold, holdReads, root } from "./store.js";
-import { claudeBin, claudeAccounts, authStatus, probe, connectorState, ghStatus, RunError } from "./claude.js";
+import { claudeBin, claudeAccounts, authStatus, probe, connectorState, RunError } from "./claude.js";
+import { ghStatus, GhError } from "./github.js";
+import * as github from "./github.js";
 import * as slack from "./slack.js";
 import { knownAgent } from "../vault/caller.js";
 import { sweep, preview, answer } from "./lookup.js";
@@ -42,7 +47,7 @@ export function parse(argv) {
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i], v = argv[i + 1];
     if (a === "--refresh") { o.refresh = true; continue; }
-    if (!/^--(ws|service|account|pending|connection|name|query|after|request|decision|limit|boot|who|elsewhere|shown)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
+    if (!/^--(ws|service|account|login|pending|connection|name|query|after|request|decision|limit|boot|who|elsewhere|shown)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
     o[a.slice(2)] = v; i++;
   }
   return o;
@@ -101,8 +106,24 @@ async function noteAccountTrouble(accounts, now) {
   }
 }
 
+// gh signed out of a login, in the words Connectors shows (connfacts connectionTrouble finds "gh auth login" in them).
+export const ghSignedOut = (login) => `gh isn't signed in as ${login} any more: run gh auth login in a terminal (as ${login}), then Check again`;
+// A GhError as the screens say it: { outcome, error }.
+export function ghRefusal(e, name = "This account", login = "that login") {
+  switch (e.kind) {
+    case "missing": return { outcome: "missing", error: "The gh command isn't installed: install GitHub's CLI, sign in with gh auth login, then Check again" };
+    case "signed-out": return { outcome: "attention", error: ghSignedOut(login) };
+    case "rate": return { outcome: "rate", error: `GitHub is rate limiting ${name} just now: try again later` };
+    case "not_found": return { outcome: "not_found", error: `GitHub doesn't show that to ${name}` };
+    case "no_permission": return { outcome: "no_permission", error: `${name} has no permission to read that on GitHub` };
+    case "path": return { outcome: "tool", error: `${e.message}. Nothing was read` };
+    case "timeout": return { outcome: "failed", error: "GitHub took too long to answer. Nothing was saved" };
+    default: return { outcome: "failed", error: `${e.message}. Nothing was saved` };
+  }
+}
 // A RunError as the screens say it: { outcome, error }. attention: the account needs fixing where it lives.
 export function runRefusal(e, name = "This account") {
+  if (e instanceof GhError) return ghRefusal(e, name);
   if (!(e instanceof RunError)) return { outcome: "failed", error: "The read stopped on an error in Herdr" };
   switch (e.kind) {
     case "missing": return { outcome: "missing", error: e.message };
@@ -118,16 +139,32 @@ export function runRefusal(e, name = "This account") {
 
 // --- adding an account: an identity read, then the person's name for it ---
 
-export async function identify({ ws, service, account, pending, now = Date.now(), runOpts = {} }) {
-  if (!plainWs(ws) || !pendingId(pending) || !claudeAccountId(account)) throw new ConnectorError("usage", "identify needs --ws, --service, --account and --pending p-…");
+// A GitHub identity in a connection's shape (connfacts identityOf): the numeric user id is who it is.
+const ghIdentity = (who) => ({ team: "github.com", teamName: "GitHub", user: who.user, userName: who.userName, origin: GITHUB_ORIGIN });
+// The identity read for one service: { identity, via, usage? }, or { refused: { outcome, error } }. GitHub: the login
+// must be one gh is signed in as now (never another), and GitHub's GET user names who it is.
+async function readIdentity(s, { account, login }, runOpts) {
+  if (s.via === "gh") {
+    const gh = await ghStatus().catch(() => ({ installed: false, logins: [] }));
+    if (!gh.installed) return { refused: ghRefusal(new GhError("missing", "")) };
+    if (!gh.logins.includes(login)) return { refused: { outcome: "gone", error: `gh isn't signed in as ${login}: run gh auth login in a terminal (as ${login}), then Check again in Connectors` } };
+    try { const who = await github.identity(login, runOpts); return { identity: ghIdentity(who.identity), via: { kind: "gh", login } }; }
+    catch (e) { return { refused: e instanceof GhError ? ghRefusal(e, `gh: ${login}`, login) : runRefusal(e) }; }
+  }
+  if (!claudeAccounts().some((a) => a.id === account)) return { refused: { outcome: "gone", error: "That Claude account isn't in Settings > Accounts any more" } };
+  try { const who = await slack.identity(account, runOpts); return { identity: who.identity, via: { kind: "claude", account }, usage: who.usage }; }
+  catch (e) { return { refused: runRefusal(e, viaLabel({ kind: "claude", account })) }; }
+}
+
+export async function identify({ ws, service, account, login, pending, now = Date.now(), runOpts = {} }) {
   const s = serviceOf(service);
-  if (!s) throw new ConnectorError("usage", `no service ${service}`);
-  if (!s.ready || s.via !== "claude") return { ok: false, outcome: "later", error: `${s.name} is added in a later update` };
-  if (!claudeAccounts().some((a) => a.id === account)) return { ok: false, outcome: "gone", error: "That Claude account isn't in Settings > Accounts any more" };
-  let who;
-  try { who = await slack.identity(account, runOpts); }
-  catch (e) { return { ok: false, ...runRefusal(e, viaLabel({ kind: "claude", account })) }; }
-  const p = { id: pending, service, via: { kind: "claude", account }, identity: who.identity, at: now, expiresAt: now + PENDING_MS };
+  if (!s && plainWs(ws)) throw new ConnectorError("usage", `no service ${service}`);
+  if (!plainWs(ws) || !pendingId(pending) || !(s?.via === "gh" ? ghLogin(login) : claudeAccountId(account)))
+    throw new ConnectorError("usage", "identify needs --ws, --service, --account (or GitHub's --login) and --pending p-…");
+  if (!s.ready) return { ok: false, outcome: "later", error: `${s.name} is added in a later update` };
+  const who = await readIdentity(s, { account, login }, runOpts);
+  if (who.refused) return { ok: false, ...who.refused };
+  const p = { id: pending, service, via: who.via, identity: who.identity, at: now, expiresAt: now + PENDING_MS };
   const file = await withLock(() => {
     const f = prunePending(readConnections(ws), now);
     const next = { ...f, pending: [...f.pending.filter((x) => x.id !== pending), p] };
@@ -173,6 +210,8 @@ export async function rename({ ws, connection, name }) {
 
 // What a read through a connection found wrong, written on it (Connectors then says what stopped and how to fix it).
 async function noteRefusal(ws, c, e) {
+  if (e instanceof GhError && (e.kind === "signed-out" || e.kind === "missing")) await markAttention(ws, c.id, c.via, ghRefusal(e, c.name, c.via.login).error).catch(() => {});
+  if (e instanceof GhError && e.kind === "rate") await holdReads({ kind: "rate", ws, connection: c.id }).catch(() => {});
   if (e instanceof RunError && (e.kind === "signed-out" || e.kind === "not-authorized")) await markAttention(ws, c.id, c.via, runRefusal(e, c.name).error).catch(() => {});
   if (e instanceof RunError && e.kind === "plan") await holdReads({ kind: "plan", via: c.via, until: e.until ?? null }).catch(() => {});
   if (e instanceof RunError && e.kind === "rate") await holdReads({ kind: "rate", ws, connection: c.id }).catch(() => {});
@@ -185,20 +224,22 @@ export async function check({ ws, connection, runOpts = {} }) {
   if (!plainWs(ws) || !connId(connection)) throw new ConnectorError("usage", "check needs --ws and --connection c-…");
   const c = readConnections(ws).connections.find((x) => x.id === connection);
   if (!c) return { ok: false, outcome: "gone", error: "That account isn't in this workspace any more" };
+  let who;
   if (c.via.kind === "gh") {
-    // gh signed out of that login: attention with the fix (gh auth login); never another login. Reading the identity
-    // again through gh comes with GitHub's reads.
+    // gh signed out of that login: attention with the fix (gh auth login); never another login. Else GitHub's GET user
+    // as that login, compared by the numeric user id.
     const gh = await ghStatus().catch(() => ({ installed: false, logins: [] }));
     if (!gh.logins.includes(c.via.login)) {
-      const why = gh.installed ? `gh isn't signed in as ${c.via.login} any more: run gh auth login in a terminal (as ${c.via.login}), then Check again` : "The gh command isn't installed: install GitHub's CLI, sign in with gh auth login, then Check again";
+      const why = gh.installed ? ghSignedOut(c.via.login) : ghRefusal(new GhError("missing", "")).error;
       await markAttention(ws, c.id, c.via, why);
       return { ok: false, outcome: "attention", error: why };
     }
-    return { ok: false, outcome: "later", error: "gh is signed in as that login; GitHub's identity check comes in a later update" };
+    try { who = { identity: ghIdentity((await github.identity(c.via.login, runOpts)).identity) }; }
+    catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...(e instanceof GhError ? ghRefusal(e, c.name, c.via.login) : runRefusal(e, c.name)) }; }
+  } else {
+    try { who = await slack.identity(c.via.account, runOpts); }
+    catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...runRefusal(e, c.name) }; }
   }
-  let who;
-  try { who = await slack.identity(c.via.account, runOpts); }
-  catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...runRefusal(e, c.name) }; }
   if (!identityMatches(who.identity, c.identity)) {
     const why = otherWords(c, who.identity);
     await markAttention(ws, c.id, c.via, why);
@@ -216,9 +257,10 @@ export async function browse({ ws, connection, query = "", after = null, runOpts
   const c = readConnections(ws).connections.find((x) => x.id === connection);
   if (!c) return { ok: false, outcome: "gone", error: "That account isn't in this workspace" };
   if (c.status !== "connected") return { ok: false, outcome: "attention", error: `${c.name} needs attention in Workspace settings > Connectors${c.why ? `: ${c.why}` : ""}` };
-  if (c.service !== "slack") return { ok: false, outcome: "later", error: `${serviceOf(c.service)?.name ?? "This service"}'s list comes in a later update` };
+  if (c.service !== "slack" && c.service !== "github") return { ok: false, outcome: "later", error: `${serviceOf(c.service)?.name ?? "This service"}'s list comes in a later update` };
   const from = after == null ? null : unpackNext(after, c.service);
   if (after != null && !from) throw new ConnectorError("usage", "browse --after takes the next an earlier browse of this account gave");
+  if (c.service === "github") return browseGithub(ws, c, from, runOpts);
   if (!label(query, 80) && !from?.q) return { ok: false, outcome: "usage", error: "Type part of a channel's or a person's name, then Search" };
   let got;
   try { got = await slack.browse(c.via.account, { query: from?.q ?? query, after: from }, runOpts); }
@@ -240,8 +282,25 @@ export async function browse({ ws, connection, query = "", after = null, runOpts
     channels: got.channels, users: got.users, next, more: Boolean(next), usage: got.usage };
 }
 
+// GitHub's list for Setup: who the login is (the same user id as added, else nothing is listed), then one page of the
+// repositories it can see, by name and id (never a pull request). gh's active account isn't touched.
+async function browseGithub(ws, c, from, runOpts) {
+  let got;
+  try { got = await github.repos(c.via.login, { page: from?.p ?? 1 }, runOpts); }
+  catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...(e instanceof GhError ? ghRefusal(e, c.name, c.via.login) : runRefusal(e, c.name)) }; }
+  const me = ghIdentity(got.me);
+  if (!identityMatches(me, c.identity)) {
+    const why = otherWords(c, me);
+    await markAttention(ws, c.id, c.via, why);
+    return { ok: false, outcome: "identity", error: `${why}: nothing was listed` };
+  }
+  const next = got.more ? packNext({ s: "github", p: got.page + 1 }) : null;
+  return { ok: true, service: "github", me: { id: me.user, name: me.userName }, repos: got.repos, next, more: Boolean(next), complete: !next };
+}
+
 // Where a list stopped, for browse --after: "n1." and base64url JSON { s: service, q: the words, ch, us: the searches'
-// cursors } (never anything of the account's). Read back only for the same service; anything else is no position.
+// cursors } (GitHub: { s, p: the next page }), never anything of the account's. Read back only for the same service;
+// anything else is no position.
 export const packNext = (o) => `n1.${Buffer.from(JSON.stringify(o)).toString("base64url")}`;
 export function unpackNext(v, service) {
   if (typeof v !== "string" || !/^n1\.[A-Za-z0-9_-]{4,2400}$/.test(v)) return null;
@@ -250,6 +309,7 @@ export function unpackNext(v, service) {
   if (!o || typeof o !== "object" || Array.isArray(o) || o.s !== service) return null;
   const cur = (x) => x == null || (typeof x === "string" && x.length > 0 && x.length <= 1200 && !/[\u0000-\u001f]/.test(x));
   if (service === "slack") return cur(o.us) && cur(o.ch) && (o.us || o.ch) && label(o.q, 80) ? { q: label(o.q, 80), us: o.us ?? null, ch: o.ch ?? null } : null;
+  if (service === "github") return Number.isInteger(o.p) && o.p >= 2 && o.p <= 50 ? { p: o.p } : null;
   return null;
 }
 

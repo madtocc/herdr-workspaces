@@ -1,5 +1,5 @@
 // The read run: how Herdr reads a service through a Claude account's own claude.ai connector, and how it looks at this
-// Mac's Claude accounts and gh. Node only. Herdr holds no provider credential: the Claude account does (its connectors),
+// Mac's Claude accounts. Node only. Herdr holds no provider credential: the Claude account does (its connectors),
 // and gh does (its keyring). Nothing here prints, logs or returns a run's raw output, a tool's answer or the prompt.
 //
 // An account is one of Settings > Accounts' Claude accounts (accounts/facts.js: ~/.herdr/accounts.json, each in its own
@@ -19,7 +19,7 @@
 //   excluded, and every MCP server the probe saw other than the service's connector denied. (--strict-mcp-config and
 //   --setting-sources "" would also drop the claude.ai connectors, so they aren't used.) A run whose init event shows a
 //   built-in tool, another server or a tool outside its allowed list is stopped before its first turn.
-// ghStatus(): the logins `gh auth status --json hosts` reports for github.com (never a token).
+// GitHub isn't read here: github.js runs gh.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -226,17 +226,4 @@ export async function readRun({ account, service, op, task, schema, bin = claude
   const out = result.structured_output;
   if (!out || typeof out !== "object" || Array.isArray(out)) throw new RunError("output", "The read run gave no answer in the expected shape", { usage });
   return { output: out, calls, denied: deniedNames, errors, usage };
-}
-
-// gh's signed-in GitHub logins (github.com only), never a token: { installed, logins }.
-export async function ghStatus() {
-  let bin = null;
-  for (const d of String(process.env.PATH ?? "").split(path.delimiter)) if (d && isExec(path.join(d, "gh"))) { bin = path.join(d, "gh"); break; }
-  if (!bin) for (const p of ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]) if (isExec(p)) { bin = p; break; }
-  if (!bin) return { installed: false, logins: [] };
-  const r = await run(bin, ["auth", "status", "--json", "hosts"], { env: { ...process.env, GH_PROMPT_DISABLED: "1" }, cwd: os.tmpdir(), timeout: 20000 });
-  let j = null;
-  try { j = JSON.parse(r.stdout); } catch { j = null; }
-  const list = Array.isArray(j?.hosts?.["github.com"]) ? j.hosts["github.com"] : [];
-  return { installed: true, logins: [...new Set(list.filter((x) => x?.state === "success" && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(String(x.login ?? ""))).map((x) => x.login))] };
 }

@@ -784,8 +784,10 @@ export function sourceMeta(m) {
   if (x.kind === "github") {
     const conn = SLACK_CONNECTION.test(str(x.connection)) ? x.connection : null;
     const repos = Object.fromEntries(Object.entries(obj(x.repos) ?? {}).filter(([k, v]) => GITHUB_ID.test(k) && GITHUB_REPO.test(str(v))).slice(0, GITHUB_REPOS_MAX));
+    // Read through gh as one login (never a token): the login it was added as.
+    const via = conn && obj(x.via)?.kind === "gh" && GITHUB_LOGIN.test(str(x.via.login)) ? { kind: "gh", login: x.via.login } : null;
     return { kind: "github", connection: conn, connectionName: labelOf(x.connectionName) || null, me: GITHUB_ID.test(str(x.me)) ? x.me : null,
-      meName: GITHUB_LOGIN.test(str(x.meName)) ? x.meName : null, repos };
+      meName: GITHUB_LOGIN.test(str(x.meName)) ? x.meName : null, repos, ...(via ? { via } : {}) };
   }
   if (x.kind === "googlecalendar") {
     const conn = SLACK_CONNECTION.test(str(x.connection)) ? x.connection : null;
@@ -881,26 +883,27 @@ export function connectorSlackSource({ id, title, script, dir, ws, agent, ...fie
   return { source: src, config };
 }
 // A GitHub source on a connected account: the connectors' GitHub reader (connector-github-read.mjs) on its config
-// (./src-<id>.json: the workspace, agent, source, connection, the verified user id and the access it's approved with,
-// the login and the repositories by id and full name; never a key or token). It reports the
-// pull requests in those repositories that wait for that account's review, and how each request ends. Approval pins
-// node, the reader and the config, as a connected Slack source's does.
+// (./src-<id>.json, version 2: the workspace, agent, source, connection, the gh login it's read through, the verified
+// user id and the read list it's approved with, and the repositories by id and full name; never a token). It reports
+// the pull requests in those repositories that wait for that account's review, and how each request ends. Approval
+// pins node, the reader and the config, as a connected Slack source's does.
 export function connectorGithubConfig(input, { ws, agent, id }) {
   const x = obj(input) ?? {};
   if (!SLACK_CONNECTION.test(str(x.connection))) throw new Error("Pick a connected GitHub account");
   if (!GITHUB_ID.test(str(x.me)) || !GITHUB_LOGIN.test(str(x.meName))) throw new Error("Load repositories from the account first");
+  if (obj(x.via)?.kind !== "gh" || !GITHUB_LOGIN.test(str(x.via.login))) throw new Error("That GitHub account isn't one gh is signed in to: add it again in Connectors");
   const given = Object.entries(obj(x.repos) ?? {});
   if (given.some(([k, v]) => !GITHUB_ID.test(k) || !GITHUB_REPO.test(str(v)))) throw new Error("A repository is its GitHub id and owner/name: load repositories again");
   if (given.length > GITHUB_REPOS_MAX) throw new Error(`${GITHUB_REPOS_MAX} repositories at most in one source: add another source for more`);
   const m = sourceMeta({ ...x, kind: "github" });
   if (!Object.keys(m.repos).length) throw new Error("Pick at least one repository");
   const access = str(x.access).slice(0, 600) || null;
-  return { meta: m, config: { version: 1, connector: { ws, agent, source: id, connection: m.connection, user: m.me, access }, login: m.meName, repos: m.repos } };
+  return { meta: m, config: { version: 2, connector: { ws, agent, source: id, connection: m.connection, via: m.via, user: m.me, access }, login: m.via.login, repos: m.repos } };
 }
 // What approval shows for one: the account, its repositories, and what's read.
 export function connectorGithubScope(m) {
   const r = Object.values(m.repos);
-  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}GitHub as @${m.meName ?? m.me} · ${r.slice(0, 8).join(", ")}${r.length > 8 ? ` and ${r.length - 8} more` : ""} · pull requests waiting for @${m.meName ?? m.me}'s review, and when a request is removed, reviewed, closed or merged · reads open pull requests, a pull request and its reviews only, nothing that writes`.slice(0, 500);
+  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}GitHub as @${m.meName ?? m.me} through gh${m.via?.login ? ` (${m.via.login})` : ""} · ${r.slice(0, 8).join(", ")}${r.length > 8 ? ` and ${r.length - 8} more` : ""} · pull requests waiting for @${m.meName ?? m.me}'s review, and when a request is removed, reviewed, closed or merged · GET calls only: open pull requests, a pull request and its reviews, nothing that writes, no model`.slice(0, 500);
 }
 export function connectorGithubSource({ id, title, script, dir, ws, agent, ...fields }) {
   const { meta, config } = connectorGithubConfig(fields, { ws, agent, id });
@@ -1770,8 +1773,8 @@ export function checksPerDay(hours, cadence) {
   const h = { ...DEFAULT_HOURS, ...(obj(hours) ?? {}) }, from = hm(h.from) ?? 540, to = hm(h.to) ?? 1080, c = Number(cadence) > 0 ? Number(cadence) : DEFAULT_CADENCE;
   return to > from ? Math.ceil((to - from) / c) : 0;
 }
-// What one check of a source asks at least: { via: "claude" | "slack" | "local", runs, calls, basis }. runs: read runs on
-// a Claude account (model turns on its plan); calls: a provider's API calls (a direct token's).
+// What one check of a source asks at least: { via: "claude" | "gh" | "slack" | "local", runs, calls, basis }. runs: read
+// runs on a Claude account (model turns on its plan); calls: a provider's API calls (a direct token's, or gh's).
 export function callsPerCheck(src) {
   const m = sourceMeta(src?.meta);
   if (m?.kind === "slack") {
@@ -1779,7 +1782,13 @@ export function callsPerCheck(src) {
     if (m.connection) return { via: "claude", service: "slack", runs: 1, calls: null, basis: `1 read run on Haiku: the profile, then ${n} conversation${n === 1 ? "" : "s"} and their new replies` };
     return { via: "slack", runs: 0, calls: 1 + n, basis: `1 identity check + ${n} history read${n === 1 ? "" : "s"}, one per conversation` };
   }
-  if (m?.kind === "github" || m?.kind === "googlecalendar" || m?.kind === "gmail") return { via: m.kind === "github" ? "gh" : "claude", service: m.kind, runs: m.kind === "github" ? 0 : 1, calls: null, basis: "comes in a later update" };
+  if (m?.kind === "github") {
+    // gh, no model: who the login is, then each repository's open pull requests (one page of 100 each), plus one call
+    // for each known request that ended since the last check.
+    const n = Object.keys(m.repos ?? {}).length;
+    return { via: "gh", service: "github", runs: 0, calls: 1 + n, basis: `1 identity check + ${n} open pull request list${n === 1 ? "" : "s"}, one per repository, and 1 more for each request that ended` };
+  }
+  if (m?.kind === "googlecalendar" || m?.kind === "gmail") return { via: "claude", service: m.kind, runs: 1, calls: null, basis: "comes in a later update" };
   if (m?.kind === "markdown") return { via: "local", runs: 0, calls: 0, basis: "reads a file on this Mac" };
   return { via: "local", runs: 0, calls: null, basis: "a command of your own: its calls aren't known" };
 }
@@ -1809,7 +1818,7 @@ export function estimateLines(e) {
   for (const s of e.sources) {
     const text = s.via === "claude" ? `${s.title}: about ${fmt(s.runsMonth)} read runs a month on Haiku, ${s.runs} a check (${s.basis})`
       : s.via === "slack" ? `${s.title}: about ${fmt(s.month)} Slack API calls a month with its own token, ${s.perCheck} a check (${s.basis})`
-        : s.via === "gh" ? `${s.title}: GitHub reads through gh (${s.basis})`
+        : s.via === "gh" ? `${s.title}: about ${fmt(s.month)} GitHub API calls a month through gh, at least ${s.perCheck} a check (${s.basis}); no read run, nothing on a Claude plan`
           : s.month == null ? `${s.title}: provider calls unknown (${s.basis})` : `${s.title}: no provider calls (${s.basis})`;
     out.push({ key: `src-${s.id}`, text, tone: "muted" });
   }

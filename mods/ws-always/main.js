@@ -825,7 +825,9 @@ export default class Agent extends View {
               : s.meta.kind === "gmail" ? `Gmail · ${s.meta.connectionName ?? s.meta.connection} — ${s.meta.me}`
               : `Slack · ${s.meta.connectionName ?? s.meta.connection} — ${s.meta.teamName ?? s.meta.team} · ${s.meta.meName ?? s.meta.me} (${s.meta.me})`))
               // How it's read (criterion 4): the Claude account, the model and the only tools the read run may call.
-              .when(Boolean(s.meta.via), (e2) => e2.child(row("Read by", `${viaLabel(s.meta.via, shared(CONNECTORS_KEY)?.accounts)} · one read run on Haiku a check · allowed only: ${toolWords(s.meta.kind, "watch")} · nothing that writes`)))
+              .when(Boolean(s.meta.via), (e2) => e2.child(row("Read by", s.meta.via.kind === "gh"
+                ? `${viaLabel(s.meta.via)} · GET calls through gh, no model, gh's active account unchanged · only: ${toolWords(s.meta.kind, "watch")} · nothing that writes`
+                : `${viaLabel(s.meta.via, shared(CONNECTORS_KEY)?.accounts)} · one read run on Haiku a check · allowed only: ${toolWords(s.meta.kind, "watch")} · nothing that writes`)))
               .child(row("Schedule", w ? `${w.hours?.days === "every" ? "Every day" : "Weekdays"} ${w.hours?.from}–${w.hours?.to}, every ${w.cadence} minutes, while its trial or live run is on` : "Not in a watch yet: nothing is read"))
               .when(Boolean(w), (e2) => e2.child(h_flex().mt(4).gap(10).items_start().child(div().w(96).flex_none().text_size(11.5).text_color(t.dim).child("Estimate"))
                 .child(div().flex_1().min_w(0).child(estimateView(t, `${id}-est`, usageEstimate({ hours: w.hours, cadence: w.cadence, sources: [s], dailyTurns: a.dailyTurns, othersMonthly: othersMonthly(shared(STORE_KEY), `${a.ws}/${a.id}`) }))))));

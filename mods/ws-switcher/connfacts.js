@@ -5,18 +5,19 @@
 //
 // Herdr keeps no provider token, key or password: a read is a short headless `claude -p` run on the Claude account the
 // person picked (Settings > Accounts), on Haiku, allowed only that service's read tools by exact name (READ_TOOLS), or
-// (GitHub, a later slice) `gh api` under one signed-in login.
+// (GitHub) `gh api` GET calls under one login gh is signed in to, on the paths GH_READS names and no others, with no model.
 //
 // What is kept, under ~/.herdr/connectors (0700; files 0600; never a token, a raw run output or a prompt):
 //   accounts.json            { v: 1, at, claude: [{ id, label, signedIn, servers: { slack: state, … }, checkedAt }], gh: {…} }
 //                            what the last look at this Mac's accounts found (cli.js status); a cache for the screens
 //   <ws>/connections.json    { v: 2, connections: [connection], pending: [pending] }
-//     connection  { id: "c-…", service, name, via: { kind: "claude", account: "<Settings > Accounts id>" },
+//     connection  { id: "c-…", service, name, via: { kind: "claude", account: "<Settings > Accounts id>" } | { kind: "gh", login },
 //                   identity: { team, teamName, user, userName, email?, origin? }, status: "connected" | "attention",
 //                   why?, attentionAt?, connectedAt, verifiedAt }
 //                   (Slack: team the workspace's name as the connector's profile gives it, lowercase; teamName as given;
 //                   user the person's Slack user id; userName their display name; origin https://<name>.slack.com once a
-//                   listing has shown it)
+//                   listing has shown it. GitHub: team "github.com", user the numeric GitHub user id (it stays through a
+//                   login rename), userName the login, origin https://github.com)
 //     pending     { id: "p-…", service, via, identity, at, expiresAt }   an identity read the person hasn't saved yet: never
 //                 a connection (nothing reads through it), gone on Cancel, Save or after 10 minutes
 //   holds.json               { v: 1, accounts: { "claude:<id>": hold }, connections: { "<ws>/<c-…>": hold } }   reads waiting
@@ -43,6 +44,7 @@ export const claudeAccountId = (s) => s === "main" || (typeof s === "string" && 
 const SLACK_USER = /^[UW][A-Z0-9]{6,}$/, SLACK_ORIGIN = /^https:\/\/[a-z0-9-]+\.slack\.com$/;
 export const slackOrigin = (s) => typeof s === "string" && SLACK_ORIGIN.test(s);
 const GITHUB_ID = /^[1-9][0-9]{0,14}$/, GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+export const ghLogin = (s) => typeof s === "string" && GITHUB_LOGIN.test(s);
 export const GITHUB_ORIGIN = "https://github.com";
 export const GOOGLECALENDAR_ORIGIN = "https://calendar.google.com";
 export const GMAIL_ORIGIN = "https://mail.google.com";
@@ -64,7 +66,7 @@ export const label = (v, max = 80) => str(v).replace(/[\u0000-\u001f\u007f]/g, "
 // or gh. A service not ready yet is listed with "Coming in a later update", so the list doesn't change shape when it arrives.
 export const SERVICES = [
   { id: "slack", name: "Slack", via: "claude", ready: true, what: "Conversations: messages and replies with author, time, excerpt and link" },
-  { id: "github", name: "GitHub", via: "gh", ready: false, what: "Pull requests waiting for your review" },
+  { id: "github", name: "GitHub", via: "gh", ready: true, what: "Pull requests waiting for your review" },
   { id: "googlecalendar", name: "Google Calendar", via: "claude", ready: false, what: "New, moved and cancelled events" },
   { id: "gmail", name: "Gmail", via: "claude", ready: false, what: "Messages under labels you pick" },
 ];
@@ -91,15 +93,28 @@ export const READ_TOOLS = {
 export const WRITE_TOOLS = {
   slack: ["slack_send_message", "slack_send_message_draft", "slack_schedule_message", "slack_create_canvas", "slack_update_canvas"],
 };
+// GitHub is read through gh, not a model: `gh api` GET calls on these paths only ({owner}, {repo} and {number} filled
+// in, a query string of plain words after them). Anything else is refused before gh is started (connectors/github.js).
+// identity: who the login is; browse: Setup's list of repositories (names and ids, never a pull request); watch: an
+// approved source's read (open pull requests, one pull request, its reviews).
+export const GH_READS = {
+  identity: ["user"],
+  browse: ["user", "user/repos"],
+  watch: ["user", "repos/{owner}/{repo}/pulls", "repos/{owner}/{repo}/pulls/{number}", "repos/{owner}/{repo}/pulls/{number}/reviews"],
+};
+const GH_WORDS = { "user": "who the login is", "user/repos": "the repositories it can see (names only)", "repos/{owner}/{repo}/pulls": "a picked repository's open pull requests",
+  "repos/{owner}/{repo}/pulls/{number}": "one of those pull requests", "repos/{owner}/{repo}/pulls/{number}/reviews": "its reviews" };
 // The model every read run uses (spec Q7, Q8): the smallest, so a check uses little of the account's plan.
 export const READ_MODEL = "haiku";
 export const toolNames = (service, op) => arr(READ_TOOLS[service]?.[op]).map((t) => `${TOOL_PREFIX[service]}${t}`);
 export const writeToolNames = (service) => arr(WRITE_TOOLS[service]).map((t) => `${TOOL_PREFIX[service]}${t}`);
-// What a source's approval pins of its reads: the model and the exact tools. A change to either (Herdr's list or the
-// model) needs the source approved again.
-export const accessOf = (service, op = "watch") => `${READ_MODEL}:${toolNames(service, op).join(",")}`.slice(0, 600);
-// "Slack's read tools: read user profile, read channel, read thread": the tools in words, for approval.
-export const toolWords = (service, op = "watch") => arr(READ_TOOLS[service]?.[op]).map((t) => t.replace(/^slack_/, "").replace(/_/g, " ")).join(", ");
+// What a source's approval pins of its reads: the model and the exact tools (GitHub: gh and the exact GET paths). A
+// change to either (Herdr's list or the model) needs the source approved again.
+export const accessOf = (service, op = "watch") => (service === "github" ? `gh:${arr(GH_READS[op]).map((p) => `GET ${p}`).join(",")}`
+  : `${READ_MODEL}:${toolNames(service, op).join(",")}`).slice(0, 600);
+// "read user profile, read channel, read thread": the tools in words, for approval (GitHub: what its GET calls read).
+export const toolWords = (service, op = "watch") => (service === "github" ? arr(GH_READS[op]).map((p) => GH_WORDS[p] ?? p).join(", ")
+  : arr(READ_TOOLS[service]?.[op]).map((t) => t.replace(/^slack_/, "").replace(/_/g, " ")).join(", "));
 
 // A connector's state on one Claude account, as the account check found it: "connected" (its tools answer),
 // "needs-auth" (added in claude.ai but not authorized), "absent" (not set up for this account), "failed" (it didn't

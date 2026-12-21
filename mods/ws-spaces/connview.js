@@ -10,7 +10,8 @@
 // way to fix it (Settings > Accounts, claude.ai's connectors, gh auth login). Herdr asks for no key, token or password.
 // Add: pick one of the Claude accounts whose connector answers (none preselected); Herdr runs an identity read (a short
 // Claude run on Haiku, only the profile tool) and shows who the account is in the service; the person names it and
-// saves it, or cancels (nothing changes). An account whose connector stopped answering or that reported another
+// saves it, or cancels (nothing changes). GitHub: pick one of gh's signed-in logins instead; the identity read is
+// GitHub's GET user through gh as that login (no model), and gh's active account isn't switched. An account whose connector stopped answering or that reported another
 // identity says why, when it last read, and Check again. Remove first shows what stops and what stays (connfacts
 // disconnectPreview). A plan limit on a Claude account or a rate limit says what waits and until when.
 //
@@ -84,17 +85,21 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
 
   // Adding an account (criterion 2), in place of the list: the Claude account, then who it is, then its name.
   if (dlg.connAdd) {
-    const a = dlg.connAdd, s = serviceOf(a.service);
+    const a = dlg.connAdd, s = serviceOf(a.service), gh = s?.via === "gh";
     const usable = usableAccounts(accounts, a.service);
     const back = (cx) => { if (a.pending?.id) connAsk(dlg, { action: "cancel", ws, pending: a.pending.id }, cx); else { dlg.connAdd = null; dlg.connError = null; cx.notify(); } };
     const head = v_flex().gap(4).child(div().text_size(14).font_semibold().text_color(t.foreground).child(`Add a ${s?.name ?? ""} account to ${wsName}`))
-      .child(line("conn-add-sub", `${wsName} only: other workspaces don't see it. Herdr reads it through the Claude account you pick, with that account's claude.ai ${s?.name} connector. It asks for no password or token.`, "dim"));
+      .child(line("conn-add-sub", gh ? `${wsName} only: other workspaces don't see it. Herdr reads it through gh, as the login you pick, without switching gh's active account. It asks for no password or token.`
+        : `${wsName} only: other workspaces don't see it. Herdr reads it through the Claude account you pick, with that account's claude.ai ${s?.name} connector. It asks for no password or token.`, "dim"));
     if (a.step === "named" && a.pending) {
       const p = a.pending;
       const nameProblem = p.already ? `Already in ${wsName} as ${p.already}` : connectionNameProblem(dlg.connNameIn.value(), mine.connections, null);
       return v_flex().flex_1().min_h(0).gap(12).child(head)
         .child(v_flex().id("conn-add-body").flex_1().min_h(0).overflow_y_scrollbar().gap(10)
-        .child(rowsBox([
+        .child(rowsBox(gh ? [
+          ["Verified as", `@${p.identity.userName} on GitHub (user id ${p.identity.user})`],
+          ["Read through", viaLabel(p.via, accounts)],
+        ] : [
           ["Verified as", `${p.identity.userName} (${p.identity.user})`],
           ["Slack workspace", p.identity.teamName],
           ...(p.identity.email ? [["Email", p.identity.email]] : []),
@@ -111,6 +116,28 @@ export function connectorsView(dlg, t, d, { stop, lit, button }) {
           .child(button("conn-add-save", "Save", (cx) => connAsk(dlg, { action: "add", ws, pending: p.id, name: dlg.connNameIn.value() }, cx), { primary: true, off: busy || Boolean(nameProblem) })));
     }
     const reading = a.step === "reading" && busy;
+    // GitHub: the logins gh is signed in to (none picked for the person).
+    if (gh) {
+      const logins = accounts?.gh?.logins ?? [];
+      return v_flex().flex_1().min_h(0).gap(12).child(head)
+        .child(v_flex().id("conn-add-body").flex_1().min_h(0).overflow_y_scrollbar().gap(10)
+        .child(div().text_size(12.5).font_medium().text_color(t.foreground).child("Which gh login?"))
+        .child(v_flex().gap(4).children(logins.map((l) => h_flex().id(`conn-add-gh-${l}`).h(32).px(10).gap(8).items_center().rounded(6).cursor_pointer().border_1()
+          .border_color(a.login === l ? t.accent : t.border).when(a.login === l, (el) => el.bg(t.selected)).hover((st) => st.bg(t.selected))
+          .on_click((_e, cx) => { if (!reading) { dlg.connAdd = { ...a, login: l }; cx.notify(); } })
+          .child(div().w(14).flex_none().text_color(a.login === l ? t.accent : t.dim).child(a.login === l ? "✓" : "○"))
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(`gh: ${l}`))
+          .child(div().flex_none().text_size(11.5).text_color(t.muted).child("signed in")))))
+        .when(!logins.length, (el) => el.child(line("conn-add-none", serviceNeed(accounts, a.service)?.words ?? "gh isn't signed in to GitHub: run gh auth login in a terminal, then Check again.", "blocked")))
+        .child(line("conn-add-how", "Herdr asks GitHub who that login is (one GET call through gh, no model) and shows it before anything is saved. gh's active account stays as it is.", "dim"))
+        .when(reading, (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(13).flex_none().text_color(t.muted))
+          .child(div().text_size(12.5).text_color(t.foreground).child("Reading who this login is on GitHub…"))))
+        .when(Boolean(dlg.connError), (el) => el.child(line("conn-error", dlg.connError, "blocked"))))
+        .child(h_flex().flex_none().gap(8).justify_end()
+          .child(button("conn-add-back", "Cancel", (cx) => { dlg.connAdd = null; dlg.connError = null; cx.notify(); }, { off: reading }))
+          .child(button("conn-add-read", "Check identity", (cx) => { const pending = `p-${rid()}`; dlg.connAdd = { ...a, step: "reading", pendingId: pending }; dlg.connError = null; connAsk(dlg, { action: "identify", ws, service: a.service, login: a.login, pending }, cx); },
+            { primary: true, off: busy || !a.login || !logins.includes(a.login) })));
+    }
     const others = (accounts?.claude ?? []).filter((x) => !usable.some((u) => u.id === x.id));
     return v_flex().flex_1().min_h(0).gap(12).child(head)
       .child(v_flex().id("conn-add-body").flex_1().min_h(0).overflow_y_scrollbar().gap(10)

@@ -32,17 +32,17 @@ import { preflight } from "./pinfacts.js";
 import { envFor, accountDir } from "./accounts/facts.js";
 import { words, programOf, knobsIn } from "./knobs.js";
 
-// The connector reader's exit codes (connector-slack-read.mjs), as Activity says them.
+// The connector readers' exit codes (connector-slack-read.mjs, connector-github-read.mjs), as Activity says them.
 const CONNECTOR_EXIT = {
   4: "This source isn't the one approved: approve it again in Setup. Nothing was read",
   5: "The account isn't the one this source was approved for (removed, or another workspace or person). Nothing was read",
   8: "Rate limited for now",
   9: "The read was refused, or its answer was rejected (something outside the selection)",
   12: "The Claude account reached its plan's usage limit. Nothing was read",
-  13: "The account needs attention: its Claude account is signed out or its claude.ai connector isn't authorized (Workspace settings > Connectors says which). Nothing was read",
+  13: "The account needs attention: its Claude account is signed out, its claude.ai connector isn't authorized, or gh is signed out of its login (Workspace settings > Connectors says which). Nothing was read",
   14: "Herdr's read tools or model changed since this source was approved: approve it again in Setup. Nothing was read",
   15: "Its reads are waiting on a plan or rate limit. Nothing was read",
-  16: "Claude Code isn't installed, so nothing can be read through a Claude account",
+  16: "The program it's read through isn't installed (Claude Code, or gh for GitHub), so nothing can be read",
 };
 // A connector source's read run (a Claude start and one short run) gets this long, not a plain source's minute.
 const CONNECTOR_TIMEOUT_MS = 200e3;

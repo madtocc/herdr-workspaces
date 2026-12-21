@@ -27,7 +27,8 @@
 //                         { id: name }, me?, lookbackDays? }   the built-in Slack reader on a config written beside the
 //                                                     agent's report (src-<id>.json, 0600, no token in it)
 //               source: { kind: "github", connection: "c-…", id?, title?, me?, repos: { "<id>": "owner/name" } }   the
-//                                                    connectors' GitHub reader on one of the workspace's GitHub accounts
+//                                                    connectors' GitHub reader (gh, as the login the account was added
+//                                                    through) on one of the workspace's GitHub accounts
 //               source: { kind: "googlecalendar", connection: "c-…", id?, title?, me?, calendars: { "<id>": name },
 //                         range: { days } | { from, to } }   the connectors' calendar reader on one of the workspace's
 //                                                    Google Calendar accounts
@@ -600,7 +601,7 @@ export class AlwaysStore {
     let src;
     // The connection a connected-account source names: only one of this workspace's own, of that service, connected.
     const connectionFor = async (service) => {
-      // GitHub, Google Calendar and Gmail read through Claude's connectors and gh in their own slices of this build.
+      // Google Calendar and Gmail read through Claude's connectors in their own slices of this build.
       if (!connService(service)?.ready) throw new Error(`${connService(service)?.name ?? service} sources come in a later update`);
       const r = parseConnections(await this.read(`${this.home()}/${CONNECTORS_DIR}/${ws}/connections.json`));
       const c = r.file?.connections.find((k) => k.id === x.connection && k.service === service) ?? null;
@@ -620,8 +621,9 @@ export class AlwaysStore {
       const c = await connectionFor("github");
       if (x.me && String(x.me) !== c.identity.user) throw new Error(`The repositories were listed for another account than ${c.name}: load them again`);
       const dir = this.agentDir(a);
+      // Read through the gh login it was added as; the GET paths approved are Herdr's own list (connfacts accessOf).
       const { source, config } = connectorGithubSource({ id, title: x.title, script: script("connector-github"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name,
-        me: c.identity.user, meName: c.identity.userName, access: c.access, repos: x.repos });
+        via: c.via, me: c.identity.user, meName: c.identity.userName, access: accessOf("github"), repos: x.repos });
       await writeConfig(dir, config);
       src = source;
     } else if (x.kind === "googlecalendar") {

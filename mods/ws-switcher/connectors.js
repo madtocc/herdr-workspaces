@@ -4,8 +4,8 @@
 // { [ask id]: { ok, error?, at, … } }):
 //   accounts {}                        look at this Mac's Claude accounts again (each connector's state, no model turn)
 //                                      and gh's logins (also done once by itself when nothing was ever looked at)
-//   identify { ws, service, account, pending }   an identity read on that Claude account: kept as pending in ws (never a
-//                                      connection) for the person to name and save, or cancel
+//   identify { ws, service, account | login, pending }   an identity read on that Claude account (GitHub: that gh login):
+//                                      kept as pending in ws (never a connection) for the person to name and save, or cancel
 //   add     { ws, pending, name }      that identity saved as ws's connection
 //   cancel  { ws, pending }            dropped; nothing else in ws changes
 //   check   { ws, connection }         its identity read again: connected again, or what needs attention
@@ -19,7 +19,7 @@
 // this window (its Herdr process, `boot`) and shown with a toast whose click opens its prompt; one whose window is gone
 // (Herdr restarted), whose requester went away or whose 10 minutes passed is ended by a sweep, reading nothing.
 // Every operation is idempotent by its ids (pending, connection), so two windows doing one ask is harmless.
-import { STORE_KEY, ASK_KEY, ANSWER_KEY, DIR, parseConnections, parseAccounts, wsView, plainWs, pendingId, connId, claudeAccountId, parseHolds,
+import { STORE_KEY, ASK_KEY, ANSWER_KEY, DIR, parseConnections, parseAccounts, wsView, plainWs, pendingId, connId, claudeAccountId, ghLogin, parseHolds,
   parseRequests, requestId, askWords, serviceOf, label, shownOf, parseMeasured } from "./connfacts.js";
 import { drainAsks } from "./alwaysfacts.js";
 
@@ -178,8 +178,10 @@ export class ConnectorStore {
         return r.ok ? { ok: true } : { ok: false, error: r.error };
       }
       case "identify": {
-        if (!plainWs(ws) || !pendingId(ask.pending) || !claudeAccountId(ask.account) || !serviceOf(ask.service)) return { ok: false, error: "Not an account to add" };
-        const r = await this.cli(["identify", "--ws", ws, "--service", ask.service, "--account", ask.account, "--pending", ask.pending], RUN_WAIT_MS);
+        // A Claude account (its claude.ai connector), or for GitHub a login gh is signed in to.
+        const gh = serviceOf(ask.service)?.via === "gh";
+        if (!plainWs(ws) || !pendingId(ask.pending) || !serviceOf(ask.service) || !(gh ? ghLogin(ask.login) : claudeAccountId(ask.account))) return { ok: false, error: "Not an account to add" };
+        const r = await this.cli(["identify", "--ws", ws, "--service", ask.service, ...(gh ? ["--login", ask.login] : ["--account", ask.account]), "--pending", ask.pending], RUN_WAIT_MS);
         return r.ok ? { ok: true, pending: r.pending } : { ok: false, outcome: r.outcome ?? null, error: r.error };
       }
       case "add": {
