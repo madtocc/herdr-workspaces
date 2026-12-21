@@ -68,7 +68,7 @@ export const SERVICES = [
   { id: "slack", name: "Slack", via: "claude", ready: true, what: "Conversations: messages and replies with author, time, excerpt and link" },
   { id: "github", name: "GitHub", via: "gh", ready: true, what: "Pull requests waiting for your review" },
   { id: "googlecalendar", name: "Google Calendar", via: "claude", ready: true, what: "New, moved and cancelled events" },
-  { id: "gmail", name: "Gmail", via: "claude", ready: false, what: "Messages under labels you pick" },
+  { id: "gmail", name: "Gmail", via: "claude", ready: true, what: "Messages under labels you pick" },
 ];
 export const serviceOf = (id) => SERVICES.find((s) => s.id === id) ?? null;
 
@@ -80,13 +80,18 @@ export const TOOL_PREFIX = { slack: "mcp__claude_ai_Slack__", googlecalendar: "m
 // The read tools each operation may call, by exact name. A tool this list doesn't name is refused in the run (Claude's
 // dontAsk mode refuses what isn't allowed, and every other tool the connector offers is denied by name), so a new or
 // renamed connector tool never becomes callable by itself. identity: who the account is; browse: Setup's search of
-// conversations and people (names and ids, no message); watch: an approved source's read. Gmail's list comes with its
-// slice.
+// conversations and people (names and ids, no message); watch: an approved source's read.
 // Google Calendar's connector is Google's own Calendar MCP server (calendarmcp.googleapis.com/mcp/v1); its names here are
 // Google's published ones (list_events, get_event, list_calendars). identity: list_events on the primary calendar over
 // an empty instant (its title is the account's address; no event comes back); browse: that, and list_calendars (names
 // and ids, never an event); watch: list_events over the source's dates, and get_event for a followed meeting that left
 // them. search_events and suggest_time are reads Herdr doesn't need: refused like any tool not named here.
+// Gmail's connector is Google's own Gmail MCP server (gmailmcp.googleapis.com/mcp/v1); its names here are Google's
+// published ones, each marked read-only there. identity: search_threads on the account's sent mail, metadata only (its
+// sender is the address; the server has no profile tool); browse: that, and list_labels (names and ids, never a
+// message); watch: those, search_threads on each selected label (metadata only: ids, dates and labels), and get_message
+// in MINIMAL format for a message not seen yet (sender, subject, snippet; never the body or an attachment). get_thread,
+// get_draft, list_drafts and list_filters are reads Herdr doesn't need: refused like any tool not named here.
 export const READ_TOOLS = {
   slack: {
     identity: ["slack_read_user_profile"],
@@ -98,11 +103,21 @@ export const READ_TOOLS = {
     browse: ["list_events", "list_calendars"],
     watch: ["list_events", "get_event"],
   },
+  gmail: {
+    identity: ["search_threads"],
+    browse: ["search_threads", "list_labels"],
+    watch: ["search_threads", "list_labels", "get_message"],
+  },
 };
 // The tools that write, named so they are denied even if a person's own settings allow them. Never in any read list.
 export const WRITE_TOOLS = {
   slack: ["slack_send_message", "slack_send_message_draft", "slack_schedule_message", "slack_create_canvas", "slack_update_canvas"],
   googlecalendar: ["create_event", "update_event", "delete_event", "respond_to_event"],
+  // Everything Google's reference lists that sends, drafts, labels, filters, trashes or marks spam (marking read is a
+  // label change: update_message_labels or unlabel_message removing UNREAD). Its reference lists no delete tool.
+  gmail: ["send_message", "reply", "forward", "create_draft", "update_draft", "create_label", "update_label", "create_filter", "label_message", "label_thread",
+    "unlabel_message", "unlabel_thread", "update_message_labels", "trash_message", "trash_thread", "untrash_message", "untrash_thread", "mark_message_spam",
+    "mark_thread_spam", "unmark_message_spam", "unmark_thread_spam", "apply_sensitive_message_label", "apply_sensitive_thread_label"],
 };
 // GitHub is read through gh, not a model: `gh api` GET calls on these paths only ({owner}, {repo} and {number} filled
 // in, a query string of plain words after them). Anything else is refused before gh is started (connectors/github.js).

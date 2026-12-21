@@ -32,8 +32,8 @@ import { preflight } from "./pinfacts.js";
 import { envFor, accountDir } from "./accounts/facts.js";
 import { words, programOf, knobsIn } from "./knobs.js";
 
-// The connector readers' exit codes (connector-slack-read.mjs, connector-github-read.mjs, connector-calendar-read.mjs),
-// as Activity says them.
+// The connector readers' exit codes (connector-slack-read.mjs, connector-github-read.mjs, connector-calendar-read.mjs,
+// connector-gmail-read.mjs), as Activity says them.
 const CONNECTOR_EXIT = {
   4: "This source isn't the one approved: approve it again in Setup. Nothing was read",
   5: "The account isn't the one this source was approved for (removed, or another workspace or person). Nothing was read",

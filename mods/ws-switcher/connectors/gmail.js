@@ -1,0 +1,177 @@
+// Gmail through a Claude account's claude.ai Gmail connector (Google's own Gmail MCP server, gmailmcp.googleapis.com/mcp/v1):
+// the reads Herdr asks for, each one read run (claude.js readRun) with only that operation's read tools (connfacts
+// READ_TOOLS.gmail), and what Herdr accepts back. Every answer is checked here before anything uses it: ids in Gmail's
+// shapes, dates that parse, names cut to size, nothing else kept. The model only transcribes what the tools return;
+// which tools it may call is fixed by the run, whatever a message says. Nothing here adds or removes a label or marks a
+// message read: the tools that do (update_message_labels, label_*/unlabel_*, trash_*, …) are never allowed, and the
+// three read tools used are marked read-only in Google's reference (search_threads, list_labels, get_message).
+//
+// Who the account is: Google's Gmail server has no profile tool, so the address is read from the account's own sent
+// mail: search_threads "in:sent" (5 threads, metadata only: no subject, no text), the sender of each message labeled
+// SENT. The address most of them were sent from is the account's (a send-as alias can be among them); a check of a known
+// account passes when its address is one of them. An account that has never sent mail can't be identified this way.
+// Every run starts with it, so each read is checked against the account it was added as.
+//
+//   identity(account, { expect })              { identity }
+//   browse(account, { expect })                the identity, then list_labels: names, ids and kinds, never a message
+//   watch(account, { labels, after, expect })  the identity, list_labels (is each selected label still there, under the
+//                                              same name), then search_threads per label (metadata only: ids, dates,
+//                                              labels; never a subject, text or attachment), 50 threads a page,
+//                                              LIST_PAGES pages
+//   open(account, { ids, expect })             the identity, then get_message in MINIMAL format for each new message
+//                                              (sender, subject, Gmail's snippet, date, labels; never the body or an
+//                                              attachment, never another message of its conversation)
+import { readRun, RunError } from "./claude.js";
+import { GOOGLE_EMAIL, GMAIL_ORIGIN, label, gmailLabelOk } from "../connfacts.js";
+
+const MESSAGE_ID = /^[A-Za-z0-9_-]{6,64}$/;
+export const LIST_PAGES = 3, PAGE_SIZE = 50, OPEN_MAX = 20;
+const str = (v) => (typeof v === "string" ? v : "");
+const arr = (v) => (Array.isArray(v) ? v : []);
+const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : null);
+
+// Gmail's own labels a watch can select, by the search operator that finds their mail (Gmail's search takes a user
+// label's display name, never its id) and the name Setup shows. Drafts, Spam, Trash, Unread and Chat can't be selected.
+export const SYSTEM_LABELS = {
+  INBOX: ["in:inbox", "Inbox"], STARRED: ["is:starred", "Starred"], IMPORTANT: ["is:important", "Important"], SENT: ["in:sent", "Sent"],
+  CATEGORY_PERSONAL: ["category:primary", "Primary"], CATEGORY_SOCIAL: ["category:social", "Social"], CATEGORY_PROMOTIONS: ["category:promotions", "Promotions"],
+  CATEGORY_UPDATES: ["category:updates", "Updates"], CATEGORY_FORUMS: ["category:forums", "Forums"],
+};
+const systemId = (id) => /^[A-Z][A-Z_]*$/.test(id);
+// The search for one selected label: Gmail's operator for its own labels; for one of the person's, label: and its name
+// quoted (Gmail matches a user label by its display name). null: a label no search can name (a quote or a control
+// character in its name, or one of Gmail's own that isn't listed above).
+export function gmailQuery(id, name) {
+  if (!gmailLabelOk(id)) return null;
+  if (systemId(id)) return SYSTEM_LABELS[id]?.[0] ?? null;
+  const n = str(name).trim();
+  if (!n || n.length > 225 || /["\\\u0000-\u001f\u007f]/.test(n)) return null;
+  return `label:"${n}"`;
+}
+
+const ME = { type: "object", required: ["sent"], properties: { sent: { type: "array", items: { type: "string" } } } };
+const IDENTITY_CALL = { tool: "search_threads", args: { query: "in:sent", pageSize: 5, view: "THREAD_VIEW_METADATA_ONLY" } };
+const ME_WORDS = "First call search_threads once with exactly the identity call's arguments (the account's latest sent mail, metadata only). " +
+  "In `me`, give as sent the sender address of every message in that answer whose labelIds include SENT, newest first.";
+const NOT_ME = "Gmail's connector didn't say which account this is (Herdr reads the address from the account's sent mail: it needs one sent message)";
+
+// The account in a connection's identity shape, from the run's `me`; null when no sent message names an address.
+// expect: the address a known account was added as (kept when it's among the senders).
+function meOf(m, expect = null) {
+  const sent = arr(obj(m)?.sent).map((x) => str(x).trim().toLowerCase()).filter((x) => GOOGLE_EMAIL.test(x)).slice(0, 50);
+  if (!sent.length) return null;
+  let email = expect && sent.includes(String(expect).toLowerCase()) ? String(expect).toLowerCase() : null;
+  if (!email) {
+    const count = new Map();
+    for (const s of sent) count.set(s, (count.get(s) ?? 0) + 1);
+    email = [...count].sort((a, b) => b[1] - a[1] || sent.indexOf(a[0]) - sent.indexOf(b[0]))[0][0];
+  }
+  return { team: "google.com", teamName: "Google", user: email, userName: email, origin: GMAIL_ORIGIN };
+}
+const need = (m, expect) => { const id = meOf(m, expect); if (!id) throw new RunError("output", NOT_ME); return id; };
+
+export async function identity(account, { expect = null } = {}, opts = {}) {
+  const r = await readRun({ ...opts, account, service: "gmail", op: "identity",
+    task: { words: `${ME_WORDS} Call nothing else.`, spec: { op: "identity", identity: IDENTITY_CALL } }, schema: { type: "object", required: ["me"], properties: { me: ME } } });
+  return { identity: need(r.output?.me, expect), usage: r.usage, calls: r.calls };
+}
+
+const LABEL = { type: "object", required: ["id"], properties: { id: { type: "string" }, name: { type: "string" }, type: { type: "string" } } };
+// Setup's list: the account's labels a watch can select, by id, name and kind (Gmail's own first, with plain names);
+// never a message or a count. list_labels answers every label at once.
+export async function browse(account, { expect = null } = {}, opts = {}) {
+  const spec = { op: "browse", identity: IDENTITY_CALL, labels: { tool: "list_labels", args: {} } };
+  const schema = { type: "object", required: ["me", "labels"], properties: { me: ME, labels: { type: "array", items: LABEL } } };
+  const words = `${ME_WORDS} Then call list_labels once. List every label it returned: its labelId as id, its name, and its labelType as type. Never list a message.`;
+  const r = await readRun({ ...opts, account, service: "gmail", op: "browse", task: { words, spec }, schema });
+  const me = need(r.output?.me, expect);
+  const labels = [];
+  for (const x of arr(r.output.labels)) {
+    const id = str(x?.id).trim();
+    if (!gmailLabelOk(id) || labels.some((l) => l.id === id) || labels.length >= 1000) continue;
+    const system = systemId(id) || /^system$/i.test(str(x.type));
+    const name = system ? SYSTEM_LABELS[id]?.[1] : label(x.name, 80);
+    if (!name || !gmailQuery(id, system ? null : str(x.name))) continue;
+    labels.push({ id, name, system });
+  }
+  labels.sort((a, b) => Number(b.system) - Number(a.system) || a.name.localeCompare(b.name));
+  return { me, labels, usage: r.usage, calls: r.calls };
+}
+
+// A label's error in one word: what Gmail said, as Herdr's gap words.
+const errWord = (s) => {
+  const v = str(s).toLowerCase();
+  return /rate|quota|too many|429/.test(v) ? "rate" : /not.?found|404|410|gone|deleted|invalid.?label/.test(v) ? "not_found" : /forbidden|403|permission|denied|insufficient|access/.test(v) ? "no_permission" : "unreadable";
+};
+const minuteOf = (d) => { const t = Date.parse(str(d)); return Number.isNaN(t) ? null : Math.floor(t / 60e3); };
+
+// An approved watch's list: each selected label's messages received from `after` (Gmail's YYYY/MM/DD), as ids, threads,
+// dates and labels only. labels: [{ id, name, query }] (gmailQuery). { me, labels: { [id]: { found, name } }, results:
+// { [id]: { error, truncated, messages: [{ id, thread, minute, labelIds }] } }, usage, calls }. The caller checks
+// every result against the selection.
+export async function watch(account, { labels, after, expect = null }, opts = {}) {
+  const asks = arr(labels).filter((l) => gmailLabelOk(l?.id) && str(l?.query));
+  const spec = { op: "watch", identity: IDENTITY_CALL, labels: { tool: "list_labels", args: {}, ids: asks.map((l) => l.id) }, pagesPerLabel: LIST_PAGES,
+    searches: asks.map((l) => ({ label: l.id, tool: "search_threads", args: { query: `${l.query} after:${after}`, pageSize: PAGE_SIZE, view: "THREAD_VIEW_METADATA_ONLY" } })) };
+  const schema = { type: "object", required: ["me", "labels", "results"], properties: {
+    me: ME,
+    labels: { type: "array", items: { type: "object", required: ["id", "found"], properties: { id: { type: "string" }, name: { type: "string" }, found: { type: "boolean" } } } },
+    results: { type: "array", items: { type: "object", required: ["label"], properties: {
+      label: { type: "string" }, truncated: { type: "boolean" }, error: { type: "string" },
+      messages: { type: "array", items: { type: "object", required: ["id", "thread"], properties: { id: { type: "string" }, thread: { type: "string" }, date: { type: "string" }, labelIds: { type: "array", items: { type: "string" } } } } } } } } } };
+  const words = `${ME_WORDS} Then call list_labels once; in labels, give each of the task's label ids: found true with its current name when list_labels has that labelId, found false when it doesn't. ` +
+    "Then, for each search in the task, call search_threads with exactly its arguments; while an answer gives a nextPageToken, call it again with that pageToken, at most pagesPerLabel calls a search. " +
+    "In results, give each search its label, truncated: true if a nextPageToken was left, or error with Gmail's error if it couldn't be read, and as messages every message of every thread those calls returned: " +
+    "its id, its thread's id as thread, its date as given, and its labelIds. Never call get_thread, never read a label the task doesn't list.";
+  const r = await readRun({ ...opts, account, service: "gmail", op: "watch", task: { words, spec }, schema });
+  const me = need(r.output?.me, expect);
+  const found = {};
+  for (const l of arr(r.output.labels)) {
+    const id = str(l?.id).trim();
+    if (!gmailLabelOk(id)) throw new RunError("output", "The read run's answer named a label without Gmail's id");
+    found[id] = { found: l.found !== false, name: label(l.name, 225) || null };
+  }
+  const results = {};
+  for (const x of arr(r.output.results)) {
+    const id = str(x?.label).trim();
+    if (!gmailLabelOk(id)) throw new RunError("output", "The read run's answer named a label without Gmail's id");
+    const messages = [];
+    for (const m of arr(x.messages)) {
+      const mid = str(m?.id).trim(), thread = str(m?.thread).trim();
+      if (!MESSAGE_ID.test(mid) || !MESSAGE_ID.test(thread)) throw new RunError("output", "The read run's answer had a message without Gmail's ids");
+      const labelIds = arr(m.labelIds).map((v) => str(v)).filter((v) => /^[A-Za-z0-9_-]{1,64}$/.test(v)).slice(0, 50);
+      messages.push({ id: mid, thread, minute: minuteOf(m.date), labelIds });
+    }
+    results[id] = { error: str(x.error) ? errWord(x.error) : null, truncated: x.truncated === true, messages };
+  }
+  return { me, labels: found, results, usage: r.usage, calls: r.calls, denied: r.denied, toolErrors: r.errors };
+}
+
+// The new messages a watch found, each opened once in MINIMAL format: { me, messages: [{ id, found, error?, sender,
+// senderName, subject, snippet, ms, labelIds }], usage, calls }. found false: Gmail has no such message any more
+// (deleted, or gone to Trash); error: the get itself failed (asked again next check).
+export async function open(account, { ids, expect = null }, opts = {}) {
+  const asks = [...new Set(arr(ids).filter((x) => MESSAGE_ID.test(str(x))))].slice(0, OPEN_MAX);
+  const spec = { op: "open", identity: IDENTITY_CALL, messages: asks.map((id) => ({ tool: "get_message", args: { messageId: id, messageFormat: "MINIMAL" } })) };
+  const schema = { type: "object", required: ["me", "messages"], properties: { me: ME, messages: { type: "array", items: { type: "object", required: ["id"], properties: {
+    id: { type: "string" }, found: { type: "boolean" }, error: { type: "string" }, sender: { type: "string" }, senderName: { type: "string" }, subject: { type: "string" },
+    snippet: { type: "string" }, date: { type: "string" }, labelIds: { type: "array", items: { type: "string" } } } } } } };
+  const words = `${ME_WORDS} Then call get_message once for each message in the task, with exactly its arguments (MINIMAL: no body, no attachment). ` +
+    "List one answer per call: its id, found true, sender, senderName (the sender's display name from addressDisplayNames, if it has one), subject and snippet (each copied word for word, the first 300 characters), date as given, and labelIds. " +
+    "When Gmail said it doesn't exist, set found to false; when the call failed otherwise, give its error. Call nothing else.";
+  const r = await readRun({ ...opts, account, service: "gmail", op: "watch", task: { words, spec }, schema });
+  const me = need(r.output?.me, expect);
+  const out = [];
+  for (const m of arr(r.output.messages)) {
+    const id = str(m?.id).trim();
+    if (!asks.includes(id)) throw new RunError("output", "The read run's answer held a message it wasn't asked for");
+    if (m.found === false || (str(m.error) && errWord(m.error) === "not_found")) { out.push({ id, found: false }); continue; }
+    if (str(m.error)) { out.push({ id, found: true, error: errWord(m.error) }); continue; }
+    const t = Date.parse(str(m.date));
+    const sender = str(m.sender).trim().toLowerCase();
+    out.push({ id, found: true, sender: GOOGLE_EMAIL.test(sender) ? sender : label(m.sender, 120) || null, senderName: label(m.senderName, 80) || null,
+      subject: str(m.subject).slice(0, 400), snippet: str(m.snippet).slice(0, 600), ms: Number.isNaN(t) ? null : t,
+      labelIds: arr(m.labelIds).map((v) => str(v)).filter((v) => /^[A-Za-z0-9_-]{1,64}$/.test(v)).slice(0, 50) });
+  }
+  return { me, messages: out, usage: r.usage, calls: r.calls };
+}

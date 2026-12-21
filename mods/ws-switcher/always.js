@@ -601,7 +601,7 @@ export class AlwaysStore {
     let src;
     // The connection a connected-account source names: only one of this workspace's own, of that service, connected.
     const connectionFor = async (service) => {
-      // Google Calendar and Gmail read through Claude's connectors in their own slices of this build.
+      // A service that isn't ready (none in this build) has no sources yet.
       if (!connService(service)?.ready) throw new Error(`${connService(service)?.name ?? service} sources come in a later update`);
       const r = parseConnections(await this.read(`${this.home()}/${CONNECTORS_DIR}/${ws}/connections.json`));
       const c = r.file?.connections.find((k) => k.id === x.connection && k.service === service) ?? null;
@@ -643,8 +643,9 @@ export class AlwaysStore {
       const c = await connectionFor("gmail");
       if (x.me && String(x.me).toLowerCase() !== c.identity.user) throw new Error(`The labels were listed for another account than ${c.name}: load them again`);
       const dir = this.agentDir(a);
+      // Read through the Claude account it was added with; the model and read tools approved are Herdr's own list.
       const { source, config } = connectorGmailSource({ id, title: x.title, script: script("connector-gmail"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name,
-        me: c.identity.user, access: c.access, labels: x.labels });
+        via: c.via, me: c.identity.user, access: accessOf("gmail"), labels: x.labels });
       await writeConfig(dir, config);
       src = source;
     } else if (x.kind === "slack" && x.connection != null) {

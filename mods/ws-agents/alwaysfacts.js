@@ -802,7 +802,9 @@ export function sourceMeta(m) {
     const conn = SLACK_CONNECTION.test(str(x.connection)) ? x.connection : null;
     const labels = Object.fromEntries(Object.entries(obj(x.labels) ?? {}).filter(([k]) => gmailLabelOk(k)).slice(0, GMAIL_LABELS_MAX).map(([k, v]) => [k, labelOf(v) || k]));
     const me = str(x.me).toLowerCase();
-    return { kind: "gmail", connection: conn, connectionName: labelOf(x.connectionName) || null, me: GOOGLE_EMAIL.test(me) ? me : null, labels };
+    // Read through one Claude account's Gmail connector: the account it was added with.
+    const via = conn && obj(x.via)?.kind === "claude" && /^(main|[a-z0-9][a-z0-9_-]{0,31})$/.test(str(x.via.account)) ? { kind: "claude", account: x.via.account } : null;
+    return { kind: "gmail", connection: conn, connectionName: labelOf(x.connectionName) || null, me: GOOGLE_EMAIL.test(me) ? me : null, labels, ...(via ? { via } : {}) };
   }
   if (x.kind === "markdown") return { kind: "markdown", file: str(x.file).slice(0, 1000) };
   if (x.kind === "custom") return { kind: "custom" };
@@ -948,27 +950,31 @@ export function connectorCalendarSource({ id, title, script, dir, ws, agent, ...
   return { source: src, config };
 }
 // A Gmail source on a connected account: the connectors' Gmail reader (connector-gmail-read.mjs) on its config
-// (./src-<id>.json: the workspace, agent, source, connection, the verified address and the access it's approved with,
-// and the labels by id and name; never a key or token). It reports each message that arrives
-// under one of those labels after the source starts, once, with its sender, subject, time, a short excerpt and a link;
-// never an attachment, another message of its conversation, or a change to the mailbox. Approval pins node, the reader
-// and the config, as the other connected sources' does.
+// (./src-<id>.json, version 2: the workspace, agent, source, connection, the Claude account it's read through, the
+// verified address and the model and read tools it's approved with, and the labels by id and name; never a token). It
+// reports each message that arrives under one of those labels after the source starts, once, with its sender, subject,
+// time, a short excerpt and a link; never an attachment, another message of its conversation, or a change to the
+// mailbox. Approval pins node, the reader and the config, as the other connected sources' does.
 export function connectorGmailConfig(input, { ws, agent, id }) {
   const x = obj(input) ?? {};
   if (!SLACK_CONNECTION.test(str(x.connection))) throw new Error("Pick a connected Gmail account");
   if (!GOOGLE_EMAIL.test(str(x.me).toLowerCase())) throw new Error("Load labels from the account first");
+  if (obj(x.via)?.kind !== "claude") throw new Error("The account's Claude account isn't known: add it again in Workspace settings > Connectors");
   const given = Object.entries(obj(x.labels) ?? {});
   if (given.some(([k]) => !gmailLabelOk(k))) throw new Error("A label is its Gmail label id (not Drafts, Spam, Trash, Unread or Chat): load labels again");
   if (given.length > GMAIL_LABELS_MAX) throw new Error(`${GMAIL_LABELS_MAX} labels at most in one source: add another source for more`);
   const m = sourceMeta({ ...x, kind: "gmail" });
   if (!Object.keys(m.labels).length) throw new Error("Pick at least one label");
+  if (!m.via) throw new Error("The account's Claude account isn't known: add it again in Workspace settings > Connectors");
   const access = str(x.access).slice(0, 600) || null;
-  return { meta: m, config: { version: 1, connector: { ws, agent, source: id, connection: m.connection, user: m.me, access }, account: m.me, labels: m.labels } };
+  return { meta: m, config: { version: 2, connector: { ws, agent, source: id, connection: m.connection, via: m.via, user: m.me, access }, account: m.me, labels: m.labels } };
 }
-// What approval shows for one: the account, its labels and what's read (and what isn't).
+// The read tools a Gmail watch's read runs may call (connfacts READ_TOOLS.gmail.watch), in words.
+export const GMAIL_READ_WORDS = "search threads, list labels, get message";
+// What approval shows for one: the account, its labels, what's read (and what isn't), and how.
 export function connectorGmailScope(m) {
   const l = Object.values(m.labels);
-  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}Gmail as ${m.me} · ${l.slice(0, 6).join(", ")}${l.length > 6 ? ` and ${l.length - 6} more` : ""} · each message that arrives under these labels after the source starts, once: sender, subject, time, a short excerpt and its link · never an attachment or the rest of its conversation · reads only: no label changes, nothing marked read`.slice(0, 500);
+  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}Gmail as ${m.me} · ${l.slice(0, 6).join(", ")}${l.length > 6 ? ` and ${l.length - 6} more` : ""} · each message that arrives under these labels after the source starts, once: sender, subject, time, a short excerpt and its link · never an attachment or the rest of its conversation · read runs on Haiku through the Claude account's Gmail connector, allowed only ${GMAIL_READ_WORDS}: no label changes, nothing marked read`.slice(0, 500);
 }
 export function connectorGmailSource({ id, title, script, dir, ws, agent, ...fields }) {
   const { meta, config } = connectorGmailConfig(fields, { ws, agent, id });
@@ -1800,7 +1806,12 @@ export function callsPerCheck(src) {
     const n = Object.keys(m.calendars ?? {}).length;
     return { via: "claude", service: "googlecalendar", runs: 1, calls: null, basis: `1 read run on Haiku: the account, then ${n === 1 ? "1 calendar's" : `${n} calendars'`} events over the dates; 1 more run on a check where a followed meeting left them` };
   }
-  if (m?.kind === "gmail") return { via: "claude", service: m.kind, runs: 1, calls: null, basis: "comes in a later update" };
+  if (m?.kind === "gmail") {
+    // One read run: who the account is, its labels, then each label's recent messages (ids, dates and labels only). A
+    // check that finds new messages opens them in a second run (sender, subject and snippet).
+    const n = Object.keys(m.labels ?? {}).length;
+    return { via: "claude", service: "gmail", runs: 1, calls: null, basis: `1 read run on Haiku: the account, then ${n === 1 ? "1 label's" : `${n} labels'`} recent messages; 1 more run on a check with new mail, to open it` };
+  }
   if (m?.kind === "markdown") return { via: "local", runs: 0, calls: 0, basis: "reads a file on this Mac" };
   return { via: "local", runs: 0, calls: null, basis: "a command of your own: its calls aren't known" };
 }

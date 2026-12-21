@@ -9,7 +9,7 @@
 //
 //   node cli.js status [--refresh]                       this Mac's Claude accounts, each connector's state on each, and
 //                                                        gh's logins (--refresh looks again: no model turn; else the last look)
-//   node cli.js identify --ws W --service slack|googlecalendar --account <Claude account id> --pending p-…
+//   node cli.js identify --ws W --service slack|googlecalendar|gmail --account <Claude account id> --pending p-…
 //   node cli.js identify --ws W --service github --login <gh login> --pending p-…
 //                                                        an identity read on that account: who it is in the service, kept as
 //                                                        pending in W (not a connection) until add or cancel
@@ -21,6 +21,7 @@
 //                                                        account. An answer that stops short names where to go on (next).
 //                                                        GitHub: no query; the repositories the login can see, 100 a page.
 //                                                        Google Calendar: no query; the account's calendars (never an event).
+//                                                        Gmail: no query; the account's labels (never a message).
 //   node cli.js check   --ws W --connection c-…          the identity read again: connected when it's the same, else what
 //                                                        needs attention (signed out, not authorized, another identity)
 //   node cli.js disconnect --ws W --connection c-…       removed from W at once (the connector itself stays authorized)
@@ -41,10 +42,13 @@ import { ghStatus, GhError } from "./github.js";
 import * as github from "./github.js";
 import * as slack from "./slack.js";
 import * as calendar from "./calendar.js";
+import * as gmail from "./gmail.js";
 import { knownAgent } from "../vault/caller.js";
 
-// The identity read through a Claude account's connector, for the service: { identity, usage }.
-const claudeIdentity = (service, account, runOpts) => (service === "googlecalendar" ? calendar.identity(account, runOpts) : slack.identity(account, runOpts));
+// The identity read through a Claude account's connector, for the service: { identity, usage }. expect: the address a
+// Gmail account was added as (Gmail's is read from sent mail, where a send-as alias can show too).
+const claudeIdentity = (service, account, runOpts, expect = null) => (service === "googlecalendar" ? calendar.identity(account, runOpts)
+  : service === "gmail" ? gmail.identity(account, { expect }, runOpts) : slack.identity(account, runOpts));
 import { sweep, preview, answer } from "./lookup.js";
 
 export function parse(argv) {
@@ -242,7 +246,7 @@ export async function check({ ws, connection, runOpts = {} }) {
     try { who = { identity: ghIdentity((await github.identity(c.via.login, runOpts)).identity) }; }
     catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...(e instanceof GhError ? ghRefusal(e, c.name, c.via.login) : runRefusal(e, c.name)) }; }
   } else {
-    try { who = await claudeIdentity(c.service, c.via.account, runOpts); }
+    try { who = await claudeIdentity(c.service, c.via.account, runOpts, c.identity.user); }
     catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...runRefusal(e, c.name) }; }
   }
   if (!identityMatches(who.identity, c.identity)) {
@@ -262,7 +266,8 @@ export async function browse({ ws, connection, query = "", after = null, runOpts
   const c = readConnections(ws).connections.find((x) => x.id === connection);
   if (!c) return { ok: false, outcome: "gone", error: "That account isn't in this workspace" };
   if (c.status !== "connected") return { ok: false, outcome: "attention", error: `${c.name} needs attention in Workspace settings > Connectors${c.why ? `: ${c.why}` : ""}` };
-  if (!["slack", "github", "googlecalendar"].includes(c.service)) return { ok: false, outcome: "later", error: `${serviceOf(c.service)?.name ?? "This service"}'s list comes in a later update` };
+  if (!["slack", "github", "googlecalendar", "gmail"].includes(c.service)) return { ok: false, outcome: "later", error: `${serviceOf(c.service)?.name ?? "This service"}'s list comes in a later update` };
+  if (c.service === "gmail") return browseGmail(ws, c, runOpts);
   const from = after == null ? null : unpackNext(after, c.service);
   if (after != null && !from) throw new ConnectorError("usage", "browse --after takes the next an earlier browse of this account gave");
   if (c.service === "github") return browseGithub(ws, c, from, runOpts);
@@ -318,6 +323,21 @@ async function browseCalendar(ws, c, from, runOpts) {
   const next = got.next ? packNext({ s: "googlecalendar", t: got.next }) : null;
   return { ok: true, service: "googlecalendar", me: { id: c.identity.user, name: c.identity.userName }, timeZone: got.timeZone, calendars: got.calendars, freeBusy: 0,
     next, more: Boolean(next), complete: !next, usage: got.usage };
+}
+
+// Gmail's list for Setup: one read run that reads who the account is (the same address as added, else nothing is
+// listed), then its labels by name and id (list_labels answers them all at once; never a message). Labels a watch can't
+// select (Drafts, Spam, Trash, Unread, Chat, or a name no search can name) are left out.
+async function browseGmail(ws, c, runOpts) {
+  let got;
+  try { got = await gmail.browse(c.via.account, { expect: c.identity.user }, runOpts); }
+  catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...runRefusal(e, c.name) }; }
+  if (!identityMatches(got.me, c.identity)) {
+    const why = otherWords(c, got.me);
+    await markAttention(ws, c.id, c.via, why);
+    return { ok: false, outcome: "identity", error: `${why}: nothing was listed` };
+  }
+  return { ok: true, service: "gmail", me: { id: c.identity.user, name: c.identity.userName }, labels: got.labels, next: null, more: false, complete: true, usage: got.usage };
 }
 
 // Where a list stopped, for browse --after: "n1." and base64url JSON { s: service, q: the words, ch, us: the searches'
