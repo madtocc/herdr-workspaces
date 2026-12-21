@@ -28,6 +28,9 @@
 //                                                     agent's report (src-<id>.json, 0600, no token in it)
 //               source: { kind: "github", connection: "c-…", id?, title?, me?, repos: { "<id>": "owner/name" } }   the
 //                                                    connectors' GitHub reader on one of the workspace's GitHub accounts
+//               source: { kind: "googlecalendar", connection: "c-…", id?, title?, me?, calendars: { "<id>": name },
+//                         range: { days } | { from, to } }   the connectors' calendar reader on one of the workspace's
+//                                                    Google Calendar accounts
 //               source: { kind: "slack", connection: "c-…", id?, title?, team?, channels, people, lookbackDays? }   the
 //                                                     connectors' Slack reader on one of the workspace's connected
 //                                                     accounts (Workspace settings > Connectors); team, person and
@@ -50,7 +53,7 @@ import {
   ROOT, SAMPLE, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, parseAgentsFile, serializeAgentsFile, agentsPath,
   refOk, stateFor, parseState, serializeState, corruptAside, statePath, replayStep, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
   projectAgent, LOCK_SH, lockPath, newSource, approveSource, sourceIdentity, scriptPath, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, showsDemo, runsChecks, startGaps, isApproved, pinSource, pinUsable, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit, summaryFits, DEFAULT_HOURS, watchState,
-  withEngine, strandedSummaries, slug, slackSource, markdownSource, suggestionsOf, answerSuggestion, connectorSlackSource, connectorGithubSource,
+  withEngine, strandedSummaries, slug, slackSource, markdownSource, suggestionsOf, answerSuggestion, connectorSlackSource, connectorGithubSource, connectorCalendarSource,
 } from "./alwaysfacts.js";
 import { DIR as CONNECTORS_DIR, parseConnections } from "./connfacts.js";
 import { KNOBS } from "./knobs.js";
@@ -429,7 +432,7 @@ export class AlwaysStore {
       }
       case "add-source": {
         const x = ask.source ?? {};
-        if (x.kind === "slack" || x.kind === "github" || x.kind === "markdown") return this.builtIn(ws, ask.agent, x, { suggestion: ask.suggestion ?? null });
+        if (x.kind === "slack" || x.kind === "github" || x.kind === "googlecalendar" || x.kind === "markdown") return this.builtIn(ws, ask.agent, x, { suggestion: ask.suggestion ?? null });
         let added = null;
         const out = await this.editAgent(ws, ask.agent, (a) => {
           const taken = new Set((a.sources ?? []).map((s) => s.id));
@@ -454,7 +457,7 @@ export class AlwaysStore {
       case "edit-source": {
         const x = ask.source ?? {};
         if (!String(x.id ?? "").trim()) throw new Error("That source isn't there any more");
-        if (x.kind === "slack" || x.kind === "github" || x.kind === "markdown") return this.builtIn(ws, ask.agent, x, { edit: String(x.id) });
+        if (x.kind === "slack" || x.kind === "github" || x.kind === "googlecalendar" || x.kind === "markdown") return this.builtIn(ws, ask.agent, x, { edit: String(x.id) });
         const out = await this.editAgent(ws, ask.agent, (a) => {
           const old = (a.sources ?? []).find((s) => s.id === x.id);
           if (!old) throw new Error("That source isn't there any more");
@@ -584,7 +587,7 @@ export class AlwaysStore {
       const taken = new Set((a.sources ?? []).map((s) => s.id));
       id = String(x.id ?? "").trim();
       if (!id) {
-        const name = String(x.title ?? "").trim() || (x.kind === "slack" ? `slack ${x.teamName || x.team || ""}` : x.kind === "github" ? "github reviews" : String(x.file ?? "").split("/").pop().replace(/\.[a-z]+$/i, ""));
+        const name = String(x.title ?? "").trim() || (x.kind === "slack" ? `slack ${x.teamName || x.team || ""}` : x.kind === "github" ? "github reviews" : x.kind === "googlecalendar" ? "calendar changes" : String(x.file ?? "").split("/").pop().replace(/\.[a-z]+$/i, ""));
         const base = slug(name).slice(0, 40);
         id = base;
         for (let i = 2; taken.has(id); i++) id = `${base}-${i}`;
@@ -615,6 +618,16 @@ export class AlwaysStore {
       const dir = this.agentDir(a);
       const { source, config } = connectorGithubSource({ id, title: x.title, script: script("connector-github"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name,
         me: c.identity.user, meName: c.identity.userName, access: c.access, repos: x.repos });
+      await writeConfig(dir, config);
+      src = source;
+    } else if (x.kind === "googlecalendar") {
+      // A connected Google Calendar account: the address it was verified as, whatever the screen sent; calendars listed
+      // for another account are refused.
+      const c = await connectionFor("googlecalendar");
+      if (x.me && String(x.me).toLowerCase() !== c.identity.user) throw new Error(`The calendars were listed for another account than ${c.name}: load them again`);
+      const dir = this.agentDir(a);
+      const { source, config } = connectorCalendarSource({ id, title: x.title, script: script("connector-calendar"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name,
+        me: c.identity.user, access: c.access, calendars: x.calendars, range: x.range });
       await writeConfig(dir, config);
       src = source;
     } else if (x.kind === "slack" && x.connection != null) {

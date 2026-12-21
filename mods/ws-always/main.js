@@ -25,7 +25,7 @@ import {
   SAMPLE, STORE_KEY, ASK_KEY, ANSWER_KEY, OPEN_KEY, pushAsk, newAgent, newWatch, previewSample, resolveUntil, watchGaps,
   chatPath, chatInDir, parseChat, chatBelongs, localIso, awayRecap, statePath, parseState,
   SUPPORTED_PROVIDERS, PROVIDER_NAMES, ACCOUNT_PROVIDERS, DEFAULT_HOURS, DEFAULT_CADENCE, DUE_WITHIN_MIN, DAILY_TURNS, summaryFits,
-  usageEstimate, estimateLines, othersMonthly, GITHUB_REPOS_MAX,
+  usageEstimate, estimateLines, othersMonthly, GITHUB_REPOS_MAX, CALENDARS_MAX, RANGE_DAYS, RANGE_DAYS_MAX, calendarRangeOf, calendarWindow, calendarRangeWords,
 } from "./alwaysfacts.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
@@ -91,7 +91,7 @@ const waitFor = (what) => (what === "draft" ? 125000 : ASK_WAIT_MS);
 const WATCH_EXAMPLE = "Watch a teammate's messages in selected channels and my open tasks. Tell me when they ask for something, priorities change, or a promise is due soon. Keep the rest for my daily recap.";
 // Lists drawn in one render (channels, people): the first matches, then "N more — type to filter" (the 50 ms budget).
 const LIST_CAP = 30;
-const KIND_NAMES = { slack: "Slack", github: "GitHub", markdown: "Markdown", custom: "Custom" };
+const KIND_NAMES = { slack: "Slack", github: "GitHub", googlecalendar: "Google Calendar", markdown: "Markdown", custom: "Custom" };
 // herdr-ws-secret's refusals (exit 125), in the person's words; anything else is the reader's own { ok: false, error }.
 const SECRET_WHY = { not_found: "That secret isn't in Secrets any more: pick another, or add it", expired: "That secret has expired: put it again in Secrets",
   refused: "Secrets refused to hand that secret over", denied: "Secrets refused to hand that secret over", broker_down: "Protected secrets' helper isn't running: start it in Settings > Secrets" };
@@ -785,7 +785,7 @@ export default class Agent extends View {
           .child(s.view.approved
             ? link(`${id}-show`, "What it runs", (cx) => { this.closeForm(); this.form = { kind: "approve", source: s.id }; cx.notify(); })
             : btn(`${id}-show`, "Review and approve", true, (cx) => { this.closeForm(); this.form = { kind: "approve", source: s.id }; cx.notify(); }))
-          .child(link(`${id}-edit`, "Edit", (cx) => { if (s.meta?.kind === "slack") this.openSlackForm(a, s, null, cx); else if (s.meta?.kind === "github") this.openGithubForm(a, s); else if (s.meta?.kind === "markdown") this.openMarkdownForm(a, s, null, cx); else this.openSourceForm(a, s, cx); cx.notify(); }))
+          .child(link(`${id}-edit`, "Edit", (cx) => { if (s.meta?.kind === "slack") this.openSlackForm(a, s, null, cx); else if (s.meta?.kind === "github") this.openGithubForm(a, s); else if (s.meta?.kind === "googlecalendar") this.openCalendarForm(a, s); else if (s.meta?.kind === "markdown") this.openMarkdownForm(a, s, null, cx); else this.openSourceForm(a, s, cx); cx.notify(); }))
           .child(link(`${id}-remove`, "Remove", (cx) => { this.closeForm(); this.form = { kind: "remove-source", source: s.id }; cx.notify(); }))));
       if (f?.kind === "remove-source" && f.source === s.id) {
         out.push(v_flex().id(`${id}-remove-ask`).mt(6).p(10).rounded(8).bg(t.raised)
@@ -803,6 +803,7 @@ export default class Agent extends View {
           .when(Boolean(s.meta?.connection), (el) => {
             const w = (a.watches ?? []).find((x) => (x.sources ?? []).includes(s.id)) ?? null;
             return el.child(row("Account", s.meta.kind === "github" ? `GitHub · ${s.meta.connectionName ?? s.meta.connection} — @${s.meta.meName ?? s.meta.me} (id ${s.meta.me})`
+              : s.meta.kind === "googlecalendar" ? `Google Calendar · ${s.meta.connectionName ?? s.meta.connection} — ${s.meta.me}`
               : `Slack · ${s.meta.connectionName ?? s.meta.connection} — ${s.meta.teamName ?? s.meta.team} · ${s.meta.meName ?? s.meta.me} (${s.meta.team})`))
               .child(row("Schedule", w ? `${w.hours?.days === "every" ? "Every day" : "Weekdays"} ${w.hours?.from}–${w.hours?.to}, every ${w.cadence} minutes, while its trial or live run is on` : "Not in a watch yet: nothing is read"))
               .when(Boolean(w), (e2) => e2.child(h_flex().mt(4).gap(10).items_start().child(div().w(96).flex_none().text_size(11.5).text_color(t.dim).child("Estimate"))
@@ -819,20 +820,23 @@ export default class Agent extends View {
       if (f?.kind === "source" && f.edit === s.id) out.push(this.sourceForm(t, a, { btn, link, busy, field, send }));
       if (f?.kind === "slack" && f.edit === s.id) out.push(this.slackForm(t, a, { btn, link, busy, field, send }));
       if (f?.kind === "github" && f.edit === s.id) out.push(this.githubForm(t, a, { btn, link, busy, field, send }));
+      if (f?.kind === "googlecalendar" && f.edit === s.id) out.push(this.calendarForm(t, a, { btn, link, busy, field, send }));
       if (f?.kind === "markdown" && f.edit === s.id) out.push(this.markdownForm(t, a, { btn, link, busy, field, send }));
     });
     if (f?.kind === "source" && !f.edit) out.push(this.sourceForm(t, a, { btn, link, busy, field, send }));
     else if (f?.kind === "slack" && !f.edit) out.push(this.slackForm(t, a, { btn, link, busy, field, send }));
     else if (f?.kind === "github" && !f.edit) out.push(this.githubForm(t, a, { btn, link, busy, field, send }));
+    else if (f?.kind === "googlecalendar" && !f.edit) out.push(this.calendarForm(t, a, { btn, link, busy, field, send }));
     else if (f?.kind === "markdown" && !f.edit) out.push(this.markdownForm(t, a, { btn, link, busy, field, send }));
     else if (f?.kind === "build") out.push(this.buildForm(t, a, { btn, link, busy, field, send }));
-    else if (!["source", "slack", "github", "markdown"].includes(f?.kind)) {
+    else if (!["source", "slack", "github", "googlecalendar", "markdown"].includes(f?.kind)) {
       // The kinds of source, one press each: Slack first while there's none and no suggestion card (whose own button
       // is the one filled then).
       const slackFirst = !sources.length && !(a.suggestedSources ?? []).length;
       out.push(h_flex().id("always-add-kinds").mt(10).gap(8).flex_wrap().items_center()
         .child(btn("always-add-slack", "+ Slack", slackFirst, (cx) => { this.openSlackForm(a, null, null, cx); cx.notify(); }, { tip: "Selected channels and DMs, read-only, on a connected account or with a token from Secrets" }))
         .child(btn("always-add-github", "+ GitHub", false, (cx) => { this.openGithubForm(a, null); cx.notify(); }, { tip: "Pull requests waiting for your review in repositories you pick, read-only, on a connected GitHub account" }))
+        .child(btn("always-add-calendar", "+ Google Calendar", false, (cx) => { this.openCalendarForm(a, null); cx.notify(); }, { tip: "Meetings added, moved or cancelled on calendars you pick, within a date range, read-only, on a connected Google account" }))
         .child(btn("always-add-markdown", "+ Markdown file", false, (cx) => { this.openMarkdownForm(a, null, null, cx); this.pickMarkdown(cx); cx.notify(); }, { tip: "A markdown task or notes file: its - [ ] and - [x] items" }))
         .child(btn("always-add-open", "+ Custom command", false, (cx) => { this.openSourceForm(a, null, cx); cx.notify(); }, { tip: "A read-only script of your own that prints a version 1 page" }))
         .child(link("always-add-build", "Build with an agent", (cx) => { this.openForm({ kind: "build" }, { bidea: ["", "What do you want to watch? (e.g. Linear issues, GitHub PRs)"] }); cx.notify(); })));
@@ -1237,6 +1241,101 @@ export default class Agent extends View {
       .child(h_flex().mt(10).gap(8)
         .child(btn(editing ? "always-gh-save" : "always-gh-add", editing ? "Save GitHub source" : "Add GitHub source", true, (cx) => send({ action: editing ? "edit-source" : "add-source", source: fields() }, "added", cx), { off: busy || Boolean(why), why }))
         .child(btn(editing ? "always-gh-close-edit" : "always-gh-close", "Cancel", false, (cx) => this.closeForm(cx))));
+  }
+
+  // + Google Calendar (src null) or a calendar source's Edit: a connected Google account (none picked for the person),
+  // its calendars listed by name (never an event) and picked, and a date range. Another account clears what was picked.
+  openCalendarForm(a, src) {
+    const m = src?.meta?.kind === "googlecalendar" ? src.meta : null;
+    const r = m?.range ?? { days: RANGE_DAYS };
+    this.openForm({ kind: "googlecalendar", edit: src?.id ?? null, connection: m?.connection ?? null, browse: null, me: m?.me ?? null, calendars: { ...(m?.calendars ?? {}) }, rangeKind: r.from ? "dates" : "days" },
+      { gcname: [src?.title ?? "", "Meetings"], gcdays: [String(r.days ?? RANGE_DAYS), "14"], gcfrom: [r.from ?? "", "2026-12-21"], gcto: [r.to ?? "", "2027-01-03"] });
+  }
+  // Load calendars: the connectors' browse on that account (names and ids, after checking it's still the verified account).
+  loadCalendars(a, cx) {
+    const f = this.form;
+    if (f?.kind !== "googlecalendar" || !f.connection || f.browse?.loading) return;
+    const conn = f.connection;
+    f.browse = { loading: true };
+    const app = appHome();
+    cx.spawn(async (cx) => {
+      const r = await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${app}/mods/ws-switcher/connectors/cli.js`, "browse", "--ws", a.ws, "--connection", conn], { timeout: 90000 }).catch(() => null);
+      // Another form or account meanwhile: this answer is the old one's, dropped.
+      if (this.form !== f || f.connection !== conn) return;
+      let j = null;
+      try { j = JSON.parse(String(r?.stdout ?? "").trim() || "null"); } catch { j = null; }
+      if (j?.ok && Array.isArray(j.calendars)) {
+        j.calendars.sort((x, y) => Number(y.primary) - Number(x.primary) || String(x.name).localeCompare(String(y.name)));
+        f.browse = { data: j };
+        f.me = j.me?.id ?? null;
+      } else f.browse = { error: String(j?.error ?? (r ? "The account's calendars couldn't be listed" : "Google took too long to answer: try again")).slice(0, 160) };
+      cx.notify();
+    });
+  }
+  calendarForm(t, a, { btn, link, busy, field, send }) {
+    const f = this.form, editing = Boolean(f.edit);
+    const b = f.browse?.data ?? null, loading = Boolean(f.browse?.loading);
+    const conns = pickable(shared(CONNECTORS_KEY)?.ws?.[a.ws], "googlecalendar");
+    const step = (id, text) => div().id(id).mt(14).mb(6).text_size(11.5).font_medium().text_color(t.muted).child(text);
+    const note = (id, text, tone = "dim") => div().id(id).mt(4).text_size(11.5).text_color(t[tone] ?? t.dim).child(text);
+    const n = Object.keys(f.calendars).length;
+    const on = (x) => Object.hasOwn(f.calendars, x.id);
+    const range = f.rangeKind === "dates" ? calendarRangeOf({ from: this.val("gcfrom"), to: this.val("gcto") }) : /^\d{1,2}$/.test(this.val("gcdays")) && Number(this.val("gcdays")) >= 1 && Number(this.val("gcdays")) <= RANGE_DAYS_MAX ? { days: Number(this.val("gcdays")) } : null;
+    const rangeWhy = !range ? (f.rangeKind === "dates" ? "The dates are YYYY-MM-DD, the first day then the last, 92 days at most" : `Days are 1 to ${RANGE_DAYS_MAX}`) : !calendarWindow(range) ? "Those dates are over: pick a range that hasn't ended" : null;
+    const why = !f.connection ? "Pick a connected Google Calendar account first" : !f.me ? "Load calendars from the account first" : !n ? "Pick at least one calendar"
+      : n > CALENDARS_MAX ? `${CALENDARS_MAX} calendars at most: add another source for more` : rangeWhy;
+    const fields = () => ({ kind: "googlecalendar", id: f.edit ?? undefined, title: this.val("gcname"), connection: f.connection, me: f.me, calendars: { ...f.calendars }, range });
+    const chip = (id, label, kind) => h_flex().id(id).h(26).px(10).items_center().rounded(13).cursor_pointer().border_1().text_size(12)
+      .border_color(f.rangeKind === kind ? t.accent : t.border).when(f.rangeKind === kind, (el) => el.bg(t.selected)).hover((st) => st.bg(t.selected))
+      .on_click((_e, cx) => { f.rangeKind = kind; cx.notify(); }).child(label);
+    const small = (key, w) => h_flex().w(w).h(28).px(8).items_center().rounded(6).border_1().border_color(t.input).bg(t.background)
+      .child(this.box(key) ? Input.new(this.box(key)).w_full().text_size(12.5).text_color(t.foreground) : null);
+    return v_flex().id(editing ? "always-calendar-edit" : "always-calendar").mt(8).p(12).rounded(8).bg(t.raised)
+      .child(div().text_size(12.5).font_medium().child(editing ? "Edit Google Calendar source (it needs your approval again)" : "Google Calendar source (read-only, approved before it runs)"))
+      .child(step("always-gc-account", "1 · Google account"))
+      .child(v_flex().gap(4).children(conns.map((c) => h_flex().id(`always-gc-conn-${c.id}`).h(30).px(8).gap(8).items_center().rounded(6).cursor_pointer().border_1()
+        .border_color(f.connection === c.id ? t.accent : t.border).when(f.connection === c.id, (el) => el.bg(t.selected)).hover((st) => st.bg(t.selected))
+        .on_click((_e, cx) => { if (f.connection !== c.id) Object.assign(f, { connection: c.id, browse: null, me: null, calendars: {} }); cx.notify(); })
+        .child(div().w(14).flex_none().text_color(f.connection === c.id ? t.accent : t.dim).child(f.connection === c.id ? "✓" : "○"))
+        .child(div().flex_none().text_size(12.5).font_medium().child(`Google Calendar · ${c.name}`))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(identityLabel(c))))))
+      .when(!conns.length, (el) => el.child(note("always-gc-noconn", "No Google Calendar account connected in this workspace yet.", "muted")))
+      .when(Boolean(f.connection) && !conns.some((c) => c.id === f.connection), (el) => el.child(note("always-gc-conn-gone", "The account this source used isn't connected here any more: pick one, or connect it again.", "blocked")))
+      .child(h_flex().mt(4).gap(10).child(link("always-gc-connect", conns.length ? "Connect another account" : "Connect an account", () => openConnectors(a.ws))))
+      .child(step("always-gc-load-step", "2 · Calendars"))
+      .child(h_flex().gap(10).items_center()
+        .child(btn("always-gc-load", steady(loading ? "Loading…" : b ? "Load again" : "Load calendars", "Load calendars"), !b, (cx) => this.loadCalendars(a, cx), { off: !f.connection || loading, why: "Pick an account first" }))
+        .child(div().flex_1().text_size(11.5).text_color(t.dim).child("Read-only list of calendar names: no event is read")))
+      .when(Boolean(f.browse?.error), (el) => el.child(note("always-gc-error", f.browse?.error, "blocked")))
+      .when(Boolean(b), (el) => el.child(note("always-gc-listed", `Listed for ${b.me?.name ?? ""}: ${b.calendars.length} calendar${b.calendars.length === 1 ? "" : "s"}${b.freeBusy ? ` (${b.freeBusy} free/busy only, left out: they show no titles)` : ""}${b.more ? " (more exist)" : ""}`, "foreground")))
+      .when(n > 0, (el) => el.child(h_flex().mt(6).gap(6).flex_wrap().items_center().children(Object.entries(f.calendars).slice(0, 20).map(([id, name], i) => h_flex().id(`always-gc-on-${i}`).h(24).px(8).gap(6).flex_none().items_center().rounded(12)
+        .border_1().border_color(t.accent).bg(t.selected).text_size(11.8).cursor_pointer().tooltip("Press to take it out")
+        .on_click((_e, cx) => { delete f.calendars[id]; cx.notify(); }).child(name).child(div().text_color(t.dim).child("×"))))))
+      .when(Boolean(b), (el) => el.child(v_flex().id("always-gc-list").mt(4).flex_none().children(b.calendars.slice(0, LIST_CAP).map((x, i) => h_flex().id(`always-gc-cal-${i}`).h(26).px(8).gap(8).items_center().rounded(4).cursor_pointer()
+          .when(on(x), (e2) => e2.bg(t.selected)).hover((st) => st.bg(t.selected)).text_size(12.2)
+          .on_click((_e, cx) => { if (on(x)) delete f.calendars[x.id]; else f.calendars[x.id] = x.name; cx.notify(); })
+          .child(div().w(14).flex_none().text_color(on(x) ? t.accent : t.dim).child(on(x) ? "✓" : "○"))
+          .child(div().flex_1().min_w(0).truncate().child(`${x.name}${x.primary ? " (primary)" : ""}`))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(x.timeZone ?? ""))))
+        .when(b.calendars.length > LIST_CAP, (e2) => e2.child(note("always-gc-more", `${b.calendars.length - LIST_CAP} more not shown`)))
+        .when(!b.calendars.length, (e2) => e2.child(note("always-gc-none", "This account lists no calendars it can read")))))
+      .child(step("always-gc-range-step", "3 · Dates"))
+      .child(h_flex().gap(8).items_center().child(chip("always-gc-days", "The next days", "days")).child(chip("always-gc-dates", "From a date to a date", "dates")))
+      .child(f.rangeKind === "dates"
+        ? h_flex().id("always-gc-range").mt(6).gap(8).items_center().child(small("gcfrom", 120)).child(div().text_size(12).text_color(t.dim).child("to")).child(small("gcto", 120))
+        : h_flex().id("always-gc-range").mt(6).gap(8).items_center().child(small("gcdays", 56)).child(div().text_size(12).text_color(t.dim).child("days, today included")))
+      .child(note("always-gc-range-words", range && !rangeWhy ? `Watches ${calendarRangeWords(range)}, by this Mac's days` : rangeWhy ?? "", range && !rangeWhy ? "dim" : "blocked"))
+      .child(note("always-gc-what", "Reports meetings added, moved or cancelled in these dates after the source starts (not the ones already there), each with its local time and time zone. Each occurrence of a repeating meeting is its own."))
+      .when(Boolean(f.connection) && n > 0, (el) => {
+        const w = (a.watches ?? [])[0];
+        const e = usageEstimate({ hours: w?.hours ?? DEFAULT_HOURS, cadence: w?.cadence ?? DEFAULT_CADENCE, sources: [{ id: "picked", title: "These calendars", meta: { kind: "googlecalendar", connection: f.connection, calendars: f.calendars } }], dailyTurns: a.dailyTurns,
+          othersMonthly: othersMonthly(shared(STORE_KEY), `${a.ws}/${a.id}`) });
+        return el.child(estimateView(t, "always-gc-est", e));
+      })
+      .child(field("gcname", "Name", "", ""))
+      .child(h_flex().mt(10).gap(8)
+        .child(btn(editing ? "always-gc-save" : "always-gc-add", editing ? "Save Google Calendar source" : "Add Google Calendar source", true, (cx) => send({ action: editing ? "edit-source" : "add-source", source: fields() }, "added", cx), { off: busy || Boolean(why), why }))
+        .child(btn(editing ? "always-gc-close-edit" : "always-gc-close", "Cancel", false, (cx) => this.closeForm(cx))));
   }
 
   // + Markdown file (src null) or a markdown source's Edit: Pick file… (or a typed path) and a name from the file's.

@@ -341,6 +341,8 @@ export function applyReview(st, { source, page, ops = [], now, check = true, mod
     for (const k of ["handled", "snoozed", "raisedAt", "seenAt", "trial"]) if (old?.[k] != null) f[k] = old[k];
     // Reopened: its old raise and snooze belong to the earlier episode.
     if (old && old.status === "resolved" && status === "open") { delete f.raisedAt; delete f.snoozed; }
+    // Its due time moved (a meeting moved): a raise for the old time isn't one for the new.
+    if (old?.due && op.due && Date.parse(op.due) !== Date.parse(old.due)) delete f.raisedAt;
     if (mode === "trial" && (!old || old.trial)) f.trial = true;
     else if (mode === "live" && added) delete f.trial;
     findings[op.key] = f;
@@ -710,8 +712,9 @@ export function newSource({ id, title = "", command, folder, scope = "", secretE
 // What a source is, for the screen's forms (never a token, never message text): { kind: "slack", secret, team,
 // teamName, origin, channels { id: label }, people { id: name }, me, lookbackDays } | { kind: "github", connection,
 // connectionName, me (the numeric GitHub user id), meName (the login), repos { "<repository id>": "owner/name" } } |
-// { kind: "markdown", file } | { kind: "custom" }. Bounded: 200 channels and 200 people at most, 30 repositories,
-// labels 80 characters. null when it isn't one.
+// { kind: "googlecalendar", connection, connectionName, me (the Google account's address), calendars { "<calendar id>":
+// name }, range { days } | { from, to } } | { kind: "markdown", file } | { kind: "custom" }. Bounded: 200 channels and
+// 200 people at most, 30 repositories, 10 calendars, labels 80 characters. null when it isn't one.
 export const SOURCE_KINDS = ["slack", "markdown", "custom"];
 const SLACK_TEAM = /^T[A-Z0-9]{6,}$/, SLACK_ORIGIN = /^https:\/\/[a-z0-9-]+\.slack\.com$/, SLACK_CHANNEL = /^[CGD][A-Z0-9]{6,}$/, SLACK_USER = /^[UW][A-Z0-9]{6,}$/;
 const SLACK_MAX = 200;
@@ -719,6 +722,42 @@ const SLACK_CONNECTION = /^c-[a-z0-9]{6,20}$/;
 const GITHUB_ID = /^[1-9][0-9]{0,14}$/, GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, GITHUB_REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 // A GitHub source reads each repository's open pull requests on every check: 30 keeps one check near 31 calls.
 export const GITHUB_REPOS_MAX = 30;
+// A Google Calendar source lists each calendar's range on every check: 10 keeps one check near 11 calls.
+export const CALENDARS_MAX = 10;
+const CALENDAR_ID = /^[A-Za-z0-9._%+#-]{1,200}@[A-Za-z0-9.-]{1,200}$/, GOOGLE_EMAIL = /^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/;
+const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+// A Google Calendar source's date range: the next N days from today (rolling, 1 to 60) or two dates (92 days at most).
+// Anything else is the default, the next 14 days. Days are this Mac's local days.
+export const RANGE_DAYS = 14, RANGE_DAYS_MAX = 60, RANGE_SPAN_MAX = 92;
+const dayOf = (v) => { const m = DAY.exec(str(v)); if (!m) return null; const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])); return d.getFullYear() === Number(m[1]) && d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]) ? d : null; };
+const spanDays = (a, b) => Math.round((Date.UTC(b.getFullYear(), b.getMonth(), b.getDate()) - Date.UTC(a.getFullYear(), a.getMonth(), a.getDate())) / 864e5) + 1;
+export function calendarRangeOf(v) {
+  const r = obj(v) ?? {};
+  if (r.from != null || r.to != null) {
+    const a = dayOf(r.from), b = dayOf(r.to);
+    if (a && b && b >= a && spanDays(a, b) <= RANGE_SPAN_MAX) return { from: r.from, to: r.to };
+    return null;
+  }
+  const n = Number(r.days);
+  return { days: Number.isInteger(n) && n >= 1 && n <= RANGE_DAYS_MAX ? n : RANGE_DAYS };
+}
+// The range's window now: { from, to } in ms (from the start of its first local day to the end of its last), or null
+// when a range of dates is over. A range of dates that began earlier starts today.
+export function calendarWindow(range, now = Date.now()) {
+  const r = calendarRangeOf(range) ?? { days: RANGE_DAYS };
+  const t = new Date(now), today = new Date(t.getFullYear(), t.getMonth(), t.getDate());
+  const first = r.days ? today : dayOf(r.from), last = r.days ? new Date(today.getFullYear(), today.getMonth(), today.getDate() + r.days - 1) : dayOf(r.to);
+  const from = first < today ? today : first, end = new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1);
+  return end <= from ? null : { from: from.getTime(), to: end.getTime() };
+}
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const dayWords = (d) => `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+// "the next 14 days (today included)" | "21 Dec 2026 to 3 Jan 2027".
+export function calendarRangeWords(range) {
+  const r = calendarRangeOf(range) ?? { days: RANGE_DAYS };
+  if (r.days) return r.days === 1 ? "today" : `the next ${r.days} days (today included)`;
+  return r.from === r.to ? dayWords(dayOf(r.from)) : `${dayWords(dayOf(r.from))} to ${dayWords(dayOf(r.to))}`;
+}
 const labelOf = (v) => str(v).replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 80);
 export const lookbackOf = (v) => Math.max(1, Math.min(14, Number.isInteger(Number(v)) && v !== "" && v != null ? Number(v) : 7));
 export function sourceMeta(m) {
@@ -738,6 +777,13 @@ export function sourceMeta(m) {
     const repos = Object.fromEntries(Object.entries(obj(x.repos) ?? {}).filter(([k, v]) => GITHUB_ID.test(k) && GITHUB_REPO.test(str(v))).slice(0, GITHUB_REPOS_MAX));
     return { kind: "github", connection: conn, connectionName: labelOf(x.connectionName) || null, me: GITHUB_ID.test(str(x.me)) ? x.me : null,
       meName: GITHUB_LOGIN.test(str(x.meName)) ? x.meName : null, repos };
+  }
+  if (x.kind === "googlecalendar") {
+    const conn = SLACK_CONNECTION.test(str(x.connection)) ? x.connection : null;
+    const calendars = Object.fromEntries(Object.entries(obj(x.calendars) ?? {}).filter(([k]) => CALENDAR_ID.test(k)).slice(0, CALENDARS_MAX).map(([k, v]) => [k, labelOf(v) || k]));
+    const me = str(x.me).toLowerCase();
+    return { kind: "googlecalendar", connection: conn, connectionName: labelOf(x.connectionName) || null, me: GOOGLE_EMAIL.test(me) ? me : null,
+      calendars, range: calendarRangeOf(x.range) ?? { days: RANGE_DAYS } };
   }
   if (x.kind === "markdown") return { kind: "markdown", file: str(x.file).slice(0, 1000) };
   if (x.kind === "custom") return { kind: "custom" };
@@ -840,6 +886,36 @@ export function connectorGithubSource({ id, title, script, dir, ws, agent, ...fi
   const { meta, config } = connectorGithubConfig(fields, { ws, agent, id });
   const src = newSource({ id, title: String(title ?? "").trim() || `GitHub · ${meta.connectionName || meta.meName}`, command: `node ${shellQuote(script)} ./src-${id}.json`, folder: dir,
     scope: connectorGithubScope(meta), secretEnv: [], origins: ["https://github.com"], folders: [], meta });
+  return { source: src, config };
+}
+// A Google Calendar source on a connected account: the connectors' calendar reader (connector-calendar-read.mjs) on its
+// config (./src-<id>.json: the workspace, agent, source, connection, the verified address and the access it's approved
+// with, the calendars by id and name, and the date range; never a key, token or Composio account id). It reports the
+// events in that range that are added, moved, cancelled or moved out of it after the source starts. Approval pins node,
+// the reader and the config, as the other connected sources' does.
+export function connectorCalendarConfig(input, { ws, agent, id }) {
+  const x = obj(input) ?? {};
+  if (!SLACK_CONNECTION.test(str(x.connection))) throw new Error("Pick a connected Google Calendar account");
+  if (!GOOGLE_EMAIL.test(str(x.me).toLowerCase())) throw new Error("Load calendars from the account first");
+  const given = Object.entries(obj(x.calendars) ?? {});
+  if (given.some(([k]) => !CALENDAR_ID.test(k))) throw new Error("A calendar is its Google Calendar id: load calendars again");
+  if (given.length > CALENDARS_MAX) throw new Error(`${CALENDARS_MAX} calendars at most in one source: add another source for more`);
+  if (x.range != null && !calendarRangeOf(x.range)) throw new Error(`The dates aren't a range: the first day, then the last, ${RANGE_SPAN_MAX} days at most`);
+  const m = sourceMeta({ ...x, kind: "googlecalendar" });
+  if (!Object.keys(m.calendars).length) throw new Error("Pick at least one calendar");
+  if (!calendarWindow(m.range)) throw new Error("Those dates are over: pick a range that hasn't ended");
+  const access = str(x.access).slice(0, 600) || null;
+  return { meta: m, config: { version: 1, connector: { ws, agent, source: id, connection: m.connection, user: m.me, access }, account: m.me, calendars: m.calendars, range: m.range } };
+}
+// What approval shows for one: the account, its calendars, the range and what's read.
+export function connectorCalendarScope(m) {
+  const c = Object.values(m.calendars);
+  return `Connected account ${m.connectionName ? `${m.connectionName}: ` : ""}Google Calendar as ${m.me} · ${c.slice(0, 6).join(", ")}${c.length > 6 ? ` and ${c.length - 6} more` : ""} · ${calendarRangeWords(m.range)} · events added, moved or cancelled after the source starts, with their local time and time zone · reads these calendars' events only (Composio's named Google Calendar reads), nothing that writes`.slice(0, 500);
+}
+export function connectorCalendarSource({ id, title, script, dir, ws, agent, ...fields }) {
+  const { meta, config } = connectorCalendarConfig(fields, { ws, agent, id });
+  const src = newSource({ id, title: String(title ?? "").trim() || `Google Calendar · ${meta.connectionName || meta.me}`, command: `node ${shellQuote(script)} ./src-${id}.json`, folder: dir,
+    scope: connectorCalendarScope(meta), secretEnv: [], origins: ["https://www.google.com", "https://calendar.google.com"], folders: [], meta });
   return { source: src, config };
 }
 const MD_FILE = /\.(md|markdown|mdx|txt)$/i;
@@ -1659,6 +1735,10 @@ export function callsPerCheck(src) {
   if (m?.kind === "github") {
     const n = Object.keys(m.repos ?? {}).length;
     return { via: "composio", calls: 1 + n, basis: `1 identity check + ${n} open pull request list${n === 1 ? "" : "s"}, one per repository; 1 or 2 more for each request that ends` };
+  }
+  if (m?.kind === "googlecalendar") {
+    const n = Object.keys(m.calendars ?? {}).length;
+    return { via: "composio", calls: 1 + n, basis: `1 identity check + ${n} event list${n === 1 ? "" : "s"}, one per calendar; 1 more for a calendar an event leaves` };
   }
   if (m?.kind === "markdown") return { via: "local", calls: 0, basis: "reads a file on this Mac" };
   return { via: "local", calls: null, basis: "a command of your own: its calls aren't known" };

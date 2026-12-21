@@ -10,7 +10,9 @@
 //     connection  { id: "c-…", service, name, account: "ca_…", identity: { team, teamName, user, userName, origin },
 //                   (Slack: the team id and name, the person's user id and name, https://<name>.slack.com; GitHub: team
 //                   "github.com", teamName "GitHub", user the numeric GitHub user id, userName the login,
-//                   origin https://github.com: the id stays when a login is renamed)
+//                   origin https://github.com: the id stays when a login is renamed; Google Calendar: team "google.com",
+//                   teamName "Google", user and userName the primary calendar's address (the Google account's email,
+//                   lowercase), origin https://calendar.google.com)
 //                   access: "<auth config>:<scopes>", status: "connected" | "expired", expiredAt?, connectedAt, verifiedAt }
 //     attempt     { id: "a-…", service, account: "ca_…" | null, for: "c-…" | null, startedAt, expiresAt }   a sign-in still
 //                 open (for: Reconnect of that connection, which only the same verified identity can finish)
@@ -40,6 +42,9 @@ export const accountId = (s) => typeof s === "string" && ACCOUNT_ID.test(s);
 const SLACK_TEAM = /^T[A-Z0-9]{6,}$/, SLACK_USER = /^[UW][A-Z0-9]{6,}$/, SLACK_ORIGIN = /^https:\/\/[a-z0-9-]+\.slack\.com$/;
 const GITHUB_ID = /^[1-9][0-9]{0,14}$/, GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 export const GITHUB_ORIGIN = "https://github.com";
+export const GOOGLECALENDAR_ORIGIN = "https://calendar.google.com";
+// A Google account's address, as its primary calendar's id names it (lowercase).
+export const GOOGLE_EMAIL = /^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/;
 
 const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : null);
 const arr = (v) => (Array.isArray(v) ? v : []);
@@ -49,12 +54,12 @@ export const label = (v, max = 80) => str(v).replace(/[\u0000-\u001f\u007f]/g, "
 
 // --- services ---
 
-// The four services the spec names, in their order. Slack and GitHub work in this release; the others are listed with
-// their next action ("Coming in a later update") so the list doesn't change shape when they arrive.
+// The four services the spec names, in their order. Slack, GitHub and Google Calendar work in this release; Gmail is
+// listed with its next action ("Coming in a later update") so the list doesn't change shape when they arrive.
 export const SERVICES = [
   { id: "slack", name: "Slack", ready: true, what: "Conversations: messages and replies with author, time, excerpt and link" },
   { id: "github", name: "GitHub", ready: true, what: "Pull requests waiting for your review" },
-  { id: "googlecalendar", name: "Google Calendar", ready: false, what: "New, moved and cancelled events" },
+  { id: "googlecalendar", name: "Google Calendar", ready: true, what: "New, moved and cancelled events" },
   { id: "gmail", name: "Gmail", ready: false, what: "Messages under labels you pick" },
 ];
 export const serviceOf = (id) => SERVICES.find((s) => s.id === id) ?? null;
@@ -68,8 +73,14 @@ export const GITHUB_PERMISSIONS = [
   "See your repositories, their pull requests, review requests and reviews",
   "GitHub can't limit this sign-in to reading private repositories: what it grants could also change them. Herdr only runs GitHub's reads through it, never one that comments, reviews, merges or edits",
 ];
+// Google Calendar's OAuth scope Herdr asks for: read-only, calendars and their events (Google can't write through it).
+export const GOOGLECALENDAR_SCOPES = ["https://www.googleapis.com/auth/calendar.readonly"];
+export const GOOGLECALENDAR_PERMISSIONS = [
+  "See your calendars' names and the events in them: titles, times, time zones and whether they're cancelled",
+  "Read-only: Google doesn't let this sign-in create, change, accept or delete an event",
+];
 // The scopes asked for each service's sign-in.
-export const scopesOf = (service) => (service === "github" ? GITHUB_SCOPES : service === "slack" ? SLACK_USER_SCOPES : []);
+export const scopesOf = (service) => (service === "github" ? GITHUB_SCOPES : service === "slack" ? SLACK_USER_SCOPES : service === "googlecalendar" ? GOOGLECALENDAR_SCOPES : []);
 // The same, as the person reads them before signing in.
 export const SLACK_PERMISSIONS = [
   "See the names of your channels, direct messages and people",
@@ -88,7 +99,8 @@ export function disclosure({ wsName, service }) {
       ["Workspace", `${wsName} only. Other workspaces don't see this account.`],
       ["Service", `${s.name}, read-only`],
       ["Who handles it", `Your browser signs in to ${s.name}. Composio, under your own project, keeps the credentials and passes read results to this Mac. Herdr never sees your password or token.`],
-      ["Permissions", s.id === "slack" ? SLACK_PERMISSIONS.join(". ") + "." : s.id === "github" ? GITHUB_PERMISSIONS.join(". ") + "." : "Read-only"],
+      ["Permissions", s.id === "slack" ? SLACK_PERMISSIONS.join(". ") + "." : s.id === "github" ? GITHUB_PERMISSIONS.join(". ") + "."
+        : s.id === "googlecalendar" ? GOOGLECALENDAR_PERMISSIONS.join(". ") + "." : "Read-only"],
     ],
     go: "Continue in browser",
   };
@@ -170,6 +182,10 @@ function identityOf(v, service = "slack") {
     const user = GITHUB_ID.test(String(i.user ?? "")) ? String(i.user) : null, login = GITHUB_LOGIN.test(str(i.userName)) ? i.userName : null;
     return user && login ? { team: "github.com", teamName: "GitHub", user, userName: login, origin: GITHUB_ORIGIN } : null;
   }
+  if (service === "googlecalendar") {
+    const email = str(i.user).toLowerCase();
+    return GOOGLE_EMAIL.test(email) ? { team: "google.com", teamName: "Google", user: email, userName: email, origin: GOOGLECALENDAR_ORIGIN } : null;
+  }
   const team = SLACK_TEAM.test(str(i.team)) ? i.team : null, user = SLACK_USER.test(str(i.user)) ? i.user : null;
   if (!team || !user) return null;
   return { team, teamName: label(i.teamName) || team, user, userName: label(i.userName) || user, origin: SLACK_ORIGIN.test(str(i.origin)) ? i.origin : null };
@@ -206,12 +222,13 @@ export function parseConnections(text) {
 }
 export const serializeConnections = (f) => JSON.stringify(f, null, 2) + "\n";
 
-// A new connection's name: Slack's team name, GitHub's login.
-const nameBase = (id, service) => (service === "github" ? id.userName : id.teamName);
+// A new connection's name: Slack's team name, GitHub's login, a Google account's address.
+const nameBase = (id, service) => (service === "github" || service === "googlecalendar" ? id.userName : id.teamName);
 // Two identities are the same account: the same team and the same person in it (GitHub: the same user id).
 export const identityMatches = (a, b) => Boolean(a && b && a.team === b.team && a.user === b.user);
 // "Acme · Alex (T0123ABC)": the verified identity, as pickers and rows show it.
 export const identityLabel = (c) => (!c?.identity ? "" : c.service === "github" ? `@${c.identity.userName} on GitHub (id ${c.identity.user})`
+  : c.service === "googlecalendar" ? `${c.identity.userName} on Google Calendar`
   : `${c.identity.teamName} · ${c.identity.userName} (${c.identity.team})`);
 // "Slack · Acme": the account by its name and service.
 export const connectionLabel = (c) => `${serviceOf(c?.service)?.name ?? c?.service} · ${c?.name ?? ""}`;

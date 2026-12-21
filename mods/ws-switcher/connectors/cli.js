@@ -5,13 +5,14 @@
 //
 //   node cli.js status
 //   node cli.js verify                                   the key in Secrets is a working key of the same project
-//   node cli.js connect --ws W --service slack|github --attempt a-… [--for c-…]   a sign-in for W: the link opened in the
+//   node cli.js connect --ws W --service slack|github|googlecalendar --attempt a-… [--for c-…]   a sign-in for W: the link opened in the
 //                                                        browser here (--for: Reconnect that account, same identity only)
 //   node cli.js finish  --ws W --attempt a-… [--wait S]  waits (S seconds at most) for that sign-in, verifies it, saves it
 //   node cli.js cancel  --ws W --attempt a-…             the sign-in taken back; W's connections untouched
 //   node cli.js rename  --ws W --connection c-… --name N
-//   node cli.js browse  --ws W --connection c-…          Slack: channels and people; GitHub: repositories (names and
-//                                                        ids, never a message or a pull request)
+//   node cli.js browse  --ws W --connection c-…          Slack: channels and people; GitHub: repositories; Google
+//                                                        Calendar: calendars (names and ids, never a message, a pull
+//                                                        request or an event)
 //   node cli.js disconnect --ws W --connection c-…       off here at once, then Composio asked to revoke the sign-in
 //   node cli.js revoke  --ws W --connection c-…          that revocation tried again (access here stays off)
 //
@@ -20,7 +21,7 @@ import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
-  SERVICES, serviceOf, scopesOf, ATTEMPT_MS, GITHUB_ORIGIN, composioUser, bindingOf, projectView, finishAttempt, connectionNameProblem,
+  SERVICES, serviceOf, scopesOf, ATTEMPT_MS, GITHUB_ORIGIN, GOOGLECALENDAR_ORIGIN, GOOGLE_EMAIL, composioUser, bindingOf, projectView, finishAttempt, connectionNameProblem,
   identityMatches, identityLabel, attemptId, connId, plainWs, label, accessOf,
 } from "../connfacts.js";
 import { client, ComposioError, listIn } from "./composio.js";
@@ -30,9 +31,9 @@ import {
 } from "./store.js";
 import { knownAgent } from "../vault/caller.js";
 
-const TOOLKIT = { slack: "slack", github: "github" };
-// Where an auth config takes its scopes: Slack's user token scopes, GitHub's OAuth scopes.
-const SCOPE_FIELD = { slack: "user_scopes", github: "scopes" };
+const TOOLKIT = { slack: "slack", github: "github", googlecalendar: "googlecalendar" };
+// Where an auth config takes its scopes: Slack's user token scopes, GitHub's and Google's OAuth scopes.
+const SCOPE_FIELD = { slack: "user_scopes", github: "scopes", googlecalendar: "scopes" };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function parse(argv) {
@@ -63,8 +64,19 @@ export async function githubIdentity(api, account) {
   if (!/^[1-9][0-9]{0,14}$/.test(id) || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(login)) throw new ConnectorError("identity", "GitHub didn't say which account this is");
   return { team: "github.com", teamName: "GitHub", user: id, userName: login, origin: GITHUB_ORIGIN };
 }
+// The Google account a Google Calendar sign-in is (GOOGLECALENDAR_GET_CALENDAR on "primary"): the primary calendar's
+// id is the account's address. Also its time zone, for the screens (not part of the identity).
+const objectWith = (d, k) => [d, d?.calendar, d?.details, d?.response_data, d?.data].find((x) => x && typeof x === "object" && !Array.isArray(x) && x[k] != null) ?? null;
+export async function calendarIdentity(api, account) {
+  const d = await api.tool("GOOGLECALENDAR_GET_CALENDAR", account, { calendar_id: "primary" });
+  const c = objectWith(d, "id");
+  const email = String(c?.id ?? "").toLowerCase();
+  if (!GOOGLE_EMAIL.test(email)) throw new ConnectorError("identity", "Google didn't say which account this is");
+  return { team: "google.com", teamName: "Google", user: email, userName: email, origin: GOOGLECALENDAR_ORIGIN, timeZone: typeof c.timeZone === "string" ? c.timeZone.slice(0, 64) : null };
+}
 // Who an account of a service signs in as.
-export const identityFor = (api, service, account) => (service === "github" ? githubIdentity(api, account) : slackIdentity(api, account));
+export const identityFor = (api, service, account) => (service === "github" ? githubIdentity(api, account)
+  : service === "googlecalendar" ? calendarIdentity(api, account) : slackIdentity(api, account));
 
 // The Composio account is this workspace's, in this project, active: else ConnectorError (nothing read).
 export async function checkAccount(api, project, ws, service, account) {
@@ -263,6 +275,7 @@ export async function browse({ ws, connection, fetchFn }) {
     const id = await identityFor(api, c.service, c.account);
     if (!identityMatches(id, c.identity)) return { ok: false, outcome: "identity", error: `${c.name} now signs in as ${identityLabel({ service: c.service, identity: id })}, not the account it was connected as: nothing was listed` };
     if (c.service === "github") return githubRepos(api, c);
+    if (c.service === "googlecalendar") return calendarList(api, c, id.timeZone);
     const pages = async (slug, args, key, max) => {
       const out = [];
       let cursor = null;
@@ -325,6 +338,29 @@ async function githubRepos(api, c) {
     if (page === 10) more = true;
   }
   return { ok: true, service: "github", me: { id: c.identity.user, name: c.identity.userName }, repos, more };
+}
+
+// A Google account's calendars for Setup: id, name, its time zone and whether it's the primary one, never an event.
+// GOOGLECALENDAR_LIST_CALENDARS, 250 a page, 4 pages at most. A free/busy-only calendar is left out (no titles to
+// read) and counted.
+export const CALENDAR_ID = /^[A-Za-z0-9._%+#-]{1,200}@[A-Za-z0-9.-]{1,200}$/;
+async function calendarList(api, c, timeZone) {
+  const calendars = [];
+  let more = false, freeBusy = 0, token = null;
+  for (let page = 1; page <= 4; page++) {
+    const d = await api.tool("GOOGLECALENDAR_LIST_CALENDARS", c.account, { max_results: 250, ...(token ? { page_token: token } : {}) });
+    const list = listIn(d, ["items", "calendars"]) ?? [];
+    for (const x of list) {
+      const id = String(x?.id ?? "");
+      if (!CALENDAR_ID.test(id) || x.deleted) continue;
+      if (x.accessRole === "freeBusyReader") { freeBusy++; continue; }
+      calendars.push({ id, name: label(x.summaryOverride || x.summary) || id, primary: Boolean(x.primary) || id.toLowerCase() === c.identity.user, timeZone: typeof x.timeZone === "string" ? x.timeZone.slice(0, 64) : null });
+    }
+    token = d?.nextPageToken ?? d?.next_page_token ?? null;
+    if (!token) break;
+    if (page === 4) more = true;
+  }
+  return { ok: true, service: "googlecalendar", me: { id: c.identity.user, name: c.identity.userName }, timeZone, calendars, freeBusy, more };
 }
 
 // Disconnect: the connection leaves this workspace at once (under the lock, so no read starts from it and a read
