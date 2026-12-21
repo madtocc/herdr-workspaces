@@ -16,8 +16,8 @@
 //   watch(account, { calendars, from, to })  the identity, then list_events on each calendar over [from, to) (100 a
 //                                            page, LIST_PAGES pages), every occurrence of a repeating event on its own
 //   lookup(account, { events })              the identity, then get_event for each followed meeting gone from the range
-import { readRun, RunError, listRefused, invented, misshapen } from "./claude.js";
-import { holds } from "./guard.js";
+import { readRun, RunError, listRefused, invented, shortened, misshapen } from "./claude.js";
+import { holds, outer, pagesLeft } from "./guard.js";
 import { GOOGLE_EMAIL, GOOGLECALENDAR_ORIGIN, label } from "../connfacts.js";
 
 export const CALENDAR_ID = /^[A-Za-z0-9._%+#-]{1,200}@[A-Za-z0-9.-]{1,200}$/;
@@ -100,6 +100,17 @@ function eventOf(e, calendar) {
     title: label(e.title, 200), recurring: Boolean(str(e.recurringEventId)), organizer: label(e.organizer, 80) || null,
     link: /^https:\/\/(www\.google\.com\/calendar|calendar\.google\.com\/calendar)\/[A-Za-z0-9/_?=&%.-]{1,300}$/.test(link) ? link : null };
 }
+// The run's copy of an event with each field as Google's own answer gave it, where it did (raw: the events it returned).
+function asReturned(e, raw) {
+  const o = raw.find((x) => x.id === str(e?.id).trim());
+  if (!o) return e;
+  const time = (v) => str(v?.dateTime) || str(v?.date);
+  const own = { status: o.status, start: time(o.start), end: time(o.end), timeZone: o.start?.timeZone, updated: o.updated, recurringEventId: o.recurringEventId,
+    organizer: str(o.organizer?.displayName) || str(o.organizer?.email), htmlLink: o.htmlLink };
+  return { ...e, ...Object.fromEntries(Object.entries(own).filter(([, v]) => str(v))), title: str(o.summary) };
+}
+// The events list_events really returned (none when its answer isn't JSON with a list of them).
+const listOf = (calls) => calls.filter((c) => !c.isError).flatMap((c) => { const o = outer(c); return arr(o?.events ?? o?.items).filter((x) => obj(x) && str(x.id)); });
 const EVENT = { type: "object", required: ["calendar", "id"], properties: {
   calendar: { type: "string" }, id: { type: "string" }, status: { type: "string" }, start: { type: "string" }, end: { type: "string" }, timeZone: { type: "string" },
   updated: { type: "string" }, title: { type: "string" }, recurringEventId: { type: "string" }, organizer: { type: "string" }, htmlLink: { type: "string" },
@@ -113,9 +124,10 @@ const errWord = (s) => {
 };
 
 // An approved watch's read: the events of each selected calendar between from and to (ISO dateTimes with this Mac's
-// offset). { me, calendars: { [id]: { timeZone, accessRole, truncated, error } }, events: [event], usage, calls }.
-// The caller checks every event against the selection. A one-time lookup reads one calendar the same way, its run allowed
-// only list_events (opts.op "lookup").
+// offset). { me, calendars: { [id]: { timeZone, accessRole, truncated, partial, error } }, events: [event], usage, calls }.
+// partial: the run left out an event Google returned, or never asked for that calendar. The caller checks every event
+// against the selection. A one-time lookup reads one calendar the same way, its run allowed only list_events (opts.op
+// "lookup").
 export async function watch(account, { calendars, from, to }, { op = "watch", ...opts } = {}) {
   const ids = arr(calendars).filter((c) => CALENDAR_ID.test(c));
   const spec = { op: "watch", identity: IDENTITY_CALL, pagesPerCalendar: LIST_PAGES,
@@ -136,11 +148,21 @@ export async function watch(account, { calendars, from, to }, { op = "watch", ..
     if (!CALENDAR_ID.test(id)) throw misshapen(r, "The read run's answer named a calendar without Google's id");
     cals[id] = { timeZone: zoneOf(c.timeZone), accessRole: label(c.accessRole, 30) || null, truncated: c.truncated === true, error: str(c.error) ? errWord(c.error) : null };
   }
+  // What Google's own answers held, calendar by calendar: a page left unread, or an event the run didn't list.
+  const callsOf = (cal) => r.ledger.of("list_events", (i) => i.calendarId === cal), raws = {};
+  for (const [id, c] of Object.entries(cals)) {
+    raws[id] = listOf(callsOf(id));
+    c.truncated ||= pagesLeft(callsOf(id));
+    const listed = new Set(arr(r.output.events).filter((e) => str(e?.calendar).trim() === id).map((e) => str(e?.id).trim()));
+    c.partial = !c.error && (!callsOf(id).some((x) => !x.isError) || raws[id].some((x) => !listed.has(x.id)));
+  }
+  // A one-time read is handed over once: with an event left out, nothing of it is.
+  if (op === "lookup" && Object.values(cals).some((c) => c.partial)) throw shortened(r, "an event");
   const events = [];
   for (const e of arr(r.output.events)) {
     const cal = str(e?.calendar).trim();
     if (!CALENDAR_ID.test(cal)) throw misshapen(r, "The read run's answer had an event without its calendar");
-    const ev = eventOf(e, cal);
+    const ev = eventOf(asReturned(e, raws[cal] ?? []), cal);
     if (!ev) throw misshapen(r, "The read run's answer had an event without Google's id");
     if (!r.ledger.has(ev.id, "list_events", (i) => i.calendarId === cal)) throw invented(r, "an event");
     events.push(ev);
@@ -173,7 +195,7 @@ export async function lookup(account, { events }, opts = {}) {
     if (e.found === false || (str(e.error) && errWord(e.error) === "not_found")) { out.push({ calendar: cal, id, found: false }); continue; }
     if (str(e.error)) { out.push({ calendar: cal, id, error: errWord(e.error) }); continue; }
     if (!returned) throw invented(r, "an event");
-    const ev = eventOf(e, cal);
+    const ev = eventOf(asReturned(e, own.flatMap((c) => (c.isError ? [] : [outer(c), outer(c)?.event].filter((x) => obj(x) && str(x.id))))), cal);
     if (ev) out.push({ ...ev, found: true });
   }
   return { me, events: out, usage: r.usage, calls: r.calls };

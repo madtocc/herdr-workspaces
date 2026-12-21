@@ -289,3 +289,5 @@ export async function readRun({ account, service, op, task, schema, bin = claude
 }
 // An answer that lists something its tools didn't return for that resource: rejected whole (r: readRun's own answer).
 export const invented = (r, what) => new RunError("stray", `The read run listed ${what} that its tools didn't return for what was asked, ${STRAY}`, { why: "answer", usage: r.usage, calls: r.calls });
+// One that leaves out something they did return: a one-time read is rejected whole (a watch keeps its position and says so).
+export const shortened = (r, what) => new RunError("stray", `The read run left out ${what} that its tools returned, ${STRAY}`, { why: "short", usage: r.usage, calls: r.calls });

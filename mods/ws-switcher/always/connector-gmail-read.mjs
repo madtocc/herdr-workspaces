@@ -213,7 +213,8 @@ if (asks.length) {
     if (!l.found) { gap(a.id, "not_found"); continue; }
     if (!/^[A-Z][A-Z_]*$/.test(a.id) && l.name && l.name !== a.name.trim()) { gap(a.id, "renamed_in_gmail"); continue; }
     if (r.error) { gap(a.id, r.error); continue; }
-    if (r.truncated) gap(a.id, "too_many_messages");
+    // Left out by the run: said, and found by the next checks (what's received in the last 3 days and not seen is new).
+    if (r.truncated) gap(a.id, "too_many_messages"); else if (r.partial) gap(a.id, "incomplete_answer");
     for (const m of r.messages) {
       // Judged on its own labels: another message of a listed conversation without this label isn't listed under it.
       if (!m.labelIds.includes(a.id)) continue;

@@ -9,7 +9,8 @@
 // read-only in Google's reference (search_threads, list_labels, get_message).
 //
 // Who the account is: Google's Gmail server has no profile tool and doesn't name the account, so it's told by the account's
-// own sent mail: search_threads "in:sent" (5 threads, metadata only: no subject, no text), the sender of each message
+// own sent mail: search_threads "in:sent" (SENT_THREADS threads, metadata only: no subject, no text; enough of them that
+// a week of writing from another of its addresses doesn't change which one it uses most), the sender of each message
 // labeled SENT. A mailbox can send as more than one address (send-as aliases), so an address among them proves nothing by
 // itself: another mailbox may send as it too. Adding keeps every address seen and which one was used most
 // (identity.senders, identity.top), and the person says which is the account's when there's more than one. A check of a
@@ -27,8 +28,8 @@
 //   open(account, { ids, expect })             the identity, then get_message in MINIMAL format for each new message
 //                                              (sender, subject, Gmail's snippet, date, labels; never the body or an
 //                                              attachment, never another message of its conversation)
-import { readRun, RunError, listRefused, invented, misshapen } from "./claude.js";
-import { holds } from "./guard.js";
+import { readRun, RunError, listRefused, invented, shortened, misshapen } from "./claude.js";
+import { holds, outer, pagesLeft } from "./guard.js";
 import { GOOGLE_EMAIL, GMAIL_ORIGIN, label, gmailLabelOk, gmailSenders } from "../connfacts.js";
 
 const MESSAGE_ID = /^[A-Za-z0-9_-]{6,64}$/;
@@ -57,29 +58,44 @@ export function gmailQuery(id, name) {
 }
 
 const ME = { type: "object", required: ["sent"], properties: { sent: { type: "array", items: { type: "string" } } } };
-const IDENTITY_CALL = { tool: "search_threads", args: { query: "in:sent", pageSize: 5, view: "THREAD_VIEW_METADATA_ONLY" } };
+export const SENT_THREADS = 25;
+const IDENTITY_CALL = { tool: "search_threads", args: { query: "in:sent", pageSize: SENT_THREADS, view: "THREAD_VIEW_METADATA_ONLY" } };
 const ME_WORDS = "First call search_threads once with exactly the identity call's arguments (the account's latest sent mail, metadata only). " +
   "In `me`, give as sent the sender address of every message in that answer whose labelIds include SENT, newest first.";
 const NOT_ME = "Gmail's connector didn't say which account this is (Herdr reads the address from the account's sent mail: it needs one sent message)";
 
-const ME_RULE = { tool: "search_threads", args: { query: "in:sent", view: "THREAD_VIEW_METADATA_ONLY" }, loose: { pageSize: 5 } };
+const ME_RULE = { tool: "search_threads", args: { query: "in:sent", view: "THREAD_VIEW_METADATA_ONLY" }, loose: { pageSize: SENT_THREADS } };
 const isMe = (i) => i.query === "in:sent" && !i.pageToken;
 
-// The account in a connection's identity shape, from the run's `me`: the senders the identity call really returned.
-// expect: the identity a known account was added with (it stays that one, or comes back `unsure` with why).
+// The messages a search really returned, each with its thread's id: [{ id, threadId, sender, date, labelIds }] (empty when
+// Gmail's answer isn't JSON with a list of threads: nothing to compare the run's copy with).
+const rawOf = (calls) => calls.filter((c) => !c.isError).flatMap((c) => arr(outer(c)?.threads).flatMap((t) => arr(t?.messages).filter((m) => obj(m) && str(m.id)).map((m) => ({ threadId: t.id, ...m }))));
+const addressIn = (s) => (/<([^<>\s]+)>\s*$/.exec(str(s))?.[1] ?? str(s)).trim().toLowerCase();
+
+// The account in a connection's identity shape: the senders the identity call really returned (the run's copy of them, `me`,
+// only when that answer can't be read here). expect: the identity a known account was added with (it stays that one, or
+// comes back `unsure` with why).
 function meOf(r, expect = null) {
-  const sent = arr(obj(r.output?.me)?.sent).map((x) => str(x).trim().toLowerCase()).filter((x) => GOOGLE_EMAIL.test(x)).slice(0, 50);
-  if (!sent.length) throw misshapen(r, NOT_ME);
-  if (sent.some((x) => !r.ledger.has(x, "search_threads", isMe, { fold: true }))) throw invented(r, "an account");
-  return { team: "google.com", teamName: "Google", origin: GMAIL_ORIGIN, ...gmailSenders(sent, expect) };
+  const clean = (l) => l.filter((x) => GOOGLE_EMAIL.test(x)).slice(0, 5 * SENT_THREADS);
+  const said = clean(arr(obj(r.output?.me)?.sent).map((x) => str(x).trim().toLowerCase()));
+  if (!said.length) throw misshapen(r, NOT_ME);
+  if (said.some((x) => !r.ledger.has(x, "search_threads", isMe, { fold: true }))) throw invented(r, "an account");
+  const sent = clean(rawOf(r.ledger.of("search_threads", isMe).slice(0, 1)).filter((m) => arr(m.labelIds).includes("SENT")).map((m) => addressIn(m.sender)));
+  return { team: "google.com", teamName: "Google", origin: GMAIL_ORIGIN, ...gmailSenders(sent.length ? sent : said, expect) };
 }
-// The labels Gmail gave a message, as the model copied them: each one really in the answer the message came in.
+// A message's labels: Gmail's own list of them. What the run copied must be in it (or, when its answer isn't JSON, in the
+// answer the message came in).
 function labelsOf(r, m, id, tool, test) {
-  const given = arr(m.labelIds).map((v) => str(v)).filter((v) => /^[A-Za-z0-9_-]{1,64}$/.test(v)).slice(0, 50);
-  const own = r.ledger.objects(id, tool, test).map((o) => o.labelIds).filter(Array.isArray);
-  if (own.length ? !own.some((l) => given.every((x) => l.includes(x))) : given.some((x) => !r.ledger.has(x, tool, test))) throw invented(r, "a label");
-  return given;
+  const plain = (l) => arr(l).map((v) => str(v)).filter((v) => /^[A-Za-z0-9_-]{1,64}$/.test(v)).slice(0, 50);
+  const given = plain(m.labelIds), own = r.ledger.objects(id, tool, test).map((o) => o.labelIds).filter(Array.isArray);
+  const has = own.find((l) => given.every((x) => l.includes(x)));
+  if (own.length ? !has : given.some((x) => !r.ledger.has(x, tool, test))) throw invented(r, "a label");
+  return has ? plain(has) : given;
 }
+// Whether those searches returned a message under a label that the run didn't list.
+const leftOut = (calls, listed, labelId) => rawOf(calls).some((m) => !listed.some((x) => x.id === m.id) && (!Array.isArray(m.labelIds) || m.labelIds.includes(labelId)));
+// A message's field as Gmail gave it, else the run's copy.
+const fieldOf = (r, id, tool, test, key, copy) => { const v = r.ledger.objects(id, tool, test).map((o) => o[key]).find((x) => typeof x === "string"); return v ?? copy; };
 export async function identity(account, { expect = null } = {}, opts = {}) {
   const r = await readRun({ ...opts, account, service: "gmail", op: "identity",
     task: { words: `${ME_WORDS} Call nothing else.`, spec: { op: "identity", identity: IDENTITY_CALL }, rules: [ME_RULE] }, schema: { type: "object", required: ["me"], properties: { me: ME } } });
@@ -133,8 +149,9 @@ const minuteOf = (d) => { const t = Date.parse(str(d)); return Number.isNaN(t) ?
 
 // An approved watch's list: each selected label's messages received from `after` (Gmail's YYYY/MM/DD), as ids, threads,
 // dates and labels only. labels: [{ id, name, query }] (gmailQuery). { me, labels: { [id]: { found, name } }, results:
-// { [id]: { error, truncated, messages: [{ id, thread, minute, labelIds }] } }, usage, calls }. The caller checks
-// every result against the selection.
+// { [id]: { error, truncated, partial, messages: [{ id, thread, minute, labelIds }] } }, usage, calls }. partial: the run
+// left out a message Gmail returned under that label, or never made its search. The caller checks every result against
+// the selection.
 export async function watch(account, { labels, after, expect = null }, opts = {}) {
   const asks = arr(labels).filter((l) => gmailLabelOk(l?.id) && str(l?.query));
   const spec = { op: "watch", identity: IDENTITY_CALL, labels: { tool: "list_labels", args: {}, ids: asks.map((l) => l.id) }, pagesPerLabel: LIST_PAGES,
@@ -172,9 +189,12 @@ export async function watch(account, { labels, after, expect = null }, opts = {}
       if (!MESSAGE_ID.test(mid) || !MESSAGE_ID.test(thread)) throw misshapen(r, "The read run's answer had a message without Gmail's ids");
       if (!r.ledger.has(mid, "search_threads", own) || !r.ledger.has(thread, "search_threads", own)) throw invented(r, "a message");
       const labelIds = labelsOf(r, m, mid, "search_threads", own);
-      messages.push({ id: mid, thread, minute: minuteOf(m.date), labelIds });
+      messages.push({ id: mid, thread, minute: minuteOf(fieldOf(r, mid, "search_threads", own, "date", m.date)), labelIds });
     }
-    results[id] = { error: str(x.error) ? errWord(x.error) : null, truncated: x.truncated === true, messages };
+    // Cut short, or with a message left out: as Gmail's own answers say, whatever the run does.
+    const calls = r.ledger.of("search_threads", own);
+    results[id] = { error: str(x.error) ? errWord(x.error) : null, truncated: x.truncated === true || pagesLeft(calls),
+      partial: !calls.some((c) => !c.isError) || leftOut(calls, messages, id), messages };
   }
   return { me, labels: found, results, usage: r.usage, calls: r.calls, toolErrors: r.errors };
 }
@@ -204,9 +224,12 @@ export async function recent(account, { label: l, pageSize, pageToken = null, ex
     if (!MESSAGE_ID.test(mid) || !MESSAGE_ID.test(thread)) throw misshapen(r, "The read run's answer had a message without Gmail's ids");
     if (messages.some((x) => x.id === mid)) continue;
     if (!r.ledger.has(mid, "search_threads", own) || !r.ledger.has(thread, "search_threads", own)) throw invented(r, "a message");
-    messages.push({ id: mid, thread, minute: minuteOf(m.date), labelIds: labelsOf(r, m, mid, "search_threads", own) });
+    messages.push({ id: mid, thread, minute: minuteOf(fieldOf(r, mid, "search_threads", own, "date", m.date)), labelIds: labelsOf(r, m, mid, "search_threads", own) });
   }
-  const given = str(r.output.nextPageToken), next = given && r.ledger.of("search_threads", own).some((c) => c.text.includes(given)) ? given : "";
+  // Its own search is the last one (the identity's asks for the same words when the label is Sent).
+  const page = r.ledger.of("search_threads", own).slice(-1);
+  if (!str(r.output.error) && leftOut(page, messages, l.id)) throw shortened(r, "a message");
+  const said = str(r.output.nextPageToken), given = (page[0]?.isError ? "" : str(outer(page[0])?.nextPageToken)) || said, next = given && page.some((c) => c.text.includes(given)) ? given : "";
   return { me, messages, next: next && next.length <= 400 && /^[\x21-\x7e]+$/.test(next) ? next : null, error: str(r.output.error) ? errWord(r.output.error) : null, usage: r.usage, calls: r.calls };
 }
 
@@ -234,11 +257,12 @@ export async function open(account, { ids, expect = null }, { op = "watch", ...o
     if (!calls.length || (returned && m.found === false && !calls.some((c) => /not.?found|\b404\b|\b410\b/i.test(c.text)))) throw invented(r, "a message");
     if (m.found === false || (str(m.error) && errWord(m.error) === "not_found")) { out.push({ id, found: false }); continue; }
     if (str(m.error)) { out.push({ id, found: true, error: errWord(m.error) }); continue; }
-    const t = Date.parse(str(m.date));
-    const sender = str(m.sender).trim().toLowerCase();
+    // The words are Gmail's own, whatever the run copied.
+    const as = (key, copy) => fieldOf(r, id, "get_message", own, key, copy), t = Date.parse(str(as("date", m.date)));
+    const from = addressIn(as("sender", "")), sender = GOOGLE_EMAIL.test(from) ? from : str(m.sender).trim().toLowerCase();
     if (!returned || (GOOGLE_EMAIL.test(sender) && !r.ledger.has(sender, "get_message", own, { fold: true }))) throw invented(r, "a message");
     out.push({ id, found: true, sender: GOOGLE_EMAIL.test(sender) ? sender : label(m.sender, 120) || null, senderName: label(m.senderName, 80) || null,
-      subject: str(m.subject).slice(0, 400), snippet: str(m.snippet).slice(0, 600), ms: Number.isNaN(t) ? null : t,
+      subject: str(as("subject", m.subject)).slice(0, 400), snippet: str(as("snippet", m.snippet)).slice(0, 600), ms: Number.isNaN(t) ? null : t,
       labelIds: labelsOf(r, m, id, "get_message", own) });
   }
   return { me, messages: out, usage: r.usage, calls: r.calls };

@@ -167,6 +167,21 @@ export function writeEventIds(ws, agent, source, ids) {
   writeAtomic(eventIdsFile(ws, agent, source), JSON.stringify({ v: 1, ids }) + "\n");
 }
 
+// How long a stretch of time (seconds) a Slack source's next read asks for, after one that ran out of time: { v: 1, s }.
+// Not a position: without it a read asks for everything since the position. Gone once the source has caught up.
+// <ws>/stretch/<agent>.<source>.json, 0600.
+const stretchFile = (ws, agent, source) => {
+  if (!plainWs(agent) || !plainWs(source)) throw new ConnectorError("usage", "not an agent or source id");
+  return path.join(wsDir(ws), "stretch", `${agent}.${source}.json`);
+};
+export function readStretch(ws, agent, source) {
+  try { const s = JSON.parse(readText(stretchFile(ws, agent, source)) ?? "null")?.s; return Number.isInteger(s) && s > 0 ? s : null; } catch { return null; }
+}
+export function writeStretch(ws, agent, source, s) {
+  if (s != null) writeAtomic(stretchFile(ws, agent, source), JSON.stringify({ v: 1, s }) + "\n");
+  else try { fs.unlinkSync(stretchFile(ws, agent, source)); } catch { /* none was kept */ }
+}
+
 export const usageFile = (ws) => path.join(wsDir(ws), "usage.jsonl");
 export function appendUsage(ws, rec) {
   const file = usageFile(ws);

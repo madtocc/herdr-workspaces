@@ -265,6 +265,7 @@ cals: for (const [calId, name] of Object.entries(calendars)) {
   if (c.error) { gap(c.error); continue; }
   if (c.accessRole === "freeBusyReader") { gap("free_busy_only"); continue; }
   if (c.truncated) { gap("too_many_events"); continue; }
+  if (c.partial) { gap("incomplete_answer"); continue; } // the run left out an event: its position stays, read again next check
   const present = new Map();
   for (const e of got.events.filter((x) => x.calendar === calId)) {
     const t = timesOf(e, c.timeZone);

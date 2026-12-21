@@ -235,6 +235,8 @@ export function refOk(ref, { folders = [], origins = [] } = {}) {
 const refOf = (it) => (it.url != null && it.path != null ? { url: it.url, path: it.path }
   : it.url != null ? { url: it.url } : { path: it.path, ...(it.line != null ? { line: it.line } : {}) });
 
+// The longest position a source may give: a Slack source names 40 conversations that are behind and 20 threads in one.
+export const CURSOR_MAX = 2048;
 // A page checked against the exchange: { ok, error }. `cursor` is the position it was asked from.
 export function validatePage(page, { limit = PAGE_LIMIT, cursor = null, bytes = null, folders = [], origins = [] } = {}) {
   if (bytes != null && bytes > PAGE_MAX_BYTES) return { ok: false, error: `the page is over ${PAGE_MAX_BYTES / 1024} KiB` };
@@ -243,7 +245,7 @@ export function validatePage(page, { limit = PAGE_LIMIT, cursor = null, bytes = 
   if (p.version !== VERSION) return { ok: false, error: `the page isn't version ${VERSION}` };
   if (!Array.isArray(p.items)) return { ok: false, error: "the page has no items list" };
   if (p.items.length > limit) return { ok: false, error: `the page has ${p.items.length} items, over its limit of ${limit}` };
-  if (!(p.next === null || (typeof p.next === "string" && p.next.length <= 512))) return { ok: false, error: "next isn't a string or null" };
+  if (!(p.next === null || (typeof p.next === "string" && p.next.length <= CURSOR_MAX))) return { ok: false, error: "next isn't a string or null" };
   if (typeof p.more !== "boolean") return { ok: false, error: "more isn't true or false" };
   if (p.more && (p.next == null || p.next === cursor)) return { ok: false, error: "the page says there's more but repeats its cursor" };
   // Optional: what it couldn't read this time (a coverage gap): [{ ref, name, why }], 50 at most.

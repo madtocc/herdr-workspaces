@@ -4,7 +4,9 @@
 //   - every tool call's input is compared with the task's rules as it's made (strayCall): a tool, a conversation, a thread,
 //     a search, a label, a message, a calendar, an event or a page token the task doesn't name stops the run there;
 //   - every item the run lists must be in what the tools really returned for that very resource (Ledger.has): one listed
-//     under another resource, or made up, rejects the whole answer.
+//     under another resource, or made up, rejects the whole answer;
+//   - what the run leaves out or words differently is told from the raw answers as well (each service's module): a message
+//     or event it didn't list, a page it didn't follow.
 // Pure: nothing is kept, logged or shown. A run's ledger holds what its tools returned, in memory, until its answer is checked.
 //
 // A rule: { tool: "slack_read_channel", args: { channel_id: "C…" }, page: "cursor", loose: { limit: 100 } }
@@ -75,6 +77,23 @@ export class Ledger {
   objects(id, tool, test, key = "id") { return this.of(tool, test).filter((c) => !c.isError).flatMap((c) => c.objects.filter((o) => String(o[key] ?? "") === id)); }
   // Whether one of those calls returned the id.
   has(id, tool, test, opts) { return this.of(tool, test).some((c) => !c.isError && holds(c.text, id, opts)); }
+}
+
+// What a run leaves out is judged on the raw answers too. Only an answer's own fields count here, never JSON that came
+// inside a message's or an event's text.
+// The answer's own object (inside one that only wraps it in a text), or null when it isn't JSON.
+export function outer(c) {
+  const o = c?.objects[0] ?? null, only = o ? Object.values(o) : [];
+  return only.length === 1 && typeof only[0] === "string" && only[0].trim().startsWith("{") && c.objects[1] ? c.objects[1] : o;
+}
+// Whether the calls of one list left a next page unread: a nextPageToken no later call asked with.
+export function pagesLeft(calls) {
+  const used = calls.map((c) => String(c.input.pageToken ?? ""));
+  return calls.some((c) => {
+    if (c.isError) return false;
+    const o = outer(c), token = o ? o.nextPageToken : /next_?page_?token\W{1,6}([\w=+/-]{4,})/i.exec(c.text)?.[1];
+    return !blank(token) && !used.includes(String(token));
+  });
 }
 
 const known = (input) => Object.entries(input).filter(([, v]) => !blank(v));

@@ -243,7 +243,7 @@ function refusalOf(e, c) {
       plan: `${c.name}'s Claude account reached its plan's usage limit: ask again later`, rate: `${c.name} is being asked too often just now: ask again in a few minutes`,
       tool: e.message, output: "The read run's answer wasn't in the expected shape", timeout: "The read run took too long and was stopped",
       // Steered by something it read, or listing what its tools never returned for the approved resource.
-      stray: e.why === "denied" ? e.message : "The read run went outside the approved resource, so the whole result was withheld",
+      stray: e.why === "denied" || e.why === "short" ? e.message : "The read run went outside the approved resource, so the whole result was withheld",
       no_permission: `${c.name}: ${e.message}`, usage: e.message }[e.kind] ?? e.message;
   }
   return "The read stopped on an error in Herdr";
