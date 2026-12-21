@@ -189,6 +189,21 @@ export function serviceNeed(accounts, service) {
 }
 // The Claude accounts a service can be added from (its connector answers), main first.
 export const usableAccounts = (accounts, service) => arr(accounts?.claude).filter((a) => a.signedIn !== false && a.servers?.[service] === "connected");
+// The commands a GitHub fix is made with, in a terminal (Herdr never signs gh in or out itself).
+export const GH_LOGIN_COMMAND = "gh auth login", GH_REFRESH_COMMAND = "gh auth refresh";
+// Setup's way to a missing account (criterion 15): a workspace with no account of the service gets the one step that
+// stands between it and one. { fix, words, button }: fix "add" (this Mac can supply it: add it in Connectors, where its
+// identity is read), else serviceNeed's fix (accounts: Settings > Accounts; claude-connectors: claude.ai's connector
+// settings; gh-login: gh auth login in a terminal; check: look at this Mac's accounts; install: nothing Herdr can open).
+export function addWay(accounts, service) {
+  const s = serviceOf(service);
+  if (!s) return null;
+  const need = serviceNeed(accounts, service);
+  if (need) return { fix: need.fix, words: need.words, button: { accounts: "Open Settings > Accounts", "claude-connectors": "Open claude.ai connectors", "gh-login": `Copy ${GH_LOGIN_COMMAND}`, check: "Check accounts" }[need.fix] ?? null };
+  const from = s.via === "gh" ? arr(accounts?.gh?.logins).map((l) => `gh: ${l}`) : usableAccounts(accounts, service).map((a) => `Claude: ${a.label}`);
+  return { fix: "add", words: `${from.slice(0, 3).join(", ")}${from.length > 3 ? ` and ${from.length - 3} more` : ""} can read ${s.name}: add ${from.length === 1 ? "it" : "one"} to this workspace in Connectors (Herdr reads who it is first). This form waits here as it is, and you pick the account after.`,
+    button: `Add a ${s.name} account` };
+}
 // "Claude: Work": a Claude account as the rows name it.
 export const viaLabel = (via, accounts = null) => {
   if (via?.kind === "gh") return `gh: ${via.login}`;
@@ -408,13 +423,16 @@ export function searchHits(f, query, list) {
   f.hitsMemo = { q, list, hits };
   return hits;
 }
-// How each service's account gets a missing permission back.
+// How each service's account gets a missing permission back, and the action that goes there.
 const REGRANT = {
-  slack: "Check its Slack connector in claude.ai (Settings > Connectors), signed in as that Claude account",
-  github: "Check that gh's sign-in for it can see the repositories (gh auth refresh; for an organization, its owner may need to approve GitHub CLI)",
-  googlecalendar: "Check its Google Calendar connector in claude.ai (Settings > Connectors), signed in as that Claude account",
-  gmail: "Check its Gmail connector in claude.ai (Settings > Connectors), signed in as that Claude account",
+  slack: "Check its Slack connector's access in claude.ai (Settings > Connectors), signed in as that Claude account",
+  github: `Give gh's sign-in for it access to the repositories (${GH_REFRESH_COMMAND} in a terminal; for an organization, its owner may need to approve GitHub CLI)`,
+  googlecalendar: "Check its Google Calendar connector's access in claude.ai (Settings > Connectors), signed in as that Claude account",
+  gmail: "Check its Gmail connector's access in claude.ai (Settings > Connectors), signed in as that Claude account",
 };
+const REGRANT_ACTION = { slack: "claude-connectors", github: "gh-refresh", googlecalendar: "claude-connectors", gmail: "claude-connectors" };
+// What one more page costs: a short read run on the account's plan, or (GitHub) a gh api call with no model.
+export const FURTHER_COST = { slack: "one more short read run on Haiku", github: "one more gh api call, no model", googlecalendar: "one more short read run on Haiku", gmail: "one more short read run on Haiku" };
 const EMPTY = {
   slack: (n, d) => d.query ? `No conversation or person in ${n} matches “${d.query}”. Try other words (a channel's name, a person's name), then Search again.` : `${n} lists no channel or DM Herdr can watch. Join or start one in Slack, then Load again.`,
   github: (n) => `${n} can't see any repository. Create one or get access on GitHub, then Load again, or pick another account.`,
@@ -422,26 +440,34 @@ const EMPTY = {
   gmail: (n) => `${n} has no label a watch can use. Make one in Gmail, then Load again.`,
 };
 // The resource step as it stands (render reads this; it never asks anything): { state, text?, actions, hits, list,
-// next }. state: idle · loading · no_permission · attention · identity · rate · error · empty · no_match · list. Each
-// state that stops the person has its own words and its own way on (actions: load, further, clear,
-// connectors, other).
-export function pickerView(f, { query = "", account = "This account" } = {}) {
+// next, stale? }. state: idle · loading · no_permission · attention · identity · rate · plan · error · empty · no_match ·
+// list. Each state that stops the person has its own words and its own way on (actions: load, further, clear,
+// connectors, claude-connectors, gh-refresh, other).
+// searches: the account is searched by words (Slack's connector has no "list everything"): what's shown is what Slack
+// found for the words searched (never filtered again here), nothing found is a no match, and words typed since are
+// `stale` (Search asks for them: one read run per press, never per keystroke).
+export function pickerView(f, { query = "", account = "This account", searches = false } = {}) {
   const p = PICKS[f?.kind];
   const b = f?.browse ?? null;
   if (!p || !b) return { state: "idle", actions: ["load"], hits: [], list: [], next: null };
   if (b.loading) return { state: "loading", actions: [], hits: [], list: [], next: null };
   if (b.error) {
-    if (b.why === "no_permission") return { state: "no_permission", text: `${b.error}. ${REGRANT[f.kind]}, or pick another account. What you picked stays.`, actions: ["connectors", "load", "other"], hits: [], list: [], next: null };
+    if (b.why === "no_permission") return { state: "no_permission", text: `${b.error}. ${REGRANT[f.kind]}, then Load again, or pick another account. What you picked stays.`, actions: [REGRANT_ACTION[f.kind], "load", "other"], hits: [], list: [], next: null };
     if (b.why === "attention") return { state: "attention", text: `${b.error}. What you picked stays.`, actions: ["connectors", "other"], hits: [], list: [], next: null };
     if (b.why === "identity") return { state: "identity", text: `${b.error}. Check that account in Connectors; nothing falls back to another one.`, actions: ["connectors", "other"], hits: [], list: [], next: null };
-    if (b.why === "rate") return { state: "rate", text: b.error, actions: ["load"], hits: [], list: [], next: null };
+    if (b.why === "rate" || b.why === "plan") return { state: b.why, text: `${b.error}. What you picked stays.`, actions: ["load"], hits: [], list: [], next: null };
     return { state: "error", text: b.error, actions: ["load"], hits: [], list: [], next: null };
   }
   const d = b.data, list = arr(d?.[p.list]), next = d?.next ?? null;
+  if (searches) {
+    const q = str(query).trim(), stale = Boolean(q) && q !== str(d?.query);
+    if (!list.length && !arr(d?.users).length && !next) return { state: "no_match", text: `No conversation or person in ${account} matches “${str(d?.query)}”. Try other words (part of a channel's or a person's name), then Search.`, actions: ["clear"], hits: [], list, next, stale };
+    return { state: "list", actions: next ? ["further"] : [], hits: list, list, next, stale };
+  }
   if (!list.length && !next) return { state: "empty", text: EMPTY[f.kind](account, d ?? {}), actions: ["load", "other"], hits: [], list, next };
   const hits = searchHits(f, query, list);
   const q = str(query).trim();
-  if (q && !hits.length) return { state: "no_match", text: next ? `No ${p.one} matches “${q}” among the ${list.length} listed so far. Search further to look through the rest of ${account}.`
+  if (q && !hits.length) return { state: "no_match", text: next ? `No ${p.one} matches “${q}” among the ${list.length} listed so far. Search further to look through the rest of ${account} (${FURTHER_COST[f.kind]}).`
     : `No ${p.one} matches “${q}” in ${account}${f.kind === "gmail" ? "'s labels (all of them are listed)" : ""}. Check the spelling, or clear the search.`, actions: next ? ["further", "clear"] : ["clear"], hits, list, next };
   return { state: "list", actions: next ? ["further"] : [], hits, list, next };
 }

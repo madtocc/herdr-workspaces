@@ -127,10 +127,12 @@ export async function identity(login, opts = {}) {
 const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 export const REPOS_PAGE = 100;
 // Setup's list: who the login is, then one page of the repositories it can see (names and ids, never a pull request).
-export async function repos(login, { page = 1 } = {}, opts = {}) {
+// expect: the user id the account was added as; another one is answered at once, with nothing listed.
+export async function repos(login, { page = 1, expect = null } = {}, opts = {}) {
   const s = await session(login, "browse", opts);
   const me = whoOf(await s.api("user"));
   if (!me) throw new GhError("failed", "GitHub's answer about the account wasn't in the expected shape");
+  if (expect != null && me.user !== String(expect)) return { me, repos: [], more: false, page: 1, calls: s.calls() };
   const n = Math.max(1, Math.min(50, Number(page) || 1));
   const d = await s.api(`user/repos?per_page=${REPOS_PAGE}&page=${n}&sort=full_name&affiliation=owner,collaborator,organization_member`);
   if (!Array.isArray(d)) throw new GhError("failed", "GitHub's list of repositories wasn't in the expected shape");

@@ -21,7 +21,10 @@
 //                                                        account. An answer that stops short names where to go on (next).
 //                                                        GitHub: no query; the repositories the login can see, 100 a page.
 //                                                        Google Calendar: no query; the account's calendars (never an event).
-//                                                        Gmail: no query; the account's labels (never a message).
+//                                                        Gmail: no query; the account's labels, 250 a run (never a message).
+//                                                        Each --after is one more read run (gh: one more gh api call),
+//                                                        asked only when the person presses Search further.
+//                                                        A list the service refused: outcome no_permission.
 //   node cli.js check   --ws W --connection c-…          the identity read again: connected when it's the same, else what
 //                                                        needs attention (signed out, not authorized, another identity)
 //   node cli.js disconnect --ws W --connection c-…       removed from W at once (the connector itself stays authorized)
@@ -141,6 +144,7 @@ export function runRefusal(e, name = "This account") {
     case "plan": return { outcome: "plan", error: `${name}'s Claude account reached its plan's usage limit: try again later` };
     case "rate": return { outcome: "rate", error: `${name} is being asked too often just now: try again in a few minutes` };
     case "tool": return { outcome: "tool", error: `${e.message}. Nothing was read` };
+    case "no_permission": return { outcome: "no_permission", error: `${name}: ${e.message}` };
     case "usage": return { outcome: "usage", error: e.message };
     default: return { outcome: "failed", error: `${e.message}. Nothing was saved` };
   }
@@ -267,9 +271,9 @@ export async function browse({ ws, connection, query = "", after = null, runOpts
   if (!c) return { ok: false, outcome: "gone", error: "That account isn't in this workspace" };
   if (c.status !== "connected") return { ok: false, outcome: "attention", error: `${c.name} needs attention in Workspace settings > Connectors${c.why ? `: ${c.why}` : ""}` };
   if (!["slack", "github", "googlecalendar", "gmail"].includes(c.service)) return { ok: false, outcome: "later", error: `${serviceOf(c.service)?.name ?? "This service"}'s list comes in a later update` };
-  if (c.service === "gmail") return browseGmail(ws, c, runOpts);
   const from = after == null ? null : unpackNext(after, c.service);
   if (after != null && !from) throw new ConnectorError("usage", "browse --after takes the next an earlier browse of this account gave");
+  if (c.service === "gmail") return browseGmail(ws, c, from, runOpts);
   if (c.service === "github") return browseGithub(ws, c, from, runOpts);
   if (c.service === "googlecalendar") return browseCalendar(ws, c, from, runOpts);
   if (!label(query, 80) && !from?.q) return { ok: false, outcome: "usage", error: "Type part of a channel's or a person's name, then Search" };
@@ -297,8 +301,12 @@ export async function browse({ ws, connection, query = "", after = null, runOpts
 // repositories it can see, by name and id (never a pull request). gh's active account isn't touched.
 async function browseGithub(ws, c, from, runOpts) {
   let got;
-  try { got = await github.repos(c.via.login, { page: from?.p ?? 1 }, runOpts); }
-  catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...(e instanceof GhError ? ghRefusal(e, c.name, c.via.login) : runRefusal(e, c.name)) }; }
+  try { got = await github.repos(c.via.login, { page: from?.p ?? 1, expect: c.identity.user }, runOpts); }
+  catch (e) {
+    await noteRefusal(ws, c, e);
+    if (e instanceof GhError && e.kind === "no_permission") return { ok: false, outcome: "no_permission", error: `GitHub refused ${c.name}'s list of repositories (missing permission)` };
+    return { ok: false, ...(e instanceof GhError ? ghRefusal(e, c.name, c.via.login) : runRefusal(e, c.name)) };
+  }
   const me = ghIdentity(got.me);
   if (!identityMatches(me, c.identity)) {
     const why = otherWords(c, me);
@@ -326,18 +334,20 @@ async function browseCalendar(ws, c, from, runOpts) {
 }
 
 // Gmail's list for Setup: one read run that reads who the account is (the same address as added, else nothing is
-// listed), then its labels by name and id (list_labels answers them all at once; never a message). Labels a watch can't
-// select (Drafts, Spam, Trash, Unread, Chat, or a name no search can name) are left out.
-async function browseGmail(ws, c, runOpts) {
+// listed), then its labels by name and id (list_labels answers them all at once; a run carries gmail.LABELS_PAGE of
+// them, and next goes on from there; never a message). Labels a watch can't select (Drafts, Spam, Trash, Unread, Chat,
+// or a name no search can name) are left out.
+async function browseGmail(ws, c, from, runOpts) {
   let got;
-  try { got = await gmail.browse(c.via.account, { expect: c.identity.user }, runOpts); }
+  try { got = await gmail.browse(c.via.account, { expect: c.identity.user, from: from?.o ?? 0 }, runOpts); }
   catch (e) { await noteRefusal(ws, c, e); return { ok: false, ...runRefusal(e, c.name) }; }
   if (!identityMatches(got.me, c.identity)) {
     const why = otherWords(c, got.me);
     await markAttention(ws, c.id, c.via, why);
     return { ok: false, outcome: "identity", error: `${why}: nothing was listed` };
   }
-  return { ok: true, service: "gmail", me: { id: c.identity.user, name: c.identity.userName }, labels: got.labels, next: null, more: false, complete: true, usage: got.usage };
+  const next = got.next != null ? packNext({ s: "gmail", o: got.next }) : null;
+  return { ok: true, service: "gmail", me: { id: c.identity.user, name: c.identity.userName }, labels: got.labels, next, more: Boolean(next), complete: !next, usage: got.usage };
 }
 
 // Where a list stopped, for browse --after: "n1." and base64url JSON { s: service, q: the words, ch, us: the searches'
@@ -353,6 +363,7 @@ export function unpackNext(v, service) {
   if (service === "slack") return cur(o.us) && cur(o.ch) && (o.us || o.ch) && label(o.q, 80) ? { q: label(o.q, 80), us: o.us ?? null, ch: o.ch ?? null } : null;
   if (service === "github") return Number.isInteger(o.p) && o.p >= 2 && o.p <= 50 ? { p: o.p } : null;
   if (service === "googlecalendar") return cur(o.t) && o.t ? { t: o.t } : null;
+  if (service === "gmail") return Number.isInteger(o.o) && o.o > 0 && o.o < 10000 ? { o: o.o } : null;
   return null;
 }
 

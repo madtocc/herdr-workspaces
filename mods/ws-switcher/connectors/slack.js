@@ -9,7 +9,7 @@
 //   watch(account, { channels, oldest, threadsAfter, me })   the profile, slack_read_channel on each selected
 //                                     conversation since `oldest`, slack_read_thread on threads with replies since
 //                                     threadsAfter: the messages, transcribed, with each conversation's error if any.
-import { readRun, RunError } from "./claude.js";
+import { readRun, RunError, listRefused } from "./claude.js";
 import { slackIdentityOf, label } from "../connfacts.js";
 
 const CHANNEL = /^[CGD][A-Z0-9]{6,}$/, USER = /^[UW][A-Z0-9]{6,}$/, TS = /^\d{1,12}\.\d{1,6}$/;
@@ -68,6 +68,9 @@ export async function browse(account, { query, after = null } = {}, opts = {}) {
     if (!USER.test(id) || users.some((x) => x.id === id) || users.length >= 200) continue;
     users.push({ id, name: label(u.name, 80), displayName: label(u.displayName || u.name, 80) || id });
   }
+  const refused = listRefused(r, channels.length + users.length);
+  if (refused === "rate") throw new RunError("rate", "Slack is rate limiting this account", { usage: r.usage });
+  if (refused) throw new RunError("no_permission", "Slack refused the search (missing permission)", { usage: r.usage });
   const cur = (v) => (typeof v === "string" && v.length > 0 && v.length <= 1200 && !/[\u0000-\u001f]/.test(v) ? v : null);
   // One address only: links to two workspaces mean the answer can't be trusted for links.
   const origin = domains.size === 1 ? `https://${[...domains][0]}.slack.com` : null;

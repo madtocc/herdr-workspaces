@@ -21,7 +21,7 @@
 //   open(account, { ids, expect })             the identity, then get_message in MINIMAL format for each new message
 //                                              (sender, subject, Gmail's snippet, date, labels; never the body or an
 //                                              attachment, never another message of its conversation)
-import { readRun, RunError } from "./claude.js";
+import { readRun, RunError, listRefused } from "./claude.js";
 import { GOOGLE_EMAIL, GMAIL_ORIGIN, label, gmailLabelOk } from "../connfacts.js";
 
 const MESSAGE_ID = /^[A-Za-z0-9_-]{6,64}$/;
@@ -79,23 +79,34 @@ export async function identity(account, { expect = null } = {}, opts = {}) {
 const LABEL = { type: "object", required: ["id"], properties: { id: { type: "string" }, name: { type: "string" }, type: { type: "string" } } };
 // Setup's list: the account's labels a watch can select, by id, name and kind (Gmail's own first, with plain names);
 // never a message or a count. list_labels answers every label at once.
-export async function browse(account, { expect = null } = {}, opts = {}) {
-  const spec = { op: "browse", identity: IDENTITY_CALL, labels: { tool: "list_labels", args: {} } };
-  const schema = { type: "object", required: ["me", "labels"], properties: { me: ME, labels: { type: "array", items: LABEL } } };
-  const words = `${ME_WORDS} Then call list_labels once. List every label it returned: its labelId as id, its name, and its labelType as type. Never list a message.`;
+// list_labels has no pages of its own, but one run's answer can only carry so many: a run transcribes LABELS_PAGE of
+// them from position `from` (in list_labels' order) and says how many there are, so Search further reaches the rest,
+// one more run each. { me, labels, next: the position to go on from, or null when that was the last of them }.
+export const LABELS_PAGE = 250;
+export async function browse(account, { expect = null, from = 0 } = {}, opts = {}) {
+  const at = Number.isInteger(from) && from >= 0 && from < 10000 ? from : 0;
+  const spec = { op: "browse", identity: IDENTITY_CALL, labels: { tool: "list_labels", args: {}, from: at, max: LABELS_PAGE } };
+  const schema = { type: "object", required: ["me", "labels", "total"], properties: { me: ME, labels: { type: "array", items: LABEL }, total: { type: "integer" }, errors: { type: "array", items: { type: "string" } } } };
+  const words = `${ME_WORDS} Then call list_labels once. In total, give how many labels it returned. List the labels at positions from to from + max - 1 (counting from 0, in the order it returned them): ` +
+    "each one's labelId as id, its name, and its labelType as type. Never list a message.";
   const r = await readRun({ ...opts, account, service: "gmail", op: "browse", task: { words, spec }, schema });
   const me = need(r.output?.me, expect);
   const labels = [];
-  for (const x of arr(r.output.labels)) {
+  const given = arr(r.output.labels);
+  for (const x of given.slice(0, LABELS_PAGE)) {
     const id = str(x?.id).trim();
-    if (!gmailLabelOk(id) || labels.some((l) => l.id === id) || labels.length >= 1000) continue;
+    if (!gmailLabelOk(id) || labels.some((l) => l.id === id)) continue;
     const system = systemId(id) || /^system$/i.test(str(x.type));
     const name = system ? SYSTEM_LABELS[id]?.[1] : label(x.name, 80);
     if (!name || !gmailQuery(id, system ? null : str(x.name))) continue;
     labels.push({ id, name, system });
   }
+  const refused = listRefused(r, given.length);
+  if (refused === "rate") throw new RunError("rate", "Gmail is rate limiting this account", { usage: r.usage });
+  if (refused) throw new RunError("no_permission", "Gmail refused the list of labels (missing permission)", { usage: r.usage });
   labels.sort((a, b) => Number(b.system) - Number(a.system) || a.name.localeCompare(b.name));
-  return { me, labels, usage: r.usage, calls: r.calls };
+  const total = Number.isInteger(r.output.total) && r.output.total >= 0 ? Math.min(r.output.total, 10000) : given.length;
+  return { me, labels, next: at + LABELS_PAGE < total && given.length > 0 ? at + LABELS_PAGE : null, usage: r.usage, calls: r.calls };
 }
 
 // A label's error in one word: what Gmail said, as Herdr's gap words.

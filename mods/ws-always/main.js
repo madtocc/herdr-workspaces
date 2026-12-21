@@ -30,7 +30,8 @@ import {
 } from "./alwaysfacts.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
-import { STORE_KEY as CONNECTORS_KEY, pickable, identityLabel, viaLabel, toolWords, serviceOf as connService, PICKS, accountStep, newAccounts, pickAccount, browseTicket, takeBrowse, pickerView, selectionWhy, unlisted } from "./connfacts.js";
+import { STORE_KEY as CONNECTORS_KEY, pickable, identityLabel, viaLabel, toolWords, serviceOf as connService, PICKS, accountStep, newAccounts, pickAccount, browseTicket, takeBrowse, pickerView, selectionWhy, unlisted,
+  addWay, ASK_KEY as CONNECTORS_ASK_KEY, CLAUDE_CONNECTORS_URL, GH_LOGIN_COMMAND, GH_REFRESH_COMMAND, FURTHER_COST } from "./connfacts.js";
 
 // Puts $1 on the clipboard (ws-agents' COPY, macOS and Linux and Windows).
 const COPY = `
@@ -1051,8 +1052,27 @@ export default class Agent extends View {
   // stays as it is (and comes back if the screen is left meanwhile), and says which account is new, still unpicked.
   accountPart(t, a, f, idp, { btn, link, note }) {
     const name = KIND_NAMES[f.kind];
-    const st = accountStep(shared(CONNECTORS_KEY)?.ws?.[a.ws], f.kind, f.connection);
+    const cs = shared(CONNECTORS_KEY);
+    const st = accountStep(cs?.ws?.[a.ws], f.kind, f.connection);
     const fresh = newAccounts(st.conns, f.connectFrom).filter((c) => c.id !== f.connection);
+    // No account here: the one step between this workspace and one (criterion 15), each opening its own place. The
+    // form is kept for this agent meanwhile and comes back as it is, the new account named, not picked.
+    const way = st.state === "none" ? addWay(cs?.accounts ?? null, f.kind) : null;
+    const looking = Boolean(cs?.checking);
+    const wayBtn = !way ? null
+      : way.fix === "add" ? btn(`${idp}-connect`, way.button, true, () => this.connectHere(a, f.kind, st.conns))
+        : way.fix === "accounts" ? btn(`${idp}-fix`, way.button, true, () => { this.park(a, st.conns); run(ACCOUNTS, {}); })
+          : way.fix === "claude-connectors" ? btn(`${idp}-fix`, way.button, true, (cx) => { this.park(a, st.conns); cx.open_url(CLAUDE_CONNECTORS_URL); })
+            : way.fix === "gh-login" ? btn(`${idp}-fix`, this.copied === `${idp}-fix` ? "Copied" : way.button, true, (cx) => this.copy(`${idp}-fix`, GH_LOGIN_COMMAND, cx))
+              : way.fix === "check" ? btn(`${idp}-fix`, looking ? "Checking…" : way.button, true, () => this.lookConnectors(), { off: looking }) : null;
+    if (way) {
+      return v_flex()
+        .child(note(`${idp}-noconn`, way.fix === "add" ? `No ${name} account is added in this workspace yet. ${way.words}` : `No ${name} account can be added yet. ${way.words}${way.fix === "gh-login" ? " This form waits here as it is." : ""}`, way.fix === "add" ? "muted" : "blocked"))
+        .child(h_flex().mt(6).gap(10).items_center()
+          .when(Boolean(wayBtn), (el) => el.child(wayBtn))
+          .when(way.fix !== "add" && way.fix !== "check", (el) => el.child(link(`${idp}-recheck`, looking ? "Checking…" : "Check again", () => { if (!looking) this.lookConnectors(); })))
+          .when(way.fix !== "add", (el) => el.child(link(`${idp}-connectors`, "Open Connectors", () => this.connectHere(a, f.kind, st.conns)))));
+    }
     return v_flex()
       .child(v_flex().gap(4).children(st.conns.map((c) => h_flex().id(`${idp}-conn-${c.id}`).h(30).px(8).gap(8).items_center().rounded(6).cursor_pointer().border_1()
         .border_color(f.connection === c.id ? t.accent : t.border).when(f.connection === c.id, (el) => el.bg(t.selected)).hover((st2) => st2.bg(t.selected))
@@ -1060,25 +1080,37 @@ export default class Agent extends View {
         .child(div().w(14).flex_none().text_color(f.connection === c.id ? t.accent : t.dim).child(f.connection === c.id ? "✓" : "○"))
         .child(div().flex_none().text_size(12.5).font_medium().child(`${name} · ${c.name}`))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(identityLabel(c))))))
-      .when(st.state === "none", (el) => el.child(note(`${idp}-noconn`, `No ${name} account is added in this workspace yet. Add one: this form waits here as it is, and you pick the account after.`, "muted")))
       .when(fresh.length > 0, (el) => el.child(note(`${idp}-fresh`, `${fresh.map((c) => c.name).join(", ")} ${fresh.length === 1 ? "is" : "are"} added now: pick ${fresh.length === 1 ? "it" : "one"} above to go on.`, "foreground")))
       .when(st.state === "attention", (el) => el.child(note(`${idp}-attention`, `${st.connection?.name} needs attention${st.connection?.why ? `: ${st.connection.why}` : ""}. Check it in Connectors; what you picked here stays.`, "blocked")))
       .when(st.state === "gone", (el) => el.child(note(`${idp}-conn-gone`, "The account this source used isn't in this workspace any more: pick one, or add it again.", "blocked")))
-      .child(h_flex().mt(6).gap(10).items_center().child(st.state === "none"
-        ? btn(`${idp}-connect`, `Add a ${name} account`, true, () => this.connectHere(a, f.kind, st.conns))
-        : st.state === "attention"
-          ? btn(`${idp}-connect`, `Check ${st.connection?.name ?? "it"} in Connectors`, true, () => this.connectHere(a, null, st.conns))
-          : link(`${idp}-connect`, "Add another account", () => this.connectHere(a, f.kind, st.conns))));
+      .child(h_flex().mt(6).gap(10).items_center().child(st.state === "attention"
+        ? btn(`${idp}-connect`, `Check ${st.connection?.name ?? "it"} in Connectors`, true, () => this.connectHere(a, null, st.conns))
+        : link(`${idp}-connect`, "Add another account", () => this.connectHere(a, f.kind, st.conns))));
   }
-  // Add from a form: the accounts there now are remembered (so the new one can be named) and the form is kept for
-  // this agent; Connectors opens on adding that service's account (service null: on the list, to check one).
-  connectHere(a, service, conns) {
+  // Leaving a form for a fix elsewhere: the accounts there now are remembered (so the new one can be named) and the
+  // form is kept for this agent (its picks, boxes and what was listed) for PARK_MS.
+  park(a, conns) {
     const f = this.form;
-    if (f) {
-      f.connectFrom = conns.map((c) => c.id);
-      this.parked = { key: `${a.ws}/${a.id}`, at: Date.now(), form: f, boxes: Object.fromEntries(Object.entries(this.boxSpec ?? {}).map(([k, [, ph, rows]]) => [k, [String(this.boxes?.[k]?.value() ?? ""), ph, rows]])) };
-    }
+    if (!f) return;
+    f.connectFrom = conns.map((c) => c.id);
+    this.parked = { key: `${a.ws}/${a.id}`, at: Date.now(), form: f, boxes: Object.fromEntries(Object.entries(this.boxSpec ?? {}).map(([k, [, ph, rows]]) => [k, [String(this.boxes?.[k]?.value() ?? ""), ph, rows]])) };
+  }
+  // Add from a form: parked, and Connectors opens on adding that service's account (service null: on the list, to check one).
+  connectHere(a, service, conns) {
+    this.park(a, conns);
     openConnectors(a.ws, service);
+  }
+  // Look at this Mac's accounts again (Connectors' Check again: Claude's sign-ins, each connector, gh's logins).
+  lookConnectors() {
+    const q = shared(CONNECTORS_ASK_KEY);
+    setShared(CONNECTORS_ASK_KEY, [...(Array.isArray(q) ? q : []), { id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, at: Date.now(), action: "accounts" }]);
+  }
+  // A command on the clipboard for the person to run in a terminal; its button says "Copied" for 1.5 s.
+  copy(key, text, cx) {
+    cx.write_to_clipboard(text);
+    this.copied = key;
+    cx.notify();
+    cx.timer?.after?.(1500, (cx2) => { if (this.copied === key) { this.copied = null; (cx2 ?? cx).notify(); } });
   }
 
   // Load, or list more of, what the picked account holds: the connectors' browse (names and ids, after checking it's
@@ -1127,27 +1159,32 @@ export default class Agent extends View {
   resourcePart(t, a, f, idp, { btn, link, note }, { searchKey, hint, on, toggle, label, side = null, account = "This account" }) {
     const p = PICKS[f.kind];
     const q = searchKey ? this.val(searchKey) : "";
-    const v = pickerView(f, { query: q, account }), hits = v.hits;
+    // A connector's Slack account is searched by name (Slack's connector can't list everything), so its box is there
+    // before anything is listed and what's shown is what Slack found for the words searched.
+    const searches = f.kind === "slack" && Boolean(f.connection);
+    const v = pickerView(f, { query: q, account, searches }), hits = v.hits;
     const b = f.browse ?? {}, d = b.data ?? null, loading = Boolean(b.loading), more = Boolean(b.loadingMore);
     const has = (x) => v.actions.includes(x);
     const gone = unlisted(f);
-    const st = shared(CONNECTORS_KEY)?.ws?.[a.ws];
     const ways = h_flex().mt(6).gap(10).items_center()
       .when(has("connectors"), (el) => el.child(link(`${idp}-connectors`, "Open Connectors", () => openConnectors(a.ws))))
+      .when(has("claude-connectors"), (el) => el.child(link(`${idp}-regrant`, "Open claude.ai connectors", (cx) => cx.open_url(CLAUDE_CONNECTORS_URL))))
+      .when(has("gh-refresh"), (el) => el.child(link(`${idp}-regrant`, this.copied === `${idp}-regrant` ? "Copied" : `Copy ${GH_REFRESH_COMMAND}`, (cx) => this.copy(`${idp}-regrant`, GH_REFRESH_COMMAND, cx))))
       .when(has("clear"), (el) => el.child(link(`${idp}-clear`, "Clear search", (cx) => { this.box(searchKey)?.set_value(""); cx.notify(); })))
-      .when(has("further"), (el) => el.child(btn(`${idp}-further`, steady(more ? "Listing more…" : q ? "Search further" : `List more ${p.many}`, `List more ${p.many}`), v.state === "no_match", (cx) => this.loadBrowse(a, cx, { more: true }), { off: more })));
-    // A connector's Slack account is searched by name, so its box is there before anything is listed.
-    const searches = f.kind === "slack" && Boolean(f.connection);
+      .when(has("further"), (el) => el.child(btn(`${idp}-further`, steady(more ? "Listing more…" : q || searches ? "Search further" : `List more ${p.many}`, `List more ${p.many}`), v.state === "no_match", (cx) => this.loadBrowse(a, cx, { more: true }), { off: more, why: FURTHER_COST[f.kind] })));
+    const listedWords = !d ? "" : searches ? `Found for “${d.query}” in ${d.teamName ?? account}: ${v.list.length} ${v.list.length === 1 ? p.one : p.many}${d.next ? " so far (Slack has more: Search further reads the next page, " + FURTHER_COST.slack + ")" : ""}`
+      : `Listed for ${d.me?.name ? (f.kind === "github" ? `@${d.me.name}` : d.me.name) : d.teamName ?? account}: ${v.list.length} ${v.list.length === 1 ? p.one : p.many}${d.next ? ` so far (more exist: Search further reads the next page, ${FURTHER_COST[f.kind]})` : d.complete ? " (all of them)" : ""}`;
     const searchBox = searchKey && this.box(searchKey) && (searches || (d && v.list.length > 0)) ? h_flex().id(`${idp}-search`).mt(6).h(28).px(8).items_center().rounded(6).border_1().border_color(t.input).bg(t.background)
       .child(Input.new(this.box(searchKey)).w_full().text_size(12.5).text_color(t.foreground)) : null;
     return v_flex()
       .when(searches && Boolean(searchBox), (el) => el.child(searchBox))
       .child(h_flex().mt(searches ? 6 : 0).gap(10).items_center()
-        .child(btn(`${idp}-load`, searches ? steady(loading ? "Searching…" : "Search", "Search") : steady(loading ? "Loading…" : d || b.error ? "Load again" : p.load, p.load), !d && !b.error, (cx) => this.loadBrowse(a, cx),
+        .child(btn(`${idp}-load`, searches ? steady(loading ? "Searching…" : "Search", "Search") : steady(loading ? "Loading…" : d || b.error ? "Load again" : p.load, p.load), (!d && !b.error) || Boolean(v.stale), (cx) => this.loadBrowse(a, cx),
           { off: (!f.connection && !f.secret) || loading || more || (searches && !q.trim()), why: searches && f.connection ? "Type part of a channel's or a person's name" : "Pick an account first" }))
-        .child(div().flex_1().text_size(11.5).text_color(t.dim).child(hint)))
-      .when(Boolean(v.text) && v.state !== "no_match", (el) => el.child(note(`${idp}-${v.state === "empty" ? "none" : v.state === "error" || v.state === "rate" ? "error" : v.state}`, v.text, v.state === "empty" ? "muted" : "blocked")))
-      .when(Boolean(d) && v.list.length > 0, (el) => el.child(note(`${idp}-listed`, `Listed for ${d.me?.name ? (f.kind === "github" ? `@${d.me.name}` : d.me.name) : d.teamName ?? account}: ${v.list.length} ${v.list.length === 1 ? p.one : p.many}${d.next ? " so far (more exist: search further to reach them)" : d.complete ? " (all of them)" : ""}${side ? side(d) : ""}`, "foreground")))
+        .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.dim).child(hint)))
+      .when(Boolean(v.stale) && !loading, (el) => el.child(note(`${idp}-stale`, `Showing what “${d?.query ?? ""}” found. Press Search to look for “${q.trim()}” (${FURTHER_COST.slack.replace(/^one more/, "one")}).`, "muted")))
+      .when(Boolean(v.text) && v.state !== "no_match", (el) => el.child(note(`${idp}-${v.state === "empty" ? "none" : v.state === "error" || v.state === "rate" || v.state === "plan" ? "error" : v.state}`, v.text, v.state === "empty" ? "muted" : "blocked")))
+      .when(Boolean(d) && v.list.length > 0, (el) => el.child(note(`${idp}-listed`, `${listedWords}${side ? side(d) : ""}`, "foreground")))
       .when(Boolean(b.moreError), (el) => el.child(note(`${idp}-more-error`, `${b.moreError}: what's listed stays. Try again.`, "blocked")))
       .when(gone.length > 0, (el) => el.child(note(`${idp}-unlisted`, `${account} doesn't list ${gone.join(", ")} now. ${gone.length === 1 ? "It stays" : "They stay"} picked and nothing is read in ${gone.length === 1 ? "its" : "their"} place: the watch shows ${gone.length === 1 ? "it" : "them"} as not covered. Take ${gone.length === 1 ? "it" : "them"} out with × if that's for good.`, "blocked")))
       .when(Boolean(searchBox) && !searches, (el) => el.child(searchBox))
@@ -1158,9 +1195,9 @@ export default class Agent extends View {
           .child(div().w(14).flex_none().text_color(on(x) ? t.accent : t.dim).child(on(x) ? "✓" : "○"))
           .child(div().flex_1().min_w(0).truncate().child(label(x)))
           .when(Boolean(x.timeZone) || Boolean(x.system), (e2) => e2.child(div().flex_none().text_size(11).text_color(t.dim).child(x.timeZone ?? (x.system ? "built in" : ""))))))
-        .when(hits.length > LIST_CAP, (e2) => e2.child(note(`${idp}-more`, `${hits.length - LIST_CAP} more — type to filter`)))
+        .when(hits.length > LIST_CAP, (e2) => e2.child(note(`${idp}-more`, searches ? `${hits.length - LIST_CAP} more — use more words, then Search` : `${hits.length - LIST_CAP} more — type to filter`)))
         .when(v.state === "no_match", (e2) => e2.child(note(`${idp}-nomatch`, v.text, "muted")))))
-      .when(v.actions.some((x) => ["reconnect", "connectors", "clear", "further"].includes(x)), (el) => el.child(ways));
+      .when(v.actions.some((x) => ["connectors", "claude-connectors", "gh-refresh", "clear", "further"].includes(x)), (el) => el.child(ways));
   }
   // The picked resources as chips, each taken out with a press (the first `max`, then how many more).
   pickedChips(t, idp, o, fmt, note, max = 40) {
@@ -1285,7 +1322,7 @@ export default class Agent extends View {
       .child(step("always-gh-load-step", "2 · Repositories"))
       .child(div().mt(2).text_size(11.5).text_color(t.dim).child(`Repositories to watch${n ? ` · ${n} picked` : ""}`))
       .when(n > 0, (el) => el.child(this.pickedChips(t, "always-gh", f.repos, (x) => x, note)))
-      .child(this.resourcePart(t, a, f, "always-gh", { btn, link, note }, { searchKey: "ghrepo", hint: "Read-only list of repository names: no pull request is read", account: st.connection?.name ?? "This account",
+      .child(this.resourcePart(t, a, f, "always-gh", { btn, link, note }, { searchKey: "ghrepo", hint: "Read-only list of repository names through gh (no model): no pull request is read", account: st.connection?.name ?? "This account",
         on: (x) => Object.hasOwn(f.repos, x.id), toggle: (x) => { if (Object.hasOwn(f.repos, x.id)) delete f.repos[x.id]; else f.repos[x.id] = x.name; },
         label: (x) => `${x.private ? "🔒 " : ""}${x.name}${x.archived ? " (archived)" : ""}` }))
       .child(note("always-gh-what", `Reports pull requests here that wait for ${f.meName ? `@${f.meName}` : "this account"}'s review, and when each request is removed, reviewed, closed or merged. A request to a team isn't counted.`))
@@ -1325,7 +1362,7 @@ export default class Agent extends View {
       .child(this.accountPart(t, a, f, "always-gc", { btn, link, note }))
       .child(step("always-gc-load-step", "2 · Calendars"))
       .when(n > 0, (el) => el.child(this.pickedChips(t, "always-gc", f.calendars, (x) => x, note, 20)))
-      .child(this.resourcePart(t, a, f, "always-gc", { btn, link, note }, { searchKey: "gcsearch", hint: "Read-only list of calendar names: no event is read", account: st.connection?.name ?? "This account",
+      .child(this.resourcePart(t, a, f, "always-gc", { btn, link, note }, { searchKey: "gcsearch", hint: "Read-only list of calendar names, one short read run on Haiku: no event is read", account: st.connection?.name ?? "This account",
         on: (x) => Object.hasOwn(f.calendars, x.id), toggle: (x) => { if (Object.hasOwn(f.calendars, x.id)) delete f.calendars[x.id]; else f.calendars[x.id] = x.name; },
         label: (x) => `${x.name}${x.primary ? " (primary)" : ""}`, side: (d) => (d.freeBusy ? ` · ${d.freeBusy} free/busy only, left out: they show no titles` : "") }))
       .child(step("always-gc-range-step", "3 · Dates"))
@@ -1363,7 +1400,7 @@ export default class Agent extends View {
       .child(this.accountPart(t, a, f, "always-gm", { btn, link, note }))
       .child(step("always-gm-load-step", "2 · Labels"))
       .when(n > 0, (el) => el.child(this.pickedChips(t, "always-gm", f.labels, (x) => x, note, 20)))
-      .child(this.resourcePart(t, a, f, "always-gm", { btn, link, note }, { searchKey: "gmlabel", hint: "Read-only list of label names: no message is read", account: st.connection?.name ?? "This account",
+      .child(this.resourcePart(t, a, f, "always-gm", { btn, link, note }, { searchKey: "gmlabel", hint: "Read-only list of label names, one short read run on Haiku: no message is read", account: st.connection?.name ?? "This account",
         on: (x) => Object.hasOwn(f.labels, x.id), toggle: (x) => { if (Object.hasOwn(f.labels, x.id)) delete f.labels[x.id]; else f.labels[x.id] = x.name; }, label: (x) => x.name }))
       .child(note("always-gm-what", "Reports each message that arrives under these labels after the source starts, once, with its sender, subject, time, a short excerpt and a link. A reply counts only when it has one of these labels itself. Attachments and the rest of a conversation stay out; nothing is marked read or relabeled."))
       .when(Boolean(f.connection) && n > 0, (el) => el.child(this.pickedEstimate(t, a, "always-gm-est", { kind: "gmail", connection: f.connection, labels: f.labels }, "These labels")))

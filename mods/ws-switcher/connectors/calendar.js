@@ -14,7 +14,7 @@
 //   watch(account, { calendars, from, to })  the identity, then list_events on each calendar over [from, to) (100 a
 //                                            page, LIST_PAGES pages), every occurrence of a repeating event on its own
 //   lookup(account, { events })              the identity, then get_event for each followed meeting gone from the range
-import { readRun, RunError } from "./claude.js";
+import { readRun, RunError, listRefused } from "./claude.js";
 import { GOOGLE_EMAIL, GOOGLECALENDAR_ORIGIN, label } from "../connfacts.js";
 
 export const CALENDAR_ID = /^[A-Za-z0-9._%+#-]{1,200}@[A-Za-z0-9.-]{1,200}$/;
@@ -68,6 +68,9 @@ export async function browse(account, { after = null } = {}, opts = {}) {
     if (!CALENDAR_ID.test(id) || calendars.some((x) => x.id === id) || calendars.length >= 1000) continue;
     calendars.push({ id, name: label(c.name, 80) || id, primary: id.toLowerCase() === me.user, timeZone: zoneOf(c.timeZone) });
   }
+  const refused = listRefused(r, calendars.length);
+  if (refused === "rate") throw new RunError("rate", "Google Calendar is rate limiting this account", { usage: r.usage });
+  if (refused) throw new RunError("no_permission", "Google Calendar refused the list of calendars (missing permission)", { usage: r.usage });
   const next = str(r.output.nextPageToken);
   return { me, timeZone: zoneOf(r.output.me.timeZone), calendars, next: next && next.length <= 1200 && !/[\u0000-\u001f]/.test(next) ? next : null, usage: r.usage, calls: r.calls };
 }

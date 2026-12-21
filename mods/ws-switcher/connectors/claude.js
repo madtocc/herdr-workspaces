@@ -29,7 +29,8 @@ import { CONNECTOR_SERVER, TOOL_PREFIX, READ_MODEL, toolNames, writeToolNames, c
 
 export class RunError extends Error {
   // kind: missing (no claude), signed-out, not-authorized, plan (the account's usage limit), rate (the provider's),
-  // tool (the run offered or asked for something outside its list), output (no valid answer), timeout, failed.
+  // tool (the run offered or asked for something outside its list), output (no valid answer), timeout, failed,
+  // no_permission (the service refused Setup's list: a missing scope or access; the account itself is fine).
   constructor(kind, message, extra = {}) { super(message); this.kind = kind; Object.assign(this, extra); }
 }
 
@@ -161,6 +162,19 @@ function resetOf(text, now) {
   if (!m[3] && Number(m[1]) >= 12) h = Number(m[1]);
   const d = new Date(now); d.setHours(h, Number(m[2] ?? 0), 0, 0);
   return d.getTime() <= now ? d.getTime() + 864e5 : d.getTime();
+}
+
+// Setup's list came back empty because the service refused it: "no_permission" (a missing scope, 403, access denied)
+// or "rate", else null. Judged only when nothing was listed, from the errors the run's answer reports and the tool
+// errors seen in the run; a tool Claude itself refused (permission_denials) is never taken for the service's refusal.
+export function listRefused(r, listed) {
+  if (listed > 0) return null;
+  const said = [...(Array.isArray(r?.output?.errors) ? r.output.errors : []), ...(r?.denied?.length ? (r.errors ?? []).filter((e) => e !== "denied") : r?.errors ?? [])]
+    .map((x) => String(x ?? "").slice(0, 200)).join(" ").toLowerCase();
+  if (!said.trim()) return null;
+  if (/rate.?limit|ratelimited|quota|too many|429/.test(said)) return "rate";
+  if (/missing_scope|not_allowed|no_permission|forbidden|403|permission|insufficient|access.?denied|not_authed|unauthori[sz]ed|denied/.test(said)) return "no_permission";
+  return null;
 }
 
 // One read: { output (the structured output, checked by the caller), calls (tool calls made), denied (tools the run
