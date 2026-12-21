@@ -248,6 +248,12 @@
 //                        mode "reveal" (Specs' Open on board and its toast) shows it instead, with no dialog: the search
 //                        emptied when it hides the card, the card scrolled into view and its border lit (revealfacts.js)
 //
+//   workspaces.always    { at, ws: { [ws id]: { agents: [projection], corrupt? } } }: always-on agents (always.js reads
+//                        ~/.herdr/always-on and publishes alwaysfacts.js projectAgent's bounded projection, no source text),
+//                        for their Agents rows (ws-agents), their screen (ws-always), Needs you (ws-inbox) and the bell
+//   workspaces.always.ask     [{ id, at, action, ws, agent?, … }]: what their screen asks this copy's store (always.js)
+//   workspaces.always.answer  { [ask id]: { ok, error?, agent?, at } }: its answers
+//   workspaces.always.open    { ws, agent | "new", finding?, at }: which agent their screen shows ("show/agent/…")
 //   workspaces.usage     { <plan>: { rows, at, from, tried } }: each plan's usage, read by ws-status's bar for its panel
 //   workspaces.usage.ask { at }: ws-status's panel asks the bar to read the usage again
 //
@@ -339,6 +345,10 @@ import { SpecsTell } from "./specstell.js";
 import { ANSWERS_KEY, allowVerdict, screenLines, sameScreen, putAnswer, hcWhy, isMenuScreen, claimReply, MENU_NOTE, PLAIN_NAME, SCREEN_MAX, REPLY_MAX, TEXT_MAX } from "./notif.js";
 import { rulePath, wsFilePath, appendRule, ruleText, instructionsStarter, briefStarter, fileRows, ruleTargets, ruleWhere, ruleToast, fileCommand } from "./rulesfacts.js";
 import { openFloating, openBrowser, guideStarter } from "./floatfile.js";
+// Always-on agents (always.js, alwaysfacts.js): this sidebar copy reads and writes ~/.herdr/always-on.
+import { AlwaysStore } from "./always.js";
+import { AlwaysRunner } from "./alwaysrun.js";
+import { OPEN_KEY as ALWAYS_OPEN } from "./alwaysfacts.js";
 import { STATE_KEY as UPDATES_KEY, ASK_KEY as UPDATES_ASK, ASK_WAIT, LOOKUP_SH, parseVersion, parseLookup, readyOf, readyWhileLooking, autoOn, lookDue, lookedLately } from "./updatefacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
@@ -355,6 +365,8 @@ const SCREENS = {
   history: { mod: "ws-history", name: "History" }, notes: { mod: "ws-notes", name: "Notes" },
   specs: { mod: "ws-specs", name: "Specs" }, // also off per workspace: it then opens on the screen that turns it on
   inbox: { mod: "ws-inbox", name: "Needs you" },
+  // An always-on agent (ws-always): no view tab; its Agents row, Needs you and its notices open it ("show/agent/<ws>/<agent>").
+  agent: { mod: "ws-always", name: "Agent" },
   changes: { mod: "ws-changes", name: "Changes", space: true }, files: { mod: "ws-files", name: "Files", space: true },
 };
 // A view by its key, or null: only SCREENS' own keys ("constructor" in a command's text isn't one).
@@ -370,6 +382,7 @@ function viewFits(key, ws, shown = false) {
   if (!v) return false;
   if (v.space) { const panels = shared("workspace.panels"); return shown || (Array.isArray(panels) ? panels : ["files", "changes"]).includes(key); }
   if (key === "inbox") return true;
+  if (key === "agent") return Boolean(ws);
   if (!ws) return key === "history";
   return !(key === "worktrees" && (shared("workspaces.defs") ?? []).find((d) => d.id === ws)?.scratch);
 }
@@ -459,7 +472,7 @@ let userShell = null;
 // picker): beside that pane instead, in a pane named after the preset (pane.split runs argv as it is,
 // so it goes through the person's shell: splitfacts.js splitArgv). A pane that's gone: a tab as usual.
 // at ({ space, folder }, Investigate's): that space (shown by the tab it makes) and folder instead of the
-// shown space; no space, a new one in that folder.
+// shown space; no space, a new one in that folder; at.name, the tab's name there (else the preset's).
 function startPreset(preset, active, prompt = "", split = null, cx = null, at = null) {
   const shown = spaces().find((s) => s.active);
   const launch = presetLaunch(preset, prompt);
@@ -481,8 +494,9 @@ function startPreset(preset, active, prompt = "", split = null, cx = null, at = 
     return;
   }
   if (at) {
-    if (at.space) run("tab.new", { space: at.space, name: preset.name, argv, ...(at.folder ? { folder: at.folder } : {}), ...(task ? { task } : {}) });
-    else run("space.new", { ...(at.folder || active?.root ? { folder: at.folder || active.root } : {}), tab: preset.name, argv, ...(task ? { task } : {}) });
+    const name = at.name || preset.name;
+    if (at.space) run("tab.new", { space: at.space, name, argv, ...(at.folder ? { folder: at.folder } : {}), ...(task ? { task } : {}) });
+    else run("space.new", { ...(at.folder || active?.root ? { folder: at.folder || active.root } : {}), tab: name, argv, ...(task ? { task } : {}) });
     return;
   }
   if (shown) run("tab.new", { space: shown.id, name: preset.name, argv, ...(task ? { task } : {}) });
@@ -863,6 +877,29 @@ export default class Workspaces extends View {
     this.win = new Windows({ show: (id) => showHere(id), go: (dest, cx) => this.goHere(dest, cx), ready: () => !this.win?.isWindow || Boolean(this.winShown),
       heldAtStart: (id) => this.heldAtStart(id) });
     this.win.start(cx);
+    // Always-on agents' store (always.js): read and published in every window, written for this window's asks.
+    this.always = new AlwaysStore({ home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify,
+      openFile: (path, line) => openFloating(path, { line }), runner: () => this.alwaysRun ?? null, appHome,
+      // Build with an agent: the workspace's implementer preset (else its first, else Claude) as a tab in its shown
+      // space, else a new space in its root; with neither, the task goes on the clipboard.
+      openBuildTab: async ({ ws, prompt, name }) => {
+        const def = (shared("workspaces.defs") ?? []).find((d) => d.id === ws) ?? null;
+        const all = presetsFor(ws);
+        const preset = all.find((p) => p.name === "implementer") ?? all[0] ?? { name: "claude", command: "claude" };
+        const assigned = shared("workspaces.assigned") ?? {};
+        const mine = spaces().filter((s) => assigned[s.id] === ws && !s.machine);
+        const space = mine.find((s) => s.active) ?? mine.find((s) => s.id === (shared("workspaces.last") ?? {})[ws]) ?? mine[0] ?? null;
+        if (space || def?.root) { startPreset(preset, def, prompt, null, null, { space: space?.id ?? null, folder: space ? null : def.root, name }); return { opened: true, preset: preset.name }; }
+        const r = await exec("sh", ["-c", 'printf %s "$1" | pbcopy', "sh", prompt]).catch(() => ({ code: 1 }));
+        if (r.code !== 0) throw new Error("No space to open it in, and the task couldn't be copied");
+        return { copied: true };
+      } });
+    if (!checking()) this.always.start(cx);
+    // Their checks (alwaysrun.js): here only while this copy runs the automations (mine()); else the background runner.
+    this.alwaysRun = new AlwaysRunner({ home, exec, readTextFile, writeTextFile, defs: () => shared("workspaces.defs") ?? [], presetsFor,
+      featureOn: (k) => this.features.on(k), log: (m) => console.log(m), secretCli: () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-secret`,
+      // One notice per agent and change: a toast here, which ws-toast puts on the desktop while Herdr isn't in front.
+      post: (n) => notify({ title: n.title, body: n.body, level: "info", action: n.action }) });
     // The bell's log (notiflog.js): read once, then kept from the timers below. With other windows open,
     // only the leading one reads what's new into it; the others take what it wrote.
     this.notif = new NotifLog((target, cx) => this.openNotification(target, cx), (ask, cx) => this.bellAct(ask, cx),
@@ -930,7 +967,7 @@ export default class Workspaces extends View {
       cx.timer.every(5000, () => setShared("workspaces.switcher.alive", { at: Date.now() }));
       this.updateInit(cx);
     }
-    cx.timer.every(500, (cx) => { this.win.tick(cx); this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
+    cx.timer.every(500, (cx) => { this.win.tick(cx); this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (!checking()) this.alwaysRun.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (!checking()) this.always.tick(cx); if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
   }
 
   async close() {
@@ -960,6 +997,8 @@ export default class Workspaces extends View {
       else if (c.startsWith("automation/")) this.openAutomation(c);
       else if (c.startsWith("show/")) this.showScreen(c, cx);
       else if (c.startsWith("history-at/")) this.historyAt(c, cx);
+      // Always-on agents' actions (always.js command()): create, demo-start, demo-next, rename.
+      else if (c.startsWith("always/")) await this.always.command(c, (ws) => presetsFor(ws)[0]?.name ?? "claude");
       else if (c === "settings" || c.startsWith("settings/")) openSettings(c.slice("settings/".length), cx);
       else if (file) this.openWsFile(file.which, file.id, cx);
     } catch (e) { notify({ title: commandFailTitle(c, (k) => screenOf(k)?.name ?? null), body: String(e?.message ?? e), level: "error" }); }
@@ -2847,6 +2886,14 @@ export default class Workspaces extends View {
     // "show/inbox": Needs you, over whatever workspace is shown (the bell's Open full list).
     if (key === "inbox") return this.openInbox();
     if (!screenOf(key) || screenOf(key).space || !plain(ws)) return;
+    // "show/agent/<workspace>/<agent id | new>": that always-on agent's screen (ws-always), or its setup.
+    if (key === "agent") {
+      if (!plain(card) || !(shared("workspaces.defs") ?? []).some((d) => d.id === ws)) return;
+      if (this.away(ws, { kind: "action", name: `ws-switcher.${c}` })) return;
+      // …/<finding>: Discuss on that finding (Needs you's Discuss, a notice): the same conversation, about it.
+      setShared(ALWAYS_OPEN, { ws, agent: card, ...(plain(how) ? { finding: how } : {}), at: Date.now() });
+      return this.openScreen(ws, "agent", cx);
+    }
     if (!(shared("workspaces.defs") ?? []).some((d) => d.id === ws)) return;
     if (this.away(ws, { kind: "action", name: `ws-switcher.${c}` })) return;
     this.openScreen(ws, key, cx);

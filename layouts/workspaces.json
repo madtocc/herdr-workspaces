@@ -256,6 +256,16 @@
                               "screen": true
                             }
                           }
+                        },
+                        {
+                          "id": "screen-agent",
+                          "type": "block",
+                          "content": {
+                            "mod": "ws-always",
+                            "props": {
+                              "screen": true
+                            }
+                          }
                         }
                       ]
                     }

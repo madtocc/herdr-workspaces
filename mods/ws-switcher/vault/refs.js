@@ -13,6 +13,28 @@ import os from "node:os";
 import { splitFront } from "../autofacts.js";
 import { lockFileFor, lockHolder } from "../browser/base.js";
 import { validWorkspace, renameUpdatedWords, failedLine, mentionsTitle, mentionLabel, unchangedGroups } from "../vaultfacts.js";
+import { spawnSync } from "node:child_process";
+import { parseAgentsFile, serializeAgentsFile, renameSecretInAgents, LOCK_SH } from "../alwaysfacts.js";
+
+// Always-on agents' sources (~/.herdr/always-on/<ws>/agents.json) follow a rename as automations do, under the agents'
+// own lock, and an approval made for the old name stays (alwaysfacts renameSecretInAgents). A damaged file is left alone.
+function renameInAgents(ws, oldName, newName, updated, failed) {
+  const dir = path.join(os.homedir(), ".herdr", "always-on", ws), file = path.join(dir, "agents.json");
+  let text;
+  try { text = fs.readFileSync(file, "utf8"); } catch { return; }
+  const lock = path.join(dir, ".lock");
+  if (spawnSync("sh", ["-c", LOCK_SH, "sh", lock, "100"]).status !== 0) { failed.push({ file, workspace: ws, name: "always-on agents", kind: "automation", reason: "its agents' files were busy" }); return; }
+  try {
+    const cur = fs.readFileSync(file, "utf8");
+    const parsed = parseAgentsFile(cur);
+    if (parsed.corrupt) { failed.push({ file, workspace: ws, name: "always-on agents", kind: "automation", reason: `the file is damaged (${parsed.corrupt})` }); return; }
+    const r = renameSecretInAgents(parsed, oldName, newName);
+    if (!r.changed.length) return;
+    rewrite(file, serializeAgentsFile(r.file));
+    for (const c of r.changed) updated.sources.push({ workspace: ws, name: c, file });
+  } catch (err) { failed.push({ file, workspace: ws, name: "always-on agents", kind: "automation", reason: reasonOf(err) }); }
+  finally { fs.rmSync(lock, { recursive: true, force: true }); void text; }
+}
 
 const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -142,7 +164,7 @@ function profileOpen(file) {
 // old name means its own, which stays) and none of the new name (there the new name would mean its
 // own secret, not the renamed one: its files keep the old name and are listed in unchanged).
 export function renameRefs({ scope, oldName, newName, entries }) {
-  const updated = { automations: [], profiles: [] };
+  const updated = { automations: [], profiles: [], sources: [] };
   const mentions = [];
   const unchanged = [];
   const failed = [];
@@ -191,6 +213,7 @@ export function renameRefs({ scope, oldName, newName, entries }) {
     const how = ownNew.has(ws) ? "own" : "update";
     for (const file of filesIn(path.join(wsRoot(), ws, "automations"), ".md")) automation(file, ws, how);
     for (const file of filesIn(profileDir(ws), ".json")) profile(file, ws, how);
+    if (how === "update") renameInAgents(ws, oldName, newName, updated, failed);
   }
   // Every workspace's automations (~/.herdr/automations) run in each workspace as its own: their
   // secret_env: follows an every-workspace secret only when no workspace has its own secret by the old
@@ -210,6 +233,7 @@ export function refsText(oldName, r) {
   let out = "";
   const w = renameUpdatedWords(r.updated, r.failed);
   if (w) out += `${w}\n`;
+  if (r.updated.sources?.length) out += `Always-on sources renamed too: ${r.updated.sources.map((x) => `${x.workspace}/${x.name}`).join(", ")}\n`;
   for (const f of r.failed) out += `${failedLine(f, os.homedir())}\n`;
   for (const g of unchangedGroups(r.unchanged, oldName, r.entry && r.entry.name)) out += `${g.title} ${g.items.join(", ")}\n`;
   if (r.mentions.length) out += `${mentionsTitle(oldName)} ${r.mentions.map((m) => mentionLabel(m)).join(", ")}\n`;

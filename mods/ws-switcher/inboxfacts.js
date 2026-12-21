@@ -1,4 +1,4 @@
-// Needs you: everything waiting on a person, in five sections, for herdr-ws-inbox (bin/herdr-ws-inbox)
+// Needs you: everything waiting on a person, in six sections, for herdr-ws-inbox (bin/herdr-ws-inbox)
 // and the Needs you screen (ws-inbox). No imports, so `node` can test it. Copied, the same, in
 // ws-switcher and ws-inbox; scripts/sync-from-home.sh refuses copies that differ.
 //
@@ -8,6 +8,9 @@
 //            out, needs a sign-in or whose check failed; and, while unread, the red updates of a run
 //            that ended badly (failed, no outcome, didn't start, didn't run), which the bell files
 //            under Updates (bellSections)
+//   agents   From always-on agents: each agent's active findings (alwaysfacts.js needsYouItems: open, not handled or
+//            snoozed, an alert or a deadline that crossed its threshold), from its saved report, so an alert stays
+//            here after the check that made it ended (alwaysSection)
 //   allow    Checks & scripts to allow: the bell's rows that carry an Allow (a check or a script nobody
 //            allowed)
 //   specs    Specs & decisions waiting for you: a proposed decision or spec (Accept or Decline), a spec
@@ -17,11 +20,12 @@
 //            workspace.jsonc's board says another), with its ## To try checklist (reviewItems)
 //   prs      Pull requests needing attention: the bell's rows for a card's pull request failing, with
 //            changes asked for or conflicting while no agent works on it
-// The bell's rules stay the bell's: this file only sorts its rows into sections and adds the two it
-// leaves out (specs and review), so the bell and Needs you never disagree about what needs you.
+// The bell's rules stay the bell's: this file only sorts its rows into sections and adds the three it
+// leaves out (agents, specs and review), so the bell and Needs you never disagree about what needs you.
 
 export const SECTIONS = [
   { key: "blocked", title: "Blocked agents & failed runs" },
+  { key: "agents", title: "From always-on agents" },
   { key: "allow", title: "Checks & scripts to allow" },
   { key: "specs", title: "Specs & decisions waiting for you" },
   { key: "review", title: "Cards in Review to try" },
@@ -79,6 +83,8 @@ export function bellSections(items, { runs = [], prs = {} } = {}) {
   for (const it of arr(items)) {
     if (!it) continue;
     const id = String(it.id ?? "");
+    // An always-on agent's row (aoa:…) is Needs you's own agents section (alwaysSection): never twice.
+    if (id.startsWith("aoa:")) continue;
     const failedRun = it.group === "updates" && it.tone === "blocked" && it.unread === true && id.startsWith("run:");
     if (it.group !== "needs" && !failedRun) continue;
     const base = { key: id, workspace: it.ws ?? null, wsName: it.wsName ?? "", wsColor: it.wsColor ?? null, at: it.at ?? null, bell: it };
@@ -151,6 +157,18 @@ export function hcHelpers(list, { workspaceOf = () => null, runTabs = new Map() 
       program: { name: name(t), key: t.agent }, name: t.name ?? null, labels: {},
     })),
   };
+}
+
+// --- always-on agents ---
+
+// alwaysfacts.js needsYouItems' items (every agent's, in any workspace) as the section's rows. colorOf: a workspace's
+// id -> its mark colour; names: id -> name.
+export function alwaysSection(items, { names = {}, colorOf = () => null } = {}) {
+  return arr(items).filter((it) => it && it.key && it.ws).map((it) => ({
+    key: it.key, workspace: it.ws, wsName: obj(names)[it.ws] ?? "", wsColor: colorOf(it.ws), at: it.at ?? null, kind: "always-on",
+    agent: it.agent, agentName: it.agentName, findingId: it.findingId, title: it.title, reason: it.reason, next: it.next, due: it.due ?? null,
+    demo: it.demo ? true : undefined, ref: it.ref ?? null, text: `${it.agentName} — ${it.title}${it.demo ? " (sample demo)" : ""}`,
+  }));
 }
 
 // --- specs and decisions ---
@@ -291,6 +309,7 @@ export function scoped(sections, ids, all = false) {
 // fields (no bell row, no colours).
 const PUBLIC = {
   blocked: ["workspace", "kind", "name", "status", "summary", "terminal", "runId", "global", "place", "detail"],
+  agents: ["workspace", "agent", "agentName", "findingId", "title", "reason", "next", "due", "demo"],
   allow: ["workspace", "name", "part", "global", "detail"],
   specs: ["workspace", "id", "kind", "title", "reason", "count"],
   review: ["workspace", "id", "title", "file", "toTryUnchecked", "toTryTotal", "toTryItems"],

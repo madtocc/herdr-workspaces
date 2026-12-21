@@ -15,8 +15,8 @@ knobs.js ws-switcher ws-automations
 check.js ws-switcher ws-automations
 autofacts.js ws-switcher ws-automations
 
-# An account pinned to an automation or a preset: the runner's look before a run and the two screens' Account chips.
-pinfacts.js ws-switcher ws-automations ws-presets
+# An account pinned to an automation, a preset or an always-on agent: the runner's look before a run and the screens' Account chips.
+pinfacts.js ws-switcher ws-automations ws-presets ws-always
 
 # Hand to agent starts the board agent, and keeps out of a shell, by the same rules on a Worktrees row and on the bell's
 # and Needs you's pull request rows (the switcher's prhands.js).
@@ -54,8 +54,9 @@ idfacts.js ws-board ws-notes ws-switcher
 hidefacts.js ws-new-menu ws-settings ws-pane
 
 # The Presets screen, the Agents list's Hand off dialog, the pull request dialog's Generate picker, Specs' Agent picker and
-# the board's Run on and the + menu's right-click models offer each agent's models and efforts from the same table.
-knobs.js ws-switcher ws-presets ws-agents ws-changes ws-specs ws-board ws-new-menu
+# the board's Run on, the + menu's right-click models and an always-on agent's Model & account offer each agent's models
+# and efforts from the same table.
+knobs.js ws-switcher ws-presets ws-agents ws-changes ws-specs ws-board ws-new-menu ws-always
 
 # What a build runs on (its agent, model and effort over the pick's own): herdr-ws-spec, the board's start dialog and Specs'
 # gear read it by one rule (runonfacts.js), the dialog and the gear draw one picker (runon.js), and both take Specs'
@@ -167,3 +168,6 @@ arrange.js ws-switcher ws-spaces
 
 # Closing a view shown full size: the tab bar's × asks, the view's full-size copy takes the ask and starts over.
 viewclose.js ws-tabs ws-files ws-changes ws-board ws-notes ws-history ws-worktrees ws-specs
+
+# Always-on agents: the switcher's store, the agent's screen, its Agents row and Needs you read the same rules.
+alwaysfacts.js ws-switcher ws-agents ws-inbox ws-always

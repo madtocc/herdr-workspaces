@@ -2,7 +2,7 @@
 
 // Folds are kept across restarts as pins are: localStorage "folds" holds { id: last seen,
 // in ms }, an id being a row's terminal (its tree), a space's heading (sp-<space>) or a
-// section's heading (pinned, sec-<rank>). A section heading is always kept. A terminal or a
+// section's heading (pinned, sec-<rank>, always-on). A section heading is always kept. A terminal or a
 // space that hasn't been listed for a day is dropped, so closed ones don't pile up; "not
 // listed right now" alone can't drop one, since the list is empty for a moment after a
 // start. `listed` null (while starting) renews every id, so the day counts only while Herdr
@@ -18,7 +18,7 @@ export function keptFolds(saved, listed, now) {
     const age = now - at;
     if (!listed) out[id] = now;
     else if (listed.has(id)) out[id] = age < 0 || age > 3600000 ? now : at;
-    else if (/^(pinned|sec-\d+)$/.test(id) || (age >= 0 && age < FOLD_KEEP_MS)) out[id] = at;
+    else if (/^(pinned|sec-\d+|always-on)$/.test(id) || (age >= 0 && age < FOLD_KEEP_MS)) out[id] = at;
     // A clock set back leaves age < 0: kept, as if just seen.
     else if (age < 0) out[id] = now;
   }

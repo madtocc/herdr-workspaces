@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800" font-family="Geist, -apple-system, 'Helvetica Neue', sans-serif">
+  <!-- An always-on agent (ws-always): its name and where it stands, Check now, Pause and its mode, the Activity tab: its report (what needs you, its link and its next step; Discuss, Draft reply, Snooze, Handled), then its conversation. Demo names only. -->
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+  <rect x="0" y="0" width="1280" height="800" rx="0" fill="#111215"/>
+  <!-- sidebar -->
+  <rect width="288" height="800" fill="#17181b"/>
+  <rect x="288" width="1" height="800" fill="#25272b"/>
+  <circle cx="20" cy="24" r="6" fill="#ff5f57"/><circle cx="40" cy="24" r="6" fill="#febc2e"/><circle cx="60" cy="24" r="6" fill="#28c840"/>
+  <text x="124" y="30" fill="#e8e9eb" font-size="15" font-weight="600">Herdr</text>
+
+  <!-- the switcher: the workspace (opens the switcher) and its gear (the workspace menu) -->
+  <rect x="10" y="60" width="240" height="40" rx="8" fill="#232428"/>
+  <rect x="20" y="70" width="20" height="20" rx="5" fill="#5b8def"/>
+  <text x="30" y="85" fill="#fff" font-size="11" font-weight="700" text-anchor="middle">A</text>
+  <text x="52" y="85" fill="#e8e9eb" font-size="14" font-weight="500">Acme</text>
+  <path d="M228 78 l4 4 l4 -4" stroke="#7d8089" stroke-width="1.5" fill="none"/>
+  <g transform="translate(258 73) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /> <circle cx="12" cy="12" r="3" /></g>
+
+  <!-- spaces: the Projects list, the workspace's folders, each with its branch and where it stands against its upstream -->
+  <text x="19" y="128" fill="#7d8089" font-size="12">Projects</text>
+  <g transform="translate(201 116) scale(0.5417)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></g>
+  <!-- the root's folder icon (Open in Files) and its + (Start an agent in the root) -->
+  <g transform="translate(227 116) scale(0.5417)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g>
+  <text x="256" y="129" fill="#7d8089" font-size="16">+</text>
+  <rect x="10" y="144" width="268" height="30" rx="8" fill="#26272c"/>
+  <g transform="translate(20 152) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g><text x="46" y="164" fill="#e8e9eb" font-size="14">api</text><text x="268" y="164" fill="#7d8089" font-size="11.5" text-anchor="end">main ✓</text>
+  <g transform="translate(20 182) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g><text x="46" y="194" fill="#e8e9eb" font-size="14">web</text><text x="246" y="194" fill="#7d8089" font-size="11.5" text-anchor="end">billing</text><text x="268" y="194" fill="#e5534b" font-size="11.5" text-anchor="end">↓3</text>
+  <g transform="translate(20 212) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g><text x="46" y="224" fill="#e8e9eb" font-size="14">docs</text><text x="268" y="224" fill="#7d8089" font-size="11.5" text-anchor="end">main <tspan fill="#3fae6a">↑1</tspan></text>
+
+  <!-- agents: the header's Sort and New always-on agent icons; the folding Always-on group, a row each while idle (no terminal), with what it's doing -->
+  <g transform="translate(0 -174)">
+  <rect y="420" width="288" height="1" fill="#25272b"/>
+  <text x="19" y="454" fill="#7d8089" font-size="12">Agents</text>
+  <circle cx="236" cy="450" r="5.5" stroke="#7d8089" stroke-width="1.3" fill="none"/><path d="M236 447 v3 l2 1.3" stroke="#7d8089" stroke-width="1.3" fill="none" stroke-linecap="round"/>
+  <g transform="translate(253 443) scale(0.5833)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></g>
+  <text x="19" y="482" fill="#7d8089" font-size="11" font-weight="500">Always-on</text><text x="79" y="482" fill="#7d8089" font-size="11">3</text>
+  <rect x="10" y="490" width="268" height="40" rx="8" fill="#26272c"/>
+  <g transform="translate(18 503) scale(0.5833)" fill="none" stroke="#e5534b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></g>
+  <text x="40" y="506" fill="#e8e9eb" font-size="12.5">Release watch</text>
+  <text x="40" y="522" fill="#e8e9eb" font-size="11">1 needs you</text>
+  <rect x="254" y="502" width="16" height="16" rx="8" fill="#e5534b"/><text x="262" y="514" fill="#111215" font-size="10" font-weight="600" text-anchor="middle">1</text>
+  <g transform="translate(18 543) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></g>
+  <text x="40" y="546" fill="#e8e9eb" font-size="12.5">Launch watch</text>
+  <text x="40" y="562" fill="#7d8089" font-size="11">Trial · waiting</text>
+  <circle cx="262" cy="550" r="3.2" stroke="#7d8089" stroke-width="1.4" fill="none"/>
+  <g transform="translate(18 583) scale(0.5833)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></g>
+  <text x="40" y="586" fill="#a5a8ae" font-size="12.5">Docs watch</text>
+  <text x="40" y="602" fill="#7d8089" font-size="11">Paused</text>
+  <circle cx="262" cy="590" r="3.2" stroke="#7d8089" stroke-width="1.4" fill="none"/>
+  </g>
+  <g transform="translate(0 -138)">
+  <rect x="20" y="589" width="16" height="16" rx="4" fill="#d97757"/>
+  <text x="46" y="594" fill="#e8e9eb" font-size="13.5">api</text><text x="74" y="594" fill="#7d8089" font-size="13">· Fix login redirect</text>
+  <text x="46" y="611" fill="#7d8089" font-size="11">Fable 5.2</text>
+  </g>
+  <!-- footer -->
+  <rect y="621" width="288" height="1" fill="#25272b"/>
+  <!-- footer-fold: the Setup header; its chevron folds the rows into one strip of icons -->
+  <text x="19" y="639" fill="#7d8089" font-size="12">Setup</text>
+  <path d="M257 632 l4 4 4-4" stroke="#7d8089" stroke-width="1.3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <g transform="translate(19 660) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H12L11 22l8.5-11.5H12z"/></g><text x="44" y="672" fill="#a5a8ae" font-size="13">Automations</text>
+  <g transform="translate(19 688) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></g><text x="44" y="700" fill="#a5a8ae" font-size="13">Agent presets</text>
+  <g transform="translate(19 716) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></g><text x="44" y="728" fill="#a5a8ae" font-size="13">Secrets</text>
+  <g transform="translate(19 744) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /> <circle cx="12" cy="12" r="3" /></g><text x="44" y="756" fill="#a5a8ae" font-size="13">Settings</text>
+  <g transform="translate(19 772) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /> <path d="M12 5v14" /></g><text x="44" y="784" fill="#a5a8ae" font-size="13">Add machine</text>
+  <!-- tab bar: every view's tab (the workspace's, then the space's) before the space's tab; the bell at the right end -->
+  <g transform="translate(312.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/><path d="M5.5 7h1.5"/><path d="M11.5 7h1.5"/><path d="M11.5 11h1.5"/><path d="M17.5 7h1"/></g>
+  <text x="333.0" y="29" fill="#a5a8ae" font-size="13">Board</text>
+  <g transform="translate(398.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8Z"/><path d="M15 3v4a2 2 0 0 0 2 2h4"/></g>
+  <text x="419.0" y="29" fill="#a5a8ae" font-size="13">Notes</text>
+  <g transform="translate(484.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/></g>
+  <text x="505.0" y="29" fill="#a5a8ae" font-size="13">Worktrees</text>
+  <g transform="translate(598.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></g>
+  <text x="619.0" y="29" fill="#a5a8ae" font-size="13">History</text>
+  <g transform="translate(694.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M6 8.2V14a4 4 0 0 0 4 4h5.8M13 15l2.8 3-2.8 3"/></g>
+  <text x="715.0" y="29" fill="#a5a8ae" font-size="13">Changes</text>
+  <g transform="translate(797.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g>
+  <text x="818.0" y="29" fill="#a5a8ae" font-size="13">Files</text>
+  <rect x="867.0" y="16" width="1" height="16" fill="#2f3137"/>
+  <!-- Hide agent tabs: the agent's tab isn't drawn and no tab is lit; its Agents row is -->
+  <text x="906.0" y="29" fill="#a5a8ae" font-size="13">zsh</text>
+  <!-- the bell (ws-notifications, at the bar's right end): what needs you and what finished; red count while anything needs you -->
+  <g transform="translate(1222 17) scale(0.5833)" fill="none" stroke="#e8e9eb" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></g>
+  <rect x="1242" y="16" width="17" height="16" rx="8" fill="#e5534b"/>
+  <text x="1250.5" y="28" fill="#111215" font-size="10.5" font-weight="600" text-anchor="middle">1</text>
+  <rect x="289" y="48" width="991" height="1" fill="#25272b"/>
+  <rect x="289" y="49" width="991" height="723" fill="#111215"/>
+  <rect x="289" y="48" width="991" height="1" fill="#25272b"/>
+  <rect x="289" y="49" width="991" height="723" fill="#111215"/>
+  <!-- header: its name and Rename, its workspace, mode, next check, turns today and what it's doing -->
+  <text x="344" y="98" fill="#e8e9eb" font-size="20" font-weight="600">Release watch</text>
+  <text x="1036" y="96" fill="#8fb3ff" font-size="12.5" text-decoration="underline">Rename</text>
+  <text x="344" y="122" fill="#a5a8ae" font-size="12">Acme · Next check 10:10 · 3 of 20 turns today · 1 needs you</text>
+  <!-- quick actions and the mode; then Activity | Settings -->
+  <rect x="344" y="136" width="88" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="388" y="156" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Check now</text>
+  <rect x="438" y="136" width="62" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="469" y="156" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Pause</text>
+  <rect x="1036" y="139" width="44" height="24" rx="12" fill="none" stroke="#5b8def"/><text x="1058" y="155" fill="#e8e9eb" font-size="11.5" text-anchor="middle">Live</text>
+  <text x="346" y="198" fill="#e8e9eb" font-size="12.8" font-weight="500">Activity</text><rect x="344" y="208" width="52" height="2" fill="#e8e9eb"/>
+  <text x="414" y="198" fill="#a5a8ae" font-size="12.8" font-weight="500">Settings</text>
+  <rect x="344" y="210" width="736" height="1" fill="#25272b"/>
+  <g transform="translate(0 62)">
+  <!-- the report: what needs you, with its reason, next step and link (its saved report: the check that found it is long over) -->
+  <text x="344" y="174" fill="#e8e9eb" font-size="14" font-weight="600">Ask for the tester list by noon</text>
+  <text x="344" y="198" fill="#e8e9eb" font-size="12.5">You promised to ask for the tester list by noon. Two hours remain.</text>
+  <text x="344" y="217" fill="#a5a8ae" font-size="12.5">Next: Ask for the tester list.</text>
+  <text x="344" y="240" fill="#8fb3ff" font-size="12.5" text-decoration="underline">example.org/demo/7/43 · 09:08</text>
+  <!-- Discuss, Draft reply, Snooze, Handled: nothing is sent, no source or ledger changes -->
+  <rect x="344" y="254" width="72" height="30" rx="6" fill="#e8e9eb"/><text x="380" y="274" fill="#111215" font-size="12.5" font-weight="500" text-anchor="middle">Discuss</text>
+  <rect x="422" y="254" width="92" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="468" y="274" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Draft reply</text>
+  <rect x="520" y="254" width="74" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="557" y="274" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Snooze</text>
+  <rect x="600" y="254" width="80" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="640" y="274" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Handled</text>
+  <text x="344" y="314" fill="#a5a8ae" font-size="12">Resolved at 09:06: Send the demo build ·</text><text x="584" y="314" fill="#8fb3ff" font-size="12" text-decoration="underline">example.org/demo/7/42 · 09:06</text>
+  <rect x="344" y="334" width="736" height="1" fill="#25272b"/>
+  <!-- the conversation: one per agent, kept across restarts; a draft is editable beside its source, copied by hand -->
+  <text x="344" y="364" fill="#e8e9eb" font-size="14" font-weight="600">Conversation</text>
+  <text x="344" y="384" fill="#a5a8ae" font-size="12">Your assistant sees the report. Drafts stay here until you copy them.</text>
+  <rect x="344" y="398" width="2" height="38" fill="#5b8def"/>
+  <text x="356" y="410" fill="#7d8089" font-size="11">You · 10:02 · about Ask for the tester list by noon</text>
+  <text x="356" y="428" fill="#e8e9eb" font-size="12.5">Draft a reply for: Ask for the tester list by noon</text>
+  <rect x="344" y="446" width="2" height="150" fill="#2f3137"/>
+  <text x="356" y="458" fill="#7d8089" font-size="11">Release watch · 10:02 · about Ask for the tester list by noon</text>
+  <text x="356" y="476" fill="#e8e9eb" font-size="12.5">Here's a short one you can paste.</text>
+  <rect x="356" y="486" width="724" height="104" rx="6" fill="#1f2024"/>
+  <text x="366" y="503" fill="#7d8089" font-size="11.5">Draft reply · for Ask for the tester list by noon</text>
+  <rect x="366" y="510" width="704" height="44" rx="6" fill="#111215" stroke="#2f3137"/>
+  <text x="376" y="528" fill="#e8e9eb" font-size="12.5">Hi! Could you send me the tester list?</text>
+  <text x="376" y="546" fill="#e8e9eb" font-size="12.5">I'd like to share it by noon.</text>
+  <rect x="366" y="560" width="60" height="24" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="396" y="576" fill="#e8e9eb" font-size="12" text-anchor="middle">Copy</text>
+  <rect x="344" y="612" width="664" height="34" rx="6" fill="#111215" stroke="#2f3137"/><text x="356" y="634" fill="#7d8089" font-size="13">Ask Release watch…</text>
+  <rect x="1016" y="614" width="64" height="30" rx="6" fill="#e8e9eb"/><text x="1048" y="634" fill="#111215" font-size="12.5" font-weight="500" text-anchor="middle">Send</text>
+  </g>
+  <!-- status bar: each plan's most used limit before the commands hint (ws-status: Claude, Antigravity); a click opens the usage popup -->
+  <rect x="288" y="772" width="992" height="28" fill="#111215"/><rect x="288" y="772" width="992" height="1" fill="#25272b"/>
+  <g transform="translate(302 779.5) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M8.5 20h7M12 16v4"/></g>
+  <text x="321" y="790" fill="#a5a8ae" font-size="11.5">This computer</text>
+  <circle cx="420" cy="786" r="3" fill="#7d8089"/><text x="429" y="790" fill="#a5a8ae" font-size="11.5">2 agents</text><text x="480" y="790" fill="#e5534b" font-size="11.5">· 1 needs you</text>
+  <g transform="translate(1021 780) scale(0.5)" fill="#D97757"><path clip-rule="evenodd" d="M20.998 10.949H24v3.102h-3v3.028h-1.487V20H18v-2.921h-1.487V20H15v-2.921H9V20H7.488v-2.921H6V20H4.487v-2.921H3V14.05H0V10.95h3V5h17.998v5.949zM6 10.949h1.488V8.102H6v2.847zm10.51 0H18V8.102h-1.49v2.847z" fill-rule="evenodd"></path></g><rect x="1038" y="782" width="14" height="3" rx="1.5" fill="#25272b"/><rect x="1038" y="782" width="10.1" height="3" rx="1.5" fill="#d6a541"/><rect x="1038" y="787" width="14" height="3" rx="1.5" fill="#25272b"/><rect x="1038" y="787" width="6.6" height="3" rx="1.5" fill="#a5a8ae"/><text x="1057" y="790" fill="#d6a541" font-size="11.5">72%</text>
+  <g transform="translate(1093 780) scale(0.5)"><defs><linearGradient id="agy-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFE432"/><stop offset=".35" stop-color="#FC413D"/><stop offset=".65" stop-color="#00B95C"/><stop offset="1" stop-color="#3186FF"/></linearGradient></defs><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" fill="url(#agy-grad)"/></g><rect x="1110" y="782" width="14" height="3" rx="1.5" fill="#25272b"/><rect x="1110" y="782" width="2.5" height="3" rx="1.5" fill="#a5a8ae"/><rect x="1110" y="787" width="14" height="3" rx="1.5" fill="#25272b"/><text x="1129" y="790" fill="#a5a8ae" font-size="11.5">18%</text>
+  <text x="1266" y="790" fill="#7d8089" font-size="11.5" text-anchor="end">⌘⇧P  commands</text>
+
+</svg>

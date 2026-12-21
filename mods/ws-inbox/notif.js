@@ -468,7 +468,7 @@ function cardOf(file, e) {
 //   | { kind: "board", ws, taskId } | { kind: "automation", ws, name } | { kind: "vault", ws } | { kind: "action", name, args }
 //   | null. goneNote: what's no longer there ("Tab closed"); with a fallbackLabel a click does that
 // ("Open in History"), else the row is gone (gone: true) and a click does nothing.
-export function buildItems({ agents = [], terminals = [], spaces = [], defs = [], assigned = {}, runs = [], automations = {}, prs = null, hands = null, store = null, restores = null, features = {}, now = Date.now() } = {}) {
+export function buildItems({ agents = [], terminals = [], spaces = [], defs = [], assigned = {}, runs = [], automations = {}, prs = null, hands = null, store = null, restores = null, features = {}, always = null, now = Date.now() } = {}) {
   const on = (k) => obj(features)[k] !== false;
   if (!on("notifications")) return [];
   const s = store ?? emptyStore();
@@ -702,6 +702,21 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
       continue;
     }
     add({ id: ev.id, group: "updates", tone: ev.tone ?? "done", title: ev.title, detail: ev.detail ?? "", ...wsInfo(ev.ws), place: ev.place ?? "", at: ev.kind === "vault" ? ev.lastAt ?? ev.at : ev.at, target: ev.target ?? null, ...gone });
+  }
+
+  // Always-on agents' live items (shared "workspaces.always", alwaysfacts.js projectAgent: active findings and
+  // failing sources, never a trial's or the sample demo's): one Needs you row each, opening the agent's saved report.
+  // Dismissing the row only hides it here; the finding stays open until handled or resolved.
+  for (const w of Object.values(obj(obj(always).ws))) {
+    for (const ag of Array.isArray(w?.agents) ? w.agents : []) {
+      if (!ag || ag.mode !== "live" || ag.demoOn) continue;
+      for (const it of Array.isArray(ag.items) ? ag.items : []) {
+        if (!it?.key || it.demo || !defOf(it.ws)) continue;
+        add({ id: it.key, group: "needs", tone: "blocked", title: `${it.agentName}: ${it.title}`, detail: [it.reason, it.next ? `Next: ${it.next}` : ""].filter(Boolean).join(" "),
+          ...wsInfo(it.ws), place: "Always-on agent", at: Number(it.at) || now,
+          target: { kind: "action", name: `ws-switcher.show/agent/${it.ws}/${it.agent}${it.findingId ? `/${it.findingId}` : ""}` } });
+      }
+    }
   }
 
   const needs = items.filter((x) => x.group === "needs").sort((a, b) => b.at - a.at);

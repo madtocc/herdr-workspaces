@@ -278,7 +278,7 @@ export class NotifLog {
       defs: shared("workspaces.defs") ?? [], assigned: shared("workspaces.assigned") ?? {},
       runs: shared("workspaces.automation.runs") ?? [], automations: shared("workspaces.automations") ?? {},
       prs: shared("workspaces.prs") ?? null, hands: shared(HANDS_KEY) ?? null, store: { ...this.store, live: this.live }, restores: shared(RESTORES_KEY) ?? null,
-      features: { ...(shared("workspaces.settings")?.features ?? {}), specs: specsOn() }, now,
+      features: { ...(shared("workspaces.settings")?.features ?? {}), specs: specsOn() }, always: shared("workspaces.always") ?? null, now,
     });
   }
 
