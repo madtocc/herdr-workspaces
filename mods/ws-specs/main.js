@@ -2232,16 +2232,28 @@ export default class Specs extends View {
     // The buttons go under the title rather than squeeze it below 260 px (est: their rough width).
     const stack = buttons.length > 0 && this.dw > 0 && this.dw - 14 - est < 260;
     const titleW = this.dw > 0 && !stack ? Math.max(200, this.dw - 14 - est) : 0;
-    return (stack ? v_flex().items_start() : h_flex().items_start()).flex_none().gap(stack ? 10 : 14)
+    // The id in mono, then the rest in words ("api/ADR-0003 · In force since 20 Nov · accepted by you").
+    // sub may be { mono, rest } instead: a path, then words that run on from it.
+    const str = typeof sub === "object" ? null : String(sub);
+    const id = String((str == null ? sub?.mono : str.split(" · ")[0]) ?? "");
+    const rest = str == null ? sub?.rest ?? "" : str.split(" · ").slice(1).join(" · ");
+    // When the id and the words don't fit on one line (rough widths: 7.3px a mono letter, 6.4px a word's letter at
+    // 12px), the words go on a line of their own under the id, rather than wrap in a narrow column beside it (a long
+    // id left them a letter a line).
+    const under = Boolean(rest) && this.dw > 0 && Math.ceil(id.length * 7.3 + 5 + (rest.length + 2) * 6.4) > (titleW || this.dw);
+    // The buttons sit at the right edge: est is only a guess at their width, so the title's column can come out
+    // narrower than the room left, and the gap goes between them, not after the buttons.
+    return (stack ? v_flex().items_start() : h_flex().items_start().justify_between()).flex_none().gap(stack ? 10 : 14)
       .when(this.dw > 0, (el) => el.w(this.dw))
       .child(v_flex().min_w(0).gap(4).when(titleW > 0, (el) => el.w(titleW)).when(!titleW, (el) => el.flex_1())
         .child(div().text_size(17).font_semibold().child(title))
-        // The id in mono, then the rest in words ("api/ADR-0003 · In force since 20 Nov · accepted by you").
-        // sub may be { mono, rest } instead: a path, then words that run on from it.
-        .child(h_flex().gap(5).items_start().text_size(12).text_color(t.muted)
-          .child(div().flex_none().font_family(mono()).child(typeof sub === "object" ? sub.mono : String(sub).split(" · ")[0]))
-          .when(typeof sub === "object" ? Boolean(sub.rest) : String(sub).includes(" · "), (el) => el.child(div().flex_1().min_w(0)
-            .child(typeof sub === "object" ? sub.rest : `· ${String(sub).split(" · ").slice(1).join(" · ")}`)))))
+        .child(under
+          ? v_flex().gap(2).text_size(12).text_color(t.muted)
+            .child(div().min_w(0).font_family(mono()).child(id))
+            .child(div().min_w(0).child(rest))
+          : h_flex().gap(5).items_start().text_size(12).text_color(t.muted)
+            .child(div().flex_none().font_family(mono()).child(id))
+            .when(Boolean(rest), (el) => el.child(div().flex_1().min_w(0).child(str == null ? rest : `· ${rest}`)))))
       // Stacked under the title and still wider than the pane (a map's four buttons in a narrow pane): they wrap.
       .child(h_flex().flex_none().gap(8).when(stack && this.dw > 0 && est > this.dw, (el) => el.w(this.dw).flex_wrap()).children(buttons));
   }
