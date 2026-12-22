@@ -896,7 +896,7 @@ export function connectorSlackConfig(input, { ws, agent, id }) {
   const x = obj(input) ?? {};
   if (!SLACK_CONNECTION.test(str(x.connection))) throw new Error("Pick a connected Slack account");
   if (!labelOf(x.team) || !SLACK_USER.test(str(x.me))) throw new Error("Search for a person or a channel on the account first");
-  if (!SLACK_ORIGIN.test(str(x.origin))) throw new Error("The account's Slack address isn't known yet: search for a channel, or for your own name, so Slack shows it");
+  if (!SLACK_ORIGIN.test(str(x.origin))) throw new Error("The account's Slack address isn't known yet. Press Change on its row and search there for a channel, or for your own name, so Slack shows it");
   if (Object.keys(obj(x.channels) ?? {}).some((k) => !SLACK_CHANNEL.test(k))) throw new Error("A channel id is C, G or D followed by letters and digits");
   if (Object.keys(obj(x.people) ?? {}).some((k) => !SLACK_USER.test(k))) throw new Error("A person's id is U or W followed by letters and digits");
   if (Object.keys(obj(x.channels) ?? {}).length > SLACK_MAX || Object.keys(obj(x.people) ?? {}).length > SLACK_MAX) throw new Error(`${SLACK_MAX} channels and ${SLACK_MAX} people at most`);

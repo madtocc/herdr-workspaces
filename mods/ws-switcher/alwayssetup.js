@@ -261,7 +261,8 @@ export class AlwaysSetup {
       // Slack may search people and not channels, or the other way round: not found then isn't "not there".
       if (j.missed && (a.list === "users") === (j.missed.what === "people")) return { state: "failed", why: `Slack ${j.missed.why === "no_permission" ? "doesn't let this account search" : "couldn't search"} ${j.missed.what}${j.missed.why === "no_permission" ? `. ${REGRANT.slack}.` : " just now."}` };
       list.push(...(l.secret && l.as === "dm" ? tokenDms(j) : j[a.list] ?? []));
-      const more = Boolean(j.more), found = SF.matchName(l, l.name, list, { more, whole });
+      // Slack answers people and channels at once, and says which of the two has more.
+      const more = Boolean(j.moreOf?.[a.list] ?? j.more), found = SF.matchName(l, l.name, list, { more, whole });
       after = j.next ?? null;
       // On a connected account the person comes first, and the DM with them is looked up next.
       if (found.state === "done") return l.as === "dm" && !l.secret ? { ...found, state: "who" } : found;

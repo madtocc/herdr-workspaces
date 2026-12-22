@@ -307,7 +307,7 @@ export async function browse({ ws, connection, query = "", after = null, runOpts
   // what it reads is built from it. One that's known is only replaced by the account's own entry.
   const origin = await keepOrigin(ws, c, got.origin, got.own);
   return { ok: true, query: q, team: c.identity.team, teamName: c.identity.teamName, origin, me: { id: c.identity.user, name: c.identity.userName },
-    channels: got.channels, users: got.users, missed: got.missed, next, more: Boolean(next), usage: got.usage };
+    channels: got.channels, users: got.users, missed: got.missed, next, more: Boolean(next), moreOf: { channels: Boolean(got.cursors.ch), users: Boolean(got.cursors.us) }, usage: got.usage };
 }
 
 // The address of a Slack account's workspace: the one it has, else the one found now, kept. own: found in the account's own
