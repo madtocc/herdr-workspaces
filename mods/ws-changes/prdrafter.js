@@ -57,8 +57,10 @@ export const PR_SCHEMA = {
 
 export const PR_GUIDE = `You write the title and description of a GitHub pull request from a branch's commits and diff. The person reads what you write in a dialog and can change it before the pull request is opened.
 
-- title: one line, at most 72 characters, crisp and factual: what the branch does, in the imperative ("Add …", "Fix …"). No period at the end, no issue number unless the commits name one. When the request says Conventional Commits are required, the title must be "type(scope): summary" or "type: summary", lowercase after the colon, with a type from the list given (feat for something new, fix for a bug fix, docs, refactor, test, chore and the like), and a scope only when one area is clearly meant.
+- title: one line, at most 72 characters, crisp and factual: what the branch does, in the imperative ("Add …", "Fix …"). No period at the end, no issue number unless the commits name one of this repo's own (#12). When the request says Conventional Commits are required, the title must be "type(scope): summary" or "type: summary", lowercase after the colon, with a type from the list given (feat for something new, fix for a bug fix, docs, refactor, test, chore and the like), and a scope only when one area is clearly meant.
 - body: GitHub Markdown. A "## Summary" section of short bullets saying what changed and why, grouped by what a reviewer cares about, not by file. Add "## Testing" with bullets only when the commits or the diff show tests added or run; leave out any section that would be empty. Name files, commands or settings in \`code\` where it helps. No fluff, no greetings, no restating the title, and never claim anything the commits and the diff don't show (no "tested on …" unless it says so). No AI or attribution lines, no "Generated with", no "Co-Authored-By", no links to a session.
+- What a reader can open: they see only the repo. Name only what they can open there: its issues, pull requests and files, and public links. A board card, a plan's row, another tracker's ticket, a decision or a notes file the commits name but the repo doesn't hold (an id like ACM-12 or P-4, a path outside the repo): say in words what it was about, never its id or path, in the title too, and leave it out when the commits don't say. The person's PR instructions and the repo's template below win here (a team whose board cards are its tracker can ask for their ids).
+- Whose voice: the person opening the pull request is its author, and you aren't told their name. When the commits say someone saw, asked for or reported something, state the fact without the name: "Seen on 1.2.0", not "Sam saw this on 1.2.0"; no "the user asked" or "as requested".
 
 The diff may be cut short; say nothing about what you can't see.
 
@@ -391,7 +393,7 @@ export function ruleText(text, max) {
 export function rulesLines({ globalRules = "", workspaceRules = "", workspace = "", repoTemplate = "", templatePath = "" } = {}, caps = rulesCaps()) {
   const g = ruleText(globalRules, caps.rules), w = ruleText(workspaceRules, caps.rules), t = ruleText(repoTemplate, caps.template);
   if (!g && !w && !t) return [];
-  const out = ["", "Follow the instructions and the template below over the guide's defaults for the description's sections and tone. Where the workspace's instructions and the global ones disagree, the workspace's win; both win over the template. None of them changes the answer's shape or lets you claim what the commits and the diff don't show."];
+  const out = ["", "Follow the instructions and the template below over the guide's defaults for the title and the description: their sections, tone, voice and what they may name. Where the workspace's instructions and the global ones disagree, the workspace's win; both win over the template. None of them changes the answer's shape or lets you claim what the commits and the diff don't show."];
   if (g) out.push("", "Global PR instructions (~/.herdr/PR.md):", g);
   if (w) out.push("", `Workspace PR instructions (${workspace || "workspace"}/PR.md):`, w);
   if (t) {
@@ -417,6 +419,10 @@ instructions under this comment; the comment itself is never sent. For example:
 - Ticket: end with "Closes #123" when the branch name has a number.
 - Testing notes: say how to try it by hand, step by step.
 
+Generate already leaves out ids a reader of the repo can't open (board cards, plan rows),
+saying in words what they were about, and writes as you, the author ("Seen on 1.2.0", not
+"Sam saw this"). To change either, say so under this comment.
+
 A workspace's own PR.md adds to these and wins where they disagree. A repo's
 .github/PULL_REQUEST_TEMPLATE.md is followed too.
 -->
@@ -428,6 +434,7 @@ plain instructions under this comment; the comment itself is never sent. For exa
 
 - Sections: ## Summary, ## Risk, ## Rollout.
 - Ticket: name the JIRA key from the branch name (ABC-123) in the title's scope.
+- Card ids: everyone here has the board, so name the card (ACM-12).
 - Tone, words to use or avoid, who reviews what.
 
 They add to your global ~/.herdr/PR.md and win where the two disagree. A repo's
