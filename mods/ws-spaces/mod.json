@@ -4,5 +4,13 @@
   "cloned_from": {
     "name": "spaces",
     "version": "0.1.14"
-  }
+  },
+  "palette": [
+    {
+      "title": "Fold or unfold Projects",
+      "command": "ws-spaces.fold",
+      "group": "Workspaces",
+      "words": "projects sidebar collapse expand hide header"
+    }
+  ]
 }
