@@ -11,6 +11,7 @@
 // and which tabs the tab bar shows (Settings > Agents, Tab bar: the top-level "tabs"),
 // and which plans and limits the status bar's Plan usage shows (the "usage" block, written by the
 // Plan usage limits panel's Customize in ws-status: only what someone turned on or off).
+// And the quick answers a Reply shows over its box (Settings > Agents, Quick replies: the top-level "quickReplies").
 // And whether Workspaces looks for its own updates by itself (Settings > Updates, the "updates" block).
 // And how every workspace that hasn't chosen its own builds a spec's slices in one repo (the "specs" block,
 // written by herdr-ws-spec set style --every, from Specs' gear).
@@ -353,6 +354,23 @@ const activeRecentLines = (value) => [
   `  "active-recent": ${JSON.stringify(value)}`,
 ].join("\n");
 
+// The quick answers a Reply shows as chips over its box, in the bell's list and in Needs you (Settings > Agents,
+// Quick replies): the top-level "quickReplies", a list of lines, at most `max` of `length` characters each. An
+// empty list shows none; a missing value, or one that isn't a list, is the default (notif.js QUICK_DEFAULTS is the
+// same three, for a Reply opened before shared "workspaces.settings" is there).
+export const QUICK_SETTING = {
+  key: "quickReplies", title: "Quick replies", max: 4, length: 60,
+  default: ["Sounds good", "Follow your recommendations", "Go ahead"],
+};
+
+// An entry as the one line a chip shows and sends ("" when it isn't text): every run of spaces and line ends one
+// space, no control characters, cut to `length` characters.
+export const quickLine = (v) => (typeof v !== "string" ? ""
+  : [...v.replace(/[\s\u0000-\u001f\u007f]+/g, " ").trim()].slice(0, QUICK_SETTING.length).join("").trim());
+
+// The file's "quickReplies" as the lines shown: its first `max` entries that are text.
+const readQuickReplies = (raw) => (Array.isArray(raw) ? raw.map(quickLine).filter(Boolean).slice(0, QUICK_SETTING.max) : [...QUICK_SETTING.default]);
+
 // A "tabs" value as the file means it, or undefined when it isn't one of its values.
 const tabsValue = (v) => (TABS_SETTING.values.some((x) => x.value === v) ? v : undefined);
 
@@ -565,19 +583,20 @@ function stripJsonc(text) {
 // experiment present (off unless the file says true), every feature present (on unless the file
 // says false) and every Files, automations and Vault setting present (its default unless the file
 // gives one of its values), updates: { check: true|false } (on unless the file says false),
+// quickReplies: [line, …] (a Reply's quick answers, as shown; the default three unless the file has a list),
 // and `error` when the file can't be read as JSONC (then the experiments are off, the features
 // on and the other settings the defaults).
 export function parseSettings(text) {
   const experimental = Object.fromEntries(EXPERIMENTS.map((e) => [e.key, false]));
   const features = Object.fromEntries(FEATURE_KEYS.map((k) => [k, true]));
-  if (text == null || !String(text).trim()) return { experimental, features, files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default, activeRecent: ACTIVE_RECENT_SETTING.default, updates: readUpdates(null) };
+  if (text == null || !String(text).trim()) return { experimental, features, files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default, activeRecent: ACTIVE_RECENT_SETTING.default, updates: readUpdates(null), quickReplies: readQuickReplies(null) };
   try {
     const raw = JSON.parse(stripJsonc(String(text)));
     for (const e of EXPERIMENTS) experimental[e.key] = raw?.experimental?.[e.key] === true;
     for (const k of FEATURE_KEYS) features[k] = raw?.features?.[k] !== false;
-    return { experimental, features, files: readFiles(raw?.files), automations: readAutomations(raw?.automations), vault: readVault(raw?.vault), usage: readUsagePrefs(raw?.usage), tabs: tabsValue(raw?.tabs) ?? TABS_SETTING.default, activeRecent: activeRecentValue(raw?.["active-recent"]) ?? ACTIVE_RECENT_SETTING.default, updates: readUpdates(raw?.updates) };
+    return { experimental, features, files: readFiles(raw?.files), automations: readAutomations(raw?.automations), vault: readVault(raw?.vault), usage: readUsagePrefs(raw?.usage), tabs: tabsValue(raw?.tabs) ?? TABS_SETTING.default, activeRecent: activeRecentValue(raw?.["active-recent"]) ?? ACTIVE_RECENT_SETTING.default, updates: readUpdates(raw?.updates), quickReplies: readQuickReplies(raw?.quickReplies) };
   } catch (err) {
-    return { experimental, features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default, activeRecent: ACTIVE_RECENT_SETTING.default, updates: readUpdates(null), error: String(err?.message ?? err) };
+    return { experimental, features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default, activeRecent: ACTIVE_RECENT_SETTING.default, updates: readUpdates(null), quickReplies: readQuickReplies(null), error: String(err?.message ?? err) };
   }
 }
 
