@@ -261,7 +261,9 @@ export async function open(account, { ids, expect = null }, { op = "watch", ...o
     const as = (key, copy) => fieldOf(r, id, "get_message", own, key, copy), t = Date.parse(str(as("date", m.date)));
     const from = addressIn(as("sender", "")), sender = GOOGLE_EMAIL.test(from) ? from : str(m.sender).trim().toLowerCase();
     if (!returned || (GOOGLE_EMAIL.test(sender) && !r.ledger.has(sender, "get_message", own, { fold: true }))) throw invented(r, "a message");
-    out.push({ id, found: true, sender: GOOGLE_EMAIL.test(sender) ? sender : label(m.sender, 120) || null, senderName: label(m.senderName, 80) || null,
+    // The sender's name too: one that isn't in that message's own answer is left out (its address stands).
+    const name = str(m.senderName).trim(), named = name && calls.some((c) => !c.isError && holds(c.text, name));
+    out.push({ id, found: true, sender: GOOGLE_EMAIL.test(sender) ? sender : label(m.sender, 120) || null, senderName: (named && label(name, 80)) || null,
       subject: str(as("subject", m.subject)).slice(0, 400), snippet: str(as("snippet", m.snippet)).slice(0, 600), ms: Number.isNaN(t) ? null : t,
       labelIds: labelsOf(r, m, id, "get_message", own) });
   }

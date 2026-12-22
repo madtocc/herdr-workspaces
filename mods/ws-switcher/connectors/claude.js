@@ -171,6 +171,16 @@ export function connectorState(p, service) {
 const PLAN_LIMIT = /usage limit|(?<!rate )limit reached|hit your (?:[\w-]+ )?limit|out of (extra )?usage|(?:5-hour|session|weekly) limit/i;
 const PASSING = /overloaded|\b529\b|not your usage limit|temporarily limiting/i;
 const planLimit = (said) => PLAN_LIMIT.test(said) && !PASSING.test(said);
+// What a run that ended without a result printed of Claude's own: never a tool's answer or the model's words, which can hold
+// a message's text ("usage limit", "please sign in"). An assistant line counts only as an API error Claude wrote itself
+// (`error`); a line that broke off could be any of them.
+function ownWords(stdout) {
+  return stdout.split("\n").filter((l) => {
+    let e;
+    try { e = JSON.parse(l); } catch { return !/^\s*[{[]/.test(l); }
+    return e?.type === "assistant" ? Boolean(e.error) : e?.type !== "user";
+  }).join("\n");
+}
 const RATE = /ratelimit|rate.?limit|too many requests|\b429\b/i;
 // "resets 3pm", "resets at 15:00", "resets Mon 12:00am": when Herdr may try again (ms), or null.
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
@@ -265,7 +275,7 @@ export async function readRun({ account, service, op, task, schema, bin = claude
   if (stray) throw new RunError("stray", `The read run was stopped: ${stray}, ${STRAY}`, { why: "call", ran: true, calls });
   if (r.timedOut) throw new RunError("timeout", "The read run took too long and was stopped", { ran: true, calls });
   if (!result) {
-    const said = `${r.stdout.slice(-2000)}\n${r.stderr}`;
+    const said = `${ownWords(r.stdout).slice(-2000)}\n${r.stderr}`;
     if (AF.saysSignedOut(said)) throw new RunError("signed-out", "This Claude account is signed out: sign in again in Settings > Accounts");
     if (planLimit(said)) throw new RunError("plan", "This Claude account reached its plan's usage limit", { until: resetOf(said, now), ran: true });
     throw new RunError("failed", "The read run ended without an answer", { ran: true, calls });

@@ -581,7 +581,7 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
       const checking = c.checking && now - c.checking < SOURCE_TIMEOUT_MS * PAGES_MAX + REVIEW_TIMEOUT_MS * PAGES_MAX ? c.checking : null;
       return { id: s.id, title: s.title, meta: sourceMeta(s.meta), view: approvalView(s, hashes[s.id] ?? "none"), lastOk: c.lastOk ?? null, lastAttempt: c.lastAttempt ?? null,
         lastError: c.lastError ?? null, errorKind: c.errorKind ?? null, waiting: c.waiting ?? null, checking,
-        missing: arr(c.missing).slice(0, 10).map((g) => ({ name: clip(g?.name, 80), why: clip(g?.why, 40), since: typeof g?.since === "number" ? g.since : null })),
+        missing: missingOf(c),
         gap: Boolean(c.lastError) && !a.paused && sourceWatched(a, s.id, now),
         next: a.paused || !runsChecks(a) || !w || !isApproved(s, hashes[s.id] ?? "none") ? null : nextAttempt(w, c, now) };
     }),
@@ -1552,6 +1552,16 @@ export const gapKey = (sid, c) => ["g", sid, c.firstErrorAt ?? c.errorAt ?? ""].
 // The sources whose failure is a coverage gap now: failing, of an agent that isn't paused, with a watch on them that's
 // active (a paused, stopped or expired watch reads nothing, so it loses nothing).
 export const failingSources = (a, st, now = Date.now()) => (a?.paused ? [] : arr(a?.sources).filter((s) => st?.checks?.[s.id]?.lastError && sourceWatched(a, s.id, now)));
+// What a source that was read couldn't cover (a conversation it can't read, say), by its check: [{ name, why, since, part }],
+// 10 at most. part: only some of a conversation is missing (a thread's replies, one message), as its reader's ref says.
+const PART_REF = /^[CGD][A-Z0-9]{6,}-(?:threads|older|\d+)$/;
+const missingOf = (c) => arr(c?.missing).slice(0, 10).map((g) => ({ name: clip(g?.name, 80), why: clip(g?.why, 40), since: typeof g?.since === "number" ? g.since : null, part: PART_REF.test(str(g?.ref)) }));
+export const gapName = (s, g) => `${s?.meta?.kind === "slack" ? "#" : ""}${g.name}`;
+// Their names in one line (say: what follows each one's), with how many more there are.
+function missingWords(s, c, say = () => "") {
+  const l = missingOf(c), more = arr(c?.missing).length - l.length;
+  return [...l.map((g) => `${gapName(s, g)}${say(g)}`), ...(more > 0 ? [`${more} more`] : [])].join("; ");
+}
 const sentence = (t) => { const x = String(t ?? "").trim(); return !x || /[.!?…]$/.test(x) ? x : `${x}.`; };
 // A failing source's Needs you item: one per failure episode, its last good time and what to do.
 export function gapItems(a, st, now = Date.now()) {
@@ -1649,8 +1659,10 @@ export function summaryWhen(a, kind, now = Date.now()) {
   }
   return best;
 }
-// The summary: what needs you, what's due today, what changed and resolved since the last one, and coverage. changed:
-// false when nothing moved since the last one (then nothing interrupts: it's noted quietly).
+// The summary: what needs you, what's due today, what changed and resolved since the last one, and coverage (the sources
+// that couldn't be read, and what the others couldn't cover). changed: false when nothing moved since the last one (then
+// nothing interrupts: it's noted quietly); a gap in part of a conversation counts as a move only when it's new, since a
+// busy one always has some.
 export function daySummary(a, st, kind, now = Date.now()) {
   const since = Number(st?.summaries?.lastAt ?? 0);
   const all = Object.values(st?.findings ?? {});
@@ -1659,13 +1671,16 @@ export function daySummary(a, st, kind, now = Date.now()) {
   const dueToday = all.filter((f) => f.status === "open" && !f.handled && f.due && dayKey(Date.parse(f.due)) === today);
   const moved = all.filter((f) => Number(f.updated ?? 0) > since);
   const resolved = moved.filter((f) => f.status === "resolved");
-  const gaps = failingSources(a, st, now).map((s) => s.title);
+  const failing = failingSources(a, st, now), checkOf = (s) => st?.checks?.[s.id];
+  const partly = a?.paused ? [] : arr(a?.sources).filter((s) => !failing.includes(s) && missingOf(checkOf(s)).length && sourceWatched(a, s.id, now));
+  const gaps = [...failing.map((s) => s.title), ...partly.map((s) => `${missingWords(s, checkOf(s))} (${s.title})`)];
+  const newGap = failing.length > 0 || partly.some((s) => missingOf(checkOf(s)).some((g) => !g.part || Number(g.since ?? 0) > since));
   const lines = [`${kind === "morning" ? "Morning" : "Evening"} summary, ${today}:`,
     open.length ? `Needs you: ${open.map((f) => f.title).join("; ")}.` : "Nothing needs you.",
     dueToday.length ? `Due today: ${dueToday.map((f) => `${f.title} (${String(f.due).slice(11, 16)})`).join("; ")}.` : null,
     resolved.length ? `Resolved: ${resolved.map((f) => f.title).join("; ")}.` : null,
-    gaps.length ? `Not covered: ${gaps.join(", ")} couldn't be read, so this says nothing about them.` : null].filter(Boolean);
-  return { kind, text: lines.join("\n"), changed: moved.length > 0 || gaps.length > 0, label: `${kind === "morning" ? "Morning" : "Evening"} summary` };
+    gaps.length ? `Not covered: ${gaps.join("; ")} couldn't be read, so this says nothing about them.` : null].filter(Boolean);
+  return { kind, text: lines.join("\n"), changed: moved.length > 0 || newGap, label: `${kind === "morning" ? "Morning" : "Evening"} summary` };
 }
 export const noteSummary = (st, kind, now = Date.now()) => ({ ...st, summaries: { ...(obj(st.summaries) ?? {}), [kind]: dayKey(now), lastAt: now } });
 
@@ -1690,12 +1705,18 @@ export function citedRefs(st, cites) {
   return out;
 }
 // Coverage, dated, worked out from the checks (never from a model): each source failing (since when, last good
-// read) or never read; all: every source, with its last good read.
+// read), never read, or read without some of what it holds (missing: a conversation it can't read, since when); all:
+// every source, with its last good read.
 export function coverageGaps(a, st, now = Date.now(), { all = false } = {}) {
-  const out = [];
+  const out = [], minute = (t) => localIso(t).slice(0, 16).replace("T", " ");
   for (const s of arr(a?.sources)) {
     const c = st?.checks?.[s.id] ?? {};
     const failing = Boolean(c.lastError), never = !c.lastOk;
+    if (!failing && !never && missingOf(c).length) {
+      const lack = missingWords(s, c, (g) => ` (${g.why.replace(/_/g, " ")}${g.since ? ` since ${minute(g.since)}` : ""})`);
+      out.push({ source: s.title, lastOk: localIso(c.lastOk), failingSince: null, text: all ? `${s.title} read until ${minute(c.lastOk)}, except ${lack}` : `${lack} in ${s.title}` });
+      continue;
+    }
     if (!all && !failing && !never) continue;
     out.push({ source: s.title, lastOk: c.lastOk ? localIso(c.lastOk) : null, failingSince: failing ? localIso(c.firstErrorAt ?? c.errorAt ?? now) : null,
       text: failing ? `${s.title} not read since ${c.lastOk ? localIso(c.lastOk).slice(0, 16).replace("T", " ") : "it was added"} (failing since ${localIso(c.firstErrorAt ?? c.errorAt ?? now).slice(0, 16).replace("T", " ")})`

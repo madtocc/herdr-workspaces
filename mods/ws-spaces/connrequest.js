@@ -154,9 +154,12 @@ export class RequestDialog {
           .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(ok ? identityLabel(c) : "Needs attention: check it in Connectors"));
       }) : [div().id("rq-none").text_size(12.5).text_color(t.blocked).child(`No ${svc} account is added in ${wsName}. Deny, or add one in Workspace settings > Connectors and ask the agent again.`)]);
     const ready = Boolean(picked && r.connection === picked && r.resource && !r.resolveError && !previewing && !away);
-    const resource = !picked ? div().id("rq-res").text_size(12.5).text_color(t.dim).child(`Pick the account first: Herdr then finds "${r.in}" in it by name (names only, nothing inside is read).`)
-      : previewing || r.connection !== picked ? div().id("rq-res").text_size(12.5).text_color(t.muted).child(`Checking the account and finding "${r.in}"…`)
+    // An account without a resource or a reason: its check was cut off, or another window's is still going.
+    const unfinished = Boolean(picked && r.connection === picked && !r.resource && !r.resolveError);
+    const resource = !picked ?div().id("rq-res").text_size(12.5).text_color(t.dim).child(`Pick the account first: Herdr then finds "${r.in}" in it by name (names only, nothing inside is read).`)
+      : previewing || r.connection !== picked || (unfinished && deciding) ? div().id("rq-res").text_size(12.5).text_color(t.muted).child(`Checking the account and finding "${r.in}"…`)
         : r.resolveError ? div().id("rq-res").text_size(12.5).text_color(t.blocked).child(r.resolveError)
+          : unfinished ? div().id("rq-res").text_size(12.5).text_color(t.blocked).child(`The check of ${r.account ?? "this account"} didn't finish, so "${r.in}" isn't found yet. Pick the account again to repeat it.`)
           : div().id("rq-res").text_size(12.5).text_color(t.foreground).child(`${r.resource.name} in ${r.account}`);
     const limit = Math.min(this.limit ?? r.limit, r.limit);
     const step = (id, label, to, off) => {

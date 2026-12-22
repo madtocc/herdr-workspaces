@@ -21,7 +21,9 @@
 //
 // The cursor: "c2:<G>:<threads>" (G the newest Slack ts read, in microseconds, base 36; threads the newest THREADS_MAX
 // messages within the lookback whose thread it follows, "<channel>_<ts µs base 36>" joined by ",", with "_o" after one
-// that may have replies not handed yet: those are kept first); "c1:<G>" (the first build's) reads as no threads.
+// that may have replies not handed yet: those are kept first; with "_x" after one that has no reply and isn't from someone
+// followed, an app's say: a followed person may still answer it, so it's followed too, and dropped first); "c1:<G>" (the
+// first build's) reads as no threads.
 // While a conversation isn't read up to G it has a position of its own:
 // "c3:<G>:<behind>:<threads>", behind "<channel>_<P>[_<E>]" joined by "," (read up to P; E: only what came before E is
 // asked for now). A baseline (no cursor) reads the lookback; later checks read what came after each conversation's position
@@ -45,8 +47,8 @@
 // read up to now all the same, unless the shorter read ran out of time too: then only up to the stretch's end, and the
 // threads that may have later ones are kept ("_o") until those are read. One there's no room for is a gap
 // ("too_many_threads"). So is any other that newer ones push out of the THREADS_MAX followed, a message nobody has
-// answered yet included, since a later reply to it won't come ("only_newest_20_followed"). Setup and the approval card
-// say so (ws-always/main.js SLACK_THREADS).
+// answered yet included, whoever wrote it, since a later reply to it won't come ("only_newest_20_followed"). Setup and the
+// approval card say so (ws-always/main.js SLACK_THREADS).
 //
 // Exit codes (stderr: one short reason, never a message or a run's output): 2 usage or a config outside the folder,
 // 3 a config that doesn't read, 4 this config isn't the approved one, 5 the account isn't the connected one any more
@@ -147,7 +149,7 @@ const nowMs = Number.isNaN(Date.parse(input.now)) ? Date.now() : Date.parse(inpu
 const us = (ts) => { const m = /^(\d{1,12})\.(\d{1,6})$/.exec(String(ts ?? "")); return m ? Number(m[1]) * 1e6 + Number(m[2].padEnd(6, "0")) : null; };
 const tsOf = (u) => `${Math.floor(u / 1e6)}.${String(u % 1e6).padStart(6, "0")}`;
 const lookback = Math.floor((nowMs - lookbackDays * 86400e3) / 1000) * 1e6;
-const THREADS = "((?:[CGD][A-Z0-9]{6,20}_[0-9a-z]{1,12}(?:_o)?,?){0,20})", BEHIND = "((?:[CGD][A-Z0-9]{6,20}_[0-9a-z]{1,12}(?:_[0-9a-z]{1,12})?,?){1,40})";
+const THREADS = "((?:[CGD][A-Z0-9]{6,20}_[0-9a-z]{1,12}(?:_[ox])?,?){0,20})", BEHIND = "((?:[CGD][A-Z0-9]{6,20}_[0-9a-z]{1,12}(?:_[0-9a-z]{1,12})?,?){1,40})";
 const asked = String(input.cursor ?? "");
 const m3 = new RegExp(`^c3:([0-9a-z]{1,12}):${BEHIND}(?::${THREADS})?$`).exec(asked);
 const m0 = m3 ?? new RegExp(`^c[12]:([0-9a-z]{1,12})()(?::${THREADS})?$`).exec(asked);
@@ -165,7 +167,7 @@ if (stretch) for (const x of at.values()) { const to = x.P + stretch.s * 1e6; if
 const before = stretch?.r && [...at.values()].every((x) => x.E) ? Math.max(...[...at.values()].map((x) => x.E)) : null;
 // The threads the position follows: still selected, still within the lookback. Once this read ends no reply looked for up
 // to now is left; one that stops earlier leaves the marked ones as they were, and the first such read marks all of them.
-const followed = (m0?.[3] ?? "").split(",").filter(Boolean).map((x) => { const [channel, t, o] = x.split("_"); return { channel, us: parseInt(t, 36), owed: before != null && (stretch.r === 1 || o === "o") }; })
+const followed = (m0?.[3] ?? "").split(",").filter(Boolean).map((x) => { const [channel, t, o] = x.split("_"); return { channel, us: parseInt(t, 36), owed: before != null && (stretch.r === 1 || o === "o"), other: o === "x" }; })
   .filter((x) => Object.hasOwn(channels, x.channel) && Number.isFinite(x.us) && x.us > lookback);
 const after = Math.min(...[...at.values()].map((x) => x.P));
 // A margin back: a message that landed just before the last read finished is read again (seen ones aren't handed twice).
@@ -230,11 +232,13 @@ for (const m of got.unmatched) {
   const d = new Date(t / 1000), p = (n) => String(n).padStart(2, "0");
   gaps.push({ ref: `${m.channel}-${m.ts.replace(".", "")}`, name: inName(m.channel, `a message at ${p(d.getHours())}:${p(d.getMinutes())}`), why: "incomplete_answer" });
 }
-// Whether a message can be handed now: from a person who's followed, in a part that was read whole.
-const keep = (m) => {
+// Whether a message is of a part that was read whole, and whether it can be handed now: from a person who's followed too.
+const isWhole = (m) => {
   const t = us(m.ts);
-  if (t == null || !m.user || m.bot || unread.has(m.channel) || waits.has(m.channel)) return false;
-  if (!(t > oldestOf(m.channel)) || t >= (at.get(m.channel).E ?? Infinity)) return false;
+  return t != null && !unread.has(m.channel) && !waits.has(m.channel) && t > oldestOf(m.channel) && t < (at.get(m.channel).E ?? Infinity);
+};
+const keep = (m) => {
+  if (!m.user || m.bot || !isWhole(m)) return false;
   return Object.keys(people).length ? Object.hasOwn(people, m.user) || m.user === me : true;
 };
 const names = new Map(Object.entries(people).map(([k, v]) => [k, String(v).slice(0, 80)]));
@@ -256,7 +260,7 @@ function iso(ms) {
 const limit = Math.max(1, Math.min(100, Number(input.limit) || 20));
 const seen = new Set();
 // Judged once, before the positions move below: afterwards a message this page hands over would look too old to follow.
-const kept = new Set(got.messages.filter(keep));
+const kept = new Set(got.messages.filter(keep)), whole = new Set(got.messages.filter(isWhole));
 const list = got.messages.filter((m) => kept.has(m) && !seen.has(`${m.channel}/${m.ts}`) && seen.add(`${m.channel}/${m.ts}`)).sort((a, b) => us(a.ts) - us(b.ts) || a.channel.localeCompare(b.channel));
 // What came after each conversation's position first, oldest first; then, in the room left, the margin's newest.
 const fresh = list.filter((m) => us(m.ts) > at.get(m.channel).P), margin = list.filter((m) => us(m.ts) <= at.get(m.channel).P);
@@ -296,7 +300,9 @@ for (const [id, x] of [...at].filter(([, x]) => x.E || x.P !== front).sort(([, a
 // The threads to follow from here: those followed already, each message read that has replies or that the page could
 // hand (a reply may come later), and the parents of replies read; the newest THREADS_MAX within the lookback. First those
 // that may have replies not handed yet (owed): a reply read but not handed, more replies than a read with an end showed, or
-// a thread this read didn't open. Last those whose message comes again with the next read of its conversation.
+// a thread this read didn't open. After them any other message of a part read whole (an app's, someone's who isn't
+// followed), since a followed person may answer it later. Last those whose message comes again with the next read of its
+// conversation.
 const handed = new Set(page.map((m) => `${m.channel}/${m.ts}`));
 const again = (x) => x.us > at.get(x.channel).P;
 const follow = new Map(followed.map((x) => [`${x.channel}_${x.us}`, x]));
@@ -306,6 +312,7 @@ for (const m of got.messages) {
   const owed = follow.get(key)?.owed || (m.thread ? us(m.ts) > at.get(m.channel).P && !handed.has(`${m.channel}/${m.ts}`)
     : before != null && m.replies > got.messages.filter((r) => r.channel === m.channel && r.thread === m.ts).length);
   if (m.thread || m.replies > 0 || kept.has(m)) follow.set(key, { channel: m.channel, us: t, owed });
+  else if (whole.has(m) && !follow.has(key)) follow.set(key, { channel: m.channel, us: t, owed, other: true });
 }
 // A thread left unread when the positions pass times its replies may have (they're all later than its message): a gap.
 const reached = Math.min(...[...at.values()].map((x) => x.P)), short = new Set();
@@ -315,13 +322,13 @@ for (const u of got.unopened) {
   follow.set(`${x.channel}_${x.us}`, x);
   if (reached > Math.max(after, x.us)) short.add(x.channel);
 }
-const threads = [...follow.values()].map((x) => ({ ...x, rank: again(x) ? 2 : x.owed ? 0 : 1 })).sort((a, b) => a.rank - b.rank || b.us - a.us);
+const threads = [...follow.values()].map((x) => ({ ...x, rank: again(x) ? 2 : x.owed ? 0 : x.other ? 1.5 : 1 })).sort((a, b) => a.rank - b.rank || b.us - a.us);
 // Pushed out of the list: a gap too (one whose message comes again is judged then).
 const dropped = new Set();
 for (const x of threads.slice(THREADS_MAX)) if (x.rank < 2) (x.rank === 0 ? short : dropped).add(x.channel);
 for (const id of short) if (!unread.has(id)) gaps.push({ ref: `${id}-threads`, name: inName(id, "replies in a thread"), why: "too_many_threads" });
 for (const id of dropped) if (!unread.has(id)) gaps.push({ ref: `${id}-older`, name: inName(id, "later replies in older threads"), why: `only_newest_${THREADS_MAX}_followed` });
-const threadList = threads.slice(0, THREADS_MAX).map((x) => `${x.channel}_${x.us.toString(36)}${x.rank === 0 ? "_o" : ""}`);
+const threadList = threads.slice(0, THREADS_MAX).map((x) => `${x.channel}_${x.us.toString(36)}${x.rank === 0 ? "_o" : x.other ? "_x" : ""}`);
 const pos = () => `${behind.length ? `c3:${front.toString(36)}:${behind.join(",")}` : `c2:${front.toString(36)}`}${threadList.length ? `:${threadList.join(",")}` : ""}`;
 const next = pos();
 // Nothing moved (only threads were left, or gaps): asking again at once would read the same.

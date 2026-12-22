@@ -26,7 +26,7 @@ import { STORE_KEY, ASK_KEY, ANSWER_KEY, DIR, parseConnections, parseAccounts, w
 import { drainAsks } from "./alwaysfacts.js";
 
 const ANSWER_KEEP_MS = 60e3;
-const RUN_WAIT_MS = 4 * 60e3; // an identity read or an account check: a few Claude starts
+const RUN_WAIT_MS = 4 * 60e3; // an identity read, an account check or a request's name search: a few Claude starts
 
 export class ConnectorStore {
   constructor({ home, exec, readTextFile, watchFolder, shared, setShared, appHome, notify = () => {}, who = () => null, where = () => undefined }) {
@@ -38,6 +38,7 @@ export class ConnectorStore {
     this.checking = false; // looking at this Mac's accounts now
     this.lookedOnce = false;
     this.busy = false;
+    this.due = []; // asks taken, waiting their turn
     this.loadedAt = 0;
   }
   root() { return `${this.home()}/${DIR}`; }
@@ -152,24 +153,28 @@ export class ConnectorStore {
     });
   }
 
+  // Asks are taken as they come, also while one runs (a name search can take minutes, and an ask is dropped after 15 s),
+  // and done in turn. Only a request's Deny or dismissal doesn't wait: it reads nothing.
   tick(cx) {
-    if (this.busy) return;
-    if (Date.now() - this.loadedAt > 5000) { this.busy = true; cx.spawn(async (cx) => { try { await this.load(cx); } finally { this.busy = false; } cx.notify(); }); return; }
     const { run, seen } = drainAsks(this.shared(ASK_KEY), this.seen, Date.now());
     this.seen = seen;
-    if (!run.length) return;
+    const no = (a) => a.action === "lookup-answer" && a.decision !== "allow";
+    this.due.push(...run.filter((a) => !(this.busy && no(a))));
+    if (this.busy) { const now = run.filter(no); if (now.length) cx.spawn((cx) => this.doAll(now, cx)); return; }
+    if (Date.now() - this.loadedAt > 5000) { this.busy = true; cx.spawn(async (cx) => { try { await this.load(cx); } finally { this.busy = false; } cx.notify(); }); return; }
+    if (!this.due.length) return;
     this.busy = true;
-    cx.spawn(async (cx) => {
-      for (const ask of run) {
-        this.forget(ask.id);
-        let answer;
-        try { answer = await this.act(ask, cx); } catch (e) { answer = { ok: false, error: String(e?.message ?? e) }; }
-        this.answer(ask.id, answer);
-        await this.load(cx);
-        cx.notify();
-      }
-      this.busy = false;
-    });
+    cx.spawn(async (cx) => { await this.doAll(this.due.splice(0), cx); this.busy = false; });
+  }
+  async doAll(asks, cx) {
+    for (const ask of asks) {
+      this.forget(ask.id);
+      let answer;
+      try { answer = await this.act(ask, cx); } catch (e) { answer = { ok: false, error: String(e?.message ?? e) }; }
+      this.answer(ask.id, answer);
+      await this.load(cx);
+      cx.notify();
+    }
   }
 
   async act(ask, cx) {
@@ -212,7 +217,7 @@ export class ConnectorStore {
         if (!plainWs(ws) || !requestId(ask.request) || !connId(ask.connection)) return { ok: false, error: "Not a request" };
         const away = this.awayWords(ws, ask.request);
         if (away) return { ok: false, outcome: "refused", error: away };
-        const r = await this.cli(["preview", "--ws", ws, "--request", ask.request, "--connection", ask.connection, ...this.whoArgs(ask)]);
+        const r = await this.cli(["preview", "--ws", ws, "--request", ask.request, "--connection", ask.connection, ...this.whoArgs(ask)], RUN_WAIT_MS);
         return r.ok ? { ok: true } : { ok: false, outcome: r.outcome ?? null, error: r.error };
       }
       case "lookup-answer": {

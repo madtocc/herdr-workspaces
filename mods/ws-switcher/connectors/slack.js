@@ -126,7 +126,7 @@ function rawOf(c, copies = new Map()) {
   const at = lines.flatMap((l, i) => (TS_LINE.test(l) ? [i] : []));
   const marked = lines.filter((l) => l.startsWith(">")), others = lines.filter((l) => !l.startsWith(">"));
   const sure = marked.length > 0 && others.every((l) => !l.trim() || RULE.test(l) || FIELD.test(l));
-  const inText = [...new Set(marked.flatMap((l) => [...l.matchAll(/\b(\d{6,12}\.\d{6})\b/g)].map((m) => m[1])))];
+  const inText = [...new Set(marked.flatMap((l) => [...l.matchAll(/\b(\d{6,12}\.\d{1,6})\b/g)].map((m) => m[1])))];
   if (at.length) {
     // A message starts at the lines over its ts: up to the ruled one ("=== Message from …"), or the fields next to it.
     const all = at.map((i, k) => {
@@ -196,7 +196,8 @@ function wordsOf(copy, body) {
 //   unmatched  [{ channel, ts, why }]: messages given up, each alone: listed as one although it's inside another's text
 //              (quoted), or with words or a person that can't be matched with an answer Herdr can't read by message (words).
 //   missed     what Slack returned and the run didn't list, among those `counts` (x, call) names: { messages: those Slack's
-//              answer gives whole, unmatched: those it doesn't (they may be the rest of the long message before them) }.
+//              answer gives whole, unmatched: those it doesn't (they may be the rest of the long message before them), apps:
+//              those surely an app's, never handed over, but a person may answer one }.
 function messagesOf(r, list, counts = () => true) {
   const copies = new Map(), read = new Map(), unmatched = [], listed = new Set();
   for (const m of arr(list)) {
@@ -233,10 +234,11 @@ function messagesOf(r, list, counts = () => true) {
     const told = own.some((x) => (x.any ? (user ? holds(x.head, user) : m.bot === true) && bare(x.body[0]).includes(bare(str(m.text)).replace(/\.{3}$/, "")) : x.user || x.bot || x.json));
     if (told) messages.push(made(channel, own, m)); else unmatched.push({ channel, ts, why: "words" });
   }
-  const missed = { messages: [], unmatched: [] };
+  const missed = { messages: [], unmatched: [], apps: [] };
   for (const [channel, calls] of read) for (const { c, list: l, quotes, sure } of calls) {
     for (const x of l) {
       const key = `${channel} ${x.ts}`;
+      if (x.bot && (x.sure || x.json) && !listed.has(key) && counts(x, c)) { listed.add(key); missed.apps.push({ ...made(channel, ownOf(channel, x.ts), null), unopened: x.replies === true }); continue; }
       if (x.bot || (!x.user && x.system) || listed.has(key) || !counts(x, c)) continue;
       listed.add(key);
       // Without Slack's marks, it may be text of the nearest message before it that the run listed: when that one's copy names
@@ -367,7 +369,8 @@ export async function watch(account, { reads, threadsAfter = null, threadsBefore
     return Boolean(x) && t > Number(x.oldest) && !(t >= Number(x.latest ?? Infinity));
   };
   const { messages: listed, unmatched: refused, missed } = messagesOf(r, r.output.messages, mine);
-  const messages = [...listed, ...missed.messages.map(({ unopened: _, ...m }) => m)], unmatched = [...refused, ...missed.unmatched].map(({ channel, ts }) => ({ channel, ts }));
+  const left = [...missed.messages, ...missed.apps];
+  const messages = [...listed, ...left.map(({ unopened: _, ...m }) => m)], unmatched = [...refused, ...missed.unmatched].map(({ channel, ts }) => ({ channel, ts }));
   const errors = arr(r.output.errors).filter((e) => CHANNEL.test(str(e?.channel))).map((e) => ({ channel: e.channel, error: str(e.error).replace(/[^a-z0-9_]/gi, "").slice(0, 40) || "unreadable" }));
   // Cut short: as the run says, or as its calls show (every page used and full, or the last page naming a cursor nobody
   // asked with). Said once too often costs one more read; never said, the oldest messages would be passed over.
@@ -390,7 +393,7 @@ export async function watch(account, { reads, threadsAfter = null, threadsBefore
       || (!more && unopened.some(([c]) => c === id)) || toOpen.concat(messages.filter((m) => m.thread).map((m) => [m.channel, m.thread])).some(([c, ts]) => c === id && cursorLeft(opened(c, ts).filter((k) => !k.isError).at(-1)));
   }).map((x) => x.channel);
   // A message the run left out can have replies it didn't look for.
-  const alone = missed.messages.filter((m) => m.unopened && !m.thread && !opened(m.channel, m.ts).length).map((m) => [m.channel, m.ts]);
+  const alone = left.filter((m) => m.unopened && !m.thread && !opened(m.channel, m.ts).length).map((m) => [m.channel, m.ts]);
   return { me, messages, errors, partial, unmatched, cut, more, unopened: [...unopened, ...alone].map(([channel, ts]) => ({ channel, ts })), usage: r.usage, calls: r.calls, toolErrors: r.errors };
 }
 

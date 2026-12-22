@@ -24,7 +24,7 @@ import { v_flex, h_flex, ScrollHandle, InputState, Input, TextareaState, Textare
 import { shared, setShared, theme, checking, home, appHome, readTextFile, writeTextFile, exec, run, knownAgents, pickFolder, pickFiles, openOverlay } from "herdr";
 import {
   SAMPLE, STORE_KEY, ASK_KEY, ANSWER_KEY, OPEN_KEY, pushAsk, newAgent, newWatch, previewSample, resolveUntil, watchGaps,
-  chatPath, chatInDir, parseChat, chatBelongs, localIso, awayRecap, statePath, parseState,
+  chatPath, chatInDir, parseChat, chatBelongs, localIso, awayRecap, statePath, parseState, gapName,
   SUPPORTED_PROVIDERS, PROVIDER_NAMES, ACCOUNT_PROVIDERS, DEFAULT_HOURS, DEFAULT_CADENCE, DUE_WITHIN_MIN, DAILY_TURNS, summaryFits,
   usageEstimate, estimateLines, othersMonthly, GITHUB_REPOS_MAX, GMAIL_LABELS_MAX, CALENDARS_MAX, RANGE_DAYS, RANGE_DAYS_MAX, calendarRangeOf, calendarWindow, calendarRangeWords,
 } from "./alwaysfacts.js";
@@ -800,7 +800,8 @@ export default class Agent extends View {
         .when(Boolean(s.meta?.connection) && (Boolean(s.lastError) || Boolean(s.waiting)), (el) => el.child(h_flex().mt(4).child(link(`${id}-connectors`, "Open Connectors", () => openConnectors(a.ws)))))
         .when(Boolean(s.waiting), (el) => el.child(line(`${id}-wait`, `${s.waiting}${s.lastOk ? ` · Last good check ${when(s.lastOk)}` : ""}`)))
         // What it couldn't read last time (gone, left, no permission): the selection stays as it is, nothing is assumed.
-        .children((s.missing ?? []).map((g, gi) => line(`${id}-gap-${gi}`, `Not covered: ${s.meta?.kind === "slack" ? "#" : ""}${g.name} can't be read (${g.why.replace(/_/g, " ")})${g.since ? ` since ${when(g.since)}` : ""}. Its selection is kept; nothing from it is known meanwhile.`, "blocked")))
+        // A gap in part of a conversation (a thread's replies, one message) says only that: the rest of it was read.
+        .children((s.missing ?? []).map((g, gi) => line(`${id}-gap-${gi}`, `Not covered: ${gapName(s, g)} can't be read (${g.why.replace(/_/g, " ")})${g.since ? ` since ${when(g.since)}` : ""}.${g.part ? "" : " Its selection is kept; nothing from it is known meanwhile."}`, "blocked")))
         .when(Boolean(s.view.approved && s.next), (el) => el.child(line(`${id}-next`, `Next check ${when(s.next)}`)))
         .child(h_flex().mt(6).gap(10)
           .child(s.view.approved
@@ -1621,8 +1622,10 @@ export default class Agent extends View {
     const waits = srcs.filter((s) => s.view?.approved && s.waiting && !s.lastError && s.meta?.connection);
     waits.forEach((s, i) => out.push(div().id(`always-wait-${i}`).mb(4).text_size(12.5).text_color(t.working).child(`${s.title}: ${s.waiting}${s.lastOk ? ` Last good check ${when(s.lastOk)}.` : ""}`)));
     const partial = srcs.filter((s) => s.view?.approved && (s.missing ?? []).length);
+    // Nothing is known of what wasn't read at all; where only a thread's replies or one message are missing, the rest is.
+    const unknown = (s) => { const l = s.missing.filter((g) => !g.part); return !l.length ? "" : ` Its selection is kept; nothing from ${l.length < s.missing.length ? l.map((g) => gapName(s, g)).join(", ") : l.length === 1 ? "it" : "them"} is known meanwhile.`; };
     partial.forEach((s, i) => out.push(div().id(`always-part-${i}`).mb(4).text_size(12.5).text_color(t.blocked)
-      .child(`Not covered in ${s.title}: ${s.missing.map((g) => `${s.meta?.kind === "slack" ? "#" : ""}${g.name} (${g.why.replace(/_/g, " ")}${g.since ? ` since ${when(g.since)}` : ""})`).join(", ")}. Its selection is kept; nothing from ${s.missing.length === 1 ? "it" : "them"} is known meanwhile.`)));
+      .child(`Not covered in ${s.title}: ${s.missing.map((g) => `${gapName(s, g)} (${g.why.replace(/_/g, " ")}${g.since ? ` since ${when(g.since)}` : ""})`).join(", ")}.${unknown(s)}`)));
     if ([...failing, ...waits].some((s) => s.view?.approved && s.meta?.connection)) out.push(h_flex().id("always-gap-conn").mb(6).child(link("always-gap-connectors", "Open Connectors", () => openConnectors(a.ws))));
     idle.forEach((s, i) => out.push(div().id(`always-idle-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(`${s.title}: its last read failed, and nothing is read ${a.paused ? "while the agent is paused" : "until a watch on it is active"}`)));
     unchecked.filter((s) => s.view?.approved).forEach((s, i) => out.push(div().id(`always-unchecked-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(`${s.title}: not checked yet`)));
