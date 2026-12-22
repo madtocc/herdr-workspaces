@@ -251,6 +251,7 @@ export class AlwaysSetup {
     if (l.as === "file") return this.fileAt(l.name);
     if (l.who) return this.dmOf(ws, l);
     const a = SF.READS[l.service].as[l.as], until = this.now() + LIST_MS, whole = Boolean(a.whole || l.secret), list = [];
+    const listOf = (j, as) => (l.secret && as === "dm" ? tokenDms(j) : j[SF.READS[l.service].as[as].list] ?? []), isDm = (found, as) => (found.state === "done" && as === "dm" && !l.secret ? { ...found, state: "who" } : found);
     for (let after = null, page = 1; ; page++) {
       const j = await (l.secret ? this.tokenNames(ws, l) : this.names(ws, l, after));
       const c = l.secret ? null : (await this.conns(ws)).find((x) => x.id === l.connection), held = Boolean(c) && c.status !== "connected";
@@ -260,12 +261,17 @@ export class AlwaysSetup {
       if (!same) return { state: "failed", why: `${c?.name ?? l.secret} answered as another account, so nothing it listed is used.`, held };
       // Slack may search people and not channels, or the other way round: not found then isn't "not there".
       if (j.missed && (a.list === "users") === (j.missed.what === "people")) return { state: "failed", why: `Slack ${j.missed.why === "no_permission" ? "doesn't let this account search" : "couldn't search"} ${j.missed.what}${j.missed.why === "no_permission" ? `. ${REGRANT.slack}.` : " just now."}` };
-      list.push(...(l.secret && l.as === "dm" ? tokenDms(j) : j[a.list] ?? []));
+      list.push(...listOf(j, l.as));
       // Slack answers people and channels at once, and says which of the two has more.
       const more = Boolean(j.moreOf?.[a.list] ?? j.more), found = SF.matchName(l, l.name, list, { more, whole });
       after = j.next ?? null;
       // On a connected account the person comes first, and the DM with them is looked up next.
-      if (found.state === "done") return l.as === "dm" && !l.secret ? { ...found, state: "who" } : found;
+      if (found.state === "done") return isDm(found, l.as);
+      // Nobody said which it is ("launch") and none of the first kind is called that: it's what the other kind has by that name.
+      if (l.either && !found.exact) {
+        const as = l.as === "dm" ? "channel" : "dm", other = SF.matchName({ ...l, as }, l.name, listOf(j, as), { more: Boolean(j.moreOf?.[SF.READS.slack.as[as].list]), whole });
+        if (other.state === "done" || other.exact) return { ...isDm(other, as), as };
+      }
       if (!more || !after || page >= (PAGES[l.service] ?? 1) || this.now() > until) return found;
     }
   }
