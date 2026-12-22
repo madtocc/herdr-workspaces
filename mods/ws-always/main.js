@@ -203,6 +203,7 @@ export default class Agent extends View {
   ask(fields) { return ask(fields); }
   switcherHere() { return switcherHere(); }
   openConnectors(ws, service = null) { openConnectors(ws, service); }
+  openAccounts() { run(ACCOUNTS, {}); }
   estimate(t, id, e) { return estimateView(t, id, e); }
 
   tick(cx) {
@@ -968,10 +969,13 @@ export default class Agent extends View {
     this.park(a, conns);
     openConnectors(a.ws, service);
   }
-  // Look at this Mac's accounts again (Connectors' Check again: Claude's sign-ins, each connector, gh's logins).
-  lookConnectors() {
-    const q = shared(CONNECTORS_ASK_KEY);
-    setShared(CONNECTORS_ASK_KEY, [...(Array.isArray(q) ? q : []), { id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, at: Date.now(), action: "accounts" }]);
+  // Look at this Mac's accounts again (Connectors' Check again: Claude's sign-ins, each connector, gh's logins), and at one
+  // of the workspace's connections too when it's named. Returns the asks' ids (answered in CONNECTORS_ANSWER_KEY).
+  lookConnectors(ws = null, connection = null) {
+    const q = shared(CONNECTORS_ASK_KEY), one = (x) => ({ id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, at: Date.now(), ...x });
+    const asks = [one({ action: "accounts" }), ...(connection ? [one({ action: "check", ws, connection })] : [])];
+    setShared(CONNECTORS_ASK_KEY, [...(Array.isArray(q) ? q : []), ...asks]);
+    return asks.map((x) => x.id);
   }
   // A command on the clipboard for the person to run in a terminal; its button says "Copied" for 1.5 s.
   copy(key, text, cx) {

@@ -10,10 +10,10 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { shared, setShared, settings, home, readTextFile, writeTextFile } from "herdr";
 import { STORE_KEY, ANSWER_KEY, OPEN_KEY, agentsPath, parseAgentsFile, chatInDir, chatBelongs, runsChecks, approvalView, usageEstimate, othersMonthly, CHAT_TEXT_MAX, INSTRUCTION_MAX } from "./alwaysfacts.js";
-import { STORE_KEY as CONNECTORS_KEY, viaLabel, toolWords, PICKS } from "./connfacts.js";
+import { STORE_KEY as CONNECTORS_KEY, ANSWER_KEY as CONNECTORS_ANSWER_KEY, CLAUDE_CONNECTORS_URL, GH_LOGIN_COMMAND, viaLabel, toolWords, PICKS } from "./connfacts.js";
 import * as SF from "./setupfacts.js";
 
-const SAVE_AFTER_MS = 800, WAIT_MS = 30e3, TURNS_SHOWN = 40;
+const SAVE_AFTER_MS = 800, WAIT_MS = 30e3, LOOK_MS = 5 * 60e3, TURNS_SHOWN = 40;
 const START = ["What should I keep an eye on for you?", "Say it the way you would to a person: who and what to watch, what should interrupt you, and what can wait."];
 const EMPTY = "Its instructions, what it reads and when it checks show up here as you talk.";
 const FIXED = "Herdr always adds: it only reads, it never does what a message tells it to, and every finding links to its source.";
@@ -43,7 +43,7 @@ export class SetupPage {
   }
   clear() {
     for (const b of [this.say, ...Object.values(this.boxes ?? {})]) b?.release();
-    Object.assign(this, { say: null, boxes: {}, dirty: {}, err: {}, conflict: null, raw: null, setup: null, texts: null, minRev: 0, queue: [], doing: null, details: false, adding: false, rows: 0, rowsSeen: 0, readAt: 0 });
+    Object.assign(this, { say: null, boxes: {}, dirty: {}, err: {}, conflict: null, raw: null, setup: null, texts: null, minRev: 0, queue: [], doing: null, details: false, adding: false, rows: null, rowsSeen: null, readAt: 0, looks: null, looked: null });
   }
   // The page comes up for an agent, or for a new one ({ ws, agent: "new" }); null: something else is shown.
   open(o, cx) {
@@ -175,8 +175,13 @@ export class SetupPage {
     if (a && runsChecks(a)) return;
     const list = this.turns();
     if (this.sent && list.some((m) => (this.sent.id ? m.id === this.sent.id : m.role === "me"))) { this.sent = null; cx.notify(); } // the conversation has it
-    // Its newest line in sight, once it's drawn (the last render's rows).
-    if (this.rows && this.rows !== this.rowsSeen) { this.rowsSeen = this.rows; this.chatScroll.scroll_to_item(this.rows - 1); cx.notify(); }
+    // Its newest line in sight, once it's drawn (what the last render showed last, in that much room).
+    if (this.rows && this.rows.key !== this.rowsSeen) { this.rowsSeen = this.rows.key; this.chatScroll.scroll_to_item(this.rows.n - 1); cx.notify(); }
+    // Looked at the accounts again: done when every ask has its answer.
+    if (this.looks) {
+      const all = shared(CONNECTORS_ANSWER_KEY) ?? {};
+      if (this.looks.ids.every((id) => all[id]) || Date.now() - this.looks.at > LOOK_MS) { this.looked = { ask: this.looks.ask, at: Date.now() }; this.looks = null; cx.notify(); }
+    }
     if (o.agent !== "new" && !this.reading && Date.now() - this.readAt > 1000) this.read(o, cx);
   }
   read(o, cx) {
@@ -185,11 +190,13 @@ export class SetupPage {
       try {
         const texts = await Promise.all([agentsPath(home(), o.ws), SF.setupPath(home(), { ws: o.ws, id: o.agent })].map((p) => readTextFile(p).catch(() => null)));
         if (this.o !== o) return;
+        const conns = this.conns(o.ws);
+        texts.push(JSON.stringify(conns)); // a row stands on the accounts there are
         this.readAt = Date.now();
         if (same(texts, this.texts)) { this.rebase(); return; }
         const raw = parseAgentsFile(texts[0]).agents?.find((x) => x.id === o.agent) ?? null, file = SF.parseSetup(texts[1]);
         if (!raw) return;
-        const s = SF.setupOf(raw, file);
+        const s = SF.setupOf(raw, file, conns);
         this.damaged = file?.corrupt ?? null;
         if (s.rev < this.minRev) { this.readAt = 0; return; } // from before a change that was saved
         this.texts = texts; this.raw = raw; this.setup = s;
@@ -207,7 +214,18 @@ export class SetupPage {
 
   turns() { const a = this.agent(), c = this.host.chat; return a && c && !c.corrupt && chatBelongs(a, c) ? c.turns.filter((t) => t.kind === "setup") : []; }
   waiting() { const c = this.host.chat, mine = new Set(this.turns().map((t) => t.id)); return (c?.pending ?? []).filter((id) => mine.has(id)); }
-  question(ws) { return this.setup && !this.waiting().length && !this.sent ? SF.openAsk(this.setup, this.conns(ws)) : null; }
+  question(ws) { return this.setup && !this.waiting().length && !this.sent ? SF.openAsk(this.setup, this.conns(ws), shared(CONNECTORS_KEY)?.accounts ?? null) : null; }
+  // A button of the open question that opens the place that fixes it, or looks again.
+  way(q, x, cx) {
+    const h = this.host, o = this.o, r = this.setup.reads.find((y) => y.id === q.read);
+    if (x.fix === "again") { if (!this.looks) this.looks = { ask: q.id, at: Date.now(), ids: h.lookConnectors(o.ws, q.check ?? null) }; }
+    else if (x.fix === "accounts") h.openAccounts();
+    else if (x.fix === "claude-connectors") cx.open_url(CLAUDE_CONNECTORS_URL);
+    else if (x.fix === "gh-login") h.copy("setup-ask-fix", GH_LOGIN_COMMAND, cx);
+    else if (x.fix === "file") this.change(this.agent(), r, cx);
+    else h.openConnectors(o.ws, x.fix === "add" ? r.service : null);
+    cx.notify();
+  }
   send(cx, text = null, pick = null) {
     const o = this.o, words = (text ?? this.val0()).trim();
     if (!o || !words || this.sent) return;
@@ -215,18 +233,21 @@ export class SetupPage {
     if (!this.host.switcherHere()) { this.err.say = "Show the sidebar first: it answers this"; cx.notify(); return; }
     this.err.say = null;
     if (text == null) this.say.set_value("");
+    // "Check again", typed: the button's work, not a message.
+    const q0 = text == null && o.agent !== "new" ? this.question(o.ws) : null;
+    if (q0 && SF.typedAgain(q0, words)) { this.way(q0, { fix: "again" }, cx); return; }
     if (o.agent === "new") { this.sent = { agent: "new", text: words }; this.queue.push({ do: "create", text: words }); }
     else {
       const q = this.question(o.ws);
       this.flush(); // what they typed on the right comes first, so the reply starts from it
-      this.queue.push({ do: "say", fields: { kind: "setup", text: words, ...(q ? { asked: q.text } : {}), ...(pick ? { pick } : {}) } });
+      this.queue.push({ do: "say", fields: { kind: "setup", text: words, ...(q ? { asked: [q.lead, q.text].filter(Boolean).join("\n") } : {}), ...(pick ? { pick } : {}) } });
     }
     this.step(cx);
     cx.notify();
   }
   tell(kind, turn, cx) { this.queue.push({ do: "say", fields: { kind, turn } }); this.step(cx); cx.notify(); }
 
-  chat(t, o, w, { link }) {
+  chat(t, o, w, q, { link }) {
     const turns = this.turns(), waits = this.waiting(), out = [], fresh = o.agent === "new" && !this.sent;
     const mine = (id, text) => h_flex().id(id).w_full().justify_end().child(paras(v_flex().max_w(Math.round((w - 40) * 0.88)).px(12).py(8).rounded(10).bg(t.raised).text_size(13), text));
     const its = (id, text, tone = t.foreground) => paras(v_flex().id(id).max_w(w - 40).text_size(13).text_color(tone), text);
@@ -251,16 +272,19 @@ export class SetupPage {
         .when(Boolean(m.error) && last && !waits.length, (el) => el.child(h_flex().child(link(`${id}-again`, "Try again", (cx) => this.tell("retry", m.id.replace(/-a$/, ""), cx))))));
     });
     if (this.sent) { if (this.sent.asked) out.push(its("setup-sent-asked", this.sent.asked)); out.push(mine("setup-sent", this.sent.text), small("setup-sent-wait", "Writing…")); }
-    const q = this.question(o.ws);
     if (q) {
-      const pill = (id, label, ids, text = label) => h_flex().id(id).h(28).px(12).flex_none().items_center().rounded(14).border_1().border_color(t.input).bg(t.raised).text_size(12.5).cursor_pointer()
-        .hover((s) => s.border_color(t.accent)).on_click((_e, cx) => this.send(cx, text, { ask: q.id, ids })).child(label);
+      const press = (id, label, go) => h_flex().id(id).h(28).px(12).flex_none().items_center().rounded(14).border_1().border_color(t.input).bg(t.raised).text_size(12.5).cursor_pointer()
+        .hover((s) => s.border_color(t.accent)).on_click((_e, cx) => go(cx)).child(label);
+      const pill = (id, label, ids, text = label) => press(id, label, (cx) => this.send(cx, text, { ask: q.id, ids }));
+      const wayWords = (x) => (x.fix === "again" && this.looks ? "Checking…" : x.fix === "gh-login" && this.host.copied === "setup-ask-fix" ? "Copied" : x.label);
+      const ways = (q.ways ?? []).map((x) => press(`setup-ask-${x.id}`, wayWords(x), (cx) => this.way(q, x, cx)));
+      const hint = SF.moreWords(q) ?? (this.looked?.ask === q.id && !this.looks ? `Checked at ${new Date(this.looked.at).toTimeString().slice(0, 5)}. It's still like this.` : null);
       const all = q.many && !q.more ? [pill("setup-ask-all", q.options.length === 2 ? "Both" : "All of them", q.options.map((x) => x.id), q.options.map((x) => x.label).join(" and "))] : [];
-      out.push(v_flex().id("setup-ask").gap(8).child(div().id("setup-ask-text").max_w(w - 40).text_size(13).font_medium().child(q.text))
-        .when(q.options.length > 0, (el) => el.child(h_flex().gap(6).flex_wrap().children([...q.options.map((x, i) => pill(`setup-ask-${i}`, x.label, [x.id])), ...all])))
-        .when(q.more, (el) => el.child(small("setup-ask-more", SF.moreWords(q)))));
+      out.push(v_flex().id("setup-ask").gap(8).when(Boolean(q.lead), (el) => el.child(its("setup-ask-lead", q.lead))).child(div().id("setup-ask-text").max_w(w - 40).text_size(13).font_medium().child(q.text))
+        .when(q.options.length > 0 || ways.length > 0, (el) => el.child(h_flex().gap(6).flex_wrap().children([...(q.kind === "account" ? [] : ways), ...q.options.map((x, i) => pill(`setup-ask-${i}`, x.label, [x.id])), ...all, ...(q.kind === "account" ? ways : [])])))
+        .when(Boolean(hint), (el) => el.child(small("setup-ask-more", hint))));
     }
-    this.rows = out.length;
+    this.rows = { n: out.length, key: [out.length, turns.at(-1)?.id, this.sent?.text, waits.length, q?.id, q?.lead, w, this.height].join("|") };
     const text = String(this.say?.value() ?? "");
     return v_flex().id("setup-chat").w(w).h_full().flex_none().border_r(1).border_color(t.border)
       .child(v_flex().id("setup-turns").flex_1().min_h(0).px(20).py(18).gap(12).overflow_y_scrollbar().track_scroll(this.chatScroll).children(out))
@@ -302,31 +326,32 @@ export class SetupPage {
     this.edit({ op: "pick", read: this.host.form?.edit ?? null, pick }, cx, () => this.host.closeForm(cx));
   }
 
-  row(t, a, r, i, conns, q, ui) {
-    const id = `setup-read-${i}`, src = this.sourceOf(r, a), w = SF.rowWords(r, { conns, meta: src?.meta ?? (src ? { title: src.title, scope: src.view.scope } : null) }), why = SF.rowWhy(r, conns), d = SF.READS[r.service], { link } = ui;
-    const wants = r.wants ?? [], failed = wants.filter((x) => x.state === "failed"), looks = wants.filter((x) => x.state === "look"), asks = wants.filter((x) => x.state === "ask");
-    const say = (x) => d.as[x.as].say(x.name), account = SF.READS[r.service] && !r.pick?.secret && PICKS[r.service], own = conns.filter((c) => c.service === r.service);
-    const conn = own.find((c) => c.id === r.pick?.connection), lost = Boolean(account) && Boolean(r.pick) && (!own.length || (conn && conn.status !== "connected"));
-    const said = q?.read === r.id ? (q.options.length ? `${q.options.slice(0, 3).map((x) => x.label).join(" or ")}${q.options.length > 3 || q.more ? ", or another" : ""}? Answer in the chat` : "Answer in the chat what it should read") : asks.length ? `Asks about ${asks.map(say).join(", ")} next` : looks.length || failed.length ? null : why;
+  row(t, a, r, i, conns, accounts, q, { link }) {
+    const id = `setup-read-${i}`, src = this.sourceOf(r, a), w = SF.rowWords(r, { conns, meta: src?.meta ?? (src ? { title: src.title, scope: src.view.scope } : null) }), why = SF.rowWhy(r, conns), d = SF.READS[r.service];
+    const wants = r.wants ?? [], failed = wants.filter((x) => x.state === "failed" && !x.held), looks = SF.canLook(r, conns) ? wants.filter((x) => x.state === "look") : [], asks = wants.filter((x) => x.state === "ask");
+    const say = (x) => d.as[x.as].say(x.name), need = SF.accountNeed(r, conns, accounts), mine = q?.read === r.id;
+    // What it waits for: no account to use, the open question, one that comes after it, or what keeps the button off.
+    const said = need ? `${need.short}.${mine ? " Answer in the chat" : ""}`
+      : mine ? (q.options.length ? `${q.options.slice(0, 3).map((x) => x.label).join(" or ")}${q.options.length > 3 || q.more ? ", or another" : ""}? Answer in the chat` : "Answer in the chat what it should read")
+        : asks.length ? `Asks about ${asks.map(say).join(", ")} next` : looks.length || failed.length ? null : why;
+    const waits = SF.canLook(r, conns) ? [] : wants.map(say); // named, and looked up once there's an account
     return v_flex().id(id).py(10).border_b(1).border_color(t.border)
       .child(h_flex().gap(12).items_start()
         .child(v_flex().w(132).flex_none().child(div().id(`${id}-title`).text_size(12.8).font_medium().child(w.title)).when(Boolean(w.who), (el) => el.child(div().id(`${id}-who`).mt(2).text_size(11.5).text_color(t.muted).child(w.who))))
         .child(v_flex().flex_1().min_w(0).gap(2).text_size(12.8)
           .when(Boolean(w.main), (el) => el.child(div().id(`${id}-main`).font_medium().child(w.main)))
           .when(Boolean(w.rest) && (Boolean(w.main) || r.service === "custom"), (el) => el.child(div().id(`${id}-rest`).text_size(12).text_color(t.muted).child(w.rest)))
-          .when(Boolean(r.named?.length) && !r.pick, (el) => el.child(div().id(`${id}-named`).text_size(12).text_color(t.muted).child(`You named ${r.named.join(", ")}`)))
+          .when(waits.length > 0, (el) => el.child(div().id(`${id}-named`).text_size(12).text_color(t.muted).child(`You named ${waits.join(", ")}`)))
           .when(looks.length > 0, (el) => el.child(div().id(`${id}-look`).text_size(12).text_color(t.muted).child(`Looking up ${looks.map(say).join(", ")}…`)))
           .children(failed.map((x, k) => h_flex().id(`${id}-failed-${k}`).gap(8).items_start().child(div().flex_1().min_w(0).text_size(12).text_color(t.blocked).child(`${say(x)} couldn't be looked up. ${x.why}`))
             .child(link(`${id}-again-${k}`, "Look again", (cx) => this.edit({ op: "again", read: r.id, want: x.id }, cx)))))
-          .when(Boolean(said), (el) => el.child(div().id(`${id}-why`).text_size(12).text_color(r.bad || lost ? t.blocked : t.working).child(said)))
-          .when(lost, (el) => el.child(h_flex().child(link(`${id}-connectors`, own.length ? "Open Connectors" : "Add account", () => this.host.openConnectors(a.ws, own.length ? null : r.service))))))
+          .when(Boolean(said), (el) => el.child(div().id(`${id}-why`).text_size(12).text_color(r.bad ? t.blocked : t.working).child(said))))
         .child(v_flex().flex_none().gap(2).items_end().child(link(`${id}-change`, "Change", (cx) => this.change(a, r, cx)))
           .child(link(`${id}-drop`, "Take out", (cx) => { this.host.closeForm(cx); this.edit({ op: "drop", read: r.id }, cx); }))));
   }
 
-  right(t, a, ui) {
-    const s = this.setup, d = s.draft, conns = this.conns(a.ws), { btn, link, noteEl } = ui, f = this.host.form;
-    const q = this.question(a.ws);
+  right(t, a, q, ui) {
+    const s = this.setup, d = s.draft, conns = this.conns(a.ws), accounts = shared(CONNECTORS_KEY)?.accounts ?? null, { btn, link, noteEl } = ui, f = this.host.form;
     const head = (id, text) => div().id(id).mt(20).mb(8).text_size(12).text_color(t.muted).child(text);
     const bad = (id, text) => div().id(id).mt(6).text_size(12).text_color(t.blocked).child(text);
     const does = SF.doesWords(s), text = this.val("instruction"), wide = Math.max(40, Math.floor((this.rightW() - 72) / 6.6));
@@ -334,16 +359,16 @@ export class SetupPage {
     const out = [div().id("setup-does-head").mb(8).text_size(12).text_color(t.muted).child("What it does"),
       div().id("setup-does").text_size(14).font_semibold().child(does.does), div().id("setup-then").mt(3).text_size(12.5).text_color(t.muted).child(does.then),
       head("setup-instr-head", "Instructions"),
-      div().id("setup-instr").h(Math.max(120, Math.min(lines * 21 + 26, Math.max(130, this.height - 400)))).child(Textarea.new(this.boxes.instruction).size_full().p(10).rounded(8).border_1().border_color(this.err.instruction ? t.blocked : t.input).bg(t.background).text_size(13).text_color(t.foreground))];
+      div().id("setup-instr").h(Math.max(120, Math.min(lines * 21 + 26, Math.max(120, this.height - 440)))).child(Textarea.new(this.boxes.instruction).size_full().p(10).rounded(8).border_1().border_color(this.err.instruction ? t.blocked : t.input).bg(t.background).text_size(13).text_color(t.foreground))];
     if (text.length > INSTRUCTION_MAX - 400) out.push(div().id("setup-instr-count").mt(4).text_size(11.5).text_color(text.length > INSTRUCTION_MAX ? t.blocked : t.muted).child(`${text.length} of ${INSTRUCTION_MAX} characters`));
     if (this.err.instruction) out.push(bad("setup-instr-err", this.err.instruction));
     if (this.conflict) out.push(this.conflictPart(t, ui));
     // (the box scrolls rather than push what it reads off the screen)
     out.push(div().id("setup-fixed").mt(8).text_size(12).text_color(t.muted).child(FIXED));
     out.push(head("setup-reads-head", "What it reads"));
-    if (!s.reads.length) out.push(div().id("setup-reads-none").text_size(12.5).text_color(t.muted).child("Nothing yet. Name a channel in the chat, or add it here."));
+    if (!s.reads.length) out.push(div().id("setup-reads-none").text_size(12.5).text_color(t.muted).child("Nothing yet. Say in the chat what to read, or add it here."));
     const form = f && f.drafted ? this.host.drawForm(t, a, ui, (fields, what, cx) => (fields.source ? this.drafted(fields, cx) : this.host.send({ ws: a.ws, agent: a.id, ...fields }, what, cx))) : null;
-    s.reads.forEach((r, i) => { out.push(this.row(t, a, r, i, conns, q, ui)); if (form && f.edit === r.id) out.push(form); });
+    s.reads.forEach((r, i) => { out.push(this.row(t, a, r, i, conns, accounts, q, ui)); if (form && f.edit === r.id) out.push(form); });
     if (form && !f.edit) out.push(form);
     if (this.err.reads) out.push(bad("setup-reads-err", this.err.reads));
     if (!form) out.push(this.adding ? h_flex().id("setup-add-kinds").mt(10).gap(8).flex_wrap().items_center().children([["slack", "Slack"], ["github", "GitHub"], ["googlecalendar", "Google Calendar"], ["gmail", "Gmail"], ["markdown", "Markdown file"], ["custom", "Custom command"], ["build", "Build with an agent"]]
@@ -423,7 +448,7 @@ export class SetupPage {
   render(t, def, a, shell, ui) {
     if (!this.o) return shell; // until the next tick opens it
     const o = this.o, h = this.host, { btn, link } = ui, first = !this.setup || (this.setup.rev === 0 && !this.setup.reads.length && !this.setup.draft.instruction && !this.turns().some((m) => m.role === "agent"));
-    const demoOn = a?.demo?.step != null && a.demo.step >= 0;
+    const q = this.question(o.ws), demoOn = a?.demo?.step != null && a.demo.step >= 0;
     const title = h_flex().id("setup-title").h(52).px(20).gap(10).flex_none().items_center().border_b(1).border_color(t.border)
       .child(h.renameIn ? h_flex().id("always-rename").w(260).h(30).px(8).items_center().rounded(6).border_1().border_color(t.accent).bg(t.background).child(Input.new(h.renameIn).w_full().text_size(14).text_color(t.foreground))
         : div().id("setup-name").min_w(0).truncate().text_size(15).font_semibold().child(a ? this.setup?.draft.name ?? a.name : "New always-on agent"))
@@ -436,10 +461,10 @@ export class SetupPage {
     const body = first || !a || !Object.keys(this.boxes).length
       ? v_flex().id("setup-empty").flex_1().h_full().items_center().justify_center().px(40).child(div().max_w(300).text_size(12.5).text_color(t.muted).child(EMPTY)).when(Boolean(ui.noteEl), (el) => el.child(ui.noteEl))
       : v_flex().id("setup-right").flex_1().min_w(0).h_full()
-        .child(v_flex().id("setup-scroll").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.rightScroll).child(v_flex().w_full().max_w(728).px(24).pt(18).pb(24).children(this.right(t, a, ui))))
+        .child(v_flex().id("setup-scroll").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.rightScroll).child(v_flex().w_full().max_w(728).px(24).pt(18).pb(24).children(this.right(t, a, q, ui))))
         .child(this.foot(t, a, { btn }));
     return shell.child(title).child(h_flex().id("setup-body").flex_1().min_h(0).items_stretch()
       .on_size_change((size, cx) => { const z = Number(settings()?.zoom) || 1, w = Math.round(size.width / z), h = Math.round(size.height / z); if (w !== this.width || h !== this.height) { this.width = w; this.height = h; cx.notify(); } })
-      .child(this.chat(t, o, this.chatW(), ui)).child(body));
+      .child(this.chat(t, o, this.chatW(), q, ui)).child(body));
   }
 }

@@ -5,18 +5,21 @@
 //   answer   one message: a press or typed answer to the open question in code, anything else by one isolated, tool-free
 //            turn on the agent's engine and account. It gets the person's own messages and the setup, nothing a source
 //            returned. The answer and the setup it changes are saved together, or neither (cancelled meanwhile, failed)
-//   work     beside the conversation: names looked up on their row's own account (connectors/cli.js browse), and each
+//   work     beside the conversation: names looked up on their row's own account (connectors/cli.js browse; a Slack token by
+//            its reader's --browse; a file by whether it's there), and each
 //            finished row built and pinned as it would run, so the screen shows exactly what a press approves
 //   change   an edit by hand
 //   commit   the one press: every read built and pinned again and compared with what was shown; then the watch, the
 //            sources, their approvals and trial in one write of agents.json, or nothing and what changed
 import { newAgent, newWatch, addAgent, takenIds, parseAgentsFile, agentsPath, DAILY_TURNS, chatInDir, chatPath, parseChat, chatBelongs, giveAnswer, parseEngineOutput, blockerOf, CHAT_TEXT_MAX,
   pinSource, pinUsable, sourceIdentity, approveSource, runsChecks, plainId, configName, withConfigVersion, freeSourceId, localIso } from "./alwaysfacts.js";
-import { DIR as CONNECTORS_DIR, parseConnections } from "./connfacts.js";
+import { DIR as CONNECTORS_DIR, parseConnections, PICKS } from "./connfacts.js";
 import * as SF from "./setupfacts.js";
 
 const RUN_STALE_MS = 270e3; // a lookup left running by a window that closed is asked again (cli.js browse ends in four minutes)
 const LOOKUPS_AT_ONCE = 3;
+// A service that lists everything a page at a time is read on until the name is settled, this many pages or this long at most.
+const PAGES = { github: 50, googlecalendar: 4, gmail: 6 }, LIST_MS = 180e3;
 const TOO_LONG = "That's over 4,000 characters: say it shorter";
 const clock = (t, now) => { const x = localIso(t), day = localIso(now).slice(0, 10); return x.slice(0, 10) === day ? x.slice(11, 16) : `${x.slice(0, 10)} ${x.slice(11, 16)}`; };
 
@@ -35,13 +38,13 @@ export class AlwaysSetup {
     run.onCancel = (a, id) => this.offs.get(`${a.ws}/${a.id}/${id}`)?.();
   }
   async conns(ws) { return parseConnections(await this.store.read(`${this.store.home()}/${CONNECTORS_DIR}/${ws}/connections.json`)).file?.connections ?? []; }
-  async load(a) {
+  async load(a, conns = null) {
     const path = SF.setupPath(this.store.home(), a), text = await this.store.read(path), file = SF.parseSetup(text);
-    return { path, text, file, setup: SF.setupOf(a, file) };
+    return { path, text, file, setup: SF.setupOf(a, file, conns ?? (await this.conns(a.ws))) };
   }
   // How the setup stands, for the agents list; and its rows worked on when they wait for Herdr.
   async brief(a, conns) {
-    const { file, setup } = await this.load(a);
+    const { file, setup } = await this.load(a, conns);
     if (!SF.setupBelongs(a, file)) return null;
     if (this.todo(a, setup, conns)) this.work(a).catch((e) => console.log(`always-on setup: ${String(e?.message ?? e)}`));
     return SF.setupBrief(setup, { conns });
@@ -115,7 +118,7 @@ export class AlwaysSetup {
     const store = this.store, { shown } = await store.handed(SF.setupInPath(store.home(), { ws, id: ask.agent }, ask.id));
     const a = await store.agentOf(ws, ask.agent);
     if (runsChecks(a)) throw new Error("Its trial is started already");
-    const { file, setup: s } = await this.load(a), conns = await this.conns(ws);
+    const conns = await this.conns(ws), { file, setup: s } = await this.load(a, conns);
     if (file?.corrupt) throw new Error(`Its setup file is damaged (${file.corrupt}): nothing was approved`);
     const chat = parseChat(await store.read(chatPath(store.home(), a)));
     const why = SF.readyWhy(s, { conns, answering: chatBelongs(a, chat) && chat.pending.some((id) => chat.turns.find((t) => t.id === id)?.kind === "setup"), now: this.now() });
@@ -169,8 +172,7 @@ export class AlwaysSetup {
   stale(s) { return s.reads.some((r) => (r.wants ?? []).some((w) => w.run && w.run !== this.me && this.now() - (w.at ?? 0) > RUN_STALE_MS)); }
   triedAt(a, r) { return this.bad.get(`${a.ws}/${a.id}/${r.id}`) ?? 0; }
   unbuilt(a, s, conns) { return s.reads.filter((r) => this.complete(r, conns) && !r.ready && (!r.bad || this.now() - this.triedAt(a, r) > 30e3)); }
-  canLook(s, conns) { return { ...s, reads: s.reads.filter((r) => conns.some((c) => c.id === r.pick?.connection && c.status === "connected")) }; }
-  todo(a, s, conns) { return this.stale(s) || Boolean(SF.nextLookup(this.canLook(s, conns))) || this.unbuilt(a, s, conns).length > 0; }
+  todo(a, s, conns) { return this.stale(s) || Boolean(SF.nextLookup(s, conns)) || this.unbuilt(a, s, conns).length > 0; }
 
   async work(a) {
     const key = `${a.ws}/${a.id}`;
@@ -178,13 +180,13 @@ export class AlwaysSetup {
     this.working.set(key, false);
     try {
       for (let i = 0; i < 40; i++) {
-        const { setup } = await this.load(a), conns = await this.conns(a.ws);
+        const conns = await this.conns(a.ws), { setup } = await this.load(a, conns);
         if (this.stale(setup)) { await this.edit(a.ws, a.id, (s) => SF.freeLookups(s, this.me), { person: false }); continue; }
         // The names to look up, a few at once, each marked as this window's first.
         const jobs = [];
-        if (SF.nextLookup(this.canLook(setup, conns))) await this.edit(a.ws, a.id, (s) => {
+        if (SF.nextLookup(setup, conns)) await this.edit(a.ws, a.id, (s) => {
           let next = s;
-          for (let l; jobs.length < LOOKUPS_AT_ONCE && (l = SF.nextLookup(this.canLook(next, conns))); ) { jobs.push(l); next = SF.markLookup(next, l, this.me, this.now()); }
+          for (let l; jobs.length < LOOKUPS_AT_ONCE && (l = SF.nextLookup(next, conns)); ) { jobs.push(l); next = SF.markLookup(next, l, this.me, this.now()); }
           return next;
         }, { person: false });
         if (jobs.length) {
@@ -216,18 +218,41 @@ export class AlwaysSetup {
 
   // One name looked up on the row's account, and only there: what matchName makes of the answer, or why there's none.
   async lookup(ws, l) {
-    const store = this.store, cli = `${store.appHome?.() || `${store.home()}/.config/herdr-app`}/mods/ws-switcher/connectors/cli.js`;
-    const q = SF.plainName(l.name);
-    let j = null;
+    if (l.as === "file") return this.fileAt(l.name);
+    const until = this.now() + LIST_MS, whole = Boolean(SF.READS[l.service].as[l.as].whole || l.secret), list = [];
+    for (let after = null, page = 1; ; page++) {
+      const j = await (l.secret ? this.tokenNames(ws, l) : this.names(ws, l, after));
+      const c = l.secret ? null : (await this.conns(ws)).find((x) => x.id === l.connection), held = Boolean(c) && c.status !== "connected";
+      if (!j?.ok) return { state: "failed", why: j?.error ?? "The lookup failed.", held };
+      if (!l.secret && !c) return { state: "failed", why: "That account isn't in this workspace any more." };
+      const same = l.secret ? !l.team || j.team === l.team : (l.service !== "slack" || j.team === c.identity.team) && j.me?.id === c.identity.user;
+      if (!same) return { state: "failed", why: `${c?.name ?? l.secret} answered as another account, so nothing it listed is used.`, held };
+      list.push(...(j[l.as === "person" ? "users" : PICKS[l.service].list] ?? []));
+      const more = Boolean(j.more), found = SF.matchName(l, l.name, list, { more, whole });
+      after = j.next ?? null;
+      if (found.state === "done" || !more || !after || page >= (PAGES[l.service] ?? 1) || this.now() > until) return found;
+    }
+  }
+  // The names a connected account lists (Slack's: those matching), one page: connectors/cli.js browse.
+  async names(ws, l, after) {
+    const store = this.store, cli = `${store.modsRoot()}/ws-switcher/connectors/cli.js`;
     try {
-      const r = await store.exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", cli, "browse", "--ws", ws, "--connection", l.connection, "--query", q], { timeout: 240000 });
-      j = JSON.parse(String(r.stdout ?? "").trim().split("\n").pop());
-    } catch (e) { return { state: "failed", why: /took longer/.test(String(e?.message ?? e)) ? "It took over 4 minutes and was stopped." : "The lookup gave no answer." }; }
-    if (!j?.ok) return { state: "failed", why: j?.error ?? "The lookup failed." };
-    const c = (await this.conns(ws)).find((x) => x.id === l.connection);
-    if (!c) return { state: "failed", why: "That account isn't in this workspace any more." };
-    if (j.team !== c.identity.team || j.me?.id !== c.identity.user) return { state: "failed", why: `${c.name} answered as another account, so nothing it listed is used.` };
-    return SF.matchName(l.as, l.name, j[l.as === "person" ? "users" : "channels"], Boolean(j.more));
+      const r = await store.exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", cli, "browse", "--ws", ws, "--connection", l.connection, ...(l.service === "slack" ? ["--query", SF.plainName(l.name)] : []), ...(after ? ["--after", after] : [])], { timeout: 240000 });
+      return JSON.parse(String(r.stdout ?? "").trim().split("\n").pop());
+    } catch (e) { return { ok: false, error: /took longer/.test(String(e?.message ?? e)) ? "It took over 4 minutes and was stopped." : "The lookup gave no answer." }; }
+  }
+  // The same for a Slack token from Secrets: its reader's own list, the token handed over by herdr-ws-secret and never seen here.
+  async tokenNames(ws, l) {
+    const mods = this.store.modsRoot();
+    const r = await this.store.exec(`${mods}/ws-switcher/bin/herdr-ws-secret`, ["run", "--workspace", ws, "--timeout", "20", "--env", `SLACK_TOKEN=${l.secret}`, "--", "node", `${mods}/ws-switcher/always/slack-read.mjs`, "--browse"], { timeout: 30000 }).catch(() => null);
+    if (r?.code === 125) return { ok: false, error: `Secrets couldn't hand over ${l.secret}.` };
+    try { return JSON.parse(String(r?.stdout ?? "").trim()); } catch { return { ok: false, error: "Slack couldn't be read with that token." }; }
+  }
+  // A file by the path the person typed: its real path when it's there, else the row asks.
+  async fileAt(name) {
+    const path = String(name).replace(/^~(?=\/)/, this.store.home());
+    const r = await this.store.exec("sh", ["-c", 'test -f "$1" && realpath "$1"', "sh", path]).catch(() => null), real = String(r?.stdout ?? "").trim();
+    return r?.code === 0 && real.startsWith("/") && !real.includes("\n") ? { state: "done", id: real, name } : { state: "ask", options: [] };
   }
 
   // The configs nothing names any more, once a source is saved or gone.
@@ -246,26 +271,26 @@ export class AlwaysSetup {
     const run = this.store.runner(), key = `${a.ws}/${a.id}/${req.id}`;
     const off = new Promise((res) => this.offs.set(key, () => res(null)));
     try {
-      const { file, setup } = await this.load(a), conns = await this.conns(a.ws);
+      const conns = await this.conns(a.ws), { file, setup } = await this.load(a, conns);
       // Its reply is in the setup already: Herdr closed between the two writes.
       if (setup.applied?.id === req.id) return await this.finish(a, req, null, setup.applied.turn);
       if (file?.corrupt) return await this.finish(a, req, null, { error: "This agent's setup file is damaged, so nothing was changed." });
-      const s = SF.opened(setup, a), ask = SF.openAsk(s, conns);
+      const s = SF.opened(setup, a), ask = SF.openAsk(setup, conns);
       const ids = req.pick ? (ask?.id === req.pick.ask ? req.pick.ids : []) : SF.typedAnswer(ask, req.text);
       if (ids) return await this.finish(a, req, (x, cs) => {
         const r = SF.answerAsk(x, SF.openAsk(x, cs), ids);
         if (!r.ok) return { setup: x, text: "That question changed meanwhile, so nothing was picked. Please answer the one that's open now." };
-        return { setup: r.setup, text: this.said(r.setup, ask.read, cs) };
+        return { setup: r.setup, text: ask.kind === "connect" ? `OK, it goes on without ${SF.readName(x.reads.find((y) => y.id === ask.read).service)}. You can add it later with Add something to read, on the right.` : this.said(r.setup, ask.read, cs) };
       });
       const chat = parseChat(await this.store.read(chatPath(this.store.home(), a)));
       const said = SF.personSaid(chat.turns, req.id), base = s.draft.instruction;
-      const asked = run.model({ ...a, ...s.draft.engine }, SF.setupPrompt({ setup: s, turns: chat.turns, request: req, ask, now: this.now() }),
+      const asked = run.model({ ...a, ...s.draft.engine }, SF.setupPrompt({ setup: s, conns, turns: chat.turns, request: req, ask, now: this.now() }),
         { kind: "setup", schema: SF.SETUP_SCHEMA, file: `.setup-${SF.hashOf(req.id)}.txt`, what: "reply" }).catch(() => ({ ok: false, error: "", kind: "failed" }));
       const r = await Promise.race([asked, off]);
       if (!r) return; // cancelled: whatever comes later changes nothing
       const got = this.readAnswer(r);
       if (got.error) return await this.finish(a, req, null, got);
-      await this.finish(a, req, (x, cs) => SF.applyReply(x, got.answer, { conns: cs, base, said, id: req.id, ask }));
+      await this.finish(a, req, (x, cs, agent) => SF.applyReply(SF.opened(x, agent), got.answer, { conns: cs, base, said, id: req.id, ask }));
     } finally { this.offs.delete(key); }
   }
   // What a press or a typed answer settled, in Herdr's words.
@@ -288,7 +313,7 @@ export class AlwaysSetup {
     return v.ok ? { answer: v.answer } : { error: "The reply couldn't be read. Nothing was changed." };
   }
   // The answer and the setup it changes, saved together under the conversation's lock: a message cancelled meanwhile (it
-  // isn't waiting any more) changes neither. fn(setup, conns) gives { setup, text, note?, link? }; turn: an answer that
+  // isn't waiting any more) changes neither. fn(setup, conns, agent) gives { setup, text, note?, link? }; turn: an answer that
   // changes nothing.
   async finish(a, req, fn, turn = null) {
     const conns = await this.conns(a.ws);
@@ -297,7 +322,7 @@ export class AlwaysSetup {
       if (fn) {
         try {
           await this.edit(a.ws, a.id, (s, agent) => {
-            const r = fn(SF.opened(s, agent), conns);
+            const r = fn(s, conns, agent);
             turn = { reply: r.text, note: r.note ?? null, link: r.link ?? null };
             return { ...SF.settled(r.setup, agent), applied: { id: req.id, turn } };
           });

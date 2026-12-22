@@ -61,7 +61,7 @@ import {
   projectAgent, LOCK_SH, lockPath, newSource, approveSource, sourceIdentity, scriptPath, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, showsDemo, runsChecks, startGaps, isApproved, pinSource, pinUsable, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit, summaryFits, DEFAULT_HOURS, watchState,
   withEngine, strandedSummaries, slug, slackSource, markdownSource, connectorSlackSource, connectorGithubSource, connectorCalendarSource, connectorGmailSource, INSTRUCTION_MAX, INSTRUCTION_LONG,
 } from "./alwaysfacts.js";
-import { DIR as CONNECTORS_DIR, parseConnections, serviceOf as connService, accessOf } from "./connfacts.js";
+import { DIR as CONNECTORS_DIR, STORE_KEY as CONNECTORS_KEY, parseConnections, serviceOf as connService, accessOf } from "./connfacts.js";
 import { AlwaysSetup } from "./alwayssetup.js";
 import { KNOBS } from "./knobs.js";
 
@@ -243,7 +243,9 @@ export class AlwaysStore {
   // The screens' asks, one at a time (the 500 ms tick); the workspaces' list changed: read again.
   tick(cx) {
     if (this.busy) return;
-    const sig = (this.shared("workspaces.defs") ?? []).map((d) => d?.id).join(",");
+    // An account added, removed or connected again lets a setup that waits for it go on.
+    const accounts = Object.values(this.shared(CONNECTORS_KEY)?.ws ?? {}).flatMap((w) => (w?.connections ?? []).map((c) => `${c.id}:${c.status}`));
+    const sig = [...(this.shared("workspaces.defs") ?? []).map((d) => d?.id), ...accounts].join(",");
     // Snoozes and deadlines change with time alone: the projection is made again every 30 s.
     if (sig !== this.defSig || Date.now() - (this.loadedAt ?? 0) > 30000) { this.defSig = sig; this.busy = true; cx.spawn(async (cx) => { try { await this.load(); } finally { this.busy = false; } cx.notify(); }); return; }
     const { run, seen } = drainAsks(this.shared(ASK_KEY), this.seen, Date.now());
@@ -571,10 +573,11 @@ export class AlwaysStore {
     }
   }
 
+  modsRoot() { return `${this.appHome?.() || `${this.home()}/.config/herdr-app`}/mods`; }
   // A built-in reader's source, made from what its picker chose and checked: { source, config } (config: null for a
   // markdown file). Nothing is written.
   async sourceFrom(ws, a, x, id) {
-    const script = (k) => `${this.appHome?.() || `${this.home()}/.config/herdr-app`}/mods/ws-switcher/always/${k}-read.mjs`;
+    const script = (k) => `${this.modsRoot()}/ws-switcher/always/${k}-read.mjs`;
     // The connection a connected-account source names: only one of this workspace's own, of that service, connected.
     const connectionFor = async (service) => {
       // A service that isn't ready (none in this build) has no sources yet.
