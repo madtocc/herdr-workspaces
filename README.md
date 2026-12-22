@@ -78,9 +78,10 @@ needs you elsewhere is in the tab bar's bell (below), not on the switcher.
   gives it, else the first thing you asked), as a Claude Code one is by its live title.
 - **Agent menu**: right-click an agent in the Agents list (or click the ⋯ on a
   hovered row) to peek at it, send it a message without going there, interrupt
-  or compact it, fork its conversation into a new tab, rename its tab or pin it, copy
-  its terminal or conversation id, close it, or wipe it (close it and move its
-  conversation to the Trash).
+  or compact it, open a pull request for its branch (**Open PR…**, there when the branch has
+  commits and no open pull request; in the command palette too, for the agent you're in), fork
+  its conversation into a new tab, rename its tab or pin it, copy its terminal or conversation
+  id, close it, or wipe it (close it and move its conversation to the Trash).
 
 ![The Agents list's right-click menu](previews/agent-menu.png)
 
@@ -1201,7 +1202,10 @@ branch or its last commit changes, on Refresh, after one is opened and at most e
 never while Herdr's window is behind. It runs `git fetch origin` for the checkout shown when it's first
 shown, about every 5 minutes while it's in sight and on Refresh, never asking for a password; Push runs `git
 ls-remote origin` and `git push --set-upstream origin <branch>`, Pull `git pull --ff-only`, and Hand to agent on a refused Pull messages the agent
-in that checkout or starts the workspace's default one there. Push & PR… and Worktrees' Open PR… read the branch's commits
+in that checkout or starts the workspace's default one there.
+An agent's right-click menu and the palette's Open PR… read the
+same when you press them, and ask GitHub only for a branch with commits its base lacks, at most every
+5 minutes per branch and last commit. Push & PR… and every Open PR… read the branch's commits
 and the base's last 20 subjects (`git log`) and the workspace's `workspace.jsonc`; Create PR runs
 `git push --set-upstream origin <branch>` and `gh pr create`, then adds a `pr:` line to the
 workspace's card for that checkout (its `branch:` and `worktree:`), if it names none. Its Generate runs

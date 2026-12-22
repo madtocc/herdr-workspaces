@@ -29,7 +29,8 @@
 //   cycling its Active rows, or step the open one (shared "workspaces.switcher.cycle"),
 //   "ws-tabs.inbox" shows Needs you (ws-inbox) full size, and goes back to the terminals when it's shown,
 //   "ws-tabs.scratch-new" the New scratch space dialog, "ws-tabs.add-rule" the switcher's Add rule dialog for
-//   the shown workspace, "ws-tabs.settings/<section>" our Settings on that
+//   the shown workspace, "ws-tabs.open-pr" the Open a pull request dialog for the focused agent's folder, or a
+//   toast saying why it can't (agentpr.js, the Agents menu's Open PR… rule), "ws-tabs.settings/<section>" our Settings on that
 //   section (these and the views are the command palette's entries, mod.json). A view whose add-on is
 //   off, or anything the switcher does while it isn't running (shared "workspaces.switcher.alive" older
 //   than 15 s: a sidebar hidden since Herdr started), answers with a toast instead (views.js askBlocker);
@@ -129,6 +130,7 @@ import * as Run from "./run.js";
 import { askClose, closeTaken, CLOSE_WAIT } from "./viewclose.js";
 import * as Drawer from "./drawer.js";
 import * as Nav from "./nav.js";
+import { agentFolder, focusedAgent, lookForPr, prOverlay, whyNot, workspaceFor, WAIT } from "./agentpr.js";
 import { foldBar, foldRoom, paletteBlock, runButtonsOff } from "./runfacts.js";
 import { askBlocker, VIEWS, isView, viewCommand, parseCommand, pushAsk, backName, canBeside, keyLabel, menu, menuRows, menuHeight, moveSel, barViews, pillTip, itemWidth, bellWidth, BELL_WIDTH, foldViews, stripWidth } from "./views.js";
 
@@ -277,6 +279,24 @@ const tell = (b) => {
 const doneAt = {};
 const once = (text, within = 300) => { if (Date.now() - (doneAt[text] ?? 0) < within) return false; doneAt[text] = Date.now(); return true; };
 const ALIVE = "workspaces.switcher.alive";
+
+// Open PR… for the focused agent (agentpr.js): Changes' dialog, or one line saying why not. One look at a time,
+// so a second press while GitHub answers opens no second dialog. Gone elsewhere meanwhile (stayed()): no dialog.
+let prLooking = 0;
+async function openPr(cx) {
+  if (Date.now() - prLooking < WAIT) return;
+  const a = focusedAgent(focused(), agents(), terminals());
+  const folder = agentFolder(a, panes(), terminals());
+  if (!folder) return tell({ title: whyNot({ why: !a ? "noagent" : a.address.includes("/") ? "machine" : "norepo" }) });
+  prLooking = Date.now();
+  const io = { exec, shared, setShared, focused, now: Date.now, pause: (ms) => pause(cx, ms) };
+  const look = lookForPr(folder, io, { again: true });
+  const r = await look.first.catch(() => ({ ok: false }));
+  prLooking = 0;
+  if (r.ok) { if (await look.stayed()) openOverlay(prOverlay(r, workspaceFor(a.space, shared))); }
+  else tell({ title: whyNot(r) });
+  await look.rest.catch(() => null); // a late answer is kept for the next look
+}
 
 // An ask for the switcher's sidebar copy, which opens views (a popup's tasks end when it closes).
 // beside: as a pane; toggle: full size, or back to the terminals when it's the one shown; move:
@@ -450,6 +470,8 @@ export default class Tabs extends View {
           openOverlay({ mod: "ws-switcher", kind: "dialog", modal: true, width: 460, height: 420, props: { dialog: "rule", id: shared("workspaces.active") ?? null } });
           continue;
         }
+        // The palette's Open PR…: the Agents menu's row for the agent that has the keyboard.
+        if (text === "open-pr") { if (once(text)) cx.spawn(async (cx) => openPr(cx)); continue; }
         // A Settings section ("settings/features"): our Settings window on it, the way the + menu's
         // Choose agents… opens it, so it works with the sidebar hidden too. mod.open toggles: when the
         // window was open it closed it, and the section is still waiting, so it's opened again.

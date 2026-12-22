@@ -55,6 +55,12 @@
       "words": "view git worktrees branches"
     },
     {
+      "title": "Open PR…",
+      "command": "ws-tabs.open-pr",
+      "group": "Workspaces",
+      "words": "pull request push github agent branch create"
+    },
+    {
       "title": "Show History",
       "command": "ws-tabs.view/history",
       "group": "Workspaces",
