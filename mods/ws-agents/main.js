@@ -135,8 +135,12 @@
 //
 // Also (helpers by priority, 2026-12-11): sorted by Priority, the helpers under a parent come blocked,
 // done, working, idle, newest change first within each, at every depth (tree()'s `order`, kidfacts.js
-// kidOrder()); track() stamps helpers without a pane too, so their changes have a time. Grouped by space
-// keeps them in the order they were started.
+// kidOrder()); track() stamps helpers without a pane too, so their changes have a time.
+//
+// Also (newest first, 2026-12-22): grouped (by space or project), the agents of each group, the pinned ones and the
+// helpers under each parent come newest first (listfacts.js newestFirst(), by when their terminal was started),
+// where Herdr lists them by their tab's place and a new tab opens beside the one shown. The groups keep their
+// order, and the rail's numbers and agent.next/agent.prev follow the rows as drawn.
 //
 // Also (pane names, 2026-12-17): an agent whose pane someone named (pane.rename) shows that name on its
 // row, before a tab's name or a live title, as the pane's header does (menufacts.js paneOwnName()). In a
@@ -155,7 +159,7 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup, Scro
 import { agents, terminals, panes, focused, spaces, knownAgents, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, hc, appHome, home, notify, checking, readTextFile, writeTextFile, nextCommand, settings, watchFolder } from "herdr";
 import { exec } from "./posix.js";
 import { tokens, wipeLine, mergeTitles, sameTitles } from "./statfacts.js";
-import { keptFolds, restoreCommand, lookStuck, wipeUndo, restoreKey, restoreOutcome, historyAt } from "./listfacts.js";
+import { keptFolds, newestFirst, restoreCommand, lookStuck, wipeUndo, restoreKey, restoreOutcome, historyAt } from "./listfacts.js";
 import { kindOf as menuKind, menuItems, paneOwnName, paneRenames, menuHeight, closeAsks, helpersLine, forkArgv, wipeTargets, agyDir, handoffChoices, handoffLaunch, commandProgram, choiceArgv, providerChoices, choiceLabel, moreAt, agentsCheckLine, HANDOFF_MODES, handoffMode, modePick, secondOpinionLaunch, startedAddress } from "./menufacts.js";
 import { ACCOUNT_KINDS, currentAccount, switchOffered, switchKnown, accountRows, accountsHeight, switchArgv, accountMark, switchAsk, sideAt } from "./acctfacts.js";
 import { KNOBS, knobsIn, configModels, listable, keptModels, listModels, SHORT_LIST, typeahead, markSegments } from "./knobs.js";
@@ -2231,8 +2235,8 @@ export default class Agents extends View {
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it
   // and the sub-agents above it (`up`, nearest last), so folding one hides its own.
-  // `order` (Priority's, render()) sorts each parent's own helpers, at every depth; without it
-  // they come in the order they were started.
+  // `order` (render()'s: Priority's, else newest first) sorts each parent's own helpers, at every depth;
+  // without it they come as terminals() lists them.
   tree(all, addr, lead = [], up = [], order = null) {
     const live = all.filter((k) => k.parent === addr && k.state === "live");
     const kids = order ? order(live) : live;
@@ -2714,10 +2718,30 @@ export default class Agents extends View {
     // newest change first (kidfacts.js). A kept helper's done counts here: it's its own row's news,
     // and like a top row it stays with done while you look at it (rank(), hold()).
     const kidPlace = (k) => (this.agentsBy.has(k.address) ? this.rank(this.agentsBy.get(k.address)) : RANK[kidStatus(k, this.listed)]);
-    const kidSort = byPriority ? (ks) => kidOrder(ks, kidPlace, (k) => this.since(k)) : null;
+    // Grouped, they come newest first, as the agents of a group do.
+    const kidSort = byPriority ? (ks) => kidOrder(ks, kidPlace, (k) => this.since(k)) : newestFirst;
     const pinned = list.filter((a) => a.pinned);
     const rest = list.filter((a) => !a.pinned);
-    list = [...pinned, ...rest];
+
+    // Groups in list order: spaces (grouped) or priority sections. Agents of a
+    // space are next to each other in agents(), so neighbours make a group.
+    const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
+    // Grouped by project (a normal workspace): the root under the workspace's name, its projects in the Projects
+    // list's order, then other machines, then Other (agents outside the workspace's folders).
+    if (!byPriority && projectsHere()) {
+      const grouping = withRoot(projList, ws?.root, ws?.name);
+      for (const g of projectGroups(rest, grouping, (a) => projectOf(this.folderOf?.get(a.address) ?? null, this.gitOf.get(this.folderOf?.get(a.address))?.repo ?? null, grouping),
+        (a) => (a.address.includes("/") ? a.address.split("/")[0] : null))) groups.push({ ...g, status: null });
+    } else for (const a of rest) {
+      const r = rankOf(a) || RANK.idle;
+      const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
+      if (groups.at(-1)?.id === id) groups.at(-1).members.push(a);
+      else groups.push({ id, label: byPriority ? SECTION[r] : a.space_name || "", status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
+    }
+    // Priority has its own order; grouped, the newest agent of a group is its first.
+    if (!byPriority) for (const g of groups) g.members = newestFirst(g.members);
+    // The rows' order top to bottom, which the rail's numbers and agent.next/agent.prev follow.
+    list = groups.flatMap((g) => g.members);
     setAgentOrder(list.map((a) => a.address));
 
     // An agent and its helpers that show, as the list's rows ({ id, a, i, subs, s }: s is set on a helper's), drawn by
@@ -2866,22 +2890,6 @@ export default class Agents extends View {
         .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
         .child(this.status(t, a, byPriority && !isPinned));
     };
-
-    // Groups in list order: spaces (grouped) or priority sections. Agents of a
-    // space are next to each other in agents(), so neighbours make a group.
-    const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
-    // Grouped by project (a normal workspace): the root under the workspace's name, its projects in the Projects
-    // list's order, then other machines, then Other (agents outside the workspace's folders).
-    if (!byPriority && projectsHere()) {
-      const grouping = withRoot(projList, ws?.root, ws?.name);
-      for (const g of projectGroups(rest, grouping, (a) => projectOf(this.folderOf?.get(a.address) ?? null, this.gitOf.get(this.folderOf?.get(a.address))?.repo ?? null, grouping),
-        (a) => (a.address.includes("/") ? a.address.split("/")[0] : null))) groups.push({ ...g, status: null });
-    } else for (const a of rest) {
-      const r = rankOf(a) || RANK.idle;
-      const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
-      if (groups.at(-1)?.id === id) groups.at(-1).members.push(a);
-      else groups.push({ id, label: byPriority ? SECTION[r] : a.space_name || "", status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
-    }
 
     // A group's header; it folds the group. Folded, it says how many and the most urgent state.
     const header = (g) => {
