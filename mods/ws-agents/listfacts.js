@@ -94,3 +94,16 @@ export function restoreOutcome(r, before = false) {
   if (r?.code === 127) return { state: "failed", why: "It needs Node (20.6 or newer) on your PATH.", again: true };
   return { state: "failed", why: `Couldn't put it back: ${err.replace(/\.$/, "") || "agywipe.js failed"}.`, again: true };
 }
+
+// Newest first, for the agents of a group and the helpers under a parent (each { address }): by when its terminal was
+// started. herdr-core numbers terminals in the order it makes them and writes the number as `t` and digits that sort as
+// text (t9z before t100), so a longer id is newer and two of one length compare as text. Another machine counts its
+// own (`vps/t7`), so each machine's stay together, the machines in the order they came. A new array.
+export function newestFirst(list) {
+  const of = (x) => { const s = String(x?.address ?? ""), at = s.lastIndexOf("/"); return { x, machine: s.slice(0, at + 1), id: s.slice(at + 1) }; };
+  const all = (list ?? []).map(of);
+  const machines = [...new Set(all.map((r) => r.machine))];
+  return all
+    .sort((a, b) => machines.indexOf(a.machine) - machines.indexOf(b.machine) || b.id.length - a.id.length || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+    .map((r) => r.x);
+}
