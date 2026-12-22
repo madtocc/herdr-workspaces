@@ -15,7 +15,7 @@ export const GIT_SH = 'export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= SSH_ASKPASS_REQ
 export const SYNC_TIMEOUT = 300000; // a push or a pull (a hook may run the tests)
 export const FETCH_TIMEOUT = 60000;
 
-// Whether the checkout shown is fetched now: Refresh always, else once every 5 minutes per repository
+// Whether the checkout shown is fetched now: Refresh always, else once every 4½ minutes per repository
 // (ws-worktrees/facts.js fetchDue's timing). A clock set back behind the last fetch counts as due.
 export const FETCH_EVERY = 270e3; // with the fetch itself, a push elsewhere shows within 5 minutes
 export function fetchDue({ force = false, last = 0, now }) {
@@ -121,7 +121,12 @@ export function reachWhy(out, { verb, remote = "origin" }) {
 
 // Why origin refused a push: { text, behind }. behind: origin has commits this checkout lacks, so Pull comes first.
 export function pushWhy(out, { branch }) {
-  const s = String(out ?? ""), reach = reachWhy(s, { verb: "push" });
+  const s = String(out ?? "");
+  // Git says no more than that it failed (no fatal: line, no ref refused): a hook here stopped it, and the rest is the hook's.
+  const hook = said(s).filter((l) => !/^failed to push some refs/.test(l));
+  if (hook.length && /^error: failed to push some refs/m.test(s) && !/^fatal:|\[(remote )?rejected\]|^error: (RPC failed|src refspec)/m.test(s))
+    return { text: `A pre-push hook stopped the push: ${hook[hook.length - 1]}`, behind: false };
+  const reach = reachWhy(s, { verb: "push" });
   if (reach) return { text: reach, behind: false };
   const no = /\[remote rejected\][^\n]*\(([^\n]*)\)/.exec(s);
   if (no) {
@@ -132,15 +137,14 @@ export function pushWhy(out, { branch }) {
   }
   if (/\[rejected\]|non-fast-forward|fetch first|Updates were rejected/i.test(s))
     return { text: `origin has commits on ${branch} that this checkout lacks, so the push was refused. Pull first, then push again.`, behind: true };
-  // Nothing refused it but a hook here: git itself only says it failed.
-  const own = s.split(/\r?\n/).filter((l) => /^(fatal|error):/.test(l)), hook = said(s).filter((l) => !/^failed to push some refs/.test(l));
-  if (own.length === 1 && /failed to push some refs/.test(own[0]) && hook.length) return { text: `A pre-push hook stopped the push: ${hook[hook.length - 1]}`, behind: false };
   return { text: prError("push", s, { branch }).text, behind: false };
 }
 // origin/<branch> moved on, but the branch follows something else (or nothing), so Pull can't bring those commits in:
 // a merge for an agent. s: the counts read after the refusal.
 export const pullsElsewhere = (s) => Boolean(s?.branch && s.upstream !== `origin/${s.branch}`);
 export const elsewhereWhy = (s) => `origin/${s.branch} has commits this checkout lacks, so the push was refused. ${s.branch} ${s.upstream ? `follows ${s.upstream}` : "has no upstream"}, so Pull can't bring them in.`;
+// Nothing pushed, nobody asked yet. known: origin named this branch its default (else it named none).
+export const askFirst = (branch, known) => `${known ? `${branch} is origin's default branch` : "origin doesn't say which branch is its default"}, so nothing was pushed yet: Push asks first here.`;
 export const pushedNote = (n, branch) => (n > 0 ? `Pushed ${plural(n, "commit")} to origin/${branch}` : `origin/${branch} has everything already`);
 
 // --- Pull ---
@@ -221,12 +225,15 @@ export function pullHandMessage(note, path) {
 
 // --- the note a Push or a Pull leaves on its checkout ---
 
+// f itself, or something in the folder f, among the paths.
+export const underAny = (f, paths) => paths.some((c) => c === f || c.startsWith(`${f}/`));
+
 // It goes once the checkout has moved on: another HEAD, or what it complained about is over. changed: the paths with
-// uncommitted changes now (null: not known).
+// uncommitted changes now (null: not known), which says something only of files that were among them (note.listed).
 export function noteOver(note, s, changed = null) {
   if (!note || !s) return false;
   if (note.head && s.head && note.head !== s.head) return true;
-  if (note.kind === "push-failed") return !(s.unpushed > 0);
-  if (note.why === "dirty" && changed && !note.ignored?.length && !note.files.some((f) => changed.some((c) => c === f || c.startsWith(`${f}/`)))) return true;
+  if (note.kind === "push-failed" || note.kind === "push-ask") return !(s.unpushed > 0);
+  if (note.why === "dirty" && changed && note.listed && !note.files.some((f) => underAny(f, changed))) return true;
   return note.kind === "pull-failed" && (!(s.behind > 0) || (note.why === "diverged" && !(s.ahead > 0)));
 }

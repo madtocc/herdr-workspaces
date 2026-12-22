@@ -82,7 +82,7 @@
 //    (resetView()); a commit message typed stays.
 // 14. ↑N ↓N, Push and Pull (syncfacts.js the rules, sync.js the git runs): beside the branch in the title row, how far the
 //    checkout shown is ahead of and behind its upstream, read with each load. origin is fetched for it when it's first
-//    shown, every 5 minutes while it's in sight and on Refresh, once per repository for every copy (fetchTick). Push,
+//    shown, every 4½ minutes while it's in sight and on Refresh, once per repository for every copy (fetchTick). Push,
 //    beside Commit where Push & PR… isn't offered, sends the branch to origin; on origin's default branch the button
 //    asks first ("Push to main?", 4 seconds). Pull, when the upstream has commits the branch lacks, is git pull --ff-only: a
 //    refusal changes nothing, says why in the note line and offers Hand to agent (pullhand.js), as Worktrees does for an
@@ -985,9 +985,9 @@ export default class Changes extends View {
     let used = false;
     try {
       const git = (args) => exec("git", [...READ, ...args], { cwd: root, on }).catch(() => ({ code: 1, stdout: "" }));
-      const rev = await git(["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]);
+      const rev = await git(["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]);
       if (!this.current(context) || this.root !== root) return;
-      const [head = null, branch = null] = rev.code === 0 ? rev.stdout.trim().split(/\r?\n/) : [];
+      const [head = null, ref0 = null] = rev.code === 0 ? rev.stdout.trim().split(/\r?\n/) : [], branch = ref0 && ref0.replace(/^refs\/heads\//, "");
       const where = `${on ?? ""}|${root}`;
       let b = this.prBases.get(where);
       if (!b || force) {
@@ -1097,12 +1097,15 @@ export default class Changes extends View {
 
   // Push & PR… and Push never show together.
   pushShown() {
-    const pr = this.prState;
-    return !this.prReady() && pushOffered(this.syncShown(), pr && pr.root === this.root && pr.on === (this.on ?? null) ? pr : null);
+    const pr = this.prState, s = this.syncShown();
+    return !this.prReady() && pushOffered(s && { ...s, isDefault: this.asksFirst(s) }, pr && pr.root === this.root && pr.on === (this.on ?? null) ? pr : null);
   }
 
   // A press on Push or Pull counts: nothing runs, what's shown is where Changes looks now, and the buttons have stood a moment.
   syncReady() { return Boolean(this.root && !this.locked() && !this.loading && this.context?.key === this.key() && !tooSoon(this.movedAt, Date.now())); }
+
+  // The default branch, as known here or as origin named it at a press (startSync).
+  asksFirst(s) { return s.isDefault || this.defaults.has(this.pushKey(s)); }
 
   pushKey(s) { return `${this.whereKey()}|${s?.branch}`; }
 
@@ -1118,7 +1121,7 @@ export default class Changes extends View {
 
   push(cx) {
     if (!this.syncReady() || !this.pushShown()) return;
-    const s = this.syncShown(), key = this.pushKey(s), isDefault = s.isDefault || this.defaults.has(key);
+    const s = this.syncShown(), key = this.pushKey(s), isDefault = this.asksFirst(s);
     const press = pushPress({ isDefault }, this.pushAsk, key, Date.now());
     if (press === "ignore") return;
     this.tipGone = "push";
@@ -1164,9 +1167,9 @@ export default class Changes extends View {
       if (here()) await this.syncLook(root, on, context, cx).catch(() => {});
       letGo(key, held);
       this.syncing = null; this.movedAt = Date.now();
+      this.notes.set(key, note);
       // origin calls this branch its default, which nothing here knew: asked now, as on any default branch.
       if (note.kind === "push-ask") { this.defaults.add(`${key}|${branch}`); if (here()) this.askPush(`${key}|${branch}`, cx); }
-      else this.notes.set(key, note);
       cx.notify();
       if (here()) await this.loadCheckout(root, context, cx);
     });

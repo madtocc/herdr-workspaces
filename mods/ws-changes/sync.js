@@ -1,7 +1,7 @@
 // sync.js: the git runs behind ↑N ↓N, Push and Pull in Changes, for one checkout: where = { root, on }, exec Herdr's
 // (or a test's). They run where the checkout is, `on` its machine, as Commit does. What they mean is syncfacts.js.
 
-import { GIT_SH, SYNC_TIMEOUT, FETCH_TIMEOUT, refsArgs, parseRefs, unpushedBy, pushWhy, pushedNote, DEFAULT_ARGS, defaultOf, pullsElsewhere, elsewhereWhy, overwritten, pullArgs, pullWhy, pulledNote, refsBusy } from "./syncfacts.js";
+import { GIT_SH, SYNC_TIMEOUT, FETCH_TIMEOUT, refsArgs, parseRefs, unpushedBy, pushWhy, pushedNote, DEFAULT_ARGS, defaultOf, pullsElsewhere, elsewhereWhy, askFirst, underAny, overwritten, pullArgs, pullWhy, pulledNote, refsBusy } from "./syncfacts.js";
 import { pushArgs } from "./prcreatefacts.js";
 
 // Reads write nothing under .git (main.js READ).
@@ -50,9 +50,10 @@ export async function runPush(exec, where, branch, asked = false) {
   if (before && before.branch !== branch) return failed(`${branch} isn't checked out here any more, so nothing was pushed.`);
   if (!asked) {
     const d = await reach(exec, where, DEFAULT_ARGS, FETCH_TIMEOUT);
-    if (!d.ok) return failed(pushWhy(d.out, { branch }).text, before?.head ?? null);
+    if (!d.ok) return failed(/took longer than .* and was stopped/i.test(d.out) ? "origin didn't answer within a minute, so nothing was pushed. Check the connection, then try again."
+      : pushWhy(d.out, { branch }).text, before?.head ?? null);
     const name = defaultOf(d.out);
-    if (name ? name === branch : !before?.sure) return { kind: "push-ask" };
+    if (name ? name === branch : !before?.sure) return { kind: "push-ask", text: askFirst(branch, Boolean(name)), tone: "quiet", head: before?.head ?? null };
   }
   const r = await reach(exec, where, args, SYNC_TIMEOUT);
   if (r.ok) return { kind: "pushed", text: pushedNote(before?.unpushed ?? 0, branch), tone: "quiet", head: before?.head ?? null };
@@ -86,6 +87,8 @@ export async function runPull(exec, where, branch) {
   }
   const files = overwritten(r.out);
   const ig = files.length ? await exec("git", [...READ, "-c", "core.quotePath=false", "check-ignore", "--", ...files], { cwd: where.root, on: where.on, timeout: 15000 }).catch(() => null) : null;
+  const st = files.length ? await exec("git", [...READ, "status", "--porcelain=v1", "-z", "-uall", "--no-renames", "--", ...files], { cwd: where.root, on: where.on, timeout: 15000 }).catch(() => null) : null;
+  const changed = st?.code === 0 ? st.stdout.split("\0").filter(Boolean).map((l) => l.slice(3)) : [], listed = files.length > 0 && files.every((f) => underAny(f, changed));
   const s = after ?? before, no = pullWhy(r.out, s, ig?.code === 0 ? ig.stdout.split(/\r?\n/).filter(Boolean) : []);
-  return { kind: "pull-failed", ...no, tone: null, head: s?.head ?? null, hand: no.why !== "failed", branch, upstream: s?.upstream ?? null, ahead: s?.ahead ?? 0, behind: s?.behind ?? 0 };
+  return { kind: "pull-failed", ...no, listed, tone: null, head: s?.head ?? null, hand: no.why !== "failed", branch, upstream: s?.upstream ?? null, ahead: s?.ahead ?? 0, behind: s?.behind ?? 0 };
 }
