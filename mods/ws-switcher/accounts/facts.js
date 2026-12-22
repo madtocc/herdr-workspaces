@@ -295,6 +295,26 @@ export function agyRows(text) {
 // Signed out, as an agent's print run says it.
 export const saysSignedOut = (text) => /Not logged in|Please run \/login|Authentication required|authentication failed|Please sign in|authentication required/i.test(String(text ?? ""));
 
+// Words from a failed run that say the account hit its plan's own usage limit ("You've hit your weekly limit · resets …"),
+// and those of a passing trouble at the API (529 overloaded, a short throttle "not your usage limit"), which is only a failed
+// run: the next check tries again.
+const PLAN_LIMIT = /usage limit|(?<!rate )limit reached|hit your (?:[\w-]+ )?limit|out of (extra )?usage|(?:5-hour|session|weekly) limit/i;
+const PASSING = /overloaded|\b529\b|not your usage limit|temporarily limiting/i;
+export const planLimit = (said) => PLAN_LIMIT.test(said) && !PASSING.test(said);
+// "resets 3pm", "resets at 15:00", "resets Mon 12:00am": when Herdr may try again (ms), or null.
+const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+export function resetOf(text, now) {
+  const m = /reset[s]?(?: at)? (?:(sun|mon|tue|wed|thu|fri|sat)[a-z]*,? (?:at )?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i.exec(String(text ?? ""));
+  if (!m) return null;
+  let h = Number(m[2]) % 12 + (/pm/i.test(m[4] ?? "") ? 12 : 0);
+  if (!m[4] && Number(m[2]) >= 12) h = Number(m[2]);
+  const d = new Date(now); d.setHours(h, Number(m[3] ?? 0), 0, 0);
+  const days = m[1] ? (DAYS.indexOf(m[1].toLowerCase()) - d.getDay() + 7) % 7 : 0;
+  d.setDate(d.getDate() + days);
+  if (d.getTime() <= now) d.setDate(d.getDate() + (m[1] ? 7 : 1));
+  return d.getTime();
+}
+
 // The most used limit (the first of equals; of two full ones, the one that resets later).
 export function topRow(rows) {
   let top = null;

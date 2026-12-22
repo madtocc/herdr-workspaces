@@ -165,12 +165,6 @@ export function connectorState(p, service) {
   return s.status === "connected" ? "connected" : /auth/i.test(s.status) ? "needs-auth" : "failed";
 }
 
-// Words from a failed run that say the account hit its plan's own usage limit ("You've hit your weekly limit · resets …"),
-// and those of a passing trouble at the API (529 overloaded, a short throttle "not your usage limit"), which is only a failed
-// run: the next check tries again.
-const PLAN_LIMIT = /usage limit|(?<!rate )limit reached|hit your (?:[\w-]+ )?limit|out of (extra )?usage|(?:5-hour|session|weekly) limit/i;
-const PASSING = /overloaded|\b529\b|not your usage limit|temporarily limiting/i;
-const planLimit = (said) => PLAN_LIMIT.test(said) && !PASSING.test(said);
 // What a run that ended without a result printed of Claude's own: never a tool's answer or the model's words, which can hold
 // a message's text ("usage limit", "please sign in"). An assistant line counts only as an API error Claude wrote itself
 // (`error`); a line that broke off could be any of them.
@@ -181,21 +175,8 @@ function ownWords(stdout) {
     return e?.type === "assistant" ? Boolean(e.error) : e?.type !== "user";
   }).join("\n");
 }
+export const { resetOf } = AF;
 const RATE = /ratelimit|rate.?limit|too many requests|\b429\b/i;
-// "resets 3pm", "resets at 15:00", "resets Mon 12:00am": when Herdr may try again (ms), or null.
-const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
-export function resetOf(text, now) {
-  const m = /reset[s]?(?: at)? (?:(sun|mon|tue|wed|thu|fri|sat)[a-z]*,? (?:at )?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i.exec(String(text ?? ""));
-  if (!m) return null;
-  let h = Number(m[2]) % 12 + (/pm/i.test(m[4] ?? "") ? 12 : 0);
-  if (!m[4] && Number(m[2]) >= 12) h = Number(m[2]);
-  const d = new Date(now); d.setHours(h, Number(m[3] ?? 0), 0, 0);
-  const days = m[1] ? (DAYS.indexOf(m[1].toLowerCase()) - d.getDay() + 7) % 7 : 0;
-  d.setDate(d.getDate() + days);
-  if (d.getTime() <= now) d.setDate(d.getDate() + (m[1] ? 7 : 1));
-  return d.getTime();
-}
-
 // Setup's list came back empty because the service refused it: "no_permission" (a missing scope, 403, access denied)
 // or "rate", else null. Judged only when nothing was listed, from the errors the run's answer reports and the tool
 // errors seen in the run (a run Claude itself refused a tool never gets this far).
@@ -277,7 +258,7 @@ export async function readRun({ account, service, op, task, schema, bin = claude
   if (!result) {
     const said = `${ownWords(r.stdout).slice(-2000)}\n${r.stderr}`;
     if (AF.saysSignedOut(said)) throw new RunError("signed-out", "This Claude account is signed out: sign in again in Settings > Accounts");
-    if (planLimit(said)) throw new RunError("plan", "This Claude account reached its plan's usage limit", { until: resetOf(said, now), ran: true });
+    if (AF.planLimit(said)) throw new RunError("plan", "This Claude account reached its plan's usage limit", { until: AF.resetOf(said, now), ran: true });
     throw new RunError("failed", "The read run ended without an answer", { ran: true, calls });
   }
   const usage = { model: Object.keys(result.modelUsage ?? {})[0] ?? READ_MODEL, inputTokens: result.usage?.input_tokens ?? null, outputTokens: result.usage?.output_tokens ?? null,
@@ -287,7 +268,7 @@ export async function readRun({ account, service, op, task, schema, bin = claude
   if (result.is_error || (result.subtype && result.subtype !== "success")) {
     const said = `${typeof result.result === "string" ? result.result : ""} ${result.api_error_status ?? ""}`;
     if (AF.saysSignedOut(said)) throw new RunError("signed-out", "This Claude account is signed out: sign in again in Settings > Accounts", { usage });
-    if (planLimit(said)) throw new RunError("plan", "This Claude account reached its plan's usage limit", { until: resetOf(said, now), usage });
+    if (AF.planLimit(said)) throw new RunError("plan", "This Claude account reached its plan's usage limit", { until: AF.resetOf(said, now), usage });
     throw new RunError("failed", "The read run stopped on an error", { usage });
   }
   // A tool it was refused: something it read asked for more than the task, so its answer isn't trusted either.

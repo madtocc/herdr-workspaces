@@ -15,14 +15,14 @@
 // another window and the background runner never interleave a read and a write.
 //   workspaces.always.ask  [{ id, at, action, ws, agent?, … }]:
 //     create { ws, name, preset?, provider?, model?, effort?, account?, instruction, until?, hours?, cadence?, dueWithin?,
-//              dailyTurns?, project?, summaries?, suggestedSources? }   a new agent, in setup, with the sample watch
+//              dailyTurns?, project?, summaries? }   a new agent, in setup, with the sample watch
 //     engine { ws, agent, preset, provider, model, effort, account }   what its reviews and answers run on
 //     rename { ws, agent, name }
 //     demo   { ws, agent, step: "start" | "next" }    the sample replayed in demo.json; start keeps a damaged one aside
 //     sample { ws, agent, path, line? }               open a sample file (written beside the demo) in Files' editor
-//     add-source { ws, agent, suggestion?, source: { id?, title, command, folder, scope, secrets: "VAR=name …", origins, folders } }
+//     add-source { ws, agent, source: { id?, title, command, folder, scope, secrets: "VAR=name …", origins, folders } }
 //                                                     a source, not approved; its id (else its name's slug) joins the
-//                                                     agent's first watch; the suggestion it answers goes
+//                                                     agent's first watch
 //               source: { kind: "slack", id?, title?, secret, team, teamName?, origin, channels: { id: label }, people:
 //                         { id: name }, me?, lookbackDays? }   the built-in Slack reader on a config written beside the
 //                                                     agent's report (src-<id>.json, 0600, no token in it)
@@ -41,9 +41,12 @@
 //               source: { kind: "markdown", id?, title?, file }   the built-in markdown reader in the file's folder
 //     edit-source { ws, agent, source: { id, … as add-source } }   changed in place; its approval goes (approve again)
 //     demo-agent { ws }  -> { agent }                  Work assistant (2, 3… when that name is taken), its demo at 09:00
-//     draft-setup { ws, text, preset?, provider?, model?, effort?, account? }  -> { draft }   the person's words made a
-//                                                     setup (alwaysrun draftSetup); answered beside the queue, saves nothing
-//     dismiss-suggestion { ws, agent, suggestion }   build-source { ws, agent, idea }  -> { opened | copied }   an agent
+//     create-chat { ws, id }  -> { agent }            a new agent from its first message, which is in .new-in/<id>.json
+//                                                     (setupfacts newInPath): never in this queue
+//     setup-edit { ws, agent, id }                    its drafted setup changed by hand, the change in .setup-in/<id>.json
+//     commit { ws, agent, id }  -> { started } | { changed }   Approve and start trial: what was shown is in the same place;
+//                                                     anything different now and nothing is saved (alwayssetup.js)
+//     build-source { ws, agent, idea }  -> { opened | copied }   an agent
 //                                                     tab asked to write a read-only source script and stage it here
 //     approve { ws, agent, source, identity }         approved as shown: refused when it changed since (identity differs)
 //     remove-source { ws, agent, source }   mode { ws, agent, mode: "trial" | "live" }   pause { ws, agent, paused }
@@ -53,12 +56,13 @@
 //     removal { ws, agent }  -> { files }             what Remove would delete, for the confirmation
 //     remove { ws, agent, files }                     removed, only when files is still what it would delete
 import {
-  ROOT, SAMPLE, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, parseAgentsFile, serializeAgentsFile, agentsPath,
+  ROOT, SAMPLE, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, configName, freeSourceId, parseAgentsFile, serializeAgentsFile, agentsPath,
   refOk, stateFor, parseState, serializeState, corruptAside, statePath, replayStep, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
   projectAgent, LOCK_SH, lockPath, newSource, approveSource, sourceIdentity, scriptPath, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, showsDemo, runsChecks, startGaps, isApproved, pinSource, pinUsable, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit, summaryFits, DEFAULT_HOURS, watchState,
-  withEngine, strandedSummaries, slug, slackSource, markdownSource, suggestionsOf, answerSuggestion, connectorSlackSource, connectorGithubSource, connectorCalendarSource, connectorGmailSource, INSTRUCTION_MAX, INSTRUCTION_LONG,
+  withEngine, strandedSummaries, slug, slackSource, markdownSource, connectorSlackSource, connectorGithubSource, connectorCalendarSource, connectorGmailSource, INSTRUCTION_MAX, INSTRUCTION_LONG,
 } from "./alwaysfacts.js";
 import { DIR as CONNECTORS_DIR, parseConnections, serviceOf as connService, accessOf } from "./connfacts.js";
+import { AlwaysSetup } from "./alwayssetup.js";
 import { KNOBS } from "./knobs.js";
 
 // The effort levels a provider takes (knobs.js), for checking an effort picked with it.
@@ -78,12 +82,12 @@ function sourceOf(x, home, id) {
 }
 
 const ANSWER_KEEP_MS = 60e3;
-// Asks that take no lock: they write nothing to agents.json (or only open a file, a tab, a model turn).
-const NO_LOCK = new Set(["sample", "removal", "build-source", "draft-setup"]);
+// Asks that take no lock: they write nothing to agents.json (or only open a file or a tab).
+const NO_LOCK = new Set(["sample", "removal", "build-source"]);
 // Asks only the person makes on the screen, never a script through always/ask: approving a source, Start trial or Go
 // live, the engine and account its turns run on, pausing or stopping, and creating or removing.
-const PERSON_ONLY = new Set(["approve", "mode", "engine", "account", "pause", "watch", "create", "remove", "remove-source"]);
-const DRAFTS_AT_ONCE = 2;
+const PERSON_ONLY = new Set(["approve", "mode", "engine", "account", "pause", "watch", "create", "remove", "remove-source",
+  "create-chat", "setup-edit", "commit"]);
 
 // What Build with an agent hands the agent it opens: the source contract, where the script goes and how to stage it
 // (never approved by it). Fictional placeholders only; the agent's own folder named with ~.
@@ -109,15 +113,12 @@ export function buildSourcePrompt({ ws, agent, idea }) {
   ].join("\n");
 }
 
-// The suggestions an agent keeps once a source of that kind (or the one named) is added: { suggestedSources } or {}.
-const suggestionsLeft = (a, which) => (Array.isArray(a.suggestedSources) && a.suggestedSources.length ? { suggestedSources: answerSuggestion(suggestionsOf(a.suggestedSources), which) } : {});
-
 export class AlwaysStore {
   // appHome: Herdr's app folder (the built-in readers are in mods/ws-switcher/always/). openBuildTab({ ws, agent, prompt,
   // name }): an agent tab with that task (Build with an agent) -> { opened } or { copied } (the prompt on the clipboard).
   constructor({ home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify, openFile, runner = () => null, appHome = () => null, openBuildTab = null }) {
     Object.assign(this, { home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify, openFile, runner, appHome, openBuildTab });
-    this.drafting = 0;
+    this.setup = new AlwaysSetup(this);
     this.chatting = new Set(); // agents whose conversation this window is answering now
     this.seen = drainAsks(shared(ASK_KEY), [], Date.now()).seen; // asks from before a reload aren't done again
     this.busy = false;
@@ -148,13 +149,14 @@ export class AlwaysStore {
     const ws = {}, now = Date.now();
     for (const d of defs) {
       const file = parseAgentsFile(await this.read(agentsPath(this.home(), d.id)));
-      const agents = [];
+      const agents = [], conns = file.agents.some((a) => !runsChecks(a)) ? await this.setup.conns(d.id) : [];
       for (const a of file.agents) {
         const live = await this.read(statePath(this.home(), a));
         const demo = await this.read(statePath(this.home(), a, { demo: true }));
         const hashes = {};
         for (const s of a.sources ?? []) hashes[s.id] = await this.scriptHash(s);
-        agents.push(projectAgent(a, { live: live == null ? null : parseState(live), demo: demo == null ? null : parseState(demo) }, { now, hashes }));
+        const setup = runsChecks(a) ? null : await this.setup.brief(a, conns);
+        agents.push(projectAgent(a, { live: live == null ? null : parseState(live), demo: demo == null ? null : parseState(demo) }, { now, hashes, setup }));
         this.chatSoon(a);
       }
       if (agents.length || file.corrupt) ws[d.id] = { agents, ...(file.corrupt ? { corrupt: file.corrupt } : {}) };
@@ -175,6 +177,14 @@ export class AlwaysStore {
     const r = await this.exec("sh", ["-c", 'cd "$1" 2>/dev/null && find . -type f | sed "s|^\\./||" | sort', "sh", this.agentDir(a)]).catch(() => ({ code: 1, stdout: "" }));
     return String(r.stdout ?? "").split("\n").filter(Boolean);
   }
+  // What the screen handed over in a private file (its path), read once and removed.
+  async handed(path) {
+    let x = null;
+    try { x = JSON.parse((await this.read(path)) ?? "null"); } catch { x = null; }
+    await this.exec("rm", ["-f", path]).catch(() => {});
+    if (!x || typeof x !== "object") throw new Error("What you changed didn't reach Herdr: try again");
+    return x;
+  }
   // agents.json's agent changed by fn (one agent).
   editAgent(ws, id, fn) {
     return this.editAgents(ws, (file) => {
@@ -188,7 +198,10 @@ export class AlwaysStore {
   // it's taken in and answered here (alwaysrun.js chatPump), in this window, never by the background runner.
   chatSoon(a) {
     const key = `${a.ws}/${a.id}`, run = this.runner();
-    if (!run || this.chatting.has(key)) return;
+    if (!run) return;
+    this.setup.attach(run);
+    // One is being answered: what's asked meanwhile is taken in beside it (a Cancel can't wait for the answer it cancels).
+    if (this.chatting.has(key)) { run.chatTake(a).catch(() => {}); return; }
     this.chatting.add(key);
     Promise.resolve().then(async () => {
       try {
@@ -233,23 +246,8 @@ export class AlwaysStore {
     const sig = (this.shared("workspaces.defs") ?? []).map((d) => d?.id).join(",");
     // Snoozes and deadlines change with time alone: the projection is made again every 30 s.
     if (sig !== this.defSig || Date.now() - (this.loadedAt ?? 0) > 30000) { this.defSig = sig; this.busy = true; cx.spawn(async (cx) => { try { await this.load(); } finally { this.busy = false; } cx.notify(); }); return; }
-    const { run: all, seen } = drainAsks(this.shared(ASK_KEY), this.seen, Date.now());
+    const { run, seen } = drainAsks(this.shared(ASK_KEY), this.seen, Date.now());
     this.seen = seen;
-    // A draft takes a model turn (two minutes at most): answered beside the queue, so other asks never wait for it.
-    // Its words leave the shared queue at once.
-    for (const ask of all.filter((x) => x.action === "draft-setup")) {
-      this.forget(ask.id);
-      if (this.drafting >= DRAFTS_AT_ONCE) { this.answer(ask.id, { ok: false, error: "A draft is being made already: wait for it" }); continue; }
-      this.drafting++;
-      cx.spawn(async (cx) => {
-        let answer;
-        try { answer = { ok: true, ...(await this.act(ask)) }; } catch (e) { answer = { ok: false, error: String(e?.message ?? e) }; }
-        finally { this.drafting--; }
-        this.answer(ask.id, answer);
-        cx.notify();
-      });
-    }
-    const run = all.filter((x) => x.action !== "draft-setup");
     if (!run.length) return;
     this.busy = true;
     cx.spawn(async (cx) => {
@@ -336,7 +334,7 @@ export class AlwaysStore {
           const turns = ask.dailyTurns != null ? Math.round(Number(ask.dailyTurns)) : DAILY_TURNS;
           if (!(turns >= 0 && turns <= 500)) throw new Error("A daily limit is 0 to 500 turns");
           a.dailyTurns = turns;
-          // A drafted setup's summaries (within the watch's hours, as Summaries… checks them) and suggested sources.
+          // Its summaries (within the watch's hours, as Summaries… checks them).
           if (ask.summaries) {
             const sm = {};
             for (const k of ["morning", "evening"]) {
@@ -349,8 +347,6 @@ export class AlwaysStore {
             }
             if (sm.morning || sm.evening) a.summaries = sm;
           }
-          const sug = suggestionsOf(ask.suggestedSources);
-          if (sug.length) a.suggestedSources = sug;
           return { next: addAgent(file, a), out: { agent: a.id } };
         });
       // Try built-in demo: an agent on Claude with the sample watch, named Work assistant (2, 3… when an agent has that
@@ -369,15 +365,9 @@ export class AlwaysStore {
         const d = await this.demo(ws, { agent: out.agent, step: "start" });
         return { agent: out.agent, step: d.step };
       }
-      case "draft-setup": {
-        const run = this.runner();
-        if (!run) throw new Error("Drafts are made by the sidebar: show it, then try again");
-        const r = await run.draftSetup(ws, { text: ask.text, preset: ask.preset ?? null, provider: ask.provider ?? null, model: ask.model ?? null, effort: ask.effort ?? null, account: ask.account ?? null });
-        if (!r.ok) throw new Error(r.error);
-        return { draft: r.draft };
-      }
-      case "dismiss-suggestion":
-        return this.editAgent(ws, ask.agent, (a) => ({ ...a, suggestedSources: suggestionsOf(a.suggestedSources).filter((s) => s.id !== ask.suggestion) }));
+      case "create-chat": return this.setup.create(ws, ask);
+      case "setup-edit": return this.setup.change(ws, ask);
+      case "commit": return this.setup.commit(ws, ask);
       case "build-source": {
         const a = await this.agentOf(ws, ask.agent);
         const idea = String(ask.idea ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 500);
@@ -386,11 +376,14 @@ export class AlwaysStore {
         const r = await this.openBuildTab({ ws, agent: a.id, prompt: buildSourcePrompt({ ws, agent: a, idea }), name: `Source for ${a.name}`.slice(0, 60) });
         return { agent: a.id, ...(r ?? {}) };
       }
-      case "rename":
-        return this.editAgents(ws, (file) => {
+      case "rename": {
+        const out = await this.editAgents(ws, (file) => {
           if (!file.agents.some((a) => a.id === ask.agent)) throw new Error("That agent isn't there any more");
           return { next: updateAgent(file, ask.agent, (a) => renameAgent(a, ask.name)), out: { agent: ask.agent } };
         });
+        await this.setup.renamed(ws, ask.agent);
+        return out;
+      }
       case "demo": return this.demo(ws, ask);
       // Snooze, Handled and Seen: the agent's own record only (nothing is sent, no source or ledger changes).
       case "snooze": {
@@ -436,7 +429,7 @@ export class AlwaysStore {
       }
       case "add-source": {
         const x = ask.source ?? {};
-        if (x.kind === "slack" || x.kind === "github" || x.kind === "googlecalendar" || x.kind === "gmail" || x.kind === "markdown") return this.builtIn(ws, ask.agent, x, { suggestion: ask.suggestion ?? null });
+        if (this.isBuiltIn(x.kind)) return this.builtIn(ws, ask.agent, x);
         let added = null;
         const out = await this.editAgent(ws, ask.agent, (a) => {
           const taken = new Set((a.sources ?? []).map((s) => s.id));
@@ -452,7 +445,7 @@ export class AlwaysStore {
           if (taken.has(src.id)) throw new Error(`It has a source called ${src.id} already`);
           added = src.id;
           const watches = (a.watches ?? []).map((w, i) => (i === 0 ? { ...w, sources: [...(w.sources ?? []).filter((sid) => sid !== SAMPLE.id), src.id] } : w));
-          return { ...a, sources: [...(a.sources ?? []), src], watches, ...suggestionsLeft(a, { kind: "custom", id: ask.suggestion ?? null }) };
+          return { ...a, sources: [...(a.sources ?? []), src], watches };
         });
         return { ...out, source: added };
       }
@@ -461,7 +454,7 @@ export class AlwaysStore {
       case "edit-source": {
         const x = ask.source ?? {};
         if (!String(x.id ?? "").trim()) throw new Error("That source isn't there any more");
-        if (x.kind === "slack" || x.kind === "github" || x.kind === "googlecalendar" || x.kind === "gmail" || x.kind === "markdown") return this.builtIn(ws, ask.agent, x, { edit: String(x.id) });
+        if (this.isBuiltIn(x.kind)) return this.builtIn(ws, ask.agent, x, { edit: String(x.id) });
         const out = await this.editAgent(ws, ask.agent, (a) => {
           const old = (a.sources ?? []).find((s) => s.id === x.id);
           if (!old) throw new Error("That source isn't there any more");
@@ -482,8 +475,8 @@ export class AlwaysStore {
       case "remove-source": {
         const out = await this.editAgent(ws, ask.agent, (a) => ({ ...a, sources: (a.sources ?? []).filter((s) => s.id !== ask.source),
           watches: (a.watches ?? []).map((w) => ({ ...w, sources: (w.sources ?? []).filter((id) => id !== ask.source) })) }));
-        // A Slack source's config goes with it.
-        if (plainId(String(ask.source ?? "")) && plainId(String(ask.agent ?? ""))) await this.exec("rm", ["-f", `${this.root()}/${ws}/${ask.agent}/src-${ask.source}.json`]).catch(() => {});
+        // Its config goes with it.
+        await this.setup.sweep(await this.agentOf(ws, ask.agent));
         return out;
       }
       // Start trial (setup -> trial) needs an approved source and a resolvable end; Go live needs a started trial.
@@ -578,29 +571,10 @@ export class AlwaysStore {
     }
   }
 
-  // A built-in source added or edited (Slack or a markdown file): checked, its Slack config written (0600, beside the
-  // agent's report, no token in it) before agents.json, then saved with no approval. edit: the source's id when editing.
-  async builtIn(ws, agentId, x, { edit = null, suggestion = null } = {}) {
-    const a = await this.agentOf(ws, agentId);
+  // A built-in reader's source, made from what its picker chose and checked: { source, config } (config: null for a
+  // markdown file). Nothing is written.
+  async sourceFrom(ws, a, x, id) {
     const script = (k) => `${this.appHome?.() || `${this.home()}/.config/herdr-app`}/mods/ws-switcher/always/${k}-read.mjs`;
-    let id;
-    if (edit) {
-      const old = (a.sources ?? []).find((s) => s.id === edit);
-      if (!old) throw new Error("That source isn't there any more");
-      id = old.id;
-    } else {
-      const taken = new Set((a.sources ?? []).map((s) => s.id));
-      id = String(x.id ?? "").trim();
-      if (!id) {
-        const name = String(x.title ?? "").trim() || (x.kind === "slack" ? `slack ${x.teamName || x.team || ""}` : x.kind === "github" ? "github reviews" : x.kind === "googlecalendar" ? "calendar changes" : x.kind === "gmail" ? "gmail labels" : String(x.file ?? "").split("/").pop().replace(/\.[a-z]+$/i, ""));
-        const base = slug(name).slice(0, 40);
-        id = base;
-        for (let i = 2; taken.has(id); i++) id = `${base}-${i}`;
-      }
-      if (taken.has(id)) throw new Error(`It has a source called ${id} already`);
-    }
-    if (!plainId(id)) throw new Error("a source needs a plain id");
-    let src;
     // The connection a connected-account source names: only one of this workspace's own, of that service, connected.
     const connectionFor = async (service) => {
       // A service that isn't ready (none in this build) has no sources yet.
@@ -611,12 +585,6 @@ export class AlwaysStore {
       if (c.status !== "connected") throw new Error(`${c.name} needs attention in Workspace settings > Connectors`);
       return c;
     };
-    const writeConfig = async (dir, config) => {
-      await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
-      const path = `${dir}/src-${id}.json`;
-      await this.writeTextFile(path, `${JSON.stringify(config, null, 1)}\n`, await this.read(path));
-      await this.exec("chmod", ["600", path]).catch(() => {});
-    };
     if (x.kind === "github") {
       // A connected GitHub account: the user id and login it was verified as, whatever the screen sent; repositories
       // listed for another account are refused.
@@ -624,67 +592,82 @@ export class AlwaysStore {
       if (x.me && String(x.me) !== c.identity.user) throw new Error(`The repositories were listed for another account than ${c.name}: load them again`);
       const dir = this.agentDir(a);
       // Read through the gh login it was added as; the GET paths approved are Herdr's own list (connfacts accessOf).
-      const { source, config } = connectorGithubSource({ id, title: x.title, script: script("connector-github"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name,
+      return connectorGithubSource({ id, title: x.title, script: script("connector-github"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name,
         via: c.via, me: c.identity.user, meName: c.identity.userName, access: accessOf("github"), repos: x.repos });
-      await writeConfig(dir, config);
-      src = source;
-    } else if (x.kind === "googlecalendar") {
+    }
+    if (x.kind === "googlecalendar") {
       // A connected Google Calendar account: the address it was verified as, whatever the screen sent; calendars listed
       // for another account are refused.
       const c = await connectionFor("googlecalendar");
       if (x.me && String(x.me).toLowerCase() !== c.identity.user) throw new Error(`The calendars were listed for another account than ${c.name}: load them again`);
       const dir = this.agentDir(a);
       // Read through the Claude account it was added with; the model and read tools approved are Herdr's own list.
-      const { source, config } = connectorCalendarSource({ id, title: x.title, script: script("connector-calendar"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name,
+      return connectorCalendarSource({ id, title: x.title, script: script("connector-calendar"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name,
         via: c.via, me: c.identity.user, access: accessOf("googlecalendar"), calendars: x.calendars, range: x.range });
-      await writeConfig(dir, config);
-      src = source;
-    } else if (x.kind === "gmail") {
+    }
+    if (x.kind === "gmail") {
       // A connected Gmail account: the address it was verified as, whatever the screen sent; labels listed for another
       // account are refused.
       const c = await connectionFor("gmail");
       if (x.me && String(x.me).toLowerCase() !== c.identity.user) throw new Error(`The labels were listed for another account than ${c.name}: load them again`);
       const dir = this.agentDir(a);
       // Read through the Claude account it was added with; the model and read tools approved are Herdr's own list.
-      const { source, config } = connectorGmailSource({ id, title: x.title, script: script("connector-gmail"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name,
+      return connectorGmailSource({ id, title: x.title, script: script("connector-gmail"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name,
         via: c.via, me: c.identity.user, access: accessOf("gmail"), labels: x.labels });
-      await writeConfig(dir, config);
-      src = source;
-    } else if (x.kind === "slack" && x.connection != null) {
+    }
+    if (x.kind === "slack" && x.connection != null) {
       // A connected account: only one of this workspace's own (its connections.json), the Claude account it's reached
       // through and the team and person it was verified as, whatever the screen sent. A selection listed for another
       // account is refused. The model and read tools approved are Herdr's own list (connfacts accessOf).
       const c = await connectionFor("slack");
       if (x.team && x.team !== c.identity.team) throw new Error(`The channels were listed for another account than ${c.name}: search them again`);
       const dir = this.agentDir(a);
-      const { source, config } = connectorSlackSource({ id, title: x.title, script: script("connector-slack"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name, via: c.via,
+      return connectorSlackSource({ id, title: x.title, script: script("connector-slack"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name, via: c.via,
         team: c.identity.team, teamName: c.identity.teamName, origin: c.identity.origin, me: c.identity.user, meName: c.identity.userName, access: accessOf("slack"),
         channels: x.channels, people: x.people ?? {}, lookbackDays: x.lookbackDays });
-      await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
-      const path = `${dir}/src-${id}.json`;
-      await this.writeTextFile(path, `${JSON.stringify(config, null, 1)}\n`, await this.read(path));
-      await this.exec("chmod", ["600", path]).catch(() => {});
-      src = source;
-    } else if (x.kind === "slack") {
-      const dir = this.agentDir(a);
-      const { source, config } = slackSource({ id, title: x.title, script: script("slack"), dir, secret: x.secret, team: x.team, teamName: x.teamName, origin: x.origin,
-        channels: x.channels, people: x.people ?? {}, me: x.me ?? null, lookbackDays: x.lookbackDays });
-      await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
-      const path = `${dir}/src-${id}.json`;
-      await this.writeTextFile(path, `${JSON.stringify(config, null, 1)}\n`, await this.read(path));
-      await this.exec("chmod", ["600", path]).catch(() => {});
-      src = source;
-    } else {
-      const file = String(x.file ?? "").trim().replace(/^~(?=\/|$)/, this.home());
-      markdownSource({ id, title: x.title, script: script("markdown"), file });
-      // The file's real path (a link, common in synced notes and dotfiles, resolved): the reader runs in its folder on
-      // its name, so it never reads through a link out of that folder.
-      const r = await this.exec("sh", ["-c", 'test -f "$1" && realpath "$1"', "sh", file]).catch(() => ({ code: 1, stdout: "" }));
-      const real = String(r.stdout ?? "").trim();
-      if (r.code !== 0 || !real.startsWith("/") || real.includes("\n")) throw new Error("That file isn't there: pick it again");
-      const title = String(x.title ?? "").trim() || file.split("/").pop().replace(/\.(md|markdown|mdx|txt)$/i, "");
-      ({ source: src } = markdownSource({ id, title, script: script("markdown"), file: real }));
     }
+    if (x.kind === "slack") {
+      const dir = this.agentDir(a);
+      return slackSource({ id, title: x.title, script: script("slack"), dir, secret: x.secret, team: x.team, teamName: x.teamName, origin: x.origin,
+        channels: x.channels, people: x.people ?? {}, me: x.me ?? null, lookbackDays: x.lookbackDays });
+    }
+    const file = String(x.file ?? "").trim().replace(/^~(?=\/|$)/, this.home());
+    markdownSource({ id, title: x.title, script: script("markdown"), file });
+    // The file's real path (a link, common in synced notes and dotfiles, resolved): the reader runs in its folder on
+    // its name, so it never reads through a link out of that folder.
+    const r = await this.exec("sh", ["-c", 'test -f "$1" && realpath "$1"', "sh", file]).catch(() => ({ code: 1, stdout: "" }));
+    const real = String(r.stdout ?? "").trim();
+    if (r.code !== 0 || !real.startsWith("/") || real.includes("\n")) throw new Error("That file isn't there: pick it again");
+    const title = String(x.title ?? "").trim() || file.split("/").pop().replace(/\.(md|markdown|mdx|txt)$/i, "");
+    return { ...markdownSource({ id, title, script: script("markdown"), file: real }), config: null };
+  }
+  isBuiltIn(kind) { return ["slack", "github", "googlecalendar", "gmail", "markdown"].includes(kind); }
+  // A source on a command of the person's own.
+  ownSource(x, id) { return sourceOf(x, this.home(), id); }
+  // A source's config beside the agent's report (0600, no token in it), by the name its command gives it.
+  async writeConfig(a, source, config) {
+    const dir = this.agentDir(a), path = `${dir}/${configName(source)}`;
+    await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
+    await this.writeTextFile(path, `${JSON.stringify(config, null, 1)}\n`, await this.read(path));
+    await this.exec("chmod", ["600", path]).catch(() => {});
+  }
+  // A built-in source added or edited: its config written before agents.json, then saved with no approval. edit: the
+  // source's id when editing.
+  async builtIn(ws, agentId, x, { edit = null } = {}) {
+    const a = await this.agentOf(ws, agentId);
+    let id;
+    if (edit) {
+      const old = (a.sources ?? []).find((s) => s.id === edit);
+      if (!old) throw new Error("That source isn't there any more");
+      id = old.id;
+    } else {
+      const taken = new Set((a.sources ?? []).map((s) => s.id));
+      id = String(x.id ?? "").trim() || freeSourceId(x, taken);
+      if (taken.has(id)) throw new Error(`It has a source called ${id} already`);
+    }
+    if (!plainId(id)) throw new Error("a source needs a plain id");
+    const { source: src, config } = await this.sourceFrom(ws, a, x, id);
+    if (config) await this.writeConfig(a, src, config);
     const out = await this.editAgent(ws, agentId, (b) => {
       if (edit) {
         const old = (b.sources ?? []).find((s) => s.id === edit);
@@ -693,7 +676,7 @@ export class AlwaysStore {
       }
       if ((b.sources ?? []).some((s) => s.id === id)) throw new Error(`It has a source called ${id} already`);
       const watches = (b.watches ?? []).map((w, i) => (i === 0 ? { ...w, sources: [...(w.sources ?? []).filter((sid) => sid !== SAMPLE.id), src.id] } : w));
-      return { ...b, sources: [...(b.sources ?? []), src], watches, ...suggestionsLeft(b, { kind: x.kind, id: suggestion }) };
+      return { ...b, sources: [...(b.sources ?? []), src], watches };
     });
     return { ...out, source: id };
   }

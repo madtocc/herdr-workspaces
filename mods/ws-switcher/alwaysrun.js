@@ -24,12 +24,12 @@ import {
   pinSource, checkLockPath, CHECK_STALE_S, utf8Length, runsChecks, showsDemo,
   chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer,
   chatPrompt, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, noticeOf, summaryDue, summaryWhen, daySummary, noteSummary, dayEvidence, dayKey,
-  SUPPORTED_PROVIDERS, ACCOUNT_PROVIDERS, PROVIDER_NAMES, engineArgv, engineSchema, engineNote, strictSchema, parseEngineOutput,
-  draftPrompt, parseDraftOutput, DRAFT_TEXT_MAX, positionOwner,
+  localIso, SUPPORTED_PROVIDERS, ACCOUNT_PROVIDERS, PROVIDER_NAMES, engineArgv, engineSchema, engineNote, strictSchema, parseEngineOutput,
+  positionOwner,
 } from "./alwaysfacts.js";
 import { DIR as CONNECTORS_DIR, parseConnections, parseHolds, holdFor, holdWords } from "./connfacts.js";
 import { preflight } from "./pinfacts.js";
-import { envFor, accountDir } from "./accounts/facts.js";
+import { envFor, accountDir, planLimit, resetOf } from "./accounts/facts.js";
 import { words, programOf, knobsIn } from "./knobs.js";
 
 // The connector readers' exit codes (connector-slack-read.mjs, connector-github-read.mjs, connector-calendar-read.mjs,
@@ -106,6 +106,15 @@ export function mergedWatch(a, sid, now) {
 // Whether a source has an active watch in its hours now (each watch's own hours).
 const liveNow = (a, sid, now) => (a.watches ?? []).some((w) => (w.sources ?? []).includes(sid) && watchState(w, now) === "active" && inHours(w.hours, now));
 
+// What a failed turn's program said itself: its error result, or what it printed when that isn't JSON. Never the model's
+// words or the prompt's, which can say "usage limit" too.
+function ownSaid(r) {
+  let j = null;
+  try { j = JSON.parse(r.stdout); } catch { /* plain text */ }
+  const e = Array.isArray(j) ? j[j.length - 1] : j;
+  return `${e ? (e.is_error ? e.result ?? "" : "") : r.stdout ?? ""} ${r.stderr ?? ""}`;
+}
+
 // A Codex config that keeps the login in the keyring (or may: auto).
 const KEYRING = /^\s*cli_auth_credentials_store\s*=\s*"(keyring|auto)"/m;
 export const CODEX_KEYRING_NOTE = "This Codex account stores its sign-in in the keyring only (no auth.json): isolated always-on runs need auth.json, or use Claude or Pi";
@@ -115,6 +124,8 @@ export class AlwaysRunner {
     // post(notice): shows one notice ({ title, body, action }): the window's toast (and through it the desktop), or the
     // background runner's herdr-ws-notify. null: nothing is posted (a test, or no one to show it).
     Object.assign(this, { home, exec, readTextFile, writeTextFile, defs, presetsFor, featureOn, log, secretCli, post });
+    this.onSetup = null;  // (agent, request): answers a setup's message (alwayssetup.js); null: they wait
+    this.onCancel = null; // (agent, message id): a message cancelled while it may be being answered
     this.queues = {};  // per agent: { running, pending: [{ sid, now }] }
     this.clock = clock;
     this.busy = false;
@@ -485,13 +496,14 @@ export class AlwaysRunner {
   // shape, its last message, its empty working folder and its throwaway home). Its output is handed back to be parsed and classified,
   // never kept as it is. { ok, stdout, stderr, last, provider } or { ok: false, error, kind, used: false when nothing
   // was sent }.
-  // dir: the private folder its files go in (the agent's own, else a draft's throwaway one).
-  async model(a, prompt, { kind = "review", file, what = "review", timeout = REVIEW_TIMEOUT_MS, dir: inDir = null }) {
+  // schema: the answer's shape when it isn't the kind's own. kind of a failure: "access" (sign in), "plan" (with until, when
+  // it says), "timeout", "review".
+  async model(a, prompt, { kind = "review", schema = engineSchema(kind), file, what = "review", timeout = REVIEW_TIMEOUT_MS }) {
     const eng = this.engine(a);
     const provider = eng.provider;
     const runs = eng.preset && !a.provider ? `${a.preset} runs ${provider}` : `${PROVIDER_NAMES[provider] ?? provider} isn't one`;
     if (!SUPPORTED_PROVIDERS.includes(provider)) return { ok: false, used: false, error: `${runs}: the ${what} needs Claude, Codex or Pi, which run isolated and without tools`, kind: "review" };
-    const dir = inDir ?? `${this.root()}/${a.ws}/${a.id}`, path = `${dir}/${file}`;
+    const dir = `${this.root()}/${a.ws}/${a.id}`, path = `${dir}/${file}`;
     // Its account as the launcher would pick it (pinfacts preflight on Settings > Accounts): a pinned account that's
     // missing or signed out stops it, never falling back to another. Pi has no accounts there.
     const look = await this.accountLook(provider, eng.account ?? "");
@@ -504,8 +516,8 @@ export class AlwaysRunner {
     const schemaFile = `${dir}/.${tag}-schema.json`, outFile = `${dir}/.${tag}-last.txt`, emptyDir = `${dir}/.${tag}-empty`, codexHome = `${dir}/.${tag}-codex-home`;
     if (provider === "codex") env.set = { ...env.set, CODEX_HOME: codexHome };
     const acct = ["env", "-u", "CLAUDECODE", ...Object.entries(env.set).map(([k, v]) => `${k}=${v}`)];
-    const argv = engineArgv({ provider, model: eng.model, effort: eng.effort, kind, schemaFile, outFile, emptyDir });
-    const text = provider === "pi" ? `${prompt}\n${engineNote(kind)}` : prompt;
+    const argv = engineArgv({ provider, model: eng.model, effort: eng.effort, kind, schema, schemaFile, outFile, emptyDir });
+    const text = provider === "pi" ? `${prompt}\n${engineNote(kind, schema)}` : prompt;
     try {
       await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
       await this.writeTextFile(path, text, await this.read(path));
@@ -513,12 +525,16 @@ export class AlwaysRunner {
         await this.exec("rm", ["-rf", emptyDir, outFile, codexHome]).catch(() => {});
         await this.exec("mkdir", ["-m", "700", emptyDir, codexHome]);
         await this.exec("ln", ["-s", look.authFile, `${codexHome}/auth.json`]);
-        await this.writeTextFile(schemaFile, JSON.stringify(strictSchema(engineSchema(kind))), await this.read(schemaFile));
+        await this.writeTextFile(schemaFile, JSON.stringify(strictSchema(schema)), await this.read(schemaFile));
       }
       try {
         const r = await this.exec("sh", ["-c", 'f=$1; shift; exec "$@" <"$f"', "sh", path, ...acct, ...argv], { cwd: provider === "codex" ? emptyDir : dir, timeout });
         // A nonzero exit is never an answer, whatever it printed: only its sign-in trouble is told apart.
-        const said = `${r.stdout ?? ""} ${r.stderr ?? ""}`;
+        const said = `${r.stdout ?? ""} ${r.stderr ?? ""}`, own = ownSaid(r), failed = r.code !== 0 || /"is_error":\s*true/.test(r.stdout ?? "");
+        if (failed && planLimit(own)) {
+          const until = resetOf(own, this.clock());
+          return { ok: false, error: `The ${what}'s account reached its plan's usage limit${until ? `, until ${localIso(until).slice(0, 16).replace("T", " ")}` : ""}`, kind: "plan", until };
+        }
         if (r.code !== 0) return { ok: false, error: blockerOf(said) ? `The ${what}'s account needs a sign-in: sign in to it, then try again` : `The ${what} ended with exit ${r.code}: nothing was taken from it`, kind: blockerOf(said) ? "access" : "review" };
         const last = provider === "codex" ? await this.read(outFile) : null;
         return { ok: true, stdout: r.stdout, stderr: r.stderr, last, provider };
@@ -527,31 +543,6 @@ export class AlwaysRunner {
       }
     } finally {
       await this.exec("rm", ["-rf", path, schemaFile, outFile, emptyDir, codexHome]).catch(() => {});
-    }
-  }
-
-  // Draft setup (New always-on agent): the person's words turned into a setup by one isolated, tool-free turn on the
-  // engine they picked (the same isolation, account look and throwaway Codex home as a review), in a private
-  // throwaway folder (0700) removed afterwards. Nothing is saved: { ok, draft } (alwaysfacts draftOf) or { ok: false, error }.
-  async draftSetup(ws, { text, provider = null, preset = null, model = null, effort = null, account = null } = {}) {
-    if (!plainId(ws)) return { ok: false, error: "No such workspace" };
-    const words = String(text ?? "").trim();
-    if (!words) return { ok: false, error: "Say what it should watch first" };
-    if (words.length > DRAFT_TEXT_MAX) return { ok: false, error: `That's over ${DRAFT_TEXT_MAX} characters: say it shorter` };
-    const a = { ws, id: "_draft", gen: "draft", name: "Draft setup", preset: preset || null, provider: provider || null, model: model || null, effort: effort || null, account: account || null };
-    if (!a.preset && !a.provider) a.provider = "claude";
-    const dir = `${this.root()}/${ws}/.draft-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    try {
-      await this.exec("mkdir", ["-p", "-m", "700", `${this.root()}/${ws}`]).catch(() => {});
-      const mk = await this.exec("mkdir", ["-m", "700", dir]).catch(() => ({ code: 1 }));
-      if (mk.code !== 0) return { ok: false, error: "Couldn't make a private folder for the draft" };
-      const r = await this.model(a, draftPrompt({ text: words, now: this.clock() }), { kind: "draft", file: ".draft-prompt.txt", what: "draft", dir });
-      if (!r.ok) return { ok: false, error: r.error };
-      const p = parseDraftOutput(r.provider, r.stdout, r.last);
-      if (!p.ok) return { ok: false, error: blockerOf(`${p.error} ${r.stderr ?? ""}`) ? "Its account needs a sign-in: sign in, then try again" : "No usable draft came back: try again, or fill the fields yourself" };
-      return p;
-    } finally {
-      await this.exec("rm", ["-rf", dir]).catch(() => {});
     }
   }
 
@@ -591,13 +582,16 @@ export class AlwaysRunner {
     }
     await this.editChat(a, (c) => reqs.reduce((acc, x) => (x.req ? takeRequest(acc, x.req, now) : acc), c));
     for (const x of reqs) await this.exec("rm", ["-f", `${dir}/${x.name}`]).catch(() => {});
+    for (const x of reqs) if (x.req?.kind === "cancel") this.onCancel?.(a, x.req.turn);
     return reqs.length;
   }
   // One waiting request answered (the oldest), from the saved report and the conversation so far. Returns its id or null.
+  // A setup's message is answered from the setup alone (onSetup), never from the report.
   async chatAnswer(a, now = this.clock()) {
     let req = null;
-    await this.editChat(a, (c) => { req = nextRequest(c, now); return req ? startAnswer(c, req.id, now) : c; });
+    await this.editChat(a, (c) => { req = nextRequest(c, now); if (req?.kind === "setup" && !this.onSetup) req = null; return req ? startAnswer(c, req.id, now) : c; });
     if (!req) return null;
+    if (req.kind === "setup") { await this.onSetup(a, req); return req.id; }
     const live = !showsDemo(a);
     const st = parseState((await this.read(statePath(this.home(), a, { demo: !live }))) ?? "");
     const findings = !st.corrupt && belongsTo(a, st) ? st.findings : {};
