@@ -361,12 +361,22 @@ const activeRecentLines = (value) => [
 export const QUICK_SETTING = {
   key: "quickReplies", title: "Quick replies", max: 4, length: 60,
   default: ["Sounds good", "Follow your recommendations", "Go ahead"],
+  comment: "the quick answers over the box when you Reply to an agent from the bell or Needs you: a click sends one. At most four lines of up to 60 characters, [] for none.",
 };
 
-// An entry as the one line a chip shows and sends ("" when it isn't text): every run of spaces and line ends one
-// space, no control characters, cut to `length` characters.
-export const quickLine = (v) => (typeof v !== "string" ? ""
-  : [...v.replace(/[\s\u0000-\u001f\u007f]+/g, " ").trim()].slice(0, QUICK_SETTING.length).join("").trim());
+// Text as one line: every run of spaces, line ends and control characters one space, none at its ends.
+const oneLine = (v) => String(v ?? "").replace(/[\s\u0000-\u001f\u007f]+/g, " ").trim();
+// An entry as the line a chip shows and sends, cut to `length` characters ("" when it isn't text).
+export const quickLine = (v) => (typeof v !== "string" ? "" : [...oneLine(v)].slice(0, QUICK_SETTING.length).join("").trim());
+
+// Why what's typed can't be added to these lines (Add's tooltip while it's off), or null when it can.
+export function quickWhy(lines, typed) {
+  const line = oneLine(typed);
+  if (lines.length >= QUICK_SETTING.max) return "Four is the most: remove one first";
+  if (!line) return "Type a reply first";
+  if ([...line].length > QUICK_SETTING.length) return `That's over ${QUICK_SETTING.length} characters`;
+  return lines.includes(line) ? "It's already in the list" : null;
+}
 
 // The file's "quickReplies" as the lines shown: its first `max` entries that are text.
 const readQuickReplies = (raw) => (Array.isArray(raw) ? raw.map(quickLine).filter(Boolean).slice(0, QUICK_SETTING.max) : [...QUICK_SETTING.default]);
@@ -573,7 +583,7 @@ function stripJsonc(text) {
       i = end < 0 ? text.length : end + 1;
     } else out += c;
   }
-  return out.replace(/,(\s*[}\]])/g, "$1");
+  return out.replace(/"(?:[^"\\]|\\[\s\S])*"|,(?=\s*[}\]])/g, (m) => (m === "," ? "" : m));
 }
 
 // The settings: { experimental: { <key>: true|false }, features: { <key>: true|false },
@@ -799,6 +809,83 @@ export function withActiveRecentSetting(text, value) {
   if (VAULT_KEYS.some((k) => now.vault[k] !== was.vault[k])) return null;
   if (!sameUsage(now, was)) return null;
   return next;
+}
+
+// The file's text with a quick answer added at the end of "quickReplies" ({ add: line }) or taken out of it
+// ({ remove: line, at: its place among the lines shown }), its comments kept, those inside the list too: only that
+// entry changes, so entries past the four shown, or that aren't text, stay. A file without the key gets it (with
+// its comment) at the top, the default three with the change made; no file gets the starter with it. The text as it
+// was when the line to take out isn't there any more. Null when it can't be added (quickWhy), or the text can't be
+// changed safely: not JSONC, not an object, an object as the key's value, or an edit that wouldn't read back as
+// asked with everything else as it was (a "quickReplies" that's there twice).
+export function withQuickReply(text, { add = null, remove = null, at = -1 } = {}) {
+  const base = text == null || !String(text).trim() ? starter() : String(text);
+  const was = parseSettings(base);
+  if (was.error) return null;
+  const lines = was.quickReplies;
+  if (add != null && quickWhy(lines, add)) return null;
+  const n = add != null ? -1 : lines[at] === remove ? at : lines.indexOf(remove);
+  if (add == null && n < 0) return text;
+  const want = add != null ? [...lines, oneLine(add)] : lines.filter((_, i) => i !== n);
+  const b = blankComments(base), root = b.search(/\S/), close = b.search(/\}\s*$/);
+  if (root < 0 || b[root] !== "{" || close <= root) return null;
+  const has = directKey(b, root, close, QUICK_SETTING.key);
+  const good = (next) => {
+    if (next == null) return false;
+    const { quickReplies: now, ...rest } = parseSettings(next), { quickReplies: _old, ...before } = was;
+    // Taking one out of a list with more than four lines brings the fifth into sight.
+    if (rest.error || JSON.stringify(now.slice(0, want.length)) !== JSON.stringify(want)) return false;
+    return JSON.stringify(rest) === JSON.stringify(before);
+  };
+  if (has?.[2] !== "[") { const next = editTopKey(base, QUICK_SETTING.key, quickJson(want), quickLines(want)); return good(next) ? next : null; }
+  // A line of its own can land in a comment, or before a comma on the next line: then right beside the last entry.
+  const edit = (beside) => editQuickList(base, b, root + 1 + has.index + has[1].length, add != null ? oneLine(add) : null, n, beside);
+  return [edit(false), ...(add != null ? [edit(true)] : [])].find(good) ?? null;
+}
+
+const quickJson = (lines) => `[${lines.map((l) => JSON.stringify(l)).join(", ")}]`;
+const quickLines = (lines) => [
+  ...wrap(`${QUICK_SETTING.title}: ${QUICK_SETTING.comment}`, "  // "),
+  `  "${QUICK_SETTING.key}": ${quickJson(lines)}`,
+].join("\n");
+
+// withQuickReply()'s edit of the list opened at b[open] (b: s with its comments blanked): add put after its last
+// entry (beside: on the same line), or the n-th line shown cut out with one comma beside it.
+function editQuickList(s, b, open, add, n, beside = false) {
+  const end = closeOf(b, open);
+  if (end < 0) return null;
+  // Each entry's place, [from, to): the text between the list's own commas, without the spaces around it.
+  const found = [], commas = [];
+  for (let i = open + 1, from = i, d = 0; i <= end; i++) {
+    if (b[i] === '"') { i++; while (i < end && b[i] !== '"') i += b[i] === "\\" ? 2 : 1; continue; }
+    if (i === end || (b[i] === "," && d === 0)) {
+      const raw = b.slice(from, i), lead = raw.length - raw.trimStart().length;
+      if (raw.trim()) found.push([from + lead, from + raw.trimEnd().length]);
+      if (i < end) commas.push(i);
+      from = i + 1;
+    } else if (b[i] === "{" || b[i] === "[") d++;
+    else if (b[i] === "}" || b[i] === "]") d--;
+  }
+  if (add != null) {
+    const last = found[found.length - 1];
+    if (!last) return `${s.slice(0, open + 1)}${JSON.stringify(add)}${s.slice(open + 1)}`;
+    // On a line of its own where the last entry is, after that one's own comment; else beside it.
+    const lead = /\r?\n[ \t]*$/.exec(s.slice(0, last[0]))?.[0], nl = b.indexOf("\n", last[1]), eol = s[nl - 1] === "\r" ? nl - 1 : nl;
+    if (beside || !lead || nl < 0 || nl > end) return `${s.slice(0, last[1])}, ${JSON.stringify(add)}${s.slice(last[1])}`;
+    const comma = commas.some((c) => c >= last[1]);
+    return `${s.slice(0, last[1])}${comma ? "" : ","}${s.slice(last[1], eol)}${lead}${JSON.stringify(add)}${comma ? "," : ""}${s.slice(eol)}`;
+  }
+  const texts = found.filter(([from, to]) => { try { return quickLine(JSON.parse(b.slice(from, to))) !== ""; } catch { return false; } });
+  const hit = texts[n];
+  if (!hit) return null;
+  const comma = commas.find((c) => c >= hit[1]) ?? null, before = commas.filter((c) => c < hit[0]).pop() ?? null;
+  // The comma after it goes with it, and the space up to the next entry; the last entry takes the one before it.
+  if (comma != null) return s.slice(0, hit[0]) + s.slice(hit[1], comma) + s.slice(comma + 1).replace(/^[ \t]+/, "").replace(/^\r?\n[ \t]*(?=["\]{\[\w-])/, "");
+  if (before != null) {
+    const gap = s.slice(before + 1, hit[0]).replace(/[ \t]+$/, ""), rest = s.slice(hit[1]);
+    return s.slice(0, before) + (/^[ \t]*\r?\n/.test(rest) ? gap.replace(/\r?\n$/, "") : gap) + rest;
+  }
+  return s.slice(0, hit[0]) + s.slice(hit[1]);
 }
 
 // A top-level plain value set in the file's text: key's value replaced by json, or lines (the key with its
