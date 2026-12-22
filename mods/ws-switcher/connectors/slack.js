@@ -408,10 +408,10 @@ const printed = (s) => { const m = [...str(s).matchAll(/(\d{4}-\d\d-\d\d) (\d\d:
 const lastReply = (x) => { const t = Number(x.ts) + printed(x.latest) - printed(x.head); return Number.isFinite(t) ? t : null; };
 // What was written just before a conversation's first read starts (`reads`: [{ channel, oldest, latest }], Slack ts), for the
 // replies that come to it later: the newest messages, one page a conversation (OLDER_ALL in all, which a run can hold), told
-// from Slack's own answer. { me, messages: [{ channel, ts, user, bot, replies, lastReply }], usage, calls, runs }, or RunError.
-// One that can't be read has none: its own read says why.
+// from Slack's own answer. { me, messages: [{ channel, ts, user, bot, replies, lastReply }], cut: [channel] (one with more than
+// that), usage, calls, runs }, or RunError. One that can't be read has none: its own read says why.
 const OLDER_ALL = 400;
-export const older = (account, reads, opts = {}) => sharedOut(reads, (part) => olderSome(account, part, opts));
+export const older = (account, reads, opts = {}) => sharedOut(reads, slackRuns(arr(reads).length, true), (part) => olderSome(account, part, opts));
 async function olderSome(account, reads, opts) {
   const asks = arr(reads).filter((x) => CHANNEL.test(str(x?.channel)) && TS.test(str(x?.oldest)) && TS.test(str(x?.latest)));
   const limit = Math.max(1, Math.min(WATCH_PAGE, Math.floor(OLDER_ALL / asks.length)));
@@ -419,13 +419,14 @@ async function olderSome(account, reads, opts) {
   const words = `${PROFILE_WORDS} Then call slack_read_channel once for each entry in the task's reads, with exactly its arguments; don't follow a cursor. An error is an answer too: go on with the next one. ` +
     "List none of the messages: Herdr reads the answers itself. `read` is how many you called.";
   const r = await readRun({ ...opts, account, service: "slack", op: "lookup", schema: { type: "object", required: ["me"], properties: { me: PROFILE, read: { type: "integer" } } }, task: { words, spec, rules: [PROFILE_RULE, ...spec.reads.map(asRule)] } });
-  const me = meOf(r, r.output?.me), messages = [];
+  const me = meOf(r, r.output?.me), messages = [], cut = [];
   for (const x of asks) {
     const c = r.ledger.of("slack_read_channel", (i) => str(i.channel_id) === x.channel).at(-1);
     if (!c) throw misshapen(r, "The read run didn't look at every conversation");
+    if (!c.isError && cursorLeft(c)) cut.push(x.channel);
     for (const m of c.isError ? [] : rawOf(c).list) if (Number(m.ts) > Number(x.oldest) && Number(m.ts) < Number(x.latest)) messages.push({ channel: x.channel, ts: m.ts, user: m.user, bot: Boolean(m.bot || m.system), replies: Boolean(m.replies), lastReply: lastReply(m) });
   }
-  return { me, messages, usage: r.usage, calls: r.calls };
+  return { me, messages, cut, usage: r.usage, calls: r.calls };
 }
 
 // An approved watch's read: what each selected conversation holds over its own times (`reads`: [{ channel, oldest, latest? }],
@@ -438,15 +439,15 @@ async function olderSome(account, reads, opts) {
 // read, a followed thread not opened or not read to its end, or no message Herdr could match. cut: the conversations with
 // more in that time than WATCH_PAGES pages held: slack_read_channel answers newest first, so what's missing is their
 // oldest part. more: threads were left unread (unopened: those known of). threadsBefore: only replies before it (a shorter
-// stretch of time).
+// stretch of time). runs: how many read runs to share the conversations out over (alwaysfacts.js slackRuns).
 export const WATCH_PAGES = 3, WATCH_THREADS = 30, WATCH_PAGE = 100;
-export const watch = (account, { reads, ...task }, opts = {}) => sharedOut(reads, (part) => watchSome(account, { ...task, reads: part }, opts));
-// Conversations shared out over runs at once (alwaysfacts.js slackRuns): a run copies some 120 messages in its time. Their
+export const watch = (account, { reads, runs = 1, ...task }, opts = {}) => sharedOut(reads, runs, (part) => watchSome(account, { ...task, reads: part }, opts));
+// Conversations shared out over n runs at once: a run copies some 120 messages in its time. Their
 // answers as one, with what all of them used and how many there were (runs). One that stops stops the read: the reason that
 // matters most is given, the account's own before the others.
 const WORST = ["signed-out", "not-authorized", "plan", "rate", "missing", "tool", "timeout"];
-async function sharedOut(reads, one) {
-  const n = slackRuns(arr(reads).length), ends = await Promise.allSettled(Array.from({ length: n }, (_, i) => one(arr(reads).filter((_x, k) => k % n === i))));
+async function sharedOut(reads, n, one) {
+  const ends = await Promise.allSettled(Array.from({ length: n }, (_, i) => one(arr(reads).filter((_x, k) => k % n === i))));
   const got = ends.filter((x) => x.status === "fulfilled").map((x) => x.value), stops = ends.filter((x) => x.status === "rejected").map((x) => x.reason), every = [...got, ...stops];
   const used = { usage: every.reduce((sum, x) => addUse(sum, x.usage), null), calls: every.reduce((sum, x) => sum + (Number(x.calls) || 0), 0), runs: got.length + stops.filter((e) => e.ran || e.usage).length };
   const rank = (e) => (WORST.includes(e.kind) ? WORST.indexOf(e.kind) : WORST.length), worst = stops.sort((a, b) => rank(a) - rank(b))[0];

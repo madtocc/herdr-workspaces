@@ -401,7 +401,7 @@ export class SetupPage {
     const h = this.host, last = s.lastOk ? `Last read ${h.when(s.lastOk)}` : "";
     if (!s.view.approved) return null;
     if (s.checking) return { text: "Checking…", tone: "muted" };
-    const bad = s.lastError ?? s.waiting, fix = !bad || s.behind ? null : s.meta?.connection ? "connectors" : s.errorKind === "access" || h.signInTrouble(bad) ? "accounts" : null;
+    const bad = s.lastError ?? s.waiting, fix = !bad || s.behind ? null : s.meta?.connection ? (s.lastError && s.errorKind === "failed" ? null : "connectors") : s.errorKind === "access" || h.signInTrouble(bad) ? "accounts" : null;
     if (bad) return { text: [bad.replace(/[.]$/, ""), last].filter(Boolean).join(". ") + ".", tone: s.gap === false ? "muted" : s.lastError ? "blocked" : "working", fix };
     const part = (s.missing ?? []).map((g) => `${gapName(s, g)} can't be read (${g.why.replace(/_/g, " ")})`);
     return { text: [part.length ? `${part.join(", ")}.` : "", last ? `${last}${s.next ? `, next ${h.when(s.next)}` : ""}` : "Not read yet"].filter(Boolean).join(" "), tone: part.length ? "blocked" : "muted" };
@@ -557,7 +557,7 @@ export class SetupPage {
       out.push(v_flex().id(id).mt(i ? 10 : 0).child(div().text_size(12.5).font_medium().child(src.title))
         .when(Boolean(m.via), (el) => el.child(mono(`${id}-tools`, "Read tools", `${toolWords(m.kind, "watch")}; nothing that writes`)).child(mono(`${id}-via`, "Read by", viaLabel(m.via, shared(CONNECTORS_KEY)?.accounts))))
         .child(mono(`${id}-page`, "Each check", `${v.limit} items, 64 KiB at most; stopped after ${m.connection ? "200 seconds" : "one minute"}`))
-        .when(m.kind === "slack", (el) => el.child(mono(`${id}-replies`, "Replies", `Followed for 7 days after a message, in the newest ${this.host.slackThreads} threads across these conversations; a thread dropped from that list shows as not covered`)))
+        .when(m.kind === "slack", (el) => el.child(mono(`${id}-replies`, "Replies", `Followed for 7 days after a message, in the newest ${this.host.slackThreads} threads across these conversations; a thread dropped from that list shows as not covered. To find them, the first read also goes through the 7 days before its start; it hands over nothing written then`)))
         .child(mono(`${id}-command`, "Command", v.command)).child(mono(`${id}-folder`, "Folder", v.folder)).child(mono(`${id}-scope`, "Reads", v.scope)).child(mono(`${id}-script`, "Pinned", v.script))
         .when(v.secrets.length > 0, (el) => el.child(mono(`${id}-secrets`, "Secrets", v.secrets.join(", "))))
         .child(mono(`${id}-links`, "Links to", [...v.origins, ...v.folders.map((x) => `${x}/…`)].join(", ") || "Nothing")));

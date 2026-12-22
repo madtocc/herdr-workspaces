@@ -45,11 +45,12 @@ const CONNECTOR_EXIT = {
   15: "Its reads are waiting on a plan or rate limit. Nothing was read",
   16: "The program it's read through isn't installed (Claude Code, or gh for GitHub), so nothing can be read",
   17: "The connector's tools differ from Herdr's read list (a read tool Herdr names isn't offered: renamed or removed), so nothing was read until Herdr's list is updated",
+  19: "Its connector took too long to answer, even for a few minutes of messages",
 };
 // A connector source's read run (a Claude start and one short run) gets this long, not a plain source's minute.
 const CONNECTOR_TIMEOUT_MS = 200e3;
-// A reader that had more to read than its time holds, and asks for less next time (exit 18): asked again at once, this often
-// in one check.
+// A reader that had more to read than its time holds, and asks for less next time (exit 18): asked again at once ("again" in its
+// input), this often in one check.
 const CONNECTOR_SHORT = 18, SHORTS_MAX = 2;
 const CONNECTION_MOVED = "The connected account was disconnected, reconnected or changed while it was read: that page was dropped and the position kept";
 const secretWords = (cli, ws, pairs, timeoutMs) => (pairs?.length
@@ -355,7 +356,7 @@ export class AlwaysRunner {
         if (stRead.corrupt || !belongsTo(cur.a, stRead)) return { ok: false, error: "damaged" };
         const st0 = fresh(stRead);
         const cursor = st0.cursors?.[sid] ?? null;
-        const got = await this.fetchPage(cur.a, cur.src, cursor, now);
+        const got = await this.fetchPage(cur.a, cur.src, cursor, now, shorts > 0);
         if (got.short) { behind = true; if (++shorts < SHORTS_MAX) continue; break; }
         if (!got.ok) { await this.editState(cur.a, (st) => recordFailure(st, sid, { error: got.error, kind: got.kind ?? "failed", now })); return { ok: false, error: got.error }; }
         const page = got.page;
@@ -451,10 +452,10 @@ export class AlwaysRunner {
   }
 
   // The source's command, its input from a private file. { ok, page } or { ok: false, error, kind }.
-  async fetchPage(a, src, cursor, now) {
+  async fetchPage(a, src, cursor, now, again = false) {
     const dir = `${this.root()}/${a.ws}/${a.id}`;
     const input = `${dir}/.input-${src.id}.json`;
-    const text = JSON.stringify({ version: 1, source: src.id, cursor, now: new Date(now).toISOString(), limit: src.limit, preview: false });
+    const text = JSON.stringify({ version: 1, source: src.id, cursor, now: new Date(now).toISOString(), limit: src.limit, preview: false, ...(again ? { again } : {}) });
     try {
       await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
       const old = await this.read(input);
@@ -478,7 +479,7 @@ export class AlwaysRunner {
           const why = f?.connections.find((x) => x.id === src.meta.connection)?.why;
           if (why) said = `${why}. Nothing was read`;
         }
-        return { ok: false, error: said ? `${said}: the last position is kept` : `The check ended with exit ${r.code}: the last position is kept`, kind: said && r.code !== 6 && r.code !== 8 ? "access" : "failed" };
+        return { ok: false, error: said ? `${said}: the last position is kept` : `The check ended with exit ${r.code}: the last position is kept`, kind: said && ![6, 8, 19].includes(r.code) ? "access" : "failed" };
       }
       const bytes = utf8Length(r.stdout);
       if (bytes > PAGE_MAX_BYTES) return { ok: false, error: `The check printed ${Math.round(bytes / 1024)} KiB, over 64 KiB: refused`, kind: "invalid" };

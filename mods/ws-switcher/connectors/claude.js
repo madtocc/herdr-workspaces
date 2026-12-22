@@ -138,6 +138,8 @@ export function addUse(a, b) {
   for (const k of USE_KEYS) if (b[k] != null) sum[k] = (sum[k] ?? 0) + b[k];
   return sum;
 }
+// What one of n runs used, on average (whole numbers, but for the cost).
+export const shareUse = (use, n) => ({ ...use, ...Object.fromEntries(USE_KEYS.filter((k) => use[k] != null).map((k) => [k, k === "costUSD" ? use[k] / n : Math.round(use[k] / n)])) });
 // An answer that doesn't have the expected shape (r: readRun's own answer, whose use still counts).
 export const misshapen = (r, why) => new RunError("output", why, { usage: r.usage, calls: r.calls });
 

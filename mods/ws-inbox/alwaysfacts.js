@@ -1286,16 +1286,18 @@ export function recordWaiting(st, source, { why, now }) {
   const c = st.checks?.[source] ?? {};
   return { ...st, checks: { ...st.checks, [source]: { ...c, lastAttempt: now, waiting: clip(why, 160), waitingAt: now } } };
 }
-// A check that ended with more to read (its pages, or a read's time, used up): what it read is saved, and it isn't a failure.
+// A check that ended with more to read (its pages, or a read's time, used up): what it read is saved, and it isn't a failure. It's
+// the last good one when it saved a page (applyReview said so); one that saved nothing leaves the time as it was.
 export const CATCHING_UP = "Still catching up: there's more to read than one check takes. The rest comes with the next checks.";
 export function recordBehind(st, source, now) {
   const good = recordOk(st, source, now), c = good.checks[source], had = st.checks?.[source]?.lastOk;
   return { ...good, checks: { ...good.checks, [source]: { ...c, lastOk: had, waiting: CATCHING_UP, waitingAt: now } } };
 }
-// What a page says was passed over for good, kept with when it was said; the newest ten.
+// What a page says was passed over for good, kept with when it was said; the newest forty (a page has one for each position that
+// was that far back).
 export function recordSkipped(st, source, skipped, now) {
   const c = st.checks?.[source] ?? {}, l = arr(skipped).map((x) => ({ from: Date.parse(x.from), to: Date.parse(x.to), refs: arr(x.refs).map(str), at: now }));
-  return !l.length ? st : { ...st, checks: { ...st.checks, [source]: { ...c, skipped: [...arr(c.skipped), ...l].slice(-10) } } };
+  return !l.length ? st : { ...st, checks: { ...st.checks, [source]: { ...c, skipped: [...arr(c.skipped), ...l].slice(-40) } } };
 }
 // A good check: progress and the result together; its warning (if any) cleared.
 export function recordOk(st, source, now) {
@@ -1866,16 +1868,17 @@ export function checksPerDay(hours, cadence) {
 }
 // How far back a new Slack read on a connected account can start, in days: the first one, unless another is picked.
 export const SLACK_STARTS = [1, 3, 7, 14];
-// How many read runs a check of a connected Slack account shares its conversations out over: about ten each, three at most.
-export const slackRuns = (n) => Math.min(3, Math.max(1, Math.ceil(n / 10)));
+// How many read runs a check of a connected Slack account shares its conversations out over, three at most: twenty each, or ten
+// when there may be a lot to read (much: a first read, or after a night or a break).
+export const slackRuns = (n, much = false) => Math.min(3, Math.max(1, Math.ceil(n / (much ? 10 : 20))));
 // What one check of a source asks at least: { via: "claude" | "gh" | "slack" | "local", runs, calls, basis }. runs: read
 // runs on a Claude account (model turns on its plan); calls: a provider's API calls (a direct token's, or gh's).
 export function callsPerCheck(src) {
   const m = sourceMeta(src?.meta);
   if (m?.kind === "slack") {
     const n = Object.keys(m.channels ?? {}).length;
-    const runs = slackRuns(n);
-    if (m.connection) return { via: "claude", service: "slack", runs, calls: null, basis: `${runs === 1 ? "1 read run" : `${runs} read runs at once`} on Haiku: the profile, then ${n} conversation${n === 1 ? "" : "s"} and their new replies; more when there's a lot new` };
+    const runs = slackRuns(n), some = (k) => (k === 1 ? "1 read run" : `${k} read runs at once`), most = slackRuns(n, true);
+    if (m.connection) return { via: "claude", service: "slack", runs, calls: null, basis: `${some(runs)} on Haiku: the profile, then ${n} conversation${n === 1 ? "" : "s"} and their new replies; ${most > runs ? `${most} at once on the first read and after a night, and ` : ""}more when there's a lot new` };
     return { via: "slack", runs: 0, calls: 1 + n, basis: `1 identity check + ${n} history read${n === 1 ? "" : "s"}, one per conversation` };
   }
   if (m?.kind === "github") {
