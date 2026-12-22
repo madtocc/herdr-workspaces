@@ -78,9 +78,10 @@ needs you elsewhere is in the tab bar's bell (below), not on the switcher.
   gives it, else the first thing you asked), as a Claude Code one is by its live title.
 - **Agent menu**: right-click an agent in the Agents list (or click the ⋯ on a
   hovered row) to peek at it, send it a message without going there, interrupt
-  or compact it, fork its conversation into a new tab, rename its tab or pin it, copy
-  its terminal or conversation id, close it, or wipe it (close it and move its
-  conversation to the Trash).
+  or compact it, open a pull request for its branch (**Open PR…**, there when the branch has
+  commits and no open pull request; in the command palette too, for the agent you're in), fork
+  its conversation into a new tab, rename its tab or pin it, copy its terminal or conversation
+  id, close it, or wipe it (close it and move its conversation to the Trash).
 
 ![The Agents list's right-click menu](previews/agent-menu.png)
 
@@ -1193,7 +1194,9 @@ deletes its folder with `git worktree remove`; the branch stays. On a branch wit
 base lacks, Changes reads `origin`'s default branch and the count (`git remote`, `symbolic-ref`,
 `rev-list`) and asks `gh pr list --head` with your login whether it has a pull request: when the
 branch or its last commit changes, on Refresh, after one is opened and at most every 10 minutes,
-never while Herdr's window is behind. Push & PR… and Worktrees' Open PR… read the branch's commits
+never while Herdr's window is behind. An agent's right-click menu and the palette's Open PR… read the
+same when you press them, and ask GitHub only for a branch with commits its base lacks, at most every
+5 minutes per branch and last commit. Push & PR… and every Open PR… read the branch's commits
 and the base's last 20 subjects (`git log`) and the workspace's `workspace.jsonc`; Create PR runs
 `git push --set-upstream origin <branch>` and `gh pr create`, then adds a `pr:` line to the
 workspace's card for that checkout (its `branch:` and `worktree:`), if it names none. Its Generate runs
