@@ -8,10 +8,10 @@
 // Beside what every picker's form holds (connfacts.js): chans { "<conversation id>": name }, kinds { "<conversation id>":
 // "dm" | "group" | "private" } (none for a plain channel), waits [{ ask: "<person id>", name, failed? }], looking (the look-up
 // under way, its own ticket), dms { "<person id>": "<their DM's id>" } as found so far (kept with the read, so its people
-// show as picked when it's opened again), link (a Slack link in the box, below), said (the last look-up's words), everyone and
-// people (whose messages count in the channels).
+// show as picked when it's opened again), who and handles (people of one name, below), link (a Slack link in the box, below),
+// said (the last look-up's words), everyone and people (whose messages count in the channels).
 import { talkKind, talkWords, hasChannels, kindsOf, dmsOf, andWords } from "./alwaysfacts.js";
-import { REGRANT } from "./connfacts.js";
+import { REGRANT, markPeople } from "./connfacts.js";
 
 const arr = (v) => (Array.isArray(v) ? v : []);
 const LOOKS_AT_ONCE = 10; // what one run looks up (connectors/slack.js TALKS_MAX)
@@ -47,17 +47,61 @@ export function takeOut(f, key) {
   f.waits = arr(f.waits).filter((w) => w.ask !== key);
   delete f.chans[key]; delete f.kinds[key];
 }
-// A row of what was found pressed: picked, or taken out again. Returns whether a DM is left to look up.
+// A row of what was found pressed: picked, or taken out again.
 export function press(f, x) {
   f.said = null;
-  if (isOn(f, x)) { takeOut(f, x.id); if (x.person && f.dms?.[x.id]) takeOut(f, f.dms[x.id]); return false; }
-  if (count(f) >= PICKS_MAX) { f.said = FULL; return false; }
-  if (!x.person) { put(f, x.id, x.channel.kind === "private" ? "private" : "channel", x.channel.name); return false; }
+  if (isOn(f, x)) { takeOut(f, x.id); if (x.person && f.dms?.[x.id]) takeOut(f, f.dms[x.id]); return; }
+  if (count(f) >= PICKS_MAX) { f.said = FULL; return; }
+  if (!x.person) { put(f, x.id, x.channel.kind === "private" ? "private" : "channel", x.channel.name); return; }
   const known = f.dms?.[x.id];
-  if (known) { put(f, known, "dm", personName(x.person)); return false; }
-  f.waits = [...arr(f.waits), { ask: x.id, name: personName(x.person) }];
-  return true;
+  if (known) put(f, known, "dm", personName(x.person)); else f.waits = [...arr(f.waits), { ask: x.id, name: personName(x.person) }];
+  met(f, x.person);
 }
+// The same for somebody whose messages count in the channels.
+export function pressWho(f, x) {
+  if (Object.hasOwn(f.people, x.id)) delete f.people[x.id]; else { f.people[x.id] = personName(x.person); met(f, x.person); }
+}
+
+// --- people of one name ---
+// Two people can share a name: on one page of a search, on two, or picked from two searches. Each is told apart by their
+// handle. The search's own run reads it for those on one page; what's still missing comes with the next look-up, by id alone.
+// Until then, or when it can't be read, a title no other of them has or the end of their id does (connfacts markPeople).
+//   who      { "<person id>": { id, displayName, title, name, mark } }: everybody picked here, as listed (name: the handle)
+//   handles  { "<person id>": "avery" }: those read so far ("": asked for, and not there)
+const USER_ID = /^[UW][A-Z0-9]{6,}$/, MARKED = /^(.+) \((@[^\s()]{1,80}|ID ending [A-Z0-9]{4})\)$/; // a name as a saved read has it
+function met(f, { id, displayName, title, name, mark }) { (f.who ??= {})[id] = { id, displayName, title, name, mark }; tellApart(f); }
+// Everybody picked, for their DM or for what they write in the channels.
+function pickedPeople(f) {
+  const out = new Map(), who = (f.who ??= {});
+  const add = (id, name) => { const m = MARKED.exec(name); if (!out.has(id)) out.set(id, (who[id] ??= { id, displayName: m?.[1] ?? name, name: /^@(.*)/.exec(m?.[2])?.[1], mark: m?.[2] })); };
+  for (const [id, dm] of Object.entries(f.dms ?? {})) if (Object.hasOwn(f.chans, dm)) add(id, f.chans[dm]);
+  for (const w of arr(f.waits)) add(w.ask, w.name);
+  for (const [id, name] of Object.entries(f.people ?? {})) add(id, name);
+  return [...out.values()];
+}
+// Those of one name marked, with the handles known so far: [everybody listed or picked, the DMs picked (a DM that a link added
+// has a name somebody typed and no person, so it's only looked at beside them)]. Each a Map by id; a mark: they share a name.
+function sharing(f, picks) {
+  const all = new Map(), known = new Set(Object.values(f.dms ?? {})), handle = (u, had) => had?.name || u.name || f.handles?.[u.id] || "";
+  for (const u of [...arr(f.browse?.data?.users), ...picks]) all.set(u.id, { ...u, ...all.get(u.id), name: handle(u, all.get(u.id)) });
+  const dms = [...picks.filter((p) => Object.hasOwn(f.chans, f.dms?.[p.id] ?? "")).map((p) => all.get(p.id)),
+    ...Object.keys(f.chans).filter((id) => talkKind(talk(f), id) === "dm" && !known.has(id)).map((id) => ({ id, displayName: f.chans[id] }))];
+  return [[...all.values()], dms].map((l) => new Map(markPeople(l).map((u) => [u.id, u])));
+}
+// The names in the list and among the picks, told apart. A pick that was told apart once stays so.
+export function tellApart(f) {
+  const d = f.browse?.data, picks = pickedPeople(f), [all, dms] = sharing(f, picks);
+  if (d?.users) { d.users = d.users.map((u) => all.get(u.id)); d.rows = null; }
+  for (const p of picks) {
+    const u = all.get(p.id), dm = f.dms?.[p.id], wait = arr(f.waits).find((w) => w.ask === p.id);
+    p.mark = u.mark ?? dms.get(p.id)?.mark ?? (p.mark && u.name ? `@${u.name}` : p.mark);
+    if (Object.hasOwn(f.chans, dm ?? "")) f.chans[dm] = personName(p);
+    if (wait) wait.name = personName(p);
+    if (Object.hasOwn(f.people ?? {}, p.id)) f.people[p.id] = personName(p);
+  }
+}
+// Whose handles are still to be read, each asked for once.
+const noHandle = (f) => [...new Set(sharing(f, pickedPeople(f)).flatMap((l) => [...l.values()]).filter((u) => u.mark && !u.name && USER_ID.test(u.id) && !Object.hasOwn(f.handles ?? {}, u.id)).map((u) => u.id))].slice(0, LOOKS_AT_ONCE);
 
 // --- a pasted link ---
 // The box takes a link too, to a channel, a DM or a group DM, or to a message in one: the only way to a group DM, which
@@ -121,13 +165,19 @@ export function linkSays(f, account, me) {
   }
 }
 
-// The next look-up's ticket ({ connection, asks, link }), or null when one is under way or nothing waits. again: what failed
-// as well (Try again).
+// The next look-up's ticket ({ connection, asks, link, handles }), or null when one is under way or nothing waits. again: what
+// failed as well (Try again).
 export function lookTicket(f, { again = false } = {}) {
   if (!f?.connection || f.looking) return null;
-  if (again) { f.waits = arr(f.waits).map(({ failed, ...w }) => w); f.said = null; if (["refused", "failed"].includes(f.link?.state)) f.link.state = "look"; }
-  const link = f.link?.state === "look" ? f.link : null, asks = [...(link ? [link.id] : []), ...arr(f.waits).filter((w) => !w.failed).map((w) => w.ask)].slice(0, LOOKS_AT_ONCE);
-  return asks.length ? (f.looking = { connection: f.connection, asks, link }) : null;
+  if (again) {
+    f.said = null;
+    f.waits = arr(f.waits).map(({ failed, ...w }) => w);
+    f.handles = Object.fromEntries(Object.entries(f.handles ?? {}).filter(([, h]) => h));
+    if (["refused", "failed"].includes(f.link?.state)) f.link.state = "look";
+  }
+  const link = f.link?.state === "look" ? f.link : null, handles = noHandle(f);
+  const asks = [...(link ? [link.id] : []), ...arr(f.waits).filter((w) => !w.failed).map((w) => w.ask)].slice(0, LOOKS_AT_ONCE);
+  return asks.length || handles.length ? (f.looking = { connection: f.connection, asks, link, handles }) : null;
 }
 // Its answer (cli.js talks, or { ok: false, error } when none came) into the form: each DM found is picked under its own id,
 // a person Slack says you have no DM with isn't, and what couldn't be checked stays picked, waiting for Try again. One taken
@@ -137,6 +187,8 @@ export function takeLook(f, t, answer) {
   if (!f || !t || f.looking !== t) return false;
   f.looking = null;
   if (answer?.ok && answer.origin) f.origin = answer.origin;
+  for (const id of t.handles) (f.handles ??= {})[id] = String((answer?.ok && answer.handles?.[id]) || "");
+  if (t.handles.length) tellApart(f);
   const mine = arr(f.waits).filter((w) => t.asks.includes(w.ask)), by = { twice: [], not_found: [], no_permission: [], failed: [] };
   for (const w of mine) {
     const of = (l) => arr(l).find((y) => y?.ask === w.ask), x = answer?.ok ? of(answer.talks) : null;

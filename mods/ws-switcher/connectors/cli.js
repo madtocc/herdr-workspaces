@@ -26,10 +26,11 @@
 //                                                        Each --after is one more read run (gh: one more gh api call),
 //                                                        asked only when the person presses Search further.
 //                                                        A list the service refused: outcome no_permission.
-//   node cli.js talks   --ws W --connection c-… --ids U…,C…   Slack: what each id opens on that account, 10 at most: your
+//   node cli.js talks   --ws W --connection c-… --ids U…,C… [--handles U…]   Slack: what each id opens on that account, 10 at most: your
 //                                                        DM with a person (its own id), a group DM, or a channel and its name.
 //                                                        Asked over a time that hasn't come: never a message. One that opens
-//                                                        nothing is in missing.
+//                                                        nothing is in missing. --handles: people whose handles it reads
+//                                                        too, to tell two of one name apart (10 at most, --ids or not).
 //   node cli.js check   --ws W --connection c-… [--confirm S]   the identity read again: connected when it's the same, else
 //                                                        what needs attention (signed out, not authorized, another identity).
 //                                                        S: the Gmail senders the person confirmed as the same mailbox's
@@ -65,7 +66,7 @@ export function parse(argv) {
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i], v = argv[i + 1];
     if (a === "--refresh") { o.refresh = true; continue; }
-    if (!/^--(ws|service|account|login|pending|connection|name|query|after|request|decision|limit|boot|who|elsewhere|shown|address|confirm|ids)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
+    if (!/^--(ws|service|account|login|pending|connection|name|query|after|request|decision|limit|boot|who|elsewhere|shown|address|confirm|ids|handles)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
     o[a.slice(2)] = v; i++;
   }
   return o;
@@ -300,12 +301,12 @@ export async function browse({ ws, connection, query = "", after = null, runOpts
     return { ok: false, outcome: "identity", error: `${why}: nothing was listed` };
   }
   const q = label(from?.q ?? query, 80);
-  const next = got.cursors.ch || got.cursors.us ? packNext({ s: "slack", q, ch: got.cursors.ch, us: got.cursors.us, who: got.who.map((u) => [u.id, u.displayName, u.name]) }) : null;
+  const next = got.cursors.ch || got.cursors.us ? packNext({ s: "slack", q, ch: got.cursors.ch, us: got.cursors.us }) : null;
   // The workspace's address, learned once from the channels' own links, or (none there) from the people's: kept on the
   // connection, where every link of what it reads is built from it. One that's known is never replaced by a search.
   const origin = await keepOrigin(ws, c, got.origin ?? got.peopleOrigin);
   return { ok: true, query: q, team: c.identity.team, teamName: c.identity.teamName, origin, me: { id: c.identity.user, name: c.identity.userName },
-    channels: got.channels, users: got.users, handles: got.handles, missed: got.missed, next, more: Boolean(next), usage: got.usage };
+    channels: got.channels, users: got.users, missed: got.missed, next, more: Boolean(next), usage: got.usage };
 }
 
 // The address of a Slack account's workspace: the one it has, else the one found now, kept.
@@ -319,21 +320,23 @@ async function keepOrigin(ws, c, found) {
 }
 
 // What picked people and pasted links open on a Slack account, for Setup: { ok, talks: [{ ask, id, kind, name? }], missing:
-// [{ ask, why }], origin }, after checking it's still the verified account. While the workspace's address isn't known (just
-// added, no search yet) the same run looks the account's own name up for it: a DM's links and a pasted one are judged by it.
-export async function talks({ ws, connection, ids = "", runOpts = {} }) {
+// [{ ask, why }], handles { "<person id>": "avery" }, origin }, after checking it's still the verified account. While the
+// workspace's address isn't known (just added, no search yet) the same run looks the account's own name up for it: a DM's
+// links and a pasted one are judged by it.
+export async function talks({ ws, connection, ids = "", handles = "", runOpts = {} }) {
   if (!plainWs(ws) || !connId(connection)) throw new ConnectorError("usage", "talks needs --ws and --connection c-…");
   const c = readConnections(ws).connections.find((x) => x.id === connection && x.service === "slack");
   if (!c) return { ok: false, outcome: "gone", error: "That account isn't in this workspace" };
   if (c.status !== "connected") return { ok: false, outcome: "attention", error: `${c.name} needs attention in Workspace settings > Connectors${c.why ? `: ${c.why}` : ""}` };
+  const split = (v) => String(v).split(",").map((x) => x.trim()).filter(Boolean);
   let got;
-  try { got = await slack.talks(c.via.account, { ids: String(ids).split(",").map((x) => x.trim()).filter(Boolean), find: c.identity.origin ? null : c.identity.userName }, runOpts); }
+  try { got = await slack.talks(c.via.account, { ids: split(ids), handles: split(handles), find: c.identity.origin ? null : c.identity.userName }, runOpts); }
   catch (e) { await noteRefusal(ws, c, e); const r = runRefusal(e, c.name); return { ok: false, outcome: r.outcome, error: r.error }; }
   if (!identityMatches(got.me, c.identity)) {
     const why = await notTheSame(ws, c, got.me);
     return { ok: false, outcome: "identity", error: `${why}: nothing was looked up` };
   }
-  return { ok: true, talks: got.talks, missing: got.missing, origin: await keepOrigin(ws, c, got.origin), usage: got.usage };
+  return { ok: true, talks: got.talks, missing: got.missing, handles: got.handles, origin: await keepOrigin(ws, c, got.origin), usage: got.usage };
 }
 
 // GitHub's list for Setup: who the login is (the same user id as added, else nothing is listed), then one page of the
@@ -387,20 +390,16 @@ async function browseGmail(ws, c, from, runOpts) {
 }
 
 // Where a list stopped, for browse --after: "n1." and base64url JSON { s: service, q: the words, ch, us: the searches'
-// cursors, who: [[id, name, handle]] the people listed so far } (GitHub: { s, p: the next page }; Google Calendar: { s, t:
-// Google's page token }). Read back only for the same service; anything else is no position.
+// cursors } (GitHub: { s, p: the next page }; Google Calendar: { s, t: Google's page token }). Read back only for the same
+// service; anything else is no position. Never what was listed: other programs can read a command line.
 export const packNext = (o) => `n1.${Buffer.from(JSON.stringify(o)).toString("base64url")}`;
 export function unpackNext(v, service) {
-  if (typeof v !== "string" || !/^n1\.[A-Za-z0-9_-]{4,40000}$/.test(v)) return null;
+  if (typeof v !== "string" || !/^n1\.[A-Za-z0-9_-]{4,4000}$/.test(v)) return null;
   let o;
   try { o = JSON.parse(Buffer.from(v.slice(3), "base64url").toString("utf8")); } catch { return null; }
   if (!o || typeof o !== "object" || Array.isArray(o) || o.s !== service) return null;
   const cur = (x) => x == null || (typeof x === "string" && x.length > 0 && x.length <= 1200 && !/[\u0000-\u001f]/.test(x));
-  if (service === "slack") {
-    // who: the people listed so far, so someone of the same name on a later page is told apart from them.
-    const who = (Array.isArray(o.who) ? o.who : []).slice(0, 400).filter((x) => Array.isArray(x) && /^[UW][A-Z0-9]{6,}$/.test(String(x[0])) && label(x[1], 80)).map(([id, n, h]) => ({ id, displayName: label(n, 80), name: label(h, 80) }));
-    return cur(o.us) && cur(o.ch) && (o.us || o.ch) && label(o.q, 80) ? { q: label(o.q, 80), us: o.us ?? null, ch: o.ch ?? null, who } : null;
-  }
+  if (service === "slack") return cur(o.us) && cur(o.ch) && (o.us || o.ch) && label(o.q, 80) ? { q: label(o.q, 80), us: o.us ?? null, ch: o.ch ?? null } : null;
   if (service === "github") return Number.isInteger(o.p) && o.p >= 2 && o.p <= 50 ? { p: o.p } : null;
   if (service === "googlecalendar") return cur(o.t) && o.t ? { t: o.t } : null;
   if (service === "gmail") return Number.isInteger(o.o) && o.o > 0 && o.o < 10000 ? { o: o.o } : null;

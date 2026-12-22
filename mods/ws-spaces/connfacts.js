@@ -432,7 +432,7 @@ export function pickAccount(f, id, { secret = null } = {}) {
   if (!f || ((f.connection ?? null) === (id ?? null) && (f.secret ?? null) === (secret ?? null))) return false;
   const p = PICKS[f.kind];
   Object.assign(f, { connection: id ?? null, browse: null, me: null, meName: null, gen: (num(f.gen) ?? 0) + 1, ...(p ? { [p.field]: {} } : {}) });
-  if (f.kind === "slack") Object.assign(f, { secret: secret ?? null, team: null, teamName: null, origin: null, people: {}, kinds: {}, waits: [], looking: null, dms: {}, link: null, said: null });
+  if (f.kind === "slack") Object.assign(f, { secret: secret ?? null, team: null, teamName: null, origin: null, people: {}, kinds: {}, waits: [], looking: null, dms: {}, who: {}, handles: {}, link: null, said: null });
   return true;
 }
 // People, those of one name told apart (mark): by their handles, else by a title no other of them has, else by the end of
@@ -473,11 +473,7 @@ export function takeBrowse(f, t, answer) {
   const list = prev ? join(prev[p.list], prep(j[p.list])) : prep(j[p.list]);
   list.sort(ORDER[f.kind]);
   const data = { ...j, [p.list]: list, query: t.query ?? null };
-  if (f.kind === "slack") {
-    // A later page can bring the handle of someone listed before, once somebody of their name turns up.
-    const users = prev ? join(arr(prev.users), prep(j.users)) : prep(j.users), late = obj(j.handles) ?? {};
-    data.users = markPeople(users.map((u) => (!u.name && Object.hasOwn(late, u.id) ? { ...u, name: label(late[u.id], 80) } : u))).sort((x, y) => str(x.displayName).localeCompare(str(y.displayName)));
-  }
+  if (f.kind === "slack") data.users = (prev ? join(arr(prev.users), prep(j.users)) : prep(j.users)).sort((x, y) => str(x.displayName).localeCompare(str(y.displayName)));
   data.next = typeof j.next === "string" ? j.next : null;
   f.browse = { data };
   return true;

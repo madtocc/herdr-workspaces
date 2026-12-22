@@ -307,8 +307,8 @@ const addressOf = (list) => { const s = new Set((list ?? []).map((x) => x.host).
 // A call the task names, as the guard compares it: its page's length and format may differ.
 const asRule = ({ tool, args }) => { const { limit, response_format, ...rest } = args; return { tool, args: rest, loose: { limit, response_format: null } }; };
 // The handles of people whose profiles the run read: { "<user id>": "avery" }.
-const handlesOf = (r) => new Map(r.ledger.of("slack_read_user_profile", (i) => Boolean(i.user_id)).filter((c) => !c.isError)
-  .flatMap((c) => { const id = str(c.input.user_id), name = /^Username: *@?([^\s]{1,80}) *$/m.exec(c.text)?.[1]; return name && new RegExp(`^User ID: *${id}\\b`, "m").test(c.text) ? [[id, name]] : []; }));
+const handlesOf = (r) => Object.fromEntries(r.ledger.of("slack_read_user_profile", (i) => USER.test(str(i.user_id))).filter((c) => !c.isError)
+  .flatMap((c) => { const id = str(c.input.user_id), name = label(/^Username: *@?([^\s]{1,80}) *$/m.exec(c.text)?.[1], 80); return name && new RegExp(`^User ID: *${id}\\b`, "m").test(c.text) ? [[id, name]] : []; }));
 
 export async function identity(account, opts = {}) {
   const r = await readRun({ ...opts, account, service: "slack", op: "identity",
@@ -317,30 +317,17 @@ export async function identity(account, opts = {}) {
   return { identity: id, usage: r.usage, calls: r.calls };
 }
 
-// The handles of these people, from their own profiles, in a short run of its own (a Map, empty when it can't be made: what
-// it's for is told apart another way then). me: who the search ran as.
-async function handlesFor(account, ids, me, opts) {
-  const spec = { op: "people", profile: { tool: "slack_read_user_profile", args: {} }, reads: ids.map((id) => ({ tool: "slack_read_user_profile", args: { user_id: id } })) };
-  try {
-    const r = await readRun({ ...opts, account, service: "slack", op: "identity", schema: { type: "object", required: ["me"], properties: { me: PROFILE } },
-      task: { words: `${PROFILE_WORDS} Then call slack_read_user_profile once for each entry in the task's reads, with exactly its arguments. Copy nothing else from the answers.`, spec, rules: [PROFILE_RULE, ...spec.reads.map((x) => ({ ...PROFILE_RULE, args: x.args }))] } });
-    const who = meOf(r, r.output?.me);
-    return who.team === me.team && who.user === me.user ? handlesOf(r) : new Map();
-  } catch { return new Map(); }
-}
-
-// Setup's search: channels and people whose names match the words (20 each a page; after: { ch, us, who } from an earlier
-// answer: its cursors, and the people found so far). Names and ids only: { me, channels: [{ id, name, kind: "public" |
-// "private", archived? }], users: [{ id, name (the handle, when it was read), displayName, title? }], handles, who, missed
-// ({ what: "channels" | "people", why: "no_permission" | "failed" } when Slack gave no answer to that search alone), origin,
-// peopleOrigin, cursors, usage, calls }. All of it is read from Slack's answers themselves (never the run's words), so nobody
-// is left out and no name stands by another's id.
-// People who share a name get their handles, from their profiles: in the same run, or for those it left out (and someone on
-// an earlier page) in a second one. The workspace's address comes from the channels' own links, or (peopleOrigin) from the
-// people's.
-const PROFILES_MAX = 10, BROWSE_MS = 200e3;
+// Setup's search: channels and people whose names match the words (20 each a page; after: { ch, us }, an earlier answer's
+// cursors). Names and ids only: { me, channels: [{ id, name, kind: "public" | "private", archived? }], users: [{ id, name (the
+// handle, when it was read), displayName, title? }], missed ({ what: "channels" | "people", why: "no_permission" | "failed" }
+// when Slack gave no answer to that search alone), origin, peopleOrigin, cursors, usage, calls }. All of it is read from
+// Slack's answers themselves (never the run's words), so nobody is left out and no name stands by another's id.
+// People of one name on a page get their handles, from their profiles, in the same run. One it left out, or somebody of that
+// name found elsewhere, gets theirs from a look-up (talks, by id). The workspace's address comes from the channels' own links,
+// or (peopleOrigin) from the people's.
+const PROFILES_MAX = 10;
 export async function browse(account, { query, after = null } = {}, opts = {}) {
-  const q = label(query, 80), until = Date.now() + BROWSE_MS;
+  const q = label(query, 80);
   if (!q) throw new RunError("usage", "Type a channel's or a person's name to search for");
   const keywords = q.split(/\s+/).filter(Boolean).slice(0, 6);
   const spec = { op: "browse", profile: { tool: "slack_read_user_profile", args: {} },
@@ -363,35 +350,31 @@ export async function browse(account, { query, after = null } = {}, opts = {}) {
   const never = off.find((x) => !x.errors.length);
   if (never && (off.length < 2 || off.every((x) => !x.errors.length))) throw misshapen(r, `The read run didn't search for ${never.what}`);
   if (off.length > 1) throw new RunError("failed", "Slack's search failed", { usage: r.usage });
-  const had = arr(after?.who), handles = handlesOf(r), all = [...had, ...(people?.list ?? []).filter((u) => !had.some((x) => x.id === u.id))];
-  const same = (u) => all.filter((x) => x.displayName.toLowerCase() === u.displayName.toLowerCase()).length > 1;
-  const unread = all.filter((u) => !u.name && !handles.has(u.id) && same(u)).slice(0, PROFILES_MAX);
-  if (unread.length) for (const [id, h] of await handlesFor(account, unread.map((u) => u.id), me, { ...opts, deadline: until })) handles.set(id, h);
-  const handle = (id) => label(handles.get(id), 80), plain = ({ host, ...x }) => x;
-  return { me, channels: (found?.list ?? []).map(plain), users: (people?.list ?? []).map((u) => ({ ...plain(u), name: handle(u.id) })), handles: Object.fromEntries([...handles].map(([id]) => [id, handle(id)])),
-    who: all.map((u) => ({ id: u.id, displayName: u.displayName, name: u.name || handle(u.id) })), missed: off[0] ? { what: off[0].what, why: listRefused(off[0], 0) === "no_permission" ? "no_permission" : "failed" } : null, origin: addressOf(found?.list), peopleOrigin: addressOf(people?.list),
+  const handles = handlesOf(r), plain = ({ host, ...x }) => x;
+  return { me, channels: (found?.list ?? []).map(plain), users: (people?.list ?? []).map((u) => ({ ...plain(u), name: handles[u.id] ?? "" })), missed: off[0] ? { what: off[0].what, why: listRefused(off[0], 0) === "no_permission" ? "no_permission" : "failed" } : null, origin: addressOf(found?.list), peopleOrigin: addressOf(people?.list),
     cursors: { ch: found?.next ?? null, us: people?.next ?? null }, usage: r.usage, calls: r.calls };
 }
 
 // What each id opens on the account, for a person picked in Setup or a link pasted there: { me, talks: [{ ask, id, kind:
-// "dm" | "group" | "channel", name }], missing: [{ ask, why: "not_found" | "no_permission" | "failed" }], origin }. find: a
-// name to search people for too, whose links give the workspace's address while it isn't known. slack_read_channel answers
+// "dm" | "group" | "channel", name }], missing: [{ ask, why: "not_found" | "no_permission" | "failed" }], handles, origin }.
+// handles: people whose handles are read in the same run, to tell two of one name apart. find: a name to search people for
+// too, whose links give the workspace's address while it isn't known. slack_read_channel answers
 // with the conversation's own line first, and asked from a time that hasn't come it has no message to return. A person's id
 // opens your DM with them, and that line has the DM's own id, which its messages' links need. A group DM's line has no name
 // and its id can start with C. Everything is read from that line in Slack's answer, never from the run's words.
 export const TALKS_MAX = 10;
 const AHEAD = "4102444800.000000"; // 1 January 2100
 const TALK_LINE = /^\s*Channel: (DM|Group DM|#(\S.{0,99}?)) \(([CGD][A-Z0-9]{6,})\)[^\n]*(?:\n|$)/;
-export async function talks(account, { ids, find = null } = {}, opts = {}) {
-  const asked = [...new Set(arr(ids).map((x) => str(x).trim()))];
-  if (!asked.length || asked.length > TALKS_MAX || !asked.every((x) => USER.test(x) || CHANNEL.test(x))) throw new RunError("usage", `Name 1 to ${TALKS_MAX} people or conversations by their Slack ids`);
+export async function talks(account, { ids, handles, find = null } = {}, opts = {}) {
+  const once = (l) => [...new Set(arr(l).map((x) => str(x).trim()))], asked = once(ids), named = once(handles);
+  if (!(asked.length || named.length) || Math.max(asked.length, named.length) > TALKS_MAX || !asked.every((x) => USER.test(x) || CHANNEL.test(x)) || !named.every((x) => USER.test(x))) throw new RunError("usage", `Name 1 to ${TALKS_MAX} people or conversations by their Slack ids`);
   const people = label(find, 80) ? { tool: "slack_search_users", args: { keywords: label(find, 80).split(/\s+/).slice(0, 6), natural_language_query: label(find, 80), limit: 20, response_format: "detailed" } } : null;
-  const spec = { op: "talks", profile: { tool: "slack_read_user_profile", args: {} }, ...(people ? { people } : {}), reads: asked.map((id) => ({ tool: "slack_read_channel", args: { channel_id: id, oldest: AHEAD, limit: 1, response_format: "concise" } })) };
-  const words = `${PROFILE_WORDS} ${people ? "Then call slack_search_users once with exactly the arguments in the task's people. " : ""}Then call slack_read_channel once for each entry in the task's reads, with exactly its arguments. They ask for a time that hasn't come, so no message comes back: that's expected. ` +
+  const spec = { op: "talks", profile: { tool: "slack_read_user_profile", args: {} }, ...(people ? { people } : {}), handles: named.map((id) => ({ tool: "slack_read_user_profile", args: { user_id: id } })), reads: asked.map((id) => ({ tool: "slack_read_channel", args: { channel_id: id, oldest: AHEAD, limit: 1, response_format: "concise" } })) };
+  const words = `${PROFILE_WORDS} ${people ? "Then call slack_search_users once with exactly the arguments in the task's people. " : ""}${named.length ? "Then call slack_read_user_profile once for each entry in the task's handles, with exactly its arguments. " : ""}Then call slack_read_channel once for each entry in the task's reads, with exactly its arguments. They ask for a time that hasn't come, so no message comes back: that's expected. ` +
     "An error is an answer too: go on with the next one. List nothing else; `read` is how many you called.";
   const r = await readRun({ ...opts, account, service: "slack", op: "talks", schema: { type: "object", required: ["me"], properties: { me: PROFILE, read: { type: "integer" } } },
-    task: { words, spec, rules: [PROFILE_RULE, ...[...(people ? [people] : []), ...spec.reads].map(asRule)] } });
-  const me = meOf(r, r.output?.me), got = { me, talks: [], missing: [], origin: null, usage: r.usage, calls: r.calls };
+    task: { words, spec, rules: [PROFILE_RULE, ...spec.handles.map((x) => ({ ...PROFILE_RULE, args: x.args })), ...[...(people ? [people] : []), ...spec.reads].map(asRule)] } });
+  const me = meOf(r, r.output?.me), got = { me, talks: [], missing: [], handles: handlesOf(r), origin: null, usage: r.usage, calls: r.calls };
   if (people) try { got.origin = addressOf(searched(r, "slack_search_users", personIn, "people")?.list); } catch { /* not known yet: the next search or look-up finds it */ }
   for (const ask of asked) {
     const c = r.ledger.of("slack_read_channel", (i) => str(i.channel_id) === ask).at(-1);

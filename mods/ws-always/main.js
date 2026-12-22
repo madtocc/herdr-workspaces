@@ -27,7 +27,7 @@ import {
 import { SetupPage } from "./setuppage.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
-import { foundRows, isOn, press, takeOut, lookTicket, takeLook, saidNow, pickedRows, asksWho, whyNot, picked, personName, linkIn, linkTyped, linkLook, linkSays, linkAdd, nameWhy } from "./slackpick.js";
+import { foundRows, isOn, press, pressWho, takeOut, lookTicket, takeLook, saidNow, pickedRows, asksWho, whyNot, picked, tellApart, linkIn, linkTyped, linkLook, linkSays, linkAdd, nameWhy } from "./slackpick.js";
 import { STORE_KEY as CONNECTORS_KEY, identityLabel, PICKS, pickable, accountStep, newAccounts, pickAccount, browseTicket, takeBrowse, pickerView, selectionWhy, unlisted,
   addWay, ASK_KEY as CONNECTORS_ASK_KEY, CLAUDE_CONNECTORS_URL, GH_LOGIN_COMMAND, GH_REFRESH_COMMAND, FURTHER_COST, REGRANT } from "./connfacts.js";
 
@@ -698,17 +698,19 @@ export default class Agent extends View {
           if (this.form === f && this.box("slname") && !this.val("slname")) this.box("slname").set_value(`Slack · ${d.teamName}`);
         } else Object.assign(f, { me: d.me?.id ?? null, meName: d.me?.name ?? null });
       }
+      if (f.kind === "slack" && t.connection) { tellApart(f); if (this.form === f) return this.lookTalks(a, cx); }
       cx.notify();
     });
   }
   // The DMs of the people picked in Slack's form, looked up (connectors' talks: which conversation each one is, never a
-  // message); those picked meanwhile go next. A form left for Connectors gets its answer too.
+  // message), with the handles of those who share a name; those picked meanwhile go next. A form left for Connectors gets its
+  // answer too.
   lookTalks(a, cx, again = false) {
     const f = this.form, t = lookTicket(f, { again });
     cx.notify();
     if (!t) return;
     cx.spawn(async (cx) => {
-      const r = await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${appHome()}/mods/ws-switcher/connectors/cli.js`, "talks", "--ws", a.ws, "--connection", t.connection, "--ids", t.asks.join(",")], { timeout: 240000 }).catch(() => null);
+      const r = await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${appHome()}/mods/ws-switcher/connectors/cli.js`, "talks", "--ws", a.ws, "--connection", t.connection, ...(t.asks.length ? ["--ids", t.asks.join(",")] : []), ...(t.handles.length ? ["--handles", t.handles.join(",")] : [])], { timeout: 240000 }).catch(() => null);
       let j = null;
       try { j = JSON.parse(String(r?.stdout ?? "").trim() || "null"); } catch { j = null; }
       if (!takeLook(f, t, j ?? { ok: false, error: r ? "Slack couldn't be asked" : "Slack took too long to answer" })) return;
@@ -782,7 +784,7 @@ export default class Agent extends View {
     // A name Herdr gave it ("Slack · Acme", "Slack · Acme 2") goes with its account; one somebody typed stays.
     const own = Boolean(m?.connectionName) && String(src.title).replace(/ \d+$/, "") === `Slack · ${m.connectionName}`;
     this.openForm({ kind: "slack", edit: src?.id ?? null, title: src?.title ?? null, named: own ? m.connection : null, secret: null, connection: m?.connection ?? null, browse: null, gen: 0, team: m?.team ?? null, teamName: m?.teamName ?? null,
-      origin: m?.origin ?? null, me: m?.me ?? null, meName: null, chans: { ...(m?.channels ?? {}) }, kinds: { ...(m?.kinds ?? {}) }, people: { ...(m?.people ?? {}) }, waits: [], looking: null, dms: { ...(m?.dms ?? {}) }, link: null, said: null, from: null,
+      origin: m?.origin ?? null, me: m?.me ?? null, meName: null, chans: { ...(m?.channels ?? {}) }, kinds: { ...(m?.kinds ?? {}) }, people: { ...(m?.people ?? {}) }, waits: [], looking: null, dms: { ...(m?.dms ?? {}) }, who: {}, handles: {}, link: null, said: null, from: null,
       everyone: !Object.keys(m?.people ?? {}).length, adding: false, lookback: m?.lookbackDays ?? 7 }, {
       slchan: ["", "A person, a channel, or a pasted Slack link", 0, search, (cx) => this.slackLink(a, cx)], slwho: ["", "A person", 0, who], sllink: ["", "A name for it here", 0, name],
     });
@@ -880,16 +882,16 @@ export default class Agent extends View {
     if (pasted) return [box, ...this.slackLinkPart(t, a, f, account, { btn, link, note })];
     if (loading && mine) return [box, note(`${idp}-loading`, "About 10 seconds. It reads names, never messages.", "muted")];
     const has = (x) => v.actions.includes(x), stop = Boolean(v.text) && v.state !== "no_match";
-    const missed = d && q ? d.missed ?? null : null, none = Boolean(d && q && !all.length) && !missed, told = !none ? "" : only ? `No one in ${account} matches “${d.query}”. Try part of their name.` : v.text ?? `Nothing in ${account} matches “${d.query}” so far.`;
+    const missed = d && q && (!only || d.missed?.what === "people") ? d.missed ?? null : null, none = Boolean(d && q && !all.length) && !missed, told = !none ? "" : only ? `No one in ${account} matches “${d.query}”. Try part of their name.` : v.text ?? `Nothing in ${account} matches “${d.query}” so far.`;
     return [box,
       !d && !b.error && !only && !pickedRows(f).length ? note(`${idp}-hint`, "Any mix works: only DMs, only channels, or both. For a group DM, paste a link to a message in it.", "muted") : null,
       stop ? note(`${idp}-${["error", "rate", "plan"].includes(v.state) ? "error" : v.state}`, v.text, "blocked") : null,
       none ? note(`${idp}-nomatch`, told, "working") : null,
-      missed && (!only || missed.what === "people") ? note(`${idp}-missed`, `Slack ${missed.why === "no_permission" ? "doesn't let this account search" : "couldn't search"} ${missed.what}${missed.why === "no_permission" ? "" : " this time"}${all.length ? `, so only ${missed.what === "people" ? "channels" : "people"} are listed` : ""}. ${missed.why === "no_permission" ? `${REGRANT.slack}, then search again.` : "Press Search to try again."}`, "working") : null,
+      missed ? note(`${idp}-missed`, `Slack ${missed.why === "no_permission" ? "doesn't let this account search" : "couldn't search"} ${missed.what}${missed.why === "no_permission" ? "" : " this time"}${all.length ? `, so only ${missed.what === "people" ? "channels" : "people"} are listed` : ""}. ${missed.why === "no_permission" ? `${REGRANT.slack}, then search again.` : "Press Search to try again."}`, "working") : null,
       all.length > 0 && q ? v_flex().id(`${idp}-found`).mt(8).flex_none().rounded(6).border_1().border_color(t.border).children(hits.rows.map((x, i) => {
         const on = only ? Object.hasOwn(f.people, x.id) : isOn(f, x);
         return h_flex().id(`${idp}-row-${i}`).h(30).px(10).gap(10).items_center().cursor_pointer().when(i > 0, (el) => el.border_t(1).border_color(t.border)).when(on, (el) => el.bg(t.selected)).hover((s) => s.bg(t.selected)).text_size(12.5)
-          .on_click((_e, cx) => { if (only) only(x, cx); else if (press(f, x)) this.lookTalks(a, cx); cx.notify(); })
+          .on_click((_e, cx) => { if (only) only(x); else press(f, x); this.lookTalks(a, cx); })
           .child(div().w(14).flex_none().text_color(on ? t.accent : t.dim).child(on ? "✓" : "○"))
           .child(h_flex().flex_1().min_w(0).gap(8).items_center().child(div().min_w(0).truncate().child(x.name)).when(Boolean(x.more), (el) => el.child(div().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(x.more))))
           .child(div().flex_none().text_size(11.5).text_color(t.muted).child(only ? "" : x.kind));
@@ -905,7 +907,7 @@ export default class Agent extends View {
   // Whose messages count in the picked channels: everyone's, or only some people's (and yours).
   slackWho(t, a, f, c, { btn, link, note, head }) {
     const names = Object.entries(f.people), adding = !f.everyone && Boolean(c) && (f.adding || !names.length);
-    const add = (x) => { if (Object.hasOwn(f.people, x.id)) delete f.people[x.id]; else { f.people[x.id] = personName(x.person); f.adding = false; this.box("slwho")?.set_value(""); } };
+    const add = (x) => { pressWho(f, x); if (Object.hasOwn(f.people, x.id)) { f.adding = false; this.box("slwho")?.set_value(""); } };
     return [head("always-sl-who-head", "In channels, count messages from"),
       this.chips(t, [{ id: "always-sl-everyone", label: "Everyone", on: f.everyone, go: () => { f.everyone = true; } }, { id: "always-sl-some", label: "Only some people", on: !f.everyone, go: () => { f.everyone = false; } }]),
       f.everyone || !(names.length || f.adding) ? null : h_flex().id("always-sl-people").mt(6).gap(8).flex_wrap().items_center().children(names.map(([id, n], i) => h_flex().id(`always-sl-person-${i}`).h(26).px(10).gap(6).flex_none().items_center().rounded(13).border_1().border_color(t.accent).bg(t.selected)

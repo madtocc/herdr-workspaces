@@ -375,8 +375,8 @@ export class SetupPage {
     return !r.pick && saved ? saved : null;
   }
   change(a, r, cx) {
-    const h = this.host, p = r.pick, src = this.sourceOf(r, a), whose = p?.connection ? this.conns(a.ws).find((c) => c.id === p.connection)?.identity ?? null : null;
-    const meta = p ? { ...(whose ? { team: whose.team, teamName: whose.teamName, origin: whose.origin, me: whose.user } : {}), ...(src?.meta ?? {}), ...p } : src?.meta ?? null;
+    const h = this.host, p = r.pick, src = this.sourceOf(r, a), conn = p?.connection ? this.conns(a.ws).find((c) => c.id === p.connection) ?? null : null, whose = conn?.identity;
+    const meta = p ? { ...(whose ? { team: whose.team, teamName: whose.teamName, origin: whose.origin, me: whose.user, connectionName: conn.name } : {}), ...(src?.meta ?? {}), ...p } : src?.meta ?? null;
     const words = (x) => String(x ?? "").split(/\s+/).filter(Boolean);
     const view = src?.view ?? (p && r.service === "custom" ? { command: p.command, folder: p.folder, scope: p.scope, secrets: words(p.secrets), origins: words(p.origins), folders: words(p.folders) } : null);
     const as = { id: r.id, title: p?.title ?? src?.title ?? "", meta, view };
