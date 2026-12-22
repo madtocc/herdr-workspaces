@@ -263,7 +263,9 @@ needs you and blue for unread updates only.
   in place with the exact text it would run and the folder it runs in, and Allow
   allows that text (only if the file still says exactly that). A waiting agent's
   Reply shows its screen and a box: Enter types your answer in, as if you were
-  there. A permission question or other menu is answered in the agent itself.
+  there. The answers you give most are chips over the box ("Sounds good", "Follow
+  your recommendations", "Go ahead"): a click sends one, ⌥-click (Alt+click) puts it
+  in the box to add to. A permission question or other menu is answered in the agent itself.
 - **One click goes there**: the agent, the run's tab or the run in History, the
   card on its board, the automation. An update is read once clicked; Mark all
   read and Clear read tidy the rest, and updates go after 7 days. A row's ×
@@ -758,7 +760,8 @@ ours at the end, after Privacy:
   (Every tab, or Hide agent tabs, the default: the bar leaves out tabs whose agent
   has a row in the Agents list), **Starting
   agents** (the Herdr guide for every agent, with Edit / Write one, and bringing
-  Claude and Antigravity agents back after a restart), **In the + menu** (which
+  Claude and Antigravity agents back after a restart), **Quick replies** (the up to
+  four answers a Reply shows as chips), **In the + menu** (which
   installed agents the + menu lists; the menu's "Choose agents…" opens
   this page).
 - **App icon**: how Herdr looks in the sidebar's top row and on the app itself
@@ -1110,7 +1113,7 @@ conversation's transcript and the folders Claude keeps for it under
 `~/.claude/`. That menu also types into an agent with `hc send` (Send a message,
 Compact), presses Esc there with `hc keys` (Interrupt) and puts a terminal or
 conversation id on the clipboard (`pbcopy`, `wl-copy` or `xclip`). Settings > Features,
-Settings > Agents (its Tab bar row), Settings > Automations, Settings > Files and Settings > Experimental write `~/.herdr/settings.jsonc` (the Files
+Settings > Agents (its Tab bar and Quick replies), Settings > Automations, Settings > Files and Settings > Experimental write `~/.herdr/settings.jsonc` (the Files
 section asks the system which apps open a text file, with `command -v` and `osascript` (on Linux,
 `xdg-mime` and the `.desktop` files that list its type), about
 a sample file it writes once under `~/.config/herdr-app/data/ws-settings/`); the switcher, the background

@@ -15,6 +15,9 @@
 //   - STARTING AGENTS: Herdr guide for every agent (herdr-ws-agent --guide on/off, Edit / Write
 //     one for ~/.herdr/AGENTS.md, which opens it in Files' one-file editor stacked over this window,
 //     floatfile.js; the window stays on Agents) and Bring agents back after a restart (herdr-ws-resume --on/--off).
+//   - QUICK REPLIES: the lines a Reply in the bell or Needs you shows as chips over its box, "quickReplies"
+//     in ~/.herdr/settings.jsonc (settingsfacts.js QUICK_SETTING, withQuickReply): a cell each with a ×,
+//     and a last one with a box (view.wsx.quickAdd) and Add.
 //   - IN THE + MENU: one row per installed agent (hidefacts.js: ~/.herdr/agent-menu.json,
 //     mirrored in shared "new-menu.hidden", knownAgents()).
 // - Skills: which agents can use each skill, and sharing one with those that can't (skills.js;
@@ -65,7 +68,7 @@ import { v_flex, h_flex, Popup, InputState, Input } from "gpui-base";
 import { theme, shared, setShared, home, appHome, readTextFile, writeTextFile, notify, checking, knownAgents, props, closeOverlay, openOverlay, window } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
-import { SETTINGS_FILE, EXPERIMENTS, FEATURES, FILES_SETTINGS, EDITOR_CATALOG, LINUX_APPS_SH, parseLinuxApps, AUTOMATIONS_SETTINGS, VAULT_SETTINGS, TABS_SETTING, ACTIVE_RECENT_SETTING, UPDATES_SETTING, withUpdatesCheck, parseSettings, withExperiment, withTabsSetting, tabsSetting, withActiveRecentSetting, activeRecentSetting, withFeature, withFileSetting, withAutomationSetting, withVaultSetting, experimentOn, featureOn, fileSetting, automationSetting, vaultSetting, appChoices, appLabel, automationCount, automationsLine, platformWords } from "./settingsfacts.js";
+import { SETTINGS_FILE, EXPERIMENTS, FEATURES, FILES_SETTINGS, EDITOR_CATALOG, LINUX_APPS_SH, parseLinuxApps, AUTOMATIONS_SETTINGS, VAULT_SETTINGS, TABS_SETTING, ACTIVE_RECENT_SETTING, UPDATES_SETTING, withUpdatesCheck, parseSettings, withExperiment, withTabsSetting, tabsSetting, withActiveRecentSetting, activeRecentSetting, QUICK_SETTING, quickWhy, withQuickReply, withFeature, withFileSetting, withAutomationSetting, withVaultSetting, experimentOn, featureOn, fileSetting, automationSetting, vaultSetting, appChoices, appLabel, automationCount, automationsLine, platformWords } from "./settingsfacts.js";
 import { BROKER_OPS, STATUS_ARGS, parseBrokerStatus, actionError, brokerView, pressBroker } from "./brokerfacts.js";
 import { ENGINE_STATUS_ARGS, ENGINE_INSTALL_ARGS, ENGINE_UNINSTALL_ARGS, SESSIONS_ARGS, PROFILES_ARGS, CLOSE_ARGS, CLOSE_ALL_ARGS, RESET_PROFILE_ARGS, INTRO as BROWSER_INTRO, NO_SESSIONS, NO_PROFILES, BUSY as BROWSER_BUSY, parseEngineStatus, parseSessions, parseProfiles, browserActionError, browserEngineView, pressBrowser, keepConfirm, sessionsMoved, sessionRow, profileRow, sessionsHeading, profileKey, UNLINK_ARGS, linkRows, linksMoved, addCookiesButton, addedLine, unlinkedLine, AFTER_MS } from "./browserfacts.js";
 import { HIDDEN, hiddenFile, parseHidden, saveHidden, shownAgents, countLine, notInstalledLine } from "./hidefacts.js";
@@ -74,6 +77,7 @@ import { resumeLine, COPY } from "./resumefacts.js";
 import { STATE_KEY as UPDATES_KEY, ASK_KEY as UPDATES_ASK, rowOf, checkNow, updateCommand, updateDot } from "./updatefacts.js";
 import { accountsInit, accountsShown, accountsPage } from "./accounts.js";
 import { skillsInit, skillsShown, skillsPage } from "./skills.js";
+import { tooSoon } from "./skillsfacts.js";
 import { openFloating, guideStarter } from "./floatfile.js";
 import { FLOAT_STAMPS, stampsSeen, stampsStart } from "./floatfacts.js";
 import { appIconInit, appIconShown, appIconPage } from "./appicon.js";
@@ -197,6 +201,9 @@ export function packageInit(view, cx) {
     quietFrom: InputState.new({ value: "", placeholder: "22:00" }),
     quietTo: InputState.new({ value: "", placeholder: "08:00" }),
     quietCustom: false,
+    quickAdd: InputState.new({ value: "", placeholder: "Add a reply" }), // Quick replies' box
+    quickFocused: false,
+    unread: null, // why settings.jsonc is there but couldn't be read
     broker: newBroker(),
     browser: newBrowser(),
     desk: null, // Desktop notifications: herdr-ws-notify --status's answer (deskfacts parseDeskStatus)
@@ -211,6 +218,10 @@ export function packageInit(view, cx) {
     input.on("change", (_e, cx) => cx.notify());
     input.on("submit", (_e, cx) => saveQuiet(view.wsx, cx));
   }
+  view.wsx.quickAdd.on("change", (_e, cx) => cx.notify());
+  view.wsx.quickAdd.on("submit", (_e, cx) => addQuick(view.wsx, cx));
+  view.wsx.quickAdd.on("focus", (_e, cx) => { view.wsx.quickFocused = true; cx.notify(); });
+  view.wsx.quickAdd.on("blur", (_e, cx) => { view.wsx.quickFocused = false; cx.notify(); });
   accountsInit(view, cx);
   skillsInit(view, cx);
   appIconInit(view);
@@ -317,9 +328,11 @@ async function load(x, wait = false) {
       // A write that started and finished during this read changed gen: the text read is from
       // before it, so it mustn't go back into the page or shared state.
       const gen = x.gen;
-      const text = await readTextFile(file()).catch(() => null);
+      let unread = null;
+      const text = await readTextFile(file()).catch((e) => { unread = errMsg(e).replace(/^`[^`]*`: /, ""); return null; });
       if (!x.busy && x.gen === gen) {
         x.text = text;
+        x.unread = unread;
         x.settings = parseSettings(text);
         // A hand edit of the file reaches the mods that follow it while this window is open
         // (ws-agents reads the file into shared state too, but only every minute).
@@ -471,6 +484,43 @@ function setAutomationSetting(x, key, value, cx) {
       x.text = next;
       x.settings = parseSettings(next);
       if (JSON.stringify(x.settings) !== JSON.stringify(shared("workspaces.settings") ?? null)) setShared("workspaces.settings", x.settings);
+    } catch (e) {
+      notify({ title: "Couldn't change it", body: errMsg(e), level: "error" });
+    }
+    x.gen += 1;
+    x.busy = false;
+    cx.notify();
+  });
+}
+
+// A quick answer added (Quick replies' Add, or Enter in its box) or taken out (a line's ×): one entry of
+// "quickReplies" changes in the file (withQuickReply, comments kept), and shared "workspaces.settings" gets the
+// whole parse, so the next Reply opened shows it. A file that can't be read is left alone. The box empties once
+// its line is in the file, unless something else was typed meanwhile.
+function addQuick(x, cx) {
+  const typed = x.quickAdd?.value() ?? "";
+  if (quickWhy(x.settings.quickReplies, typed)) return;
+  changeQuick(x, { add: typed }, cx, () => { if (x.quickAdd.value() === typed) x.quickAdd.set_value(""); });
+}
+function changeQuick(x, change, cx, done) {
+  if (x.busy || x.settings.error || x.unread) return;
+  x.busy = true;
+  x.gen = (x.gen ?? 0) + 1;
+  cx.spawn(async (cx) => {
+    try {
+      const old = await readTextFile(file());
+      const was = parseSettings(old);
+      const next = withQuickReply(old, change); // null: refused
+      if (next == null) {
+        throw new Error(was.error ? `${tilde(file())} isn't valid JSONC; fix it in the file first`
+          : (change.add != null && quickWhy(was.quickReplies, change.add))
+          || `"${QUICK_SETTING.key}" can't be changed safely from here; edit ${tilde(file())}`);
+      }
+      if (next !== old) await writeTextFile(file(), next, old);
+      x.text = next;
+      x.settings = parseSettings(next);
+      if (JSON.stringify(x.settings) !== JSON.stringify(shared("workspaces.settings") ?? null)) setShared("workspaces.settings", x.settings);
+      done?.();
     } catch (e) {
       notify({ title: "Couldn't change it", body: errMsg(e), level: "error" });
     }
@@ -1000,6 +1050,36 @@ function button(t, id, label, onClick, tip = "") {
     .on_click(onClick).child(label);
 }
 
+// Quick replies: a cell per line with a quiet ×, then the box and Add. A settings file that can't be used gets the
+// pages' red box over the card, the default three greyed under it.
+function quickGroup(t, x) {
+  const lines = x.settings.quickReplies;
+  // When the lines last moved: a × pressed within 500 ms of it does nothing (a double-click would take the next one too).
+  const seen = JSON.stringify(lines);
+  if (x.quickSeen !== seen) { if (x.quickSeen != null) x.quickAt = Date.now(); x.quickSeen = seen; }
+  const bad = x.settings.error ? `isn't valid JSONC (${x.settings.error})` : x.unread ? `can't be read (${x.unread})` : null;
+  const typed = x.quickAdd?.value() ?? "";
+  const why = bad ? `${tilde(file())} can't be changed until it's fixed` : quickWhy(lines, typed);
+  const cells = lines.map((line, i) => cell(`wsx-q-${i}`)
+    .child(div().id(`wsx-q-${i}-line`).flex_1().min_w(0).truncate().text_size(13.5).text_color(bad ? t.muted : t.foreground).child(line))
+    .child(h_flex().id(`wsx-q-${i}-x`).size(24).flex_none().rounded(6).items_center().justify_center().text_color(t.dim)
+      .when(Boolean(bad), (el) => el.opacity(0.4))
+      .when(!bad, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Remove")
+        .on_click((_e, cx) => { if (!tooSoon(x.quickAt, Date.now())) changeQuick(x, { remove: line, at: i }, cx); }))
+      .child(svg("mods/workspace-chrome/x.svg").size(13))));
+  const add = cell("wsx-q-add").gap(8)
+    .when(Boolean(x.quickAdd), (el) => el.child(Input.new(x.quickAdd).flex_1().min_w(0).h(28).px(9).rounded(6).border_1()
+      .border_color(x.quickFocused ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground)))
+    .child(h_flex().id("wsx-q-add-go").h(28).px(12).flex_none().items_center().rounded(7).border_1().border_color(t.border).bg(t.raised)
+      .text_size(13).text_color(t.foreground)
+      .when(Boolean(why), (el) => el.opacity(0.45).tooltip(why))
+      .when(!why, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => addQuick(x, cx)))
+      .child("Add"));
+  return group(t, QUICK_SETTING.title, [...(lines.length ? cells : [stateRow(t, "wsx-q-none", "empty", "No quick replies: a Reply shows only its box.")]), add],
+    `Shown as chips over the box when you Reply to an agent from the bell or Needs you. A click sends it; ${window()?.platform === "macos" ? "⌥-click" : "Alt+click"} puts it in the box.`,
+    { above: bad ? badFile(t, x, `${tilde(file())} ${bad}. Defaults stay in effect until it's fixed.`, 0, 8) : null });
+}
+
 function agentsPage(t, x) {
   const g = x.guide ?? { on: true, bytes: 0 };
   const guideSize = g.bytes < 1024 ? `${g.bytes} bytes` : `${(g.bytes / 1024).toFixed(1)} KB`;
@@ -1048,6 +1128,7 @@ function agentsPage(t, x) {
       x.resume && !r.ready ? v_flex().items_start().gap(8).child(div().child(resumeNote)).child(resumeCopy) : resumeNote,
       toggle(t, "wsx-s-resume-switch", r.on, (_e, cx) => flipResume(x, cx)),
       Boolean(x.resume && !r.ready && r.on))]),
+    quickGroup(t, x),
     // Each installed agent a row of the card; checking and none are a row too. The sentence over
     // the list, the not-installed line and the closing sentence are its caption.
     group(t, "In the + menu", installed.length ? installed.map((a) => {
@@ -1494,6 +1575,6 @@ function browserPage(t, x, view) {
 // The page: the window's body shows it for our section ids ("features", "agents", "appicon", "skills", "accounts", "automations", "files", "vault", "browser" and "experimental").
 export function packagePage(view) {
   const t = theme();
-  const x = view.wsx ?? (view.wsx = { text: null, settings: parseSettings(null), resume: null, guide: null, known: [], hidden: [], busy: false, gen: 0, hiding: 0, loading: null, apps: null, appsLoading: false, quietFrom: null, quietTo: null, broker: newBroker(), browser: newBrowser() });
+  const x = view.wsx ?? (view.wsx = { text: null, settings: parseSettings(null), resume: null, guide: null, known: [], hidden: [], busy: false, gen: 0, hiding: 0, loading: null, apps: null, appsLoading: false, quietFrom: null, quietTo: null, quickAdd: null, broker: newBroker(), browser: newBrowser() });
   return view.section === UPDATES_SECTION.id ? page(updatesBlock(view)) : view.section === "features" ? featuresPage(t, x) : view.section === "automations" ? automationsPage(t, x, view) : view.section === "files" ? filesPage(t, x, view) : view.section === "vault" ? vaultPage(t, x, view) : view.section === "browser" ? browserPage(t, x, view) : view.section === "experimental" ? experimentalPage(t, x) : view.section === "accounts" ? accountsPage(t, view) : view.section === "skills" ? skillsPage(t, view) : view.section === "appicon" ? appIconPage(t, view) : agentsPage(t, x);
 }

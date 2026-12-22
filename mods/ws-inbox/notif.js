@@ -769,8 +769,9 @@ export function summaryOf(items) {
 export const SIZES = { width: 392, max: 556, head: 43, summary: 20, scope: 30, listPad: 12, section: 28, row: 72, rowShort: 53, undoRow: 76, foot: 35, empty: 196, frame: 2 };
 // noted: a note of the list's own stands in the detail's place (Investigate with the sidebar away), so a row
 // without a detail line gets one.
-export const rowHeight = (it, open = null, peek = null, noted = false) => (it.undo ? SIZES.undoRow : (it.detail || it.goneNote || noted ? SIZES.row : SIZES.rowShort) + (it.allow || it.reply || it.investigate || it.button || it.hand ? 4 : 0))
-  + (open === "allow" && it.allow ? allowPanelHeight(it.allow) : open === "reply" && it.reply ? replyPanelHeight(peek) : 0);
+// quick: an open Reply shows its line of quick answers.
+export const rowHeight = (it, open = null, peek = null, noted = false, quick = false) => (it.undo ? SIZES.undoRow : (it.detail || it.goneNote || noted ? SIZES.row : SIZES.rowShort) + (it.allow || it.reply || it.investigate || it.button || it.hand ? 4 : 0))
+  + (open === "allow" && it.allow ? allowPanelHeight(it.allow) : open === "reply" && it.reply ? replyPanelHeight(peek, quick) : 0);
 export const headHeight = ({ summary = false, multiWs = false } = {}) => SIZES.head + (summary ? SIZES.summary : 0) + (multiWs ? SIZES.scope : 0);
 // The popup's height for these items: header, sections and rows, footer; at most SIZES.max.
 export function panelHeight(items, { multiWs = false } = {}) {
@@ -1012,6 +1013,40 @@ export function replyPress({ pending = null, text = "", peek = null, address = n
   return { go: true, note: null };
 }
 
+// Why nothing can be sent from an open Reply whatever its box holds (Send's tooltip then, and its quick answers'),
+// or null: a reply on its way, no screen read yet, a menu on it. peek: the screen drawn; busy: askState says so.
+export function replyOff({ busy = false, peek = null } = {}) {
+  return busy ? "Sending…" : !peek?.ok ? "Its screen shows here first" : isMenuScreen(peek.lines) ? MENU_NOTE : null;
+}
+
+// A Reply's quick answers: chips between the screen and the box, one line each, from "quickReplies" in
+// ~/.herdr/settings.jsonc (settingsfacts.js reads it into shared "workspaces.settings": at most four lines, an empty
+// list for none). A click sends its line through replyPress, as Send does with it in the box; ⌥-click puts it in the
+// box (withQuick). QUICK_DEFAULTS: settingsfacts.js QUICK_SETTING's three, until those settings are there.
+export const QUICK_DEFAULTS = ["Sounds good", "Follow your recommendations", "Go ahead"];
+export const quickReplies = (settings) => (Array.isArray(settings?.quickReplies) ? settings.quickReplies : QUICK_DEFAULTS);
+// The box's text with a quick answer added at its end (after a space when something is typed).
+export const withQuick = (typed, line) => { const s = String(typed ?? ""); return !s.trim() ? line : /\s$/.test(s) ? s + line : `${s} ${line}`; };
+// A chip's tooltip: its whole line (the chip may be cut) and what ⌥ does, or why it's off.
+export const quickTip = (line, off, mac = true) => off ?? `${line} · ${mac ? "⌥-click" : "Alt+click"} to add to it first`;
+// Which chips may be cut when the line is too narrow for them all (true each): the longest ones, so a short answer
+// stays whole beside a long one. Widths are about QUICK_CHAR a character, a capital QUICK_CAP, a wide one (Chinese,
+// Japanese, Korean, an emoji, M and W) QUICK_WIDE; room is the bell's (Needs you has more). quickShrink: a chip's
+// flex_shrink, at least 1, so a line reckoned too narrow is still cut and never leaves the row.
+export const QUICK_H = 22, QUICK_GAP = 5, QUICK_PAD = 8, QUICK_TEXT = 11;
+const QUICK_CHAR = 5.6, QUICK_CAP = 7.5, QUICK_WIDE = 11, QUICK_ROOM = 342;
+const WIDE = /[MW@\u1100-\u11ff\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]|[\ud800-\udbff]/;
+export const quickShrink = (cut) => (cut ? 100 : 1);
+export function quickCuts(lines) {
+  const w = lines.map((l) => [...l].reduce((n, c) => n + (WIDE.test(c) ? QUICK_WIDE : /[A-Z]/.test(c) ? QUICK_CAP : QUICK_CHAR), 2 * QUICK_PAD + 2));
+  let room = QUICK_ROOM - QUICK_GAP * (lines.length - 1), left = lines.length, whole = -1;
+  // The even share, again without the ones that fit in it, until none more does.
+  for (const x of [...w].sort((a, b) => a - b)) { if (x > room / left) break; whole = x; room -= x; left -= 1; }
+  // All fit by this reckoning: a wider font still cuts the longest first.
+  const most = Math.max(...w);
+  return w.map((x) => (left ? x > whole : x === most));
+}
+
 // The same for Hand to agent on a pull request row (the bell's and Needs you's). pending: askState of a hand already
 // asked from this view (null: none). In order: one on its way; within 500 ms of rows moving; the switcher away. A
 // second press while a hand is on can't happen here (the row has no button then); one from the other view within the
@@ -1047,12 +1082,12 @@ export function codeLines(text, cols = 44) {
 // The panels' heights, so the popup is as tall as what it draws. Allow: the command box (CODE_LINE a row, at
 // most CODE_ROWS rows shown; it scrolls beyond), the folder line, the buttons. Reply: the screen's lines,
 // wrapped at PEEK_COLS (PEEK_LINE a row, at most PEEK_ROWS shown; it scrolls beyond; one while it reads), the
-// box with Send, the line under it.
+// line of quick answers when there are any, the box with Send, the line under it.
 export const CODE_LINE = 16, CODE_ROWS = 9, PEEK_LINE = 15;
 export const codeBoxHeight = (text) => Math.min(CODE_ROWS, codeLines(text)) * CODE_LINE + 16;
 export const allowPanelHeight = (allow) => 8 + codeBoxHeight(allow?.text) + 6 + 18 + 8 + 26;
 export const peekBoxHeight = (peek) => Math.max(1, Math.min(PEEK_ROWS, peek?.lines?.length ? codeLines(peek.lines.join("\n"), PEEK_COLS) : 0)) * PEEK_LINE + 12;
-export const replyPanelHeight = (peek) => 8 + peekBoxHeight(peek) + 8 + 28 + 6 + 16;
+export const replyPanelHeight = (peek, quick = false) => 8 + peekBoxHeight(peek) + (quick ? 8 + QUICK_H : 0) + 8 + 28 + 6 + 16;
 
 // What hc said went wrong, in its words: a JSON error's message, else the first line it printed, without its
 // "error:" word. At most 200 characters.
