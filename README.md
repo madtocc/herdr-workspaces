@@ -408,6 +408,11 @@ workspace: a tab in the tab bar of each of its spaces.
   agent with **Generate**, whose ▾ picks the agent, model and effort, following
   your `PR.md` rules and the repo's pull request template; previewed as
   Markdown), with a nudge toward Conventional Commits where the repo uses them.
+- **Push and Pull in Changes**: beside the branch, `↑2 ↓1` says how far the
+  checkout is ahead of and behind its upstream. **Push** sends your commits where
+  there's no pull request to open (on the default branch it asks first, in the
+  button), and **Pull** only fast-forwards. When git refuses a pull, the reason
+  is there with **Hand to agent**, and nothing in the checkout has changed.
 
 - **Merge…** on a row whose pull request is open, ready and without conflicts
   opens the same dialog as a board card's, and the row says Merged once GitHub
@@ -1194,7 +1199,11 @@ deletes its folder with `git worktree remove`; the branch stays. On a branch wit
 base lacks, Changes reads `origin`'s default branch and the count (`git remote`, `symbolic-ref`,
 `rev-list`) and asks `gh pr list --head` with your login whether it has a pull request: when the
 branch or its last commit changes, on Refresh, after one is opened and at most every 10 minutes,
-never while Herdr's window is behind. An agent's right-click menu and the palette's Open PR… read the
+never while Herdr's window is behind. It runs `git fetch origin` for the checkout shown when it's first
+shown, about every 5 minutes while it's in sight and on Refresh, never asking for a password; Push runs `git
+ls-remote origin` and `git push --set-upstream origin <branch>`, Pull `git pull --ff-only`, and Hand to agent on a refused Pull messages the agent
+in that checkout or starts the workspace's default one there.
+An agent's right-click menu and the palette's Open PR… read the
 same when you press them, and ask GitHub only for a branch with commits its base lacks, at most every
 5 minutes per branch and last commit. Push & PR… and every Open PR… read the branch's commits
 and the base's last 20 subjects (`git log`) and the workspace's `workspace.jsonc`; Create PR runs
