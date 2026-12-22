@@ -438,7 +438,9 @@ async function loadTasks(id) {
 // that may be built, or no answer (spec start then says it to the agent).
 async function cardNever(ws, file) {
   const text = await readTextFile(expand(file)).catch(() => null);
-  const spec = text === null ? null : field(split(text).head, "spec");
+  const head = text === null ? "" : split(text).head, spec = field(head, "spec");
+  const deleted = cantBuild(null, { deletedSpec: field(head, "deleted_spec") });
+  if (deleted) return deleted.why;
   if (!spec) return null;
   try {
     const r = await exec(`${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`, ["spec", "show", spec, "--workspace", ws, "--json"], { timeout: 15000 });

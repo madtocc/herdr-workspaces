@@ -319,6 +319,15 @@ export default class Specs extends View {
     if (ch?.sent?.spec && ch.workspace === this.workspace && ch.at !== this.sentAt && Date.now() - ch.at < 15000) { this.sentAt = ch.at; this.sent[ch.sent.spec] = { ...ch.sent, at: ch.at }; cx.notify(); }
     // Withdrawn by its dialog: read again at once, so the page behind it doesn't go on offering Withdraw….
     if (ch?.withdrawn && ch.workspace === this.workspace && ch.at !== this.withdrawnAt && Date.now() - ch.at < 15000) { this.withdrawnAt = ch.at; delete this.back[ch.withdrawn]; this.load(cx); }
+    // Deleted by its dialog: off the list at once, with what was kept here about it.
+    if (ch?.deleted && ch.workspace === this.workspace && ch.at !== this.deletedAt && Date.now() - ch.at < 15000) {
+      this.deletedAt = ch.at;
+      const its = this.specs.find((x) => x.id === ch.deleted);
+      for (const m of [this.back, this.made, this.sent, this.prs, this.picks, this.changing, this.answerError, this.putBackError, this.putBackSeen]) delete m[ch.deleted];
+      if (its) { delete this.specShows[specKey(its)]; this.specs = this.specs.filter((x) => x !== its); this.noteChange(); }
+      this.load(cx);
+      cx.notify();
+    }
     // A pull request opened from here (or anywhere) for a decision's own branch: its row says so.
     const pr = shared("workspaces.pr.opened") ?? null;
     if (pr?.at && pr.at !== this.prSeen) {
@@ -1391,6 +1400,7 @@ export default class Specs extends View {
       case "ask": return typeof dialogs.openAskSpec === "function" ? dialogs.openAskSpec({ workspace: ws, spec: s }) : this.missing("Ask for changes on a spec", cx);
       case "accept": case "decline": case "cards": case "spec-back": return this.specAct(b.act, s, cx);
       case "withdraw": { const bd = this.specBuildCtx(s); return dialogs.openWithdraw({ workspace: ws, spec: s, building: Boolean(bd?.builder), card: Boolean(bd) }); }
+      case "delete": return dialogs.openDelete({ workspace: ws, spec: s });
       case "settle": return this.specAct(b.id, s, cx, ["spec", "settle", s.id, b.arg.decision, b.arg.answer, "--me", ...(s.file ? ["--at", s.file] : [])]);
       case "check-again": return this.checkAgain(b.id, s.id, cx);
       case "go-check": return this.goToCheck(b.arg?.terminal, cx);
@@ -2594,7 +2604,7 @@ export default class Specs extends View {
       round, answerError: s.id ? this.answerError[s.id] ?? null : null, changing: show ? this.isChanging(s, show) : false,
       putBackError: this.refusalOf(s, build) };
     const { strips, head } = specActions(s, show, ctx);
-    const GUARDED = new Set(["accept", "decline", "cards", "build", "start-again", "put-back", "withdraw", "spec-back", "settle", "check-again", "go-check", "recheck", "carry-on", "go-to", "go-builder", "open-card", "open-pr", "open-decision", "send-answers", "save-answers", "change-answers", "keep-answers"]);
+    const GUARDED = new Set(["accept", "decline", "cards", "build", "start-again", "put-back", "withdraw", "delete", "spec-back", "settle", "check-again", "go-check", "recheck", "carry-on", "go-to", "go-builder", "open-card", "open-pr", "open-decision", "send-answers", "save-answers", "change-answers", "keep-answers"]);
     // The buttons that only open or show something stay on while workspace.jsonc has a mistake (Take the
     // recommendations only picks).
     const READS = new Set(["open-file", "open-doc", "open-decision", "go-to", "go-check", "go-builder", "open-card", "open-pr", "take-recs", "change-answers", "keep-answers"]);

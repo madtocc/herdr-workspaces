@@ -709,7 +709,7 @@ export function actionArgs(what, d) {
 
 // herdr-ws-spec arguments that change something (a decision, a spec, .herdr.json, told lines, the block).
 const WRITE_VERBS = new Set(["accept", "decline", "reopen", "seen", "covers", "send-back", "ask", "review", "new", "set", "on"]);
-const SPEC_WRITES = new Set(["accept", "decline", "ask", "answer", "cards", "review", "propose", "new", "withdraw", "put-back", "settle", "code-check"]);
+const SPEC_WRITES = new Set(["accept", "decline", "ask", "answer", "cards", "review", "propose", "new", "withdraw", "put-back", "delete", "settle", "code-check"]);
 export function writeArgs(args) {
   const a = Array.isArray(args) ? args.map(String) : [];
   return a[0] === "spec" ? SPEC_WRITES.has(a[1]) : WRITE_VERBS.has(a[0]);
@@ -916,6 +916,13 @@ export function statusWords(status) {
 function withdrawnWords(s, now, sep = " ") {
   const w = when(s.withdrawn_at, now);
   return `Withdrawn${w === "today" ? " today" : w ? `${sep}${w}` : ""}`;
+}
+// What Delete…'s dialog says of the decisions a withdrawn spec still waits with, or "": they stay, and nobody is asked again.
+export function deleteWords(s) {
+  const open = openOf(s);
+  if (!open.length) return "";
+  const reads = open.some((d) => d.check?.terminal && !d.waits);
+  return `${open.length === 1 ? `“${open[0].title}” still waits for an answer: it stays` : `${open.length} decisions still wait for an answer: they stay`} in force and won't be asked about again.${reads ? " The agent reading the code is closed." : ""}`;
 }
 // Its decisions still in force that are the person's to keep or take out: those the withdrawal couldn't change, and those an
 // agent reads the code for (checkfacts.js). askedOf: the ones that wait for the person now.
@@ -1323,6 +1330,8 @@ export function specActions(s, show, ctx = {}) {
     // Those that wait for the person first.
     for (const d of [...askedOf(s), ...openOf(s).filter((x) => !x.waits)]) strips.push(settleStrip(d));
     head.push(openFile);
+    // Every declined spec has it, withdrawn or never accepted.
+    head.push(B("delete", "Delete…", { quiet: true, ...(s.repo ? { off: true, tip: `It's kept in ${s.repo}: remove it there, on a branch with a pull request` } : { tip: "Moves it to the Trash" }) }));
     if (s.withdrawn_at) head.push(B("spec-back", "Put it back", { ...(s.repo ? { off: true, tip: `It's kept in ${s.repo}: change its status there` } : { tip: "Accepted again, with the decisions that went with it" }) }));
   }
   // One filled button: the first strip's, else the head's.

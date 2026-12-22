@@ -1441,7 +1441,7 @@ export function checkLine(skills = {}) {
 // which; and how a spec is built (BUILD_RULE), which every agent where Specs is on is told.
 export function specLine(file) {
   const shape = file ? `To shape a new feature, use the \`spec\` skill (\`${file}\`) before planning: it asks the person the real choices, writes one spec and stops for approval. A fix, a refactor or a routine change needs no spec. ` : "";
-  return `${shape}A card with \`spec:\` is a spec's one card, already shaped: build its slices. A card with \`shape: skip\` is built as written. ${BUILD_RULE} When you make a worktree for a card yourself, add its branch to the card's front matter (\`branch: <name>\`), so the reviews and the pull request watch find the card; a spec's card gets it from \`spec start\`.`;
+  return `${shape}A card with \`spec:\` is a spec's one card, already shaped: build its slices. A card whose spec was withdrawn, declined or deleted (\`deleted_spec:\`), or isn't there, isn't built: stop and say so. A card with \`shape: skip\` is built as written. ${BUILD_RULE} When you make a worktree for a card yourself, add its branch to the card's front matter (\`branch: <name>\`), so the reviews and the pull request watch find the card; a spec's card gets it from \`spec start\`.`;
 }
 // How a spec is built, the one rule every agent is told (agent-block, the agent guide, the spec skill, Build slices…'
 // first message and the message after Accept say it in these words or point to the commands).
@@ -2722,10 +2722,11 @@ export function specCardOf(cards, specId) {
   return mine.find((c) => Array.isArray(c.rows)) ?? mine[0] ?? null;
 }
 
-// Why a card can't be a spec's card, or null: it is another spec's card (its spec: names another spec), or a slice
-// card (slice:, the old way of a card per slice).
+// Why a card can't be a spec's card, or null: it was a deleted spec's (deleted_spec:), it is another spec's card (its
+// spec: names another spec), or a slice card (slice:, the old way of a card per slice).
 export function specCardProblem(card, specId) {
   if (!card) return null;
+  if (lowId(card.deletedSpec)) return `${card.id} was the card of ${String(card.deletedSpec).trim()}, which was deleted: it isn't another spec's.`;
   if (lowId(card.slice)) return `${card.id} is a slice card (slice: ${String(card.slice).trim()}), so it can't hold the spec's slices.`;
   if (lowId(card.spec) && lowId(card.spec) !== lowId(specId)) return `${card.id} is the card of ${String(card.spec).trim()}: a card holds one spec.`;
   return null;

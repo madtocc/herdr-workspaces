@@ -83,6 +83,8 @@ export function cardFromText(text, name, file) {
     github_item: field(head, "github_item"),
     adrs: adrsOf(head),
     spec: field(head, "spec"),
+    // Its spec, once Delete… took it: no spec: line then, so no other spec's card (nobuildfacts.js cantBuild).
+    deletedSpec: field(head, "deleted_spec"),
     slice: field(head, "slice"),
     parent: field(head, "parent"),
     // A group card (Build together…: tasks/group-<slug>.md, no ticket id): "group"; else null.

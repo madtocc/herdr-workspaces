@@ -33,7 +33,7 @@ import { PICK_ORDER, PICK_NAMES, pickKey, presetOwn, effectivePick, pickSummary,
 import { startCheck, readPick, presetNamed, specStatus, spec, startRecord, repoInfo, startSpec, addDocuments, listDocs, docsDirOf, resolvePick, resolveBuild } from "./launch.js";
 import { buildPickWords, buildArgs, withBuildPick, parseBuildPick, buildOwn, NO_RUN } from "./buildfacts.js";
 import { RunOn } from "./runon.js";
-import { handArgs } from "./viewfacts.js";
+import { handArgs, deleteWords } from "./viewfacts.js";
 
 // Each dialog's size, for openOverlay.
 export const DIALOG_SIZE = { record: { width: 540, height: 460 }, replace: { width: 540, height: 540 }, ask: { width: 520, height: 290 }, picker: { width: 400, height: 330 },
@@ -62,6 +62,8 @@ export const openWithdraw = ({ workspace, spec, building = false, card = false }
   const n = (spec.decisions ?? []).filter((d) => d.own === true && d.status === "accepted").length;
   return openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, width: 540, height: (n ? 206 + Math.min(n, 5) * 60 : 176) + (building ? 56 : 0) + (card ? 58 : 0), props: { dialog: "withdraw", workspace, spec } });
 };
+// Delete…, a declined spec to the Trash.
+export const openDelete = ({ workspace, spec }) => openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, width: 440, height: deleteWords(spec) ? 200 : 150, props: { dialog: "delete", workspace, spec } });
 // It doesn't (state 36): Ask for changes' dialog, titled for a criterion left to check by hand; it
 // records the person's differs with their sentence (viewfacts handArgs), which herdr-ws-spec sends to
 // the criterion's slice card and its agent. criterion: { n, text, card, cardStatus, inSlice }.
@@ -1315,6 +1317,55 @@ class WithdrawDialog {
   }
 }
 
+// A declined spec's folder to the Trash (herdr-ws-spec spec delete), in one confirmation. A decision its withdrawal still
+// waited with is named: it stays in force, and nobody is asked about it again. What couldn't be cleared is said before it closes.
+class DeleteDialog {
+  constructor(p, cx) {
+    this.p = p;
+    this.d = p.spec ?? {};
+    this.handle = cx.focus_handle();
+    this.busy = false;
+    this.error = null;
+    this.done = null; // deleted, with something left to say: its lines
+    this.handle.focus();
+  }
+  close() { if (!this.busy) closeOverlay(this.p.overlay); }
+  go(cx) {
+    if (this.busy || this.done) return;
+    this.busy = true; this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let r = null;
+      try { r = await spec(["spec", "delete", this.d.id, "--me", ...(this.d.file ? ["--at", this.d.file] : []), "--workspace", this.p.workspace]); } catch (e) { this.error = message(e); }
+      this.busy = false;
+      if (r) {
+        setShared("workspaces.specs.changed", { workspace: this.p.workspace, at: Date.now(), deleted: this.d.id });
+        if (!r.problems?.length) { notify({ title: "Spec deleted", body: r.message, level: "success" }); closeOverlay(this.p.overlay); return; }
+        this.done = [r.message, ...r.problems];
+      }
+      cx.notify();
+    });
+  }
+  render(_cx) {
+    const t = theme(), done = this.done, waits = deleteWords(this.d);
+    const onClose = (_e, cx) => { cx.stop_propagation(); this.close(); };
+    const line = (x) => div().flex_none().pt(6).text_size(12.5).line_height("18px").text_color(t.muted).child(x);
+    return v_flex().id("delete-dialog").track_focus(this.handle).size_full().min_h(0).p(18).bg(t.popover).text_size(13).text_color(t.foreground)
+      .on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose)
+      .on_key_down((e, cx) => { if (e.key === "enter" && !e.is_held && (e.modifiers?.platform || e.modifiers?.control)) { this.go(cx); cx.stop_propagation(); } })
+      .child(div().flex_none().text_size(15).font_semibold().child(done ? `${this.d.title} is deleted` : `Delete ${this.d.title}?`))
+      .child(v_flex().id("delete-body").flex_1().min_h(0).overflow_y_scrollbar()
+        .when(Boolean(done), (el) => el.children((done ?? []).map(line)))
+        .when(!done, (el) => el.child(line("The spec moves to the Trash. To get it back, take it out of there. Decisions still in force stay.")))
+        .when(!done && Boolean(waits), (el) => el.child(line(waits).text_color(t.foreground)))
+        .when(!done && Boolean(this.error), (el) => el.child(line(this.error).text_color(t.blocked))))
+      .child(h_flex().flex_none().pt(14).gap(8).items_center().justify_end()
+        .when(!done, (el) => el.child(button(t, "delete-cancel", "Cancel", false, !this.busy, () => this.close()))
+          .child(button(t, "delete-go", this.busy ? "Moving to Trash…" : "Move to Trash", true, !this.busy, (cx) => this.go(cx), ["Move to Trash", "Moving to Trash…"])))
+        .when(Boolean(done), (el) => el.child(button(t, "delete-close", "Close", true, true, () => this.close()))));
+  }
+}
+
 // --- The picker alone (a popup beside the starting steps' buttons) ---
 
 class PickerPopup {
@@ -1334,7 +1385,7 @@ class PickerPopup {
   }
 }
 
-const KINDS = { record: RecordDialog, replace: RecordDialog, ask: AskDialog, picker: PickerPopup, "start-spec": StartSpecDialog, "ask-spec": AskDialog, "hand-differs": AskDialog, withdraw: WithdrawDialog };
+const KINDS = { record: RecordDialog, replace: RecordDialog, ask: AskDialog, picker: PickerPopup, "start-spec": StartSpecDialog, "ask-spec": AskDialog, "hand-differs": AskDialog, withdraw: WithdrawDialog, delete: DeleteDialog };
 
 // From the view's init: makes the dialog its props ask for.
 export function initDialog(view, p, cx) {

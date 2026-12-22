@@ -800,9 +800,10 @@ export default class Board extends View {
     if (!first && this.loaded && at?.workspace === this.workspace) this.load(cx);
   }
 
-  // Why no agent may start on this card (nobuildfacts.js: its spec was withdrawn or declined), or null. Its own spec:,
+  // Why no agent may start on this card (nobuildfacts.js: its spec was withdrawn, declined or deleted, or isn't there), or null. Its own spec:,
   // else, for a card with slice cards under it, the spec most of them name.
   noBuild(task) {
+    if (task?.deletedSpec) return cantBuild(null, task);
     const id = String(task?.spec ?? "").trim() || (task && !isGroupCard(task) && !offersStart(this.slices, task) ? mainSpecOf(task, this.tasks) : "");
     if (!id) return null;
     return cantBuild(this.tasks.find((x) => String(x.spec ?? "").toLowerCase() === id.toLowerCase() && x.specInfo)?.specInfo ?? null);
@@ -1203,11 +1204,11 @@ export default class Board extends View {
           const now = agentOf({ ...task, terminal: field(head, "terminal"), tab: field(head, "tab") }, agents(), terminals());
           if (now?.live) throw new Error(`Its builder (${now.name}) is running already: Go to on the card shows it.`);
         }
-        // Never on the card of a spec that was withdrawn or declined, read now: every start comes through here (the card's
+        // Never on the card of a spec that was withdrawn, declined or deleted, or isn't there, read now: every start comes through here (the card's
         // buttons, Start with…, Build slices…, Specs' own Start, Build and Start again…). A group's plan leaves such a card out.
         const specId = String(task.spec ?? "").trim() || (build && !isGroupCard(task) ? mainSpecOf(task, this.tasks) : "");
         const info = specId ? await specInfo(def.id, specId) : null;
-        const never = cantBuild(info);
+        const never = cantBuild(info, task);
         if (never) throw new Error(never.why);
         // A card with its own worktree runs there, unless it's made a new one or Start with… says where.
         const tree = !worktree && !over && task.worktree ? expand(task.worktree) : null;
@@ -1848,7 +1849,8 @@ export default class Board extends View {
       const info = main ? this.tasks.find((x) => String(x.spec ?? "").toLowerCase() === main && x.specInfo)?.specInfo ?? null : null;
       // An odd card file must cost this button at most, never the board.
       let plan = null;
-      try { plan = def ? planOf(def, task, this.tasks, info, ag, tm) : null; }
+      // One whose spec was deleted: its rows as they were, for the greyed button.
+      try { plan = def ? planOf(def, task.deletedSpec ? { ...task, spec: task.deletedSpec } : task, this.tasks, info, ag, tm) : null; }
       catch (e) { console.error(`ws-board: Build slices on ${task.id}: ${message(e)}`); }
       // Open PR… per unit with commits and no pull request (a spec card's repos), beside Build where both are.
       const prs = acts.buttons.includes("openpr") ? this.openPrButtons(task, t, inline ? "row" : "card") : [];
@@ -2243,7 +2245,7 @@ export default class Board extends View {
         const row = (two ? v_flex().py(3).gap(1) : h_flex().h(24).gap(8).items_center())
           .id(`slice-${task.id}-${r.id}`).px(4).rounded(5).text_size(12)
           .cursor_pointer().hover((s) => s.bg(t.hover))
-          .tooltip(kids.rows ? `${tip}. ${task.specsOn === true ? "Click to open the spec in Specs" : "Click to open the card"}` : kids.nest ? `${tip}. Click to open the card` : tip)
+          .tooltip(kids.rows ? `${tip}. ${this.showsSpec(task) ? "Click to open the spec in Specs" : "Click to open the card"}` : kids.nest ? `${tip}. Click to open the card` : tip)
           .on_mouse_down("left", stop)
           .on_click((_e, cx) => {
             cx.stop_propagation();
@@ -2272,10 +2274,12 @@ export default class Board extends View {
   // A spec card's row: the spec in Specs (its Specs tab, that spec selected: shared workspaces.specs.open, then the
   // switcher shows the screen), or the card's dialog when Specs is off for the workspace, or no switcher runs to
   // show it (Specs takes the ask only while the switcher is there: "Is the switcher there?").
+  // One whose spec was deleted, or isn't there, opens its card too.
+  showsSpec(task) { return task.specsOn === true && Boolean(String(task.spec ?? "").trim()) && task.specInfo?.state !== "gone"; }
   openSpecOf(task) {
     const alive = shared("workspaces.switcher.alive") ?? null;
     const d = Date.now() - Number(alive?.at ?? 0);
-    if (task.specsOn !== true || !String(task.spec ?? "").trim() || !(d >= 0 && d < 15000)) return this.openTask(task);
+    if (!this.showsSpec(task) || !(d >= 0 && d < 15000)) return this.openTask(task);
     setShared("workspaces.specs.open", { workspace: this.workspace, spec: String(task.spec).trim(), at: Date.now() });
     run(`ws-switcher.show/specs/${this.workspace}`, {});
   }
@@ -3095,10 +3099,10 @@ export default class Board extends View {
           .child(h_flex().flex_none().gap(6).flex_wrap().children(agentChips(presetsFor(def.id), this.tdAgents ?? [], p.task?.agent ?? "")
           .map(([value, name]) => chip(`ag-${value || "default"}`, name, this.form.agent === value, () => { this.form.agent = value; }))))
           // Before building (Specs): a slice card names its slice; any other card picks its shape:.
-          .when(this.shapeRow && Boolean(task?.spec), (el) => el
+          .when(this.shapeRow && Boolean(task?.spec || task?.deletedSpec), (el) => el
             .child(section("Before building"))
-            .child(div().flex_none().text_size(12).text_color(t.foreground).child(sliceRow({ spec: task.spec, slice: task.slice, title: task.specInfo?.title }))))
-          .when(this.shapeRow && !task?.spec, (el) => el
+            .child(div().flex_none().text_size(12).text_color(t.foreground).child(sliceRow({ spec: task.spec, slice: task.slice, title: task.specInfo?.title, deleted: task.deletedSpec }))))
+          .when(this.shapeRow && !task?.spec && !task?.deletedSpec, (el) => el
             .child(section("Before building"))
             .child(h_flex().flex_none().gap(6).flex_wrap().children(SHAPE_CHIPS.map(([value, name]) => chip(`sh-${value || "agent"}`, name, this.form.shape === value, () => { this.form.shape = value; }))))
             .child(div().flex_none().pt(8).text_size(11.5).text_color(t.muted).child(shapeNote(this.form.shape))))))
@@ -3390,7 +3394,7 @@ export default class Board extends View {
     const specsOn = (await specsGate(def.id, true).catch(() => ({ on: false }))).on;
     const info = specsOn && specId ? await specInfo(def.id, specId) : null;
     const plan = await markGoneBranches(def, planOf(def, parent, tasks, info, agents(), terminals(), extra));
-    return { plan, specsOn, read: !specsOn ? "off" : info?.state === "found" ? "spec" : "cards", parentAgent: a?.live ? a.name : null, never: cantBuild(info)?.why ?? null };
+    return { plan, specsOn, read: !specsOn ? "off" : info?.state === "found" ? "spec" : "cards", parentAgent: a?.live ? a.name : null, never: cantBuild(info, parent)?.why ?? null };
   }
 
   // A press on a chip under Who builds: another one runs with its own agent, model and effort again.

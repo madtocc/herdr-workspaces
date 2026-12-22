@@ -348,9 +348,9 @@ function cardsPlan({ kind, parent, cards: given = [], picked = [], columns = [],
     const no = (code, reason, why, extra = {}) => out.push({ ...base, ...extra, code, reason, why });
     let replaces = null; // a loose card's parent: naming a card that isn't on the board
     if (c.gone) return no("gone", "Its card is gone", "its card is gone");
-    // The card of a spec that was withdrawn or declined (c.specInfo: the spec as last read).
-    const never = cantBuild(c.specInfo);
-    if (never) return no("nospec", `${never.short}: it can't be built`, `its spec was ${c.specInfo.withdrawn_at ? "withdrawn" : "declined"}`);
+    // The card of a spec that was withdrawn, declined or deleted, or isn't there (c.specInfo: the spec as last read).
+    const never = cantBuild(c.specInfo, c);
+    if (never) return no("nospec", `${never.short}: it can't be built`, never.said);
     if (loose) {
       const up = String(c.parent ?? "").trim();
       const upCard = up && low(up) !== low(id) ? ids.get(low(up)) : null;

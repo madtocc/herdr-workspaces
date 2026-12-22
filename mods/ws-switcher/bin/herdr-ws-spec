@@ -333,8 +333,10 @@ function readFolder(dir) {
 // Herdr's own state for the workspace, whatever "dir" says.
 const stateDir = (w) => `${w.dir}/decisions`;
 const readSeen = (w) => { try { return JSON.parse(read(`${stateDir(w)}/.seen.json`) ?? "{}") ?? {}; } catch { return {}; } };
-const readReviews = (w) => F.parseJsonl(read(`${stateDir(w)}/reviews.jsonl`));
-const readTold = (w) => F.parseJsonl(read(`${stateDir(w)}/told.jsonl`));
+// Without the lines of a spec deleted since (withdrawfacts.js liveLines): a later one of its name has none of them.
+const readReviews = (w) => W.liveLines(F.parseJsonl(read(`${stateDir(w)}/reviews.jsonl`)));
+const readTold = (w) => W.liveLines(F.parseJsonl(read(`${stateDir(w)}/told.jsonl`)));
+const deletedSpecs = (w) => W.deletedSpecs(F.parseJsonl(read(`${stateDir(w)}/reviews.jsonl`)));
 // Outcomes of told lines: only the tell tick appends here (specstell.js).
 const readToldDone = (w) => F.parseJsonl(read(`${stateDir(w)}/told-done.jsonl`));
 
@@ -658,7 +660,7 @@ function cardFrom(text, file) {
   const first = (fm ? fm.body : text).split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
   return { id: f("id") || n.replace(/\.md$/, ""), title: f("title") || first || n.replace(/\.md$/, ""), file, status: f("status"),
     terminal: f("terminal"), tab: f("tab"), branch: f("branch"), worktree: f("worktree"), pr: f("pr"), adrs: F.cardAdrs(text),
-    spec: f("spec"), slice: f("slice"), parent: F.boardField(text, "parent"), started: f("started"), rows: sliceRows(text), folder: f("folder") };
+    spec: f("spec"), deletedSpec: f("deleted_spec"), slice: f("slice"), parent: F.boardField(text, "parent"), started: f("started"), rows: sliceRows(text), folder: f("folder") };
 }
 // A card's pr: (a URL or a number) as its number.
 const prNumber = (v) => { const m = /(?:\/pull\/|^#?)(\d+)\s*$/.exec(String(v ?? "").trim()); return m ? m[1] : null; };
@@ -2285,7 +2287,7 @@ function collectSpecs(w, opts = {}) {
   for (const list of byId.values()) if (list.length > 1) for (const s of list) { s.sp.error = `Two specs say ${s.sp.id}`; s.sp.group = "unreadable"; }
   const rank = Object.fromEntries(F.SPEC_GROUPS.map((g, i) => [g, i]));
   specs.sort((a, b) => rank[a.sp.group] - rank[b.sp.group] || a.sp.id.localeCompare(b.sp.id));
-  return { c, specs, state, cards: cs, board };
+  return { w, c, specs, state, cards: cs, board };
 }
 
 // .specs.json brought up to date with what this look found: status, and "outside" once a spec
@@ -2316,9 +2318,29 @@ function resolveSpec(all, id, at) {
     list = hit;
   }
   if (!id && !at) fail("which spec? Give its id (acme/gift-subscriptions)", 2);
-  if (!list.length) fail(`no spec ${id ?? at} in this workspace (herdr-ws-spec spec list shows them)`, 2);
+  if (!list.length) { const no = missingSpec(all, String(id ?? at)); fail(no.message, 2, no); }
   if (list.length > 1) fail(`${id} is in more than one file; pick one with --at:\n${list.map((s) => `  ${s.sp.file}`).join("\n")}`, 2);
   return list[0];
+}
+
+// Why no spec has this id: { ok: false, error, message, deleted_at? }. "gone": it isn't there (deleted_at: Herdr deleted it),
+// so nobody builds a card that names it; "unread": the folder it would be in can't be read just now, which says nothing.
+function missingSpec(all, id) {
+  const { w } = all, want = id.trim().toLowerCase(), at = want.indexOf("/"), slug = want.slice(at + 1);
+  const dark = (dir) => {
+    const file = `${dir}/${slug}/${F.SPEC_FILE}`;
+    try { fs.statSync(file); return "its file can't be read"; }
+    catch (e) { if (!["ENOENT", "ENOTDIR"].includes(e?.code)) return writeWhy(e); }
+    return isDir(path.dirname(dir)) ? null : `${tildeOf(path.dirname(dir))} isn't there`;
+  };
+  for (const home of at < 0 ? [w.id, ...all.c.repos.map((r) => r.name)] : [want.slice(0, at)]) {
+    const repo = all.c.repos.find((r) => r.name.toLowerCase() === home.toLowerCase());
+    const why = home.toLowerCase() === w.id.toLowerCase() ? dark(w.block.specsDir) : !repo ? null : !repo.ok ? `${repo.name} ${repo.why}` : dark(`${repo.top ?? repo.path}/${F.REPO_SPECS}`);
+    if (why) return { ok: false, error: "unread", id, message: `${id} can't be read just now: ${why}` };
+  }
+  const gone = [...deletedSpecs(w)].filter(([k]) => k === want || (at < 0 && k.endsWith(`/${want}`))).map(([, v]) => v).pop();
+  if (gone !== undefined) return { ok: false, error: "gone", id, deleted_at: gone, message: `${id} was deleted: the person doesn't want it built. Stop here; don't build it from its card either.` };
+  return { ok: false, error: "gone", id, message: `no spec ${id} in this workspace (herdr-ws-spec spec list shows them). Don't build a card that names it: stop and say so.` };
 }
 
 // The problems `spec check` and `spec propose` find in one spec.
@@ -2518,7 +2540,9 @@ function cmdSpecNew(w, all, pos, flags) {
     base = `${g.top}/${F.REPO_SPECS}`; home = r.name; repo = r.name; checkout = g.top; mainBase = `${r.top ?? r.path}/${F.REPO_SPECS}`;
   }
   let branch = checkout ? gitOk(checkout, ["rev-parse", "--abbrev-ref", "HEAD"], 3000) : null;
-  const taken = new Set([...listDir(base), ...(mainBase ? listDir(mainBase) : []), ...all.specs.filter((s) => s.sp.home === home).map((s) => s.sp.slug)]);
+  const taken = new Set([...listDir(base), ...(mainBase ? listDir(mainBase) : []), ...all.specs.filter((s) => s.sp.home === home).map((s) => s.sp.slug),
+    // An id is one spec's for good: a deleted one's isn't given out again.
+    ...[...deletedSpecs(w).keys()].filter((k) => k.startsWith(`${home.toLowerCase()}/`)).map((k) => k.slice(home.length + 1))]);
   // The slug: --slug, else the spec/<slug> branch it's on (Start a spec named it from the text), else the title's.
   const fromBranch = /^spec\/([a-z0-9][a-z0-9-]*)$/.exec(String(branch ?? ""))?.[1];
   let slug = flags.slug ? String(flags.slug) : fromBranch && !taken.has(fromBranch) && !/-recheck$/.test(fromBranch) ? fromBranch : F.specSlug(title);
@@ -2820,7 +2844,7 @@ function closeAgent(t, by) {
     sleep(150);
   }
 }
-// A card's file out of the board: to the system's Trash, else into ~/.herdr/trash as Files does. "Trash" or that folder.
+// A card's file or a spec's folder out of the way: to the system's Trash, else into ~/.herdr/trash as Files does. "Trash" or that folder.
 function toTrash(file) {
   const gone = () => !fs.existsSync(file);
   const tries = process.platform === "win32"
@@ -2829,7 +2853,12 @@ function toTrash(file) {
   for (const [cmd, ...a] of tries) { spawnSync(cmd, a, { timeout: 15000, stdio: "ignore" }); if (gone()) return "Trash"; }
   const dir = `${HOME}/.herdr/trash`, to = `${dir}/${path.basename(file)}-${Date.now()}`;
   fs.mkdirSync(dir, { recursive: true });
-  try { fs.renameSync(file, to); } catch (e) { if (e?.code !== "EXDEV") throw e; fs.copyFileSync(file, to); fs.unlinkSync(file); }
+  try { fs.renameSync(file, to); }
+  catch (e) {
+    if (e?.code !== "EXDEV") throw e;
+    try { fs.cpSync(file, to, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false }); } catch (x) { fs.rmSync(to, { recursive: true, force: true }); throw x; }
+    fs.rmSync(file, { recursive: true });
+  }
   return dir;
 }
 // One dated line under the card's Notes, over the text as it is now (writeCard). null, or why it couldn't be written.
@@ -2956,12 +2985,14 @@ function takeOut(w, d, spec) {
   commitIfBranch(checkoutOf(d.file), r.files, "Decline", d);
 }
 
+// The spec as it is once the lock is held, or the end: it was deleted while this waited.
+const stillThere = (all, s0) => all.specs.find((x) => x.sp.file === s0.sp.file) ?? fail(`${s0.sp.id} isn't there any more; nothing was changed.`, 2, { ok: false, error: "gone" });
 // The withdrawn spec, its record and one of its decisions, read again under the lock: { s, sp, all, rec, at, row (facts), release }.
 function withdrawnCtx(w, all, id, did, flags) {
   const s0 = resolveSpec(all, id, flags.at);
   const release = lockTasks(w);
   all = collectSpecs(w, {});
-  const s = all.specs.find((x) => x.sp.file === s0.sp.file) ?? s0, { sp } = s;
+  const s = stillThere(all, s0), { sp } = s;
   const rec = all.state[sp.id]?.withdrawn ?? null;
   const row = did === undefined ? null : sp.withdrawn?.decisions.find((x) => x.id.toLowerCase() === String(did).toLowerCase()) ?? null;
   return { s, sp, all, rec: sp.withdrawn ? rec : null, row, at: row ? rec.decisions.findIndex((x) => x.id === row.id) : -1, release };
@@ -3010,12 +3041,19 @@ function cmdSpecSettle(w, all, pos, flags) {
   out({ ok: true, id: sp.id, decision: row.id, state, message, ...(problem ? { problem } : {}) }, [message, problem].filter(Boolean).join("\n"));
 }
 
+const missingId = (all, id) => !all.specs.some((x) => x.sp.id.toLowerCase() === String(id ?? "").toLowerCase());
+function checkOver(t, check = { terminal: t, created: hcGet(t)?.created_ms ?? null }) {
+  endCheck(check);
+  fail("The check was stopped while its agent started, so the agent was closed.", 2, { ok: false, error: "over" });
+}
 // An agent reads the code for the decisions a withdrawal left open. Specs starts it (launch.js startCheck), and says so here:
 //   --begin                      a new check for every one nobody reads for now: what the agent needs to know, and its run
 //   --started <run> --terminal T the terminal it was started in, the only one whose answers count
 //   --failed <run> --why "…"     it couldn't be started
 function cmdSpecCodeCheck(w, all, id, flags) {
   personOnly("starts a check", flags);
+  // Deleted while its agent started: nobody waits for that agent.
+  if (flags.started && flags.terminal && missingId(all, id)) checkOver(String(flags.terminal).trim());
   const x = withdrawnCtx(w, all, id, undefined, flags), { s, sp, rec } = x;
   const save = () => { setSpecState(w, sp.id, { withdrawn: rec }); x.release(); };
   if (flags.begin) {
@@ -3047,8 +3085,7 @@ function cmdSpecCodeCheck(w, all, id, flags) {
   if (!mine.length) {
     // Every decision was answered, or the spec put back, while it started: nobody waits for it.
     x.release();
-    endCheck(check);
-    fail("The check was stopped while its agent started, so the agent was closed.", 2, { ok: false, error: "over" });
+    checkOver(t, check);
   }
   for (const d of mine) Object.assign(d.check, check);
   save();
@@ -3080,7 +3117,7 @@ function cmdSpecPutBack(w, all, id, flags) {
   const s0 = resolveSpec(all, id, flags.at);
   const release = lockTasks(w);
   all = collectSpecs(w, {});
-  const s = all.specs.find((x) => x.sp.file === s0.sp.file) ?? s0, { sp } = s;
+  const s = stillThere(all, s0), { sp } = s;
   if (sp.error) fail(`${sp.id} can't be read: ${sp.error}`, 2, { ok: false, error: "unreadable" });
   if (!sp.withdrawn_at) fail(sp.status === "declined" ? `${sp.id} was declined, never accepted, so there's nothing to put back.` : `${sp.id} is ${SPEC_WORD[sp.status]}, not withdrawn.`, 2, { ok: false, error: "status", status: sp.status });
   if (sp.repo) fail(REPO_SPEC(sp), 2, { ok: false, error: "repo", repo: sp.repo });
@@ -3115,6 +3152,56 @@ function cmdSpecPutBack(w, all, id, flags) {
   const open = [...reading.values()].map(endCheck).filter(Boolean);
   const L = [`${sp.id} is accepted again.`, ...(unsaid ? [`The note couldn't be written on ${card.id}: ${unsaid}`] : []), ...back.map((d) => `${d.id} ${d.title} is in force again.`), ...left.map(W.leftWords), ...open, ...(rec ? [] : ["Herdr has no record of the decisions that went with it."])];
   out({ ok: true, id: sp.id, title: sp.title, file: sp.file, status: "accepted", back, left: left.map((x) => ({ ...x, message: W.leftWords(x) })), card: card ? { id: card.id, file: card.file, problem: unsaid } : null, ...(open.length ? { problem: open.join(" ") } : {}), ...(rec ? {} : { norecord: true }) }, L.join("\n"));
+}
+
+// A declined spec to the Trash, its whole folder. The Trash comes first, so when it fails nothing else has changed; then
+// what Herdr keeps under the spec's id: its answers and what was told (withdrawfacts.js liveLines), its record in .specs.json (a
+// decision it still waited with is in force and isn't asked about again), the withdrawal's mark on its decisions, its
+// diagrams' pages; its cards, which name it as deleted from then on; and the agent still reading for it, closed. What of
+// that can't be done is said, and the spec is gone all the same. Its decisions' files, numbers and statuses aren't touched.
+function cmdSpecDelete(w, all, id, flags) {
+  personOnly("deletes a spec", flags);
+  const s0 = resolveSpec(all, id, flags.at);
+  const release = lockTasks(w);
+  all = collectSpecs(w, {});
+  const { sp, entry } = stillThere(all, s0);
+  const no = W.deleteRefusal(sp) ?? notItsFolder(w, sp, entry);
+  if (no) fail(no.message, 2, no);
+  const waiting = (sp.withdrawn?.decisions ?? []).filter((d) => d.state === "ask" || d.state === "check");
+  const reading = new Map((all.state[sp.id]?.withdrawn?.decisions ?? []).filter((d) => d.state === "check" && d.check?.terminal && !d.check.say).map((d) => [d.check.run, d.check]));
+  const mine = (l) => String(l?.spec ?? "").toLowerCase() === sp.id.toLowerCase();
+  const told = readTold(w).some(mine);
+  let where;
+  try { where = toTrash(entry.dir); }
+  catch (e) { fail(`${sp.title} couldn't be moved to the Trash (${writeWhy(e)}). Nothing was changed.`, 3, { ok: false, error: "trash" }); }
+  const problems = [], step = (what, fn) => { try { fn(); } catch (e) { problems.push(`${what} (${writeWhy(e)}).`); } };
+  const gone = { spec: sp.id, deleted: true, at: new Date().toISOString() };
+  step("Its answers couldn't be put away", () => appendLine(`${stateDir(w)}/reviews.jsonl`, gone));
+  if (told) step("What agents were told about it couldn't be put away", () => appendLine(`${stateDir(w)}/told.jsonl`, gone));
+  step("Its record couldn't be put away", () => { const st = readSpecState(w); if (sp.id in st) { delete st[sp.id]; writeFile(specStateFile(w), JSON.stringify(st, null, 2) + "\n"); } });
+  step("The marks of its withdrawal couldn't be taken off its decisions", () => {
+    const seen = readSeen(w), its = Object.values(seen).filter((x) => String(x?.withdrawn_with ?? "").toLowerCase() === sp.id.toLowerCase());
+    for (const x of its) delete x.withdrawn_with;
+    if (its.length) writeFile(`${stateDir(w)}/.seen.json`, JSON.stringify(seen, null, 2) + "\n");
+  });
+  for (const d of sp.diagrams ?? []) for (const x of ["html", "key"]) step(`${d.name}'s page couldn't be removed`, () => fs.rmSync(`${renderedDir(w)}/${d.render}.${x}`, { force: true }));
+  const marked = [];
+  for (const k of all.cards.filter(mine)) {
+    const r = writeCard(k.file, (now) => (mine(now) ? { ok: true, card: now.id, fields: { spec: null, deleted_spec: sp.id }, line: `- ${localToday()}: ${W.deletedCardLine(sp.title)}` } : { ok: true }));
+    if (r.ok) marked.push(k.id); else problems.push(`${k.id} couldn't be told its spec was deleted: ${r.message} It can't be built all the same.`);
+  }
+  release();
+  problems.push(...[...reading.values()].map(endCheck).filter(Boolean));
+  const message = W.trashedWords(sp.title, tildeOf(where), process.platform === "win32" ? "Recycle Bin" : "Trash");
+  out({ ok: true, id: sp.id, title: sp.title, trashed: where, message, cards: marked, decisions: waiting.map((d) => ({ id: d.id, title: d.title })), problems },
+    [message, ...(marked.length ? [`${W.wordList(marked)} can't be built any more.`] : []), ...waiting.map((d) => `${d.id} ${d.title} stays in force, and isn't asked about again.`), ...problems].join("\n"));
+}
+// Only a spec's own folder goes, and only from inside the workspace's specs folder: never what a link leads to.
+function notItsFolder(w, sp, entry) {
+  let link = true;
+  try { link = !fs.lstatSync(entry.dir).isDirectory(); } catch {}
+  if (!link && path.dirname(entry.dir) === w.block.specsDir && real(entry.dir) === `${real(w.block.specsDir)}/${entry.slug}`) return null;
+  return { ok: false, error: "folder", message: `${tildeOf(entry.dir)} isn't ${sp.id}'s own folder in the workspace's specs folder (a link?): remove it by hand. Nothing was changed.` };
 }
 
 // spec answer <id> <n>=<letter>… [--note <n>="…"]… --me: the person's answers to the round waiting, from Specs. Each
@@ -4666,7 +4753,7 @@ function cmdMap(w, pos, flags) {
 function cmdSpec(w, pos, flags) {
   const sub = pos.shift();
   if (!flags.help) tooMany(`spec ${sub}`, pos, sub === "review" && flags.batch !== undefined ? { "spec review": flags.batch === true ? 2 : 1 } : SPEC_TAKES);
-  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, cards, review, start, done, unstart, sync, withdraw, put-back, settle, code-check or found", 2);
+  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, cards, review, start, done, unstart, sync, withdraw, put-back, delete, settle, code-check or found", 2);
   // spec list and spec show print the build state, so they alone ask hc whether a card's agent runs.
   const all = collectSpecs(w, sub === "list" || sub === "show" ? { live: agentLive, gone: agentGone } : {});
   if (sub === "list") { noteSpecsSeen(w, all); return cmdSpecList(w, all); }
@@ -4684,6 +4771,7 @@ function cmdSpec(w, pos, flags) {
   if (sub === "sync") return cmdSpecSync(w, all, pos[0], flags);
   if (sub === "withdraw") return cmdSpecWithdraw(w, all, pos[0], flags);
   if (sub === "put-back") return cmdSpecPutBack(w, all, pos[0], flags);
+  if (sub === "delete") return cmdSpecDelete(w, all, pos[0], flags);
   if (sub === "settle") return cmdSpecSettle(w, all, pos, flags);
   if (sub === "code-check") return cmdSpecCodeCheck(w, all, pos[0], flags);
   if (sub === "found") return cmdSpecFound(w, all, pos, flags);
@@ -4694,7 +4782,7 @@ function cmdSpec(w, pos, flags) {
 // refused, never dropped: a value whose flag didn't take it would otherwise vanish. spec start and spec done take any
 // number of slices (one the spec hasn't is refused by name); spec review --batch takes the id and the file.
 const TAKES = { list: 0, show: 1, scan: 0, accept: 1, decline: 1, reopen: 1, seen: 1, ask: 1, "send-back": 1, review: 2, status: 0, on: 0, off: 0, set: 4, "agent-block": 0, docs: 1, help: 0 };
-const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3, "spec sync": 1, "spec withdraw": 1, "spec put-back": 1, "spec settle": 3, "spec code-check": 1, "spec found": 3 };
+const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3, "spec sync": 1, "spec withdraw": 1, "spec put-back": 1, "spec delete": 1, "spec settle": 3, "spec code-check": 1, "spec found": 3 };
 function tooMany(cmd, rest, table) {
   if (!cmd || !(cmd in table) || rest.length <= table[cmd]) return;
   const extra = rest.slice(table[cmd]).map((x) => JSON.stringify(String(x).length > 60 ? String(x).slice(0, 57) + "…" : String(x))).join(", ");
@@ -4858,6 +4946,12 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                pull requests are never touched
   spec put-back <id> --me      a withdrawn spec accepted again, with the decisions that went with it; one that was
                                replaced, reopened or accepted since is left as it is, and named
+  spec delete <id> --me        a declined spec, withdrawn or never accepted: its whole folder to the Trash (or where Files
+                               puts what it removes, and it says where). Refused, with nothing changed, for any other
+                               status, a spec kept in a repo, and a folder that is a link. Its answers no longer count and
+                               its id isn't given out again; its card keeps its slices and notes, says its spec was
+                               deleted (deleted_spec: in place of spec:) and can't be built. A decision still waiting for
+                               an answer stays in force, isn't asked about again, and the agent reading for it is closed
   spec settle <id> <decision> keep|out --me
                                the answer for a decision a withdrawal left in force: one it couldn't change, or one an
                                agent read the code for (its build was started). It stays in force until then. out reads
@@ -4870,7 +4964,7 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                once per decision, only from the terminal the check was started in and only while it still
                                counts (not stopped, started again, put back or answered since)
   docs [<name>]                the documents folder and every document a spec quotes; one document's text
-  (spec accept, decline, ask, answer, withdraw, put-back, settle and code-check are the person's, from Specs)
+  (spec accept, decline, ask, answer, withdraw, put-back, delete, settle and code-check are the person's, from Specs)
 
   map engine status            where Archify (github.com/tt-a1i/archify, Apache-2.0) is found, in order:
                                HERDR_ARCHIFY_DIR, Herdr's own copy (~/.herdr/maps/archify), then a skill in

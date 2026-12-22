@@ -1,4 +1,4 @@
-// Withdrawing an accepted spec (herdr-ws-spec spec withdraw, put-back and settle): what each decision it brought may do,
+// Withdrawing an accepted spec (herdr-ws-spec spec withdraw, put-back and settle), and deleting a declined one (spec delete): what each decision it brought may do,
 // who is building it, and the words said about it. No imports, so `node` can test it: herdr-ws-spec reads the files and hands them over,
 // writes what this says, and Specs' dialog draws the plan it prints.
 //
@@ -233,3 +233,35 @@ export function takeAnswer({ id, row, status, run, from, say, why, files, none }
   if (!seen.length && !looked) return no("files", `Name each file that shows it (--file <path>, more than once), or say you found none and where you looked (--none "…").`);
   return { ok: true, answer: { say, why: sentence, files: seen, ...(seen.length ? {} : { none: looked }) } };
 }
+
+// --- Deleting it ---
+// A deleted spec's folder is in the Trash. Its answers and what was told about it share their files with every other spec's
+// and decision's, so nothing is taken out of those: one line at the end, { spec, deleted: true, at }, and every line of
+// that spec before it no longer counts. The same line keeps its id: herdr-ws-spec spec new never gives it out again, so a
+// card that still names it (one taken back out of the Trash) is never another spec's.
+
+const isGone = (l) => Boolean(l && l.deleted === true && low(l.spec));
+// The lines that still count. keep(line): one of a deleted spec's that does all the same.
+export function liveLines(lines, keep = () => false) {
+  const gone = new Set(), out = [];
+  for (const l of [...arr(lines)].reverse()) {
+    if (isGone(l)) { gone.add(low(l.spec)); continue; }
+    // A decision's line has its own id (a spec's told line has the spec's there).
+    const its = l && low(l.spec) && (!low(l.id) || low(l.id) === low(l.spec)) && gone.has(low(l.spec));
+    if (!its || keep(l)) out.push(l);
+  }
+  return out.reverse();
+}
+// The deleted specs' ids (lower case) and when: Map(id -> at).
+export const deletedSpecs = (lines) => new Map(arr(lines).filter(isGone).map((l) => [low(l.spec), String(l.at ?? "")]));
+
+// Why a spec can't be deleted, or null. sp: { id, status, repo, error }.
+export function deleteRefusal(sp) {
+  const no = (error, message, more = {}) => ({ ok: false, error, message, ...more });
+  if (sp.repo) return no("repo", `${sp.id} is kept in ${sp.repo}: remove it there, on a branch with a pull request.`, { repo: sp.repo });
+  if (sp.error) return no("unreadable", `${sp.id} can't be read: ${sp.error}`);
+  if (sp.status === "accepted") return no("status", `${sp.id} is accepted: withdraw it first (Withdraw… in Specs).`, { status: sp.status });
+  if (sp.status !== "declined") return no("status", `${sp.id} is ${sp.status === "shaping" ? "being shaped" : sp.status}: decline it first.`, { status: sp.status });
+  return null;
+}
+export const deletedCardLine = (title) => `The spec ${quoted(title)} was deleted, so this card can't be built.`;
