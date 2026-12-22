@@ -18,7 +18,7 @@
 //   herdr-ws-spec spec review <id> <n>|F<n> … | --batch   (a criterion's answer, or failure case n's)
 //   herdr-ws-spec spec list|show|check|new|propose|answer|cards|review|start|done …   (specs: see help; a spec is one board
 //   card, its slices rows of its ## Slices table: slicetable.js)
-//   herdr-ws-spec spec withdraw <id> [--plan] | put-back <id> | settle <id> <decision> keep|out   (the person's: --me; an
+//   herdr-ws-spec spec withdraw <id> [--plan] | put-back <id> | settle <id> <decision> keep|out | code-check   (the person's: --me; an
 //   accepted spec taken off the table with the decisions nothing else rests on, and undone: ../withdrawfacts.js)
 //   herdr-ws-spec agent-block | titles <id>...
 //   herdr-ws-spec map engine status|install|uninstall | map list | map show <id> | map render|open <id> [--plain]
@@ -60,9 +60,9 @@ const MAX_TREES = 20;
 // ---------------------------------------------------------------------------------------------
 // Arguments
 
-const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "on", "branch", "slice", "note", "spec", "decision", "close", "trash-card"]);
+const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "on", "branch", "slice", "note", "spec", "decision", "close", "trash-card", "file", "none", "run", "started", "failed"]);
 // Flags that may be given more than once, each value kept; any other value flag given twice is refused.
-const REPEATABLE = new Set(["covers", "except", "slice", "note", "decision", "close"]);
+const REPEATABLE = new Set(["covers", "except", "slice", "note", "decision", "close", "file"]);
 function parseArgs(argv) {
   const pos = [], flags = { covers: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -722,6 +722,7 @@ function noteOf(d) {
   else if (d.status === "accepted" && d.merged) bits.push(d.origin === "herdr" ? `accepted by ${d.accepted_by}` : d.origin === "outside" ? "accepted outside Herdr" : "accepted before Herdr");
   if (d.status === "proposed" && !d.proposed_by) bits.push("proposed before Herdr");
   if (d.status === "proposed" && d.proposed_by) bits.push(`proposed by ${d.proposed_by}`);
+  if (d.settle) bits.push(d.settle.waits ? "its spec was withdrawn: the person decides whether it stays" : "its spec was withdrawn: an agent checks whether code follows it");
   if (d.replaced_by) bits.push(`replaced by ${d.replaced_by}${d.replacedByMissing ? " (its file is missing)" : ""}`);
   if (d.proposedCovers?.length) bits.push(`${d.proposedCovers.length} path${d.proposedCovers.length > 1 ? "s" : ""} proposed`);
   else if (["accepted", "deferred", "proposed"].includes(d.status) && !d.covers.length) bits.push("covers nothing yet");
@@ -729,6 +730,7 @@ function noteOf(d) {
 }
 
 function cmdList(w, c) {
+  withSettles(w, c);
   const json = {
     on: true, workspace: w.id, accept: w.block.accept, keep: w.block.keep,
     decisions: c.decisions.map(shape),
@@ -773,6 +775,7 @@ function cmdShow(w, c, id, flags) {
       if (sp) fail(`${id} is a spec, not a decision: herdr-ws-spec spec show ${sp.id}`, 1, { ok: false, error: "a spec", spec: sp.id });
     }
   }
+  withSettles(w, c);
   const d = resolve(c, id, flags.at);
   const text = read(d.file) ?? "";
   const built = cards(w).filter((k) => k.adrs.some((a) => a.toLowerCase() === d.id.toLowerCase()))
@@ -840,7 +843,7 @@ function cmdStatus(w, flags) {
     // A file that doesn't parse: where and what in words (F.jsoncProblem), and whether it holds a
     // decisions block at all, so Specs' gear can keep saying so rather than show the off screen.
     ...(w.parseError ? { parseError: true, problem: F.jsoncProblem(w.text), blockSeen: /"decisions"\s*:/.test(F.blankComments(w.text)), offSeen: /"on"\s*:\s*false\b/.test(F.blankComments(w.text)) } : {}),
-    repos: [], counts: { inForce: 0, waiting: 0, deferred: 0, replaced: 0, unreadable: 0 },
+    repos: [], counts: { inForce: 0, waiting: 0, deferred: 0, replaced: 0, unreadable: 0, settle: 0 },
   };
   const reviewer = reviewedBy(w);
   if (reviewer) json.reviewedBy = reviewer;
@@ -873,6 +876,8 @@ function cmdStatus(w, flags) {
       else if (d.status === "deferred") json.counts.deferred++;
       else if (d.status === "replaced") json.counts.replaced++;
     }
+    // In force, and waiting for the person's Keep or Take out since their spec was withdrawn.
+    json.counts.settle = [...settlesOf(w, c).values()].filter((x) => x.waits).length;
     if (c.herdrJsonError.length) json.herdrJsonError = c.herdrJsonError;
     // The workspace's own decisions folder (Out of the repos): its decisions that read.
     json.dirFound = c.decisions.filter((d) => d.checkout === "workspace" && !d.error).length;
@@ -895,7 +900,7 @@ function cmdStatus(w, flags) {
     L.push(`Out of the repos: ${tl(b.dir)}${json.dirExists ? `, ${json.dirFound} found` : " (not there yet)"}`);
     L.push(`Specs: ${tl(b.specsDir)}${json.specsDirExists ? `, ${json.specsFound} found` : " (not there yet)"}`);
     L.push(`Documents: ${tl(b.docsDir)}${json.docsDirExists ? `, ${json.docsFound} found` : " (not there yet)"}`);
-    L.push(`${json.counts.inForce} in force, ${json.counts.waiting} waiting, ${json.counts.deferred} deferred, ${json.counts.replaced} replaced${json.counts.unreadable ? `, ${json.counts.unreadable} can't be read` : ""}.`);
+    L.push(`${json.counts.inForce} in force, ${json.counts.waiting} waiting, ${json.counts.deferred} deferred, ${json.counts.replaced} replaced${json.counts.unreadable ? `, ${json.counts.unreadable} can't be read` : ""}${json.counts.settle ? `, ${json.counts.settle} to keep or take out` : ""}.`);
   }
   for (const d of json.defaultCounts ?? []) L.push(`${d.files} decision file${d.files === 1 ? " is" : "s are"} already in ${d.repo}'s ${d.folder}`);
   if (s.on) for (const k of ["spec", "decision"]) if (json.agents[k]) L.push(`${k === "spec" ? "Start a spec" : "Record"} starts ${pickWords(json.agents[k])}, only in ${w.name}.`);
@@ -2349,8 +2354,9 @@ function specNote(sp) {
   if (sp.error) return `can't be read: ${sp.error}`;
   const bits = [];
   if (sp.withdrawn_at) bits.push(`withdrawn ${sp.withdrawn_at}`);
-  const ask = (sp.withdrawn?.decisions ?? []).filter((d) => d.state === "ask");
+  const ask = (sp.withdrawn?.decisions ?? []).filter((d) => d.waits), read = (sp.withdrawn?.decisions ?? []).filter((d) => d.state === "check" && !d.waits);
   if (ask.length) bits.push(`${W.wordList(ask.map((d) => d.id))} still in force, waiting for the person's Keep or Take out`);
+  if (read.length) bits.push(`${W.wordList(read.map((d) => d.id))} still in force while an agent reads the code`);
   // The build state first (accepted, merged, not done): agents read "accepted" in the status column, the state here.
   const state = F.buildNote(sp.build);
   if (state) bits.push(state);
@@ -2656,10 +2662,53 @@ function withdrawnFacts(id, rec, decision, seen) {
     const d = decision(x.id);
     const done = d?.status === "declined" && String(seen[d.id]?.withdrawn_with ?? "").toLowerCase() === id.toLowerCase();
     // Answered elsewhere since (declined by itself, replaced): nothing is left to ask.
-    const state = done ? "out" : x.state === "ask" && d?.status !== "accepted" ? "gone" : x.state;
-    out.push({ id: x.id, title: d?.title ?? x.title, state, status: d ? d.status : null, ...(x.why ? { why: x.why } : {}) });
+    const state = done ? "out" : ["ask", "check"].includes(x.state) && d?.status !== "accepted" ? "gone" : x.state;
+    const check = state === "check" ? checkFacts(x.check) : null;
+    out.push({ id: x.id, title: d?.title ?? x.title, state, status: d ? d.status : null, waits: W.waitsFor(state, check?.phase), ...(x.why ? { why: x.why } : {}), ...(check ? { check } : {}) });
   }
   return { at: rec.at ?? null, decisions: out };
+}
+// What hc says of the terminal a check runs in: { unknown } | { live, gone, shell, status, statusMs, name }. An address handed to another
+// terminal since is not that agent.
+function checkAgent(check) {
+  if (!check?.terminal) return null;
+  if (hcDown) return { unknown: true };
+  const a = hcAsk(String(check.terminal), AGENT_ASK_MS);
+  if (a.state === "unknown") { if (a.why !== "failed") hcDown = true; return { unknown: true }; }
+  const g = a.j;
+  if (!g || (g.state != null && g.state !== "live") || g.finished_ms != null || (check.created != null && g.created_ms !== check.created)) return { live: false, gone: true };
+  // The shell it was started from, before the agent runs or once it quit.
+  if (F.shellOnly(g)) return { live: false, shell: true };
+  return { live: true, status: g.status?.state ?? null, statusMs: g.status_ms ?? null, name: agentName(g) };
+}
+// The agent in a terminal, by what it reports or runs; null for a shell.
+const agentName = (g) => F.programOf(g?.status?.app) ?? (F.shellOnly(g) ? null : F.programOf(path.basename(g?.foreground?.argv?.[0] ?? "")));
+// A decision's check as the views read it. open: its agent's terminal is still there (Go to it).
+function checkFacts(check) {
+  const agent = check && !check.say && !check.failed ? checkAgent(check) : null;
+  const phase = W.checkPhase(check, agent);
+  return { phase, agent: check?.name ?? agent?.name ?? null, terminal: check?.terminal ?? null, open: Boolean(agent?.live), ...(check?.failed ? { failed: check.failed } : {}),
+    ...(check?.say ? { say: check.say, why: check.why, files: check.files ?? [], ...(check.none ? { none: check.none } : {}) } : {}) };
+}
+// What each decision a withdrawn spec left unanswered waits for, for the decisions' own list and page: Map(id in small
+// letters -> { spec, specTitle, id, title, state, waits, check }). The same record the spec's page reads.
+function settlesOf(w, c) {
+  const out = new Map(), state = readSpecState(w);
+  const open = Object.entries(state).filter(([, s]) => (s?.withdrawn?.decisions ?? []).some((x) => ["ask", "check"].includes(x.state)));
+  if (!open.length) return out;
+  const decision = (id) => c.decisions.find((d) => d.id?.toLowerCase() === String(id).toLowerCase() && !d.error) ?? null;
+  for (const e of specFiles(w, c.repos)) {
+    const s = open.find(([id]) => id.toLowerCase() === e.id.toLowerCase());
+    const p = s ? F.parseSpec(e.text) : null;
+    if (!p || p.status !== "declined" || !p.withdrawn_at) continue;
+    for (const x of withdrawnFacts(e.id, s[1].withdrawn, decision, c.seen).decisions) if (["ask", "check"].includes(x.state)) out.set(x.id.toLowerCase(), { spec: e.id, specTitle: p.title || e.slug, ...x });
+  }
+  return out;
+}
+function withSettles(w, c) {
+  const by = settlesOf(w, c);
+  if (by.size) for (const d of c.decisions) { const s = d.error ? null : by.get(String(d.id).toLowerCase()); if (s) d.settle = s; }
+  return c;
 }
 function personOnly(what, flags) {
   if (!flags.me) fail(`Only the person ${what}, in Specs. Stop and ask them.`, 2, { ok: false, error: "refused", why: "person" });
@@ -2700,13 +2749,15 @@ function hcList() {
   if (r.error || r.status !== 0) return null;
   try { const l = JSON.parse(r.stdout)?.terminals; return Array.isArray(l) ? l : null; } catch { return null; }
 }
-// The agents building the spec now, from every terminal its cards (the slice cards of before too) and their rows name:
+// The agents building the spec now, from every terminal its cards (the slice cards of before too) and their rows name, short
+// of the board's last column:
 // { builders: [{ terminal, name, helpers, cards }], stop }. One whose terminal ended and left a helper running: that
 // helper is the builder. stop: hc can't say (withdrawfacts.js cantTell).
 function buildersOf(w, all, id) {
   const own = all.cards.filter((k) => String(k.spec ?? "").toLowerCase() === id.toLowerCase());
-  const terms = new Map();
-  for (const k of own) for (const [t, at] of [[k.terminal, k.started], ...(k.rows ?? []).map((r) => [r.terminal, r.started])]) {
+  const terms = new Map(), last = all.board.columns[all.board.columns.length - 1];
+  for (const k of own) for (const [t, at, col] of [[k.terminal, k.started, k.status], ...(k.rows ?? []).map((r) => [r.terminal, r.started, r.status])]) {
+    if (String(col ?? "").toLowerCase() === last) continue; // finished: an agent still open there is on something else
     const a = String(t ?? "").trim() ? { terminal: String(t).trim(), ...rowAgent(t, at || null) } : null;
     if (a && (!terms.get(a.terminal)?.live || a.live)) terms.set(a.terminal, a);
   }
@@ -2848,9 +2899,12 @@ function cmdSpecWithdraw(w, all, id, flags) {
   // Every decision that is to go is written down as waiting before anything changes: whatever fails after this, none is
   // forgotten. The spec's own record (status, accepted_ts) follows its file.
   const st = all.state[sp.id] ?? {};
-  const rec = { at: new Date().toISOString(), front: { accepted_by: s.parsed.accepted_by, accepted_at: s.parsed.accepted_at },
+  const reads = todo.rows.some((r) => r.state === "check"), asked = new Date().toISOString();
+  // Where the code is, for the agent that reads it: kept here, as the card may go to the Trash.
+  const built = reads ? { branch: p.card?.branch || null, pr: p.card?.pr || null, rows: (p.card?.rows ?? []).map(({ slice, repo, status, branch, pr }) => ({ slice, repo, status, branch, pr })) } : undefined;
+  const rec = { at: asked, ...(built ? { built } : {}), front: { accepted_by: s.parsed.accepted_by, accepted_at: s.parsed.accepted_at },
     was: { accepted_ts: st.accepted_ts, accepted_sum: st.accepted_sum, origin: st.origin },
-    decisions: todo.rows.map((r) => ({ id: r.id, title: r.title, state: r.state, ...(r.state === "ask" ? { was: inForceNow(w, r.d) } : { why: r.whyAll }) })) };
+    decisions: todo.rows.map((r) => ({ id: r.id, title: r.title, state: r.state, ...(r.state === "ask" ? { was: inForceNow(w, r.d) } : { why: r.whyAll }), ...(r.state === "check" ? { check: { at: asked } } : {}) })) };
   try { setSpecState(w, sp.id, { withdrawn: rec }); }
   catch (e) { no(`${sp.id} wasn't withdrawn: ${specStateFile(w)} couldn't be written (${writeWhy(e)}). Nothing was changed.`, 3, { ok: false, error: "write" }); }
   try { writeFile(sp.file, next); }
@@ -2879,11 +2933,13 @@ function cmdSpecWithdraw(w, all, id, flags) {
     }
   }
   const L = [...(closed.length ? [`Closed ${W.wordList(closed)}.`] : []), `${sp.id} is withdrawn: agents can't build it any more.`, ...(card ? [card.problem ?? card.message ?? `Noted on ${card.id}.`] : []), ...gone.map((r) => `${r.id} ${r.title} is out of force.${r.again ? ` ${r.again.words}.` : ""}`),
-    ...changed.map(W.staysWords), ...failed.map((f) => W.failedWords(f, f.why))];
+    ...changed.map(W.staysWords), ...failed.map((f) => W.failedWords(f, f.why)), ...todo.rows.filter((r) => r.state === "check").map((r) => `${r.id} ${r.title} stays in force until an agent has read the code and you answer.`)];
   out({ ok: true, id: sp.id, title: sp.title, file: sp.file, status: "declined", withdrawn_at: localToday(), closed, card,
     out: gone.map((r) => ({ id: r.id, title: r.title, ...(r.again ? { again: r.again } : {}) })),
     changed: changed.map((r) => ({ id: r.id, title: r.title, message: W.staysWords(r) })),
-    failed: failed.map((f) => ({ ...f, message: W.failedWords(f, f.why) })) }, L.join("\n"));
+    failed: failed.map((f) => ({ ...f, message: W.failedWords(f, f.why) })),
+    // Still to be read for: Specs starts one agent for all of them now (spec code-check).
+    checks: todo.rows.filter((r) => r.state === "check").map((r) => ({ id: r.id, title: r.title })) }, L.join("\n"));
 }
 // How a decision is in force now, as put-back needs it: who accepted it and when, as its file (or .herdr.json) has it,
 // what .seen.json says, and the older one that is in force again once it's out.
@@ -2900,21 +2956,39 @@ function takeOut(w, d, spec) {
   commitIfBranch(checkoutOf(d.file), r.files, "Decline", d);
 }
 
-// A decision left waiting on a withdrawn spec (its write failed): the person keeps it or takes it out.
+// The withdrawn spec, its record and one of its decisions, read again under the lock: { s, sp, all, rec, at, row (facts), release }.
+function withdrawnCtx(w, all, id, did, flags) {
+  const s0 = resolveSpec(all, id, flags.at);
+  const release = lockTasks(w);
+  all = collectSpecs(w, {});
+  const s = all.specs.find((x) => x.sp.file === s0.sp.file) ?? s0, { sp } = s;
+  const rec = all.state[sp.id]?.withdrawn ?? null;
+  const row = did === undefined ? null : sp.withdrawn?.decisions.find((x) => x.id.toLowerCase() === String(did).toLowerCase()) ?? null;
+  return { s, sp, all, rec: sp.withdrawn ? rec : null, row, at: row ? rec.decisions.findIndex((x) => x.id === row.id) : -1, release };
+}
+// The agent of a check nobody waits for any more, closed with what it started: null, or why it's still there.
+function endCheck(check) {
+  if (!check?.terminal) return null;
+  hcCache.delete(String(check.terminal));
+  const a = checkAgent(check);
+  if (a.gone) return null;
+  const left = a.unknown ? { itself: null } : closeAgent(String(check.terminal), Date.now() + CLOSE_MS);
+  return left ? `${check.name ?? a.name ?? "The agent in"} ${check.terminal} may still be reading: ${left.itself === null ? "Herdr can't tell whether it closed" : "it didn't close"}. Its answer won't count.` : null;
+}
+
+// A decision left waiting on a withdrawn spec (its write failed, or an agent read the code for it): the person keeps it or
+// takes it out. Kept while its check still runs: the agent is closed, once no other decision waits for it.
 function cmdSpecSettle(w, all, pos, flags) {
   const [id, did, answer] = pos;
   if (!id || !did || !["keep", "out"].includes(answer)) fail("spec settle <id> <decision> keep|out --me", 2);
   personOnly("answers for a decision", flags);
-  const s0 = resolveSpec(all, id, flags.at);
-  lockTasks(w);
-  all = collectSpecs(w, {});
-  const s = all.specs.find((x) => x.sp.file === s0.sp.file) ?? s0, { sp } = s;
-  const rec = all.state[sp.id]?.withdrawn;
-  const row = sp.withdrawn?.decisions.find((x) => x.id.toLowerCase() === String(did).toLowerCase());
+  const x = withdrawnCtx(w, all, id, did, flags), { s, sp, rec, row, at } = x;
+  all = x.all;
   if (!rec || !row) fail(`${did} isn't a decision ${sp.id} left when it was withdrawn.`, 2, { ok: false, error: "decision" });
-  if (row.state !== "ask") fail(`“${row.title}” has its answer already.`, 2, { ok: false, error: "answered", state: row.state });
+  if (!["ask", "check"].includes(row.state)) fail(`“${row.title}” has its answer already.`, 2, { ok: false, error: "answered", state: row.state });
+  if (answer === "out" && row.state === "check" && row.check.phase !== "answered")
+    fail(`No agent has said yet whether code follows “${row.title}”. Keep it, or wait for the check.`, 2, { ok: false, error: "unread" });
   const d = s.decision(row.id);
-  const at = rec.decisions.findIndex((x) => x.id === row.id);
   let state = "kept", why = null, message = `“${row.title}” stays in force.`;
   if (answer === "out") {
     // Read again: what rests on it now decides, not what did when the spec was withdrawn.
@@ -2926,9 +3000,76 @@ function cmdSpecSettle(w, all, pos, flags) {
       state = "out"; message = `“${row.title}” is out of force.`;
     }
   }
+  const check = rec.decisions[at].check;
   rec.decisions[at] = { ...rec.decisions[at], state, ...(why ? { why } : {}) };
   setSpecState(w, sp.id, { withdrawn: rec });
-  out({ ok: true, id: sp.id, decision: row.id, state, message }, message);
+  x.release();
+  // Stop checking: its agent ends too, unless it still reads for another decision.
+  let problem = null;
+  if (row.state === "check" && row.check.phase === "checking" && !rec.decisions.some((y) => y.state === "check" && y.check?.run === check.run && !y.check.say)) problem = endCheck(check);
+  out({ ok: true, id: sp.id, decision: row.id, state, message, ...(problem ? { problem } : {}) }, [message, problem].filter(Boolean).join("\n"));
+}
+
+// An agent reads the code for the decisions a withdrawal left open. Specs starts it (launch.js startCheck), and says so here:
+//   --begin                      a new check for every one nobody reads for now: what the agent needs to know, and its run
+//   --started <run> --terminal T the terminal it was started in, the only one whose answers count
+//   --failed <run> --why "…"     it couldn't be started
+function cmdSpecCodeCheck(w, all, id, flags) {
+  personOnly("starts a check", flags);
+  const x = withdrawnCtx(w, all, id, undefined, flags), { s, sp, rec } = x;
+  const save = () => { setSpecState(w, sp.id, { withdrawn: rec }); x.release(); };
+  if (flags.begin) {
+    const facts = new Map((sp.withdrawn?.decisions ?? []).map((d) => [d.id, d]));
+    const todo = (rec?.decisions ?? []).filter((d) => { const f = facts.get(d.id); return f?.state === "check" && (f.waits ? !d.check?.say : f.check.phase === "starting" && !d.check?.run); });
+    if (!todo.length) fail(`Nothing is left to check for ${sp.id}.`, 2, { ok: false, error: "nothing" });
+    const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`, at = new Date().toISOString();
+    for (const d of todo) d.check = { at, run };
+    save();
+    const rows = new Map((rec.built?.rows ?? []).map((r) => [r.slice, r]));
+    out({ ok: true, id: sp.id, title: sp.title, file: sp.file, run, branch: rec.built?.branch ?? null, pr: rec.built?.pr ?? null,
+      decisions: todo.map((d) => { const f = s.decision(d.id); return { id: d.id, title: f?.title ?? d.title, file: f?.file ?? null, covers: f?.covers ?? [] }; }),
+      slices: s.parsed.slices.map((sl) => { const r = rows.get(sl.id) ?? {}; return { id: sl.id, what: sl.what, repo: r.repo || sl.repo || null, status: r.status || null, branch: r.branch || null, pr: r.pr || null }; }) }, run);
+    return;
+  }
+  const run = String(flags.started ?? flags.failed ?? "");
+  if (!run) fail("spec code-check <id> --begin | --started <run> --terminal <t> | --failed <run> --why \"…\"", 2);
+  const mine = (rec?.decisions ?? []).filter((d) => d.state === "check" && d.check?.run === run && !d.check.say);
+  if (flags.failed !== undefined) {
+    for (const d of mine) d.check.failed = W.plainLine(flags.why, 300) || "it couldn't be started";
+    if (mine.length) save();
+    out({ ok: true, id: sp.id, run, decisions: mine.map((d) => d.id) }, "");
+    return;
+  }
+  const t = String(flags.terminal ?? "").trim();
+  if (!t) fail("--started needs --terminal", 2);
+  const g = hcGet(t);
+  const check = { terminal: t, created: g?.created_ms ?? null, ...(g && agentName(g) ? { name: agentName(g) } : {}) };
+  if (!mine.length) {
+    // Every decision was answered, or the spec put back, while it started: nobody waits for it.
+    x.release();
+    endCheck(check);
+    fail("The check was stopped while its agent started, so the agent was closed.", 2, { ok: false, error: "over" });
+  }
+  for (const d of mine) Object.assign(d.check, check);
+  save();
+  out({ ok: true, id: sp.id, run, terminal: t, decisions: mine.map((d) => d.id) }, "");
+}
+
+// The answer of the agent that read the code: a recommendation for the person, never a status. Taken once, only from the
+// terminal its check runs in, and only while that check still counts (withdrawfacts.js takeAnswer).
+function cmdSpecFound(w, all, pos, flags) {
+  const [id, did, say] = pos;
+  if (!id || !did || !say) fail('spec found <id> <decision> keep|out --run <run> --why "…" --file <path>... | --none "…"', 2);
+  if (flags.me) fail("spec found is the agent's that reads the code; the person answers in Specs.", 2, { ok: false, error: "refused" });
+  const terminal = process.env.HC_TERMINAL_ID || null, g = terminal ? hcGet(terminal) : null, created = g?.created_ms ?? null;
+  const x = withdrawnCtx(w, all, id, did, flags), { sp, rec, row, at } = x;
+  const r = W.takeAnswer({ id: did, row: rec && row ? { ...rec.decisions[at], title: row.title, state: row.state } : null, status: row?.status, run: flags.run === undefined ? null : String(flags.run), from: { terminal, created }, say, why: flags.why, files: flags.file, none: flags.none });
+  if (!r.ok) fail(r.message, 2, r);
+  Object.assign(rec.decisions[at].check, r.answer, { answered_at: new Date().toISOString() }, g && agentName(g) ? { name: agentName(g) } : {});
+  setSpecState(w, sp.id, { withdrawn: rec });
+  x.release();
+  const left = rec.decisions.filter((d) => d.state === "check" && d.check?.run === flags.run && !d.check.say);
+  out({ ok: true, id: sp.id, decision: row.id, say, left: left.map((d) => d.id) }, `Recorded: ${say === "keep" ? "keep" : "take out"} “${row.title}”. It waits for the person's answer.${left.length ? ` Still to answer: ${left.map((d) => d.id).join(", ")}.` : " That was the last one: stop here."}`);
 }
 
 // A withdrawn spec accepted again, with the decisions that went with it: those first, the spec last, so one that can't
@@ -2937,7 +3078,7 @@ function cmdSpecSettle(w, all, pos, flags) {
 function cmdSpecPutBack(w, all, id, flags) {
   personOnly("puts a spec back", flags);
   const s0 = resolveSpec(all, id, flags.at);
-  lockTasks(w);
+  const release = lockTasks(w);
   all = collectSpecs(w, {});
   const s = all.specs.find((x) => x.sp.file === s0.sp.file) ?? s0, { sp } = s;
   if (sp.error) fail(`${sp.id} can't be read: ${sp.error}`, 2, { ok: false, error: "unreadable" });
@@ -2968,8 +3109,12 @@ function cmdSpecPutBack(w, all, id, flags) {
   setSpecState(w, sp.id, { status: "accepted", accepted_ts: was?.accepted_ts, accepted_sum: was?.accepted_sum, origin: was?.origin, withdrawn: undefined });
   // The card, when it's still on the board: its own line, so the withdrawal's isn't the last word.
   const card = F.specCardOf(all.cards, sp.id), unsaid = card ? noteCard(card, W.backLine(sp.title)) : null;
-  const L = [`${sp.id} is accepted again.`, ...(unsaid ? [`The note couldn't be written on ${card.id}: ${unsaid}`] : []), ...back.map((d) => `${d.id} ${d.title} is in force again.`), ...left.map(W.leftWords), ...(rec ? [] : ["Herdr has no record of the decisions that went with it."])];
-  out({ ok: true, id: sp.id, title: sp.title, file: sp.file, status: "accepted", back, left: left.map((x) => ({ ...x, message: W.leftWords(x) })), card: card ? { id: card.id, file: card.file, problem: unsaid } : null, ...(rec ? {} : { norecord: true }) }, L.join("\n"));
+  // An agent still reading for it: nobody waits for its answer now (the record it would go in is gone).
+  release();
+  const reading = new Map((rec?.decisions ?? []).filter((d) => d.state === "check" && d.check?.terminal && !d.check.say).map((d) => [d.check.run, d.check]));
+  const open = [...reading.values()].map(endCheck).filter(Boolean);
+  const L = [`${sp.id} is accepted again.`, ...(unsaid ? [`The note couldn't be written on ${card.id}: ${unsaid}`] : []), ...back.map((d) => `${d.id} ${d.title} is in force again.`), ...left.map(W.leftWords), ...open, ...(rec ? [] : ["Herdr has no record of the decisions that went with it."])];
+  out({ ok: true, id: sp.id, title: sp.title, file: sp.file, status: "accepted", back, left: left.map((x) => ({ ...x, message: W.leftWords(x) })), card: card ? { id: card.id, file: card.file, problem: unsaid } : null, ...(open.length ? { problem: open.join(" ") } : {}), ...(rec ? {} : { norecord: true }) }, L.join("\n"));
 }
 
 // spec answer <id> <n>=<letter>… [--note <n>="…"]… --me: the person's answers to the round waiting, from Specs. Each
@@ -4521,7 +4666,7 @@ function cmdMap(w, pos, flags) {
 function cmdSpec(w, pos, flags) {
   const sub = pos.shift();
   if (!flags.help) tooMany(`spec ${sub}`, pos, sub === "review" && flags.batch !== undefined ? { "spec review": flags.batch === true ? 2 : 1 } : SPEC_TAKES);
-  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, cards, review, start, done, unstart, sync, withdraw, put-back or settle", 2);
+  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, cards, review, start, done, unstart, sync, withdraw, put-back, settle, code-check or found", 2);
   // spec list and spec show print the build state, so they alone ask hc whether a card's agent runs.
   const all = collectSpecs(w, sub === "list" || sub === "show" ? { live: agentLive, gone: agentGone } : {});
   if (sub === "list") { noteSpecsSeen(w, all); return cmdSpecList(w, all); }
@@ -4540,6 +4685,8 @@ function cmdSpec(w, pos, flags) {
   if (sub === "withdraw") return cmdSpecWithdraw(w, all, pos[0], flags);
   if (sub === "put-back") return cmdSpecPutBack(w, all, pos[0], flags);
   if (sub === "settle") return cmdSpecSettle(w, all, pos, flags);
+  if (sub === "code-check") return cmdSpecCodeCheck(w, all, pos[0], flags);
+  if (sub === "found") return cmdSpecFound(w, all, pos, flags);
   fail(`no command spec ${sub} (herdr-ws-spec help lists them)`, 2);
 }
 
@@ -4547,7 +4694,7 @@ function cmdSpec(w, pos, flags) {
 // refused, never dropped: a value whose flag didn't take it would otherwise vanish. spec start and spec done take any
 // number of slices (one the spec hasn't is refused by name); spec review --batch takes the id and the file.
 const TAKES = { list: 0, show: 1, scan: 0, accept: 1, decline: 1, reopen: 1, seen: 1, ask: 1, "send-back": 1, review: 2, status: 0, on: 0, off: 0, set: 4, "agent-block": 0, docs: 1, help: 0 };
-const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3, "spec sync": 1, "spec withdraw": 1, "spec put-back": 1, "spec settle": 3 };
+const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3, "spec sync": 1, "spec withdraw": 1, "spec put-back": 1, "spec settle": 3, "spec code-check": 1, "spec found": 3 };
 function tooMany(cmd, rest, table) {
   if (!cmd || !(cmd in table) || rest.length <= table[cmd]) return;
   const extra = rest.slice(table[cmd]).map((x) => JSON.stringify(String(x).length > 60 ? String(x).slice(0, 57) + "…" : String(x))).join(", ");
@@ -4712,9 +4859,18 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
   spec put-back <id> --me      a withdrawn spec accepted again, with the decisions that went with it; one that was
                                replaced, reopened or accepted since is left as it is, and named
   spec settle <id> <decision> keep|out --me
-                               the answer for a decision a withdrawal couldn't change (it stays in force until then)
+                               the answer for a decision a withdrawal left in force: one it couldn't change, or one an
+                               agent read the code for (its build was started). It stays in force until then. out reads
+                               again who rests on it: another spec or card since, and it stays. keep while the agent
+                               still reads closes that agent, unless it reads for another decision too
+  spec code-check <id> --begin | --started <run> --terminal <t> | --failed <run> --me
+                               how Specs starts that agent, one for every decision left to check, and notes its terminal
+  spec found <id> <decision> keep|out --run <run> --why "…" --file <path>... | --none "<where you looked>"
+                               that agent's answer: a recommendation with the files that show it, never a status. Taken
+                               once per decision, only from the terminal the check was started in and only while it still
+                               counts (not stopped, started again, put back or answered since)
   docs [<name>]                the documents folder and every document a spec quotes; one document's text
-  (spec accept, decline, ask, answer, withdraw, put-back and settle are the person's, from Specs)
+  (spec accept, decline, ask, answer, withdraw, put-back, settle and code-check are the person's, from Specs)
 
   map engine status            where Archify (github.com/tt-a1i/archify, Apache-2.0) is found, in order:
                                HERDR_ARCHIFY_DIR, Herdr's own copy (~/.herdr/maps/archify), then a skill in

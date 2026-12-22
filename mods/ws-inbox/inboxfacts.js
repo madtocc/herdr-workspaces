@@ -175,13 +175,20 @@ export function alwaysSection(items, { names = {}, colorOf = () => null } = {}) 
 
 // A workspace's waiting specs and decisions from `herdr-ws-spec list --json` (decisions) and `herdr-ws-spec
 // spec list --json` (specs); either null or { on: false }: none. One item per spec or decision, for its first
-// reason: proposed (waits for Accept or Decline), open_questions (being shaped, questions for you), hand_checks
+// reason: proposed (waits for Accept or Decline), keep_or_out (a decision its withdrawn spec left in force), open_questions (being shaped, questions for you), hand_checks
 // (criteria met but for a check only a person can make).
 export function specItems(ws, decisions, specs, { wsName = "", wsColor = null } = {}) {
   const out = [];
   const base = { workspace: ws, wsName, wsColor };
   if (decisions && decisions.on !== false) {
     for (const d of arr(decisions.decisions)) {
+      // In force, but its spec was withdrawn: the person keeps it or takes it out (an agent's answer, or none came).
+      if (d && !d.error && d.status === "accepted" && d.settle?.waits) {
+        const c = d.settle.check ?? {};
+        const words = c.phase === "answered" ? `${c.agent ?? "the agent"} recommends ${c.say === "out" ? "taking it out" : "keeping it"}` : c.phase === "ended" ? "the agent that read the code ended without an answer" : c.phase === "failed" ? "no agent could read the code for it" : "couldn't be changed with its spec";
+        out.push({ ...base, key: `decision:${d.id}`, id: d.id, kind: "decision", title: String(d.title ?? ""), reason: "keep_or_out", count: 0, text: `${d.id}${d.title ? ` ${d.title}` : ""} — ${words}, waits for Keep it or Take out` });
+        continue;
+      }
       if (!d || d.error || d.status !== "proposed") continue;
       out.push({ ...base, key: `decision:${d.id}`, id: d.id, kind: "decision", title: String(d.title ?? ""), reason: "proposed", count: 0,
         text: `${d.id}${d.title ? ` ${d.title}` : ""} — proposed, waits for Accept or Decline` });

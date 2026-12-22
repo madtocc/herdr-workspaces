@@ -181,3 +181,55 @@ export const goneLine = (title) => `The spec ${quoted(title)} was withdrawn, so 
 export const backLine = (title) => `The spec ${quoted(title)} was put back: this card can be built again.`;
 // Where the card's file went: "Trash" (the system's own; bin: its name here), or the folder a machine without one uses.
 export const trashedWords = (id, where, bin = "Trash") => (where === "Trash" ? `${id} is in the ${bin}.` : `There's no Trash command here, so ${id} went to ${where}.`);
+
+// --- An agent reads the code ---
+// A decision nothing else rests on, of a spec whose build was started, stays in force until an agent has read the code and
+// the person has answered. One agent reads for all of them. What it says is a recommendation, kept beside the decision in the
+// withdrawal's record; only the person's Keep or Take out changes anything.
+
+// The start may take this long before it counts as failed; an agent that has stopped working for this long, without an
+// answer, counts as ended (its first moments, and a turn that goes on by itself, don't).
+export const CHECK_START_MS = 120000, CHECK_QUIET_MS = 60000;
+
+// How far one decision's check is. check: { at, run, terminal, say, failed } as the record keeps it; agent: what hc says of its
+// terminal now, { unknown, live, shell, status, statusMs }, or null when it wasn't asked.
+// "starting", "checking", "answered", "ended" (gone, or quiet, without an answer), "failed" (it couldn't be started).
+export function checkPhase(check, agent, now = Date.now()) {
+  if (check?.say) return "answered";
+  if (!check || check.failed) return "failed";
+  const at = Date.parse(check.at ?? "") || 0;
+  if (!check.terminal) return now - at < CHECK_START_MS ? "starting" : "failed";
+  if (!agent || agent.unknown) return "checking"; // hc not answering is never "ended"
+  if (agent.shell && now - at < CHECK_QUIET_MS) return "checking"; // the launcher's shell, before the agent runs
+  if (!agent.live) return "ended";
+  const quiet = ["done", "idle"].includes(low(agent.status)) && now - Math.max(at, Number(agent.statusMs) || 0) >= CHECK_QUIET_MS;
+  return quiet ? "ended" : "checking";
+}
+// Whether a decision left by a withdrawal waits for the person: one that couldn't be changed, or one whose check is over.
+export const waitsFor = (state, phase) => state === "ask" || (state === "check" && ["answered", "ended", "failed"].includes(phase));
+
+// Text an agent wrote, as one line of plain text: no line breaks or control characters, at most n characters.
+export function plainLine(s, n) {
+  const x = String(s ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim();
+  return x.length > n ? `${x.slice(0, n - 1).trimEnd()}…` : x;
+}
+const STOP = "Nothing was recorded. Stop here: there is nothing more to do.";
+// The agent's answer to one decision, taken or refused. row: the record's { id, title, state, check }; status: the decision's
+// now; from: { terminal, created } it was run in. { ok, answer: { say, why, files, none } } or { ok: false, error, message }.
+export function takeAnswer({ id, row, status, run, from, say, why, files, none }) {
+  const no = (error, message) => ({ ok: false, error, message });
+  if (!row) return no("decision", `${id} isn't a decision anyone checks for this spec. ${STOP}`);
+  const c = row.check, title = quoted(row.title);
+  if (row.state !== "check" || status !== "accepted") return no("over", `${title} has its answer already. ${STOP}`);
+  if (!c?.run || c.run !== run) return no("stale", `This check of ${title} was stopped or started again since. ${STOP}`);
+  if (!from.terminal) return no("terminal", `Only the agent Herdr started for this check records its answer, from its own Herdr terminal. ${STOP}`);
+  if (!c.terminal) return no("early", `Herdr is still writing down which terminal this check runs in. Run this again in a few seconds.`);
+  if (low(c.terminal) !== low(from.terminal) || (c.created != null && from.created != null && c.created !== from.created)) return no("terminal", `This check runs in ${c.terminal}, not here. ${STOP}`);
+  if (c.say) return no("answered", `You recorded an answer for ${title} already; it waits for the person. ${STOP}`);
+  if (!["keep", "out"].includes(say)) return no("say", "Say keep or out.");
+  const sentence = plainLine(why, 400);
+  if (!sentence) return no("why", 'Say why in one sentence: --why "…".');
+  const seen = [...new Set(arr(files).map((f) => plainLine(f, 300)).filter(Boolean))].slice(0, 20), looked = plainLine(none, 400);
+  if (!seen.length && !looked) return no("files", `Name each file that shows it (--file <path>, more than once), or say you found none and where you looked (--none "…").`);
+  return { ok: true, answer: { say, why: sentence, files: seen, ...(seen.length ? {} : { none: looked }) } };
+}

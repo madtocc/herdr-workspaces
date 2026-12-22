@@ -30,7 +30,7 @@ import { PICK_ORDER, PICK_NAMES, pickKey, presetOwn, effectivePick, pickSummary,
   startNote, startChanged, pressWhileScoping, scopeOutcome,
   decisionBranch, freeBranch, branchProblem, whereChips, whereStart, OUT_LABEL, recordNote, noBranchLine, keepsOutLine, branchNote, agentName, askDelivery, handDiffersNote,
   PICKERS, specBranch, startSpecNote, specNoBranchLine, docChoices } from "./pickfacts.js";
-import { readPick, presetNamed, specStatus, spec, startRecord, repoInfo, startSpec, addDocuments, listDocs, docsDirOf, resolvePick, resolveBuild } from "./launch.js";
+import { startCheck, readPick, presetNamed, specStatus, spec, startRecord, repoInfo, startSpec, addDocuments, listDocs, docsDirOf, resolvePick, resolveBuild } from "./launch.js";
 import { buildPickWords, buildArgs, withBuildPick, parseBuildPick, buildOwn, NO_RUN } from "./buildfacts.js";
 import { RunOn } from "./runon.js";
 import { handArgs } from "./viewfacts.js";
@@ -1226,10 +1226,19 @@ class WithdrawDialog {
     cx.spawn(async (cx) => {
       let r = null;
       try { r = await spec(this.args("--me", "--as-shown", ...picks)); } catch (e) { this.error = message(e); }
+      // It's withdrawn. One agent starts for the decisions whose code has to be read; without it they stay in force, and
+      // the spec's page offers Check again.
+      let unread = null;
+      if (r?.checks?.length) {
+        setShared("workspaces.specs.changed", { workspace: this.p.workspace, at: Date.now(), withdrawn: this.d.id });
+        this.busy = "check"; cx.notify();
+        try { await startCheck({ workspace: this.p.workspace, spec: this.d.id }); }
+        catch (e) { unread = `No agent could be started to read the code: ${message(e).replace(/[.\s]+$/, "")}. ${r.checks.length === 1 ? `“${r.checks[0].title}” stays` : `${r.checks.length} decisions stay`} in force; the spec's page offers Check again.`; }
+      }
       this.busy = false;
       if (r) {
         setShared("workspaces.specs.changed", { workspace: this.p.workspace, at: Date.now(), withdrawn: this.d.id });
-        const left = [...[...(r.changed ?? []), ...(r.failed ?? [])].map((x) => x.message), ...(r.card?.problem ? [r.card.problem] : [])];
+        const left = [...[...(r.changed ?? []), ...(r.failed ?? [])].map((x) => x.message), ...(r.card?.problem ? [r.card.problem] : []), ...(unread ? [unread] : [])];
         // Where the card's file went, said as the board says it for Delete.
         if (r.card?.message) notify({ title: `${this.d.title} is withdrawn`, body: r.card.message, level: "success" });
         if (!left.length) { closeOverlay(this.p.overlay); return; }
@@ -1251,7 +1260,7 @@ class WithdrawDialog {
           .child(pick === "out" && r.again ? `${r.why}. ${r.again.words}` : r.why)))
       .child(r.can === "free"
         ? h_flex().flex_none().rounded(7).border_1().border_color(t.input).overflow_hidden().child(half("keep", "Keep")).child(half("out", "Take out"))
-        : div().flex_none().text_size(12).text_color(t.muted).child("Stays"));
+        : div().flex_none().text_size(12).text_color(t.muted).child(r.can === "check" ? "An agent checks" : "Stays"));
   }
   // "claude t12 is building this now. Withdrawing closes it and its 2 helpers. It's also working on ACM-31 Order emails.",
   // wrapped at its words, who and what in the foreground.
@@ -1278,6 +1287,7 @@ class WithdrawDialog {
   }
   render(_cx) {
     const t = theme(), done = this.done, rows = this.plan?.decisions ?? [], builders = this.plan?.builders ?? [], card = this.plan?.card ?? null;
+    const starting = this.busy === "check";
     const goes = !builders.length ? "Withdraw spec" : builders.length === 1 ? `Close ${builders[0].terminal} and withdraw` : `Close ${builders.length} agents and withdraw`;
     const going = builders.length ? "Closing and withdrawing…" : "Withdrawing…";
     const kept = this.plan?.kept ? ` Its code${/ and pull request/.test(this.plan.kept) ? "," : " and"} ${this.plan.kept} stay.` : this.plan?.started ? " Its code stays." : "";
@@ -1300,7 +1310,7 @@ class WithdrawDialog {
       .when(Boolean(said) && !done, (el) => el.child(div().flex_none().pt(10).text_size(12).line_height("17px").text_color(this.error ? t.blocked : t.working).child(said)))
       .child(h_flex().flex_none().pt(14).gap(8).items_center().justify_end()
         .when(!done, (el) => el.child(button(t, "withdraw-cancel", "Cancel", false, !this.busy, () => this.close()))
-          .child(button(t, "withdraw-go", this.busy ? going : goes, true, this.ready(), (cx) => this.go(cx), [goes, going])))
+          .child(button(t, "withdraw-go", starting ? "Starting the agent…" : this.busy ? going : goes, true, this.ready(), (cx) => this.go(cx), [goes, going, ...(rows.some((r) => r.can === "check") ? ["Starting the agent…"] : [])])))
         .when(Boolean(done), (el) => el.child(button(t, "withdraw-close", "Close", true, true, () => this.close()))));
   }
 }
