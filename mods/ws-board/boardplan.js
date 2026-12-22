@@ -183,11 +183,13 @@ export function planOf(def, parent, tasks, info, ag, tm, extra = {}, home = "") 
 }
 
 // `herdr-ws-spec spec show --json`'s answer as the plan reads a spec, or null when it isn't one found:
-// { state: "found", id, title, file, criteria, slices: [{ id, what, criteria, repo, after, card }] }.
+// { state: "found", id, title, file, status, withdrawn_at (nobuildfacts.js cantBuild reads those two), criteria,
+// slices: [{ id, what, criteria, repo, after, card }] }.
 export function specInfoFrom(j) {
   if (!j || typeof j !== "object" || typeof j.id !== "string") return null;
   return {
     state: "found", id: j.id, title: typeof j.title === "string" ? j.title : "", file: typeof j.file === "string" ? j.file : "",
+    status: typeof j.status === "string" ? j.status : null, withdrawn_at: typeof j.withdrawn_at === "string" ? j.withdrawn_at : null,
     criteria: (Array.isArray(j.criteria) ? j.criteria : []).filter((c) => c && c.n != null).map((c) => ({ n: Number(c.n), text: String(c.text ?? "").trim() })),
     // The spec's failure cases (F1… as herdr-ws-spec numbers them): the build message asks the reviewer to answer each.
     failures: (Array.isArray(j.failures) ? j.failures : []).filter((f) => f && f.n != null).map((f) => ({ n: Number(f.n), text: String(f.text ?? "").trim() })),

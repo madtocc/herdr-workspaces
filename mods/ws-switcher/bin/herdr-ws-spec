@@ -48,6 +48,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 const HOME = os.homedir();
@@ -59,9 +60,9 @@ const MAX_TREES = 20;
 // ---------------------------------------------------------------------------------------------
 // Arguments
 
-const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "on", "branch", "slice", "note", "spec", "decision"]);
+const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "on", "branch", "slice", "note", "spec", "decision", "close", "trash-card"]);
 // Flags that may be given more than once, each value kept; any other value flag given twice is refused.
-const REPEATABLE = new Set(["covers", "except", "slice", "note", "decision"]);
+const REPEATABLE = new Set(["covers", "except", "slice", "note", "decision", "close"]);
 function parseArgs(argv) {
   const pos = [], flags = { covers: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -2687,17 +2688,103 @@ function withdrawPlan(w, all, s) {
     const back = older && olderBack(d, older, all.c.seen[d.id] ?? null) != null ? { id: older.id, title: older.was.title } : null;
     rows.push({ d, ...W.planRow(d, { rests: W.restsOn(d.id, { specs, cards: all.cards, except: sp.id, ownCard }), started, older: back }) });
   }
-  const terms = new Map();
-  for (const [t, at] of [[card?.terminal, card?.started], ...(card?.rows ?? []).map((r) => [r.terminal, r.started])]) {
-    const k = String(t ?? "").trim();
-    if (!k) continue;
-    const a = rowAgent(k, at || null);
-    if (!terms.has(k) || a.live) terms.set(k, { terminal: k, ...a });
-  }
-  const stop = W.buildingNow([...terms.values()]);
+  const { builders, stop } = buildersOf(w, all, sp.id);
   const json = { ok: true, plan: true, id: sp.id, title: sp.title, started, card: card ? { id: card.id, title: card.title, file: card.file } : null, kept: W.keptWords(card),
-    decisions: rows.map(({ d, ...r }) => r), builders: stop?.builders ?? [], stop: stop ? { error: stop.error, message: stop.message } : null };
-  return { json, rows, stop };
+    decisions: rows.map(({ d, ...r }) => r), builders, stop: stop ? { error: stop.error, message: stop.message } : null };
+  return { json, rows, stop, card, builders };
+}
+
+// Every terminal hc has, ended ones too, or null when it can't say.
+function hcList() {
+  const r = spawnSync("hc", ["ls", "--all", "--json"], { encoding: "utf8", timeout: 5000, maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "ignore"] });
+  if (r.error || r.status !== 0) return null;
+  try { const l = JSON.parse(r.stdout)?.terminals; return Array.isArray(l) ? l : null; } catch { return null; }
+}
+// The agents building the spec now, from every terminal its cards (the slice cards of before too) and their rows name:
+// { builders: [{ terminal, name, helpers, cards }], stop }. One whose terminal ended and left a helper running: that
+// helper is the builder. stop: hc can't say (withdrawfacts.js cantTell).
+function buildersOf(w, all, id) {
+  const own = all.cards.filter((k) => String(k.spec ?? "").toLowerCase() === id.toLowerCase());
+  const terms = new Map();
+  for (const k of own) for (const [t, at] of [[k.terminal, k.started], ...(k.rows ?? []).map((r) => [r.terminal, r.started])]) {
+    const a = String(t ?? "").trim() ? { terminal: String(t).trim(), ...rowAgent(t, at || null) } : null;
+    if (a && (!terms.get(a.terminal)?.live || a.live)) terms.set(a.terminal, a);
+  }
+  const seen = [...terms.values()];
+  let stop = W.cantTell(seen);
+  if (stop || !seen.some((a) => a.live || a.ended)) return { builders: [], stop };
+  const list = hcList();
+  if (!list) return { builders: [], stop: W.cantTell(seen.filter((a) => a.live || a.ended).map((a) => ({ ...a, unknown: true }))) };
+  const live = seen.filter((a) => a.live);
+  // A helper left behind by one that ended, unless a live builder has it under it already.
+  for (const a of seen.filter((x) => x.ended)) {
+    for (const h of W.helpersOf(list, a.terminal)) {
+      if (live.some((x) => x.terminal === h || W.helpersOf(list, x.terminal).includes(h))) continue;
+      const r = rowAgent(h);
+      if (r.unknown) stop = W.cantTell([{ terminal: h, unknown: true }]);
+      live.push({ terminal: h, ...r });
+    }
+  }
+  if (stop) return { builders: [], stop };
+  const others = live.length ? otherWork(w, all, own, live) : new Map();
+  return { builders: live.map((a) => ({ terminal: a.terminal, name: a.name, helpers: W.helpersOf(list, a.terminal).length, cards: others.get(a.terminal) ?? [] })), stop: null };
+}
+// What else those agents are on: every other card, in any workspace, that names the terminal itself or on a row, short of
+// its board's last column. Map(terminal -> [{ id, title, workspace? }]).
+function otherWork(w, all, own, agents) {
+  const found = new Map();
+  for (const id of listDir(WS_ROOT)) {
+    const x = id === w.id ? w : loadWorkspace(id);
+    if (!x || x.parseError) continue;
+    const cols = F.boardColumns(x.cfg, x.id).columns, last = cols[cols.length - 1];
+    for (const k of x === w ? all.cards : cards(x)) {
+      if (x === w && own.some((o) => o.file === k.file)) continue;
+      for (const a of agents) {
+        const on = (t, at, st) => String(t ?? "").trim() === a.terminal && terminalFits(at || null, a.created) && String(st ?? "").toLowerCase() !== last;
+        if (!on(k.terminal, k.started, k.status) && !(k.rows ?? []).some((r) => on(r.terminal, r.started, r.status))) continue;
+        if (!found.has(a.terminal)) found.set(a.terminal, []);
+        found.get(a.terminal).push({ id: k.id, title: k.title === k.id ? "" : k.title, ...(x === w ? {} : { workspace: x.name }) });
+      }
+    }
+  }
+  return found;
+}
+// Closes one agent, and waits until it and everything it started are really gone: hc says each is finished, or doesn't
+// know it. A helper that outlives it is closed too. null when done, else what is left ({ itself, helpers }, as
+// withdrawfacts.js notClosed reads it). Until `by` at the latest.
+const CLOSE_MS = 10000;
+function closeAgent(t, by) {
+  const until = Math.min(by, Date.now() + CLOSE_MS), asked = new Set();
+  const kill = (x) => { asked.add(x); spawnSync("hc", ["kill", x], { timeout: 5000, stdio: "ignore" }); };
+  kill(t);
+  const from = Date.now();
+  for (;;) {
+    hcCache.delete(t);
+    const a = hcAsk(t), list = hcList();
+    const itself = a.state === "unknown" ? null : a.state === "there" && (a.j.state ?? "live") === "live";
+    const helpers = list ? W.helpersOf(list, t) : null;
+    if (itself === false && helpers && !helpers.length) return null;
+    if (itself === false && helpers && Date.now() - from > 1500) for (const h of helpers) if (!asked.has(h)) kill(h);
+    if (Date.now() >= until) return { itself: helpers ? itself : itself || null, helpers: helpers ?? [] };
+    sleep(150);
+  }
+}
+// A card's file out of the board: to the system's Trash, else into ~/.herdr/trash as Files does. "Trash" or that folder.
+function toTrash(file) {
+  const gone = () => !fs.existsSync(file);
+  const tries = process.platform === "win32"
+    ? [["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(path.dirname(fileURLToPath(import.meta.url)), "herdr-ws-trash.ps1"), file]]
+    : [["trash", file], ["gio", "trash", file]];
+  for (const [cmd, ...a] of tries) { spawnSync(cmd, a, { timeout: 15000, stdio: "ignore" }); if (gone()) return "Trash"; }
+  const dir = `${HOME}/.herdr/trash`, to = `${dir}/${path.basename(file)}-${Date.now()}`;
+  fs.mkdirSync(dir, { recursive: true });
+  try { fs.renameSync(file, to); } catch (e) { if (e?.code !== "EXDEV") throw e; fs.copyFileSync(file, to); fs.unlinkSync(file); }
+  return dir;
+}
+// One dated line under the card's Notes, over the text as it is now (writeCard). null, or why it couldn't be written.
+function noteCard(card, line) {
+  const r = writeCard(card.file, () => ({ ok: true, card: card.id, line: `- ${localToday()}: ${line}` }));
+  return r.ok ? null : r.message;
 }
 const REPO_SPEC = (sp) => `${sp.id} is kept in ${sp.repo}: change its status there, on a branch with a pull request.`;
 
@@ -2707,30 +2794,57 @@ function cmdSpecWithdraw(w, all, id, flags) {
   const picks = W.readPicks(flags.decision);
   if (!picks.ok) fail(picks.message, 2, picks);
   let s = resolveSpec(all, id, flags.at);
-  // Decided on what is there once no spec start, and no other withdrawal, can run in between.
-  if (!plan) {
-    const file = s.sp.file;
-    lockTasks(w);
-    all = collectSpecs(w, {});
-    s = all.specs.find((x) => x.sp.file === file) ?? fail(`${s.sp.id} isn't there any more; nothing was changed.`, 2, { ok: false, error: "gone" });
-  }
-  const { sp } = s;
-  if (sp.error) fail(`${sp.id} can't be read: ${sp.error}`, 2, { ok: false, error: "unreadable" });
-  if (sp.status !== "accepted") fail(`${sp.id} is ${sp.withdrawn_at ? "withdrawn already" : `${SPEC_WORD[sp.status]}, not accepted`}.`, 2, { ok: false, error: "status", status: sp.status });
-  if (sp.repo) fail(REPO_SPEC(sp), 2, { ok: false, error: "repo", repo: sp.repo });
-  const p = withdrawPlan(w, all, s);
+  // The agents the person saw building it (--close), and the ones closed so far: a refusal after that says so.
+  const named = new Set((flags.close ?? []).map((t) => String(t).trim().toLowerCase())), closed = [];
+  const no = (message, code, o) => fail(W.afterClosing(message, closed), code, { ...o, message: undefined, ...(closed.length ? { closed } : {}) });
+  // Whether it may go, from what was just read.
+  const look = () => {
+    const { sp } = s;
+    if (sp.error) no(`${sp.id} can't be read: ${sp.error}`, 2, { ok: false, error: "unreadable" });
+    if (sp.status !== "accepted") no(`${sp.id} is ${sp.withdrawn_at ? "withdrawn already" : `${SPEC_WORD[sp.status]}, not accepted`}.`, 2, { ok: false, error: "status", status: sp.status });
+    if (sp.repo) no(REPO_SPEC(sp), 2, { ok: false, error: "repo", repo: sp.repo });
+    const p = withdrawPlan(w, all, s);
+    if (plan) return { p };
+    if (p.stop) no(p.stop.message, 2, p.stop);
+    const fresh = W.unseen(p.builders, named);
+    if (fresh) no(fresh.message, 2, fresh);
+    if (flags["trash-card"] !== undefined && String(p.card?.id ?? "").toLowerCase() !== String(flags["trash-card"]).toLowerCase())
+      no(p.card ? `Its card is ${p.card.id} now, not ${flags["trash-card"]}. Nothing was changed: look again.` : `It has no card now, so there is none to move to the Trash. Nothing was changed: look again.`, 2, { ok: false, error: "card" });
+    const todo = W.decideRows(p.rows, picks.picks, { asShown: Boolean(flags["as-shown"]) });
+    if (!todo.ok) no(todo.message, 2, todo);
+    const next = F.withSpecFront(s.entry.text, { status: "declined", accepted_by: null, accepted_at: null, withdrawn_at: localToday() });
+    if (next == null) no(`${sp.file} has no front matter`, 2, { ok: false, error: "front" });
+    return { p, todo, next };
+  };
   if (plan) {
-    const L = [`Withdrawing ${sp.id} would:`, `  decline it: agents can't build it any more${p.json.kept ? `; its code, ${p.json.kept} stay` : ""}`,
+    const { p } = look();
+    const L = [`Withdrawing ${s.sp.id} would:`, ...p.builders.map((b) => `  close ${W.closeWords(b)}`), `  decline it: agents can't build it any more${p.json.kept ? `; its code${/ and pull request/.test(p.json.kept) ? "," : " and"} ${p.json.kept} stay` : ""}`,
+      ...(p.card ? [`  note it on ${p.card.id}, which can't be built from then (or move it to the Trash: --trash-card ${p.card.id})`] : []),
       ...p.rows.map((r) => `  ${r.choice === "out" ? "take out" : "leave in force"} ${r.id} ${r.title}: ${r.whyAll}${r.again ? `. ${r.again.words}` : ""}`)];
     if (p.stop) L.push(`Not now: ${p.stop.message}`);
     out(p.json, L.join("\n"));
     return;
   }
-  if (p.stop) fail(p.stop.message, 2, p.stop);
-  const todo = W.decideRows(p.rows, picks.picks, { asShown: Boolean(flags["as-shown"]) });
-  if (!todo.ok) fail(todo.message, 2, todo);
-  const next = F.withSpecFront(s.entry.text, { status: "declined", accepted_by: null, accepted_at: null, withdrawn_at: localToday() });
-  if (next == null) fail(`${sp.file} has no front matter`, 2, { ok: false, error: "front" });
+  // Its agents first, and each really gone, before anything is written. The lock isn't held meanwhile: what is there is
+  // read again under it.
+  if (named.size) {
+    const by = Date.now() + 40000;
+    for (const b of look().p.builders) {
+      const left = closeAgent(b.terminal, by);
+      if (left) { const r = W.notClosed(b.terminal, left, closed); fail(r.message, 3, r); }
+      closed.push(b.terminal);
+    }
+    hcCache.clear();
+  }
+  // Decided on what is there once no spec start, and no other withdrawal, can run in between.
+  const file = s.sp.file;
+  lockTasks(w);
+  all = collectSpecs(w, {});
+  s = all.specs.find((x) => x.sp.file === file) ?? no(`${s.sp.id} isn't there any more; nothing was changed.`, 2, { ok: false, error: "gone" });
+  const { p, todo, next } = look();
+  // One of them back, or one it was closed for: nobody is closed twice.
+  if (p.builders.length) { named.clear(); const r = W.unseen(p.builders, named); no(r.message, 2, r); }
+  const { sp } = s;
   // Every decision that is to go is written down as waiting before anything changes: whatever fails after this, none is
   // forgotten. The spec's own record (status, accepted_ts) follows its file.
   const st = all.state[sp.id] ?? {};
@@ -2738,11 +2852,11 @@ function cmdSpecWithdraw(w, all, id, flags) {
     was: { accepted_ts: st.accepted_ts, accepted_sum: st.accepted_sum, origin: st.origin },
     decisions: todo.rows.map((r) => ({ id: r.id, title: r.title, state: r.state, ...(r.state === "ask" ? { was: inForceNow(w, r.d) } : { why: r.whyAll }) })) };
   try { setSpecState(w, sp.id, { withdrawn: rec }); }
-  catch (e) { fail(`${sp.id} wasn't withdrawn: ${specStateFile(w)} couldn't be written (${writeWhy(e)}). Nothing was changed.`, 3, { ok: false, error: "write" }); }
+  catch (e) { no(`${sp.id} wasn't withdrawn: ${specStateFile(w)} couldn't be written (${writeWhy(e)}). Nothing was changed.`, 3, { ok: false, error: "write" }); }
   try { writeFile(sp.file, next); }
   catch (e) {
     try { setSpecState(w, sp.id, { withdrawn: st.withdrawn }); } catch {}
-    fail(`${sp.id} wasn't withdrawn: its file couldn't be written (${writeWhy(e)}). Nothing was changed.`, 3, { ok: false, error: "write" });
+    no(`${sp.id} wasn't withdrawn: its file couldn't be written (${writeWhy(e)}). Nothing was changed.`, 3, { ok: false, error: "write" });
   }
   const failed = [];
   const note = (entry) => { try { setSpecState(w, sp.id, entry); return null; } catch (e) { return e; } };
@@ -2754,9 +2868,19 @@ function cmdSpecWithdraw(w, all, id, flags) {
   }
   const gone = todo.rows.filter((r) => r.state === "ask" && !failed.some((f) => f.id === r.id));
   const changed = todo.rows.filter((r) => r.changed);
-  const L = [`${sp.id} is withdrawn: agents can't build it any more.`, ...gone.map((r) => `${r.id} ${r.title} is out of force.${r.again ? ` ${r.again.words}.` : ""}`),
+  // Its card last, once the spec reads as withdrawn: the note, then the Trash (a card taken back out of it says why).
+  const card = p.card ? { id: p.card.id, file: p.card.file, trashed: null, message: null, problem: null } : null;
+  if (card) {
+    const why = noteCard(p.card, W.goneLine(sp.title));
+    if (why) card.problem = `The note couldn't be written on ${card.id}: ${why}`;
+    if (flags["trash-card"] !== undefined) {
+      try { card.trashed = toTrash(card.file); card.message = W.trashedWords(card.id, tildeOf(card.trashed), process.platform === "win32" ? "Recycle Bin" : "Trash"); card.problem = null; }
+      catch (e) { card.problem = `${card.id} couldn't be moved to the Trash (${writeWhy(e)}). It's still on the board, and can't be built.`; }
+    }
+  }
+  const L = [...(closed.length ? [`Closed ${W.wordList(closed)}.`] : []), `${sp.id} is withdrawn: agents can't build it any more.`, ...(card ? [card.problem ?? card.message ?? `Noted on ${card.id}.`] : []), ...gone.map((r) => `${r.id} ${r.title} is out of force.${r.again ? ` ${r.again.words}.` : ""}`),
     ...changed.map(W.staysWords), ...failed.map((f) => W.failedWords(f, f.why))];
-  out({ ok: true, id: sp.id, title: sp.title, file: sp.file, status: "declined", withdrawn_at: localToday(),
+  out({ ok: true, id: sp.id, title: sp.title, file: sp.file, status: "declined", withdrawn_at: localToday(), closed, card,
     out: gone.map((r) => ({ id: r.id, title: r.title, ...(r.again ? { again: r.again } : {}) })),
     changed: changed.map((r) => ({ id: r.id, title: r.title, message: W.staysWords(r) })),
     failed: failed.map((f) => ({ ...f, message: W.failedWords(f, f.why) })) }, L.join("\n"));
@@ -2842,8 +2966,10 @@ function cmdSpecPutBack(w, all, id, flags) {
   try { writeFile(sp.file, next); } catch (e) { fail(`${sp.title} couldn't be put back: its file couldn't be written (${writeWhy(e)}). Try again.`, 3, { ok: false, error: "write", back }); }
   const was = rec ? rec.was : { accepted_ts: new Date().toISOString(), accepted_sum: F.specFingerprint(next), origin: "herdr" };
   setSpecState(w, sp.id, { status: "accepted", accepted_ts: was?.accepted_ts, accepted_sum: was?.accepted_sum, origin: was?.origin, withdrawn: undefined });
-  const L = [`${sp.id} is accepted again.`, ...back.map((d) => `${d.id} ${d.title} is in force again.`), ...left.map(W.leftWords), ...(rec ? [] : ["Herdr has no record of the decisions that went with it."])];
-  out({ ok: true, id: sp.id, title: sp.title, file: sp.file, status: "accepted", back, left: left.map((x) => ({ ...x, message: W.leftWords(x) })), ...(rec ? {} : { norecord: true }) }, L.join("\n"));
+  // The card, when it's still on the board: its own line, so the withdrawal's isn't the last word.
+  const card = F.specCardOf(all.cards, sp.id), unsaid = card ? noteCard(card, W.backLine(sp.title)) : null;
+  const L = [`${sp.id} is accepted again.`, ...(unsaid ? [`The note couldn't be written on ${card.id}: ${unsaid}`] : []), ...back.map((d) => `${d.id} ${d.title} is in force again.`), ...left.map(W.leftWords), ...(rec ? [] : ["Herdr has no record of the decisions that went with it."])];
+  out({ ok: true, id: sp.id, title: sp.title, file: sp.file, status: "accepted", back, left: left.map((x) => ({ ...x, message: W.leftWords(x) })), card: card ? { id: card.id, file: card.file, problem: unsaid } : null, ...(rec ? {} : { norecord: true }) }, L.join("\n"));
 }
 
 // spec answer <id> <n>=<letter>… [--note <n>="…"]… --me: the person's answers to the round waiting, from Specs. Each
@@ -3404,7 +3530,7 @@ function rowAgent(terminal, started = null) {
   // A shell left behind can't build (specfacts.js shellOnly): no agent on the row.
   const live = Boolean(g) && (g.state == null || g.state === "live") && terminalFits(started, g.created_ms) && !F.shellOnly(g);
   const name = F.programOf(g?.status?.app) ?? F.programOf(path.basename(g?.foreground?.argv?.[0] ?? "")) ?? "an agent";
-  return { live, name };
+  return { live, name, created: g?.created_ms ?? null, ended: a.state === "gone" || (g?.state != null && g.state !== "live" && terminalFits(started, g.created_ms)) };
 }
 
 // The spec, its slices, its card (specfacts.js specCardOf, as Specs finds it) and the board read again (under the
@@ -3420,17 +3546,18 @@ function sliceCtx(w, all, file) {
 }
 
 // The card's row cells and lines written over the text just read; when the file changed in between, it is read and
-// decided again (decide(card read now) gives specfacts.js' answer, with set: the rows' cells and fields: the card's
-// lines; a refusal is returned as it is). Up to five looks.
+// decided again (decide(card read now) gives specfacts.js' answer, with set: the rows' cells, fields: the card's
+// lines, and line: one under its Notes; a refusal is returned as it is). Up to five looks.
 function writeCard(file, decide) {
   const name = path.basename(file).replace(/\.md$/, "");
   for (let i = 0; i < 5; i++) {
     const text = read(file);
     if (text == null) return { ok: false, error: "gone", message: `${name}'s file is gone; nothing was written to it.` };
     const r = decide(cardFrom(text, file));
-    if (!r.ok || (!Object.keys(r.fields ?? {}).length && !Object.keys(r.set ?? {}).length)) return r;
+    if (!r.ok || (!r.line && !Object.keys(r.fields ?? {}).length && !Object.keys(r.set ?? {}).length)) return r;
     let next = withSliceRows(text, { set: r.set ?? {} }).text;
     if (Object.keys(r.fields ?? {}).length) next = F.withCardFields(next, r.fields);
+    if (next != null && r.line) next = withNote(next, r.line);
     if (next == null) return { ok: false, error: "front", card: r.card, message: `${r.card}'s front matter can't be read; nothing was written to it.` };
     if (read(file) !== text) continue;
     try { writeFile(file, next); } catch (e) { return { ok: false, error: "write", card: r.card, message: `${r.card} couldn't be written (${String(e?.message ?? e).split("\n")[0]}).` }; }
@@ -4568,15 +4695,20 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                blank Branch cells first (a row on another branch: refused). GitHub unreadable
                                for a row's repo: its reason, nothing written, exit 3. --json answers { ok, card,
                                rows: [{ slice, now, github, change, held }], applied, cardMoved, unreadable }
-  spec withdraw <id> [--plan] [--decision <id>=out|keep|stays]... [--as-shown] --me
+  spec withdraw <id> [--plan] [--close <terminal>]... [--decision <id>=out|keep|stays]... [--as-shown]
+             [--trash-card <card>] --me
                                an accepted spec off the table: declined, with the day in its front matter, so no agent
                                can start a slice. Each decision it proposed that's in force goes with it (Declined, and
                                the one it had replaced in force again) when no other spec builds on it, no card outside
                                the spec names it and none of its slices was ever started; any other stays, with the
                                reason. --plan says all that and writes nothing. --decision is the person's choice for
                                one; --as-shown: they are everything Specs showed, so one it didn't show stops it.
-                               Refused while an agent is building the spec, while hc can't say, and for a spec kept in
-                               a repo. Code, branches and pull requests are never touched
+                               An agent building it is closed first, with every helper it started, and only one named
+                               with --close (--plan lists them, with their helpers and the other cards they are on):
+                               any other stops it, as does one that doesn't close, or hc not answering. The spec's card
+                               gets a dated note and can't be built from; --trash-card moves it to the Trash too, and
+                               says where it went. Refused for a spec kept in a repo. Code, branches, worktrees and
+                               pull requests are never touched
   spec put-back <id> --me      a withdrawn spec accepted again, with the decisions that went with it; one that was
                                replaced, reopened or accepted since is left as it is, and named
   spec settle <id> <decision> keep|out --me

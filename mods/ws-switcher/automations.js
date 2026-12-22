@@ -134,6 +134,7 @@ import {
 import { OFF_NOTE, everyNext } from "./featuregate.js";
 // idfacts.js is a byte copy of ws-board's (the next free card id, the board's own rule).
 import { nextIdFrom } from "./idfacts.js";
+import { cantBuild } from "./nobuildfacts.js";
 import { outcomeOf } from "./notif.js";
 import { parseSecretEnv, parseMeta, resolveEntry, isExpired } from "./vaultfacts.js";
 
@@ -431,6 +432,18 @@ async function loadTasks(id) {
     };
   }
   return out;
+}
+
+// Why no agent may start on a card, by its spec as herdr-ws-spec reads it now (nobuildfacts.js), or null: no spec, one
+// that may be built, or no answer (spec start then says it to the agent).
+async function cardNever(ws, file) {
+  const text = await readTextFile(expand(file)).catch(() => null);
+  const spec = text === null ? null : field(split(text).head, "spec");
+  if (!spec) return null;
+  try {
+    const r = await exec(`${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`, ["spec", "show", spec, "--workspace", ws, "--json"], { timeout: 15000 });
+    return cantBuild(JSON.parse(String(r?.stdout ?? "")))?.why ?? null;
+  } catch { return null; }
 }
 
 // A github automation's repo: a workspace folder's GitHub remote (origin), else owner/name as written.
@@ -1495,6 +1508,9 @@ export class Runner {
         if (held || !manual) return; // a script now an agent run, or back: not this start
         kind = this.kindOf(a);
       }
+      // An agent set off by a card entering a column: not on the card of a spec that was withdrawn or declined.
+      const never = kind === "agent" && a.trigger.kind === "board" && vars["task.file"] ? await cardNever(ws, vars["task.file"]) : null;
+      if (never) { this.log({ ws, name: a.name, at, why, status: "skipped", note: never }); return; }
       const def = this.def(ws);
       if (!def) throw new Error("Its workspace is gone.");
       const b = boardOf(def);

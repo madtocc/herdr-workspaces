@@ -1385,7 +1385,7 @@ export default class Specs extends View {
       case "open-decision": { this.setTab("decisions", cx); this.picked = true; this.select(b.arg, cx); return; }
       case "ask": return typeof dialogs.openAskSpec === "function" ? dialogs.openAskSpec({ workspace: ws, spec: s }) : this.missing("Ask for changes on a spec", cx);
       case "accept": case "decline": case "cards": case "spec-back": return this.specAct(b.act, s, cx);
-      case "withdraw": return dialogs.openWithdraw({ workspace: ws, spec: s });
+      case "withdraw": { const bd = this.specBuildCtx(s); return dialogs.openWithdraw({ workspace: ws, spec: s, building: Boolean(bd?.builder), card: Boolean(bd) }); }
       case "settle": return this.specAct(b.id, s, cx, ["spec", "settle", s.id, b.arg.decision, b.arg.answer, "--me", ...(s.file ? ["--at", s.file] : [])]);
       case "hand-checked": return this.specAct(`hand-${b.arg?.n}`, s, cx, handArgs("checked", s, b.arg?.n));
       case "hand-differs": return typeof dialogs.openHandDiffers === "function" ? dialogs.openHandDiffers({ workspace: ws, spec: s, criterion: b.arg }) : this.missing("It doesn't", cx);

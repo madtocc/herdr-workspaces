@@ -22,7 +22,7 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, Popup } from "gpui-base";
-import { theme, closeOverlay, openOverlay, setShared, shared, readTextFile, writeTextFile, home, window, checking, knownAgents } from "herdr";
+import { theme, closeOverlay, openOverlay, setShared, shared, readTextFile, writeTextFile, home, window, checking, knownAgents, notify } from "herdr";
 import { exec } from "./posix.js";
 import * as K from "./knobs.js";
 import { withPrSetting, parsePrSetting, okModel } from "./prdrafter.js";
@@ -56,10 +56,11 @@ export const openAskSpec = ({ workspace, spec }) =>
 // Add documents…: no dialog of its own, the system's file picker at once (launch.js addDocuments).
 export const openAddDocs = ({ workspace, status = null }) => addDocuments({ workspace, status });
 export const openSpecAsk = openAskSpec; // the name API.md first gave
-// Withdraw…, as tall as the decisions the spec proposed that are in force need (more scroll).
-export const openWithdraw = ({ workspace, spec }) => {
+// Withdraw…, as tall as what it will show needs (more scroll): the decisions the spec proposed that are in force, the
+// agent building it (building) and its card's checkbox (card), as the page knows them.
+export const openWithdraw = ({ workspace, spec, building = false, card = false }) => {
   const n = (spec.decisions ?? []).filter((d) => d.own === true && d.status === "accepted").length;
-  return openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, width: 540, height: n ? 206 + Math.min(n, 5) * 60 : 176, props: { dialog: "withdraw", workspace, spec } });
+  return openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, width: 540, height: (n ? 206 + Math.min(n, 5) * 60 : 176) + (building ? 56 : 0) + (card ? 58 : 0), props: { dialog: "withdraw", workspace, spec } });
 };
 // It doesn't (state 36): Ask for changes' dialog, titled for a criterion left to check by hand; it
 // records the person's differs with their sentence (viewfacts handArgs), which herdr-ws-spec sends to
@@ -1189,7 +1190,9 @@ class AskDialog {
 
 // An accepted spec off the table: what goes with it, read from herdr-ws-spec spec withdraw --plan, a row per decision it
 // brought. The ones nothing else rests on have Keep | Take out (starting on Take out); the others say why they stay.
-// Withdraw spec sends every row as it was shown, so one that changed meanwhile is never taken out unseen.
+// The agents building it are named, with their helpers and the other cards they are on, and the button says it closes
+// them. Withdraw spec sends every row and every agent as it was shown, so one that changed meanwhile is never taken out,
+// or closed, unseen: the command refuses, and the dialog shows what is there now.
 class WithdrawDialog {
   constructor(p, cx) {
     this.p = p;
@@ -1197,6 +1200,7 @@ class WithdrawDialog {
     this.handle = cx.focus_handle();
     this.plan = null;    // the command's plan
     this.picks = {};     // decision id -> "keep" | "out", where the person pressed
+    this.trash = false;  // its card to the Trash too
     this.busy = false;
     this.error = null;
     this.done = null;    // withdrawn, with something left to say: its lines
@@ -1217,14 +1221,17 @@ class WithdrawDialog {
     if (!this.ready()) return;
     this.busy = true; this.error = null;
     cx.notify();
-    const picks = this.plan.decisions.flatMap((r) => ["--decision", `${r.id}=${this.pick(r)}`]);
+    const card = this.plan.card, picks = [...this.plan.decisions.flatMap((r) => ["--decision", `${r.id}=${this.pick(r)}`]),
+      ...this.plan.builders.flatMap((b) => ["--close", b.terminal]), ...(this.trash && card ? ["--trash-card", card.id] : [])];
     cx.spawn(async (cx) => {
       let r = null;
       try { r = await spec(this.args("--me", "--as-shown", ...picks)); } catch (e) { this.error = message(e); }
       this.busy = false;
       if (r) {
         setShared("workspaces.specs.changed", { workspace: this.p.workspace, at: Date.now(), withdrawn: this.d.id });
-        const left = [...(r.changed ?? []), ...(r.failed ?? [])].map((x) => x.message);
+        const left = [...[...(r.changed ?? []), ...(r.failed ?? [])].map((x) => x.message), ...(r.card?.problem ? [r.card.problem] : [])];
+        // Where the card's file went, said as the board says it for Delete.
+        if (r.card?.message) notify({ title: `${this.d.title} is withdrawn`, body: r.card.message, level: "success" });
         if (!left.length) { closeOverlay(this.p.overlay); return; }
         this.done = left;
       } else this.read(cx); // refused: what it would do now
@@ -1246,9 +1253,34 @@ class WithdrawDialog {
         ? h_flex().flex_none().rounded(7).border_1().border_color(t.input).overflow_hidden().child(half("keep", "Keep")).child(half("out", "Take out"))
         : div().flex_none().text_size(12).text_color(t.muted).child("Stays"));
   }
+  // "claude t12 is building this now. Withdrawing closes it and its 2 helpers. It's also working on ACM-31 Order emails.",
+  // wrapped at its words, who and what in the foreground.
+  builderRow(t, b) {
+    const helpers = b.helpers === 1 ? " and its helper" : b.helpers ? ` and its ${b.helpers} helpers` : "";
+    const on = b.cards.map((k) => `${[k.id, k.title].filter(Boolean).join(" ")}${k.workspace ? ` in ${k.workspace}` : ""}`);
+    const also = on.length > 3 ? [...on.slice(0, 2), `${on.length - 2} more cards`] : on;
+    const said = [[`${b.name} ${b.terminal} is building this now.`, true], [`Withdrawing closes it${helpers}.`, false],
+      ...(also.length ? [["It's also working on", false], ...also.flatMap((x, i) => [...(i && i === also.length - 1 ? [["and", false]] : []), [`${x}${i === also.length - 1 ? "." : i === also.length - 2 ? "" : ","}`, true]])] : [])];
+    const words = said.flatMap(([text, bold]) => text.split(" ").map((w) => div().when(bold, (el) => el.font_semibold().text_color(t.foreground)).child(w)));
+    return h_flex().id(`withdraw-builder-${b.terminal}`).flex_none().pt(12).gap(9).items_start().when(on.length > 3, (el) => el.tooltip(on.join(", ")))
+      .child(div().size(7).mt(6).flex_none().rounded_full().bg(t.working))
+      .child(h_flex().flex_1().min_w(0).flex_wrap().gap_x(3.5).gap_y(1).text_size(12.5).text_color(t.muted).children(words));
+  }
+  trashRow(t, card) {
+    const on = this.trash;
+    return h_flex().id("withdraw-trash").flex_none().pt(14).gap(10).items_start().when(!this.busy, (el) => el.cursor_pointer())
+      .on_click((_e, cx) => { if (this.busy) return; this.trash = !this.trash; cx.notify(); })
+      .child(h_flex().size(15).mt(1).flex_none().rounded(4).border_1().items_center().justify_center().border_color(on ? t.accent : t.input)
+        .when(on, (el) => el.bg(t.accent).text_color(t.accent_foreground).child(svg("mods/workspace-chrome/check.svg").size(11))))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().text_size(12.5).child(`Move its card ${card.id} to the Trash too`))
+        .child(div().text_size(12).line_height("17px").text_color(t.muted).child("Otherwise it stays on the board with a note, and can't be built from.")));
+  }
   render(_cx) {
-    const t = theme(), done = this.done, rows = this.plan?.decisions ?? [];
-    const kept = this.plan?.kept ? ` Its code, ${this.plan.kept} stay.` : this.plan?.started ? " Its code stays." : "";
+    const t = theme(), done = this.done, rows = this.plan?.decisions ?? [], builders = this.plan?.builders ?? [], card = this.plan?.card ?? null;
+    const goes = !builders.length ? "Withdraw spec" : builders.length === 1 ? `Close ${builders[0].terminal} and withdraw` : `Close ${builders.length} agents and withdraw`;
+    const going = builders.length ? "Closing and withdrawing…" : "Withdrawing…";
+    const kept = this.plan?.kept ? ` Its code${/ and pull request/.test(this.plan.kept) ? "," : " and"} ${this.plan.kept} stay.` : this.plan?.started ? " Its code stays." : "";
     const said = this.error ?? this.plan?.stop?.message ?? null;
     const onClose = (_e, cx) => { cx.stop_propagation(); this.close(); };
     return v_flex().id("withdraw-dialog").track_focus(this.handle).size_full().min_h(0).p(18).bg(t.popover).text_size(13).text_color(t.foreground)
@@ -1259,13 +1291,16 @@ class WithdrawDialog {
       .child(v_flex().id("withdraw-body").flex_1().min_h(0).overflow_y_scrollbar()
         .when(Boolean(done), (el) => el.pt(14).gap(8).children((done ?? []).map((x) => div().flex_none().text_size(12.5).line_height("18px").child(x))))
         .when(!done && !this.plan && !this.error, (el) => el.child(div().pt(16).text_size(12).text_color(t.dim).child("Reading…")))
+        .when(!done && builders.length > 0, (el) => el.children(builders.map((b) => this.builderRow(t, b))))
         .when(!done && rows.length > 0, (el) => el
           .child(div().flex_none().pt(16).pb(7).text_size(12).text_color(t.dim).border_b(1).border_color(t.border).child("Decisions it brought"))
           .children(rows.map((r) => this.row(t, r)))))
+      // Below the part that scrolls, so it's always in sight.
+      .when(!done && Boolean(card), (el) => el.child(this.trashRow(t, card)))
       .when(Boolean(said) && !done, (el) => el.child(div().flex_none().pt(10).text_size(12).line_height("17px").text_color(this.error ? t.blocked : t.working).child(said)))
       .child(h_flex().flex_none().pt(14).gap(8).items_center().justify_end()
         .when(!done, (el) => el.child(button(t, "withdraw-cancel", "Cancel", false, !this.busy, () => this.close()))
-          .child(button(t, "withdraw-go", this.busy ? "Withdrawing…" : "Withdraw spec", true, this.ready(), (cx) => this.go(cx), ["Withdraw spec", "Withdrawing…"])))
+          .child(button(t, "withdraw-go", this.busy ? going : goes, true, this.ready(), (cx) => this.go(cx), [goes, going])))
         .when(Boolean(done), (el) => el.child(button(t, "withdraw-close", "Close", true, true, () => this.close()))));
   }
 }

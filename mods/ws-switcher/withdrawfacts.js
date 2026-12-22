@@ -1,5 +1,5 @@
 // Withdrawing an accepted spec (herdr-ws-spec spec withdraw, put-back and settle): what each decision it brought may do,
-// and the words said about it. No imports, so `node` can test it: herdr-ws-spec reads the files and hands them over,
+// who is building it, and the words said about it. No imports, so `node` can test it: herdr-ws-spec reads the files and hands them over,
 // writes what this says, and Specs' dialog draws the plan it prints.
 //
 // A decision is never deleted. One the spec brought goes with it (set to Declined) only when nothing else rests on it:
@@ -123,13 +123,61 @@ export function keptWords(card) {
   ]);
 }
 
-// Who builds it now. agents: [{ terminal, name, live, unknown }], one per terminal its card or a row names. Withdrawing
-// waits while one runs, and while nobody can say (hc doesn't answer): null when it may go on.
-export function buildingNow(agents) {
-  const live = arr(agents).filter((a) => a.live);
-  if (live.length) return { ok: false, error: "building", builders: live.map((a) => ({ terminal: a.terminal, name: a.name })),
-    message: `${wordList(live.map((a) => `${a.name} ${a.terminal}`))} ${live.length === 1 ? "is" : "are"} building this now. Close ${live.length === 1 ? "it" : "them"} first; nothing was changed.` };
-  const dark = arr(agents).filter((a) => a.unknown);
-  if (dark.length) return { ok: false, error: "unknown", message: `Herdr can't tell whether an agent in ${wordList(dark.map((a) => a.terminal))} is building this. Nothing was changed; try again.` };
-  return null;
+// --- The agents building it ---
+
+const isLive = (x) => (x?.state ?? "live") === "live";
+// The live terminals started under t (hc's parent), and under those, from `hc ls --all`'s terminals: an ended one in
+// between still counts as the way down.
+export function helpersOf(list, t) {
+  const under = new Set([String(t)]), out = [];
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const x of arr(list)) {
+      const a = String(x?.address ?? "");
+      if (!a || under.has(a) || !under.has(String(x.parent ?? ""))) continue;
+      under.add(a); grew = true;
+      if (isLive(x)) out.push(a);
+    }
+  }
+  return out;
 }
+
+// Withdrawing waits while nobody can say who builds it: hc not answering is never "nobody". agents: [{ terminal, unknown }].
+export function cantTell(agents) {
+  const dark = arr(agents).filter((a) => a.unknown);
+  if (!dark.length) return null;
+  return { ok: false, error: "unknown", message: `Herdr can't tell whether an agent in ${wordList(dark.map((a) => a.terminal))} is building this. Nothing was changed; try again.` };
+}
+const nameOf = (b) => `${b.name} ${b.terminal}`;
+const helperWords = (n) => (n === 1 ? "its helper" : `its ${n} helpers`);
+export const cardWords = (k) => `${[k.id, k.title].filter(Boolean).join(" ")}${k.workspace ? ` in ${k.workspace}` : ""}`;
+// The agents running on it that nobody agreed to close: named: the terminals the person saw. null when all were seen.
+export function unseen(builders, named) {
+  const fresh = arr(builders).filter((b) => !named.has(low(b.terminal)));
+  if (!fresh.length) return null;
+  const one = fresh.length === 1;
+  return { ok: false, error: "building", builders: fresh,
+    message: `${wordList(fresh.map(nameOf))} ${one ? "is" : "are"} building this now. Nothing was changed: withdrawing closes ${one ? "it" : "them"} first, so look again.` };
+}
+// "claude t12 and its 2 helpers. It's also working on ACM-31 Order emails", for the plan as text.
+export const closeWords = (b) => `${nameOf(b)}${b.helpers ? ` and ${helperWords(b.helpers)}` : ""}${b.cards.length ? `. It's also working on ${wordList(b.cards.map(cardWords))}` : ""}`;
+
+// One that didn't close. closed: the terminals that did, before it; r: { itself: true (it's still there) | null (hc can't
+// say), helpers: [its helpers still there] }.
+export function notClosed(terminal, r, closed = []) {
+  const did = [...closed, ...(r.itself === false ? [terminal] : [])];
+  const left = r.itself === false ? r.helpers : [terminal];
+  const what = r.itself === null ? `Herdr can't tell whether ${terminal} closed`
+    : r.itself === false ? `${left.length === 1 ? `${terminal}'s helper` : `${terminal}'s helpers`} ${wordList(left)} didn't close` : `${terminal} didn't close`;
+  return { ok: false, error: "open", closed: did, open: left,
+    message: `${did.length ? `${wordList(did)} closed, but ` : ""}${what}, so ${did.length ? "the spec is unchanged" : "nothing was changed"}. ${r.itself === null ? "Try again" : `Close ${left.length === 1 ? (did.length ? left[0] : "it") : "them"} yourself, or try again`}.` };
+}
+// A refusal after agents were closed says so first: "nothing was changed" is about the spec by then.
+export const afterClosing = (message, closed) => (closed.length ? `${wordList(closed)} closed. ${message.replace(/Nothing was changed/g, "The spec is unchanged").replace(/nothing was changed/g, "the spec is unchanged")}` : message);
+
+// --- Its card ---
+
+export const goneLine = (title) => `The spec ${quoted(title)} was withdrawn, so this card can't be built. Put it back in Specs to build it.`;
+export const backLine = (title) => `The spec ${quoted(title)} was put back: this card can be built again.`;
+// Where the card's file went: "Trash" (the system's own; bin: its name here), or the folder a machine without one uses.
+export const trashedWords = (id, where, bin = "Trash") => (where === "Trash" ? `${id} is in the ${bin}.` : `There's no Trash command here, so ${id} went to ${where}.`);

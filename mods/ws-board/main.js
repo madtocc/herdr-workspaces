@@ -116,6 +116,7 @@ import {
 import { RunOn } from "./runon.js";
 import { agentKey } from "./runonfacts.js";
 import { checksStart, checksToggle, checksKept, checkedPlan, droppedLine } from "./buildfacts.js";
+import { cantBuild } from "./nobuildfacts.js";
 import { cardActions, cardMenuHeight, menuAt, phaseOf, offersOpenPr, putBackGate } from "./cardmenufacts.js";
 // Open PR… on a card: who gets it, its words and greyed state, and the git facts' rules.
 import { openPrUnits, factsKey, checkoutOf, pickBase, BASE_REFS, porcelainCount, openPrButton, withOpened, openedHas, readPlan, changedCards, unitFolder, baseName as prBaseName } from "./openprfacts.js";
@@ -264,6 +265,9 @@ function withFields(text, fields, body) {
   return `---\n${lines.join("\n")}\n---\n${rest}`;
 }
 
+// The specs a list of cards names, being read (loadTasks): done when each card has its specInfo.
+const SPECS_READ = new WeakMap();
+const specsRead = (tasks) => SPECS_READ.get(tasks) ?? Promise.resolve();
 async function loadTasks(id) {
   const dir = tasksDir(id);
   let names = [];
@@ -277,10 +281,10 @@ async function loadTasks(id) {
     tasks.push(cardFromText(text, name, file));
   }
   // Specs' lines for brief(): whether Specs is on here, and each slice card's spec. Not waited for,
-  // as the titles below (start() asks again).
-  specsGate(id).then(async (g) => {
+  // as the titles below (start() asks again; specsRead waits for it).
+  const read = specsGate(id).then(async (g) => {
     for (const t of tasks) t.specsOn = g.on;
-    if (!g.on) return;
+    if (!g.on) { for (const t of tasks) t.specInfo = null; return; }
     const ids = [...new Set(tasks.map((t) => t.spec).filter(Boolean))];
     const infos = Object.fromEntries(await Promise.all(ids.map(async (s) => [s, await specInfo(id, s)])));
     for (const t of tasks) if (t.spec) t.specInfo = infos[t.spec];
@@ -291,7 +295,9 @@ async function loadTasks(id) {
   if (named.length) adrTitles(id, named).then((titles) => { for (const t of tasks) t.adrTitles = { ...titles, ...t.adrTitles }; }, () => {});
   // A card started with Worktree: whether that worktree is still there (Start runs in it then).
   for (const t of tasks) t.treeThere = Boolean(t.worktree) && await fs.exists(expand(t.worktree)).catch(() => false);
-  return sortCards(tasks);
+  const sorted = sortCards(tasks);
+  SPECS_READ.set(sorted, read);
+  return sorted;
 }
 
 // Open PR…'s git facts for a card's units (openprfacts.js openPrUnits), into OPEN_PR: each unit's checkout (the repo's
@@ -684,7 +690,7 @@ export default class Board extends View {
     this.startAsked = shared(START_WITH)?.at;
     // Open PR…'s git facts: the pull request seen opened so far (a newer one reads again: openPrBeat).
     this.prOpened = shared("workspaces.pr.opened")?.at ?? null;
-    if (!checking()) cx.timer.every(400, (cx) => { this.startWithAsked(cx); this.menuAsked(cx); this.cardAsked(cx); this.buildAsked(cx); this.markAsked(cx); this.revealBeat(cx); this.pruneSel(cx); this.openPrBeat(cx); this.closeAsked(cx); });
+    if (!checking()) cx.timer.every(400, (cx) => { this.startWithAsked(cx); this.menuAsked(cx); this.cardAsked(cx); this.buildAsked(cx); this.markAsked(cx); this.revealBeat(cx); this.pruneSel(cx); this.openPrBeat(cx); this.closeAsked(cx); this.specsAsked(cx); });
   }
 
   // A card the bell asked for (CARD_OPEN): its task dialog. Gone since: nothing (the bell said so).
@@ -785,12 +791,29 @@ export default class Board extends View {
     });
   }
 
+  // Specs changed something here (a spec withdrawn, put back or declined): the cards and their specs are read again.
+  specsAsked(cx) {
+    const at = shared("workspaces.specs.changed") ?? null;
+    if ((at?.at ?? null) === this.specsAt) return;
+    const first = this.specsAt === undefined;
+    this.specsAt = at?.at ?? null;
+    if (!first && this.loaded && at?.workspace === this.workspace) this.load(cx);
+  }
+
+  // Why no agent may start on this card (nobuildfacts.js: its spec was withdrawn or declined), or null. Its own spec:,
+  // else, for a card with slice cards under it, the spec most of them name.
+  noBuild(task) {
+    const id = String(task?.spec ?? "").trim() || (task && !isGroupCard(task) && !offersStart(this.slices, task) ? mainSpecOf(task, this.tasks) : "");
+    if (!id) return null;
+    return cantBuild(this.tasks.find((x) => String(x.spec ?? "").toLowerCase() === id.toLowerCase() && x.specInfo)?.specInfo ?? null);
+  }
+
   // What a card offers in its column (cardmenufacts.js): its buttons, whether "Agent ended" shows, its menu.
   // stalled: a spec card's stalled slices (stalledOf), asked only for its menu.
   actionsOf(task, b, ag = agents(), tm = terminals(), stalled = []) {
     const a = agentOf(task, ag, tm);
     return cardActions({ column: b.columns.includes(task.status) ? task.status : b.columns[0], live: Boolean(a?.live), ended: Boolean(a && !a.live),
-      tree: Boolean(task.treeThere), parent: !offersStart(this.slices, task), openPr: this.openPrList(task).length > 0, stalled }, b);
+      tree: Boolean(task.treeThere), parent: !offersStart(this.slices, task), openPr: this.openPrList(task).length > 0, stalled, off: this.noBuild(task)?.short ?? null }, b);
   }
 
   // A spec card's stalled slices (a row in flight whose builder closed: planOf's stalled, the rule Build slices… and
@@ -837,7 +860,7 @@ export default class Board extends View {
     if (!def) return;
     const ag = agents(), tm = terminals();
     const menu = this.actionsOf(task, boardOf(def), ag, tm, this.stalledOf(task, ag, tm)).menu;
-    openOverlay({ mod: "ws-board", kind: "popup", width: 230, height: cardMenuHeight(menu), ...(at ? { at } : {}),
+    openOverlay({ mod: "ws-board", kind: "popup", width: menu.some((m) => m.off) ? 300 : 230, height: cardMenuHeight(menu), ...(at ? { at } : {}),
       props: { dialog: "menu", workspace: this.workspace, owner: this.copyId, task: { file: task.file, id: task.id, title: task.title }, menu } });
   }
 
@@ -849,7 +872,11 @@ export default class Board extends View {
     if (ask.owner !== this.copyId || Date.now() - ask.at > 15000) return;
     const task = this.tasks.find((x) => x.file === ask.file);
     if (!task) { notify({ title: "Couldn't do that", body: "The card isn't on the board now.", level: "error" }); return; }
-    if (ask.act === "startwith") return this.openStartWith(task);
+    if (ask.act === "startwith") {
+      const never = this.noBuild(task);
+      if (never) { notify({ title: `Couldn't start ${task.id}`, body: never.why, level: "error" }); return; }
+      return this.openStartWith(task);
+    }
     if (ask.act === "open") return this.openTask(task);
     if (ask.act === "goto") return run("agent.focus", { terminal: task.terminal });
     if (ask.act === "putback") return this.putBack(task, Array.isArray(ask.slices) ? ask.slices : []);
@@ -908,7 +935,7 @@ export default class Board extends View {
     const def = defOf(this.workspace);
     if (!def) return "";
     const a = agentOf(task, ag, tm);
-    return refusal(task, { columns: boardOf(def).columns, kids: slicesFor(this.slices, task)?.kids ?? [], agent: a?.live ? a.name : null, group: isGroupCard(task) });
+    return refusal(task, { columns: boardOf(def).columns, kids: slicesFor(this.slices, task)?.kids ?? [], agent: a?.live ? a.name : null, group: isGroupCard(task), off: this.noBuild(task)?.why ?? null });
   }
 
   // ⌘-click (Ctrl-click): selects the card, or unselects it; a card that can't be selected flashes amber
@@ -1117,11 +1144,16 @@ export default class Board extends View {
       }
       // Open PR…'s git facts: read again on a beat for the cards whose branch, worktree, pull request or column changed.
       for (const f of changedCards(this.tasks, tasks)) this.prChanged.add(f);
+      // Each card keeps what was known of its spec until it's read again, so a withdrawn one's Start doesn't blink on.
+      const known = new Map(this.tasks.filter((x) => x.specInfo).map((x) => [String(x.spec).toLowerCase(), x.specInfo]));
+      for (const x of tasks) if (x.spec && !x.specInfo) x.specInfo = known.get(String(x.spec).toLowerCase()) ?? null;
       this.tasks = tasks;
       this.loaded = true;
       this.cardAsked(cx);
       this.addedAsked();
       cx.notify();
+      await specsRead(tasks);
+      if (this.tasks === tasks) cx.notify();
     });
   }
 
@@ -1171,6 +1203,12 @@ export default class Board extends View {
           const now = agentOf({ ...task, terminal: field(head, "terminal"), tab: field(head, "tab") }, agents(), terminals());
           if (now?.live) throw new Error(`Its builder (${now.name}) is running already: Go to on the card shows it.`);
         }
+        // Never on the card of a spec that was withdrawn or declined, read now: every start comes through here (the card's
+        // buttons, Start with…, Build slices…, Specs' own Start, Build and Start again…). A group's plan leaves such a card out.
+        const specId = String(task.spec ?? "").trim() || (build && !isGroupCard(task) ? mainSpecOf(task, this.tasks) : "");
+        const info = specId ? await specInfo(def.id, specId) : null;
+        const never = cantBuild(info);
+        if (never) throw new Error(never.why);
         // A card with its own worktree runs there, unless it's made a new one or Start with… says where.
         const tree = !worktree && !over && task.worktree ? expand(task.worktree) : null;
         const own = tree && await fs.exists(tree).catch(() => false) ? tree : folderPath(def, task.folder);
@@ -1181,7 +1219,7 @@ export default class Board extends View {
         // Specs' lines as they are now: on or off here, and the slice card's spec read again.
         if (!over) {
           task.specsOn = (await specsGate(def.id, true)).on;
-          if (task.specsOn && task.spec) task.specInfo = await specInfo(def.id, task.spec);
+          if (task.specsOn && task.spec) task.specInfo = info;
         }
         const text = over ? firstMessage(over.text, task) : brief(task, b);
         const preset = who.preset ? presetsFor(def.id).find((x) => x.name === name) : null;
@@ -1259,6 +1297,7 @@ export default class Board extends View {
         const name = groupName(g.name);
         if (!name) throw new Error("The group has no name.");
         const tasks = await loadTasks(def.id);
+        await specsRead(tasks);
         // What a group's id steps over: the tasks folder's files as they are now, every card's id and parent: line.
         const taken = async () => { let names = []; try { names = await fs.readdir(tasksDir(def.id)); } catch {} return groupTaken(names, tasks); };
         id = groupIdFrom(name, await taken());
@@ -1775,6 +1814,11 @@ export default class Board extends View {
     const a = agentOf(task, ag, tm);
     const busy = this.busy[task.id];
     const stop = (_e, cx) => cx.stop_propagation();
+    // Off: greyed, a press does nothing, with why beside it (offWords).
+    const never = this.noBuild(task);
+    const offButton = (id, text) => div().id(id).h(24).px(8).flex().flex_none().items_center().rounded(6).border_1().border_color(t.input)
+      .text_size(11.5).text_color(t.muted).opacity(0.5).on_mouse_down("left", stop).on_click(stop).child(text);
+    const offWords = () => this.tip(div().id(`off-${task.id}`).min_w(0).truncate().text_size(11.5).text_color(t.dim), `off-${task.id}`, never.why).child(never.short);
     const small = (id, text, action, tip) => div().id(id).h(24).px(8).flex().flex_none().items_center().rounded(6).border_1().border_color(t.input)
       .text_size(11.5).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
       .when(Boolean(tip), (el) => this.tip(el, id, tip))
@@ -1808,20 +1852,25 @@ export default class Board extends View {
       catch (e) { console.error(`ws-board: Build slices on ${task.id}: ${message(e)}`); }
       // Open PR… per unit with commits and no pull request (a spec card's repos), beside Build where both are.
       const prs = acts.buttons.includes("openpr") ? this.openPrButtons(task, t, inline ? "row" : "card") : [];
-      if (!offersBuild(plan) && !prs.length) return null;
+      const off = Boolean(never) && !last; // said even with no Build button to turn off (every slice in Review)
+      if (!offersBuild(plan) && !prs.length && !off) return null;
       return h_flex().gap(6).items_center().when(!inline, (el) => el.flex_wrap()).when(inline, (el) => el.justify_end())
         .when(ended && !inline, (el) => el.child(div().w_full().text_size(11.5).text_color(t.dim).child("Agent ended")))
-        .when(offersBuild(plan), (el) => el.child(small(`build-${task.id}`, plan.label, () => this.openBuild(task), `${ended && inline ? "Its agent ended. " : ""}${stalledTip(plan)}Pick who builds, see the order, then start one agent for them all.`)))
+        .when(offersBuild(plan) && Boolean(never), (el) => el.child(offButton(`build-${task.id}`, plan.label)))
+        .when(off, (el) => el.child(offWords()))
+        .when(offersBuild(plan) && !never, (el) => el.child(small(`build-${task.id}`, plan.label, () => this.openBuild(task), `${ended && inline ? "Its agent ended. " : ""}${stalledTip(plan)}Pick who builds, see the order, then start one agent for them all.`)))
         .children(prs);
     }
-    if (last || !acts.buttons.length) return null;
+    if (last || (!acts.buttons.length && !never)) return null;
     const where = task.treeThere ? `in its worktree${task.branch ? ` (${task.branch})` : ""}` : `in ${task.folder || "the workspace root"}`;
     const has = (id) => acts.buttons.includes(id);
     return h_flex().gap(6).items_center().when(!inline, (el) => el.flex_wrap()).when(inline, (el) => el.justify_end())
       .when(ended && !inline, (el) => el.child(div().w_full().text_size(11.5).text_color(t.dim).child("Agent ended")))
-      .when(has("continue"), (el) => el.child(small(`start-${task.id}`, "Continue", (cx, shift) => this.start(task, false, cx, null, shift), `${inline ? "Its agent ended. " : ""}Run ${task.agent || b.agent} on it again ${where}. Shift-click starts it and stays on the board.`)))
+      .when(Boolean(never) && (has("start") || has("continue")), (el) => el.child(offButton(`start-${task.id}`, has("continue") ? "Continue" : "Start")))
+      .when(Boolean(never), (el) => el.child(offWords()))
+      .when(has("continue") && !never, (el) => el.child(small(`start-${task.id}`, "Continue", (cx, shift) => this.start(task, false, cx, null, shift), `${inline ? "Its agent ended. " : ""}Run ${task.agent || b.agent} on it again ${where}. Shift-click starts it and stays on the board.`)))
       .when(has("openpr"), (el) => el.children(this.openPrButtons(task, t, inline ? "row" : "card")))
-      .when(has("start"), (el) => el.child(small(`start-${task.id}`, "Start", (cx, shift) => this.start(task, false, cx, null, shift), `${ended && inline ? "Its agent ended. " : ""}Run ${task.agent || b.agent} on it ${where}. Shift-click starts it and stays on the board.`)))
+      .when(has("start") && !never, (el) => el.child(small(`start-${task.id}`, "Start", (cx, shift) => this.start(task, false, cx, null, shift), `${ended && inline ? "Its agent ended. " : ""}Run ${task.agent || b.agent} on it ${where}. Shift-click starts it and stays on the board.`)))
       .when(has("worktree"), (el) => el.child(small(`wt-${task.id}`, !inline && this.colWidth >= WIDE_COLUMN ? "Start in worktree" : "Worktree", (cx, shift) => this.start(task, true, cx, null, shift), "Run it on a new branch in its own worktree")));
   }
 
@@ -2748,7 +2797,7 @@ export default class Board extends View {
     const p = props();
     if (p.dialog === "start") return this.initStartWith(cx);
     if (p.dialog === "build") return this.initBuild(cx);
-    if (p.dialog === "menu") { this.handle = cx.focus_handle(); this.handle.focus(); this.at = 0; return; }
+    if (p.dialog === "menu") { this.handle = cx.focus_handle(); this.handle.focus(); this.at = Math.max(0, (p.menu ?? []).findIndex((m) => !m.off)); return; }
     const task = p.task;
     const def = defOf(p.workspace);
     const b = boardOf(def);
@@ -3073,7 +3122,7 @@ export default class Board extends View {
     const p = props();
     const items = p.menu ?? [];
     const pick = (it) => {
-      if (!it) return;
+      if (!it || it.off) return;
       const [act, column] = it.id.startsWith("move:") ? ["move", it.column] : [it.id, null];
       setShared(MENU_ASK, { owner: p.owner, file: p.task?.file, act, column, slices: it.slices ?? null, at: Date.now() });
       closeOverlay(p.overlay);
@@ -3094,7 +3143,9 @@ export default class Board extends View {
           .when(i === this.at, (el) => el.bg(t.selected))
           .on_mouse_move((_e, cx) => { if (this.at !== i) { this.at = i; cx.notify(); } })
           .on_click(() => pick(it))
-          .child(div().flex_1().min_w(0).truncate().child(it.label)))));
+          .when(Boolean(it.off), (el) => el.text_color(t.dim).gap(8))
+          .child(div().flex_1().min_w(0).truncate().child(it.label))
+          .when(Boolean(it.off), (el) => el.child(div().flex_none().text_size(11).child(it.off))))));
   }
 
   // --- Start with… (props { dialog: "start", workspace, task, owner }) ---
@@ -3322,6 +3373,7 @@ export default class Board extends View {
     const p = props();
     const def = defOf(p.workspace);
     const tasks = await loadTasks(def.id);
+    await specsRead(tasks);
     if (this.bdMode === "loose") {
       let names = [];
       try { names = await fs.readdir(tasksDir(def.id)); } catch {}
@@ -3338,7 +3390,7 @@ export default class Board extends View {
     const specsOn = (await specsGate(def.id, true).catch(() => ({ on: false }))).on;
     const info = specsOn && specId ? await specInfo(def.id, specId) : null;
     const plan = await markGoneBranches(def, planOf(def, parent, tasks, info, agents(), terminals(), extra));
-    return { plan, specsOn, read: !specsOn ? "off" : info?.state === "found" ? "spec" : "cards", parentAgent: a?.live ? a.name : null };
+    return { plan, specsOn, read: !specsOn ? "off" : info?.state === "found" ? "spec" : "cards", parentAgent: a?.live ? a.name : null, never: cantBuild(info)?.why ?? null };
   }
 
   // A press on a chip under Who builds: another one runs with its own agent, model and effort again.
@@ -3407,7 +3459,7 @@ export default class Board extends View {
     const was = this.bdSrc, chosen = this.bdChosen, run = { ...this.bdRun };
     const loose = this.bdMode === "loose";
     const shown = this.bdShown();
-    if (!choice || shown.count < (shown.least ?? 1) || !shown.count || this.bdPlan.parentAgent || !this.bdText.value().trim()) { cx.notify(); return; }
+    if (!choice || shown.count < (shown.least ?? 1) || !shown.count || this.bdPlan.parentAgent || this.bdPlan.never || !this.bdText.value().trim()) { cx.notify(); return; }
     if (loose && !groupName(this.bdName?.value())) { cx.notify(); return; }
     // A press within half a second of the list changing under the pointer isn't an answer to it.
     const d = Date.now() - (this.bdChangedAt ?? 0);
@@ -3423,6 +3475,7 @@ export default class Board extends View {
         const check = startCheck(this.bdShown(), kept ? checkedPlan(fresh.plan, kept) : fresh.plan, { edited: this.bdEdited() });
         // An amber row says what changed since the dialog opened; when its reason changed again, it's a plain row.
         for (const [k, v] of this.bdChanged) if (fresh.plan.out.find((o) => o.key === k)?.why !== v.why) this.bdChanged.delete(k);
+        if (fresh.never) { this.bdPlan = fresh; this.bdBusy = false; cx.notify(); return; }
         if (fresh.parentAgent || !check.same) {
           for (const g of check.gone) this.bdChanged.set(g.key, { word: g.word, why: fresh.plan.out.find((o) => o.key === g.key)?.why });
           this.bdNotice = fresh.parentAgent
@@ -3539,7 +3592,7 @@ export default class Board extends View {
     // Loose cards: the GROUP card's id follows the name (group-<slug>), shown once a name is typed.
     const pid = loose ? (name ? this.bdGroupParent(def).id : "") : plan?.parent?.id ?? task?.id ?? "";
     const least = plan?.least ?? 1;
-    const canStart = Boolean(pick && plan?.count && plan.count >= least && !st?.parentAgent && !busy && !blank && (!loose || name));
+    const canStart = Boolean(pick && plan?.count && plan.count >= least && !st?.parentAgent && !st?.never && !busy && !blank && (!loose || name));
     const typed = () => this.bdChosen || this.bdEdited() || Boolean(this.bdName?.value().trim());
     const dim = (text) => div().flex_none().text_size(11.5).text_color(t.dim).child(text);
     const link = (id, text, action) => div().id(id).flex_none().text_size(11.5).text_color(t.accent).cursor_pointer().hover((s) => s.opacity(0.8))
@@ -3679,6 +3732,7 @@ export default class Board extends View {
       .text_size(12.5).child(this.prose(t, this.bdNotice, t.muted)) : null;
     const note = !pick ? "Pick who builds to start."
       : !plan ? (this.bdReadError ? "The cards couldn't be read." : "Reading the cards…")
+      : st.never ? st.never
       : st.parentAgent ? `${task.id}'s builder is running: Go to on its card shows it.`
       : loose && !name ? "Name the group to start."
       : plan.checks && !plan.count && plan.all ? "Pick at least one slice to build: check it in the list."
