@@ -428,12 +428,12 @@ export class SetupPage {
   }
   row(t, a, r, i, conns, accounts, q, { link }, ch) {
     const doubled = SF.twice(this.setup).includes(r.sid); // a change to one would change the other: only Take out
-    const id = `setup-read-${i}`, src = this.sourceOf(r, a), w = SF.rowWords(r, { conns, meta: src?.meta ?? (src ? { title: src.title, scope: src.view.scope } : null) }), why = SF.rowWhy(r, conns), d = SF.READS[r.service];
+    const id = `setup-read-${i}`, src = this.sourceOf(r, a), w = SF.rowWords(r, { conns, meta: src?.meta ?? (src ? { title: src.title, scope: src.view.scope } : null) }), why = SF.rowWhy(r, conns);
     const wants = r.wants ?? [], failed = wants.filter((x) => x.state === "failed" && !x.held), looks = SF.canLook(r, conns) ? wants.filter((x) => x.state === "look") : [], asks = wants.filter((x) => x.state === "ask");
-    const say = (x) => d.as[x.as].say(x.name), need = SF.accountNeed(r, conns, accounts), mine = q?.read === r.id;
+    const say = (x) => SF.wantWords(r, x), need = SF.accountNeed(r, conns, accounts), mine = q?.read === r.id;
     // What it waits for: no account to use, the open question, one that comes after it, or what keeps the button off.
     const said = need ? `${need.short}.${mine ? " Answer in the chat" : ""}`
-      : mine ? (q.options.length ? `${q.options.slice(0, 3).map((x) => x.label).join(" or ")}${q.options.length > 3 || q.more ? ", or another" : ""}? Answer in the chat` : "Answer in the chat what it should read")
+      : mine ? (q.short ? `${q.short}. Answer in the chat` : q.options.length ? `${q.options.slice(0, 3).map((x) => x.label).join(" or ")}${q.options.length > 3 || q.more ? ", or another" : ""}? Answer in the chat` : "Answer in the chat what it should read")
         : asks.length ? `Asks about ${asks.map(say).join(", ")} next` : looks.length || failed.length ? null : why;
     const waits = SF.canLook(r, conns) ? [] : wants.map(say); // named, and looked up once there's an account
     // On an agent that runs: what Save changes here, and how the read stands meanwhile.
@@ -448,7 +448,7 @@ export class SetupPage {
           .when(Boolean(w.rest) && (Boolean(w.main) || r.service === "custom"), (el) => el.child(div().id(`${id}-rest`).text_size(12).text_color(t.muted).child(w.rest)))
           .when(waits.length > 0, (el) => el.child(div().id(`${id}-named`).text_size(12).text_color(t.muted).child(`You named ${waits.join(", ")}`)))
           .when(looks.length > 0, (el) => el.child(div().id(`${id}-look`).text_size(12).text_color(t.muted).child(`Looking up ${looks.map(say).join(", ")}…`)))
-          .children(failed.map((x, k) => h_flex().id(`${id}-failed-${k}`).gap(8).items_start().child(div().flex_1().min_w(0).text_size(12).text_color(t.blocked).child(`${say(x)} couldn't be looked up. ${x.why}`))
+          .children(failed.map((x, k) => h_flex().id(`${id}-failed-${k}`).gap(8).items_start().child(div().flex_1().min_w(0).text_size(12).text_color(t.blocked).child(`${SF.capital(say(x))} couldn't be looked up. ${x.why}`))
             .child(link(`${id}-again-${k}`, "Look again", (cx) => this.edit({ op: "again", read: r.id, want: x.id }, cx)))))
           .when(Boolean(tag), (el) => el.child(div().id(`${id}-tag`).text_size(12).text_color(as === "approve" ? t.working : green(t)).child(tag)))
           .when(Boolean(now), (el) => el.child(div().id(`${id}-now`).text_size(12).text_color(t[now.tone]).child(now.text)))

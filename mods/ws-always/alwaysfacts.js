@@ -774,7 +774,8 @@ export function dmsOf(dms, channels) {
   const l = Object.entries(obj(dms) ?? {}).filter(([who, id]) => SLACK_USER.test(who) && Object.hasOwn(obj(channels) ?? {}, id));
   return l.length ? Object.fromEntries(l) : null;
 }
-const dmWith = (m, id) => { const l = labelOf(obj(m?.channels)?.[id]), who = obj(m?.kinds)?.[id] ? l : l.replace(/^DM(?::| with\b)?\s*/, ""); return !who || who === id || SLACK_USER.test(who) ? null : who; };
+// Who a picked DM is with, by name; null when only its id is known.
+export const dmWith = (m, id) => { const l = labelOf(obj(m?.channels)?.[id]), who = obj(m?.kinds)?.[id] ? l : l.replace(/^DM(?::| with\b)?\s*/, ""); return !who || who === id || SLACK_USER.test(who) ? null : who; };
 // One conversation in the words people use: "DM with Avery", "Group DM “Launch crew”", "#launch", "🔒 leads" (lock: false:
 // "#leads", for a model's input).
 export function talkWords(m, id, { lock = true } = {}) {
