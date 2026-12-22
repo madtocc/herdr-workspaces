@@ -26,7 +26,7 @@ import {
   SAMPLE, STORE_KEY, ASK_KEY, ANSWER_KEY, OPEN_KEY, pushAsk, newAgent, newWatch, previewSample, resolveUntil, watchGaps,
   chatPath, chatInDir, parseChat, chatBelongs, localIso, awayRecap, statePath, parseState, gapName,
   SUPPORTED_PROVIDERS, PROVIDER_NAMES, ACCOUNT_PROVIDERS, DEFAULT_HOURS, DEFAULT_CADENCE, DUE_WITHIN_MIN, DAILY_TURNS, summaryFits,
-  usageEstimate, estimateLines, othersMonthly, GITHUB_REPOS_MAX, GMAIL_LABELS_MAX, CALENDARS_MAX, RANGE_DAYS, RANGE_DAYS_MAX, calendarRangeOf, calendarWindow, calendarRangeWords,
+  usageEstimate, estimateLines, othersMonthly, GITHUB_REPOS_MAX, GMAIL_LABELS_MAX, CALENDARS_MAX, RANGE_DAYS, RANGE_DAYS_MAX, calendarRangeOf, calendarWindow, calendarRangeWords, INSTRUCTION_MAX, INSTRUCTION_LONG,
 } from "./alwaysfacts.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
@@ -329,7 +329,7 @@ export default class Agent extends View {
     const name = String(this.nameIn?.value() ?? "").trim();
     const instruction = String(this.instrIn?.value() ?? "").trim();
     const until = resolveUntil(instruction);
-    const why = !name ? "Give it a name first" : /\buntil\b/i.test(instruction) && !until ? "Until when? Say a day and time, such as “until Friday at 17:00”." : null;
+    const why = !name ? "Give it a name first" : instruction.length > INSTRUCTION_MAX ? INSTRUCTION_LONG : /\buntil\b/i.test(instruction) && !until ? "Until when? Say a day and time, such as “until Friday at 17:00”." : null;
     const s = this.sched ?? { open: false, days: DEFAULT_HOURS.days };
     const v = (k) => String(this.schedIn[k]?.value() ?? "").trim();
     const hours = { from: v("from") || DEFAULT_HOURS.from, to: v("to") || DEFAULT_HOURS.to, days: s.days };

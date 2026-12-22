@@ -56,7 +56,7 @@ import {
   ROOT, SAMPLE, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, parseAgentsFile, serializeAgentsFile, agentsPath,
   refOk, stateFor, parseState, serializeState, corruptAside, statePath, replayStep, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
   projectAgent, LOCK_SH, lockPath, newSource, approveSource, sourceIdentity, scriptPath, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, showsDemo, runsChecks, startGaps, isApproved, pinSource, pinUsable, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit, summaryFits, DEFAULT_HOURS, watchState,
-  withEngine, strandedSummaries, slug, slackSource, markdownSource, suggestionsOf, answerSuggestion, connectorSlackSource, connectorGithubSource, connectorCalendarSource, connectorGmailSource,
+  withEngine, strandedSummaries, slug, slackSource, markdownSource, suggestionsOf, answerSuggestion, connectorSlackSource, connectorGithubSource, connectorCalendarSource, connectorGmailSource, INSTRUCTION_MAX, INSTRUCTION_LONG,
 } from "./alwaysfacts.js";
 import { DIR as CONNECTORS_DIR, parseConnections, serviceOf as connService, accessOf } from "./connfacts.js";
 import { KNOBS } from "./knobs.js";
@@ -325,6 +325,7 @@ export class AlwaysStore {
             account: ask.account ?? null, project: ask.project ?? null, taken: takenIds(file), levels: levelsOf(ask.provider) });
           // Its end comes from its own words (the sample's clock is the sample's alone).
           const instruction = ask.instruction || SAMPLE.instruction;
+          if (String(instruction).trim().length > INSTRUCTION_MAX) throw new Error(INSTRUCTION_LONG);
           const until = ask.until ?? resolveUntil(instruction) ?? null;
           if (/\buntil\b/i.test(instruction) && !until) throw new Error("Until when? Say a day and time, such as “until Friday at 17:00”.");
           // Schedule & limits, when set on the way in: the same checks as Edit watch and the daily limit.
@@ -518,6 +519,7 @@ export class AlwaysStore {
           const watches = (a.watches ?? []).map((w, i) => {
             if (ask.watch ? w.id !== ask.watch : i !== 0) return w;
             const instruction = String(ask.instruction ?? w.instruction).trim();
+            if (ask.instruction != null && instruction.length > INSTRUCTION_MAX) throw new Error(INSTRUCTION_LONG);
             const until = ask.until !== undefined ? ask.until : resolveUntil(instruction) ?? w.until;
             if (until != null && Number.isNaN(Date.parse(until))) throw new Error("The end time doesn't read");
             const cadence = ask.cadence != null ? Math.max(5, Math.min(240, Number(ask.cadence) || w.cadence)) : w.cadence;
