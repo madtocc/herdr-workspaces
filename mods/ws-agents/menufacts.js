@@ -12,6 +12,8 @@
 // id, transcript, folder, and the launcher's note of how it was started), when it knows;
 // switch: { known } when the row gets Switch account (acctfacts.js switchOffered(); known:
 // switchKnown(), else it's there dimmed, saying why), else null;
+// openPr: what the Open a pull request dialog opens with when its folder can take one (agentpr.js
+// lookForPr(): { root, branch, base, … }), else null and the menu has no Open PR…;
 // agyWipe: the experiment "antigravity-wipe" is on (settingsfacts.js); agyFresh: stats.js
 // found the Antigravity's note to be the running process's (not one left by an earlier one).
 // helpers: { count, working, blocked } of the live sub-agents that end when Close ends it;
@@ -44,8 +46,9 @@ const FORKS = new Set(["claude", "pi"]);
 const REPLIES = new Set(["claude", "pi", "agy"]);
 
 // The menu, in groups: talk to it, more of it, end it. Each item is
-// { id, label, icon, hint?, danger?, sep?, disabled?, sub? } (hint: dim text on the right; sep: a line
-// above it; disabled: drawn dim and does nothing; sub: it opens a submenu, a chevron on the right).
+// { id, label, icon, hint?, tip?, danger?, sep?, disabled?, sub? } (hint: dim text on the right; tip: its tooltip,
+// and a long hint is cut with "…"; sep: a line above it; disabled: drawn dim and does nothing; sub: it opens a submenu,
+// a chevron on the right).
 export function menuItems(a) {
   const known = !a.remote && Boolean(a.session);
   const forks = known && FORKS.has(a.kind);
@@ -58,6 +61,8 @@ export function menuItems(a) {
       COMPACTS.has(a.kind) && resting && { id: "compact", label: "Compact", icon: "mods/ws-agents/compacted.svg" },
     ],
     [
+      Boolean(a.openPr) && { id: "open-pr", label: "Open PR…", icon: "mods/ws-agents/pr.svg", hint: a.openPr.branch,
+        tip: `Push ${a.openPr.branch} and open a pull request into ${a.openPr.base}` },
       forks && { id: "fork", label: "Fork conversation", icon: "mods/ws-agents/fork.svg" },
       !a.remote && { id: "handoff", label: "Hand off…", icon: "mods/ws-agents/handoff.svg" },
       Boolean(a.switch) && { id: "accounts", label: "Switch account", icon: "mods/ws-agents/account.svg",

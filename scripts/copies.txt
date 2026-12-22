@@ -110,8 +110,9 @@ edit.svg ws-tabs ws-vault
 # History's Wipe moves the same files to the Trash as the Agents list's (wipeTargets()) and draws its menu the same size.
 menufacts.js ws-agents ws-history
 
-# Push & PR (Changes) and Open PR (Worktrees) show by the same rule.
-prcreatefacts.js ws-changes ws-worktrees
+# Push & PR (Changes), and Open PR in Worktrees, on an agent's menu and in the command palette (the tab bar's), show by the
+# same rule; the last two look for an agent's pull request the same way.
+prcreatefacts.js ws-changes ws-worktrees ws-agents
 
 # Merge…: the switcher merges (mergerun.js), the dialog in Changes asks, and the Worktrees rows and the board's cards
 # offer it, by the same rules.
