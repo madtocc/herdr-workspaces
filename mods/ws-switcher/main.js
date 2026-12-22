@@ -336,7 +336,7 @@ import { filterRows, queryOf, litKey } from "./filterfacts.js";
 import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
 import { switcherDraw } from "./switchlistfacts.js";
 import { cleanHidden, withHidden, hiddenShut, splitHidden, surfaces } from "./hiddenwsfacts.js";
-import { activeRows, activeKey, scratchKey, withVisit, withLeft, cleanRecent, quietRow, previousOf, nextActiveOf, shownFirst, homeKey, helperStatus, withHelpers, cycleStep, cycleBackKey } from "./activefacts.js";
+import { activeRows, activeKey, scratchKey, withVisit, withLeft, cleanRecent, quietRow, previousOf, nextActiveOf, shownFirst, homeKey, helperStatus, withHelpers, busySpaces, markParts, cycleStep, cycleBackKey } from "./activefacts.js";
 import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trusted, drainAsks } from "./beside.js";
 import { splitArgv } from "./splitfacts.js";
 import { holderTabIds, realTabs, holderOnly } from "./holderfacts.js";
@@ -396,10 +396,14 @@ const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 const URGENT = { blocked: 3, done: 2, working: 1 };
 // A row's status mark: a filled dot for what wants a look (blocked, done), a hollow ring in the
-// working color for an agent that's busy (nothing to do yet), nothing when all are idle.
-const statusMark = (status, t) => !status ? div()
-  : status === "working" ? div().size(7).flex_none().rounded_full().border_1().border_color(t.working)
-  : div().size(6).flex_none().rounded_full().bg(t[status]);
+// working color for an agent that's busy (nothing to do yet), nothing when all are idle. Done while one of the row's
+// spaces (list) still works (busy: statusFacts()'s): the ring, then the dot (activefacts.js markParts()).
+const statusMark = (status, t, list = [], busy = undefined) => {
+  const parts = markParts(status, list, busy).map((p) => p === "ring"
+    ? div().size(7).flex_none().rounded_full().border_1().border_color(t.working)
+    : div().size(6).flex_none().rounded_full().bg(t[p]));
+  return parts.length > 1 ? h_flex().flex_none().gap(3).items_center().children(parts) : parts[0] ?? div();
+};
 const SWITCHER_MENU = "workspaces.switcher.menu";
 // A menu's lit row before its first draw: the first row the arrows walk (the workspace menu's).
 const FIRST_ROW = Symbol("first row");
@@ -613,8 +617,13 @@ function match(path, defs) {
 }
 
 // The spaces as the switcher ranks and marks them: each one's status with its helper agents' folded in (hc
-// children without a pane count for their agent's space; activefacts.js helperStatus()).
-const statusSpaces = () => withHelpers(spaces(), helperStatus(agents(), terminals()));
+// children without a pane count for their agent's space; activefacts.js helperStatus()), and the ones with work
+// going on (busySpaces()). Herdr's lists are read once here: call it once a render, never per row.
+const statusFacts = () => {
+  const list = agents(), extra = helperStatus(list, terminals());
+  return { sp: withHelpers(spaces(), extra), busy: busySpaces(list, extra) };
+};
+const statusSpaces = () => statusFacts().sp;
 
 function urgent(list) {
   let best = null;
@@ -3021,7 +3030,7 @@ export default class Workspaces extends View {
     const defs = shared("workspaces.defs") ?? [];
     const active = defs.find((d) => d.id === shared("workspaces.active")) ?? null;
     const assigned = shared("workspaces.assigned") ?? {};
-    const sp = statusSpaces(), ps = panes();
+    const { sp, busy } = statusFacts(), ps = panes();
     // While the workspace has no space, Herdr's active one is another workspace's, under the empty block: not offered.
     const shown = shared("workspaces.covered") ? null : sp.find((s) => s.active) ?? null;
     let height = 10; // the menu's padding; each part adds its own
@@ -3268,7 +3277,7 @@ export default class Workspaces extends View {
         const sc = parts.scratch;
         // Folded, Scratch's own spaces' most urgent status beside it, as its folded header showed. The mark has a
         // slot of its own, empty when there's none, always after the word: the link keeps its width whether a
-        // status comes or goes or Scratch opens under the pointer.
+        // status comes or goes or Scratch opens under the pointer. It holds one mark, so done shows without the ring here.
         const scStatus = sc.shut ? urgent(sc.open) : null;
         kids.push(link("ws-foot-scratch", "Scratch", !sc.shut, (cx) => this.openSection("scratch", cx),
           sc.shut ? "Show Scratch's spaces and kept folders at the end of this list" : "Fold Scratch's spaces and folders",
@@ -3300,7 +3309,7 @@ export default class Workspaces extends View {
     };
     // Something typed: one flat list of what matches (filterfacts.js), the first match lit; no group headers,
     // no folding, no dragging. A right-click still opens a row's own menu.
-    if (filtering) return frame(this.filtered(t, { defs, active, assigned, sp, ps, tree, row, hint, icon, named, grow: (n) => { height += n; } }), (() => {
+    if (filtering) return frame(this.filtered(t, { defs, active, assigned, sp, busy, ps, tree, row, hint, icon, named, grow: (n) => { height += n; } }), (() => {
       if (this.sel === FIRST_ROW) this.sel = null; // nothing matched: Enter does nothing (the arrows still reach New workspace)
       return footer();
     })(), filterBox);
@@ -3385,7 +3394,7 @@ export default class Workspaces extends View {
         .child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10).font_bold().text_color("#ffffff").child([...s.name][0]?.toUpperCase() ?? "?"))
         .child(div().flex_1().min_w(0).truncate().child(s.name))
         .child(div().flex_shrink(1).min_w(0).max_w(80).truncate().text_size(11).text_color(t.dim).child(active.name))
-        .child(hint(statusMark(urgent([s]), t))),
+        .child(hint(statusMark(urgent([s]), t, [s], busy))),
         { key: scratchKey(s.id), kind: "active" },
         () => { closeOverlay(props().overlay); if (shared("workspaces.screen")) setShared("workspaces.screen", null); run("space.select", { id: s.id }); },
         () => {}));
@@ -3404,7 +3413,7 @@ export default class Workspaces extends View {
         .tooltip(`${d.error ? `workspace.jsonc: ${d.error} · right-click for more` : workspaceTip(tilde(d.root), mine.length, status, false)}\n${ACTIVE_TIP}`)
         .child(mark(d, defs, t, 18)).child(named(d))
         .children(tag)
-        .child(d.error ? hint(div().text_color(t.blocked).child("config error")) : hint(statusMark(status, t))),
+        .child(d.error ? hint(div().text_color(t.blocked).child("config error")) : hint(statusMark(status, t, mine, busy))),
         { key, kind: "active" }, () => { closeOverlay(props().overlay); choose(d.id); },
         (cx) => { this.wsMenu = d.id; this.wsMenuKey = key; this.handle.focus(); cx.notify(); }));
     }
@@ -3439,7 +3448,7 @@ export default class Workspaces extends View {
           .text_color(t.foreground).tooltip(tilde(placeOf(s, ps)))
           .child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10).font_bold().text_color("#ffffff").child([...s.name][0]?.toUpperCase() ?? "?"))
           .child(div().flex_1().min_w(0).truncate().child(s.name))
-          .child(hint(statusMark(status, t))),
+          .child(hint(statusMark(status, t, [s], busy))),
           r, () => { closeOverlay(props().overlay); if (shared("workspaces.screen")) setShared("workspaces.screen", null); run("space.select", { id: s.id }); }, () => {}));
         continue;
       }
@@ -3503,7 +3512,7 @@ export default class Workspaces extends View {
           .tooltip(`${r.shut ? `Click to open (${spacesCount(mine.length)})` : "Click to fold"}. Drag to move the group; right-click to rename or ungroup it.`)
           .child(svg(`mods/workspace-chrome/chevron-${r.shut ? "right" : "down"}.svg`).size(10).flex_none().text_color(t.dim))
           .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_medium().text_color(t.muted).child(r.name))
-          .child(hint(statusMark(status, t))),
+          .child(hint(statusMark(status, t, mine, busy))),
           r, () => this.fold(r.name),
           (cx) => { this.renaming = r.name; this.renameIn.set_value(r.name); this.renameIn.set_selected_range({ start: 0, end: r.name.length }); this.renameIn.focus(); cx.notify(); }));
         continue;
@@ -3524,7 +3533,7 @@ export default class Workspaces extends View {
         .child(mark(d, defs, t, 18).when(quiet && !moving(r), (el) => el.opacity(0.5))).child(named(d))
         // A workspace.jsonc that doesn't read: "config error" in red where its ring is (the tooltip says why).
         .child(d.error ? hint(...(tag ? [tag] : []), div().text_color(t.blocked).child("config error"))
-          : hint(...(tag ? [tag] : []), statusMark(status, t))),
+          : hint(...(tag ? [tag] : []), statusMark(status, t, mine, busy))),
         r, () => { closeOverlay(props().overlay); choose(d.id); },
         (cx) => { this.wsMenu = d.id; this.wsMenuKey = null; this.handle.focus(); cx.notify(); }));
     }
@@ -3540,7 +3549,7 @@ export default class Workspaces extends View {
   // The switcher's rows for a typed query (menu()): All spaces, the workspaces (a folded group's too, its
   // name beside each), Scratch, its open spaces and kept folders, as filterfacts.js keeps them, drawn
   // as menu rows (the lit row, no drag). "No workspaces match …" when none does.
-  filtered(t, { defs, active, assigned, sp, ps, tree, row, hint, icon, named, grow }) {
+  filtered(t, { defs, active, assigned, sp, busy, ps, tree, row, hint, icon, named, grow }) {
     const scratch = this.scratchParts(tree);
     const found = filterRows(this.query, { tree, scratch: { def: scratch.def, open: scratch.open,
       kept: scratch.kept.map((f) => ({ folder: f, name: scratchLabel(f) ?? base(f) })) },
@@ -3559,7 +3568,7 @@ export default class Workspaces extends View {
         const c = (shared("space.colors") ?? {})[s.id] ?? "ansi6";
         const fill = c.startsWith("#") ? c : (MARK[c] ?? t[c] ?? t.accent);
         items.push(row(r.key, h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10).font_bold().text_color("#ffffff").child([...s.name][0]?.toUpperCase() ?? "?"),
-          s.name, hint(scratch.def?.name ?? "Scratch", statusMark(urgent([s]), t)),
+          s.name, hint(scratch.def?.name ?? "Scratch", statusMark(urgent([s]), t, [s], busy)),
           () => { if (shared("workspaces.screen")) setShared("workspaces.screen", null); run("space.select", { id: s.id }); }, { tip: tilde(placeOf(s, ps)) }));
         continue;
       }
@@ -3579,7 +3588,7 @@ export default class Workspaces extends View {
       const tags = [[r.group, r.hidden && "Hidden"].filter(Boolean).join(" · ")].filter(Boolean);
       items.push(row(r.key, mark(d, defs, t, 18), named(d),
         d.error ? hint(...tags, div().text_color(t.blocked).child("config error"))
-          : hint(...tags, statusMark(status, t)),
+          : hint(...tags, statusMark(status, t, mine, busy)),
         () => choose(d.id),
         { dim: Boolean(d.error), tip: d.error ? `workspace.jsonc: ${d.error} · right-click for more` : workspaceTip(tilde(d.root), mine.length, status),
           menu: (cx) => { this.wsMenu = d.id; this.wsMenuKey = null; this.handle.focus(); cx.notify(); } }));

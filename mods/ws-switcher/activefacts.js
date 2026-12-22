@@ -216,6 +216,25 @@ export function withHelpers(spaces = [], extra = {}) {
   });
 }
 
+// The spaces with work going on, as a Set of space ids (strings): an agent working in one, or a helper of one.
+// A row whose mark says done (a finished agent nobody has looked at yet) draws its working ring beside the dot when
+// one of its spaces is here, so the news doesn't hide the work. agents: herdr's agents(); extra: helperStatus()'s.
+export function busySpaces(agents = [], extra = {}) {
+  const out = new Set();
+  for (const a of Array.isArray(agents) ? agents : []) if (a?.status === "working" && a.space != null) out.add(String(a.space));
+  for (const [space, s] of Object.entries(extra ?? {})) if (s === "working") out.add(space);
+  return out;
+}
+
+// What a row's mark draws, left to right: "ring" (working), "blocked" and "done" (their dots). Blocked is alone;
+// done has the ring before it while one of the row's spaces is busy. status: the most urgent of its spaces
+// ("blocked", "done", "working" or null); spaces: the row's; busy: busySpaces()'s.
+export function markParts(status, spaces = [], busy = new Set()) {
+  if (status === "working") return ["ring"];
+  if (status === "done" && spaces.some((s) => busy.has(String(s.id)))) return ["ring", "done"];
+  return status ? [status] : [];
+}
+
 // Ctrl+Tab's cycle (ws-tabs' "workspace-cycle" commands, the switcher opened with props.cycle): ⌘-Tab over Active.
 // ring: the keys of the rows Active draws, in draw order (yours, or the shown scratch space, first). A step goes
 // from the lit row to the next (dir 1) or the one before (-1), round the ring; from a row outside it, to the
