@@ -302,18 +302,20 @@ The bell keeps its own two groups and its count as they were.
 ![An always-on agent: the conversation on the left, and on the right its setup with a change waiting for Save](previews/always.png)
 
 A named agent that watches what you choose all day and tells you only what needs you. **New always-on agent** in
-the Agents list opens a chat. Say it the way you would to a person ("Watch what Avery asks me in #launch, and reviews
+the Agents list opens a chat. Say it the way you would to a person ("Watch my DM with Avery and #launch, and reviews
 waiting for me in acme/store. Tell me right away when Avery needs something, keep the rest for a 17:30 recap"), and
 the setup fills in beside it: what it does, its instructions, what it reads. Everything there can be edited by hand
 too. **Try built-in demo** shows how one works on made-up messages, one check at a time.
 
-- **It asks what it can't know.** Two channels that match, or two Slack accounts, come back as a question with the
-  names to press; it never picks for you. With no account to read a service through, it says why and offers the fix.
-- **One press approves and starts it.** Approve and start trial approves exactly what the page shows: which channels,
-  repositories, calendars, labels or files, through whose account, and (under Details) the command that runs, pinned to
-  its contents. Nothing is read before it. It only reads, and the chat can't approve, start or save anything.
+- **It asks what it can't know.** Two people called Sam, two channels that match, or two Slack accounts, come back as a
+  question with the names to press; it never picks for you. With no account to read a service through, it says why and
+  offers the fix.
+- **One press approves and starts it.** Approve and start trial approves exactly what the page shows: which
+  conversations, repositories, calendars, labels or files, through whose account, and (under Details) the command that
+  runs, pinned to its contents. Nothing is read before it. It only reads, and the chat can't approve, start or save anything.
 - **Slack, GitHub, Google Calendar and Gmail** are read through the workspace's connected accounts (Workspace settings >
-  Connectors); Slack also with a token of your own from Secrets. A markdown file's tasks, a read-only command of your
+  Connectors); Slack also with a token of your own from Secrets. On Slack you pick any mix of your DMs, group DMs and
+  channels, a group DM by pasting a link to a message in it. A markdown file's tasks, a read-only command of your
   own (`examples/always-on/` has two with fictional data) or a script an agent writes for you are under **Add something
   to read**.
 - **Your instructions decide what interrupts you**, in short lines under Watch for, Tell me right away, Save for the
