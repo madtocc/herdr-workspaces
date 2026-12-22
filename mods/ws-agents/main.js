@@ -143,6 +143,13 @@
 // tab with other panes, or whose pane has a name, the menu's Rename pane… names that pane (paneRenames()); else
 // Rename tab…. A pane's name made of digits shows too (number(): only a tab's automatic number is skipped).
 
+//
+// Also (Open PR… on the menu, 2026-12-21): an agent whose folder is on a branch with commits ahead of origin's
+// default branch and no open pull request has Open PR… first in the menu's middle group, the branch as its hint;
+// it opens Changes' Open a pull request dialog, as Worktrees' does. The press asks (menuAt() → agentpr.js
+// lookForPr()): git each time, GitHub only with commits ahead, its answer kept five minutes per branch and HEAD, and
+// the menu opens without the row once 2 s have passed. The command palette's Open PR… is ws-tabs', by the same file.
+
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, knownAgents, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, hc, appHome, home, notify, checking, readTextFile, writeTextFile, nextCommand, settings, watchFolder } from "herdr";
@@ -158,6 +165,7 @@ import { tabsMode, agentsListShown, hiddenTabs, litAgents, isAgyAgent, isGeneric
 import { withAlpha } from "./alphafacts.js";
 import { replyStart, REPLY_MAX } from "./replyfacts.js";
 import { kidOrder } from "./kidfacts.js";
+import { agentFolder, lookForPr, prOverlay, workspaceFor } from "./agentpr.js";
 import { headWord, gitFolders, shownBranches, watchedFolders, headMoved, recheckFolders, lineFit, branchWidth, projectOf, lineParts, projectGroups, withRoot } from "./branchfacts.js";
 // Workspace windows (ws-switcher's windows.js): windowask.js is a copy of ws-switcher's (scripts/copies.txt).
 import { sendElsewhere } from "./windowask.js";
@@ -1025,15 +1033,24 @@ export default class Agents extends View {
 
   // A right-click's menu. While the numbers are off nothing keeps this.stats current,
   // so that agent's records are read first (its conversation, for Fork, Copy conversation id, Wipe).
+  // Whether its folder can take a pull request is asked now too (Open PR…, agentpr.js): git in a few
+  // milliseconds, GitHub only for commits ahead of the base, and the menu waits 2 s at most for it. An
+  // agent with no folder here opens at once. A press elsewhere in the list (another menu, a row) while
+  // it waits drops it (menuAsk is the newest press's), and so does going to another pane or view, or
+  // opening something over the layout (stayed()): it would come up over that and take the keyboard.
   // `at`: where the popup goes (the ⋯'s place, moreAt()); without one, at the pointer.
   // `press`: where the opening press was (window points): the popup's pointerRow() starts there,
   // and a menu that opens only after that read goes there, as the pointer may have moved on.
   menuAt(cx, a, name, status, top, at, press) {
     const one = numbersOn() ? [] : this.statAgents().filter((x) => x.address === a.address);
-    if (!one.length) return this.openMenu(this.menuFacts(a, name, status, top), at, press);
+    const folder = agentFolder(a, panes(), terminals());
+    const mine = this.menuAsk = (this.menuAsk ?? 0) + 1;
+    if (!one.length && !folder) return this.openMenu(this.menuFacts(a, name, status, top), at, press);
     cx.spawn(async (cx) => {
-      await this.readStats(cx, one);
-      this.openMenu(this.menuFacts(a, name, status, top), at ?? press, press);
+      const look = folder ? lookForPr(folder, { exec, shared, setShared, focused, now: Date.now, pause: (ms) => new Promise((done) => cx.timer.after(ms, () => done())) }) : null;
+      const [pr] = await Promise.all([look?.first.catch(() => null), one.length ? this.readStats(cx, one) : null]);
+      if (this.menuAsk === mine && (!look || await look.stayed())) this.openMenu({ ...this.menuFacts(a, name, status, top), openPr: pr?.ok ? pr : null }, at ?? press, press);
+      await look?.rest.catch(() => null); // GitHub's late answer is kept for the next press
     });
   }
 
@@ -1114,6 +1131,10 @@ export default class Agents extends View {
         return this.quick(cx, () => hc(["keys", f.address, "esc"]), "Couldn't interrupt it");
       case "compact":
         return this.quick(cx, () => hc(["send", f.address, "/compact"]), "Couldn't compact it");
+      case "open-pr":
+        done();
+        // Changes' dialog, for the agent's own workspace (its card gets the pr: line).
+        return openOverlay(prOverlay(f.openPr, workspaceFor(f.space, shared)));
       case "fork": {
         done();
         const argv = forkArgv(f);
@@ -1227,9 +1248,10 @@ export default class Agents extends View {
           // Where it was pressed: a submenu opens beside it (sideAt()).
           .on_mouse_down("left", (e) => { this.itemBounds = e.bounds ?? null; })
           .on_click((_e, cx) => this.act(it, cx))
+          .when(Boolean(it.tip), (el) => el.tooltip(it.tip))
           .child(svg(it.icon).size(14).flex_none().text_color(it.danger ? t.blocked : it.disabled ? t.dim : t.muted))
           .child(div().flex_1().min_w(0).truncate().child(this.busy === it.id ? (BUSY_WORDS[it.id] ?? it.label) : it.label))
-          .when(Boolean(it.hint), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(it.hint)))
+          .when(Boolean(it.hint), (el) => el.child(div().flex_none().when(Boolean(it.tip), (h) => h.max_w(100).truncate()).text_size(11).text_color(t.dim).child(it.hint)))
           .when(Boolean(it.sub), (el) => el.child(svg("mods/workspace-chrome/chevron-right.svg").size(12).flex_none().text_color(t.dim))))));
   }
 
@@ -2144,6 +2166,7 @@ export default class Agents extends View {
   // pane or as a tab (dragfacts.js; a helper with no pane gets one, one with a pane moves). The row's
   // click doesn't run for that press, and the row dims while it's dragged.
   pressRow(e, what) {
+    this.menuAsk = (this.menuAsk ?? 0) + 1; // a menu still waiting on GitHub doesn't open over this
     if (narrow()) return;
     this.suppressClickUntil = 0;
     this.dragPress = { x: e.position.x, y: e.position.y, what };

@@ -11,7 +11,7 @@
 //   classifyToast decides; nothing here filters). Not while Notifications is off in Settings > Features.
 // - A × at its right edge, centred (20px, `dim`; hover `hover` and `foreground`, tooltip "Close"),
 //   closes it without running its action. The body wraps to two lines (16px each), cut after the second
-//   (cut.js), and the text has a tooltip with the whole title and body. Right padding 34px for the ×.
+//   (cut.js); with no body the title wraps to two lines instead; and the text has a tooltip with the whole title and body. Right padding 34px for the ×.
 // - A machine's login toast shows the command (cut, whole on hover) and a Copy in place of the body
 //   (cut.js commandOf). Copy is as wide as "Copied" from the start.
 // - A notification with `undo` ({ label, name, key, command }: an Antigravity wipe's, from ws-agents) shows
@@ -120,6 +120,7 @@ export default class Toast extends View {
     const whole = [p.title ?? "", String(p.body ?? "").replace(/\s+/g, " ").trim()].filter(Boolean).join("\n");
     // A link (a pull request just opened): Open on GitHub and Copy link beside the body's line.
     const link = !undo && !command ? linkOf(p.link) : null;
+    const lone = !command && !undo && !link && Boolean(p.title) && !String(p.body ?? "").trim();
     const small = (id, text, solid, action) => h_flex().id(id).h(20).px(8).flex_none().rounded(4).items_center().justify_center()
       .text_size(11.5).font_medium().cursor_pointer()
       .when(solid, (b) => b.bg(t.solid).text_color(t.solid_foreground).hover((x) => x.opacity(0.88)))
@@ -160,7 +161,9 @@ export default class Toast extends View {
           .flex_1()
           .overflow_hidden()
           .when(!login && Boolean(whole), (el) => el.tooltip(whole))
-          .child(div().truncate().font_semibold().text_size(13).text_color(t.foreground).child(login ? `${login} needs a login: run` : p.title ?? ""))
+          // A title with nothing under it takes the body's room: two lines, cut the same way.
+          .when(!lone, (el) => el.child(div().truncate().font_semibold().text_size(13).text_color(t.foreground).child(login ? `${login} needs a login: run` : p.title ?? "")))
+          .when(lone, (el) => el.child(div().max_h(36).overflow_hidden().line_height("18px").font_semibold().text_size(13).text_color(t.foreground).child(twoLines(p.title, 76))))
           .when(Boolean(link), (el) => el.child(h_flex().mt(2).gap(6).items_center()
             .child(div().flex_1().min_w(0).truncate().line_height("16px").text_size(12).text_color(t.muted).child(String(p.body ?? "")))
             .child(small("toast-link-open", "Open on GitHub", true, () => { openLink(link); closeOverlay(p.overlay); }))
