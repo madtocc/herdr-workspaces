@@ -154,11 +154,12 @@ export class ConnectorStore {
   }
 
   // Asks are taken as they come, also while one runs (a name search can take minutes, and an ask is dropped after 15 s),
-  // and done in turn. Only a request's Deny or dismissal doesn't wait: it reads nothing.
+  // and done in turn. A request's Deny or dismissal and an account's removal don't wait: they read nothing, and a
+  // removal must stop the account's reads now, not after a search.
   tick(cx) {
     const { run, seen } = drainAsks(this.shared(ASK_KEY), this.seen, Date.now());
     this.seen = seen;
-    const no = (a) => a.action === "lookup-answer" && a.decision !== "allow";
+    const no = (a) => (a.action === "lookup-answer" && a.decision !== "allow") || a.action === "disconnect";
     this.due.push(...run.filter((a) => !(this.busy && no(a))));
     if (this.busy) { const now = run.filter(no); if (now.length) cx.spawn((cx) => this.doAll(now, cx)); return; }
     if (Date.now() - this.loadedAt > 5000) { this.busy = true; cx.spawn(async (cx) => { try { await this.load(cx); } finally { this.busy = false; } cx.notify(); }); return; }
