@@ -2895,7 +2895,10 @@ export default class Agents extends View {
       ? list.flatMap(withKids)
       : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))]);
 
+    // Named: ag-list's scroll position is kept under the ids above it, and an element with a handler but no id
+    // gets its place in the render as one, which moves when a hovered row draws its ⋯ (the list then jumped to its top).
     return v_flex()
+      .id("agents")
       .size_full()
       .min_h(0)
       // Its own height in layout px, for ws-spaces' Projects block to leave Agents at least 90 px of the lists.
