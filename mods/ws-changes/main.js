@@ -142,8 +142,11 @@ const PR_TTL = 600000, PR_RETRY = 120000;
 // Under this width Pull and Push would leave the message box no room: the buttons go under it.
 const STACK = 480;
 // For every copy of Changes: each repository's last fetch and when one last brought its refs in, the fetches under way,
-// and the checkouts a commit, a push or a pull runs in (each -> the copy that runs it, so close() can let go of it).
+// and the checkouts a commit, a push or a pull runs in (FETCHING: repository -> the copy that fetches it).
 const FETCHED = new Map(), REFS_AT = new Map(), FETCHING = new Map(), RUNNING = new Map();
+// RUNNING: checkout -> { view, kind, branch }.
+const runningAt = (key) => RUNNING.get(key) ?? null;
+const letGo = (key, held) => { if (RUNNING.get(key) === held) RUNNING.delete(key); };
 
 // Keep room for spacing marks and give wide glyphs at least two columns.
 function displayColumns(text) {
@@ -220,7 +223,7 @@ export default class Changes extends View {
       if (c) this.selectCheckout(c.path, cx);
     });
     this.shown = false;
-    this.prBases = new Map(); this.prState = null; this.prOpenedAt = shared("workspaces.pr.opened")?.at ?? null;
+    this.defaults = new Set(); this.prBases = new Map(); this.prState = null; this.prOpenedAt = shared("workspaces.pr.opened")?.at ?? null;
     this.syncs = new Map(); this.origins = new Map(); this.notes = new Map(); this.lookedAt = new Map(); this.syncing = null;
     if (!checking()) {
       this.refresh(cx);
@@ -239,7 +242,10 @@ export default class Changes extends View {
   async close() {
     if (this.mgd) this.mgd.cleanup();
     if (this.prd) await this.prd.cleanup();
-    for (const map of [FETCHING, RUNNING]) for (const [k, owner] of map) if (owner === this) map.delete(k);
+    for (const [k, owner] of FETCHING) if (owner === this) FETCHING.delete(k);
+    // Herdr answers a closed view's exec no more, so nothing would say when its git ends (git runs on, and its own
+    // locks keep a second one out).
+    for (const [k, r] of RUNNING) if (r.view === this) RUNNING.delete(k);
   }
 
   place() {
@@ -1052,7 +1058,7 @@ export default class Changes extends View {
 
   // Something here that Commit, Push, Pull and a discard mustn't run beside: one of them, in this copy (whatever checkout it
   // runs in) or in another copy in the checkout shown.
-  locked() { return Boolean(this.busy || this.discarding || this.syncing || (this.root && RUNNING.has(this.whereKey()))); }
+  locked() { return Boolean(this.busy || this.discarding || this.syncing || (this.root && runningAt(this.whereKey()))); }
 
   // ↑N ↓N's and Push's facts for the checkout shown (sync.js readSync), with each load and after a fetch. A look that
   // couldn't ask keeps the last ones; an older look never lands on a newer one's.
@@ -1073,10 +1079,12 @@ export default class Changes extends View {
   // on screen. A failed one says nothing and isn't tried again before its time. The counts are read again after a fetch,
   // a push or a pull of any copy (REFS_AT), the window behind or not.
   fetchTick(cx) {
+    const run = this.root ? runningAt(this.whereKey()) : null;
+    if (run !== this.runSeen) { this.runSeen = run; cx.notify(); } // another copy's push, pull or commit here began or ended
     if (!this.shown || !this.root || window()?.visible === false || this.context?.key !== this.key()) return;
     const root = this.root, on = this.on, context = this.context, key = this.whereKey(), repo = this.repoKey();
     if ((REFS_AT.get(repo) ?? 0) > (this.lookedAt.get(key) ?? 0)) cx.spawn(async (cx) => this.syncLook(root, on, context, cx));
-    if (!this.origins.get(key) || this.syncing || RUNNING.has(key) || FETCHING.has(repo)) return;
+    if (!this.origins.get(key) || this.syncing || run || FETCHING.has(repo)) return;
     if (!fetchDue({ force: this.fetchForce, last: FETCHED.get(repo), now: Date.now() })) return;
     this.fetchForce = false;
     FETCHED.set(repo, Date.now());
@@ -1098,22 +1106,25 @@ export default class Changes extends View {
 
   pushKey(s) { return `${this.whereKey()}|${s?.branch}`; }
 
+  // "Push to main?" for ASK_MS.
+  askPush(key, cx) {
+    const ask = this.pushAsk = { key, at: Date.now() };
+    cx.spawn(async (cx) => {
+      await cx.sleep(ASK_MS + 20);
+      if (this.pushAsk === ask) { this.pushAsk = null; cx.notify(); }
+    });
+    cx.notify();
+  }
+
   push(cx) {
     if (!this.syncReady() || !this.pushShown()) return;
-    const s = this.syncShown(), now = Date.now(), press = pushPress(s, this.pushAsk, this.pushKey(s), now);
+    const s = this.syncShown(), key = this.pushKey(s), isDefault = s.isDefault || this.defaults.has(key);
+    const press = pushPress({ isDefault }, this.pushAsk, key, Date.now());
     if (press === "ignore") return;
     this.tipGone = "push";
-    if (press === "ask") {
-      const ask = this.pushAsk = { key: this.pushKey(s), at: now };
-      cx.spawn(async (cx) => {
-        await cx.sleep(ASK_MS + 20);
-        if (this.pushAsk === ask) { this.pushAsk = null; cx.notify(); }
-      });
-      cx.notify();
-      return;
-    }
+    if (press === "ask") return this.askPush(key, cx);
     this.pushAsk = null;
-    this.startSync("push", s.branch, (where) => runPush(exec, where, s.branch), cx);
+    this.startSync("push", s.branch, (where) => runPush(exec, where, s.branch, isDefault), cx);
   }
 
   pull(cx) {
@@ -1138,7 +1149,8 @@ export default class Changes extends View {
   startSync(kind, branch, run, cx) {
     const root = this.root, on = this.on, context = this.context, key = this.whereKey(), repo = this.repoKey();
     this.syncing = { kind, key, branch, repo: this.flat.find((c) => c.path === root)?.repoName ?? baseName(root) };
-    RUNNING.set(key, this);
+    const held = { view: this, kind, branch };
+    RUNNING.set(key, held);
     this.notes.delete(key); this.note = null; this.noteTone = null;
     cx.spawn(async (cx) => {
       let note = null;
@@ -1150,9 +1162,11 @@ export default class Changes extends View {
       // The counts first, so ↑N and the button go as the note comes.
       REFS_AT.set(repo, Date.now());
       if (here()) await this.syncLook(root, on, context, cx).catch(() => {});
-      RUNNING.delete(key);
+      letGo(key, held);
       this.syncing = null; this.movedAt = Date.now();
-      this.notes.set(key, note);
+      // origin calls this branch its default, which nothing here knew: asked now, as on any default branch.
+      if (note.kind === "push-ask") { this.defaults.add(`${key}|${branch}`); if (here()) this.askPush(`${key}|${branch}`, cx); }
+      else this.notes.set(key, note);
       cx.notify();
       if (here()) await this.loadCheckout(root, context, cx);
     });
@@ -1169,7 +1183,8 @@ export default class Changes extends View {
     const root = this.root, on = this.on, running = this.whereKey(), context = this.context, message = this.message.trim();
     const what = `Committed ${this.countWords()}${this.branch ? ` to ${this.branch}` : ""}`;
     this.busy = true; this.note = null; this.noteTone = null;
-    RUNNING.set(running, this); this.notes.delete(running);
+    const held = { view: this, kind: "commit", branch: this.branch ?? "" };
+    RUNNING.set(running, held); this.notes.delete(running);
     const head = async () => {
       const r = await exec("git", [...READ, "rev-parse", "--verify", "-q", "HEAD"], { cwd: root, on }).catch(() => null);
       return r ? (r.code === 0 ? r.stdout.trim() : "") : null; // "" no commit yet, null couldn't ask
@@ -1212,8 +1227,8 @@ export default class Changes extends View {
         }
         if (this.current(context)) { this.note = note; this.noteTone = tone; }
       } finally {
+        letGo(running, held);
         this.busy = false; this.movedAt = Date.now();
-        RUNNING.delete(running);
         if (this.current(context)) await this.loadCheckout(this.selectedPath ?? root, context, cx);
         cx.notify();
       }
@@ -1482,10 +1497,11 @@ export default class Changes extends View {
   }
 
   // Under the diff: what the last commit, push or pull came to (with Hand to agent where git refused the pull), else
-  // that one runs in a checkout not shown (the buttons wait for it).
+  // that one runs in a checkout not shown, or another copy of Changes runs one here (the buttons wait for it).
   noteLine(t) {
     const away = this.syncing && this.syncing.key !== this.whereKey() ? this.syncing : null;
-    const n = this.note ? { text: this.note, tone: this.noteTone } : (this.root && this.notes.get(this.whereKey()))
+    const other = this.root && !this.busy && !this.syncing ? runningAt(this.whereKey()) : null;
+    const n = other ? { text: `${{ push: "Pushing", pull: "Pulling", hand: "Handing over", commit: "Committing to" }[other.kind]} ${other.branch || "this checkout"}…`, tone: "quiet" } : this.note ? { text: this.note, tone: this.noteTone } : (this.root && this.notes.get(this.whereKey()))
       || (away ? { text: `${{ push: "Pushing", pull: "Pulling", hand: "Handing over" }[away.kind]} ${away.branch} in ${away.repo}…`, tone: "quiet" } : null);
     if (!n) return null;
     const line = div().text_size(11).text_color(n.tone === "wait" ? t.blocked : n.tone === "quiet" ? t.muted : t.ansi1);

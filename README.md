@@ -1199,8 +1199,8 @@ base lacks, Changes reads `origin`'s default branch and the count (`git remote`,
 `rev-list`) and asks `gh pr list --head` with your login whether it has a pull request: when the
 branch or its last commit changes, on Refresh, after one is opened and at most every 10 minutes,
 never while Herdr's window is behind. It runs `git fetch origin` for the checkout shown when it's first
-shown, every 5 minutes while it's in sight and on Refresh, never asking for a password; Push runs `git push
---set-upstream origin <branch>`, Pull `git pull --ff-only`, and Hand to agent on a refused Pull messages the agent
+shown, about every 5 minutes while it's in sight and on Refresh, never asking for a password; Push runs `git
+ls-remote origin` and `git push --set-upstream origin <branch>`, Pull `git pull --ff-only`, and Hand to agent on a refused Pull messages the agent
 in that checkout or starts the workspace's default one there. Push & PR… and Worktrees' Open PR… read the branch's commits
 and the base's last 20 subjects (`git log`) and the workspace's `workspace.jsonc`; Create PR runs
 `git push --set-upstream origin <branch>` and `gh pr create`, then adds a `pr:` line to the

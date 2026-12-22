@@ -1,7 +1,7 @@
 // sync.js: the git runs behind ↑N ↓N, Push and Pull in Changes, for one checkout: where = { root, on }, exec Herdr's
 // (or a test's). They run where the checkout is, `on` its machine, as Commit does. What they mean is syncfacts.js.
 
-import { GIT_SH, SYNC_TIMEOUT, FETCH_TIMEOUT, refsArgs, parseRefs, unpushedBy, pushWhy, pushedNote, PULL_ARGS, pullWhy, pulledNote, refsBusy } from "./syncfacts.js";
+import { GIT_SH, SYNC_TIMEOUT, FETCH_TIMEOUT, refsArgs, parseRefs, unpushedBy, pushWhy, pushedNote, DEFAULT_ARGS, defaultOf, pullsElsewhere, elsewhereWhy, overwritten, pullArgs, pullWhy, pulledNote, refsBusy } from "./syncfacts.js";
 import { pushArgs } from "./prcreatefacts.js";
 
 // Reads write nothing under .git (main.js READ).
@@ -12,9 +12,9 @@ const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
 // origin: whether the repository has a remote of that name.
 export async function readSync(exec, { root, on }, origin) {
   const git = (args) => exec("git", [...READ, ...args], { cwd: root, on, timeout: 15000 }).catch(() => ({ code: -1, stdout: "" }));
-  const sym = await git(["symbolic-ref", "--short", "-q", "HEAD"]);
+  const sym = await git(["symbolic-ref", "-q", "HEAD"]);
   if (sym.code === 1) return { branch: null };
-  const branch = sym.code === 0 ? sym.stdout.trim() : "";
+  const branch = sym.code === 0 ? sym.stdout.trim().replace(/^refs\/heads\//, "") : "";
   if (!branch) return null;
   const refs = await git(refsArgs(branch));
   if (refs.code !== 0) return null;
@@ -39,29 +39,42 @@ const reach = async (exec, { root, on }, args, timeout) => {
 export const runFetch = (exec, where) => reach(exec, where, ["fetch", "--quiet", "origin"], FETCH_TIMEOUT);
 
 // Push: the branch agreed to, to origin's branch of the same name, tracked from then on (prcreatefacts.js pushArgs,
-// as Push & PR… pushes; never forced). Answers the note: { kind, text, tone, head }.
-export async function runPush(exec, where, branch) {
+// as Push & PR… pushes; never forced). asked: the person already said yes to pushing the default branch. Otherwise
+// origin is asked which one that is, and { kind: "push-ask" } comes back, nothing pushed, when it's this one or nobody
+// can tell. Answers the note: { kind, text, tone, head }, with runPull's hand-over facts where Pull can't help.
+export async function runPush(exec, where, branch, asked = false) {
   const failed = (text, head = null) => ({ kind: "push-failed", text, tone: null, head });
   const args = pushArgs(branch);
   if (!args) return failed(`“${branch}” can't be pushed from here.`);
   const before = await readSync(exec, where, true);
   if (before && before.branch !== branch) return failed(`${branch} isn't checked out here any more, so nothing was pushed.`);
+  if (!asked) {
+    const d = await reach(exec, where, DEFAULT_ARGS, FETCH_TIMEOUT);
+    if (!d.ok) return failed(pushWhy(d.out, { branch }).text, before?.head ?? null);
+    const name = defaultOf(d.out);
+    if (name ? name === branch : !before?.sure) return { kind: "push-ask" };
+  }
   const r = await reach(exec, where, args, SYNC_TIMEOUT);
   if (r.ok) return { kind: "pushed", text: pushedNote(before?.unpushed ?? 0, branch), tone: "quiet", head: before?.head ?? null };
   const why = pushWhy(r.out, { branch });
   // A refused push doesn't bring origin's commits in sight: fetched, so ↓N says how many.
-  if (why.behind) await runFetch(exec, where);
+  if (why.behind) {
+    await runFetch(exec, where);
+    const s = await readSync(exec, where, true);
+    if (s?.branch === branch && pullsElsewhere(s))
+      return { ...failed(elsewhereWhy(s), s.head), why: "diverged", files: [], hand: true, branch, upstream: `origin/${branch}`, ahead: s.unpushed, behind: 0 };
+  }
   return failed(why.text, before?.head ?? null);
 }
 
-// Pull: git pull --ff-only (syncfacts.js PULL_ARGS), so it moves the branch forward or changes nothing. Answers the
+// Pull: git pull --ff-only (syncfacts.js pullArgs), so it moves the branch forward or changes nothing. Answers the
 // note: { kind, text, tone, head }, and for a refusal { why, files, hand } with what a hand-over says (branch,
 // upstream, ahead, behind).
 export async function runPull(exec, where, branch) {
   const before = await readSync(exec, where, true);
   if (before && before.branch !== branch) return { kind: "pull-failed", why: "failed", text: `${branch} isn't checked out here any more, so nothing was pulled.`, tone: null, head: null };
-  let r = await reach(exec, where, PULL_ARGS, SYNC_TIMEOUT);
-  if (!r.ok && refsBusy(r.out)) r = await reach(exec, where, PULL_ARGS, SYNC_TIMEOUT);
+  let r = await reach(exec, where, pullArgs(branch), SYNC_TIMEOUT);
+  if (!r.ok && refsBusy(r.out)) r = await reach(exec, where, pullArgs(branch), SYNC_TIMEOUT);
   const after = await readSync(exec, where, true);
   if (r.ok) {
     let n = 0;
@@ -71,6 +84,8 @@ export async function runPull(exec, where, branch) {
     }
     return { kind: "pulled", text: pulledNote(n, branch, after?.upstream ?? before?.upstream ?? "origin"), tone: "quiet", head: after?.head ?? null };
   }
-  const s = after ?? before, no = pullWhy(r.out, s);
+  const files = overwritten(r.out);
+  const ig = files.length ? await exec("git", [...READ, "-c", "core.quotePath=false", "check-ignore", "--", ...files], { cwd: where.root, on: where.on, timeout: 15000 }).catch(() => null) : null;
+  const s = after ?? before, no = pullWhy(r.out, s, ig?.code === 0 ? ig.stdout.split(/\r?\n/).filter(Boolean) : []);
   return { kind: "pull-failed", ...no, tone: null, head: s?.head ?? null, hand: no.why !== "failed", branch, upstream: s?.upstream ?? null, ahead: s?.ahead ?? 0, behind: s?.behind ?? 0 };
 }
