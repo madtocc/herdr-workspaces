@@ -1,0 +1,55 @@
+// sync.js: the git runs behind ↑N ↓N and Push in Changes, for one checkout: where = { root, on }, exec Herdr's
+// (or a test's). They run where the checkout is, `on` its machine, as Commit does. What they mean is syncfacts.js.
+
+import { GIT_SH, SYNC_TIMEOUT, FETCH_TIMEOUT, refsArgs, parseRefs, unpushedBy, pushWhy, pushedNote } from "./syncfacts.js";
+import { pushArgs } from "./prcreatefacts.js";
+
+// Reads write nothing under .git (main.js READ).
+const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
+
+// The checkout's counts now: parseRefs' facts with `unpushed` (0 where Push isn't for it); { branch: null } with a
+// detached HEAD or no commit yet; null when git couldn't be asked (the counts it had stay).
+// origin: whether the repository has a remote of that name.
+export async function readSync(exec, { root, on }, origin) {
+  const git = (args) => exec("git", [...READ, ...args], { cwd: root, on, timeout: 15000 }).catch(() => ({ code: -1, stdout: "" }));
+  const sym = await git(["symbolic-ref", "--short", "-q", "HEAD"]);
+  if (sym.code === 1) return { branch: null };
+  const branch = sym.code === 0 ? sym.stdout.trim() : "";
+  if (!branch) return null;
+  const refs = await git(refsArgs(branch));
+  if (refs.code !== 0) return null;
+  const r = parseRefs(refs.stdout, branch);
+  if (!r) return { branch: null };
+  const by = unpushedBy(r, origin);
+  if (!by?.args) return { ...r, unpushed: by?.n ?? 0 };
+  const c = await git(by.args);
+  return { ...r, unpushed: c.code === 0 ? Number(c.stdout.trim()) || 0 : 0 };
+}
+
+export async function hasOrigin(exec, { root, on }) {
+  const r = await exec("git", [...READ, "config", "--get", "remote.origin.url"], { cwd: root, on, timeout: 15000 }).catch(() => null);
+  return r?.code === 0 && Boolean(r.stdout.trim());
+}
+
+const reach = async (exec, { root, on }, args, timeout) => {
+  const r = await exec("sh", ["-c", GIT_SH, "git", ...args], { cwd: root, on, timeout }).catch((e) => ({ code: -1, stdout: "", stderr: String(e?.message ?? e) }));
+  return { ok: r.code === 0, out: `${r.stderr ?? ""}\n${r.stdout ?? ""}` };
+};
+
+export const runFetch = (exec, where) => reach(exec, where, ["fetch", "--quiet", "origin"], FETCH_TIMEOUT);
+
+// Push: the branch agreed to, to origin's branch of the same name, tracked from then on (prcreatefacts.js pushArgs,
+// as Push & PR… pushes; never forced). Answers the note: { kind, text, tone, head }.
+export async function runPush(exec, where, branch) {
+  const failed = (text, head = null) => ({ kind: "push-failed", text, tone: null, head });
+  const args = pushArgs(branch);
+  if (!args) return failed(`“${branch}” can't be pushed from here.`);
+  const before = await readSync(exec, where, true);
+  if (before && before.branch !== branch) return failed(`${branch} isn't checked out here any more, so nothing was pushed.`);
+  const r = await reach(exec, where, args, SYNC_TIMEOUT);
+  if (r.ok) return { kind: "pushed", text: pushedNote(before?.unpushed ?? 0, branch), tone: "quiet", head: before?.head ?? null };
+  const why = pushWhy(r.out, { branch });
+  // A refused push doesn't bring origin's commits in sight: fetched, so ↓N says how many.
+  if (why.behind) await runFetch(exec, where);
+  return failed(why.text, before?.head ?? null);
+}
