@@ -599,11 +599,11 @@ export class AlwaysStore {
       // through and the team and person it was verified as, whatever the screen sent. A selection listed for another
       // account is refused. The model and read tools approved are Herdr's own list (connfacts accessOf).
       const c = await connectionFor("slack");
-      if (x.team && x.team !== c.identity.team) throw new Error(`The channels were listed for another account than ${c.name}: search them again`);
+      if (x.team && x.team !== c.identity.team) throw new Error(`These conversations were picked on another account than ${c.name}: pick them again`);
       const dir = this.agentDir(a);
       return connectorSlackSource({ id, title: x.title, script: script("connector-slack"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name, via: c.via,
         team: c.identity.team, teamName: c.identity.teamName, origin: c.identity.origin, me: c.identity.user, meName: c.identity.userName, access: accessOf("slack"),
-        channels: x.channels, people: x.people ?? {}, lookbackDays: x.lookbackDays });
+        channels: x.channels, kinds: x.kinds ?? null, people: x.people ?? {}, lookbackDays: x.lookbackDays });
     }
     if (x.kind === "slack") {
       const dir = this.agentDir(a);

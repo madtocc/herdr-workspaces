@@ -10,7 +10,10 @@
 //   { "version": 2, "connector": { "ws": "<workspace>", "agent": "<agent id>", "source": "<source id>", "connection": "c-…",
 //     "via": { "kind": "claude", "account": "<Settings > Accounts id>" }, "team": "<workspace name, lowercase>",
 //     "user": "U…", "access": "haiku:<the read tools>" }, "origin": "https://<name>.slack.com",
-//     "channels": { "C…": "general" }, "people": { "U…": "Avery" }, "me": "U…", "lookbackDays": 7 }
+//     "channels": { "D…": "Avery", "C…": "general" }, "kinds": { "D…": "dm" }, "people": { "U…": "Avery" }, "me": "U…", "lookbackDays": 7 }
+// `channels` are the conversations it reads, any mix of DMs, group DMs and channels; `kinds` says which aren't plain channels
+// ("dm", "group", "private"; none in a config from before it was kept). `people` are whose messages count in the channels
+// (none: everyone's); in a DM or a group DM everyone's do.
 //
 // Before anything is read: this exact config is the one approved for that source in the workspace's agents.json (an
 // agent running this by hand on a config of its own reads nothing); the connection is still in that workspace,
@@ -66,7 +69,7 @@ import { RunError, CHECK_MS } from "../connectors/claude.js";
 import { readConnections, holdReads, liftHold, markAttention, markConnected, readHolds, appendUsage, recordMeasured, readStretch, writeStretch } from "../connectors/store.js";
 import { runRefusal } from "../connectors/cli.js";
 import { identityMatches, holdFor, accessOf, identityLabel, mismatchWords } from "../connfacts.js";
-import { parseAgentsFile, agentsPath, sourceIdentity, CURSOR_MAX } from "../alwaysfacts.js";
+import { parseAgentsFile, agentsPath, sourceIdentity, CURSOR_MAX, TALK_KINDS, isChannel, talkWords } from "../alwaysfacts.js";
 
 const TEXT_MAX = 500;
 const MARGIN_S = 120;
@@ -98,6 +101,8 @@ if (!USER.test(String(cn.user ?? "")) || !cn.team || cfg.me !== cn.user) fail(3,
 if (!ORIGIN.test(String(cfg.origin ?? ""))) fail(3, "the config's origin isn't https://<name>.slack.com");
 const channels = isObj(cfg.channels) ? cfg.channels : {};
 if (!Object.keys(channels).length || !Object.keys(channels).every((k) => CHANNEL.test(k))) fail(3, "the config needs channel ids (C…, G… or D…)");
+if (cfg.kinds != null && (!isObj(cfg.kinds) || !Object.entries(cfg.kinds).every(([k, v]) => Object.hasOwn(channels, k) && TALK_KINDS.includes(v)))) fail(3, "the config's kinds aren't those of its conversations");
+const talk = { channels, kinds: cfg.kinds ?? null };
 const people = isObj(cfg.people) ? cfg.people : {};
 if (!Object.keys(people).every((k) => USER.test(k))) fail(3, "the config's people aren't user ids (U… or W…)");
 const me = cn.user;
@@ -232,14 +237,15 @@ for (const m of got.unmatched) {
   const d = new Date(t / 1000), p = (n) => String(n).padStart(2, "0");
   gaps.push({ ref: `${m.channel}-${m.ts.replace(".", "")}`, name: inName(m.channel, `a message at ${p(d.getHours())}:${p(d.getMinutes())}`), why: "incomplete_answer" });
 }
-// Whether a message is of a part that was read whole, and whether it can be handed now: from a person who's followed too.
+// Whether a message is of a part that was read whole, and whether it can be handed now: in a channel, from a person who's
+// followed too (a DM or a group DM counts everyone in it).
 const isWhole = (m) => {
   const t = us(m.ts);
   return t != null && !unread.has(m.channel) && !waits.has(m.channel) && t > oldestOf(m.channel) && t < (at.get(m.channel).E ?? Infinity);
 };
 const keep = (m) => {
   if (!m.user || m.bot || !isWhole(m)) return false;
-  return Object.keys(people).length ? Object.hasOwn(people, m.user) || m.user === me : true;
+  return Object.keys(people).length && isChannel(talk, m.channel) ? Object.hasOwn(people, m.user) || m.user === me : true;
 };
 const names = new Map(Object.entries(people).map(([k, v]) => [k, String(v).slice(0, 80)]));
 const labelOf = (ch) => String(channels[ch] ?? ch).replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 60);
@@ -271,7 +277,7 @@ const items = page.map((m) => {
   const tsNoDot = m.ts.replace(".", "");
   return { id: `${m.channel}-${tsNoDot}`.slice(0, 64), thread: `${m.channel}-${(m.thread ?? m.ts).replace(".", "")}`, revision: 1, at: iso(Math.floor(us(m.ts) / 1000)),
     author: m.user === me ? "me" : names.get(m.user) ?? m.author ?? m.user,
-    text: `${/^DM\b/.test(labelOf(m.channel)) ? labelOf(m.channel) : `#${labelOf(m.channel)}`}: ${textOf(m.text)}`,
+    text: `${talkWords(talk, m.channel, { lock: false })}: ${textOf(m.text)}`,
     url: `${cfg.origin}/archives/${m.channel}/p${tsNoDot}${m.thread ? `?thread_ts=${m.thread}&cid=${m.channel}` : ""}` };
 });
 // Where each conversation is read up to after this page. Read whole and all handed: up to the front (or, when only a part

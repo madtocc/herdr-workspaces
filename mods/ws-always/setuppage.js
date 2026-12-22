@@ -439,7 +439,7 @@ export class SetupPage {
     // On an agent that runs: what Save changes here, and how the read stands meanwhile.
     const as = ch?.reads[r.id] ?? null, saved = ch ? (a.sources ?? []).find((s) => s.id === r.sid) ?? null : null, now = saved ? this.stands(saved) : null;
     const was = as === "changed" && saved?.meta ? SF.rowWords({ service: r.service, pick: null }, { conns, meta: saved.meta }) : null;
-    const tag = as === "new" ? "New" : as === "approve" ? "Not approved, so it isn't read" : was ? `Changed. It was ${[was.title === w.title ? "" : was.title, was.main, was.rest].filter(Boolean).join(", ")}` : as ? "Changed" : null;
+    const tag = as === "new" ? "New" : as === "approve" ? (src?.view.changed === "reader" ? `Herdr's own ${SF.readName(r.service)} reader changed with an update, so this needs your approval again. It isn't read until then.` : "Not approved, so it isn't read") : was ? `Changed. It was ${[was.title === w.title ? "" : was.title, was.main, was.rest].filter(Boolean).reduce((x, y) => `${x}${/^(In|Starts) /.test(y) ? "." : ","} ${y}`)}` : as ? "Changed" : null;
     return v_flex().id(id).py(10).border_b(1).border_color(t.border)
       .child(h_flex().gap(12).items_start()
         .child(v_flex().w(132).flex_none().child(div().id(`${id}-title`).text_size(12.8).font_medium().child(w.title)).when(Boolean(w.who), (el) => el.child(div().id(`${id}-who`).mt(2).text_size(11.5).text_color(t.muted).child(w.who))))
@@ -570,7 +570,9 @@ export class SetupPage {
 
   // An agent that runs: nothing at its foot until a change waits. One press saves exactly what this render shows.
   saveFoot(t, a, { btn, link }) {
-    const ch = this.waits(a), busy = this.doing?.do === "commit" || this.queue.some((j) => j.do === "commit"), typing = Object.keys(this.dirty).length > 0;
+    const ch = this.waits(a);
+    if (!ch) return div(); // it runs since a moment ago: its files are read again on the next tick
+    const busy = this.doing?.do === "commit" || this.queue.some((j) => j.do === "commit"), typing = Object.keys(this.dirty).length > 0;
     const box = (...kids) => v_flex().id("setup-foot").flex_none().px(24).py(14).gap(8).border_t(1).border_color(t.border).children(kids.filter(Boolean));
     const bad = this.err.foot ? div().id("setup-foot-err").text_size(12).text_color(t.blocked).child(this.err.foot) : null;
     if (this.damaged) return box(div().id("setup-why").text_size(12).text_color(t.blocked).child(`Its setup file is damaged (${this.damaged}). It was left as it is, and checks go on as they're saved.`));

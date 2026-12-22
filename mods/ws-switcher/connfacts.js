@@ -83,7 +83,8 @@ export const TOOL_PREFIX = { slack: "mcp__claude_ai_Slack__", googlecalendar: "m
 // The read tools each operation may call, by exact name. A tool this list doesn't name is refused in the run (Claude's
 // dontAsk mode refuses what isn't allowed, and every other tool the connector offers is denied by name), so a new or
 // renamed connector tool never becomes callable by itself. identity: who the account is; browse: Setup's search of
-// conversations and people (names and ids, no message); watch: an approved source's read; lookup: an agent's one-time
+// conversations and people (names and ids, no message); talks: what a picked person or conversation opens (its id, its
+// kind, a channel's name: asked over a time that hasn't come, so no message); watch: an approved source's read; lookup: an agent's one-time
 // read the person allowed once (herdr-ws-connector request): the fewest tools that read it.
 // Google Calendar's connector is Google's own Calendar MCP server (calendarmcp.googleapis.com/mcp/v1); its names here are
 // Google's published ones (list_events, get_event, list_calendars). identity: list_events on the primary calendar over
@@ -100,6 +101,7 @@ export const READ_TOOLS = {
   slack: {
     identity: ["slack_read_user_profile"],
     browse: ["slack_read_user_profile", "slack_search_channels", "slack_search_users"],
+    talks: ["slack_read_user_profile", "slack_read_channel"],
     watch: ["slack_read_user_profile", "slack_read_channel", "slack_read_thread"],
     lookup: ["slack_read_user_profile", "slack_read_channel"],
   },
@@ -430,7 +432,7 @@ export function pickAccount(f, id, { secret = null } = {}) {
   if (!f || ((f.connection ?? null) === (id ?? null) && (f.secret ?? null) === (secret ?? null))) return false;
   const p = PICKS[f.kind];
   Object.assign(f, { connection: id ?? null, browse: null, me: null, meName: null, gen: (num(f.gen) ?? 0) + 1, ...(p ? { [p.field]: {} } : {}) });
-  if (f.kind === "slack") Object.assign(f, { secret: secret ?? null, team: null, teamName: null, origin: null, people: {} });
+  if (f.kind === "slack") Object.assign(f, { secret: secret ?? null, team: null, teamName: null, origin: null, people: {}, kinds: {}, waits: [], looking: null, dms: {}, said: null });
   return true;
 }
 // A load starting (more: the next page of what's listed): the ticket its answer must still fit.
@@ -461,7 +463,12 @@ export function takeBrowse(f, t, answer) {
   const list = prev ? join(prev[p.list], prep(j[p.list])) : prep(j[p.list]);
   list.sort(ORDER[f.kind]);
   const data = { ...j, [p.list]: list, query: t.query ?? null };
-  if (f.kind === "slack") data.users = (prev ? join(arr(prev.users), prep(j.users)) : prep(j.users)).sort((x, y) => str(x.displayName).localeCompare(str(y.displayName)));
+  if (f.kind === "slack") {
+    // Two people of one name are marked (twin), so a screen can say which is which.
+    const users = prev ? join(arr(prev.users), prep(j.users)) : prep(j.users), plain = (u) => str(u.displayName).trim().toLowerCase(), n = new Map();
+    for (const u of users) n.set(plain(u), (n.get(plain(u)) ?? 0) + 1);
+    data.users = users.map((u) => (n.get(plain(u)) > 1 ? { ...u, twin: true } : u)).sort((x, y) => str(x.displayName).localeCompare(str(y.displayName)));
+  }
   data.next = typeof j.next === "string" ? j.next : null;
   f.browse = { data };
   return true;
@@ -487,7 +494,7 @@ const REGRANT_ACTION = { slack: "claude-connectors", github: "gh-refresh", googl
 // What one more page costs: a short read run on the account's plan, or (GitHub) a gh api call with no model.
 export const FURTHER_COST = { slack: "one more short read run on Haiku", github: "one more gh api call, no model", googlecalendar: "one more short read run on Haiku", gmail: "one more short read run on Haiku" };
 const EMPTY = {
-  slack: (n, d) => d.query ? `No conversation or person in ${n} matches “${d.query}”. Try other words (a channel's name, a person's name), then Search again.` : `${n} lists no channel or DM Herdr can watch. Join or start one in Slack, then Load again.`,
+  slack: (n) => `${n} lists no channel or DM Herdr can watch. Join or start one in Slack, then Load again.`,
   github: (n) => `${n} can't see any repository. Create one or get access on GitHub, then Load again, or pick another account.`,
   googlecalendar: (n, d) => `${n} has no calendar whose events can be read${d.freeBusy ? ` (${d.freeBusy} show free/busy only)` : ""}. Ask for “See all event details” on one, then Load again.`,
   gmail: (n) => `${n} has no label a watch can use. Make one in Gmail, then Load again.`,
@@ -496,25 +503,25 @@ const EMPTY = {
 // next, stale? }. state: idle · loading · no_permission · attention · identity · rate · plan · error · empty · no_match ·
 // list. Each state that stops the person has its own words and its own way on (actions: load, further, clear,
 // connectors, claude-connectors, gh-refresh, other).
-// searches: the account is searched by words (Slack's connector has no "list everything"): what's shown is what Slack
-// found for the words searched (never filtered again here), nothing found is a no match, and words typed since are
-// `stale` (Search asks for them: one read run per press, never per keystroke).
+// searches: the account is searched by words (Slack's connector has no "list everything"), for people and channels at once:
+// what's shown is what Slack found for the words searched (never filtered again here), nothing found is a no match, and
+// words typed since are `stale` (Search asks for them: one read run per press, never per keystroke).
 export function pickerView(f, { query = "", account = "This account", searches = false } = {}) {
   const p = PICKS[f?.kind];
   const b = f?.browse ?? null;
   if (!p || !b) return { state: "idle", actions: ["load"], hits: [], list: [], next: null };
   if (b.loading) return { state: "loading", actions: [], hits: [], list: [], next: null };
   if (b.error) {
-    if (b.why === "no_permission") return { state: "no_permission", text: `${b.error}. ${REGRANT[f.kind]}, then Load again, or pick another account. What you picked stays.`, actions: [REGRANT_ACTION[f.kind], "load", "other"], hits: [], list: [], next: null };
+    if (b.why === "no_permission") return { state: "no_permission", text: `${b.error}. ${REGRANT[f.kind]}, then ${searches ? "Search" : "Load"} again, or pick another account. What you picked stays.`, actions: [REGRANT_ACTION[f.kind], "load", "other"], hits: [], list: [], next: null };
     if (b.why === "attention") return { state: "attention", text: `${b.error}. What you picked stays.`, actions: ["connectors", "other"], hits: [], list: [], next: null };
     if (b.why === "identity") return { state: "identity", text: `${b.error}. Check that account in Connectors; nothing falls back to another one.`, actions: ["connectors", "other"], hits: [], list: [], next: null };
     if (b.why === "rate" || b.why === "plan") return { state: b.why, text: `${b.error}. What you picked stays.`, actions: ["load"], hits: [], list: [], next: null };
-    return { state: "error", text: b.error, actions: ["load"], hits: [], list: [], next: null };
+    return { state: "error", text: searches ? `${b.error}. What you picked stays.` : b.error, actions: ["load"], hits: [], list: [], next: null };
   }
   const d = b.data, list = arr(d?.[p.list]), next = d?.next ?? null;
   if (searches) {
     const q = str(query).trim(), stale = Boolean(q) && q !== str(d?.query);
-    if (!list.length && !arr(d?.users).length && !next) return { state: "no_match", text: `No conversation or person in ${account} matches “${str(d?.query)}”. Try other words (part of a channel's or a person's name), then Search.`, actions: ["clear"], hits: [], list, next, stale };
+    if (!list.length && !arr(d?.users).length && !next) return { state: "no_match", text: `Nothing in ${account} matches “${str(d?.query)}”. Try part of a person's or a channel's name.`, actions: [], hits: [], list, next, stale };
     return { state: "list", actions: next ? ["further"] : [], hits: list, list, next, stale };
   }
   if (!list.length && !next) return { state: "empty", text: EMPTY[f.kind](account, d ?? {}), actions: ["load", "other"], hits: [], list, next };
@@ -535,9 +542,9 @@ export function unlisted(f) {
 // Why a source can't be added yet (null when it can). An empty selection never stands for everything: it's refused.
 export function selectionWhy(f) {
   const p = PICKS[f?.kind];
-  if (!p) return "Pick a kind of source";
-  if (!f.connection && !(f.kind === "slack" && f.secret)) return f.kind === "slack" ? "Pick a connected account or a Slack token first" : `Pick a connected ${serviceOf(f.kind)?.name ?? f.kind} account first`;
-  if (!Object.keys(obj(f[p.field]) ?? {}).length) return `Pick at least one ${p.one}: none picked never means all of them`;
+  if (!p) return "Pick a kind of source.";
+  if (!f.connection && !(f.kind === "slack" && f.secret)) return f.kind === "slack" ? "Pick a Slack token first." : `Pick a ${serviceOf(f.kind)?.name ?? f.kind} account first.`;
+  if (!Object.keys(obj(f[p.field]) ?? {}).length) return `Pick at least one ${p.one} first.`;
   return null;
 }
 

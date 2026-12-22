@@ -669,8 +669,10 @@ const SECRET_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 // A source as written by setup (or by hand in agents.json): its command runs with sh -c in folder; scope says what it
 // reads (shown, and handed to it as $HERDR_ALWAYS_SCOPE); secretEnv binds secrets by name to variables (herdr-ws-secret
-// holds the values); origins and folders are where its references may point.
-export function newSource({ id, title = "", command, folder, scope = "", secretEnv = [], origins = [], folders = [], limit = PAGE_LIMIT, meta = null } = {}) {
+// holds the values); origins and folders are where its references may point. scopeMax: more for a scope Herdr writes that
+// has to name everything it reads (a connected Slack account's).
+const SCOPE_MAX = 500;
+export function newSource({ id, title = "", command, folder, scope = "", scopeMax = SCOPE_MAX, secretEnv = [], origins = [], folders = [], limit = PAGE_LIMIT, meta = null } = {}) {
   if (!plainId(id)) throw new Error("a source needs a plain id");
   const cmd = String(command ?? "").trim();
   if (!cmd || cmd.length > 2000 || /[\u0000]/.test(cmd)) throw new Error("a source needs a command (2000 characters at most)");
@@ -686,13 +688,15 @@ export function newSource({ id, title = "", command, folder, scope = "", secretE
   const plan = pinPlan({ command: cmd, folder: dir });
   if (plan.error) throw new Error(plan.error);
   const m = sourceMeta(meta);
-  return { id, title: String(title).trim().slice(0, 80) || id, command: cmd, folder: dir.replace(/\/+$/, "") || "/", scope: String(scope ?? "").trim().slice(0, 500), secretEnv: pairs, origins: os, folders: fs, limit: lim, approval: null, ...(m ? { meta: m } : {}) };
+  return { id, title: String(title).trim().slice(0, 80) || id, command: cmd, folder: dir.replace(/\/+$/, "") || "/", scope: String(scope ?? "").trim().slice(0, scopeMax), secretEnv: pairs, origins: os, folders: fs, limit: lim, approval: null, ...(m ? { meta: m } : {}) };
 }
 
 // --- the built-in sources: Slack conversations and a markdown file (mods/ws-switcher/always/*.mjs) ---
 
 // What a source is, for the screen's forms (never a token, never message text): { kind: "slack", secret, team,
-// teamName, origin, channels { id: label }, people { id: name }, me, lookbackDays } | { kind: "github", connection,
+// teamName, origin, channels { id: label }, kinds { id: "dm" | "group" | "private" } (only for the conversations that
+// aren't plain channels, none when they all are), people { id: name } (whose messages count in the channels; none:
+// everyone's), me, lookbackDays } | { kind: "github", connection,
 // connectionName, me (the numeric GitHub user id), meName (the login), repos { "<repository id>": "owner/name" } } |
 // { kind: "googlecalendar", connection, connectionName, me (the Google account's address), calendars { "<calendar id>":
 // name }, range { days } | { from, to } } | { kind: "gmail", connection, connectionName, me (the address), labels
@@ -746,6 +750,49 @@ export function calendarRangeWords(range) {
   return r.from === r.to ? dayWords(dayOf(r.from)) : `${dayWords(dayOf(r.from))} to ${dayWords(dayOf(r.to))}`;
 }
 const labelOf = (v) => str(v).replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 80);
+
+// --- what a Slack source's conversations are, and their words ---
+
+// A picked conversation is a channel unless `kinds` says otherwise: "dm" (your DM with one person, its label the person's
+// name), "group" (a group DM, its label the name you gave it; Slack's id for one starts with C, as a channel's does) or
+// "private" (a private channel). A source saved before kinds were kept says a DM in its label ("DM: Avery").
+export const TALK_KINDS = ["dm", "group", "private"];
+export function talkKind(m, id) {
+  const k = obj(m?.kinds)?.[id];
+  return TALK_KINDS.includes(k) ? k : /^D/.test(id) || /^DM\b/.test(labelOf(obj(m?.channels)?.[id])) ? "dm" : "channel";
+}
+export const isChannel = (m, id) => ["channel", "private"].includes(talkKind(m, id));
+export const hasChannels = (m) => Object.keys(obj(m?.channels) ?? {}).some((id) => isChannel(m, id));
+// The kinds of the conversations picked, or null when they're all plain channels.
+export function kindsOf(kinds, channels) {
+  const l = Object.keys(obj(channels) ?? {}).filter((id) => TALK_KINDS.includes(obj(kinds)?.[id])).map((id) => [id, kinds[id]]);
+  return l.length ? Object.fromEntries(l) : null;
+}
+const dmWith = (m, id) => { const l = labelOf(obj(m?.channels)?.[id]), who = obj(m?.kinds)?.[id] ? l : l.replace(/^DM(?::| with\b)?\s*/, ""); return !who || who === id || SLACK_USER.test(who) ? null : who; };
+// One conversation in the words people use: "DM with Avery", "Group DM “Launch crew”", "#launch", "🔒 leads" (lock: false:
+// "#leads", for a model's input).
+export function talkWords(m, id, { lock = true } = {}) {
+  const k = talkKind(m, id), l = labelOf(obj(m?.channels)?.[id]) || id, name = l.replace(/^#+/, "") || id;
+  if (k === "dm") { const who = dmWith(m, id); return who ? `DM with ${who}` : "Direct message"; }
+  return k === "group" ? `Group DM “${l}”` : k === "private" && lock ? `🔒 ${name}` : `#${name}`;
+}
+// "Avery", "Avery and Sam", "Avery, Sam and Jo".
+export const andWords = (l) => (l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")}${l.slice(0, -1).some((x) => x.includes(" and ")) && l.length === 2 ? "," : ""} and ${l.at(-1)}`);
+// Every conversation picked in one line, none left out: "DMs with Avery and Sam, the group DM “Launch crew”, #launch and 🔒 leads".
+export function talksWords(m) {
+  const ids = Object.keys(obj(m?.channels) ?? {}), of = (k) => ids.filter((id) => talkKind(m, id) === k);
+  const who = of("dm").map((id) => dmWith(m, id)), named = who.filter(Boolean), bare = who.length - named.length;
+  const l = [...(named.length ? [`${named.length > 1 ? "DMs" : "DM"} with ${andWords(named)}`] : []), ...(bare ? [bare > 1 ? `${bare} direct messages` : "a direct message"] : []),
+    ...of("group").map((id) => `the group DM “${labelOf(m.channels[id]) || id}”`), ...ids.filter((id) => isChannel(m, id)).map((id) => talkWords(m, id))];
+  const s = andWords(l);
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+// Whose messages count in the channels, or null with no channel picked (in a DM or a group DM everyone's do).
+export function whoWords(m) {
+  const l = Object.values(obj(m?.people) ?? {});
+  return !hasChannels(m) ? null : !l.length ? "everyone's messages" : l.length === 1 ? `only ${l[0]}'s messages and yours` : `only messages from ${andWords([...l, "you"])}`;
+}
+export const daysBack = (n) => `${n} ${n === 1 ? "day" : "days"} back`;
 export const lookbackOf = (v) => Math.max(1, Math.min(14, Number.isInteger(Number(v)) && v !== "" && v != null ? Number(v) : 7));
 export function sourceMeta(m) {
   const x = obj(m);
@@ -756,8 +803,9 @@ export function sourceMeta(m) {
     // read through, never a secret. Its team is the workspace's name as Slack's connector gives it (lowercase).
     const conn = SLACK_CONNECTION.test(str(x.connection)) ? x.connection : null;
     const via = conn && obj(x.via)?.kind === "claude" && /^(main|[a-z0-9][a-z0-9_-]{0,31})$/.test(str(x.via.account)) ? { kind: "claude", account: x.via.account } : null;
+    const channels = pick(x.channels, SLACK_CHANNEL), kinds = kindsOf(x.kinds, channels);
     return { kind: "slack", secret: !conn && SECRET_NAME.test(str(x.secret)) ? x.secret : null, team: conn ? labelOf(x.team).toLowerCase() || null : SLACK_TEAM.test(str(x.team)) ? x.team : null, teamName: labelOf(x.teamName) || null,
-      origin: SLACK_ORIGIN.test(str(x.origin)) ? x.origin : null, channels: pick(x.channels, SLACK_CHANNEL), people: pick(x.people, SLACK_USER),
+      origin: SLACK_ORIGIN.test(str(x.origin)) ? x.origin : null, channels, ...(kinds ? { kinds } : {}), people: pick(x.people, SLACK_USER),
       me: SLACK_USER.test(str(x.me)) ? x.me : null, lookbackDays: lookbackOf(x.lookbackDays),
       ...(conn ? { connection: conn, connectionName: labelOf(x.connectionName) || null, meName: labelOf(x.meName) || null, via } : {}) };
   }
@@ -832,33 +880,35 @@ export function slackSource({ id, title, script, dir, ...fields }) {
 // A Slack source on a connected account (Workspace settings > Connectors): the connectors' reader
 // (connector-slack-read.mjs) on its config (./src-<id>.json, version 2: the workspace, agent, source, connection, the
 // Claude account it's read through, the verified team and person, and the model and read tools it's approved with;
-// never a token). No secret is bound: the reader runs one read run on that Claude account through its claude.ai Slack
+// never a token). Any mix of DMs, group DMs and channels; `people` are whose messages count in the channels only. No secret is bound: the reader runs one read run on that Claude account through its claude.ai Slack
 // connector, allowed only Slack's read tools. Approval pins node, the reader and the config, so another account,
 // another selection, another model or tool list or another reader needs approving again. ws, agent: where the source
 // lives (the reader checks it).
 export function connectorSlackConfig(input, { ws, agent, id }) {
   const x = obj(input) ?? {};
   if (!SLACK_CONNECTION.test(str(x.connection))) throw new Error("Pick a connected Slack account");
-  if (!labelOf(x.team) || !SLACK_USER.test(str(x.me))) throw new Error("Search the account's channels first");
-  if (!SLACK_ORIGIN.test(str(x.origin))) throw new Error("The account's Slack address isn't known yet: search for a channel, so Slack's answer shows it");
+  if (!labelOf(x.team) || !SLACK_USER.test(str(x.me))) throw new Error("Search for a person or a channel on the account first");
+  if (!SLACK_ORIGIN.test(str(x.origin))) throw new Error("The account's Slack address isn't known yet: search for a person or a channel, so Slack's answer shows it");
   if (Object.keys(obj(x.channels) ?? {}).some((k) => !SLACK_CHANNEL.test(k))) throw new Error("A channel id is C, G or D followed by letters and digits");
   if (Object.keys(obj(x.people) ?? {}).some((k) => !SLACK_USER.test(k))) throw new Error("A person's id is U or W followed by letters and digits");
   if (Object.keys(obj(x.channels) ?? {}).length > SLACK_MAX || Object.keys(obj(x.people) ?? {}).length > SLACK_MAX) throw new Error(`${SLACK_MAX} channels and ${SLACK_MAX} people at most`);
   const m = sourceMeta({ ...x, kind: "slack", secret: null });
   if (!m.via) throw new Error("The account's Claude account isn't known: add it again in Workspace settings > Connectors");
-  if (!Object.keys(m.channels).length) throw new Error("Pick at least one channel to watch");
+  if (!Object.keys(m.channels).length) throw new Error("Pick at least one person or channel to read");
   // What it's approved to read with (the model and the exact read tools): another list or model stops it.
   const access = str(x.access).slice(0, 600) || null;
   return { meta: m, config: { version: 2, connector: { ws, agent, source: id, connection: m.connection, via: m.via, team: m.team, user: m.me, access }, origin: m.origin,
-    channels: m.channels, people: m.people, me: m.me, lookbackDays: m.lookbackDays } };
+    channels: m.channels, ...(m.kinds ? { kinds: m.kinds } : {}), people: m.people, me: m.me, lookbackDays: m.lookbackDays } };
 }
 // The read tools a Slack watch's read run may call (connfacts READ_TOOLS.slack.watch), in words.
 export const SLACK_READ_WORDS = "read user profile, read channel, read thread";
-// What approval shows for one: the account by its name and verified identity, what's read and how.
+// What approval shows for one: the account by its name and verified identity, every conversation it reads by name (never
+// "and 3 more"), whose messages count in the channels, how far back it starts, and how it's read.
+const CONNECTED_SCOPE_MAX = 40000; // 200 conversations and 200 people, 80 characters each, fit
 export function connectorSlackScope(m) {
-  const base = slackScope({ ...m, team: m.teamName || m.team });
-  const who = `${m.connectionName ? `${m.connectionName}: ` : ""}${m.teamName || m.team} as ${m.meName || m.me}`;
-  return `Connected account ${who} · ${base.replace(/^Slack [^:]*: /, "")} · read runs on Haiku through the Claude account's Slack connector, allowed only ${SLACK_READ_WORDS}; nothing that writes`.slice(0, 500);
+  const who = `${m.connectionName ? `${m.connectionName}: ` : ""}${m.teamName || m.team} as ${m.meName || m.me}`, count = whoWords(m);
+  return `Connected account ${who} · ${talksWords(m)} · ${count ? `in channels, ${count} (no bots)` : "everyone's messages in them (no bots)"} · starts ${daysBack(m.lookbackDays)}` +
+    ` · read runs on Haiku through the Claude account's Slack connector, allowed only ${SLACK_READ_WORDS}; nothing that writes`;
 }
 // A free id for a source from what its picker chose: its name's slug, else its service's, -2, -3… when taken.
 export function freeSourceId(x, taken = new Set()) {
@@ -875,7 +925,7 @@ export const withConfigVersion = (src, v) => ({ ...src, command: src.command.rep
 export function connectorSlackSource({ id, title, script, dir, ws, agent, ...fields }) {
   const { meta, config } = connectorSlackConfig(fields, { ws, agent, id });
   const src = newSource({ id, title: String(title ?? "").trim() || `Slack · ${meta.connectionName || meta.teamName || meta.team}`, command: `node ${shellQuote(script)} ./src-${id}.json`, folder: dir,
-    scope: connectorSlackScope(meta), secretEnv: [], origins: [meta.origin], folders: [], meta });
+    scope: connectorSlackScope(meta), scopeMax: CONNECTED_SCOPE_MAX, secretEnv: [], origins: [meta.origin], folders: [], meta });
   return { source: src, config };
 }
 // A GitHub source on a connected account: the connectors' GitHub reader (connector-github-read.mjs) on its config
@@ -1086,12 +1136,24 @@ export function sourceIdentity(src, scriptHash = "none") {
 export const positionOwner = (src) => (src?.meta?.connection ? `${src.meta.connection}/${src.meta.team ?? ""}/${src.meta.me ?? ""}` : null);
 export const isApproved = (src, scriptHash = "none") => pinUsable(scriptHash) && Boolean(src?.approval?.identity) && src.approval.identity === sourceIdentity(src, scriptHash);
 export const approveSource = (src, scriptHash = "none", now = Date.now()) => ({ ...src, approval: { identity: sourceIdentity(src, scriptHash), at: now } });
+// Why a source approved before doesn't count as approved now: "reader" when all that changed since is Herdr's own reader
+// (an update of Herdr brings one: mods/ws-switcher/always/*.mjs), "other" for anything else; null when it was never
+// approved, still is, or its files can't be pinned now.
+export function approvalChange(src, scriptHash = "none") {
+  if (!src?.approval?.identity || !pinUsable(scriptHash) || isApproved(src, scriptHash)) return null;
+  let was; try { was = obj(JSON.parse(src.approval.identity)); } catch { was = null; }
+  if (!was || !pinUsable(was.script)) return "other";
+  const now = JSON.parse(sourceIdentity(src, scriptHash)), rest = (x) => JSON.stringify({ ...x, script: null });
+  const parts = (s) => new Map(s.split(";").map((x) => { const i = x.lastIndexOf("="); return [x.slice(0, i), x.slice(i + 1)]; }));
+  const a = parts(was.script), b = parts(now.script), changed = [...new Set([...a.keys(), ...b.keys()])].filter((k) => a.get(k) !== b.get(k));
+  return rest(was) === rest(now) && changed.length && changed.every((k) => a.has(k) && b.has(k) && /\/ws-switcher\/always\/[a-z-]+\.mjs$/.test(k)) ? "reader" : "other";
+}
 // What the approval screen shows, word for word.
 export function approvalView(src, scriptHash = "none") {
   const pin = String(scriptHash ?? "");
   const script = pinUsable(pin) ? pin.split(";").map((x) => { const [k, v] = x.split("="); return k === "program" ? `runs ${v}` : `${k} · sha256 ${v.slice(0, 16)}…`; }).join(" · ") : pin || "not pinned yet";
   return { identity: sourceIdentity(src, scriptHash), pinned: pinUsable(pin), command: src.command, folder: src.folder, scope: src.scope || "(none given)", script,
-    secrets: arr(src.secretEnv).map((p) => `${p.name} as $${p.env}`), origins: arr(src.origins), folders: arr(src.folders), limit: src.limit, approved: isApproved(src, scriptHash) };
+    secrets: arr(src.secretEnv).map((p) => `${p.name} as $${p.env}`), origins: arr(src.origins), folders: arr(src.folders), limit: src.limit, approved: isApproved(src, scriptHash), changed: approvalChange(src, scriptHash) };
 }
 // A vault rename (ADR: renaming a secret renames what names it): every source in a workspace's agents file that binds
 // oldName gets newName, and an approval that was valid for the old binding stays valid. { file, changed: [agent/source] }.
@@ -1561,11 +1623,17 @@ export const gapKey = (sid, c) => ["g", sid, c.firstErrorAt ?? c.errorAt ?? ""].
 // The sources whose failure is a coverage gap now: failing, of an agent that isn't paused, with a watch on them that's
 // active (a paused, stopped or expired watch reads nothing, so it loses nothing).
 export const failingSources = (a, st, now = Date.now()) => (a?.paused ? [] : arr(a?.sources).filter((s) => st?.checks?.[s.id]?.lastError && sourceWatched(a, s.id, now)));
-// What a source that was read couldn't cover (a conversation it can't read, say), by its check: [{ name, why, since, part }],
-// 10 at most. part: only some of a conversation is missing (a thread's replies, one message), as its reader's ref says.
-const PART_REF = /^[CGD][A-Z0-9]{6,}-(?:threads|older|\d+)$/;
-const missingOf = (c) => arr(c?.missing).slice(0, 10).map((g) => ({ name: clip(g?.name, 80), why: clip(g?.why, 40), since: typeof g?.since === "number" ? g.since : null, part: PART_REF.test(str(g?.ref)) }));
-export const gapName = (s, g) => `${s?.meta?.kind === "slack" ? "#" : ""}${g.name}`;
+// What a source that was read couldn't cover (a conversation it can't read, say), by its check: [{ name, why, since, part, id }],
+// 10 at most. part: only some of a conversation is missing (a thread's replies, one message), as its reader's ref says; id:
+// that conversation, in Slack.
+const PART_REF = /^[CGD][A-Z0-9]{6,}-(?:threads|older|\d+)$/, TALK_REF = /^([CGD][A-Z0-9]{6,})(?:-|$)/;
+const missingOf = (c) => arr(c?.missing).slice(0, 10).map((g) => ({ name: clip(g?.name, 80), why: clip(g?.why, 40), since: typeof g?.since === "number" ? g.since : null, part: PART_REF.test(str(g?.ref)), id: TALK_REF.exec(str(g?.ref))?.[1] ?? null }));
+// A gap's name: Slack's by the conversation's own words ("DM with Avery, replies in a thread"), else as its reader named it.
+const GAP_PART = /, (?:replies in a thread|later replies in older threads|a message at \d\d:\d\d)$/;
+export function gapName(s, g) {
+  if (s?.meta?.kind !== "slack") return g.name;
+  return g.id && obj(s.meta.channels)?.[g.id] != null ? `${talkWords(s.meta, g.id)}${g.part ? GAP_PART.exec(g.name)?.[0] ?? "" : ""}` : `#${g.name}`;
+}
 // Their names in one line (say: what follows each one's), with how many more there are.
 function missingWords(s, c, say = () => "") {
   const l = missingOf(c), more = arr(c?.missing).length - l.length;

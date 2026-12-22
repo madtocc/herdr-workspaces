@@ -33,6 +33,7 @@
 import {
   ROOT, VERSION, INSTRUCTION_MAX, INSTRUCTION_LONG, DEFAULT_HOURS, DEFAULT_CADENCE, DUE_WITHIN_MIN, DAILY_TURNS, SAMPLE,
   runsChecks, renameSecretInAgents, withEngine, summaryFits, resolveUntil, localIso, CHAT_TEXT_MAX, CHAT_CONTEXT_BYTES, CHAT_CONTEXT_TURNS, sourceMeta, sourceIdentity, calendarRangeOf, calendarRangeWords, RANGE_DAYS_MAX, suggestionsOf,
+  talksWords, whoWords, daysBack,
 } from "./alwaysfacts.js";
 import { serviceOf, serviceNeed, usableAccounts, connectionTrouble, GH_LOGIN_COMMAND } from "./connfacts.js";
 
@@ -239,7 +240,7 @@ const keptWords = (back) => (back.length > 1 ? "I kept your lines where you had 
 // needs: what the service can't do without. blank: what's in a new row's pick.
 const plain = (n) => n;
 export const READS = {
-  slack: { needs: "channel", ask: "Which Slack channel should it read?", blank: { channels: {}, people: {}, lookbackDays: 7 }, as: {
+  slack: { needs: "channel", pick: "a person or a channel", ask: "Which Slack channel should it read?", blank: { channels: {}, people: {}, lookbackDays: 7 }, as: {
     channel: { field: "channels", list: "channels", one: "channel", unique: () => true, say: (n) => (/^DM\b/.test(n) ? n : `#${n.replace(/^#+/, "")}`) },
     person: { field: "people", list: "users", one: "person", say: plain } } },
   github: { needs: "repository", ask: "Which GitHub repository should it read?", blank: { repos: {} }, as: {
@@ -267,7 +268,7 @@ export const canLook = (r, conns) => (onAccount(r) ? connOf(r, conns)?.status ==
 // A saved source's choices, in the fields its picker sends (null for a command of the person's own: only its form edits it).
 export function pickOf(src) {
   const m = sourceMeta(src?.meta), title = src?.title;
-  if (m?.kind === "slack") return { kind: "slack", title, ...(m.connection ? { connection: m.connection, team: m.team } : { secret: m.secret, team: m.team, teamName: m.teamName, origin: m.origin, me: m.me }), channels: m.channels, people: m.people, lookbackDays: m.lookbackDays };
+  if (m?.kind === "slack") return { kind: "slack", title, ...(m.connection ? { connection: m.connection, team: m.team } : { secret: m.secret, team: m.team, teamName: m.teamName, origin: m.origin, me: m.me }), channels: m.channels, ...(m.kinds ? { kinds: m.kinds } : {}), people: m.people, lookbackDays: m.lookbackDays };
   if (m?.kind === "github") return { kind: "github", title, connection: m.connection, me: m.me, repos: m.repos };
   if (m?.kind === "googlecalendar") return { kind: "googlecalendar", title, connection: m.connection, me: m.me, calendars: m.calendars, range: m.range };
   if (m?.kind === "gmail") return { kind: "gmail", title, connection: m.connection, me: m.me, labels: m.labels };
@@ -803,7 +804,7 @@ export function rowWhy(r, conns) {
   const w = arr(r.wants)[0];
   if (d.needs === "file" && (w ? w.state !== "look" : !filled(r))) return "Pick the file it should read first.";
   if (w) { const a = d.as[w.as]; return w.state === "look" ? `Looking up ${a.say(w.name)}…` : w.state === "failed" ? `${a.say(w.name)} couldn't be looked up. Look again, or change it.` : `Pick ${a.one === "person" ? "a person" : `a ${a.one}`} for ${name} first.`; }
-  if (!filled(r)) return `Pick a ${d.as[d.needs].one} for ${name} first.`;
+  if (!filled(r)) return `Pick ${d.pick ?? `a ${d.as[d.needs].one}`} for ${name} first.`;
   return r.bad ? r.bad : r.ready ? null : "Checking what it will run…";
 }
 // Why the press is off (null: it can be pressed). answering: a message that may change the setup is waiting for its reply.
@@ -853,7 +854,12 @@ export function rowWords(r, { conns = [], meta = null } = {}) {
   const title = c || p.connectionName ? `${name} · ${c?.name ?? p.connectionName}` : name;
   const id = c?.identity, who = id ? (r.service === "slack" ? `${id.teamName} as @${id.userName}` : r.service === "github" ? `@${id.userName}` : id.userName) : p.teamName && p.meName ? `${p.teamName} as @${p.meName}` : p.meName ?? null;
   const some = (o, say) => { const l = Object.values(obj(o) ?? {}).map(say); return l.length > 6 ? `${l.slice(0, 6).join(", ")} and ${l.length - 6} more` : l.join(", "); };
-  const back = p.lookbackDays ? `, ${p.lookbackDays === 1 ? "1 day" : `${p.lookbackDays} days`} back` : "";
+  const back = p.lookbackDays ? `, ${daysBack(p.lookbackDays)}` : "";
+  // On a connected account every conversation is named, whatever their number: it's what the person approves.
+  if (r.service === "slack" && !p.secret) {
+    const count = whoWords(p), main = talksWords(p);
+    return { title, who, main, rest: main ? `${count ? `In channels, ${count}. ` : ""}Starts ${daysBack(p.lookbackDays)}.` : "" };
+  }
   if (r.service === "slack") {
     const ppl = Object.values(obj(p.people) ?? {});
     return { title, who: who ?? (p.secret ? `${p.teamName ?? p.team ?? ""}, with the token ${p.secret}`.replace(/^, /, "") : null), main: some(p.channels, READS.slack.as.channel.say), rest: `${ppl.length ? `messages from ${some(p.people, (n) => n)} and you` : "everyone's messages"}, and the replies${back}` };

@@ -26,6 +26,10 @@
 //                                                        Each --after is one more read run (gh: one more gh api call),
 //                                                        asked only when the person presses Search further.
 //                                                        A list the service refused: outcome no_permission.
+//   node cli.js talks   --ws W --connection c-… --ids U…,C…   Slack: what each id opens on that account, 10 at most: your
+//                                                        DM with a person (its own id), a group DM, or a channel and its name.
+//                                                        Asked over a time that hasn't come: never a message. One that opens
+//                                                        nothing is in missing.
 //   node cli.js check   --ws W --connection c-… [--confirm S]   the identity read again: connected when it's the same, else
 //                                                        what needs attention (signed out, not authorized, another identity).
 //                                                        S: the Gmail senders the person confirmed as the same mailbox's
@@ -61,7 +65,7 @@ export function parse(argv) {
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i], v = argv[i + 1];
     if (a === "--refresh") { o.refresh = true; continue; }
-    if (!/^--(ws|service|account|login|pending|connection|name|query|after|request|decision|limit|boot|who|elsewhere|shown|address|confirm)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
+    if (!/^--(ws|service|account|login|pending|connection|name|query|after|request|decision|limit|boot|who|elsewhere|shown|address|confirm|ids)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
     o[a.slice(2)] = v; i++;
   }
   return o;
@@ -297,14 +301,32 @@ export async function browse({ ws, connection, query = "", after = null, runOpts
   }
   const q = label(from?.q ?? query, 80);
   const next = got.cursors.ch || got.cursors.us ? packNext({ s: "slack", q, ch: got.cursors.ch, us: got.cursors.us }) : null;
-  const origin = got.origin ?? c.identity.origin ?? null;
-  // The workspace's address, learned from the channels' links: kept on the connection for the screens.
-  if (got.origin && got.origin !== c.identity.origin) await withLock(() => {
+  // The workspace's address, learned from the channels' links, else (none known yet) from the people's: kept on the
+  // connection for the screens.
+  const origin = got.origin ?? c.identity.origin ?? got.peopleOrigin ?? null;
+  if (origin && origin !== c.identity.origin) await withLock(() => {
     const f = readConnections(ws);
-    writeConnections(ws, { ...f, connections: f.connections.map((x) => (x.id === c.id && identityMatches(x.identity, c.identity) ? { ...x, identity: { ...x.identity, origin: got.origin } } : x)) });
+    writeConnections(ws, { ...f, connections: f.connections.map((x) => (x.id === c.id && identityMatches(x.identity, c.identity) ? { ...x, identity: { ...x.identity, origin } } : x)) });
   });
   return { ok: true, query: q, team: c.identity.team, teamName: c.identity.teamName, origin, me: { id: c.identity.user, name: c.identity.userName },
     channels: got.channels, users: got.users, next, more: Boolean(next), usage: got.usage };
+}
+
+// What picked people and pasted conversations open on a Slack account, for Setup: { ok, talks: [{ ask, id, kind, name? }],
+// missing: [{ ask, why }] }, after checking it's still the verified account.
+export async function talks({ ws, connection, ids = "", runOpts = {} }) {
+  if (!plainWs(ws) || !connId(connection)) throw new ConnectorError("usage", "talks needs --ws and --connection c-…");
+  const c = readConnections(ws).connections.find((x) => x.id === connection && x.service === "slack");
+  if (!c) return { ok: false, outcome: "gone", error: "That account isn't in this workspace" };
+  if (c.status !== "connected") return { ok: false, outcome: "attention", error: `${c.name} needs attention in Workspace settings > Connectors${c.why ? `: ${c.why}` : ""}` };
+  let got;
+  try { got = await slack.talks(c.via.account, { ids: String(ids).split(",").map((x) => x.trim()).filter(Boolean) }, runOpts); }
+  catch (e) { await noteRefusal(ws, c, e); const r = runRefusal(e, c.name); return { ok: false, outcome: r.outcome, error: r.error }; }
+  if (!identityMatches(got.me, c.identity)) {
+    const why = await notTheSame(ws, c, got.me);
+    return { ok: false, outcome: "identity", error: `${why}: nothing was looked up` };
+  }
+  return { ok: true, talks: got.talks, missing: got.missing, usage: got.usage };
 }
 
 // GitHub's list for Setup: who the login is (the same user id as added, else nothing is listed), then one page of the
@@ -390,7 +412,7 @@ export async function disconnect({ ws, connection }) {
   return { ok: true, removed: true };
 }
 
-const OPS = { status, identify, add, cancel, rename, browse, check, disconnect, sweep, preview, answer };
+const OPS = { status, identify, add, cancel, rename, browse, talks, check, disconnect, sweep, preview, answer };
 
 async function main() {
   let o;

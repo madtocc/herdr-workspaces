@@ -19,7 +19,7 @@
 import {
   ROOT, plainId, parseAgentsFile, agentsPath, parseState, serializeState, stateFor, statePath, belongsTo, LOCK_SH, lockPath,
   validatePage, freshItems, observation, validateReview, applyReview, raiseDue, PAGE_MAX_BYTES, PAGES_MAX, REVIEW_MAX,
-  SOURCE_TIMEOUT_MS, REVIEW_TIMEOUT_MS, isApproved, watchState, inHours, isDue,
+  SOURCE_TIMEOUT_MS, REVIEW_TIMEOUT_MS, isApproved, approvalChange, watchState, inHours, isDue,
   turnsLeft, useTurns, recordAttempt, recordFailure, recordWaiting, recordOk, reviewPrompt, blockerOf, DUE_WITHIN_MIN,
   pinSource, checkLockPath, CHECK_STALE_S, utf8Length, runsChecks, showsDemo,
   chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer,
@@ -317,7 +317,7 @@ export class AlwaysRunner {
     if (!cur) {
       const pin = await pinSource(this.exec, src0);
       if (!isApproved(src0, pin)) {
-        const why = pin.startsWith("unpinnable") ? "Its command can't be pinned: change it to name its script" : pin.startsWith("missing") ? "Its program or script isn't there any more" : "Its command, folder, script or scope changed since it was approved: approve it again";
+        const why = pin.startsWith("unpinnable") ? "Its command can't be pinned: change it to name its script" : pin.startsWith("missing") ? "Its program or script isn't there any more" : approvalChange(src0, pin) === "reader" ? "Herdr's own reader for it changed with an update: approve it again" : "Its command, folder, script or scope changed since it was approved: approve it again";
         await this.editState(a0, (st) => recordFailure(st, sid, { error: why, kind: "approval", now }));
         return { ok: false, error: "not approved" };
       }
