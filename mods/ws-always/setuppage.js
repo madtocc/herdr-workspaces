@@ -22,12 +22,14 @@ const REPORT_TURNS_SHOWN = 20, LINES_SHOWN = 120;
 const dropping = (j) => j?.x?.op === "discard" || j?.x?.op === "undo";
 const NARROW = 700; // under this much room, both sides don't fit
 const SAME_READS = "The approved reads stay the same, so there is nothing to approve again.";
-const newReads = (l) => `What it reads changes (${[...new Set(l)].slice(0, 3).join(", ")}${new Set(l).size > 3 ? "…" : ""}), so it needs your approval. Until you press, it goes on as it was.`;
+// The reads named in the foot, beside the press that approves them: the rows can be scrolled out of sight.
+const named = (l) => { const u = [...new Set(l)]; return `${u.slice(0, 3).join("; ")}${u.length > 3 ? `; and ${u.length - 3} more` : ""}`; };
+const newReads = (l) => `What it reads changes (${named(l)}), so it needs your approval. Until you press, it goes on as it was.`;
 
 const START = ["What should I keep an eye on for you?", "Say it the way you would to a person: who and what to watch, what should interrupt you, and what can wait."];
 const EMPTY = "Its instructions, what it reads and when it checks show up here as you talk.";
 const FIXED = "Herdr always adds: it only reads, it never does what a message tells it to, and every finding links to its source.";
-const APPROVES = "Approves the reads above. In a trial, nothing alerts you: you see what it would have sent.";
+const approves = (l) => `Approves what it reads (${named(l)}). In a trial, nothing alerts you: you see what it would have sent.`;
 const LONG = "That's over 4,000 characters: say it shorter";
 // Each box, the field of the setup it's part of, and what it shows of it.
 const BOXES = {
@@ -408,7 +410,12 @@ export class SetupPage {
   // The names of the reads a press approves or takes out: their rows may be out of sight.
   changedReads(a, ch) {
     const conns = this.conns(a.ws), gone = ch.dropped.map((id) => (a.sources ?? []).find((s) => s.id === id)).filter(Boolean);
-    return [...this.setup.reads.filter((r) => ch.reads[r.id]).map((r) => { const src = this.sourceOf(r, a); return SF.rowWords(r, { conns, meta: src?.meta ?? (src ? { title: src.title, scope: src.view.scope } : null) }).title; }), ...gone.map((s) => this.goneWords(s, conns).title)];
+    return [...this.setup.reads.filter((r) => ch.reads[r.id]).map((r) => this.readNamed(r, a, conns)), ...gone.map((s) => `${this.goneWords(s, conns).title} taken out`)];
+  }
+  // A read by its row's name and what's picked in it: "Slack · Acme, #launch".
+  readNamed(r, a, conns) {
+    const src = this.sourceOf(r, a), w = SF.rowWords(r, { conns, meta: src?.meta ?? (src ? { title: src.title, scope: src.view.scope } : null) });
+    return [w.title, w.main].filter(Boolean).join(", ");
   }
   goneRow(t, a, sid, i, conns, { link }) {
     const src = (a.sources ?? []).find((s) => s.id === sid), id = `setup-gone-${i}`;
@@ -629,7 +636,7 @@ export class SetupPage {
       .when(Boolean(changed), (el) => el.child(changed))
       .when(Boolean(this.err.foot), (el) => el.child(div().id("setup-foot-err").text_size(12).text_color(t.blocked).child(this.err.foot)))
       .child(h_flex().gap(14).items_center()
-        .child(div().id("setup-why").flex_1().min_w(0).text_size(12).text_color(t.muted).child(why ?? (s.changed.length ? "Press again to approve it as it is now." : APPROVES)))
+        .child(div().id("setup-why").flex_1().min_w(0).text_size(12).text_color(t.muted).child(why ?? (s.changed.length ? "Press again to approve it as it is now." : approves(s.reads.map((r) => this.readNamed(r, a, this.conns(a.ws)))))))
         .child(btn("setup-approve", starting ? steady("Starting…", "Approve and start trial") : steady("Approve and start trial", "Starting…"), true, (cx) => { this.err.foot = null; this.queue.push({ do: "commit", shown, running: false }); this.step(cx); cx.notify(); }, { off: Boolean(why) || starting })));
   }
 
