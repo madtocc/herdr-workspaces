@@ -267,8 +267,9 @@ export class AlwaysSetup {
       after = j.next ?? null;
       // On a connected account the person comes first, and the DM with them is looked up next.
       if (found.state === "done") return isDm(found, l.as);
-      // Nobody said which it is ("launch") and none of the first kind is called that: it's what the other kind has by that name.
-      if (l.either && !found.exact) {
+      // Nobody said which it is ("launch") and none of the first kind is called that: it's what the other kind has by that name. Somebody
+      // called nearly that is asked about first.
+      if (l.either && !found.exact && (l.as === "channel" || !found.options.some((o) => SF.plainName(o.name).includes(SF.plainName(l.name))))) {
         const as = l.as === "dm" ? "channel" : "dm", other = SF.matchName({ ...l, as }, l.name, listOf(j, as), { more: Boolean(j.moreOf?.[SF.READS.slack.as[as].list]), whole });
         if (other.state === "done" || other.exact) return { ...isDm(other, as), as };
       }
