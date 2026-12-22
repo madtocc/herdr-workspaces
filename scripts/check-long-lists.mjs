@@ -424,15 +424,15 @@ function spacesCases(m) {
       shapes: [["200 spaces on this computer", [on("", N)], "/s199"], ["200 spaces here and on each of 2 machines", [on("", N), on("one", N), on("two", N)], "two/s199"],
         ["200 on a folded machine", [on("", N), on("one", N, true)], null], ["3 spaces", [on("", 3)], null]] })];
 }
-// An always-on agent's screen (ws-always): its own caps, on the conversation and a source's channels and people.
-function alwaysCases(m) {
-  const list = Array.from({ length: N }, (_, i) => i), out = [];
-  for (const [name, draw, ceiling, timed, left] of [["the conversation, 200 messages", m.turnsDraw, m.TURNS_CEILING, m.TURNS_TIMED, "earlier"], ["200 channels or people", m.listDraw, m.LIST_CEILING, m.LIST_TIMED, "more"]]) {
-    out.push({ name, ceiling, timed, custom: true, draw: () => [draw(list).rows.length, draw(list.slice(0, 3)).rows.length] });
-    out.push(must(name, ceiling, timed, () => (draw(list).rows.length + draw(list)[left] === N && draw(list.slice(0, 3))[left] === 0 ? [] : [`its "${left}" isn't the ones left out`])));
-  }
-  return out;
+// An always-on agent's screen (ws-always): its own caps, on the conversation (setuppage.js) and a source's channels and people (main.js).
+function alwaysCase(name, draw, ceiling, timed, left) {
+  const list = Array.from({ length: N }, (_, i) => i);
+  return [{ name, ceiling, timed, custom: true, draw: () => [draw(list).rows.length, draw(list.slice(0, 3)).rows.length] },
+    must(name, ceiling, timed, () => (draw(list).rows.length + draw(list)[left] === N && draw(list.slice(0, 3))[left] === 0 ? [] : [`its "${left}" isn't the ones left out`]))];
 }
+const turnsCases = (m) => [...alwaysCase("the conversation, 200 messages", (x) => m.turnsDraw(x), m.TURNS_CEILING, m.TURNS_TIMED, "earlier"),
+  ...alwaysCase("the conversation beside a report, 200 messages", (x) => m.turnsDraw(x, true), m.REPORT_TURNS_CEILING, m.TURNS_TIMED, "earlier")];
+const pickerCases = (m) => alwaysCase("200 channels or people", m.listDraw, m.LIST_CEILING, m.LIST_TIMED, "more");
 // Files (ws-files): the tree (one list, depth first) and the filter's flat list of matches.
 function filesCases(m) {
   const tree = (n) => Array.from({ length: n }, (_, i) => ({ path: `src/f${i}.js`, depth: 1 }));
@@ -530,9 +530,12 @@ const SCREENS = [
       [/fitBlock\(d\.rows\.length,/, "the Projects block's height doesn't go by the drawn rows"]], [[/(?<![.\w])(rows|mine)\.map\(draw\)/, "the spaces are drawn whole (rows/mine.map(draw))"]])) },
   modelScreen("the + menu", "ws-new-menu", "hi", "scroll"), modelScreen("Agent presets", "ws-presets", "findHi", "findScroll"),
   modelScreen("Automations", "ws-automations", "findHi", "findScroll"), modelScreen("Hand off", "ws-agents", "hoFindHi", "hoFindScroll"),
-  { screen: "an always-on agent's screen (ws-always)", mod: "ws-always", own: true, file: "alwayslistfacts.js", uses: ["turnsDraw", "listDraw"], cases: alwaysCases,
-    guards: guardsOf([[/const drawn = turnsDraw\(turns\);/, "the conversation isn't cut by turnsDraw(turns)"], [/drawn\.rows\.forEach\(\(m, i\) =>/, "the messages aren't drawn from turnsDraw's rows"], [/const drawn = listDraw\(hits\);\n\s*const rows = drawn\.rows\.map\(/, "the channels and people aren't drawn from listDraw's rows"]],
-      [[/\b(turns|hits)\.(forEach|map)\(/, "the conversation or a list is drawn whole"]]) },
+  { screen: "an always-on agent's conversation (ws-always)", mod: "ws-always", page: "setuppage.js", own: true, file: "alwayslistfacts.js", uses: ["turnsDraw"], cases: turnsCases,
+    guards: guardsOf([[/const drawn = turnsDraw\(turns, rep\)/, "the conversation isn't cut by turnsDraw(turns, rep)"], [/drawn\.rows\.forEach\(\(m, i\) =>/, "the messages aren't drawn from turnsDraw's rows"]],
+      [[/\bturns\.(forEach|map)\(/, "the conversation is drawn whole"]]) },
+  { screen: "an always-on agent's pickers (ws-always)", mod: "ws-always", own: true, file: "alwayslistfacts.js", uses: ["listDraw"], cases: pickerCases,
+    guards: guardsOf([[/hits = listDraw\(v\.hits\)/, "a picker isn't cut by listDraw(v.hits)"], [/children\(hits\.rows\.map\(/, "a picker's rows aren't drawn from listDraw's"], [/const people = listDraw\(uhits\)/, "the people aren't cut by listDraw(uhits)"], [/children\(people\.rows\.map\(/, "the people aren't drawn from listDraw's rows"]],
+      [[/\b(v\.hits|uhits)\.(forEach|map)\(/, "a picker's list is drawn whole"]]) },
   { screen: "Open file (ws-open)", mod: "ws-open", own: true, file: "openlistfacts.js", uses: ["OPEN_SHOW", "stripOf"], cases: openCases,
     guards: guardsOf([[/const strip = stripOf\(lines,/, "the strip isn't stripOf(lines, …)"], [/children\(strip\.drawn\.map\(/, "the lines aren't drawn from stripOf's drawn ones"]], [[/children\(lines\.map\(/, "every line is drawn (lines.map(…))"]]) },
 ];
@@ -541,10 +544,10 @@ for (const s of SCREENS) {
   // A screen that keeps its own paging (History, Open file) carries no copy of the rule: its cases are custom.
   const path = `mods/${s.mod}/${s.file}`, rule = s.own ? "scripts/check-long-lists.mjs" : `mods/${s.mod}/longlistfacts.js`;
   if (!existsSync(at(path)) || !existsSync(at(rule))) { fail(`${s.screen}: ${existsSync(at(path)) ? rule : path} is missing`, "restore it, or take the screen out of scripts/check-long-lists.mjs"); continue; }
-  const main = readFileSync(at(`mods/${s.mod}/main.js`), "utf8");
+  const page = s.page ?? "main.js", main = readFileSync(at(`mods/${s.mod}/${page}`), "utf8"); // page: the file that draws it
   const imports = [...main.matchAll(new RegExp(String.raw`import\s*\{([^}]*)\}\s*from\s*["']\./${s.file.replace(/\./g, "\\.")}["']`, "g"))].flatMap((x) => x[1].split(",").map((w) => w.trim().split(/\s+as\s+/)[0]));
-  for (const u of s.uses) if (!imports.includes(u)) fail(`${s.screen}: mods/${s.mod}/main.js doesn't import ${u} from ./${s.file}`, "draw its lists by that file, so this check counts what the screen draws");
-  for (const g of s.guards ? s.guards(main) : []) fail(`${s.screen}: mods/${s.mod}/main.js: ${g}`, `draw each list from ${s.file}'s result`);
+  for (const u of s.uses) if (!imports.includes(u)) fail(`${s.screen}: mods/${s.mod}/${page} doesn't import ${u} from ./${s.file}`, "draw its lists by that file, so this check counts what the screen draws");
+  for (const g of s.guards ? s.guards(main) : []) fail(`${s.screen}: mods/${s.mod}/${page}: ${g}`, `draw each list from ${s.file}'s result`);
   let m, r;
   try { m = await load(path); r = s.own ? null : await load(rule); } catch (e) { fail(`${s.screen}: ${path} doesn't load (${String(e?.message ?? e).split("\n")[0]})`, "fix it: it must load under plain Node"); continue; }
   const cases = await s.cases(m);

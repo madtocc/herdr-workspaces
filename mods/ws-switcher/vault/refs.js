@@ -15,25 +15,43 @@ import { lockFileFor, lockHolder } from "../browser/base.js";
 import { validWorkspace, renameUpdatedWords, failedLine, mentionsTitle, mentionLabel, unchangedGroups } from "../vaultfacts.js";
 import { spawnSync } from "node:child_process";
 import { parseAgentsFile, serializeAgentsFile, renameSecretInAgents, LOCK_SH } from "../alwaysfacts.js";
+import { parseSetup, serializeSetup, renameSecretInSetup } from "../setupfacts.js";
 
 // Always-on agents' sources (~/.herdr/always-on/<ws>/agents.json) follow a rename as automations do, under the agents'
-// own lock, and an approval made for the old name stays (alwaysfacts renameSecretInAgents). A damaged file is left alone.
+// own lock, and an approval made for the old name stays (alwaysfacts renameSecretInAgents). So does a setup or a change
+// that waits to be approved (<agent>/setup.json): a press would save the old name back. A damaged file is left alone.
 function renameInAgents(ws, oldName, newName, updated, failed) {
   const dir = path.join(os.homedir(), ".herdr", "always-on", ws), file = path.join(dir, "agents.json");
-  let text;
-  try { text = fs.readFileSync(file, "utf8"); } catch { return; }
+  if (!fs.existsSync(file)) return;
+  const fail = (f, reason) => failed.push({ file: f, workspace: ws, name: "always-on agents", kind: "automation", reason });
   const lock = path.join(dir, ".lock");
-  if (spawnSync("sh", ["-c", LOCK_SH, "sh", lock, "100"]).status !== 0) { failed.push({ file, workspace: ws, name: "always-on agents", kind: "automation", reason: "its agents' files were busy" }); return; }
+  if (spawnSync("sh", ["-c", LOCK_SH, "sh", lock, "100"]).status !== 0) { fail(file, "its agents' files were busy"); return; }
+  const named = new Set();
+  const note = (name, f) => { if (!named.has(name)) updated.sources.push({ workspace: ws, name, file: f }); named.add(name); };
   try {
-    const cur = fs.readFileSync(file, "utf8");
-    const parsed = parseAgentsFile(cur);
-    if (parsed.corrupt) { failed.push({ file, workspace: ws, name: "always-on agents", kind: "automation", reason: `the file is damaged (${parsed.corrupt})` }); return; }
-    const r = renameSecretInAgents(parsed, oldName, newName);
-    if (!r.changed.length) return;
-    rewrite(file, serializeAgentsFile(r.file));
-    for (const c of r.changed) updated.sources.push({ workspace: ws, name: c, file });
-  } catch (err) { failed.push({ file, workspace: ws, name: "always-on agents", kind: "automation", reason: reasonOf(err) }); }
-  finally { fs.rmSync(lock, { recursive: true, force: true }); void text; }
+    try {
+      const parsed = parseAgentsFile(fs.readFileSync(file, "utf8"));
+      if (parsed.corrupt) fail(file, `the file is damaged (${parsed.corrupt})`);
+      else {
+        const r = renameSecretInAgents(parsed, oldName, newName);
+        if (r.changed.length) { rewrite(file, serializeAgentsFile(r.file)); for (const c of r.changed) note(c, file); }
+      }
+    } catch (err) { fail(file, reasonOf(err)); }
+    for (const agent of fs.readdirSync(dir)) {
+      const setup = path.join(dir, agent, "setup.json");
+      let text;
+      try { text = fs.readFileSync(setup, "utf8"); } catch (err) { if (!["ENOENT", "ENOTDIR"].includes(err.code)) fail(setup, readReason(err)); continue; }
+      if (!text.includes(oldName)) continue;
+      try {
+        const s = parseSetup(text);
+        if (s.corrupt) { fail(setup, `the file is damaged (${s.corrupt})`); continue; }
+        const next = renameSecretInSetup(s, oldName, newName);
+        if (next === s) continue;
+        rewrite(setup, serializeSetup({ ...next, rev: s.rev + 1 }));
+        for (const r of next.reads.filter((x) => !s.reads.includes(x))) note(`${agent}/${r.sid ?? r.id}`, setup);
+      } catch (err) { fail(setup, reasonOf(err)); }
+    }
+  } finally { fs.rmSync(lock, { recursive: true, force: true }); }
 }
 
 const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

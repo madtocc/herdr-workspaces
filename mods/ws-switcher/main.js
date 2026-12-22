@@ -254,6 +254,8 @@
 //   workspaces.always.ask     [{ id, at, action, ws, agent?, … }]: what their screen asks this copy's store (always.js)
 //   workspaces.always.answer  { [ask id]: { ok, error?, agent?, at } }: its answers
 //   workspaces.always.open    { ws, agent | "new", finding?, at }: which agent their screen shows ("show/agent/…")
+//   workspaces.always.intent  { ws, agent, tab, add?, approve?, at }: "show/agent/<ws>/<agent>/setup/…" asks ws-always for its
+//                             Setup with a kind's source form (add) or a source's approval (approve) open
 //   workspaces.usage     { <plan>: { rows, at, from, tried } }: each plan's usage, read by ws-status's bar for its panel
 //   workspaces.usage.ask { at }: ws-status's panel asks the bar to read the usage again
 //
@@ -349,6 +351,7 @@ import { rulePath, wsFilePath, appendRule, ruleText, instructionsStarter, briefS
 import { openFloating, openBrowser, guideStarter } from "./floatfile.js";
 // Always-on agents (always.js, alwaysfacts.js): this sidebar copy reads and writes ~/.herdr/always-on.
 import { AlwaysStore } from "./always.js";
+import { ConnectorStore } from "./connectors.js";
 import { AlwaysRunner } from "./alwaysrun.js";
 import { OPEN_KEY as ALWAYS_OPEN } from "./alwaysfacts.js";
 import { STATE_KEY as UPDATES_KEY, ASK_KEY as UPDATES_ASK, ASK_WAIT, LOOKUP_SH, parseVersion, parseLookup, readyOf, readyWhileLooking, autoOn, lookDue, lookedLately } from "./updatefacts.js";
@@ -897,6 +900,27 @@ export default class Workspaces extends View {
         return { copied: true };
       } });
     if (!checking()) this.always.start(cx);
+    // Workspace connectors (connectors.js): what Workspace settings > Connectors shows, and its sign-ins.
+    this.connectors = new ConnectorStore({ home, exec, readTextFile, watchFolder, shared, setShared, appHome, notify,
+      // A request's terminal, named as its tab is (a tab nobody named: none, the agent's name is shown).
+      who: (t) => {
+        const a = agents().find((x) => x.address === t);
+        if (a) return a.tab_name || null;
+        const p = panes().find((x) => x.terminal === t);
+        const tab = p ? spaces().flatMap((sp) => sp.tabs).find((x) => x.id === p.tab) : null;
+        return tab?.named ? tab.name : null;
+      },
+      // The workspace a request's terminal is in: its pane's space, as assigned (the folder the agent runs a command from
+      // says nothing about it). null: no space holds it, or the space is kept out of every workspace (the request is refused);
+      // undefined: Herdr has no panes yet, so it can't tell.
+      where: (t) => {
+        if (!panes().length) return undefined;
+        const p = panes().find((x) => x.terminal === t);
+        const sp = p ? spaces().find((s) => (s.tabs ?? []).some((c) => c.id === p.tab)) : null;
+        const w = sp ? (shared("workspaces.assigned") ?? {})[sp.id] : null;
+        return typeof w === "string" && w ? w : null;
+      } });
+    if (!checking()) this.connectors.start(cx);
     // Their checks (alwaysrun.js): here only while this copy runs the automations (mine()); else the background runner.
     this.alwaysRun = new AlwaysRunner({ home, exec, readTextFile, writeTextFile, defs: () => shared("workspaces.defs") ?? [], presetsFor,
       featureOn: (k) => this.features.on(k), log: (m) => console.log(m), secretCli: () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-secret`,
@@ -969,7 +993,7 @@ export default class Workspaces extends View {
       cx.timer.every(5000, () => setShared("workspaces.switcher.alive", { at: Date.now() }));
       this.updateInit(cx);
     }
-    cx.timer.every(500, (cx) => { this.win.tick(cx); this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (!checking()) this.alwaysRun.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (!checking()) this.always.tick(cx); if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
+    cx.timer.every(500, (cx) => { this.win.tick(cx); this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (!checking()) this.alwaysRun.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (!checking()) { this.always.tick(cx); this.connectors.tick(cx); } if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
   }
 
   async close() {
@@ -2887,11 +2911,29 @@ export default class Workspaces extends View {
     const plain = (v) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(v ?? ""));
     // "show/inbox": Needs you, over whatever workspace is shown (the bell's Open full list).
     if (key === "inbox") return this.openInbox();
+    // "show/connector/<workspace>/<request id>": an agent's one-time lookup waiting for the person (its toast's click),
+    // in the window that shows that workspace. The prompt (ws-spaces connrequest.js) is the only place it's answered.
+    if (key === "connector") {
+      if (!plain(ws) || !/^rq-[a-z0-9]{8,20}$/.test(String(card ?? "")) || !(shared("workspaces.defs") ?? []).some((d) => d.id === ws)) return;
+      if (this.away(ws, { kind: "action", name: `ws-switcher.${c}` })) return;
+      openOverlay({ mod: "ws-spaces", kind: "dialog", modal: true, width: 560, height: 640, props: { connectorRequest: { ws, id: card } } });
+      return;
+    }
     if (!screenOf(key) || screenOf(key).space || !plain(ws)) return;
     // "show/agent/<workspace>/<agent id | new>": that always-on agent's screen (ws-always), or its setup.
     if (key === "agent") {
       if (!plain(card) || !(shared("workspaces.defs") ?? []).some((d) => d.id === ws)) return;
       if (this.away(ws, { kind: "action", name: `ws-switcher.${c}` })) return;
+      // …/setup/<slack | github | googlecalendar | gmail>: its Setup with that kind's source form open; …/setup/approve-<source>:
+      // that source's approval (what it runs), open. Nothing is added or approved by the address itself.
+      const what = c.split("/")[5];
+      if (how === "setup" && card !== "new") {
+        const add = ["slack", "github", "googlecalendar", "gmail"].includes(what) ? what : null;
+        const approve = /^approve-[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(what ?? "")) ? what.slice(8) : null;
+        setShared("workspaces.always.intent", { ws, agent: card, tab: "setup", ...(add ? { add } : {}), ...(approve ? { approve } : {}), at: Date.now() });
+        setShared(ALWAYS_OPEN, { ws, agent: card, at: Date.now() });
+        return this.openScreen(ws, "agent", cx);
+      }
       // …/<finding>: Discuss on that finding (Needs you's Discuss, a notice): the same conversation, about it.
       setShared(ALWAYS_OPEN, { ws, agent: card, ...(plain(how) ? { finding: how } : {}), at: Date.now() });
       return this.openScreen(ws, "agent", cx);

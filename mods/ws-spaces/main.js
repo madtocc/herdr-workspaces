@@ -72,6 +72,7 @@ import { projectsMode, projectPaths, projectRows, blockPx, projectAsk, pushAsk, 
 import { agentHere, atShell, handPlan, presetsOf, startPlan } from "./handfacts.js";
 import { openFloating } from "./floatfile.js";
 import { SettingsDialog, RemoveDialog, SETTINGS_SIZE } from "./wssettings.js";
+import { RequestDialog } from "./connrequest.js";
 // Workspace windows (ws-switcher's windows.js): windowask.js is a copy of ws-switcher's (scripts/copies.txt).
 import { sendElsewhere } from "./windowask.js";
 
@@ -169,6 +170,8 @@ export default class Spaces extends View {
     if (props()?.projectMenu) { this.at = -1; this.handle = cx.focus_handle(); this.handle.focus(); return; }
     // A dialog copy: Workspace settings (wssettings.js), or the ask before a folder leaves the workspace.
     if (props()?.settings) { this.dlg = new SettingsDialog(cx, { MARK }); return; }
+    // An agent's one-time connector lookup, waiting for the person's answer (connrequest.js).
+    if (props()?.connectorRequest) { this.dlg = new RequestDialog(cx); return; }
     if (props()?.removeAsk) { this.dlg = new RemoveDialog(cx, { askProjects }); return; }
     // The popups' asks already there at start were for an earlier run: none is done again.
     this.asksDone = new Set((Array.isArray(shared(ASKS)) ? shared(ASKS) : []).map((a) => a?.id));

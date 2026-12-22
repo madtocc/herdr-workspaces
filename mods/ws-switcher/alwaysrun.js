@@ -24,13 +24,31 @@ import {
   pinSource, checkLockPath, CHECK_STALE_S, utf8Length, runsChecks, showsDemo,
   chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer,
   chatPrompt, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, noticeOf, summaryDue, summaryWhen, daySummary, noteSummary, dayEvidence, dayKey,
-  SUPPORTED_PROVIDERS, ACCOUNT_PROVIDERS, PROVIDER_NAMES, engineArgv, engineSchema, engineNote, strictSchema, parseEngineOutput,
-  draftPrompt, parseDraftOutput, DRAFT_TEXT_MAX,
+  localIso, SUPPORTED_PROVIDERS, ACCOUNT_PROVIDERS, PROVIDER_NAMES, engineArgv, engineSchema, engineNote, strictSchema, parseEngineOutput,
+  positionOwner,
 } from "./alwaysfacts.js";
+import { DIR as CONNECTORS_DIR, parseConnections, parseHolds, holdFor, holdWords } from "./connfacts.js";
 import { preflight } from "./pinfacts.js";
-import { envFor, accountDir } from "./accounts/facts.js";
+import { envFor, accountDir, planLimit, resetOf } from "./accounts/facts.js";
 import { words, programOf, knobsIn } from "./knobs.js";
 
+// The connector readers' exit codes (connector-slack-read.mjs, connector-github-read.mjs, connector-calendar-read.mjs,
+// connector-gmail-read.mjs), as the report says them.
+const CONNECTOR_EXIT = {
+  4: "This source isn't the one approved: approve it again in Setup. Nothing was read",
+  5: "The account isn't the one this source was approved for (removed, or another workspace or person). Nothing was read",
+  8: "Rate limited for now",
+  9: "The read was refused, or its answer was rejected (something outside the selection)",
+  12: "The Claude account reached its plan's usage limit. Nothing was read",
+  13: "The account needs attention: its Claude account is signed out, its claude.ai connector isn't authorized, or gh is signed out of its login (Workspace settings > Connectors says which). Nothing was read",
+  14: "Herdr's read tools or model changed since this source was approved: approve it again in Setup. Nothing was read",
+  15: "Its reads are waiting on a plan or rate limit. Nothing was read",
+  16: "The program it's read through isn't installed (Claude Code, or gh for GitHub), so nothing can be read",
+  17: "The connector's tools differ from Herdr's read list (a read tool Herdr names isn't offered: renamed or removed), so nothing was read until Herdr's list is updated",
+};
+// A connector source's read run (a Claude start and one short run) gets this long, not a plain source's minute.
+const CONNECTOR_TIMEOUT_MS = 200e3;
+const CONNECTION_MOVED = "The connected account was disconnected, reconnected or changed while it was read: that page was dropped and the position kept";
 const secretWords = (cli, ws, pairs, timeoutMs) => (pairs?.length
   ? [cli, "run", "--workspace", ws, "--timeout", String(Math.max(1, Math.ceil(timeoutMs / 1000))), ...pairs.flatMap((p) => ["--env", `${p.env}=${p.name}`]), "--"] : []);
 // What a preset's command runs: its program (past env, VAR=x and herdr-ws-agent with its options) and the model and
@@ -88,6 +106,15 @@ export function mergedWatch(a, sid, now) {
 // Whether a source has an active watch in its hours now (each watch's own hours).
 const liveNow = (a, sid, now) => (a.watches ?? []).some((w) => (w.sources ?? []).includes(sid) && watchState(w, now) === "active" && inHours(w.hours, now));
 
+// What a failed turn's program said itself: its error result, or what it printed when that isn't JSON. Never the model's
+// words or the prompt's, which can say "usage limit" too.
+function ownSaid(r) {
+  let j = null;
+  try { j = JSON.parse(r.stdout); } catch { /* plain text */ }
+  const e = Array.isArray(j) ? j[j.length - 1] : j;
+  return `${e ? (e.is_error ? e.result ?? "" : "") : r.stdout ?? ""} ${r.stderr ?? ""}`;
+}
+
 // A Codex config that keeps the login in the keyring (or may: auto).
 const KEYRING = /^\s*cli_auth_credentials_store\s*=\s*"(keyring|auto)"/m;
 export const CODEX_KEYRING_NOTE = "This Codex account stores its sign-in in the keyring only (no auth.json): isolated always-on runs need auth.json, or use Claude or Pi";
@@ -97,6 +124,9 @@ export class AlwaysRunner {
     // post(notice): shows one notice ({ title, body, action }): the window's toast (and through it the desktop), or the
     // background runner's herdr-ws-notify. null: nothing is posted (a test, or no one to show it).
     Object.assign(this, { home, exec, readTextFile, writeTextFile, defs, presetsFor, featureOn, log, secretCli, post });
+    this.onSetup = null;  // (agent, request): answers a setup's message (alwayssetup.js); null: they wait
+    this.onCancel = null; // (agent, message id): a message cancelled while it may be being answered
+    this.offs = new Map(); // answer turns under way: how a Cancel lets go of one
     this.queues = {};  // per agent: { running, pending: [{ sid, now }] }
     this.clock = clock;
     this.busy = false;
@@ -249,7 +279,9 @@ export class AlwaysRunner {
   // The agent, its active watches on this source and the source as they are now, still approved with the same identity
   // and pin; null when not. Several active watches on one source act as one: their instructions together, the widest
   // alert window, the latest end.
-  async current(ws, agentId, gen, sid, identity, now) {
+  // print: a connected account's source's connection as it was when the check started (connPrint): disconnected,
+  // reconnected or changed since, and the result is dropped (F6).
+  async current(ws, agentId, gen, sid, identity, now, print = null) {
     const a = (await this.agents(ws)).find((x) => x.id === agentId);
     if (!a || a.gen !== gen || a.paused || !runsChecks(a)) return null;
     const src = (a.sources ?? []).find((s) => s.id === sid);
@@ -257,7 +289,17 @@ export class AlwaysRunner {
     if (!src || !watch) return null;
     const pin = await pinSource(this.exec, src);
     if (!isApproved(src, pin) || (identity && src.approval.identity !== identity)) return null;
+    if (print && (await this.connPrint(ws, src)) !== print) return null;
     return { a, src, watch, pin };
+  }
+  // A connected account's source's connection now, as one string (its account, identity, access and status), or null
+  // when it isn't connected here; "" for a source that isn't on one.
+  async connPrint(ws, src) {
+    const id = src?.meta?.connection;
+    if (!id) return "";
+    const f = parseConnections(await this.read(`${this.home()}/${CONNECTORS_DIR}/${ws}/connections.json`)).file;
+    const c = f?.connections.find((x) => x.id === id);
+    return c && c.status === "connected" ? JSON.stringify([c.id, c.via, c.identity.team, c.identity.user, c.status]) : null;
   }
   // Whether the check simply has no business going on (the agent gone, renewed, paused or back in Setup; the source
   // removed; no active watch on it): then a page read meanwhile is dropped quietly, never a coverage gap.
@@ -282,15 +324,31 @@ export class AlwaysRunner {
       return { ok: false, error: "paused, stopped or expired" };
     }
     const identity = cur.src.approval.identity, gen = a0.gen;
+    // A connected account's source waits while its Claude account's plan limit is reached or it's rate limited (holds.json):
+    // said with when it tries again, and the reader isn't run, so the limit isn't asked again each check (F5).
+    if (cur.src.meta?.connection) {
+      const h = holdFor(parseHolds(await this.read(`${this.home()}/${CONNECTORS_DIR}/holds.json`)), ws, cur.src.meta.connection, now, cur.src.meta.via ?? null);
+      if (h) {
+        await this.editState(cur.a, (st) => recordWaiting(st, sid, { why: holdWords(h, cur.src.meta.connectionName ?? "This account", "Its Claude account"), now }));
+        return { ok: true, waiting: true, held: h.scope };
+      }
+    }
+    const print = cur.src.meta?.connection ? await this.connPrint(ws, cur.src) : null;
+    // Whose position this is (a connected account's identity): another one's cursor and seen items are never used.
+    const owner = positionOwner(cur.src);
+    const fresh = (st) => (owner && (st.owners?.[sid] ?? null) !== owner
+      ? { ...st, cursors: { ...st.cursors, [sid]: null }, seen: { ...st.seen, [sid]: {} }, baseline: { ...(st.baseline ?? {}), [sid]: true }, owners: { ...(st.owners ?? {}), [sid]: owner } } : st);
     await this.editState(cur.a, (st) => ({ ...recordAttempt(st, sid, now), checks: { ...st.checks, [sid]: { ...(st.checks?.[sid] ?? {}), lastAttempt: now, checking: now } } }));
     let turns = 0, saved = 0, pages = 0, out = { ok: true };
+    const gapsNow = [];
     const dropped = { ok: false, error: "the agent, its watch or the source changed while it ran: its result was dropped" };
     try {
       for (; pages < PAGES_MAX; pages++) {
         now = clock();
-        if (pages > 0) { cur = await this.current(ws, agentId, gen, sid, identity, now); if (!cur) return dropped; }
-        const st0 = parseState((await this.read(statePath(this.home(), cur.a))) ?? "");
-        if (st0.corrupt || !belongsTo(cur.a, st0)) return { ok: false, error: "damaged" };
+        if (pages > 0) { cur = await this.current(ws, agentId, gen, sid, identity, now, print); if (!cur) return dropped; }
+        const stRead = parseState((await this.read(statePath(this.home(), cur.a))) ?? "");
+        if (stRead.corrupt || !belongsTo(cur.a, stRead)) return { ok: false, error: "damaged" };
+        const st0 = fresh(stRead);
         const cursor = st0.cursors?.[sid] ?? null;
         const got = await this.fetchPage(cur.a, cur.src, cursor, now);
         if (!got.ok) { await this.editState(cur.a, (st) => recordFailure(st, sid, { error: got.error, kind: got.kind ?? "failed", now })); return { ok: false, error: got.error }; }
@@ -299,22 +357,27 @@ export class AlwaysRunner {
         // source's approval and pin, and the preset, provider, model, effort and account it reviews on. Paused, stopped
         // or expired meanwhile: dropped quietly. Its approval, pin or engine changed: a gap. No cursor moved either way.
         now = clock();
-        const after = await this.current(ws, agentId, gen, sid, identity, now);
+        const after = await this.current(ws, agentId, gen, sid, identity, now, print);
         if (!after && await this.lapsed(ws, agentId, gen, sid, now)) return dropped;
+        if (!after && print && (await this.connPrint(ws, cur.src)) !== print) {
+          await this.editState(cur.a, (st) => recordFailure(st, sid, { error: CONNECTION_MOVED, kind: "access", now })).catch(() => {});
+          return dropped;
+        }
         const engineMoved = (x, y) => ["account", "preset", "provider", "model", "effort"].some((k) => (x[k] ?? null) !== (y[k] ?? null));
         if (!after || engineMoved(after.a, cur.a)) {
           await this.editState(cur.a, (st) => recordFailure(st, sid, { error: "The source, its agent or its watch changed while it was read: that page was dropped, nothing from it was reviewed", kind: "approval", now })).catch(() => {});
           return dropped;
         }
         cur = after;
-        const fresh = freshItems(st0, sid, page);
-        let ops = [], keep = fresh, next = page.next, more = page.more;
-        if (fresh.length) {
+        for (const g of page.gaps ?? []) if (!gapsNow.some((x) => x.ref === g.ref)) gapsNow.push(g);
+        const freshNow = freshItems(st0, sid, page);
+        let ops = [], keep = freshNow, next = page.next, more = page.more;
+        if (freshNow.length) {
           if (turnsLeft(cur.a, st0, now) <= 0) {
             await this.editState(cur.a, (st) => recordWaiting(st, sid, { why: "Waiting: the daily limit on automatic turns is reached. New messages wait for tomorrow's turns.", now }));
             return { ok: true, waiting: true, turns, saved };
           }
-          const obs = fresh.slice(0, REVIEW_MAX).map((it) => observation(sid, it));
+          const obs = freshNow.slice(0, REVIEW_MAX).map((it) => observation(sid, it));
           const r = await this.review(cur.a, cur.watch, obs, st0.findings, now);
           if (r.used !== false) turns++;
           if (!r.ok) {
@@ -328,17 +391,25 @@ export class AlwaysRunner {
           }
           ops = v.ops;
           // Only the reviewed part of a long page counts as seen: the position stays, so the rest comes again.
-          if (fresh.length > obs.length) { const ids = new Set(obs.map((o) => o.id)); keep = fresh.filter((it) => ids.has(it.id)); next = cursor; more = true; }
+          if (freshNow.length > obs.length) { const ids = new Set(obs.map((o) => o.id)); keep = freshNow.filter((it) => ids.has(it.id)); next = cursor; more = true; }
         }
         // Saved only if everything is still as approved, looked at again under the lock.
         let lost = false;
         now = clock();
-        await this.editState(cur.a, async (st) => {
-          const again = await this.current(ws, agentId, gen, sid, identity, now);
-          if (!again) { lost = true; return st; }
+        await this.editState(cur.a, async (stLocked) => {
+          const again = await this.current(ws, agentId, gen, sid, identity, now, print);
+          if (!again) { lost = true; return stLocked; }
+          const st = fresh(stLocked);
           const mode = again.a.mode === "live" ? "live" : "trial";
           let s2 = applyReview(st, { source: sid, page: { ...page, items: keep, next }, ops, now, mode });
-          if (fresh.length) s2 = useTurns(s2, 1, now);
+          if (freshNow.length) s2 = useTurns(s2, 1, now);
+          // What it couldn't read (coverage gaps): kept with when each began, the selection as it was; cleared once a
+          // whole pass reads everything.
+          const prev = st.checks?.[sid]?.missing ?? [];
+          const missing = gapsNow.map((g) => ({ ref: g.ref, name: g.name, why: g.why, since: prev.find((p) => p.ref === g.ref)?.since ?? now }));
+          const c2 = { ...s2.checks[sid] };
+          if (missing.length) c2.missing = missing; else if (!more) delete c2.missing;
+          s2 = { ...s2, checks: { ...s2.checks, [sid]: c2 } };
           const raised = raiseDue(s2, now, { dueWithin: again.watch?.alert?.dueWithin ?? DUE_WITHIN_MIN, until: again.watch?.until ?? null, mode });
           s2 = raised.state;
           // A new source's first read is a baseline: what it finds outstanding is in the report, with no burst of
@@ -354,7 +425,10 @@ export class AlwaysRunner {
           }
           return s2;
         });
-        if (lost) return dropped;
+        if (lost) {
+          if (print && (await this.connPrint(ws, cur.src)) !== print) await this.editState(cur.a, (st) => recordFailure(st, sid, { error: CONNECTION_MOVED, kind: "access", now })).catch(() => {});
+          return dropped;
+        }
         saved++;
         if (!more) break;
       }
@@ -380,12 +454,23 @@ export class AlwaysRunner {
       const argv = [...secretWords(this.secretCli(), a.ws, src.secretEnv, SOURCE_TIMEOUT_MS),
         "env", `HERDR_ALWAYS_SCOPE=${src.scope}`, `HERDR_ALWAYS_SOURCE=${src.id}`, "sh", "-c", 'exec sh -c "$1" <"$2"', "sh", src.command, input];
       let r;
-      try { r = await this.exec(argv[0], argv.slice(1), { cwd: src.folder, timeout: SOURCE_TIMEOUT_MS + (src.secretEnv?.length ? 5000 : 0) }); }
-      catch (e) { return { ok: false, error: /took longer|timed? ?out/i.test(String(e?.message ?? e)) ? "The check took over a minute and was stopped" : "The check couldn't start", kind: "timeout" }; }
+      const limit = src.meta?.connection ? CONNECTOR_TIMEOUT_MS : SOURCE_TIMEOUT_MS + (src.secretEnv?.length ? 5000 : 0);
+      try { r = await this.exec(argv[0], argv.slice(1), { cwd: src.folder, timeout: limit }); }
+      catch (e) { return { ok: false, error: /took longer|timed? ?out/i.test(String(e?.message ?? e)) ? `The check took over ${limit > SOURCE_TIMEOUT_MS + 5000 ? `${Math.round(limit / 60e3)} minutes` : "a minute"} and was stopped` : "The check couldn't start", kind: "timeout" }; }
       // Never what it printed on stderr: only its exit, and herdr-ws-secret's refusal by its kind, in fixed words.
       const refusal = r.code === 125 ? /^herdr-ws-secret: (not_found|expired|refused|denied|broker_down|failed): /m.exec(String(r.stderr ?? ""))?.[1] : null;
       if (refusal) return { ok: false, error: SECRET_WORDS[refusal] ?? SECRET_WORDS.failed, kind: "access" };
-      if (r.code !== 0) return { ok: false, error: `The check ended with exit ${r.code}: the last position is kept`, kind: "failed" };
+      if (r.code !== 0) {
+        // A connected account's reader says why in fixed words (connector-slack-read.mjs's exit codes), never its stderr.
+        let said = src.meta?.connection ? CONNECTOR_EXIT[r.code] ?? null : null;
+        // Needs attention: what Herdr wrote on the connection (which account, what stopped, where it's fixed), when there is.
+        if (said && r.code === 13) {
+          const f = parseConnections(await this.read(`${this.home()}/${CONNECTORS_DIR}/${a.ws}/connections.json`)).file;
+          const why = f?.connections.find((x) => x.id === src.meta.connection)?.why;
+          if (why) said = `${why}. Nothing was read`;
+        }
+        return { ok: false, error: said ? `${said}: the last position is kept` : `The check ended with exit ${r.code}: the last position is kept`, kind: said && r.code !== 6 && r.code !== 8 ? "access" : "failed" };
+      }
       const bytes = utf8Length(r.stdout);
       if (bytes > PAGE_MAX_BYTES) return { ok: false, error: `The check printed ${Math.round(bytes / 1024)} KiB, over 64 KiB: refused`, kind: "invalid" };
       let page;
@@ -412,13 +497,14 @@ export class AlwaysRunner {
   // shape, its last message, its empty working folder and its throwaway home). Its output is handed back to be parsed and classified,
   // never kept as it is. { ok, stdout, stderr, last, provider } or { ok: false, error, kind, used: false when nothing
   // was sent }.
-  // dir: the private folder its files go in (the agent's own, else a draft's throwaway one).
-  async model(a, prompt, { kind = "review", file, what = "review", timeout = REVIEW_TIMEOUT_MS, dir: inDir = null }) {
+  // schema: the answer's shape when it isn't the kind's own. kind of a failure: "access" (sign in), "plan" (with until, when
+  // it says), "timeout", "review".
+  async model(a, prompt, { kind = "review", schema = engineSchema(kind), file, what = "review", timeout = REVIEW_TIMEOUT_MS }) {
     const eng = this.engine(a);
     const provider = eng.provider;
     const runs = eng.preset && !a.provider ? `${a.preset} runs ${provider}` : `${PROVIDER_NAMES[provider] ?? provider} isn't one`;
     if (!SUPPORTED_PROVIDERS.includes(provider)) return { ok: false, used: false, error: `${runs}: the ${what} needs Claude, Codex or Pi, which run isolated and without tools`, kind: "review" };
-    const dir = inDir ?? `${this.root()}/${a.ws}/${a.id}`, path = `${dir}/${file}`;
+    const dir = `${this.root()}/${a.ws}/${a.id}`, path = `${dir}/${file}`;
     // Its account as the launcher would pick it (pinfacts preflight on Settings > Accounts): a pinned account that's
     // missing or signed out stops it, never falling back to another. Pi has no accounts there.
     const look = await this.accountLook(provider, eng.account ?? "");
@@ -431,8 +517,8 @@ export class AlwaysRunner {
     const schemaFile = `${dir}/.${tag}-schema.json`, outFile = `${dir}/.${tag}-last.txt`, emptyDir = `${dir}/.${tag}-empty`, codexHome = `${dir}/.${tag}-codex-home`;
     if (provider === "codex") env.set = { ...env.set, CODEX_HOME: codexHome };
     const acct = ["env", "-u", "CLAUDECODE", ...Object.entries(env.set).map(([k, v]) => `${k}=${v}`)];
-    const argv = engineArgv({ provider, model: eng.model, effort: eng.effort, kind, schemaFile, outFile, emptyDir });
-    const text = provider === "pi" ? `${prompt}\n${engineNote(kind)}` : prompt;
+    const argv = engineArgv({ provider, model: eng.model, effort: eng.effort, kind, schema, schemaFile, outFile, emptyDir });
+    const text = provider === "pi" ? `${prompt}\n${engineNote(kind, schema)}` : prompt;
     try {
       await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
       await this.writeTextFile(path, text, await this.read(path));
@@ -440,12 +526,16 @@ export class AlwaysRunner {
         await this.exec("rm", ["-rf", emptyDir, outFile, codexHome]).catch(() => {});
         await this.exec("mkdir", ["-m", "700", emptyDir, codexHome]);
         await this.exec("ln", ["-s", look.authFile, `${codexHome}/auth.json`]);
-        await this.writeTextFile(schemaFile, JSON.stringify(strictSchema(engineSchema(kind))), await this.read(schemaFile));
+        await this.writeTextFile(schemaFile, JSON.stringify(strictSchema(schema)), await this.read(schemaFile));
       }
       try {
         const r = await this.exec("sh", ["-c", 'f=$1; shift; exec "$@" <"$f"', "sh", path, ...acct, ...argv], { cwd: provider === "codex" ? emptyDir : dir, timeout });
         // A nonzero exit is never an answer, whatever it printed: only its sign-in trouble is told apart.
-        const said = `${r.stdout ?? ""} ${r.stderr ?? ""}`;
+        const said = `${r.stdout ?? ""} ${r.stderr ?? ""}`, own = ownSaid(r), failed = r.code !== 0 || /"is_error":\s*true/.test(r.stdout ?? "");
+        if (failed && planLimit(own)) {
+          const until = resetOf(own, this.clock());
+          return { ok: false, error: `The ${what}'s account reached its plan's usage limit${until ? `, until ${localIso(until).slice(0, 16).replace("T", " ")}` : ""}`, kind: "plan", until };
+        }
         if (r.code !== 0) return { ok: false, error: blockerOf(said) ? `The ${what}'s account needs a sign-in: sign in to it, then try again` : `The ${what} ended with exit ${r.code}: nothing was taken from it`, kind: blockerOf(said) ? "access" : "review" };
         const last = provider === "codex" ? await this.read(outFile) : null;
         return { ok: true, stdout: r.stdout, stderr: r.stderr, last, provider };
@@ -454,31 +544,6 @@ export class AlwaysRunner {
       }
     } finally {
       await this.exec("rm", ["-rf", path, schemaFile, outFile, emptyDir, codexHome]).catch(() => {});
-    }
-  }
-
-  // Draft setup (New always-on agent): the person's words turned into a setup by one isolated, tool-free turn on the
-  // engine they picked (the same isolation, account look and throwaway Codex home as a review), in a private
-  // throwaway folder (0700) removed afterwards. Nothing is saved: { ok, draft } (alwaysfacts draftOf) or { ok: false, error }.
-  async draftSetup(ws, { text, provider = null, preset = null, model = null, effort = null, account = null } = {}) {
-    if (!plainId(ws)) return { ok: false, error: "No such workspace" };
-    const words = String(text ?? "").trim();
-    if (!words) return { ok: false, error: "Say what it should watch first" };
-    if (words.length > DRAFT_TEXT_MAX) return { ok: false, error: `That's over ${DRAFT_TEXT_MAX} characters: say it shorter` };
-    const a = { ws, id: "_draft", gen: "draft", name: "Draft setup", preset: preset || null, provider: provider || null, model: model || null, effort: effort || null, account: account || null };
-    if (!a.preset && !a.provider) a.provider = "claude";
-    const dir = `${this.root()}/${ws}/.draft-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    try {
-      await this.exec("mkdir", ["-p", "-m", "700", `${this.root()}/${ws}`]).catch(() => {});
-      const mk = await this.exec("mkdir", ["-m", "700", dir]).catch(() => ({ code: 1 }));
-      if (mk.code !== 0) return { ok: false, error: "Couldn't make a private folder for the draft" };
-      const r = await this.model(a, draftPrompt({ text: words, now: this.clock() }), { kind: "draft", file: ".draft-prompt.txt", what: "draft", dir });
-      if (!r.ok) return { ok: false, error: r.error };
-      const p = parseDraftOutput(r.provider, r.stdout, r.last);
-      if (!p.ok) return { ok: false, error: blockerOf(`${p.error} ${r.stderr ?? ""}`) ? "Its account needs a sign-in: sign in, then try again" : "No usable draft came back: try again, or fill the fields yourself" };
-      return p;
-    } finally {
-      await this.exec("rm", ["-rf", dir]).catch(() => {});
     }
   }
 
@@ -518,21 +583,36 @@ export class AlwaysRunner {
     }
     await this.editChat(a, (c) => reqs.reduce((acc, x) => (x.req ? takeRequest(acc, x.req, now) : acc), c));
     for (const x of reqs) await this.exec("rm", ["-f", `${dir}/${x.name}`]).catch(() => {});
+    for (const x of reqs) if (x.req?.kind === "cancel") { this.onCancel?.(a, x.req.turn); this.offs.get(`${a.ws}/${a.id}/${x.req.turn}`)?.(); }
     return reqs.length;
   }
   // One waiting request answered (the oldest), from the saved report and the conversation so far. Returns its id or null.
+  // What the person types is answered from the setup alone first (onSetup: nothing a source returned gets there). Only when
+  // that says it's a question about the day does the turn below answer it from the report, and it can change nothing.
   async chatAnswer(a, now = this.clock()) {
     let req = null;
-    await this.editChat(a, (c) => { req = nextRequest(c, now); return req ? startAnswer(c, req.id, now) : c; });
+    await this.editChat(a, (c) => { req = nextRequest(c, now); if (req?.kind === "setup" && !this.onSetup) req = null; return req ? startAnswer(c, req.id, now) : c; });
     if (!req) return null;
     const live = !showsDemo(a);
     const st = parseState((await this.read(statePath(this.home(), a, { demo: !live }))) ?? "");
+    if (req.kind === "setup") {
+      if (!(await this.onSetup(a, req, { report: live || (!st.corrupt && belongsTo(a, st)) }))) return req.id;
+      req = { ...req, kind: "ask" };
+    }
     const findings = !st.corrupt && belongsTo(a, st) ? st.findings : {};
     const findingsState = !st.corrupt && belongsTo(a, st) ? st : null;
     const c0 = parseChat((await this.read(chatPath(this.home(), a))) ?? "");
     const watch = (a.watches ?? [])[0] ?? null;
     const day = dayEvidence(a, st.corrupt ? null : st, dayKey(now));
-    const r = await this.model(a, chatPrompt({ agent: a, watch, findings, turns: c0.turns, request: req, now, day }), { kind: "chat", file: ".chat-prompt.txt", what: "answer" });
+    // Cancel frees the conversation at once; what comes later is dropped. Each turn has a file of its own, since a cancelled
+    // one still runs and removes its own.
+    const key = `${a.ws}/${a.id}/${req.id}`;
+    let let_go;
+    const off = new Promise((res) => { let_go = () => res(null); });
+    this.offs.set(key, let_go);
+    const asked = this.model(a, chatPrompt({ agent: a, watch, findings, turns: c0.turns, request: req, now, day }), { kind: "chat", file: `.chat-prompt-${Math.random().toString(36).slice(2, 10)}.txt`, what: "answer" });
+    const r = await Promise.race([asked, off]).finally(() => { if (this.offs.get(key) === let_go) this.offs.delete(key); });
+    if (!r) return req.id;
     let answer;
     if (!r.ok) answer = { error: r.error };
     else {
@@ -540,7 +620,7 @@ export class AlwaysRunner {
       answer = p.ok ? { reply: p.reply, draft: p.draft, refs: citedRefs(findingsState, p.cites), gaps: coverageGaps(a, findingsState, now) }
         : { error: blockerOf(`${p.error} ${r.stderr ?? ""}`) ? "Its account needs a sign-in: sign in, then ask again" : "No answer came back: ask again" };
     }
-    await this.editChat(a, (c) => (c.running?.id === req.id || !c.running ? giveAnswer(c, req.id, answer, this.clock()) : c));
+    await this.editChat(a, (c) => (c.pending.includes(req.id) && (!c.running || c.running.id === req.id) ? giveAnswer(c, req.id, answer, this.clock()) : c));
     return req.id;
   }
   // Take what's asked, then answer it all, one at a time.

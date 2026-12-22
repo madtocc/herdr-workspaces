@@ -1,0 +1,350 @@
+#!/usr/bin/env node
+// An always-on agent's Slack source on a connected account (Workspace settings > Connectors), version 1. Read-only:
+// one read run on the account's Claude account (connectors/slack.js watch: Haiku, allowed only slack_read_user_profile,
+// slack_read_channel and slack_read_thread by exact name; every other tool refused), never a tool that writes.
+//
+//   node connector-slack-read.mjs ./src-<id>.json     (stdin: the version 1 input)
+//
+// The config (Herdr writes it beside the agent's report, 0600; approval pins it, so a changed selection, account, model
+// or tool list needs approving again). No token in it:
+//   { "version": 2, "connector": { "ws": "<workspace>", "agent": "<agent id>", "source": "<source id>", "connection": "c-…",
+//     "via": { "kind": "claude", "account": "<Settings > Accounts id>" }, "team": "<workspace name, lowercase>",
+//     "user": "U…", "access": "haiku:<the read tools>" }, "origin": "https://<name>.slack.com",
+//     "channels": { "C…": "general" }, "people": { "U…": "Avery" }, "me": "U…", "lookbackDays": 7 }
+//
+// Before anything is read: this exact config is the one approved for that source in the workspace's agents.json (an
+// agent running this by hand on a config of its own reads nothing); the connection is still in that workspace,
+// connected, reached through the same Claude account, with the same verified identity; the approved model and tools are
+// still Herdr's read list; no hold (a plan limit on that Claude account, a rate limit) is on it. In the run itself, the
+// profile must name the same person and workspace, and every message must come from a selected conversation, with
+// Slack's ids: anything else rejects the whole page, and the position stays.
+//
+// The cursor: "c2:<G>:<threads>" (G the newest Slack ts read, in microseconds, base 36; threads the newest THREADS_MAX
+// messages within the lookback whose thread it follows, "<channel>_<ts µs base 36>" joined by ",", with "_o" after one
+// that may have replies not handed yet: those are kept first; with "_x" after one that has no reply and isn't from someone
+// followed, an app's say: a followed person may still answer it, so it's followed too, and dropped first); "c1:<G>" (the
+// first build's) reads as no threads.
+// While a conversation isn't read up to G it has a position of its own:
+// "c3:<G>:<behind>:<threads>", behind "<channel>_<P>[_<E>]" joined by "," (read up to P; E: only what came before E is
+// asked for now). A baseline (no cursor) reads the lookback; later checks read what came after each conversation's position
+// (a margin back, seen items are never handed twice) and replies since then in the threads the channel read shows and in
+// the ones the cursor follows, so a late reply to an older message within the lookback comes once. The threads move with
+// the position: saved only with the page.
+//
+// A page is filled with what came after the positions, oldest first; the margin's messages get the room left, so they
+// never keep a busy conversation from moving on. Slack answers newest first and a run reads WATCH_PAGES pages of a
+// conversation, so when there's more, what's missing is its oldest part: nothing of it is handed yet, and the next page
+// asks for what came before the oldest message seen (E), until that part is whole; then it goes on upwards from there.
+// A conversation that can't be read (gone, left, archived, no permission) is a coverage gap: the page lists it in `gaps`,
+// its own position stays where it was, and the others move on. So is one with nothing to go by in its answer
+// ("incomplete_answer"), which is read again. The words and the person handed over are Slack's own (connectors/slack.js); a
+// message that can't be matched with Slack's answer is a gap of its own, and the rest of its conversation is handed over.
+//
+// A read that runs out of time would run out again next check, with more to copy. So the next one asks for a quarter of
+// that stretch of time after the position (E, for every conversation). The stretch doubles after each one read to its end,
+// and is dropped once it covers all that's left, the usual time between two checks when nothing else waits; a length that
+// ran out of time once the stretch had grown again waits a few reads before it's tried again. Replies are
+// read up to now all the same, unless the shorter read ran out of time too: then only up to the stretch's end, and the
+// threads that may have later ones are kept ("_o") until those are read. One there's no room for is a gap
+// ("too_many_threads"). So is any other that newer ones push out of the THREADS_MAX followed, a message nobody has
+// answered yet included, whoever wrote it, since a later reply to it won't come ("only_newest_20_followed"). Setup and the
+// approval card say so (ws-always/main.js SLACK_THREADS).
+//
+// Exit codes (stderr: one short reason, never a message or a run's output): 2 usage or a config outside the folder,
+// 3 a config that doesn't read, 4 this config isn't the approved one, 5 the account isn't the connected one any more
+// (removed, another workspace or person), 8 rate limited, 9 the read was refused or its answer rejected, 12 the Claude
+// account reached its plan's usage limit, 13 the account needs attention (its Claude account signed out, its connector
+// not authorized), 14 the approved model or read tools aren't Herdr's read list any more, 15 its reads wait on a hold,
+// 16 Claude Code isn't installed, 17 the connector's tools differ from Herdr's read list (a read tool it names isn't
+// offered: renamed or removed; nothing is read until the list names the real ones).
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import crypto from "node:crypto";
+import { watch } from "../connectors/slack.js";
+import { RunError, CHECK_MS } from "../connectors/claude.js";
+import { readConnections, holdReads, liftHold, markAttention, markConnected, readHolds, appendUsage, recordMeasured, readStretch, writeStretch } from "../connectors/store.js";
+import { runRefusal } from "../connectors/cli.js";
+import { identityMatches, holdFor, accessOf, identityLabel, mismatchWords } from "../connfacts.js";
+import { parseAgentsFile, agentsPath, sourceIdentity, CURSOR_MAX } from "../alwaysfacts.js";
+
+const TEXT_MAX = 500;
+const MARGIN_S = 120;
+const THREADS_MAX = 20;
+// The room the threads take in the cursor ("<channel>_<ts>_o," each, a channel's id 21 characters at most) is kept for them.
+const THREADS_ROOM = THREADS_MAX * 35, BEHIND_ROOM = CURSOR_MAX - THREADS_ROOM - 20;
+const STRETCH_MIN_S = 60, STRETCH_HOLD = 5;
+const ORIGIN = /^https:\/\/[a-z0-9-]+\.slack\.com$/, CHANNEL = /^[CGD][A-Z0-9]{6,}$/, USER = /^[UW][A-Z0-9]{6,}$/;
+const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+const fail = (code, why) => { process.stderr.write(`connector-slack-read: ${why}\n`); process.exit(code); };
+
+// --- the config, and that it's the approved one ---
+let input;
+try { input = JSON.parse(fs.readFileSync(0, "utf8")); } catch { input = null; }
+const file = process.argv[2];
+if (!input || input.version !== 1 || !file) fail(2, "usage: connector-slack-read.mjs <config.json> (version 1 input on stdin)");
+const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
+const here = real(process.cwd()), target = real(path.resolve(file));
+if (!here || !target || !target.startsWith(here + path.sep)) fail(2, "the config must be inside the source's folder");
+let bytes, cfg;
+try { bytes = fs.readFileSync(target); cfg = JSON.parse(bytes.toString("utf8")); } catch { fail(3, "the config isn't JSON"); }
+const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);
+if (!isObj(cfg) || cfg.version !== 2 || !isObj(cfg.connector)) fail(3, "the config isn't a version 2 connector config");
+const cn = cfg.connector;
+if (![cn.ws, cn.agent, cn.source].every((x) => PLAIN.test(String(x ?? ""))) || !/^c-[a-z0-9]{6,20}$/.test(String(cn.connection ?? ""))) fail(3, "the config doesn't name its workspace, agent, source and connection");
+if (!isObj(cn.via) || cn.via.kind !== "claude" || !/^(main|[a-z0-9][a-z0-9_-]{0,31})$/.test(String(cn.via.account ?? ""))) fail(3, "the config doesn't name its Claude account");
+if (!USER.test(String(cn.user ?? "")) || !cn.team || cfg.me !== cn.user) fail(3, "the config's person isn't a Slack user id");
+if (!ORIGIN.test(String(cfg.origin ?? ""))) fail(3, "the config's origin isn't https://<name>.slack.com");
+const channels = isObj(cfg.channels) ? cfg.channels : {};
+if (!Object.keys(channels).length || !Object.keys(channels).every((k) => CHANNEL.test(k))) fail(3, "the config needs channel ids (C…, G… or D…)");
+const people = isObj(cfg.people) ? cfg.people : {};
+if (!Object.keys(people).every((k) => USER.test(k))) fail(3, "the config's people aren't user ids (U… or W…)");
+const me = cn.user;
+const lookbackDays = Math.max(1, Math.min(14, Number.isInteger(cfg.lookbackDays) ? cfg.lookbackDays : 7));
+
+const home = os.homedir();
+const agentDir = real(`${home}/.herdr/always-on/${cn.ws}/${cn.agent}`);
+if (!agentDir || agentDir !== here) fail(4, "this config isn't in its agent's folder: nothing was read");
+if (process.env.HERDR_ALWAYS_SOURCE && process.env.HERDR_ALWAYS_SOURCE !== cn.source) fail(4, "this config belongs to another source: nothing was read");
+let agentsText = null;
+try { agentsText = fs.readFileSync(agentsPath(home, cn.ws), "utf8"); } catch { agentsText = null; }
+const agents = parseAgentsFile(agentsText);
+const src = agents.agents?.find((a) => a.id === cn.agent)?.sources?.find((s) => s.id === cn.source) ?? null;
+const sha = crypto.createHash("sha256").update(bytes).digest("hex");
+let approved = false;
+if (src && src.meta?.connection === cn.connection && src.approval?.identity) {
+  try {
+    const id = JSON.parse(src.approval.identity);
+    const pin = String(id.script ?? "");
+    const pinned = pin.split(";").some((part) => { const i = part.lastIndexOf("="); return i > 0 && part.slice(i + 1) === sha && real(part.slice(0, i)) === target; });
+    approved = pinned && src.approval.identity === sourceIdentity(src, pin);
+  } catch { approved = false; }
+}
+if (!approved) fail(4, "this config isn't the one approved for its source: approve the source in the agent's Setup. Nothing was read");
+
+// Each approved check leaves one usage line (Connectors > Usage): its read run (model, tokens, the cost Claude reports),
+// its tool calls, how many items it handed over, and how it ended. Never a payload.
+const usage = { started: Date.now(), runs: 0, tools: 0, handed: null, run: null };
+process.on("exit", (code) => {
+  try { appendUsage(cn.ws, { kind: "scheduled", at: usage.started, ws: cn.ws, agent: cn.agent, source: cn.source, connection: cn.connection, service: "slack", calls: usage.tools,
+    runs: usage.runs, ...(usage.run ? { run: usage.run } : {}), results: usage.handed ?? 0, outcome: code === 0 ? (usage.handed ? "ok" : "quiet") : "stopped", code }); } catch { /* the check's own result stands */ }
+  // What one check used, for Setup's estimate: a whole read run as it reported itself (quiet and with new data apart).
+  try { if (code === 0 && usage.run) recordMeasured({ service: "slack", kind: usage.handed ? "data" : "quiet", run: usage.run, at: usage.started }); } catch { /* an estimate, not the check */ }
+});
+
+// The connection: still here, connected, the same Claude account and identity, the approved access still Herdr's.
+let conn;
+try { conn = readConnections(cn.ws).connections.find((c) => c.id === cn.connection) ?? null; } catch { conn = null; }
+if (!conn || conn.service !== "slack") fail(5, "the connected account isn't in this workspace any more: nothing was read");
+if (JSON.stringify(conn.via) !== JSON.stringify(cn.via)) fail(5, `${conn.name} is reached through another Claude account now, not the one this source was approved with: nothing was read`);
+if (conn.identity.team !== cn.team || conn.identity.user !== cn.user) fail(5, `${conn.name} is now ${identityLabel(conn)}, not the account this source was approved for: nothing was read`);
+if (conn.status !== "connected") fail(13, `${conn.name} needs attention in Workspace settings > Connectors: nothing was read`);
+if (cn.access !== accessOf("slack")) fail(14, "Herdr's Slack read tools or model changed since this source was approved: approve it again in Setup. Nothing was read");
+if (holdFor(readHolds(), cn.ws, cn.connection, Date.now(), cn.via)) fail(15, "its reads are waiting (a plan limit or a rate limit): nothing was read");
+
+// --- the read ---
+const nowMs = Number.isNaN(Date.parse(input.now)) ? Date.now() : Date.parse(input.now);
+// Times as whole microseconds (a Slack ts "1766318400.000100" is exact in a Number), the cursor's in base 36.
+const us = (ts) => { const m = /^(\d{1,12})\.(\d{1,6})$/.exec(String(ts ?? "")); return m ? Number(m[1]) * 1e6 + Number(m[2].padEnd(6, "0")) : null; };
+const tsOf = (u) => `${Math.floor(u / 1e6)}.${String(u % 1e6).padStart(6, "0")}`;
+const lookback = Math.floor((nowMs - lookbackDays * 86400e3) / 1000) * 1e6;
+const THREADS = "((?:[CGD][A-Z0-9]{6,20}_[0-9a-z]{1,12}(?:_[ox])?,?){0,20})", BEHIND = "((?:[CGD][A-Z0-9]{6,20}_[0-9a-z]{1,12}(?:_[0-9a-z]{1,12})?,?){1,40})";
+const asked = String(input.cursor ?? "");
+const m3 = new RegExp(`^c3:([0-9a-z]{1,12}):${BEHIND}(?::${THREADS})?$`).exec(asked);
+const m0 = m3 ?? new RegExp(`^c[12]:([0-9a-z]{1,12})()(?::${THREADS})?$`).exec(asked);
+const G = m0 ? parseInt(m0[1], 36) : null, baseline = G == null;
+// Where each selected conversation is read up to (never before the lookback), and the end of the part being read now.
+const at = new Map(Object.keys(channels).map((id) => [id, { P: Math.max(G ?? 0, lookback), E: null }]));
+for (const x of (m0?.[2] ?? "").split(",").filter(Boolean)) {
+  const [id, p, e] = x.split("_"), P = Math.max(parseInt(p, 36), lookback), E = e ? parseInt(e, 36) : null;
+  if (at.has(id)) at.set(id, { P, E: E != null && E > P + 1 ? E : null });
+}
+// After a read that ran out of time: only so much after each position is asked for. A reply is looked for up to now, unless
+// such a shorter read ran out of time as well and every conversation stops earlier.
+const nowUs = Math.floor(nowMs / 1000) * 1e6, stretch = readStretch(cn.ws, cn.agent, cn.source);
+if (stretch) for (const x of at.values()) { const to = x.P + stretch.s * 1e6; if (to < Math.min(x.E ?? Infinity, nowUs)) x.E = to; }
+const before = stretch?.r && [...at.values()].every((x) => x.E) ? Math.max(...[...at.values()].map((x) => x.E)) : null;
+// The threads the position follows: still selected, still within the lookback. Once this read ends no reply looked for up
+// to now is left; one that stops earlier leaves the marked ones as they were, and the first such read marks all of them.
+const followed = (m0?.[3] ?? "").split(",").filter(Boolean).map((x) => { const [channel, t, o] = x.split("_"); return { channel, us: parseInt(t, 36), owed: before != null && (stretch.r === 1 || o === "o"), other: o === "x" }; })
+  .filter((x) => Object.hasOwn(channels, x.channel) && Number.isFinite(x.us) && x.us > lookback);
+const after = Math.min(...[...at.values()].map((x) => x.P));
+// A margin back: a message that landed just before the last read finished is read again (seen ones aren't handed twice).
+const oldestOf = (id) => (baseline ? lookback : Math.max(lookback, at.get(id).P - MARGIN_S * 1e6));
+let got;
+try {
+  got = await watch(cn.via.account, { reads: [...at].map(([channel, x]) => ({ channel, oldest: tsOf(oldestOf(channel)), ...(x.E ? { latest: tsOf(x.E) } : {}) })),
+    threadsAfter: baseline ? null : tsOf(after), threadsBefore: before ? tsOf(before) : null, threads: followed.map((x) => ({ channel: x.channel, ts: tsOf(x.us) })) }, { deadline: usage.started + CHECK_MS });
+} catch (e) {
+  if (e instanceof RunError && e.usage) usage.run = e.usage;
+  if (e instanceof RunError) {
+    usage.runs = e.ran || e.usage ? 1 : 0;
+    usage.tools = Number(e.calls) || 0;
+    const words = runRefusal(e, conn.name).error;
+    if (e.kind === "signed-out" || e.kind === "not-authorized") { await markAttention(cn.ws, conn.id, conn.via, words).catch(() => {}); fail(13, words); }
+    if (e.kind === "plan") { await holdReads({ kind: "plan", via: conn.via, until: e.until ?? null }).catch(() => {}); fail(12, words); }
+    if (e.kind === "rate") { await holdReads({ kind: "rate", ws: cn.ws, connection: conn.id }).catch(() => {}); fail(8, words); }
+    if (e.kind === "timeout" && e.ran) {
+      const took = Math.max(...[...at.values()].map((x) => Math.min(x.E ?? Infinity, nowUs) - x.P)) / 1e6;
+      // Twice in a row, or only once it had grown again: then half of it is as much as fits for now.
+      const row = stretch && !stretch.n, half = Math.floor(took / 2);
+      try { writeStretch(cn.ws, cn.agent, cn.source, { s: Math.max(STRETCH_MIN_S, Math.floor(half / 2)), r: row ? stretch.r || 1 : stretch?.r ?? 0, n: 0, m: stretch && !row ? Math.max(STRETCH_MIN_S, half) : 0 }); } catch { /* the next check asks for all of it again */ }
+    }
+    if (e.kind === "missing") fail(16, words);
+    if (e.kind === "tool" && e.missing) fail(17, words);
+    fail(9, words);
+  }
+  fail(9, "the read stopped on an error");
+}
+usage.runs = 1;
+usage.run = got.usage;
+usage.tools = got.calls;
+// Who the run read as: the same person in the same workspace, else nothing of it is used.
+if (!identityMatches(got.me, conn.identity)) {
+  const why = mismatchWords(conn, got.me);
+  await markAttention(cn.ws, conn.id, conn.via, why).catch(() => {});
+  fail(5, `${why}: nothing was handed over`);
+}
+// Every message from a selected conversation, or the whole page is rejected (the position stays).
+if (got.messages.some((m) => !Object.hasOwn(channels, m.channel))) fail(9, "the read's answer held a conversation that wasn't selected: the whole page was rejected");
+if (got.errors.some((x) => !Object.hasOwn(channels, x.channel))) fail(9, "the read's answer named a conversation that wasn't selected: the whole page was rejected");
+
+const GAP = { channel_not_found: 1, not_in_channel: 1, is_archived: 1, missing_scope: 1, access_denied: 1, no_permission: 1 };
+const gaps = got.errors.map((x) => ({ ref: x.channel, name: String(channels[x.channel] ?? x.channel).slice(0, 80), why: GAP[x.error] ? x.error : "unreadable" }));
+for (const id of got.partial) gaps.push({ ref: id, name: String(channels[id] ?? id).slice(0, 80), why: "incomplete_answer" });
+// A conversation cut short: the oldest message seen in it is where the part still unread ends. Cut within the margin only,
+// nothing new is missing. Nothing further down than last time: it can't be read on, a gap.
+const waits = new Map();
+for (const id of got.cut) {
+  if (got.partial.includes(id)) continue;
+  const x = at.get(id);
+  const low = got.messages.reduce((n, m) => (m.channel === id && !m.thread ? Math.min(n, us(m.ts) ?? n) : n), Infinity);
+  if (low <= x.P + 1) continue;
+  if (low < (x.E ?? Infinity)) waits.set(id, low); else gaps.push({ ref: id, name: String(channels[id] ?? id).slice(0, 80), why: "too_many_messages" });
+}
+const unread = new Set(gaps.map((g) => g.ref));
+// The messages given up, each a gap of its own: those of the part being read (the others were, or will be, read apart).
+const inName = (id, what) => { const s = `, ${what}`; return String(channels[id] ?? id).slice(0, 80 - s.length) + s; };
+for (const m of got.unmatched) {
+  const t = us(m.ts), x = at.get(m.channel);
+  if (!x || t == null || unread.has(m.channel) || waits.has(m.channel) || t <= x.P || t >= (x.E ?? Infinity)) continue;
+  const d = new Date(t / 1000), p = (n) => String(n).padStart(2, "0");
+  gaps.push({ ref: `${m.channel}-${m.ts.replace(".", "")}`, name: inName(m.channel, `a message at ${p(d.getHours())}:${p(d.getMinutes())}`), why: "incomplete_answer" });
+}
+// Whether a message is of a part that was read whole, and whether it can be handed now: from a person who's followed too.
+const isWhole = (m) => {
+  const t = us(m.ts);
+  return t != null && !unread.has(m.channel) && !waits.has(m.channel) && t > oldestOf(m.channel) && t < (at.get(m.channel).E ?? Infinity);
+};
+const keep = (m) => {
+  if (!m.user || m.bot || !isWhole(m)) return false;
+  return Object.keys(people).length ? Object.hasOwn(people, m.user) || m.user === me : true;
+};
+const names = new Map(Object.entries(people).map(([k, v]) => [k, String(v).slice(0, 80)]));
+const labelOf = (ch) => String(channels[ch] ?? ch).replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 60);
+function textOf(raw) {
+  let s = String(raw ?? "");
+  s = s.replace(/<@([UW][A-Z0-9]+)(?:\|([^>]*))?>/g, (_, id, n) => `@${id === me ? "me" : names.get(id) ?? n ?? id}`)
+    .replace(/<#([CGD][A-Z0-9]+)\|([^>]*)>/g, (_, id, n) => `#${n || labelOf(id)}`).replace(/<#([CGD][A-Z0-9]+)>/g, (_, id) => `#${labelOf(id)}`)
+    .replace(/<!(here|channel|everyone)(?:\|[^>]*)?>/g, "@$1").replace(/<([^<>|]+)\|([^<>]+)>/g, "$2").replace(/<([^<>]+)>/g, "$1")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  return s.length > TEXT_MAX ? `${s.slice(0, TEXT_MAX - 1)}…` : s;
+}
+function iso(ms) {
+  const d = new Date(ms), m = -d.getTimezoneOffset(), sg = m >= 0 ? "+" : "-", a = Math.abs(m), p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${sg}${p(Math.floor(a / 60))}:${p(a % 60)}`;
+}
+
+const limit = Math.max(1, Math.min(100, Number(input.limit) || 20));
+const seen = new Set();
+// Judged once, before the positions move below: afterwards a message this page hands over would look too old to follow.
+const kept = new Set(got.messages.filter(keep)), whole = new Set(got.messages.filter(isWhole));
+const list = got.messages.filter((m) => kept.has(m) && !seen.has(`${m.channel}/${m.ts}`) && seen.add(`${m.channel}/${m.ts}`)).sort((a, b) => us(a.ts) - us(b.ts) || a.channel.localeCompare(b.channel));
+// What came after each conversation's position first, oldest first; then, in the room left, the margin's newest.
+const fresh = list.filter((m) => us(m.ts) > at.get(m.channel).P), margin = list.filter((m) => us(m.ts) <= at.get(m.channel).P);
+const news = fresh.slice(0, limit), rest = fresh.slice(limit);
+const room = limit - news.length;
+const page = [...(room > 0 ? margin.slice(-room) : []), ...news].sort((a, b) => us(a.ts) - us(b.ts) || a.channel.localeCompare(b.channel));
+const items = page.map((m) => {
+  const tsNoDot = m.ts.replace(".", "");
+  return { id: `${m.channel}-${tsNoDot}`.slice(0, 64), thread: `${m.channel}-${(m.thread ?? m.ts).replace(".", "")}`, revision: 1, at: iso(Math.floor(us(m.ts) / 1000)),
+    author: m.user === me ? "me" : names.get(m.user) ?? m.author ?? m.user,
+    text: `${/^DM\b/.test(labelOf(m.channel)) ? labelOf(m.channel) : `#${labelOf(m.channel)}`}: ${textOf(m.text)}`,
+    url: `${cfg.origin}/archives/${m.channel}/p${tsNoDot}${m.thread ? `?thread_ts=${m.thread}&cid=${m.channel}` : ""}` };
+});
+// Where each conversation is read up to after this page. Read whole and all handed: up to the front (or, when only a part
+// was asked for, to that part's end, and on upwards next). Else just before its first message still to hand.
+let more = got.more || waits.size > 0 || rest.length > 0;
+const done = [];
+for (const [id, x] of at) {
+  if (unread.has(id)) continue;
+  const left = rest.find((m) => m.channel === id);
+  if (waits.has(id)) x.E = waits.get(id);
+  else if (left) x.P = us(left.ts) - 1;
+  else if (x.E) { Object.assign(x, { P: x.E - 1, E: null }); more = true; }
+  else done.push(id);
+}
+// The front moves to when this check started (a margin back), or no further than what was handed while threads are unread.
+const startedAt = got.more ? 0 : Math.min(Math.floor(usage.started / 1000 - MARGIN_S) * 1e6, Math.floor(nowMs / 1000) * 1e6);
+let front = done.length ? Math.max(G ?? 0, ...done.map((id) => at.get(id).P), startedAt, ...news.filter((m) => done.includes(m.channel)).map((m) => us(m.ts))) : Math.min(...[...at.values()].map((x) => x.P));
+for (const id of done) at.get(id).P = front;
+// The conversations not at the front, as many as the cursor holds (those with a part to finish first); the front falls back
+// to the first one that doesn't fit, whose messages then come again and are told apart as seen.
+const behind = [];
+for (const [id, x] of [...at].filter(([, x]) => x.E || x.P !== front).sort(([, a], [, b]) => Number(Boolean(b.E)) - Number(Boolean(a.E)) || a.P - b.P)) {
+  const s = `${id}_${x.P.toString(36)}${x.E ? `_${x.E.toString(36)}` : ""}`;
+  if (behind.length < 40 && [...behind, s].join(",").length <= BEHIND_ROOM) behind.push(s); else front = Math.min(front, x.P);
+}
+// The threads to follow from here: those followed already, each message read that has replies or that the page could
+// hand (a reply may come later), and the parents of replies read; the newest THREADS_MAX within the lookback. First those
+// that may have replies not handed yet (owed): a reply read but not handed, more replies than a read with an end showed, or
+// a thread this read didn't open. After them any other message of a part read whole (an app's, someone's who isn't
+// followed), since a followed person may answer it later. Last those whose message comes again with the next read of its
+// conversation.
+const handed = new Set(page.map((m) => `${m.channel}/${m.ts}`));
+const again = (x) => x.us > at.get(x.channel).P;
+const follow = new Map(followed.map((x) => [`${x.channel}_${x.us}`, x]));
+for (const m of got.messages) {
+  const t = us(m.thread ?? m.ts), key = `${m.channel}_${t}`;
+  if (t == null || t <= lookback) continue;
+  const owed = follow.get(key)?.owed || (m.thread ? us(m.ts) > at.get(m.channel).P && !handed.has(`${m.channel}/${m.ts}`)
+    : before != null && m.replies > got.messages.filter((r) => r.channel === m.channel && r.thread === m.ts).length);
+  if (m.thread || m.replies > 0 || kept.has(m)) follow.set(key, { channel: m.channel, us: t, owed });
+  else if (whole.has(m) && !follow.has(key)) follow.set(key, { channel: m.channel, us: t, owed, other: true });
+}
+// A thread left unread when the positions pass times its replies may have (they're all later than its message): a gap.
+const reached = Math.min(...[...at.values()].map((x) => x.P)), short = new Set();
+for (const u of got.unopened) {
+  const x = { channel: u.channel, us: us(u.ts), owed: true };
+  if (x.us == null || x.us <= lookback || !at.has(x.channel) || again(x)) continue;
+  follow.set(`${x.channel}_${x.us}`, x);
+  if (reached > Math.max(after, x.us)) short.add(x.channel);
+}
+const threads = [...follow.values()].map((x) => ({ ...x, rank: again(x) ? 2 : x.owed ? 0 : x.other ? 1.5 : 1 })).sort((a, b) => a.rank - b.rank || b.us - a.us);
+// Pushed out of the list: a gap too (one whose message comes again is judged then).
+const dropped = new Set();
+for (const x of threads.slice(THREADS_MAX)) if (x.rank < 2) (x.rank === 0 ? short : dropped).add(x.channel);
+for (const id of short) if (!unread.has(id)) gaps.push({ ref: `${id}-threads`, name: inName(id, "replies in a thread"), why: "too_many_threads" });
+for (const id of dropped) if (!unread.has(id)) gaps.push({ ref: `${id}-older`, name: inName(id, "later replies in older threads"), why: `only_newest_${THREADS_MAX}_followed` });
+const threadList = threads.slice(0, THREADS_MAX).map((x) => `${x.channel}_${x.us.toString(36)}${x.rank === 0 ? "_o" : x.other ? "_x" : ""}`);
+const pos = () => `${behind.length ? `c3:${front.toString(36)}:${behind.join(",")}` : `c2:${front.toString(36)}`}${threadList.length ? `:${threadList.join(",")}` : ""}`;
+const next = pos();
+// Nothing moved (only threads were left, or gaps): asking again at once would read the same.
+if (next === asked) more = false;
+// The stretch: twice as long after a part read to its end, gone once it covers what's left (or caught up): the next read
+// asks for everything since the position again. A length that just ran out of time is tried again after STRETCH_HOLD reads.
+// A conversation that can't be read holds nothing back.
+if (stretch) {
+  const going = [...at].filter(([id]) => !unread.has(id)).map(([, x]) => x);
+  const grow = !going.some((x) => x.E) && !(stretch.m && stretch.s * 2 > stretch.m && stretch.n < STRETCH_HOLD);
+  const s = grow ? stretch.s * 2 : stretch.s, left = (nowUs - Math.min(...going.map((x) => x.P))) / 1e6;
+  const then = { s, r: before != null ? 2 : stretch.r, n: grow ? 1 : stretch.n + 1, m: s > stretch.m ? 0 : stretch.m };
+  try { writeStretch(cn.ws, cn.agent, cn.source, more && s < left ? then : null); } catch { /* it only asks in smaller steps */ }
+}
+// A good read: the account is answering (its attention, plan and rate holds lifted).
+await markConnected(cn.ws, conn.id, conn.via).catch(() => {});
+await liftHold({ via: conn.via, ws: cn.ws, connection: conn.id }).catch(() => {});
+usage.handed = news.length;
+process.stdout.write(JSON.stringify({ version: 1, items, next, more, ...(gaps.length ? { gaps: gaps.slice(0, 50) } : {}) }));

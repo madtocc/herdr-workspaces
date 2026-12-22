@@ -27,6 +27,10 @@
 // over: it opens floating in Files' one-file editor, stacked on this dialog. A file or workspace gone is never made
 // again. Esc, × and Cancel ask before dropping edits; nothing closes it while it writes.
 //
+// Connectors (connview.js): the workspace's connected accounts, read through this Mac's Claude accounts' connectors and
+// gh. It acts at once through the switcher's connector store; nothing there is part of Save changes. While it adds or
+// removes an account, that step's own two buttons take the footer's place (its Cancel drops the step, not the dialog).
+//
 // Keys: Tab and Shift-Tab walk every control (the two sections, Repos only, Show all, the search field, Choose
 // folder…, each row's switch and …; the name, group and hex fields, each group, Clear and each swatch; Undo and
 // Change…; the buttons), Space or Enter presses the lit one, ↑ ↓ move between the rows' switches (↓ from the search
@@ -43,6 +47,8 @@ import { exec } from "./posix.js";
 import { projectPaths, projectRows, hiddenNow, settingsText, removeWords, parseJsonc, matchRows, bulkHidden,
   hexColor, detailsNow, detailsText, groupHint, groupAsk, groupNames, rootChange, rootText, scanDue } from "./projfacts.js";
 import { openFloating } from "./floatfile.js";
+import { connectorsView, steady } from "./connview.js";
+import { serviceOf, usageRows, usageDigest, monthStartOf } from "./connfacts.js";
 
 export const SETTINGS_SIZE = { width: 640, height: 600 };
 
@@ -54,10 +60,6 @@ const sameSet = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
 const LOOK_MS = 1000;
 // How long Reading folders… waits before it offers Retry (a slow disk, a network folder).
 const SLOW_MS = 3000;
-// A label as wide as the widest of its words (Save changes / Saving… / Retry save / Review root change), so the
-// footer's buttons don't move as it changes.
-const steady = (shown, all) => v_flex().items_center().child(div().child(shown))
-  .children(all.filter((w) => w !== shown).map((w) => div().h(0).overflow_hidden().invisible().child(w)));
 const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 
 export class SettingsDialog {
@@ -70,7 +72,7 @@ export class SettingsDialog {
     this.dir = def?.dir ?? null;
     this.file = this.dir ? `${this.dir}/workspace.jsonc` : null;
     this.name = def?.name ?? this.wsId;
-    this.tab = p.settings?.tab === "details" ? "details" : "projects";
+    this.tab = ["details", "connectors"].includes(p.settings?.tab) ? p.settings.tab : "projects";
     this.handle = cx.focus_handle();
     this.handle.focus();
     this.scroll = ScrollHandle.new();
@@ -114,6 +116,14 @@ export class SettingsDialog {
     this.view = "settings"; // "review": Review root change, over both sections
     this.reviewed = null; // the preview (its key) the person was shown; Change root and save writes only that one
     this.reviewNote = null; // why the preview changed before it was confirmed
+    // Connectors (connview.js): the name field (rename, or a new account's name), the account being added, the last ask and its error.
+    this.connNameIn = InputState.new({ value: "", placeholder: "Account name" });
+    this.connNameIn.on("change", (_e, cx) => cx.notify());
+    this.connNameIn.on("focus", (_e, cx) => { this.typing = "ws-set-conn-name"; this.focus = "ws-set-conn-name"; cx.notify(); });
+    this.connNameIn.on("blur", (_e, cx) => { if (this.typing === "ws-set-conn-name") this.typing = null; cx.notify(); });
+    this.connAdd = null; this.connRenaming = null; this.connWaiting = null; this.connError = null; this.connDisconnect = null; this.connSaid = null;
+    // Opened from a source's Setup (Add a Slack account…): straight on adding that service's account.
+    if (this.tab === "connectors" && serviceOf(p.settings?.connect)?.ready) this.connAdd = { service: p.settings.connect, step: "pick", account: null };
     this.read(cx);
     this.scanRoot(cx);
     cx.timer.every(LOOK_MS, (cx) => this.look(cx));
@@ -160,8 +170,10 @@ export class SettingsDialog {
   query() { return this.searchIn.value().trim(); }
   // The search field has the keyboard: it said so, or Tab lit it (the field's own focus event may come late).
   inSearch() { return this.searching || this.focus === "ws-set-search"; }
+  // Connectors is adding or removing an account (connview.js), with its own two buttons.
+  connStep() { return this.view === "settings" && this.tab === "connectors" && Boolean(this.connAdd || this.connDisconnect); }
   // The text fields Tab walks into, by their stop's id.
-  inputs() { return { "ws-set-search": this.searchIn, "ws-set-name": this.nameIn, "ws-set-group": this.groupIn, "ws-set-hex": this.colorIn }; }
+  inputs() { return { "ws-set-search": this.searchIn, "ws-set-name": this.nameIn, "ws-set-group": this.groupIn, "ws-set-hex": this.colorIn, "ws-set-conn-name": this.connNameIn }; }
   // A text field has the keyboard (Space and Enter type there): the one that said so, or the lit stop's.
   inInput() { return this.inSearch() || Boolean(this.typing) || this.focus in this.inputs(); }
 
@@ -245,9 +257,30 @@ export class SettingsDialog {
     else if (due === "slow") { this.scan.slow = true; cx.notify(); }
   }
 
+  // Connectors > Usage: this workspace's usage.jsonl read again every 4 s while it's shown (outside render).
+  loadUsage(cx, force = false) {
+    if (this.usageLoading || (!force && Date.now() - (this.usage?.at ?? 0) < 4000)) return;
+    this.usageLoading = true;
+    cx.spawn(async (cx) => {
+      try {
+        const text = await readTextFile(`${home()}/.herdr/connectors/${this.wsId}/usage.jsonl`).catch(() => null);
+        // Thousands of lines, appended to: worked out again only when the file changed (its length and last bytes) or the month
+        // turned. The digest (the month's summary per service, the day the records start, the newest rows of each list) is what
+        // render reads: render has 50 ms and never walks the rows.
+        const month = monthStartOf(Date.now());
+        const stamp = `${month}:${text == null ? -1 : text.length}:${text == null ? "" : text.slice(-120)}`;
+        this.usage = this.usageStamp === stamp && this.usage ? { ...this.usage, at: Date.now() } : { at: Date.now(), ...usageDigest(usageRows(text ?? ""), month) };
+        this.usageStamp = stamp;
+      } finally { this.usageLoading = false; }
+      cx.notify();
+    });
+  }
+
   // Each second: the file as it is now. A clean dialog follows it; a draft made on older text keeps its edits and
   // can't save until Reload… (the conflict). Not while it writes: its own write isn't someone else's.
   look(cx) {
+    // Connectors follows the switcher's store (an identity read finishing, accounts looked at): drawn again each second while shown.
+    if (this.tab === "connectors" && this.view === "settings") { cx.notify(); if (this.connPane === "usage") this.loadUsage(cx); }
     if (this.saving || !this.file) return;
     this.followRoot(cx);
     cx.spawn(async (cx) => {
@@ -502,7 +535,9 @@ export class SettingsDialog {
     } });
   }
   // The main button (and ⌘/Ctrl-Enter): with a new root, the review, then its confirm; else Save changes.
+  // Nothing while Connectors adds or removes an account: Save changes isn't there to see.
   primary(cx) {
+    if (this.connStep()) return;
     if (this.view === "review") this.confirmRoot(cx);
     else if (this.root) this.review(cx);
     else this.save(cx);
@@ -638,7 +673,7 @@ export class SettingsDialog {
       ]);
     } else {
       const nav = h_flex().px(20).gap(18).flex_none().border_b_1().border_color(t.border)
-        .children([["projects", "mods/workspace-chrome/folder.svg", "Projects"], ["details", "mods/workspace-chrome/settings.svg", "Workspace details"]].map(([id, ic, label]) => {
+        .children([["projects", "mods/workspace-chrome/folder.svg", "Projects"], ["details", "mods/workspace-chrome/settings.svg", "Workspace details"], ["connectors", "mods/workspace-chrome/layers.svg", "Connectors"]].map(([id, ic, label]) => {
           const sid = stop(`tab-${id}`, (cx) => { this.tab = id; cx.notify(); });
           const on = this.tab === id;
           return h_flex().id(sid).h(36).gap(7).items_center().cursor_pointer().border_b_2().border_color(on ? t.accent : "#00000000")
@@ -649,16 +684,18 @@ export class SettingsDialog {
         }));
       const banner = this.conflict ? "This workspace changed elsewhere. Reload to replace your draft with what's saved now."
         : this.saveError ?? (this.tab === "projects" ? this.note : null);
-      const pane = v_flex().flex_1().min_h(0).px(20).pt(14).pb(6)
+      // Drawn first: an answer it takes here can end its Add or Remove, and the footer is there again.
+      const shown = this.tab === "projects" ? this.projects(t, d, { stop, lit, button }) : this.tab === "connectors" ? connectorsView(this, t, d, { stop, lit, button }) : this.detailsView(t, d, { stop, lit, button });
+      const pane = v_flex().flex_1().min_h(0).px(20).pt(14).pb(this.connStep() ? 14 : 6)
         .when(Boolean(banner), (el) => el.child(div().mb(10).px(12).py(8).rounded(8).border_1()
           .border_color(this.conflict ? t.working : this.saveError ? t.blocked : t.input)
           .text_size(12.5).text_color(t.foreground).child(banner)))
-        .child(this.tab === "projects" ? this.projects(t, d, { stop, lit, button }) : this.detailsView(t, d, { stop, lit, button }));
+        .child(shown);
       const rs = this.root?.state;
       const msg = this.saving ? `Saving ${d.name}…` : this.conflict ? "Changed elsewhere" : this.detailsBad() ? "Check Workspace details."
         : rs === "checking" ? "Reading the new root…" : rs === "unreadable" ? "Can't read the new root" : rs ? "Root folder will change"
         : this.dirty() ? "Unsaved changes" : "";
-      foot = this.footer(t, msg, [
+      foot = this.connStep() ? null : this.footer(t, msg, [
         button("ws-set-cancel", "Cancel", (cx) => this.close(cx), { off: this.saving }),
         this.conflict
           ? button("ws-set-reload", "Reload…", (cx) => this.ask({ kind: "reload" }, cx))
@@ -673,7 +710,7 @@ export class SettingsDialog {
     return v_flex().id("ws-settings").track_focus(this.handle).size_full().min_h(0).relative().bg(t.popover).text_size(13)
       .on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose)
       .on_key_down((e, cx) => (this.sheet ? this.sheetKeys(e, cx) : keys(e, cx)))
-      .child(title).child(body).child(foot)
+      .child(title).child(body).when(Boolean(foot), (el) => el.child(foot))
       .when(Boolean(sheet), (el) => el.child(sheet));
   }
 
