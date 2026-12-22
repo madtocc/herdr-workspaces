@@ -25,12 +25,14 @@ export const selectsOnClick = (modifiers, platform) => Boolean(platform === "mac
 // Why a card can't be selected, in the design's words, or null when it can.
 // columns: the board's; kids: the cards under it on the board ([] for none); agent: the name of the
 // agent running on it, or null. group: it's a GROUP card (kind: group), named by its title (it has no ticket id).
-export function refusal(card, { columns = [], kids = [], agent = null, group = false } = {}) {
+// off: why no agent may start on it (nobuildfacts.js cantBuild's sentence), or null.
+export function refusal(card, { columns = [], kids = [], agent = null, group = false, off = null } = {}) {
   const cols = (columns ?? []).map(low);
   const last = cols[cols.length - 1];
   const col = cols.includes(low(card?.status)) ? low(card.status) : cols[0];
   const id = group && String(card?.title ?? "").trim() ? `“${String(card.title).trim()}”` : String(card?.id ?? "");
   if (cols.length && col === last) return `${id} is in ${colLabel(last)}: there's nothing left to build.`;
+  if (off) return `${id}: ${off}`;
   // A GROUP card: its cards are built with its Build cards…; a group doesn't go into another.
   if (group) return `${id} is a group: use its Build cards….`;
   // A spec card: its slices are rows of its Slices table (slicefacts.js sliceView), not cards to select.

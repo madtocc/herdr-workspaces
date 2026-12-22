@@ -7,9 +7,9 @@
 // changes are inWorkspace(), the filter in render(), the empty text,
 // open(): a click on a sub-agent keeps it as a tab instead of peeking at it, and
 // a click on an agent goes back to the tabs from one of the workspace's screens (showTabs()).
-// A + in the header, right of the sort button, opens ws-new-menu with only the agents and
-// presets (props.agentsOnly); hidden while the workspace has no space, and where Projects shows (its rows have
-// a + each).
+// A + at the header's right end opens ws-new-menu with only the agents and presets
+// (props.agentsOnly). Where Projects shows it starts them in the workspace's root (props.folder), also with
+// no space open; in Scratch and All spaces in the shown space, and it's hidden while there's none.
 // Also: a second line on an agent's row with its model, how full its context is and
 // how often it was compacted, the rest on hover (readStats(), statLine(): stats.js
 // reads them from the agent's own records). The plans' usage is in the status bar
@@ -135,8 +135,12 @@
 //
 // Also (helpers by priority, 2026-12-11): sorted by Priority, the helpers under a parent come blocked,
 // done, working, idle, newest change first within each, at every depth (tree()'s `order`, kidfacts.js
-// kidOrder()); track() stamps helpers without a pane too, so their changes have a time. Grouped by space
-// keeps them in the order they were started.
+// kidOrder()); track() stamps helpers without a pane too, so their changes have a time.
+//
+// Also (newest first, 2026-12-22): grouped (by space or project), the agents of each group, the pinned ones and the
+// helpers under each parent come newest first (listfacts.js newestFirst(), by when their terminal was started),
+// where Herdr lists them by their tab's place and a new tab opens beside the one shown. The groups keep their
+// order, and the rail's numbers and agent.next/agent.prev follow the rows as drawn.
 //
 // Also (pane names, 2026-12-17): an agent whose pane someone named (pane.rename) shows that name on its
 // row, before a tab's name or a live title, as the pane's header does (menufacts.js paneOwnName()). In a
@@ -155,7 +159,7 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Popup, Scro
 import { agents, terminals, panes, focused, spaces, knownAgents, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, hc, appHome, home, notify, checking, readTextFile, writeTextFile, nextCommand, settings, watchFolder } from "herdr";
 import { exec } from "./posix.js";
 import { tokens, wipeLine, mergeTitles, sameTitles } from "./statfacts.js";
-import { keptFolds, restoreCommand, lookStuck, wipeUndo, restoreKey, restoreOutcome, historyAt } from "./listfacts.js";
+import { keptFolds, newestFirst, restoreCommand, lookStuck, wipeUndo, restoreKey, restoreOutcome, historyAt } from "./listfacts.js";
 import { kindOf as menuKind, menuItems, paneOwnName, paneRenames, menuHeight, closeAsks, helpersLine, forkArgv, wipeTargets, agyDir, handoffChoices, handoffLaunch, commandProgram, choiceArgv, providerChoices, choiceLabel, moreAt, agentsCheckLine, HANDOFF_MODES, handoffMode, modePick, secondOpinionLaunch, startedAddress } from "./menufacts.js";
 import { ACCOUNT_KINDS, currentAccount, switchOffered, switchKnown, accountRows, accountsHeight, switchArgv, accountMark, switchAsk, sideAt } from "./acctfacts.js";
 import { KNOBS, knobsIn, configModels, listable, keptModels, listModels, SHORT_LIST, typeahead, markSegments } from "./knobs.js";
@@ -2231,8 +2235,8 @@ export default class Agents extends View {
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it
   // and the sub-agents above it (`up`, nearest last), so folding one hides its own.
-  // `order` (Priority's, render()) sorts each parent's own helpers, at every depth; without it
-  // they come in the order they were started.
+  // `order` (render()'s: Priority's, else newest first) sorts each parent's own helpers, at every depth;
+  // without it they come as terminals() lists them.
   tree(all, addr, lead = [], up = [], order = null) {
     const live = all.filter((k) => k.parent === addr && k.state === "live");
     const kids = order ? order(live) : live;
@@ -2714,10 +2718,30 @@ export default class Agents extends View {
     // newest change first (kidfacts.js). A kept helper's done counts here: it's its own row's news,
     // and like a top row it stays with done while you look at it (rank(), hold()).
     const kidPlace = (k) => (this.agentsBy.has(k.address) ? this.rank(this.agentsBy.get(k.address)) : RANK[kidStatus(k, this.listed)]);
-    const kidSort = byPriority ? (ks) => kidOrder(ks, kidPlace, (k) => this.since(k)) : null;
+    // Grouped, they come newest first, as the agents of a group do.
+    const kidSort = byPriority ? (ks) => kidOrder(ks, kidPlace, (k) => this.since(k)) : newestFirst;
     const pinned = list.filter((a) => a.pinned);
     const rest = list.filter((a) => !a.pinned);
-    list = [...pinned, ...rest];
+
+    // Groups in list order: spaces (grouped) or priority sections. Agents of a
+    // space are next to each other in agents(), so neighbours make a group.
+    const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
+    // Grouped by project (a normal workspace): the root under the workspace's name, its projects in the Projects
+    // list's order, then other machines, then Other (agents outside the workspace's folders).
+    if (!byPriority && projectsHere()) {
+      const grouping = withRoot(projList, ws?.root, ws?.name);
+      for (const g of projectGroups(rest, grouping, (a) => projectOf(this.folderOf?.get(a.address) ?? null, this.gitOf.get(this.folderOf?.get(a.address))?.repo ?? null, grouping),
+        (a) => (a.address.includes("/") ? a.address.split("/")[0] : null))) groups.push({ ...g, status: null });
+    } else for (const a of rest) {
+      const r = rankOf(a) || RANK.idle;
+      const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
+      if (groups.at(-1)?.id === id) groups.at(-1).members.push(a);
+      else groups.push({ id, label: byPriority ? SECTION[r] : a.space_name || "", status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
+    }
+    // Priority has its own order; grouped, the newest agent of a group is its first.
+    if (!byPriority) for (const g of groups) g.members = newestFirst(g.members);
+    // The rows' order top to bottom, which the rail's numbers and agent.next/agent.prev follow.
+    list = groups.flatMap((g) => g.members);
     setAgentOrder(list.map((a) => a.address));
 
     // An agent and its helpers that show, as the list's rows ({ id, a, i, subs, s }: s is set on a helper's), drawn by
@@ -2867,22 +2891,6 @@ export default class Agents extends View {
         .child(this.status(t, a, byPriority && !isPinned));
     };
 
-    // Groups in list order: spaces (grouped) or priority sections. Agents of a
-    // space are next to each other in agents(), so neighbours make a group.
-    const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
-    // Grouped by project (a normal workspace): the root under the workspace's name, its projects in the Projects
-    // list's order, then other machines, then Other (agents outside the workspace's folders).
-    if (!byPriority && projectsHere()) {
-      const grouping = withRoot(projList, ws?.root, ws?.name);
-      for (const g of projectGroups(rest, grouping, (a) => projectOf(this.folderOf?.get(a.address) ?? null, this.gitOf.get(this.folderOf?.get(a.address))?.repo ?? null, grouping),
-        (a) => (a.address.includes("/") ? a.address.split("/")[0] : null))) groups.push({ ...g, status: null });
-    } else for (const a of rest) {
-      const r = rankOf(a) || RANK.idle;
-      const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
-      if (groups.at(-1)?.id === id) groups.at(-1).members.push(a);
-      else groups.push({ id, label: byPriority ? SECTION[r] : a.space_name || "", status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
-    }
-
     // A group's header; it folds the group. Folded, it says how many and the most urgent state.
     const header = (g) => {
       const open = !this.folded.has(g.id);
@@ -2939,6 +2947,7 @@ export default class Agents extends View {
     };
     const rows = collapsed ? cut(laid[0]) : laid.flatMap((d) => [header(d.g), ...cut(d)]);
 
+    const rooted = projectsHere(); // the header's + starts in the workspace's root
     // Named: ag-list's scroll position is kept under the ids above it, and an element with a handler but no id
     // gets its place in the render as one, which moves when a hovered row draws its ⋯ (the list then jumped to its top).
     return v_flex()
@@ -2998,10 +3007,10 @@ export default class Agents extends View {
                 .on_click((_e, cx) => { this.tipOff = "ag-always-new"; run(`ws-switcher.show/agent/${ws.id}/new`, {}); cx.notify(); })
                 .child(svg("mods/ws-agents/always-on.svg").size(14)),
               "ag-always-new", "New always-on agent")))
-            // + : the + menu with only the agents and presets, starting in the shown space. Only in Scratch
-            // and All spaces: with Projects, each project row has its own + (ws-spaces), so a start says its folder.
-            // Not while the workspace has no space: the tab bar's + makes one.
-            .when(!shared("workspaces.covered") && !projectsHere(), (el) => el.child(this.quietTip(
+            // + : the + menu with only the agents and presets. With Projects it starts in the workspace's root, and says
+            // so (never the shown space's folder, which could be any project's; each project row has its own +), also
+            // while no space is open. In Scratch and All spaces it starts in the shown space, so not while there's none.
+            .when(rooted ? Boolean(ws?.root) : !shared("workspaces.covered"), (el) => el.child(this.quietTip(
               div()
                 .id("ag-new")
                 .ml(2)
@@ -3012,9 +3021,9 @@ export default class Agents extends View {
                 .rounded(5)
                 .text_color(t.dim)
                 .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                .on_click((_e, cx) => { this.tipOff = "ag-new"; openOverlay({ mod: "ws-new-menu", kind: "popup", width: 250, height: 0.85, props: { agentsOnly: true } }); cx.notify(); })
+                .on_click((_e, cx) => { this.tipOff = "ag-new"; openOverlay({ mod: "ws-new-menu", kind: "popup", width: 250, height: 0.85, props: { agentsOnly: true, ...(rooted ? { folder: ws.root, workspace: ws.id } : {}) } }); cx.notify(); })
                 .child(svg("mods/workspace-chrome/plus.svg").size(14)),
-              "ag-new", "Start an agent"))),
+              "ag-new", rooted ? `Start an agent in ${tilde(ws?.root ?? "")}` : "Start an agent"))),
         ),
       )
       // Nothing at all while the workspace has no always-on agent (alwaysRows gives null then).

@@ -52,19 +52,30 @@ export function projectRows(paths) {
 // one-project workspace keeps its row; at most MAX_ROWS before the list scrolls), what's under them (the
 // remote machines' section, an error line), and the bottom padding. dragged: a height the person dragged
 // the divider to, kept when it's taller. room: the sidebar's lists together (Projects + Agents), when
-// known: Agents keeps AGENTS_MIN of it.
+// known: Agents keeps AGENTS_MIN of it. Folded, it's the header alone (HEAD). A drag folds and unfolds it too, by
+// where it's let go (foldedAt): under BLOCK_MIN, where no whole row fits, it's folded.
 export const HEAD = 31;
 export const ROW = 30;
 export const MAX_ROWS = 6;
 export const PAD = 8;
 export const AGENTS_MIN = 90;
 export const BLOCK_MIN = 60;
-export function blockPx({ rows = 0, extra = 0, dragged = null, room = null } = {}) {
+export const foldedAt = (px) => px < BLOCK_MIN;
+export function blockPx({ rows = 0, extra = 0, dragged = null, room = null, folded = false } = {}) {
+  if (folded) return HEAD;
   const fit = HEAD + Math.max(1, Math.min(rows, MAX_ROWS)) * ROW + Math.max(0, extra) + PAD;
   let px = dragged > fit ? dragged : fit;
   if (room > 0) px = Math.min(px, room - AGENTS_MIN);
   return Math.max(BLOCK_MIN, Math.round(px));
 }
+
+// What the folded header's ⚠ says, a line each (none: no ⚠): what in the hidden rows waits for the person. The
+// logout warning isn't one: it stands for as long as the machine is set up that way.
+export const foldedNeeds = ({ error = null, logins = [], rebuilt = [] } = {}) => [
+  ...(error ? ["workspace.jsonc has an error"] : []),
+  ...logins.map((m) => `${m} needs a login`),
+  ...rebuilt.map((m) => `${m} was rebuilt or replaced: connect to the new one`),
+];
 
 // A click on a project row: where it goes. Changes shown full size stays Changes (pinned there), else
 // Files; ⌥ (alt): beside the shown tab's terminals (the switcher falls back to full size where a pane

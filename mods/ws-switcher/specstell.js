@@ -30,6 +30,7 @@
 import { agents, terminals, shared, readTextFile, writeTextFile, hc, notify, appHome } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
+import { liveLines } from "./withdrawfacts.js";
 import {
   LOOK_MS, RESEND_MS, SETTLE_MS, CHANGED_KEY, parseLines, foldTold, byAgent, agentThere, isFree, createdOf, messagesOf,
   toldTitle, notedTitle, nobodyWhy, outcomeLine, appended, noteLine, messageOf, withNote, cardIdOf, oneLine,
@@ -84,7 +85,8 @@ export class SpecsTell {
       const text = await readTextFile(toldFile(d)).catch(() => null);
       if (!text) continue;
       const done = (await readTextFile(doneFile(d)).catch(() => null)) ?? "";
-      const { pending: list } = foldTold([...parseLines(text), ...parseLines(done)]);
+      // Of a deleted spec only its Decline is still told: its answers and its Accept are about a file that's gone.
+      const { pending: list } = foldTold([...liveLines(parseLines(text), (l) => l.what === "spec-decline"), ...parseLines(done)]);
       const left = list.filter((e) => !this.handled.has(e.key));
       if (left.length) pending[d.id] = left;
     }
