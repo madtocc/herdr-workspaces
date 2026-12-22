@@ -1,7 +1,7 @@
-// sync.js: the git runs behind ↑N ↓N and Push in Changes, for one checkout: where = { root, on }, exec Herdr's
+// sync.js: the git runs behind ↑N ↓N, Push and Pull in Changes, for one checkout: where = { root, on }, exec Herdr's
 // (or a test's). They run where the checkout is, `on` its machine, as Commit does. What they mean is syncfacts.js.
 
-import { GIT_SH, SYNC_TIMEOUT, FETCH_TIMEOUT, refsArgs, parseRefs, unpushedBy, pushWhy, pushedNote } from "./syncfacts.js";
+import { GIT_SH, SYNC_TIMEOUT, FETCH_TIMEOUT, refsArgs, parseRefs, unpushedBy, pushWhy, pushedNote, PULL_ARGS, pullWhy, pulledNote, refsBusy } from "./syncfacts.js";
 import { pushArgs } from "./prcreatefacts.js";
 
 // Reads write nothing under .git (main.js READ).
@@ -52,4 +52,25 @@ export async function runPush(exec, where, branch) {
   // A refused push doesn't bring origin's commits in sight: fetched, so ↓N says how many.
   if (why.behind) await runFetch(exec, where);
   return failed(why.text, before?.head ?? null);
+}
+
+// Pull: git pull --ff-only (syncfacts.js PULL_ARGS), so it moves the branch forward or changes nothing. Answers the
+// note: { kind, text, tone, head }, and for a refusal { why, files, hand } with what a hand-over says (branch,
+// upstream, ahead, behind).
+export async function runPull(exec, where, branch) {
+  const before = await readSync(exec, where, true);
+  if (before && before.branch !== branch) return { kind: "pull-failed", why: "failed", text: `${branch} isn't checked out here any more, so nothing was pulled.`, tone: null, head: null };
+  let r = await reach(exec, where, PULL_ARGS, SYNC_TIMEOUT);
+  if (!r.ok && refsBusy(r.out)) r = await reach(exec, where, PULL_ARGS, SYNC_TIMEOUT);
+  const after = await readSync(exec, where, true);
+  if (r.ok) {
+    let n = 0;
+    if (before?.head && after?.head && before.head !== after.head) {
+      const c = await exec("git", [...READ, "rev-list", "--count", `${before.head}..${after.head}`], { cwd: where.root, on: where.on, timeout: 15000 }).catch(() => null);
+      n = c?.code === 0 ? Number(c.stdout.trim()) || 0 : 0;
+    }
+    return { kind: "pulled", text: pulledNote(n, branch, after?.upstream ?? before?.upstream ?? "origin"), tone: "quiet", head: after?.head ?? null };
+  }
+  const s = after ?? before, no = pullWhy(r.out, s);
+  return { kind: "pull-failed", ...no, tone: null, head: s?.head ?? null, hand: no.why !== "failed", branch, upstream: s?.upstream ?? null, ahead: s?.ahead ?? 0, behind: s?.behind ?? 0 };
 }

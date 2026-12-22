@@ -1,5 +1,5 @@
-// syncfacts.js: ↑N ↓N and Push in Changes, as plain data: what git is asked, what its answers mean, when the
-// button shows, when a press counts, and a refusal in words. No Herdr imports, so `node --test` can read it.
+// syncfacts.js: ↑N ↓N, Push and Pull in Changes, as plain data: what git is asked, what its answers mean, when a
+// button shows, when a press counts, a refusal in words, and what an agent handed a refused Pull is told. No Herdr imports, so `node --test` can read it.
 
 import { baseName, canOpenPr, prError } from "./prcreatefacts.js";
 
@@ -131,11 +131,78 @@ export function pushWhy(out, { branch }) {
 }
 export const pushedNote = (n, branch) => (n > 0 ? `Pushed ${plural(n, "commit")} to origin/${branch}` : `origin/${branch} has everything already`);
 
-// --- the note a Push leaves on its checkout ---
+// --- Pull ---
 
-// It goes once the checkout has moved on: another HEAD, or what it complained about is over.
-export function noteOver(note, s) {
+// Pull: the upstream, on a remote, has commits this branch lacks.
+export const pullOffered = (s) => Boolean(s?.branch && s.upstream && s.behind > 0 && s.remote && s.remote !== ".");
+export const pullTip = (s) => `Bring in ${plural(s.behind, "commit")} from ${s.upstream} (fast-forward only)`;
+// A fast-forward or nothing, whatever the person's pull.rebase and autostash settings say: no merge commit, no
+// rebase, and no uncommitted change set aside.
+export const PULL_ARGS = ["-c", "merge.autoStash=false", "-c", "rebase.autoStash=false", "-c", "core.quotePath=false", "pull", "--no-rebase", "--ff-only"];
+export const pulledNote = (n, branch, upstream) => (n > 0 ? `Pulled ${plural(n, "commit")} into ${branch}` : `${branch} has everything on ${upstream} already`);
+
+// Two pulls' worth of refs at once (another view's fetch): nothing was changed, so trying again is safe.
+export const refsBusy = (out) => /cannot lock ref|unable to update local ref/i.test(String(out ?? ""));
+
+// The files git names under "would be overwritten by merge", changed ones and new ones.
+export function overwritten(out) {
+  const files = [];
+  let on = false;
+  for (const l of String(out ?? "").split(/\r?\n/)) {
+    if (/would be overwritten by (merge|checkout)/i.test(l)) on = true;
+    else if (on && /^\s+\S/.test(l)) files.push(l.trim());
+    else on = false;
+  }
+  return [...new Set(files)];
+}
+
+// "a.txt, b.txt and 3 more".
+export function fileWords(files, most = 5) {
+  const shown = files.slice(0, most), more = files.length - shown.length;
+  if (more > 0) return `${shown.join(", ")} and ${more} more`;
+  return shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}` : shown[0] ?? "";
+}
+
+// Why a pull was refused: { why: "diverged" | "dirty" | "failed", text, files }. The first two are a merge someone has
+// to make, so they offer Hand to agent. s: the counts read after it (its fetch is in them).
+export function pullWhy(out, s) {
+  const t = String(out ?? ""), branch = s?.branch ?? "this branch", upstream = s?.upstream ?? "its upstream";
+  const files = overwritten(t);
+  if (files.length) return { why: "dirty", files, text: `Pull would overwrite uncommitted changes in ${fileWords(files)}. Nothing was changed.` };
+  if (/not possible to fast-forward|can't be fast-forwarded|have diverged|divergent branches/i.test(t))
+    return { why: "diverged", files, text: `Not possible to fast-forward: ${branch} and ${upstream} have both moved${s?.ahead > 0 && s?.behind > 0 ? ` (${plural(s.ahead, "commit")} here, ${s.behind} there)` : ""}. Nothing was changed.` };
+  const remote = s?.remote && s.remote !== "." ? s.remote : "origin";
+  const reach = reachWhy(t, { verb: "pull", remote });
+  if (reach) return { why: "failed", files, text: reach };
+  if (/took longer than .* and was stopped/i.test(t)) return { why: "failed", files, text: "The pull gave up after 5 minutes. Pull from a terminal to see what git is doing." };
+  return { why: "failed", files, text: `Pull failed: ${said(t).slice(0, 2).join(" ") || "no answer from git"}` };
+}
+
+// Hand to agent after a refused Pull: what the agent is told. note: runPull's (sync.js).
+export function pullHandMessage(note, path) {
+  const { branch, upstream, files = [] } = note;
+  const start = `Bring ${upstream} into ${branch} in this checkout (${path}). Pull in Changes tried a fast-forward and git refused it, so nothing is changed yet.`;
+  if (note.why === "dirty") return [
+    start,
+    "These files have uncommitted changes here (or are new here) and the incoming commits touch them too:",
+    ...files.map((f) => `- ${f}`),
+    `Bring the commits in and keep both: set those files aside (git stash push --include-untracked -- <the files>), run git merge ${upstream}, put them back (git stash pop) and settle any conflicts, keeping what each side meant.`,
+    "The changes aren't yours to throw away: don't reset, check out or delete them, and leave them uncommitted as they were. Don't push.",
+  ].join("\n");
+  return [
+    `${start} Both have moved${note.ahead > 0 && note.behind > 0 ? `: ${plural(note.ahead, "commit")} here, ${note.behind} on ${upstream}` : ""}.`,
+    `Run git merge ${upstream}, settle any conflicts keeping what each side meant, and commit the merge. Uncommitted changes here aren't yours to throw away: don't reset, check out or delete them, and leave them out of the merge commit. Don't push.`,
+  ].join("\n");
+}
+
+// --- the note a Push or a Pull leaves on its checkout ---
+
+// It goes once the checkout has moved on: another HEAD, or what it complained about is over. changed: the paths with
+// uncommitted changes now (null: not known).
+export function noteOver(note, s, changed = null) {
   if (!note || !s) return false;
   if (note.head && s.head && note.head !== s.head) return true;
-  return note.kind === "push-failed" && !(s.unpushed > 0);
+  if (note.kind === "push-failed") return !(s.unpushed > 0);
+  if (note.why === "dirty" && changed && !note.files.some((f) => changed.includes(f))) return true;
+  return note.kind === "pull-failed" && (!(s.behind > 0) || (note.why === "diverged" && !(s.ahead > 0)));
 }
