@@ -35,6 +35,7 @@ export class AlwaysSetup {
     this.offs = new Map();    // messages being answered here: how a Cancel lets go of one
     this.working = new Map(); // agents whose rows are being worked on: whether to look once more after
     this.bad = new Map();     // rows that couldn't be built: tried again now and then
+    this.sums = new Map();    // replies being worked out: one still here at the next tick was cut off
   }
   attach(run) {
     if (run.onSetup) return;
@@ -350,11 +351,22 @@ export class AlwaysSetup {
       if (!r) return; // cancelled: whatever comes later changes nothing
       const got = this.readAnswer(r);
       if (got.error) return await this.finish(a, req, null, got);
-      return await this.finish(a, req, (x, cs, agent) => {
-        const next = SF.applyReply(SF.opened(x, agent), got.answer, { conns: cs, base, said, id: req.id, ask, a: agent, approved: (src) => pins.get(src?.id) !== false });
-        return { ...next, day: report && next.day };
-      });
+      const work = (x, cs, agent) => {
+        this.sums.set(key, { a, req });
+        try { return SF.applyReply(SF.opened(x, agent), got.answer, { conns: cs, base, said, id: req.id, ask, a: agent, approved: (src) => pins.get(src?.id) !== false }); } finally { this.sums.delete(key); }
+      };
+      work(setup, conns, a); // once before the locks: cut off here it holds none, and what it found out about the names is kept
+      return await this.finish(a, req, (x, cs, agent) => { const next = work(x, cs, agent); return { ...next, day: report && next.day }; });
     } finally { this.offs.delete(key); }
+  }
+  // Herdr stops a call that takes over half a second (a long chat on a very busy computer), and nothing after it runs, not
+  // even a finally: the reply worked out then is still in sums at the next tick. Its message is answered with that, so the
+  // conversation doesn't wait on it for good.
+  cutOff() {
+    for (const [key, { a, req }] of this.sums) {
+      this.sums.delete(key); this.offs.delete(key); this.store.chatting?.delete(`${a.ws}/${a.id}`);
+      this.finish(a, req, null, { error: "Working the reply out took too long, so nothing was changed. Try again, or say it in fewer words." }).catch((e) => console.log(`always-on setup: ${String(e?.message ?? e)}`));
+    }
   }
   // What a press or a typed answer settled, in Herdr's words.
   said(s, readId, conns) {

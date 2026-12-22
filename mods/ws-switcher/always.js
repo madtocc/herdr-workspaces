@@ -242,6 +242,7 @@ export class AlwaysStore {
 
   // The screens' asks, one at a time (the 500 ms tick); the workspaces' list changed: read again.
   tick(cx) {
+    this.setup.cutOff();
     if (this.busy) return;
     // An account added, removed or connected again lets a setup that waits for it go on.
     const accounts = Object.values(this.shared(CONNECTORS_KEY)?.ws ?? {}).flatMap((w) => (w?.connections ?? []).map((c) => `${c.id}:${c.status}`));
