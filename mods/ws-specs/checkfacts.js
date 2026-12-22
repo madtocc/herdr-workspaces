@@ -31,14 +31,16 @@ export function settleStrip(d) {
   const title = quoted(d.title ?? d.id), c = d.check ?? {};
   const b = (act, id, text, o = {}) => ({ act, id: `${id}-${d.id}`, text, arg: { decision: d.id, ...(c.terminal ? { terminal: c.terminal } : {}), ...(o.answer ? { answer: o.answer } : {}) }, solid: Boolean(o.solid), ...(o.tip ? { tip: o.tip } : {}) });
   const keep = (solid, text = "Keep it") => b("settle", "keep", text, { answer: "keep", solid });
-  const out = (solid) => b("settle", "out", "Take out", { answer: "out", solid, tip: "Declined: no agent follows it any more. It stays if another spec or card rests on it by now" });
+  // Taking it out puts the one it had replaced in force again: said before the press, in the strip and on the button.
+  const older = d.older ? quoted(d.older.title ?? d.older.id) : null, back = older ? ` Taking it out puts ${older} in force again.` : "";
+  const out = (solid) => b("settle", "out", "Take out", { answer: "out", solid, tip: `Declined: no agent follows it any more${older ? `, and ${older} is in force again` : ""}. It stays if another spec or card rests on it by now` });
   const go = () => b("go-check", "go-check", `Go to ${c.agent ?? "the agent"}`);
   const again = b("check-again", "check-again", "Check again", { solid: true, tip: "Starts an agent that reads the code again" });
   const strip = (key, body, buttons, o = {}) => ({ key: `ask-${d.id}`, phase: key, tone: "accent", title: o.title, body, full: o.full ?? null, buttons });
-  if (d.state === "ask") return strip("ask", "It couldn't be changed when the spec was withdrawn, so it's still in force.", [keep(true), out(false)], { title: `Keep ${title}?` });
+  if (d.state === "ask") return strip("ask", `It couldn't be changed when the spec was withdrawn, so it's still in force.${back}`, [keep(true), out(false)], { title: `Keep ${title}?` });
   if (c.phase === "answered") {
     const w = saidWords(c), takes = c.say === "out";
-    return strip("answered", w.short, [keep(!takes), out(takes)], { title: takes ? `Take out ${title}?` : `Keep ${title}?`, full: w.full });
+    return strip("answered", `${w.short}${back}`, [keep(!takes), out(takes)], { title: takes ? `Take out ${title}?` : `Keep ${title}?`, full: w.full ? `${w.full}${back}` : null });
   }
   if (c.phase === "ended") return strip("ended", `${title} stays in force. Check again, or keep it.`, [...(c.open ? [go()] : []), again, keep(false)], { title: "The agent ended without an answer" });
   if (c.phase === "failed") return strip("failed", `${title} stays in force.${c.failed ? ` ${ended(c.failed)}.` : ""}`, [again, keep(false)], { title: "No agent could be started to read the code" });
@@ -57,7 +59,7 @@ export function settleMeta(d) {
 export const broughtWords = (d) => (d.waits ? "In force, waiting for you" : d.state === "check" ? "In force, being checked" : "In force");
 
 // What these depend on, for the guard after a late change.
-export const settleSig = (d) => (d ? [d.id, d.state, d.waits, d.check?.phase ?? null, d.check?.say ?? null, Boolean(d.check?.terminal), Boolean(d.check?.open)].join(":") : "");
+export const settleSig = (d) => (d ? [d.id, d.state, d.waits, d.check?.phase ?? null, d.check?.say ?? null, Boolean(d.check?.terminal), Boolean(d.check?.open), d.older?.id ?? null].join(":") : "");
 
 // The task of the agent that reads the code. p: spec code-check --begin's answer; slices: its slices, each with where (its
 // branch, in words); repos: [{ name, path, base }]; ws: the workspace's id.

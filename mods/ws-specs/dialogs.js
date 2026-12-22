@@ -21,7 +21,7 @@
 // The view calls initDialog() from its init and renderDialog() from its render.
 
 import { div, svg } from "gpui-kit";
-import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, Popup } from "gpui-base";
+import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, Popup, ScrollHandle } from "gpui-base";
 import { theme, closeOverlay, openOverlay, setShared, shared, readTextFile, writeTextFile, home, window, checking, knownAgents, notify } from "herdr";
 import { exec } from "./posix.js";
 import * as K from "./knobs.js";
@@ -33,7 +33,7 @@ import { PICK_ORDER, PICK_NAMES, pickKey, presetOwn, effectivePick, pickSummary,
 import { startCheck, readPick, presetNamed, specStatus, spec, startRecord, repoInfo, startSpec, addDocuments, listDocs, docsDirOf, resolvePick, resolveBuild } from "./launch.js";
 import { buildPickWords, buildArgs, withBuildPick, parseBuildPick, buildOwn, NO_RUN } from "./buildfacts.js";
 import { RunOn } from "./runon.js";
-import { handArgs, deleteWords } from "./viewfacts.js";
+import { handArgs, deleteWords, closesReader } from "./viewfacts.js";
 
 // Each dialog's size, for openOverlay.
 export const DIALOG_SIZE = { record: { width: 540, height: 460 }, replace: { width: 540, height: 540 }, ask: { width: 520, height: 290 }, picker: { width: 400, height: 330 },
@@ -56,14 +56,15 @@ export const openAskSpec = ({ workspace, spec }) =>
 // Add documents…: no dialog of its own, the system's file picker at once (launch.js addDocuments).
 export const openAddDocs = ({ workspace, status = null }) => addDocuments({ workspace, status });
 export const openSpecAsk = openAskSpec; // the name API.md first gave
-// Withdraw…, as tall as what it will show needs (more scroll): the decisions the spec proposed that are in force, the
-// agent building it (building) and its card's checkbox (card), as the page knows them.
+// Withdraw…, as tall as what its plan shows (no height: it follows its content, up to most of the window). Until the plan is
+// read it keeps the room that takes, as the page knows it (room): the decisions the spec proposed that are in force, the
+// agent building it (building) and its card's checkbox (card).
 export const openWithdraw = ({ workspace, spec, building = false, card = false }) => {
   const n = (spec.decisions ?? []).filter((d) => d.own === true && d.status === "accepted").length;
-  return openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, width: 540, height: (n ? 206 + Math.min(n, 5) * 60 : 176) + (building ? 56 : 0) + (card ? 58 : 0), props: { dialog: "withdraw", workspace, spec } });
+  return openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, width: 540, props: { dialog: "withdraw", workspace, spec, room: 20 + (n ? 34 + Math.min(n, 5) * 58 : 0) + (building ? 34 : 0) + (card ? 50 : 0) } });
 };
 // Delete…, a declined spec to the Trash.
-export const openDelete = ({ workspace, spec }) => openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, width: 440, height: deleteWords(spec) ? 200 : 150, props: { dialog: "delete", workspace, spec } });
+export const openDelete = ({ workspace, spec }) => openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, width: 440, props: { dialog: "delete", workspace, spec } });
 // It doesn't (state 36): Ask for changes' dialog, titled for a criterion left to check by hand; it
 // records the person's differs with their sentence (viewfacts handArgs), which herdr-ws-spec sends to
 // the criterion's slice card and its agent. criterion: { n, text, card, cardStatus, inSlice }.
@@ -1206,6 +1207,11 @@ class WithdrawDialog {
     this.busy = false;
     this.error = null;
     this.done = null;    // withdrawn, with something left to say: its lines
+    // In a small window the rows scroll: a line says so while some are out of sight. Where they end is known only after a
+    // layout, and changes with the window, so it's looked at again now and then.
+    this.scroll = ScrollHandle.new();
+    this.more = false;
+    cx.timer.every(200, (cx) => { const more = this.below(); if (more !== this.more) { this.more = more; cx.notify(); } });
     this.handle.focus();
     this.read(cx);
   }
@@ -1216,9 +1222,12 @@ class WithdrawDialog {
       cx.notify();
     });
   }
+  below() { return this.scroll.offset().y + this.scroll.viewport_size().height < this.scroll.content_size().height - 1; }
   pick(r) { return r.can === "free" ? this.picks[r.id] ?? r.choice : "stays"; }
   ready() { return Boolean(this.plan) && !this.plan.stop && !this.busy && !this.done; }
   close() { if (!this.busy) closeOverlay(this.p.overlay); }
+  // ⌘Enter withdraws, but never closes an agent: that takes the press on the button that says so.
+  keyGo(cx) { if (!this.plan?.builders.length) this.go(cx); }
   go(cx) {
     if (!this.ready()) return;
     this.busy = true; this.error = null;
@@ -1285,7 +1294,7 @@ class WithdrawDialog {
         .when(on, (el) => el.bg(t.accent).text_color(t.accent_foreground).child(svg("mods/workspace-chrome/check.svg").size(11))))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().text_size(12.5).child(`Move its card ${card.id} to the Trash too`))
-        .child(div().text_size(12).line_height("17px").text_color(t.muted).child("Otherwise it stays on the board with a note, and can't be built from.")));
+        .child(div().text_size(12).line_height("17px").text_color(t.muted).child(on ? "Its notes go with it." : "Otherwise it stays on the board with a note, and can't be built from.")));
   }
   render(_cx) {
     const t = theme(), done = this.done, rows = this.plan?.decisions ?? [], builders = this.plan?.builders ?? [], card = this.plan?.card ?? null;
@@ -1297,16 +1306,17 @@ class WithdrawDialog {
     const onClose = (_e, cx) => { cx.stop_propagation(); this.close(); };
     return v_flex().id("withdraw-dialog").track_focus(this.handle).size_full().min_h(0).p(18).bg(t.popover).text_size(13).text_color(t.foreground)
       .on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose)
-      .on_key_down((e, cx) => { if (e.key === "enter" && !e.is_held && (e.modifiers?.platform || e.modifiers?.control)) { this.go(cx); cx.stop_propagation(); } })
+      .on_key_down((e, cx) => { if (e.key === "enter" && !e.is_held && (e.modifiers?.platform || e.modifiers?.control)) { this.keyGo(cx); cx.stop_propagation(); } })
       .child(div().flex_none().text_size(15).font_semibold().child(done ? `${this.d.title} is withdrawn` : `Withdraw ${this.d.title}?`))
       .child(div().flex_none().pt(4).text_size(12.5).line_height("18px").text_color(t.muted).child(`Agents can't build it any more.${kept} You can put it back.`))
-      .child(v_flex().id("withdraw-body").flex_1().min_h(0).overflow_y_scrollbar()
+      .child(v_flex().id("withdraw-body").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll)
         .when(Boolean(done), (el) => el.pt(14).gap(8).children((done ?? []).map((x) => div().flex_none().text_size(12.5).line_height("18px").child(x))))
-        .when(!done && !this.plan && !this.error, (el) => el.child(div().pt(16).text_size(12).text_color(t.dim).child("Reading…")))
+        .when(!done && !this.plan && !this.error, (el) => el.child(div().flex_none().h(Math.max(34, Number(this.p.room) || 0)).pt(16).text_size(12).text_color(t.dim).child("Reading…")))
         .when(!done && builders.length > 0, (el) => el.children(builders.map((b) => this.builderRow(t, b))))
         .when(!done && rows.length > 0, (el) => el
           .child(div().flex_none().pt(16).pb(7).text_size(12).text_color(t.dim).border_b(1).border_color(t.border).child("Decisions it brought"))
           .children(rows.map((r) => this.row(t, r)))))
+      .when(this.more, (el) => el.child(div().flex_none().pt(6).border_t(1).border_color(t.border).text_size(12).text_color(t.dim).child("More below")))
       // Below the part that scrolls, so it's always in sight.
       .when(!done && Boolean(card), (el) => el.child(this.trashRow(t, card)))
       .when(Boolean(said) && !done, (el) => el.child(div().flex_none().pt(10).text_size(12).line_height("17px").text_color(this.error ? t.blocked : t.working).child(said)))
@@ -1348,11 +1358,13 @@ class DeleteDialog {
   }
   render(_cx) {
     const t = theme(), done = this.done, waits = deleteWords(this.d);
+    // An agent that still reads is closed with it: that takes a press on the button, not ⌘Enter.
+    const reads = closesReader(this.d);
     const onClose = (_e, cx) => { cx.stop_propagation(); this.close(); };
     const line = (x) => div().flex_none().pt(6).text_size(12.5).line_height("18px").text_color(t.muted).child(x);
     return v_flex().id("delete-dialog").track_focus(this.handle).size_full().min_h(0).p(18).bg(t.popover).text_size(13).text_color(t.foreground)
       .on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose)
-      .on_key_down((e, cx) => { if (e.key === "enter" && !e.is_held && (e.modifiers?.platform || e.modifiers?.control)) { this.go(cx); cx.stop_propagation(); } })
+      .on_key_down((e, cx) => { if (e.key === "enter" && !e.is_held && (e.modifiers?.platform || e.modifiers?.control)) { if (!reads) this.go(cx); cx.stop_propagation(); } })
       .child(div().flex_none().text_size(15).font_semibold().child(done ? `${this.d.title} is deleted` : `Delete ${this.d.title}?`))
       .child(v_flex().id("delete-body").flex_1().min_h(0).overflow_y_scrollbar()
         .when(Boolean(done), (el) => el.children((done ?? []).map(line)))

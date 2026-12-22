@@ -921,9 +921,11 @@ function withdrawnWords(s, now, sep = " ") {
 export function deleteWords(s) {
   const open = openOf(s);
   if (!open.length) return "";
-  const reads = open.some((d) => d.check?.terminal && !d.waits);
+  const reads = closesReader(s);
   return `${open.length === 1 ? `“${open[0].title}” still waits for an answer: it stays` : `${open.length} decisions still wait for an answer: they stay`} in force and won't be asked about again.${reads ? " The agent reading the code is closed." : ""}`;
 }
+// Whether deleting it closes an agent that still reads the code for it.
+export const closesReader = (s) => openOf(s).some((d) => d.check?.terminal && !d.waits);
 // Its decisions still in force that are the person's to keep or take out: those the withdrawal couldn't change, and those an
 // agent reads the code for (checkfacts.js). askedOf: the ones that wait for the person now.
 const openOf = (s) => (s?.withdrawn_at ? arr(s.withdrawn?.decisions).filter((d) => d.state === "ask" || d.state === "check") : []);
@@ -935,7 +937,7 @@ export function broughtRows(s) {
   const own = arr(s.decisions).filter((d) => d.own === true).map((d) => ({ id: d.id, title: d.title, status: d.status, state: null }));
   return (s.withdrawn ? arr(s.withdrawn.decisions) : own).map((d) => {
     const asks = Boolean(d.waits);
-    const words = d.state === "out" ? "Taken out" : d.status === "accepted" ? broughtWords(d) : d.status ? cap(d.status) : "Its file isn't there";
+    const words = d.state === "out" ? "Taken out" : d.status === "accepted" ? broughtWords(d) : d.unread ? "Its file can't be read" : d.status ? cap(d.status) : "Its file isn't there";
     return { id: d.id, title: d.title ?? d.id, words, asks };
   });
 }
@@ -944,11 +946,10 @@ export function backWords(what, json) {
   if (json?.problem && what !== "spec-back") return { lead: json.message, tail: json.problem };
   if (what === "spec-back") {
     if (json?.norecord) return { lead: "Put back without its decisions", tail: "Herdr has no record of the ones that went with it. Reopen and accept any you want in force again." };
-    const left = arr(json?.left);
-    if (left.length) return { lead: `Put back, except ${plural(left.length, "decision")}`, tail: [...left.map((x) => x.message), json.problem].filter(Boolean).join(" ") };
-    return json?.problem ? { lead: "Put back", tail: json.problem } : null;
+    const left = arr(json?.left), said = [...left.map((x) => x.message), ...arr(json?.notes), json?.problem].filter(Boolean);
+    return said.length ? { lead: left.length ? `Put back, except ${plural(left.length, "decision")}` : "Put back", tail: said.join(" ") } : null;
   }
-  return json?.state === "stays" ? { lead: json.message, tail: "" } : null;
+  return json?.state === "stays" || json?.again ? { lead: json.message, tail: "" } : null;
 }
 
 // A spec's row: { line, meta, tone }. ctx: { now, told (id -> specToldNow), pr (id -> {number, state}) }.

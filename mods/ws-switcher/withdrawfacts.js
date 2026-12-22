@@ -47,15 +47,25 @@ export function restsWords({ specs = [], cards = [] }, { short = false } = {}) {
 // One row of the plan: a decision the spec proposed that's in force. d: { id, title, repo }; rests: restsOn's answer;
 // started: everStarted's; older: { id, title } of the decision it replaced that would be in force again, or null.
 // can: "free" (Take out or Keep, the person's choice, starting on Take out), "held" (someone else rests on it),
-// "repo" (kept in a repo: changed there, by a branch and a pull request), "check" (its build started, so the records
-// can't say). Only "free" may go now. why: one line; whyAll: the same with everything named; again: said only while
-// it's on Take out.
-export function planRow(d, { rests, started = false, older = null }) {
-  const row = { id: d.id, title: d.title, specs: rests.specs, cards: rests.cards, choice: "stays", again: null };
+// "repo" (kept in a repo: changed there, by a branch and a pull request), "dark" (something that may rest on it can't be
+// read: dark, their names), "check" (its build started, so the records can't say). Only "free" may go now. why: one line;
+// whyAll: the same with everything named; again: said only while it's on Take out; older: for a later Take out.
+export function planRow(d, { rests, dark = [], started = false, older = null }) {
+  const row = { id: d.id, title: d.title, specs: rests.specs, cards: rests.cards, choice: "stays", again: null, older: null };
   if (rests.specs.length || rests.cards.length) return { ...row, can: "held", why: restsWords(rests, { short: true }), whyAll: restsWords(rests) };
   if (d.repo) { const why = `It's kept in ${d.repo}, so it's changed there`; return { ...row, can: "repo", why, whyAll: why }; }
-  if (started) { const why = "Only this spec uses it, but its build has started, so code may follow it"; return { ...row, can: "check", why, whyAll: why }; }
-  return { ...row, can: "free", choice: "out", why: "Only this spec uses it", whyAll: "Only this spec uses it", again: older ? { id: older.id, title: older.title, words: `${quoted(older.title)} is in force again` } : null };
+  if (dark.length) return { ...row, can: "dark", why: darkWords(dark, { short: true }), whyAll: darkWords(dark) };
+  if (started) { const why = "Only this spec uses it, but its build has started, so code may follow it"; return { ...row, can: "check", why, whyAll: why, older: older ? { id: older.id, title: older.title } : null }; }
+  return { ...row, can: "free", choice: "out", why: "Only this spec uses it", whyAll: "Only this spec uses it", again: againOf(older) };
+}
+// The older decision that's in force again once the one that replaced it goes: { id, title, words }, or null.
+export const againOf = (older) => (older ? { id: older.id, title: older.title, words: `${quoted(older.title)} is in force again` } : null);
+// "api and acme/checkout can't be read, so Herdr can't tell who builds on it": what can't be read may rest on it, so it stays.
+export const darkWords = (names, { short = false } = {}) => `${wordList(short && names.length > 4 ? [...names.slice(0, 3), `${names.length - 3} more`] : names)} can't be read, so Herdr can't tell who builds on it`;
+// A decision the spec brought whose own file can't be read: nothing is known of it, so it stays, and is shown.
+export function unreadRow(id, title, error = null) {
+  const why = "Its file can't be read";
+  return { id, title: title || id, specs: [], cards: [], choice: "stays", again: null, older: null, can: "unread", why, whyAll: error ? `${why}: ${String(error).replace(/[.\s]+$/, "")}` : why };
 }
 
 // What a dialog showed, as --decision <id>=out|keep|stays (each once): { ok, picks: Map(id -> choice) } or a refusal.
@@ -92,7 +102,7 @@ export function decideRows(rows, picks, { asShown = false } = {}) {
 // "“Gift codes are single use” stays in force: Checkout builds on it."
 export const staysWords = (r) => `${quoted(r.title)} stays in force: ${lowerFirst(r.whyAll ?? r.why)}.`;
 // Only a word of ours starts small: a spec's title or a card's id keeps its capital.
-const lowerFirst = (s) => String(s ?? "").replace(/^(It's|Only) /, (m) => m.toLowerCase());
+const lowerFirst = (s) => String(s ?? "").replace(/^(It's|Its|Only) /, (m) => m.toLowerCase());
 export const failedWords = (r, why) => `${quoted(r.title)} couldn't be changed (${why}). It stays in force until you answer.`;
 
 // Whether a decision that went may be put back in force: only as the withdrawal left it. d: it now ({ status } or null);
@@ -109,6 +119,22 @@ export function leftAlone(d, { spec, mark, older = null }) {
   return null;
 }
 export const leftWords = (x) => `${quoted(x.title)} was left as it is: ${x.why}.`;
+
+// What Put it back leaves to look at. off: the decisions the spec builds on that aren't in force; retired: the older ones out
+// of force again because theirs came back, each { title, specs: [{ title }] } with the specs that build on it.
+export function backNotes(title, { off = [], retired = [] }) {
+  return [
+    ...(off.length ? [`${title} builds on ${wordList(off.map((d) => quoted(d.title)))}, which ${off.length === 1 ? "isn't" : "aren't"} in force.`] : []),
+    ...retired.filter((r) => r.specs.length).map((r) => `${quoted(r.title)} is out of force again, but ${restsWords({ specs: r.specs })}.`),
+  ];
+}
+// What proposing a withdrawn spec again drops: its withdrawal's record. decisions: [{ title, state }].
+export function droppedWords(decisions) {
+  const of = (states) => arr(decisions).filter((d) => states.includes(d.state)).map((d) => quoted(d.title)), gone = of(["out"]), waits = of(["ask", "check"]);
+  return ["Its withdrawal is dropped, so Put it back can't undo it any more.",
+    ...(gone.length ? [`${wordList(gone)} ${gone.length === 1 ? "stays" : "stay"} out of force.`] : []),
+    ...(waits.length ? [`${wordList(waits)} ${waits.length === 1 ? "stays" : "stay"} in force, and nobody is asked about ${waits.length === 1 ? "it" : "them"} again.`] : [])];
+}
 
 // The branches and pull requests the spec's card names, which nothing here touches: "branch feat/gifts and pull request
 // #41", "" for none.
@@ -179,8 +205,9 @@ export const afterClosing = (message, closed) => (closed.length ? `${wordList(cl
 
 export const goneLine = (title) => `The spec ${quoted(title)} was withdrawn, so this card can't be built. Put it back in Specs to build it.`;
 export const backLine = (title) => `The spec ${quoted(title)} was put back: this card can be built again.`;
-// Where the card's file went: "Trash" (the system's own; bin: its name here), or the folder a machine without one uses.
-export const trashedWords = (id, where, bin = "Trash") => (where === "Trash" ? `${id} is in the ${bin}.` : `There's no Trash command here, so ${id} went to ${where}.`);
+// Where the card's file went: "Trash" (the system's own; bin: its name here), or the folder used where that didn't take it
+// (there's no command for it, or it failed).
+export const trashedWords = (id, where, bin = "Trash") => (where === "Trash" ? `${id} is in the ${bin}.` : `It couldn't go to the ${bin}, so ${id} went to ${where}.`);
 
 // --- An agent reads the code ---
 // A decision nothing else rests on, of a spec whose build was started, stays in force until an agent has read the code and
