@@ -295,6 +295,7 @@ export async function findResource(c, asked, t) {
       const b = await slack.browse(a, { query: want, after });
       took(t, b);
       await same(c, b.me);
+      if (b.missed?.what === "channels") throw new ConnectorError(b.missed.why, b.missed.why === "no_permission" ? "Slack refused the search (missing permission)" : "Slack couldn't search its channels just now: ask again in a few minutes");
       // The workspace's address (for the messages' links) comes from the channels' own links, when the search gave them.
       hits = b.channels.filter((x) => norm(x.name) === want && !x.archived).map((x) => ({ id: x.id, name: `#${x.name}`, ...(b.origin ? { origin: b.origin } : {}) }));
       if (hits.length || !b.cursors.ch) break;

@@ -27,9 +27,9 @@ import {
 import { SetupPage } from "./setuppage.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
-import { foundRows, isOn, press, takeOut, lookTicket, takeLook, pickedRows, asksWho, whyNot, picked, personName } from "./slackpick.js";
+import { foundRows, isOn, press, takeOut, lookTicket, takeLook, saidNow, pickedRows, asksWho, whyNot, picked, personName } from "./slackpick.js";
 import { STORE_KEY as CONNECTORS_KEY, identityLabel, PICKS, pickable, accountStep, newAccounts, pickAccount, browseTicket, takeBrowse, pickerView, selectionWhy, unlisted,
-  addWay, ASK_KEY as CONNECTORS_ASK_KEY, CLAUDE_CONNECTORS_URL, GH_LOGIN_COMMAND, GH_REFRESH_COMMAND, FURTHER_COST } from "./connfacts.js";
+  addWay, ASK_KEY as CONNECTORS_ASK_KEY, CLAUDE_CONNECTORS_URL, GH_LOGIN_COMMAND, GH_REFRESH_COMMAND, FURTHER_COST, REGRANT } from "./connfacts.js";
 
 // Asks other screens leave for this one (the Agents row's menu: Remove…): { ws, agent, tab?: "report" | "setup", remove?, add?, approve?, at }.
 const INTENT_KEY = "workspaces.always.intent";
@@ -256,7 +256,7 @@ export default class Agent extends View {
       // A form left for Connect: back on this agent's Setup as it was (its picks, boxes and what was listed).
       const pk = this.parked;
       if (pk && !this.form && a0 && pk.key === `${a0.ws}/${a0.id}`) {
-        if (Date.now() - pk.at < PARK_MS) { this.show("setup"); this.openForm(pk.form, pk.boxes); this.parked = pk; } else this.parked = null;
+        if (Date.now() - pk.at < PARK_MS) { this.show("setup"); this.openForm(pk.form, pk.boxes); this.parked = pk; if (pk.form.waits?.length) this.lookTalks(a0, cx); } else this.parked = null;
       }
       if (o && Date.now() - (this.accountsAt ?? 0) > 60e3) this.lookAccounts(cx);
       // While you were away: kept as it was when the screen came up, and the visit moves on (nothing is handled).
@@ -630,8 +630,10 @@ export default class Agent extends View {
     const f = this.form;
     if (!f) return;
     f.connectFrom = conns.map((c) => c.id);
-    this.parked = { key: `${a.ws}/${a.id}`, at: Date.now(), form: f, boxes: Object.fromEntries(Object.entries(this.boxSpec ?? {}).map(([k, [, ph, rows, enter]]) => [k, [String(this.boxes?.[k]?.value() ?? ""), ph, rows, enter]])) };
+    this.parked = { key: `${a.ws}/${a.id}`, at: Date.now(), form: f, boxes: this.typed() };
   }
+  // The open form's boxes as they stand, to open it with again.
+  typed() { return Object.fromEntries(Object.entries(this.boxSpec ?? {}).map(([k, [, ph, rows, enter]]) => [k, [String(this.boxes?.[k]?.value() ?? ""), ph, rows, enter]])); }
   // Add from a form: parked, and Connectors opens on adding that service's account (service null: on the list, to check one).
   connectHere(a, service, conns) {
     this.park(a, conns);
@@ -655,7 +657,8 @@ export default class Agent extends View {
 
   // Load, or list more of, what the picked account holds: the connectors' browse (names and ids, after checking it's
   // still the verified account), or for a Slack token the built-in reader's --browse (the token bound by
-  // herdr-ws-secret, never seen here). An answer for an account no longer picked, or for an older load, is dropped.
+  // herdr-ws-secret, never seen here). An answer for an account no longer picked, or for an older load, is dropped; a form
+  // left for Connectors gets its answer too, so it isn't still loading when it comes back.
   // box: the search box whose words a Slack account is searched for.
   loadBrowse(a, cx, { more = false, box = "slchan" } = {}) {
     const f = this.form;
@@ -673,7 +676,6 @@ export default class Agent extends View {
         ? await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${app}/mods/ws-switcher/connectors/cli.js`, "browse", "--ws", a.ws, "--connection", t.connection, ...(t.query ? ["--query", t.query] : []), ...(t.after ? ["--after", t.after] : [])], { timeout: 240000 }).catch(() => null)
         : await exec(`${app}/mods/ws-switcher/bin/herdr-ws-secret`, ["run", "--workspace", a.ws, "--timeout", "20", "--env", `SLACK_TOKEN=${secret}`, "--",
           "node", `${app}/mods/ws-switcher/always/slack-read.mjs`, "--browse"], { timeout: 30000 }).catch(() => null);
-      if (this.form !== f) return;
       let j = null;
       try { j = JSON.parse(String(r?.stdout ?? "").trim() || "null"); } catch { j = null; }
       if (!t.connection && !j?.ok) {
@@ -689,7 +691,7 @@ export default class Agent extends View {
       if (d && !t.after) {
         if (f.kind === "slack") {
           Object.assign(f, { team: d.team, teamName: d.teamName, origin: d.origin, me: d.me?.id ?? f.me, meName: d.me?.name ?? null });
-          if (this.box("slname") && !this.val("slname")) this.box("slname").set_value(`Slack · ${d.teamName}`);
+          if (this.form === f && this.box("slname") && !this.val("slname")) this.box("slname").set_value(`Slack · ${d.teamName}`);
         } else Object.assign(f, { me: d.me?.id ?? null, meName: d.me?.name ?? null });
       }
       cx.notify();
@@ -768,8 +770,10 @@ export default class Agent extends View {
   // only, never a message) and picked in any mix, a person for your DM with them (slackpick.js has the rules).
   openSlackForm(a, src) {
     const m = src?.meta?.kind === "slack" ? src.meta : null, search = (cx) => this.loadBrowse(a, cx), who = (cx) => this.loadBrowse(a, cx, { box: "slwho" });
-    this.openForm({ kind: "slack", edit: src?.id ?? null, title: src?.title ?? null, secret: null, connection: m?.connection ?? null, browse: null, gen: 0, team: m?.team ?? null, teamName: m?.teamName ?? null,
-      origin: m?.origin ?? null, me: m?.me ?? null, meName: null, chans: { ...(m?.channels ?? {}) }, kinds: { ...(m?.kinds ?? {}) }, people: { ...(m?.people ?? {}) }, waits: [], looking: null, dms: {}, said: null, from: null,
+    // A name Herdr gave it ("Slack · Acme", "Slack · Acme 2") goes with its account; one somebody typed stays.
+    const own = Boolean(m?.connectionName) && String(src.title).replace(/ \d+$/, "") === `Slack · ${m.connectionName}`;
+    this.openForm({ kind: "slack", edit: src?.id ?? null, title: src?.title ?? null, named: own ? m.connection : null, secret: null, connection: m?.connection ?? null, browse: null, gen: 0, team: m?.team ?? null, teamName: m?.teamName ?? null,
+      origin: m?.origin ?? null, me: m?.me ?? null, meName: null, chans: { ...(m?.channels ?? {}) }, kinds: { ...(m?.kinds ?? {}) }, people: { ...(m?.people ?? {}) }, waits: [], looking: null, dms: { ...(m?.dms ?? {}) }, said: null, from: null,
       everyone: !Object.keys(m?.people ?? {}).length, adding: false, lookback: m?.lookbackDays ?? 7 }, {
       slchan: ["", "A person or a channel", 0, search], slwho: ["", "A person", 0, who],
     });
@@ -786,8 +790,9 @@ export default class Agent extends View {
     const note = (id, text, tone = "dim") => div().id(id).mt(4).text_size(11.5).text_color(t[tone] ?? t.dim).child(text);
     const head = (id, text) => div().id(id).mt(16).mb(6).text_size(11.5).text_color(t.muted).child(text);
     const choosing = !c || Boolean(f.choosing), who = c?.identity, whose = !who ? "" : `${c.name}${who.teamName && who.teamName !== c.name ? ` (${who.teamName})` : ""}, as ${who.userName}`;
-    const rows = pickedRows(f), page = this.part(t, "slack-picks", rows, PICK_ROWS, { link }), out = [];
-    const go = (cx) => send({ source: { kind: "slack", id: f.edit ?? undefined, title: f.title || this.freeTitle(a, `Slack · ${c?.name ?? ""}`), connection: f.connection, team: who?.team ?? f.team, ...picked(f), lookbackDays: f.lookback } }, null, cx);
+    const rows = pickedRows(f), page = this.part(t, "slack-picks", rows, PICK_ROWS, { link }), said = saidNow(f), out = [];
+    const title = () => (f.title && (!f.named || f.named === f.connection) ? f.title : this.freeTitle(a, `Slack · ${c?.name ?? ""}`));
+    const go = (cx) => send({ source: { kind: "slack", id: f.edit ?? undefined, title: title(), connection: f.connection, team: who?.team ?? f.team, ...picked(f), lookbackDays: f.lookback } }, null, cx);
     if (c && !choosing) out.push(...this.slackSearch(t, a, f, "slchan", c.name, { btn, link, note }));
     if (rows.length) {
       out.push(head("always-sl-picks-head", "It will read"), v_flex().id("always-sl-picks").children(page.rows.map((x, i) => h_flex().id(`always-sl-pick-${i}`).h(30).gap(10).items_center().border_b(1).border_color(t.border).text_size(12.5)
@@ -795,8 +800,8 @@ export default class Agent extends View {
         .child(h_flex().id(`always-sl-out-${i}`).w(22).h(22).flex_none().items_center().justify_center().rounded(4).cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.selected).text_color(t.foreground)).tooltip("Take it out")
           .on_click((_e, cx) => { takeOut(f, x.key); cx.notify(); }).child("×")))), ...page.nav);
     }
-    if (f.said) out.push(h_flex().id("always-sl-said").mt(6).gap(10).items_start().child(div().flex_1().min_w(0).text_size(11.5).text_color(t.working).child(f.said.text))
-      .when(Boolean(f.said.again), (el) => el.child(link("always-sl-again", "Try again", (cx) => this.lookTalks(a, cx, true)))));
+    if (said) out.push(h_flex().id("always-sl-said").mt(6).gap(10).items_start().child(div().flex_1().min_w(0).text_size(11.5).text_color(t.working).child(said.text))
+      .when(said.again, (el) => el.child(link("always-sl-again", "Try again", (cx) => this.lookTalks(a, cx, true)))));
     if (asksWho(f)) out.push(...this.slackWho(t, a, f, c, { btn, link, note, head }));
     if (rows.length) out.push(head("always-sl-back-head", "Start with the last"), this.chips(t, [3, 7, 14].map((d) => ({ id: `always-sl-back-${d}`, label: `${d} days`, on: f.lookback === d, go: () => { f.lookback = d; } }))));
     return v_flex().id(editing ? "always-slack-edit" : "always-slack").mt(8).p(12).rounded(8).bg(t.raised)
@@ -806,7 +811,17 @@ export default class Agent extends View {
       .when(choosing, (el) => el.child(div().mt(8).child(this.accountPart(t, a, f, "always-sl", { btn, link, note }))))
       .children(out)
       .child(this.formFoot(t, editing ? ["always-sl-save", "Save Slack"] : ["always-sl-add", "Add Slack"], editing ? "always-sl-close-edit" : "always-sl-close", go, whyNot(f), { btn, busy,
-        side: editing ? null : link("always-sl-token", "Use a Slack token instead", (cx) => { this.openSlackTokenForm(a, null, cx); cx.notify(); }) }));
+        side: editing ? null : link("always-sl-token", "Use a Slack token instead", (cx) => this.otherSlack(a, cx)) }));
+  }
+  // Between the two ways of reading Slack, a connected account and a token: the form left is there again, as it was, on the
+  // way back.
+  otherSlack(a, cx) {
+    const f = this.form, was = { form: f, boxes: this.typed() }, back = f.other ?? null;
+    f.other = null;
+    if (back) this.openForm(back.form, back.boxes); else if (f.token) this.openSlackForm(a, null); else this.openSlackTokenForm(a, null, cx);
+    this.form.other = was;
+    if (this.form.waits?.length) this.lookTalks(a, cx);
+    cx.notify();
   }
   // The search box and what it found: people first (a person is your DM with them), then channels. only: people alone,
   // for whose messages count. What's found stays under the box it was searched from, and goes when the box is emptied.
@@ -819,11 +834,12 @@ export default class Agent extends View {
       .child(btn(`${idp}-search`, steady(loading && mine ? "Searching…" : "Search", "Searching…"), false, go, { off: !q || loading || more }));
     if (loading && mine) return [box, note(`${idp}-loading`, "About 10 seconds. It reads names, never messages.", "muted")];
     const has = (x) => v.actions.includes(x), stop = Boolean(v.text) && v.state !== "no_match";
-    const none = Boolean(d && q && !all.length), told = !none ? "" : only ? `No one in ${account} matches “${d.query}”. Try part of their name.` : v.text ?? `Nothing in ${account} matches “${d.query}” so far.`;
+    const missed = d && q ? d.missed ?? null : null, none = Boolean(d && q && !all.length) && !missed, told = !none ? "" : only ? `No one in ${account} matches “${d.query}”. Try part of their name.` : v.text ?? `Nothing in ${account} matches “${d.query}” so far.`;
     return [box,
       !d && !b.error && !only && !pickedRows(f).length ? note(`${idp}-hint`, "Any mix works: only DMs, only channels, or both.", "muted") : null,
       stop ? note(`${idp}-${["error", "rate", "plan"].includes(v.state) ? "error" : v.state}`, v.text, "blocked") : null,
       none ? note(`${idp}-nomatch`, told, "working") : null,
+      missed && (!only || missed.what === "people") ? note(`${idp}-missed`, `Slack ${missed.why === "no_permission" ? "doesn't let this account search" : "couldn't search"} ${missed.what}${missed.why === "no_permission" ? "" : " this time"}${all.length ? `, so only ${missed.what === "people" ? "channels" : "people"} are listed` : ""}. ${missed.why === "no_permission" ? `${REGRANT.slack}, then search again.` : "Press Search to try again."}`, "working") : null,
       all.length > 0 && q ? v_flex().id(`${idp}-found`).mt(8).flex_none().rounded(6).border_1().border_color(t.border).children(hits.rows.map((x, i) => {
         const on = only ? Object.hasOwn(f.people, x.id) : isOn(f, x);
         return h_flex().id(`${idp}-row-${i}`).h(30).px(10).gap(10).items_center().cursor_pointer().when(i > 0, (el) => el.border_t(1).border_color(t.border)).when(on, (el) => el.bg(t.selected)).hover((s) => s.bg(t.selected)).text_size(12.5)
@@ -935,7 +951,7 @@ export default class Agent extends View {
         .child(field("slme", "Your user id (U…)", "", "")))
       .child(field("slname", "Name", "", ""))
       .child(this.formFoot(t, editing ? ["always-sl-save", "Save Slack source"] : ["always-sl-add", "Add Slack source"], editing ? "always-sl-close-edit" : "always-sl-close", (cx) => send({ source: fields() }, null, cx), why, { btn, busy,
-        side: editing ? null : link("always-sl-connected", "Use a connected account instead", (cx) => { this.openSlackForm(a, null); cx.notify(); }) }));
+        side: editing ? null : link("always-sl-connected", "Use a connected account instead", (cx) => this.otherSlack(a, cx)) }));
   }
 
   // + GitHub (src null) or a GitHub source's Edit: a connected GitHub account (none picked for the person), then its

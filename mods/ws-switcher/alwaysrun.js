@@ -133,6 +133,8 @@ export class AlwaysRunner {
     this.lastScan = 0;
   }
   root() { return `${this.home()}/${ROOT}`; }
+  // The folder of Herdr's own readers, beside the secrets command it was given.
+  readers() { return String(this.secretCli?.() ?? "").replace(/\/bin\/[^/]+$/, "/always/"); }
   // Settings > Accounts as preflight reads it, for Claude or Codex (Pi keeps no accounts there: always go). For Codex
   // a cache that says signed out is looked at again in its home (an auth.json, or a login kept in the keyring), as
   // the automations' runner does, since its cache can say so when its app-server only didn't answer. A Codex turn
@@ -317,7 +319,7 @@ export class AlwaysRunner {
     if (!cur) {
       const pin = await pinSource(this.exec, src0);
       if (!isApproved(src0, pin)) {
-        const why = pin.startsWith("unpinnable") ? "Its command can't be pinned: change it to name its script" : pin.startsWith("missing") ? "Its program or script isn't there any more" : approvalChange(src0, pin) === "reader" ? "Herdr's own reader for it changed with an update: approve it again" : "Its command, folder, script or scope changed since it was approved: approve it again";
+        const why = pin.startsWith("unpinnable") ? "Its command can't be pinned: change it to name its script" : pin.startsWith("missing") ? "Its program or script isn't there any more" : approvalChange(src0, pin, this.readers()) === "reader" ? "Herdr's own reader for it has changed since it was approved: approve it again" : "Its command, folder, script or scope changed since it was approved: approve it again";
         await this.editState(a0, (st) => recordFailure(st, sid, { error: why, kind: "approval", now }));
         return { ok: false, error: "not approved" };
       }

@@ -545,7 +545,7 @@ const shortFinding = (f, now) => {
     ref: pick?.ref ?? null, refAt: pick?.at ?? null, refBy: pick?.author ?? null, firstRef: first?.ref ?? null, firstAt: first?.at ?? null, firstBy: first?.author ?? null, updated: f.updated ?? null };
 };
 // setup: how its setup stands (setupfacts setupBrief): being drafted, or a running agent's change waiting for Save.
-export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.now(), hashes = {}, setup = null } = {}) {
+export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.now(), hashes = {}, readers = null, setup = null } = {}) {
   // The demo is what it shows until the agent has a source of its own; then its live report.
   const demoOk = Boolean(demo && belongsTo(a, demo)) && showsDemo(a);
   const st = demoOk ? demo : live && belongsTo(a, live) ? live : null;
@@ -586,7 +586,7 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
       const c = live && belongsTo(a, live) ? live.checks?.[s.id] ?? {} : {};
       const w = arr(a.watches).find((x) => arr(x.sources).includes(s.id));
       const checking = c.checking && now - c.checking < SOURCE_TIMEOUT_MS * PAGES_MAX + REVIEW_TIMEOUT_MS * PAGES_MAX ? c.checking : null;
-      return { id: s.id, title: s.title, meta: sourceMeta(s.meta), view: approvalView(s, hashes[s.id] ?? "none"), lastOk: c.lastOk ?? null, lastAttempt: c.lastAttempt ?? null,
+      return { id: s.id, title: s.title, meta: sourceMeta(s.meta), view: approvalView(s, hashes[s.id] ?? "none", readers), lastOk: c.lastOk ?? null, lastAttempt: c.lastAttempt ?? null,
         lastError: c.lastError ?? null, errorKind: c.errorKind ?? null, waiting: c.waiting ?? null, checking,
         missing: missingOf(c),
         gap: Boolean(c.lastError) && !a.paused && sourceWatched(a, s.id, now),
@@ -695,9 +695,9 @@ export function newSource({ id, title = "", command, folder, scope = "", scopeMa
 
 // What a source is, for the screen's forms (never a token, never message text): { kind: "slack", secret, team,
 // teamName, origin, channels { id: label }, kinds { id: "dm" | "group" | "private" } (only for the conversations that
-// aren't plain channels, none when they all are), people { id: name } (whose messages count in the channels; none:
-// everyone's), me, lookbackDays } | { kind: "github", connection,
-// connectionName, me (the numeric GitHub user id), meName (the login), repos { "<repository id>": "owner/name" } } |
+// aren't plain channels, none when they all are), dms { "<person id>": "<their DM's id>" } (whose DMs they are, when picked by
+// name), people { id: name } (whose messages count in the channels; none: everyone's), me, lookbackDays } | { kind: "github",
+// connection, connectionName, me (the numeric GitHub user id), meName (the login), repos { "<repository id>": "owner/name" } } |
 // { kind: "googlecalendar", connection, connectionName, me (the Google account's address), calendars { "<calendar id>":
 // name }, range { days } | { from, to } } | { kind: "gmail", connection, connectionName, me (the address), labels
 // { "<label id>": name } } | { kind: "markdown", file } | { kind: "custom" }. Bounded: 200 channels and 200 people at
@@ -768,6 +768,12 @@ export function kindsOf(kinds, channels) {
   const l = Object.keys(obj(channels) ?? {}).filter((id) => TALK_KINDS.includes(obj(kinds)?.[id])).map((id) => [id, kinds[id]]);
   return l.length ? Object.fromEntries(l) : null;
 }
+// The people whose DMs are picked, { "<person id>": "<their DM's id>" }, so they show as picked when the read is opened
+// again; or null.
+export function dmsOf(dms, channels) {
+  const l = Object.entries(obj(dms) ?? {}).filter(([who, id]) => SLACK_USER.test(who) && Object.hasOwn(obj(channels) ?? {}, id));
+  return l.length ? Object.fromEntries(l) : null;
+}
 const dmWith = (m, id) => { const l = labelOf(obj(m?.channels)?.[id]), who = obj(m?.kinds)?.[id] ? l : l.replace(/^DM(?::| with\b)?\s*/, ""); return !who || who === id || SLACK_USER.test(who) ? null : who; };
 // One conversation in the words people use: "DM with Avery", "Group DM “Launch crew”", "#launch", "🔒 leads" (lock: false:
 // "#leads", for a model's input).
@@ -778,14 +784,15 @@ export function talkWords(m, id, { lock = true } = {}) {
 }
 // "Avery", "Avery and Sam", "Avery, Sam and Jo".
 export const andWords = (l) => (l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")}${l.slice(0, -1).some((x) => x.includes(" and ")) && l.length === 2 ? "," : ""} and ${l.at(-1)}`);
-// Every conversation picked in one line, none left out: "DMs with Avery and Sam, the group DM “Launch crew”, #launch and 🔒 leads".
-export function talksWords(m) {
+// Every conversation picked in one line, none left out: "DMs with Avery and Sam, the group DM “Launch crew”, #launch and 🔒 leads"
+// (yours: as it goes on in a sentence, "your DMs with Avery and Sam, …").
+export function talksWords(m, { yours = false } = {}) {
   const ids = Object.keys(obj(m?.channels) ?? {}), of = (k) => ids.filter((id) => talkKind(m, id) === k);
   const who = of("dm").map((id) => dmWith(m, id)), named = who.filter(Boolean), bare = who.length - named.length;
-  const l = [...(named.length ? [`${named.length > 1 ? "DMs" : "DM"} with ${andWords(named)}`] : []), ...(bare ? [bare > 1 ? `${bare} direct messages` : "a direct message"] : []),
+  const l = [...(named.length ? [`${yours ? "your " : ""}${named.length > 1 ? "DMs" : "DM"} with ${andWords(named)}`] : []), ...(bare ? [bare > 1 ? `${bare} direct messages` : "a direct message"] : []),
     ...of("group").map((id) => `the group DM “${labelOf(m.channels[id]) || id}”`), ...ids.filter((id) => isChannel(m, id)).map((id) => talkWords(m, id))];
   const s = andWords(l);
-  return s.charAt(0).toUpperCase() + s.slice(1);
+  return yours ? s : s.charAt(0).toUpperCase() + s.slice(1);
 }
 // Whose messages count in the channels, or null with no channel picked (in a DM or a group DM everyone's do).
 export function whoWords(m) {
@@ -803,9 +810,9 @@ export function sourceMeta(m) {
     // read through, never a secret. Its team is the workspace's name as Slack's connector gives it (lowercase).
     const conn = SLACK_CONNECTION.test(str(x.connection)) ? x.connection : null;
     const via = conn && obj(x.via)?.kind === "claude" && /^(main|[a-z0-9][a-z0-9_-]{0,31})$/.test(str(x.via.account)) ? { kind: "claude", account: x.via.account } : null;
-    const channels = pick(x.channels, SLACK_CHANNEL), kinds = kindsOf(x.kinds, channels);
+    const channels = pick(x.channels, SLACK_CHANNEL), kinds = kindsOf(x.kinds, channels), dms = dmsOf(x.dms, channels);
     return { kind: "slack", secret: !conn && SECRET_NAME.test(str(x.secret)) ? x.secret : null, team: conn ? labelOf(x.team).toLowerCase() || null : SLACK_TEAM.test(str(x.team)) ? x.team : null, teamName: labelOf(x.teamName) || null,
-      origin: SLACK_ORIGIN.test(str(x.origin)) ? x.origin : null, channels, ...(kinds ? { kinds } : {}), people: pick(x.people, SLACK_USER),
+      origin: SLACK_ORIGIN.test(str(x.origin)) ? x.origin : null, channels, ...(kinds ? { kinds } : {}), ...(dms ? { dms } : {}), people: pick(x.people, SLACK_USER),
       me: SLACK_USER.test(str(x.me)) ? x.me : null, lookbackDays: lookbackOf(x.lookbackDays),
       ...(conn ? { connection: conn, connectionName: labelOf(x.connectionName) || null, meName: labelOf(x.meName) || null, via } : {}) };
   }
@@ -1136,24 +1143,28 @@ export function sourceIdentity(src, scriptHash = "none") {
 export const positionOwner = (src) => (src?.meta?.connection ? `${src.meta.connection}/${src.meta.team ?? ""}/${src.meta.me ?? ""}` : null);
 export const isApproved = (src, scriptHash = "none") => pinUsable(scriptHash) && Boolean(src?.approval?.identity) && src.approval.identity === sourceIdentity(src, scriptHash);
 export const approveSource = (src, scriptHash = "none", now = Date.now()) => ({ ...src, approval: { identity: sourceIdentity(src, scriptHash), at: now } });
-// Why a source approved before doesn't count as approved now: "reader" when all that changed since is Herdr's own reader
-// (an update of Herdr brings one: mods/ws-switcher/always/*.mjs), "other" for anything else; null when it was never
-// approved, still is, or its files can't be pinned now.
-export function approvalChange(src, scriptHash = "none") {
+// Why a source approved before doesn't count as approved now: "reader" when all that changed since is one of Herdr's own
+// readers (an update of Herdr brings them), a file right in `readers`, the folder they're installed in; "other" for anything
+// else, a script of the same name anywhere else included; null when it was never approved, still is, or its files can't be
+// pinned now.
+export function approvalChange(src, scriptHash = "none", readers = null) {
   if (!src?.approval?.identity || !pinUsable(scriptHash) || isApproved(src, scriptHash)) return null;
   let was; try { was = obj(JSON.parse(src.approval.identity)); } catch { was = null; }
   if (!was || !pinUsable(was.script)) return "other";
   const now = JSON.parse(sourceIdentity(src, scriptHash)), rest = (x) => JSON.stringify({ ...x, script: null });
   const parts = (s) => new Map(s.split(";").map((x) => { const i = x.lastIndexOf("="); return [x.slice(0, i), x.slice(i + 1)]; }));
   const a = parts(was.script), b = parts(now.script), changed = [...new Set([...a.keys(), ...b.keys()])].filter((k) => a.get(k) !== b.get(k));
-  return rest(was) === rest(now) && changed.length && changed.every((k) => a.has(k) && b.has(k) && /\/ws-switcher\/always\/[a-z-]+\.mjs$/.test(k)) ? "reader" : "other";
+  return rest(was) === rest(now) && changed.length && changed.every((k) => a.has(k) && b.has(k) && Boolean(readers) && k.startsWith(readers) && /^[a-z-]+-read\.mjs$/.test(k.slice(readers.length))) ? "reader" : "other";
 }
-// What the approval screen shows, word for word.
-export function approvalView(src, scriptHash = "none") {
-  const pin = String(scriptHash ?? "");
+// A source as it would be approved now: a connected Slack read's words are made again from what it reads while it waits for
+// approval, so one saved when they ended "and 4 more" names every conversation before anybody approves it.
+export const toApprove = (src, scriptHash = "none") => (src?.meta?.kind === "slack" && src.meta.connection && !isApproved(src, scriptHash) ? { ...src, scope: connectorSlackScope(sourceMeta(src.meta)).slice(0, CONNECTED_SCOPE_MAX) } : src);
+// What the approval screen shows, word for word. readers: the folder of Herdr's own readers.
+export function approvalView(saved, scriptHash = "none", readers = null) {
+  const pin = String(scriptHash ?? ""), src = toApprove(saved, scriptHash);
   const script = pinUsable(pin) ? pin.split(";").map((x) => { const [k, v] = x.split("="); return k === "program" ? `runs ${v}` : `${k} · sha256 ${v.slice(0, 16)}…`; }).join(" · ") : pin || "not pinned yet";
   return { identity: sourceIdentity(src, scriptHash), pinned: pinUsable(pin), command: src.command, folder: src.folder, scope: src.scope || "(none given)", script,
-    secrets: arr(src.secretEnv).map((p) => `${p.name} as $${p.env}`), origins: arr(src.origins), folders: arr(src.folders), limit: src.limit, approved: isApproved(src, scriptHash), changed: approvalChange(src, scriptHash) };
+    secrets: arr(src.secretEnv).map((p) => `${p.name} as $${p.env}`), origins: arr(src.origins), folders: arr(src.folders), limit: src.limit, approved: isApproved(src, scriptHash), changed: approvalChange(saved, scriptHash, readers) };
 }
 // A vault rename (ADR: renaming a secret renames what names it): every source in a workspace's agents file that binds
 // oldName gets newName, and an approval that was valid for the old binding stays valid. { file, changed: [agent/source] }.

@@ -22,7 +22,6 @@ import { holds, outer } from "./guard.js";
 import { slackIdentityOf, label } from "../connfacts.js";
 
 const CHANNEL = /^[CGD][A-Z0-9]{6,}$/, USER = /^[UW][A-Z0-9]{6,}$/, TS = /^\d{1,12}\.\d{1,6}$/;
-const ORIGIN = /^https:\/\/([a-z0-9-]+)\.slack\.com\b/;
 const str = (v) => (typeof v === "string" ? v : "");
 const arr = (v) => (Array.isArray(v) ? v : []);
 
@@ -268,18 +267,40 @@ function messagesOf(r, list, counts = () => true) {
   }
   return { messages, unmatched, missed };
 }
-// What a channel search returned, section by section: [{ id, name }] (each has a "Name: #x" line and a link that ends in
-// the conversation's id). Empty when the connector words its answer another way.
-const sectionsOf = (text) => text.split(/\n(?=#{2,} |-{3,})/);
-const foundChannels = (text) => sectionsOf(text).map((s) => ({ id: /\/archives\/([CGD][A-Z0-9]{6,})/.exec(s)?.[1] ?? null, name: /^Name: *#?(.+?) *$/m.exec(s)?.[1] ?? null, private: /^Channel Type: *private/m.test(s) })).filter((x) => x.id && x.name);
-// What a people search returned, person by person: [{ id, name, title, team }] (team: the workspace in their own link, the
-// section's last one, so nothing a person writes about themselves stands for it). Empty when it's worded another way.
-function foundPeople(text) {
-  const line = (s, k) => new RegExp(`^${k}: *(.+?) *$`, "m").exec(s)?.[1] ?? null;
-  return sectionsOf(text).map((s) => {
-    const id = /^User ID: *([UW][A-Z0-9]{6,}) *$/m.exec(s)?.[1] ?? null, at = [...s.matchAll(/^Permalink: .*?https:\/\/([a-z0-9-]+)\.slack\.com\/team\/([UW][A-Z0-9]{6,})/gm)].at(-1);
-    return { id, name: line(s, "Name"), title: line(s, "Title"), team: at && at[2] === id ? at[1] : null };
-  }).filter((x) => x.id && x.name);
+// --- what a search really returned ---
+// The connector answers with one text: "## Channels (2 results)", then for each a heading ("### Result 1 of 2") and its lines,
+// "Name: …" first and "Permalink: …" near the end; or "No results found." (seen in December 2026). In between is what people
+// write (a channel's topic and purpose, someone's title), which can hold anything, a line in this very layout too. So a line
+// is read from the end it's surely the connector's own at, and headings that don't count up as they should make the whole
+// answer one Herdr can't read. Null: not in this form.
+function resultsIn(text) {
+  const [, ...x] = text.split(/^### Result (\d+) of (\d+)[ \t]*$/m), out = [];
+  if (!x.length) return /^No results found\b/m.test(text) ? [] : null;
+  for (let i = 0; i < x.length; i += 3) {
+    if (Number(x[i]) !== out.length + 1 || x[i + 1] !== x[1]) return null;
+    out.push(x[i + 2]);
+  }
+  return out.length === Number(x[1]) ? out : null;
+}
+const lineIn = (s, name, at) => [...s.matchAll(new RegExp(`^${name}:[ \\t]*(.*?)[ \\t]*$`, "gm"))].at(at)?.[1] ?? null;
+const hostIn = (link) => /https:\/\/([a-z0-9-]+)\.slack\.com\//.exec(link)?.[1] ?? null;
+// One result: { id, name, kind, archived? } or { id, displayName, title? }, each with host (the workspace in its own link).
+function channelIn(s) {
+  const link = lineIn(s, "Permalink", -1) ?? "", id = /\/archives\/([CGD][A-Z0-9]{6,})\b/.exec(link)?.[1], name = label((lineIn(s, "Name", 0) ?? "").replace(/^#/, ""), 80);
+  return id && name ? { id, name, kind: /^private/.test(lineIn(s, "Channel Type", -1) ?? "") ? "private" : "public", member: true, ...(lineIn(s, "Is Archived", -1) === "true" ? { archived: true } : {}), host: hostIn(link) } : null;
+}
+function personIn(s) {
+  const id = lineIn(s, "User ID", 0) ?? "", name = lineIn(s, "Name", 0), title = label(lineIn(s, "Title", 0), 80), link = lineIn(s, "Permalink", -1) ?? "";
+  return USER.test(id) && name != null ? { id, displayName: label(name, 80) || `ID ending ${id.slice(-4)}`, ...(title ? { title } : {}), host: link.includes(`/team/${id}`) ? hostIn(link) : null } : null;
+}
+// One search's answer: { list, next: the cursor of the page after it }, or null when Slack gave none.
+function searched(r, tool, one, what) {
+  const c = r.ledger.of(tool).filter((x) => !x.isError).at(-1), o = outer(c);
+  if (!c) return null;
+  const list = resultsIn(typeof o?.results === "string" ? o.results : c.text)?.map(one);
+  if (!list || list.includes(null)) throw misshapen(r, `Slack's connector lists ${what} in a way Herdr doesn't know`);
+  const next = /cursor[^A-Za-z0-9+/=_-]{1,12}([A-Za-z0-9+/=_-]{4,1200})/i.exec(typeof o?.pagination_info === "string" ? o.pagination_info : "")?.[1] ?? null;
+  return { list: list.filter((x, i) => list.findIndex((y) => y.id === x.id) === i), next };
 }
 // The handles of people whose profiles the run read: { "<user id>": "avery" }.
 const handlesOf = (r) => new Map(r.ledger.of("slack_read_user_profile", (i) => Boolean(i.user_id)).filter((c) => !c.isError)
@@ -292,75 +313,70 @@ export async function identity(account, opts = {}) {
   return { identity: id, usage: r.usage, calls: r.calls };
 }
 
-// Setup's search: channels and people whose names match the words (20 each a page; after: the cursors an earlier answer
-// gave). Names and ids only: { me, channels: [{ id, name, kind: "public" | "private", archived? }], users: [{ id, name (the
-// handle, when it was read), displayName, title? }], origin, peopleOrigin, … }. A person's name, title and link are read
-// from Slack's answer itself. People who share a name get their handles, from their profiles in the same run, so they can be
-// told apart. The workspace's address comes from the channels' links, or (peopleOrigin) from the people's.
-const PROFILES_MAX = 10;
+// The handles of these people, from their own profiles, in a short run of its own (a Map, empty when it can't be made: what
+// it's for is told apart another way then). me: who the search ran as.
+async function handlesFor(account, ids, me, opts) {
+  const spec = { op: "people", profile: { tool: "slack_read_user_profile", args: {} }, reads: ids.map((id) => ({ tool: "slack_read_user_profile", args: { user_id: id } })) };
+  try {
+    const r = await readRun({ ...opts, account, service: "slack", op: "identity", schema: { type: "object", required: ["me"], properties: { me: PROFILE } },
+      task: { words: `${PROFILE_WORDS} Then call slack_read_user_profile once for each entry in the task's reads, with exactly its arguments. Copy nothing else from the answers.`, spec, rules: [PROFILE_RULE, ...spec.reads.map((x) => ({ ...PROFILE_RULE, args: x.args }))] } });
+    const who = meOf(r, r.output?.me);
+    return who.team === me.team && who.user === me.user ? handlesOf(r) : new Map();
+  } catch { return new Map(); }
+}
+
+// Setup's search: channels and people whose names match the words (20 each a page; after: { ch, us, who } from an earlier
+// answer: its cursors, and the people found so far). Names and ids only: { me, channels: [{ id, name, kind: "public" |
+// "private", archived? }], users: [{ id, name (the handle, when it was read), displayName, title? }], handles, who, missed
+// ({ what: "channels" | "people", why: "no_permission" | "failed" } when Slack gave no answer to that search alone), origin,
+// peopleOrigin, cursors, usage, calls }. All of it is read from Slack's answers themselves (never the run's words), so nobody
+// is left out and no name stands by another's id.
+// People who share a name get their handles, from their profiles: in the same run, or for those it left out (and someone on
+// an earlier page) in a second one. The workspace's address comes from the channels' own links, or (peopleOrigin) from the
+// people's.
+const PROFILES_MAX = 10, BROWSE_MS = 200e3;
 export async function browse(account, { query, after = null } = {}, opts = {}) {
-  const q = label(query, 80);
+  const q = label(query, 80), until = Date.now() + BROWSE_MS;
   if (!q) throw new RunError("usage", "Type a channel's or a person's name to search for");
   const keywords = q.split(/\s+/).filter(Boolean).slice(0, 6);
   const spec = { op: "browse", profile: { tool: "slack_read_user_profile", args: {} },
     channels: { tool: "slack_search_channels", args: { keywords, natural_language_query: q, channel_types: "public_channel,private_channel", limit: 20, response_format: "detailed", ...(after?.ch ? { cursor: after.ch } : {}) } },
     people: { tool: "slack_search_users", args: { keywords, natural_language_query: q, limit: 20, response_format: "detailed", ...(after?.us ? { cursor: after.us } : {}) } },
     sameName: { tool: "slack_read_user_profile", most: PROFILES_MAX } };
-  const schema = { type: "object", required: ["me", "channels", "people"], properties: {
-    me: PROFILE,
-    channels: { type: "array", items: { type: "object", required: ["id", "name"], properties: { id: { type: "string" }, name: { type: "string" }, permalink: { type: "string" }, private: { type: "boolean" }, archived: { type: "boolean" } } } },
-    channelsCursor: { type: "string" },
-    people: { type: "array", items: { type: "object", required: ["id"], properties: { id: { type: "string" }, name: { type: "string" }, displayName: { type: "string" } } } },
-    peopleCursor: { type: "string" },
-    errors: { type: "array", items: { type: "string" } } } };
+  const schema = { type: "object", required: ["me"], properties: { me: PROFILE, errors: { type: "array", items: { type: "string" } } } };
   const words = `${PROFILE_WORDS} Then call slack_search_channels once and slack_search_users once with exactly the arguments in the task. ` +
-    "List every channel the search returned (its id, its name without #, its Permalink, whether it's private or archived) and every person (user id, username, display name). " +
     `If two or more of the people found have the same Name, call slack_read_user_profile once for each of those, with their User ID as user_id (${PROFILES_MAX} at most); otherwise never call it with a user_id. ` +
-    "Copy a next-page cursor if a search gave one; leave it out otherwise. Never read a channel's messages.";
+    "Copy nothing else from the answers: Herdr reads them itself. `errors`: the error texts, if a tool failed. Never read a channel's messages.";
   const search = (x) => { const { limit, response_format, ...args } = x.args; return { tool: x.tool, args, loose: { limit, response_format: null } }; };
   const twin = { ...PROFILE_RULE, args: { user_id: (v, _i, ledger) => USER.test(str(v)) && ledger.has(v, "slack_search_users") } };
   const r = await readRun({ ...opts, account, service: "slack", op: "browse", task: { words, spec, rules: [PROFILE_RULE, twin, search(spec.channels), search(spec.people)] }, schema });
-  const me = meOf(r, r.output?.me);
-  // Each conversation must be one the search returned, under the name it returned for that id.
-  const found = r.ledger.of("slack_search_channels").filter((c) => !c.isError);
-  const named = found.flatMap((c) => foundChannels(c.text));
-  const real = (id, name) => { const hits = named.filter((x) => x.id === id); return hits.length ? hits.every((x) => label(x.name, 80) === name) : !named.length && found.some((c) => holds(c.text, id) && c.text.includes(name)); };
-  const domains = new Set();
-  const channels = [];
-  for (const c of arr(r.output.channels)) {
-    const id = str(c?.id).trim();
-    if (!CHANNEL.test(id) || channels.some((x) => x.id === id) || channels.length >= 200) continue;
-    const name = label(str(c.name).replace(/^#/, ""), 80);
-    if (!name || !real(id, name)) throw invented(r, "a conversation");
-    const m = ORIGIN.exec(str(c.permalink));
-    if (m && found.some((f) => f.text.includes(m[0]))) domains.add(m[1]);
-    channels.push({ id, name, kind: c.private || named.some((x) => x.id === id && x.private) ? "private" : "public", member: true, ...(c.archived ? { archived: true } : {}) });
-  }
-  const people = r.ledger.of("slack_search_users").filter((c) => !c.isError).flatMap((c) => foundPeople(c.text)), handles = handlesOf(r);
-  const users = [];
-  for (const u of arr(r.output.people)) {
-    const id = str(u?.id).trim();
-    if (!USER.test(id) || users.some((x) => x.id === id) || users.length >= 200) continue;
-    if (!r.ledger.has(id, "slack_search_users")) throw invented(r, "a person");
-    const x = people.find((p) => p.id === id);
-    users.push(x ? { id, name: label(handles.get(id), 80), displayName: label(x.name, 80) || id, ...(label(x.title, 80) ? { title: label(x.title, 80) } : {}) }
-      : { id, name: label(u.name, 80), displayName: label(u.displayName || u.name, 80) || id });
-  }
-  const refused = listRefused(r, channels.length + users.length);
+  const me = meOf(r, r.output?.me), found = searched(r, "slack_search_channels", channelIn, "channels"), people = searched(r, "slack_search_users", personIn, "people");
+  const refused = listRefused(r, (found?.list.length ?? 0) + (people?.list.length ?? 0));
   if (refused === "rate") throw new RunError("rate", "Slack is rate limiting this account", { usage: r.usage });
   if (refused) throw new RunError("no_permission", "Slack refused the search (missing permission)", { usage: r.usage });
-  const cur = (v, tool) => (typeof v === "string" && v.length > 0 && v.length <= 1200 && !/[\u0000-\u001f]/.test(v) && r.ledger.of(tool).some((c) => c.text.includes(v)) ? v : null);
+  // Two searches: Slack may give no answer to one, but one the run never made says nothing of what's there. (A run may stop at
+  // the first one's error.)
+  const off = [["channels", "slack_search_channels", found], ["people", "slack_search_users", people]].filter(([, , x]) => !x).map(([what, tool]) => ({ what, errors: r.ledger.of(tool).map((c) => c.text) }));
+  const never = off.find((x) => !x.errors.length);
+  if (never && (off.length < 2 || off.every((x) => !x.errors.length))) throw misshapen(r, `The read run didn't search for ${never.what}`);
+  if (off.length > 1) throw new RunError("failed", "Slack's search failed", { usage: r.usage });
+  const had = arr(after?.who), handles = handlesOf(r), all = [...had, ...(people?.list ?? []).filter((u) => !had.some((x) => x.id === u.id))];
+  const same = (u) => all.filter((x) => x.displayName.toLowerCase() === u.displayName.toLowerCase()).length > 1;
+  const unread = all.filter((u) => !u.name && !handles.has(u.id) && same(u)).slice(0, PROFILES_MAX);
+  if (unread.length) for (const [id, h] of await handlesFor(account, unread.map((u) => u.id), me, { ...opts, deadline: until })) handles.set(id, h);
+  const handle = (id) => label(handles.get(id), 80), plain = ({ host, ...x }) => x;
   // One address only: links to two workspaces mean the answer can't be trusted for links.
-  const one = (set) => (set.size === 1 ? `https://${[...set][0]}.slack.com` : null);
-  const origin = one(domains), peopleOrigin = one(new Set(people.map((p) => p.team).filter(Boolean)));
-  return { me, channels, users, origin, peopleOrigin, cursors: { ch: cur(r.output.channelsCursor, "slack_search_channels"), us: cur(r.output.peopleCursor, "slack_search_users") }, usage: r.usage, calls: r.calls };
+  const one = (list) => { const s = new Set((list ?? []).map((x) => x.host).filter(Boolean)); return s.size === 1 ? `https://${[...s][0]}.slack.com` : null; };
+  return { me, channels: (found?.list ?? []).map(plain), users: (people?.list ?? []).map((u) => ({ ...plain(u), name: handle(u.id) })), handles: Object.fromEntries([...handles].map(([id]) => [id, handle(id)])),
+    who: all.map((u) => ({ id: u.id, displayName: u.displayName, name: u.name || handle(u.id) })), missed: off[0] ? { what: off[0].what, why: listRefused(off[0], 0) === "no_permission" ? "no_permission" : "failed" } : null, origin: one(found?.list), peopleOrigin: one(people?.list),
+    cursors: { ch: found?.next ?? null, us: people?.next ?? null }, usage: r.usage, calls: r.calls };
 }
 
 // What each id opens on the account, for a person or a conversation picked in Setup: { me, talks: [{ ask, id, kind: "dm" |
-// "group" | "channel", name }], missing: [{ ask, why }] }. slack_read_channel answers with the conversation's own line
-// first, and asked from a time that hasn't come it has no message to return. A person's id opens your DM with them, and
-// that line has the DM's own id, which its messages' links need. A group DM's line has no name and its id can start with C.
-// Everything is read from that line in Slack's answer, never from the run's words.
+// "group" | "channel", name }], missing: [{ ask, why: "not_found" | "no_permission" | "failed" }] }. slack_read_channel answers
+// with the conversation's own line first, and asked from a time that hasn't come it has no message to return. A person's id
+// opens your DM with them, and that line has the DM's own id, which its messages' links need. A group DM's line has no name
+// and its id can start with C. Everything is read from that line in Slack's answer, never from the run's words.
 export const TALKS_MAX = 10;
 const AHEAD = "4102444800.000000"; // 1 January 2100
 const TALK_LINE = /^\s*Channel: (DM|Group DM|#(\S.{0,99}?)) \(([CGD][A-Z0-9]{6,})\)[^\n]*(?:\n|$)/;
@@ -380,8 +396,9 @@ export async function talks(account, { ids } = {}, opts = {}) {
     const o = c.isError ? null : outer(c), m = o ? TALK_LINE.exec(typeof o.messages === "string" ? o.messages : "") : TALK_LINE.exec(c.isError ? "" : c.text);
     const kind = !m ? null : m[1] === "DM" ? "dm" : m[1] === "Group DM" ? "group" : "channel";
     if (!c.isError && !m) throw misshapen(r, "Slack's connector didn't say which conversation it opened");
-    // A person's id opens a DM, a conversation's id itself: anything else isn't what was asked for.
-    if (!m || (USER.test(ask) ? kind !== "dm" : m[3] !== ask)) got.missing.push({ ask, why: /missing_scope|not_allowed|access_denied|permission/i.test(c.isError ? c.text : "") ? "no_permission" : "not_found" });
+    // A person's id opens a DM, a conversation's id itself: anything else isn't what was asked for. Only Slack's own "not
+    // found" means there's no such conversation; any other error says nothing about it.
+    if (!m || (USER.test(ask) ? kind !== "dm" : m[3] !== ask)) got.missing.push({ ask, why: !c.isError ? "failed" : /\b(?:channel|users?)_not_found\b/i.test(c.text) ? "not_found" : /missing_scope|not_allowed|access_denied|permission/i.test(c.text) ? "no_permission" : "failed" });
     else got.talks.push({ ask, id: m[3], kind, ...(kind === "channel" ? { name: label(m[2], 80) } : {}) });
   }
   return got;

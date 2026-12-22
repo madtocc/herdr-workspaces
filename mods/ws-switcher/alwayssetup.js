@@ -14,8 +14,8 @@
 //            sources, their approvals and trial in one write of agents.json, or nothing and what changed. An agent that
 //            runs already goes on with its saved setup until this, and keeps its mode, its pause and every read nobody changed
 import { newAgent, newWatch, addAgent, takenIds, parseAgentsFile, agentsPath, DAILY_TURNS, chatInDir, chatPath, parseChat, chatBelongs, giveAnswer, parseEngineOutput, blockerOf, CHAT_TEXT_MAX,
-  pinSource, pinUsable, sourceIdentity, approveSource, isApproved, runsChecks, plainId, configName, withConfigVersion, freeSourceId, localIso } from "./alwaysfacts.js";
-import { DIR as CONNECTORS_DIR, parseConnections, PICKS } from "./connfacts.js";
+  pinSource, pinUsable, sourceIdentity, approveSource, toApprove, isApproved, runsChecks, plainId, configName, withConfigVersion, freeSourceId, localIso } from "./alwaysfacts.js";
+import { DIR as CONNECTORS_DIR, parseConnections, PICKS, REGRANT } from "./connfacts.js";
 import * as SF from "./setupfacts.js";
 
 const RUN_STALE_MS = 270e3; // a lookup left running by a window that closed is asked again (cli.js browse ends in four minutes)
@@ -192,7 +192,7 @@ export class AlwaysSetup {
       if (!source) return { bad: "It isn't there any more. Take it out, or pick it again." };
       const pin = await pinSource(store.exec, source);
       if (!pinUsable(pin)) return { bad: pin.startsWith("missing") ? "The program that reads it isn't on this Mac." : `Its command can't be approved. ${pin.replace(/^unpinnable: /, "")}` };
-      return { source, pin };
+      return { source: r.pick ? source : toApprove(source, pin), pin };
     } catch (e) { const m = String(e?.message ?? e); return { bad: `${m}${/[.!?]$/.test(m) ? "" : "."}` }; }
   }
   readyOf(b) { return { source: b.source, pin: b.pin, identity: sourceIdentity(b.source, b.pin) }; }
@@ -255,6 +255,8 @@ export class AlwaysSetup {
       if (!l.secret && !c) return { state: "failed", why: "That account isn't in this workspace any more." };
       const same = l.secret ? !l.team || j.team === l.team : (l.service !== "slack" || j.team === c.identity.team) && j.me?.id === c.identity.user;
       if (!same) return { state: "failed", why: `${c?.name ?? l.secret} answered as another account, so nothing it listed is used.`, held };
+      // Slack may search people and not channels, or the other way round: not found then isn't "not there".
+      if (j.missed && (l.as === "person") === (j.missed.what === "people")) return { state: "failed", why: `Slack ${j.missed.why === "no_permission" ? "doesn't let this account search" : "couldn't search"} ${j.missed.what}${j.missed.why === "no_permission" ? `. ${REGRANT.slack}.` : " just now."}` };
       list.push(...(j[l.as === "person" ? "users" : PICKS[l.service].list] ?? []));
       const more = Boolean(j.more), found = SF.matchName(l, l.name, list, { more, whole });
       after = j.next ?? null;
@@ -336,7 +338,7 @@ export class AlwaysSetup {
     const r = s.reads.find((x) => x.id === readId);
     if (SF.openAsk(s, conns) || !this.complete(r, conns)) return "Got it.";
     const w = SF.rowWords(r, { conns });
-    return `Done. It reads ${w.main}: ${w.rest}.`;
+    return `Done. It reads ${w.say ?? `${w.main}: ${w.rest}.`}`;
   }
   // A turn's result: { answer }, or { error } in words that say what to do; nothing is changed by a failed one.
   readAnswer(r) {

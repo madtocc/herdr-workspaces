@@ -22,17 +22,18 @@
 // profile must name the same person and workspace, and every message must come from a selected conversation, with
 // Slack's ids: anything else rejects the whole page, and the position stays.
 //
-// The cursor: "c2:<G>:<threads>" (G the newest Slack ts read, in microseconds, base 36; threads the newest THREADS_MAX
-// messages within the lookback whose thread it follows, "<channel>_<ts µs base 36>" joined by ",", with "_o" after one
-// that may have replies not handed yet: those are kept first; with "_x" after one that has no reply and isn't from someone
-// followed, an app's say: a followed person may still answer it, so it's followed too, and dropped first); "c1:<G>" (the
-// first build's) reads as no threads.
-// While a conversation isn't read up to G it has a position of its own:
-// "c3:<G>:<behind>:<threads>", behind "<channel>_<P>[_<E>]" joined by "," (read up to P; E: only what came before E is
-// asked for now). A baseline (no cursor) reads the lookback; later checks read what came after each conversation's position
-// (a margin back, seen items are never handed twice) and replies since then in the threads the channel read shows and in
-// the ones the cursor follows, so a late reply to an older message within the lookback comes once. The threads move with
-// the position: saved only with the page.
+// The cursor: "c4:<G>:<known>:<behind>:<threads>". G is the newest Slack ts read, in microseconds, base 36. known: the
+// conversations it's about, three characters of each id's hash, so one added to the read later is told apart. behind: those
+// not read up to G, each with a position of its own, "<channel>_<P>[_<E>]" joined by "," (read up to P; E: only what came
+// before E is asked for now). threads: the newest THREADS_MAX messages within the lookback whose thread it follows,
+// "<channel>_<ts µs base 36>" joined by ",", with "_o" after one that may have replies not handed yet: those are kept first;
+// with "_x" after one that has no reply and isn't from someone followed, an app's say: a followed person may still answer it,
+// so it's followed too, and dropped first. Earlier builds' read on: "c3:<G>:<behind>[:<threads>]", "c2:<G>[:<threads>]" and
+// "c1:<G>" (they don't say which conversations they're about: a DM or a group DM couldn't be one).
+// A conversation the cursor isn't about (every one, with no cursor) is read from the lookback; the others from their
+// position (a margin back, seen items are never handed twice), with the replies since then in the threads the channel read
+// shows and in the ones the cursor follows, so a late reply to an older message within the lookback comes once. All of it
+// moves with the position: saved only with the page.
 //
 // A page is filled with what came after the positions, oldest first; the margin's messages get the room left, so they
 // never keep a busy conversation from moving on. Slack answers newest first and a run reads WATCH_PAGES pages of a
@@ -74,8 +75,9 @@ import { parseAgentsFile, agentsPath, sourceIdentity, CURSOR_MAX, TALK_KINDS, is
 const TEXT_MAX = 500;
 const MARGIN_S = 120;
 const THREADS_MAX = 20;
-// The room the threads take in the cursor ("<channel>_<ts>_o," each, a channel's id 21 characters at most) is kept for them.
-const THREADS_ROOM = THREADS_MAX * 35, BEHIND_ROOM = CURSOR_MAX - THREADS_ROOM - 20;
+// The room the threads take in the cursor ("<channel>_<ts>_o," each, a channel's id 21 characters at most) is kept for them,
+// and that of what it's about (three characters each).
+const THREADS_ROOM = THREADS_MAX * 35;
 const STRETCH_MIN_S = 60, STRETCH_HOLD = 5;
 const ORIGIN = /^https:\/\/[a-z0-9-]+\.slack\.com$/, CHANNEL = /^[CGD][A-Z0-9]{6,}$/, USER = /^[UW][A-Z0-9]{6,}$/;
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -154,14 +156,16 @@ const nowMs = Number.isNaN(Date.parse(input.now)) ? Date.now() : Date.parse(inpu
 const us = (ts) => { const m = /^(\d{1,12})\.(\d{1,6})$/.exec(String(ts ?? "")); return m ? Number(m[1]) * 1e6 + Number(m[2].padEnd(6, "0")) : null; };
 const tsOf = (u) => `${Math.floor(u / 1e6)}.${String(u % 1e6).padStart(6, "0")}`;
 const lookback = Math.floor((nowMs - lookbackDays * 86400e3) / 1000) * 1e6;
-const THREADS = "((?:[CGD][A-Z0-9]{6,20}_[0-9a-z]{1,12}(?:_[ox])?,?){0,20})", BEHIND = "((?:[CGD][A-Z0-9]{6,20}_[0-9a-z]{1,12}(?:_[0-9a-z]{1,12})?,?){1,40})";
+const THREADS = "(?<threads>(?:[CGD][A-Z0-9]{6,20}_[0-9a-z]{1,12}(?:_[ox])?,?){0,20})", BEHIND = "(?<behind>(?:[CGD][A-Z0-9]{6,20}_[0-9a-z]{1,12}(?:_[0-9a-z]{1,12})?,?){0,40})";
 const asked = String(input.cursor ?? "");
-const m3 = new RegExp(`^c3:([0-9a-z]{1,12}):${BEHIND}(?::${THREADS})?$`).exec(asked);
-const m0 = m3 ?? new RegExp(`^c[12]:([0-9a-z]{1,12})()(?::${THREADS})?$`).exec(asked);
-const G = m0 ? parseInt(m0[1], 36) : null, baseline = G == null;
+const m0 = [`^c4:(?<g>[0-9a-z]{1,12}):(?<known>(?:[\\w-]{3}){1,200}):${BEHIND}:${THREADS}$`, `^c3:(?<g>[0-9a-z]{1,12}):${BEHIND}(?::${THREADS})?$`, `^c[12]:(?<g>[0-9a-z]{1,12})(?::${THREADS})?$`]
+  .map((re) => new RegExp(re).exec(asked)?.groups).find(Boolean) ?? null;
+const G = m0 ? parseInt(m0.g, 36) : null, baseline = G == null;
+const markOf = (id) => crypto.createHash("sha256").update(id).digest("base64url").slice(0, 3), known = m0?.known ? new Set(m0.known.match(/.{3}/g)) : null;
+const isNew = (id) => baseline || (known ? !known.has(markOf(id)) : !isChannel(talk, id));
 // Where each selected conversation is read up to (never before the lookback), and the end of the part being read now.
-const at = new Map(Object.keys(channels).map((id) => [id, { P: Math.max(G ?? 0, lookback), E: null }]));
-for (const x of (m0?.[2] ?? "").split(",").filter(Boolean)) {
+const at = new Map(Object.keys(channels).map((id) => [id, { P: isNew(id) ? lookback : Math.max(G, lookback), E: null }]));
+for (const x of (m0?.behind ?? "").split(",").filter(Boolean)) {
   const [id, p, e] = x.split("_"), P = Math.max(parseInt(p, 36), lookback), E = e ? parseInt(e, 36) : null;
   if (at.has(id)) at.set(id, { P, E: E != null && E > P + 1 ? E : null });
 }
@@ -172,11 +176,11 @@ if (stretch) for (const x of at.values()) { const to = x.P + stretch.s * 1e6; if
 const before = stretch?.r && [...at.values()].every((x) => x.E) ? Math.max(...[...at.values()].map((x) => x.E)) : null;
 // The threads the position follows: still selected, still within the lookback. Once this read ends no reply looked for up
 // to now is left; one that stops earlier leaves the marked ones as they were, and the first such read marks all of them.
-const followed = (m0?.[3] ?? "").split(",").filter(Boolean).map((x) => { const [channel, t, o] = x.split("_"); return { channel, us: parseInt(t, 36), owed: before != null && (stretch.r === 1 || o === "o"), other: o === "x" }; })
+const followed = (m0?.threads ?? "").split(",").filter(Boolean).map((x) => { const [channel, t, o] = x.split("_"); return { channel, us: parseInt(t, 36), owed: before != null && (stretch.r === 1 || o === "o"), other: o === "x" }; })
   .filter((x) => Object.hasOwn(channels, x.channel) && Number.isFinite(x.us) && x.us > lookback);
 const after = Math.min(...[...at.values()].map((x) => x.P));
 // A margin back: a message that landed just before the last read finished is read again (seen ones aren't handed twice).
-const oldestOf = (id) => (baseline ? lookback : Math.max(lookback, at.get(id).P - MARGIN_S * 1e6));
+const oldestOf = (id) => Math.max(lookback, at.get(id).P - MARGIN_S * 1e6);
 let got;
 try {
   got = await watch(cn.via.account, { reads: [...at].map(([channel, x]) => ({ channel, oldest: tsOf(oldestOf(channel)), ...(x.E ? { latest: tsOf(x.E) } : {}) })),
@@ -298,10 +302,11 @@ let front = done.length ? Math.max(G ?? 0, ...done.map((id) => at.get(id).P), st
 for (const id of done) at.get(id).P = front;
 // The conversations not at the front, as many as the cursor holds (those with a part to finish first); the front falls back
 // to the first one that doesn't fit, whose messages then come again and are told apart as seen.
+const about = [...at.keys()].map(markOf).join(""), room3 = CURSOR_MAX - THREADS_ROOM - about.length - 20;
 const behind = [];
 for (const [id, x] of [...at].filter(([, x]) => x.E || x.P !== front).sort(([, a], [, b]) => Number(Boolean(b.E)) - Number(Boolean(a.E)) || a.P - b.P)) {
   const s = `${id}_${x.P.toString(36)}${x.E ? `_${x.E.toString(36)}` : ""}`;
-  if (behind.length < 40 && [...behind, s].join(",").length <= BEHIND_ROOM) behind.push(s); else front = Math.min(front, x.P);
+  if (behind.length < 40 && [...behind, s].join(",").length <= room3) behind.push(s); else front = Math.min(front, x.P);
 }
 // The threads to follow from here: those followed already, each message read that has replies or that the page could
 // hand (a reply may come later), and the parents of replies read; the newest THREADS_MAX within the lookback. First those
@@ -335,8 +340,7 @@ for (const x of threads.slice(THREADS_MAX)) if (x.rank < 2) (x.rank === 0 ? shor
 for (const id of short) if (!unread.has(id)) gaps.push({ ref: `${id}-threads`, name: inName(id, "replies in a thread"), why: "too_many_threads" });
 for (const id of dropped) if (!unread.has(id)) gaps.push({ ref: `${id}-older`, name: inName(id, "later replies in older threads"), why: `only_newest_${THREADS_MAX}_followed` });
 const threadList = threads.slice(0, THREADS_MAX).map((x) => `${x.channel}_${x.us.toString(36)}${x.rank === 0 ? "_o" : x.other ? "_x" : ""}`);
-const pos = () => `${behind.length ? `c3:${front.toString(36)}:${behind.join(",")}` : `c2:${front.toString(36)}`}${threadList.length ? `:${threadList.join(",")}` : ""}`;
-const next = pos();
+const next = `c4:${front.toString(36)}:${about}:${behind.join(",")}:${threadList.join(",")}`;
 // Nothing moved (only threads were left, or gaps): asking again at once would read the same.
 if (next === asked) more = false;
 // The stretch: twice as long after a part read to its end, gone once it covers what's left (or caught up): the next read

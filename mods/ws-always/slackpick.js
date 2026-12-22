@@ -7,9 +7,11 @@
 //
 // Beside what every picker's form holds (connfacts.js): chans { "<conversation id>": name }, kinds { "<conversation id>":
 // "dm" | "group" | "private" } (none for a plain channel), waits [{ ask: "<person id>", name, failed? }], looking (the look-up
-// under way, its own ticket), dms { "<person id>": "<their DM's id>" } as found so far, said { text, again? } (the last
-// look-up's words), everyone and people (whose messages count in the channels).
-import { talkKind, talkWords, hasChannels, kindsOf, andWords } from "./alwaysfacts.js";
+// under way, its own ticket), dms { "<person id>": "<their DM's id>" } as found so far (kept with the read, so its people
+// show as picked when it's opened again), said (the last look-up's words), everyone and people (whose messages count in the
+// channels).
+import { talkKind, talkWords, hasChannels, kindsOf, dmsOf, andWords } from "./alwaysfacts.js";
+import { REGRANT } from "./connfacts.js";
 
 const arr = (v) => (Array.isArray(v) ? v : []);
 const LOOKS_AT_ONCE = 10; // what one run looks up (connectors/slack.js TALKS_MAX)
@@ -19,16 +21,17 @@ const TALK_ID = /^[CGD][A-Z0-9]{6,}$/;
 const talk = (f) => ({ channels: f.chans, kinds: f.kinds });
 const count = (f) => Object.keys(f.chans).length + arr(f.waits).length;
 const theDms = (names) => `your ${names.length > 1 ? "DMs" : "DM"} with ${andWords(names)}`;
+const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const KINDS = { group: "Group DM", private: "Private channel", channel: "Channel" };
 
-// A person's name where two found have the same one: with their handle, else their title, so what's picked says which.
-export const personName = (u) => `${u.displayName}${u.twin && (u.name || u.title) ? ` (${u.name ? `@${u.name}` : u.title})` : ""}`;
+// A person's name, with what tells them apart where two found have the same one (connfacts markPeople), so a pick says which.
+export const personName = (u) => `${u.displayName}${u.mark ? ` (${u.mark})` : ""}`;
 
 // What a search found, people first: [{ id, person, name, more (what tells two of one name apart), kind }]. Made once per answer.
 export function foundRows(f) {
   const d = f.browse?.data;
   if (!d) return [];
-  return (d.rows ??= [...arr(d.users).map((u) => ({ id: u.id, person: u, name: u.displayName, more: !u.twin ? "" : u.name ? `@${u.name}` : u.title ?? "", kind: "Your DM" })),
+  return (d.rows ??= [...arr(d.users).map((u) => ({ id: u.id, person: u, name: u.displayName, more: u.mark ?? "", kind: "Your DM" })),
     ...arr(d.channels).map((c) => ({ id: c.id, person: null, name: c.kind === "private" ? `🔒 ${c.name}` : `#${c.name}`, more: "", kind: `${c.kind === "private" ? "Private channel" : "Channel"}${c.archived ? ", archived" : ""}`, channel: c }))]);
 }
 export const isOn = (f, x) => (x.person ? arr(f.waits).some((w) => w.ask === x.id) || Object.hasOwn(f.chans, f.dms?.[x.id] ?? "") : Object.hasOwn(f.chans, x.id));
@@ -47,7 +50,7 @@ export function takeOut(f, key) {
 export function press(f, x) {
   f.said = null;
   if (isOn(f, x)) { takeOut(f, x.id); if (x.person && f.dms?.[x.id]) takeOut(f, f.dms[x.id]); return false; }
-  if (count(f) >= PICKS_MAX) { f.said = { text: `${PICKS_MAX} conversations at most in one read. Add another read for more.` }; return false; }
+  if (count(f) >= PICKS_MAX) { f.said = `${PICKS_MAX} conversations at most in one read. Add another read for more.`; return false; }
   if (!x.person) { put(f, x.id, x.channel.kind === "private" ? "private" : "channel", x.channel.name); return false; }
   const known = f.dms?.[x.id];
   if (known) { put(f, known, "dm", personName(x.person)); return false; }
@@ -64,28 +67,37 @@ export function lookTicket(f, { again = false } = {}) {
   return asks.length ? (f.looking = { connection: f.connection, asks }) : null;
 }
 // Its answer (cli.js talks, or { ok: false, error } when none came) into the form: each DM found is picked under its own id,
-// a person you have no DM with isn't, and a look-up that failed leaves its picks waiting. One taken out meanwhile stays out,
-// and an answer for an account no longer picked is dropped (connfacts pickAccount forgets the ticket). Whether it was taken.
+// a person Slack says you have no DM with isn't, and what couldn't be checked stays picked, waiting for Try again. One taken
+// out meanwhile stays out, and an answer for an account no longer picked is dropped (connfacts pickAccount forgets the
+// ticket). Whether it was taken.
 export function takeLook(f, t, answer) {
   if (!f || !t || f.looking !== t) return false;
   f.looking = null;
-  const mine = arr(f.waits).filter((w) => t.asks.includes(w.ask));
-  if (!answer?.ok) {
-    f.waits = f.waits.map((w) => (mine.includes(w) ? { ...w, failed: true } : w));
-    if (mine.length) f.said = { text: `${String(answer?.error || "Slack couldn't be asked").replace(/[.\s]+$/, "")}. What you picked stays.`, again: true };
-    return true;
-  }
-  f.waits = f.waits.filter((w) => !mine.includes(w));
-  const none = [], twice = [];
+  const mine = arr(f.waits).filter((w) => t.asks.includes(w.ask)), by = { twice: [], not_found: [], no_permission: [], failed: [] };
   for (const w of mine) {
-    const x = arr(answer.talks).find((y) => y?.ask === w.ask && y.kind === "dm" && TALK_ID.test(String(y.id ?? "")));
-    if (!x) { none.push(w.name); continue; }
-    (f.dms ??= {})[w.ask] = x.id;
-    if (Object.hasOwn(f.chans, x.id)) twice.push(w.name); else put(f, x.id, "dm", w.name);
+    const of = (l) => arr(l).find((y) => y?.ask === w.ask), x = answer?.ok ? of(answer.talks) : null;
+    if (x?.kind === "dm" && TALK_ID.test(String(x.id ?? ""))) {
+      (f.dms ??= {})[w.ask] = x.id;
+      if (Object.hasOwn(f.chans, x.id)) by.twice.push(w.name); else put(f, x.id, "dm", w.name);
+      continue;
+    }
+    const why = answer?.ok ? of(answer.missing)?.why : "failed";
+    (by[why] ?? by.failed).push(w.name);
+    w.failed = why !== "not_found";
   }
-  if (none.length) f.said = { text: `You have no DM with ${none.length > 1 ? `${none.slice(0, -1).join(", ")} or ${none.at(-1)}` : none[0]} in Slack, so there is nothing to read.` };
-  else if (twice.length) f.said = { text: `${theDms(twice).replace(/^y/, "Y")} ${twice.length > 1 ? "were" : "was"} picked already.` };
+  f.waits = arr(f.waits).filter((w) => !mine.includes(w) || w.failed);
+  const none = by.not_found, failed = answer?.ok ? `Slack couldn't check ${theDms(by.failed)}` : String(answer?.error || "Slack couldn't be asked").replace(/[.\s]+$/, "");
+  f.said = [none.length ? `You have no DM with ${none.length > 1 ? `${none.slice(0, -1).join(", ")} or ${none.at(-1)}` : none[0]} in Slack, so there is nothing to read.` : "",
+    by.no_permission.length ? `Slack doesn't let this account open ${theDms(by.no_permission)}. ${REGRANT.slack}, then try again.` : "",
+    by.failed.length ? `${failed}. What you picked stays.` : "",
+    by.twice.length ? `${capital(theDms(by.twice))} ${by.twice.length > 1 ? "were" : "was"} picked already.` : ""].filter(Boolean).join(" ") || null;
   return true;
+}
+// What the form says about its look-ups: the last one's words, and whether a pick still waits for one that works (Try again
+// is there as long as it does, whatever else was pressed since): { text, again }, or null.
+export function saidNow(f) {
+  const waiting = arr(f.waits).filter((w) => w.failed).map((w) => w.name);
+  return !f.said && !waiting.length ? null : { text: f.said || `${capital(theDms(waiting))} ${waiting.length > 1 ? "aren't" : "isn't"} checked yet.`, again: waiting.length > 0 && !f.looking };
 }
 
 // What it will read, as the form lists it: DMs (the waiting ones too), group DMs, then channels: [{ key, name, kind, state }].
@@ -109,6 +121,6 @@ export function whyNot(f) {
 }
 // What's picked, as the read keeps it.
 export function picked(f) {
-  const kinds = kindsOf(f.kinds, f.chans);
-  return { channels: { ...f.chans }, ...(kinds ? { kinds } : {}), people: asksWho(f) && !f.everyone ? { ...f.people } : {} };
+  const kinds = kindsOf(f.kinds, f.chans), dms = dmsOf(f.dms, f.chans);
+  return { channels: { ...f.chans }, ...(kinds ? { kinds } : {}), ...(dms ? { dms } : {}), people: asksWho(f) && !f.everyone ? { ...f.people } : {} };
 }

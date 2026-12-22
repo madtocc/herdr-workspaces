@@ -156,7 +156,7 @@ export class AlwaysStore {
         const hashes = {};
         for (const s of a.sources ?? []) hashes[s.id] = await this.scriptHash(s);
         const setup = await this.setup.brief(a, conns);
-        agents.push(projectAgent(a, { live: live == null ? null : parseState(live), demo: demo == null ? null : parseState(demo) }, { now, hashes, setup }));
+        agents.push(projectAgent(a, { live: live == null ? null : parseState(live), demo: demo == null ? null : parseState(demo) }, { now, hashes, readers: `${this.modsRoot()}/ws-switcher/always/`, setup }));
         this.chatSoon(a);
       }
       if (agents.length || file.corrupt) ws[d.id] = { agents, ...(file.corrupt ? { corrupt: file.corrupt } : {}) };
@@ -603,7 +603,7 @@ export class AlwaysStore {
       const dir = this.agentDir(a);
       return connectorSlackSource({ id, title: x.title, script: script("connector-slack"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name, via: c.via,
         team: c.identity.team, teamName: c.identity.teamName, origin: c.identity.origin, me: c.identity.user, meName: c.identity.userName, access: accessOf("slack"),
-        channels: x.channels, kinds: x.kinds ?? null, people: x.people ?? {}, lookbackDays: x.lookbackDays });
+        channels: x.channels, kinds: x.kinds ?? null, dms: x.dms ?? null, people: x.people ?? {}, lookbackDays: x.lookbackDays });
     }
     if (x.kind === "slack") {
       const dir = this.agentDir(a);

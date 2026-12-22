@@ -268,7 +268,7 @@ export const canLook = (r, conns) => (onAccount(r) ? connOf(r, conns)?.status ==
 // A saved source's choices, in the fields its picker sends (null for a command of the person's own: only its form edits it).
 export function pickOf(src) {
   const m = sourceMeta(src?.meta), title = src?.title;
-  if (m?.kind === "slack") return { kind: "slack", title, ...(m.connection ? { connection: m.connection, team: m.team } : { secret: m.secret, team: m.team, teamName: m.teamName, origin: m.origin, me: m.me }), channels: m.channels, ...(m.kinds ? { kinds: m.kinds } : {}), people: m.people, lookbackDays: m.lookbackDays };
+  if (m?.kind === "slack") return { kind: "slack", title, ...(m.connection ? { connection: m.connection, team: m.team } : { secret: m.secret, team: m.team, teamName: m.teamName, origin: m.origin, me: m.me }), channels: m.channels, ...(m.kinds ? { kinds: m.kinds } : {}), ...(m.dms ? { dms: m.dms } : {}), people: m.people, lookbackDays: m.lookbackDays };
   if (m?.kind === "github") return { kind: "github", title, connection: m.connection, me: m.me, repos: m.repos };
   if (m?.kind === "googlecalendar") return { kind: "googlecalendar", title, connection: m.connection, me: m.me, calendars: m.calendars, range: m.range };
   if (m?.kind === "gmail") return { kind: "gmail", title, connection: m.connection, me: m.me, labels: m.labels };
@@ -847,8 +847,8 @@ export function doesWords(s) {
   return { does: `${doesParts(s).map((p) => p.text).join("")}.`,
     then: `Tells you when something needs you. ${recaps.length ? `A recap at ${joined(recaps)} has the rest.` : "The rest waits in its report."}` };
 }
-// A row's words: { title, who, main, rest }: "Slack · Acme", whose account it is as verified, what's picked, and whose
-// messages and how far back.
+// A row's words: { title, who, main, rest, say? }: "Slack · Acme", whose account it is as verified, what's picked, and whose
+// messages and how far back. say: main and rest as they follow "It reads" (without it: "main: rest.").
 export function rowWords(r, { conns = [], meta = null } = {}) {
   const p = r.pick ?? meta ?? {}, c = arr(conns).find((x) => x.id === p.connection) ?? null, name = readName(r.service);
   const title = c || p.connectionName ? `${name} · ${c?.name ?? p.connectionName}` : name;
@@ -858,7 +858,8 @@ export function rowWords(r, { conns = [], meta = null } = {}) {
   // On a connected account every conversation is named, whatever their number: it's what the person approves.
   if (r.service === "slack" && !p.secret) {
     const count = whoWords(p), main = talksWords(p);
-    return { title, who, main, rest: main ? `${count ? `In channels, ${count}. ` : ""}Starts ${daysBack(p.lookbackDays)}.` : "" };
+    const more = count ? `In channels, ${count}. ` : "", days = daysBack(p.lookbackDays);
+    return { title, who, main, rest: main ? `${more}Starts ${days}.` : "", say: `${talksWords(p, { yours: true })}. ${more}It starts ${days}.` };
   }
   if (r.service === "slack") {
     const ppl = Object.values(obj(p.people) ?? {});

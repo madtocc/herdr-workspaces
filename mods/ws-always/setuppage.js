@@ -439,7 +439,7 @@ export class SetupPage {
     // On an agent that runs: what Save changes here, and how the read stands meanwhile.
     const as = ch?.reads[r.id] ?? null, saved = ch ? (a.sources ?? []).find((s) => s.id === r.sid) ?? null : null, now = saved ? this.stands(saved) : null;
     const was = as === "changed" && saved?.meta ? SF.rowWords({ service: r.service, pick: null }, { conns, meta: saved.meta }) : null;
-    const tag = as === "new" ? "New" : as === "approve" ? (src?.view.changed === "reader" ? `Herdr's own ${SF.readName(r.service)} reader changed with an update, so this needs your approval again. It isn't read until then.` : "Not approved, so it isn't read") : was ? `Changed. It was ${[was.title === w.title ? "" : was.title, was.main, was.rest].filter(Boolean).reduce((x, y) => `${x}${/^(In|Starts) /.test(y) ? "." : ","} ${y}`)}` : as ? "Changed" : null;
+    const tag = as === "new" ? "New" : as === "approve" ? (src?.view.changed === "reader" ? `Herdr's own ${SF.readName(r.service)} reader has changed since you approved this, so it needs your approval again. It isn't read until then.` : "Not approved, so it isn't read") : was ? `Changed. It was ${[was.title === w.title ? "" : was.title, was.main, was.rest].filter(Boolean).reduce((x, y) => `${x}${/^(In|Starts) /.test(y) ? "." : ","} ${y}`)}` : as ? "Changed" : null;
     return v_flex().id(id).py(10).border_b(1).border_color(t.border)
       .child(h_flex().gap(12).items_start()
         .child(v_flex().w(132).flex_none().child(div().id(`${id}-title`).text_size(12.8).font_medium().child(w.title)).when(Boolean(w.who), (el) => el.child(div().id(`${id}-who`).mt(2).text_size(11.5).text_color(t.muted).child(w.who))))

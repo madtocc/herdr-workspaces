@@ -435,6 +435,16 @@ export function pickAccount(f, id, { secret = null } = {}) {
   if (f.kind === "slack") Object.assign(f, { secret: secret ?? null, team: null, teamName: null, origin: null, people: {}, kinds: {}, waits: [], looking: null, dms: {}, said: null });
   return true;
 }
+// People, those of one name told apart (mark): by their handles, else by a title no other of them has, else by the end of
+// their ids.
+export function markPeople(users) {
+  const plain = (u) => str(u.displayName).trim().toLowerCase(), by = new Map();
+  for (const u of users) { const k = plain(u); if (by.has(k)) by.get(k).push(u); else by.set(k, [u]); }
+  return users.map((x) => {
+    const same = by.get(plain(x)), { mark, ...u } = x;
+    return same.length < 2 ? (mark == null ? x : u) : { ...u, mark: u.name ? `@${u.name}` : u.title && same.filter((y) => y.title === u.title).length < 2 ? u.title : `ID ending ${str(u.id).slice(-4)}` };
+  });
+}
 // A load starting (more: the next page of what's listed): the ticket its answer must still fit.
 // query: the words a connector search asks for (Slack's connector finds conversations and people by name; it has no
 // "list everything").
@@ -464,10 +474,9 @@ export function takeBrowse(f, t, answer) {
   list.sort(ORDER[f.kind]);
   const data = { ...j, [p.list]: list, query: t.query ?? null };
   if (f.kind === "slack") {
-    // Two people of one name are marked (twin), so a screen can say which is which.
-    const users = prev ? join(arr(prev.users), prep(j.users)) : prep(j.users), plain = (u) => str(u.displayName).trim().toLowerCase(), n = new Map();
-    for (const u of users) n.set(plain(u), (n.get(plain(u)) ?? 0) + 1);
-    data.users = users.map((u) => (n.get(plain(u)) > 1 ? { ...u, twin: true } : u)).sort((x, y) => str(x.displayName).localeCompare(str(y.displayName)));
+    // A later page can bring the handle of someone listed before, once somebody of their name turns up.
+    const users = prev ? join(arr(prev.users), prep(j.users)) : prep(j.users), late = obj(j.handles) ?? {};
+    data.users = markPeople(users.map((u) => (!u.name && Object.hasOwn(late, u.id) ? { ...u, name: label(late[u.id], 80) } : u))).sort((x, y) => str(x.displayName).localeCompare(str(y.displayName)));
   }
   data.next = typeof j.next === "string" ? j.next : null;
   f.browse = { data };
@@ -484,7 +493,7 @@ export function searchHits(f, query, list) {
   return hits;
 }
 // How each service's account gets a missing permission back, and the action that goes there.
-const REGRANT = {
+export const REGRANT = {
   slack: "Check its Slack connector's access in claude.ai (Settings > Connectors), signed in as that Claude account",
   github: `Give gh's sign-in for it access to the repositories (${GH_REFRESH_COMMAND} in a terminal; for an organization, its owner may need to approve GitHub CLI)`,
   googlecalendar: "Check its Google Calendar connector's access in claude.ai (Settings > Connectors), signed in as that Claude account",
