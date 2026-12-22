@@ -700,7 +700,7 @@ export function actionArgs(what, d) {
 
 // herdr-ws-spec arguments that change something (a decision, a spec, .herdr.json, told lines, the block).
 const WRITE_VERBS = new Set(["accept", "decline", "reopen", "seen", "covers", "send-back", "ask", "review", "new", "set", "on"]);
-const SPEC_WRITES = new Set(["accept", "decline", "ask", "answer", "cards", "review", "propose", "new"]);
+const SPEC_WRITES = new Set(["accept", "decline", "ask", "answer", "cards", "review", "propose", "new", "withdraw", "put-back", "settle"]);
 export function writeArgs(args) {
   const a = Array.isArray(args) ? args.map(String) : [];
   return a[0] === "spec" ? SPEC_WRITES.has(a[1]) : WRITE_VERBS.has(a[0]);
@@ -902,6 +902,35 @@ export function statusWords(status) {
   return c ? c.charAt(0).toUpperCase() + c.slice(1).replace(/[-_]+/g, " ") : "";
 }
 
+// A withdrawn spec: declined after it was accepted, by Withdraw… (herdr-ws-spec spec withdraw; withdrawn_at its day).
+// "Withdrawn today", "Withdrawn 4 Dec" (its row: "Withdrawn · 4 Dec").
+function withdrawnWords(s, now, sep = " ") {
+  const w = when(s.withdrawn_at, now);
+  return `Withdrawn${w === "today" ? " today" : w ? `${sep}${w}` : ""}`;
+}
+// Its decisions that wait for the person's Keep or Take out: the withdrawal couldn't change them.
+const askedOf = (s) => (s?.withdrawn_at ? arr(s.withdrawn?.decisions).filter((d) => d.state === "ask") : []);
+// "Decisions it brought" on its page: [{ id, title, words, asks }], what became of each. Without Herdr's record of the
+// withdrawal, the ones the spec proposed, as they are now.
+export function broughtRows(s) {
+  if (!s?.withdrawn_at) return [];
+  const own = arr(s.decisions).filter((d) => d.own === true).map((d) => ({ id: d.id, title: d.title, status: d.status, state: null }));
+  return (s.withdrawn ? arr(s.withdrawn.decisions) : own).map((d) => {
+    const asks = d.state === "ask";
+    const words = d.state === "out" ? "Taken out" : d.status === "accepted" ? (asks ? "In force, waiting for you" : "In force") : d.status ? cap(d.status) : "Its file isn't there";
+    return { id: d.id, title: d.title ?? d.id, words, asks };
+  });
+}
+// What Put it back or Take out left to say on the spec's page: { lead, tail }, or null. json: the command's answer.
+export function backWords(what, json) {
+  if (what === "spec-back") {
+    if (json?.norecord) return { lead: "Put back without its decisions", tail: "Herdr has no record of the ones that went with it. Reopen and accept any you want in force again." };
+    const left = arr(json?.left);
+    return left.length ? { lead: `Put back, except ${plural(left.length, "decision")}`, tail: left.map((x) => x.message).join(" ") } : null;
+  }
+  return json?.state === "stays" ? { lead: json.message, tail: "" } : null;
+}
+
 // A spec's row: { line, meta, tone }. ctx: { now, told (id -> specToldNow), pr (id -> {number, state}) }.
 export function specRow(s, ctx = {}) {
   const r = specRow0(s, ctx);
@@ -955,7 +984,8 @@ function specRow0(s, ctx = {}) {
       return { line, meta: parts.join(" · "), tone: warned || s.group !== "not-started" ? "work" : "idle" };
     }
     case "done": return { line, meta: gone(s) ? `${plural(gone(s), "quote")} gone · ${slicesWords}` : slicesWords, tone: gone(s) ? "work" : "ok" };
-    case "declined": return { line, meta: `Declined${s.accepted_at ? ` · ${when(s.accepted_at, now)}` : ""}`, tone: "idle" };
+    case "declined": if (s.withdrawn_at) return { line, meta: withdrawnWords(s, now, " · "), tone: askedOf(s).length ? "work" : "idle" };
+      return { line, meta: `Declined${s.accepted_at ? ` · ${when(s.accepted_at, now)}` : ""}`, tone: "idle" };
     default: return { line, meta: cap(s.status ?? ""), tone: "idle" };
   }
 }
@@ -1020,7 +1050,7 @@ export function specSub(s, ctx = {}) {
       if (where) parts.push(where);
       break;
     }
-    case "declined": parts.push(`Declined${s.accepted_at ? ` ${when(s.accepted_at, now)}` : ""}`); break;
+    case "declined": parts.push(s.withdrawn_at ? withdrawnWords(s, now) : `Declined${s.accepted_at ? ` ${when(s.accepted_at, now)}` : ""}`); break;
     default: if (s.status) parts.push(cap(s.status));
   }
   if (s.untracked) parts.push("in main's checkout, not committed");
@@ -1091,6 +1121,8 @@ export function specActions(s, show, ctx = {}) {
   const agent = specAgent(s);
   const B = (act, text, o = {}) => ({ act, text, solid: false, quiet: false, off: false, tip: null, ...o });
   const openFile = B("open-file", "Open file", { quiet: true });
+  // Every accepted spec has it, however far its build went; off, with the reason, for one kept in a repo.
+  const withdraw = () => { if (s.status === "accepted") head.push(B("withdraw", "Withdraw…", { quiet: true, ...(s.repo ? { off: true, tip: `It's kept in ${s.repo}: change its status there, on a branch with a pull request` } : { tip: "Takes it off the table: agents can't build it any more. You can put it back" }) })); };
   // The spec's one card, once it's on the board (specCardId): a jump to it there, lit; ctx.cardColumn is its column in words.
   const openCard = () => {
     const id = specCardId(s, show, ctx.build);
@@ -1245,6 +1277,7 @@ export function specActions(s, show, ctx = {}) {
     if (s.untracked) strips.push({ key: "pr", tone: "accent", title: "In main's checkout, not committed", body: "Commit it on a spec/ branch to open its pull request. Until then only this checkout has it.", buttons: [] });
     else strips.push({ key: "pr", tone: "accent", title, body, buttons: !merged && !open && tree ? [B("open-pr", "Open a pull request…", { solid: true })] : [] });
     head.push(openFile);
+    withdraw();
     if (needsBoard(s)) head.push(B("cards", "Add to board", { tip: ADD_TIP }));
     openCard();
     // Build slices waits for the merge: an agent started from main (where builders start) doesn't have the spec yet.
@@ -1258,6 +1291,7 @@ export function specActions(s, show, ctx = {}) {
       body: `The file changed${s.changed_at ? ` ${when(s.changed_at, ctx.now ?? Date.now())}` : ""} without being proposed again, so what you accepted isn't what it says now. Ask for changes to have it proposed again, or open the file to look.`,
       buttons: [B("ask", "Ask for changes", { solid: true })] });
     head.push(openFile);
+    withdraw();
     if (needsBoard(s)) head.push(B("cards", "Add to board", { solid: true, tip: ADD_TIP }));
     // Build N slices… (the board's own count, boardplan.js specBuildFor), or Go to the builder while its agent runs.
     const bd = ctx.build;
@@ -1273,7 +1307,13 @@ export function specActions(s, show, ctx = {}) {
       head.push(B("build", bd.label, { solid: true, tip: "Check the slices to build, pick who builds, then start one agent for them" }));
     }
   } else {
+    for (const d of askedOf(s)) {
+      const title = d.title ?? d.id, open = (answer) => ({ id: `${answer}-${d.id}`, arg: { decision: d.id, answer } });
+      strips.push({ key: `ask-${d.id}`, tone: "accent", title: `Keep “${title}”?`, body: "It couldn't be changed when the spec was withdrawn, so it's still in force.",
+        buttons: [B("settle", "Keep it", { ...open("keep"), solid: true }), B("settle", "Take out", open("out"))] });
+    }
     head.push(openFile);
+    if (s.withdrawn_at) head.push(B("spec-back", "Put it back", { ...(s.repo ? { off: true, tip: `It's kept in ${s.repo}: change its status there` } : { tip: "Accepted again, with the decisions that went with it" }) }));
   }
   // One filled button: the first strip's, else the head's.
   let lit = false;
@@ -1361,7 +1401,8 @@ export function docBoxes(s, show) {
 // Decisions: [{ id, title, note, warn }].
 export function decisionBoxes(s) {
   const proposes = new Set(s?.proposes ?? []);
-  return (s?.decisions ?? []).map((d) => {
+  // A withdrawn spec's own ones have their section (broughtRows).
+  return (s?.decisions ?? []).filter((d) => !(s.withdrawn_at && d.own === true)).map((d) => {
     const own = d.own === true || proposes.has(d.id);
     const st = d.status ?? "";
     const note = own ? (st === "accepted" ? "proposed by this spec, accepted" : st === "proposed" ? "proposed by this spec, waiting for you" : `proposed by this spec, ${st}`)
@@ -1743,6 +1784,7 @@ export function specActionArgs(what, s) {
     case "accept": return ["spec", "accept", s.id, "--me", ...at];
     case "decline": return ["spec", "decline", s.id, "--me", ...at];
     case "cards": return ["spec", "cards", s.id, "--me", ...at];
+    case "spec-back": return ["spec", "put-back", s.id, "--me", ...at];
     default: return null;
   }
 }
@@ -1761,7 +1803,7 @@ export function specError(json, fallback) {
 export function specSig(s, show, ctx = {}) {
   if (!s) return "";
   const last = specToldNow(s, show?.told).pop();
-  return JSON.stringify([s.id ?? s.file, s.group, s.status, s.proposes ?? [], goneQuotes(show).length, noCard(s), openCount(show?.open ?? s.open),
+  return JSON.stringify([s.id ?? s.file, s.group, s.status, askedOf(s).map((d) => d.id), s.proposes ?? [], goneQuotes(show).length, noCard(s), openCount(show?.open ?? s.open),
     last ? `${last.what}|${toldState(last)}` : null, ctx.agentThere ?? null, ctx.pr?.state ?? null, Boolean(show),
     // A round answered in Specs: which questions have an Answer line, and whether the agent was told (they move the strip's buttons).
     arr(show?.open).filter((q) => q?.answer).map((q) => q.n).join(","), [...answerStates(show)].map(([n, x]) => `${n}:${x.state}`).join(","),

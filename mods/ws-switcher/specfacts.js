@@ -1215,6 +1215,27 @@ export function restoreReplaced(text, byId, prior = null) {
   return all.join("\n");
 }
 
+// A declined decision accepted again as it was before a withdrawal took it out (spec put-back): was: { accepted_by,
+// accepted_at } as its front matter had them (a key it hadn't stays out), or { line }, its whole status line. Null when
+// there's no status to set.
+export function acceptedAgain(text, was = {}) {
+  const s = String(text);
+  const fm = splitFront(s);
+  if (!fm) {
+    const line = findStatusLine(s);
+    if (!line || was.line == null) return null;
+    const all = s.split("\n");
+    all[line.index] = `${String(was.line).replace(/\r$/, "")}${line.cr}`;
+    return all.join("\n");
+  }
+  const t = rewriteStatus(s, "accepted", { by: was.accepted_by, at: was.accepted_at ?? "" });
+  const drop = ["accepted_by", "accepted_at"].filter((k) => was[k] == null);
+  if (!drop.length) return t;
+  const f2 = splitFront(t), nl = /\r\n/.test(f2.head) ? "\r\n" : "\n";
+  const lines = f2.head.split(/\r?\n/).filter((l) => !drop.some((k) => new RegExp(`^${k}\\s*:`).test(l)));
+  return `---${nl}${lines.join(nl)}${nl}${t.slice(t.lastIndexOf("---", f2.end - 1))}`;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Who: an agent and its terminal ("claude t2a"), or "you".
 
@@ -2067,7 +2088,7 @@ export function parseSpec(text) {
   const front = fm ? parseFront(fm.head) : {};
   const body = fm ? fm.body : s;
   const out = {
-    title: "", status: null, statusText: "", proposed_by: null, proposed_at: null, accepted_by: null, accepted_at: null,
+    title: "", status: null, statusText: "", proposed_by: null, proposed_at: null, accepted_by: null, accepted_at: null, withdrawn_at: null,
     decisions: [], documents: [], criteria: [], failures: [], slices: [], open: [], openRound: null, clarifications: [], headings: [],
     buildsOnIds: [], proposesIds: null, error: null, errorKind: null,
   };
@@ -2082,7 +2103,7 @@ export function parseSpec(text) {
   const word = (/^[A-Za-z]+/.exec(raw) || [""])[0].toLowerCase();
   if (SPEC_STATUSES.includes(word)) out.status = word;
   else if (fm) { out.error = raw ? `Its status "${raw}" isn't one Herdr knows (shaping, proposed, accepted, declined)` : "It has no status"; out.errorKind = "status"; }
-  for (const k of ["proposed_by", "proposed_at", "accepted_by", "accepted_at"]) out[k] = front[k] != null && front[k] !== "" ? String(front[k]) : null;
+  for (const k of ["proposed_by", "proposed_at", "accepted_by", "accepted_at", "withdrawn_at"]) out[k] = front[k] != null && front[k] !== "" ? String(front[k]) : null;
   out.decisions = frontList(front.decisions);
   out.documents = frontList(front.documents);
   const secs = specSections(body);
@@ -2414,7 +2435,7 @@ function valueAndComment(rest) {
   return { value: rest, comment: "" };
 }
 
-// The text with these front matter keys set (null empties a key's value), each line's comment kept,
+// The text with these front matter keys set (null empties a key's value, undefined takes its line out), each line's comment kept,
 // a missing key added after `status`; the body byte for byte. Null without front matter.
 export function withSpecFront(text, fields) {
   const s = String(text ?? "");
@@ -2425,6 +2446,7 @@ export function withSpecFront(text, fields) {
   for (const [k, v] of Object.entries(fields)) {
     const val = v == null || v === "" ? "" : yamlQuote(v);
     const i = lines.findIndex((l) => new RegExp(`^${k}\\s*:`).test(l));
+    if (v === undefined) { if (i >= 0) lines.splice(i, 1); continue; }
     if (i >= 0) {
       const { comment } = valueAndComment(lines[i].slice(lines[i].indexOf(":") + 1));
       lines[i] = `${k}:${val ? ` ${val}` : ""}${comment}`;
@@ -2672,9 +2694,12 @@ const lowId = (v) => String(v ?? "").trim().toLowerCase();
 // Whether an agent may build a spec or make its cards (spec cards, spec start and spec done ask this one rule): it
 // is accepted, and Herdr recorded the person's Accept. A file that says accepted with no Accept recorded (origin
 // "outside": an agent edited it, it was moved, Herdr's state was lost) waits for the person as one not accepted.
-// sp: { id, status, origin }. null when it may, else { ok: false, error, message, … }.
+// One the person declined, or withdrew after accepting it, isn't waiting for anything: nobody builds it, from its card either.
+// sp: { id, status, origin, withdrawn_at }. null when it may, else { ok: false, error, message, … }.
 export function buildRefusal(sp) {
   const id = sp?.id ?? "";
+  if (sp?.status === "declined") return { ok: false, error: "not accepted", status: "declined", ...(sp.withdrawn_at ? { withdrawn_at: sp.withdrawn_at } : {}),
+    message: `${id} was ${sp.withdrawn_at ? `withdrawn on ${sp.withdrawn_at}` : "declined"}: the person doesn't want it built. Stop here; don't build it from its card either.` };
   if (sp?.status !== "accepted") return { ok: false, error: "not accepted", status: sp?.status ?? null, message: `${id} isn't accepted yet: it waits for the person's Accept in Specs. Don't build it until then.` };
   if (sp.origin === "outside") return { ok: false, error: "outside", status: "accepted", origin: "outside", message: `${id} was accepted outside Herdr: it waits for the person's Accept in Specs. Don't build it or make its cards until then.` };
   return null;
@@ -3157,7 +3182,7 @@ export function unstartCardLine(r) {
 // What the person accepted, and who accepted it
 
 // The front matter keys Herdr itself writes (status changes, accept, propose).
-const HERDR_FRONT_KEYS = /^(status|proposed_by|proposed_at|accepted_by|accepted_at)\s*:/;
+const HERDR_FRONT_KEYS = /^(status|proposed_by|proposed_at|accepted_by|accepted_at|withdrawn_at)\s*:/;
 
 // A spec's text as it was accepted: the front matter without Herdr's keys, the body with the
 // Slices table's Card cells emptied (spec cards wrote them before a spec was one card), line ends and trailing spaces evened.

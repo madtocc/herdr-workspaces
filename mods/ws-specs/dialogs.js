@@ -12,6 +12,7 @@
 //   Add files… copying picked files into it) and Agent (the picker under "spec", the spec preset's own
 //   as Default). No who-accepts row: the person always accepts a spec.
 // - "ask-spec": Ask <agent> for changes on a spec (state 21's dialog), through herdr-ws-spec spec ask.
+// - "withdraw": Withdraw… on an accepted spec, with what becomes of each decision it brought.
 // The Agent picker is the Open a pull request dialog's (ws-changes prdialog.js genPicker()) without
 // its Auto chip and PR rules rows: each pick saved at once under "decision" in ~/.herdr/settings.jsonc
 // (prdrafter.js withPrSetting, copied). Starting the decision preset is launch.js; the rules and the
@@ -55,6 +56,11 @@ export const openAskSpec = ({ workspace, spec }) =>
 // Add documents…: no dialog of its own, the system's file picker at once (launch.js addDocuments).
 export const openAddDocs = ({ workspace, status = null }) => addDocuments({ workspace, status });
 export const openSpecAsk = openAskSpec; // the name API.md first gave
+// Withdraw…, as tall as the decisions the spec proposed that are in force need (more scroll).
+export const openWithdraw = ({ workspace, spec }) => {
+  const n = (spec.decisions ?? []).filter((d) => d.own === true && d.status === "accepted").length;
+  return openOverlay({ mod: "ws-specs", kind: "dialog", modal: true, width: 540, height: n ? 206 + Math.min(n, 5) * 60 : 176, props: { dialog: "withdraw", workspace, spec } });
+};
 // It doesn't (state 36): Ask for changes' dialog, titled for a criterion left to check by hand; it
 // records the person's differs with their sentence (viewfacts handArgs), which herdr-ws-spec sends to
 // the criterion's slice card and its agent. criterion: { n, text, card, cardStatus, inSlice }.
@@ -1179,6 +1185,91 @@ class AskDialog {
   }
 }
 
+// --- Withdraw… ---
+
+// An accepted spec off the table: what goes with it, read from herdr-ws-spec spec withdraw --plan, a row per decision it
+// brought. The ones nothing else rests on have Keep | Take out (starting on Take out); the others say why they stay.
+// Withdraw spec sends every row as it was shown, so one that changed meanwhile is never taken out unseen.
+class WithdrawDialog {
+  constructor(p, cx) {
+    this.p = p;
+    this.d = p.spec ?? {};
+    this.handle = cx.focus_handle();
+    this.plan = null;    // the command's plan
+    this.picks = {};     // decision id -> "keep" | "out", where the person pressed
+    this.busy = false;
+    this.error = null;
+    this.done = null;    // withdrawn, with something left to say: its lines
+    this.handle.focus();
+    this.read(cx);
+  }
+  args(...more) { return ["spec", "withdraw", this.d.id, ...more, ...(this.d.file ? ["--at", this.d.file] : []), "--workspace", this.p.workspace]; }
+  read(cx) {
+    cx.spawn(async (cx) => {
+      try { this.plan = await spec(this.args("--plan")); } catch (e) { this.plan = null; this.error = this.error ?? message(e); }
+      cx.notify();
+    });
+  }
+  pick(r) { return r.can === "free" ? this.picks[r.id] ?? r.choice : "stays"; }
+  ready() { return Boolean(this.plan) && !this.plan.stop && !this.busy && !this.done; }
+  close() { if (!this.busy) closeOverlay(this.p.overlay); }
+  go(cx) {
+    if (!this.ready()) return;
+    this.busy = true; this.error = null;
+    cx.notify();
+    const picks = this.plan.decisions.flatMap((r) => ["--decision", `${r.id}=${this.pick(r)}`]);
+    cx.spawn(async (cx) => {
+      let r = null;
+      try { r = await spec(this.args("--me", "--as-shown", ...picks)); } catch (e) { this.error = message(e); }
+      this.busy = false;
+      if (r) {
+        setShared("workspaces.specs.changed", { workspace: this.p.workspace, at: Date.now(), withdrawn: this.d.id });
+        const left = [...(r.changed ?? []), ...(r.failed ?? [])].map((x) => x.message);
+        if (!left.length) { closeOverlay(this.p.overlay); return; }
+        this.done = left;
+      } else this.read(cx); // refused: what it would do now
+      cx.notify();
+    });
+  }
+  row(t, r) {
+    const pick = this.pick(r);
+    const half = (which, text) => div().id(`withdraw-${which}-${r.id}`).h(26).px(10).flex().items_center().text_size(12.5).when(!this.busy, (el) => el.cursor_pointer())
+      .when(which === "out", (el) => el.border_l(1).border_color(t.input))
+      .when(pick === which, (el) => el.bg(t.selected).text_color(t.foreground).font_medium()).when(pick !== which, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
+      .on_click((_e, cx) => { if (this.busy) return; this.picks[r.id] = which; cx.notify(); }).child(text);
+    return h_flex().id(`withdraw-row-${r.id}`).flex_none().py(10).gap(16).items_center().border_b(1).border_color(t.border)
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().font_medium().child(r.title))
+        .child(div().id(`withdraw-why-${r.id}`).text_size(12).line_height("17px").text_color(t.muted).when(r.whyAll !== r.why, (el) => el.tooltip(r.whyAll))
+          .child(pick === "out" && r.again ? `${r.why}. ${r.again.words}` : r.why)))
+      .child(r.can === "free"
+        ? h_flex().flex_none().rounded(7).border_1().border_color(t.input).overflow_hidden().child(half("keep", "Keep")).child(half("out", "Take out"))
+        : div().flex_none().text_size(12).text_color(t.muted).child("Stays"));
+  }
+  render(_cx) {
+    const t = theme(), done = this.done, rows = this.plan?.decisions ?? [];
+    const kept = this.plan?.kept ? ` Its code, ${this.plan.kept} stay.` : this.plan?.started ? " Its code stays." : "";
+    const said = this.error ?? this.plan?.stop?.message ?? null;
+    const onClose = (_e, cx) => { cx.stop_propagation(); this.close(); };
+    return v_flex().id("withdraw-dialog").track_focus(this.handle).size_full().min_h(0).p(18).bg(t.popover).text_size(13).text_color(t.foreground)
+      .on_action("overlay.close", onClose).on_action("tab.close", onClose).on_action("pane.close", onClose)
+      .on_key_down((e, cx) => { if (e.key === "enter" && !e.is_held && (e.modifiers?.platform || e.modifiers?.control)) { this.go(cx); cx.stop_propagation(); } })
+      .child(div().flex_none().text_size(15).font_semibold().child(done ? `${this.d.title} is withdrawn` : `Withdraw ${this.d.title}?`))
+      .child(div().flex_none().pt(4).text_size(12.5).line_height("18px").text_color(t.muted).child(`Agents can't build it any more.${kept} You can put it back.`))
+      .child(v_flex().id("withdraw-body").flex_1().min_h(0).overflow_y_scrollbar()
+        .when(Boolean(done), (el) => el.pt(14).gap(8).children((done ?? []).map((x) => div().flex_none().text_size(12.5).line_height("18px").child(x))))
+        .when(!done && !this.plan && !this.error, (el) => el.child(div().pt(16).text_size(12).text_color(t.dim).child("Reading…")))
+        .when(!done && rows.length > 0, (el) => el
+          .child(div().flex_none().pt(16).pb(7).text_size(12).text_color(t.dim).border_b(1).border_color(t.border).child("Decisions it brought"))
+          .children(rows.map((r) => this.row(t, r)))))
+      .when(Boolean(said) && !done, (el) => el.child(div().flex_none().pt(10).text_size(12).line_height("17px").text_color(this.error ? t.blocked : t.working).child(said)))
+      .child(h_flex().flex_none().pt(14).gap(8).items_center().justify_end()
+        .when(!done, (el) => el.child(button(t, "withdraw-cancel", "Cancel", false, !this.busy, () => this.close()))
+          .child(button(t, "withdraw-go", this.busy ? "Withdrawing…" : "Withdraw spec", true, this.ready(), (cx) => this.go(cx), ["Withdraw spec", "Withdrawing…"])))
+        .when(Boolean(done), (el) => el.child(button(t, "withdraw-close", "Close", true, true, () => this.close()))));
+  }
+}
+
 // --- The picker alone (a popup beside the starting steps' buttons) ---
 
 class PickerPopup {
@@ -1198,7 +1289,7 @@ class PickerPopup {
   }
 }
 
-const KINDS = { record: RecordDialog, replace: RecordDialog, ask: AskDialog, picker: PickerPopup, "start-spec": StartSpecDialog, "ask-spec": AskDialog, "hand-differs": AskDialog };
+const KINDS = { record: RecordDialog, replace: RecordDialog, ask: AskDialog, picker: PickerPopup, "start-spec": StartSpecDialog, "ask-spec": AskDialog, "hand-differs": AskDialog, withdraw: WithdrawDialog };
 
 // From the view's init: makes the dialog its props ask for.
 export function initDialog(view, p, cx) {

@@ -18,6 +18,8 @@
 //   herdr-ws-spec spec review <id> <n>|F<n> … | --batch   (a criterion's answer, or failure case n's)
 //   herdr-ws-spec spec list|show|check|new|propose|answer|cards|review|start|done …   (specs: see help; a spec is one board
 //   card, its slices rows of its ## Slices table: slicetable.js)
+//   herdr-ws-spec spec withdraw <id> [--plan] | put-back <id> | settle <id> <decision> keep|out   (the person's: --me; an
+//   accepted spec taken off the table with the decisions nothing else rests on, and undone: ../withdrawfacts.js)
 //   herdr-ws-spec agent-block | titles <id>...
 //   herdr-ws-spec map engine status|install|uninstall | map list | map show <id> | map render|open <id> [--plain]
 //   herdr-ws-spec map render|open --spec <spec-id> [<diagram>]   (a spec's Archify diagram beside its spec.md)
@@ -34,6 +36,8 @@ import { KNOBS } from "../knobs.js";
 // Each agent's effort levels, for the picks a workspace keeps ("agents" in its decisions block).
 const EFFORTS = Object.fromEntries(Object.entries(KNOBS).map(([k, v]) => [k, v?.effort?.levels ?? []]));
 import { withNote } from "../tellfacts.js";
+// Withdrawing an accepted spec: which of its decisions may go with it, and the words said.
+import * as W from "../withdrawfacts.js";
 // A spec card's `## Slices` table (slicetable.js: the board and Specs hold byte copies).
 import { sliceRows, withSliceRows, rowColumn, sliceTableProblem, rowBack, terminalFits, rowOfPr, rowRepo, prUnits, samePr, prRef, syncRow, siblingRows, cardAfter, dayOf } from "../slicetable.js";
 // Maps: Archify architecture maps and the decisions over their components (../mapfacts.js), and
@@ -55,9 +59,9 @@ const MAX_TREES = 20;
 // ---------------------------------------------------------------------------------------------
 // Arguments
 
-const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "on", "branch", "slice", "note", "spec"]);
+const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "on", "branch", "slice", "note", "spec", "decision"]);
 // Flags that may be given more than once, each value kept; any other value flag given twice is refused.
-const REPEATABLE = new Set(["covers", "except", "slice", "note"]);
+const REPEATABLE = new Set(["covers", "except", "slice", "note", "decision"]);
 function parseArgs(argv) {
   const pos = [], flags = { covers: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -117,9 +121,11 @@ function writeFile(p, text) {
   let mode = null;
   try { mode = fs.statSync(at).mode & 0o7777; } catch {}
   const tmp = `${at}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, text);
-  if (mode !== null) { try { fs.chmodSync(tmp, mode); } catch {} }
-  fs.renameSync(tmp, at);
+  try {
+    fs.writeFileSync(tmp, text);
+    if (mode !== null) { try { fs.chmodSync(tmp, mode); } catch {} }
+    fs.renameSync(tmp, at);
+  } catch (e) { try { fs.unlinkSync(tmp); } catch {} throw e; }
 }
 function appendLine(p, obj) {
   fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -746,6 +752,16 @@ function toldOf(w, id) {
     .map(({ key, what, said, to, at, told_at, noted_at, card, nobody, pr, branch }) => ({ key, what, said: said ?? null, to: to ?? null, at, ...(told_at ? { told_at } : {}), ...(noted_at ? { noted_at } : {}), ...(card ? { card } : {}), ...(nobody ? { nobody } : {}), ...(pr != null ? { pr } : {}), ...(branch ? { branch } : {}) }));
 }
 
+// Every spec with the decisions it names, from its file alone (collectSpecs reads quotes, cards and reviews too, which
+// takes a second).
+function specsNaming(w, c) {
+  const decision = (id) => { const all = c.decisions.filter((d) => d.id.toLowerCase() === String(id).toLowerCase()); return all.find((d) => d.merged) ?? all[0] ?? null; };
+  return specFiles(w, c.repos).map((e) => {
+    const p = F.parseSpec(e.text), roles = F.specRoles(p, decision);
+    return { id: e.id, title: p.title || e.slug, status: p.status, decisions: roles.all.map((id) => ({ id, own: roles.proposes.includes(id) })) };
+  });
+}
+
 function cmdShow(w, c, id, flags) {
   // Specs and decisions share the workspace's prefix: an id that's a spec's, not a decision's, says so.
   if (id && !flags.at) {
@@ -760,16 +776,19 @@ function cmdShow(w, c, id, flags) {
   const text = read(d.file) ?? "";
   const built = cards(w).filter((k) => k.adrs.some((a) => a.toLowerCase() === d.id.toLowerCase()))
     .map((k) => ({ id: k.id, title: k.title, file: k.file, cardFile: k.file, status: k.status }));
+  // The specs that build on it (not the one that proposed it, nor a declined one).
+  const builtSpecs = d.localId ? W.restsOn(d.id, { specs: specsNaming(w, c), built: true }).specs : [];
   const notReviewed = (flags["no-scan"] ? [] : scanFor(w, c, d.id)).map(({ branch, worktree, files, card }) => ({ branch, worktree, files, ...(card ? { card } : {}) }));
   const reviews = reviewsOf(w, d.id);
   const cs = cards(w);
   const told = toldOf(w, d.id).map((t) => (t.card ? { ...t, cardFile: cs.find((k) => k.id === t.card)?.file ?? null } : t));
-  const json = { ...shape(d), reviews, builtOn: { cards: built }, told, notReviewed, text: F.bodyText(text), lines: text.split("\n").slice(0, 12) };
+  const json = { ...shape(d), reviews, builtOn: { cards: built, specs: builtSpecs }, told, notReviewed, text: F.bodyText(text), lines: text.split("\n").slice(0, 12) };
   const L = [`${d.id}: ${d.title}`, `Status: ${d.error ? `can't be read (${d.error})` : d.statusText || d.status}${noteOf(d) && !d.error ? ` (${noteOf(d)})` : ""}`, `File: ${d.file}`];
   if (d.covers.length) L.push(`Covers: ${d.covers.join(", ")}`);
   if (d.proposedCovers.length) L.push(`Paths proposed: ${d.proposedCovers.map((p) => p.glob).join(", ")}`);
   if (d.replaces) L.push(`Replaces: ${d.replaces}`);
   if (built.length) L.push(`Built on it: ${built.map((k) => `${k.id} ${k.title}`).join("; ")}`);
+  if (builtSpecs.length) L.push(`Specs that build on it: ${builtSpecs.map((x) => `${x.id} ${x.title}`).join("; ")}`);
   for (const r of reviews) L.push(`Review: ${r.verdict === "against" ? "goes against" : "follows"}${r.pr != null ? ` (PR #${r.pr})` : r.branch ? ` (${r.branch})` : ""}: ${r.said ?? ""}`);
   for (const n of notReviewed) L.push(`Not reviewed yet: ${n.branch} changes ${n.files.slice(0, 3).join(", ")}${n.files.length > 3 ? ` and ${n.files.length - 3} more` : ""}, which it covers`);
   L.push("", d.error ? text.split("\n").slice(0, 12).join("\n") : F.bodyText(text));
@@ -1747,6 +1766,86 @@ function setSeen(w, id, entry) {
   writeFile(`${stateDir(w)}/.seen.json`, JSON.stringify(seen, null, 2) + "\n");
 }
 
+// The decision d replaced, as d's own folder has it (on a decision's branch, that branch's copy, never main's), or null.
+function olderOf(d) {
+  if (!d.replaces || !d.replaces.toLowerCase().startsWith(`${d.home.toLowerCase()}/`)) return null;
+  const local = d.replaces.slice(d.replaces.lastIndexOf("/") + 1).toLowerCase();
+  const dir = path.dirname(d.file);
+  const hit = readFolder(dir).files.find((f) => F.parseDecision(f.name, f.text).localId?.toLowerCase() === local);
+  return hit ? { id: d.replaces, file: `${dir}/${hit.name}`, name: hit.name, text: hit.text, was: F.parseDecision(hit.name, hit.text) } : null;
+}
+// That one's text in force again, once d no longer is; null when d isn't what replaced it.
+function olderBack(d, older, seenBefore) {
+  const prior = seenBefore?.replaced_prior?.file === older.name ? seenBefore.replaced_prior.line : null;
+  return F.restoreReplaced(older.text, d.localId, prior);
+}
+
+// Accept, decline or reopen written: the decision's file, the one it replaced (retired, or in force again), who accepted
+// it, and .seen.json. The one way a decision's status changes: the person's press on it, and a spec withdrawn or put
+// back. Throws when it can't, with every decision file as it was. Returns { old, restored, files, seenBefore }.
+// spec: the withdrawn spec it goes with (an accepted one is declined at once, as Reopen then Decline would leave it),
+// kept in .seen.json so put-back knows nothing was done to it since. was: put-back's, how it was in force before.
+function changeDecision(w, d, verb, who, at, { spec = null, was = null } = {}) {
+  const want = { accept: "accepted", decline: "declined", reopen: "proposed" }[verb];
+  const text = read(d.file);
+  if (text == null) throw new Error(`${d.file} can't be read`);
+  const from = verb === "decline" && d.status === "accepted" ? F.rewriteStatus(text, "proposed", { at }) : text;
+  const next = was ? F.acceptedAgain(text, was) : from == null ? null : F.rewriteStatus(from, want, { by: who.by, at });
+  if (next == null) throw new Error(`${d.file} has no status line to change`);
+  const files = [d.file];
+  let old = null, oldNext = null, restored = null;
+  const seenBefore = readSeen(w)[d.id] ?? null;
+  const older = olderOf(d);
+  if (verb === "accept" && older) {
+    // So one commit carries both. Put back, only the one the withdrawal gave back is retired again, while it's in force.
+    if (was ? was.older === older.id && older.was.status === "accepted" : older.was.status !== "replaced") {
+      oldNext = F.rewriteStatus(older.text, "replaced", { at, replacedBy: { id: d.localId, file: path.basename(d.file) } });
+      if (oldNext != null) old = { id: older.id, file: older.file, prior: F.statusLineOf(older.text) };
+    }
+  }
+  // Reopened or declined, a replacement gives the old one back: in force again, in the same commit.
+  if ((verb === "reopen" || verb === "decline") && older) {
+    const back = olderBack(d, older, seenBefore);
+    if (back != null) { old = { id: older.id, file: older.file }; oldNext = back; restored = true; }
+  }
+  const undo = [];
+  const put = (file, body) => { const had = read(file); writeFile(file, body); undo.push([file, had]); };
+  try {
+    put(d.file, next);
+    if (old && oldNext) { put(old.file, oldNext); files.push(old.file); }
+    // Who accepted a file with no front matter is kept beside it.
+    if (!d.front && (verb === "accept" || verb === "reopen" || d.accepted_by)) {
+      const h = herdrHome(w, d);
+      const had = read(h.file);
+      if (!F.parseHerdrJson(had).error) {
+        undo.push([h.file, had]);
+        files.push(editHerdr(h.file, h.key, (e) => {
+          const x = { ...(e ?? {}) };
+          delete x.accepted_by; delete x.accepted_at;
+          if (verb === "accept") {
+            const by = was ? was.kept_by : who.by, on = was ? was.kept_at : at.slice(0, 10);
+            if (by != null) x.accepted_by = by;
+            if (on != null) x.accepted_at = on;
+          }
+          return x;
+        }));
+      }
+    }
+    // The old one's status line as it was, to put it back on a reopen or decline.
+    const prior = old?.prior != null ? { replaced_prior: { file: path.basename(old.file), line: old.prior } } : {};
+    const mark = { withdrawn_with: spec ?? undefined };
+    if (was) setSeen(w, d.id, { status: "accepted", kept: was.seen?.kept, origin: was.seen?.origin, ...prior, ...mark });
+    else if (verb === "accept") setSeen(w, d.id, who.by === "you" ? { status: "accepted", seen_at: at, kept: true, origin: "herdr", ...prior, ...mark } : { status: "accepted", kept: false, origin: "herdr", accepted_ts: new Date().toISOString(), accepted_tab: who.tab ?? undefined, ...prior, ...mark });
+    else setSeen(w, d.id, { status: want, kept: false, origin: undefined, ...mark });
+    // Seen as replaced only where it is: a branch's copy leaves main's as it was.
+    if (old && d.merged) setSeen(w, old.id, { status: restored ? "accepted" : "replaced" });
+  } catch (e) {
+    for (const [file, had] of undo.reverse()) { try { if (had != null) writeFile(file, had); } catch {} }
+    throw e;
+  }
+  return { old, restored, files, seenBefore };
+}
+
 function cmdStatusChange(w, c, verb, id, flags) {
   const d = resolve(c, id, flags.at, repoAt(process.cwd())?.top ?? null);
   if (d.error) fail(`${d.id} can't be read: ${d.error}`);
@@ -1763,56 +1862,7 @@ function cmdStatusChange(w, c, verb, id, flags) {
   }
   if (verb === "decline" && !["proposed", "deferred"].includes(d.status)) fail(`${d.id} is ${STATUS_WORD[d.status]}, not proposed`);
   if (verb === "reopen" && !["accepted", "declined", "deferred"].includes(d.status)) fail(`${d.id} is ${STATUS_WORD[d.status]} already`);
-  const text = read(d.file);
-  const next = F.rewriteStatus(text, want, { by: who.by, at });
-  if (next == null) fail(`${d.file} has no status line to change`);
-  const files = [d.file];
-  let old = null, oldNext = null;
-  if (verb === "accept" && d.replaces && d.replaces.toLowerCase().startsWith(`${d.home.toLowerCase()}/`)) {
-    // The old one as the new one's own folder has it (on a decision's branch, that branch's copy,
-    // never main's), so one commit carries both.
-    const local = d.replaces.slice(d.replaces.lastIndexOf("/") + 1).toLowerCase();
-    const dir = path.dirname(d.file);
-    const hit = readFolder(dir).files.find((f) => F.parseDecision(f.name, f.text).localId?.toLowerCase() === local);
-    if (hit) {
-      const was = F.parseDecision(hit.name, hit.text);
-      if (was.status !== "replaced") {
-        oldNext = F.rewriteStatus(hit.text, "replaced", { at, replacedBy: { id: d.localId, file: path.basename(d.file) } });
-        if (oldNext != null) old = { id: d.replaces, file: `${dir}/${hit.name}`, prior: F.statusLineOf(hit.text) };
-      }
-    }
-  }
-  // Reopened or declined, a replacement gives the old one back: in force again, in the same commit.
-  const seenBefore = readSeen(w)[d.id] ?? null;
-  let restored = null;
-  if ((verb === "reopen" || verb === "decline") && d.replaces && d.replaces.toLowerCase().startsWith(`${d.home.toLowerCase()}/`)) {
-    const local = d.replaces.slice(d.replaces.lastIndexOf("/") + 1).toLowerCase();
-    const dir = path.dirname(d.file);
-    const hit = readFolder(dir).files.find((f) => F.parseDecision(f.name, f.text).localId?.toLowerCase() === local);
-    const prior = seenBefore?.replaced_prior?.file === hit?.name ? seenBefore.replaced_prior.line : null;
-    const back = hit ? F.restoreReplaced(hit.text, d.localId, prior) : null;
-    if (back != null) { old = { id: d.replaces, file: `${dir}/${hit.name}` }; oldNext = back; restored = true; }
-  }
-  writeFile(d.file, next);
-  if (old && oldNext) { writeFile(old.file, oldNext); files.push(old.file); }
-  // Who accepted a file with no front matter is kept beside it.
-  if (!d.front && (verb === "accept" || verb === "reopen" || d.accepted_by)) {
-    const h = herdrHome(w, d);
-    if (!F.parseHerdrJson(read(h.file)).error) {
-      files.push(editHerdr(h.file, h.key, (e) => {
-        const x = { ...(e ?? {}) };
-        if (verb === "accept") { x.accepted_by = who.by; x.accepted_at = at.slice(0, 10); }
-        else { delete x.accepted_by; delete x.accepted_at; }
-        return x;
-      }));
-    }
-  }
-  // The old one's status line as it was, to put it back on a reopen or decline.
-  const prior = old?.prior != null ? { replaced_prior: { file: path.basename(old.file), line: old.prior } } : {};
-  if (verb === "accept") setSeen(w, d.id, who.by === "you" ? { status: "accepted", seen_at: at, kept: true, origin: "herdr", ...prior } : { status: "accepted", kept: false, origin: "herdr", accepted_ts: new Date().toISOString(), accepted_tab: who.tab ?? undefined, ...prior });
-  else setSeen(w, d.id, { status: want, kept: false, origin: undefined });
-  // Seen as replaced only where it is: a branch's copy leaves main's as it was.
-  if (old && d.merged) setSeen(w, old.id, { status: restored ? "accepted" : "replaced" });
+  const { old, restored, files, seenBefore } = changeDecision(w, d, verb, who, at);
   let told = null;
   if (who.by === "you") {
     const wt = waiting(d, verb, seenBefore);
@@ -2188,7 +2238,7 @@ function collectSpecs(w, opts = {}) {
       ...(e.checkout === "worktree" ? { base: e.base ?? null, baseRef: e.baseRef ?? null, ahead: e.ahead ?? null, dirty: e.dirty ?? null } : {}),
       ...(e.mainFile ? { mainFile: e.mainFile } : {}),
       ...(e.untracked ? { untracked: true } : {}),
-      proposed_by: p.proposed_by, proposed_at: st.proposed_at ?? null, accepted_by: p.accepted_by, accepted_at: p.accepted_at,
+      proposed_by: p.proposed_by, proposed_at: st.proposed_at ?? null, accepted_by: p.accepted_by, accepted_at: p.accepted_at, withdrawn_at: p.status === "declined" ? p.withdrawn_at : null,
       origin: null, decisions: roles.all.map((id) => {
         const d = decision(id);
         return { id, title: d?.title ?? null, status: d ? (d.error ? "unreadable" : d.status) : null, own: roles.proposes.includes(id), ...(d ? {} : { missing: true }) };
@@ -2213,6 +2263,7 @@ function collectSpecs(w, opts = {}) {
     if (dg.problems.length) sp.diagramProblems = dg.problems;
     sp.origin = F.specOriginOf({ status: sp.status, accepted_by: sp.accepted_by, proposed_by: sp.proposed_by }, st, { committed: e.checkout === "main" && e.committed === true });
     if (e.alsoIn) sp.alsoIn = e.alsoIn;
+    if (sp.withdrawn_at && st.withdrawn) sp.withdrawn = withdrawnFacts(e.id, st.withdrawn, decision, c.seen);
     sp.seen = Boolean(state[e.id]);
     // An accepted, merged spec's build state, from its one card's rows (specfacts.js specBuildOf); its group.
     if (sp.status === "accepted" && sp.merged && !sp.error) sp.build = F.specBuildOf({ slices: p.slices, card: sc, board: boardCols, live: opts.live ?? (() => false), gone: opts.gone ?? (() => false) });
@@ -2296,6 +2347,9 @@ const SPEC_WORD = { shaping: "being shaped", proposed: "proposed", accepted: "ac
 function specNote(sp) {
   if (sp.error) return `can't be read: ${sp.error}`;
   const bits = [];
+  if (sp.withdrawn_at) bits.push(`withdrawn ${sp.withdrawn_at}`);
+  const ask = (sp.withdrawn?.decisions ?? []).filter((d) => d.state === "ask");
+  if (ask.length) bits.push(`${W.wordList(ask.map((d) => d.id))} still in force, waiting for the person's Keep or Take out`);
   // The build state first (accepted, merged, not done): agents read "accepted" in the status column, the state here.
   const state = F.buildNote(sp.build);
   if (state) bits.push(state);
@@ -2512,12 +2566,14 @@ function cmdSpecPropose(w, all, id, flags) {
   const was = s.sp.status;
   const fields = { status: "proposed", ...(who.by !== "you" ? { proposed_by: who.by } : {}) };
   if (was === "accepted") { fields.accepted_by = null; fields.accepted_at = null; }
+  // Proposed again, a withdrawn spec is a new proposal: nothing is left to put back.
+  if (s.sp.withdrawn_at) { fields.withdrawn_at = undefined; fields.accepted_by = null; fields.accepted_at = null; }
   const next = F.withSpecFront(s.entry.text, fields);
   if (next == null) fail(`${s.sp.file} has no front matter`, 2);
   if (next !== s.entry.text) writeFile(s.sp.file, next);
   const card = cardOfTerminal(w, who.terminal, who.tab);
   setSpecState(w, s.sp.id, {
-    status: "proposed", proposed_at: new Date().toISOString(),
+    status: "proposed", proposed_at: new Date().toISOString(), withdrawn: undefined,
     ...(who.by !== "you" ? { proposed_tab: who.tab ?? undefined, ...(card ? { card: card.id } : {}) } : {}),
     ...(was === "accepted" ? { was_accepted_at: s.sp.accepted_at ?? now().slice(0, 10), accepted_ts: undefined, accepted_sum: undefined } : {}),
   });
@@ -2564,22 +2620,230 @@ function cmdSpecAnswer(w, all, verb, id, flags) {
     // Nothing to build without slices and criteria: refused, as Specs keeps Accept off (spec check's rule).
     if (sp.missing?.length) fail(`${sp.missing.map((m) => m.why).join(" ")} Ask for changes first.`, 2, { ok: false, error: "missing", missing: sp.missing });
     if (sp.proposes.length) fail(`Accept or decline ${sp.proposes[0]} first: the slices build on it.`, 2, { ok: false, error: "waiting", ids: sp.proposes });
-    fields = { status: "accepted", accepted_by: "you", accepted_at: now().slice(0, 10) };
+    fields = { status: "accepted", accepted_by: "you", accepted_at: now().slice(0, 10), withdrawn_at: undefined };
   } else {
     if (!["proposed", "shaping"].includes(sp.status)) fail(`${sp.id} is ${SPEC_WORD[sp.status]}, not proposed`);
-    fields = { status: "declined", accepted_by: null, accepted_at: null };
+    fields = { status: "declined", accepted_by: null, accepted_at: null, withdrawn_at: undefined };
   }
   const next = F.withSpecFront(s.entry.text, fields);
   if (next == null) fail(`${sp.file} has no front matter`);
   writeFile(sp.file, next);
   const committed = commitOnSpecBranch(checkoutOf(sp.file), [sp.file], verb === "accept" ? "Accept spec" : "Decline spec", sp);
   setSpecState(w, sp.id, verb === "accept"
-    ? { status: "accepted", seen_at: now(), kept: true, origin: "herdr", accepted_ts: new Date().toISOString(), accepted_sum: F.specFingerprint(next), was_accepted_at: undefined }
-    : { status: "declined", origin: undefined, accepted_ts: undefined, accepted_sum: undefined });
+    ? { status: "accepted", seen_at: now(), kept: true, origin: "herdr", accepted_ts: new Date().toISOString(), accepted_sum: F.specFingerprint(next), was_accepted_at: undefined, withdrawn: undefined }
+    : { status: "declined", origin: undefined, accepted_ts: undefined, accepted_sum: undefined, withdrawn: undefined });
   const wt = specWaiting(s, state);
   const told = wt ? specToldLine(w, verb === "accept" ? "spec-accept" : "spec-decline", sp, wt) : null;
   out({ ok: true, id: sp.id, file: sp.file, status: fields.status, committed, ...(told ? { told } : {}) },
     `${sp.id} is ${fields.status}${committed ? " (committed on its branch)" : ""}.`);
+}
+
+// ---------------------------------------------------------------------------------------------
+// spec withdraw, put-back and settle: the person takes an accepted spec off the table, with the decisions it brought that
+// nothing else rests on (withdrawfacts.js says which), and undoes it. The spec is declined with the day in its front
+// matter (withdrawn_at), so everything that leaves a declined spec alone leaves this one alone. What put-back needs is
+// kept in .specs.json, under "withdrawn": { at, was: Herdr's own record of the Accept, front: the file's accepted_by and
+// accepted_at, decisions: [{ id, title, state, why, was }] }, a decision's state being out (it went; was: how it was in
+// force), ask (to take out, and not done: it waits for the person's Keep or Take out), kept, stays or check.
+// Only the person's (--me); --plan writes nothing and anyone may ask it. Never git, a branch or a pull request.
+
+// A withdrawn spec's record as spec list and spec show give it. A decision written down as waiting that is out already
+// (the run ended between the two writes) reads as out.
+function withdrawnFacts(id, rec, decision, seen) {
+  const out = [];
+  for (const x of Array.isArray(rec.decisions) ? rec.decisions : []) {
+    const d = decision(x.id);
+    const done = d?.status === "declined" && String(seen[d.id]?.withdrawn_with ?? "").toLowerCase() === id.toLowerCase();
+    // Answered elsewhere since (declined by itself, replaced): nothing is left to ask.
+    const state = done ? "out" : x.state === "ask" && d?.status !== "accepted" ? "gone" : x.state;
+    out.push({ id: x.id, title: d?.title ?? x.title, state, status: d ? d.status : null, ...(x.why ? { why: x.why } : {}) });
+  }
+  return { at: rec.at ?? null, decisions: out };
+}
+function personOnly(what, flags) {
+  if (!flags.me) fail(`Only the person ${what}, in Specs. Stop and ask them.`, 2, { ok: false, error: "refused", why: "person" });
+}
+// A write that failed, in a few words.
+const writeWhy = (e) => (e?.code === "EACCES" || e?.code === "EPERM" ? "permission denied" : e?.code === "ENOSPC" ? "the disk is full" : String(e?.message ?? e).split("\n")[0]);
+
+// The spec's own card, and one it was shaped from that no other spec has taken.
+function ownCardTest(id, shaped) {
+  const want = id.toLowerCase();
+  return (k) => String(k.spec ?? "").toLowerCase() === want || (Boolean(shaped) && !k.spec && k.id === shaped);
+}
+// What withdrawing s would do, from everything read now: { json, rows, stop }. stop: why it can't go now, or null.
+function withdrawPlan(w, all, s) {
+  const { sp } = s;
+  const card = F.specCardOf(all.cards, sp.id);
+  const answers = [...F.specHistory(readReviews(w), sp.id), ...F.failureHistory(readReviews(w), sp.id)].length;
+  const started = W.everStarted({ card, total: s.parsed.slices.length, notStarted: sp.build?.notStarted ?? [], unknown: sp.build?.unknown ?? [], answers });
+  const ownCard = ownCardTest(sp.id, all.state[sp.id]?.card ?? null);
+  const specs = all.specs.map((x) => x.sp);
+  const rows = [];
+  for (const x of sp.decisions) {
+    const d = x.own ? s.decision(x.id) : null;
+    if (!d || d.error || d.status !== "accepted") continue;
+    const older = olderOf(d);
+    const back = older && olderBack(d, older, all.c.seen[d.id] ?? null) != null ? { id: older.id, title: older.was.title } : null;
+    rows.push({ d, ...W.planRow(d, { rests: W.restsOn(d.id, { specs, cards: all.cards, except: sp.id, ownCard }), started, older: back }) });
+  }
+  const terms = new Map();
+  for (const [t, at] of [[card?.terminal, card?.started], ...(card?.rows ?? []).map((r) => [r.terminal, r.started])]) {
+    const k = String(t ?? "").trim();
+    if (!k) continue;
+    const a = rowAgent(k, at || null);
+    if (!terms.has(k) || a.live) terms.set(k, { terminal: k, ...a });
+  }
+  const stop = W.buildingNow([...terms.values()]);
+  const json = { ok: true, plan: true, id: sp.id, title: sp.title, started, card: card ? { id: card.id, title: card.title, file: card.file } : null, kept: W.keptWords(card),
+    decisions: rows.map(({ d, ...r }) => r), builders: stop?.builders ?? [], stop: stop ? { error: stop.error, message: stop.message } : null };
+  return { json, rows, stop };
+}
+const REPO_SPEC = (sp) => `${sp.id} is kept in ${sp.repo}: change its status there, on a branch with a pull request.`;
+
+function cmdSpecWithdraw(w, all, id, flags) {
+  const plan = flags.plan === true;
+  if (!plan) personOnly("withdraws a spec", flags);
+  const picks = W.readPicks(flags.decision);
+  if (!picks.ok) fail(picks.message, 2, picks);
+  let s = resolveSpec(all, id, flags.at);
+  // Decided on what is there once no spec start, and no other withdrawal, can run in between.
+  if (!plan) {
+    const file = s.sp.file;
+    lockTasks(w);
+    all = collectSpecs(w, {});
+    s = all.specs.find((x) => x.sp.file === file) ?? fail(`${s.sp.id} isn't there any more; nothing was changed.`, 2, { ok: false, error: "gone" });
+  }
+  const { sp } = s;
+  if (sp.error) fail(`${sp.id} can't be read: ${sp.error}`, 2, { ok: false, error: "unreadable" });
+  if (sp.status !== "accepted") fail(`${sp.id} is ${sp.withdrawn_at ? "withdrawn already" : `${SPEC_WORD[sp.status]}, not accepted`}.`, 2, { ok: false, error: "status", status: sp.status });
+  if (sp.repo) fail(REPO_SPEC(sp), 2, { ok: false, error: "repo", repo: sp.repo });
+  const p = withdrawPlan(w, all, s);
+  if (plan) {
+    const L = [`Withdrawing ${sp.id} would:`, `  decline it: agents can't build it any more${p.json.kept ? `; its code, ${p.json.kept} stay` : ""}`,
+      ...p.rows.map((r) => `  ${r.choice === "out" ? "take out" : "leave in force"} ${r.id} ${r.title}: ${r.whyAll}${r.again ? `. ${r.again.words}` : ""}`)];
+    if (p.stop) L.push(`Not now: ${p.stop.message}`);
+    out(p.json, L.join("\n"));
+    return;
+  }
+  if (p.stop) fail(p.stop.message, 2, p.stop);
+  const todo = W.decideRows(p.rows, picks.picks, { asShown: Boolean(flags["as-shown"]) });
+  if (!todo.ok) fail(todo.message, 2, todo);
+  const next = F.withSpecFront(s.entry.text, { status: "declined", accepted_by: null, accepted_at: null, withdrawn_at: localToday() });
+  if (next == null) fail(`${sp.file} has no front matter`, 2, { ok: false, error: "front" });
+  // Every decision that is to go is written down as waiting before anything changes: whatever fails after this, none is
+  // forgotten. The spec's own record (status, accepted_ts) follows its file.
+  const st = all.state[sp.id] ?? {};
+  const rec = { at: new Date().toISOString(), front: { accepted_by: s.parsed.accepted_by, accepted_at: s.parsed.accepted_at },
+    was: { accepted_ts: st.accepted_ts, accepted_sum: st.accepted_sum, origin: st.origin },
+    decisions: todo.rows.map((r) => ({ id: r.id, title: r.title, state: r.state, ...(r.state === "ask" ? { was: inForceNow(w, r.d) } : { why: r.whyAll }) })) };
+  try { setSpecState(w, sp.id, { withdrawn: rec }); }
+  catch (e) { fail(`${sp.id} wasn't withdrawn: ${specStateFile(w)} couldn't be written (${writeWhy(e)}). Nothing was changed.`, 3, { ok: false, error: "write" }); }
+  try { writeFile(sp.file, next); }
+  catch (e) {
+    try { setSpecState(w, sp.id, { withdrawn: st.withdrawn }); } catch {}
+    fail(`${sp.id} wasn't withdrawn: its file couldn't be written (${writeWhy(e)}). Nothing was changed.`, 3, { ok: false, error: "write" });
+  }
+  const failed = [];
+  const note = (entry) => { try { setSpecState(w, sp.id, entry); return null; } catch (e) { return e; } };
+  note({ status: "declined", origin: undefined, accepted_ts: undefined, accepted_sum: undefined });
+  for (const [i, r] of todo.rows.entries()) {
+    if (r.state !== "ask") continue;
+    try { takeOut(w, r.d, sp.id); rec.decisions[i].state = "out"; note({ withdrawn: rec }); }
+    catch (e) { failed.push({ id: r.id, title: r.title, why: writeWhy(e) }); }
+  }
+  const gone = todo.rows.filter((r) => r.state === "ask" && !failed.some((f) => f.id === r.id));
+  const changed = todo.rows.filter((r) => r.changed);
+  const L = [`${sp.id} is withdrawn: agents can't build it any more.`, ...gone.map((r) => `${r.id} ${r.title} is out of force.${r.again ? ` ${r.again.words}.` : ""}`),
+    ...changed.map(W.staysWords), ...failed.map((f) => W.failedWords(f, f.why))];
+  out({ ok: true, id: sp.id, title: sp.title, file: sp.file, status: "declined", withdrawn_at: localToday(),
+    out: gone.map((r) => ({ id: r.id, title: r.title, ...(r.again ? { again: r.again } : {}) })),
+    changed: changed.map((r) => ({ id: r.id, title: r.title, message: W.staysWords(r) })),
+    failed: failed.map((f) => ({ ...f, message: W.failedWords(f, f.why) })) }, L.join("\n"));
+}
+// How a decision is in force now, as put-back needs it: who accepted it and when, as its file (or .herdr.json) has it,
+// what .seen.json says, and the older one that is in force again once it's out.
+function inForceNow(w, d) {
+  const text = read(d.file) ?? "", p = F.parseDecision(path.basename(d.file), text);
+  const seen = readSeen(w)[d.id] ?? {}, h = herdrHome(w, d);
+  const own = F.parseHerdrJson(read(h.file)).decisions?.[h.key] ?? {};
+  const older = olderOf(d);
+  return { ...(d.front ? { accepted_by: p.accepted_by, accepted_at: p.accepted_at } : { line: F.statusLineOf(text), kept_by: own.accepted_by, kept_at: own.accepted_at }),
+    seen: { kept: seen.kept, origin: seen.origin }, ...(older && olderBack(d, older, seen) != null ? { older: older.id } : {}) };
+}
+function takeOut(w, d, spec) {
+  const r = changeDecision(w, d, "decline", { by: "you", tab: null }, now(), { spec });
+  commitIfBranch(checkoutOf(d.file), r.files, "Decline", d);
+}
+
+// A decision left waiting on a withdrawn spec (its write failed): the person keeps it or takes it out.
+function cmdSpecSettle(w, all, pos, flags) {
+  const [id, did, answer] = pos;
+  if (!id || !did || !["keep", "out"].includes(answer)) fail("spec settle <id> <decision> keep|out --me", 2);
+  personOnly("answers for a decision", flags);
+  const s0 = resolveSpec(all, id, flags.at);
+  lockTasks(w);
+  all = collectSpecs(w, {});
+  const s = all.specs.find((x) => x.sp.file === s0.sp.file) ?? s0, { sp } = s;
+  const rec = all.state[sp.id]?.withdrawn;
+  const row = sp.withdrawn?.decisions.find((x) => x.id.toLowerCase() === String(did).toLowerCase());
+  if (!rec || !row) fail(`${did} isn't a decision ${sp.id} left when it was withdrawn.`, 2, { ok: false, error: "decision" });
+  if (row.state !== "ask") fail(`“${row.title}” has its answer already.`, 2, { ok: false, error: "answered", state: row.state });
+  const d = s.decision(row.id);
+  const at = rec.decisions.findIndex((x) => x.id === row.id);
+  let state = "kept", why = null, message = `“${row.title}” stays in force.`;
+  if (answer === "out") {
+    // Read again: what rests on it now decides, not what did when the spec was withdrawn.
+    const r = W.planRow(d, { rests: W.restsOn(d.id, { specs: all.specs.map((x) => x.sp), cards: all.cards, except: sp.id, ownCard: ownCardTest(sp.id, all.state[sp.id]?.card ?? null) }) });
+    if (r.can !== "free") { state = "stays"; why = r.whyAll; message = W.staysWords(r); }
+    else {
+      const was = inForceNow(w, d);
+      try { takeOut(w, d, sp.id); rec.decisions[at].was = was; } catch (e) { fail(W.failedWords(r, writeWhy(e)), 3, { ok: false, error: "write" }); }
+      state = "out"; message = `“${row.title}” is out of force.`;
+    }
+  }
+  rec.decisions[at] = { ...rec.decisions[at], state, ...(why ? { why } : {}) };
+  setSpecState(w, sp.id, { withdrawn: rec });
+  out({ ok: true, id: sp.id, decision: row.id, state, message }, message);
+}
+
+// A withdrawn spec accepted again, with the decisions that went with it: those first, the spec last, so one that can't
+// be written leaves the spec withdrawn and the same press goes on where it stopped. A decision changed since is left as
+// it is, and said.
+function cmdSpecPutBack(w, all, id, flags) {
+  personOnly("puts a spec back", flags);
+  const s0 = resolveSpec(all, id, flags.at);
+  lockTasks(w);
+  all = collectSpecs(w, {});
+  const s = all.specs.find((x) => x.sp.file === s0.sp.file) ?? s0, { sp } = s;
+  if (sp.error) fail(`${sp.id} can't be read: ${sp.error}`, 2, { ok: false, error: "unreadable" });
+  if (!sp.withdrawn_at) fail(sp.status === "declined" ? `${sp.id} was declined, never accepted, so there's nothing to put back.` : `${sp.id} is ${SPEC_WORD[sp.status]}, not withdrawn.`, 2, { ok: false, error: "status", status: sp.status });
+  if (sp.repo) fail(REPO_SPEC(sp), 2, { ok: false, error: "repo", repo: sp.repo });
+  const rec = all.state[sp.id]?.withdrawn ?? null;
+  const back = [], left = [];
+  for (const x of rec?.decisions ?? []) {
+    const facts = sp.withdrawn.decisions.find((y) => y.id === x.id);
+    if (x.state === "back" || (facts.state !== "out" && x.state !== "out")) continue;
+    const d = s.decision(x.id), title = d?.title ?? x.title;
+    const older = d && x.was?.older ? olderOf(d) : null;
+    const why = W.leftAlone(d, { spec: sp.id, mark: d ? all.c.seen[d.id]?.withdrawn_with : null, older: older ? { title: older.was.title, status: older.was.status } : null })
+      ?? (x.was ? null : "Herdr has no record of how it was in force");
+    if (why) { left.push({ id: x.id, title, why }); continue; }
+    try {
+      const r = changeDecision(w, d, "accept", { by: "you", tab: null }, now(), { was: x.was });
+      commitIfBranch(checkoutOf(d.file), r.files, "Accept", d);
+      x.state = "back";
+      setSpecState(w, sp.id, { withdrawn: rec });
+    } catch (e) { fail(`“${title}” couldn't be put back in force (${writeWhy(e)}). ${sp.title} is still withdrawn; try again.`, 3, { ok: false, error: "write", back }); }
+    back.push({ id: x.id, title });
+  }
+  const front = rec?.front ?? { accepted_by: "you", accepted_at: now().slice(0, 10) };
+  const next = F.withSpecFront(s.entry.text, { status: "accepted", accepted_by: front.accepted_by, accepted_at: front.accepted_at, withdrawn_at: undefined });
+  try { writeFile(sp.file, next); } catch (e) { fail(`${sp.title} couldn't be put back: its file couldn't be written (${writeWhy(e)}). Try again.`, 3, { ok: false, error: "write", back }); }
+  const was = rec ? rec.was : { accepted_ts: new Date().toISOString(), accepted_sum: F.specFingerprint(next), origin: "herdr" };
+  setSpecState(w, sp.id, { status: "accepted", accepted_ts: was?.accepted_ts, accepted_sum: was?.accepted_sum, origin: was?.origin, withdrawn: undefined });
+  const L = [`${sp.id} is accepted again.`, ...back.map((d) => `${d.id} ${d.title} is in force again.`), ...left.map(W.leftWords), ...(rec ? [] : ["Herdr has no record of the decisions that went with it."])];
+  out({ ok: true, id: sp.id, title: sp.title, file: sp.file, status: "accepted", back, left: left.map((x) => ({ ...x, message: W.leftWords(x) })), ...(rec ? {} : { norecord: true }) }, L.join("\n"));
 }
 
 // spec answer <id> <n>=<letter>… [--note <n>="…"]… --me: the person's answers to the round waiting, from Specs. Each
@@ -2632,7 +2896,7 @@ function cmdSpecAnswers(w, all, pos, flags) {
 function cmdSpecCards(w, all, id, flags) {
   const s = resolveSpec(all, id, flags.at);
   if (s.sp.error) fail(`${s.sp.id} can't be read: ${s.sp.error}`, 2);
-  const no = s.sp.status !== "accepted" ? F.buildRefusal({ id: s.sp.id, status: s.sp.status, origin: s.sp.origin }) : null;
+  const no = s.sp.status !== "accepted" ? F.buildRefusal(s.sp) : null;
   if (no) fail(no.message, 2, no);
   const plan = flags.plan === true; // --plan: what a run would do, nothing written (anyone may ask)
   outsideCheck(s, plan, Boolean(flags.me));
@@ -2648,7 +2912,7 @@ function cmdSpecCards(w, all, id, flags) {
 // The one rule spec start and spec done ask too (specfacts.js buildRefusal); the person's own run (--me) and a plan pass.
 function outsideCheck(s, plan, me) {
   if (plan || me) return;
-  const no = F.buildRefusal({ id: s.sp.id, status: s.sp.status, origin: s.sp.origin });
+  const no = F.buildRefusal(s.sp);
   if (no?.error === "outside") fail(no.message, 2, no);
 }
 
@@ -3150,7 +3414,7 @@ function sliceCtx(w, all, file) {
   const s = fresh.specs.find((x) => x.sp.file === file);
   if (!s) fail(`${file} isn't there any more; nothing was written.`, 2, { ok: false, error: "gone" });
   const card = F.specCardOf(fresh.cards, s.sp.id);
-  const base = { spec: { id: s.sp.id, status: s.sp.status, origin: s.sp.origin }, slices: s.parsed.slices.map((x) => ({ id: x.id, after: x.after, criteria: x.criteria, repo: x.repo })),
+  const base = { spec: { id: s.sp.id, status: s.sp.status, origin: s.sp.origin, withdrawn_at: s.sp.withdrawn_at }, slices: s.parsed.slices.map((x) => ({ id: x.id, after: x.after, criteria: x.criteria, repo: x.repo })),
     card, rows: card?.rows ?? null, board: F.boardColumns(w.cfg, w.id) };
   return { fresh, s, base };
 }
@@ -3562,7 +3826,8 @@ function cmdSpecSync(w, all, id, flags) {
   if (s.sp.error) fail(`${s.sp.id} can't be read: ${s.sp.error}`, 2, { ok: false, error: "unreadable" });
   const sid = s.sp.id;
   const hint = `herdr-ws-spec spec cards ${sid}`;
-  const no = F.buildRefusal({ id: sid, status: s.sp.status, origin: s.sp.origin });
+  const no = F.buildRefusal(s.sp);
+  if (no?.status === "declined") fail(no.message, 2, no);
   if (no?.error === "not accepted") fail(`${sid} isn't accepted yet, so it has no card to sync.`, 2, { ...no, message: `${sid} isn't accepted yet, so it has no card to sync.` });
   if (no) fail(no.message, 2, no);
   // --branch and --slice go together, each slice the spec's.
@@ -4129,7 +4394,7 @@ function cmdMap(w, pos, flags) {
 function cmdSpec(w, pos, flags) {
   const sub = pos.shift();
   if (!flags.help) tooMany(`spec ${sub}`, pos, sub === "review" && flags.batch !== undefined ? { "spec review": flags.batch === true ? 2 : 1 } : SPEC_TAKES);
-  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, cards, review, start, done, unstart or sync", 2);
+  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, cards, review, start, done, unstart, sync, withdraw, put-back or settle", 2);
   // spec list and spec show print the build state, so they alone ask hc whether a card's agent runs.
   const all = collectSpecs(w, sub === "list" || sub === "show" ? { live: agentLive, gone: agentGone } : {});
   if (sub === "list") { noteSpecsSeen(w, all); return cmdSpecList(w, all); }
@@ -4145,6 +4410,9 @@ function cmdSpec(w, pos, flags) {
   if (sub === "done") return cmdSpecDone(w, all, pos, flags);
   if (sub === "unstart") return cmdSpecUnstart(w, all, pos, flags);
   if (sub === "sync") return cmdSpecSync(w, all, pos[0], flags);
+  if (sub === "withdraw") return cmdSpecWithdraw(w, all, pos[0], flags);
+  if (sub === "put-back") return cmdSpecPutBack(w, all, pos[0], flags);
+  if (sub === "settle") return cmdSpecSettle(w, all, pos, flags);
   fail(`no command spec ${sub} (herdr-ws-spec help lists them)`, 2);
 }
 
@@ -4152,7 +4420,7 @@ function cmdSpec(w, pos, flags) {
 // refused, never dropped: a value whose flag didn't take it would otherwise vanish. spec start and spec done take any
 // number of slices (one the spec hasn't is refused by name); spec review --batch takes the id and the file.
 const TAKES = { list: 0, show: 1, scan: 0, accept: 1, decline: 1, reopen: 1, seen: 1, ask: 1, "send-back": 1, review: 2, status: 0, on: 0, off: 0, set: 4, "agent-block": 0, docs: 1, help: 0 };
-const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3, "spec sync": 1 };
+const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3, "spec sync": 1, "spec withdraw": 1, "spec put-back": 1, "spec settle": 3 };
 function tooMany(cmd, rest, table) {
   if (!cmd || !(cmd in table) || rest.length <= table[cmd]) return;
   const extra = rest.slice(table[cmd]).map((x) => JSON.stringify(String(x).length > 60 ? String(x).slice(0, 57) + "…" : String(x))).join(", ");
@@ -4162,7 +4430,7 @@ function tooMany(cmd, rest, table) {
 const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decisions).
 
   list                         every decision, its status and who accepted it
-  show <id>                    one decision, its reviews and what is built on it
+  show <id>                    one decision, its reviews and the cards and specs built on it
   check <path>...              the decisions whose covers match these files (and your card's)
   check --diff [BASE]          the same for what this branch changes since BASE, a branch or a commit
                                (from their merge base; default: the default branch, so the commit
@@ -4300,8 +4568,21 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                blank Branch cells first (a row on another branch: refused). GitHub unreadable
                                for a row's repo: its reason, nothing written, exit 3. --json answers { ok, card,
                                rows: [{ slice, now, github, change, held }], applied, cardMoved, unreadable }
+  spec withdraw <id> [--plan] [--decision <id>=out|keep|stays]... [--as-shown] --me
+                               an accepted spec off the table: declined, with the day in its front matter, so no agent
+                               can start a slice. Each decision it proposed that's in force goes with it (Declined, and
+                               the one it had replaced in force again) when no other spec builds on it, no card outside
+                               the spec names it and none of its slices was ever started; any other stays, with the
+                               reason. --plan says all that and writes nothing. --decision is the person's choice for
+                               one; --as-shown: they are everything Specs showed, so one it didn't show stops it.
+                               Refused while an agent is building the spec, while hc can't say, and for a spec kept in
+                               a repo. Code, branches and pull requests are never touched
+  spec put-back <id> --me      a withdrawn spec accepted again, with the decisions that went with it; one that was
+                               replaced, reopened or accepted since is left as it is, and named
+  spec settle <id> <decision> keep|out --me
+                               the answer for a decision a withdrawal couldn't change (it stays in force until then)
   docs [<name>]                the documents folder and every document a spec quotes; one document's text
-  (spec accept, decline, ask and answer are the person's, from Specs)
+  (spec accept, decline, ask, answer, withdraw, put-back and settle are the person's, from Specs)
 
   map engine status            where Archify (github.com/tt-a1i/archify, Apache-2.0) is found, in order:
                                HERDR_ARCHIFY_DIR, Herdr's own copy (~/.herdr/maps/archify), then a skill in
