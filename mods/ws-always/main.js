@@ -17,6 +17,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { shared, setShared, theme, checking, home, appHome, readTextFile, writeTextFile, exec, run, knownAgents, pickFolder, pickFiles, openOverlay } from "herdr";
+import { listDraw } from "./alwayslistfacts.js";
 import {
   SAMPLE, STORE_KEY, ASK_KEY, ANSWER_KEY, OPEN_KEY, pushAsk,
   chatPath, parseChat, chatBelongs, localIso, awayRecap, statePath, parseState, gapName,
@@ -95,8 +96,6 @@ const switcherHere = () => Date.now() - Number(shared("workspaces.switcher.alive
 const ASK_WAIT_MS = 15000;
 // Rows of the recap, and of each list of the report, drawn at once (Next has the rest).
 const AWAY_ROWS = 10, ACTIVE_ROWS = 5, TRACKED_ROWS = 8, DONE_ROWS = 6;
-// Lists drawn in one render (channels, people): the first matches, then "N more — type to filter" (the 50 ms budget).
-const LIST_CAP = 30;
 // How many threads a connected Slack source follows for later replies (connector-slack-read.mjs THREADS_MAX).
 const SLACK_THREADS = 20;
 const KIND_NAMES = { slack: "Slack", github: "GitHub", googlecalendar: "Google Calendar", gmail: "Gmail", markdown: "Markdown", custom: "Custom" };
@@ -681,14 +680,14 @@ export default class Agent extends View {
   }
   // A form's step 2: Load, then what the account lists as it stands (pickerView): searched (past the first page: Search
   // further asks the account for the rest), each stop with its own words and way on (no permission, empty, no match).
-  // At most LIST_CAP rows a render. on/toggle/label: one row's pick, its press and its words.
+  // At most LIST_CEILING rows a render (alwayslistfacts.js listDraw). on/toggle/label: one row's pick, its press and its words.
   resourcePart(t, a, f, idp, { btn, link, note }, { searchKey, hint, on, toggle, label, side = null, account = "This account" }) {
     const p = PICKS[f.kind];
     const q = searchKey ? this.val(searchKey) : "";
     // A connector's Slack account is searched by name (Slack's connector can't list everything), so its box is there
     // before anything is listed and what's shown is what Slack found for the words searched.
     const searches = f.kind === "slack" && Boolean(f.connection);
-    const v = pickerView(f, { query: q, account, searches }), hits = v.hits;
+    const v = pickerView(f, { query: q, account, searches }), hits = listDraw(v.hits);
     const b = f.browse ?? {}, d = b.data ?? null, loading = Boolean(b.loading), more = Boolean(b.loadingMore);
     const has = (x) => v.actions.includes(x);
     const gone = unlisted(f);
@@ -715,13 +714,13 @@ export default class Agent extends View {
       .when(gone.length > 0, (el) => el.child(note(`${idp}-unlisted`, `${account} doesn't list ${gone.join(", ")} now. ${gone.length === 1 ? "It stays" : "They stay"} picked and nothing is read in ${gone.length === 1 ? "its" : "their"} place: the watch shows ${gone.length === 1 ? "it" : "them"} as not covered. Take ${gone.length === 1 ? "it" : "them"} out with × if that's for good.`, "blocked")))
       .when(Boolean(searchBox) && !searches, (el) => el.child(searchBox))
       .when(v.state === "list" || v.state === "no_match", (el) => el.child(v_flex().id(`${idp}-list`).mt(4).flex_none()
-        .children(hits.slice(0, LIST_CAP).map((x, i) => h_flex().id(`${idp}-row-${i}`).h(26).px(8).gap(8).items_center().rounded(4).cursor_pointer()
+        .children(hits.rows.map((x, i) => h_flex().id(`${idp}-row-${i}`).h(26).px(8).gap(8).items_center().rounded(4).cursor_pointer()
           .when(on(x), (e2) => e2.bg(t.selected)).hover((s2) => s2.bg(t.selected)).text_size(12.2)
           .on_click((_e, cx) => { toggle(x); cx.notify(); })
           .child(div().w(14).flex_none().text_color(on(x) ? t.accent : t.dim).child(on(x) ? "✓" : "○"))
           .child(div().flex_1().min_w(0).truncate().child(label(x)))
           .when(Boolean(x.timeZone) || Boolean(x.system), (e2) => e2.child(div().flex_none().text_size(11).text_color(t.dim).child(x.timeZone ?? (x.system ? "built in" : ""))))))
-        .when(hits.length > LIST_CAP, (e2) => e2.child(note(`${idp}-more`, searches ? `${hits.length - LIST_CAP} more — use more words, then Search` : `${hits.length - LIST_CAP} more — type to filter`)))
+        .when(hits.more > 0, (e2) => e2.child(note(`${idp}-more`, searches ? `${hits.more} more — use more words, then Search` : `${hits.more} more — type to filter`)))
         .when(v.state === "no_match", (e2) => e2.child(note(`${idp}-nomatch`, v.text, "muted")))))
       .when(v.actions.some((x) => ["connectors", "claude-connectors", "gh-refresh", "clear", "further"].includes(x)), (el) => el.child(ways));
   }
@@ -775,6 +774,7 @@ export default class Agent extends View {
     const pq = v("slpeople").toLowerCase();
     const users = b?.users ?? [];
     const uhits = pq ? users.filter((x) => (x.key ?? `${x.name} ${x.displayName}`.toLowerCase()).includes(pq)) : users;
+    const people = listDraw(uhits);
     const why = !f.secret && !f.connection ? "Pick a connected account or a Slack token first" : f.connection && !f.team ? "Search the account's channels first" : !chans && !(f.manual && v("slchids")) ? "Pick at least one channel: none picked never means all of them"
       : !f.everyone && !Object.keys(fields().people).length ? "Pick at least one person, or choose Everyone" : null;
     return v_flex().id(editing ? "always-slack-edit" : "always-slack").mt(8).p(12).rounded(8).bg(t.raised)
@@ -801,12 +801,12 @@ export default class Agent extends View {
       .when(!f.everyone && Object.keys(f.people).length > 0, (el) => el.child(this.pickedChips(t, "always-sl-pp", f.people, (l) => l, note)))
       .when(!f.everyone && Boolean(b), (el) => el
         .when(Boolean(this.box("slpeople")), (e2) => e2.child(h_flex().mt(6).h(28).px(8).items_center().rounded(6).border_1().border_color(t.input).bg(t.background).child(Input.new(this.box("slpeople")).w_full().text_size(12.5).text_color(t.foreground))))
-        .child(v_flex().id("always-sl-pp-list").mt(4).flex_none().children(uhits.slice(0, LIST_CAP).map((u, i) => h_flex().id(`always-sl-pp-${i}`).h(26).px(8).gap(8).items_center().rounded(4).cursor_pointer()
+        .child(v_flex().id("always-sl-pp-list").mt(4).flex_none().children(people.rows.map((u, i) => h_flex().id(`always-sl-pp-${i}`).h(26).px(8).gap(8).items_center().rounded(4).cursor_pointer()
           .when(Object.hasOwn(f.people, u.id), (e2) => e2.bg(t.selected)).hover((s2) => s2.bg(t.selected)).text_size(12.2)
           .on_click((_e, cx) => { if (Object.hasOwn(f.people, u.id)) delete f.people[u.id]; else f.people[u.id] = u.displayName; cx.notify(); })
           .child(div().w(14).flex_none().text_color(Object.hasOwn(f.people, u.id) ? t.accent : t.dim).child(Object.hasOwn(f.people, u.id) ? "✓" : "○"))
           .child(div().flex_1().min_w(0).truncate().child(`${u.displayName}${u.name && u.name !== u.displayName ? ` · @${u.name}` : ""}`))))
-          .when(uhits.length > LIST_CAP, (e2) => e2.child(note("always-sl-pp-more", `${uhits.length - LIST_CAP} more — type to filter`)))
+          .when(people.more > 0, (e2) => e2.child(note("always-sl-pp-more", `${people.more} more — type to filter`)))
           .when(!uhits.length, (e2) => e2.child(note("always-sl-pp-none", pq ? `No one matches “${v("slpeople")}”${b.next ? ": List more to look further" : ""}` : "None listed")))))
       .when(!f.everyone, (el) => el.child(note("always-sl-me", `Your own messages${f.meName ? ` (@${f.meName})` : ""} are always included so promises and replies are tracked.`)))
       .when(f.everyone, (el) => el.child(note("always-sl-all", "Every person's messages in the picked channels (never a bot's), and yours.")))

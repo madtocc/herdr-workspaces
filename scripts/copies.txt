@@ -19,8 +19,8 @@ autofacts.js ws-switcher ws-automations
 pinfacts.js ws-switcher ws-automations ws-presets ws-always
 
 # Hand to agent starts the board agent, and keeps out of a shell, by the same rules on a Worktrees row and on the bell's
-# and Needs you's pull request rows (the switcher's prhands.js).
-handfacts.js ws-worktrees ws-switcher ws-spaces
+# and Needs you's pull request rows (the switcher's prhands.js), and on a Pull git refused in Changes.
+handfacts.js ws-worktrees ws-switcher ws-spaces ws-changes
 
 # Start and skip permissions in the + menu, and herdr-ws-agent --skip-permissions, add the same flag for each agent.
 skipfacts.js ws-new-menu ws-switcher
@@ -46,6 +46,13 @@ parentfacts.js ws-board ws-specs
 idfacts.js ws-board ws-specs
 startfacts.js ws-board ws-specs
 slicetable.js ws-board ws-specs
+
+# Long lists stay drawn: every screen shares its row ceiling between its lists, with "N more · Show 20 more", by the
+# same rule (the board now; Specs, the bell and Needs you take a copy). `*`: every mod that carries it.
+longlistfacts.js ws-board *
+
+# The model boxes ("Other model…") draw at most the same rows, by the same rule.
+modellistfacts.js ws-new-menu ws-presets ws-automations ws-agents
 
 # Every maker of cards picks the next id by one rule (the board, Notes' Move to the board, an automation's card).
 idfacts.js ws-board ws-notes ws-switcher
@@ -110,8 +117,10 @@ edit.svg ws-tabs ws-vault
 # History's Wipe moves the same files to the Trash as the Agents list's (wipeTargets()) and draws its menu the same size.
 menufacts.js ws-agents ws-history
 
-# Push & PR (Changes) and Open PR (Worktrees) show by the same rule.
-prcreatefacts.js ws-changes ws-worktrees
+# Push & PR (Changes), and Open PR in Worktrees, on an agent's menu and in the command palette (the tab bar's), show by the
+# same rule; the last two look for an agent's pull request the same way.
+prcreatefacts.js ws-changes ws-worktrees ws-agents ws-tabs
+agentpr.js ws-agents ws-tabs
 
 # Merge…: the switcher merges (mergerun.js), the dialog in Changes asks, and the Worktrees rows and the board's cards
 # offer it, by the same rules.

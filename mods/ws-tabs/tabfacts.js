@@ -29,7 +29,7 @@ export function agentsListShown(root) {
 
 // The ids of the tabs the bar leaves out: none with "all" or with the Agents list out of sight; else
 // every tab an agent with a row is in: in agents() and not in `undrawn` (the addresses ws-agents
-// draws no row for now, under a folded group or parent: shared "workspaces.agents.undrawn"). An agent
+// draws no row for now (a folded group or parent, a long list's cut): shared "workspaces.agents.undrawn"). An agent
 // that hasn't reported a status isn't in agents() and has no row, so its tab stays, as does a folded
 // one's: a terminal is never left with no way to reach it.
 export function hiddenTabs(agents, { mode, listShown, undrawn = [] }) {

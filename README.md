@@ -78,9 +78,10 @@ needs you elsewhere is in the tab bar's bell (below), not on the switcher.
   gives it, else the first thing you asked), as a Claude Code one is by its live title.
 - **Agent menu**: right-click an agent in the Agents list (or click the ⋯ on a
   hovered row) to peek at it, send it a message without going there, interrupt
-  or compact it, fork its conversation into a new tab, rename its tab or pin it, copy
-  its terminal or conversation id, close it, or wipe it (close it and move its
-  conversation to the Trash).
+  or compact it, open a pull request for its branch (**Open PR…**, there when the branch has
+  commits and no open pull request; in the command palette too, for the agent you're in), fork
+  its conversation into a new tab, rename its tab or pin it, copy its terminal or conversation
+  id, close it, or wipe it (close it and move its conversation to the Trash).
 
 ![The Agents list's right-click menu](previews/agent-menu.png)
 
@@ -262,7 +263,9 @@ needs you and blue for unread updates only.
   in place with the exact text it would run and the folder it runs in, and Allow
   allows that text (only if the file still says exactly that). A waiting agent's
   Reply shows its screen and a box: Enter types your answer in, as if you were
-  there. A permission question or other menu is answered in the agent itself.
+  there. The answers you give most are chips over the box ("Sounds good", "Follow
+  your recommendations", "Go ahead"): a click sends one, ⌥-click (Alt+click) puts it
+  in the box to add to. A permission question or other menu is answered in the agent itself.
 - **One click goes there**: the agent, the run's tab or the run in History, the
   card on its board, the automation. An update is read once clicked; Mark all
   read and Clear read tidy the rest, and updates go after 7 days. A row's ×
@@ -410,6 +413,11 @@ workspace: a tab in the tab bar of each of its spaces.
   agent with **Generate**, whose ▾ picks the agent, model and effort, following
   your `PR.md` rules and the repo's pull request template; previewed as
   Markdown), with a nudge toward Conventional Commits where the repo uses them.
+- **Push and Pull in Changes**: beside the branch, `↑2 ↓1` says how far the
+  checkout is ahead of and behind its upstream. **Push** sends your commits where
+  there's no pull request to open (on the default branch it asks first, in the
+  button), and **Pull** only fast-forwards. When git refuses a pull, the reason
+  is there with **Hand to agent**, and nothing in the checkout has changed.
 
 - **Merge…** on a row whose pull request is open, ready and without conflicts
   opens the same dialog as a board card's, and the row says Merged once GitHub
@@ -755,7 +763,8 @@ ours at the end, after Privacy:
   (Every tab, or Hide agent tabs, the default: the bar leaves out tabs whose agent
   has a row in the Agents list), **Starting
   agents** (the Herdr guide for every agent, with Edit / Write one, and bringing
-  Claude and Antigravity agents back after a restart), **In the + menu** (which
+  Claude and Antigravity agents back after a restart), **Quick replies** (the up to
+  four answers a Reply shows as chips), **In the + menu** (which
   installed agents the + menu lists; the menu's "Choose agents…" opens
   this page).
 - **App icon**: how Herdr looks in the sidebar's top row and on the app itself
@@ -1108,7 +1117,7 @@ conversation's transcript and the folders Claude keeps for it under
 `~/.claude/`. That menu also types into an agent with `hc send` (Send a message,
 Compact), presses Esc there with `hc keys` (Interrupt) and puts a terminal or
 conversation id on the clipboard (`pbcopy`, `wl-copy` or `xclip`). Settings > Features,
-Settings > Agents (its Tab bar row), Settings > Automations, Settings > Files and Settings > Experimental write `~/.herdr/settings.jsonc` (the Files
+Settings > Agents (its Tab bar and Quick replies), Settings > Automations, Settings > Files and Settings > Experimental write `~/.herdr/settings.jsonc` (the Files
 section asks the system which apps open a text file, with `command -v` and `osascript` (on Linux,
 `xdg-mime` and the `.desktop` files that list its type), about
 a sample file it writes once under `~/.config/herdr-app/data/ws-settings/`); the switcher, the background
@@ -1197,7 +1206,13 @@ deletes its folder with `git worktree remove`; the branch stays. On a branch wit
 base lacks, Changes reads `origin`'s default branch and the count (`git remote`, `symbolic-ref`,
 `rev-list`) and asks `gh pr list --head` with your login whether it has a pull request: when the
 branch or its last commit changes, on Refresh, after one is opened and at most every 10 minutes,
-never while Herdr's window is behind. Push & PR… and Worktrees' Open PR… read the branch's commits
+never while Herdr's window is behind. It runs `git fetch origin` for the checkout shown when it's first
+shown, about every 5 minutes while it's in sight and on Refresh, never asking for a password; Push runs `git
+ls-remote origin` and `git push --set-upstream origin <branch>`, Pull `git pull --ff-only`, and Hand to agent on a refused Pull messages the agent
+in that checkout or starts the workspace's default one there.
+An agent's right-click menu and the palette's Open PR… read the
+same when you press them, and ask GitHub only for a branch with commits its base lacks, at most every
+5 minutes per branch and last commit. Push & PR… and every Open PR… read the branch's commits
 and the base's last 20 subjects (`git log`) and the workspace's `workspace.jsonc`; Create PR runs
 `git push --set-upstream origin <branch>` and `gh pr create`, then adds a `pr:` line to the
 workspace's card for that checkout (its `branch:` and `worktree:`), if it names none. Its Generate runs

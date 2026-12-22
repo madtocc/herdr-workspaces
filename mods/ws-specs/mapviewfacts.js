@@ -57,7 +57,7 @@ export function mapRow(m, now = Date.now()) {
 }
 
 export const mapGroupsOf = (maps, o = {}) => groupItems(maps, MAP_GROUPS, {
-  groupOf: (m) => m.group, key: mapKey, text: (m) => { const r = mapRow(m); return `${m.title ?? ""} ${m.id ?? ""} ${r.line} ${r.meta}`; }, ...o,
+  groupOf: (m) => m.group, text: (m) => { const r = mapRow(m); return `${m.title ?? ""} ${m.id ?? ""} ${r.line} ${r.meta}`; }, ...o,
 });
 // The row picked when none was by hand: the one picked before, if it's still there, else the first map that can be
 // read (a file that can't be read is listed first, but a map is what the tab is for), else the first row.

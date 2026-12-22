@@ -13,11 +13,12 @@ import { v_flex, h_flex, ScrollHandle, InputState, Input, TextareaState, Textare
 import { shared, setShared, settings, home, readTextFile, writeTextFile } from "herdr";
 import { STORE_KEY, ANSWER_KEY, OPEN_KEY, agentsPath, parseAgentsFile, chatInDir, chatBelongs, runsChecks, approvalView, usageEstimate, othersMonthly, CHAT_TEXT_MAX, INSTRUCTION_MAX, gapName } from "./alwaysfacts.js";
 import { STORE_KEY as CONNECTORS_KEY, ANSWER_KEY as CONNECTORS_ANSWER_KEY, CLAUDE_CONNECTORS_URL, GH_LOGIN_COMMAND, viaLabel, toolWords, PICKS } from "./connfacts.js";
+import { turnsDraw } from "./alwayslistfacts.js";
 import * as SF from "./setupfacts.js";
 
-const SAVE_AFTER_MS = 800, WAIT_MS = 30e3, LOOK_MS = 5 * 60e3, TURNS_SHOWN = 40;
-// With a report beside it (a turn there can hold a dozen links and a box), fewer turns are drawn: one render has 50 ms.
-const REPORT_TURNS_SHOWN = 20, LINES_SHOWN = 120;
+const SAVE_AFTER_MS = 800, WAIT_MS = 30e3, LOOK_MS = 5 * 60e3;
+// The lines of the instructions drawn (the conversation's messages: alwayslistfacts.js turnsDraw).
+const LINES_SHOWN = 120;
 // A job that drops the waiting change, or brings it back.
 const dropping = (j) => j?.x?.op === "discard" || j?.x?.op === "undo";
 const NARROW = 700; // under this much room, both sides don't fit
@@ -304,9 +305,9 @@ export class SetupPage {
     const small = (id, text) => div().id(id).text_size(11.5).text_color(t.muted).child(text);
     if (fresh) out.push(v_flex().id("setup-start").gap(6).child(div().text_size(14).font_semibold().child(START[0])).child(div().text_size(12.5).text_color(t.muted).child(START[1])));
     if (h.chat?.corrupt) out.push(its("setup-chat-bad", `The conversation's file is damaged (${h.chat.corrupt}). It's left as it is.`, t.blocked));
-    const from = Math.max(0, turns.length - (rep ? REPORT_TURNS_SHOWN : TURNS_SHOWN));
+    const drawn = turnsDraw(turns, rep), from = drawn.earlier; // the newest ones, fewer beside a report
     if (from) out.push(small("setup-earlier", `${from} earlier messages`));
-    turns.slice(from).forEach((m, i) => {
+    drawn.rows.forEach((m, i) => {
       const id = `setup-turn-${i}`, last = i === turns.length - from - 1, before = turns[from + i - 1];
       if (m.kind === "summary") { out.push(paras(v_flex().id(id).max_w(w - 40).text_size(12).text_color(t.muted), `${h.when(m.at)} · ${m.text}`)); return; }
       if (m.role === "me") {

@@ -40,6 +40,9 @@
 //   screen comes back and shows. A menu (a permission question, a choice: isMenuScreen) can't be answered
 //   here at all: Send stays off and the row says to open the agent, since hc's Enter would pick its lit option. What's typed is kept per agent while
 //   Herdr runs (DRAFTS), so Esc, which only closes the row here, or a click outside loses nothing.
+//   Between the screen and the box, a line of quick answers (notif.js quickReplies: "quickReplies" in
+//   ~/.herdr/settings.jsonc, Settings > Agents): a click sends that line through the same guards, what's typed
+//   stays; ⌥-click puts it in the box instead. No list, no line.
 // The popup is as tall as what it draws (ws-tabs opens it at the most), an opened row included.
 //
 // It only reads and asks: the log (~/.herdr/notifications.json, as the switcher's sidebar copy
@@ -55,9 +58,12 @@ import {
   ACT_KEY, STORE_KEY, SIZES, buildItems, hasMultiWs, filterScope, summaryOf, headHeight, rowHeight, ago, stamp, moveSel, pushQueue,
   RESTORES_KEY, AGENTS_ALIVE_KEY, undoState, PRESS_WAIT_MS,
   ANSWERS_KEY, askState, tooSoon, screenLines, sameScreen, hcWhy, codeBoxHeight, peekBoxHeight, CODE_LINE, PEEK_LINE, PEEK_EVERY,
-  ALLOW_WAIT_MS, REPLY_WAIT_MS, isMenuScreen, MENU_NOTE, allowPress, replyPress,
+  ALLOW_WAIT_MS, REPLY_WAIT_MS, isMenuScreen, MENU_NOTE, allowPress, replyPress, replyOff,
+  quickReplies, quickTip, quickCuts, quickShrink, withQuick, QUICK_H, QUICK_GAP, QUICK_PAD, QUICK_TEXT,
   HANDS_KEY, HAND_WAIT_MS, HAND_NOTE_MS, handPress, handDetail, SIDEBAR_NOTE,
 } from "./notif.js";
+import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
+import { bellDraw, childAt, MORE_H } from "./notiflistfacts.js";
 
 export const OPEN_KEY = "workspaces.notifications.open";
 const settings = () => shared("workspaces.settings") ?? null;
@@ -96,6 +102,8 @@ export default class Notifications extends View {
     this.handle.focus();
     this.scroll = ScrollHandle.new();
     this.sel = null;      // the row the keyboard is on (an id)
+    this.paged = null;    // the section "Show 20 more" / "Show 20 earlier" was last pressed on: { key, end } (longlistfacts.js)
+    this.all = [];        // every row of the list now (rows is only the ones drawn: ↑ ↓ walk those)
     this.hover = null;    // the row under the pointer (highlighted)
     this.scope = "all";   // or "current": the shown workspace's
     // What was clicked here, shown at once (the switcher writes the log a moment later).
@@ -186,13 +194,14 @@ export default class Notifications extends View {
     this.shut();
   }
 
-  // The list's child a row is (a section header before each group's rows), for scroll_to_item.
+  // The list's child a row will be (the section headers and the "more" lines count), for scroll_to_item; -1 when it isn't
+  // drawn. Laid out as the next render will (the row opened, else the keyboard's, is the pin), not as the last one was.
   childIndex(id) {
-    const rows = this.rows ?? [];
-    const at = rows.findIndex((x) => x.id === id);
-    if (at < 0) return -1;
-    const needsN = rows.filter((x) => x.group === "needs").length;
-    return at + (at < needsN ? 1 : needsN ? 2 : 1);
+    return childAt(bellDraw(this.sectionsOf(this.all), { paged: this.paged, pin: this.open?.id ?? this.sel }), id);
+  }
+  // The list's two sections of these rows.
+  sectionsOf(rows) {
+    return [{ key: "needs", items: rows.filter((x) => x.group === "needs") }, { key: "updates", items: rows.filter((x) => x.group === "updates") }];
   }
 
   // Opens a row in place (kind "allow" or "reply"), or closes it when it's the open one. One press opens it
@@ -244,7 +253,7 @@ export default class Notifications extends View {
     });
     box.on("submit", (_e, cx) => {
       if (this.replyIn !== box) return;
-      const cur = (this.rows ?? []).find((x) => x.id === this.open?.id);
+      const cur = this.all.find((x) => x.id === this.open?.id);
       if (cur?.reply) this.sendReply(cur, cx);
     });
     box.on("focus", (_e, cx) => { if (this.replyIn === box) { this.replyFocused = true; cx.notify(); } });
@@ -285,7 +294,7 @@ export default class Notifications extends View {
   housekeep(cx) {
     const now = Date.now();
     let changed = false;
-    if (this.open && this.rows && !this.rows.some((x) => x.id === this.open.id)) { this.collapse(null); changed = true; }
+    if (this.open && this.rows && !this.all.some((x) => x.id === this.open.id)) { this.collapse(null); changed = true; }
     const answers = shared(ANSWERS_KEY) ?? {};
     for (const [rowId, p] of Object.entries(this.asks)) {
       const a = answers[p.id];
@@ -299,8 +308,9 @@ export default class Notifications extends View {
       }
       if (p.kind !== "reply") continue;
       if (a.state === "done") {
-        setDraft(p.address, "");
-        if (this.open?.id === rowId) { this.replyIn?.set_value(""); this.collapse(null); }
+        // A quick answer sent only its own line: what's typed stays, in the box and for the next Reply.
+        if (!p.quick) setDraft(p.address, "");
+        if (this.open?.id === rowId) { if (!p.quick) this.replyIn?.set_value(""); this.collapse(null); }
         delete this.asks[rowId];
       } else if (Array.isArray(a.screen) && this.open?.id === rowId && this.peek?.address === p.address && !sameScreen(a.screen, this.peek.lines)) {
         this.peek.lines = a.screen; this.peek.ok = true; this.peek.err = null; this.peek.at = now;
@@ -334,16 +344,31 @@ export default class Notifications extends View {
   // not without text or a screen read, not within 500 ms of the screen changing or rows moving, not with the
   // switcher away.
   // The guards are notif.js replyPress (a menu on the screen is never typed into), shared with Needs you.
-  sendReply(it, cx) {
+  // quick: a quick answer's line, sent in place of what's typed (which stays where it is).
+  sendReply(it, cx, quick = null) {
     const now = Date.now();
-    const p = this.peek, text = String(this.replyIn?.value() ?? "").trim();
+    const p = this.peek, text = quick ?? String(this.replyIn?.value() ?? "").trim();
     const pend = this.asks[it.id];
     const v = replyPress({ pending: pend ? askState((shared(ANSWERS_KEY) ?? {})[pend.id], pend.at, now, REPLY_WAIT_MS) : null, text, peek: p, address: it.reply?.address, slidAt: this.slidAt, here: switcherHere(), now });
     if (!v.go) { if (v.note) { this.notes[it.id] = v.note; cx.notify(); } return; }
     delete this.notes[it.id];
     const id = ask("reply", { item: it.id, address: p.address, text, screen: p.lines });
-    this.asks[it.id] = { id, at: now, kind: "reply", address: p.address, seen: false };
+    this.asks[it.id] = { id, at: now, kind: "reply", address: p.address, seen: false, quick: quick != null };
     cx.timer.after(REPLY_WAIT_MS + 100, (cx) => cx.notify());
+    cx.notify();
+  }
+
+  // ⌥-click on a quick answer: its line at the end of what's typed, and the box has the keyboard, its cursor at
+  // the end. Nothing is sent.
+  addQuick(line, cx) {
+    const box = this.replyIn;
+    if (!box || !this.open) return;
+    const text = withQuick(box.value(), line);
+    box.set_value(text);
+    setDraft(this.peek?.address, text);
+    delete this.notes[this.open.id];
+    box.focus();
+    box.set_selected_range({ start: text.length, end: text.length });
     cx.notify();
   }
 
@@ -389,6 +414,30 @@ export default class Notifications extends View {
     cx.timer.after(PRESS_WAIT_MS + 100, (cx) => cx.notify());
   }
 
+  // Above a section's drawn rows once its first ones gave way: "Show 20 earlier" (longlistfacts.js).
+  earlierRow(id, w, t) {
+    const text = earlierLine(w);
+    if (!text) return null;
+    return h_flex().h(MORE_H).flex_none().px(14).items_center().text_size(12)
+      .child(div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8))
+        .on_click((_e, cx) => { this.page(pressEarlier(w), cx); }).child(text));
+  }
+  // Under a section's drawn rows when some aren't drawn: "180 more · Show 20 more", the link in accent.
+  moreRow(id, w, t) {
+    const m = moreLine(w);
+    if (!m) return null;
+    return h_flex().h(MORE_H).flex_none().px(14).gap(4).items_center().text_size(12).text_color(t.dim)
+      .child(`${m.count} ·`)
+      .child(div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8))
+        .on_click((_e, cx) => { this.page(pressMore(w), cx); }).child(m.action));
+  }
+  // A section's window moved: the rows under the pointer moved with it (no button press for 500 ms).
+  page(p, cx) {
+    this.paged = p;
+    this.slidAt = Date.now();
+    cx.notify();
+  }
+
   render() {
     const t = theme();
     const head = (children, h) => v_flex().id("n-head").h(h).flex_none().px(14).pt(12).border_b(1).border_color(t.border).children(children);
@@ -429,13 +478,25 @@ export default class Notifications extends View {
     const multiWs = hasMultiWs(all, active);
     if (!multiWs) this.scope = "all";
     const shown = filterScope(all, this.scope, active);
-    this.rows = shown;
+    this.all = shown;
     const needs = shown.filter((x) => x.group === "needs");
     const updates = shown.filter((x) => x.group === "updates");
+    // What's drawn: at most BELL_CEILING rows across the two sections (notiflistfacts.js), the open row and the one the
+    // keyboard is on always among them; ↑ ↓ walk only these. The counts stay the full numbers.
+    const drawn = bellDraw([{ key: "needs", items: needs }, { key: "updates", items: updates }], { paged: this.paged, pin: this.open?.id ?? this.sel });
+    this.rows = drawn.flatMap((s) => s.rows);
+    // The keyboard's row stays among the drawn ones: when rows moved it out (another row is open, or a section slid), it
+    // goes to the nearest drawn row in the list's order; null only when the row itself is gone.
+    if (this.sel && !this.rows.some((x) => x.id === this.sel)) {
+      const order = [...needs, ...updates];
+      const at = order.findIndex((x) => x.id === this.sel);
+      let best = null, gap = Infinity;
+      if (at >= 0) for (const r of this.rows) { const d = Math.abs(order.indexOf(r) - at); if (d < gap) { gap = d; best = r.id; } }
+      this.sel = best;
+    }
     const unread = updates.filter((x) => x.unread);
     const readRows = updates.filter((x) => !x.unread);
     const summary = summaryOf(shown);
-    if (this.sel && !shown.some((x) => x.id === this.sel)) this.sel = null;
     // Rows that came, went or moved: a button may have slid under the pointer (no press for 500 ms).
     const ids = shown.map((x) => x.id).join("\n");
     if (this.lastIds !== undefined && this.lastIds !== ids) this.slidAt = Date.now();
@@ -544,7 +605,21 @@ export default class Notifications extends View {
           .child(panelBtn(`n-row-${i}-allow`, "Allow", true, !st || st.state === "failed", (cx) => this.pressAllow(it, cx),
             st?.state === "done" ? "Allowed" : "Allowing…")));
     };
-    // A Reply opened: the last lines of the agent's screen, a box and Send.
+    // A Reply's quick answers, a pill each on one line that never wraps: a click sends its line, ⌥ with it puts the
+    // line in the box. Off (dimmed, Send's why as the tooltip) exactly while nothing could be sent.
+    const quickRow = (id, lines, off, press) => {
+      const cuts = quickCuts(lines), mac = window()?.platform === "macos";
+      return h_flex().h(QUICK_H).mt(8).flex_none().min_w(0).gap(QUICK_GAP).items_center()
+        .children(lines.map((line, n) => h_flex().id(`${id}-quick-${n}`).h(QUICK_H).px(QUICK_PAD).min_w(0).flex_shrink(quickShrink(cuts[n])).items_center().rounded(QUICK_H / 2)
+          .border(1).border_color(t.input).bg(t.popover).text_size(QUICK_TEXT).text_color(t.foreground)
+          .when(Boolean(off), (el) => el.opacity(0.45))
+          .when(!off, (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)))
+          .tooltip(quickTip(line, off, mac))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((e, cx) => { cx.stop_propagation(); if (!off) press(line, Boolean(e?.modifiers?.alt), cx); })
+          .child(div().min_w(0).truncate().child(line))));
+    };
+    // A Reply opened: the last lines of the agent's screen, the quick answers, a box and Send.
     const replyPanel = (it, i) => {
       const shownPeek = peekShown();
       const pend = this.asks[it.id];
@@ -552,8 +627,10 @@ export default class Notifications extends View {
       const busy = st?.state === "busy";
       const typed = String(this.replyIn?.value() ?? "").trim();
       const menu = Boolean(this.peek?.ok) && isMenuScreen(this.peek.lines);
-      const canSend = Boolean(this.peek?.ok) && Boolean(typed) && !busy && !menu;
-      const why = busy ? "Sending…" : !this.peek?.ok ? "Its screen shows here first" : menu ? MENU_NOTE : !typed ? "Type a reply first" : null;
+      const off = replyOff({ busy, peek: this.peek });
+      const canSend = !off && Boolean(typed);
+      const why = off ?? (!typed ? "Type a reply first" : null);
+      const quick = quickReplies(settings());
       const note = (menu ? { text: MENU_NOTE, tone: "muted" } : null) ?? this.notes[it.id]
         ?? (busy ? { text: "Sending…", tone: "muted" } : st?.state === "failed" ? { text: st.why, tone: "blocked" } : null);
       return v_flex().id(`n-row-${i}-panel`).mt(8).flex_none().min_w(0)
@@ -563,6 +640,7 @@ export default class Notifications extends View {
           .px(10).py(6).rounded(6).bg(t.raised)
           .font_family("JetBrains Mono").text_size(11).line_height(`${PEEK_LINE}px`).text_color(shownPeek.dim ? t.dim : t.muted)
           .children(shownPeek.lines.map((line) => div().w_full().child(line || " "))))
+        .when(quick.length > 0, (el) => el.child(quickRow(`n-row-${i}`, quick, off, (line, alt, cx) => (alt ? this.addQuick(line, cx) : this.sendReply(it, cx, line)))))
         .child(h_flex().h(28).mt(8).flex_none().gap(6).items_center()
           .child(h_flex().id(`n-row-${i}-box`).flex_1().min_w(0).h(28).px(8).items_center().rounded(6).border_1()
             .border_color(this.replyFocused ? t.accent : t.input).bg(t.background).cursor_text()
@@ -620,7 +698,7 @@ export default class Notifications extends View {
           .when(Boolean(it.button.tip), (el) => el.tooltip(it.button.tip))
         // A pull request row's Hand to agent: drawn as Investigate is; it starts (or tells) an agent.
         : it.hand ? smallBtn(`n-row-${i}-hand`, "Hand to agent", false, (cx) => this.pressHand(it, cx)).tooltip(it.hand.tip) : null;
-      return h_flex().id(`n-row-${i}`).h(rowHeight(it, open, open === "reply" ? peekShown() : null, invNoted(it))).flex_none().px(14).pt(9).gap(10).items_start()
+      return h_flex().id(`n-row-${i}`).h(rowHeight(it, open, open === "reply" ? peekShown() : null, invNoted(it), quickReplies(settings()).length > 0)).flex_none().px(14).pt(9).gap(10).items_start()
         .border_b(1).border_color(t.border)
         .bg(on || hovered ? t.hover : t.popover)
         .when(clickable, (el) => el.cursor_pointer())
@@ -648,9 +726,17 @@ export default class Notifications extends View {
           .when(open === "reply", (el) => el.child(replyPanel(it, i))));
     };
     const list = [];
-    let i = 0;
-    if (needs.length) { list.push(section("n-sec-needs", "Needs you", needs.length, true)); for (const it of needs) list.push(row(it, i++)); }
-    if (updates.length) { list.push(section("n-sec-updates", "Updates", updates.length, false)); for (const it of updates) list.push(row(it, i++)); }
+    const put = (s, title, urgent) => {
+      if (!s.items.length) return;
+      list.push(section(`n-sec-${s.key}`, title, s.items.length, urgent));
+      const earlier = this.earlierRow(`n-earlier-${s.key}`, s.w, t);
+      if (earlier) list.push(earlier);
+      for (const it of s.rows) list.push(row(it, it.id));
+      const more = this.moreRow(`n-more-${s.key}`, s.w, t);
+      if (more) list.push(more);
+    };
+    put(drawn[0], "Needs you", true);
+    put(drawn[1], "Updates", false);
     if (!shown.length) list.push(div().px(14).py(14).text_size(12).text_color(t.dim).child(`Nothing for ${def?.name ?? "this workspace"}.`));
 
     const foot = h_flex().id("n-foot").h(SIZES.foot).flex_none().px(14).items_center().justify_between()
@@ -666,8 +752,9 @@ export default class Notifications extends View {
     // its content, so a flex_1 list would have none).
     const headH = headHeight({ summary: summary.length > 0, multiWs });
     // An open row counts with its panel.
-    const hOf = (x) => rowHeight(x, openKind(x), openKind(x) === "reply" ? peekShown() : null, invNoted(x));
-    const content = SIZES.listPad + [needs, updates].reduce((a, g) => a + (g.length ? SIZES.section + g.reduce((b, x) => b + hOf(x), 0) : 0), 0) + (shown.length ? 0 : 44);
+    const hOf = (x) => rowHeight(x, openKind(x), openKind(x) === "reply" ? peekShown() : null, invNoted(x), quickReplies(settings()).length > 0);
+    const content = SIZES.listPad + drawn.reduce((a, s) => a + (s.items.length ? SIZES.section + s.rows.reduce((b, x) => b + hOf(x), 0)
+      + (earlierLine(s.w) ? MORE_H : 0) + (moreLine(s.w) ? MORE_H : 0) : 0), 0) + (shown.length ? 0 : 44);
     const room = Math.max(80, Math.min(SIZES.max, Number(props()?.height) || SIZES.max) - headH - SIZES.foot - SIZES.frame);
     const listH = Math.min(content, room);
     return root([

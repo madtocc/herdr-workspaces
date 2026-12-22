@@ -44,7 +44,8 @@ import { exec } from "./posix.js";
 import {
   ACT_KEY, STORE_KEY, RESTORES_KEY, buildItems, wsColorOf, ago, stamp, pushQueue,
   ANSWERS_KEY, askState, tooSoon, screenLines, sameScreen, hcWhy, codeBoxHeight, peekBoxHeight, CODE_LINE, PEEK_LINE, PEEK_EVERY,
-  ALLOW_WAIT_MS, REPLY_WAIT_MS, isMenuScreen, MENU_NOTE, allowPress, replyPress, SIDEBAR_NOTE,
+  ALLOW_WAIT_MS, REPLY_WAIT_MS, isMenuScreen, MENU_NOTE, allowPress, replyPress, replyOff,
+  quickReplies, quickTip, quickCuts, quickShrink, withQuick, QUICK_H, QUICK_GAP, QUICK_PAD, QUICK_TEXT, SIDEBAR_NOTE,
   HANDS_KEY, HAND_WAIT_MS, HAND_NOTE_MS, handPress, handDetail,
 } from "./notif.js";
 import { SECTIONS, EMPTY_WORDS, bellSections, specItems, reviewItem, finishOf, withToTry, scoped, totalOf, emptySections, alwaysSection } from "./inboxfacts.js";
@@ -52,6 +53,9 @@ import { SECTIONS, EMPTY_WORDS, bellSections, specItems, reviewItem, finishOf, w
 import { STORE_KEY as ALWAYS_KEY } from "./alwaysfacts.js";
 // Workspace windows (ws-switcher's windows.js): windowask.js is a copy of ws-switcher's (scripts/copies.txt).
 import { heldElsewhere, sendElsewhere } from "./windowask.js";
+// Long lists stay drawn: each section draws its first rows within the screen's ceiling, "N more · Show 20 more" under it.
+import { moreLine, earlierLine, pressMore, pressEarlier, drawnOf } from "./longlistfacts.js";
+import { inboxDraw } from "./inboxlistfacts.js";
 
 const settings = () => shared("workspaces.settings") ?? null;
 const featureOn = (key) => settings()?.features?.[key] !== false;
@@ -107,6 +111,8 @@ export default class Inbox extends View {
     this.readAt = { specs: {}, cards: {} }; // workspace -> when last read
     this.busy = { specs: new Set(), cards: new Set() };
     this.hover = null;    // the row under the pointer (its key)
+    this.paged = null;    // the section "Show 20 more" / "Show 20 earlier" was last pressed on: { key, end } (longlistfacts.js)
+    this.stepPaged = null; // the card whose To try steps "Show N more" / "Show N earlier" was last pressed on: { key, end }
     this.away = null;     // the row whose press found the switcher away (its key)
     this.showing = false;
     this.slidAt = 0;      // when rows last came, went or moved (a button may have slid under the pointer)
@@ -376,8 +382,9 @@ export default class Inbox extends View {
       }
       if (p.kind !== "reply") continue;
       if (a.state === "done") {
-        setDraft(p.address, "");
-        if (this.open?.key === key) { this.replyIn?.set_value(""); this.collapse(null); }
+        // A quick answer sent only its own line: what's typed stays, in the box and for the next Reply.
+        if (!p.quick) setDraft(p.address, "");
+        if (this.open?.key === key) { if (!p.quick) this.replyIn?.set_value(""); this.collapse(null); }
         delete this.asks[key];
       } else if (Array.isArray(a.screen) && this.open?.key === key && this.peek?.address === p.address && !sameScreen(a.screen, this.peek.lines)) {
         this.peek.lines = a.screen; this.peek.ok = true; this.peek.err = null; this.peek.at = now;
@@ -404,16 +411,30 @@ export default class Inbox extends View {
   }
   // Send (or Enter) on an open Reply: notif.js replyPress decides, then the switcher reads the screen again and
   // types it in only while it's unchanged.
-  sendReply(it, cx) {
+  // quick: a quick answer's line, sent in place of what's typed (which stays where it is).
+  sendReply(it, cx, quick = null) {
     const now = Date.now();
-    const p = this.peek, text = String(this.replyIn?.value() ?? "").trim();
+    const p = this.peek, text = quick ?? String(this.replyIn?.value() ?? "").trim();
     const pend = this.asks[it.key];
     const v = replyPress({ pending: pend ? askState((shared(ANSWERS_KEY) ?? {})[pend.id], pend.at, now, REPLY_WAIT_MS) : null, text, peek: p, address: it.bell?.reply?.address, slidAt: this.slidAt, here: switcherHere(), now });
     if (!v.go) { if (v.note) { this.notes[it.key] = v.note; cx.notify(); } return; }
     delete this.notes[it.key];
     const id = ask("reply", { item: it.key, address: p.address, text, screen: p.lines });
-    this.asks[it.key] = { id, at: now, kind: "reply", address: p.address, seen: false };
+    this.asks[it.key] = { id, at: now, kind: "reply", address: p.address, seen: false, quick: quick != null };
     cx.timer.after(REPLY_WAIT_MS + 100, (cx) => cx.notify());
+    cx.notify();
+  }
+  // ⌥-click on a quick answer: its line at the end of what's typed, and the box has the keyboard, its cursor at
+  // the end. Nothing is sent.
+  addQuick(line, cx) {
+    const box = this.replyIn;
+    if (!box || !this.open) return;
+    const text = withQuick(box.value(), line);
+    box.set_value(text);
+    setDraft(this.peek?.address, text);
+    delete this.notes[this.open.key];
+    box.focus();
+    box.set_selected_range({ start: text.length, end: text.length });
     cx.notify();
   }
   // A failed run's Investigate: the switcher starts the reviewer preset in the run's workspace, told about the run
@@ -468,6 +489,7 @@ export default class Inbox extends View {
     if (SCOPE === scope) return;
     SCOPE = scope;
     this.away = null;
+    this.paged = null; this.stepPaged = null; // the other scope's rows start at their first ones
     this.tick(cx);
     cx.notify();
   }
@@ -516,6 +538,36 @@ export default class Inbox extends View {
       const card = PLAIN.test(String(it.id ?? "")) ? `/${it.id}/reveal` : "";
       ask("open", { target: { kind: "action", name: `ws-switcher.show/board/${it.workspace}${card}` } });
     }
+  }
+
+  // Above a section's drawn rows once its first ones gave way: "Show 20 earlier" (longlistfacts.js).
+  earlierRow(id, w, t, page = (p, cx) => this.page(p, cx), px = 16) {
+    const text = earlierLine(w);
+    if (!text) return null;
+    return h_flex().flex_none().px(px).py(4).items_center().text_size(12)
+      .child(div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8))
+        .on_click((_e, cx) => { page(pressEarlier(w), cx); }).child(text));
+  }
+  // Under a section's drawn rows when some aren't drawn: "180 more · Show 20 more", the link in accent.
+  moreRow(id, w, t, page = (p, cx) => this.page(p, cx), px = 16) {
+    const m = moreLine(w);
+    if (!m) return null;
+    return h_flex().flex_none().px(px).py(4).gap(4).items_center().text_size(12).text_color(t.dim)
+      .child(`${m.count} ·`)
+      .child(div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8))
+        .on_click((_e, cx) => { page(pressMore(w), cx); }).child(m.action));
+  }
+  // A card's steps window moved (the same 500 ms hold as a section's).
+  pageSteps(p, cx) {
+    this.stepPaged = p;
+    this.slidAt = Date.now();
+    cx.notify();
+  }
+  // A section's window moved: the rows under the pointer moved with it (no button press for 500 ms).
+  page(p, cx) {
+    this.paged = p;
+    this.slidAt = Date.now();
+    cx.notify();
   }
 
   render() {
@@ -633,7 +685,21 @@ export default class Inbox extends View {
       if (!p?.ok) return { lines: [p?.err ? `Couldn't read its screen: ${p.err}` : "Reading its screen…"], dim: true };
       return p.lines.length ? { lines: p.lines, dim: false } : { lines: ["(Its screen is empty.)"], dim: true };
     };
-    // A Reply opened: the agent's whole screen, a box and Send.
+    // A Reply's quick answers, a pill each on one line that never wraps: a click sends its line, ⌥ with it puts the
+    // line in the box. Off (dimmed, Send's why as the tooltip) exactly while nothing could be sent.
+    const quickRow = (id, lines, off, press) => {
+      const cuts = quickCuts(lines), mac = window()?.platform === "macos";
+      return h_flex().h(QUICK_H).mt(8).flex_none().min_w(0).gap(QUICK_GAP).items_center()
+        .children(lines.map((line, n) => h_flex().id(`${id}-quick-${n}`).h(QUICK_H).px(QUICK_PAD).min_w(0).flex_shrink(quickShrink(cuts[n])).items_center().rounded(QUICK_H / 2)
+          .border(1).border_color(t.input).bg(t.canvas).text_size(QUICK_TEXT).text_color(t.foreground)
+          .when(Boolean(off), (el) => el.opacity(0.45))
+          .when(!off, (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)))
+          .tooltip(quickTip(line, off, mac))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((e, cx) => { cx.stop_propagation(); if (!off) press(line, Boolean(e?.modifiers?.alt), cx); })
+          .child(div().min_w(0).truncate().child(line))));
+    };
+    // A Reply opened: the agent's whole screen, the quick answers, a box and Send.
     const replyPanel = (it, id) => {
       const shownPeek = peekShown();
       const pend = this.asks[it.key];
@@ -641,8 +707,10 @@ export default class Inbox extends View {
       const busy = st?.state === "busy";
       const typed = String(this.replyIn?.value() ?? "").trim();
       const menu = Boolean(this.peek?.ok) && isMenuScreen(this.peek.lines);
-      const canSend = Boolean(this.peek?.ok) && Boolean(typed) && !busy && !menu;
-      const why = busy ? "Sending…" : !this.peek?.ok ? "Its screen shows here first" : menu ? MENU_NOTE : !typed ? "Type a reply first" : null;
+      const off = replyOff({ busy, peek: this.peek });
+      const canSend = !off && Boolean(typed);
+      const why = off ?? (!typed ? "Type a reply first" : null);
+      const quick = quickReplies(settings());
       const note = (menu ? { text: MENU_NOTE, tone: "muted" } : null) ?? this.notes[it.key]
         ?? (busy ? { text: "Sending…", tone: "muted" } : st?.state === "failed" ? { text: st.why, tone: "blocked" } : null);
       return v_flex().id(`${id}-panel`).mt(8).flex_none().min_w(0).on_mouse_down("left", stop).on_click(stop)
@@ -650,6 +718,7 @@ export default class Inbox extends View {
           .px(10).py(6).rounded(6).bg(t.raised)
           .font_family("JetBrains Mono").text_size(11).line_height(`${PEEK_LINE}px`).text_color(shownPeek.dim ? t.dim : t.muted)
           .children(shownPeek.lines.map((line) => div().w_full().child(line || " "))))
+        .when(quick.length > 0, (el) => el.child(quickRow(id, quick, off, (line, alt, cx) => (alt ? this.addQuick(line, cx) : this.sendReply(it, cx, line)))))
         .child(h_flex().h(28).mt(8).flex_none().gap(6).items_center()
           .child(h_flex().id(`${id}-box`).flex_1().min_w(0).h(28).px(8).items_center().rounded(6).border_1()
             .border_color(this.replyFocused ? t.accent : t.input).bg(t.background).cursor_text()
@@ -659,8 +728,17 @@ export default class Inbox extends View {
           .child(noteLine(`${id}-note`, note, "Enter sends it · it answers what its screen shows")));
     };
     // A card's To try steps, a box each (Worktrees' checkbox look); a click ticks it in the card's file.
-    const tryList = (it, id) => v_flex().id(`${id}-try`).mt(6).flex_none().min_w(0).gap(2)
-      .children(it.toTryItems.map((x, n) => h_flex().id(`${id}-try-${n}`).h(24).flex_none().min_w(0).gap(8).items_center().px(4).rounded(5)
+    // At most the steps' share of the ceiling are drawn (inboxlistfacts.js TRY_ROWS, all cards together), each card's rest
+    // under its own "N more · Show N more"; a step keeps its place in the card (a tick writes that line).
+    const tryList = (it, id) => {
+      const w = drawn.steps.get(it.key);
+      const steps = it.toTryItems.map((x, n) => ({ ...x, n }));
+      const shownSteps = w ? drawnOf(steps, w) : steps.slice(0, 0);
+      const earlier = w ? this.earlierRow(`${id}-try-earlier`, w, t, (p, cx) => this.pageSteps(p, cx), 4) : null;
+      const more = w ? this.moreRow(`${id}-try-more`, w, t, (p, cx) => this.pageSteps(p, cx), 4) : null;
+      return v_flex().id(`${id}-try`).mt(6).flex_none().min_w(0).gap(2)
+      .when(Boolean(earlier), (el) => el.child(earlier))
+      .children(shownSteps.map(({ n, ...x }) => h_flex().id(`${id}-try-${n}`).h(24).flex_none().min_w(0).gap(8).items_center().px(4).rounded(5)
         .cursor_pointer().hover((st) => st.bg(t.hover))
         .when(this.trying.has(it.key), (el) => el.opacity(0.6))
         .tooltip(x.checked ? "Take the tick off, in the card's file" : "Tick it, in the card's file")
@@ -670,9 +748,11 @@ export default class Inbox extends View {
           .border_color(x.checked ? t.accent : t.input).when(x.checked, (el) => el.bg(t.accent).text_color(t.accent_foreground)
             .child(svg("mods/workspace-chrome/check.svg").size(11))))
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(x.checked ? t.dim : t.foreground).child(x.text))))
+      .when(Boolean(more), (el) => el.child(more))
       .when(Boolean(this.tryNotes[it.key]), (el) => el.child(div().id(`${id}-try-note`).mt(2).min_w(0).text_size(11.5).text_color(t.blocked).child(this.tryNotes[it.key].text)));
-    const row = (it, sec, i) => {
-      const id = `inbox-${sec}-${i}`;
+    };
+    const row = (it, sec) => {
+      const id = `inbox-${sec}-${it.key}`;
       const hovered = this.hover === it.key;
       const awayNote = this.away === it.key && !switcherHere() ? AWAY_WORDS : null;
       const open = this.open?.key === it.key ? this.open.kind : null;
@@ -716,11 +796,19 @@ export default class Inbox extends View {
           .when(open === "allow" && Boolean(b.allow), (el) => el.child(allowPanel(it, id)))
           .when(open === "reply" && Boolean(b.reply), (el) => el.child(replyPanel(it, id))));
     };
+    // What's drawn: at most INBOX_CEILING rows across the six sections (inboxlistfacts.js), the row opened in place always
+    // among them. Each section's count stays the full number.
+    const drawn = inboxDraw(SECTIONS.map((s) => ({ key: s.key, items: shown[s.key] ?? [] })), { paged: this.paged, pin: this.open?.key ?? null,
+      stepsOf: (x) => x?.toTryItems?.length ?? 0, stepPaged: this.stepPaged });
     const list = [];
-    for (const s of SECTIONS) {
-      const rows = shown[s.key] ?? [];
-      list.push(label(s, rows.length));
-      rows.forEach((it, i) => list.push(row(it, s.key, i)));
+    for (const [n, s] of SECTIONS.entries()) {
+      const d = drawn.sections[n];
+      list.push(label(s, d.items.length));
+      const earlier = this.earlierRow(`inbox-earlier-${s.key}`, d.w, t);
+      if (earlier) list.push(earlier);
+      d.rows.forEach((it) => list.push(row(it, s.key)));
+      const more = this.moreRow(`inbox-more-${s.key}`, d.w, t);
+      if (more) list.push(more);
     }
     return shell.child(header)
       .child(v_flex().id("inbox-list").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll)

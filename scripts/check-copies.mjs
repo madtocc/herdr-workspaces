@@ -221,6 +221,12 @@ await check("2g checksOf = facts().checks", async () => {
   }
 });
 
+await check("2h quick replies' defaults", async () => {
+  const { QUICK_DEFAULTS } = await load("mods/ws-notifications/notif.js");
+  const { QUICK_SETTING } = await load("mods/ws-settings/settingsfacts.js");
+  if (!isDeepStrictEqual(QUICK_DEFAULTS, QUICK_SETTING.default)) fail("QUICK_DEFAULTS in notif.js differs from QUICK_SETTING.default in settingsfacts.js", "make the two lists the same (a Reply's quick answers and Settings' list)");
+});
+
 // --- 3: copies inside main.js files, by their text ---
 // The text of `const NAME = `…`` (a template literal) or `function NAME(…) {…}` in a file, or null.
 function extract(path, name) {

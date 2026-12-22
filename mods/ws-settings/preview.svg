@@ -180,24 +180,21 @@
   <text x="435" y="441" fill="#a5a8ae" font-size="12">conversation after a reboot or a logout.</text>
   <text x="435" y="460" fill="#a5a8ae" font-size="12">On: 3 agents would come back</text>
   <rect x="1000" y="419" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1026" cy="429" r="8" fill="#fff"/>
-  <text x="421" y="515" fill="#e8e9eb" font-size="13" font-weight="600">In the + menu</text>
-  <text x="519" y="515" fill="#a5a8ae" font-size="13" font-weight="500">3 of 4 shown</text>
+  <!-- Quick replies: a row per line with its ×, then the box that adds one; In the + menu is further down the page -->
+  <text x="421" y="515" fill="#e8e9eb" font-size="13" font-weight="600">Quick replies</text>
   <rect x="419" y="525" width="633" height="208" rx="11" fill="#1b1c20" stroke="#303237"/>
-  <rect x="435" y="543" width="16" height="16" rx="4" fill="#d97757" opacity="1"/>
-  <text x="463" y="556" fill="#e8e9eb" font-size="13.5">Claude Code</text>
-  <rect x="1000" y="541" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1026" cy="551" r="8" fill="#fff"/>
+  <text x="435" y="556" fill="#e8e9eb" font-size="13.5">Sounds good</text>
+  <path d="M1020 547l8 8M1028 547l-8 8" stroke="#7d8089" stroke-width="1.2" stroke-linecap="round"/>
   <rect x="419" y="577" width="633" height="1" fill="#303237"/>
-  <rect x="435" y="595" width="16" height="16" rx="4" fill="#10a37f" opacity="1"/>
-  <text x="463" y="608" fill="#e8e9eb" font-size="13.5">Codex</text>
-  <rect x="1000" y="593" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1026" cy="603" r="8" fill="#fff"/>
+  <text x="435" y="608" fill="#e8e9eb" font-size="13.5">Follow your recommendations</text>
+  <path d="M1020 599l8 8M1028 599l-8 8" stroke="#7d8089" stroke-width="1.2" stroke-linecap="round"/>
   <rect x="419" y="629" width="633" height="1" fill="#303237"/>
-  <rect x="435" y="647" width="16" height="16" rx="4" fill="#4285f4" opacity="1"/>
-  <text x="463" y="660" fill="#e8e9eb" font-size="13.5">Antigravity</text>
-  <rect x="1000" y="645" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1026" cy="655" r="8" fill="#fff"/>
+  <text x="435" y="660" fill="#e8e9eb" font-size="13.5">Go ahead</text>
+  <path d="M1020 651l8 8M1028 651l-8 8" stroke="#7d8089" stroke-width="1.2" stroke-linecap="round"/>
   <rect x="419" y="681" width="633" height="1" fill="#303237"/>
-  <rect x="435" y="699" width="16" height="16" rx="4" fill="#8b7cf6" opacity="0.55"/>
-  <text x="463" y="712" fill="#a5a8ae" font-size="13.5">Gemini</text>
-  <text x="988" y="711" fill="#7d8089" font-size="12" text-anchor="end">hidden</text>
-  <rect x="1000" y="697" width="36" height="20" rx="10" fill="#34363b"/><circle cx="1010" cy="707" r="8" fill="#a5a8ae"/>
+  <rect x="435" y="693" width="543" height="28" rx="7" fill="#1b1c20" stroke="#303237"/>
+  <text x="446" y="711.5" fill="#7d8089" font-size="13">Add a reply</text>
+  <rect x="986" y="693" width="50" height="28" rx="7" fill="#2a2b30" stroke="#303237" opacity="0.6"/>
+  <text x="1011" y="711.5" fill="#7d8089" font-size="13" text-anchor="middle">Add</text>
   </g>
 </svg>

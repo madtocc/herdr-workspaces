@@ -31,6 +31,8 @@ import { vaultSetting, featureOn } from "./settingsfacts.js";
 import { cookiesInit, cookiesRender, cookiesClose } from "./cookies.js";
 import { VAULT_DIR, META, TIER_WORDS, COMMANDS_HINT, LINE_BREAK_HINT, VALUE_FORMAT_HINT, withFile, fileLine, fileName, sizeFromWc, droppedFile, NOTE_SUB, agentPreview, brokerUp, brokerFoot, listGroups, visibleEntries, newForm, formFrom, withTier, isDirty, formProblems, namesShell, blocked, saveSteps, saveAsks, answerOf, expiresSub, ttlShown, allowedAutomations, extendTtl, extendBlockWords, discardStep, enterQuiet, footNote, valueEye, scopeName, addedLabel, screenState, touched, escAction, blockWords, unreadable, valueSub, moveKey, LATE_MS, UNFINISHED, lateWords, unfinishedRecord, readUnfinished, stepWhat, stepAsks, tierBlocks, copyNameView, copyValueButton, renamePencil, renameCheck, renameReady, goneWords, COPIED_MS, RENAME_DIRTY_TIP, renamedView } from "./vaultview.js";
 import { withAlpha } from "./alphafacts.js";
+import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
+import { vaultDraw, childAt } from "./vaultlistfacts.js";
 
 const vaultDir = () => `${home()}/${VAULT_DIR}`;
 const secretBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-secret`;
@@ -362,14 +364,14 @@ export default class Vault extends View {
     if (key !== this.sel) this.pick(key, cx, again);
     // Only to a row that opened (unsaved changes may have only asked).
     if (this.sel !== key) return;
-    // The list's children: the unreadable line (if any), then each group's title and rows.
-    let i = this.metaError ? 1 : 0;
-    for (const g of this.shownGroups()) {
-      i += 1;
-      const at = g.rows.findIndex((r) => r.key === key);
-      if (at >= 0) { this.listScroll.scroll_to_item(i + at); break; }
-      i += g.rows.length;
-    }
+    // The list's children as the next render draws them (vaultlistfacts.js childAt): the open secret is its pin.
+    const i = childAt(this.drawGroups(this.shownGroups()), key, this.metaError ? 1 : 0, Boolean(this.searchIn.value().trim()));
+    if (i >= 0) this.listScroll.scroll_to_item(i);
+  }
+
+  // At most VAULT_CEILING rows across the groups (vaultlistfacts.js), the open secret always.
+  drawGroups(groups) {
+    return vaultDraw(groups, { paged: this.paged ?? null, searching: Boolean(this.searchIn.value().trim()), pin: this.sel });
   }
 
   // Puts a form into the fields; the value field always starts empty. The rename box closes, unless
@@ -976,7 +978,17 @@ export default class Vault extends View {
       // Flat (titles and rows side by side) so goTo() can scroll to a row by its index.
       .child(v_flex().id("v-list").flex_1().min_h(0).pb(12).overflow_y_scrollbar().track_scroll(this.listScroll)
         .when(Boolean(this.metaError), (el) => el.child(div().px(14).py(6).text_size(11.5).text_color(t.blocked).child(this.metaError)))
-        .children(groups.flatMap((g) => [div().px(14).pt(10).pb(4).text_size(11).text_color(t.dim).child(g.title), ...g.rows.map(rowEl)])))
+        .children(this.drawGroups(groups).flatMap((g) => {
+          // "Show 20 earlier" above a slid group, "N more · Show 20 more" under a cut one (longlistfacts.js).
+          const earlier = earlierLine(g.w), more = moreLine(g.w, Boolean(query.trim()));
+          const page = (p, cx) => { this.paged = p; cx.notify(); };
+          return [div().px(14).pt(10).pb(4).text_size(11).text_color(t.dim).child(g.title),
+            ...(earlier ? [h_flex().flex_none().px(14).py(4).items_center().text_size(12)
+              .child(div().id(`v-earlier-${g.title}`).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_mouse_down("left", STOP).on_click((_e, cx) => page(pressEarlier(g.w), cx)).child(earlier))] : []),
+            ...g.rows.map(rowEl),
+            ...(more ? [h_flex().flex_none().px(14).py(4).gap(4).items_center().text_size(12).text_color(t.dim).child(`${more.count} ·`)
+              .child(more.action ? div().id(`v-more-${g.title}`).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_mouse_down("left", STOP).on_click((_e, cx) => page(pressMore(g.w), cx)).child(more.action) : div().child(more.note))] : [])];
+        })))
       .when(Boolean(foot), (el) => el.child(h_flex().id("v-broker").px(12).py(9).gap(6).items_center().border_t(1).border_color(t.border)
         .text_size(11).text_color(t.dim)
         .when(!foot.on, (el) => el.cursor_pointer().hover((s) => s.text_color(t.foreground)).tooltip(foot.tip ? `${foot.tip} · Open Settings > Secrets` : "Open Settings > Secrets")

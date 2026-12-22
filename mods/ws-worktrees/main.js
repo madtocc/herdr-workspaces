@@ -59,6 +59,8 @@ import { MERGE_KEY, mergeOverlay, withMerged, closedId } from "./mergefacts.js";
 import { loadScripts, saveScripts, allowScripts, runScript, markSetUp } from "./treescripts.js";
 import { canOpenPr, baseName as prBase } from "./prcreatefacts.js";
 import { handMessage, prHandMessage, porcelainFiles, agentHere, atShell, handPlan, presetsOf, startPlan, defaultAgent, pendingAgent, sendGuard } from "./handfacts.js";
+import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
+import { treesDraw } from "./treelistfacts.js";
 
 const io = { home, readTextFile, writeTextFile, exec };
 const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
@@ -399,7 +401,7 @@ export default class Worktrees extends View {
     const a = closeAskFor("worktrees", this.closeSeen);
     if (!a) return false;
     this.closeSeen = a.id; takeClose(a);
-    this.filter = "all"; this.selected = new Set(); this.anchor = null;
+    this.filter = "all"; this.paged = null; this.selected = new Set(); this.anchor = null;
     const e = this.editing;
     if (e && !unsaved({ setup: e.setup.value(), archive: e.archive.value() },
       { setup: this.scripts?.scriptOf(e.name, "setup").line, archive: this.scripts?.scriptOf(e.name, "archive").line })) this.editing = null;
@@ -415,7 +417,7 @@ export default class Worktrees extends View {
     this.scripts = null;
     this.loaded = false;
     this.reading = false;
-    this.filter = "all";
+    this.filter = "all"; this.paged = null;
     this.editing = null; // the repo (its main checkout) whose scripts are open
     this.busy = {}; // worktree path -> "setup" | "update" | "hand"
     // What the last Update (or Hand to agent) left on a row, until the next press or a read clears it:
@@ -1061,7 +1063,7 @@ export default class Worktrees extends View {
       return h_flex().id(`f-${key}`).h(26).px(10).gap(6).flex_none().items_center().rounded(13).border_1().cursor_pointer().text_size(12)
         .border_color(on ? t.accent : t.input).text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.selected))
         .hover((s) => s.text_color(t.foreground))
-        .on_click((_e, cx) => { this.filter = key; cx.notify(); })
+        .on_click((_e, cx) => { if (this.filter !== key) this.paged = null; this.filter = key; cx.notify(); })
         .child(text).child(div().text_color(t.dim).child(String(n)));
     };
 
@@ -1103,13 +1105,21 @@ export default class Worktrees extends View {
     // Every repo shows under All, so one without worktrees can still get scripts.
     const kids = [];
     if (this.scripts?.error) kids.push(div().px(6).py(6).text_size(12).text_color(t.blocked).child(this.scripts.error));
-    for (const r of this.repos) {
-      const rows = r.trees.filter(show);
+    // At most TREES_CEILING worktree rows across the repos (treelistfacts.js): "N more · Show 20 more" under a cut repo,
+    // "Show 20 earlier" above a slid one.
+    const page = (p, cx) => { this.paged = p; cx.notify(); };
+    for (const d of treesDraw(this.repos.map((r) => ({ main: r.main, repo: r, rows: r.trees.filter(show) })), { paged: this.paged ?? null })) {
+      const r = d.repo, rows = d.items;
       const editing = this.editing?.main === r.main;
       if (this.filter !== "all" && !rows.length && !editing) continue;
       kids.push(this.repoHead(r, rows.length, t, button));
       if (editing) kids.push(this.scriptsPanel(r, t, button));
-      for (const x of rows) kids.push(this.row(x, r, live.get(x.path), t));
+      const earlier = earlierLine(d.w), more = moreLine(d.w);
+      if (earlier) kids.push(h_flex().flex_none().px(6).py(4).items_center().text_size(12)
+        .child(div().id(`wt-earlier-${r.main}`).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => page(pressEarlier(d.w), cx)).child(earlier)));
+      for (const x of d.rows) kids.push(this.row(x, r, live.get(x.path), t));
+      if (more) kids.push(h_flex().flex_none().px(6).py(4).gap(4).items_center().text_size(12).text_color(t.dim).child(`${more.count} ·`)
+        .child(div().id(`wt-more-${r.main}`).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => page(pressMore(d.w), cx)).child(more.action)));
       if (!r.trees.length) kids.push(div().h(30).px(6).flex().flex_none().items_center().text_size(12).text_color(t.dim).child("No worktrees."));
     }
     if (this.loaded && !this.repos.length) kids.push(div().p(16).text_color(t.dim).child(`No git repository in ${tilde(def.root)} or its folders.`));
