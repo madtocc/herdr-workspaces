@@ -17,6 +17,9 @@
 //   Start isn't offered there.
 // - a spec card with stalled slices (a row in flight whose builder closed: boardplan.js planOf): "Put back S1" ("Put
 //   back S1, S2"), which runs herdr-ws-spec spec unstart for them, as Specs' Put back does.
+// - the card of a spec that was withdrawn or declined (off: nobuildfacts.js cantBuild's short words): its Start,
+//   Continue or Build button is drawn off with those words beside it, Worktree and Put back are left out, and Start
+//   with… in the menu is off with them too. Open PR… stays.
 // Every menu then has a move to the column before and the one after the card's, and Open card, last.
 
 const low = (v) => String(v ?? "").trim().toLowerCase();
@@ -44,12 +47,13 @@ export const offersOpenPr = (phase, live, ended) => !live && (phase === "review"
 
 // What the card shows and its menu has. card: { column, live (an agent runs on it), ended (it had one, gone now),
 // tree (its worktree is there), parent (it builds slices or cards instead of starting), openPr (git says it can open
-// a pull request: openprfacts.js), stalled (a spec card's stalled slices' ids, asked only when the menu opens) }; board: { columns, start, finish }. → { phase, buttons: ["start", "worktree"] |
-// ["continue", "openpr"?] | ["openpr"] | [], ended: whether "Agent ended" shows, menu: [{ id, label, column?, slices?, sep? }] }.
+// a pull request: openprfacts.js), stalled (a spec card's stalled slices' ids, asked only when the menu opens), off (why no agent may start on it, or null) }; board: { columns, start, finish }. → { phase, buttons: ["start", "worktree"] |
+// ["continue", "openpr"?] | ["openpr"] | [], ended: whether "Agent ended" shows, menu: [{ id, label, column?, slices?, sep?, off? }] }.
 export function cardActions(card = {}, board = {}) {
   const columns = (board.columns ?? []).map(low);
   const phase = phaseOf(card.column, columns, board.start, board.finish);
   const live = Boolean(card.live), ended = !live && Boolean(card.ended), parent = Boolean(card.parent);
+  const off = card.off ? { off: String(card.off) } : {};
   const pr = Boolean(card.openPr) && offersOpenPr(phase, live, ended) ? ["openpr"] : [];
   let buttons = [];
   const menu = [];
@@ -57,20 +61,20 @@ export function cardActions(card = {}, board = {}) {
     menu.push({ id: "goto", label: "Go to its agent" });
   } else if (!parent) {
     if (phase === "before" || (phase === "doing" && !ended)) {
-      buttons = card.tree ? ["start"] : ["start", "worktree"];
-      menu.push({ id: "startwith", label: "Start with…" });
+      buttons = card.tree || card.off ? ["start"] : ["start", "worktree"];
+      menu.push({ id: "startwith", label: "Start with…", ...off });
     } else if (phase === "doing") {
       buttons = ["continue", ...pr];
-      menu.push({ id: "startwith", label: "Start with…" });
+      menu.push({ id: "startwith", label: "Start with…", ...off });
     } else if (phase === "review") {
       buttons = pr;
-      menu.push({ id: "startwith", label: "Continue with review notes…" });
+      menu.push({ id: "startwith", label: "Continue with review notes…", ...off });
     }
   } else {
     buttons = pr;
   }
   const stalled = (Array.isArray(card.stalled) ? card.stalled : []).map(String).filter(Boolean);
-  if (stalled.length) menu.push({ id: "putback", label: `Put back ${stalled.join(", ")}`, slices: stalled });
+  if (stalled.length && !card.off) menu.push({ id: "putback", label: `Put back ${stalled.join(", ")}`, slices: stalled });
   // The neighbours: the column before the card's and the one after (none past the ends).
   const at = Math.max(0, columns.indexOf(low(card.column)));
   const moves = [at - 1, at + 1].filter((i) => i >= 0 && i < columns.length)

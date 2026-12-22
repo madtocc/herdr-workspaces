@@ -61,6 +61,7 @@ import { cardFromText, specBuildFor, specInfoFrom, boardOf, putBackWords } from 
 import { openFloating } from "./floatfile.js";
 import { FLOAT_STAMPS, stampsSeen, stampsStart } from "./floatfacts.js";
 import { exec } from "./posix.js";
+import { settleStrip, settleSig } from "./checkfacts.js";
 import { renderDialog, initDialog, openRecord, openReplace, openAsk, AgentPicker, BuildPicker } from "./dialogs.js";
 import { startFind, startCovers } from "./launch.js";
 // The Specs and Docs tabs' dialogs and launches (Start a spec, Ask for changes on a spec, Add
@@ -72,7 +73,7 @@ import {
   toldNow, toldState, who, whoName, when, clock, ago, statusLine, whereRows, alreadyLine, keepLine, onArgs, startLine, countWords, total, listWords,
   ownBranch, byLatest, filePlace, prProps, switcherAway, AWAY, detailSig, branchStrip, prWords, sendBackError, dropWords, branchPr, prNumber, besideRows, besideMeta, tooSoon, actionArgs, cliError, againstStrip, shortDir,
   TABS, SPEC_GROUPS, DOC_GROUPS, specKey, specsOf, specRow, specGroupsOf, firstOf, specSub, specActions, specAgent, specToldNow, toldWords, goneQuotes, docBoxes, decisionBoxes, sliceBoxes,
-  criterionRows, criteriaRight, settledRows, shapedRight, openRows, roundLabel, specSection, madeWords, specActionArgs, specError, specSig, specPrProps, specWorktree, noCard,
+  criterionRows, criteriaRight, settledRows, shapedRight, openRows, roundLabel, specSection, madeWords, broughtRows, backWords, specActionArgs, specError, specSig, specPrProps, specWorktree, noCard,
   docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes, buildSig, refusalFor, pruneRefusals,
 } from "./viewfacts.js";
 import { trailLine, trailRows, handArgs, handSig, jsoncStep, sentWords } from "./viewfacts.js";
@@ -233,6 +234,7 @@ export default class Specs extends View {
     this.docSel = null;      // the selected document's key (docKey)
     this.docPicked = false;
     this.made = {};          // spec id -> spec cards' answer and when (the box of state 30)
+    this.back = {};          // spec id -> { lead, tail }: what Put it back or Take out left to say
     this.putBackError = {};  // spec id -> spec unstart's words when Put back was refused (said in the stalled strip)
     this.putBackSeen = {};   // spec id -> the build state (viewfacts buildSig) those words were first drawn in: they go when it changes
     this.sent = {};          // spec id -> It doesn't's sent, with the criterion and when ("Sent to ACM-23")
@@ -315,6 +317,17 @@ export default class Specs extends View {
     // It doesn't's answer, put on workspaces.specs.changed by its dialog: "Sent to ACM-23".
     const ch = shared("workspaces.specs.changed") ?? null;
     if (ch?.sent?.spec && ch.workspace === this.workspace && ch.at !== this.sentAt && Date.now() - ch.at < 15000) { this.sentAt = ch.at; this.sent[ch.sent.spec] = { ...ch.sent, at: ch.at }; cx.notify(); }
+    // Withdrawn by its dialog: read again at once, so the page behind it doesn't go on offering Withdraw….
+    if (ch?.withdrawn && ch.workspace === this.workspace && ch.at !== this.withdrawnAt && Date.now() - ch.at < 15000) { this.withdrawnAt = ch.at; delete this.back[ch.withdrawn]; this.load(cx); }
+    // Deleted by its dialog: off the list at once, with what was kept here about it.
+    if (ch?.deleted && ch.workspace === this.workspace && ch.at !== this.deletedAt && Date.now() - ch.at < 15000) {
+      this.deletedAt = ch.at;
+      const its = this.specs.find((x) => x.id === ch.deleted);
+      for (const m of [this.back, this.made, this.sent, this.prs, this.picks, this.changing, this.answerError, this.putBackError, this.putBackSeen]) delete m[ch.deleted];
+      if (its) { delete this.specShows[specKey(its)]; this.specs = this.specs.filter((x) => x !== its); this.noteChange(); }
+      this.load(cx);
+      cx.notify();
+    }
     // A pull request opened from here (or anywhere) for a decision's own branch: its row says so.
     const pr = shared("workspaces.pr.opened") ?? null;
     if (pr?.at && pr.at !== this.prSeen) {
@@ -329,6 +342,9 @@ export default class Specs extends View {
     const on = defOf(this.workspace)?.specs === true;
     if (on !== this.specsOn) { const first = this.specsOn === undefined; this.specsOn = on; if (!first) { this.offCount = null; this.load(cx, { scan: true }); return; } }
     if (this.busy) return;
+    // An agent reading code for a decision came, stopped or ended: what waits for the person is read again.
+    const checks = this.checksSig();
+    if (seen && checks !== (this.checksSeen ?? "")) { this.checksSeen = checks; this.load(cx); return; }
     // A card changed and Specs is shown: spec list, then the selected spec's show, once the cards were quiet a moment
     // (an agent writing notes into a card doesn't run spec list on every save).
     if (this.tab === "specs" && seen && cardsSettled(this.specCardsAt, Date.now())) {
@@ -379,10 +395,10 @@ export default class Specs extends View {
       const ls = await cli(ws, ["list"]);
       if (gen !== this.gen) return;
       if (!ls.json) { this.loadError = `the list: ${ls.error ?? "no answer"}`; cx.notify(); return; }
-      const before = JSON.stringify(this.decisions.map((d) => [keyOf(d), d.group, d.status]));
+      const before = JSON.stringify(this.decisions.map((d) => [keyOf(d), d.group, d.status, settleSig(d.settle)]));
       this.list = ls.json;
       this.decisions = decisionsOf(ls.json);
-      if (JSON.stringify(this.decisions.map((d) => [keyOf(d), d.group, d.status])) !== before) this.changedAt = Date.now();
+      if (JSON.stringify(this.decisions.map((d) => [keyOf(d), d.group, d.status, settleSig(d.settle)])) !== before) this.changedAt = Date.now();
       this.screen = startScreen(this.decisions);
       // Nothing picked by hand yet: the first row, unless a starting step's screen shows instead.
       // Narrow, after "← Decisions": the list stays, nothing is picked for it.
@@ -487,7 +503,7 @@ export default class Specs extends View {
     if (gen !== this.gen) return;
     if (!Array.isArray(r.json?.specs)) { this.specError = r.error ?? "herdr-ws-spec gave no answer"; this.specs = []; cx.notify(); return; }
     this.specError = null;
-    const sig = (xs) => JSON.stringify(xs.map((x) => [specKey(x), x.group, x.status, x.proposes ?? [], x.quotes?.gone ?? 0]));
+    const sig = (xs) => JSON.stringify(xs.map((x) => [specKey(x), x.group, x.status, x.proposes ?? [], x.quotes?.gone ?? 0, (x.withdrawn?.decisions ?? []).map(settleSig)]));
     const before = sig(this.specs);
     this.specs = specsOf(r.json);
     if (sig(this.specs) !== before) this.changedAt = Date.now();
@@ -1066,6 +1082,7 @@ export default class Specs extends View {
 
   select(key, cx) {
     if (this.sel === key && !this.screen) return;
+    delete this.back[`decision:${this.sel}`];
     this.sel = key;
     this.picked = true;
     this.listOnly = false;
@@ -1381,7 +1398,12 @@ export default class Specs extends View {
       case "open-doc": return b.arg ? this.openFile(b.arg, cx) : this.setTab("docs", cx);
       case "open-decision": { this.setTab("decisions", cx); this.picked = true; this.select(b.arg, cx); return; }
       case "ask": return typeof dialogs.openAskSpec === "function" ? dialogs.openAskSpec({ workspace: ws, spec: s }) : this.missing("Ask for changes on a spec", cx);
-      case "accept": case "decline": case "cards": return this.specAct(b.act, s, cx);
+      case "accept": case "decline": case "cards": case "spec-back": return this.specAct(b.act, s, cx);
+      case "withdraw": { const bd = this.specBuildCtx(s); return dialogs.openWithdraw({ workspace: ws, spec: s, building: Boolean(bd?.builder), card: Boolean(bd) }); }
+      case "delete": return dialogs.openDelete({ workspace: ws, spec: s });
+      case "settle": return this.specAct(b.id, s, cx, ["spec", "settle", s.id, b.arg.decision, b.arg.answer, "--me", ...(s.file ? ["--at", s.file] : [])]);
+      case "check-again": return this.checkAgain(b.id, s.id, cx);
+      case "go-check": return this.goToCheck(b.arg?.terminal, cx);
       case "hand-checked": return this.specAct(`hand-${b.arg?.n}`, s, cx, handArgs("checked", s, b.arg?.n));
       case "hand-differs": return typeof dialogs.openHandDiffers === "function" ? dialogs.openHandDiffers({ workspace: ws, spec: s, criterion: b.arg }) : this.missing("It doesn't", cx);
       case "recheck": return this.specLaunch("recheck", s, cx);
@@ -1406,6 +1428,33 @@ export default class Specs extends View {
     }
   }
 
+  // Check again, for a withdrawn spec's decisions nobody reads the code for any more: one agent for all of them.
+  checkAgain(what, id, cx) {
+    this.busy = what;
+    this.error = null;
+    cx.notify();
+    const ws = this.workspace, status = this.status;
+    cx.spawn(async (cx) => {
+      try { await launch.startCheck({ workspace: ws, spec: id, status }); }
+      catch (e) { this.error = `Couldn't start the agent: ${message(e)}`; }
+      finally { setShared("workspaces.specs.changed", { workspace: ws, at: Date.now() }); this.busy = null; this.changedAt = Date.now(); this.load(cx); cx.notify(); }
+    });
+  }
+  // The agent that reads the code, shown (as Go to the builder).
+  goToCheck(term, cx) {
+    if (!term) return;
+    if (this.follow && shared("workspaces.screen")) setShared("workspaces.screen", null);
+    run("agent.focus", { terminal: String(term) });
+    cx.notify();
+  }
+  // The agents reading code for this workspace's decisions, as Herdr sees them now: when one ends or stops, no file changes.
+  checksSig() {
+    const terms = [...new Set(this.decisions.map((d) => d.settle?.check?.terminal).filter(Boolean))];
+    if (!terms.length) return "";
+    const live = terminals(), on = agents();
+    return terms.map((x) => `${x}:${live.some((y) => y.address === x)}:${on.find((a) => a.address === x)?.status ?? ""}`).join("|");
+  }
+
   // Accept spec, Decline, Add to board: through herdr-ws-spec, then everything read again.
   specAct(what, s, cx, args = null) {
     const a = args ?? specActionArgs(what, s);
@@ -1418,6 +1467,9 @@ export default class Specs extends View {
       try {
         const r = await cli(ws, a);
         if (r.error || r.json?.ok === false) { this.error = specError(r.json, r.error ?? "herdr-ws-spec refused it."); return; }
+        this.back[s.id] = backWords(what, r.json);
+        // Answered on the decision's own page: said there too.
+        if (r.json?.decision) this.back[`decision:${r.json.decision}`] = this.back[s.id];
         if (what === "cards") {
           this.made[s.id] = { ...(r.json ?? {}), at: Date.now() };
           // Said at once, naming the card and its column; a click shows the card on the board, lit.
@@ -2107,13 +2159,14 @@ export default class Specs extends View {
   // Inside the detail's scroll area a row has no definite width of its own, so a strip and the head
   // get the pane's (this.dw, from its size): the words take what the buttons leave, and the buttons
   // go under the words when that would be under 340 px (stacked: est is their rough width).
-  strip(t, tone, id, title, body, buttons = []) {
+  // full: what the body was cut from, on its tooltip.
+  strip(t, tone, id, title, body, buttons = [], full = null) {
     const c = t[tone] ?? t.accent;
     const est = estWidth(buttons);
     const stack = buttons.length > 0 && this.dw > 0 && this.dw - 30 - est < 340;
     const words = div().min_w(0)
       .child(div().font_semibold().text_size(13).child(title))
-      .when(Boolean(body), (el) => el.child(div().pt(3).text_size(12.5).line_height("18px").text_color(t.muted).child(body)));
+      .when(Boolean(body), (el) => el.child(div().id(`${id}-body`).pt(3).text_size(12.5).line_height("18px").text_color(t.muted).when(Boolean(full), (x) => x.tooltip(full)).child(body)));
     const box = (stack ? v_flex().items_start() : h_flex().items_center()).id(id).flex_none().px(14).py(11).gap(stack ? 10 : 14).rounded(8).border_1().border_color(alpha(c, "66")).bg(alpha(c, "14"))
       .when(this.dw > 0, (el) => el.w(this.dw));
     return box.child(stack || !(this.dw > 0) ? words.when(!stack, (el) => el.flex_1()) : words.w(Math.max(200, this.dw - 30 - 14 - est)))
@@ -2292,6 +2345,15 @@ export default class Specs extends View {
     const strips = [];
     const buttons = [];
 
+    // Its spec was withdrawn and it's the person's to keep or take out, or an agent reads the code for that (the same strip
+    // as on the spec's page).
+    const settle = settleStrip(d.settle);
+    if (settle) {
+      const s0 = { id: d.settle.spec, title: d.settle.specTitle, file: null };
+      strips.push(this.strip(t, settle.tone, `specs-settle-${key}`, settle.title, `${settle.body} It came with “${d.settle.specTitle}”, which you withdrew.`,
+        settle.buttons.map((b) => this.button(t, `specs-${b.id}-${key}`, this.busy === b.id ? `${b.text}…` : b.text, this.guarded((cx) => this.specPress(b, s0, cx)), { solid: b.solid && !a, tip: b.tip ?? null, act: b.act !== "go-check" })), settle.full));
+    }
+
     // The strip that says what's wrong or left to do holds the one filled button.
     // Who made the change: the agent of the card the review names (its agent: line, else its terminal's).
     const card = a?.card ? this.cards[a.card] : null;
@@ -2348,7 +2410,7 @@ export default class Specs extends View {
     };
 
     // The head's own buttons: plain, unless nothing above holds the one filled button.
-    const filled = strips.length === 0 || (d.group === "paths" && !a && !gone) || d.group === "agent";
+    const filled = strips.length === 0 || (d.group === "paths" && !a && !gone && !settle) || (d.group === "agent" && !settle);
     switch (d.group) {
       case "paths":
         buttons.push(openFile(), ...pathButtons(true));
@@ -2382,6 +2444,10 @@ export default class Specs extends View {
     out.push(...strips.flatMap((x) => [x, div().h(14)]));
     out.push(this.head(t, d.title, subLine(d), buttons));
     out.pinned = out.length; // the head (the last thing before this) stays put; the strips above it scroll (detailPane)
+
+    // It stays after all, or the agent that read for it is still there.
+    const kept = this.back[`decision:${d.id}`];
+    if (kept) out.push(this.toldBox(t, kept.lead, [], kept.tail));
 
     // The told line (states 22, 23): what was answered and where it went.
     if (told.length) {
@@ -2510,10 +2576,12 @@ export default class Specs extends View {
 
     // Built on it.
     const cards = s?.builtOn?.cards ?? [];
+    const specsOn = s?.builtOn?.specs ?? [];
     const replaced = d.replaces ? this.decisions.find((x) => x.id === d.replaces) : null;
-    if (cards.length || (replaced && d.status !== "proposed")) {
+    if (cards.length || specsOn.length || (replaced && d.status !== "proposed")) {
       out.push(this.section(t, d.group === "agent" ? "Already built on it" : "Built on it", d.group === "agent" ? "Reopening does not undo this" : null, [
         ...(cards.length ? [this.fact(t, cards.length === 1 ? "Card" : "Cards", cards.map((c) => `${c.id}${cards.length === 1 && c.title ? ` ${c.title}` : ""}${cards.length === 1 && c.status ? ` · ${c.status}` : ""}`).join(", "))] : []),
+        ...(specsOn.length ? [this.fact(t, specsOn.length === 1 ? "Spec" : "Specs", specsOn.map((x) => x.title).join(", "))] : []),
         ...(replaced && d.status !== "proposed" ? [this.fact(t, "Replaced", `${replaced.id} ${replaced.title}`)] : []),
       ]));
     }
@@ -2536,18 +2604,18 @@ export default class Specs extends View {
       round, answerError: s.id ? this.answerError[s.id] ?? null : null, changing: show ? this.isChanging(s, show) : false,
       putBackError: this.refusalOf(s, build) };
     const { strips, head } = specActions(s, show, ctx);
-    const GUARDED = new Set(["accept", "decline", "cards", "build", "start-again", "put-back", "recheck", "carry-on", "go-to", "go-builder", "open-card", "open-pr", "open-decision", "send-answers", "save-answers", "change-answers", "keep-answers"]);
+    const GUARDED = new Set(["accept", "decline", "cards", "build", "start-again", "put-back", "withdraw", "delete", "spec-back", "settle", "check-again", "go-check", "recheck", "carry-on", "go-to", "go-builder", "open-card", "open-pr", "open-decision", "send-answers", "save-answers", "change-answers", "keep-answers"]);
     // The buttons that only open or show something stay on while workspace.jsonc has a mistake (Take the
     // recommendations only picks).
-    const READS = new Set(["open-file", "open-doc", "open-decision", "go-to", "go-builder", "open-card", "open-pr", "take-recs", "change-answers", "keep-answers"]);
+    const READS = new Set(["open-file", "open-doc", "open-decision", "go-to", "go-check", "go-builder", "open-card", "open-pr", "take-recs", "change-answers", "keep-answers"]);
     const btn = (b) => {
       const fn = (cx) => this.specPress(b, s, cx);
-      return this.button(t, `specs-s-${b.act}-${key}`, this.busy === b.act ? `${b.text.replace(/…$/, "")}…` : b.text, GUARDED.has(b.act) ? this.guarded(fn) : fn,
+      return this.button(t, `specs-s-${b.id ?? b.act}-${key}`, this.busy === (b.id ?? b.act) ? `${b.text.replace(/…$/, "")}…` : b.text, GUARDED.has(b.act) ? this.guarded(fn) : fn,
         { solid: b.solid, quiet: b.quiet, off: b.off, tone: b.tone ?? null, act: !READS.has(b.act), dot: b.dot ?? null, widths: b.widths ?? null, tip: b.act === "open-file" ? tilde(s.file) : b.act === "open-doc" ? tilde(b.arg) : b.tip });
     };
     const out = [];
     for (const st of strips) {
-      out.push(this.strip(t, st.tone, `specs-s-strip-${st.key}`, st.title, st.body, st.buttons.map(btn)));
+      out.push(this.strip(t, st.tone, `specs-s-strip-${st.key}`, st.title, st.body, st.buttons.map(btn), st.full ?? null));
       // Why the main button is off, under it (Send answers: "Pick an answer first").
       if (st.foot) out.push(h_flex().flex_none().pt(5).justify_end().when(this.dw > 0, (el) => el.w(this.dw)).child(div().text_size(11.5).text_color(t.dim).child(st.foot)));
       out.push(div().h(14));
@@ -2569,6 +2637,19 @@ export default class Specs extends View {
         ? this.button(t, `specs-made-open-${key}`, "Open on board", this.guarded((cx) => this.openOnBoard(made.card, cx)), { tip: `Show ${made.card} on the board, in ${column || "its column"}` })
         : null;
       if (w) out.push(this.toldBox(t, w.lead, [], w.body, go));
+    }
+    // What Put it back left as it was, or a decision that stays after all.
+    const back = this.back[s.id];
+    if (back) out.push(this.toldBox(t, back.lead, [], back.tail));
+    // A withdrawn spec's decisions, and what became of each.
+    const brought = broughtRows(s);
+    if (brought.length) {
+      out.push(v_flex().flex_none().pt(16)
+        .child(div().pb(7).border_b(1).border_color(t.border).text_size(11.5).text_color(t.dim).child("Decisions it brought"))
+        .children(brought.map((d) => h_flex().id(`specs-brought-${key}-${d.id}`).flex_none().py(9).gap(14).items_center().border_b(1).border_color(t.border).cursor_pointer().hover((x) => x.bg(t.hover))
+          .tooltip(`Open ${d.id}`).on_click((_e, cx) => this.specPress({ act: "open-decision", arg: d.id }, s, cx))
+          .child(div().flex_1().min_w(0).text_size(13).font_medium().child(d.title))
+          .child(div().flex_none().text_size(12).text_color(d.asks ? t.working : t.muted).child(d.words)))));
     }
     const sw = sentWords(this.sent[s.id]);
     if (sw) out.push(this.toldBox(t, sw.lead, [], sw.body));

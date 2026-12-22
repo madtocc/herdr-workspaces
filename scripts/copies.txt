@@ -47,6 +47,9 @@ idfacts.js ws-board ws-specs
 startfacts.js ws-board ws-specs
 slicetable.js ws-board ws-specs
 
+# No agent starts on the card of a spec that was withdrawn or declined: the board, Specs and the automations ask one rule.
+nobuildfacts.js ws-switcher ws-board ws-specs
+
 # Long lists stay drawn: every screen shares its row ceiling between its lists, with "N more · Show 20 more", by the
 # same rule (the board now; Specs, the bell and Needs you take a copy). `*`: every mod that carries it.
 longlistfacts.js ws-board *

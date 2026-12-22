@@ -1,6 +1,6 @@
 // buildfacts.js: Build slices… on a parent card, as rules `node` can test (main.js reads the cards and
-// draws the button and the start dialog). It imports only parentfacts.js, idfacts.js, startfacts.js, knobs.js and
-// pickfacts.js, which have no imports themselves, and runonfacts.js, which imports knobs.js.
+// draws the button and the start dialog). It imports only parentfacts.js, idfacts.js, startfacts.js, nobuildfacts.js, knobs.js
+// and pickfacts.js, which have no imports themselves, and runonfacts.js, which imports knobs.js.
 //
 // - buildPlan() is the one rule both the card's button ("Build 2 slices…") and the dialog's lists read,
 //   so the count on the button is the number of rows the dialog shows under "Builds, in this order".
@@ -40,6 +40,7 @@
 
 import { isSliceCard } from "./parentfacts.js";
 import { startChoices } from "./startfacts.js";
+import { cantBuild } from "./nobuildfacts.js";
 import * as K from "./knobs.js";
 import { presetOwn, effectivePick, nextPick } from "./pickfacts.js";
 import { RUN_KEYS, RUN_NAMES, NO_RUN, hasRun, agentKey, readRun, runWords } from "./runonfacts.js";
@@ -347,6 +348,9 @@ function cardsPlan({ kind, parent, cards: given = [], picked = [], columns = [],
     const no = (code, reason, why, extra = {}) => out.push({ ...base, ...extra, code, reason, why });
     let replaces = null; // a loose card's parent: naming a card that isn't on the board
     if (c.gone) return no("gone", "Its card is gone", "its card is gone");
+    // The card of a spec that was withdrawn, declined or deleted, or isn't there (c.specInfo: the spec as last read).
+    const never = cantBuild(c.specInfo, c);
+    if (never) return no("nospec", `${never.short}: it can't be built`, never.said);
     if (loose) {
       const up = String(c.parent ?? "").trim();
       const upCard = up && low(up) !== low(id) ? ids.get(low(up)) : null;

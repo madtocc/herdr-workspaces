@@ -59,16 +59,17 @@ export function specGate(status, skillFromFiles = false) {
 // --- A slice card ---
 
 // The answer of herdr-ws-spec spec show <id> --json, read: { state, id, title, file, criteria,
-// slices }. state: "found"; "off" (Specs is off: say nothing); "gone" (no such spec any more);
-// "unknown" (it didn't answer: name the spec, take the criteria from the card).
-export function readSpecShow({ code = 1, stdout = "", stderr = "" } = {}) {
+// slices }. state: "found"; "off" (Specs is off: say nothing); "gone" (the command says no such spec is there any more;
+// deleted_at when it was deleted in Herdr); "unknown" (it didn't answer, or the spec can't be read just now: name the
+// spec, take the criteria from the card).
+export function readSpecShow({ code = 1, stdout = "" } = {}) {
   let j = null;
   try { j = JSON.parse(String(stdout ?? "").trim() || "null"); } catch {}
   if (j && j.on === false) return { state: "off" };
   // The found spec as the plan reads it: boardplan.js specInfoFrom, which Specs reads its own answer with too.
   if (code === 0 && j && typeof j.id === "string") return specInfoFrom(j);
-  const why = `${j?.error ?? ""} ${j?.why ?? ""} ${stderr ?? ""}`;
-  if (code !== 0 && /not[ -]?found|no spec|isn't there|is not there|no such|unknown spec/i.test(why) && !/two specs/i.test(why)) return { state: "gone" };
+  // Only its own word for it: any other failure (the command missing, a folder that can't be read) isn't "not there".
+  if (j?.error === "gone") return { state: "gone", ...(j.deleted_at ? { deleted_at: String(j.deleted_at) } : {}) };
   return { state: "unknown" };
 }
 
@@ -85,7 +86,7 @@ export function sliceLines({ spec, slice, info, home = "", rows = null, columns 
   if (!id || !info || info.state === "off") return [];
   const which = sl ? `slice ${sl} of the spec` : "the board card of the spec";
   if (info.state === "gone")
-    return [`This card names ${which} ${id}, which isn't there any more (its branch or folder is gone). Build it from this card as written, and say so when you report.`];
+    return [`This card names ${which} ${id}, which ${info.deleted_at ? "was deleted" : "isn't there any more (its branch or folder is gone)"}. Don't build it from this card: stop, and say so.`];
   const found = info.state === "found";
   const title = found && info.title ? ` ${one(info.title, 120)}` : "";
   const file = found && info.file ? ` (its file: ${tilde(info.file, home)})` : "";
@@ -155,8 +156,9 @@ export function specLines({ on, spec, slice, shape, info, home = "", rows = null
 }
 
 // The card dialog's one line on a spec's card: "The card of the spec Gift subscriptions"; on a card made per slice
-// before, "Slice S3 of Gift subscriptions".
-export function sliceRow({ spec, slice, title }) {
+// before, "Slice S3 of Gift subscriptions"; once the spec was deleted, that.
+export function sliceRow({ spec, slice, title, deleted }) {
+  if (String(deleted ?? "").trim()) return `Its spec ${String(deleted).trim()} was deleted, so it can't be built.`;
   const sl = String(slice ?? "").trim();
   const name = String(title ?? "").trim() || String(spec ?? "").trim();
   return sl ? `Slice ${sl} of ${name}` : `The card of the spec ${name}`;
