@@ -11,15 +11,19 @@
 //                                     its search never finds a DM or a group DM.
 //   talks(account, { ids })           the profile, then slack_read_channel on each id from a time that hasn't come: what it
 //                                     opens (a person's id: your DM with them), never a message
+//   older(account, reads)             the profile, then one page of slack_read_channel on each conversation, from before its
+//                                     first read starts: which messages a reply can still come to, none of them listed
 //   watch(account, { reads, threadsAfter, threads })   the profile, slack_read_channel on each selected
 //                                     conversation over its own times, slack_read_thread on threads with replies since
-//                                     threadsAfter: the messages, transcribed, with each conversation's error if any.
+//                                     threadsAfter: the messages, transcribed, with each conversation's error if any. More
+//                                     conversations than one run is given are read by several at once.
 // Slack's answers are kept in memory until the run's is checked, and a message is handed over with their words and
 // their person, never the run's copy. Only where an answer can't be read message by message is the copy compared with it.
 // A message Herdr can't match is given up alone; the others are handed over (messagesOf).
-import { readRun, RunError, listRefused, invented, shortened, reworded, misshapen } from "./claude.js";
+import { readRun, RunError, addUse, listRefused, invented, shortened, reworded, misshapen } from "./claude.js";
 import { holds, outer } from "./guard.js";
 import { slackIdentityOf, label } from "../connfacts.js";
+import { slackRuns } from "../alwaysfacts.js";
 
 const CHANNEL = /^[CGD][A-Z0-9]{6,}$/, USER = /^[UW][A-Z0-9]{6,}$/, TS = /^\d{1,12}\.\d{1,6}$/;
 const str = (v) => (typeof v === "string" ? v : "");
@@ -65,9 +69,9 @@ function senderOf(head) {
 }
 // What Slack itself writes in a person's name when they join, leave or rename a conversation: not a message of theirs.
 const NOTICE = /^<@([UW][A-Z0-9]{6,})(?:\|[^>]*)?> has (?:(?:joined|left) the (?:channel|group)\.?(?: by invitation from <@[^>]*>\.?)?|renamed the (?:channel|group) from .+)$/;
-// A message's text where every line of it is marked ("> "): { text, replies }, without the marks and without the lines the
-// connector ends it with: how many replies its thread has, then its reactions and its files, one line each. A message that
-// is only files says how many.
+// A message's text where every line of it is marked ("> "): { text, replies, latest }, without the marks and without the lines
+// the connector ends it with: how many replies its thread has (latest: the time it gives the newest), then its reactions and
+// its files, one line each. A message that is only files says how many.
 const AFTER = [/^Reactions: .*\(\d+\)\s*$/, /^Files: ?.*\(ID: F[A-Z0-9]{6,}\b[^()]*\)\s*$/];
 function markedText(body) {
   const L = body.filter((l) => l.startsWith(">")).map((l) => l.replace(/^> ?/, ""));
@@ -81,10 +85,10 @@ function markedText(body) {
     left = left.filter((x) => x !== re);
     L.pop();
   }
-  const replies = /^Thread: \d+ repl(?:y|ies)(?: \(latest: .*\))?\s*$/.test(L.at(-1) ?? "");
-  if (replies) L.pop();
+  const thread = /^Thread: \d+ repl(?:y|ies)(?: \(latest: (.*)\))?\s*$/.exec(L.at(-1) ?? "");
+  if (thread) L.pop();
   blank();
-  return { text: L.join("\n") || (files ? `(${files > 1 ? `${files} files` : "a file"}, no words)` : ""), replies };
+  return { text: L.join("\n") || (files ? `(${files > 1 ? `${files} files` : "a file"}, no words)` : ""), replies: Boolean(thread), latest: thread?.[1] ?? null };
 }
 // The best run of entries in the order Slack gives them (down: newest first), from the first one: { list: [entry],
 // listed: how many of them the run listed }. Slack's own are always in order; one quoted inside a message is older or
@@ -150,7 +154,7 @@ function rawOf(c, copies = new Map()) {
     if (sure) {
       const list = all.map((x, k) => {
         const head = lines.slice(x.s, x.i).join("\n"), body = markedText(lines.slice(x.i + 1, all[k + 1]?.s ?? lines.length)), who = senderOf(head);
-        return { ts: x.ts, sure, user: who.user, name: nameIn(head), bot: who.bot || NOTICE.exec(body.text)?.[1] === (who.user ?? ""), head, body: [body.text], thread: null, host: null, replies: body.replies };
+        return { ts: x.ts, sure, user: who.user, name: nameIn(head), bot: who.bot || NOTICE.exec(body.text)?.[1] === (who.user ?? ""), head, body: [body.text], thread: null, host: null, replies: body.replies, latest: body.latest };
       });
       return { list, sure, quotes: inText.filter((ts) => !list.some((x) => x.ts === ts)) };
     }
@@ -398,6 +402,32 @@ const paging = (o) => Object.entries(o ?? {}).some(([k, v]) => (typeof v === "st
   : /metadata|pagination|paging/i.test(k) && v && typeof v === "object" && paging(v)));
 const cursorLeft = (c) => Boolean(c) && paging(outer(c));
 
+// When the newest reply to a message was written, in seconds, or null when the answer doesn't say. Slack's connector prints
+// its times in the person's own time zone, which it only names: the message's own printed time beside its ts tells how far off.
+const printed = (s) => { const m = [...str(s).matchAll(/(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)/g)].at(-1); return m ? Date.parse(`${m[1]}T${m[2]}Z`) / 1000 : NaN; };
+const lastReply = (x) => { const t = Number(x.ts) + printed(x.latest) - printed(x.head); return Number.isFinite(t) ? t : null; };
+// What was written just before a conversation's first read starts (`reads`: [{ channel, oldest, latest }], Slack ts), for the
+// replies that come to it later: the newest messages, one page a conversation (OLDER_ALL in all, which a run can hold), told
+// from Slack's own answer. { me, messages: [{ channel, ts, user, bot, replies, lastReply }], usage, calls, runs }, or RunError.
+// One that can't be read has none: its own read says why.
+const OLDER_ALL = 400;
+export const older = (account, reads, opts = {}) => sharedOut(reads, (part) => olderSome(account, part, opts));
+async function olderSome(account, reads, opts) {
+  const asks = arr(reads).filter((x) => CHANNEL.test(str(x?.channel)) && TS.test(str(x?.oldest)) && TS.test(str(x?.latest)));
+  const limit = Math.max(1, Math.min(WATCH_PAGE, Math.floor(OLDER_ALL / asks.length)));
+  const spec = { op: "older", profile: { tool: "slack_read_user_profile", args: {} }, reads: asks.map((x) => ({ tool: "slack_read_channel", args: { channel_id: x.channel, oldest: x.oldest, latest: x.latest, limit, response_format: "detailed" } })) };
+  const words = `${PROFILE_WORDS} Then call slack_read_channel once for each entry in the task's reads, with exactly its arguments; don't follow a cursor. An error is an answer too: go on with the next one. ` +
+    "List none of the messages: Herdr reads the answers itself. `read` is how many you called.";
+  const r = await readRun({ ...opts, account, service: "slack", op: "lookup", schema: { type: "object", required: ["me"], properties: { me: PROFILE, read: { type: "integer" } } }, task: { words, spec, rules: [PROFILE_RULE, ...spec.reads.map(asRule)] } });
+  const me = meOf(r, r.output?.me), messages = [];
+  for (const x of asks) {
+    const c = r.ledger.of("slack_read_channel", (i) => str(i.channel_id) === x.channel).at(-1);
+    if (!c) throw misshapen(r, "The read run didn't look at every conversation");
+    for (const m of c.isError ? [] : rawOf(c).list) if (Number(m.ts) > Number(x.oldest) && Number(m.ts) < Number(x.latest)) messages.push({ channel: x.channel, ts: m.ts, user: m.user, bot: Boolean(m.bot || m.system), replies: Boolean(m.replies), lastReply: lastReply(m) });
+  }
+  return { me, messages, usage: r.usage, calls: r.calls };
+}
+
 // An approved watch's read: what each selected conversation holds over its own times (`reads`: [{ channel, oldest, latest? }],
 // Slack ts, both left out themselves), and replies since threadsAfter in threads that have them: those the channel read
 // shows, and the older threads the caller still follows (`threads`: [{ channel, ts }], from the source's position, so a
@@ -410,7 +440,23 @@ const cursorLeft = (c) => Boolean(c) && paging(outer(c));
 // oldest part. more: threads were left unread (unopened: those known of). threadsBefore: only replies before it (a shorter
 // stretch of time).
 export const WATCH_PAGES = 3, WATCH_THREADS = 30, WATCH_PAGE = 100;
-export async function watch(account, { reads, threadsAfter = null, threadsBefore = null, threads = [] }, opts = {}) {
+export const watch = (account, { reads, ...task }, opts = {}) => sharedOut(reads, (part) => watchSome(account, { ...task, reads: part }, opts));
+// Conversations shared out over runs at once (alwaysfacts.js slackRuns): a run copies some 120 messages in its time. Their
+// answers as one, with what all of them used and how many there were (runs). One that stops stops the read: the reason that
+// matters most is given, the account's own before the others.
+const WORST = ["signed-out", "not-authorized", "plan", "rate", "missing", "tool", "timeout"];
+async function sharedOut(reads, one) {
+  const n = slackRuns(arr(reads).length), ends = await Promise.allSettled(Array.from({ length: n }, (_, i) => one(arr(reads).filter((_x, k) => k % n === i))));
+  const got = ends.filter((x) => x.status === "fulfilled").map((x) => x.value), stops = ends.filter((x) => x.status === "rejected").map((x) => x.reason), every = [...got, ...stops];
+  const used = { usage: every.reduce((sum, x) => addUse(sum, x.usage), null), calls: every.reduce((sum, x) => sum + (Number(x.calls) || 0), 0), runs: got.length + stops.filter((e) => e.ran || e.usage).length };
+  const rank = (e) => (WORST.includes(e.kind) ? WORST.indexOf(e.kind) : WORST.length), worst = stops.sort((a, b) => rank(a) - rank(b))[0];
+  if (worst) throw worst instanceof RunError ? Object.assign(worst, used) : worst;
+  const me = got[0].me, out = { ...got[0] };
+  if (got.some((x) => x.me.user !== me.user || x.me.team !== me.team)) throw new RunError("output", "Its read runs didn't name the same account", used);
+  for (const x of got.slice(1)) for (const [k, v] of Object.entries(x)) if (Array.isArray(v)) out[k] = [...out[k], ...v]; else if (typeof v === "boolean") out[k] ||= v;
+  return { ...out, ...used };
+}
+async function watchSome(account, { reads, threadsAfter = null, threadsBefore = null, threads = [] }, opts) {
   const asks = arr(reads).filter((x) => CHANNEL.test(str(x?.channel)) && TS.test(str(x?.oldest)));
   const ids = asks.map((x) => x.channel);
   const known = threadsAfter ? arr(threads).filter((x) => ids.includes(x?.channel) && TS.test(str(x?.ts))).map((x) => ({ channel_id: x.channel, message_ts: x.ts })) : [];

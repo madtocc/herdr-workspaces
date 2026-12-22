@@ -22,7 +22,7 @@ import {
   SAMPLE, STORE_KEY, ASK_KEY, ANSWER_KEY, OPEN_KEY, pushAsk,
   chatPath, parseChat, chatBelongs, localIso, awayRecap, statePath, parseState, gapName, talkWords,
   SUPPORTED_PROVIDERS, PROVIDER_NAMES, ACCOUNT_PROVIDERS, DEFAULT_HOURS, DEFAULT_CADENCE,
-  usageEstimate, estimateLines, othersMonthly, GITHUB_REPOS_MAX, GMAIL_LABELS_MAX, CALENDARS_MAX, RANGE_DAYS, RANGE_DAYS_MAX, calendarRangeOf, calendarWindow, calendarRangeWords,
+  usageEstimate, estimateLines, othersMonthly, SLACK_STARTS, daysOf, GITHUB_REPOS_MAX, GMAIL_LABELS_MAX, CALENDARS_MAX, RANGE_DAYS, RANGE_DAYS_MAX, calendarRangeOf, calendarWindow, calendarRangeWords,
 } from "./alwaysfacts.js";
 import { SetupPage } from "./setuppage.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
@@ -785,7 +785,7 @@ export default class Agent extends View {
     const own = Boolean(m?.connectionName) && String(src.title).replace(/ \d+$/, "") === `Slack · ${m.connectionName}`;
     this.openForm({ kind: "slack", edit: src?.id ?? null, title: src?.title ?? null, named: own ? m.connection : null, secret: null, connection: m?.connection ?? null, browse: null, gen: 0, team: m?.team ?? null, teamName: m?.teamName ?? null,
       origin: m?.origin ?? null, me: m?.me ?? null, meName: null, chans: { ...(m?.channels ?? {}) }, kinds: { ...(m?.kinds ?? {}) }, people: { ...(m?.people ?? {}) }, waits: [], looking: null, dms: { ...(m?.dms ?? {}) }, who: {}, handles: {}, link: null, said: null, from: null,
-      everyone: !Object.keys(m?.people ?? {}).length, adding: false, lookback: m?.lookbackDays ?? 7 }, {
+      everyone: !Object.keys(m?.people ?? {}).length, adding: false, lookback: m?.lookbackDays ?? SLACK_STARTS[0], begun: Boolean(src?.lastOk) }, {
       slchan: ["", "A person, a channel, or a pasted Slack link", 0, search, (cx) => this.slackLink(a, cx)], slwho: ["", "A person", 0, who], sllink: ["", "A name for it here", 0, name],
     });
     (this.parts ??= {})["slack-picks"] = 0;
@@ -814,7 +814,8 @@ export default class Agent extends View {
     if (said) out.push(h_flex().id("always-sl-said").mt(6).gap(10).items_start().child(div().flex_1().min_w(0).text_size(11.5).text_color(t.working).child(said.text))
       .when(said.again, (el) => el.child(link("always-sl-again", "Try again", (cx) => this.lookTalks(a, cx, true)))));
     if (asksWho(f)) out.push(...this.slackWho(t, a, f, c, { btn, link, note, head }));
-    if (rows.length) out.push(head("always-sl-back-head", "Start with the last"), this.chips(t, [3, 7, 14].map((d) => ({ id: `always-sl-back-${d}`, label: `${d} days`, on: f.lookback === d, go: () => { f.lookback = d; } }))));
+    // Where a conversation's first read starts: one read already goes on from where it was.
+    if (rows.length) out.push(head("always-sl-back-head", f.begun ? "Start what you add now with the last" : "Start with the last"), this.chips(t, SLACK_STARTS.map((d) => ({ id: `always-sl-back-${d}`, label: daysOf(d), on: f.lookback === d, go: () => { f.lookback = d; } }))));
     return v_flex().id(editing ? "always-slack-edit" : "always-slack").mt(8).p(12).rounded(8).bg(t.raised)
       .child(h_flex().id("always-sl-head").gap(8).items_center().child(div().flex_none().text_size(12.5).font_medium().child("Slack"))
         .child(div().id("always-sl-whose").flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(whose))
@@ -1207,7 +1208,7 @@ export default class Agent extends View {
     // Coverage first: a source never checked, or failing, is a gap, and "nothing needs you" is said only when every
     // source has a good check behind it (a missing answer isn't an unavailable source).
     const srcs = a.sources ?? [];
-    const unchecked = srcs.filter((s) => !s.lastOk && !s.lastError);
+    const unchecked = srcs.filter((s) => !s.lastOk && !s.lastError && !s.behind);
     // A failure while the agent is paused or no watch on the source is active isn't a gap (nothing is being read),
     // but it isn't coverage either: said plainly, in muted.
     const failing = srcs.filter((s) => (s.lastError && s.gap !== false) || !s.view?.approved);
@@ -1223,10 +1224,12 @@ export default class Agent extends View {
     const unknown = (s) => { const l = s.missing.filter((g) => !g.part); return !l.length ? "" : ` Its selection is kept; nothing from ${l.length < s.missing.length ? l.map((g) => gapName(s, g)).join(", ") : l.length === 1 ? "it" : "them"} is known meanwhile.`; };
     partial.forEach((s, i) => out.push(div().id(`always-part-${i}`).mb(4).text_size(12.5).text_color(t.blocked)
       .child(`Not covered in ${s.title}: ${s.missing.map((g) => `${gapName(s, g)} (${g.why.replace(/_/g, " ")}${g.since ? ` since ${when(g.since)}` : ""})`).join(", ")}.${unknown(s)}`)));
-    if ([...failing, ...waits].some((s) => s.view?.approved && s.meta?.connection)) out.push(h_flex().id("always-gap-conn").mb(6).child(link("always-gap-connectors", "Open Connectors", () => openConnectors(a.ws))));
+    const passed = srcs.filter((s) => s.view?.approved && (s.skipped ?? []).length);
+    passed.forEach((s, i) => out.push(div().id(`always-passed-${i}`).mb(4).text_size(12.5).text_color(t.working).child(`Not read in ${s.title}: ${s.skipped.join("; ")}. After a long break it goes back 14 days at most.`)));
+    if ([...failing, ...waits].some((s) => s.view?.approved && s.meta?.connection && !s.behind)) out.push(h_flex().id("always-gap-conn").mb(6).child(link("always-gap-connectors", "Open Connectors", () => openConnectors(a.ws))));
     idle.forEach((s, i) => out.push(div().id(`always-idle-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(`${s.title}: its last read failed, and nothing is read ${a.paused ? "while the agent is paused" : "until a watch on it is active"}`)));
     unchecked.filter((s) => s.view?.approved).forEach((s, i) => out.push(div().id(`always-unchecked-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(`${s.title}: not checked yet`)));
-    const covered = srcs.length === 0 || (!failing.length && !unchecked.length && !idle.length && !partial.length && !waits.length);
+    const covered = srcs.length === 0 || (!failing.length && !unchecked.length && !idle.length && !partial.length && !passed.length && !waits.length);
     if (!rep.active.length && covered) out.push(div().id("always-none").text_size(12.5).text_color(t.muted).child("Nothing needs you right now."));
     if (!rep.active.length && !covered && srcs.length) out.push(div().id("always-none-partial").mt(4).text_size(12.5).text_color(t.muted).child("Nothing needs you from what could be read."));
     const lists = [["active", ACTIVE_ROWS, "Needs you"], ["tracked", TRACKED_ROWS, "Can wait"], ["resolved", DONE_ROWS, "Done"]];

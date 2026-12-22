@@ -20,7 +20,7 @@ import {
   ROOT, plainId, parseAgentsFile, agentsPath, parseState, serializeState, stateFor, statePath, belongsTo, LOCK_SH, lockPath,
   validatePage, freshItems, observation, validateReview, applyReview, raiseDue, PAGE_MAX_BYTES, PAGES_MAX, REVIEW_MAX,
   SOURCE_TIMEOUT_MS, REVIEW_TIMEOUT_MS, isApproved, approvalChange, watchState, inHours, isDue,
-  turnsLeft, useTurns, recordAttempt, recordFailure, recordWaiting, recordOk, reviewPrompt, blockerOf, DUE_WITHIN_MIN,
+  turnsLeft, useTurns, recordAttempt, recordFailure, recordWaiting, recordBehind, recordSkipped, recordOk, reviewPrompt, blockerOf, DUE_WITHIN_MIN,
   pinSource, checkLockPath, CHECK_STALE_S, utf8Length, runsChecks, showsDemo,
   chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer,
   chatPrompt, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, noticeOf, summaryDue, summaryWhen, daySummary, noteSummary, dayEvidence, dayKey,
@@ -48,6 +48,9 @@ const CONNECTOR_EXIT = {
 };
 // A connector source's read run (a Claude start and one short run) gets this long, not a plain source's minute.
 const CONNECTOR_TIMEOUT_MS = 200e3;
+// A reader that had more to read than its time holds, and asks for less next time (exit 18): asked again at once, this often
+// in one check.
+const CONNECTOR_SHORT = 18, SHORTS_MAX = 2;
 const CONNECTION_MOVED = "The connected account was disconnected, reconnected or changed while it was read: that page was dropped and the position kept";
 const secretWords = (cli, ws, pairs, timeoutMs) => (pairs?.length
   ? [cli, "run", "--workspace", ws, "--timeout", String(Math.max(1, Math.ceil(timeoutMs / 1000))), ...pairs.flatMap((p) => ["--env", `${p.env}=${p.name}`]), "--"] : []);
@@ -341,7 +344,7 @@ export class AlwaysRunner {
     const fresh = (st) => (owner && (st.owners?.[sid] ?? null) !== owner
       ? { ...st, cursors: { ...st.cursors, [sid]: null }, seen: { ...st.seen, [sid]: {} }, baseline: { ...(st.baseline ?? {}), [sid]: true }, owners: { ...(st.owners ?? {}), [sid]: owner } } : st);
     await this.editState(cur.a, (st) => ({ ...recordAttempt(st, sid, now), checks: { ...st.checks, [sid]: { ...(st.checks?.[sid] ?? {}), lastAttempt: now, checking: now } } }));
-    let turns = 0, saved = 0, pages = 0, out = { ok: true };
+    let turns = 0, saved = 0, pages = 0, shorts = 0, behind = false, out = { ok: true };
     const gapsNow = [];
     const dropped = { ok: false, error: "the agent, its watch or the source changed while it ran: its result was dropped" };
     try {
@@ -353,6 +356,7 @@ export class AlwaysRunner {
         const st0 = fresh(stRead);
         const cursor = st0.cursors?.[sid] ?? null;
         const got = await this.fetchPage(cur.a, cur.src, cursor, now);
+        if (got.short) { behind = true; if (++shorts < SHORTS_MAX) continue; break; }
         if (!got.ok) { await this.editState(cur.a, (st) => recordFailure(st, sid, { error: got.error, kind: got.kind ?? "failed", now })); return { ok: false, error: got.error }; }
         const page = got.page;
         // Looked at again before anything of the page goes further (a review included): the agent, its watch, the
@@ -403,7 +407,7 @@ export class AlwaysRunner {
           if (!again) { lost = true; return stLocked; }
           const st = fresh(stLocked);
           const mode = again.a.mode === "live" ? "live" : "trial";
-          let s2 = applyReview(st, { source: sid, page: { ...page, items: keep, next }, ops, now, mode });
+          let s2 = recordSkipped(applyReview(st, { source: sid, page: { ...page, items: keep, next }, ops, now, mode }), sid, next === page.next ? page.skipped : [], now);
           if (freshNow.length) s2 = useTurns(s2, 1, now);
           // What it couldn't read (coverage gaps): kept with when each began, the selection as it was; cleared once a
           // whole pass reads everything.
@@ -432,8 +436,10 @@ export class AlwaysRunner {
           return dropped;
         }
         saved++;
+        behind = more;
         if (!more) break;
       }
+      if (behind) await this.editState(cur.a, (st) => recordBehind(st, sid, now));
     } catch (e) {
       // Herdr's own error (not the source's output): the warning says so, and the position is kept.
       out = { ok: false, error: String(e?.message ?? e) };
@@ -462,6 +468,7 @@ export class AlwaysRunner {
       // Never what it printed on stderr: only its exit, and herdr-ws-secret's refusal by its kind, in fixed words.
       const refusal = r.code === 125 ? /^herdr-ws-secret: (not_found|expired|refused|denied|broker_down|failed): /m.exec(String(r.stderr ?? ""))?.[1] : null;
       if (refusal) return { ok: false, error: SECRET_WORDS[refusal] ?? SECRET_WORDS.failed, kind: "access" };
+      if (src.meta?.connection && r.code === CONNECTOR_SHORT) return { ok: false, short: true };
       if (r.code !== 0) {
         // A connected account's reader says why in fixed words (connector-slack-read.mjs's exit codes), never its stderr.
         let said = src.meta?.connection ? CONNECTOR_EXIT[r.code] ?? null : null;

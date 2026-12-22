@@ -259,6 +259,12 @@ export function validatePage(page, { limit = PAGE_LIMIT, cursor = null, bytes = 
     if (!Array.isArray(p.gaps) || p.gaps.length > 50) return { ok: false, error: "gaps isn't a list of 50 at most" };
     for (const g of p.gaps) if (!obj(g) || !plainId(str(g.ref)) || str(g.name).length > 80 || !/^[a-z0-9_]{1,40}$/.test(str(g.why))) return { ok: false, error: "a gap isn't { ref, name, why }" };
   }
+  // Optional: the time a source passed over for good, after a long break: [{ from, to, refs }], each a time with an offset;
+  // refs: only in these conversations, none: in all of them.
+  if (p.skipped !== undefined) {
+    if (!Array.isArray(p.skipped) || p.skipped.length > 50) return { ok: false, error: "skipped isn't a list of 50 at most" };
+    for (const x of p.skipped) if (!obj(x) || ![x.from, x.to].every((t) => OFFSET_TIME.test(str(t)) && !Number.isNaN(Date.parse(t))) || !Array.isArray(x.refs) || x.refs.length > SLACK_MAX || !x.refs.every((r) => plainId(str(r)))) return { ok: false, error: "a skipped time isn't { from, to, refs }" };
+  }
   const ids = new Set();
   for (const [i, it] of p.items.entries()) {
     const at = `item ${i + 1}`;
@@ -588,7 +594,7 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
       const checking = c.checking && now - c.checking < SOURCE_TIMEOUT_MS * PAGES_MAX + REVIEW_TIMEOUT_MS * PAGES_MAX ? c.checking : null;
       return { id: s.id, title: s.title, meta: sourceMeta(s.meta), view: approvalView(s, hashes[s.id] ?? "none", readers), lastOk: c.lastOk ?? null, lastAttempt: c.lastAttempt ?? null,
         lastError: c.lastError ?? null, errorKind: c.errorKind ?? null, waiting: c.waiting ?? null, checking,
-        missing: missingOf(c),
+        missing: missingOf(c), behind: isBehind(c), skipped: skippedOf(s, c, now).map((x) => x.text),
         gap: Boolean(c.lastError) && !a.paused && sourceWatched(a, s.id, now),
         next: a.paused || !runsChecks(a) || !w || !isApproved(s, hashes[s.id] ?? "none") ? null : nextAttempt(w, c, now) };
     }),
@@ -800,7 +806,7 @@ export function whoWords(m) {
   const l = Object.values(obj(m?.people) ?? {});
   return !hasChannels(m) ? null : !l.length ? "everyone's messages" : l.length === 1 ? `only ${l[0]}'s messages and yours` : `only messages from ${andWords([...l, "you"])}`;
 }
-export const daysBack = (n) => `${n} ${n === 1 ? "day" : "days"} back`;
+export const daysOf = (n) => `${n} ${n === 1 ? "day" : "days"}`, daysBack = (n) => `${daysOf(n)} back`;
 export const lookbackOf = (v) => Math.max(1, Math.min(14, Number.isInteger(Number(v)) && v !== "" && v != null ? Number(v) : 7));
 export function sourceMeta(m) {
   const x = obj(m);
@@ -900,7 +906,7 @@ export function connectorSlackConfig(input, { ws, agent, id }) {
   if (Object.keys(obj(x.channels) ?? {}).some((k) => !SLACK_CHANNEL.test(k))) throw new Error("A channel id is C, G or D followed by letters and digits");
   if (Object.keys(obj(x.people) ?? {}).some((k) => !SLACK_USER.test(k))) throw new Error("A person's id is U or W followed by letters and digits");
   if (Object.keys(obj(x.channels) ?? {}).length > SLACK_MAX || Object.keys(obj(x.people) ?? {}).length > SLACK_MAX) throw new Error(`${SLACK_MAX} channels and ${SLACK_MAX} people at most`);
-  const m = sourceMeta({ ...x, kind: "slack", secret: null });
+  const m = sourceMeta({ ...x, kind: "slack", secret: null, lookbackDays: x.lookbackDays ?? SLACK_STARTS[0] });
   if (!m.via) throw new Error("The account's Claude account isn't known: add it again in Workspace settings > Connectors");
   if (!Object.keys(m.channels).length) throw new Error("Pick at least one person or channel to read");
   // What it's approved to read with (the model and the exact read tools): another list or model stops it.
@@ -1280,6 +1286,17 @@ export function recordWaiting(st, source, { why, now }) {
   const c = st.checks?.[source] ?? {};
   return { ...st, checks: { ...st.checks, [source]: { ...c, lastAttempt: now, waiting: clip(why, 160), waitingAt: now } } };
 }
+// A check that ended with more to read (its pages, or a read's time, used up): what it read is saved, and it isn't a failure.
+export const CATCHING_UP = "Still catching up: there's more to read than one check takes. The rest comes with the next checks.";
+export function recordBehind(st, source, now) {
+  const good = recordOk(st, source, now), c = good.checks[source], had = st.checks?.[source]?.lastOk;
+  return { ...good, checks: { ...good.checks, [source]: { ...c, lastOk: had, waiting: CATCHING_UP, waitingAt: now } } };
+}
+// What a page says was passed over for good, kept with when it was said; the newest ten.
+export function recordSkipped(st, source, skipped, now) {
+  const c = st.checks?.[source] ?? {}, l = arr(skipped).map((x) => ({ from: Date.parse(x.from), to: Date.parse(x.to), refs: arr(x.refs).map(str), at: now }));
+  return !l.length ? st : { ...st, checks: { ...st.checks, [source]: { ...c, skipped: [...arr(c.skipped), ...l].slice(-10) } } };
+}
 // A good check: progress and the result together; its warning (if any) cleared.
 export function recordOk(st, source, now) {
   const c = { ...(st.checks?.[source] ?? {}), lastAttempt: now, lastOk: now, failures: 0 };
@@ -1651,6 +1668,15 @@ function missingWords(s, c, say = () => "") {
   const l = missingOf(c), more = arr(c?.missing).length - l.length;
   return [...l.map((g) => `${gapName(s, g)}${say(g)}`), ...(more > 0 ? [`${more} more`] : [])].join("; ");
 }
+// What a source passed over for good after a long break (recordSkipped), in words, for a week after it was found (all: as
+// long as it's kept), without the conversations it doesn't read any more: [{ text, at }].
+const SKIPPED_SHOWN_MS = 7 * 86400e3, clock = (t) => { const d = new Date(t); return `${d.getDate()} ${MONTHS[d.getMonth()]}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+const skippedOf = (s, c, now, all = false) => arr(c?.skipped).flatMap((x) => {
+  if (!Number.isFinite(x?.from) || !Number.isFinite(x.to) || (!all && now - Number(x.at ?? 0) >= SKIPPED_SHOWN_MS)) return [];
+  const read = obj(s?.meta?.channels), refs = read ? arr(x.refs) : [], still = refs.filter((r) => read[r] != null);
+  return refs.length && !still.length ? [] : [{ at: x.at, text: `${still.length ? `${andWords(still.map((r) => talkWords(s.meta, r)))} between` : "what came between"} ${clock(x.from)} and ${clock(x.to)}` }];
+});
+const isBehind = (c) => c?.waiting === CATCHING_UP && !c.lastError;
 const sentence = (t) => { const x = String(t ?? "").trim(); return !x || /[.!?…]$/.test(x) ? x : `${x}.`; };
 // A failing source's Needs you item: one per failure episode, its last good time and what to do.
 export function gapItems(a, st, now = Date.now()) {
@@ -1751,7 +1777,7 @@ export function summaryWhen(a, kind, now = Date.now()) {
 // The summary: what needs you, what's due today, what changed and resolved since the last one, and coverage (the sources
 // that couldn't be read, and what the others couldn't cover). changed: false when nothing moved since the last one (then
 // nothing interrupts: it's noted quietly); a gap in part of a conversation counts as a move only when it's new, since a
-// busy one always has some.
+// busy one always has some. What a long break passed over is said once.
 export function daySummary(a, st, kind, now = Date.now()) {
   const since = Number(st?.summaries?.lastAt ?? 0);
   const all = Object.values(st?.findings ?? {});
@@ -1764,12 +1790,16 @@ export function daySummary(a, st, kind, now = Date.now()) {
   const partly = a?.paused ? [] : arr(a?.sources).filter((s) => !failing.includes(s) && missingOf(checkOf(s)).length && sourceWatched(a, s.id, now));
   const gaps = [...failing.map((s) => s.title), ...partly.map((s) => `${missingWords(s, checkOf(s))} (${s.title})`)];
   const newGap = failing.length > 0 || partly.some((s) => missingOf(checkOf(s)).some((g) => !g.part || Number(g.since ?? 0) > since));
+  const watched = a?.paused ? [] : arr(a?.sources).filter((s) => sourceWatched(a, s.id, now)), behind = watched.filter((s) => isBehind(checkOf(s)));
+  const passed = watched.flatMap((s) => skippedOf(s, checkOf(s), now).filter((x) => Number(x.at) > since).map((x) => `${x.text} (${s.title})`));
   const lines = [`${kind === "morning" ? "Morning" : "Evening"} summary, ${today}:`,
     open.length ? `Needs you: ${open.map((f) => f.title).join("; ")}.` : "Nothing needs you.",
     dueToday.length ? `Due today: ${dueToday.map((f) => `${f.title} (${String(f.due).slice(11, 16)})`).join("; ")}.` : null,
     resolved.length ? `Resolved: ${resolved.map((f) => f.title).join("; ")}.` : null,
-    gaps.length ? `Not covered: ${gaps.join("; ")} couldn't be read, so this says nothing about them.` : null].filter(Boolean);
-  return { kind, text: lines.join("\n"), changed: moved.length > 0 || newGap, label: `${kind === "morning" ? "Morning" : "Evening"} summary` };
+    gaps.length ? `Not covered: ${gaps.join("; ")} couldn't be read, so this says nothing about them.` : null,
+    passed.length ? `Not read, after a long break: ${passed.join("; ")}.` : null,
+    behind.length ? `Still catching up: ${behind.map((s) => s.title).join("; ")}. The newest messages come with the next checks.` : null].filter(Boolean);
+  return { kind, text: lines.join("\n"), changed: moved.length > 0 || newGap || passed.length > 0, label: `${kind === "morning" ? "Morning" : "Evening"} summary` };
 }
 export const noteSummary = (st, kind, now = Date.now()) => ({ ...st, summaries: { ...(obj(st.summaries) ?? {}), [kind]: dayKey(now), lastAt: now } });
 
@@ -1794,22 +1824,24 @@ export function citedRefs(st, cites) {
   return out;
 }
 // Coverage, dated, worked out from the checks (never from a model): each source failing (since when, last good
-// read), never read, or read without some of what it holds (missing: a conversation it can't read, since when); all:
-// every source, with its last good read.
+// read), never read, still catching up, or read without some of what it holds (missing: a conversation it can't read, since
+// when; what a long break passed over); all: every source, with its last good read.
 export function coverageGaps(a, st, now = Date.now(), { all = false } = {}) {
   const out = [], minute = (t) => localIso(t).slice(0, 16).replace("T", " ");
   for (const s of arr(a?.sources)) {
     const c = st?.checks?.[s.id] ?? {};
-    const failing = Boolean(c.lastError), never = !c.lastOk;
+    const failing = Boolean(c.lastError), never = !c.lastOk, read = isBehind(c) ? "checked at" : "read until";
+    for (const x of skippedOf(s, c, now, all)) out.push({ source: s.title, lastOk: c.lastOk ? localIso(c.lastOk) : null, failingSince: null, text: `${x.text} in ${s.title} (passed over after a long break)` });
+    if (isBehind(c) && !never) out.push({ source: s.title, lastOk: c.lastOk ? localIso(c.lastOk) : null, failingSince: null, text: `the newest in ${s.title}, which is still catching up` });
     if (!failing && !never && missingOf(c).length) {
       const lack = missingWords(s, c, (g) => ` (${g.why.replace(/_/g, " ")}${g.since ? ` since ${minute(g.since)}` : ""})`);
-      out.push({ source: s.title, lastOk: localIso(c.lastOk), failingSince: null, text: all ? `${s.title} read until ${minute(c.lastOk)}, except ${lack}` : `${lack} in ${s.title}` });
+      out.push({ source: s.title, lastOk: localIso(c.lastOk), failingSince: null, text: all ? `${s.title} ${read} ${minute(c.lastOk)}, except ${lack}` : `${lack} in ${s.title}` });
       continue;
     }
     if (!all && !failing && !never) continue;
     out.push({ source: s.title, lastOk: c.lastOk ? localIso(c.lastOk) : null, failingSince: failing ? localIso(c.firstErrorAt ?? c.errorAt ?? now) : null,
       text: failing ? `${s.title} not read since ${c.lastOk ? localIso(c.lastOk).slice(0, 16).replace("T", " ") : "it was added"} (failing since ${localIso(c.firstErrorAt ?? c.errorAt ?? now).slice(0, 16).replace("T", " ")})`
-        : never ? `${s.title} hasn't been read yet` : `${s.title} read until ${localIso(c.lastOk).slice(0, 16).replace("T", " ")}` });
+        : never ? `${s.title} hasn't been read yet` : `${s.title} ${read} ${localIso(c.lastOk).slice(0, 16).replace("T", " ")}` });
   }
   return out;
 }
@@ -1832,13 +1864,18 @@ export function checksPerDay(hours, cadence) {
   const h = { ...DEFAULT_HOURS, ...(obj(hours) ?? {}) }, from = hm(h.from) ?? 540, to = hm(h.to) ?? 1080, c = Number(cadence) > 0 ? Number(cadence) : DEFAULT_CADENCE;
   return to > from ? Math.ceil((to - from) / c) : 0;
 }
+// How far back a new Slack read on a connected account can start, in days: the first one, unless another is picked.
+export const SLACK_STARTS = [1, 3, 7, 14];
+// How many read runs a check of a connected Slack account shares its conversations out over: about ten each, three at most.
+export const slackRuns = (n) => Math.min(3, Math.max(1, Math.ceil(n / 10)));
 // What one check of a source asks at least: { via: "claude" | "gh" | "slack" | "local", runs, calls, basis }. runs: read
 // runs on a Claude account (model turns on its plan); calls: a provider's API calls (a direct token's, or gh's).
 export function callsPerCheck(src) {
   const m = sourceMeta(src?.meta);
   if (m?.kind === "slack") {
     const n = Object.keys(m.channels ?? {}).length;
-    if (m.connection) return { via: "claude", service: "slack", runs: 1, calls: null, basis: `1 read run on Haiku: the profile, then ${n} conversation${n === 1 ? "" : "s"} and their new replies; more when there's a lot new` };
+    const runs = slackRuns(n);
+    if (m.connection) return { via: "claude", service: "slack", runs, calls: null, basis: `${runs === 1 ? "1 read run" : `${runs} read runs at once`} on Haiku: the profile, then ${n} conversation${n === 1 ? "" : "s"} and their new replies; more when there's a lot new` };
     return { via: "slack", runs: 0, calls: 1 + n, basis: `1 identity check + ${n} history read${n === 1 ? "" : "s"}, one per conversation` };
   }
   if (m?.kind === "github") {
