@@ -304,6 +304,8 @@ function searched(r, tool, one, what) {
 }
 // The workspace's address, from the results' own links: one only (links to two workspaces say nothing for sure).
 const addressOf = (list) => { const s = new Set((list ?? []).map((x) => x.host).filter(Boolean)); return s.size === 1 ? `https://${[...s][0]}.slack.com` : null; };
+// The same from the account's own entry among the people found, which is sure to be of its workspace.
+const ownAddress = (people, me) => addressOf((people ?? []).filter((x) => x.id === me.user));
 // A call the task names, as the guard compares it: its page's length and format may differ.
 const asRule = ({ tool, args }) => { const { limit, response_format, ...rest } = args; return { tool, args: rest, loose: { limit, response_format: null } }; };
 // The handles of people whose profiles the run read: { "<user id>": "avery" }.
@@ -320,11 +322,11 @@ export async function identity(account, opts = {}) {
 // Setup's search: channels and people whose names match the words (20 each a page; after: { ch, us }, an earlier answer's
 // cursors). Names and ids only: { me, channels: [{ id, name, kind: "public" | "private", archived? }], users: [{ id, name (the
 // handle, when it was read), displayName, title? }], missed ({ what: "channels" | "people", why: "no_permission" | "failed" }
-// when Slack gave no answer to that search alone), origin, peopleOrigin, cursors, usage, calls }. All of it is read from
+// when Slack gave no answer to that search alone), origin, cursors, usage, calls }. All of it is read from
 // Slack's answers themselves (never the run's words), so nobody is left out and no name stands by another's id.
 // People of one name on a page get their handles, from their profiles, in the same run. One it left out, or somebody of that
-// name found elsewhere, gets theirs from a look-up (talks, by id). The workspace's address comes from the channels' own links,
-// or (peopleOrigin) from the people's.
+// name found elsewhere, gets theirs from a look-up (talks, by id). The workspace's address comes from the account's own entry
+// among the people, or from the channels' links: never from another person's, who can be from another company.
 const PROFILES_MAX = 10;
 export async function browse(account, { query, after = null } = {}, opts = {}) {
   const q = label(query, 80);
@@ -351,14 +353,14 @@ export async function browse(account, { query, after = null } = {}, opts = {}) {
   if (never && (off.length < 2 || off.every((x) => !x.errors.length))) throw misshapen(r, `The read run didn't search for ${never.what}`);
   if (off.length > 1) throw new RunError("failed", "Slack's search failed", { usage: r.usage });
   const handles = handlesOf(r), plain = ({ host, ...x }) => x;
-  return { me, channels: (found?.list ?? []).map(plain), users: (people?.list ?? []).map((u) => ({ ...plain(u), name: handles[u.id] ?? "" })), missed: off[0] ? { what: off[0].what, why: listRefused(off[0], 0) === "no_permission" ? "no_permission" : "failed" } : null, origin: addressOf(found?.list), peopleOrigin: addressOf(people?.list),
+  return { me, channels: (found?.list ?? []).map(plain), users: (people?.list ?? []).map((u) => ({ ...plain(u), name: handles[u.id] ?? "" })), missed: off[0] ? { what: off[0].what, why: listRefused(off[0], 0) === "no_permission" ? "no_permission" : "failed" } : null, origin: ownAddress(people?.list, me) ?? addressOf(found?.list),
     cursors: { ch: found?.next ?? null, us: people?.next ?? null }, usage: r.usage, calls: r.calls };
 }
 
 // What each id opens on the account, for a person picked in Setup or a link pasted there: { me, talks: [{ ask, id, kind:
 // "dm" | "group" | "channel", name }], missing: [{ ask, why: "not_found" | "no_permission" | "failed" }], handles, origin }.
-// handles: people whose handles are read in the same run, to tell two of one name apart. find: a name to search people for
-// too, whose links give the workspace's address while it isn't known. slack_read_channel answers
+// handles: people whose handles are read in the same run, to tell two of one name apart. find: the account's own name, searched
+// for too when its workspace's address is wanted: its own entry's link has it (origin). slack_read_channel answers
 // with the conversation's own line first, and asked from a time that hasn't come it has no message to return. A person's id
 // opens your DM with them, and that line has the DM's own id, which its messages' links need. A group DM's line has no name
 // and its id can start with C. Everything is read from that line in Slack's answer, never from the run's words.
@@ -375,7 +377,7 @@ export async function talks(account, { ids, handles, find = null } = {}, opts = 
   const r = await readRun({ ...opts, account, service: "slack", op: "talks", schema: { type: "object", required: ["me"], properties: { me: PROFILE, read: { type: "integer" } } },
     task: { words, spec, rules: [PROFILE_RULE, ...spec.handles.map((x) => ({ ...PROFILE_RULE, args: x.args })), ...[...(people ? [people] : []), ...spec.reads].map(asRule)] } });
   const me = meOf(r, r.output?.me), got = { me, talks: [], missing: [], handles: handlesOf(r), origin: null, usage: r.usage, calls: r.calls };
-  if (people) try { got.origin = addressOf(searched(r, "slack_search_users", personIn, "people")?.list); } catch { /* not known yet: the next search or look-up finds it */ }
+  if (people) try { got.origin = ownAddress(searched(r, "slack_search_users", personIn, "people")?.list, me); } catch { /* not known yet: the next search or look-up finds it */ }
   for (const ask of asked) {
     const c = r.ledger.of("slack_read_channel", (i) => str(i.channel_id) === ask).at(-1);
     if (!c) throw misshapen(r, "The read run didn't look every conversation up");

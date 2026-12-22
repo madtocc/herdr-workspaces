@@ -27,7 +27,7 @@ import {
 import { SetupPage } from "./setuppage.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
-import { foundRows, isOn, press, pressWho, takeOut, lookTicket, takeLook, saidNow, pickedRows, asksWho, whyNot, picked, tellApart, linkIn, linkTyped, linkLook, linkSays, linkAdd, nameWhy } from "./slackpick.js";
+import { foundRows, isOn, press, pressWho, takeOut, lookTicket, takeLook, saidNow, pickedRows, asksWho, whyNot, picked, tellApart, linkIn, restOf, linkTyped, linkLook, linkSays, linkAdd, nameWhy } from "./slackpick.js";
 import { STORE_KEY as CONNECTORS_KEY, identityLabel, PICKS, pickable, accountStep, newAccounts, pickAccount, browseTicket, takeBrowse, pickerView, selectionWhy, unlisted,
   addWay, ASK_KEY as CONNECTORS_ASK_KEY, CLAUDE_CONNECTORS_URL, GH_LOGIN_COMMAND, GH_REFRESH_COMMAND, FURTHER_COST, REGRANT } from "./connfacts.js";
 
@@ -710,13 +710,13 @@ export default class Agent extends View {
     cx.notify();
     if (!t) return;
     cx.spawn(async (cx) => {
-      const r = await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${appHome()}/mods/ws-switcher/connectors/cli.js`, "talks", "--ws", a.ws, "--connection", t.connection, ...(t.asks.length ? ["--ids", t.asks.join(",")] : []), ...(t.handles.length ? ["--handles", t.handles.join(",")] : [])], { timeout: 240000 }).catch(() => null);
+      const r = await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${appHome()}/mods/ws-switcher/connectors/cli.js`, "talks", "--ws", a.ws, "--connection", t.connection, ...(t.asks.length ? ["--ids", t.asks.join(",")] : []), ...(t.handles.length ? ["--handles", t.handles.join(",")] : []), ...(t.own ? ["--own"] : [])], { timeout: 240000 }).catch(() => null);
       let j = null;
       try { j = JSON.parse(String(r?.stdout ?? "").trim() || "null"); } catch { j = null; }
       if (!takeLook(f, t, j ?? { ok: false, error: r ? "Slack couldn't be asked" : "Slack took too long to answer" })) return;
       if (this.form !== f) return cx.notify();
-      // The link's conversation is in the list: the box is free again. One that needs a name: on to it, from the box it was in.
-      if (t.link && !f.link && linkIn(this.val("slchan"))) this.box("slchan").set_value("");
+      // Its conversation is in the list, or needs a name first: on to that, from the box the link is in.
+      if (t.link && !f.link && linkIn(this.val("slchan"))) this.slackNext(a, cx);
       if (t.link && f.link === t.link && f.link.state === "name") { this.box("sllink").set_value(""); if (this.inBox === "slchan") cx.timer.after(60, () => { if (this.form === f) this.box("sllink")?.focus(); }); }
       this.lookTalks(a, cx);
     });
@@ -780,7 +780,7 @@ export default class Agent extends View {
   // only, never a message) and picked in any mix, a person for your DM with them (slackpick.js has the rules).
   openSlackForm(a, src) {
     const m = src?.meta?.kind === "slack" ? src.meta : null, who = (cx) => this.loadBrowse(a, cx, { box: "slwho" });
-    const search = (cx) => (linkIn(this.val("slchan")) ? this.slackLink(a, cx, true) : this.loadBrowse(a, cx)), name = (cx) => this.nameLink(cx);
+    const search = (cx) => (!linkIn(this.val("slchan")) ? this.loadBrowse(a, cx) : ["refused", "failed"].includes(this.form.link?.state) ? this.lookTalks(a, cx, true) : this.slackLink(a, cx, true)), name = (cx) => this.nameLink(a, cx);
     // A name Herdr gave it ("Slack · Acme", "Slack · Acme 2") goes with its account; one somebody typed stays.
     const own = Boolean(m?.connectionName) && String(src.title).replace(/ \d+$/, "") === `Slack · ${m.connectionName}`;
     this.openForm({ kind: "slack", edit: src?.id ?? null, title: src?.title ?? null, named: own ? m.connection : null, secret: null, connection: m?.connection ?? null, browse: null, gen: 0, team: m?.team ?? null, teamName: m?.teamName ?? null,
@@ -821,7 +821,7 @@ export default class Agent extends View {
         .when(Boolean(c) && st.conns.length > 1 && !f.choosing, (el) => el.child(link("always-sl-other", "Change account", (cx) => { f.choosing = true; cx.notify(); }))))
       .when(choosing, (el) => el.child(div().mt(8).child(this.accountPart(t, a, f, "always-sl", { btn, link, note }))))
       .children(out)
-      .child(this.formFoot(t, editing ? ["always-sl-save", "Save Slack"] : ["always-sl-add", "Add Slack"], editing ? "always-sl-close-edit" : "always-sl-close", go, whyNot(f), { btn, busy,
+      .child(this.formFoot(t, editing ? ["always-sl-save", "Save Slack"] : ["always-sl-add", "Add Slack"], editing ? "always-sl-close-edit" : "always-sl-close", go, whyNot(f, this.slackOrigin(a, f)), { btn, busy,
         side: editing ? null : link("always-sl-token", "Use a Slack token instead", (cx) => this.otherSlack(a, cx)) }));
   }
   // Between the two ways of reading Slack, a connected account and a token: the form left is there again, as it was, on the
@@ -836,36 +836,39 @@ export default class Agent extends View {
   }
   // Who the form's Slack account is, as Connectors verified it: { userName, origin, … }, or null.
   slackIs(a, f) { return pickable(shared(CONNECTORS_KEY)?.ws?.[a.ws], "slack").find((c) => c.id === f.connection)?.identity ?? null; }
+  // Its workspace's address, or null while Slack hasn't shown it.
+  slackOrigin(a, f) { return this.slackIs(a, f)?.origin ?? f.origin ?? null; }
   // A link pasted into Slack's box is looked at by itself after a short pause, or on Enter. What it is can be plain at once
-  // (another workspace's, one already in the list); else the next look-up asks Slack what it opens.
+  // (one already in the list, or that goes to no conversation); else the next look-up asks Slack what it opens.
   slackLink(a, cx, now = false) {
     const f = this.form;
     linkTyped(f, this.val("slchan"));
     const l = f.link, go = (cx) => {
       if (this.form !== f || f.link !== l || l.state !== "new" || !f.connection) return;
-      linkLook(f, this.slackIs(a, f)?.origin ?? f.origin);
-      if (!f.link) this.box("slchan").set_value("");
+      linkLook(f, this.slackOrigin(a, f));
+      if (!f.link) this.slackNext(a, cx);
       this.lookTalks(a, cx);
     };
     if (l?.state === "new") { if (now) go(cx); else cx.timer.after(LINK_PAUSE_MS, go); }
   }
+  // The link's conversation is in the list: the box goes on with the next link pasted with it, or is free again.
+  slackNext(a, cx) { this.box("slchan").set_value(restOf(this.val("slchan"))); this.slackLink(a, cx, true); }
   // Slack's form is back as it was left, or on another account: a link added meanwhile leaves the box, and what still waits is
   // looked up.
   slackBack(a, cx) {
     const f = this.form;
     if (f?.kind !== "slack" || f.token) return;
-    if (!f.link && Object.hasOwn(f.chans, linkIn(this.val("slchan"))?.id ?? "")) this.box("slchan").set_value("");
-    this.slackLink(a, cx, true);
+    if (!f.link && Object.hasOwn(f.chans, linkIn(this.val("slchan"))?.id ?? "")) this.slackNext(a, cx); else this.slackLink(a, cx, true);
     this.lookTalks(a, cx);
   }
-  nameLink(cx) { if (linkAdd(this.form, this.val("sllink"))) { this.box("sllink").set_value(""); this.box("slchan").set_value(""); this.box("slchan").focus(); } cx.notify(); }
+  nameLink(a, cx) { if (linkAdd(this.form, this.val("sllink"))) { this.box("sllink").set_value(""); this.slackNext(a, cx); this.box("slchan").focus(); } cx.notify(); }
   // What stands under a link in the box: what Herdr makes of it, and a name's box when it needs one.
   slackLinkPart(t, a, f, account, { btn, link, note }) {
-    const w = linkSays(f, account, this.slackIs(a, f)?.userName ?? "this account"), ask = f.link?.state === "name", why = ask ? nameWhy(f, this.val("sllink")) : null;
+    const w = linkSays(f, account, this.slackIs(a, f)?.userName ?? "this account", this.slackOrigin(a, f)), ask = f.link?.state === "name", why = ask ? nameWhy(f, this.val("sllink")) : null;
     return [note("always-sl-link", w.text, w.tone),
       ask ? h_flex().id("always-sl-link-name").mt(8).gap(8).items_center()
         .child(h_flex().flex_1().min_w(0).h(30).px(10).items_center().rounded(6).border_1().border_color(t.input).bg(t.background).child(Input.new(this.box("sllink")).w_full().text_size(12.5).text_color(t.foreground)))
-        .child(btn("always-sl-link-add", "Add it", false, (cx) => this.nameLink(cx), { off: Boolean(why) })) : null,
+        .child(btn("always-sl-link-add", "Add it", false, (cx) => this.nameLink(a, cx), { off: Boolean(why) })) : null,
       why ? note("always-sl-link-why", why, "muted") : null,
       w.again || w.regrant ? h_flex().mt(6).gap(12).items_center().when(Boolean(w.again), (el) => el.child(link("always-sl-link-again", "Try again", (cx) => this.lookTalks(a, cx, true))))
         .when(Boolean(w.regrant), (el) => el.child(link("always-sl-link-regrant", "Open claude.ai connectors", (cx) => cx.open_url(CLAUDE_CONNECTORS_URL)))) : null].filter(Boolean);
@@ -884,7 +887,7 @@ export default class Agent extends View {
     const has = (x) => v.actions.includes(x), stop = Boolean(v.text) && v.state !== "no_match";
     const missed = d && q && (!only || d.missed?.what === "people") ? d.missed ?? null : null, none = Boolean(d && q && !all.length) && !missed, told = !none ? "" : only ? `No one in ${account} matches “${d.query}”. Try part of their name.` : v.text ?? `Nothing in ${account} matches “${d.query}” so far.`;
     return [box,
-      !d && !b.error && !only && !pickedRows(f).length ? note(`${idp}-hint`, "Any mix works: only DMs, only channels, or both. For a group DM, paste a link to a message in it.", "muted") : null,
+      !only && (!q || (!d && !b.error)) ? note(`${idp}-hint`, `${pickedRows(f).length ? "" : "Any mix works: only DMs, only channels, or both. "}For a group DM, paste a link to a message in it.`, "muted") : null,
       stop ? note(`${idp}-${["error", "rate", "plan"].includes(v.state) ? "error" : v.state}`, v.text, "blocked") : null,
       none ? note(`${idp}-nomatch`, told, "working") : null,
       missed ? note(`${idp}-missed`, `Slack ${missed.why === "no_permission" ? "doesn't let this account search" : "couldn't search"} ${missed.what}${missed.why === "no_permission" ? "" : " this time"}${all.length ? `, so only ${missed.what === "people" ? "channels" : "people"} are listed` : ""}. ${missed.why === "no_permission" ? `${REGRANT.slack}, then search again.` : "Press Search to try again."}`, "working") : null,
