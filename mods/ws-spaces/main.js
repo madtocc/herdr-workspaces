@@ -58,16 +58,23 @@
 // (spacelistfacts.js, on longlistfacts.js copied from ws-board), the shown one always; then "N more · Show 20 more"
 // (cutRows()), and the block's height and the scroll to the shown row count the drawn rows. A press leaves the list
 // scrolled where it is, also when the block grows for it (pressSized()).
+// Fold (2026-12-22): a chevron at the Projects header's right end folds the list to that header (the count beside the
+// word) and back; Agents takes the room. Kept in localStorage ("projects.folded"), for every workspace; not in the
+// rail, nor for Spaces. The rows fade out, then the block is resized (a block's height can't be animated), as the
+// footer's fold (ws-chrome). Letting the line under it go below BLOCK_MIN folds it too, and past it unfolds it
+// (projFolded(); the layout's `min` for the block is the header, 31). Folded, a red ⚠ stands for a hidden row that
+// waits for you (projfacts.js foldedNeeds()). The palette's "Fold or unfold Projects" is `ws-spaces.fold` (mod.json).
+// The root's + left this header for the Agents header's (ws-agents), so it isn't beside the chevron.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, hc, theme, shared, setShared, watchFolder, window, layout, home, settings, notify, props, closeOverlay, pickFolder, readTextFile, writeTextFile, terminals, agents, knownAgents } from "herdr";
+import { spaces, machines, panes, run, openOverlay, hc, theme, shared, setShared, watchFolder, window, layout, home, settings, notify, props, closeOverlay, pickFolder, readTextFile, writeTextFile, terminals, agents, knownAgents, checking, nextCommand } from "herdr";
 import { exec } from "./posix.js";
 import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
 import { projectsDraw, spacesDraw, linesPx, linesAbove, pressSized, LINE } from "./spacelistfacts.js";
 import { repoName, spaceAvatar, sameAsName } from "./names.js";
 import { placeKey, parsePlaceKey, cwdByTab, placeFromMap, whereFromMap, orderingKey, dueKeys } from "./spacefacts.js";
-import { projectsMode, projectPaths, projectRows, blockPx, projectAsk, pushAsk, litPath, ROW as PROJECT_ROW, withFolders, projectMenuItems, menuHeight,
+import { projectsMode, projectPaths, projectRows, blockPx, foldedAt, foldedNeeds, projectAsk, pushAsk, litPath, ROW as PROJECT_ROW, withFolders, projectMenuItems, menuHeight,
   hiddenSet, visibleRows, hiddenNow, settingsText, removeWords, STATUS_SH, parseStatus, FETCH_SH, dueRepos, tailOf, pullOffered, fetchWord, statusWords, pulledTitle, pullWhy, pullHandMessage } from "./projfacts.js";
 import { agentHere, atShell, handPlan, presetsOf, startPlan } from "./handfacts.js";
 import { openFloating } from "./floatfile.js";
@@ -111,6 +118,7 @@ const RAIL_CELL = 32;
 // stays readable instead of turning into an ellipsis next to a long branch (Herdr 0.1.18's).
 const SIDE_MIN = 48;
 const HOLD = 450; // ms the Spaces + is held before it asks for a name and folder
+const FADE = 120; // ms, Projects' rows fading out before a fold and in after it (ws-chrome's footer has the same)
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
 const base = (path) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
 // A path with the home folder as ~, for tooltips (either separator: a Windows path has backslashes).
@@ -187,6 +195,15 @@ export default class Spaces extends View {
     this.projWatch = new Map();
     this.watchRefused = new Set();
     this.statusPending = new Set();
+    // Projects folded to its header, and its rows' opacity: 0 while a fold fades them out.
+    this.projFold = localStorage.getItem("projects.folded") === "1";
+    this.rowsAlpha = 1;
+    // The palette's "Fold or unfold Projects" (mod.json) sends `ws-spaces.fold`.
+    if (!checking()) cx.spawn(async (cx) => {
+      for (;;) {
+        if ((await nextCommand()) === "fold" && !narrow() && projectsMode(workspace())) this.toggleProjects(cx);
+      }
+    });
     // The 5-minute fetch, looked at twice a minute while the window is shown (each repository at most once a FETCH_GAP).
     cx.timer.every(30000, (cx) => this.fetchTick(cx));
     this.git = {}; // placeKey() -> { name, branch, ahead, behind, repo (a placeKey), linked }, null: not a repo
@@ -1286,6 +1303,52 @@ export default class Spaces extends View {
     return [...broken, ...drawn, ...none, ...(remote.length ? [div().h(8).flex_none()] : []), ...remote];
   }
 
+  // Whether Projects is folded to its header now (never in the rail). A drag of the line under it decides that too: a
+  // height that isn't what was asked, a second after, is where it was let go (mods see a drag's size only then).
+  projFolded(collapsed) {
+    if (collapsed) return false;
+    const now = find(layout(), "spaces")?.size?.px ?? null;
+    if (this.asked && now && Math.abs(now - this.asked.px) > 1 && Date.now() - this.asked.at > 1000) this.setFolded(foldedAt(now));
+    return this.projFold;
+  }
+  setFolded(on) {
+    if (this.projFold === on) return;
+    this.projFold = on;
+    localStorage.setItem("projects.folded", on ? "1" : "0");
+  }
+  // Fold: the rows fade out, then the next render resizes the block. Unfold: resized, then they fade in, a beat later
+  // so they don't show cut.
+  toggleProjects(cx) {
+    if (this.folding) return;
+    this.folding = true;
+    this.rowsAlpha = 0;
+    const flip = (cx) => {
+      this.setFolded(!this.projFold);
+      cx.notify();
+      cx.timer.after(40, (cx) => { this.rowsAlpha = 1; this.folding = false; cx.notify(); });
+    };
+    if (this.projFold) { flip(cx); return; }
+    cx.notify();
+    cx.timer.after(FADE, flip);
+  }
+  // Folded: the header alone, however many rows it has. A drag that didn't open it goes back.
+  foldBlock() {
+    const node = find(layout(), "spaces");
+    if (!node) return;
+    const now = node.size?.px ?? null, want = blockPx({ folded: true }), at = Date.now();
+    this.sizeHeld = null;
+    this.activeAt = -1;
+    if (now === want || (this.asked?.px === want && at - this.asked.at <= 1000)) { if (this.asked?.px !== want) this.asked = { px: want, at }; return; }
+    this.asked = { px: want, at };
+    run("layout.resize", { id: "spaces", px: want });
+  }
+  // What the folded header's ⚠ stands for: workspace.jsonc's error, and the machines Projects would show for a login
+  // or a reconnect.
+  foldNeeds(ws) {
+    return foldedNeeds({ error: ws?.error ?? null, logins: this.machines.filter((m) => m.state === "needs_login").map((m) => m.name),
+      rebuilt: [...new Set([...this.machines.filter((m) => this.rebuilt(m)).map((m) => m.name), ...Object.keys(this.reconnecting)])] });
+  }
+
   // The block's height in layout px (projfacts.js blockPx): its rows, at most MAX_ROWS before it scrolls,
   // a taller height dragged by hand kept (localStorage "projects.dragged"), Agents left 90 px of the lists.
   // From render, as ws-chrome sizes the footer: each height is asked for once, so a clamp doesn't loop.
@@ -1387,7 +1450,10 @@ export default class Spaces extends View {
     if (changed) setShared("space.colors", kept);
     const ws = workspace(), proj = projectsMode(ws);
     if (!proj) this.unfitBlock();
-    const list = proj ? this.projectList(ws, t, collapsed, cwdByTab(panes())) : this.grouped(t, collapsed, cwdByTab(panes()));
+    const shut = proj && this.projFolded(collapsed);
+    if (shut) this.foldBlock();
+    const needs = shut ? this.foldNeeds(ws) : [], count = shut ? this.shownProjects(ws).length : 0;
+    const list = shut ? [] : proj ? this.projectList(ws, t, collapsed, cwdByTab(panes())) : this.grouped(t, collapsed, cwdByTab(panes()));
     // Bring the shown space into view when it, or its place in the list, changes; a row already in view stays put.
     const active = sp.find((p) => p.active)?.id;
     if (this.paging) { this.paging = false; this.revealed = active; this.revealedAt = this.activeAt; } // "Show 20 more": the list stays where it is
@@ -1406,26 +1472,31 @@ export default class Spaces extends View {
       .child(h_flex().h(31).flex_none().pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())
         .when(!collapsed, el => el.child(proj ? "Projects" : "Spaces"))
+        // Folded: how many projects it holds, and a ⚠ when a hidden row waits for you (a click shows them).
+        .when(count > 0, el => el.child(div().pl(6).child(String(count))))
+        .when(needs.length > 0, el => el.child(div().id("project-needs").pl(6).text_color(t.blocked).cursor_pointer().tooltip(needs.join("\n"))
+          .on_click((_e, cx) => this.toggleProjects(cx)).child("\u26a0")))
+        .when(proj && !collapsed, el => el.child(h_flex().flex_1()))
         // Projects' Refresh: every repository fetched now (the 5-minute wait aside), turning while it runs.
-        .when(proj && !collapsed && Boolean(this.isGit?.size), el => el.child(h_flex().flex_1()).child(div().id("project-refresh").size(26).flex_none().flex().items_center().justify_center().rounded(6)
+        .when(proj && !collapsed && Boolean(this.isGit?.size), el => el.child(div().id("project-refresh").size(26).flex_none().flex().items_center().justify_center().rounded(6)
           .hover(s => s.bg(t.hover).text_color(t.foreground))
           .tooltip(this.refreshingAll ? "Fetching\u2026" : "Fetch every project now")
           .on_click((_e, cx) => { if (!this.refreshingAll) this.refreshNow(this.projects(ws).map((r) => r.path), cx); })
           .child(this.refreshingAll ? svg("mods/ws-files/refresh.svg").size(13).spin(900) : svg("mods/ws-files/refresh.svg").size(13))))
-        // Projects' Open root and its +: the workspace's root in Files, and an agent started in the root, when the root
-        // isn't a project row already (a hidden one isn't; a row has its own + on hover).
+        // Projects' Open root: the workspace's root in Files, when the root isn't a project row already (a hidden one
+        // isn't). An agent in the root starts from the Agents header's + (ws-agents).
         .when(proj && !collapsed && Boolean(ws?.root) && !this.shownProjects(ws).some((r) => r.path === ws.root.replace(/\/+$/, "")), el => el
-          .when(!this.isGit?.size, el => el.child(h_flex().flex_1()))
           .child(div().id("project-root").size(26).flex_none().flex().items_center().justify_center().rounded(6)
             .hover(s => s.bg(t.hover).text_color(t.foreground))
             .tooltip(`Open ${tildePath(ws.root)} in Files. \u2325-click: beside the terminal`)
             .on_click((e) => this.openRoot(ws, Boolean(e?.modifiers?.alt)))
-            .child(svg("mods/ws-files/folder.svg").size(13)))
-          .child(div().id("project-root-agent").size(26).flex_none().flex().items_center().justify_center().rounded(6)
-            .hover(s => s.bg(t.hover).text_color(t.foreground))
-            .tooltip(`Start an agent in ${tildePath(ws.root)}`)
-            .on_click(() => this.startAgentMenu(ws.root, ws.id))
-            .child(svg("mods/workspace-chrome/plus.svg").size(14))))
+            .child(svg("mods/ws-files/folder.svg").size(13))))
+        // The fold, always at the right end, as the footer's.
+        .when(proj && !collapsed, el => el.child(div().id("project-fold").size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+          .hover(s => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(shut ? "Unfold Projects" : "Fold Projects")
+          .on_click((_e, cx) => this.toggleProjects(cx))
+          .child(svg(`mods/workspace-chrome/chevron-${shut ? "right" : "down"}.svg`).size(12))))
         .when(!proj, el => el.child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
           .when(this.holding !== null, el => el.bg(t.selected))
           .tooltip(workspace()?.scratch ? "New scratch space" : `New space${workspace()?.root ? ` in ${tildePath(workspace().root)}` : ""}. Hold or right-click to name it and choose its folder`)
@@ -1451,11 +1522,11 @@ export default class Spaces extends View {
           })
           .on_mouse_down("right", () => { this.holding = null; this.askNewSpace(); })
           .child(svg("mods/workspace-chrome/plus.svg").size(14)))))
-      .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(proj ? 8 : 14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
+      .when(!shut, el => el.child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(proj ? 8 : 14).opacity(this.rowsAlpha).transition("opacity", { duration: FADE, easing: "ease-out" }).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the shown space out.
         // Not the block's own new height after "Show 20 more" (pressSized): the list stays where it is.
         .on_size_change((_size, cx) => { if (this.activeAt >= 0 && !pressSized(this.pressedAt)) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
-        .children(list));
+        .children(list)));
   }
 }

@@ -7,9 +7,9 @@
 // changes are inWorkspace(), the filter in render(), the empty text,
 // open(): a click on a sub-agent keeps it as a tab instead of peeking at it, and
 // a click on an agent goes back to the tabs from one of the workspace's screens (showTabs()).
-// A + in the header, right of the sort button, opens ws-new-menu with only the agents and
-// presets (props.agentsOnly); hidden while the workspace has no space, and where Projects shows (its rows have
-// a + each).
+// A + at the header's right end opens ws-new-menu with only the agents and presets
+// (props.agentsOnly). Where Projects shows it starts them in the workspace's root (props.folder), also with
+// no space open; in Scratch and All spaces in the shown space, and it's hidden while there's none.
 // Also: a second line on an agent's row with its model, how full its context is and
 // how often it was compacted, the rest on hover (readStats(), statLine(): stats.js
 // reads them from the agent's own records). The plans' usage is in the status bar
@@ -2947,6 +2947,7 @@ export default class Agents extends View {
     };
     const rows = collapsed ? cut(laid[0]) : laid.flatMap((d) => [header(d.g), ...cut(d)]);
 
+    const rooted = projectsHere(); // the header's + starts in the workspace's root
     // Named: ag-list's scroll position is kept under the ids above it, and an element with a handler but no id
     // gets its place in the render as one, which moves when a hovered row draws its ⋯ (the list then jumped to its top).
     return v_flex()
@@ -3006,10 +3007,10 @@ export default class Agents extends View {
                 .on_click((_e, cx) => { this.tipOff = "ag-always-new"; run(`ws-switcher.show/agent/${ws.id}/new`, {}); cx.notify(); })
                 .child(svg("mods/ws-agents/always-on.svg").size(14)),
               "ag-always-new", "New always-on agent")))
-            // + : the + menu with only the agents and presets, starting in the shown space. Only in Scratch
-            // and All spaces: with Projects, each project row has its own + (ws-spaces), so a start says its folder.
-            // Not while the workspace has no space: the tab bar's + makes one.
-            .when(!shared("workspaces.covered") && !projectsHere(), (el) => el.child(this.quietTip(
+            // + : the + menu with only the agents and presets. With Projects it starts in the workspace's root, and says
+            // so (never the shown space's folder, which could be any project's; each project row has its own +), also
+            // while no space is open. In Scratch and All spaces it starts in the shown space, so not while there's none.
+            .when(rooted ? Boolean(ws?.root) : !shared("workspaces.covered"), (el) => el.child(this.quietTip(
               div()
                 .id("ag-new")
                 .ml(2)
@@ -3020,9 +3021,9 @@ export default class Agents extends View {
                 .rounded(5)
                 .text_color(t.dim)
                 .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                .on_click((_e, cx) => { this.tipOff = "ag-new"; openOverlay({ mod: "ws-new-menu", kind: "popup", width: 250, height: 0.85, props: { agentsOnly: true } }); cx.notify(); })
+                .on_click((_e, cx) => { this.tipOff = "ag-new"; openOverlay({ mod: "ws-new-menu", kind: "popup", width: 250, height: 0.85, props: { agentsOnly: true, ...(rooted ? { folder: ws.root, workspace: ws.id } : {}) } }); cx.notify(); })
                 .child(svg("mods/workspace-chrome/plus.svg").size(14)),
-              "ag-new", "Start an agent"))),
+              "ag-new", rooted ? `Start an agent in ${tilde(ws?.root ?? "")}` : "Start an agent"))),
         ),
       )
       // Nothing at all while the workspace has no always-on agent (alwaysRows gives null then).
