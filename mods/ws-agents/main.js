@@ -177,13 +177,15 @@ function presetsFor(id) {
 }
 // An agent is in it when its space is (or its space is the shown one, still being placed), or when its
 // terminal is one of the workspace's bottom terminal panel (no space: labelled ws.drawer=<its id>, "scratch"
-// for Scratch).
-function inWorkspace(a, ws) {
-  if (!ws) return true;
+// for Scratch). Gives the test for one agent: the lists are read once here, never per agent, because every
+// host read copies the whole list into JS (37 agents over 112 terminals took render past Herdr's 50 ms).
+function inWorkspace(ws, all) {
+  if (!ws) return () => true;
   const bucket = ws.scratch ? "scratch" : ws.id;
-  if (terminals().some((t) => t.address === a.address && t.labels?.["ws.drawer"] === bucket)) return true;
+  const drawer = new Set(all.filter((t) => t.labels?.["ws.drawer"] === bucket).map((t) => t.address));
   const assigned = shared("workspaces.assigned") ?? {};
-  return assigned[a.space] === ws.id || (!(a.space in assigned) && spaces().some((s) => s.id === a.space && s.active));
+  const active = new Set(spaces().filter((s) => s.active).map((s) => s.id));
+  return (a) => drawer.has(a.address) || assigned[a.space] === ws.id || (!(a.space in assigned) && active.has(a.space));
 }
 
 // A click here means "show me this": one of the workspace's screens (its board, its
@@ -2652,7 +2654,7 @@ export default class Agents extends View {
     this.hold(list);
     const ws = workspace();
     const everywhere = list.length;
-    list = list.filter((a) => inWorkspace(a, ws));
+    list = list.filter(inWorkspace(ws, all));
     const inWs = list;
     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
     // it, it gets no row of its own, unless it's pinned.
@@ -2893,7 +2895,10 @@ export default class Agents extends View {
       ? list.flatMap(withKids)
       : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))]);
 
+    // Named: ag-list's scroll position is kept under the ids above it, and an element with a handler but no id
+    // gets its place in the render as one, which moves when a hovered row draws its ⋯ (the list then jumped to its top).
     return v_flex()
+      .id("agents")
       .size_full()
       .min_h(0)
       // Its own height in layout px, for ws-spaces' Projects block to leave Agents at least 90 px of the lists.
