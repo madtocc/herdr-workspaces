@@ -38,6 +38,8 @@ import { matches, ago, cardOf, titleOf, touchesNotes } from "./notesfacts.js";
 import { NoteState } from "./notestate.js";
 // idfacts.js is a byte copy of ws-board's (the next free card id, the board's own rule).
 import { nextIdFrom } from "./idfacts.js";
+import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
+import { notesDraw } from "./notelistfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -223,6 +225,7 @@ export default class Notes extends View {
     this.error = null; // what went wrong last, under the bar
     this.setEditor("");
     this.query?.set_value("");
+    this.paged = null; // "Show 20 more" / "Show 20 earlier" last pressed: { key, end } (longlistfacts.js)
   }
 
   // The editor's text, set from here (not typed).
@@ -524,7 +527,15 @@ export default class Notes extends View {
     // The list: newest edited first. A note being written that has no file yet shows at the top.
     const rows = [];
     if (st.open && !st.open.file && !this.query.value().trim()) rows.push(this.row(null, true, t, now));
-    for (const n of shown) rows.push(this.row(n, st.open?.file === n.file, t, now));
+    // At most NOTES_CEILING notes (notelistfacts.js), the open one always; "N more · Show 20 more" under them.
+    const [d] = notesDraw(shown, { paged: this.paged, searching: Boolean(this.query.value().trim()), pin: st.open?.file ? st.open.name : null });
+    const earlier = earlierLine(d.w), more = moreLine(d.w, Boolean(this.query.value().trim()));
+    const page = (p, cx) => { this.paged = p; cx.notify(); };
+    if (earlier) rows.push(h_flex().flex_none().px(10).py(4).items_center().text_size(12)
+      .child(div().id("notes-earlier").cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => page(pressEarlier(d.w), cx)).child(earlier)));
+    for (const n of d.rows) rows.push(this.row(n, st.open?.file === n.file, t, now));
+    if (more) rows.push(h_flex().flex_none().px(10).py(4).gap(4).items_center().text_size(12).text_color(t.dim).child(`${more.count} ·`)
+      .child(more.action ? div().id("notes-more").cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => page(pressMore(d.w), cx)).child(more.action) : div().child(more.note)));
     if (st.loaded && !shown.length && this.query.value().trim()) rows.push(div().p(12).text_size(12).text_color(t.dim).child("No notes like that."));
     const list = () => v_flex().id("notes-list").flex_none().min_h(0).border_color(t.border).overflow_y_scrollbar().p(8).gap(2).children(rows)
       .when(!narrow, (el) => el.w(290).border_r(1)).when(narrow, (el) => el.flex_1());

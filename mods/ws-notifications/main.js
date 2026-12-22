@@ -62,6 +62,8 @@ import {
   quickReplies, quickTip, quickCuts, quickShrink, withQuick, QUICK_H, QUICK_GAP, QUICK_PAD, QUICK_TEXT,
   HANDS_KEY, HAND_WAIT_MS, HAND_NOTE_MS, handPress, handDetail, SIDEBAR_NOTE,
 } from "./notif.js";
+import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
+import { bellDraw, childAt, MORE_H } from "./notiflistfacts.js";
 
 export const OPEN_KEY = "workspaces.notifications.open";
 const settings = () => shared("workspaces.settings") ?? null;
@@ -100,6 +102,8 @@ export default class Notifications extends View {
     this.handle.focus();
     this.scroll = ScrollHandle.new();
     this.sel = null;      // the row the keyboard is on (an id)
+    this.paged = null;    // the section "Show 20 more" / "Show 20 earlier" was last pressed on: { key, end } (longlistfacts.js)
+    this.all = [];        // every row of the list now (rows is only the ones drawn: ↑ ↓ walk those)
     this.hover = null;    // the row under the pointer (highlighted)
     this.scope = "all";   // or "current": the shown workspace's
     // What was clicked here, shown at once (the switcher writes the log a moment later).
@@ -190,13 +194,14 @@ export default class Notifications extends View {
     this.shut();
   }
 
-  // The list's child a row is (a section header before each group's rows), for scroll_to_item.
+  // The list's child a row will be (the section headers and the "more" lines count), for scroll_to_item; -1 when it isn't
+  // drawn. Laid out as the next render will (the row opened, else the keyboard's, is the pin), not as the last one was.
   childIndex(id) {
-    const rows = this.rows ?? [];
-    const at = rows.findIndex((x) => x.id === id);
-    if (at < 0) return -1;
-    const needsN = rows.filter((x) => x.group === "needs").length;
-    return at + (at < needsN ? 1 : needsN ? 2 : 1);
+    return childAt(bellDraw(this.sectionsOf(this.all), { paged: this.paged, pin: this.open?.id ?? this.sel }), id);
+  }
+  // The list's two sections of these rows.
+  sectionsOf(rows) {
+    return [{ key: "needs", items: rows.filter((x) => x.group === "needs") }, { key: "updates", items: rows.filter((x) => x.group === "updates") }];
   }
 
   // Opens a row in place (kind "allow" or "reply"), or closes it when it's the open one. One press opens it
@@ -248,7 +253,7 @@ export default class Notifications extends View {
     });
     box.on("submit", (_e, cx) => {
       if (this.replyIn !== box) return;
-      const cur = (this.rows ?? []).find((x) => x.id === this.open?.id);
+      const cur = this.all.find((x) => x.id === this.open?.id);
       if (cur?.reply) this.sendReply(cur, cx);
     });
     box.on("focus", (_e, cx) => { if (this.replyIn === box) { this.replyFocused = true; cx.notify(); } });
@@ -289,7 +294,7 @@ export default class Notifications extends View {
   housekeep(cx) {
     const now = Date.now();
     let changed = false;
-    if (this.open && this.rows && !this.rows.some((x) => x.id === this.open.id)) { this.collapse(null); changed = true; }
+    if (this.open && this.rows && !this.all.some((x) => x.id === this.open.id)) { this.collapse(null); changed = true; }
     const answers = shared(ANSWERS_KEY) ?? {};
     for (const [rowId, p] of Object.entries(this.asks)) {
       const a = answers[p.id];
@@ -409,6 +414,30 @@ export default class Notifications extends View {
     cx.timer.after(PRESS_WAIT_MS + 100, (cx) => cx.notify());
   }
 
+  // Above a section's drawn rows once its first ones gave way: "Show 20 earlier" (longlistfacts.js).
+  earlierRow(id, w, t) {
+    const text = earlierLine(w);
+    if (!text) return null;
+    return h_flex().h(MORE_H).flex_none().px(14).items_center().text_size(12)
+      .child(div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8))
+        .on_click((_e, cx) => { this.page(pressEarlier(w), cx); }).child(text));
+  }
+  // Under a section's drawn rows when some aren't drawn: "180 more · Show 20 more", the link in accent.
+  moreRow(id, w, t) {
+    const m = moreLine(w);
+    if (!m) return null;
+    return h_flex().h(MORE_H).flex_none().px(14).gap(4).items_center().text_size(12).text_color(t.dim)
+      .child(`${m.count} ·`)
+      .child(div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8))
+        .on_click((_e, cx) => { this.page(pressMore(w), cx); }).child(m.action));
+  }
+  // A section's window moved: the rows under the pointer moved with it (no button press for 500 ms).
+  page(p, cx) {
+    this.paged = p;
+    this.slidAt = Date.now();
+    cx.notify();
+  }
+
   render() {
     const t = theme();
     const head = (children, h) => v_flex().id("n-head").h(h).flex_none().px(14).pt(12).border_b(1).border_color(t.border).children(children);
@@ -449,13 +478,25 @@ export default class Notifications extends View {
     const multiWs = hasMultiWs(all, active);
     if (!multiWs) this.scope = "all";
     const shown = filterScope(all, this.scope, active);
-    this.rows = shown;
+    this.all = shown;
     const needs = shown.filter((x) => x.group === "needs");
     const updates = shown.filter((x) => x.group === "updates");
+    // What's drawn: at most BELL_CEILING rows across the two sections (notiflistfacts.js), the open row and the one the
+    // keyboard is on always among them; ↑ ↓ walk only these. The counts stay the full numbers.
+    const drawn = bellDraw([{ key: "needs", items: needs }, { key: "updates", items: updates }], { paged: this.paged, pin: this.open?.id ?? this.sel });
+    this.rows = drawn.flatMap((s) => s.rows);
+    // The keyboard's row stays among the drawn ones: when rows moved it out (another row is open, or a section slid), it
+    // goes to the nearest drawn row in the list's order; null only when the row itself is gone.
+    if (this.sel && !this.rows.some((x) => x.id === this.sel)) {
+      const order = [...needs, ...updates];
+      const at = order.findIndex((x) => x.id === this.sel);
+      let best = null, gap = Infinity;
+      if (at >= 0) for (const r of this.rows) { const d = Math.abs(order.indexOf(r) - at); if (d < gap) { gap = d; best = r.id; } }
+      this.sel = best;
+    }
     const unread = updates.filter((x) => x.unread);
     const readRows = updates.filter((x) => !x.unread);
     const summary = summaryOf(shown);
-    if (this.sel && !shown.some((x) => x.id === this.sel)) this.sel = null;
     // Rows that came, went or moved: a button may have slid under the pointer (no press for 500 ms).
     const ids = shown.map((x) => x.id).join("\n");
     if (this.lastIds !== undefined && this.lastIds !== ids) this.slidAt = Date.now();
@@ -685,9 +726,17 @@ export default class Notifications extends View {
           .when(open === "reply", (el) => el.child(replyPanel(it, i))));
     };
     const list = [];
-    let i = 0;
-    if (needs.length) { list.push(section("n-sec-needs", "Needs you", needs.length, true)); for (const it of needs) list.push(row(it, i++)); }
-    if (updates.length) { list.push(section("n-sec-updates", "Updates", updates.length, false)); for (const it of updates) list.push(row(it, i++)); }
+    const put = (s, title, urgent) => {
+      if (!s.items.length) return;
+      list.push(section(`n-sec-${s.key}`, title, s.items.length, urgent));
+      const earlier = this.earlierRow(`n-earlier-${s.key}`, s.w, t);
+      if (earlier) list.push(earlier);
+      for (const it of s.rows) list.push(row(it, it.id));
+      const more = this.moreRow(`n-more-${s.key}`, s.w, t);
+      if (more) list.push(more);
+    };
+    put(drawn[0], "Needs you", true);
+    put(drawn[1], "Updates", false);
     if (!shown.length) list.push(div().px(14).py(14).text_size(12).text_color(t.dim).child(`Nothing for ${def?.name ?? "this workspace"}.`));
 
     const foot = h_flex().id("n-foot").h(SIZES.foot).flex_none().px(14).items_center().justify_between()
@@ -704,7 +753,8 @@ export default class Notifications extends View {
     const headH = headHeight({ summary: summary.length > 0, multiWs });
     // An open row counts with its panel.
     const hOf = (x) => rowHeight(x, openKind(x), openKind(x) === "reply" ? peekShown() : null, invNoted(x), quickReplies(settings()).length > 0);
-    const content = SIZES.listPad + [needs, updates].reduce((a, g) => a + (g.length ? SIZES.section + g.reduce((b, x) => b + hOf(x), 0) : 0), 0) + (shown.length ? 0 : 44);
+    const content = SIZES.listPad + drawn.reduce((a, s) => a + (s.items.length ? SIZES.section + s.rows.reduce((b, x) => b + hOf(x), 0)
+      + (earlierLine(s.w) ? MORE_H : 0) + (moreLine(s.w) ? MORE_H : 0) : 0), 0) + (shown.length ? 0 : 44);
     const room = Math.max(80, Math.min(SIZES.max, Number(props()?.height) || SIZES.max) - headH - SIZES.foot - SIZES.frame);
     const listH = Math.min(content, room);
     return root([

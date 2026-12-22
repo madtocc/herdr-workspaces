@@ -39,7 +39,7 @@
 // Also (Hide agent tabs, 2026-12-01): while the tab bar leaves out the shown tab (an agent's, tabfacts.js)
 // and no agent has the keyboard (a shell beside it has), that tab's agents' rows light (render(): this.lit),
 // and a sub-agent's row in the tree lights while its pane has the keyboard. The agents a folded group or
-// parent leaves without a row go to shared "workspaces.agents.undrawn" (a 250 ms timer, when it changes),
+// parent, or a long list's cut, leaves without a row go to shared "workspaces.agents.undrawn" (a 250 ms timer, when it changes),
 // so the bar keeps their tabs.
 // Also (UX fixes, 2026-11-26): Close session and Wipe on an agent with live helpers ask
 // first and say how many end with it (menuFacts() helpers, menufacts.js helpersLine());
@@ -126,6 +126,13 @@
 // row's second line drops the branch before the meter (lineFit(), fit()); hovering the branch shows it
 // whole and the agent's folder.
 //
+// Also (long lists, 2026-12-21): the list draws at most AGENTS_CEILING rows, helpers included, shared between its
+// groups by the rule the board uses (agentlistfacts.js, longlistfacts.js copied from ws-board): the agent shown always;
+// past a group's drawn rows "N more · Show 20 more", and "Show 20 earlier" once its window slides. The narrow rail
+// (collapsed) is one list under the same ceiling, its lines "+180" and "↑20" with the words on hover. An agent past the
+// drawn rows counts as undrawn (this.undrawn), so its tab stays in the bar. Hand off's model box draws at most
+// MODELS_CEILING rows (modellistfacts.js), the highlighted one always, then "N more · narrow the search".
+//
 // Also (helpers by priority, 2026-12-11): sorted by Priority, the helpers under a parent come blocked,
 // done, working, idle, newest change first within each, at every depth (tree()'s `order`, kidfacts.js
 // kidOrder()); track() stamps helpers without a pane too, so their changes have a time. Grouped by space
@@ -156,6 +163,9 @@ import { headWord, gitFolders, shownBranches, watchedFolders, headMoved, recheck
 import { sendElsewhere } from "./windowask.js";
 // Always-on agents (ws-switcher's always.js publishes them; alwaysfacts.js is a copy of its): a row each, kept while idle.
 import { STORE_KEY as ALWAYS_KEY, OPEN_KEY as ALWAYS_OPEN, ASK_KEY as ALWAYS_ASK, pushAsk } from "./alwaysfacts.js";
+import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
+import { agentsDraw, listedIn } from "./agentlistfacts.js";
+import { modelsDraw } from "./modellistfacts.js";
 // What another screen asks the agent's screen to open on (ws-always reads it as it comes up): Remove… opens Setup with
 // its removal's confirmation, never deleting anything itself.
 const ALWAYS_INTENT = "workspaces.always.intent";
@@ -177,13 +187,15 @@ function presetsFor(id) {
 }
 // An agent is in it when its space is (or its space is the shown one, still being placed), or when its
 // terminal is one of the workspace's bottom terminal panel (no space: labelled ws.drawer=<its id>, "scratch"
-// for Scratch).
-function inWorkspace(a, ws) {
-  if (!ws) return true;
+// for Scratch). Gives the test for one agent: the lists are read once here, never per agent, because every
+// host read copies the whole list into JS (37 agents over 112 terminals took render past Herdr's 50 ms).
+function inWorkspace(ws, all) {
+  if (!ws) return () => true;
   const bucket = ws.scratch ? "scratch" : ws.id;
-  if (terminals().some((t) => t.address === a.address && t.labels?.["ws.drawer"] === bucket)) return true;
+  const drawer = new Set(all.filter((t) => t.labels?.["ws.drawer"] === bucket).map((t) => t.address));
   const assigned = shared("workspaces.assigned") ?? {};
-  return assigned[a.space] === ws.id || (!(a.space in assigned) && spaces().some((s) => s.id === a.space && s.active));
+  const active = new Set(spaces().filter((s) => s.active).map((s) => s.id));
+  return (a) => drawer.has(a.address) || assigned[a.space] === ws.id || (!(a.space in assigned) && active.has(a.space));
 }
 
 // A click here means "show me this": one of the workspace's screens (its board, its
@@ -438,7 +450,7 @@ function failure(r) {
 // bell's fallback. Such a toast stays 10 minutes, or until it's closed or pressed.
 const UNDO_TIMEOUT = 600000;
 const RESTORES = "workspaces.agents.restores"; // { [backup folder name]: { state: running | done | failed, why, again, title, at } }
-const UNDRAWN = "workspaces.agents.undrawn"; // [address], the shown workspace's agents with no row drawn (a folded group or parent): their tabs stay in the bar
+const UNDRAWN = "workspaces.agents.undrawn"; // [address], the shown workspace's agents with no row drawn (a folded group or parent, or past a long list's drawn rows): their tabs stay in the bar
 const TITLES = "workspaces.agents.titles"; // { [address]: title }, this computer's Antigravity agents' conversation titles (stats.js), for the rows and the tab bar
 const STATS = "workspaces.agents.stats"; // { [address]: { app, name, effort, used, size, pct, compactions, detail } }, this computer's agents' numbers while Agent numbers is on (empty while off), for the pane headers (ws-pane)
 const ALIVE = "workspaces.agents.alive"; // { at }, every 5 s from the list copies: whether ws-agents.restore/… can run
@@ -1470,7 +1482,7 @@ export default class Agents extends View {
     const r = rows[Math.min(this.hoFindHi, rows.length - 1)];
     if (e.key === "down" || e.key === "up") {
       this.hoFindHi = Math.max(0, Math.min(rows.length - 1, Math.min(this.hoFindHi, rows.length - 1) + (e.key === "down" ? 1 : -1)));
-      this.hoFindScroll.scroll_to_item(this.hoFindHi);
+      this.hoFindScroll.scroll_to_item(modelsDraw(rows, this.hoFindHi).at);
     } else if (e.key === "tab" && r && r.kind !== "typed") {
       this.hoFindSet(r.kind === "provider" ? `${r.provider}/` : r.id);
     } else return; // Esc comes as overlay.close: the dialog's handler closes the list first.
@@ -1483,7 +1495,8 @@ export default class Agents extends View {
     const open = this.hoFocusedIn === this.hoFindIn;
     const typed = this.hoFindIn.value();
     const { rows, words: marks, matches } = typeahead(models, typed);
-    const hi = Math.min(this.hoFindHi, rows.length - 1);
+    // At most MODELS_CEILING rows (modellistfacts.js), the highlighted one always; ↑ ↓ walk every one.
+    const d = modelsDraw(rows, this.hoFindHi, typed), hi = d.hi;
     const W = 360;
     const box = h_flex().id("ho-find").w(W).h(26).relative()
       .on_key_down((e, cx) => this.hoFindKey(f, e, cx))
@@ -1519,7 +1532,8 @@ export default class Agents extends View {
     const list = v_flex().id("ho-find-list").w(W).mt(6).rounded(8).shadow_md().border_1().border_color(t.input).bg(t.popover).text_color(t.foreground)
       .on_scroll_wheel((_e, cx) => cx.stop_propagation())
       .child(v_flex().id("ho-find-rows").max_h(8 * 28 + 8).overflow_y_scrollbar().track_scroll(this.hoFindScroll).p(4)
-        .children(rows.map(row)))
+        .children(d.rows.map(({ r, i }) => row(r, i)))
+        .when(Boolean(d.more), (el) => el.child(h_flex().h(28).flex_none().px(8).items_center().text_size(12).text_color(t.dim).child(d.more))))
       .child(h_flex().h(24).flex_none().px(10).gap(12).items_center().border_t(1).border_color(t.border).text_size(11).text_color(t.dim)
         .child(div().flex_1().child(count))
         .child(div().flex_none().child("↑↓ move   ↵ pick   esc close")));
@@ -2652,7 +2666,7 @@ export default class Agents extends View {
     this.hold(list);
     const ws = workspace();
     const everywhere = list.length;
-    list = list.filter((a) => inWorkspace(a, ws));
+    list = list.filter(inWorkspace(ws, all));
     const inWs = list;
     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
     // it, it gets no row of its own, unless it's pinned.
@@ -2683,14 +2697,16 @@ export default class Agents extends View {
     list = [...pinned, ...rest];
     setAgentOrder(list.map((a) => a.address));
 
+    // An agent and its helpers that show, as the list's rows ({ id, a, i, subs, s }: s is set on a helper's), drawn by
+    // drawRow once agentsDraw has cut the list to its ceiling.
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address, [], [], kidSort);
-      const r = row(a, i, subs);
-      if (this.folded.has(a.address)) return [r];
-      return [r, ...subs
+      if (this.folded.has(a.address)) return [{ id: a.address, a, i, subs }];
+      return [{ id: a.address, a, i, subs }, ...subs
         .filter((s) => !s.up.some((u) => this.folded.has(u)))
-        .map((s) => this.subRow(t, s, shown, byPriority, a, subs.filter((x) => x.up.includes(s.t.address)), branches))];
+        .map((s) => ({ id: s.t.address, a, subs, s }))];
     };
+    const drawRow = (x) => x.s ? this.subRow(t, x.s, shown, byPriority, x.a, x.subs.filter((y) => y.up.includes(x.s.t.address)), branches) : row(x.a, x.i, x.subs);
 
 
     // A row reads "space \u00b7 detail": the detail is a tab someone named or the
@@ -2870,30 +2886,40 @@ export default class Agents extends View {
           .when(!byPriority && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true)))
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)));
     };
-    // Hide agent tabs (tabfacts.js): which of the workspace's agents get no row now (a folded group or
-    // parent hides it), so the tab bar keeps their tabs (shared "workspaces.agents.undrawn", published by
+    // At most AGENTS_CEILING rows across the groups (agentlistfacts.js), the agent shown always. Paged for this
+    // workspace and sort: another starts at its first agents.
+    const pagedFor = `${ws?.id ?? ""} ${sort.id} ${collapsed}`;
+    const laid = agentsDraw(collapsed ? [{ id: "all", rows: list.flatMap(withKids) }]
+      : groups.map((g) => ({ id: g.id, g, rows: this.folded.has(g.id) ? [] : g.members.flatMap(withKids), shut: this.folded.has(g.id) })), { paged: this.paged?.for === pagedFor ? this.paged : null, pin: shown ?? null });
+    // Hide agent tabs (tabfacts.js): which of the workspace's agents get no row now (a folded group or parent hides it,
+    // or it's past the drawn rows), so the tab bar keeps their tabs (shared "workspaces.agents.undrawn", published by
     // a timer when it changes, never from here). Then, while the shown tab is one the bar leaves out and
     // a shell beside its agent has the keyboard, that tab's agents' rows light (this.lit; a helper's row
     // in the tree too), so something always says where you are. With every tab in the bar, rows light
     // as they always have.
-    const drawn = new Set();
-    for (const g of collapsed ? [{ id: null, members: list }] : groups) {
-      if (g.id && this.folded.has(g.id)) continue;
-      for (const a of g.members) {
-        drawn.add(a.address);
-        if (collapsed || this.folded.has(a.address)) continue;
-        for (const s of this.tree(all, a.address)) if (!s.up.some((u) => this.folded.has(u))) drawn.add(s.t.address);
-      }
-    }
+    const drawn = listedIn(laid);
     this.undrawn = inWs.map((a) => a.address).filter((x) => !drawn.has(x)).sort();
     const space = shared("workspaces.covered") ? null : spaces().find((s) => s.active);
     const hiddenTab = hiddenTabs([...this.agentsBy.values()], { mode: tabsMode(shared("workspaces.settings")), listShown: agentsListShown(layout()), undrawn: this.undrawn });
     this.lit = hiddenTab.size ? litAgents([...this.agentsBy.values()], (space?.tabs ?? []).find((c) => c.active)?.id ?? null, hiddenTab) : new Set();
-    const rows = collapsed
-      ? list.flatMap(withKids)
-      : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))]);
+    const page = (p, cx) => { this.paged = { ...p, for: pagedFor }; cx.notify(); };
+    const cut = (d) => {
+      const earlier = earlierLine(d.w), more = moreLine(d.w);
+      const link = (id, text, p, tip = null) => div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).when(Boolean(tip), (el) => el.tooltip(tip)).on_click((_e, cx) => page(p, cx)).child(text);
+      const line = () => h_flex().flex_none().px(collapsed ? 0 : 8).py(4).gap(4).items_center().when(collapsed, (el) => el.justify_center()).text_size(collapsed ? 11 : 12).text_color(t.dim);
+      return [
+        ...(earlier ? [line().child(link(`ag-earlier-${d.key}`, collapsed ? `↑${d.w.back}` : earlier, pressEarlier(d.w), collapsed ? earlier : null))] : []),
+        ...d.rows.map(drawRow),
+        ...(more ? [collapsed ? line().child(link(`ag-more-${d.key}`, `+${d.w.more}`, pressMore(d.w), `${more.count} · ${more.action}`))
+          : line().child(`${more.count} ·`).child(link(`ag-more-${d.key}`, more.action, pressMore(d.w)))] : []),
+      ];
+    };
+    const rows = collapsed ? cut(laid[0]) : laid.flatMap((d) => [header(d.g), ...cut(d)]);
 
+    // Named: ag-list's scroll position is kept under the ids above it, and an element with a handler but no id
+    // gets its place in the render as one, which moves when a hovered row draws its ⋯ (the list then jumped to its top).
     return v_flex()
+      .id("agents")
       .size_full()
       .min_h(0)
       // Its own height in layout px, for ws-spaces' Projects block to leave Agents at least 90 px of the lists.

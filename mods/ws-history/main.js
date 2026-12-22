@@ -84,6 +84,7 @@ import { exec } from "./posix.js";
 import { PROVIDERS, inWorkspace, whereOf, liveOf, openAt, keyOf, titleOf, matches, searchText, queryWords, matchesText, dayLabel, ago, span, modelLabel, resumeArgv, presetOf, tokens, compactionText, compactionsTip, runState, runTip, investigable, behindChip, autoChip, autoKeys, runPrint, quietChip, onlyQuietLine, copyWords, pasteLine, agentLine, saidStart, runMatches, runSessions, clock, ranText, READS, inside, pathsIn, reportPath, linkedLine, revealCommand, fileManager } from "./histfacts.js";
 import { forest, treeRows, foldClick, askedRow, chipText, kidNames, indent, historyMenu, wipeCheck, openWords, agyHold, wipeLooksAgain, tooSoon, manyStatus, wipeManyHeight, drawnSigs, sigsDiffer, holdState, liveUnder, helpersOf } from "./treefacts.js";
 import { menuHeight, wipeTargets, agyDir } from "./menufacts.js";
+import { HIST_PAGE, HIST_CEILING, convWindow, runsWindow, pageMore, pageNewer, pageAt, pageAtKid } from "./histlistfacts.js";
 import { numbersOf, rowCostOf, tableRows, tableNote, offNote, numbersMarkdown, COLUMNS, usd, runOf, compareRows, compareNote, compareMarkdown, compareWhyNot, pickedRowOf } from "./numfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
@@ -94,8 +95,10 @@ const KNOWN = "new-menu.agents"; // the agents ws-new-menu last found installed:
 // Shared "workspaces.history.resumed": conversation -> the terminal History resumed it in,
 // so it shows as open there (and isn't resumed twice) whichever agent it is.
 const RESUMED = "workspaces.history.resumed";
-const PAGE = 40; // rows drawn at first, and how many each "Show more" / "Show newer" moves by
-const MAX_DRAWN = 80; // cap per render so paging deep into history stays within Herdr's 50 ms budget
+// Rows drawn at first and what "Show more" / "Show newer" move by (PAGE), and the cap per render so paging deep into
+// history stays within Herdr's 50 ms budget (MAX_DRAWN): histlistfacts.js, which scripts/check-long-lists.mjs counts.
+const PAGE = HIST_PAGE;
+const MAX_DRAWN = HIST_CEILING;
 const REPORT_LINES = 60; // lines of a run's report shown when it's opened
 // A report's links: the address a path it names gets as a Markdown link (LINK and its place
 // among that drawing's links), and how many of one report's paths are asked of the disk.
@@ -458,10 +461,7 @@ export default class History extends View {
     // Nothing in the way of the run: no search left in the box, and its row on the page.
     if (this.runQuery.value()) this.runQuery.set_value("");
     const at = this.runsView().shown.findIndex((x) => x.r.id === want.runId);
-    if (at >= 0 && (at < this.skip || at >= this.skip + this.max)) {
-      if (at < MAX_DRAWN) { this.skip = 0; this.max = Math.max(this.max, at + 1); }
-      else { this.skip = Math.max(0, at - 10); this.max = PAGE; }
-    }
+    if (at >= 0) this.pageTo(pageAt(at, this, this.pager()));
     this.open = `run:${want.runId}`;
     this.scrollRun = r && at >= 0 ? r.id : null; // brought into view when it's next drawn (render())
     if (r) this.loadLog(r, cx);
@@ -503,10 +503,10 @@ export default class History extends View {
     this.foldRev++;
     const roots = this.view().shown.filter((x) => x.depth === 0);
     const at = roots.findIndex((x) => keyOf(x.s) === found.root);
-    if (at >= 0 && (at < this.skip || at >= this.skip + this.max)) {
-      if (at < MAX_DRAWN) { this.skip = 0; this.max = Math.max(this.max, at + 1); }
-      else { this.skip = Math.max(0, at - 10); this.max = PAGE; }
-    }
+    this.asked = found.key; // its row stays drawn where its conversation's tree is cut (convsPage())
+    // A helper that page would cut off: its conversation starts the page instead.
+    const plain = (p) => convWindow(this.view().shown, p).rows.some((x) => keyOf(x.s) === found.key);
+    if (at >= 0) this.pageTo(pageAtKid(at, this, this.pager(), plain));
     this.open = found.key;
     this.scrollConv = found.key; // render() scrolls to it once
     cx.notify();
@@ -555,14 +555,33 @@ export default class History extends View {
 
   // Window pagination: starts at PAGE rows, grows up to MAX_DRAWN on "Show more", then slides
   // forward so a single render never draws hundreds of rows and hits Herdr's 50 ms budget.
-  resetPage() { this.skip = 0; this.max = PAGE; }
-  showMore(step = PAGE) {
-    if (this.max < MAX_DRAWN) this.max = Math.min(MAX_DRAWN, this.max + PAGE);
-    else { this.skip += Math.max(1, step); this.listScroll.scroll_to_item(0); }
+  resetPage() { this.skip = 0; this.max = PAGE; this.asked = null; }
+  // Each step goes by what's drawn (histlistfacts.js), so an unfolded tree never makes it pass a row.
+  showMore() { const was = this.skip; this.pageTo(pageMore(this, this.pager())); if (this.skip !== was) this.listScroll.scroll_to_item(0); }
+  showNewer() { this.pageTo(pageNewer(this, this.pager())); this.listScroll.scroll_to_item(0); }
+  pageTo({ skip, max }) { this.skip = skip; this.max = max; }
+  // The shown list's window at a page (skip, max), its rows worked out once.
+  pager() {
+    if (this.mode === "automations") { 
+      const { shown } = this.runsView(), { f } = this.view(), kids = new Map();
+      const kidsOf = (x) => { if (!kids.has(x)) kids.set(x, this.runTree(x.s, x.st, f).tree.length); return kids.get(x); };
+      return (skip, max) => runsWindow(shown, { skip, max, kidsOf });
+    }
+    const { shown } = this.view();
+    return (skip, max) => this.convsPage(shown, skip, max);
   }
-  showNewer(step = PAGE) {
-    this.skip = Math.max(0, this.skip - Math.max(1, step));
-    this.listScroll.scroll_to_item(0);
+  // The conversations' page: from skip, their unfolded trees within MAX_DRAWN rows, and the row asked for (askedConv()).
+  convsPage(shown, skip = this.skip, max = this.max) {
+    return convWindow(shown, { skip, max, pin: this.asked ? (x) => keyOf(x.s) === this.asked : null });
+  }
+  // The runs' page: from skip, each one's unfolded tree within MAX_DRAWN rows.
+  runsPage(shown, f, skip = this.skip, max = this.max) {
+    return runsWindow(shown, { skip, max, kidsOf: (x) => this.runTree(x.s, x.st, f).tree.length });
+  }
+  // A run's conversation with what's under it: { s, under, tree } (tree: its unfolded rows).
+  runTree(conv, st, f) {
+    const s = st.open || st.quiet ? null : conv, under = s ? f.kids.get(keyOf(s)) ?? [] : [];
+    return { s, under, tree: under.length && this.unfolded.has(keyOf(s)) ? treeRows({ ...f, roots: [s] }, { unfolded: this.unfolded }).slice(1) : [] };
   }
 
   // Worked out once per read, not on every render: a render has 50 ms before Herdr cuts it off,
@@ -720,19 +739,8 @@ export default class History extends View {
   // `lists`: the render's own runsView() (`rv`) and view().shown (`shown`), so it doesn't work them out twice.
   picks(lists = null) {
     if (!this.input().value().trim()) return [];
-    if (this.mode === "automations") return (lists?.rv ?? this.runsView()).shown.slice(this.skip, this.skip + this.max);
-    const out = [];
-    let rootIdx = -1, drawn = 0;
-    for (const x of lists?.shown ?? this.view().shown) {
-      if (x.depth === 0) {
-        rootIdx++;
-        if (rootIdx < this.skip) continue;
-        if (drawn >= this.max) break;
-      } else if (rootIdx < this.skip) continue;
-      drawn++;
-      if (x.hit && !x.s.readonly) out.push(x);
-    }
-    return out;
+    if (this.mode === "automations") return this.runsPage((lists?.rv ?? this.runsView()).shown, lists?.f ?? this.view().f).runs.map((x) => x.run);
+    return this.convsPage(lists?.shown ?? this.view().shown).rows.filter((x) => x.hit && !x.s.readonly);
   }
   // The highlighted one (`hi`, kept inside the list).
   picked(lists = null) {
@@ -1092,6 +1100,8 @@ export default class History extends View {
     if (props()?.histMenu) return this.menuView(t);
     if (props()?.wipe) return this.wipeDialog(t);
     if (props()?.wipeMany) return this.wipeManyDialog(t);
+    // Under a tree cut at MAX_DRAWN rows (histlistfacts.js): what wasn't drawn of it.
+    const cutLine = (n) => div().px(8).py(4).flex_none().text_size(12).text_color(t.dim).child(`${n} more under it · fold it, or search for one`);
     // Read shared state and Herdr tables once per draw: each shared() copies its JSON across
     // the runtime bridge, so reading them inside a 120-row loop blows the 50 ms render budget.
     const allDefs = defs();
@@ -1148,7 +1158,7 @@ export default class History extends View {
     }
     const now = Date.now();
     // The match Enter takes (picks()): its row is highlighted, its word ends the search box.
-    const target = this.picked({ rv, shown });
+    const target = this.picked({ rv, shown, f });
     this.hiKey = target ? (autos ? `run:${target.r.id}` : keyOf(target.s)) : null;
     const enterWord = this.pickWord(target, liveNow);
     let hiChild = -1; // its place among the list's children, to scroll to
@@ -1252,35 +1262,36 @@ export default class History extends View {
             .child(h_flex().gap(4).children(parts.map(([w, tone], i) => div().text_color(tone ? t[tone] : t.dim).child(`${m[w]} ${w}${i < parts.length - 1 ? "," : ""}`)))));
       };
       const kids = [];
-      const skip = rv.shown.length && this.skip >= rv.shown.length ? Math.max(0, rv.shown.length - PAGE) : this.skip;
+      // The page (histlistfacts.js runsWindow): runs from skip, each one's unfolded tree within MAX_DRAWN rows.
+      const win = this.runsPage(rv.shown, f);
+      const skip = win.skip;
       if (skip > 0) {
         kids.push(h_flex().h(40).flex_none().items_center().justify_center()
-          .child(button("runs-newer", `Show ${Math.min(PAGE, skip)} newer`, (cx) => { this.showNewer(PAGE); cx.notify(); })));
+          .child(button("runs-newer", `Show ${Math.min(PAGE, skip)} newer`, (cx) => { this.showNewer(); cx.notify(); })));
       }
       let day = null;
-      const slice = rv.shown.slice(skip, skip + this.max);
-      for (const { r, s: conv, st } of slice) {
+      for (const { run: { r, s: conv, st }, kids: drawnKids } of win.runs) {
         const label = dayOf.get(r.id);
         if (label !== day) { day = label; kids.push(heading(label)); }
         // Its conversation's helpers and sub-agents, as in the Conversations list.
-        const s = st.open || st.quiet ? null : conv;
-        const under = s ? f.kids.get(keyOf(s)) ?? [] : [];
+        const { s, under, tree } = this.runTree(conv, st, f);
         if (this.hiKey === `run:${r.id}`) hiChild = kids.length;
         if (this.scrollRun === r.id) { this.listScroll.scroll_to_item(kids.length); this.scrollRun = null; }
         kids.push(this.item(this.runRow(r, st, conv, live, t, now, everywhere, tight, under), t,
           this.open === `run:${r.id}` ? this.runDetails(r, st, conv, t, now) : null));
-        if (under.length && this.unfolded.has(keyOf(s))) {
-          for (const x of treeRows({ ...f, roots: [s] }, { unfolded: this.unfolded }).slice(1)) {
+        if (tree.length) {
+          for (const x of tree.slice(0, drawnKids)) {
             const { at, maybe } = x.s.readonly ? { at: null, maybe: null } : openAt(live, keyOf(x.s));
             kids.push(this.item(this.row(x.s, at, at ? status.get(at) : null, t, now, everywhere ? null : def, tight, { ...x, maybe }), t,
               this.open === keyOf(x.s) ? this.details(x.s, at, t, x.depth, maybe) : null));
           }
         }
       }
-      const rem = rv.shown.length - (skip + slice.length);
+      if (win.cut > 0) kids.push(cutLine(win.cut));
+      const rem = win.rem;
       if (rem > 0) {
         kids.push(h_flex().h(40).flex_none().items_center().justify_center()
-          .child(button("runs-more", `Show ${Math.min(PAGE, rem)} more`, (cx) => { this.showMore(PAGE); cx.notify(); })));
+          .child(button("runs-more", `Show ${Math.min(PAGE, rem)} more`, (cx) => { this.showMore(); cx.notify(); })));
       }
       if (!rv.shown.length) {
         kids.push(div().p(16).text_color(t.dim).child(rv.quiet ? onlyQuietLine(rv.quiet)
@@ -1319,37 +1330,31 @@ export default class History extends View {
       .when(!narrowPane, (el) => el.child(searchBox(this.query)));
 
     const kids = [];
-    let roots = 0;
-    for (let i = 0; i < shown.length; i++) if (shown[i].depth === 0) roots++;
-    const skip = roots && this.skip >= roots ? Math.max(0, roots - PAGE) : this.skip;
+    // The page (histlistfacts.js convWindow): conversations from skip, their unfolded trees within MAX_DRAWN rows.
+    const win = this.convsPage(shown);
+    const roots = win.roots, skip = win.skip;
     if (skip > 0) {
       kids.push(h_flex().h(40).flex_none().items_center().justify_center()
-        .child(button("newer", `Show ${Math.min(PAGE, skip)} newer`, (cx) => { this.showNewer(PAGE); cx.notify(); })));
+        .child(button("newer", `Show ${Math.min(PAGE, skip)} newer`, (cx) => { this.showNewer(); cx.notify(); })));
     }
-    let day = null, rootIdx = -1, drawn = 0, drawnRoots = 0;
-    // A tree is listed under the day of its newest activity; cap by drawn rows (stopping at a
-    // root boundary) so expanded trees or search results never blow past Herdr's render budget.
-    for (const x of shown) {
+    let day = null;
+    // A tree is listed under the day of its newest activity.
+    for (const x of win.rows) {
       const { s, at, maybe } = x;
       if (x.depth === 0) {
-        rootIdx++;
-        if (rootIdx < skip) continue;
-        if (drawn >= this.max) break;
-        drawnRoots++;
         const label = dayLabel(f.latest.get(keyOf(s)) ?? s.updated, now);
         if (label !== day) { day = label; kids.push(div().h(30).mt(4).px(8).flex().flex_none().items_end().pb(5).text_size(11.5).text_color(t.dim).child(label)); }
-      } else if (rootIdx < skip) continue;
-      drawn++;
+      }
       if (this.hiKey === keyOf(s)) hiChild = kids.length;
       if (this.scrollConv === keyOf(s)) { this.listScroll.scroll_to_item(kids.length); this.scrollConv = null; }
       kids.push(this.item(this.row(s, at, at ? status.get(at) : null, t, now, everywhere ? null : def, tight, x), t,
         this.open === keyOf(s) ? this.details(s, at, t, x.depth, maybe) : null));
     }
-    const rem = roots - (skip + drawnRoots);
+    if (win.cut > 0) kids.push(cutLine(win.cut));
+    const rem = win.rem;
     if (rem > 0) {
-      const step = Math.min(PAGE, Math.max(1, Math.floor(drawnRoots / 2) || drawnRoots));
       kids.push(h_flex().h(40).flex_none().items_center().justify_center()
-        .child(button("more", `Show ${Math.min(PAGE, rem)} more`, (cx) => { this.showMore(step); cx.notify(); })));
+        .child(button("more", `Show ${Math.min(PAGE, rem)} more`, (cx) => { this.showMore(); cx.notify(); })));
     }
     if (this.error) kids.push(div().p(16).text_color(t.blocked).child(this.error));
     else if (this.loaded && !shown.length) {

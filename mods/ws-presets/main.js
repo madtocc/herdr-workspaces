@@ -29,6 +29,9 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, Popup, ScrollHandle } from "gpui-base";
 import { theme, shared, setShared, props, openOverlay, closeOverlay, home, appHome, checking, readTextFile, writeTextFile, notify, spaces, panes, focused, window, knownAgents } from "herdr";
 import { exec } from "./posix.js";
+import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
+import { presetsDraw, presetKey } from "./presetlistfacts.js";
+import { modelsDraw } from "./modellistfacts.js";
 import { ACCOUNT_AGENTS, accountValue, accountChoices, showAccounts } from "./pinfacts.js";
 import { KNOBS, words, joinWords, programOf, flagValue, configValue, withFlag, withEffort, swapProgram, configModels, listable, keptModels, listModels, shownModels, SHORT_LIST, typeahead, markSegments } from "./knobs.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
@@ -252,7 +255,7 @@ export default class Presets extends View {
     const r = rows[Math.min(this.findHi, rows.length - 1)];
     if (e.key === "down" || e.key === "up") {
       this.findHi = Math.max(0, Math.min(rows.length - 1, Math.min(this.findHi, rows.length - 1) + (e.key === "down" ? 1 : -1)));
-      this.findScroll.scroll_to_item(this.findHi);
+      this.findScroll.scroll_to_item(modelsDraw(rows, this.findHi).at);
     } else if (e.key === "tab" && r && r.kind !== "typed") {
       this.findSet(r.kind === "provider" ? `${r.provider}/` : r.id);
     } else return; // Esc comes as overlay.close: the screen's handler closes the list first.
@@ -525,7 +528,8 @@ export default class Presets extends View {
     const open = this.focusedIn === this.findIn;
     const typed = this.findIn.value();
     const { rows, words: marks, matches } = typeahead(models, typed);
-    const hi = Math.min(this.findHi, rows.length - 1);
+    // At most MODELS_CEILING rows (modellistfacts.js), the highlighted one always; ↑ ↓ walk every one.
+    const d = modelsDraw(rows, this.findHi, typed), hi = d.hi;
     const W = 360;
     const box = h_flex().id(`${id}-find`).w(W).h(26).relative()
       .on_key_down((e, cx) => this.findKey(e, cx))
@@ -563,7 +567,8 @@ export default class Presets extends View {
     const list = v_flex().id(`${id}-find-list`).w(W).mt(6).rounded(8).shadow_md().border_1().border_color(t.input).bg(t.popover).text_color(t.foreground)
       .on_scroll_wheel((_e, cx) => cx.stop_propagation())
       .child(v_flex().id(`${id}-find-rows`).max_h(8 * 28 + 8).overflow_y_scrollbar().track_scroll(this.findScroll).p(4)
-        .children(rows.map(row)))
+        .children(d.rows.map(({ r, i }) => row(r, i)))
+        .when(Boolean(d.more), (el) => el.child(h_flex().h(28).flex_none().px(8).items_center().text_size(12).text_color(t.dim).child(d.more))))
       .child(h_flex().h(24).flex_none().px(10).gap(12).items_center().border_t(1).border_color(t.border).text_size(11).text_color(t.dim)
         .child(div().flex_1().child(count))
         .child(div().flex_none().child("↑↓ move   ↵ pick   esc close")));
@@ -595,16 +600,26 @@ export default class Presets extends View {
         .child(div().flex_1().min_w(0).truncate().text_color(p.error ? t.dim : t.foreground).child(p.name))
         .when(Boolean(note), (el) => el.child(div().flex_none().text_size(11).text_color(p.error ? t.blocked : t.dim).child(note)));
     };
+    // At most PRESETS_CEILING rows across both groups (presetlistfacts.js), the open one always.
+    const drawn = presetsDraw(own, global, { paged: this.paged ?? null, pin: this.sel && !this.sel.isNew ? presetKey(this.sel.scope, this.sel.name) : null });
+    const cut = (d, note) => {
+      const earlier = earlierLine(d.w), more = moreLine(d.w);
+      const line = () => h_flex().flex_none().px(14).py(4).gap(4).items_center().text_size(12).text_color(t.dim);
+      const link = (id, text, p) => div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => { this.paged = p; cx.notify(); }).child(text);
+      return [...(earlier ? [line().child(link(`p-earlier-${d.key}`, earlier, pressEarlier(d.w)))] : []),
+        ...d.rows.map((p) => item(p, d.key, p.error ? "error" : note(p))),
+        ...(more ? [line().child(`${more.count} \u00b7`).child(link(`p-more-${d.key}`, more.action, pressMore(d.w)))] : [])];
+    };
     const list = v_flex().w(250).flex_none().min_h(0).border_r(1).border_color(t.border).bg(t.chrome)
       .child(div().p(10).child(h_flex().id("p-new").h(30).px(12).gap(6).items_center().justify_center().rounded(8).cursor_pointer()
         .bg(t.solid).text_color(t.solid_foreground).text_size(12.5).font_medium().hover((s) => s.opacity(0.88))
         .on_click((_e, cx) => this.fresh(cx)).child(svg("mods/workspace-chrome/plus.svg").size(13)).child("New preset")))
       .child(v_flex().id("p-list").flex_1().min_h(0).pb(10).overflow_y_scrollbar()
         .when(Boolean(def), (el) => el.child(head(`Only in ${def.name}`))
-          .children(own.map((p) => item(p, "workspace", p.error ? "error" : global.some((g) => g.name === p.name) ? "replaces global" : "")))
+          .children(cut(drawn[0], (p) => (global.some((g) => g.name === p.name) ? "replaces global" : "")))
           .when(!own.length, (el) => el.child(div().px(14).text_size(12).text_color(t.dim).child("None yet."))))
         .child(head("Every workspace"))
-        .children(global.map((p) => item(p, "global", p.error ? "error" : own.some((o) => o.name === p.name) ? "replaced here" : "")))
+        .children(cut(drawn[1], (p) => (own.some((o) => o.name === p.name) ? "replaced here" : "")))
         .when(!global.length, (el) => el.child(div().px(14).text_size(12).text_color(t.dim).child("None yet."))));
 
     // Esc, and Cmd/Ctrl+W, reach a dialog as Herdr's actions, never as keys: claim them here.
