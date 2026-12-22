@@ -473,6 +473,7 @@ export default class Inbox extends View {
     if (SCOPE === scope) return;
     SCOPE = scope;
     this.away = null;
+    this.paged = null; this.stepPaged = null; // the other scope's rows start at their first ones
     this.tick(cx);
     cx.notify();
   }

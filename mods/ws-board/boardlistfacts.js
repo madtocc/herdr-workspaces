@@ -20,12 +20,12 @@ export const GITHUB_CEILING = 30;
 // 100 in 18-19 ms don't count: the figure is 30, the real-card one. Raise it only with a timing of real cards.
 export const BOARD_TIMED = 30;
 export const LIST_TIMED = 30;
-export const GITHUB_TIMED = 30;
+export const GITHUB_TIMED = null; // not timed (see GITHUB_CEILING)
 
 const CEILINGS = { board: BOARD_CEILING, list: LIST_CEILING, github: GITHUB_CEILING };
 const TIMED = { board: BOARD_TIMED, list: LIST_TIMED, github: GITHUB_TIMED };
 export const ceilingOf = (view) => CEILINGS[view] ?? BOARD_CEILING;
-export const timedOf = (view) => TIMED[view] ?? BOARD_TIMED;
+export const timedOf = (view) => (view in TIMED ? TIMED[view] : BOARD_TIMED);
 
 // An unfolded GROUP or spec card's slice rows, all folds together: at most this many in one render, taken out of the
 // view's ceiling (a slim row costs less than a card; counted as one all the same). Each fold past its share ends

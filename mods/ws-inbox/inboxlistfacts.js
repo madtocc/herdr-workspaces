@@ -6,12 +6,12 @@ import { listsLayout, layout, drawnOf } from "./longlistfacts.js";
 
 // Rows Needs you draws at most, across all its sections, the steps of the Review cards' To try lists included (see
 // TRY_ROWS). 100, as many as INBOX_TIMED: its rows are cards with no agent area, a few lines each, and 100 of them
-// drew in 1-2 ms (the board's 30 is for cards with an agent, about 1 ms each).
+// drew in 6-8 ms (the board's 30 is for cards with an agent, about 1 ms each).
 export const INBOX_CEILING = 100;
-// How many rows of this screen were really timed (scripts/check-long-lists.mjs fails when the ceiling is over it). Sandbox,
-// 2026-12-21, Herdr 0.1.21, render() of Everywhere's 200 cards in Review from `sandbox.sh long`, each with 10 To try steps:
-// 30 rows (steps included) drew in 1-2 ms, 100 in 1-2 ms, 200 in 2 ms. Held to 100, not 200: a row with a button, or one
-// opened in place with its panel, costs more than the plain card timed.
+// How many rows of this screen were really timed (scripts/check-long-lists.mjs fails when the ceiling is over it).
+// Sandbox, 2026-12-22, Herdr 0.1.21, the whole render(), its window at normal priority: 40 of 200 cards in Review with
+// 60 To try steps drew in 5-8 ms, and 100 Allow rows (a check nobody allowed) in 7-8 ms. A row opened in place wasn't
+// timed.
 export const INBOX_TIMED = 100;
 
 // A Review card's To try steps, all the drawn cards' together: at most this many step rows in one render, taken out of

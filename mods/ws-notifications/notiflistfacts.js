@@ -4,13 +4,12 @@
 import { listsLayout, drawnOf, moreLine, earlierLine } from "./longlistfacts.js";
 
 // Rows the bell draws at most, across Needs you and Updates. A row is a title, a time, a detail, a place line and a
-// quiet ×, lighter than a board card (which has an agent area). Timed in the sandbox on 2026-12-21 (Herdr 0.1.21),
-// render() with 200 Needs you rows and 400 updates in the list (a sandbox-only patch fed the Needs you rows; the
-// whole render, building the list included): 30 rows drew in 3-5 ms, 100 in 6-12 ms, 200 in 11-14 ms. Held to the
-// board's 30 (scripts/check-long-lists.mjs counts it).
+// quiet ×, lighter than a board card (which has an agent area). Timed in the sandbox on 2026-12-22 (Herdr 0.1.21, the
+// whole render(), its window at normal priority), building the list included, with 100 Allow rows and 50 updates in the
+// list: 30 rows drew in 3-5 ms, 100 in 7-8 ms. Held to the board's 30 (scripts/check-long-lists.mjs counts it).
 export const BELL_CEILING = 30;
-// How many bell rows were really timed (scripts/check-long-lists.mjs fails when the ceiling is over it): the 100 above, in
-// 6-12 ms; the 200 (11-14 ms) isn't counted, since a row with a button or an open panel costs more than the plain ones timed.
+// How many bell rows were really timed (scripts/check-long-lists.mjs fails when the ceiling is over it): the 100
+// above. A row opened in place wasn't timed.
 export const BELL_TIMED = 100;
 // The height of the line under a cut section ("180 more · Show 20 more") and of "Show 20 earlier" above one, so the
 // popup's height can add them up.

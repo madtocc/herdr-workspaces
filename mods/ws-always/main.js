@@ -21,6 +21,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { shared, setShared, theme, checking, home, appHome, readTextFile, writeTextFile, exec, run, knownAgents, pickFolder, pickFiles, openOverlay } from "herdr";
+import { turnsDraw, listDraw } from "./alwayslistfacts.js";
 import {
   SAMPLE, STORE_KEY, ASK_KEY, ANSWER_KEY, OPEN_KEY, pushAsk, newAgent, newWatch, previewSample, resolveUntil, watchGaps,
   chatPath, chatInDir, parseChat, chatBelongs, localIso, awayRecap, statePath, parseState,
@@ -80,8 +81,6 @@ const ASK_WAIT_MS = 15000;
 const waitFor = (what) => (what === "draft" ? 125000 : ASK_WAIT_MS);
 // What the empty Watch instructions box shows: a real example of what people write.
 const WATCH_EXAMPLE = "Watch a teammate's messages in selected channels and my open tasks. Tell me when they ask for something, priorities change, or a promise is due soon. Keep the rest for my daily recap.";
-// Lists drawn in one render (channels, people): the first matches, then "N more — type to filter" (the 50 ms budget).
-const LIST_CAP = 30;
 const KIND_NAMES = { slack: "Slack", markdown: "Markdown", custom: "Custom" };
 // herdr-ws-secret's refusals (exit 125), in the person's words; anything else is the reader's own { ok: false, error }.
 const SECRET_WHY = { not_found: "That secret isn't in Secrets any more: pick another, or add it", expired: "That secret has expired: put it again in Secrets",
@@ -568,8 +567,9 @@ export default class Agent extends View {
     const findings = Object.fromEntries([...(a.report?.active ?? []), ...(a.report?.tracked ?? []), ...(a.report?.resolved ?? [])].map((f) => [f.id, f]));
     if (c?.corrupt) out.push(div().id("always-chat-bad").text_size(12.5).text_color(t.blocked).child(`The conversation's file is damaged (${c.corrupt}). It's left as it is.`));
     const turns = c?.turns ?? [];
-    if (turns.length > 30) out.push(div().id("always-chat-earlier").text_size(11.5).text_color(t.dim).child(`${turns.length - 30} earlier messages are kept and used`));
-    turns.slice(-30).forEach((m, i) => {
+    const drawn = turnsDraw(turns); // the last TURNS_CEILING (alwayslistfacts.js)
+    if (drawn.earlier) out.push(div().id("always-chat-earlier").text_size(11.5).text_color(t.dim).child(`${drawn.earlier} earlier messages are kept and used`));
+    drawn.rows.forEach((m, i) => {
       const id = `always-turn-${i}`;
       const f = m.finding ? findings[m.finding] : null;
       const el = v_flex().id(id).mt(8).pl(10).border_l(2).border_color(m.role === "me" ? t.accent : m.error ? t.blocked : t.border)
@@ -1020,17 +1020,18 @@ export default class Agent extends View {
     const step = (id, text) => div().id(id).mt(14).mb(6).text_size(11.5).font_medium().text_color(t.muted).child(text);
     const note = (id, text, tone = "dim") => div().id(id).mt(4).text_size(11.5).text_color(t[tone] ?? t.dim).child(text);
     const search = (key) => h_flex().mt(6).h(28).px(8).items_center().rounded(6).border_1().border_color(t.input).bg(t.background).child(this.box(key) ? Input.new(this.box(key)).w_full().text_size(12.5).text_color(t.foreground) : null);
-    // A list capped at LIST_CAP rows per render: the rest are found by typing.
+    // A list draws its first LIST_CEILING matches (alwayslistfacts.js): the rest are found by typing.
     const list = (idp, items, on, toggle, label) => {
       const q = this.val(idp === "ch" ? "slchan" : "slpeople").toLowerCase();
       const hits = q ? items.filter((x) => String(x.name).toLowerCase().includes(q) || String(x.displayName ?? "").toLowerCase().includes(q)) : items;
-      const rows = hits.slice(0, LIST_CAP).map((x, i) => h_flex().id(`always-sl-${idp}-${i}`).h(26).px(8).gap(8).items_center().rounded(4).cursor_pointer()
+      const drawn = listDraw(hits);
+      const rows = drawn.rows.map((x, i) => h_flex().id(`always-sl-${idp}-${i}`).h(26).px(8).gap(8).items_center().rounded(4).cursor_pointer()
         .when(on(x), (el) => el.bg(t.selected)).hover((st) => st.bg(t.selected)).text_size(12.2)
         .on_click((_e, cx) => { toggle(x); cx.notify(); })
         .child(div().w(14).flex_none().text_color(on(x) ? t.accent : t.dim).child(on(x) ? "✓" : "○"))
         .child(div().flex_1().min_w(0).truncate().child(label(x))));
       return v_flex().id(`always-sl-${idp}-list`).mt(4).flex_none().children(rows)
-        .when(hits.length > LIST_CAP, (el) => el.child(note(`always-sl-${idp}-more`, `${hits.length - LIST_CAP} more — type to filter`)))
+        .when(drawn.more > 0, (el) => el.child(note(`always-sl-${idp}-more`, `${drawn.more} more — type to filter`)))
         .when(!hits.length, (el) => el.child(note(`always-sl-${idp}-none`, q ? "None match" : "None listed")));
     };
     const chanLabel = (c) => (c.kind === "dm" ? c.name : c.kind === "private" ? `🔒 ${c.name}` : `#${c.name}`);

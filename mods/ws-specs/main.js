@@ -1947,7 +1947,7 @@ export default class Specs extends View {
       if (d && d.group !== "unreadable") { const l = this.decisionLists(d); lists = [{ key: "reviews", total: l.ordered.length }, { key: "notReviewed", total: l.notReviewed.length }]; at = `d:${this.sel}`; }
     } else if (this.tab === "maps") {
       const m = this.selectedMap();
-      if (m && m.group !== "unreadable") { lists = [{ key: "components", total: componentRows(m).length }]; at = `m:${this.mapSel}`; }
+      if (m && m.group !== "unreadable") { lists = [{ key: "components", total: componentRows(m).length }, { key: "drills", total: drillRows(m).length }]; at = `m:${this.mapSel}`; }
     }
     const p = this.detailPaged;
     return detailDraw(lists, { paged: p && at && p.at === at ? p : null });
@@ -2835,15 +2835,20 @@ export default class Specs extends View {
       ...(cw ? drawnOf(componentRows(m), cw) : []).map((c, i) => this.componentEl(t, key, c, i)),
       this.moreRow(`specs-c-more-${key}`, cw, false, t, (p) => this.detailPage(p)),
     ].filter(Boolean)));
-    const dr = drillRows(m);
-    if (dr.length) out.push(this.section(t, "Drills down to", null, dr.map((d, i) => {
+    const dr = drillRows(m), dw = this.detailDrawn().windows.get("drills");
+    if (dr.length) out.push(this.section(t, "Drills down to", null, [
+      this.earlierRow(`specs-dr-earlier-${key}`, dw, t, (p) => this.detailPage(p)),
+      ...(dw ? drawnOf(dr, dw) : []).map((d) => {
+      const i = dr.indexOf(d);
       const go = d.target && this.maps.some((x) => x.id === d.target);
       return h_flex().id(`specs-m-drill-${key}-${i}`).flex_none().gap(8).items_center().text_size(12.5)
         .when(go, (el) => el.cursor_pointer().hover((s) => s.text_color(t.accent)).tooltip(`Show ${d.target}`).on_click((_e, cx) => this.selectMap(d.target, cx)))
         .child(div().flex_none().font_family(mono()).text_size(12).text_color(t.muted).child(d.component))
         .child(div().flex_none().text_color(t.dim).child("→"))
         .child(div().flex_1().min_w(0).truncate().child(d.target ? `${d.label} · ${d.target}` : `${d.label} · ${d.href} isn't a map Herdr found`));
-    })));
+    }),
+      this.moreRow(`specs-dr-more-${key}`, dw, false, t, (p) => this.detailPage(p)),
+    ].filter(Boolean)));
     const rendered = tilde(this.mapList?.renderedDir ?? "");
     out.push(div().pt(14).child(this.quiet(t, `Open in browser renders a copy of the map with each part's decisions stamped on${rendered ? ` into ${rendered}` : ""} and opens it; the map file itself never changes.${where ? ` Update map starts an agent (what Start a spec starts with) ${where}.` : ""}`)));
     return out;

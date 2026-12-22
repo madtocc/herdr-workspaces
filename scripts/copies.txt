@@ -51,6 +51,9 @@ slicetable.js ws-board ws-specs
 # same rule (the board now; Specs, the bell and Needs you take a copy). `*`: every mod that carries it.
 longlistfacts.js ws-board *
 
+# The model boxes ("Other model…") draw at most the same rows, by the same rule.
+modellistfacts.js ws-new-menu ws-presets ws-automations ws-agents
+
 # Every maker of cards picks the next id by one rule (the board, Notes' Move to the board, an automation's card).
 idfacts.js ws-board ws-notes ws-switcher
 
