@@ -46,6 +46,7 @@ function put(f, id, kind, name) {
 export function takeOut(f, key) {
   f.said = null;
   pickedPeople(f); // whose DM it is stays known, for a link to it later
+  if (f.link?.state === "full") f.link.state = "new";
   f.waits = arr(f.waits).filter((w) => w.ask !== key);
   delete f.chans[key]; delete f.kinds[key];
 }
@@ -139,21 +140,25 @@ export function linkTyped(f, text) {
 }
 // A new link judged: at once when Slack needn't be asked, else in the next look-up. origin: the account's workspace address,
 // when it's known. A workspace can change its address, so before a first link is called another's, that look-up reads the
-// account's own again (own).
-export function linkLook(f, origin) {
+// account's own again (own). next: it follows another link pasted with it, so what was said of that look-up stays.
+export function linkLook(f, origin, next = false) {
   const l = f.link, sure = f.sure?.connection === f.connection ? f.sure.origin : null;
   if (l?.state !== "new") return;
-  f.said = null;
+  if (!next) f.said = null;
   if (!l.id) l.state = "none"; else if (Object.hasOwn(f.chans, l.id)) hadIt(f); else if (count(f) >= PICKS_MAX) l.state = "full"; else if (elsewhere(l, sure)) l.state = "other";
   else Object.assign(l, { state: "look", own: elsewhere(l, origin) });
 }
 const elsewhere = (l, origin) => Boolean(l.host && origin && origin !== `https://${l.host}.slack.com`);
-const hadIt = (f) => { f.said = `${talkWords(talk(f), f.link.id)} is in the list already.`; f.link = null; };
+const hadIt = (f) => { say(f, `${talkWords(talk(f), f.link.id)} is in the list already.`); f.link = null; };
+// Said beside what's said already: whatever the person does next clears it (press, takeOut, linkLook, Try again).
+const say = (f, ...words) => { f.said = [...new Set([f.said, ...words].filter(Boolean))].join(" ") || null; };
 // Whose DM this is, when a look-up found it for somebody picked here (null: nobody known).
 const dmOf = (f, id) => { const u = f.who?.[Object.keys(f.dms ?? {}).find((x) => f.dms[x] === id)]; return u ? personName(u) : null; };
 function takeLink(f, answer) {
   const l = f.link, of = (x) => (answer?.ok ? arr(x).find((y) => y?.ask === l.id) : null), x = of(answer?.talks);
-  if (elsewhere(l, answer?.ok ? answer.origin : null)) { l.state = "other"; return; }
+  // Looked for and not found: the address that's known may be an old one, so the link is judged as if none were.
+  if (answer?.ok && answer.own) l.own = false;
+  if (elsewhere(l, answer?.ok && !l.own ? answer.origin : null)) { l.state = "other"; return; }
   if (!x || x.id !== l.id) { const why = of(answer?.missing)?.why; l.state = why === "not_found" ? "gone" : why === "no_permission" ? "refused" : "failed"; l.why = answer?.ok ? null : saidWhy(answer); return; }
   const name = x.kind === "channel" ? x.name || l.id : x.kind === "dm" ? dmOf(f, l.id) : null;
   if (Object.hasOwn(f.chans, l.id)) hadIt(f); else if (count(f) >= PICKS_MAX) l.state = "full"; else if (name) { put(f, l.id, x.kind, name); f.link = null; } else { l.state = "name"; l.kind = x.kind; }
@@ -178,7 +183,7 @@ export function linkSays(f, account, me, origin = f.origin) {
     case "name": return { text: l.kind === "dm" ? `That's a DM in ${account}. Who is it with?` : `That's a group DM in ${account}. What should it be called here?`, tone: "muted" };
     case "other": return { text: `That link is from another Slack workspace (${l.host}.slack.com). Paste one copied in ${account}.`, tone: "working" };
     case "full": return { text: FULL, tone: "working" };
-    case "gone": return { text: `Slack can't open that conversation for ${account}: it's gone, ${l.host && !origin ? `${me} isn't in it, or it's from another Slack workspace (${l.host}.slack.com).` : `or ${me} isn't in it.`}${l.host ? "" : " This link doesn't say which workspace it's from. Slack's own Copy link gives one that does."}`, tone: "working" };
+    case "gone": return { text: `Slack can't open that conversation for ${account}: it's gone, ${l.host && (!origin || l.own) ? `${me} isn't in it, or it's from another Slack workspace (${l.host}.slack.com).` : `or ${me} isn't in it.`}${l.host ? "" : " This link doesn't say which workspace it's from. Slack's own Copy link gives one that does."}`, tone: "working" };
     case "none": return { text: "That link doesn't go to a conversation. Paste one to a channel, a DM or a group DM, or to a message in one.", tone: "working" };
     case "refused": return { text: `Slack doesn't let this account open that conversation. ${REGRANT.slack}, then try again.`, tone: "working", again: true, regrant: true };
     case "failed": return { text: `${l.why ?? "Slack couldn't check that link"}. What you picked stays.`, tone: "working", again: true };
@@ -208,7 +213,7 @@ export function takeLook(f, t, answer) {
   if (!f || !t || f.looking !== t) return false;
   f.looking = null;
   if (answer?.ok && answer.origin) f.origin = answer.origin;
-  if (answer?.ok && t.own) f.sure = { connection: t.connection, origin: f.origin };
+  if (answer?.ok && t.own && answer.own) f.sure = { connection: t.connection, origin: f.origin };
   for (const id of t.handles) (f.handles ??= {})[id] = String((answer?.ok && answer.handles?.[id]) || "");
   if (t.handles.length) tellApart(f);
   const mine = arr(f.waits).filter((w) => t.asks.includes(w.ask)), by = { twice: [], named: [], not_found: [], no_permission: [], failed: [] };
@@ -227,11 +232,11 @@ export function takeLook(f, t, answer) {
   }
   f.waits = arr(f.waits).filter((w) => !mine.includes(w) || w.failed);
   const none = by.not_found, failed = answer?.ok ? `Slack couldn't check ${theDms(by.failed)}` : saidWhy(answer);
-  f.said = [none.length ? `You have no DM with ${none.length > 1 ? `${none.slice(0, -1).join(", ")} or ${none.at(-1)}` : none[0]} in Slack, so there is nothing to read.` : "",
+  say(f, none.length ? `You have no DM with ${none.length > 1 ? `${none.slice(0, -1).join(", ")} or ${none.at(-1)}` : none[0]} in Slack, so there is nothing to read.` : "",
     by.no_permission.length ? `Slack doesn't let this account open ${theDms(by.no_permission)}. ${REGRANT.slack}, then try again.` : "",
     by.failed.length ? `${failed}. What you picked stays.` : "",
-    by.twice.length ? `${capital(theDms(by.twice))} ${by.twice.length > 1 ? "were" : "was"} picked already.` : "", ...by.named].filter(Boolean).join(" ") || null;
-  if (t.link && f.link === t.link) { const s = f.said; f.said = null; takeLink(f, answer); f.said = [s, f.said].filter(Boolean).join(" ") || null; }
+    by.twice.length ? `${capital(theDms(by.twice))} ${by.twice.length > 1 ? "were" : "was"} picked already.` : "", ...by.named);
+  if (t.link && f.link === t.link) takeLink(f, answer);
   return true;
 }
 // What the form says about its look-ups: the last one's words, and whether a pick still waits for one that works (Try again

@@ -322,11 +322,11 @@ export async function identity(account, opts = {}) {
 // Setup's search: channels and people whose names match the words (20 each a page; after: { ch, us }, an earlier answer's
 // cursors). Names and ids only: { me, channels: [{ id, name, kind: "public" | "private", archived? }], users: [{ id, name (the
 // handle, when it was read), displayName, title? }], missed ({ what: "channels" | "people", why: "no_permission" | "failed" }
-// when Slack gave no answer to that search alone), origin, cursors, usage, calls }. All of it is read from
+// when Slack gave no answer to that search alone), origin, own, cursors, usage, calls }. All of it is read from
 // Slack's answers themselves (never the run's words), so nobody is left out and no name stands by another's id.
 // People of one name on a page get their handles, from their profiles, in the same run. One it left out, or somebody of that
 // name found elsewhere, gets theirs from a look-up (talks, by id). The workspace's address comes from the account's own entry
-// among the people, or from the channels' links: never from another person's, who can be from another company.
+// among the people (own), or from the channels' links: never from another person's, who can be from another company.
 const PROFILES_MAX = 10;
 export async function browse(account, { query, after = null } = {}, opts = {}) {
   const q = label(query, 80);
@@ -352,8 +352,8 @@ export async function browse(account, { query, after = null } = {}, opts = {}) {
   const never = off.find((x) => !x.errors.length);
   if (never && (off.length < 2 || off.every((x) => !x.errors.length))) throw misshapen(r, `The read run didn't search for ${never.what}`);
   if (off.length > 1) throw new RunError("failed", "Slack's search failed", { usage: r.usage });
-  const handles = handlesOf(r), plain = ({ host, ...x }) => x;
-  return { me, channels: (found?.list ?? []).map(plain), users: (people?.list ?? []).map((u) => ({ ...plain(u), name: handles[u.id] ?? "" })), missed: off[0] ? { what: off[0].what, why: listRefused(off[0], 0) === "no_permission" ? "no_permission" : "failed" } : null, origin: ownAddress(people?.list, me) ?? addressOf(found?.list),
+  const handles = handlesOf(r), plain = ({ host, ...x }) => x, own = ownAddress(people?.list, me);
+  return { me, channels: (found?.list ?? []).map(plain), users: (people?.list ?? []).map((u) => ({ ...plain(u), name: handles[u.id] ?? "" })), missed: off[0] ? { what: off[0].what, why: listRefused(off[0], 0) === "no_permission" ? "no_permission" : "failed" } : null, origin: own ?? addressOf(found?.list), own: Boolean(own),
     cursors: { ch: found?.next ?? null, us: people?.next ?? null }, usage: r.usage, calls: r.calls };
 }
 

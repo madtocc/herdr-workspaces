@@ -809,7 +809,7 @@ export default class Agent extends View {
       out.push(head("always-sl-picks-head", "It will read"), v_flex().id("always-sl-picks").children(page.rows.map((x, i) => h_flex().id(`always-sl-pick-${i}`).h(30).gap(10).items_center().border_b(1).border_color(t.border).text_size(12.5)
         .child(div().flex_1().min_w(0).truncate().child(x.name)).child(div().flex_none().text_size(11.5).text_color(x.state === "failed" ? t.working : t.muted).child(x.kind))
         .child(h_flex().id(`always-sl-out-${i}`).w(22).h(22).flex_none().items_center().justify_center().rounded(4).cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.selected).text_color(t.foreground)).tooltip("Take it out")
-          .on_click((_e, cx) => { takeOut(f, x.key); cx.notify(); }).child("×")))), ...page.nav);
+          .on_click((_e, cx) => { takeOut(f, x.key); this.slackLink(a, cx, true); cx.notify(); }).child("×")))), ...page.nav);
     }
     if (said) out.push(h_flex().id("always-sl-said").mt(6).gap(10).items_start().child(div().flex_1().min_w(0).text_size(11.5).text_color(t.working).child(said.text))
       .when(said.again, (el) => el.child(link("always-sl-again", "Try again", (cx) => this.lookTalks(a, cx, true)))));
@@ -840,19 +840,19 @@ export default class Agent extends View {
   slackOrigin(a, f) { return this.slackIs(a, f)?.origin ?? f.origin ?? null; }
   // A link pasted into Slack's box is looked at by itself after a short pause, or on Enter. What it is can be plain at once
   // (one already in the list, or that goes to no conversation); else the next look-up asks Slack what it opens.
-  slackLink(a, cx, now = false) {
+  slackLink(a, cx, now = false, next = false) {
     const f = this.form;
     linkTyped(f, this.val("slchan"));
     const l = f.link, go = (cx) => {
       if (this.form !== f || f.link !== l || l.state !== "new" || !f.connection) return;
-      linkLook(f, this.slackOrigin(a, f));
+      linkLook(f, this.slackOrigin(a, f), next);
       if (!f.link) this.slackNext(a, cx);
       this.lookTalks(a, cx);
     };
     if (l?.state === "new") { if (now) go(cx); else cx.timer.after(LINK_PAUSE_MS, go); }
   }
   // The link's conversation is in the list: the box goes on with the next link pasted with it, or is free again.
-  slackNext(a, cx) { this.box("slchan").set_value(restOf(this.val("slchan"))); this.slackLink(a, cx, true); }
+  slackNext(a, cx) { this.box("slchan").set_value(restOf(this.val("slchan"))); this.slackLink(a, cx, true, true); }
   // Slack's form is back as it was left, or on another account: a link added meanwhile leaves the box, and what still waits is
   // looked up.
   slackBack(a, cx) {

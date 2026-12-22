@@ -303,29 +303,29 @@ export async function browse({ ws, connection, query = "", after = null, runOpts
   }
   const q = label(from?.q ?? query, 80);
   const next = got.cursors.ch || got.cursors.us ? packNext({ s: "slack", q, ch: got.cursors.ch, us: got.cursors.us }) : null;
-  // The workspace's address, learned once from the account's own entry or the channels' links: kept on the connection, where
-  // every link of what it reads is built from it. One that's known is never replaced by a search.
-  const origin = await keepOrigin(ws, c, got.origin);
+  // The workspace's address, from the account's own entry or the channels' links: kept on the connection, where every link of
+  // what it reads is built from it. One that's known is only replaced by the account's own entry.
+  const origin = await keepOrigin(ws, c, got.origin, got.own);
   return { ok: true, query: q, team: c.identity.team, teamName: c.identity.teamName, origin, me: { id: c.identity.user, name: c.identity.userName },
     channels: got.channels, users: got.users, missed: got.missed, next, more: Boolean(next), usage: got.usage };
 }
 
-// The address of a Slack account's workspace: the one it has, else the one found now, kept. again: it was looked up anew, from
-// the account's own entry, so it replaces another one (a workspace can change its address).
-async function keepOrigin(ws, c, found, again = false) {
+// The address of a Slack account's workspace: the one it has, else the one found now, kept. own: found in the account's own
+// entry, so it's surely its own, and replaces another one (a workspace can change its address).
+async function keepOrigin(ws, c, found, own = false) {
   const had = c.identity.origin ?? null;
-  if (!found || found === had || (had && !again)) return had;
+  if (!found || found === had || (had && !own)) return had;
   await withLock(() => {
     const f = readConnections(ws);
-    writeConnections(ws, { ...f, connections: f.connections.map((x) => (x.id === c.id && identityMatches(x.identity, c.identity) && (again || !x.identity.origin) ? { ...x, identity: { ...x.identity, origin: found } } : x)) });
+    writeConnections(ws, { ...f, connections: f.connections.map((x) => (x.id === c.id && identityMatches(x.identity, c.identity) && (own || !x.identity.origin) ? { ...x, identity: { ...x.identity, origin: found } } : x)) });
   });
   return found;
 }
 
 // What picked people and pasted links open on a Slack account, for Setup: { ok, talks: [{ ask, id, kind, name? }], missing:
-// [{ ask, why }], handles { "<person id>": "avery" }, origin }, after checking it's still the verified account. While the
+// [{ ask, why }], handles { "<person id>": "avery" }, origin, own }, after checking it's still the verified account. While the
 // workspace's address isn't known (just added, no search yet), or it's asked for again (own), the same run looks the account's
-// own name up for it: a DM's links and a pasted one are judged by it.
+// own name up for it: a DM's links and a pasted one are judged by it (own in the answer: it was found there).
 export async function talks({ ws, connection, ids = "", handles = "", own = false, runOpts = {} }) {
   if (!plainWs(ws) || !connId(connection)) throw new ConnectorError("usage", "talks needs --ws and --connection c-…");
   const c = readConnections(ws).connections.find((x) => x.id === connection && x.service === "slack");
@@ -339,7 +339,7 @@ export async function talks({ ws, connection, ids = "", handles = "", own = fals
     const why = await notTheSame(ws, c, got.me);
     return { ok: false, outcome: "identity", error: `${why}: nothing was looked up` };
   }
-  return { ok: true, talks: got.talks, missing: got.missing, handles: got.handles, origin: await keepOrigin(ws, c, got.origin, own), usage: got.usage };
+  return { ok: true, talks: got.talks, missing: got.missing, handles: got.handles, origin: await keepOrigin(ws, c, got.origin, true), own: Boolean(got.origin), usage: got.usage };
 }
 
 // GitHub's list for Setup: who the login is (the same user id as added, else nothing is listed), then one page of the
