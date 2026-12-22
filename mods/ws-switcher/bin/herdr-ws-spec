@@ -104,10 +104,12 @@ function fail(msg, code = 1, json = null) {
 // Files and git
 
 const read = (p) => { try { return fs.readFileSync(p, "utf8"); } catch { return null; } };
-// Whether something is there that can't be read (no permission, a disk that fails): never said of what isn't there.
-const cantRead = (fn) => { try { fn(); return false; } catch (e) { return !["ENOENT", "ENOTDIR", "EISDIR"].includes(e?.code); } };
-const darkFile = (p) => cantRead(() => fs.readFileSync(p));
-const darkDir = (p) => cantRead(() => fs.readdirSync(p));
+// Whether something is there that can't be read (no permission, a disk that fails, a link to a disk that's away): never said
+// of what isn't there.
+const isLink = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
+const cantRead = (p, fn) => { try { fn(p); return false; } catch (e) { return e?.code === "ENOENT" ? isLink(p) : !["ENOTDIR", "EISDIR"].includes(e?.code); } };
+const darkFile = (p) => cantRead(p, fs.readFileSync);
+const darkDir = (p) => cantRead(p, fs.readdirSync);
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
 const expand = (p) => {
@@ -262,9 +264,9 @@ function reposOf(w) {
   return list;
 }
 
-// A repo's worktrees other than its main checkout: [{ path, branch }], at most MAX_TREES. dark: gets the repo's name when git
+// A repo's worktrees other than its main checkout: [{ path, branch }], at most max. dark: gets the repo's name when git
 // can't list them.
-function worktreesOf(repo, dark = []) {
+function worktreesOf(repo, dark = [], max = MAX_TREES) {
   const r = git(repo.path, ["worktree", "list", "--porcelain"], 5000);
   if (r.code !== 0) { dark.push(repo.name); return []; }
   const list = [];
@@ -277,7 +279,7 @@ function worktreesOf(repo, dark = []) {
     else if (line === "" && cur) { list.push(cur); cur = null; }
   }
   const main = real(repo.top ?? repo.path);
-  return list.filter((t) => !t.bare && !t.prunable && real(t.path) !== main && isDir(t.path)).slice(0, MAX_TREES);
+  return list.filter((t) => !t.bare && !t.prunable && real(t.path) !== main && isDir(t.path)).slice(0, max);
 }
 
 // The default branch: { base: "main", baseRef: "origin/main" }, or a local main/master, or null.
@@ -644,17 +646,18 @@ function guardMe(flags) {
   if (why) fail(why, 2, { ok: false, error: "refused", why: "agent-me" });
 }
 
+const TASKS_WORDS = "the board's tasks folder";
 // The workspace's cards: { id, title, file, status, terminal, tab, branch, worktree, adrs }. dark: gets the names of what
 // couldn't be read.
 function cards(w, dark = []) {
   const dir = `${w.dir}/tasks`;
   const out = [];
-  if (darkDir(dir)) dark.push("the board's tasks folder");
+  if (darkDir(dir)) dark.push(TASKS_WORDS);
   for (const n of listFiles(dir) ?? []) {
     if (!n.endsWith(".md") || n.startsWith(".")) continue;
     const text = read(`${dir}/${n}`);
-    if (text == null && darkFile(`${dir}/${n}`)) dark.push(n.replace(/\.md$/, ""));
     const k = cardFrom(text ?? "", `${dir}/${n}`);
+    if (text == null && darkFile(k.file)) { k.unread = true; dark.push(k.id); }
     // Its front matter never closes, so what it names there isn't read (darkFor).
     if (/^---[ \t]*\r?\n/.test(text ?? "") && !F.splitFront(text)) k.torn = text;
     // The folder a blank Repo cell in its Slices table stands for (slicetable.js rowRepo), as the watch reads it.
@@ -2075,8 +2078,10 @@ function lastChange(checkout, file) {
 // what a branch changed (a spec only on a branch, or one the branch changed: its copy is listed
 // instead of main's). [{ id, slug, home, repo, dir, file, text, checkout, checkoutPath, branch, worktree, merged, … }]
 // dark: gets the names of what couldn't be read (a spec's id, a repo's name). A folder of the workspace that isn't there is
-// one; a folder that isn't a repo is only when it has specs, or a .git that git can't open.
-function specFiles(w, repos, dark = []) {
+// one; a folder that isn't a repo is only when it has specs, or a .git that git can't open. allTrees: every worktree of a repo
+// is read, not only the first MAX_TREES; past those only a spec that names one of the workspace's decisions counts, as asking
+// git about each one a branch is behind on takes seconds.
+function specFiles(w, repos, dark = [], allTrees = false) {
   const out = [];
   const add = (dir, slug, at) => {
     const file = `${dir}/${slug}/${F.SPEC_FILE}`;
@@ -2116,11 +2121,11 @@ function specFiles(w, repos, dark = []) {
     // branch made from an unmerged spec/ branch carries the same spec, and two rows with one id
     // would make both unreadable).
     const copies = new Map();
-    for (const t of worktreesOf(repo, dark)) {
+    for (const [i, t] of worktreesOf(repo, dark, allTrees ? Infinity : MAX_TREES).entries()) {
       const tb = `${t.path}/${F.REPO_SPECS}`;
       if (darkDir(tb)) dark.push(repo.name);
       for (const s of listDir(tb)) if (darkDir(`${tb}/${s}`) || darkFile(`${tb}/${s}/${F.SPEC_FILE}`)) dark.push(`${repo.name}/${s}`);
-      const slugs = listDir(tb).filter((s) => read(`${tb}/${s}/${F.SPEC_FILE}`) !== (mains.get(s)?.text ?? null));
+      const slugs = listDir(tb).filter((s) => { const text = read(`${tb}/${s}/${F.SPEC_FILE}`); return text !== (mains.get(s)?.text ?? null) && (i < MAX_TREES || String(text).toLowerCase().includes(`${w.id.toLowerCase()}/`)); });
       if (!slugs.length) continue;
       dflt ??= defaultBranch(repo.path);
       for (const slug of slugs) {
@@ -2168,6 +2173,7 @@ function resolveDoc(w, sp, name, repos) {
 // there (agentLive), for the build state of a spec nothing of which has started; opts.gone(terminal, started): whether
 // hc says nobody is there (agentGone), for its stalled slices. Only spec list and spec show, which print them, ask hc:
 // without it nobody counts as running, and no slice as stalled but one whose row names no terminal.
+// opts.allTrees: every worktree of a repo, not only the first MAX_TREES: before a decision is said to rest on nothing.
 function collectSpecs(w, opts = {}) {
   const c = opts.c ?? collect(w, { trees: true });
   const repos = c.repos;
@@ -2184,7 +2190,7 @@ function collectSpecs(w, opts = {}) {
   const docText = (file) => { if (!docCache.has(file)) docCache.set(file, readText(file)); return docCache.get(file); };
   const specs = [];
   const treesBy = new Map();
-  for (const e of specFiles(w, repos, dark)) {
+  for (const e of specFiles(w, repos, dark, opts.allTrees)) {
     const p = F.parseSpec(e.text);
     // A decision as this spec's checkout sees it: its own branch's copy first, then main's, then any.
     const decision = (id) => {
@@ -2778,11 +2784,21 @@ function comesBack(d, seen) {
   const older = d && olderOf(d);
   return older && olderBack(d, older, seen[d.id] ?? null) != null ? { id: older.id, title: older.was.title } : null;
 }
-// What may rest on a decision and can't be read: the specs, cards and repos nobody could read, and a file whose front
-// matter never closes (so what it names there isn't read) when its text has the decision's id.
-function darkFor(all, id) {
-  const has = (text) => String(text).toLowerCase().includes(String(id).toLowerCase());
-  return [...new Set([...all.dark, ...all.specs.filter((x) => x.parsed.errorKind === "front" && has(x.entry.text)).map((x) => x.sp.id), ...all.cards.filter((k) => k.torn && has(k.torn)).map((k) => k.id)])];
+// Whether a text has an id in it, whole: acme/gift isn't in "acme/gift-cards".
+const hasId = (text, id) => new RegExp(`(?<![\\w/-])${String(id).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i").test(String(text ?? ""));
+// Whether the list under a front matter key has an id that reading it as a list doesn't give: one that never closes.
+function tornList(text, key, id) {
+  const m = new RegExp(`^${key}[ \\t]*:(.*(?:\\r?\\n(?![A-Za-z_][\\w-]*[ \\t]*:).*)*)`, "m").exec(F.splitFront(text)?.head ?? "");
+  return Boolean(m) && hasId(m[1].replace(/(^|\s)#.*$/gm, "$1"), id);
+}
+// What may rest on a decision and can't be read: the specs, cards and repos nobody could read, and a file that has the
+// decision's id where it isn't read: its front matter never closes, or the list there doesn't. sp: the spec it goes with,
+// never counted, nor its own cards.
+function darkFor(all, id, sp, ownCard) {
+  const lost = (text, torn, key, ids) => (torn ? hasId(text, id) : !(ids ?? []).some((x) => String(x).toLowerCase() === id.toLowerCase()) && tornList(text, key, id));
+  return [...new Set([...all.dark,
+    ...all.specs.filter((x) => x.sp.id !== sp.id && x.sp.status !== "declined" && lost(x.entry.text, x.parsed.errorKind === "front", "decisions", x.sp.decisions?.map((d) => d.id))).map((x) => x.sp.id),
+    ...all.cards.filter((k) => !k.unread && !ownCard(k) && lost(k.torn ?? read(k.file), Boolean(k.torn), "adrs", k.adrs)).map((k) => k.id)])];
 }
 // The agents still reading for a withdrawn spec, one check each: rec, its record.
 const readingFor = (rec) => [...new Map((rec?.decisions ?? []).filter((d) => d.state === "check" && d.check?.terminal && !d.check.say).map((d) => [d.check.run, d.check])).values()];
@@ -2799,7 +2815,7 @@ function withdrawPlan(w, all, s) {
     const d = x.own ? s.decision(x.id) : null;
     if (d?.error) { rows.push({ d, ...W.unreadRow(d.id, d.title || x.title, darkFile(d.file) ? null : d.error) }); continue; }
     if (!d || d.status !== "accepted") continue;
-    rows.push({ d, ...W.planRow(d, { rests: W.restsOn(d.id, { specs, cards: all.cards, except: sp.id, ownCard }), dark: darkFor(all, d.id), started, older: comesBack(d, all.c.seen) }) });
+    rows.push({ d, ...W.planRow(d, { rests: W.restsOn(d.id, { specs, cards: all.cards, except: sp.id, ownCard }), dark: darkFor(all, d.id, sp, ownCard), started, older: comesBack(d, all.c.seen) }) });
   }
   const { builders, stop } = buildersOf(w, all, sp.id);
   const json = { ok: true, plan: true, id: sp.id, title: sp.title, started, card: card ? { id: card.id, title: card.title, file: card.file } : null, kept: W.keptWords(card),
@@ -2816,8 +2832,11 @@ function hcList() {
 // The agents building the spec now, from every terminal its cards (the slice cards of before too) and their rows name, short
 // of the board's last column:
 // { builders: [{ terminal, name, helpers, cards }], stop }. One whose terminal ended, or is back at its shell, and left a
-// helper running: that helper is the builder, and the shell is left open. stop: hc can't say (withdrawfacts.js cantTell).
+// helper running: that helper is the builder, and the shell is left open, as is a helper's own once its agent quit. stop: hc can't
+// say, or a card that may be the spec's can't be read (withdrawfacts.js cantTell, cantReadCards).
 function buildersOf(w, all, id) {
+  const dark = darkDir(`${w.dir}/tasks`) ? [TASKS_WORDS] : all.cards.filter((k) => k.unread || (k.torn && hasId(k.torn, id))).map((k) => k.id);
+  if (dark.length) return { builders: [], stop: W.cantReadCards(dark) };
   const own = all.cards.filter((k) => String(k.spec ?? "").toLowerCase() === id.toLowerCase());
   const terms = new Map(), last = all.board.columns[all.board.columns.length - 1];
   for (const k of own) for (const [t, at, col] of [[k.terminal, k.started, k.status], ...(k.rows ?? []).map((r) => [r.terminal, r.started, r.status])]) {
@@ -2838,6 +2857,7 @@ function buildersOf(w, all, id) {
       if (live.some((x) => x.terminal === h || W.helpersOf(list, x.terminal).includes(h))) continue;
       const r = rowAgent(h);
       if (r.unknown) stop = W.cantTell([{ terminal: h, unknown: true }]);
+      else if (!r.live) continue; // back at its shell, or ended meanwhile: what it started is in this list by itself
       live.push({ terminal: h, ...r });
     }
   }
@@ -2959,8 +2979,9 @@ function cmdSpecWithdraw(w, all, id, flags) {
   }
   // Decided on what is there once no spec start, and no other withdrawal, can run in between.
   const file = s.sp.file;
+  if (darkDir(`${w.dir}/tasks`)) look(); // says so, before the lock that's kept in there
   lockTasks(w);
-  all = collectSpecs(w, {});
+  all = collectSpecs(w, { allTrees: true });
   s = all.specs.find((x) => x.sp.file === file) ?? no(`${s.sp.id} isn't there any more; nothing was changed.`, 2, { ok: false, error: "gone" });
   const { p, todo, next } = look();
   // One of them back, or one it was closed for: nobody is closed twice.
@@ -3030,10 +3051,10 @@ function takeOut(w, d, spec) {
 // The spec as it is once the lock is held, or the end: it was deleted while this waited.
 const stillThere = (all, s0) => all.specs.find((x) => x.sp.file === s0.sp.file) ?? fail(`${s0.sp.id} isn't there any more; nothing was changed.`, 2, { ok: false, error: "gone" });
 // The withdrawn spec, its record and one of its decisions, read again under the lock: { s, sp, all, rec, at, row (facts), release }.
-function withdrawnCtx(w, all, id, did, flags) {
+function withdrawnCtx(w, all, id, did, flags, opts = {}) {
   const s0 = resolveSpec(all, id, flags.at);
   const release = lockTasks(w);
-  all = collectSpecs(w, {});
+  all = collectSpecs(w, opts);
   const s = stillThere(all, s0), { sp } = s;
   const rec = all.state[sp.id]?.withdrawn ?? null;
   const row = did === undefined ? null : sp.withdrawn?.decisions.find((x) => x.id.toLowerCase() === String(did).toLowerCase()) ?? null;
@@ -3055,7 +3076,7 @@ function cmdSpecSettle(w, all, pos, flags) {
   const [id, did, answer] = pos;
   if (!id || !did || !["keep", "out"].includes(answer)) fail("spec settle <id> <decision> keep|out --me", 2);
   personOnly("answers for a decision", flags);
-  const x = withdrawnCtx(w, all, id, did, flags), { s, sp, rec, row, at } = x;
+  const x = withdrawnCtx(w, all, id, did, flags, { allTrees: answer === "out" }), { s, sp, rec, row, at } = x;
   all = x.all;
   if (!rec || !row) fail(`${did} isn't a decision ${sp.id} left when it was withdrawn.`, 2, { ok: false, error: "decision" });
   if (!["ask", "check"].includes(row.state)) fail(`“${row.title}” has its answer already.`, 2, { ok: false, error: "answered", state: row.state });
@@ -3065,8 +3086,8 @@ function cmdSpecSettle(w, all, pos, flags) {
   let state = "kept", why = null, again = null, message = `“${row.title}” stays in force.`;
   if (answer === "out") {
     // Read again: what rests on it now decides, not what did when the spec was withdrawn.
-    const dark = darkFor(all, d.id);
-    const r = W.planRow(d, { rests: W.restsOn(d.id, { specs: all.specs.map((x) => x.sp), cards: all.cards, except: sp.id, ownCard: ownCardTest(sp.id, all.state[sp.id]?.card ?? null) }), dark, older: comesBack(d, all.c.seen) });
+    const ownCard = ownCardTest(sp.id, all.state[sp.id]?.card ?? null), dark = darkFor(all, d.id, sp, ownCard);
+    const r = W.planRow(d, { rests: W.restsOn(d.id, { specs: all.specs.map((x) => x.sp), cards: all.cards, except: sp.id, ownCard }), dark, older: comesBack(d, all.c.seen) });
     // Nobody can say yet, so it isn't answered: it stays in force and goes on waiting.
     if (r.can === "dark") fail(`${W.staysWords(r)} Take it out once Herdr can read ${dark.length > 1 ? "them" : "it"}, or keep it.`, 2, { ok: false, error: "dark" });
     if (r.can !== "free") { state = "stays"; why = r.whyAll; message = W.staysWords(r); }
@@ -4806,7 +4827,7 @@ function cmdSpec(w, pos, flags) {
   if (!flags.help) tooMany(`spec ${sub}`, pos, sub === "review" && flags.batch !== undefined ? { "spec review": flags.batch === true ? 2 : 1 } : SPEC_TAKES);
   if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, cards, review, start, done, unstart, sync, withdraw, put-back, delete, settle, code-check or found", 2);
   // spec list and spec show print the build state, so they alone ask hc whether a card's agent runs.
-  const all = collectSpecs(w, sub === "list" || sub === "show" ? { live: agentLive, gone: agentGone } : {});
+  const all = collectSpecs(w, sub === "list" || sub === "show" ? { live: agentLive, gone: agentGone } : { allTrees: sub === "withdraw" });
   if (sub === "list") { noteSpecsSeen(w, all); return cmdSpecList(w, all); }
   if (sub === "show") return cmdSpecShow(w, all, pos[0], flags);
   if (sub === "check") return cmdSpecCheck(w, all, pos[0], flags);

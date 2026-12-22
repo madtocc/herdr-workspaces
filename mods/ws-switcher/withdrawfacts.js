@@ -102,6 +102,7 @@ export function decideRows(rows, picks, { asShown = false } = {}) {
 // "“Gift codes are single use” stays in force: Checkout builds on it."
 export const staysWords = (r) => `${quoted(r.title)} stays in force: ${lowerFirst(r.whyAll ?? r.why)}.`;
 // Only a word of ours starts small: a spec's title or a card's id keeps its capital.
+const upFirst = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const lowerFirst = (s) => String(s ?? "").replace(/^(It's|Its|Only) /, (m) => m.toLowerCase());
 export const failedWords = (r, why) => `${quoted(r.title)} couldn't be changed (${why}). It stays in force until you answer.`;
 
@@ -174,6 +175,8 @@ export function cantTell(agents) {
   if (!dark.length) return null;
   return { ok: false, error: "unknown", message: `Herdr can't tell whether an agent in ${wordList(dark.map((a) => a.terminal))} is building this. Nothing was changed; try again.` };
 }
+// The same for a card that can't be read and may be the spec's own: it may name an agent.
+export const cantReadCards = (names) => ({ ok: false, error: "unknown", message: `${upFirst(wordList(names))} can't be read, so Herdr can't tell whether an agent is building this. Nothing was changed; try again once ${names.length > 1 ? "they" : "it"} can be read.` });
 const nameOf = (b) => `${b.name} ${b.terminal}`;
 const helperWords = (n) => (n === 1 ? "its helper" : `its ${n} helpers`);
 export const cardWords = (k) => `${[k.id, k.title].filter(Boolean).join(" ")}${k.workspace ? ` in ${k.workspace}` : ""}`;
