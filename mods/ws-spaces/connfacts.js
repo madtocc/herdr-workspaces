@@ -101,7 +101,7 @@ export const READ_TOOLS = {
   slack: {
     identity: ["slack_read_user_profile"],
     browse: ["slack_read_user_profile", "slack_search_channels", "slack_search_users"],
-    talks: ["slack_read_user_profile", "slack_read_channel"],
+    talks: ["slack_read_user_profile", "slack_read_channel", "slack_search_users"],
     watch: ["slack_read_user_profile", "slack_read_channel", "slack_read_thread"],
     lookup: ["slack_read_user_profile", "slack_read_channel"],
   },
@@ -432,7 +432,7 @@ export function pickAccount(f, id, { secret = null } = {}) {
   if (!f || ((f.connection ?? null) === (id ?? null) && (f.secret ?? null) === (secret ?? null))) return false;
   const p = PICKS[f.kind];
   Object.assign(f, { connection: id ?? null, browse: null, me: null, meName: null, gen: (num(f.gen) ?? 0) + 1, ...(p ? { [p.field]: {} } : {}) });
-  if (f.kind === "slack") Object.assign(f, { secret: secret ?? null, team: null, teamName: null, origin: null, people: {}, kinds: {}, waits: [], looking: null, dms: {}, said: null });
+  if (f.kind === "slack") Object.assign(f, { secret: secret ?? null, team: null, teamName: null, origin: null, people: {}, kinds: {}, waits: [], looking: null, dms: {}, link: null, said: null });
   return true;
 }
 // People, those of one name told apart (mark): by their handles, else by a title no other of them has, else by the end of
@@ -530,7 +530,7 @@ export function pickerView(f, { query = "", account = "This account", searches =
   const d = b.data, list = arr(d?.[p.list]), next = d?.next ?? null;
   if (searches) {
     const q = str(query).trim(), stale = Boolean(q) && q !== str(d?.query);
-    if (!list.length && !arr(d?.users).length && !next) return { state: "no_match", text: `Nothing in ${account} matches “${str(d?.query)}”. Try part of a person's or a channel's name.`, actions: [], hits: [], list, next, stale };
+    if (!list.length && !arr(d?.users).length && !next) return { state: "no_match", text: `Nothing in ${account} matches “${str(d?.query)}”. For a group DM, paste a link to any message in it.`, actions: [], hits: [], list, next, stale };
     return { state: "list", actions: next ? ["further"] : [], hits: list, list, next, stale };
   }
   if (!list.length && !next) return { state: "empty", text: EMPTY[f.kind](account, d ?? {}), actions: ["load", "other"], hits: [], list, next };

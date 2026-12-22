@@ -303,30 +303,37 @@ export async function browse({ ws, connection, query = "", after = null, runOpts
   const next = got.cursors.ch || got.cursors.us ? packNext({ s: "slack", q, ch: got.cursors.ch, us: got.cursors.us, who: got.who.map((u) => [u.id, u.displayName, u.name]) }) : null;
   // The workspace's address, learned once from the channels' own links, or (none there) from the people's: kept on the
   // connection, where every link of what it reads is built from it. One that's known is never replaced by a search.
-  const origin = c.identity.origin ?? got.origin ?? got.peopleOrigin ?? null;
-  if (origin && origin !== c.identity.origin) await withLock(() => {
-    const f = readConnections(ws);
-    writeConnections(ws, { ...f, connections: f.connections.map((x) => (x.id === c.id && identityMatches(x.identity, c.identity) ? { ...x, identity: { ...x.identity, origin } } : x)) });
-  });
+  const origin = await keepOrigin(ws, c, got.origin ?? got.peopleOrigin);
   return { ok: true, query: q, team: c.identity.team, teamName: c.identity.teamName, origin, me: { id: c.identity.user, name: c.identity.userName },
     channels: got.channels, users: got.users, handles: got.handles, missed: got.missed, next, more: Boolean(next), usage: got.usage };
 }
 
-// What picked people and pasted conversations open on a Slack account, for Setup: { ok, talks: [{ ask, id, kind, name? }],
-// missing: [{ ask, why }] }, after checking it's still the verified account.
+// The address of a Slack account's workspace: the one it has, else the one found now, kept.
+async function keepOrigin(ws, c, found) {
+  if (c.identity.origin || !found) return c.identity.origin ?? null;
+  await withLock(() => {
+    const f = readConnections(ws);
+    writeConnections(ws, { ...f, connections: f.connections.map((x) => (x.id === c.id && identityMatches(x.identity, c.identity) && !x.identity.origin ? { ...x, identity: { ...x.identity, origin: found } } : x)) });
+  });
+  return found;
+}
+
+// What picked people and pasted links open on a Slack account, for Setup: { ok, talks: [{ ask, id, kind, name? }], missing:
+// [{ ask, why }], origin }, after checking it's still the verified account. While the workspace's address isn't known (just
+// added, no search yet) the same run looks the account's own name up for it: a DM's links and a pasted one are judged by it.
 export async function talks({ ws, connection, ids = "", runOpts = {} }) {
   if (!plainWs(ws) || !connId(connection)) throw new ConnectorError("usage", "talks needs --ws and --connection c-…");
   const c = readConnections(ws).connections.find((x) => x.id === connection && x.service === "slack");
   if (!c) return { ok: false, outcome: "gone", error: "That account isn't in this workspace" };
   if (c.status !== "connected") return { ok: false, outcome: "attention", error: `${c.name} needs attention in Workspace settings > Connectors${c.why ? `: ${c.why}` : ""}` };
   let got;
-  try { got = await slack.talks(c.via.account, { ids: String(ids).split(",").map((x) => x.trim()).filter(Boolean) }, runOpts); }
+  try { got = await slack.talks(c.via.account, { ids: String(ids).split(",").map((x) => x.trim()).filter(Boolean), find: c.identity.origin ? null : c.identity.userName }, runOpts); }
   catch (e) { await noteRefusal(ws, c, e); const r = runRefusal(e, c.name); return { ok: false, outcome: r.outcome, error: r.error }; }
   if (!identityMatches(got.me, c.identity)) {
     const why = await notTheSame(ws, c, got.me);
     return { ok: false, outcome: "identity", error: `${why}: nothing was looked up` };
   }
-  return { ok: true, talks: got.talks, missing: got.missing, usage: got.usage };
+  return { ok: true, talks: got.talks, missing: got.missing, origin: await keepOrigin(ws, c, got.origin), usage: got.usage };
 }
 
 // GitHub's list for Setup: who the login is (the same user id as added, else nothing is listed), then one page of the
