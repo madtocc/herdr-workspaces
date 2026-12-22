@@ -23,19 +23,21 @@
 // profile must name the same person and workspace, and every message must come from a selected conversation, with
 // Slack's ids: anything else rejects the whole page, and the position stays.
 //
-// The cursor: "c4:<G>:<known>:<behind>:<threads>[:<missing>]". G is the newest Slack ts read, in microseconds, base 36. known: the
+// The cursor: "c4:<G>:<known>:<behind>:<threads>[:<notes>]". G is the newest Slack ts read, in microseconds, base 36. known: the
 // conversations it's about, three characters of each id's hash, so one added to the read later is told apart. behind: those
 // not read up to G, each with a position of its own, "<channel>_<P>[_<E>]" joined by "," (read up to P; E: only what came
 // before E is asked for now). threads: the newest THREADS_MAX messages of the last FOLLOW_DAYS whose thread it follows,
 // "<channel>_<ts µs base 36>" joined by ",", with "_o" after one that may have replies not handed yet: those are kept first;
 // with "_x" after one that has no reply and isn't from someone followed, an app's say: a followed person may still answer it,
-// so it's followed too, and dropped first. missing: the conversations some later replies of won't be found, and until when that
-// matters, "<day base 36>.<their three characters each>" joined by ","; day 0: those that couldn't be read at their first read,
-// which aren't among the known: they're asked for each time, and start once they can be read. Earlier builds' read on:
+// so it's followed too, and dropped first. notes: what's to know of some of them, "<what>.<their three characters each>" joined
+// by ",", or "<what>.*<those of the known it isn't about>". what: "<day base 36>", some later replies of theirs won't be found,
+// which matters until that day; "2<P>", they couldn't be read last time, and are read up to P; "0<P>", the same, but their first
+// read is still to come, from P on; "1<P>", so is that of these, which can be read. (Those two aren't among the known.) Earlier builds' read on:
 // "c3:<G>:<behind>[:<threads>]", "c2:<G>[:<threads>]" and "c1:<G>" (they don't say which conversations they're about: a DM or a
 // group DM couldn't be one).
 // A conversation the cursor isn't about (every one, with no cursor) is read from its start, lookbackDays before the source was
-// approved with it, however late its first read comes or often it has to try; that's all the start is for. The others go on
+// approved with it, however late its first read comes or often it has to try, also when the source is approved again before
+// that; that's all the start is for. The others go on
 // from their position (a margin back, seen items are never handed twice), however long ago that is, up to REACH_DAYS: what's
 // older by then isn't read, and the page says from when to when (`skipped`). With them come the replies since then in the
 // threads the channel read shows and in the ones the cursor follows, for FOLLOW_DAYS after the message they're on. A first read, and one that goes on after a longer break, looks once at what was
@@ -48,7 +50,8 @@
 // conversation, so when there's more, what's missing is its oldest part: nothing of it is handed yet, and the next page
 // asks for what came before the oldest message seen (E), until that part is whole; then it goes on upwards from there.
 // A conversation that can't be read (gone, left, archived, no permission) is a coverage gap: the page lists it in `gaps`,
-// its own position stays where it was, and the others move on. So is one with nothing to go by in its answer
+// its own position stays where it was, and the others move on. From then on each read only asks whether it can be read again,
+// and the page after that reads it from its position. So is one with nothing to go by in its answer
 // ("incomplete_answer"), which is read again. The words and the person handed over are Slack's own (connectors/slack.js); a
 // message that can't be matched with Slack's answer is a gap of its own, and the rest of its conversation is handed over.
 //
@@ -89,9 +92,8 @@ const MARGIN_S = 120;
 const THREADS_MAX = 20;
 // How far back a read goes on from its position, and how long after a message replies to it are looked for.
 const REACH_DAYS = 14, FOLLOW_DAYS = 7, DAY_US = 86400e6;
-// The room the threads take in the cursor ("<channel>_<ts>_o," each, a channel's id 21 characters at most) is kept for them,
-// and that of what it's about (three characters each).
-const THREADS_ROOM = THREADS_MAX * 35;
+// How many positions the cursor's notes keep apart, for each kind.
+const NOTES_MAX = 6;
 const STRETCH_MIN_S = 60, STRETCH_HOLD = 5, LONG_US = 3 * 3600e6;
 const ORIGIN = /^https:\/\/[a-z0-9-]+\.slack\.com$/, CHANNEL = /^[CGD][A-Z0-9]{6,}$/, USER = /^[UW][A-Z0-9]{6,}$/;
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -173,41 +175,45 @@ const ago = (days) => Math.floor((nowMs - days * 86400e3) / 1000) * 1e6;
 const start = Math.floor((Math.min(nowMs, Number(src.approval.at) || nowMs) - lookbackDays * 86400e3) / 1000) * 1e6, reach = ago(REACH_DAYS);
 const THREADS = "(?<threads>(?:[CGD][A-Z0-9]{6,20}_[0-9a-z]{1,12}(?:_[ox])?,?){0,20})", BEHIND = "(?<behind>(?:[CGD][A-Z0-9]{6,20}_[0-9a-z]{1,12}(?:_[0-9a-z]{1,12})?,?){0,40})";
 const asked = String(input.cursor ?? "");
-const m0 = [`^c4:(?<g>[0-9a-z]{1,12}):(?<known>(?:[\\w-]{3}){0,200}):${BEHIND}:${THREADS}(?::(?<missing>(?:[0-9a-z]{1,9}\\.(?:[\\w-]{3}){1,200},?)+))?$`, `^c3:(?<g>[0-9a-z]{1,12}):${BEHIND}(?::${THREADS})?$`, `^c[12]:(?<g>[0-9a-z]{1,12})(?::${THREADS})?$`]
+const m0 = [`^c4:(?<g>[0-9a-z]{1,12}):(?<known>(?:[\\w-]{3}){0,200}):${BEHIND}:${THREADS}(?::(?<notes>(?:[0-9a-z]{1,12}\\.\\*?(?:[\\w-]{3}){0,200},?)+))?$`, `^c3:(?<g>[0-9a-z]{1,12}):${BEHIND}(?::${THREADS})?$`, `^c[12]:(?<g>[0-9a-z]{1,12})(?::${THREADS})?$`]
   .map((re) => new RegExp(re).exec(asked)?.groups).find(Boolean) ?? null;
 const G = m0 ? parseInt(m0.g, 36) : null, baseline = G == null;
 const markOf = (id) => crypto.createHash("sha256").update(id).digest("base64url").slice(0, 3), known = m0?.known != null ? new Set(m0.known.match(/.{3}/g)) : null;
-const isNew = (id) => baseline || (known ? !known.has(markOf(id)) : !isChannel(talk, id));
+const isNew = (id) => baseline || (known ? !known.has(markOf(id)) : !isChannel(talk, id)), ids = Object.keys(channels);
+const notes = (m0?.notes ?? "").split(",").filter(Boolean).map((g) => {
+  const [what, marks] = g.split("."), but = marks.startsWith("*"), of = new Set(marks.slice(but ? 1 : 0).match(/.{3}/g)), isP = what.length > 5;
+  return { kind: isP ? what[0] : "day", at: parseInt(isP ? what.slice(1) : what, 36), has: (id) => (but ? !isNew(id) && !of.has(markOf(id)) : of.has(markOf(id))) };
+});
+const noteOf = (id, kinds) => notes.find((n) => kinds.includes(n.kind) && n.has(id)) ?? null;
+// Those that couldn't be read last time: only whether they can be is asked, and nothing else goes by them.
+const shut = new Set(ids.filter((id) => noteOf(id, isNew(id) ? ["0"] : ["2"])));
 // Where each selected conversation is read up to (its start when it's a first read), and the end of the part being read now.
-const at = new Map(Object.keys(channels).map((id) => [id, isNew(id) ? { P: start, E: null, first: true } : { P: G, E: null }]));
+const at = new Map(ids.map((id) => [id, isNew(id) ? { P: Math.min(start, noteOf(id, ["0", "1"])?.at ?? start), E: null, first: true } : { P: noteOf(id, ["2"])?.at ?? G, E: null }]));
 for (const x of (m0?.behind ?? "").split(",").filter(Boolean)) {
   const [id, p, e] = x.split("_"), P = parseInt(p, 36), E = e ? parseInt(e, 36) : null;
   if (at.has(id)) at.set(id, { P, E: E != null && E > P + 1 ? E : null });
 }
+const live = (() => { const l = [...at].filter(([id]) => !shut.has(id)); return l.length ? l : [...at]; })();
 // A position from before the reach goes on from there (was: where it stood, which it keeps while its conversation can't be
 // read). One that's only just past it, still catching up, is read from where it stands.
 for (const x of at.values()) if (x.P < reach - DAY_US) Object.assign(x, { was: { P: x.P, E: x.E }, P: reach, E: x.E > reach + 1 ? x.E : null });
 // After a read that ran out of time: only so much after each position is asked for. A reply is looked for up to now, unless
 // such a shorter read ran out of time as well and every conversation stops earlier.
 const nowUs = Math.floor(nowMs / 1000) * 1e6, stretch = readStretch(cn.ws, cn.agent, cn.source);
-if (stretch) for (const x of at.values()) { const to = x.P + stretch.s * 1e6; if (to < Math.min(x.E ?? Infinity, nowUs)) x.E = to; }
-const before = stretch?.r && [...at.values()].every((x) => x.E) ? Math.max(...[...at.values()].map((x) => x.E)) : null;
+if (stretch) for (const [, x] of live) { const to = x.P + stretch.s * 1e6; if (to < Math.min(x.E ?? Infinity, nowUs)) x.E = to; }
+const before = stretch?.r && live.every(([, x]) => x.E) ? Math.max(...live.map(([, x]) => x.E)) : null;
 // The conversations some later replies of won't be found (a look that failed, or threads there was no room for while it couldn't
 // be read), with the day that stops mattering: said until then, for a day at least, and kept while it's not read up to there.
-// shut: those whose first read couldn't be made yet.
-const until = new Map(), shut = new Set(), lack = (id, u) => until.set(id, Math.max(until.get(id) ?? 0, Math.ceil(Math.max(u, nowUs + DAY_US) / DAY_US)));
-for (const g of (m0?.missing ?? "").split(",").filter(Boolean)) {
-  const [day, marks] = g.split("."), u = parseInt(day, 36), of = new Set(marks.match(/.{3}/g));
-  for (const [id, x] of at) if (of.has(markOf(id))) { if (!u) shut.add(id); else if (u * DAY_US > x.P) until.set(id, Math.max(until.get(id) ?? 0, u)); }
-}
+const until = new Map(), lack = (id, u) => until.set(id, Math.max(until.get(id) ?? 0, Math.ceil(Math.max(u, nowUs + DAY_US) / DAY_US)));
+for (const n of notes) if (n.kind === "day") for (const [id, x] of at) if (n.has(id) && n.at * DAY_US > x.P) until.set(id, Math.max(until.get(id) ?? 0, n.at));
 // The threads the position follows: still selected, and a reply to their message can still come after the position. Once this
 // read ends no reply looked for up to now is left; one that stops earlier leaves the marked ones as they were, and the first
 // such read marks all of them.
 const followsAt = (x) => x.us > at.get(x.channel).P - FOLLOW_DAYS * DAY_US;
 const followed = (m0?.threads ?? "").split(",").filter(Boolean).map((x) => { const [channel, t, o] = x.split("_"); return { channel, us: parseInt(t, 36), owed: before != null && (stretch.r === 1 || o === "o"), other: o === "x" }; })
   .filter((x) => Object.hasOwn(channels, x.channel) && Number.isFinite(x.us) && followsAt(x));
-// The lowest position. One that couldn't be read yet doesn't count: it would have every thread asked for replies from days ago, each check.
-const lowest = (of) => { const l = [...at].filter(([id]) => !shut.has(id)); return Math.min(...(l.length ? l : [...at]).map(([id, x]) => of(id, x))); };
+// The lowest position. One that couldn't be read doesn't count: it would have every thread asked for replies from days ago, each check.
+const lowest = (of) => Math.min(...live.map(([id, x]) => of(id, x)));
 const after = lowest((id, x) => x.P);
 // A margin back, for replies too: what landed just before the last read finished, or while another of its runs was still
 // reading, is read again (seen ones aren't handed twice). Not where a first read starts, nor where one goes on after a break.
@@ -226,10 +232,10 @@ async function stopFor(e) {
   return words;
 }
 // A first read, and one that goes on after a longer break: what was written in the FOLLOW_DAYS before it starts, for the replies
-// that come from its start on. It may take no more than its share of the time. Not for one that couldn't be read last time, or
-// was the only one to stay behind for so long: nobody knows yet whether it can be, and one that never can would cost a look each check.
-const starts = new Map([...at].filter(([, x]) => x.first || x.was).map(([id, x]) => [id, x.P])), looks = [...starts.keys()].filter((id) => (at.get(id).first ? !shut.has(id) : G < reach - DAY_US));
-const unseen = new Set([...starts.keys()].filter((id) => !looks.includes(id) && !shut.has(id))), short = new Set(), dropped = new Set();
+// that come from its start on. It may take no more than its share of the time. Not for one that couldn't be read last time:
+// nobody knows yet whether it can be, and one that never can would cost a look each check.
+const starts = new Map([...at].filter(([id, x]) => (x.first || x.was) && !shut.has(id)).map(([id, x]) => [id, x.P])), looks = [...starts.keys()];
+const unseen = new Set(), short = new Set(), dropped = new Set();
 if (looks.length) {
   usage.looked = true;
   try {
@@ -251,18 +257,18 @@ if (looks.length) {
 }
 let got;
 try {
-  got = await watch(cn.via.account, { reads: [...at].map(([channel, x]) => ({ channel, oldest: tsOf(oldestOf(channel)), ...(x.E ? { latest: tsOf(x.E) } : {}) })),
+  got = await watch(cn.via.account, { reads: [...at].map(([channel, x]) => (shut.has(channel) ? { channel, oldest: tsOf(nowUs - MARGIN_S * 1e6) } : { channel, oldest: tsOf(oldestOf(channel)), ...(x.E ? { latest: tsOf(x.E) } : {}) })),
     threadsAfter: tsOf(lowest(oldestOf)), threadsBefore: before ? tsOf(before) : null,
     // Those known to have a new reply first: a run opens so many.
-    threads: followed.filter((x) => x.open !== false).sort((a, b) => Number(b.open ?? false) - Number(a.open ?? false)).map((x) => ({ channel: x.channel, ts: tsOf(x.us) })),
+    threads: followed.filter((x) => x.open !== false && !shut.has(x.channel)).sort((a, b) => Number(b.open ?? false) - Number(a.open ?? false)).map((x) => ({ channel: x.channel, ts: tsOf(x.us) })),
     // Shared out over more runs only when there may be a lot: a first read, after a break or a night, or after one that ran out of time.
-    runs: slackRuns(at.size, Boolean(stretch) || looks.length > 0 || nowUs - (G ?? start) > LONG_US) }, { deadline: usage.started + CHECK_MS });
+    runs: slackRuns(at.size, Boolean(stretch) || looks.length > 0 || nowUs - after > LONG_US) }, { deadline: usage.started + CHECK_MS });
 } catch (e) {
   if (e instanceof RunError) {
     count(e, e.ran || e.usage);
     const words = await stopFor(e);
     if (e.kind === "timeout" && e.ran) {
-      const took = Math.max(...[...at.values()].map((x) => Math.min(x.E ?? Infinity, nowUs) - x.P)) / 1e6;
+      const took = Math.max(...live.map(([, x]) => Math.min(x.E ?? Infinity, nowUs) - x.P)) / 1e6;
       // Twice in a row, or only once it had grown again: then half of it is as much as fits for now.
       const row = stretch && !stretch.n, half = Math.floor(took / 2);
       let less = !(row && stretch.r && took <= STRETCH_MIN_S);
@@ -299,10 +305,12 @@ for (const id of got.cut) {
   if (low < (x.E ?? Infinity)) waits.set(id, low); else gaps.push({ ref: id, name: String(channels[id] ?? id).slice(0, 80), why: "too_many_messages" });
 }
 const unread = new Set(gaps.map((g) => g.ref));
-// A first read that couldn't be made yet, and now can: it's made with the next page, which looks at what was written before it.
+// One that couldn't be read last time, and now can: that's done with the next page, from its own position (and a look before it,
+// where it starts there).
 const back = [...shut].filter((id) => !unread.has(id));
-for (const id of back) { shut.delete(id); unread.add(id); waits.delete(id); }
-for (const [id, x] of at) if (x.first && unread.has(id) && !back.includes(id)) shut.add(id);
+for (const id of back) { unread.add(id); waits.delete(id); }
+shut.clear();
+for (const x of got.errors) shut.add(x.channel);
 for (const id of unread) if (at.get(id)?.was) Object.assign(at.get(id), at.get(id).was);
 // What a long break left behind the reach, conversation by conversation; none named: every one of them.
 const lost = [...at].filter(([id, x]) => x.was && !unread.has(id)), skipped = [...new Set(lost.map(([, x]) => x.was.P))].sort((a, b) => a - b).map((P) => {
@@ -370,7 +378,8 @@ for (const [id, x] of at) {
 }
 // The front moves to when this check started (a margin back), or no further than what was handed while threads are unread.
 const startedAt = got.more ? 0 : Math.min(Math.floor(usage.started / 1000 - MARGIN_S) * 1e6, Math.floor(nowMs / 1000) * 1e6);
-let front = done.length ? Math.max(G ?? 0, ...done.map((id) => at.get(id).P), startedAt, ...news.filter((m) => done.includes(m.channel)).map((m) => us(m.ts))) : Math.min(...[...at.values()].map((x) => x.P));
+const isDue = (id) => Boolean(at.get(id).first) && unread.has(id), lagging = [...at].filter(([id]) => !shut.has(id) && !isDue(id)).map(([, x]) => x.P); // isDue: its first read is still to come
+let front = done.length ? Math.max(G ?? 0, ...done.map((id) => at.get(id).P), startedAt, ...news.filter((m) => done.includes(m.channel)).map((m) => us(m.ts))) : Math.min(...(lagging.length ? lagging : [G ?? start]));
 for (const id of done) at.get(id).P = front;
 // The threads to follow from here: those followed already, each message read that has replies or that the page could
 // hand (a reply may come later), and the parents of replies read; the newest THREADS_MAX of the last FOLLOW_DAYS. First those
@@ -407,19 +416,27 @@ for (const id of short) if (!unread.has(id)) gaps.push({ ref: `${id}-threads`, n
 for (const id of until.keys()) if (!unread.has(id)) gaps.push({ ref: `${id}-older`, name: inName(id, "later replies in older threads"), why: "not_looked_at" });
 for (const id of dropped) if (!unread.has(id) && !until.has(id)) gaps.push({ ref: `${id}-older`, name: inName(id, "later replies in older threads"), why: `only_newest_${THREADS_MAX}_followed` });
 const threadList = threads.slice(0, THREADS_MAX).map((x) => `${x.channel}_${x.us.toString(36)}${x.owed && x.rank < 2 ? "_o" : x.other ? "_x" : ""}`);
-// Until when each conversation misses some later replies, by the day: "<day>.<marks>,…".
-const lacking = () => { const days = new Map(); for (const [id, day] of [...until, ...[...shut].map((id) => [id, 0])]) days.set(day, (days.get(day) ?? "") + markOf(id)); return [...days].map(([day, marks]) => `${day.toString(36)}.${marks}`).join(","); };
-// The conversations not at the front, as many as the cursor holds (first those that can't be read, whose position may be
-// long ago, then those with a part to finish); the front falls back to the first one that doesn't fit, whose messages then
-// come again and are told apart as seen.
-const about = [...at].filter(([id, x]) => !(x.first && unread.has(id))).map(([id]) => markOf(id)).join(""), lacks = lacking(), room3 = CURSOR_MAX - THREADS_ROOM - about.length - lacks.length - 20;
-const behind = [];
-const first = ([id, x]) => (unread.has(id) ? 2 : x.E ? 1 : 0);
-for (const [id, x] of [...at].filter(([id, x]) => (x.E || x.P !== front) && !(x.first && unread.has(id))).sort((a, b) => first(b) - first(a) || a[1].P - b[1].P)) {
-  const s = `${id}_${x.P.toString(36)}${x.E ? `_${x.E.toString(36)}` : ""}`;
-  if (behind.length < 40 && [...behind, s].join(",").length <= room3) behind.push(s); else front = Math.min(front, Math.max(x.P, reach));
+// What's to know of some of them (the notes, above), those with the same together. Few positions apart (NOTES_MAX a kind): one more
+// goes by the next lower one, so some of it is read again and told apart as seen. tight: all of them may miss replies, until the last such day.
+const about = ids.filter((id) => !isDue(id)), marks = (l) => l.map(markOf).join("");
+function notesOf(tight) {
+  const by = new Map(), add = (what, id) => by.set(what, [...(by.get(what) ?? []), id]);
+  for (const kind of ["0", "1", "2"]) {
+    const l = [...at].filter(([id]) => (isDue(id) ? (shut.has(id) ? "0" : "1") : shut.has(id) ? "2" : "") === kind), own = [...new Set(l.map(([, x]) => x.P))].sort((x, y) => x - y).slice(0, NOTES_MAX);
+    for (const [id, x] of l) add(`${kind}${own.filter((p) => p <= x.P).at(-1).toString(36)}`, id);
+  }
+  if (tight) { if (until.size) by.set(Math.max(...until.values()).toString(36), about); } else for (const [id, day] of until) add(day.toString(36), id);
+  return [...by].map(([what, of]) => { const others = about.filter((id) => !of.includes(id)), all = of.every((id) => !isDue(id)) && others.length < of.length; return `${what}.${all ? `*${marks(others)}` : marks(of)}`; }).join(",");
 }
-const next = `c4:${front.toString(36)}:${about}:${behind.join(",")}:${threadList.join(",")}${lacks ? `:${lacks}` : ""}`;
+// The conversations not at the front, as many as the cursor holds (first those to be read again from where they were, then those
+// with a part to finish); the front falls back to the first one that doesn't fit, whose messages then come again and are told apart
+// as seen. One that can't be read is in the notes.
+const first = ([id, x]) => (unread.has(id) ? 2 : x.E ? 1 : 0);
+const lag = [...at].filter(([id, x]) => (x.E || x.P !== front) && !isDue(id) && !shut.has(id)).sort((a, b) => first(b) - first(a) || a[1].P - b[1].P).map(([id, x]) => [`${id}_${x.P.toString(36)}${x.E ? `_${x.E.toString(36)}` : ""}`, x]);
+const roomFor = (n) => CURSOR_MAX - 20 - 3 * about.length - threadList.join(",").length - n.length, fits = (n) => lag.map(([t]) => t).join(",").length <= roomFor(n);
+const noted = fits(notesOf(false)) ? notesOf(false) : notesOf(true), behind = [];
+for (const [t, x] of lag) if (behind.length < 40 && [...behind, t].join(",").length <= roomFor(noted)) behind.push(t); else front = Math.min(front, Math.max(x.P, reach));
+const next = `c4:${front.toString(36)}:${marks(about)}:${behind.join(",")}:${threadList.join(",")}${noted ? `:${noted}` : ""}`;
 // Nothing moved (only threads were left, or gaps): asking again at once would read the same.
 if (next === asked) more = false;
 // The stretch: twice as long after a part read to its end, gone once it covers what's left (or caught up): the next read

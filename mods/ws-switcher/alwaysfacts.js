@@ -1943,7 +1943,7 @@ export function estimateLines(e) {
       const runsMonth = e.sources.filter((s) => s.via === "claude" && (s.service ?? "slack") === sv).reduce((n, s) => n + s.runsMonth, 0);
       const base = q ?? d;
       const month = base.costUSD != null ? `. At that rate ${fmt(runsMonth)} read runs come to about $${(base.costUSD * runsMonth).toFixed(2)} a month at list price, counted against the plan, not billed` : "";
-      out.push({ key: `measured-${sv}`, tone: "muted", text: `One ${name} check, measured from its read run's own report: ${[q ? `nothing new ${runText(q)}` : null, d ? `with new data ${runText(d)}` : null].filter(Boolean).join("; ")}${month}` });
+      out.push({ key: `measured-${sv}`, tone: "muted", text: `One ${name} read run, by its own report: ${[q ? `nothing new ${runText(q)}` : null, d ? `with new data ${runText(d)}` : null].filter(Boolean).join("; ")}${month}` });
     }
   }
   out.push({ key: "turns", text: `Model turns for reviews: none on a quiet check; at most ${e.turnsDay} a day (${fmt(e.turnsMonth)} a month), counted apart from read runs`, tone: "muted" });
