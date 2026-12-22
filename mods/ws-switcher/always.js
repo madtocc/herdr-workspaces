@@ -16,7 +16,6 @@
 //   workspaces.always.ask  [{ id, at, action, ws, agent?, … }]:
 //     create { ws, name, preset?, provider?, model?, effort?, account?, instruction, until?, hours?, cadence?, dueWithin?,
 //              dailyTurns?, project?, summaries? }   a new agent, in setup, with the sample watch
-//     engine { ws, agent, preset, provider, model, effort, account }   what its reviews and answers run on
 //     rename { ws, agent, name }
 //     demo   { ws, agent, step: "start" | "next" }    the sample replayed in demo.json; start keeps a damaged one aside
 //     sample { ws, agent, path, line? }               open a sample file (written beside the demo) in Files' editor
@@ -39,17 +38,19 @@
 //                                                     accounts (Workspace settings > Connectors); team, person and
 //                                                     address taken from that connection, never from the ask
 //               source: { kind: "markdown", id?, title?, file }   the built-in markdown reader in the file's folder
-//     edit-source { ws, agent, source: { id, … as add-source } }   changed in place; its approval goes (approve again)
+//     edit-source { ws, agent, source: { id, … as add-source } }   changed in place; its approval goes, and its
+//                                                     Setup asks for it again
 //     demo-agent { ws }  -> { agent }                  Work assistant (2, 3… when that name is taken), its demo at 09:00
 //     create-chat { ws, id }  -> { agent }            a new agent from its first message, which is in .new-in/<id>.json
 //                                                     (setupfacts newInPath): never in this queue
-//     setup-edit { ws, agent, id }                    its drafted setup changed by hand, the change in .setup-in/<id>.json
-//     commit { ws, agent, id }  -> { started } | { changed }   Approve and start trial: what was shown is in the same place;
-//                                                     anything different now and nothing is saved (alwayssetup.js)
+//     setup-edit { ws, agent, id }                    its setup changed by hand, or a waiting change discarded: what to do is
+//                                                     in .setup-in/<id>.json
+//     commit { ws, agent, id }  -> { started } | { saved } | { changed }   Approve and start trial, and a running agent's Save:
+//                                                     what was shown is in the same place; anything different now and
+//                                                     nothing is saved (alwayssetup.js). The only way a source is approved
 //     build-source { ws, agent, idea }  -> { opened | copied }   an agent
 //                                                     tab asked to write a read-only source script and stage it here
-//     approve { ws, agent, source, identity }         approved as shown: refused when it changed since (identity differs)
-//     remove-source { ws, agent, source }   mode { ws, agent, mode: "trial" | "live" }   pause { ws, agent, paused }
+//     mode { ws, agent, mode: "trial" | "live" }   pause { ws, agent, paused }
 //     watch { ws, agent, watch, state: "active" | "paused" | "stopped" }
 //     edit-watch { ws, agent, watch, instruction, until?, hours?, cadence?, dueWithin? }   limit { ws, agent, dailyTurns }
 //     check-now { ws, agent }                         its sources checked at once by whoever runs the checks
@@ -58,8 +59,8 @@
 import {
   ROOT, SAMPLE, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, configName, freeSourceId, parseAgentsFile, serializeAgentsFile, agentsPath,
   refOk, stateFor, parseState, serializeState, corruptAside, statePath, replayStep, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
-  projectAgent, LOCK_SH, lockPath, newSource, approveSource, sourceIdentity, scriptPath, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, showsDemo, runsChecks, startGaps, isApproved, pinSource, pinUsable, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit, summaryFits, DEFAULT_HOURS, watchState,
-  withEngine, strandedSummaries, slug, slackSource, markdownSource, connectorSlackSource, connectorGithubSource, connectorCalendarSource, connectorGmailSource, INSTRUCTION_MAX, INSTRUCTION_LONG,
+  projectAgent, LOCK_SH, lockPath, newSource, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, showsDemo, runsChecks, startGaps, isApproved, pinSource, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit, summaryFits, DEFAULT_HOURS, watchState,
+  strandedSummaries, slug, slackSource, markdownSource, connectorSlackSource, connectorGithubSource, connectorCalendarSource, connectorGmailSource, INSTRUCTION_MAX, INSTRUCTION_LONG,
 } from "./alwaysfacts.js";
 import { DIR as CONNECTORS_DIR, STORE_KEY as CONNECTORS_KEY, parseConnections, serviceOf as connService, accessOf } from "./connfacts.js";
 import { AlwaysSetup } from "./alwayssetup.js";
@@ -84,10 +85,9 @@ function sourceOf(x, home, id) {
 const ANSWER_KEEP_MS = 60e3;
 // Asks that take no lock: they write nothing to agents.json (or only open a file or a tab).
 const NO_LOCK = new Set(["sample", "removal", "build-source"]);
-// Asks only the person makes on the screen, never a script through always/ask: approving a source, Start trial or Go
-// live, the engine and account its turns run on, pausing or stopping, and creating or removing.
-const PERSON_ONLY = new Set(["approve", "mode", "engine", "account", "pause", "watch", "create", "remove", "remove-source",
-  "create-chat", "setup-edit", "commit"]);
+// Asks only the person makes on the screen, never a script through always/ask: changing its setup, approving and saving it,
+// Go live, pausing, and creating or removing.
+const PERSON_ONLY = new Set(["mode", "pause", "watch", "create", "remove", "create-chat", "setup-edit", "commit"]);
 
 // What Build with an agent hands the agent it opens: the source contract, where the script goes and how to stage it
 // (never approved by it). Fictional placeholders only; the agent's own folder named with ~.
@@ -109,7 +109,7 @@ export function buildSourcePrompt({ ws, agent, idea }) {
     `Put the script at ${dir}/read.mjs (Node, no dependencies). Test it by piping a sample input into it.`,
     "Then stage it as a source (it waits for the person's approval; never approve it yourself):",
     `  herdr-app do "ws-switcher.always/ask/${ws}/${agent.id}/$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' '${stage}')"`,
-    "Fill in the <…> fields first. Then tell the person to open the agent's Setup tab and review and approve it.",
+    "Fill in the <…> fields first. Then tell the person to open the agent's Setup tab and review it: Approve and start trial, or Approve and save when it runs already.",
   ].join("\n");
 }
 
@@ -149,13 +149,13 @@ export class AlwaysStore {
     const ws = {}, now = Date.now();
     for (const d of defs) {
       const file = parseAgentsFile(await this.read(agentsPath(this.home(), d.id)));
-      const agents = [], conns = file.agents.some((a) => !runsChecks(a)) ? await this.setup.conns(d.id) : [];
+      const agents = [], conns = file.agents.length ? await this.setup.conns(d.id) : [];
       for (const a of file.agents) {
         const live = await this.read(statePath(this.home(), a));
         const demo = await this.read(statePath(this.home(), a, { demo: true }));
         const hashes = {};
         for (const s of a.sources ?? []) hashes[s.id] = await this.scriptHash(s);
-        const setup = runsChecks(a) ? null : await this.setup.brief(a, conns);
+        const setup = await this.setup.brief(a, conns);
         agents.push(projectAgent(a, { live: live == null ? null : parseState(live), demo: demo == null ? null : parseState(demo) }, { now, hashes, setup }));
         this.chatSoon(a);
       }
@@ -289,7 +289,7 @@ export class AlwaysStore {
       : action === "rename" ? { action, ws, agent: x, name: dec(y) }
       : action === "sample" ? { action, ws, agent: x, path: Object.keys(SAMPLE.files)[0], line: Number(y) || undefined }
       // always/ask/<ws>/<agent>/<url-encoded JSON of the screen's ask>: what the screen asks, by a script. A script (an
-      // agent building a source included) stages and adjusts; approving, starting, the engine and removing stay the person's.
+      // agent building a source included) stages and adjusts; approving, saving, starting and removing stay the person's.
       : action === "ask" ? (() => { let j; try { j = JSON.parse(dec(y)); } catch { throw new Error("always/ask takes url-encoded JSON"); } if (!j || typeof j !== "object" || Array.isArray(j) || PERSON_ONLY.has(String(j.action))) throw new Error("Not an ask a script makes: only the person does that, on the Always-on screen"); return { ...j, ws, agent: x }; })()
       : null;
     if (!ask) throw new Error(`Unknown always-on command ${action}`);
@@ -465,22 +465,6 @@ export class AlwaysStore {
         });
         return { ...out, source: String(x.id) };
       }
-      case "approve": {
-        const a = await this.agentOf(ws, ask.agent);
-        const src = (a.sources ?? []).find((s) => s.id === ask.source);
-        if (!src) throw new Error("That source isn't there any more");
-        const hash = await this.scriptHash(src);
-        if (!pinUsable(hash)) throw new Error(hash.startsWith("missing") ? "Its program or script isn't there: nothing was approved" : "Its command can't be pinned: nothing was approved");
-        if (sourceIdentity(src, hash) !== ask.identity) throw new Error("It changed since it was shown: look at it again before approving");
-        return this.editAgent(ws, ask.agent, (x) => ({ ...x, sources: x.sources.map((s) => (s.id === src.id ? approveSource(s, hash) : s)) }));
-      }
-      case "remove-source": {
-        const out = await this.editAgent(ws, ask.agent, (a) => ({ ...a, sources: (a.sources ?? []).filter((s) => s.id !== ask.source),
-          watches: (a.watches ?? []).map((w) => ({ ...w, sources: (w.sources ?? []).filter((id) => id !== ask.source) })) }));
-        // Its config goes with it.
-        await this.setup.sweep(await this.agentOf(ws, ask.agent));
-        return out;
-      }
       // Start trial (setup -> trial) needs an approved source and a resolvable end; Go live needs a started trial.
       case "mode": {
         if (ask.mode !== "trial" && ask.mode !== "live") throw new Error("Trial or Live");
@@ -493,17 +477,6 @@ export class AlwaysStore {
         return this.editAgent(ws, ask.agent, (a) => ({ ...a, mode: ask.mode }));
       }
       case "pause": return this.editAgent(ws, ask.agent, (a) => ({ ...a, paused: Boolean(ask.paused) }));
-      // The account its reviews and answers run on (Settings > Accounts' id; "" for the preset's, else the default).
-      case "account": {
-        const id = String(ask.account ?? "").trim();
-        if (id && !/^(main|[a-z0-9][a-z0-9_-]{0,31})$/.test(id)) throw new Error("An account is its id from Settings > Accounts (main, 2, …)");
-        return this.editAgent(ws, ask.agent, (a) => ({ ...a, account: id || null }));
-      }
-      // What its reviews and answers run on: a preset, or a provider of its own, with a model, effort and account over
-      // the preset's (each empty for the preset's, else the provider's default). A check reading meanwhile drops its page.
-      case "engine":
-        return this.editAgent(ws, ask.agent, (a) => withEngine(a, { preset: ask.preset ?? null, provider: ask.provider ?? null, model: ask.model ?? null,
-          effort: ask.effort ?? null, account: ask.account ?? null }, { levels: levelsOf(ask.provider) }));
       case "watch":
         if (!["active", "paused", "stopped"].includes(ask.state)) throw new Error("Not a watch state");
         // When it was paused or stopped is kept (stateAt): a snooze ending after it doesn't bring an item back.

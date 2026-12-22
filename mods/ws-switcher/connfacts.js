@@ -314,7 +314,7 @@ const nameBase = (id, service) => (service === "github" || service === "googleca
 // Two identities are the same account: the same team and the same person in it (GitHub: the same user id). One Herdr
 // isn't sure of (gmailSenders) matches nothing.
 export const identityMatches = (a, b) => Boolean(a && b && !a.unsure && !b.unsure && a.team === b.team && a.user === b.user);
-// Why a read's identity (me) isn't a connection's, in the words Connectors and Activity show.
+// Why a read's identity (me) isn't a connection's, in the words Connectors and the report show.
 export function mismatchWords(c, me) {
   if (!me?.unsure) return `${c.name} now reads as ${identityLabel({ service: c.service, identity: me })}, not the account it was added as (${identityLabel(c)})`;
   const others = me.senders.length - 1;

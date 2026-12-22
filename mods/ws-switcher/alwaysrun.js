@@ -33,7 +33,7 @@ import { envFor, accountDir, planLimit, resetOf } from "./accounts/facts.js";
 import { words, programOf, knobsIn } from "./knobs.js";
 
 // The connector readers' exit codes (connector-slack-read.mjs, connector-github-read.mjs, connector-calendar-read.mjs,
-// connector-gmail-read.mjs), as Activity says them.
+// connector-gmail-read.mjs), as the report says them.
 const CONNECTOR_EXIT = {
   4: "This source isn't the one approved: approve it again in Setup. Nothing was read",
   5: "The account isn't the one this source was approved for (removed, or another workspace or person). Nothing was read",
@@ -586,14 +586,18 @@ export class AlwaysRunner {
     return reqs.length;
   }
   // One waiting request answered (the oldest), from the saved report and the conversation so far. Returns its id or null.
-  // A setup's message is answered from the setup alone (onSetup), never from the report.
+  // What the person types is answered from the setup alone first (onSetup: nothing a source returned gets there). Only when
+  // that says it's a question about the day does the turn below answer it from the report, and it can change nothing.
   async chatAnswer(a, now = this.clock()) {
     let req = null;
     await this.editChat(a, (c) => { req = nextRequest(c, now); if (req?.kind === "setup" && !this.onSetup) req = null; return req ? startAnswer(c, req.id, now) : c; });
     if (!req) return null;
-    if (req.kind === "setup") { await this.onSetup(a, req); return req.id; }
     const live = !showsDemo(a);
     const st = parseState((await this.read(statePath(this.home(), a, { demo: !live }))) ?? "");
+    if (req.kind === "setup") {
+      if (!(await this.onSetup(a, req, { report: live || (!st.corrupt && belongsTo(a, st)) }))) return req.id;
+      req = { ...req, kind: "ask" };
+    }
     const findings = !st.corrupt && belongsTo(a, st) ? st.findings : {};
     const findingsState = !st.corrupt && belongsTo(a, st) ? st : null;
     const c0 = parseChat((await this.read(chatPath(this.home(), a))) ?? "");
@@ -607,7 +611,7 @@ export class AlwaysRunner {
       answer = p.ok ? { reply: p.reply, draft: p.draft, refs: citedRefs(findingsState, p.cites), gaps: coverageGaps(a, findingsState, now) }
         : { error: blockerOf(`${p.error} ${r.stderr ?? ""}`) ? "Its account needs a sign-in: sign in, then ask again" : "No answer came back: ask again" };
     }
-    await this.editChat(a, (c) => (c.running?.id === req.id || !c.running ? giveAnswer(c, req.id, answer, this.clock()) : c));
+    await this.editChat(a, (c) => (c.pending.includes(req.id) && (!c.running || c.running.id === req.id) ? giveAnswer(c, req.id, answer, this.clock()) : c));
     return req.id;
   }
   // Take what's asked, then answer it all, one at a time.

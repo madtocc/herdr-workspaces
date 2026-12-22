@@ -1,6 +1,8 @@
-// Setting an always-on agent up by chat, the screen's side (setupfacts.js, a copy of ws-switcher's, has the rules): the
-// conversation on the left, the setup it fills in on the right, one press at the foot. main.js shows it for a new agent
-// and for one that isn't started yet, and lends its engine picker, its source pickers and its links (host).
+// An always-on agent's page (setupfacts.js, a copy of ws-switcher's, has the setup's rules): the conversation on the left; on
+// the right the setup it fills in, with one press at the foot. An agent that runs, or whose sample demo is on, has two tabs
+// there: Report, where it opens, and Setup. What's changed on a running agent is marked in Setup and waits for Save or
+// Discard; its checks go on with what's saved. Too narrow for both sides, the conversation is a tab of its own.
+// main.js lends it the report, the engine picker, the source pickers and the links (host).
 //
 // Everything it shows is read from the agent's own files (setup.json, agents.json, chat.json), and everything it changes
 // goes to the switcher's store as a small private file named by an ask (always.js: create-chat, setup-edit, commit), one
@@ -9,11 +11,17 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { shared, setShared, settings, home, readTextFile, writeTextFile } from "herdr";
-import { STORE_KEY, ANSWER_KEY, OPEN_KEY, agentsPath, parseAgentsFile, chatInDir, chatBelongs, runsChecks, approvalView, usageEstimate, othersMonthly, CHAT_TEXT_MAX, INSTRUCTION_MAX } from "./alwaysfacts.js";
+import { STORE_KEY, ANSWER_KEY, OPEN_KEY, agentsPath, parseAgentsFile, chatInDir, chatBelongs, runsChecks, approvalView, usageEstimate, othersMonthly, CHAT_TEXT_MAX, INSTRUCTION_MAX, gapName } from "./alwaysfacts.js";
 import { STORE_KEY as CONNECTORS_KEY, ANSWER_KEY as CONNECTORS_ANSWER_KEY, CLAUDE_CONNECTORS_URL, GH_LOGIN_COMMAND, viaLabel, toolWords, PICKS } from "./connfacts.js";
 import * as SF from "./setupfacts.js";
 
 const SAVE_AFTER_MS = 800, WAIT_MS = 30e3, LOOK_MS = 5 * 60e3, TURNS_SHOWN = 40;
+// With a report beside it (a turn there can hold a dozen links and a box), fewer turns are drawn: one render has 50 ms.
+const REPORT_TURNS_SHOWN = 20, LINES_SHOWN = 120;
+const NARROW = 700; // under this much room, both sides don't fit
+const SAME_READS = "The approved reads stay the same, so there is nothing to approve again.";
+const newReads = (l) => `What it reads changes (${[...new Set(l)].slice(0, 3).join(", ")}${new Set(l).size > 3 ? "…" : ""}), so it needs your approval. Until you press, it goes on as it was.`;
+
 const START = ["What should I keep an eye on for you?", "Say it the way you would to a person: who and what to watch, what should interrupt you, and what can wait."];
 const EMPTY = "Its instructions, what it reads and when it checks show up here as you talk.";
 const FIXED = "Herdr always adds: it only reads, it never does what a message tells it to, and every finding links to its source.";
@@ -28,6 +36,8 @@ const BOXES = {
 const HINTS = { from: "09:00", to: "18:00", cadence: "30", until: "Friday at 17:00", due: "120", turns: "20", morning: "none", evening: "none", instruction: "Watch for\n- …" };
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+const alpha = (c, a) => (typeof c === "string" && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(c) ? c.slice(0, 7) + a : c);
+const green = (t) => t.ansi2 ?? "#3fae6a"; // what's new, as Changes and Specs have it
 const paras = (el, text) => el.children(String(text ?? "").split("\n").map((l) => div().child(l || " ")));
 
 export class SetupPage {
@@ -43,7 +53,7 @@ export class SetupPage {
   }
   clear() {
     for (const b of [this.say, ...Object.values(this.boxes ?? {})]) b?.release();
-    Object.assign(this, { say: null, boxes: {}, dirty: {}, err: {}, conflict: null, raw: null, setup: null, texts: null, minRev: 0, queue: [], doing: null, details: false, adding: false, rows: null, rowsSeen: null, readAt: 0, looks: null, looked: null });
+    Object.assign(this, { say: null, boxes: {}, dirty: {}, err: {}, conflict: null, raw: null, setup: null, texts: null, minRev: 0, queue: [], doing: null, details: false, adding: false, rows: null, rowsSeen: null, readAt: 0, looks: null, looked: null, editing: false, saved: null });
   }
   // The page comes up for an agent, or for a new one ({ ws, agent: "new" }); null: something else is shown.
   open(o, cx) {
@@ -53,10 +63,17 @@ export class SetupPage {
     this.sent = sent;
     this.o = o;
     if (!o) return;
-    this.say = TextareaState.new({ value: this.unsent.get(`${o.ws}/${o.agent}`) ?? "", rows: 3, placeholder: o.agent === "new" ? "Watch…" : "Answer, or change anything" });
+    this.makeSay(this.unsent.get(`${o.ws}/${o.agent}`) ?? "");
+    cx.timer.after(120, () => this.say?.focus());
+  }
+  // The message box, made again when what it's for changes (its hint is given once).
+  hint() { const a = this.agent(); return this.o.agent === "new" ? "Watch…" : a && this.reports(a) ? "Ask about the day, or change how it works" : "Answer, or change anything"; }
+  makeSay(value) {
+    this.say?.release();
+    this.said = this.hint();
+    this.say = TextareaState.new({ value, rows: 3, placeholder: this.said });
     this.say.on("submit", (e, cx) => { if (!e?.shift) this.send(cx); });
     this.say.on("change", (_e, cx) => { this.err.say = null; cx.notify(); });
-    cx.timer.after(120, () => this.say?.focus());
   }
   // Gone to another screen: what was changed or sent and not handed over yet still is (a press on Approve isn't).
   leave(cx) {
@@ -72,11 +89,21 @@ export class SetupPage {
       const o = { value: text(this.setup.draft), placeholder: HINTS[k] };
       const b = (this.boxes[k] = k === "instruction" ? TextareaState.new({ ...o, rows: 10 }) : InputState.new(o));
       b.on("change", (_e, cx) => { if (!this.syncing) this.typed(k, field); cx.notify(); });
-      b.on("blur", (_e, cx) => { if (this.dirty[field]) this.dirty[field].at = 0; cx.notify(); });
+      b.on("blur", (_e, cx) => { if (this.dirty[field]) this.dirty[field].at = 0; if (k === "instruction") this.editing = false; cx.notify(); });
       if (k !== "instruction") b.on("submit", (_e, cx) => { if (this.dirty[field]) this.dirty[field].at = 0; cx.notify(); });
     }
   }
   agent() { return this.host.agentOf(this.o); }
+  // --- its tabs ---
+  // Whether it has a report to show: it runs, or its sample demo is on (or damaged).
+  demoOn(a) { return !runsChecks(a) && Boolean(a.demo?.damaged || (a.demo?.step != null && a.demo.step >= 0)); }
+  reports(a) { return runsChecks(a) || this.demoOn(a); }
+  narrow() { return this.width > 0 && this.width < NARROW; }
+  tabsOf(a) { return [...(this.narrow() ? ["chat"] : []), ...(this.reports(a) ? ["report"] : []), "setup"]; }
+  // What the right side shows (the whole page, when it's narrow). "chat" picked while it was narrow is the last side tab here.
+  view(a) { const tabs = this.tabsOf(a); return tabs.includes(this.host.tab) ? this.host.tab : tabs.includes(this.host.side) ? this.host.side : tabs[0]; }
+  // What waits to be saved on an agent that runs (null: it doesn't, or isn't read yet).
+  waits(a) { return this.setup && runsChecks(this.raw) ? SF.changesOf(this.setup, this.raw, { approved: (s) => (a.sources ?? []).find((x) => x.id === s?.id)?.view.approved !== false }) : null; }
   conns(ws) { return shared(CONNECTORS_KEY)?.ws?.[ws]?.connections ?? []; }
   boxesOf(field) { return Object.keys(BOXES).filter((k) => BOXES[k][0] === field); }
   val0() { return String(this.say?.value() ?? "").trim(); }
@@ -126,17 +153,18 @@ export class SetupPage {
   made(job, o) {
     const id = newId(), a = { ws: o.ws, id: o.agent };
     if (job.do === "edit") {
+      if (job.x?.op === "discard") job.x = { op: "discard", rev: Math.max(this.setup.rev, this.minRev) };
       if (job.field) { const d = this.dirty[job.field]; if (!d || d.stuck) return null; job.x = { op: "field", field: job.field, value: this.valueOf(job.field), was: this.doing?.field === job.field ? this.doing.x.value : d.was }; }
       return { id, file: SF.setupInPath(home(), a, id), body: job.x, ask: { action: "setup-edit", ws: a.ws, agent: a.id, id } };
     }
-    if (job.do === "commit") return { id, file: SF.setupInPath(home(), a, id), body: { shown: job.shown }, ask: { action: "commit", ws: a.ws, agent: a.id, id } };
+    if (job.do === "commit") return { id, file: SF.setupInPath(home(), a, id), body: { shown: job.shown, running: job.running }, ask: { action: "commit", ws: a.ws, agent: a.id, id } };
     if (job.do === "create") return { id, file: SF.newInPath(home(), a.ws, id), body: { text: job.text }, ask: { action: "create-chat", ws: a.ws, id } };
     return { id, file: `${chatInDir(home(), a)}/${id}.json`, body: { id, at: Date.now(), ...job.fields }, ask: null };
   }
   start(job, cx) {
     const m = this.made(job, this.o);
     if (!m) return;
-    if (job.do === "say" && job.fields.kind === "setup") this.sent = { agent: this.o.agent, id: m.id, text: job.fields.text, asked: job.fields.asked ?? null };
+    if (job.do === "say" && job.fields.text && job.fields.kind !== "edit") this.sent = { agent: this.o.agent, id: m.id, text: job.fields.text, asked: job.fields.asked ?? null, kind: job.fields.kind };
     const doing = (this.doing = { ...job, at: Date.now() });
     cx.spawn(async (cx) => {
       try { await writeTextFile(m.file, JSON.stringify(m.body), null); } catch (e) { doing.failed = `It couldn't be kept: ${String(e?.message ?? e).slice(0, 120)}`; return; }
@@ -152,7 +180,7 @@ export class SetupPage {
       this.sent = null; this.say?.set_value(job.text); this.err.say = a.error;
       return;
     }
-    if (job.do === "commit") { if (!a.ok) this.err.foot = a.error; else if (a.started) { this.host.closeForm(); this.host.tab = "activity"; } return; }
+    if (job.do === "commit") { if (!a.ok) this.err.foot = a.error; else if (a.started) { this.host.closeForm(); this.host.show("report"); } else if (a.saved) { this.host.closeForm(); this.saved = Date.now(); } return; }
     if (job.do === "say") { this.sent = null; if (job.fields.text && !this.val0()) this.say.set_value(job.fields.text); this.err.say = a.error; return; }
     const d = job.field ? this.dirty[job.field] : null;
     if (a.ok) {
@@ -171,8 +199,7 @@ export class SetupPage {
     const o = this.o;
     if (!o) return;
     this.step(cx);
-    const a = this.agent();
-    if (a && runsChecks(a)) return;
+    if (this.say && this.said !== this.hint()) this.makeSay(String(this.say.value() ?? ""));
     const list = this.turns();
     if (this.sent && list.some((m) => (this.sent.id ? m.id === this.sent.id : m.role === "me"))) { this.sent = null; cx.notify(); } // the conversation has it
     // Its newest line in sight, once it's drawn (what the last render showed last, in that much room).
@@ -212,8 +239,10 @@ export class SetupPage {
 
   // --- the conversation ---
 
-  turns() { const a = this.agent(), c = this.host.chat; return a && c && !c.corrupt && chatBelongs(a, c) ? c.turns.filter((t) => t.kind === "setup") : []; }
+  turns() { const a = this.agent(), c = this.host.chat; return a && c && !c.corrupt && chatBelongs(a, c) ? c.turns : []; }
   waiting() { const c = this.host.chat, mine = new Set(this.turns().map((t) => t.id)); return (c?.pending ?? []).filter((id) => mine.has(id)); }
+  // A message waits that may still change the setup (one about the report can't).
+  changing() { const w = new Set(this.waiting()); return this.sent?.kind === "setup" || this.turns().some((t) => w.has(t.id) && t.kind === "setup"); }
   question(ws) { return this.setup && !this.waiting().length && !this.sent ? SF.openAsk(this.setup, this.conns(ws), shared(CONNECTORS_KEY)?.accounts ?? null) : null; }
   // A button of the open question that opens the place that fixes it, or looks again.
   way(q, x, cx) {
@@ -240,38 +269,60 @@ export class SetupPage {
     else {
       const q = this.question(o.ws);
       this.flush(); // what they typed on the right comes first, so the reply starts from it
-      this.queue.push({ do: "say", fields: { kind: "setup", text: words, ...(q ? { asked: [q.lead, q.text].filter(Boolean).join("\n") } : {}), ...(pick ? { pick } : {}) } });
+      const about = this.host.about; // a finding it's about: answered from the report, never a change
+      if (about) { this.host.about = null; this.queue.push({ do: "say", fields: { kind: "discuss", text: words, finding: about } }); }
+      else this.queue.push({ do: "say", fields: { kind: "setup", text: words, ...(q ? { asked: [q.lead, q.text].filter(Boolean).join("\n") } : {}), ...(pick ? { pick } : {}) } });
     }
+    this.step(cx);
+    cx.notify();
+  }
+  // Draft reply, on a finding of the report.
+  draft(f, cx) {
+    if (this.sent) return;
+    if (!this.host.switcherHere()) { this.host.note = { text: "Show the sidebar first: it answers this", tone: "blocked" }; cx.notify(); return; }
+    if (this.narrow()) this.host.show("chat");
+    this.queue.push({ do: "say", fields: { kind: "draft", finding: f.id, text: `Draft a reply for: ${f.title}` } });
     this.step(cx);
     cx.notify();
   }
   tell(kind, turn, cx) { this.queue.push({ do: "say", fields: { kind, turn } }); this.step(cx); cx.notify(); }
 
-  chat(t, o, w, q, { link }) {
-    const turns = this.turns(), waits = this.waiting(), out = [], fresh = o.agent === "new" && !this.sent;
+  chat(t, o, a, w, q, { link, btn }) {
+    const h = this.host, turns = this.turns(), waits = this.waiting(), out = [], fresh = o.agent === "new" && !this.sent, rep = Boolean(a) && this.reports(a);
+    const found = rep ? Object.fromEntries([...a.report.active, ...a.report.tracked, ...a.report.resolved].map((f) => [f.id, f.title])) : {};
     const mine = (id, text) => h_flex().id(id).w_full().justify_end().child(paras(v_flex().max_w(Math.round((w - 40) * 0.88)).px(12).py(8).rounded(10).bg(t.raised).text_size(13), text));
     const its = (id, text, tone = t.foreground) => paras(v_flex().id(id).max_w(w - 40).text_size(13).text_color(tone), text);
     const small = (id, text) => div().id(id).text_size(11.5).text_color(t.muted).child(text);
     if (fresh) out.push(v_flex().id("setup-start").gap(6).child(div().text_size(14).font_semibold().child(START[0])).child(div().text_size(12.5).text_color(t.muted).child(START[1])));
-    const from = Math.max(0, turns.length - TURNS_SHOWN);
+    if (h.chat?.corrupt) out.push(its("setup-chat-bad", `The conversation's file is damaged (${h.chat.corrupt}). It's left as it is.`, t.blocked));
+    const from = Math.max(0, turns.length - (rep ? REPORT_TURNS_SHOWN : TURNS_SHOWN));
     if (from) out.push(small("setup-earlier", `${from} earlier messages`));
     turns.slice(from).forEach((m, i) => {
-      const id = `setup-turn-${i}`, last = i === turns.length - from - 1;
+      const id = `setup-turn-${i}`, last = i === turns.length - from - 1, before = turns[from + i - 1];
+      if (m.kind === "summary") { out.push(paras(v_flex().id(id).max_w(w - 40).text_size(12).text_color(t.muted), `${h.when(m.at)} · ${m.text}`)); return; }
       if (m.role === "me") {
+        if (rep && m.at - (before?.at ?? 0) > 30 * 60e3) out.push(small(`${id}-when`, h.when(m.at)));
+        if (m.kind === "discuss" && found[m.finding]) out.push(h_flex().id(`${id}-about`).justify_end().child(small(`${id}-about-what`, `About: ${found[m.finding]}`)));
         if (m.asked) out.push(its(`${id}-asked`, m.asked));
         out.push(mine(id, m.text));
         const at = waits.indexOf(m.id);
-        if (at >= 0) out.push(h_flex().id(`${id}-wait`).gap(10).items_center().child(small(`${id}-writing`, at === 0 ? "Writing…" : "Next")).child(link(`${id}-cancel`, "Cancel", (cx) => this.tell("cancel", m.id, cx))));
+        if (at >= 0) out.push(h_flex().id(`${id}-wait`).gap(10).items_center().child(small(`${id}-writing`, at === 0 ? (m.kind === "setup" ? "Writing…" : "Reading the report…") : "Next")).child(link(`${id}-cancel`, "Cancel", (cx) => this.tell("cancel", m.id, cx))));
         if (m.cancelled) out.push(h_flex().id(`${id}-off`).gap(10).items_center().justify_end().child(small(`${id}-cancelled`, "Cancelled")).when(last && !waits.length, (el) => el.child(link(`${id}-again`, "Try again", (cx) => this.tell("retry", m.id, cx)))));
         return;
       }
       const note = m.note ?? ((this.setup?.over ?? []).includes(m.id.replace(/-a$/, "")) ? "You were editing the instructions, so its version of them wasn't used." : null);
       out.push(v_flex().id(id).gap(6).child(its(`${id}-text`, m.text, m.error ? t.blocked : t.foreground))
         .when(Boolean(note), (el) => el.child(small(`${id}-note`, note)))
+        // Where an answer about the day comes from: only references checked against the saved evidence; and what it couldn't see.
+        .when(Boolean(m.refs?.length), (el) => el.child(h_flex().gap(10).flex_wrap().children(m.refs.map((r, j) => link(`${id}-ref-${j}`, `${r.author} · ${h.hhmm(r.at)}`, (cx) => h.openRef(a, r.source, r.ref, cx))))))
+        .children((m.gaps ?? []).map((g, j) => div().id(`${id}-gap-${j}`).text_size(11.5).text_color(t.blocked).child(`Not covered: ${g.text}`)))
+        .when(Boolean(m.draft && h.drafts?.[m.id]), (el) => el.child(this.draftBox(t, a, m, id, found[m.finding], { btn })))
+        .when(Boolean(m.error) && h.signInTrouble(m.text), (el) => el.child(h_flex().child(link(`${id}-accounts`, "Open Accounts", () => h.openAccounts()))))
         .when(m.link === "connectors", (el) => el.child(h_flex().child(link(`${id}-connectors`, "Open Connectors", () => this.host.openConnectors(o.ws)))))
         .when(Boolean(m.error) && last && !waits.length, (el) => el.child(h_flex().child(link(`${id}-again`, "Try again", (cx) => this.tell("retry", m.id.replace(/-a$/, ""), cx))))));
     });
     if (this.sent) { if (this.sent.asked) out.push(its("setup-sent-asked", this.sent.asked)); out.push(mine("setup-sent", this.sent.text), small("setup-sent-wait", "Writing…")); }
+    if (rep && !q && !waits.length && !this.sent && turns.at(-1)?.kind === "setup" && this.view(a) !== "setup" && this.waits(a)?.own) out.push(h_flex().id("setup-see").child(link("setup-see-change", "See the change in Setup", (cx) => { h.show("setup"); cx.notify(); })));
     if (q) {
       const press = (id, label, go) => h_flex().id(id).h(28).px(12).flex_none().items_center().rounded(14).border_1().border_color(t.input).bg(t.raised).text_size(12.5).cursor_pointer()
         .hover((s) => s.border_color(t.accent)).on_click((_e, cx) => go(cx)).child(label);
@@ -286,12 +337,22 @@ export class SetupPage {
     }
     this.rows = { n: out.length, key: [out.length, turns.at(-1)?.id, this.sent?.text, waits.length, q?.id, q?.lead, w, this.height].join("|") };
     const text = String(this.say?.value() ?? "");
-    return v_flex().id("setup-chat").w(w).h_full().flex_none().border_r(1).border_color(t.border)
+    return v_flex().id("setup-chat").w(w).h_full().flex_none().when(!this.narrow(), (el) => el.border_r(1).border_color(t.border))
       .child(v_flex().id("setup-turns").flex_1().min_h(0).px(20).py(18).gap(12).overflow_y_scrollbar().track_scroll(this.chatScroll).children(out))
       .child(v_flex().id("setup-say").flex_none().px(20).pt(10).pb(18).gap(4)
         .when(Boolean(this.err.say), (el) => el.child(div().id("setup-say-err").text_size(12).text_color(t.blocked).child(this.err.say)))
         .when(!this.err.say && text.length > CHAT_TEXT_MAX, (el) => el.child(div().id("setup-say-long").text_size(12).text_color(t.blocked).child(LONG)))
+        .when(Boolean(h.about && found[h.about]), (el) => el.child(h_flex().id("setup-about").gap(8).items_center().child(div().id("setup-about-what").min_w(0).truncate().text_size(12).text_color(t.muted).child(`About: ${found[h.about]}`)).child(link("setup-about-x", "Not about this", (cx) => { h.about = null; cx.notify(); }))))
         .when(Boolean(this.say), (el) => el.child(div().h(64).child(Textarea.new(this.say).size_full().p(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(13).text_color(t.foreground)))));
+  }
+
+  // A drafted reply, to edit and copy: nothing is sent.
+  draftBox(t, a, m, id, title, { btn }) {
+    const h = this.host, box = h.drafts[m.id].box, typed = String(box.value() ?? "");
+    return v_flex().id(`${id}-draft`).gap(6).child(div().text_size(11.5).text_color(t.muted).child(`Draft reply${title ? ` for ${title}` : ""}${m.draft.edited ? ", edited" : ""}. It stays here until you copy it.`))
+      .child(div().h(96).child(Textarea.new(box).size_full().p(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+      .child(h_flex().gap(8).child(btn(`${id}-copy`, h.copied === `${id}-copy` ? "Copied" : "Copy", false, (cx) => h.copy(`${id}-copy`, typed, cx)))
+        .when(typed !== m.draft.text, (el) => el.child(btn(`${id}-save`, "Keep my edit", false, (cx) => { this.queue.push({ do: "say", fields: { kind: "edit", draft: m.id, text: typed } }); this.step(cx); cx.notify(); }))));
   }
 
   // --- the setup ---
@@ -310,14 +371,12 @@ export class SetupPage {
     const as = { id: r.id, title: p?.title ?? src?.title ?? "", meta, view };
     h.parked = null; this.adding = false; this.err.reads = null;
     if (PICKS[r.service]) h.openKind(a, r.service, as, cx); else if (r.service === "markdown") h.openMarkdownForm(a, as, cx); else h.openSourceForm(a, as, cx);
-    h.form.drafted = true;
     cx.notify();
   }
   add(a, kind, cx) {
     const h = this.host;
     h.parked = null; this.adding = false; this.err.reads = null;
     if (PICKS[kind]) h.openKind(a, kind, null, cx); else if (kind === "markdown") h.openMarkdownForm(a, null, cx); else if (kind === "build") h.openForm({ kind: "build" }, { bidea: ["", "Linear issues, say"] }); else h.openSourceForm(a, null, cx);
-    h.form.drafted = true;
     cx.notify();
   }
   // What a picker's Save sends, drafted instead of saved: on its row, or a new one.
@@ -326,7 +385,32 @@ export class SetupPage {
     this.edit({ op: "pick", read: this.host.form?.edit ?? null, pick }, cx, () => this.host.closeForm(cx));
   }
 
-  row(t, a, r, i, conns, accounts, q, { link }) {
+  // How a running agent's read stands: { text, tone, fix? }, from its last check.
+  stands(s) {
+    const h = this.host, last = s.lastOk ? `Last read ${h.when(s.lastOk)}` : "";
+    if (!s.view.approved) return null;
+    if (s.checking) return { text: "Checking…", tone: "muted" };
+    const bad = s.lastError ?? s.waiting, fix = !bad ? null : s.meta?.connection ? "connectors" : s.errorKind === "access" || h.signInTrouble(bad) ? "accounts" : null;
+    if (bad) return { text: [bad.replace(/[.]$/, ""), last].filter(Boolean).join(". ") + ".", tone: s.gap === false ? "muted" : s.lastError ? "blocked" : "working", fix };
+    const part = (s.missing ?? []).map((g) => `${gapName(s, g)} can't be read (${g.why.replace(/_/g, " ")})`);
+    return { text: [part.length ? `${part.join(", ")}.` : "", last ? `${last}${s.next ? `, next ${h.when(s.next)}` : ""}` : "Not read yet"].filter(Boolean).join(" "), tone: part.length ? "blocked" : "muted" };
+  }
+  // A saved read that Save takes out, with the way back.
+  goneWords(src, conns) { return SF.rowWords({ service: src.meta?.kind ?? "custom", pick: null }, { conns, meta: src.meta ?? { title: src.title, scope: src.view.scope } }); }
+  // The names of the reads a press approves or takes out: their rows may be out of sight.
+  changedReads(a, ch) {
+    const conns = this.conns(a.ws), gone = ch.dropped.map((id) => (a.sources ?? []).find((s) => s.id === id)).filter(Boolean);
+    return [...this.setup.reads.filter((r) => ch.reads[r.id]).map((r) => { const src = this.sourceOf(r, a); return SF.rowWords(r, { conns, meta: src?.meta ?? (src ? { title: src.title, scope: src.view.scope } : null) }).title; }), ...gone.map((s) => this.goneWords(s, conns).title)];
+  }
+  goneRow(t, a, sid, i, conns, { link }) {
+    const src = (a.sources ?? []).find((s) => s.id === sid), id = `setup-gone-${i}`;
+    if (!src) return div();
+    const w = this.goneWords(src, conns);
+    return h_flex().id(id).py(10).gap(12).items_start().border_b(1).border_color(t.border).text_size(12.8)
+      .child(div().w(132).flex_none().text_color(t.muted).line_through().child(w.title)).child(v_flex().flex_1().min_w(0).gap(2).child(div().text_color(t.muted).line_through().child(w.main || w.rest)).child(div().id(`${id}-tag`).text_size(12).text_color(t.working).child("Taken out when you save")))
+      .child(link(`${id}-back`, "Put back", (cx) => this.edit({ op: "keep", source: sid }, cx)));
+  }
+  row(t, a, r, i, conns, accounts, q, { link }, ch) {
     const id = `setup-read-${i}`, src = this.sourceOf(r, a), w = SF.rowWords(r, { conns, meta: src?.meta ?? (src ? { title: src.title, scope: src.view.scope } : null) }), why = SF.rowWhy(r, conns), d = SF.READS[r.service];
     const wants = r.wants ?? [], failed = wants.filter((x) => x.state === "failed" && !x.held), looks = SF.canLook(r, conns) ? wants.filter((x) => x.state === "look") : [], asks = wants.filter((x) => x.state === "ask");
     const say = (x) => d.as[x.as].say(x.name), need = SF.accountNeed(r, conns, accounts), mine = q?.read === r.id;
@@ -335,6 +419,10 @@ export class SetupPage {
       : mine ? (q.options.length ? `${q.options.slice(0, 3).map((x) => x.label).join(" or ")}${q.options.length > 3 || q.more ? ", or another" : ""}? Answer in the chat` : "Answer in the chat what it should read")
         : asks.length ? `Asks about ${asks.map(say).join(", ")} next` : looks.length || failed.length ? null : why;
     const waits = SF.canLook(r, conns) ? [] : wants.map(say); // named, and looked up once there's an account
+    // On an agent that runs: what Save changes here, and how the read stands meanwhile.
+    const as = ch?.reads[r.id] ?? null, saved = ch ? (a.sources ?? []).find((s) => s.id === r.sid) ?? null : null, now = saved ? this.stands(saved) : null;
+    const was = as === "changed" && saved?.meta ? SF.rowWords({ service: r.service, pick: null }, { conns, meta: saved.meta }) : null;
+    const tag = as === "new" ? "New" : as === "approve" ? "Not approved, so it isn't read" : was ? `Changed. It was ${[was.title === w.title ? "" : was.title, was.main, was.rest].filter(Boolean).join(", ")}` : as ? "Changed" : null;
     return v_flex().id(id).py(10).border_b(1).border_color(t.border)
       .child(h_flex().gap(12).items_start()
         .child(v_flex().w(132).flex_none().child(div().id(`${id}-title`).text_size(12.8).font_medium().child(w.title)).when(Boolean(w.who), (el) => el.child(div().id(`${id}-who`).mt(2).text_size(11.5).text_color(t.muted).child(w.who))))
@@ -345,21 +433,49 @@ export class SetupPage {
           .when(looks.length > 0, (el) => el.child(div().id(`${id}-look`).text_size(12).text_color(t.muted).child(`Looking up ${looks.map(say).join(", ")}…`)))
           .children(failed.map((x, k) => h_flex().id(`${id}-failed-${k}`).gap(8).items_start().child(div().flex_1().min_w(0).text_size(12).text_color(t.blocked).child(`${say(x)} couldn't be looked up. ${x.why}`))
             .child(link(`${id}-again-${k}`, "Look again", (cx) => this.edit({ op: "again", read: r.id, want: x.id }, cx)))))
+          .when(Boolean(tag), (el) => el.child(div().id(`${id}-tag`).text_size(12).text_color(as === "approve" ? t.working : green(t)).child(tag)))
+          .when(Boolean(now), (el) => el.child(div().id(`${id}-now`).text_size(12).text_color(t[now.tone]).child(now.text)))
+          .when(Boolean(now?.fix), (el) => el.child(h_flex().child(link(`${id}-fix`, now.fix === "accounts" ? "Open Accounts" : "Open Connectors", () => (now.fix === "accounts" ? this.host.openAccounts() : this.host.openConnectors(a.ws))))))
           .when(Boolean(said), (el) => el.child(div().id(`${id}-why`).text_size(12).text_color(r.bad ? t.blocked : t.working).child(said))))
         .child(v_flex().flex_none().gap(2).items_end().child(link(`${id}-change`, "Change", (cx) => this.change(a, r, cx)))
           .child(link(`${id}-drop`, "Take out", (cx) => { this.host.closeForm(cx); this.edit({ op: "drop", read: r.id }, cx); }))));
   }
 
+  // The instructions as the box has them, what Save changes in them marked: a press goes back to typing. As tall as they
+  // are: a changed line isn't left out of sight inside a box that scrolls.
+  marked(t, was, now) {
+    const lines = SF.markedLines(was, now), g = green(t);
+    return v_flex().id("setup-marked").min_h(120).p(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(13).cursor_text()
+      .on_click((_e, cx) => { this.editing = true; cx.timer.after(60, () => this.boxes.instruction?.focus()); cx.notify(); })
+      .children(lines.slice(0, LINES_SHOWN).map((l, i) => l.as === "new" ? div().id(`setup-new-${i}`).flex_none().mx(-10).px(10).bg(alpha(g, "26")).text_color(g).child(l.text || " ")
+        : l.as === "gone" ? div().id(`setup-out-${i}`).flex_none().text_color(t.muted).line_through().child(l.text) : div().flex_none().child(l.text || " ")))
+      .when(lines.length > LINES_SHOWN, (el) => el.child(div().flex_none().text_color(t.muted).child(`${lines.length - LINES_SHOWN} more lines`)));
+  }
+
   right(t, a, q, ui) {
-    const s = this.setup, d = s.draft, conns = this.conns(a.ws), accounts = shared(CONNECTORS_KEY)?.accounts ?? null, { btn, link, noteEl } = ui, f = this.host.form;
+    const s = this.setup, d = s.draft, conns = this.conns(a.ws), accounts = shared(CONNECTORS_KEY)?.accounts ?? null, { btn, link } = ui, f = this.host.form;
+    const ch = this.waits(a), was = ch ? SF.savedDraft(this.raw) : null, g = green(t);
     const head = (id, text) => div().id(id).mt(20).mb(8).text_size(12).text_color(t.muted).child(text);
     const bad = (id, text) => div().id(id).mt(6).text_size(12).text_color(t.blocked).child(text);
     const does = SF.doesWords(s), text = this.val("instruction"), wide = Math.max(40, Math.floor((this.rightW() - 72) / 6.6));
     const lines = text.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / wide)), 0);
+    const tall = Math.max(120, Math.min(lines * 21 + 26, Math.max(120, this.height - 440))), marks = Boolean(ch?.fields.includes("instruction")) && !this.editing && !this.dirty.instruction && !this.err.instruction;
+    const said = ch ? SF.doesParts(s, was) : [], quiet = ch ? ch.fields.filter((k) => !["instruction", "cadence", "hours", "until"].includes(k)) : [];
+    const words = (k, x) => (k === "engine" ? this.host.engineLine(a.ws, x.engine) : SF.fieldWords(k, x));
     const out = [div().id("setup-does-head").mb(8).text_size(12).text_color(t.muted).child("What it does"),
-      div().id("setup-does").text_size(14).font_semibold().child(does.does), div().id("setup-then").mt(3).text_size(12.5).text_color(t.muted).child(does.then),
+      said.some((p) => p.was) ? h_flex().id("setup-does").flex_wrap().text_size(14).font_semibold().children(said.flatMap((p, i) => {
+        // A word at a time, so it wraps as text does; what follows a part (", " or ".") stays on its last word.
+        const end = i === said.length - 1 ? "." : said[i + 1].text.startsWith(",") ? "," : "", main = p.text.replace(/^,? /, "");
+        const run = (x, el) => x.split(" ").map((word) => el(div().whitespace_nowrap()).child(`${word} `));
+        return [...run(main + (p.was ? "" : end), (el) => el.text_color(p.was ? g : t.foreground)), ...(p.was ? run(`(was ${p.was})${end}`, (el) => el.font_normal().text_color(t.muted)) : [])];
+      }))
+        : div().id("setup-does").text_size(14).font_semibold().child(does.does),
+      div().id("setup-then").mt(3).text_size(12.5).text_color(t.muted).child(does.then),
+      ...quiet.map((k) => h_flex().id(`setup-now-${k}`).mt(3).flex_wrap().text_size(12.5).child(`${SF.fieldName(k)}: `).child(div().text_color(g).child(words(k, d))).child(div().text_color(t.muted).child(` (was ${words(k, was)})`))),
+      ...(a.stranded ?? []).filter(() => !ch?.fields.some((k) => k === "hours" || k === "summaries")).map((x) => div().id(`setup-stranded-${x.kind}`).mt(3).text_size(12.5).text_color(t.working).child(`The ${x.kind} recap at ${x.time} is outside its hours, so it never comes. Change it under Details.`)),
       head("setup-instr-head", "Instructions"),
-      div().id("setup-instr").h(Math.max(120, Math.min(lines * 21 + 26, Math.max(120, this.height - 440)))).child(Textarea.new(this.boxes.instruction).size_full().p(10).rounded(8).border_1().border_color(this.err.instruction ? t.blocked : t.input).bg(t.background).text_size(13).text_color(t.foreground))];
+      marks ? this.marked(t, was.instruction, d.instruction) : div().id("setup-instr").h(tall).child(Textarea.new(this.boxes.instruction).size_full().p(10).rounded(8).border_1().border_color(this.err.instruction ? t.blocked : t.input).bg(t.background).text_size(13).text_color(t.foreground))];
+    if (marks) out.push(div().id("setup-marks").mt(4).text_size(11.5).text_color(t.muted).child("Green lines are new, struck ones go when you save. Click to edit."));
     if (text.length > INSTRUCTION_MAX - 400) out.push(div().id("setup-instr-count").mt(4).text_size(11.5).text_color(text.length > INSTRUCTION_MAX ? t.blocked : t.muted).child(`${text.length} of ${INSTRUCTION_MAX} characters`));
     if (this.err.instruction) out.push(bad("setup-instr-err", this.err.instruction));
     if (this.conflict) out.push(this.conflictPart(t, ui));
@@ -367,8 +483,9 @@ export class SetupPage {
     out.push(div().id("setup-fixed").mt(8).text_size(12).text_color(t.muted).child(FIXED));
     out.push(head("setup-reads-head", "What it reads"));
     if (!s.reads.length) out.push(div().id("setup-reads-none").text_size(12.5).text_color(t.muted).child("Nothing yet. Say in the chat what to read, or add it here."));
-    const form = f && f.drafted ? this.host.drawForm(t, a, ui, (fields, what, cx) => (fields.source ? this.drafted(fields, cx) : this.host.send({ ws: a.ws, agent: a.id, ...fields }, what, cx))) : null;
-    s.reads.forEach((r, i) => { out.push(this.row(t, a, r, i, conns, accounts, q, ui)); if (form && f.edit === r.id) out.push(form); });
+    const form = f ? this.host.drawForm(t, a, ui, (fields, what, cx) => (fields.source ? this.drafted(fields, cx) : this.host.send({ ws: a.ws, agent: a.id, ...fields }, what, cx))) : null;
+    s.reads.forEach((r, i) => { out.push(this.row(t, a, r, i, conns, accounts, q, ui, ch)); if (form && f.edit === r.id) out.push(form); });
+    (ch?.dropped ?? []).forEach((sid, i) => out.push(this.goneRow(t, a, sid, i, conns, ui)));
     if (form && !f.edit) out.push(form);
     if (this.err.reads) out.push(bad("setup-reads-err", this.err.reads));
     if (!form) out.push(this.adding ? h_flex().id("setup-add-kinds").mt(10).gap(8).flex_wrap().items_center().children([["slack", "Slack"], ["github", "GitHub"], ["googlecalendar", "Google Calendar"], ["gmail", "Gmail"], ["markdown", "Markdown file"], ["custom", "Custom command"], ["build", "Build with an agent"]]
@@ -378,7 +495,6 @@ export class SetupPage {
       .child(div().w(12).text_size(12).text_color(t.muted).child(this.details ? "▾" : "▸")).child(div().text_size(13).font_medium().child("Details"))
       .when(!this.details, (el) => el.child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).child("schedule, model and account, daily limit, notices, exactly what runs, plan usage"))));
     if (this.details) out.push(...this.detailsPart(t, a, ui));
-    if (noteEl) out.push(noteEl);
     return out;
   }
   // Another window saved the same thing first: what's there now, and which one stays.
@@ -409,6 +525,8 @@ export class SetupPage {
     if (f?.kind === "engine") out.push(v_flex().id("setup-engine-edit").p(12).rounded(8).bg(t.raised).children(h.enginePicker(t, a.ws, f.eng, "setup-eng", { link }))
       .child(h_flex().mt(12).gap(8).child(btn("setup-engine-save", "Use this", false, (cx) => this.edit({ op: "field", field: "engine", value: f.eng, was: d.engine }, cx, () => h.closeForm(cx)))).child(btn("setup-engine-close", "Cancel", false, (cx) => h.closeForm(cx)))));
     else out.push(line("setup-engine", div().flex_1().min_w(0).text_size(12.5).child(h.engineLine(a.ws, d.engine)), link("setup-engine-change", "Change", (cx) => { h.closeForm(); h.form = { kind: "engine", eng: { ...d.engine } }; cx.notify(); })));
+    const cannot = h.unsupported(a.ws, d.engine);
+    if (cannot) out.push(div().id("setup-engine-cannot").mt(4).text_size(12).text_color(t.blocked).child(cannot));
     out.push(...errs("engine"), head("setup-limit-head", "Daily limit"), line("setup-limit", w("At most"), box("turns", 56), w("reviews a day")), ...errs("dailyTurns"));
     out.push(head("setup-notices-head", "Notices, once it's live"), line("setup-notices", h.chips(t, [chip("setup-desktop", "Desktop notices", d.alerts.desktop, (cx) => this.set("alerts", { ...d.alerts, desktop: !d.alerts.desktop }, cx)),
       ...(d.alerts.desktop ? [chip("setup-preview", "Show what it's about in them", d.alerts.preview, (cx) => this.set("alerts", { ...d.alerts, preview: !d.alerts.preview }, cx))] : [])])),
@@ -425,46 +543,103 @@ export class SetupPage {
         .child(mono(`${id}-links`, "Links to", [...v.origins, ...v.folders.map((x) => `${x}/…`)].join(", ") || "Nothing")));
     });
     if (srcs.length) out.push(head("setup-usage-head", "Plan usage, estimated"), h.estimate(t, "setup-usage", usageEstimate({ hours: d.hours, cadence: d.cadence, sources: srcs.map((x) => x.src), dailyTurns: d.dailyTurns, othersMonthly: othersMonthly(shared(STORE_KEY), `${a.ws}/${a.id}`) })));
+    if (a.mode === "live") out.push(head("setup-mode-head", "Live"), line("setup-mode", div().flex_1().min_w(0).text_size(12.5).child("It alerts you. Back to trial keeps its report and goes on checking, and nothing alerts you."), link("setup-trial", "Back to trial", (cx) => h.send({ action: "mode", mode: "trial", ws: a.ws, agent: a.id }, "mode", cx))));
     h.agentPart(out, t, a, { btn, link, busy: Boolean(h.pending) });
     return out;
   }
 
+  // An agent that runs: nothing at its foot until a change waits. One press saves exactly what this render shows.
+  saveFoot(t, a, { btn }) {
+    const ch = this.waits(a), busy = this.doing?.do === "commit" || this.queue.some((j) => j.do === "commit"), typing = Object.keys(this.dirty).length > 0;
+    const box = (...kids) => v_flex().id("setup-foot").flex_none().px(24).py(14).gap(8).border_t(1).border_color(t.border).children(kids.filter(Boolean));
+    const bad = this.err.foot ? div().id("setup-foot-err").text_size(12).text_color(t.blocked).child(this.err.foot) : null;
+    if (this.damaged) return box(div().id("setup-why").text_size(12).text_color(t.blocked).child(`Its setup file is damaged (${this.damaged}). It was left as it is, and checks go on as they're saved.`));
+    if (!ch.any && !typing) return bad ? box(bad) : this.saved ? box(div().id("setup-saved").text_size(12).text_color(t.muted).child(`Saved at ${this.host.hhmm(this.saved)}. Its next check uses this.`)) : div();
+    const s = this.setup, saved = (r) => (a.sources ?? []).find((x) => x.id === r.sid), stay = s.reads.filter((r) => !r.pick), fixed = stay.filter((r) => ch.reads[r.id] === "approve" && !saved(r)?.view.pinned);
+    const why = this.whyNot(s, a) ?? (!ch.own && fixed.length === Object.keys(ch.reads).length && fixed.length ? `${saved(fixed[0]).title} can't be approved: ${saved(fixed[0]).view.script}. Change it, or take it out.` : null);
+    const shown = SF.shownOf(s, Object.fromEntries(stay.map((r) => [r.id, saved(r)?.view.pinned ? saved(r).view.identity : null])));
+    const words = ch.approve ? "Approve and save" : "Save";
+    return box(this.changedPart(t, "saved"), bad, h_flex().gap(10).items_center()
+      .child(div().id("setup-why").flex_1().min_w(0).text_size(12).text_color(t.muted).child(why ?? (s.changed.length ? `Press again to ${ch.approve ? "approve and save" : "save"} it as it is now.` : ch.approve ? newReads(this.changedReads(a, ch)) : SAME_READS)))
+      .when(ch.own || typing, (el) => el.child(btn("setup-discard", "Discard", false, (cx) => this.discard(cx), { off: busy })))
+      .child(btn("setup-save", busy ? "Saving…" : words, true, (cx) => { this.err.foot = null; this.queue.push({ do: "commit", shown, running: true }); this.step(cx); cx.notify(); }, { off: Boolean(why) || busy })));
+  }
+  // The change dropped, with what was being typed: what's saved is shown again.
+  discard(cx) {
+    this.queue = this.queue.filter((j) => j.do !== "edit"); this.dirty = {}; this.err = {}; this.conflict = null; this.editing = false;
+    this.host.closeForm(cx);
+    this.sync();
+    this.queue.push({ do: "edit", x: { op: "discard" } });
+    this.step(cx);
+    cx.notify();
+  }
+  changedPart(t, done) {
+    const l = this.setup.changed;
+    return l.length ? v_flex().id("setup-changed").gap(3).text_size(12.5).child(div().font_medium().child(`Something changed since you looked, so nothing was ${done}.`)).children(l.map((x) => div().text_size(12).text_color(t.muted).child(x))) : null;
+  }
+  // Why its one press is off now (null: it can be pressed).
+  whyNot(s, a) {
+    const stuck = Object.keys(this.dirty).find((k) => this.dirty[k].stuck), saving = Object.keys(this.dirty).length > 0 || this.queue.length > 0 || (this.doing && this.doing.do !== "commit");
+    return this.damaged ? `Its setup file is damaged (${this.damaged}). It was left as it is.` : stuck ? `${this.err[stuck] ?? "A change isn't saved"}.`.replace(/\.\.$/, ".") : SF.readyWhy(s, { conns: this.conns(a.ws), answering: this.changing(), a: this.raw }) ?? (saving ? "Saving your change…" : null);
+  }
+
   foot(t, a, { btn }) {
-    const s = this.setup, conns = this.conns(a.ws), stuck = Object.keys(this.dirty).find((k) => this.dirty[k].stuck), saving = Object.keys(this.dirty).length > 0 || this.queue.length > 0 || (this.doing && this.doing.do !== "commit");
-    const starting = this.doing?.do === "commit" || this.queue.some((j) => j.do === "commit");
-    const why = this.damaged ? `Its setup file is damaged (${this.damaged}). It was left as it is.` : stuck ? `${this.err[stuck] ?? "A change isn't saved"}.`.replace(/\.\.$/, ".") : SF.readyWhy(s, { conns, answering: this.waiting().length > 0 || Boolean(this.sent) }) ?? (saving ? "Saving your change…" : null);
+    const s = this.setup, starting = this.doing?.do === "commit" || this.queue.some((j) => j.do === "commit"), why = this.whyNot(s, a), changed = this.changedPart(t, "approved");
     // What a press approves is what this render shows: the drafted setup, and each read as Herdr built or saved it.
     const shown = SF.shownOf(s, Object.fromEntries(s.reads.filter((r) => !r.pick).map((r) => [r.id, (a.sources ?? []).find((x) => x.id === r.sid)?.view?.identity ?? null])));
     return v_flex().id("setup-foot").flex_none().px(24).py(14).gap(8).border_t(1).border_color(t.border)
-      .when(s.changed.length > 0, (el) => el.child(v_flex().id("setup-changed").gap(3).text_size(12.5).child(div().font_medium().child("Something changed since you looked, so nothing was approved.")).children(s.changed.map((x) => div().text_size(12).text_color(t.muted).child(x)))))
+      .when(Boolean(changed), (el) => el.child(changed))
       .when(Boolean(this.err.foot), (el) => el.child(div().id("setup-foot-err").text_size(12).text_color(t.blocked).child(this.err.foot)))
       .child(h_flex().gap(14).items_center()
         .child(div().id("setup-why").flex_1().min_w(0).text_size(12).text_color(t.muted).child(why ?? (s.changed.length ? "Press again to approve it as it is now." : APPROVES)))
-        .child(btn("setup-approve", starting ? "Starting…" : "Approve and start trial", true, (cx) => { this.err.foot = null; this.queue.push({ do: "commit", shown }); this.step(cx); cx.notify(); }, { off: Boolean(why) || starting })));
+        .child(btn("setup-approve", starting ? "Starting…" : "Approve and start trial", true, (cx) => { this.err.foot = null; this.queue.push({ do: "commit", shown, running: false }); this.step(cx); cx.notify(); }, { off: Boolean(why) || starting })));
   }
 
-  rightW() { return Math.max(320, (this.width || 1100) - this.chatW()); }
-  chatW() { return Math.round(Math.max(280, Math.min(432, (this.width || 1100) * 0.42))); }
+  rightW() { return this.narrow() ? this.width : Math.max(320, (this.width || 1100) - this.chatW()); }
+  chatW() { return this.narrow() ? this.width : Math.round(Math.max(280, Math.min(432, (this.width || 1100) * 0.42))); }
+  // Its name, where it stands, and on one that runs the presses that are about running it.
+  title(t, def, a, { btn, link }) {
+    const h = this.host, runs = Boolean(a) && runsChecks(a), busy = Boolean(h.pending), name = runs ? a.name : this.setup?.draft.name ?? a?.name;
+    const send = (fields, cx) => h.send({ ws: a.ws, agent: a.id, ...fields }, "run", cx);
+    const watch = (a?.watchStates ?? [])[0] ?? null, off = runs && (a.paused || watch?.state === "paused" || watch?.state === "stopped"), srcs = a?.sources ?? [];
+    const state = !a ? null : runs ? (a.paused || watch?.state === "paused" ? "Paused" : watch?.state === "stopped" ? "Stopped" : watch?.state === "expired" ? "Ended" : a.mode === "live" ? "Live" : "Trial")
+      : this.demoOn(a) && a.demo.at ? `Sample demo at ${h.hhmm(a.demo.at)}` : "Not started";
+    const noCheck = off ? "It's paused. Resume it first." : watch?.state === "expired" ? "It has ended. Change when it ends in Setup, under Details." : !srcs.some((s) => s.view.approved) ? "Nothing it reads is approved." : null;
+    return h_flex().id("setup-title").h(52).px(20).gap(10).flex_none().items_center().border_b(1).border_color(t.border)
+      .child(h.renameIn ? h_flex().id("always-rename").w(this.narrow() ? 160 : 260).h(30).px(8).items_center().rounded(6).border_1().border_color(t.accent).bg(t.background).child(Input.new(h.renameIn).w_full().text_size(14).text_color(t.foreground))
+        : div().id("setup-name").min_w(0).truncate().text_size(15).font_semibold().child(a ? name : "New always-on agent"))
+      .when(Boolean(h.renameIn), (el) => el.child(btn("always-rename-save", "Save", false, (cx) => h.rename(a, cx), { off: busy })))
+      .when(Boolean(a) && !h.renameIn, (el) => el.child(div().id("setup-state").flex_none().text_size(12).text_color(t.muted).child(state)).child(link("always-rename-open", "Rename", (cx) => h.openRename({ ...a, name }, cx))))
+      .child(div().flex_1())
+      .when(!a, (el) => el.child(btn("always-demo-agent", "Try built-in demo", false, (cx) => h.send({ action: "demo-agent", ws: def.id }, "demo-agent", cx), { off: busy || Boolean(this.sent) })))
+      .when(runs, (el) => el.child(btn("always-check-now", "Check now", false, (cx) => send({ action: "check-now" }, cx), { off: busy || Boolean(noCheck), why: noCheck }))
+        // Resume starts whichever is held: the agent, or (paused before setup by chat) its watch.
+        .child(off ? btn("always-resume", "Resume", false, (cx) => send(a.paused ? { action: "pause", paused: false } : { action: "watch", watch: watch.id, state: "active" }, cx), { off: busy })
+          : btn("always-pause", "Pause", false, (cx) => send({ action: "pause", paused: true }, cx), { off: busy }))
+        .when(a.mode === "trial", (el2) => el2.child(btn("always-live", "Go live", false, (cx) => send({ action: "mode", mode: "live" }, cx), { off: busy || !srcs.some((s) => s.view.approved), why: "Nothing it reads is approved.", tip: "From then on it alerts you. Its report stays, and nothing in it is sent again." }))));
+  }
+  // The tabs, with a dot on Setup while a change waits there or something it reads needs a look.
+  tabs(t, a) {
+    const view = this.view(a), look = (this.waits(a)?.any ?? a.setup?.change) || (runsChecks(a) && ((a.sources ?? []).some((s) => !s.view.approved || (s.lastError && s.gap !== false)) || (a.stranded ?? []).length > 0));
+    return h_flex().id("always-tabs").h(40).px(24).gap(20).flex_none().items_end().border_b(1).border_color(t.border).children(this.tabsOf(a).map((k) => h_flex().id(`always-tab-${k}`).h(40).gap(6).flex_none().items_center().cursor_pointer()
+      .border_b(2).border_color(view === k ? t.foreground : t.canvas).text_size(12.8).font_medium().text_color(view === k ? t.foreground : t.muted).hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => { if (view !== k) { this.host.show(k); cx.notify(); } }).child({ chat: "Chat", report: "Report", setup: "Setup" }[k])
+      .when(k === "setup" && Boolean(look), (el) => el.child(div().id("always-tab-dot").size(6).flex_none().rounded_full().bg(t.working)))));
+  }
   render(t, def, a, shell, ui) {
     if (!this.o) return shell; // until the next tick opens it
-    const o = this.o, h = this.host, { btn, link } = ui, first = !this.setup || (this.setup.rev === 0 && !this.setup.reads.length && !this.setup.draft.instruction && !this.turns().some((m) => m.role === "agent"));
-    const q = this.question(o.ws), demoOn = a?.demo?.step != null && a.demo.step >= 0;
-    const title = h_flex().id("setup-title").h(52).px(20).gap(10).flex_none().items_center().border_b(1).border_color(t.border)
-      .child(h.renameIn ? h_flex().id("always-rename").w(260).h(30).px(8).items_center().rounded(6).border_1().border_color(t.accent).bg(t.background).child(Input.new(h.renameIn).w_full().text_size(14).text_color(t.foreground))
-        : div().id("setup-name").min_w(0).truncate().text_size(15).font_semibold().child(a ? this.setup?.draft.name ?? a.name : "New always-on agent"))
-      .when(Boolean(h.renameIn), (el) => el.child(btn("always-rename-save", "Save", false, (cx) => h.rename(a, cx), { off: Boolean(h.pending) })))
-      .when(Boolean(a) && !h.renameIn, (el) => el.child(div().id("setup-state").flex_none().text_size(12).text_color(t.muted).child("Not started")).child(link("always-rename-open", "Rename", (cx) => h.openRename({ ...a, name: this.setup?.draft.name ?? a.name }, cx))))
-      .child(div().flex_1())
-      .when(!a, (el) => el.child(btn("always-demo-agent", "Try built-in demo", false, (cx) => h.send({ action: "demo-agent", ws: def.id }, "demo-agent", cx), { off: Boolean(h.pending) || Boolean(this.sent) })))
-      .when(demoOn, (el) => el.child(link("setup-demo", "Open the demo", (cx) => { h.tab = "activity"; h.closeForm(); cx.notify(); })));
-    ui = { ...ui, btn: (id, label, _main, go, o) => btn(id, label, false, go, o) }; // one filled button on the page: Approve and start trial
-    const body = first || !a || !Object.keys(this.boxes).length
-      ? v_flex().id("setup-empty").flex_1().h_full().items_center().justify_center().px(40).child(div().max_w(300).text_size(12.5).text_color(t.muted).child(EMPTY)).when(Boolean(ui.noteEl), (el) => el.child(ui.noteEl))
-      : v_flex().id("setup-right").flex_1().min_w(0).h_full()
-        .child(v_flex().id("setup-scroll").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.rightScroll).child(v_flex().w_full().max_w(728).px(24).pt(18).pb(24).children(this.right(t, a, q, ui))))
-        .child(this.foot(t, a, { btn }));
-    return shell.child(title).child(h_flex().id("setup-body").flex_1().min_h(0).items_stretch()
+    const o = this.o, h = this.host, { btn } = ui, runs = Boolean(a) && runsChecks(a), narrow = this.narrow();
+    const first = !this.setup || (!runs && this.setup.rev === 0 && !this.setup.reads.length && !this.setup.draft.instruction && !this.turns().some((m) => m.role === "agent"));
+    const q = this.question(o.ws), view = a ? this.view(a) : narrow ? "chat" : "setup", tabs = Boolean(a) && this.tabsOf(a).length > 1;
+    ui = { ...ui, main: btn, btn: (id, label, _main, go, o) => btn(id, label, false, go, o) }; // one filled button on the page: the setup's press
+    const scroll = (id, handle, kids) => v_flex().id(id).flex_1().min_h(0).overflow_y_scrollbar().track_scroll(handle).child(v_flex().w_full().max_w(728).px(24).pt(18).pb(24).children(kids));
+    const side = view === "chat" ? [this.chat(t, o, a, this.chatW(), q, ui)]
+      : view === "report" ? [scroll("always-scroll", h.scroll, h.reportSide(t, a, ui))]
+        : first || !a || !Object.keys(this.boxes).length ? [v_flex().id("setup-empty").flex_1().items_center().justify_center().px(40).child(div().max_w(300).text_size(12.5).text_color(t.muted).child(runs ? "Reading its setup…" : EMPTY))]
+          : [scroll("setup-scroll", this.rightScroll, this.right(t, a, q, ui)), runs ? this.saveFoot(t, a, { btn }) : this.foot(t, a, { btn })];
+    return shell.child(this.title(t, def, a, ui)).when(Boolean(ui.noteEl), (el) => el.child(ui.noteEl)).child(h_flex().id("setup-body").flex_1().min_h(0).items_stretch()
       .on_size_change((size, cx) => { const z = Number(settings()?.zoom) || 1, w = Math.round(size.width / z), h = Math.round(size.height / z); if (w !== this.width || h !== this.height) { this.width = w; this.height = h; cx.notify(); } })
-      .child(this.chat(t, o, this.chatW(), q, ui)).child(body));
+      .when(!narrow, (el) => el.child(this.chat(t, o, a, this.chatW(), q, ui)))
+      .child(v_flex().id("setup-right").flex_1().min_w(0).h_full().when(tabs, (el) => el.child(this.tabs(t, a))).children(side)));
   }
 }

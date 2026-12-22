@@ -4,15 +4,17 @@
 //   create   the first message makes the agent, in Setup, and becomes the first of its conversation
 //   answer   one message: a press or typed answer to the open question in code, anything else by one isolated, tool-free
 //            turn on the agent's engine and account. It gets the person's own messages and the setup, nothing a source
-//            returned. The answer and the setup it changes are saved together, or neither (cancelled meanwhile, failed)
+//            returned. The answer and the setup it changes are saved together, or neither (cancelled meanwhile, failed).
+//            A question about the day isn't answered here: it goes on to the turn that has the report (alwaysrun.js)
 //   work     beside the conversation: names looked up on their row's own account (connectors/cli.js browse; a Slack token by
 //            its reader's --browse; a file by whether it's there), and each
 //            finished row built and pinned as it would run, so the screen shows exactly what a press approves
-//   change   an edit by hand
+//   change   an edit by hand, and Discard
 //   commit   the one press: every read built and pinned again and compared with what was shown; then the watch, the
-//            sources, their approvals and trial in one write of agents.json, or nothing and what changed
+//            sources, their approvals and trial in one write of agents.json, or nothing and what changed. An agent that
+//            runs already goes on with its saved setup until this, and keeps its mode, its pause and every read nobody changed
 import { newAgent, newWatch, addAgent, takenIds, parseAgentsFile, agentsPath, DAILY_TURNS, chatInDir, chatPath, parseChat, chatBelongs, giveAnswer, parseEngineOutput, blockerOf, CHAT_TEXT_MAX,
-  pinSource, pinUsable, sourceIdentity, approveSource, runsChecks, plainId, configName, withConfigVersion, freeSourceId, localIso } from "./alwaysfacts.js";
+  pinSource, pinUsable, sourceIdentity, approveSource, isApproved, runsChecks, plainId, configName, withConfigVersion, freeSourceId, localIso } from "./alwaysfacts.js";
 import { DIR as CONNECTORS_DIR, parseConnections, PICKS } from "./connfacts.js";
 import * as SF from "./setupfacts.js";
 
@@ -34,7 +36,7 @@ export class AlwaysSetup {
   }
   attach(run) {
     if (run.onSetup) return;
-    run.onSetup = (a, req) => this.answer(a, req);
+    run.onSetup = (a, req, opts) => this.answer(a, req, opts);
     run.onCancel = (a, id) => this.offs.get(`${a.ws}/${a.id}/${id}`)?.();
   }
   async conns(ws) { return parseConnections(await this.store.read(`${this.store.home()}/${CONNECTORS_DIR}/${ws}/connections.json`)).file?.connections ?? []; }
@@ -47,14 +49,13 @@ export class AlwaysSetup {
     const { file, setup } = await this.load(a, conns);
     if (!SF.setupBelongs(a, file)) return null;
     if (this.todo(a, setup, conns)) this.work(a).catch((e) => console.log(`always-on setup: ${String(e?.message ?? e)}`));
-    return SF.setupBrief(setup, { conns });
+    return SF.setupBrief(setup, { conns, a });
   }
 
   // The setup changed by fn(setup, agent), the workspace's lock held already. fn gives the next setup, or the same for no
   // change. person: a change someone made (what the last press found different is no longer news).
   async editHeld(ws, agentId, fn, { person = true } = {}) {
     const a = await this.store.agentOf(ws, agentId);
-    if (runsChecks(a)) throw new Error("It's started already: nothing was changed");
     const { path, text, file, setup } = await this.load(a);
     if (file?.corrupt) throw new Error(`Its setup file is damaged (${file.corrupt}): it was left as it is`);
     const next = await fn(setup, a);
@@ -85,7 +86,8 @@ export class AlwaysSetup {
     catch (err) { await store.exec("rm", ["-f", `${inbox}/${ask.id}.json`]).catch(() => {}); throw err; }
   }
 
-  // { op: "field", field, value, was } | { op: "pick", read?, pick } | { op: "drop", read } | { op: "again", read, want }
+  // { op: "field", field, value, was } | { op: "pick", read?, pick } | { op: "drop", read } | { op: "keep", source } (taken out,
+  // put back) | { op: "again", read, want } | { op: "discard", rev } (a running agent's waiting change, as it was shown)
   async change(ws, ask) {
     if (!plainId(String(ask.id ?? "")) || !plainId(String(ask.agent ?? ""))) throw new Error("No change");
     const x = await this.store.handed(SF.setupInPath(this.store.home(), { ws, id: ask.agent }, ask.id));
@@ -98,42 +100,55 @@ export class AlwaysSetup {
       }
       if (x.op === "pick" && x.pick && typeof x.pick === "object") return SF.settled(SF.pickRead(s, x.read ?? null, x.pick), a);
       if (x.op === "drop") return SF.takeOut(s, x.read);
+      if (x.op === "keep") return SF.putBack(s, x.source);
       if (x.op === "again") return SF.lookAgain(s, x.read, x.want);
+      if (x.op === "discard") {
+        if (!runsChecks(a)) throw new Error("There's nothing saved to go back to");
+        if (x.rev !== s.rev) throw new Error("It changed since you opened this, so nothing was discarded. Look again.");
+        return SF.discarded(s, a);
+      }
       throw new Error("That can't be changed here");
     });
+    if (x.op === "discard") await this.sweep(await this.store.agentOf(ws, ask.agent)).catch(() => {});
     if (refused) return { ok: false, error: refused.error, ...(refused.conflict ? { conflict: refused.conflict } : {}) };
     return { agent: ask.agent, rev: next.rev };
   }
 
   // Renamed from the Agents list: the drafted name follows, so neither overwrites the other.
   async renamed(ws, agentId) {
-    const a = await this.store.agentOf(ws, agentId);
-    if (runsChecks(a) || !SF.setupBelongs(a, (await this.load(a)).file)) return;
-    await this.editHeld(ws, agentId, (s) => ({ ...s, base: SF.baseOf(a), draft: { ...s.draft, name: a.name, named: true } }));
+    const a = await this.store.agentOf(ws, agentId), { file } = await this.load(a);
+    if (!SF.setupBelongs(a, file) || !file.draft) return;
+    await this.editHeld(ws, agentId, (s) => ({ ...s, base: { ...s.base, name: a.name }, draft: { ...s.draft, name: a.name, named: true } }));
   }
 
-  // The press. What was shown (setupfacts shownOf) comes in the private file; { started } or { changed: how many }.
+  // The press. What was shown (setupfacts shownOf, and whether it ran already) comes in the private file; { started }, { saved }
+  // (it ran already) or { changed: how many }.
   async commit(ws, ask) {
     if (!plainId(String(ask.id ?? "")) || !plainId(String(ask.agent ?? ""))) throw new Error("Nothing was shown");
-    const store = this.store, { shown } = await store.handed(SF.setupInPath(store.home(), { ws, id: ask.agent }, ask.id));
+    const store = this.store, { shown, running = false } = await store.handed(SF.setupInPath(store.home(), { ws, id: ask.agent }, ask.id));
     const a = await store.agentOf(ws, ask.agent);
-    if (runsChecks(a)) throw new Error("Its trial is started already");
+    if (runsChecks(a) !== running) throw new Error(running ? "It isn't running any more: nothing was saved" : "Its trial is started already");
+    const none = running ? "Nothing was saved." : "Nothing was approved.";
     const conns = await this.conns(ws), { file, setup: s } = await this.load(a, conns);
-    if (file?.corrupt) throw new Error(`Its setup file is damaged (${file.corrupt}): nothing was approved`);
+    if (file?.corrupt) throw new Error(`Its setup file is damaged (${file.corrupt}). ${none}`);
     const chat = parseChat(await store.read(chatPath(store.home(), a)));
-    const why = SF.readyWhy(s, { conns, answering: chatBelongs(a, chat) && chat.pending.some((id) => chat.turns.find((t) => t.id === id)?.kind === "setup"), now: this.now() });
-    if (why) throw new Error(`Nothing was approved. ${why}`);
+    const why = SF.readyWhy(s, { conns, answering: chatBelongs(a, chat) && chat.pending.some((id) => chat.turns.find((t) => t.id === id)?.kind === "setup"), now: this.now(), a });
+    if (why) throw new Error(`${none} ${why}`);
     const built = {}, reads = {};
     for (const r of s.reads) {
-      const b = await this.build(a, s, r);
-      if (b.bad) { await this.editHeld(ws, a.id, (x) => ({ ...x, reads: x.reads.map((y) => (y.id === r.id && y.pick ? { ...y, ready: null, bad: b.bad } : y)) })); throw new Error(`Nothing was approved. ${b.bad}`); }
+      const b = await this.build(a, s, r), saved = (a.sources ?? []).find((x) => x.id === r.sid);
+      // A running agent's read that can't be pinned now stays as it's saved (it isn't read either): not this change's business.
+      if (b.bad && running && !r.pick && saved) { built[r.id] = { source: saved, as: "saved" }; reads[r.id] = { identity: null, title: saved.title }; continue; }
+      if (b.bad) { await this.editHeld(ws, a.id, (x) => ({ ...x, reads: x.reads.map((y) => (y.id === r.id && y.pick ? { ...y, ready: null, bad: b.bad } : y)) })); throw new Error(`${none} ${b.bad}`); }
       built[r.id] = b;
       reads[r.id] = { identity: sourceIdentity(b.source, b.pin), title: b.source.title };
     }
-    const outside = file && s.base && s.base !== SF.baseOf(a);
-    const changed = [...(outside ? ["Its saved setup was changed outside this page. Approving uses what this page shows."] : []), ...SF.changedSince(shown, { setup: s, reads })].slice(0, 12);
+    // What was drafted here and saved elsewhere since: said once, then this page's is what's saved.
+    const now = SF.savedDraft(a), clash = file?.draft ? SF.clashing(s, a) : [];
+    const outside = clash.map((k) => { const w = SF.fieldWords(k, now); return `${SF.fieldName(k)} changed outside this page too${w ? ` (saved there: ${w})` : ""}. ${running ? "Saving" : "Approving"} uses what this page shows.`; });
+    const changed = [...outside, ...SF.changedSince(shown, { setup: s, reads })].slice(0, 12);
     if (changed.length) {
-      await this.editHeld(ws, a.id, (x) => ({ ...x, base: SF.baseOf(a), changed, reads: x.reads.map((r) => (r.pick ? { ...r, sid: built[r.id].source.id, ready: this.readyOf(built[r.id]) } : r)) }), { person: false });
+      await this.editHeld(ws, a.id, (x) => ({ ...x, base: now, changed, reads: x.reads.map((r) => (r.pick ? { ...r, sid: built[r.id].source.id, ready: this.readyOf(built[r.id]) } : r)) }), { person: false });
       return { agent: a.id, changed: changed.length };
     }
     const next = SF.committed(a, s, built, { approve: approveSource, watch: a.watches?.[0] ?? newWatch({ instruction: "" }), now: this.now() });
@@ -142,7 +157,7 @@ export class AlwaysSetup {
     const path = SF.setupPath(store.home(), a);
     await store.writeTextFile(path, SF.serializeSetup(SF.afterCommit(next, s)), await store.read(path)).catch(() => {});
     await this.sweep(next).catch(() => {});
-    return { agent: a.id, started: true };
+    return { agent: a.id, ...(running ? { saved: true } : { started: true }) };
   }
 
   // --- the rows ---
@@ -257,8 +272,9 @@ export class AlwaysSetup {
 
   // The configs nothing names any more, once a source is saved or gone.
   async sweep(a) {
-    const s = runsChecks(a) ? null : (await this.load(a)).setup, dir = this.store.agentDir(a);
-    const keep = new Set([...(a.sources ?? []), ...(s?.reads ?? []).map((r) => r.ready?.source).filter(Boolean)].map(configName).filter(Boolean));
+    const { file, setup } = await this.load(a), dir = this.store.agentDir(a);
+    if (file?.corrupt) return; // what it still names can't be known
+    const keep = new Set([...(a.sources ?? []), ...setup.reads.map((r) => r.ready?.source).filter(Boolean)].map(configName).filter(Boolean));
     const ls = await this.store.exec("sh", ["-c", 'cd "$1" 2>/dev/null && ls -1 | grep "^src-.*\\.json$"', "sh", dir]).catch(() => ({ stdout: "" }));
     const old = String(ls.stdout ?? "").split("\n").filter((n) => /^src-[A-Za-z0-9._-]+\.json$/.test(n) && !keep.has(n));
     if (old.length) await this.store.exec("rm", ["-f", ...old.map((n) => `${dir}/${n}`)]).catch(() => {});
@@ -266,8 +282,9 @@ export class AlwaysSetup {
 
   // --- the conversation ---
 
-  // One message answered (AlwaysRunner chatAnswer marked it as running).
-  async answer(a, req) {
+  // One message answered (AlwaysRunner chatAnswer marked it as running). true: it asks about the day, and nothing is answered
+  // or changed yet: the turn that has the report does that. report: whether there is one.
+  async answer(a, req, { report = false } = {}) {
     const run = this.store.runner(), key = `${a.ws}/${a.id}/${req.id}`;
     const off = new Promise((res) => this.offs.set(key, () => res(null)));
     try {
@@ -280,17 +297,23 @@ export class AlwaysSetup {
       if (ids) return await this.finish(a, req, (x, cs) => {
         const r = SF.answerAsk(x, SF.openAsk(x, cs), ids);
         if (!r.ok) return { setup: x, text: "That question changed meanwhile, so nothing was picked. Please answer the one that's open now." };
-        return { setup: r.setup, text: ask.kind === "connect" ? `OK, it goes on without ${SF.readName(x.reads.find((y) => y.id === ask.read).service)}. You can add it later with Add something to read, on the right.` : this.said(r.setup, ask.read, cs) };
+        return { setup: r.setup, text: ask.kind === "connect" ? `OK, it goes on without ${SF.readName(x.reads.find((y) => y.id === ask.read).service)}. You can add it later with Add something to read, in its setup.` : this.said(r.setup, ask.read, cs) };
       });
       const chat = parseChat(await this.store.read(chatPath(this.store.home(), a)));
       const said = SF.personSaid(chat.turns, req.id), base = s.draft.instruction;
-      const asked = run.model({ ...a, ...s.draft.engine }, SF.setupPrompt({ setup: s, conns, turns: chat.turns, request: req, ask, now: this.now() }),
+      // One that runs answers on what it's saved with, as its checks do; a model picked for later waits with the rest.
+      const running = runsChecks(a), pins = new Map();
+      for (const x of running ? a.sources ?? [] : []) pins.set(x.id, isApproved(x, await this.store.scriptHash(x)));
+      const asked = run.model(running ? a : { ...a, ...s.draft.engine }, SF.setupPrompt({ setup: s, conns, turns: chat.turns, request: req, ask, now: this.now(), running, report }),
         { kind: "setup", schema: SF.SETUP_SCHEMA, file: `.setup-${SF.hashOf(req.id)}.txt`, what: "reply" }).catch(() => ({ ok: false, error: "", kind: "failed" }));
       const r = await Promise.race([asked, off]);
       if (!r) return; // cancelled: whatever comes later changes nothing
       const got = this.readAnswer(r);
       if (got.error) return await this.finish(a, req, null, got);
-      await this.finish(a, req, (x, cs, agent) => SF.applyReply(SF.opened(x, agent), got.answer, { conns: cs, base, said, id: req.id, ask }));
+      return await this.finish(a, req, (x, cs, agent) => {
+        const next = SF.applyReply(SF.opened(x, agent), got.answer, { conns: cs, base, said, id: req.id, ask, a: agent, approved: (src) => pins.get(src?.id) !== false });
+        return { ...next, day: report && next.day };
+      });
     } finally { this.offs.delete(key); }
   }
   // What a press or a typed answer settled, in Herdr's words.
@@ -313,23 +336,26 @@ export class AlwaysSetup {
     return v.ok ? { answer: v.answer } : { error: "The reply couldn't be read. Nothing was changed." };
   }
   // The answer and the setup it changes, saved together under the conversation's lock: a message cancelled meanwhile (it
-  // isn't waiting any more) changes neither. fn(setup, conns, agent) gives { setup, text, note?, link? }; turn: an answer that
-  // changes nothing.
+  // isn't waiting any more) changes neither. fn(setup, conns, agent) gives { setup, text, note?, link? }, or { day: true } (true
+  // is returned, the message left waiting as a question about the day); turn: an answer that changes nothing.
   async finish(a, req, fn, turn = null) {
     const conns = await this.conns(a.ws);
+    let day = false;
     await this.store.runner().editChat(a, async (c) => {
       if (!c.pending.includes(req.id) || (c.running && c.running.id !== req.id)) return c;
       if (fn) {
         try {
           await this.edit(a.ws, a.id, (s, agent) => {
             const r = fn(s, conns, agent);
+            if ((day = r.day === true)) return s;
             turn = { reply: r.text, note: r.note ?? null, link: r.link ?? null };
             return { ...SF.settled(r.setup, agent), applied: { id: req.id, turn } };
           });
         } catch (e) { turn = { error: `${String(e?.message ?? e).replace(/[.]$/, "")}.` }; }
       }
-      return giveAnswer(c, req.id, turn, this.now());
+      return day ? { ...c, turns: c.turns.map((t) => (t.id === req.id ? { ...t, kind: "ask" } : t)) } : giveAnswer(c, req.id, turn, this.now());
     });
+    if (day) return true;
     this.work(a).catch((e) => console.log(`always-on setup: ${String(e?.message ?? e)}`));
   }
 }

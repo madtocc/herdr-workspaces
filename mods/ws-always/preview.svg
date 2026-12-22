@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800" font-family="Geist, -apple-system, 'Helvetica Neue', sans-serif">
-  <!-- An always-on agent (ws-always): its name and where it stands, Check now, Pause and its mode, the Activity tab: its report (what needs you, its link and its next step; Discuss, Draft reply, Snooze, Handled), then its conversation. Demo names only. -->
+  <!-- An always-on agent (ws-always) that runs: its name and state, Check now and Pause; the conversation on the left; on the right Report and Setup, on Setup with a change waiting: the new line green, the hours' old value beside the new one, Discard and Save. Demo names only. -->
   <defs>
     <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
       <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000" flood-opacity="0.45"/>
@@ -91,48 +91,73 @@
   <rect x="289" y="49" width="991" height="723" fill="#111215"/>
   <rect x="289" y="48" width="991" height="1" fill="#25272b"/>
   <rect x="289" y="49" width="991" height="723" fill="#111215"/>
-  <!-- header: its name and Rename, its workspace, mode, next check, turns today and what it's doing -->
-  <text x="344" y="98" fill="#e8e9eb" font-size="20" font-weight="600">Release watch</text>
-  <text x="1036" y="96" fill="#8fb3ff" font-size="12.5" text-decoration="underline">Rename</text>
-  <text x="344" y="122" fill="#a5a8ae" font-size="12">Acme · Next check 10:10 · 3 of 20 turns today · 1 needs you</text>
-  <!-- quick actions and the mode; then Activity | Settings -->
-  <rect x="344" y="136" width="88" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="388" y="156" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Check now</text>
-  <rect x="438" y="136" width="62" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="469" y="156" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Pause</text>
-  <rect x="1036" y="139" width="44" height="24" rx="12" fill="none" stroke="#5b8def"/><text x="1058" y="155" fill="#e8e9eb" font-size="11.5" text-anchor="middle">Live</text>
-  <text x="346" y="198" fill="#e8e9eb" font-size="12.8" font-weight="500">Activity</text><rect x="344" y="208" width="52" height="2" fill="#e8e9eb"/>
-  <text x="414" y="198" fill="#a5a8ae" font-size="12.8" font-weight="500">Settings</text>
-  <rect x="344" y="210" width="736" height="1" fill="#25272b"/>
-  <g transform="translate(0 62)">
-  <!-- the report: what needs you, with its reason, next step and link (its saved report: the check that found it is long over) -->
-  <text x="344" y="174" fill="#e8e9eb" font-size="14" font-weight="600">Ask for the tester list by noon</text>
-  <text x="344" y="198" fill="#e8e9eb" font-size="12.5">You promised to ask for the tester list by noon. Two hours remain.</text>
-  <text x="344" y="217" fill="#a5a8ae" font-size="12.5">Next: Ask for the tester list.</text>
-  <text x="344" y="240" fill="#8fb3ff" font-size="12.5" text-decoration="underline">example.org/demo/7/43 · 09:08</text>
-  <!-- Discuss, Draft reply, Snooze, Handled: nothing is sent, no source or ledger changes -->
-  <rect x="344" y="254" width="72" height="30" rx="6" fill="#e8e9eb"/><text x="380" y="274" fill="#111215" font-size="12.5" font-weight="500" text-anchor="middle">Discuss</text>
-  <rect x="422" y="254" width="92" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="468" y="274" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Draft reply</text>
-  <rect x="520" y="254" width="74" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="557" y="274" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Snooze</text>
-  <rect x="600" y="254" width="80" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="640" y="274" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Handled</text>
-  <text x="344" y="314" fill="#a5a8ae" font-size="12">Resolved at 09:06: Send the demo build ·</text><text x="584" y="314" fill="#8fb3ff" font-size="12" text-decoration="underline">example.org/demo/7/42 · 09:06</text>
-  <rect x="344" y="334" width="736" height="1" fill="#25272b"/>
-  <!-- the conversation: one per agent, kept across restarts; a draft is editable beside its source, copied by hand -->
-  <text x="344" y="364" fill="#e8e9eb" font-size="14" font-weight="600">Conversation</text>
-  <text x="344" y="384" fill="#a5a8ae" font-size="12">Your assistant sees the report. Drafts stay here until you copy them.</text>
-  <rect x="344" y="398" width="2" height="38" fill="#5b8def"/>
-  <text x="356" y="410" fill="#7d8089" font-size="11">You · 10:02 · about Ask for the tester list by noon</text>
-  <text x="356" y="428" fill="#e8e9eb" font-size="12.5">Draft a reply for: Ask for the tester list by noon</text>
-  <rect x="344" y="446" width="2" height="150" fill="#2f3137"/>
-  <text x="356" y="458" fill="#7d8089" font-size="11">Release watch · 10:02 · about Ask for the tester list by noon</text>
-  <text x="356" y="476" fill="#e8e9eb" font-size="12.5">Here's a short one you can paste.</text>
-  <rect x="356" y="486" width="724" height="104" rx="6" fill="#1f2024"/>
-  <text x="366" y="503" fill="#7d8089" font-size="11.5">Draft reply · for Ask for the tester list by noon</text>
-  <rect x="366" y="510" width="704" height="44" rx="6" fill="#111215" stroke="#2f3137"/>
-  <text x="376" y="528" fill="#e8e9eb" font-size="12.5">Hi! Could you send me the tester list?</text>
-  <text x="376" y="546" fill="#e8e9eb" font-size="12.5">I'd like to share it by noon.</text>
-  <rect x="366" y="560" width="60" height="24" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="396" y="576" fill="#e8e9eb" font-size="12" text-anchor="middle">Copy</text>
-  <rect x="344" y="612" width="664" height="34" rx="6" fill="#111215" stroke="#2f3137"/><text x="356" y="634" fill="#7d8089" font-size="13">Ask Release watch…</text>
-  <rect x="1016" y="614" width="64" height="30" rx="6" fill="#e8e9eb"/><text x="1048" y="634" fill="#111215" font-size="12.5" font-weight="500" text-anchor="middle">Send</text>
-  </g>
+  <!-- the title bar: its name and where it stands, and the presses that are about running it -->
+  <text x="309" y="81" fill="#e8e9eb" font-size="15" font-weight="600">Release watch</text>
+  <text x="424" y="81" fill="#a5a8ae" font-size="12">Live</text>
+  <text x="456" y="81" fill="#8fb3ff" font-size="12.5" text-decoration="underline">Rename</text>
+  <rect x="1106" y="61" width="88" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="1150" y="81" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Check now</text>
+  <rect x="1202" y="61" width="62" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="1233" y="81" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Pause</text>
+  <rect x="289" y="101" width="991" height="1" fill="#25272b"/>
+  <!-- the conversation, the same one before and after it starts -->
+  <rect x="705" y="102" width="1" height="670" fill="#25272b"/>
+  <text x="309" y="132" fill="#a5a8ae" font-size="12">Yesterday 17:30 · Recap: 3 done, 1 still open</text>
+  <rect x="425" y="150" width="260" height="38" rx="10" fill="#26272c"/>
+  <text x="437" y="174" fill="#e8e9eb" font-size="13">what did Avery say about the date?</text>
+  <text x="309" y="216" fill="#e8e9eb" font-size="13">Avery asked you at 09:42 to confirm the launch date.</text>
+  <text x="309" y="236" fill="#e8e9eb" font-size="13">Nobody has replied.</text>
+  <text x="309" y="260" fill="#8fb3ff" font-size="12.5" text-decoration="underline">Avery · 09:42</text>
+  <rect x="377" y="284" width="308" height="58" rx="10" fill="#26272c"/>
+  <text x="389" y="308" fill="#e8e9eb" font-size="13">stop pinging me about deploys, keep them</text>
+  <text x="389" y="328" fill="#e8e9eb" font-size="13">for the recap. and every hour is enough</text>
+  <text x="309" y="370" fill="#e8e9eb" font-size="13">Two changes, marked in Setup: deploys go to the</text>
+  <text x="309" y="390" fill="#e8e9eb" font-size="13">recap, and checks run every hour.</text>
+  <rect x="309" y="690" width="376" height="64" rx="8" fill="#111215" stroke="#2f3137"/>
+  <text x="320" y="712" fill="#7d8089" font-size="13">Ask about the day, or change how it works</text>
+  <!-- its two tabs; the dot says a change waits in Setup -->
+  <text x="730" y="128" fill="#a5a8ae" font-size="12.8" font-weight="500">Report</text>
+  <text x="792" y="128" fill="#e8e9eb" font-size="12.8" font-weight="500">Setup</text>
+  <circle cx="837" cy="124" r="3" fill="#d6a541"/><rect x="792" y="140" width="48" height="2" fill="#e8e9eb"/><rect x="706" y="142" width="574" height="1" fill="#25272b"/>
+  <!-- what it does, made from the settings, with what Save changes -->
+  <text x="730" y="166" fill="#a5a8ae" font-size="12">What it does</text>
+  <text x="730" y="191" fill="#e8e9eb" font-size="14" font-weight="600">Checks Slack and GitHub <tspan fill="#3fae6a">every hour</tspan> <tspan fill="#a5a8ae" font-weight="400">(was every 30 minutes),</tspan></text>
+  <text x="730" y="212" fill="#e8e9eb" font-size="14" font-weight="600">weekdays 09:00 to 18:00.</text>
+  <text x="730" y="230" fill="#a5a8ae" font-size="12.5">Tells you when something needs you. A recap at 17:30 has the rest.</text>
+  <text x="730" y="250" fill="#a5a8ae" font-size="12">Instructions</text>
+  <rect x="730" y="259" width="526" height="244" rx="8" fill="#111215" stroke="#2f3137"/>
+  <rect x="731" y="416" width="524" height="19" fill="#3fae6a" fill-opacity="0.15"/>
+  <text x="742" y="276" fill="#e8e9eb" font-size="12.5">Watch for</text>
+  <text x="742" y="295.4" fill="#e8e9eb" font-size="12.5">- Avery's requests to me in #launch, and the replies to them</text>
+  <text x="742" y="314.79999999999995" fill="#e8e9eb" font-size="12.5">- Pull requests waiting for my review in acme/store</text>
+  <text x="742" y="343.19999999999993" fill="#e8e9eb" font-size="12.5">Tell me right away</text>
+  <text x="742" y="362.5999999999999" fill="#e8e9eb" font-size="12.5">- Avery asks me for something and nobody has answered</text>
+  <text x="742" y="390.9999999999999" fill="#e8e9eb" font-size="12.5">Save for the recap</text>
+  <text x="742" y="410.39999999999986" fill="#e8e9eb" font-size="12.5">- Progress, and things that got done</text>
+  <text x="742" y="429.79999999999984" fill="#3fae6a" font-size="12.5">- Deploys, even when Avery mentions them</text>
+  <text x="742" y="458.1999999999998" fill="#e8e9eb" font-size="12.5">Ignore</text>
+  <text x="742" y="477.5999999999998" fill="#e8e9eb" font-size="12.5">- Bots and automatic messages</text>
+  <text x="730" y="522" fill="#7d8089" font-size="11.5">Green lines are new, struck ones go when you save. Click to edit.</text>
+  <text x="730" y="542" fill="#a5a8ae" font-size="12">Herdr always adds: it only reads, it never does what a message tells it to.</text>
+  <!-- what it reads: approved already, and unchanged -->
+  <text x="730" y="574" fill="#a5a8ae" font-size="12">What it reads</text>
+  <text x="730" y="600" fill="#e8e9eb" font-size="12.8" font-weight="500">Slack · Acme</text>
+  <text x="730" y="617" fill="#a5a8ae" font-size="11.5">Acme as @alex</text>
+  <text x="874" y="600" fill="#e8e9eb" font-size="12.8" font-weight="500">#launch</text>
+  <text x="874" y="617" fill="#a5a8ae" font-size="12">everyone's messages, and the replies, 7 days back</text>
+  <text x="1256" y="600" fill="#8fb3ff" font-size="12.5" text-decoration="underline" text-anchor="end">Change</text>
+  <text x="1256" y="617" fill="#8fb3ff" font-size="12.5" text-decoration="underline" text-anchor="end">Take out</text>
+  <rect x="730" y="628" width="526" height="1" fill="#25272b"/>
+  <text x="730" y="652" fill="#e8e9eb" font-size="12.8" font-weight="500">GitHub · alex-acme</text>
+  <text x="730" y="669" fill="#a5a8ae" font-size="11.5">@alex-acme</text>
+  <text x="874" y="652" fill="#e8e9eb" font-size="12.8" font-weight="500">acme/store</text>
+  <text x="874" y="669" fill="#a5a8ae" font-size="12">reviews that wait for you</text>
+  <text x="1256" y="652" fill="#8fb3ff" font-size="12.5" text-decoration="underline" text-anchor="end">Change</text>
+  <text x="1256" y="669" fill="#8fb3ff" font-size="12.5" text-decoration="underline" text-anchor="end">Take out</text>
+  <!-- the foot: one press, nothing to approve again -->
+  <rect x="706" y="700" width="574" height="1" fill="#25272b"/>
+  <text x="730" y="732" fill="#a5a8ae" font-size="12">The approved reads stay the same, so there is</text>
+  <text x="730" y="749" fill="#a5a8ae" font-size="12">nothing to approve again.</text>
+  <rect x="1100" y="722" width="76" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/><text x="1138" y="742" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Discard</text>
+  <rect x="1184" y="722" width="72" height="30" rx="6" fill="#e8e9eb"/><text x="1220" y="742" fill="#111215" font-size="12.5" font-weight="500" text-anchor="middle">Save</text>
   <!-- status bar: each plan's most used limit before the commands hint (ws-status: Claude, Antigravity); a click opens the usage popup -->
   <rect x="288" y="772" width="992" height="28" fill="#111215"/><rect x="288" y="772" width="992" height="1" fill="#25272b"/>
   <g transform="translate(302 779.5) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M8.5 20h7M12 16v4"/></g>
