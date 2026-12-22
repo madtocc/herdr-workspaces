@@ -58,6 +58,9 @@ import { automationSetting, parseSettings, SETTINGS_FILE, platformWords, feature
 import { accountAgent, accountValue, accountChoices, showAccounts } from "./pinfacts.js";
 import { lookWord, noOutcome, soonAfter, tryLimit, scriptStops, followersLine, allowAsk, allowParts, carrySource, staleParts } from "./lookfacts.js";
 import * as fs from "fs/promises";
+import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
+import { autosDraw, autoKey } from "./autolistfacts.js";
+import { modelsDraw } from "./modellistfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -1340,7 +1343,7 @@ export default class Automations extends View {
     const r = rows[Math.min(this.findHi, rows.length - 1)];
     if (e.key === "down" || e.key === "up") {
       this.findHi = Math.max(0, Math.min(rows.length - 1, Math.min(this.findHi, rows.length - 1) + (e.key === "down" ? 1 : -1)));
-      this.findScroll.scroll_to_item(this.findHi);
+      this.findScroll.scroll_to_item(modelsDraw(rows, this.findHi).at);
     } else if (e.key === "tab" && r && r.kind !== "typed") {
       this.findSet(r.kind === "provider" ? `${r.provider}/` : r.id);
     } else return;
@@ -1355,7 +1358,8 @@ export default class Automations extends View {
     const open = this.focusedIn === this.findIn;
     const typed = this.findIn.value();
     const { rows, words: marks, matches } = typeahead(models, typed);
-    const hi = Math.min(this.findHi, rows.length - 1);
+    // At most MODELS_CEILING rows (modellistfacts.js), the highlighted one always; ↑ ↓ walk every one.
+    const d = modelsDraw(rows, this.findHi, typed), hi = d.hi;
     const W = 360;
     const box = h_flex().id(`${id}-find`).w(W).h(26).relative()
       .on_key_down((e, cx) => this.findKey(e, cx))
@@ -1393,7 +1397,8 @@ export default class Automations extends View {
     const list = v_flex().id(`${id}-find-list`).w(W).mt(6).rounded(8).shadow_md().border_1().border_color(t.input).bg(t.popover).text_color(t.foreground)
       .on_scroll_wheel((_e, cx) => cx.stop_propagation())
       .child(v_flex().id(`${id}-find-rows`).max_h(8 * 28 + 8).overflow_y_scrollbar().track_scroll(this.findScroll).p(4)
-        .children(rows.map(row)))
+        .children(d.rows.map(({ r, i }) => row(r, i)))
+        .when(Boolean(d.more), (el) => el.child(h_flex().h(28).flex_none().px(8).items_center().text_size(12).text_color(t.dim).child(d.more))))
       .child(h_flex().h(24).flex_none().px(10).gap(12).items_center().border_t(1).border_color(t.border).text_size(11).text_color(t.dim)
         .child(div().flex_1().child(count))
         .child(div().flex_none().child("↑↓ move   ↵ pick   esc close")));
@@ -1510,6 +1515,20 @@ export default class Automations extends View {
           .child(div().truncate().text_size(11).text_color(t.dim).child(s.summary)))
         .child(div().flex_none().text_size(11).text_color(t.dim).child("add"));
     };
+    // At most AUTOS_CEILING rows across both groups (autolistfacts.js), the open one always: "Show 20 earlier" above a
+    // slid group, "N more · Show 20 more" under a cut one.
+    const drawn = autosDraw(own, forAll, { paged: this.paged ?? null, pin: this.sel && !this.sel.isNew ? autoKey(this.sel.scope, this.sel.name) : null, scopeOf });
+    const page = (p, cx) => { this.paged = p; cx.notify(); };
+    const cut = (d) => {
+      const earlier = earlierLine(d.w), more = moreLine(d.w);
+      return [
+        ...(earlier ? [h_flex().flex_none().px(14).py(4).items_center().text_size(12)
+          .child(div().id(`a-earlier-${d.key}`).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => page(pressEarlier(d.w), cx)).child(earlier))] : []),
+        ...d.rows.map(item),
+        ...(more ? [h_flex().flex_none().px(14).py(4).gap(4).items_center().text_size(12).text_color(t.dim).child(`${more.count} ·`)
+          .child(div().id(`a-more-${d.key}`).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => page(pressMore(d.w), cx)).child(more.action))] : []),
+      ];
+    };
     const group = (text) => div().id(`a-group-${text}`).px(14).pb(4).text_size(11).text_color(t.dim).truncate().tooltip(text).child(text);
     // A new one each time: an element can only be added once.
     const none = () => div().px(14).pb(2).text_size(12).text_color(t.dim).child("None yet.");
@@ -1520,11 +1539,11 @@ export default class Automations extends View {
       .child(v_flex().id("a-list").flex_1().min_h(0).pb(10).overflow_y_scrollbar()
         .when(!def.none, (el) => el
           .child(group(def.name))
-          .children(own.map(item))
+          .children(cut(drawn[0]))
           .when(!own.length, (el) => el.child(none()))
           .child(div().h(12)))
         .child(group("Every workspace"))
-        .children(forAll.map(item))
+        .children(cut(drawn[1]))
         .when(!forAll.length, (el) => el.child(none()))
         .when(Boolean(def.none), (el) => el.child(div().px(14).pt(12).text_size(11.5).text_color(t.dim).child("Show a workspace to see its own, and each one's runs.")))
         .when(ready.length > 0, (el) => el

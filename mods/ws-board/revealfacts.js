@@ -56,16 +56,16 @@ export function listIndex(sections, id) {
   return -1;
 }
 
-// What must change for the card to show: { clearSearch, unfoldLast, showAll, openSection }.
+// What must change for the card to show: { clearSearch, unfoldLast, openSection }. (A card past its column's drawn
+// cards needs nothing here: the board pins it, so it's drawn anyway: boardlistfacts.js nextPin.)
 // matches: whether the search (if any) keeps the card; view: "board" | "list"; last: whether its column is the last;
 // lastFolded: the board view's last column folded to a strip; folded: the list's folded sections (a Set or null:
-// null is the last column folded, as the list starts); beyondLimit: the card is past the last column's first cards.
-export function revealNeeds({ matches = true, view = "board", col, last = false, lastFolded = false, folded = null, beyondLimit = false } = {}) {
+// null is the last column folded, as the list starts).
+export function revealNeeds({ matches = true, view = "board", col, last = false, lastFolded = false, folded = null } = {}) {
   const shut = folded ? folded.has(col) : last;
   return {
     clearSearch: !matches,
     unfoldLast: view === "board" && last && Boolean(lastFolded),
-    showAll: view === "board" && last && Boolean(beyondLimit),
     openSection: view === "list" && shut,
   };
 }

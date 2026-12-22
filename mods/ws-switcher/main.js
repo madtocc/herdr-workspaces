@@ -50,7 +50,7 @@
 //   workspaces.agents.restores  { [backup folder name]: { state: running | done | failed, why, again, title, at } }: a wipe's
 //                        Put it back, as ws-agents ran it (`ws-agents.restore/…`), kept by its trash folder's key for the toast and the bell
 //   workspaces.agents.alive  { at }: ws-agents' list copies are there to take a Put it back press (refreshed every 5 s)
-//   workspaces.agents.undrawn  [address]: the shown workspace's agents ws-agents draws no row for now (a folded group or parent), so the tab bar keeps their tabs with Hide agent tabs (written when it changes)
+//   workspaces.agents.undrawn  [address]: the shown workspace's agents ws-agents draws no row for now (a folded group or parent, or past a long list's drawn rows), so the tab bar keeps their tabs with Hide agent tabs (written when it changes)
 //   workspaces.agents.titles  { [address]: title }: this computer's Antigravity agents' conversation titles (ws-agents' stats.js: Antigravity's own title, else the first thing asked), for their rows and tabs while nobody named the tab (written when they change)
 //   workspaces.agents.stats  { [address]: { app, name, effort, used, size, pct, compactions, detail } }: this computer's agents' model and context numbers (ws-agents, from its stats.js reads), for each agent pane's header (ws-pane); {} while Agent numbers is off (written when they change)
 //   workspaces.folder.open  { path, at }: the workspace menu's (gear's) "Edit … settings" asks this sidebar copy to open a workspace's folder
@@ -331,6 +331,8 @@ import { buildSettings, loadFallback, isLoadFallback, checkVerdict, CHECK_SH, CO
 import { SETTINGS_FILE, parseSettings, automationSetting, fileSetting, activeRecentSetting } from "./settingsfacts.js";
 import { folderOpeners } from "./openwith.js";
 import { filterRows, queryOf, litKey } from "./filterfacts.js";
+import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
+import { switcherDraw } from "./switchlistfacts.js";
 import { cleanHidden, withHidden, hiddenShut, splitHidden, surfaces } from "./hiddenwsfacts.js";
 import { activeRows, activeKey, scratchKey, withVisit, withLeft, cleanRecent, quietRow, previousOf, nextActiveOf, shownFirst, homeKey, helperStatus, withHelpers, cycleStep, cycleBackKey } from "./activefacts.js";
 import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trusted, drainAsks } from "./beside.js";
@@ -3282,7 +3284,10 @@ export default class Workspaces extends View {
     // under an open Scratch it isn't drawn again (rowsOf()).
     const hereScratch = active?.scratch && !active.error && shown && assigned[shown.id] === active.id ? shown : null;
     const parts = this.rowsOf(tree, active, statusOf, new Set(onTop.map((a) => a.def.id)), hereScratch?.id ?? null);
-    const rows = parts.rows;
+    // At most SWITCHER_CEILING rows under Active (switchlistfacts.js), the lit one always; "N more · Show 20 more" under
+    // them, "Show 20 earlier" once the window slides.
+    const [cut] = switcherDraw(parts.rows, { paged: this.paged ?? null, pin: this.sel });
+    const rows = cut.rows;
     // Drawn with yours first (draw order only: activefacts.js shownFirst()); the switcher opens on the row after it.
     const drawn = shownFirst(onTop, active?.id ?? null);
     // Ctrl+Tab's ring: Active's rows as drawn (the shown scratch space's first, when it's drawn there).
@@ -3362,6 +3367,13 @@ export default class Workspaces extends View {
         (cx) => { this.wsMenu = d.id; this.wsMenuKey = key; this.handle.focus(); cx.notify(); }));
     }
     if (drawn.length || hereScratch) items.push(line());
+    const page = (p, cx) => { this.paged = p; this.reveal = false; cx.notify(); };
+    const earlier = earlierLine(cut.w), more = moreLine(cut.w);
+    if (earlier) {
+      height += 24;
+      items.push(h_flex().h(24).px(8).flex_none().items_center().text_size(12)
+        .child(div().id("ws-earlier").cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => page(pressEarlier(cut.w), cx)).child(earlier)));
+    }
     for (const r of rows) {
       if (r.kind === "scratch") {
         // Open from the footer's Scratch (only then is it here): a click folds it again and lights that link;
@@ -3474,6 +3486,11 @@ export default class Workspaces extends View {
         r, () => { closeOverlay(props().overlay); choose(d.id); },
         (cx) => { this.wsMenu = d.id; this.wsMenuKey = null; this.handle.focus(); cx.notify(); }));
     }
+    if (more) {
+      height += 24;
+      items.push(h_flex().h(24).px(8).gap(4).flex_none().items_center().text_size(12).text_color(t.dim).child(`${more.count} ·`)
+        .child(div().id("ws-more").cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => page(pressMore(cut.w), cx)).child(more.action)));
+    }
 
     return frame(items, footer(parts), filterBox);
   }
@@ -3491,7 +3508,9 @@ export default class Workspaces extends View {
     // The first match is lit, unless it's the workspace you're in and another one matched (filterfacts.js litKey()).
     if (this.sel === FIRST_ROW && found.length) this.sel = litKey(found, active?.id ?? null);
     const items = [];
-    for (const r of found) {
+    // At most SWITCHER_CEILING matches (switchlistfacts.js), the lit one always; then "N more · narrow the search".
+    const [cut] = switcherDraw(found, { searching: true, pin: this.sel });
+    for (const r of cut.rows) {
       if (r.kind === "all") { items.push(row("ws-all", mark(null, defs, t, 18), "All spaces", div(), () => choose(null))); continue; }
       if (r.kind === "scratch-space") {
         const s = r.space;
@@ -3522,6 +3541,11 @@ export default class Workspaces extends View {
         () => choose(d.id),
         { dim: Boolean(d.error), tip: d.error ? `workspace.jsonc: ${d.error} · right-click for more` : workspaceTip(tilde(d.root), mine.length, status),
           menu: (cx) => { this.wsMenu = d.id; this.wsMenuKey = null; this.handle.focus(); cx.notify(); } }));
+    }
+    const more = moreLine(cut.w, true);
+    if (more) {
+      grow(24);
+      items.push(h_flex().h(24).px(8).gap(4).flex_none().items_center().text_size(12).text_color(t.dim).child(`${more.count} ·`).child(div().child(more.note)));
     }
     if (!found.length) grow(26);
     if (!found.length) items.push(div().h(26).px(8).flex().items_center().flex_none().text_size(12).text_color(t.dim)

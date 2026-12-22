@@ -89,6 +89,10 @@
 //    Update that conflicted. One git run at a time (startSync): Commit, Push and Pull wait for it, whatever checkout is
 //    shown meanwhile, and its note stays with the checkout it ran in (notes). A lone repository, which has no
 //    rail or picker to hold it, has Refresh at the end of the title row.
+// 15. Long lists (changelistfacts.js, longlistfacts.js copied from ws-board): the changed files draw at most
+//    CHANGES_CEILING rows, the open one always; past them "N more · Show 20 more", and "Show 20 earlier" once the
+//    window slides. ↑ ↓ still walk every file (the one they open is drawn) and scroll to its drawn row. The checkouts'
+//    rail and picker draw at most RAIL_CEILING worktree rows across their repos, the checkout shown always, by the same rule.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, Popup, h_resizable, resizable_panel, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, readTextFile, watchFolder, theme, settings, props, shared, setShared, checking, machines, home, window, openOverlay } from "herdr";
@@ -107,6 +111,8 @@ import { PrDialog, workspaceOf } from "./prdialog.js";
 import { MergeDialog } from "./mergedialog.js";
 import { canOpenPr, baseName as prBaseName, newestPr } from "./prcreatefacts.js";
 import { withAlpha } from "./alphafacts.js";
+import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
+import { filesDraw, childAt, railDraw } from "./changelistfacts.js";
 import { fetchDue, countsOf, countsTip, pushOffered, pushTip, pushPress, pullOffered, pullTip, askStands, tooSoon, noteOver, ASK_MS, FETCH_TIMEOUT } from "./syncfacts.js";
 import { readSync, hasOrigin, runFetch, runPush, runPull } from "./sync.js";
 import { handPull, markHanded } from "./pullhand.js";
@@ -1283,7 +1289,10 @@ export default class Changes extends View {
     const herePill = () => h_flex().h(16).px(5).flex_none().items_center().rounded(4)
       .bg(fade(t.accent, 0.14)).text_size(10).text_color(t.accent).child("here");
 
-    for (const g of filtered) {
+    // At most RAIL_CEILING worktree rows across the repos (changelistfacts.js), the checkout shown always.
+    const searching = Boolean(String(this.filterQuery ?? "").trim());
+    const page = (p, cx) => { this.railPaged = p; cx.notify(); };
+    for (const g of railDraw(filtered, { paged: searching ? null : this.railPaged ?? null, searching, pin: active })) {
       if (g.main) {
         const c = g.main, on = active === c.path, badge = this.dirtyBadge(c.dirty, t);
         rows.push(
@@ -1305,7 +1314,10 @@ export default class Changes extends View {
             .child(div().flex_1().min_w(0).truncate().font_medium().child(g.name)),
         );
       }
-      for (const w of g.worktrees) {
+      const earlier = earlierLine(g.w), more = moreLine(g.w, searching);
+      if (earlier) rows.push(h_flex().flex_none().pl(22).pr(8).py(4).items_center().text_size(12)
+        .child(div().id(`ch-earlier-${compact ? "p-" : ""}${g.id}`).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => page(pressEarlier(g.w), cx)).child(earlier)));
+      for (const w of g.rows) {
         const on = active === w.path, badge = this.dirtyBadge(w.dirty, t);
         rows.push(
           h_flex().id(`ch-wt-${compact ? "p-" : ""}${w.path}`).h(28).flex_none().pl(22).pr(8).gap(7).items_center().rounded(6).cursor_pointer()
@@ -1319,6 +1331,8 @@ export default class Changes extends View {
             .when(compact && on, (e) => e.child(svg("mods/workspace-chrome/check.svg").size(12).flex_none().text_color(t.accent))),
         );
       }
+      if (more) rows.push(h_flex().flex_none().pl(22).pr(8).py(4).gap(4).items_center().text_size(12).text_color(t.dim).child(`${more.count} ·`)
+        .child(more.action ? div().id(`ch-more-${compact ? "p-" : ""}${g.id}`).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => page(pressMore(g.w), cx)).child(more.action) : div().child(more.note)));
     }
     return rows;
   }
@@ -1558,15 +1572,24 @@ export default class Changes extends View {
       .when(Boolean(this.scanStop), (e) => e.child(div().max_w(380).text_size(12).text_color(t.dim).text_center().child(stopWords(this.scanStop))));
   }
 
+  // The files' window as last paged, for the checkout it was paged in (another one starts at its first files).
+  pagedHere() { return this.paged && this.paged.root === this.root ? this.paged : null; }
+
   viewer(t, size, add, del, loc, showSwitcher, enabled, width) {
+    // At most CHANGES_CEILING files (changelistfacts.js), the open one always.
+    const drawnFiles = filesDraw(this.files, { paged: this.pagedHere(), pin: this.open })[0];
+    const filesEarlier = earlierLine(drawnFiles.w), filesMore = moreLine(drawnFiles.w);
     const note = this.noteLine(t);
     return v_flex().size_full().min_h(0).min_w(0).bg(t.background)
       .child(this.head(t, add, del, loc, showSwitcher))
       .when(this.noRepos, (e) => e.child(this.emptyNoRepos(t, loc)))
       .when(!this.noRepos, (e) => e
         // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
-        .child(div().flex_1().min_h(44).max_h(this.files.length * 28 + 12).relative().border_b(1).border_color(t.border)
-          .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().track_scroll(this.listScroll).p(6).children(this.files.map((f) => {
+        .child(div().flex_1().min_h(44).max_h(drawnFiles.rows.length * 28 + (filesEarlier ? 26 : 0) + (filesMore ? 26 : 0) + 12).relative().border_b(1).border_color(t.border)
+          .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().track_scroll(this.listScroll).p(6)
+            .when(Boolean(filesEarlier), (el) => el.child(h_flex().flex_none().px(8).py(4).items_center().text_size(12)
+              .child(div().id("changes-earlier").cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => { this.paged = { ...pressEarlier(drawnFiles.w), root: this.root }; cx.notify(); }).child(filesEarlier))))
+            .children(drawnFiles.rows.map((f) => {
             const parts = f.path.split("/"), name = parts.pop();
             const menu = this.rowMenu?.path === f.path;
             return h_flex().id(`change-${f.path}`).h(28).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer().relative().when(this.open === f.path, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pick(f.path, cx))
@@ -1580,7 +1603,10 @@ export default class Changes extends View {
                 .hover((s) => s.bg(t.hover).text_color(t.foreground)).when(!menu, (el) => el.tooltip("Open in Files"))
                 .on_click((_e, cx) => { cx.stop_propagation(); this.openInFiles(f.path, cx); })
                 .child(svg("mods/ws-files/external-link.svg").size(12))));
-          })).when(!this.files.length, (el) => el.child(div().p(8).text_color(t.dim).child(this.error || (this.loading || this.scanning ? "Loading changes…" : this.root ? "No uncommitted changes" : "No folder")))))
+          }))
+          .when(Boolean(filesMore), (el) => el.child(h_flex().flex_none().px(8).py(4).gap(4).items_center().text_size(12).text_color(t.dim).child(`${filesMore?.count} ·`)
+            .child(div().id("changes-more").cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => { this.paged = { ...pressMore(drawnFiles.w), root: this.root }; cx.notify(); }).child(filesMore?.action))))
+          .when(!this.files.length, (el) => el.child(div().p(8).text_color(t.dim).child(this.error || (this.loading || this.scanning ? "Loading changes…" : this.root ? "No uncommitted changes" : "No folder")))))
           .child(Scrollbar.vertical("changes-list").absolute().inset_0()))
         .when(this.limited, (el) => el.child(div().px(12).py(4).text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files")))
         // One repo found (no rail, no picker) by a scan that stopped early: the line goes here.
@@ -1645,7 +1671,8 @@ export default class Changes extends View {
             if (next !== this.open) {
               // A held key moves the row at once, its diff read once the key stops (150 ms), not one git per repeat.
               if (e.is_held) this.showHeld(next, cx); else this.pick(next, cx, true);
-              this.listScroll.scroll_to_item(paths.indexOf(next));
+              const at = childAt(filesDraw(this.files, { paged: this.pagedHere(), pin: next }), next);
+              if (at >= 0) this.listScroll.scroll_to_item(at);
             }
             return;
           }

@@ -54,11 +54,17 @@
 // Show folders, which opens Workspace settings (wssettings.js, this mod as a dialog). The +'s picker ticks rows in
 // and out of Projects at once and adds the root's other folders; a row's menu has Hide from Projects and Remove
 // from workspace…, which asks first (RemoveDialog).
+// Long lists (2026-12-22): Projects draws at most PROJECTS_CEILING rows and Spaces SPACES_CEILING across its machines
+// (spacelistfacts.js, on longlistfacts.js copied from ws-board), the shown one always; then "N more · Show 20 more"
+// (cutRows()), and the block's height and the scroll to the shown row count the drawn rows. A press leaves the list
+// scrolled where it is, also when the block grows for it (pressSized()).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, hc, theme, shared, setShared, watchFolder, window, layout, home, settings, notify, props, closeOverlay, pickFolder, readTextFile, writeTextFile, terminals, agents, knownAgents } from "herdr";
 import { exec } from "./posix.js";
+import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
+import { projectsDraw, spacesDraw, linesPx, linesAbove, pressSized, LINE } from "./spacelistfacts.js";
 import { repoName, spaceAvatar, sameAsName } from "./names.js";
 import { placeKey, parsePlaceKey, cwdByTab, placeFromMap, whereFromMap, orderingKey, dueKeys } from "./spacefacts.js";
 import { projectsMode, projectPaths, projectRows, blockPx, projectAsk, pushAsk, litPath, ROW as PROJECT_ROW, withFolders, projectMenuItems, menuHeight,
@@ -152,9 +158,8 @@ export function tone(t, status) {
 const workspace = () => (shared("workspaces.defs") ?? []).find((d) => d.id === shared("workspaces.active")) ?? null;
 // In it: the switcher placed the space there. The shown space waits there while
 // the switcher decides where a new one goes.
-function inWorkspace(w, ws) {
+function inWorkspace(w, ws, assigned = shared("workspaces.assigned") ?? {}) {
   if (!ws) return true;
-  const assigned = shared("workspaces.assigned") ?? {};
   return assigned[w.id] === ws.id || (!(w.id in assigned) && w.active);
 }
 
@@ -461,7 +466,8 @@ export default class Spaces extends View {
   grouped(t, collapsed, map, remoteOnly = false) {
     const ws = workspace();
     this.remotePx = 0;
-    const rows = this.ordered(map).filter((r) => inWorkspace(r.w, ws));
+    const assigned = shared("workspaces.assigned") ?? {}; // read once: each read copies the whole map
+    const rows = this.ordered(map).filter((r) => inWorkspace(r.w, ws, assigned));
     const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t, map));
     // Where the shown space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers and loading rows count too.
@@ -478,12 +484,19 @@ export default class Spaces extends View {
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
       if (!rows.length && ws) return this.emptyWorkspace(ws, t, collapsed);
-      this.activeAt = rows.findIndex((r) => r.w.active);
-      return rows.map(draw);
     }
-    const machineNames = remoteOnly ? remote : [null, ...remote];
-    return machineNames.flatMap((m) => {
-      const mine = rows.filter((r) => (r.w.machine ?? null) === m);
+    // At most SPACES_CEILING rows across the machines (spacelistfacts.js), the shown space's always.
+    const machineNames = !remote.length || !remoteOnly ? [null, ...remote] : remote;
+    const pageKey = `spaces ${ws?.id ?? ""}`;
+    const laid = spacesDraw(machineNames.map((m) => ({ key: m ?? "", rows: rows.filter((r) => (r.w.machine ?? null) === m), shut: remote.length > 0 && this.folded.has(m) })),
+      { paged: this.pagedFor(pageKey), pin: rows.find((r) => r.w.active)?.w.id ?? null });
+    if (!remote.length) {
+      const at = laid[0].rows.findIndex((r) => r.w.active);
+      this.activeAt = at < 0 ? -1 : at + linesAbove(laid[0]);
+      return this.cutRows(laid[0], laid[0].rows.map(draw), pageKey, t, collapsed);
+    }
+    return machineNames.flatMap((m, k) => {
+      const d = laid[k], mine = d.items;
       const repair = this.reconnecting[m];
       const machine = this.machines.find(k => k.name === m) ?? repair?.machine;
       const connected = !m || machine?.state === "connected";
@@ -544,13 +557,28 @@ export default class Spaces extends View {
             .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? copyLabel("Copied", "Copy") : copyLabel("Copy", "Copied"))))] : [];
-      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
-      this.remotePx += (collapsed ? 30 : 26) + guidance.length * 48 + (folded ? 0 : mine.length ? mine.reduce((n, r) => n + rowHeight(r), 0) : 28);
-      const first = folded ? -1 : mine.findIndex((r) => r.w.active);
-      if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
+      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? this.cutRows(d, d.rows.map(draw), pageKey, t, collapsed) : [loading(m) ? loadingRow(m) : cell(empty)])];
+      this.remotePx += (collapsed ? 30 : 26) + guidance.length * 48 + (folded ? 0 : mine.length ? d.rows.reduce((n, r) => n + rowHeight(r), linesPx(d)) : 28);
+      const first = folded ? -1 : d.rows.findIndex((r) => r.w.active);
+      if (first >= 0) this.activeAt = before + 1 + guidance.length + linesAbove(d) + first;
       before += items.length;
       return items;
     });
+  }
+
+  // Long lists (spacelistfacts.js): the list "Show 20 more" or "Show 20 earlier" was last pressed on, while its workspace shows.
+  pagedFor(key) { return this.paged?.for === key ? this.paged : null; }
+  // A drawn list's rows between its lines: "Show 20 earlier" above, "180 more \u00b7 Show 20 more" below; in the rail
+  // "\u219120" and "+180", the words on hover. A press keeps the scroll where it is (paging: no jump to the shown row).
+  cutRows(d, els, key, t, collapsed) {
+    const earlier = earlierLine(d.w), more = moreLine(d.w);
+    const line = () => h_flex().h(LINE).flex_none().px(collapsed ? 0 : 8).gap(4).items_center().when(collapsed, (el) => el.justify_center()).text_size(collapsed ? 11 : 12).text_color(t.dim);
+    const link = (id, text, p, tip = null) => div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).when(Boolean(tip), (el) => el.tooltip(tip))
+      .on_click((_e, cx) => { this.paged = { ...p, for: key }; this.paging = true; this.pressedAt = Date.now(); cx.notify(); }).child(text);
+    const id = `${key.split(" ")[0]}-${d.key}`;
+    return [...(earlier ? [line().child(link(`earlier-${id}`, collapsed ? `\u2191${d.w.back}` : earlier, pressEarlier(d.w), collapsed ? earlier : null))] : []), ...els,
+      ...(more ? [collapsed ? line().child(link(`more-${id}`, `+${d.w.more}`, pressMore(d.w), `${more.count} \u00b7 ${more.action}`))
+        : line().child(`${more.count} \u00b7`).child(link(`more-${id}`, more.action, pressMore(d.w)))] : [])];
   }
 
   // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or
@@ -1223,7 +1251,9 @@ export default class Spaces extends View {
   projectList(ws, t, collapsed, map) {
     const all = this.projects(ws), rows = this.shownProjects(ws);
     const lit = litPath(shared("workspaces.screen") ?? null, rows.map((r) => r.path));
-    const drawn = rows.map((r) => (collapsed ? this.projectCell(r, t, lit === r.path) : this.projectRow(r, t, lit === r.path)));
+    // At most PROJECTS_CEILING rows (spacelistfacts.js), the lit one always.
+    const pageKey = `projects ${ws?.id ?? ""}`, [d] = projectsDraw(rows, { paged: this.pagedFor(pageKey), pin: lit ?? null });
+    const drawn = this.cutRows(d, d.rows.map((r) => (collapsed ? this.projectCell(r, t, lit === r.path) : this.projectRow(r, t, lit === r.path))), pageKey, t, collapsed);
     // workspace.jsonc doesn't read: say so, with the file a click away (floating, Files' one-file editor); the
     // Hide and Remove from workspace refuse until it's fixed, so the broken file is never written over.
     const file = ws.error ? `${ws.dir}/workspace.jsonc` : null;
@@ -1246,9 +1276,10 @@ export default class Spaces extends View {
           .on_click(showAll).child("Show folders"))]
       : collapsed ? [] : [div().px(8).h(PROJECT_ROW).flex_none().flex().items_center().text_size(12).text_color(t.dim).child("No projects yet")];
     const remote = this.grouped(t, collapsed, map, true);
-    this.activeAt = lit ? rows.findIndex((r) => r.path === lit) : -1;
-    const fails = collapsed ? 0 : rows.filter((r) => this.pullFail?.[r.path] && !this.missing?.has(r.path)).length;
-    this.fitBlock(rows.length, this.remotePx + (remote.length ? 8 : 0) + (file && !collapsed ? 34 : 0) + fails * 48);
+    const at = lit ? d.rows.findIndex((r) => r.path === lit) : -1;
+    this.activeAt = at < 0 ? -1 : at + linesAbove(d);
+    const fails = collapsed ? 0 : d.rows.filter((r) => this.pullFail?.[r.path] && !this.missing?.has(r.path)).length;
+    this.fitBlock(d.rows.length, this.remotePx + (remote.length ? 8 : 0) + (file && !collapsed ? 34 : 0) + fails * 48);
     return [...broken, ...drawn, ...none, ...(remote.length ? [div().h(8).flex_none()] : []), ...remote];
   }
 
@@ -1356,6 +1387,7 @@ export default class Spaces extends View {
     const list = proj ? this.projectList(ws, t, collapsed, cwdByTab(panes())) : this.grouped(t, collapsed, cwdByTab(panes()));
     // Bring the shown space into view when it, or its place in the list, changes; a row already in view stays put.
     const active = sp.find((p) => p.active)?.id;
+    if (this.paging) { this.paging = false; this.revealed = active; this.revealedAt = this.activeAt; } // "Show 20 more": the list stays where it is
     if (active !== this.revealed || this.activeAt !== this.revealedAt) {
       this.revealed = active;
       this.revealedAt = this.activeAt;
@@ -1418,7 +1450,8 @@ export default class Spaces extends View {
           .child(svg("mods/workspace-chrome/plus.svg").size(14)))))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(proj ? 8 : 14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the shown space out.
-        .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
+        // Not the block's own new height after "Show 20 more" (pressSized): the list stays where it is.
+        .on_size_change((_size, cx) => { if (this.activeAt >= 0 && !pressSized(this.pressedAt)) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
         .children(list));
   }

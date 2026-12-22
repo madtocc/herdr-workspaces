@@ -137,12 +137,12 @@ import {
 const PRIORITY = { high: 3, medium: 2, low: 1 };
 // The list's rows' least width in a narrow tab or pane (id, title, priority, folder, agent).
 const LIST_MIN = 600;
-// The board's last column (Done) draws this many cards, in Board and List alike; the search finds the rest.
-// Herdr cuts a render off after 50 ms and a card or row costs about 1 ms of it, so a long Done drawn whole left
-// the board stuck on its last frame ("This view could not be re-rendered"). No button draws more for that reason.
-const CARD_LIMIT = 20;
-// Under the last column's cards when some aren't drawn: "32 more · search to find one".
-const moreLine = (n, searching) => `${n} more · ${searching ? "narrow the search" : "search to find one"}`;
+// Long lists: Herdr cuts a render off after 50 ms and a card or row costs about 1 ms of it, so a long column drawn
+// whole left the board stuck on its last frame ("This view could not be re-rendered"). Every view draws at most its
+// ceiling (boardlistfacts.js), shared between its columns or sections by longlistfacts.js's rule, with "N more · Show 20
+// more" under a cut one; no button draws a whole list.
+import { boardDraw, sectionsOf, nextPin } from "./boardlistfacts.js";
+import { drawnOf, moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
 // A pane beside the terminals narrower than this opens as List (unless Board was picked
 // there). Under LIST_MIN its list rows take two lines instead of scrolling sideways.
 const PANE_BOARD = 720;
@@ -343,9 +343,6 @@ async function nextId(id, prefix, tasks = null) {
   return nextIdFrom(names, prefix, taken);
 }
 
-// The open last column's cards: the first `limit`, plus any that landed in that column while
-// this board was open (a drop, a move in the dialog, an agent's), so a card moved there is
-// seen to land, and the card Open on board asks for (revealCard).
 // The Tasks side's search: the cards holding every typed word in their id, title, folder,
 // agent or notes (any case), as the GitHub side's search matches its items.
 function filterTasks(tasks, text) {
@@ -355,11 +352,6 @@ function filterTasks(tasks, text) {
     const hay = `${x.id ?? ""} ${x.title ?? ""} ${x.folder ?? ""} ${x.agent ?? ""} ${x.body ?? ""}`.toLowerCase();
     return words.every((w) => hay.includes(w));
   });
-}
-
-function shownCards(tasks, limit, landed) {
-  if (tasks.length <= limit) return tasks;
-  return tasks.filter((x, i) => i < limit || landed.has(x.id));
 }
 
 // --- folders, spaces and agents ---
@@ -697,17 +689,19 @@ export default class Board extends View {
 
   // A card the bell asked for (CARD_OPEN): its task dialog. Gone since: nothing (the bell said so).
   // A task the dialog just added (shared "workspaces.board.added"): when the search holds
-  // words it doesn't match, the box is emptied, so the new card shows. Looked at when the
+  // words it doesn't match, the box is emptied, so the new card shows, and it's drawn even past its column's drawn
+  // cards (this.pin). Looked at when the
   // cards are read and on the board's 2s beat (the file may be read before the stamp lands).
   addedAsked(cx) {
     const added = shared("workspaces.board.added") ?? null;
     if (!added?.at || added.at === this.addedSeen) return;
     this.addedSeen = added.at;
     const d = Date.now() - added.at;
-    if (added.ws !== this.workspace || d < 0 || d > 15000 || !this.taskSearch?.value()) return;
+    if (added.ws !== this.workspace || d < 0 || d > 15000) return;
     const x = this.tasks.find((t) => t.id === added.id);
     if (!x) { this.addedSeen = null; return; } // not read yet: the next read or beat looks again
-    if (!filterTasks([x], this.taskSearch.value()).length) { this.taskSearch.set_value(""); cx?.notify(); }
+    this.pin = nextPin(this.pin, x.id, "add"); // drawn even past its column's drawn cards
+    if (this.taskSearch?.value() && !filterTasks([x], this.taskSearch.value()).length) { this.taskSearch.set_value(""); cx?.notify(); }
   }
 
   // With mode "reveal" (Specs' Open on board and its toast): no dialog; the card is shown and lit (revealCard). A
@@ -746,11 +740,10 @@ export default class Board extends View {
     if (!target) { cx?.notify(); return; }
     const col = columnOf(target), last = col === b.columns[b.columns.length - 1];
     const view = this.shownView();
-    const at = shown.filter((x) => columnOf(x) === col).findIndex((x) => x.id === target.id);
-    const need = revealNeeds({ matches: true, view, col, last, lastFolded: this.lastFolded, folded: this.folded, beyondLimit: at >= CARD_LIMIT });
+    const need = revealNeeds({ matches: true, view, col, last, lastFolded: this.lastFolded, folded: this.folded });
     if (need.unfoldLast) this.lastFolded = false;
-    // Past the last column's first cards (in either view): drawn as a card that landed there is.
-    if (last && at >= CARD_LIMIT) this.landed.add(target.id);
+    // Past its column's drawn cards (in either view): drawn as a card that landed there is.
+    this.pin = nextPin(this.pin, target.id, "reveal");
     if (need.openSection) { const next = new Set(this.folded ?? [b.columns[b.columns.length - 1]]); next.delete(col); this.folded = next; }
     this.dropReveal();
     this.revealScroll = ScrollHandle.new();
@@ -1068,7 +1061,17 @@ export default class Board extends View {
     this.folded = folded ? new Set(JSON.parse(folded)) : null;
     // The board view's last column folded to a strip (it starts open).
     this.lastFolded = this.pref("col.folded") === "1";
-    this.landed = new Set(); // ids that came into the last column while this board was open
+    // The one card drawn even past its column's drawn cards (longlistfacts.js): the last that came into a column while
+    // this board was open (a drop, a move in the dialog, an agent's), was added, or Open on board asked for.
+    // { id, why, at } (boardlistfacts.js nextPin): a column change read from the files doesn't take a revealed, added
+    // or dropped card's place for a while.
+    this.pin = null;
+    // The fold whose "Show N more" was pressed last: { key: card id, end } (an unfolded GROUP or spec card's rows).
+    this.foldPaged = null;
+    // The folds' windows for the cards being drawn (boardlistfacts.js boardDraw), read by sliceFold().
+    this.foldWins = new Map();
+    // The column or section whose "Show 20 more" or "Show 20 earlier" was pressed last: { key, end } (longlistfacts.js).
+    this.paged = null;
     this.addedSeen = shared("workspaces.board.added")?.at ?? null; // the last added task already looked at (addedAsked())
     // The card Open on board showed (revealCard): { id, col, view, at, scrolled, lit }, and the handles of the areas it
     // scrolled (its column's list or the list, and the columns' row when they scroll sideways).
@@ -1108,10 +1111,9 @@ export default class Board extends View {
       const ws = this.workspace;
       const tasks = ws ? await loadTasks(ws) : [];
       if (ws !== this.workspace) return;
-      const def = defOf(ws), cols = def ? boardOf(def).columns : null, last = cols?.[cols.length - 1];
-      if (this.loaded && last) {
+      if (this.loaded) {
         const was = new Map(this.tasks.map((x) => [x.id, x.status]));
-        for (const x of tasks) if (x.status === last && was.get(x.id) !== last) this.landed.add(x.id);
+        for (const x of tasks) if (was.has(x.id) && was.get(x.id) !== x.status) this.pin = nextPin(this.pin, x.id, "seen");
       }
       // Open PR…'s git facts: read again on a beat for the cards whose branch, worktree, pull request or column changed.
       for (const f of changedCards(this.tasks, tasks)) this.prChanged.add(f);
@@ -1135,7 +1137,7 @@ export default class Board extends View {
 
   move(task, column, cx) {
     task.status = column; // shown at once; the folder watch confirms it
-    this.landed.add(task.id); // stays in sight if it lands past the last column's first cards
+    this.pin = nextPin(this.pin, task.id, "move"); // stays in sight if it lands past its column's drawn cards
     cx.spawn(async (cx) => {
       try { await this.update(task, { status: column }); }
       catch (e) { notify({ title: `Couldn't move ${task.id}`, body: message(e), level: "error" }); this.load(cx); }
@@ -1454,7 +1456,10 @@ export default class Board extends View {
     // The selection's bar: drawn over the columns, which scroll BAR_ROOM further while it's there.
     const st = this.selState(new Set(shown.map((x) => x.file)));
     this.barUp = st.show;
-    const columns = b.columns.map((col) => this.column(col, shown.filter((x) => columnOf(x) === col), def, b, t, ag, tm));
+    // What each column draws: the board's ceiling shared between them (boardlistfacts.js); a folded last column none.
+    const last = b.columns[b.columns.length - 1], searching = Boolean(this.taskSearch?.value());
+    const d = this.draw("board", sectionsOf(b.columns, shown, columnOf, (col) => col === last && this.lastFolded), searching);
+    const columns = d.sections.map((s) => this.column(s, searching, def, b, t, ag, tm));
     // Open on board (revealCard): columns that scroll sideways bring the card's column into view, once.
     const rv = this.revealed?.view === "board" && this.revealCols && this.squeezed(b) ? this.revealed : null;
     if (rv && !rv.colsScrolled) { rv.colsScrolled = true; const i = b.columns.indexOf(rv.col); if (i >= 0) this.revealCols.scroll_to_item(i); }
@@ -1511,12 +1516,13 @@ export default class Board extends View {
     // Not shown: hidden by the search or in a folded section.
     const st = this.selState(new Set(shown.filter((x) => !folded.has(columnOf(x))).map((x) => x.file)));
     this.barUp = st.show;
-    // The last section draws CARD_LIMIT rows, as the board's last column does.
-    const drawn = (col, tasks) => (col === last ? shownCards(tasks, CARD_LIMIT, this.landed) : tasks);
-    const rows = b.columns.flatMap((col) => {
-      const tasks = shown.filter((x) => columnOf(x) === col);
-      const shut = folded.has(col);
-      const rowsOf = shut ? [] : drawn(col, tasks), more = shut ? 0 : tasks.length - rowsOf.length;
+    // What each section draws: the list's ceiling shared between the open ones (boardlistfacts.js).
+    const searching = Boolean(this.taskSearch?.value());
+    const d = this.draw("list", sectionsOf(b.columns, shown, columnOf, (col) => folded.has(col)), searching);
+    // Each section's rows as the list draws them, with its Show 20 earlier and its more line (Open on board counts them
+    // to scroll).
+    const parts = d.sections.map((s) => ({ ...s, earlier: this.earlierRow(`sec-earlier-${s.key}`, s.w, t), more: this.moreRow(`sec-more-${s.key}`, s.w, searching, t) }));
+    const lines = parts.flatMap(({ key: col, items: tasks, shut, earlier, more, rows }) => {
       const head = h_flex().id(`sec-${col}`).h(34).flex_none().pl(14).pr(8).gap(8).items_center().cursor_pointer()
         .when(this.narrow(LIST_MIN + 40) && !this.compact(), (el) => el.min_w(LIST_MIN))
         .bg(t.chrome).border_b(1).border_color(t.border).hover((s) => s.bg(t.hover))
@@ -1530,20 +1536,20 @@ export default class Board extends View {
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => { cx.stop_propagation(); this.tipClicked(`sec-new-${col}`, cx); this.openTask(null, col); })
           .child(svg("mods/workspace-chrome/plus.svg").size(13)));
-      return [head, ...rowsOf.map((task) => this.row(task, col === last, b, t, ag, tm)),
-        ...(more > 0 ? [div().flex_none().pl(36).py(8).text_size(12).text_color(t.dim).border_b(1).border_color(t.border)
-          .child(moreLine(more, Boolean(this.taskSearch?.value())))] : [])];
+      const line = (el) => el.pl(36).py(8).border_b(1).border_color(t.border);
+      return [head, ...(earlier ? [line(earlier)] : []), ...rows.map((task) => this.row(task, col === last, b, t, ag, tm)),
+        ...(more ? [line(more)] : [])];
     });
     // Open on board (revealCard): the list scrolls the card's row into view, once.
     const rv = this.revealed?.view === "list" && this.revealScroll ? this.revealed : null;
     if (rv && !rv.scrolled) {
       rv.scrolled = true;
-      const i = listIndex(b.columns.map((col) => ({ col, shut: folded.has(col), ids: drawn(col, shown.filter((x) => columnOf(x) === col)).map((x) => x.id) })), rv.id);
+      const i = listIndex(parts.map((p) => ({ col: p.key, shut: p.shut, ids: [...(p.earlier ? [null] : []), ...p.rows.map((x) => x.id), ...(p.more ? [null] : [])] })), rv.id);
       if (i >= 0) this.revealScroll.scroll_to_item(i);
     }
     // Narrow (a tab or a pane beside the terminals), the rows keep their width and the list scrolls sideways too.
     const wide = !this.narrow(LIST_MIN + 40);
-    const list = v_flex().id("board-list").flex_1().min_h(0).when(wide, (el) => el.overflow_y_scrollbar()).when(!wide, (el) => el.overflow_scrollbar()).children(rows)
+    const list = v_flex().id("board-list").flex_1().min_h(0).when(wide, (el) => el.overflow_y_scrollbar()).when(!wide, (el) => el.overflow_scrollbar()).children(lines)
       .when(Boolean(rv), (el) => el.track_scroll(this.revealScroll))
       .when(!this.tasks.length && this.loaded, (el) => el.child(div().px(16).py(12).text_size(12).text_color(t.dim).child("No tasks yet. New task adds one.")))
       .when(st.show, (el) => el.child(div().flex_none().h(BAR_ROOM)));
@@ -1669,7 +1675,38 @@ export default class Board extends View {
     cx.notify();
   }
 
-  column(col, tasks, def, b, t, ag, tm) {
+  // Above a column's or section's drawn cards once its first ones gave way: "Show 20 earlier" (longlistfacts.js). page:
+  // keeps what was pressed (the Tasks side's this.paged unless given; the GitHub view keeps its own).
+  earlierRow(id, w, t, page = (p) => { this.paged = p; }) {
+    const text = earlierLine(w);
+    if (!text) return null;
+    return h_flex().flex_none().items_center().text_size(12)
+      .child(div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8))
+        .on_click((_e, cx) => { page(pressEarlier(w)); cx.notify(); }).child(text));
+  }
+  // Under a column's or section's drawn cards when some aren't drawn: "180 more · Show 20 more", the link in accent,
+  // or with a search typed "180 more · narrow the search" (longlistfacts.js).
+  moreRow(id, w, searching, t, page = (p) => { this.paged = p; }) {
+    const m = moreLine(w, searching);
+    if (!m) return null;
+    return h_flex().flex_none().gap(4).items_center().text_size(12).text_color(t.dim)
+      .child(`${m.count} ·`)
+      .child(m.action ? div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8))
+        .on_click((_e, cx) => { page(pressMore(w)); cx.notify(); }).child(m.action) : div().child(m.note));
+  }
+
+  // What a Tasks view draws (boardlistfacts.js boardDraw: the cards and the unfolded folds' rows within its ceiling);
+  // the folds' windows are kept for sliceFold().
+  draw(view, sections, searching) {
+    const d = boardDraw(view, sections, { paged: this.paged, searching, pin: this.pin?.id ?? null, foldPaged: this.foldPaged,
+      foldsOf: (task) => (SLICES_OPEN.has(foldKey(this.workspace, task.id)) ? slicesFor(this.slices, task)?.kids?.length ?? 0 : 0) });
+    this.foldWins = d.folds;
+    return d;
+  }
+
+  // s: the column as boardDraw() gives it ({ key, items, w, rows }), from columns().
+  column(s, searching, def, b, t, ag, tm) {
+    const { key: col, items: tasks, w, rows: shown } = s;
     const dropping = this.drag?.moved && this.over === col && this.drag.from !== col;
     // Narrow (a tab or a pane beside the terminals), the columns keep a card's width and scroll sideways.
     const squeezed = this.squeezed(b);
@@ -1683,11 +1720,10 @@ export default class Board extends View {
         .child(div().min_w(0).truncate().text_size(12).font_semibold().text_color(t.muted).child(label(col)))
         .child(div().text_size(11.5).text_color(t.dim).child(String(tasks.length))));
     }
-    const shown = last ? shownCards(tasks, CARD_LIMIT, this.landed) : tasks;
-    const more = tasks.length - shown.length;
-    // Open on board (revealCard): this column's list scrolls the card into view, once.
+    const earlier = this.earlierRow(`col-earlier-${col}`, w, t), more = this.moreRow(`col-more-${col}`, w, searching, t);
+    // Open on board (revealCard): this column's list scrolls the card into view, once (past "Show 20 earlier").
     const rv = this.revealed?.view === "board" && this.revealed.col === col && this.revealScroll ? this.revealed : null;
-    if (rv && !rv.scrolled) { rv.scrolled = true; const i = cardIndex(shown.map((x) => x.id), rv.id); if (i >= 0) this.revealScroll.scroll_to_item(i); }
+    if (rv && !rv.scrolled) { rv.scrolled = true; const i = cardIndex(shown.map((x) => x.id), rv.id); if (i >= 0) this.revealScroll.scroll_to_item(i + (earlier ? 1 : 0)); }
     return this.dropOn(col, v_flex().id(`col-${col}`).when(squeezed, (el) => el.w(COL_MIN).flex_none()).when(!squeezed, (el) => el.flex_1().min_w(0)).min_h(0).rounded(10).bg(t.chrome).border_1()
       .border_color(dropping ? t.accent : t.border))
       .child(h_flex().id(`col-head-${col}`).h(38).flex_none().pl(12).pr(6).gap(6).items_center()
@@ -1702,11 +1738,11 @@ export default class Board extends View {
           .on_click((_e, cx) => { cx.stop_propagation(); this.tipClicked(`col-new-${col}`, cx); this.openTask(null, col); }).child(svg("mods/workspace-chrome/plus.svg").size(13))))
       .child(v_flex().id(`col-list-${col}`).flex_1().min_h(0).px(8).pb(this.barUp ? 8 + BAR_ROOM : 8).gap(8).overflow_y_scrollbar()
         .when(Boolean(rv), (el) => el.track_scroll(this.revealScroll))
-        .children(shown.map((task) => this.card(task, col, b, t, ag, tm)))
-        .when(more > 0, (el) => el.child(div().flex_none().px(4).py(6).text_size(12).text_color(t.dim)
-          .child(moreLine(more, Boolean(this.taskSearch?.value())))))
+        .when(Boolean(earlier), (el) => el.child(earlier.px(4).py(6)))
+        .children(s.rows.map((task) => this.card(task, col, b, t, ag, tm)))
+        .when(Boolean(more), (el) => el.child(more.px(4).py(6)))
         .when(!tasks.length && this.loaded, (el) => el.child(div().px(4).py(6).text_size(12).text_color(t.dim)
-          .child(this.taskSearch?.value() ? "None like that" : "Empty"))));
+          .child(searching ? "None like that" : "Empty"))));
   }
 
   // A column, open or folded, as a place to drop a dragged card.
@@ -2111,7 +2147,12 @@ export default class Board extends View {
     const key = foldKey(this.workspace, task.id);
     const unfolded = SLICES_OPEN.has(key);
     const stop = (_e, cx) => cx.stop_propagation();
-    const rows = unfolded ? sliceRows(kids.kids, b.columns, task.title) : [];
+    // At most its share of the view's fold rows (boardDraw), with its own "N more · Show N more" past them.
+    const fw = unfolded ? this.foldWins?.get(task.id) : null;
+    const all = unfolded ? sliceRows(kids.kids, b.columns, task.title) : [];
+    const rows = fw ? drawnOf(all, fw) : [];
+    const page = (p) => { this.foldPaged = p; };
+    const foldEarlier = fw ? this.earlierRow(`slices-earlier-${task.id}`, fw, t, page) : null, foldMore = fw ? this.moreRow(`slices-more-${task.id}`, fw, false, t, page) : null;
     // A narrow column: the title on the first line, id · column under it (slicefacts.js rowLines).
     const two = !oneLine && rowLines(this.colWidth) === 2;
     return v_flex().gap(2)
@@ -2127,6 +2168,7 @@ export default class Board extends View {
         })
         .child(h_flex().h(18).flex_none().items_center().child(svg(`mods/workspace-chrome/${unfolded ? "chevron-down" : "chevron-right"}.svg`).size(12)))
         .child(div().flex_1().min_w(0).child(kids.line)))
+      .when(Boolean(foldEarlier), (el) => el.child(foldEarlier.px(4).py(2)))
       .when(rows.length > 0, (el) => el.child(v_flex().mt(2).pt(4).border_t(1).border_color(t.border).gap(1).children(rows.map((r) => {
         const kid = kids.kids.find((k) => String(k.id) === r.id);
         // A row's agent: live while its Terminal cell's terminal is (boardplan.js rowAgentOf, the build plan's rule);
@@ -2174,7 +2216,8 @@ export default class Board extends View {
           .when(Boolean(prEl), (el) => el.child(prEl))
           .when(Boolean(agentEl), (el) => el.child(agentEl))
           .child(div().flex_none().text_size(11).text_color(t.dim).child(r.column));
-      }))));
+      }))))
+      .when(Boolean(foldMore), (el) => el.child(foldMore.px(4).py(2)));
   }
 
   // A spec card's row: the spec in Specs (its Specs tab, that spec selected: shared workspaces.specs.open, then the
@@ -2207,7 +2250,8 @@ export default class Board extends View {
       who: ["all", "mine", "none"].includes(who) ? who : "all", repo: this.pref("gh.repo") ?? "", folds,
       view: ["list", "board"].includes(this.pref("gh.view")) ? this.pref("gh.view") : null,
       order: ORDERS.some(([o]) => o === this.pref("gh.order")) ? this.pref("gh.order") : "board",
-      taking: {}, all: {}, folders: null, foldersKey: null,
+      // paged: the column or section whose Show 20 more or Show 20 earlier was pressed last (longlistfacts.js).
+      taking: {}, paged: null, folders: null, foldersKey: null,
       found: null, finding: false, linking: false, linkError: null, relink: false, pending: null, pendingAt: 0,
     };
     this.ghSearch = InputState.new({ value: "", placeholder: "Search issues" });
@@ -2241,7 +2285,7 @@ export default class Board extends View {
     const ref = saved ?? (g.pending ? parseBoard(g.pending) : null);
     if (!ref) { if (!g.found && !g.finding) this.findBoards(def, cx); return; }
     if (g.loading || g.opening) return;
-    if (g.link !== ref.url) { g.board = null; g.error = null; g.link = ref.url; g.at = 0; g.tried = 0; g.all = {}; this.openGithub(ref, cx); return; }
+    if (g.link !== ref.url) { g.board = null; g.error = null; g.link = ref.url; g.at = 0; g.tried = 0; g.paged = null; this.openGithub(ref, cx); return; }
     if (now - g.tried > FRESH) { this.openGithub(ref, cx); return; }
     if (now - g.drawn > 60e3) { g.drawn = now; cx.notify(); }
   }
@@ -2526,12 +2570,15 @@ export default class Board extends View {
         .when(Boolean(this.ghSearch.value()), (el) => el.child(div().id("gh-search-x").flex_none().cursor_pointer().text_color(t.dim).hover((x) => x.text_color(t.foreground))
           .tooltip("Clear the search").on_click((_e, cx) => { this.ghSearch.set_value(""); cx.notify(); }).child(svg("mods/workspace-chrome/x.svg").size(12)))));
     const cols = columnsOf(board, shown);
+    // What each column or section draws: the GitHub view's ceiling shared between the open ones (boardlistfacts.js).
+    const list = this.shownView(true) === "list", searching = Boolean(this.ghSearch.value());
+    const { sections: secs } = boardDraw("github", cols.map((c) => ({ key: c.name, items: c.items, shut: this.ghFolded(c.name) })), { paged: g.paged, searching });
     return v_flex().flex_1().min_h(0)
       .child(bar)
       .when(Boolean(g.error), (el) => el.child(div().px(16).py(6).flex_none().text_size(11.5).text_color(t.blocked).child(`Couldn't read it again: ${g.error} Showing what was read ${ago(g.at, Date.now())}.`)))
-      .child(this.shownView(true) === "list"
-        ? this.ghList(cols, b, t, me)
-        : h_flex().id("gh-columns").flex_1().min_h(0).items_stretch().p(12).gap(10).overflow_x_scrollbar().children(cols.map((c) => this.ghColumn(c, b, t, me))));
+      .child(list
+        ? this.ghList(cols, secs, searching, b, t, me)
+        : h_flex().id("gh-columns").flex_1().min_h(0).items_stretch().p(12).gap(10).overflow_x_scrollbar().children(cols.map((c, i) => this.ghColumn(c, secs[i], searching, b, t, me))));
   }
 
   // Finished columns (Done, Canceled, …) start folded, in the columns and in the list alike.
@@ -2560,9 +2607,9 @@ export default class Board extends View {
   }
 
   // The list: a section per column of the GitHub board (a click on its header folds it), a row per item.
-  ghList(cols, b, t, me) {
-    const g = this.gh, now = Date.now(), LIMIT = 60;
-    const rows = cols.flatMap((c) => {
+  ghList(cols, secs, searching, b, t, me) {
+    const now = Date.now();
+    const rows = cols.flatMap((c, n) => {
       const shut = this.ghFolded(c.name);
       const head = h_flex().id(`ghsec-${c.name}`).h(34).flex_none().pl(14).pr(8).gap(8).items_center().cursor_pointer()
         .bg(t.chrome).border_b(1).border_color(t.border).hover((s) => s.bg(t.hover))
@@ -2571,11 +2618,9 @@ export default class Board extends View {
         .child(div().text_size(12).font_semibold().text_color(t.muted).child(c.name))
         .child(div().text_size(11.5).text_color(t.dim).child(String(c.items.length)));
       if (shut) return [head];
-      const all = g.all[c.name] === true || c.items.length <= LIMIT;
-      const more = all ? [] : [div().id(`ghsec-more-${c.name}`).h(34).flex().flex_none().items_center().pl(36).border_b(1).border_color(t.border)
-        .text_size(12).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
-        .on_click((_e, cx) => { g.all[c.name] = true; cx.notify(); }).child(`Show all ${c.items.length}`)];
-      return [head, ...(all ? c.items : c.items.slice(0, LIMIT)).map((i) => this.ghRow(i, b, t, me, now)), ...more];
+      const sec = secs[n], w = sec.w, earlier = this.earlierRow(`ghsec-earlier-${c.name}`, w, t, (p) => this.ghPage(p)), more = this.moreRow(`ghsec-more-${c.name}`, w, searching, t, (p) => this.ghPage(p));
+      const line = (el) => el.pl(36).py(8).border_b(1).border_color(t.border);
+      return [head, ...(earlier ? [line(earlier)] : []), ...sec.rows.map((i) => this.ghRow(i, b, t, me, now)), ...(more ? [line(more)] : [])];
     });
     return v_flex().id("gh-list").flex_1().min_h(0).overflow_y_scrollbar().children(rows);
   }
@@ -2601,9 +2646,13 @@ export default class Board extends View {
       .child(h_flex().w(124).flex_none().justify_end().child(this.ghAction(i, taskOf(i, this.tasks), b, t)));
   }
 
+  // What the GitHub view's Show 20 more and Show 20 earlier keep: its own paging, not the Tasks side's.
+  ghPage(p) { this.gh.paged = p; }
+
   // A column of the GitHub board. Finished ones (Done, Canceled, …) start folded to a strip.
-  ghColumn(c, b, t, me) {
-    const g = this.gh;
+  // sec: the column as boardDraw() gives it ({ w, rows }), from github().
+  ghColumn(c, sec, searching, b, t, me) {
+    const w = sec.w;
     const folded = this.ghFolded(c.name);
     const fold = (_e, cx) => this.ghFold(c.name, cx);
     if (folded) {
@@ -2612,18 +2661,15 @@ export default class Board extends View {
         .child(div().text_size(12).font_semibold().text_color(t.muted).child(c.name))
         .child(div().text_size(11.5).text_color(t.dim).child(String(c.items.length)));
     }
-    const LIMIT = 60;
-    const all = g.all[c.name] === true || c.items.length <= LIMIT;
-    const items = all ? c.items : c.items.slice(0, LIMIT);
+    const earlier = this.earlierRow(`ghcol-earlier-${c.name}`, w, t, (p) => this.ghPage(p)), more = this.moreRow(`ghcol-more-${c.name}`, w, searching, t, (p) => this.ghPage(p));
     return v_flex().id(`ghcol-${c.name}`).w(288).flex_none().min_h(0).rounded(10).bg(t.chrome).border_1().border_color(t.border)
       .child(h_flex().id(`ghcol-head-${c.name}`).h(38).flex_none().px(12).gap(6).items_center().cursor_pointer().tooltip("Fold this column").on_click(fold)
         .child(div().min_w(0).truncate().text_size(12).font_semibold().text_color(t.muted).child(c.name))
         .child(div().flex_none().text_size(11.5).text_color(t.dim).child(String(c.items.length))))
       .child(v_flex().id(`ghcol-list-${c.name}`).flex_1().min_h(0).px(8).pb(8).gap(8).overflow_y_scrollbar()
-        .children(items.map((i) => this.ghCard(i, b, t, me)))
-        .when(!all, (el) => el.child(div().id(`ghcol-more-${c.name}`).flex_none().px(4).py(6).text_size(12).text_color(t.muted).cursor_pointer()
-          .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => { g.all[c.name] = true; cx.notify(); })
-          .child(`Show all ${c.items.length}`)))
+        .when(Boolean(earlier), (el) => el.child(earlier.px(4).py(6)))
+        .children(sec.rows.map((i) => this.ghCard(i, b, t, me)))
+        .when(Boolean(more), (el) => el.child(more.px(4).py(6)))
         .when(!c.items.length, (el) => el.child(div().px(4).py(6).text_size(12).text_color(t.dim).child("Empty"))));
   }
 

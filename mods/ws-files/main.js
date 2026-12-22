@@ -195,6 +195,10 @@
 // 25. Close (viewclose.js): the tab bar's × on Files shown full size asks this copy (on its 400ms timer) to close:
 //    back to the terminals, and Files forgets what it showed (resetView(): the file, the filter, Search, Find, a pinned
 //    folder, the scope, the open folders). Over unsaved edits the strip asks first (Save & close, Discard & close).
+// 26. Long lists (filelistfacts.js, longlistfacts.js copied from ws-board): the tree draws at most TREE_CEILING rows
+//    (the keyboard's cursor, else the open file, always), "N more · Show 20 more" under them and "Show 20 earlier" once
+//    the window slides ("narrow the search" while the filter holds text); the filter's flat list draws at most
+//    FOUND_CEILING of its matches, the selected one always, then "N more · narrow the search".
 // mod.clone itself rewrote the icon paths from mods/files/ to mods/ws-files/.
 import { View, div, svg, image } from "gpui-kit";
 import { closeAskFor, takeClose, leaveView } from "./viewclose.js";
@@ -215,6 +219,8 @@ import {
 import { FLOATING, BROWSER_KEY, tildePath, FLOAT_STAMPS, SAVED_MS, HANDOFF_MS, upCloseDue, upCloseStep, closeStep, closeAskWords, filesLine, escFresh, withStamp, withFloating, withoutFloating, renewDue, takeHandoff, titleParts, filesAsk, pushAsk, switcherAway } from "./floatfacts.js";
 import { openFloating } from "./floatfile.js";
 import { SETTINGS_FILE, FILES_KEYS, FILES_DEFAULTS, parseSettings, fileSetting, LINUX_APPS_SH, parseLinuxApps } from "./settingsfacts.js";
+import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
+import { treeDraw, treePin, foundDraw } from "./filelistfacts.js";
 // Windows' Open with list and launcher (see the file).
 const WINAPPS = () => `${appHome()}/mods/ws-files/winapps.ps1`;
 const PER_FOLDER = 500, TOTAL = 5000;
@@ -779,7 +785,7 @@ export default class Files extends View {
       // The open file stays open when it's under the new folder too (a cd into its folder or above it).
       const kept = saved?.file ? null : keptFile(this.root, this.file, this.on, cwd, on);
       this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
-      this.scope = saved?.scope ?? ""; this.revealKids = null;
+      this.scope = saved?.scope ?? ""; this.revealKids = null; this.treePaged = null; this.asked = null;
       this.pending = new Set(); this.marks = {}; this.ignored = new Set(); this.branch = null; this.git = false;
       this.show(null); this.unwatch(); this.error = null; this.limited = false;
       this.closeMenu(); this.edit = null; // they were about the folder it showed
@@ -985,7 +991,7 @@ export default class Files extends View {
     this.clearSearch(); this.searchIn = ""; this.rail = "files";
     this.findInput.set_value("");
     this.pin = null; this.scope = ""; this.folders = new Set();
-    this.treeHidden = false; this.railUp = false; this.reveal = null;
+    this.treeHidden = false; this.railUp = false; this.reveal = null; this.treePaged = null; this.asked = null; this.cursor = null;
     this.refresh(cx);
     cx.notify();
   }
@@ -1063,6 +1069,7 @@ export default class Files extends View {
     this.resetFile();
     if (old) this.dropAsset(old);
     this.file = path;
+    this.asked = path ?? null; // its row stays drawn in a long tree (filelistfacts.js treePin)
     if (!path || !cx) return;
     this.loadingFile = true;
     this.fk = fileKind(path);
@@ -2249,7 +2256,7 @@ export default class Files extends View {
   setScope(rel, cx) {
     const scope = typeof rel === "string" ? rel.replace(/^\/+|\/+$/g, "") : "";
     if (scope) this.expand(scope, cx);
-    this.scope = scope; this.cursor = null; this.reveal = null; this.revealKids = null; this.treeTop = true;
+    this.scope = scope; this.cursor = null; this.reveal = null; this.treePaged = null; this.asked = null; this.revealKids = null; this.treeTop = true;
     this.rail = "files";
     if (this.filter.value()) this.filter.set_value("");
     cx.notify();
@@ -2962,7 +2969,7 @@ export default class Files extends View {
   treeKey(key, cx) {
     const rows = this.treeRows(), has = (p) => p != null && rows.some((r) => r.path === p);
     const { cursor, act } = treeStep(rows, has(this.cursor) ? this.cursor : has(this.file) ? this.file : null, key);
-    this.cursor = cursor; this.reveal = cursor; this.keysAt = "tree";
+    this.cursor = cursor; this.asked = null; this.reveal = cursor; this.keysAt = "tree";
     if (act === "open" && !this.folders.has(cursor)) { this.expand(cursor, cx); this.revealKids = { path: cursor, at: Date.now() }; }
     else if (act === "close" && this.folders.has(cursor)) this.toggle(cursor, cx);
     else if (act === "pick") this.pick(cursor, cx);
@@ -2981,10 +2988,12 @@ export default class Files extends View {
       const n = this.flatRows().rows.length;
       if (!n) return;
       this.flatSel = Math.max(0, Math.min(n - 1, (this.flatSel ?? 0) + (e.key === "down" ? 1 : -1)));
-      this.treeScroll.scroll_to_item(this.flatSel);
+      // Its place among the drawn matches (filelistfacts.js foundDraw: past the first ones, it's drawn last).
+      const all = this.flatRows().rows, [fd] = foundDraw(all, { pin: all[this.flatSel]?.path ?? null });
+      this.treeScroll.scroll_to_item(Math.max(0, fd.rows.indexOf(all[this.flatSel])));
       cx.notify();
     }
-    else if (e.key === "down" && rows.length) { cx.stop_propagation(); this.cursor = rows[0].path; this.reveal = this.cursor; this.keysAt = "tree"; this.handle.focus(); cx.notify(); }
+    else if (e.key === "down" && rows.length) { cx.stop_propagation(); this.cursor = rows[0].path; this.asked = null; this.reveal = this.cursor; this.keysAt = "tree"; this.handle.focus(); cx.notify(); }
   }
 
   treeView(t) {
@@ -2992,9 +3001,21 @@ export default class Files extends View {
     const rows = flat ? [] : this.treeRows();
     const folder = baseName(this.root ?? "") || this.root || "";
     const followed = this.pin ? baseName(this.place().cwd ?? "") : "";
-    const { els, keys } = flat ? { els: [], keys: [] } : this.treeItems(t, rows);
+    // At most TREE_CEILING rows (filelistfacts.js), always with the row asked for: revealed, being named, walked to or open.
+    const pin = treePin(rows, { reveal: this.reveal, editing: this.edit ? this.edit.path ?? this.edit.dir : null, asked: this.asked, cursor: this.cursor, file: this.file });
+    const [drawn] = treeDraw(rows, { paged: query.trim() ? null : this.treePaged ?? null, searching: Boolean(query.trim()), pin });
+    const { els, keys } = flat ? { els: [], keys: [] } : this.treeItems(t, drawn.rows, rows);
+    if (!flat) {
+      const earlier = earlierLine(drawn.w), more = moreLine(drawn.w, Boolean(query.trim()));
+      const page = (p, cx) => { this.treePaged = p; cx.notify(); };
+      if (earlier) { els.unshift(h_flex().flex_none().px(8).py(4).items_center().text_size(12)
+        .child(div().id("ws-files-earlier").cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => page(pressEarlier(drawn.w), cx)).child(earlier))); keys.unshift("earlier:"); }
+      if (more) { els.push(h_flex().flex_none().px(8).py(4).gap(4).items_center().text_size(12).text_color(t.dim).child(`${more.count} ·`)
+        .child(more.action ? div().id("ws-files-more").cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => page(pressMore(drawn.w), cx)).child(more.action) : div().child(more.note))); keys.push("more:"); }
+    }
     const revealAt = this.reveal ? keys.indexOf(this.reveal) : -1;
-    if (revealAt >= 0) { this.treeScroll.scroll_to_item(revealAt); this.reveal = null; }
+    // Scrolled to, it stays the row always drawn (treePin); not a folder's nudge below, which nobody asked for.
+    if (revealAt >= 0) { this.treeScroll.scroll_to_item(revealAt); if (this.reveal !== this.nudged) this.asked = this.reveal === this.cursor ? null : this.reveal; this.nudged = null; this.reveal = null; }
     if (this.treeTop) { this.treeTop = false; if (keys.length) this.treeScroll.scroll_to_item(0); }
     // A folder opened with a click (22): once its listing is in, it and up to 5 of its rows are brought into view.
     const rk = this.revealKids;
@@ -3008,7 +3029,7 @@ export default class Files extends View {
         }
         this.treeScroll.scroll_to_item(j);
         // and the folder's own row, a frame later (scrolled up to its last row, the folder would be above)
-        if (j !== i) { this.reveal = rk.path; this.revealNudge = true; }
+        if (j !== i) { this.reveal = rk.path; this.revealNudge = true; this.nudged = rk.path; }
         this.revealKids = null;
       }
     }
@@ -3070,10 +3091,14 @@ export default class Files extends View {
   flatList(t, folder) {
     const f = this.found, q = this.filter.value().trim(), { rows, total } = this.flatRows();
     const sel = Math.min(this.flatSel ?? 0, Math.max(0, rows.length - 1));
+    // At most FOUND_CEILING matches (filelistfacts.js), the selected one always; "N more · narrow the search" under them.
+    const [d] = foundDraw(rows, { pin: rows[sel]?.path ?? null });
+    const more = moreLine(d.w, true);
     const line = foundLine({ busy: f.busy, listed: Boolean(f.paths), total, cut: f.cut, where: folder || "the folder",
       skipped: String(f.key).endsWith("|0|0"), max: FOUND_MAX, cap: LIST_CAP }); // |0|0: outside git, Show ignored off
     return v_flex().id("ws-files-found").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.treeScroll).px(6).pb(6)
-      .children(rows.map((r, i) => {
+      .children(d.rows.map((r) => {
+        const i = rows.indexOf(r);
         const id = `ws-files-found-${r.path}`, at = r.at, end = at + q.length;
         return this.withMenu(h_flex().id(id).h(24).flex_none().px(8).gap(6).items_center().rounded(6).cursor_pointer().text_size(12.5)
           .when(i === sel, (s) => s.bg(t.selected)).when(i !== sel, (s) => s.hover((x) => x.bg(t.hover)))
@@ -3089,20 +3114,24 @@ export default class Files extends View {
             .when(end < r.name.length, (s) => s.child(div().min_w(0).truncate().child(r.name.slice(end)))))
           .when(Boolean(r.folder), (s) => s.child(div().flex_shrink(10).min_w(0).truncate().text_size(11.5).text_color(t.dim).child(r.folder))), id, t);
       }))
+      .when(Boolean(more), (s) => s.child(h_flex().flex_none().px(8).py(4).gap(4).items_center().text_size(12).text_color(t.dim).child(`${more.count} ·`).child(div().child(more.note))))
       .child(div().px(8).pt(6).text_size(11).text_color(t.dim).child(line));
   }
 
   // The tree's rows (els, and keys: what each child of the scrolling area is: a row's path, "edit:" for the
   // edit row of a new file or folder, at the top of the folder it goes in, "ph:<path>" for an open folder
   // that shows nothing: Loading…, Empty folder, Only ignored files (22)).
-  treeItems(t, rows) {
+  treeItems(t, rows, all = rows) {
     const els = [], keys = [], ed = this.edit && this.edit.mode !== "rename" ? this.edit : null, q = this.filter.value().trim();
+    // The row after each one in the whole tree (rows may be only the drawn ones): an open folder whose rows are past
+    // the drawn ones isn't empty.
+    const after = new Map(all.map((r, i) => [r.path, all[i + 1]]));
     const top = ed && (!ed.dir || ed.dir === (this.scope || "")), at = ed && !top ? rows.findIndex((r) => r.path === ed.dir) : -1;
     if (ed && at < 0) { els.push(this.editRow(t, 0)); keys.push("edit:"); }
     rows.forEach((r, i) => {
       els.push(this.treeRow(t, r)); keys.push(r.path);
       if (ed && at === i) { els.push(this.editRow(t, r.depth + 1)); keys.push("edit:"); return; }
-      if (!r.dir || !r.open || q || (rows[i + 1] && rows[i + 1].depth > r.depth)) return;
+      if (!r.dir || !r.open || q || (after.get(r.path) && after.get(r.path).depth > r.depth)) return;
       const list = this.entries.get(r.path);
       const words = this.pending.has(r.path) ? "Loading…" : list ? (list.length ? `Only ${this.git ? "ignored" : "hidden"} files` : "Empty folder") : null;
       if (!words) return;
@@ -3131,7 +3160,7 @@ export default class Files extends View {
       // A folder: a click opens or closes it in place (opened, it's brought into view with its first rows once
       // listed: revealKids), a double-click enters it (22).
       .on_click((e, cx) => {
-        this.cursor = r.path; this.keysAt = "tree"; this.handle.focus();
+        this.cursor = r.path; this.asked = null; this.keysAt = "tree"; this.handle.focus();
         if (!r.dir) { this.pick(r.path, cx); return; }
         if ((e?.click_count ?? 1) >= 2) { this.enterFolder(r.path, cx); return; }
         const opening = !this.folders.has(r.path);
