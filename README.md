@@ -325,7 +325,7 @@ too. **Try built-in demo** shows how one works on made-up messages, one check at
   a draft stays editable until you copy it. Ask "What did Avery say today?" and the answer links the evidence it rests
   on and says what couldn't be read.
 - **Change it by saying so.** "Stop pinging me about deploys, and every hour is enough" marks the changed lines in Setup,
-  and it goes on as it was until you press **Save**, or **Discard**. A change to what it reads says **Approve and save**;
+  and it goes on as it was until you press **Save**, or **Discard** (with an Undo). A change to what it reads says **Approve and save**;
   what you had approved goes on meanwhile. A message it reads can't change its setup.
 - **Its row stays in Agents** while nothing runs, with what it's doing: checking, waiting for its next check, paused,
   "1 needs you", or a source that needs a look. Renaming it or hiding its project keeps it; another workspace can

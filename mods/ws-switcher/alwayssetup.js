@@ -39,6 +39,8 @@ export class AlwaysSetup {
     run.onSetup = (a, req, opts) => this.answer(a, req, opts);
     run.onCancel = (a, id) => this.offs.get(`${a.ws}/${a.id}/${id}`)?.();
   }
+  // The ids its drafted rows hold: taken, wherever a source gets one.
+  async drafted(a) { const { file } = await this.load(a, []); return SF.setupBelongs(a, file) ? file.reads.map((r) => r.sid).filter(Boolean) : []; }
   async conns(ws) { return parseConnections(await this.store.read(`${this.store.home()}/${CONNECTORS_DIR}/${ws}/connections.json`)).file?.connections ?? []; }
   async load(a, conns = null) {
     const path = SF.setupPath(this.store.home(), a), text = await this.store.read(path), file = SF.parseSetup(text);
@@ -61,6 +63,8 @@ export class AlwaysSetup {
     const next = await fn(setup, a);
     if (next === setup || JSON.stringify(next) === JSON.stringify(setup)) return setup;
     const out = { ...next, gen: a.gen, rev: setup.rev + 1, ...(person ? { changed: [] } : {}) };
+    // Undo of a Discard goes with the next change.
+    if (out.undo && out.undo === setup.undo && ["draft", "reads", "dropped"].some((k) => JSON.stringify(out[k]) !== JSON.stringify(setup[k]))) delete out.undo;
     await this.store.writeTextFile(path, SF.serializeSetup(out), text);
     await this.store.exec("chmod", ["600", path]).catch(() => {});
     return out;
@@ -107,6 +111,10 @@ export class AlwaysSetup {
         if (x.rev !== s.rev) throw new Error("It changed since you opened this, so nothing was discarded. Look again.");
         return SF.discarded(s, a);
       }
+      if (x.op === "undo") {
+        if (!s.undo || x.rev !== s.rev) throw new Error("It changed since, so there's nothing to undo.");
+        return SF.restored(s);
+      }
       throw new Error("That can't be changed here");
     });
     if (x.op === "discard") await this.sweep(await this.store.agentOf(ws, ask.agent)).catch(() => {});
@@ -146,6 +154,8 @@ export class AlwaysSetup {
     // What was drafted here and saved elsewhere since: said once, then this page's is what's saved.
     const now = SF.savedDraft(a), clash = file?.draft ? SF.clashing(s, a) : [];
     const outside = clash.map((k) => { const w = SF.fieldWords(k, now); return `${SF.fieldName(k)} changed outside this page too${w ? ` (saved there: ${w})` : ""}. ${running ? "Saving" : "Approving"} uses what this page shows.`; });
+    const ids = s.reads.map((r) => built[r.id].source.id);
+    if (new Set(ids).size < ids.length) throw new Error(`${none} ${SF.TWICE}`);
     const changed = [...outside, ...SF.changedSince(shown, { setup: s, reads })].slice(0, 12);
     if (changed.length) {
       await this.editHeld(ws, a.id, (x) => ({ ...x, base: now, changed, reads: x.reads.map((r) => (r.pick ? { ...r, sid: built[r.id].source.id, ready: this.readyOf(built[r.id]) } : r)) }), { person: false });
@@ -292,7 +302,9 @@ export class AlwaysSetup {
       // Its reply is in the setup already: Herdr closed between the two writes.
       if (setup.applied?.id === req.id) return await this.finish(a, req, null, setup.applied.turn);
       if (file?.corrupt) return await this.finish(a, req, null, { error: "This agent's setup file is damaged, so nothing was changed." });
-      const s = SF.opened(setup, a), ask = SF.openAsk(setup, conns);
+      const s = SF.opened(setup, a), open = SF.openAsk(setup, conns);
+      // A typed answer counts only for the question that was on screen when it was sent.
+      const ask = req.pick || (open && req.on === SF.askKey(open)) ? open : null;
       const ids = req.pick ? (ask?.id === req.pick.ask ? req.pick.ids : []) : SF.typedAnswer(ask, req.text);
       if (ids) return await this.finish(a, req, (x, cs) => {
         const r = SF.answerAsk(x, SF.openAsk(x, cs), ids);

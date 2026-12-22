@@ -126,6 +126,7 @@ export class AlwaysRunner {
     Object.assign(this, { home, exec, readTextFile, writeTextFile, defs, presetsFor, featureOn, log, secretCli, post });
     this.onSetup = null;  // (agent, request): answers a setup's message (alwayssetup.js); null: they wait
     this.onCancel = null; // (agent, message id): a message cancelled while it may be being answered
+    this.offs = new Map(); // answer turns under way: how a Cancel lets go of one
     this.queues = {};  // per agent: { running, pending: [{ sid, now }] }
     this.clock = clock;
     this.busy = false;
@@ -582,7 +583,7 @@ export class AlwaysRunner {
     }
     await this.editChat(a, (c) => reqs.reduce((acc, x) => (x.req ? takeRequest(acc, x.req, now) : acc), c));
     for (const x of reqs) await this.exec("rm", ["-f", `${dir}/${x.name}`]).catch(() => {});
-    for (const x of reqs) if (x.req?.kind === "cancel") this.onCancel?.(a, x.req.turn);
+    for (const x of reqs) if (x.req?.kind === "cancel") { this.onCancel?.(a, x.req.turn); this.offs.get(`${a.ws}/${a.id}/${x.req.turn}`)?.(); }
     return reqs.length;
   }
   // One waiting request answered (the oldest), from the saved report and the conversation so far. Returns its id or null.
@@ -603,7 +604,15 @@ export class AlwaysRunner {
     const c0 = parseChat((await this.read(chatPath(this.home(), a))) ?? "");
     const watch = (a.watches ?? [])[0] ?? null;
     const day = dayEvidence(a, st.corrupt ? null : st, dayKey(now));
-    const r = await this.model(a, chatPrompt({ agent: a, watch, findings, turns: c0.turns, request: req, now, day }), { kind: "chat", file: ".chat-prompt.txt", what: "answer" });
+    // Cancel frees the conversation at once; what comes later is dropped. Each turn has a file of its own, since a cancelled
+    // one still runs and removes its own.
+    const key = `${a.ws}/${a.id}/${req.id}`;
+    let let_go;
+    const off = new Promise((res) => { let_go = () => res(null); });
+    this.offs.set(key, let_go);
+    const asked = this.model(a, chatPrompt({ agent: a, watch, findings, turns: c0.turns, request: req, now, day }), { kind: "chat", file: `.chat-prompt-${Math.random().toString(36).slice(2, 10)}.txt`, what: "answer" });
+    const r = await Promise.race([asked, off]).finally(() => { if (this.offs.get(key) === let_go) this.offs.delete(key); });
+    if (!r) return req.id;
     let answer;
     if (!r.ok) answer = { error: r.error };
     else {

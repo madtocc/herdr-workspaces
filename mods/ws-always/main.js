@@ -76,6 +76,20 @@ function resolved(ws, eng) {
     model: eng?.model || (same ? pk.model : null) || null, effort: eng?.effort || (same ? pk.effort : null) || null, account: eng?.account || (same ? pk.account : null) || null };
 }
 // A label at the width of the wider of it and its other text (a busy label never moves what's beside it).
+// A person as a link says them: never an address or an ID (null: nothing to say them by).
+const who = (v) => {
+  const x = String(v ?? "").replace(/<[^>]*>/g, "").replace(/["']/g, "").trim();
+  return x === "me" ? "You" : !x || x.includes("@") || /^[UWCDG](?=[A-Z0-9]*\d)[A-Z0-9]{6,}$/.test(x) ? null : x.slice(0, 40);
+};
+// A finding's link in words: the pull request, the channel by the name the source has for it, else who wrote it, else
+// the source.
+function linkWords(url, by, source) {
+  const pr = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:pull|issues)\/(\d+)/.exec(url);
+  if (pr) return `${pr[1]} #${pr[2]}`;
+  const id = /\/archives\/([A-Z0-9]+)/.exec(url)?.[1], channel = id ? source?.meta?.channels?.[id] : null;
+  if (channel && channel !== id) return /^DM\b/.test(channel) ? (/^DM: [UW][A-Z0-9]{6,}$/.test(channel) ? "Direct message" : channel) : `#${channel.replace(/^#+/, "")}`;
+  return who(by) ?? who(source?.title) ?? "Source";
+}
 const steady = (shown, other) => v_flex().items_center().child(div().child(shown)).child(div().h(0).overflow_hidden().invisible().child(other));
 const switcherHere = () => Date.now() - Number(shared("workspaces.switcher.alive")?.at ?? 0) <= 15000;
 const ASK_WAIT_MS = 15000;
@@ -191,6 +205,8 @@ export default class Agent extends View {
   engNow() { return this.form?.kind === "engine" ? this.form.eng : null; }
   // What the page takes from here.
   hhmm(at) { return hhmm(at); }
+  who(name) { return who(name); }
+  get slackThreads() { return SLACK_THREADS; }
   when(at) { return when(at); }
   signInTrouble(text) { return signInTrouble(text); }
   // Why nothing can review on an engine (null: something can).
@@ -1018,8 +1034,8 @@ export default class Agent extends View {
   report(t, a, { link, btn }) {
     const rep = a.report ?? { active: [], tracked: [], resolved: [] };
     const out = [];
-    const refLink = (id, ref, at, src = null) => {
-      const label = ref?.url ? ref.url.replace(/^https:\/\//, "").slice(0, 48) : ref?.path && src && src !== SAMPLE.id ? `${ref.path}${ref.line ? `:${ref.line}` : ""}` : SAMPLE.title;
+    const refLink = (id, ref, at, src = null, by = null) => {
+      const label = ref?.url ? linkWords(ref.url, by, (a.sources ?? []).find((s) => s.id === src)) : ref?.path && src && src !== SAMPLE.id ? `${ref.path}${ref.line ? `:${ref.line}` : ""}` : SAMPLE.title;
       return ref?.url || ref?.path ? link(id, `${label} · ${hhmm(at)}`, (cx) => this.openRef(a, src, ref, cx)) : div().id(id).text_size(12.5).text_color(t.muted).child(`${label} · ${hhmm(at)}`);
     };
     const head = (id, text, first) => div().id(id).mt(first ? 0 : 22).mb(2).text_size(12).text_color(t.muted).child(text);
@@ -1060,7 +1076,7 @@ export default class Agent extends View {
           .child(div().text_size(active ? 13.5 : 13).font_semibold().child(f.title))
           .when(active && Boolean(f.trial), (el) => el.child(div().id(`${id}-trial`).text_size(12).text_color(t.working).child("Would have alerted you")))
           .when(active, (el) => el.child(div().text_size(12.5).text_color(t.muted).child(f.reason)).when(Boolean(f.next), (el2) => el2.child(div().text_size(12.5).text_color(t.muted).child(`Next: ${f.next}`))))
-          .child(h_flex().gap(8).items_center().when(!active && Boolean(about), (el) => el.child(div().flex_none().text_size(12.5).text_color(t.muted).child(about))).child(refLink(`${id}-ref`, k === "tracked" ? f.firstRef : f.ref, k === "tracked" ? f.firstAt : f.refAt, f.source)))
+          .child(h_flex().gap(8).items_center().when(!active && Boolean(about), (el) => el.child(div().flex_none().text_size(12.5).text_color(t.muted).child(about))).child(refLink(`${id}-ref`, k === "tracked" ? f.firstRef : f.ref, k === "tracked" ? f.firstAt : f.refAt, f.source, k === "tracked" ? f.firstBy : f.refBy)))
           .when(active, (el) => el.child(this.actions(t, a, f, id, { btn }))));
       });
       out.push(...nav);

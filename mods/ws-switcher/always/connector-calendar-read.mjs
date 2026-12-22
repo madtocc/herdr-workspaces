@@ -36,7 +36,7 @@
 // the page lists it in `gaps`, and the others are read. More events in range than the cursor holds: the soonest are
 // followed, and the calendars cut short are a gap ("too_many_events").
 //
-// Exit codes are connector-slack-read.mjs's (alwaysrun.js says them in Activity): 2 usage or a config outside the
+// Exit codes are connector-slack-read.mjs's (alwaysrun.js says them on the agent's page): 2 usage or a config outside the
 // folder, 3 a config that doesn't read, 4 this config isn't the approved one, 5 the account isn't the connected one any
 // more, 8 rate limited, 9 the read was refused or its answer rejected, 12 the Claude account reached its plan's usage
 // limit, 13 the account needs attention, 14 the approved model or read tools aren't Herdr's read list any more, 15 its

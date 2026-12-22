@@ -22,6 +22,7 @@
 //   replied  { id, was }: the reply that wrote the instructions shown, and the text it replaced
 //   applied  { id, turn }: the last message whose reply is in here, so one cut off by a restart isn't asked twice
 //   over     replies whose instructions weren't used, since the person was typing their own
+//   undo     the setup as it was before the last Discard, until the next change
 //   changed  what was different at the last press (Approve and start trial, Save), in words, until the next change ([] : nothing)
 //
 // The model's part is small: its answer (SETUP_SCHEMA) holds words and names only. Names are looked up by Herdr on the
@@ -31,7 +32,7 @@
 // which has the report, answers it and can change nothing here.
 import {
   ROOT, VERSION, INSTRUCTION_MAX, INSTRUCTION_LONG, DEFAULT_HOURS, DEFAULT_CADENCE, DUE_WITHIN_MIN, DAILY_TURNS, SAMPLE,
-  runsChecks, withEngine, summaryFits, resolveUntil, localIso, CHAT_TEXT_MAX, CHAT_CONTEXT_BYTES, CHAT_CONTEXT_TURNS, sourceMeta, sourceIdentity, calendarRangeOf, calendarRangeWords, RANGE_DAYS_MAX, suggestionsOf,
+  runsChecks, renameSecretInAgents, withEngine, summaryFits, resolveUntil, localIso, CHAT_TEXT_MAX, CHAT_CONTEXT_BYTES, CHAT_CONTEXT_TURNS, sourceMeta, sourceIdentity, calendarRangeOf, calendarRangeWords, RANGE_DAYS_MAX, suggestionsOf,
 } from "./alwaysfacts.js";
 import { serviceOf, serviceNeed, usableAccounts, connectionTrouble, GH_LOGIN_COMMAND } from "./connfacts.js";
 
@@ -102,15 +103,25 @@ export function setupOf(a, file = null, conns = null) {
   const now = savedDraft(a), fresh = !setupBelongs(a, file);
   // An agent from before setup by chat: every line of its instructions was written by hand.
   const s = fresh ? { ...emptySetup(a), mine: linesOf(now.instruction) } : file;
-  const have = new Set([...s.reads.filter((r) => r.source).map((r) => r.sid), ...s.dropped]);
   const saved = arr(a?.sources);
-  const reads = [...s.reads.filter((r) => !r.source || r.pick || saved.some((x) => x.id === r.sid)),
+  // A press cut short between its two writes: what's saved already, just as it was drafted, is that source now.
+  const rows = s.reads.map((r) => (r.pick && r.ready && saved.some((x) => x.id === r.sid && savedAs(x, r.ready)) ? { ...r, source: true, pick: null, ready: null, bad: null } : r));
+  const have = new Set([...rows.filter((r) => r.source).map((r) => r.sid), ...s.dropped]);
+  const reads = [...rows.filter((r) => !r.source || r.pick || saved.some((x) => x.id === r.sid)),
     ...saved.filter((x) => !have.has(x.id)).map((x) => ({ id: `s-${x.id}`, service: sourceMeta(x.meta)?.kind ?? "custom", sid: x.id, source: true, pick: null, wants: [], ready: null, bad: null }))];
   // An agent from before setup by chat: the sources its first draft suggested are rows that ask what to read.
   if (fresh && !saved.length) reads.push(...suggestionsOf(a?.suggestedSources).filter((x) => x.kind !== "custom").map((x) => ({ id: `s-${x.id}`, service: x.kind, sid: null, source: false, pick: blankPick(x.kind), wants: [], ready: null, bad: null })));
   const out = { ...s, ...(s.draft ? follow(s.draft, s.base ?? now, now) : { draft: now, base: now }), reads };
   return conns ? onAccounts(out, conns) : out;
 }
+function savedAs(src, ready) {
+  let pin;
+  try { pin = JSON.parse(ready.identity).script; } catch { return false; }
+  return sourceIdentity(src, pin) === ready.identity && src.title === ready.source?.title && same(sourceMeta(src.meta), sourceMeta(ready.source?.meta));
+}
+// Two sources under one name (id): a position and an approval go by it, so they can't be told apart. The ids.
+export const twice = (s) => [...new Set(s.reads.map((r) => r.sid).filter((id, i, l) => id && l.indexOf(id) !== i))];
+export const TWICE = "Two things it reads are saved under one name, so Herdr can't tell them apart. Take one out, then add it again.";
 // The draft over what's saved now: a field it didn't change from its base is whatever is saved.
 function follow(draft, base, now) {
   const rest = Object.fromEntries(Object.keys(FIELDS).filter((k) => same(draft[k], base[k])).map((k) => [k, now[k]]));
@@ -168,7 +179,8 @@ export function sectionsOf(text) {
 // Sections as the box shows them, empty ones left out.
 export const textOf = (sections) => arr(sections).filter((s) => s.lines.length).map((s) => (s.heading ? `${s.heading}\n${s.lines.map((l) => `- ${l}`).join("\n")}` : s.lines.join("\n"))).join("\n\n");
 // A reply's sections, as the four headings.
-const replySections = (ins) => HEADINGS.map(([k, heading]) => ({ heading, lines: arr(ins?.[k]).map((l) => oneLine(l, 400)).map(bareLine).filter((l) => l && !isHeading(l)) }));
+const replySections = (ins) => HEADINGS.map(([k, heading]) => ({ heading, lines: arr(ins?.[k]).map((l) => oneLine(l, LINE_MAX)).map(bareLine).filter((l) => l && !isHeading(l)) }));
+const LINE_MAX = 400, CUT_FROM = 390; // a reply's line this long was cut to fit
 
 // The person changed the text by hand: the lines that are theirs, and the ones they took out.
 export function handLines({ before, after, mine = [], gone = [] }) {
@@ -177,22 +189,29 @@ export function handLines({ before, after, mine = [], gone = [] }) {
   return { mine: [...new Set([...mine.filter((l) => has.has(l)), ...wrote])].slice(-200),
     gone: [...new Set([...gone.filter((l) => !has.has(l)), ...[...old].filter((l) => !has.has(l) && !isHeading(l))])].slice(-60) };
 }
-// A reply's instructions with the person's lines kept: each line they wrote that the reply left out or reworded is put
-// back under its own heading, unless the reply lists it in `changed` (their message asked for it). A line they deleted
-// doesn't come back unless `changed` lists it. { text, mine }.
+// A reply's instructions with the person's lines kept. A line of theirs is its heading and its text: one the reply left
+// out, reworded or moved under another heading is put back under its own, unless the reply lists it in `changed` (their
+// message asked for it). A line they deleted doesn't come back unless `changed` lists it. A copy cut short of a long line
+// of theirs is that line, whole. { text, mine }.
 export function mergeInstructions({ text, ins, mine = [], gone = [], changed = [] }) {
-  const allowed = new Set(arr(changed).map(bareLine)), out = new Set(gone.filter((l) => !allowed.has(l)));
-  const next = replySections(ins).map((s) => ({ ...s, lines: s.lines.filter((l) => !out.has(l)) }));
-  const have = new Set(next.flatMap((s) => s.lines)), theirs = new Set(mine);
-  for (const sec of sectionsOf(text)) for (const [i, l] of sec.lines.entries()) {
-    if (!theirs.has(l) || have.has(l) || allowed.has(l)) continue;
-    const key = (sec.heading ?? "").toLowerCase();
-    let to = next.find((s) => (s.heading ?? "").toLowerCase() === key);
-    if (!to) { to = { heading: sec.heading, lines: [] }; if (sec.heading) next.push(to); else next.unshift(to); }
+  const whole = (l) => (l.length < CUT_FROM ? l : [...mine, ...gone].find((f) => f.startsWith(l)) ?? l);
+  const allowed = new Set(arr(changed).map(bareLine).map(whole)), out = new Set(gone.filter((l) => !allowed.has(l)));
+  const theirs = new Set(mine), sections = sectionsOf(text), key = (h) => (h ?? "").toLowerCase(), under = new Map();
+  for (const sec of sections) for (const l of sec.lines) if (theirs.has(l) && !allowed.has(l)) under.set(l, (under.get(l) ?? new Set()).add(key(sec.heading)));
+  const next = replySections(ins).map((s) => ({ ...s, lines: [...new Set(s.lines.map(whole))].filter((l) => !out.has(l) && (under.get(l)?.has(key(s.heading)) ?? true)) }));
+  for (const sec of sections) for (const [i, l] of sec.lines.entries()) {
+    if (!under.has(l)) continue;
+    let to = next.find((s) => key(s.heading) === key(sec.heading));
+    if (!to) {
+      to = { heading: sec.heading, lines: [] };
+      if (sec.heading) next.push(to); else next.unshift(to);
+      // A heading of their own that the reply made a line is the heading again, not both.
+      if (sec.heading && !isHeading(sec.heading)) for (const s of next) s.lines = s.lines.filter((x) => x !== bareLine(sec.heading));
+    }
+    if (to.lines.includes(l)) continue;
     // After the line it followed, when that one is still there.
     const at = sec.lines.slice(0, i).reverse().map((p) => to.lines.indexOf(p)).find((n) => n >= 0);
     to.lines.splice(at == null ? to.lines.length : at + 1, 0, l);
-    have.add(l);
   }
   const merged = textOf(next), left = new Set(linesOf(merged));
   return { text: merged, mine: mine.filter((l) => left.has(l)) };
@@ -419,6 +438,8 @@ export function openAsk(s, conns, accounts = null) {
   }
   return null;
 }
+// Which question was on screen when a message was typed: a typed answer counts for that one only.
+export const askKey = (ask) => `${ask.id}:${hashOf(ask.options.map((o) => o.id))}`;
 export const moreWords = (ask) => (ask?.more ? "There are more. Type a longer name to find another." : ask?.as === "file" ? "Or type its whole path, such as ~/notes/tasks.md." : null);
 // Asked in words to look at the accounts again, which only the screen's button does.
 export const typedAgain = (ask, text) => ask?.kind === "connect" && /^(?:(?:check|look|try)(?: (?:it|that|now))? again|check(?: it)?(?: now)?|done|fixed|ok(?:ay)?,? done|(?:it's|its|it is|i've|i) (?:connected|done|fixed|authorized|signed in|added)(?: it)?(?: now)?)$/.test(plainName(str(text).replace(/’/g, "'").replace(/[.!]+\s*$/, "")));
@@ -514,7 +535,7 @@ export function setupPrompt({ setup, conns = [], turns, request, ask = null, now
     "- reply: one or two short plain sentences to the person about what you changed or need to know. No headings, no jargon.",
     "- name: two or three words for the watcher, such as \"Launch watch\". Only when it has none yet or they ask to rename it.",
     "- instructions: the full new instructions, whenever they change. Short lines in the person's own terms, each under the heading that says what happens to such a message: watch_for (whose messages and what about), tell_me_right_away (interrupts them), save_for_the_recap (waits), ignore (never shown). An empty list for a heading with nothing in it. Keep every rule they gave, don't add rules they didn't ask for, and don't write the schedule or the recap's time in a line.",
-    "- changed_lines: lines from the list \"Lines they wrote by hand\" that the last message asks to change or remove, copied exactly. Every other line of theirs must stay in instructions word for word. Also a line from \"Lines they deleted\" that the last message asks for again.",
+    "- changed_lines: lines from the list \"Lines they wrote by hand\" that the last message asks to change, move or remove, copied exactly. Every other line of theirs must stay in instructions word for word, under the heading it's under. Also a line from \"Lines they deleted\" that the last message asks for again.",
     "- hours (when it checks, HH:MM to a later HH:MM), every_minutes (5 to 240), due_alert_minutes (how long before a promise is due it alerts, 10 to 1440), daily_limit (reviews a day, 1 to 500): only when they ask.",
     "- recap: the times of a morning and an evening recap (HH:MM), an empty text for none. Only when they ask for a recap; an evening recap with no time given is at the end of the hours.",
     "- ends: when it should stop for good, as YYYY-MM-DD HH:MM, or none to take an end away. Only when they name an end for the whole watch.",
@@ -686,7 +707,28 @@ export const settled = (s, a) => ({ ...s, reads: s.reads.map((r) => (r.source &&
 export const takeOut = (s, id) => { const r = s.reads.find((x) => x.id === id); return !r ? s : { ...s, reads: s.reads.filter((x) => x.id !== id), dropped: r.source ? [...new Set([...s.dropped, r.sid])] : s.dropped }; };
 export const putBack = (s, sid) => ({ ...s, dropped: s.dropped.filter((x) => x !== sid) });
 // A running agent's waiting change, gone: what's shown is what's saved again, with the person's own lines as they were.
-export const discarded = (s, a) => ({ ...emptySetup(a), rev: s.rev, seq: s.seq, applied: s.applied, mine: arr(s.kept?.mine ?? linesOf(savedDraft(a).instruction)), gone: arr(s.kept?.gone), kept: s.kept });
+export const discarded = (s, a) => ({ ...emptySetup(a), rev: s.rev, seq: s.seq, applied: s.applied, mine: arr(s.kept?.mine ?? linesOf(savedDraft(a).instruction)), gone: arr(s.kept?.gone), kept: s.kept, undo: { ...s, undo: undefined } });
+// Undo of that, while nothing has changed since. A drafted row is built and pinned again.
+export const restored = (s) => ({ ...s.undo, rev: s.rev, seq: s.seq, applied: s.applied, reads: arr(s.undo.reads).map((r) => (r.pick ? { ...r, ready: null, bad: null } : r)) });
+// A secret renamed in Secrets, in the setup that waits: what's picked and what was built for it follow, as agents.json
+// does, and a lookup under way is asked again. The same setup when nothing names it.
+export function renameSecretInSetup(s, oldName, newName) {
+  const words = (v) => str(v).split(/([\s,]+)/).map((p) => { const [env, name, more] = p.split("="); return name === oldName && more === undefined ? `${env}=${newName}` : p; }).join("");
+  let changed = false;
+  const reads = s.reads.map((r) => {
+    const p = r.pick, pick = !p ? p : { ...p, ...(p.secret === oldName ? { secret: newName } : {}), ...(typeof p.secrets === "string" ? { secrets: words(p.secrets) } : {}) };
+    let ready = r.ready;
+    if (ready?.source) {
+      const x = renameSecretInAgents({ agents: [{ id: "a", sources: [ready.source] }] }, oldName, newName);
+      if (x.changed.length) { const source = x.file.agents[0].sources[0]; ready = { ...ready, source, identity: sourceIdentity(source, JSON.parse(ready.identity).script) }; }
+    }
+    if (same(pick, p) && ready === r.ready) return r;
+    changed = true;
+    return { ...r, pick, ready, wants: arr(r.wants).map((w) => lookFor(w)) };
+  });
+  const undo = obj(s.undo) ? renameSecretInSetup(s.undo, oldName, newName) : s.undo;
+  return changed || undo !== s.undo ? { ...s, reads, ...(undo ? { undo } : {}) } : s;
+}
 // A picker's Save: the fields it sends, on its row or a new one.
 export function pickRead(s, id, pick) {
   if (id && s.reads.some((r) => r.id === id)) return setRead(s, id, (r) => touched({ ...r, service: pick.kind ?? "custom", pick, whose: null, wants: [] }));
@@ -750,6 +792,7 @@ export function readyWhy(s, { conns = [], answering = false, now = Date.now(), a
   const d = s.draft, was = runsChecks(a) ? savedDraft(a) : null, moved = (...l) => !was || l.some((k) => !same(d[k], was[k]));
   if (answering) return "Wait for the reply, or cancel it.";
   if (!s.reads.length && (!was || arr(a.sources).length)) return "Say what it should read first.";
+  if (twice(s).length) return TWICE;
   for (const r of s.reads) { const w = rowWhy(r, conns); if (w) return w; }
   if (!str(d.instruction).trim() && moved("instruction")) return "Say what it should watch for first.";
   if (d.instruction.length > INSTRUCTION_MAX && moved("instruction")) return `${INSTRUCTION_LONG}.`;

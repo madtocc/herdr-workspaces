@@ -34,6 +34,8 @@ const BOXES = {
   morning: ["summaries", (d) => d.summaries.morning ?? ""], evening: ["summaries", (d) => d.summaries.evening ?? ""],
 };
 const HINTS = { from: "09:00", to: "18:00", cadence: "30", until: "Friday at 17:00", due: "120", turns: "20", morning: "none", evening: "none", instruction: "Watch for\n- …" };
+// As wide as the longer of two words, so a button doesn't move when it's busy (main.js has the same).
+const steady = (shown, other) => v_flex().items_center().child(div().child(shown)).child(div().h(0).overflow_hidden().invisible().child(other));
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
 const alpha = (c, a) => (typeof c === "string" && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(c) ? c.slice(0, 7) + a : c);
@@ -53,7 +55,7 @@ export class SetupPage {
   }
   clear() {
     for (const b of [this.say, ...Object.values(this.boxes ?? {})]) b?.release();
-    Object.assign(this, { say: null, boxes: {}, dirty: {}, err: {}, conflict: null, raw: null, setup: null, texts: null, minRev: 0, queue: [], doing: null, details: false, adding: false, rows: null, rowsSeen: null, readAt: 0, looks: null, looked: null, editing: false, saved: null });
+    Object.assign(this, { say: null, boxes: {}, dirty: {}, err: {}, conflict: null, raw: null, setup: null, texts: null, minRev: 0, queue: [], doing: null, details: false, adding: false, rows: null, rowsSeen: null, readAt: 0, looks: null, looked: null, editing: false, saved: null, undo: null });
   }
   // The page comes up for an agent, or for a new one ({ ws, agent: "new" }); null: something else is shown.
   open(o, cx) {
@@ -114,6 +116,7 @@ export class SetupPage {
   typed(k, field) {
     if (!this.setup) return;
     this.err[field] = null;
+    this.undo = null;
     const d = this.setup.draft;
     if (this.boxesOf(field).every((b) => this.val(b).trimEnd() === BOXES[b][1](d))) { delete this.dirty[field]; if (this.conflict === field) this.conflict = null; return; }
     this.dirty[field] = { ...(this.dirty[field] ?? { was: d[field] }), at: Date.now(), stuck: false };
@@ -130,7 +133,7 @@ export class SetupPage {
     finally { this.syncing = false; }
   }
   flush() { for (const [field, d] of Object.entries(this.dirty)) if (!d.stuck && !this.queue.some((j) => j.field === field)) this.queue.push({ do: "edit", field }); }
-  edit(x, cx, then = null) { this.flush(); this.queue.push({ do: "edit", x, then }); this.step(cx); cx.notify(); }
+  edit(x, cx, then = null) { this.undo = null; this.flush(); this.queue.push({ do: "edit", x, then }); this.step(cx); cx.notify(); }
   set(field, value, cx) { this.edit({ op: "field", field, value, was: this.setup.draft[field] }, cx); }
 
   // --- one thing at a time, in order ---
@@ -153,7 +156,7 @@ export class SetupPage {
   made(job, o) {
     const id = newId(), a = { ws: o.ws, id: o.agent };
     if (job.do === "edit") {
-      if (job.x?.op === "discard") job.x = { op: "discard", rev: Math.max(this.setup.rev, this.minRev) };
+      if (job.x?.op === "discard" || job.x?.op === "undo") job.x = { op: job.x.op, rev: Math.max(this.setup.rev, this.minRev) };
       if (job.field) { const d = this.dirty[job.field]; if (!d || d.stuck) return null; job.x = { op: "field", field: job.field, value: this.valueOf(job.field), was: this.doing?.field === job.field ? this.doing.x.value : d.was }; }
       return { id, file: SF.setupInPath(home(), a, id), body: job.x, ask: { action: "setup-edit", ws: a.ws, agent: a.id, id } };
     }
@@ -185,6 +188,7 @@ export class SetupPage {
     const d = job.field ? this.dirty[job.field] : null;
     if (a.ok) {
       this.minRev = Math.max(this.minRev, a.rev ?? 0);
+      if (job.x?.op === "discard") this.undo = { typed: job.typed ?? {} };
       if (d) { if (same(this.valueOf(job.field), job.x.value)) delete this.dirty[job.field]; else d.rebase = true; } // typed on since: from what's saved now
       job.then?.(cx);
       return;
@@ -261,6 +265,7 @@ export class SetupPage {
     if (words.length > CHAT_TEXT_MAX) { this.err.say = LONG; cx.notify(); return; }
     if (!this.host.switcherHere()) { this.err.say = "Show the sidebar first: it answers this"; cx.notify(); return; }
     this.err.say = null;
+    this.undo = null;
     if (text == null) this.say.set_value("");
     // "Check again", typed: the button's work, not a message.
     const q0 = text == null && o.agent !== "new" ? this.question(o.ws) : null;
@@ -271,7 +276,7 @@ export class SetupPage {
       this.flush(); // what they typed on the right comes first, so the reply starts from it
       const about = this.host.about; // a finding it's about: answered from the report, never a change
       if (about) { this.host.about = null; this.queue.push({ do: "say", fields: { kind: "discuss", text: words, finding: about } }); }
-      else this.queue.push({ do: "say", fields: { kind: "setup", text: words, ...(q ? { asked: [q.lead, q.text].filter(Boolean).join("\n") } : {}), ...(pick ? { pick } : {}) } });
+      else this.queue.push({ do: "say", fields: { kind: "setup", text: words, ...(q ? { asked: [q.lead, q.text].filter(Boolean).join("\n") } : {}), ...(pick ? { pick } : q ? { on: SF.askKey(q) } : {}) } });
     }
     this.step(cx);
     cx.notify();
@@ -314,7 +319,7 @@ export class SetupPage {
       out.push(v_flex().id(id).gap(6).child(its(`${id}-text`, m.text, m.error ? t.blocked : t.foreground))
         .when(Boolean(note), (el) => el.child(small(`${id}-note`, note)))
         // Where an answer about the day comes from: only references checked against the saved evidence; and what it couldn't see.
-        .when(Boolean(m.refs?.length), (el) => el.child(h_flex().gap(10).flex_wrap().children(m.refs.map((r, j) => link(`${id}-ref-${j}`, `${r.author} · ${h.hhmm(r.at)}`, (cx) => h.openRef(a, r.source, r.ref, cx))))))
+        .when(Boolean(m.refs?.length), (el) => el.child(h_flex().gap(10).flex_wrap().children(m.refs.map((r, j) => link(`${id}-ref-${j}`, `${h.who(r.author) ?? "Source"} · ${h.hhmm(r.at)}`, (cx) => h.openRef(a, r.source, r.ref, cx))))))
         .children((m.gaps ?? []).map((g, j) => div().id(`${id}-gap-${j}`).text_size(11.5).text_color(t.blocked).child(`Not covered: ${g.text}`)))
         .when(Boolean(m.draft && h.drafts?.[m.id]), (el) => el.child(this.draftBox(t, a, m, id, found[m.finding], { btn })))
         .when(Boolean(m.error) && h.signInTrouble(m.text), (el) => el.child(h_flex().child(link(`${id}-accounts`, "Open Accounts", () => h.openAccounts()))))
@@ -411,6 +416,7 @@ export class SetupPage {
       .child(link(`${id}-back`, "Put back", (cx) => this.edit({ op: "keep", source: sid }, cx)));
   }
   row(t, a, r, i, conns, accounts, q, { link }, ch) {
+    const doubled = SF.twice(this.setup).includes(r.sid); // a change to one would change the other: only Take out
     const id = `setup-read-${i}`, src = this.sourceOf(r, a), w = SF.rowWords(r, { conns, meta: src?.meta ?? (src ? { title: src.title, scope: src.view.scope } : null) }), why = SF.rowWhy(r, conns), d = SF.READS[r.service];
     const wants = r.wants ?? [], failed = wants.filter((x) => x.state === "failed" && !x.held), looks = SF.canLook(r, conns) ? wants.filter((x) => x.state === "look") : [], asks = wants.filter((x) => x.state === "ask");
     const say = (x) => d.as[x.as].say(x.name), need = SF.accountNeed(r, conns, accounts), mine = q?.read === r.id;
@@ -437,7 +443,7 @@ export class SetupPage {
           .when(Boolean(now), (el) => el.child(div().id(`${id}-now`).text_size(12).text_color(t[now.tone]).child(now.text)))
           .when(Boolean(now?.fix), (el) => el.child(h_flex().child(link(`${id}-fix`, now.fix === "accounts" ? "Open Accounts" : "Open Connectors", () => (now.fix === "accounts" ? this.host.openAccounts() : this.host.openConnectors(a.ws))))))
           .when(Boolean(said), (el) => el.child(div().id(`${id}-why`).text_size(12).text_color(r.bad ? t.blocked : t.working).child(said))))
-        .child(v_flex().flex_none().gap(2).items_end().child(link(`${id}-change`, "Change", (cx) => this.change(a, r, cx)))
+        .child(v_flex().flex_none().gap(2).items_end().when(!doubled, (el) => el.child(link(`${id}-change`, "Change", (cx) => this.change(a, r, cx))))
           .child(link(`${id}-drop`, "Take out", (cx) => { this.host.closeForm(cx); this.edit({ op: "drop", read: r.id }, cx); }))));
   }
 
@@ -483,6 +489,8 @@ export class SetupPage {
     out.push(div().id("setup-fixed").mt(8).text_size(12).text_color(t.muted).child(FIXED));
     out.push(head("setup-reads-head", "What it reads"));
     if (!s.reads.length) out.push(div().id("setup-reads-none").text_size(12.5).text_color(t.muted).child("Nothing yet. Say in the chat what to read, or add it here."));
+    const twice = SF.twice(s), named = twice.length ? [...new Set((this.raw?.sources ?? []).filter((x) => twice.includes(x.id)).map((x) => x.title))].join(" and ") : "";
+    if (twice.length) out.push(div().id("setup-twice").mb(6).text_size(12).text_color(t.blocked).child(named ? `${named}: ${SF.TWICE}` : SF.TWICE));
     const form = f ? this.host.drawForm(t, a, ui, (fields, what, cx) => (fields.source ? this.drafted(fields, cx) : this.host.send({ ws: a.ws, agent: a.id, ...fields }, what, cx))) : null;
     s.reads.forEach((r, i) => { out.push(this.row(t, a, r, i, conns, accounts, q, ui, ch)); if (form && f.edit === r.id) out.push(form); });
     (ch?.dropped ?? []).forEach((sid, i) => out.push(this.goneRow(t, a, sid, i, conns, ui)));
@@ -538,6 +546,8 @@ export class SetupPage {
       const v = src.view, m = src.meta ?? {}, id = `setup-run-${i}`;
       out.push(v_flex().id(id).mt(i ? 10 : 0).child(div().text_size(12.5).font_medium().child(src.title))
         .when(Boolean(m.via), (el) => el.child(mono(`${id}-tools`, "Read tools", `${toolWords(m.kind, "watch")}; nothing that writes`)).child(mono(`${id}-via`, "Read by", viaLabel(m.via, shared(CONNECTORS_KEY)?.accounts))))
+        .child(mono(`${id}-page`, "Each check", `${v.limit} items, 64 KiB at most; stopped after ${m.connection ? "200 seconds" : "one minute"}`))
+        .when(m.kind === "slack", (el) => el.child(mono(`${id}-replies`, "Replies", `Followed in the newest ${this.host.slackThreads} threads across these conversations; a thread dropped from that list shows as not covered`)))
         .child(mono(`${id}-command`, "Command", v.command)).child(mono(`${id}-folder`, "Folder", v.folder)).child(mono(`${id}-scope`, "Reads", v.scope)).child(mono(`${id}-script`, "Pinned", v.script))
         .when(v.secrets.length > 0, (el) => el.child(mono(`${id}-secrets`, "Secrets", v.secrets.join(", "))))
         .child(mono(`${id}-links`, "Links to", [...v.origins, ...v.folders.map((x) => `${x}/…`)].join(", ") || "Nothing")));
@@ -549,27 +559,41 @@ export class SetupPage {
   }
 
   // An agent that runs: nothing at its foot until a change waits. One press saves exactly what this render shows.
-  saveFoot(t, a, { btn }) {
+  saveFoot(t, a, { btn, link }) {
     const ch = this.waits(a), busy = this.doing?.do === "commit" || this.queue.some((j) => j.do === "commit"), typing = Object.keys(this.dirty).length > 0;
     const box = (...kids) => v_flex().id("setup-foot").flex_none().px(24).py(14).gap(8).border_t(1).border_color(t.border).children(kids.filter(Boolean));
     const bad = this.err.foot ? div().id("setup-foot-err").text_size(12).text_color(t.blocked).child(this.err.foot) : null;
     if (this.damaged) return box(div().id("setup-why").text_size(12).text_color(t.blocked).child(`Its setup file is damaged (${this.damaged}). It was left as it is, and checks go on as they're saved.`));
-    if (!ch.any && !typing) return bad ? box(bad) : this.saved ? box(div().id("setup-saved").text_size(12).text_color(t.muted).child(`Saved at ${this.host.hhmm(this.saved)}. Its next check uses this.`)) : div();
+    const undone = this.undo && this.setup.undo && !typing ? h_flex().id("setup-discarded").gap(10).items_center().text_size(12).child(div().text_color(t.muted).child("Discarded.")).child(link("setup-undo", "Undo", (cx) => this.undiscard(cx))) : null;
+    if (!ch.any && !typing) return bad || undone ? box(bad, undone) : this.saved ? box(div().id("setup-saved").text_size(12).text_color(t.muted).child(`Saved at ${this.host.hhmm(this.saved)}. Its next check uses this.`)) : div();
     const s = this.setup, saved = (r) => (a.sources ?? []).find((x) => x.id === r.sid), stay = s.reads.filter((r) => !r.pick), fixed = stay.filter((r) => ch.reads[r.id] === "approve" && !saved(r)?.view.pinned);
     const why = this.whyNot(s, a) ?? (!ch.own && fixed.length === Object.keys(ch.reads).length && fixed.length ? `${saved(fixed[0]).title} can't be approved: ${saved(fixed[0]).view.script}. Change it, or take it out.` : null);
     const shown = SF.shownOf(s, Object.fromEntries(stay.map((r) => [r.id, saved(r)?.view.pinned ? saved(r).view.identity : null])));
     const words = ch.approve ? "Approve and save" : "Save";
-    return box(this.changedPart(t, "saved"), bad, h_flex().gap(10).items_center()
+    return box(this.changedPart(t, "saved"), bad, undone, h_flex().gap(10).items_center()
       .child(div().id("setup-why").flex_1().min_w(0).text_size(12).text_color(t.muted).child(why ?? (s.changed.length ? `Press again to ${ch.approve ? "approve and save" : "save"} it as it is now.` : ch.approve ? newReads(this.changedReads(a, ch)) : SAME_READS)))
       .when(ch.own || typing, (el) => el.child(btn("setup-discard", "Discard", false, (cx) => this.discard(cx), { off: busy })))
-      .child(btn("setup-save", busy ? "Saving…" : words, true, (cx) => { this.err.foot = null; this.queue.push({ do: "commit", shown, running: true }); this.step(cx); cx.notify(); }, { off: Boolean(why) || busy })));
+      .child(btn("setup-save", busy ? steady("Saving…", words) : steady(words, "Saving…"), true, (cx) => { this.err.foot = null; this.queue.push({ do: "commit", shown, running: true }); this.step(cx); cx.notify(); }, { off: Boolean(why) || busy })));
   }
-  // The change dropped, with what was being typed: what's saved is shown again.
+  // The change dropped, with what was being typed: what's saved is shown again. Undo brings both back.
   discard(cx) {
-    this.queue = this.queue.filter((j) => j.do !== "edit"); this.dirty = {}; this.err = {}; this.conflict = null; this.editing = false;
+    const typed = Object.fromEntries(Object.keys(this.dirty).map((f) => [f, this.boxesOf(f).map((k) => [k, this.val(k)])]));
+    this.queue = this.queue.filter((j) => !j.field); this.dirty = {}; this.err = {}; this.conflict = null; this.editing = false; this.undo = null;
     this.host.closeForm(cx);
     this.sync();
-    this.queue.push({ do: "edit", x: { op: "discard" } });
+    this.queue.push({ do: "edit", x: { op: "discard" }, typed });
+    this.step(cx);
+    cx.notify();
+  }
+  undiscard(cx) {
+    const { typed } = this.undo;
+    this.undo = null;
+    // Put back as typed, not saved: rebase() takes what it's a change from once the restored setup is read.
+    this.queue.push({ do: "edit", x: { op: "undo" }, then: () => {
+      this.syncing = true;
+      try { for (const [field, boxes] of Object.entries(typed)) { for (const [k, v] of boxes) this.boxes[k]?.set_value(v); this.dirty[field] = { was: this.setup.draft[field], at: Date.now(), stuck: false, rebase: true }; } }
+      finally { this.syncing = false; }
+    } });
     this.step(cx);
     cx.notify();
   }
@@ -592,7 +616,7 @@ export class SetupPage {
       .when(Boolean(this.err.foot), (el) => el.child(div().id("setup-foot-err").text_size(12).text_color(t.blocked).child(this.err.foot)))
       .child(h_flex().gap(14).items_center()
         .child(div().id("setup-why").flex_1().min_w(0).text_size(12).text_color(t.muted).child(why ?? (s.changed.length ? "Press again to approve it as it is now." : APPROVES)))
-        .child(btn("setup-approve", starting ? "Starting…" : "Approve and start trial", true, (cx) => { this.err.foot = null; this.queue.push({ do: "commit", shown, running: false }); this.step(cx); cx.notify(); }, { off: Boolean(why) || starting })));
+        .child(btn("setup-approve", starting ? steady("Starting…", "Approve and start trial") : steady("Approve and start trial", "Starting…"), true, (cx) => { this.err.foot = null; this.queue.push({ do: "commit", shown, running: false }); this.step(cx); cx.notify(); }, { off: Boolean(why) || starting })));
   }
 
   rightW() { return this.narrow() ? this.width : Math.max(320, (this.width || 1100) - this.chatW()); }
@@ -614,13 +638,13 @@ export class SetupPage {
       .when(!a, (el) => el.child(btn("always-demo-agent", "Try built-in demo", false, (cx) => h.send({ action: "demo-agent", ws: def.id }, "demo-agent", cx), { off: busy || Boolean(this.sent) })))
       .when(runs, (el) => el.child(btn("always-check-now", "Check now", false, (cx) => send({ action: "check-now" }, cx), { off: busy || Boolean(noCheck), why: noCheck }))
         // Resume starts whichever is held: the agent, or (paused before setup by chat) its watch.
-        .child(off ? btn("always-resume", "Resume", false, (cx) => send(a.paused ? { action: "pause", paused: false } : { action: "watch", watch: watch.id, state: "active" }, cx), { off: busy })
+        .child(off ? btn("always-resume", "Resume", false, (cx) => send({ action: "pause", paused: false, watch: watch?.id }, cx), { off: busy })
           : btn("always-pause", "Pause", false, (cx) => send({ action: "pause", paused: true }, cx), { off: busy }))
         .when(a.mode === "trial", (el2) => el2.child(btn("always-live", "Go live", false, (cx) => send({ action: "mode", mode: "live" }, cx), { off: busy || !srcs.some((s) => s.view.approved), why: "Nothing it reads is approved.", tip: "From then on it alerts you. Its report stays, and nothing in it is sent again." }))));
   }
   // The tabs, with a dot on Setup while a change waits there or something it reads needs a look.
   tabs(t, a) {
-    const view = this.view(a), look = (this.waits(a)?.any ?? a.setup?.change) || (runsChecks(a) && ((a.sources ?? []).some((s) => !s.view.approved || (s.lastError && s.gap !== false)) || (a.stranded ?? []).length > 0));
+    const view = this.view(a), look = (this.waits(a)?.any ?? a.setup?.change) || (runsChecks(a) && ((a.sources ?? []).some((s) => !s.view.approved || (s.lastError && s.gap !== false)) || (a.stranded ?? []).length > 0 || (this.setup && SF.twice(this.setup).length > 0)));
     return h_flex().id("always-tabs").h(40).px(24).gap(20).flex_none().items_end().border_b(1).border_color(t.border).children(this.tabsOf(a).map((k) => h_flex().id(`always-tab-${k}`).h(40).gap(6).flex_none().items_center().cursor_pointer()
       .border_b(2).border_color(view === k ? t.foreground : t.canvas).text_size(12.8).font_medium().text_color(view === k ? t.foreground : t.muted).hover((s) => s.text_color(t.foreground))
       .on_click((_e, cx) => { if (view !== k) { this.host.show(k); cx.notify(); } }).child({ chat: "Chat", report: "Report", setup: "Setup" }[k])
@@ -636,7 +660,7 @@ export class SetupPage {
     const side = view === "chat" ? [this.chat(t, o, a, this.chatW(), q, ui)]
       : view === "report" ? [scroll("always-scroll", h.scroll, h.reportSide(t, a, ui))]
         : first || !a || !Object.keys(this.boxes).length ? [v_flex().id("setup-empty").flex_1().items_center().justify_center().px(40).child(div().max_w(300).text_size(12.5).text_color(t.muted).child(runs ? "Reading its setup…" : EMPTY))]
-          : [scroll("setup-scroll", this.rightScroll, this.right(t, a, q, ui)), runs ? this.saveFoot(t, a, { btn }) : this.foot(t, a, { btn })];
+          : [scroll("setup-scroll", this.rightScroll, this.right(t, a, q, ui)), runs ? this.saveFoot(t, a, ui) : this.foot(t, a, { btn })];
     return shell.child(this.title(t, def, a, ui)).when(Boolean(ui.noteEl), (el) => el.child(ui.noteEl)).child(h_flex().id("setup-body").flex_1().min_h(0).items_stretch()
       .on_size_change((size, cx) => { const z = Number(settings()?.zoom) || 1, w = Math.round(size.width / z), h = Math.round(size.height / z); if (w !== this.width || h !== this.height) { this.width = w; this.height = h; cx.notify(); } })
       .when(!narrow, (el) => el.child(this.chat(t, o, a, this.chatW(), q, ui)))

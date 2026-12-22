@@ -433,8 +433,9 @@ export class AlwaysStore {
         const x = ask.source ?? {};
         if (this.isBuiltIn(x.kind)) return this.builtIn(ws, ask.agent, x);
         let added = null;
+        const drafted = await this.setup.drafted(await this.agentOf(ws, ask.agent));
         const out = await this.editAgent(ws, ask.agent, (a) => {
-          const taken = new Set((a.sources ?? []).map((s) => s.id));
+          const taken = new Set([...(a.sources ?? []).map((s) => s.id), ...drafted]);
           // No id given: its name's slug, made free (demo-thread, demo-thread-2, …).
           let id = String(x.id ?? "").trim();
           if (!id) {
@@ -476,7 +477,9 @@ export class AlwaysStore {
         if (ask.mode === "live" && !runsChecks(a0)) throw new Error("Start its trial first");
         return this.editAgent(ws, ask.agent, (a) => ({ ...a, mode: ask.mode }));
       }
-      case "pause": return this.editAgent(ws, ask.agent, (a) => ({ ...a, paused: Boolean(ask.paused) }));
+      // Resume (paused: false) with a watch starts that one too: one press, whichever of the two held it.
+      case "pause": return this.editAgent(ws, ask.agent, (a) => ({ ...a, paused: Boolean(ask.paused),
+        watches: (a.watches ?? []).map((w) => (!ask.paused && w.id === ask.watch && ["paused", "stopped"].includes(w.state) ? { ...w, state: "active", stateAt: Date.now() } : w)) }));
       case "watch":
         if (!["active", "paused", "stopped"].includes(ask.state)) throw new Error("Not a watch state");
         // When it was paused or stopped is kept (stateAt): a snooze ending after it doesn't bring an item back.
@@ -637,7 +640,7 @@ export class AlwaysStore {
       if (!old) throw new Error("That source isn't there any more");
       id = old.id;
     } else {
-      const taken = new Set((a.sources ?? []).map((s) => s.id));
+      const taken = new Set([...(a.sources ?? []).map((s) => s.id), ...(await this.setup.drafted(a))]);
       id = String(x.id ?? "").trim() || freeSourceId(x, taken);
       if (taken.has(id)) throw new Error(`It has a source called ${id} already`);
     }

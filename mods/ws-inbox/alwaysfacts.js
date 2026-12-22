@@ -542,7 +542,7 @@ const shortFinding = (f, now) => {
   return { id: f.id, source: f.source ?? null, kind: f.kind, title: f.title, who: f.who, thread: f.thread, status: f.status, alert: f.alert,
     reason: f.raisedAt != null && f.due && f.status === "open" ? dueReason(f, now) : f.reason, next: f.next, due: f.due ?? null,
     raisedAt: f.raisedAt ?? null, resolvedAt: f.resolvedAt ?? null, handled: f.handled ?? null, snoozed: f.snoozed ?? null, trial: f.trial ? true : undefined, looked: Boolean(f.seenAt),
-    ref: pick?.ref ?? null, refAt: pick?.at ?? null, firstRef: first?.ref ?? null, firstAt: first?.at ?? null, updated: f.updated ?? null };
+    ref: pick?.ref ?? null, refAt: pick?.at ?? null, refBy: pick?.author ?? null, firstRef: first?.ref ?? null, firstAt: first?.at ?? null, firstBy: first?.author ?? null, updated: f.updated ?? null };
 };
 // setup: how its setup stands (setupfacts setupBrief): being drafted, or a running agent's change waiting for Save.
 export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.now(), hashes = {}, setup = null } = {}) {
@@ -1419,7 +1419,7 @@ export function chatRequest(x) {
     if (!text) return { ok: false, error: "empty" };
     if (text.length > CHAT_TEXT_MAX) return { ok: false, error: "over 4,000 characters" };
     return { ok: true, req: { id: r.id, kind: "setup", text, finding: null, draft: null, at, ...(r.asked ? { asked: clip(r.asked, 400) } : {}),
-      ...(pick ? { pick: { ask: str(pick.ask).slice(0, 80), ids: arr(pick.ids).map((x) => str(x).slice(0, 320)).slice(0, 10) } } : {}) } };
+      ...(r.on ? { on: str(r.on).slice(0, 300) } : {}), ...(pick ? { pick: { ask: str(pick.ask).slice(0, 80), ids: arr(pick.ids).map((x) => str(x).slice(0, 320)).slice(0, 10) } } : {}) } };
   }
   if (!["ask", "draft", "discuss", "edit"].includes(r.kind)) return { ok: false, error: "not a kind of request" };
   const text = String(r.text ?? "").replace(/\u0000/g, "").slice(0, CHAT_TEXT_MAX);
@@ -1449,7 +1449,7 @@ export function takeRequest(c, req, now = Date.now()) {
     return { ...c, turns: c.turns.map((t) => (t.id === req.draft && t.draft ? { ...t, draft: { text: req.text, edited: true, at: now }, editedBy: req.id } : t)) };
   }
   const words = req.kind === "draft" ? (req.text || "Draft a reply for this.") : req.kind === "discuss" ? (req.text || "Let's talk about this.") : req.text;
-  return { ...c, turns: [...c.turns, { id: req.id, role: "me", kind: req.kind, text: words, finding: req.finding, at: req.at, ...(req.asked ? { asked: req.asked } : {}), ...(req.pick ? { pick: req.pick } : {}) }].slice(-CHAT_KEEP), pending: [...c.pending, req.id] };
+  return { ...c, turns: [...c.turns, { id: req.id, role: "me", kind: req.kind, text: words, finding: req.finding, at: req.at, ...(req.asked ? { asked: req.asked } : {}), ...(req.pick ? { pick: req.pick } : {}), ...(req.on ? { on: req.on } : {}) }].slice(-CHAT_KEEP), pending: [...c.pending, req.id] };
 }
 // The next request to answer, when none is running (or the one running went stale: its window closed mid-answer).
 export function nextRequest(c, now = Date.now()) {
