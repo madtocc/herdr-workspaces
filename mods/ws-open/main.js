@@ -27,6 +27,7 @@ import { exec } from "./posix.js";
 import { repoStatus } from "./gitscan.js";
 import { LIST_ALL_SH, LIST_CAP, parseListing, pushOpen, switcherAway, rankPaths, pathOrder, parseOpenQuery, hitRuns, fileKind, extOf } from "./filesfacts.js";
 import { ROOT_SH, PLAIN_SH, parseRoot, pickRoots, innerRoots, findArgs, noFolder, listFailed, buildItems, splitRow, cutDir, parseStatus, recentRows, changedRows, cutLine, underRoot } from "./openfacts.js";
+import { OPEN_SHOW, ROW, HEAD, stripOf } from "./openlistfacts.js";
 
 // Between opens (module scope, shared by the popup's copies): each folder's last list, and what each
 // terminal folder stood for. key: JSON [machine, path].
@@ -35,7 +36,8 @@ const ROOTS = new Map();
 const key = (on, path) => JSON.stringify([on ?? null, path]);
 
 const SCAN = { exec, active: () => window()?.active !== false };
-const ROW = 32, HEAD = 25, LIST_MAX = 352, SHOW = 60, SLICE = 3000;
+// ROW, HEAD, LIST_MAX and SHOW (OPEN_SHOW): openlistfacts.js, the strip scripts/check-long-lists.mjs counts.
+const SHOW = OPEN_SHOW, SLICE = 3000;
 // rankPaths' order, for rows from several slices.
 const byScore = (a, b) => b.score - a.score || pathOrder(a, b);
 const pointKey = (p) => (p && Number.isFinite(p.x) && Number.isFinite(p.y) ? `${p.x},${p.y}` : undefined);
@@ -273,20 +275,12 @@ export default class OpenFile extends View {
     const pickable = v.rows.length;
     this.at = Math.max(0, Math.min(this.at, pickable - 1));
     // One strip, each line at a fixed y, scrolled only as far as keeps the lit row in sight (Go to…'s way).
+    // Only the lines in sight are drawn (openlistfacts.js stripOf: OPEN_CEILING at most).
     const H = (l) => (l.kind === "head" ? HEAD : ROW);
-    const tops = [];
-    let y = 0;
-    for (const l of lines) { tops.push(y); y += H(l); }
-    const total = y, height = Math.min(LIST_MAX, total), maxScroll = Math.max(0, total - height);
-    const fixed = total > height;
-    this.scroll = Math.max(0, Math.min(this.scroll, maxScroll));
-    const li = lines.findIndex((l) => l.kind === "file" && l.i === this.at);
-    if (li >= 0) {
-      if (tops[li] < this.scroll) this.scroll = tops[li];
-      if (tops[li] + ROW > this.scroll + height) this.scroll = tops[li] + ROW - height;
-    }
+    const strip = stripOf(lines, { scroll: this.scroll, at: this.at });
+    const { tops, height, maxScroll, fixed } = strip;
+    this.scroll = strip.scroll;
     const place = (el, i) => (fixed ? el.absolute().left(0).right(0).top(tops[i] - this.scroll).h(H(lines[i])) : el);
-    const visible = (i) => !fixed || (tops[i] + H(lines[i]) > this.scroll && tops[i] < this.scroll + height);
     const line = (l) => l.kind === "head"
       ? div().h(HEAD).flex_none().px(10).pt(7).text_size(11).font_semibold().text_color(t.dim).child(l.text)
       : this.fileRow(t, l.r, l.i, l.i === this.at, v);
@@ -343,7 +337,7 @@ export default class OpenFile extends View {
             while (this.at > 0 && topOf(this.at) + ROW > this.scroll + height) this.at--;
             cx.notify();
           }))
-          .children(lines.map((l, i) => (visible(i) ? place(line(l), i) : null)).filter(Boolean)),
+          .children(strip.drawn.map((i) => place(line(lines[i]), i))),
       ))
       .when(Boolean(message), (el) => el.child(v_flex().flex_none().px(14).pt(8).pb(10).gap(2)
         .child(div().text_size(13.5).text_color(t.foreground).child(message.title))

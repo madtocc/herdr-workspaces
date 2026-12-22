@@ -33,6 +33,10 @@
 //   to it passes over the others), a click on an effort starts it, on a model its default effort; a list
 //   longer than 12 (Pi, OpenCode) shows the models started from here before. "Other model…" opens this
 //   mod again as a dialog (props.pick) with the typeahead model box, the efforts and Start.
+// - Long lists (2026-12-22): at most MENU_CEILING agents and presets are drawn (menulistfacts.js, on longlistfacts.js
+//   copied from ws-board), then "N more \u00b7 Show 20 more"; the number keys and the menu's height follow the drawn rows.
+//   "Other model…" draws at most MODELS_CEILING rows (modellistfacts.js), the highlighted one always, then "N more \u00b7
+//   narrow the search" ("type to search" while its box is empty).
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Popup, InputState, Input, ScrollHandle } from "gpui-base";
@@ -40,6 +44,9 @@ import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, prop
 import { HIDDEN, hiddenFile, parseHidden, saveHidden, shownAgents, keyTarget } from "./hidefacts.js";
 import { skipStart } from "./skipfacts.js";
 import { exec } from "./posix.js";
+import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
+import { menuDraw, listPx, LINE } from "./menulistfacts.js";
+import { modelsDraw } from "./modellistfacts.js";
 import { KNOBS, listable, keptModels, listModels, configModels, typeahead, markSegments } from "./knobs.js";
 import { MODELS, modelChoices, startArgv, withRecent } from "./modelfacts.js";
 
@@ -324,11 +331,12 @@ export default class NewMenu extends View {
     const c = this.pickChoice();
     const typed = this.findIn.value();
     const { rows, words: marks, matches } = this.pickRows();
-    const hi = Math.min(this.hi, rows.length - 1);
+    // At most MODELS_CEILING rows (modellistfacts.js), the highlighted one always; ↑ ↓ walk every one.
+    const d = modelsDraw(rows, this.hi, typed), hi = d.hi;
     const key = (e, cx) => {
       if (e.key !== "down" && e.key !== "up") return;
       this.hi = Math.max(0, Math.min(rows.length - 1, hi + (e.key === "down" ? 1 : -1)));
-      this.scroll.scroll_to_item(this.hi);
+      this.scroll.scroll_to_item(modelsDraw(rows, this.hi).at);
       cx.stop_propagation();
       cx.notify();
     };
@@ -370,7 +378,8 @@ export default class NewMenu extends View {
         .child(div().text_size(12).text_color(t.dim).child(`Pick a model${levels.length ? ` and its ${c.word}` : ""}. It starts in a new tab.`)))
       .child(v_flex().flex_1().min_h(0).gap(6).on_key_down(key)
         .child(Input.new(this.findIn).w_full().h(28).px(10).rounded(14).border_1().border_color(t.accent).bg(t.background).text_size(12.5).text_color(t.foreground))
-        .child(v_flex().id("pick-rows").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).children(rows.map(row)))
+        .child(v_flex().id("pick-rows").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).children(d.rows.map(({ r, i }) => row(r, i)))
+          .when(Boolean(d.more), (el) => el.child(h_flex().h(28).flex_none().px(8).items_center().text_size(12).text_color(t.dim).child(d.more))))
         .child(div().text_size(11).text_color(t.dim).child(`${count}   \u2191\u2193 move   \u21b5 pick`)))
       .when(levels.length > 0, (el) => el.child(v_flex().gap(6)
         .child(div().text_size(11.5).text_color(t.dim).child(Word))
@@ -408,8 +417,17 @@ export default class NewMenu extends View {
       return a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14);
     };
     const keyed = (i) => (i < 9 ? String(i + 1) : "");
+    // At most MENU_CEILING rows (menulistfacts.js), the agent whose small menu is open always; the keys go by these rows.
+    const [da, dp] = menuDraw(installed, presets, { paged: this.paged ?? null, pin: this.menuFor });
+    const cut = (d, rows) => {
+      const earlier = earlierLine(d.w), more = moreLine(d.w);
+      const line = () => h_flex().flex_none().h(LINE).px(9).gap(4).items_center().text_size(12).text_color(t.dim);
+      const link = (id, text, p) => div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => { this.paged = p; cx.notify(); }).child(text);
+      return [...(earlier ? [line().child(link(`menu-earlier-${d.key}`, earlier, pressEarlier(d.w)))] : []), ...rows,
+        ...(more ? [line().child(`${more.count} \u00b7`).child(link(`menu-more-${d.key}`, more.action, pressMore(d.w)))] : [])];
+    };
     const only = Boolean(props()?.agentsOnly);
-    return v_flex().min_h(0).w_full().h(Math.min(752, (only ? 39 : ws?.scratch ? 167 : 198) + (Math.max(1, installed.length) + (installed.length ? 1 : 0) + ((installed.length || allHidden) && this.failed ? 1 : 0)) * 31 + (presets.length ? 34 + presets.length * 31 : 0)))
+    return v_flex().min_h(0).w_full().h(Math.min(752, (only ? 39 : ws?.scratch ? 167 : 198) + (1 + ((installed.length || allHidden) && this.failed ? 1 : 0)) * 31 + listPx(da) + (presets.length ? 34 + listPx(dp) : 0)))
       .bg(t.popover).p(5).text_size(12.8)
       .id("new-menu").track_focus(this.handle)
       // With an agent's small menu open, Herdr's Esc (overlay.close: it never comes as a key in a popup)
@@ -417,7 +435,7 @@ export default class NewMenu extends View {
       .when(Boolean(this.menuFor), el => el.on_action("overlay.close", (_e, cx) => { cx.stop_propagation(); this.menuFor = null; this.subFor = null; this.handle.focus(); cx.notify(); }))
       .on_key_down((e, cx) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
-        const target = keyTarget(/^[1-9]$/.test(e.key) ? Number(e.key) - 1 : -1, installed, presets);
+        const target = keyTarget(/^[1-9]$/.test(e.key) ? Number(e.key) - 1 : -1, da.rows, dp.rows);
         if (!target) return;
         closeOverlay(props().overlay);
         if (target.agent && folder) startIn(folder, target.agent.name, target.agent.run);
@@ -428,7 +446,7 @@ export default class NewMenu extends View {
       .child(div().px(9).pt(only ? 4 : 8).pb(4).text_size(11).text_color(t.dim).truncate()
         .child(only && folder ? `Start an agent in ${folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop()}` : only && space?.name ? `Start an agent in ${space.name}` : "Start an agent"))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
-        .children(installed.map((a, i) => this.agentRow(a, keyed(i))))
+        .children(cut(da, da.rows.map((a, i) => this.agentRow(a, keyed(i)))))
         // The check failed: the list is the last good one, and says so (Herdr's own line).
         .when(this.failed && (installed.length > 0 || allHidden), el => el.child(div().px(9).py(6).text_color(t.dim).child("Could not check installed agents")))
         .when(installed.length > 0, el => el.child(this.row("choose", svg("mods/workspace-chrome/settings.svg").size(14).flex_none().text_color(t.muted),
@@ -439,8 +457,8 @@ export default class NewMenu extends View {
           .child(this.failed ? "Could not check installed agents" : this.agents.length && this.hiddenKnown ? "No agents installed" : "Checking installed agents…")))
         .when(presets.length > 0, el => el
           .child(div().px(9).pt(10).pb(4).flex_none().text_size(11).text_color(t.dim).child("Agent presets"))
-          .children(presets.map((p, i) => this.row(`preset-${p.name}`, iconOf(p), p.name, () => startPreset(p), keyed(installed.length + i), true,
-            [p.description, p.scope === "workspace" ? `Only in ${ws?.name ?? "this workspace"}` : "Every workspace"].filter(Boolean).join("\n"))))))
+          .children(cut(dp, dp.rows.map((p, i) => this.row(`preset-${p.name}`, iconOf(p), p.name, () => startPreset(p), keyed(da.rows.length + i), true,
+            [p.description, p.scope === "workspace" ? `Only in ${ws?.name ?? "this workspace"}` : "Every workspace"].filter(Boolean).join("\n")))))))
       .when(!only, el => el
       .child(div().h(1).mx(4).my(5).bg(t.border))
       .child(this.row("space", div().w(14).child("+"), "New space", () => run("space.new"), shortcut("space.new"), true, startsIn(panes().find(p => p.focused)?.cwd)))
