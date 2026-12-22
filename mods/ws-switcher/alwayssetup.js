@@ -39,8 +39,8 @@ export class AlwaysSetup {
     run.onSetup = (a, req, opts) => this.answer(a, req, opts);
     run.onCancel = (a, id) => this.offs.get(`${a.ws}/${a.id}/${id}`)?.();
   }
-  // The ids its drafted rows hold: taken, wherever a source gets one.
-  async drafted(a) { const { file } = await this.load(a, []); return SF.setupBelongs(a, file) ? file.reads.map((r) => r.sid).filter(Boolean) : []; }
+  // The ids its drafted rows hold, and the ones Undo would bring back: taken, wherever a source gets one.
+  async drafted(a) { const { file } = await this.load(a, []); return SF.setupBelongs(a, file) ? [...file.reads, ...(file.undo?.reads ?? [])].map((r) => r.sid).filter(Boolean) : []; }
   async conns(ws) { return parseConnections(await this.store.read(`${this.store.home()}/${CONNECTORS_DIR}/${ws}/connections.json`)).file?.connections ?? []; }
   async load(a, conns = null) {
     const path = SF.setupPath(this.store.home(), a), text = await this.store.read(path), file = SF.parseSetup(text);
@@ -108,12 +108,15 @@ export class AlwaysSetup {
       if (x.op === "again") return SF.lookAgain(s, x.read, x.want);
       if (x.op === "discard") {
         if (!runsChecks(a)) throw new Error("There's nothing saved to go back to");
+        const typed = x.typed && typeof x.typed === "object" && Object.keys(x.typed).length ? x.typed : null;
+        // Nothing waits (a second press, another window's): what Undo brings back stays what it was.
+        if (!typed && !SF.changesOf(s, a).own) return s;
         if (x.rev !== s.rev) throw new Error("It changed since you opened this, so nothing was discarded. Look again.");
-        return SF.discarded(s, a);
+        return SF.discarded(s, a, typed);
       }
       if (x.op === "undo") {
         if (!s.undo || x.rev !== s.rev) throw new Error("It changed since, so there's nothing to undo.");
-        return SF.restored(s);
+        return SF.restored(s, this.now());
       }
       throw new Error("That can't be changed here");
     });

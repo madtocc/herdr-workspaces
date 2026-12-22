@@ -112,6 +112,9 @@ export function setupOf(a, file = null, conns = null) {
   // An agent from before setup by chat: the sources its first draft suggested are rows that ask what to read.
   if (fresh && !saved.length) reads.push(...suggestionsOf(a?.suggestedSources).filter((x) => x.kind !== "custom").map((x) => ({ id: `s-${x.id}`, service: x.kind, sid: null, source: false, pick: blankPick(x.kind), wants: [], ready: null, bad: null })));
   const out = { ...s, ...(s.draft ? follow(s.draft, s.base ?? now, now) : { draft: now, base: now }), reads };
+  // What's drafted is what's saved: its lines are the person's as they stand, also when a press was cut short before it
+  // could say so.
+  if (!fresh && runsChecks(a) && out.draft.instruction === now.instruction) out.kept = { mine: out.mine, gone: out.gone };
   return conns ? onAccounts(out, conns) : out;
 }
 function savedAs(src, ready) {
@@ -214,8 +217,16 @@ export function mergeInstructions({ text, ins, mine = [], gone = [], changed = [
     to.lines.splice(at == null ? to.lines.length : at + 1, 0, l);
   }
   const merged = textOf(next), left = new Set(linesOf(merged));
-  return { text: merged, mine: mine.filter((l) => left.has(l)) };
+  // The headings of their lines the reply had elsewhere, or left out of one of the four. It can't say a heading of their
+  // own, so leaving a line out of one is nothing to tell.
+  const said = replySections(ins).map((s) => ({ at: key(s.heading), lines: s.lines.map(whole) })), back = [];
+  for (const [l, own] of under) {
+    const at = new Set(said.filter((s) => s.lines.includes(l)).map((s) => s.at));
+    if ([...at].some((k) => !own.has(k)) || [...own].some((k) => isHeading(k) && !at.has(k))) back.push(sections.find((s) => s.lines.includes(l)).heading);
+  }
+  return { text: merged, mine: mine.filter((l) => left.has(l)), back };
 }
+const keptWords = (back) => (back.length > 1 ? "I kept your lines where you had them." : back[0] ? `I kept your line under ${back[0]}.` : "I kept your line where you had it.");
 
 // ---------------------------------------------------------------------------------------------------------------
 // What it reads: per service, what's picked in it and how the chat can name it.
@@ -609,6 +620,7 @@ export function applyReply(s, ans, { conns = [], base, said = [], id, ask = null
     if (d.instruction !== base) note = "You edited the instructions while this was being written, so its version of them wasn't used.";
     else {
       const m = mergeInstructions({ text: d.instruction, ins: ans.ins, mine: s.mine, gone: s.gone, changed: ans.changed });
+      if (m.text.length <= INSTRUCTION_MAX && m.back.length) note = keptWords(m.back);
       if (m.text.length > INSTRUCTION_MAX) notes.push("The new instructions came out over 4,000 characters, so I left yours as they were.");
       else if (m.text && m.text !== d.instruction) { next = { ...next, mine: m.mine, replied: { id, was: d.instruction } }; d = { ...d, instruction: m.text }; }
     }
@@ -707,9 +719,17 @@ export const settled = (s, a) => ({ ...s, reads: s.reads.map((r) => (r.source &&
 export const takeOut = (s, id) => { const r = s.reads.find((x) => x.id === id); return !r ? s : { ...s, reads: s.reads.filter((x) => x.id !== id), dropped: r.source ? [...new Set([...s.dropped, r.sid])] : s.dropped }; };
 export const putBack = (s, sid) => ({ ...s, dropped: s.dropped.filter((x) => x !== sid) });
 // A running agent's waiting change, gone: what's shown is what's saved again, with the person's own lines as they were.
-export const discarded = (s, a) => ({ ...emptySetup(a), rev: s.rev, seq: s.seq, applied: s.applied, mine: arr(s.kept?.mine ?? linesOf(savedDraft(a).instruction)), gone: arr(s.kept?.gone), kept: s.kept, undo: { ...s, undo: undefined } });
-// Undo of that, while nothing has changed since. A drafted row is built and pinned again.
-export const restored = (s) => ({ ...s.undo, rev: s.rev, seq: s.seq, applied: s.applied, reads: arr(s.undo.reads).map((r) => (r.pick ? { ...r, ready: null, bad: null } : r)) });
+// typed: what was still being typed, { field: { value, boxes, was } }, kept with what Undo brings back.
+export const discarded = (s, a, typed = null) => ({ ...emptySetup(a), rev: s.rev, seq: s.seq, applied: s.applied, mine: arr(s.kept?.mine ?? linesOf(savedDraft(a).instruction)), gone: arr(s.kept?.gone), kept: s.kept, undo: { ...s, undo: undefined, ...(typed ? { typed } : {}) } });
+// Undo of that, while nothing has changed since: all of it in one write, what was being typed as part of the change that
+// waits (a value that can't be kept is left to the page's box). A drafted row is built and pinned again, and a lookup that
+// was under way is asked again.
+export function restored(s, now = Date.now()) {
+  const { typed, ...was } = s.undo;
+  let out = freeLookups({ ...was, rev: s.rev, seq: s.seq, applied: s.applied, reads: arr(was.reads).map((r) => (r.pick ? { ...r, ready: null, bad: null } : r)) });
+  for (const [field, t] of Object.entries(obj(typed) ?? {})) { const r = editField(out, { field, value: t?.value, was: out.draft[field], now }); if (r.ok) out = r.setup; }
+  return out;
+}
 // A secret renamed in Secrets, in the setup that waits: what's picked and what was built for it follow, as agents.json
 // does, and a lookup under way is asked again. The same setup when nothing names it.
 export function renameSecretInSetup(s, oldName, newName) {
