@@ -80,7 +80,16 @@
 // 13. Close (viewclose.js): the tab bar's × on Changes shown full size asks this copy (on its 400ms timer) to close:
 //    back to the terminals, and the pinned folder, the checkout picked, the filter and the open file are forgotten
 //    (resetView()); a commit message typed stays.
-// 14. Long lists (changelistfacts.js, longlistfacts.js copied from ws-board): the changed files draw at most
+// 14. ↑N ↓N, Push and Pull (syncfacts.js the rules, sync.js the git runs): beside the branch in the title row, how far the
+//    checkout shown is ahead of and behind its upstream, read with each load. origin is fetched for it when it's first
+//    shown, every 4½ minutes while it's in sight and on Refresh, once per repository for every copy (fetchTick). Push,
+//    beside Commit where Push & PR… isn't offered, sends the branch to origin; on origin's default branch the button
+//    asks first ("Push to main?", 4 seconds). Pull, when the upstream has commits the branch lacks, is git pull --ff-only: a
+//    refusal changes nothing, says why in the note line and offers Hand to agent (pullhand.js), as Worktrees does for an
+//    Update that conflicted. One git run at a time (startSync): Commit, Push and Pull wait for it, whatever checkout is
+//    shown meanwhile, and its note stays with the checkout it ran in (notes). A lone repository, which has no
+//    rail or picker to hold it, has Refresh at the end of the title row.
+// 15. Long lists (changelistfacts.js, longlistfacts.js copied from ws-board): the changed files draw at most
 //    CHANGES_CEILING rows, the open one always; past them "N more · Show 20 more", and "Show 20 earlier" once the
 //    window slides. ↑ ↓ still walk every file (the one they open is drawn) and scroll to its drawn row. The checkouts'
 //    rail and picker draw at most RAIL_CEILING worktree rows across their repos, the checkout shown always, by the same rule.
@@ -104,6 +113,9 @@ import { canOpenPr, baseName as prBaseName, newestPr } from "./prcreatefacts.js"
 import { withAlpha } from "./alphafacts.js";
 import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
 import { filesDraw, childAt, railDraw } from "./changelistfacts.js";
+import { fetchDue, countsOf, countsTip, pushOffered, pushTip, pushPress, pullOffered, pullTip, askStands, tooSoon, noteOver, ASK_MS, FETCH_TIMEOUT } from "./syncfacts.js";
+import { readSync, hasOrigin, runFetch, runPush, runPull } from "./sync.js";
+import { handPull, markHanded } from "./pullhand.js";
 
 const NARROW = 640, RAIL = 248, SLOW = 6;
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie):
@@ -133,6 +145,14 @@ const grouped = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 // Push & PR…: GitHub's answer for a branch is used again for 10 minutes while its HEAD stays; a failed
 // one is asked again after 2.
 const PR_TTL = 600000, PR_RETRY = 120000;
+// Under this width Pull and Push would leave the message box no room: the buttons go under it.
+const STACK = 480;
+// For every copy of Changes: each repository's last fetch and when one last brought its refs in, the fetches under way,
+// and the checkouts a commit, a push or a pull runs in (FETCHING: repository -> the copy that fetches it).
+const FETCHED = new Map(), REFS_AT = new Map(), FETCHING = new Map(), RUNNING = new Map();
+// RUNNING: checkout -> { view, kind, branch }.
+const runningAt = (key) => RUNNING.get(key) ?? null;
+const letGo = (key, held) => { if (RUNNING.get(key) === held) RUNNING.delete(key); };
 
 // Keep room for spacing marks and give wide glyphs at least two columns.
 function displayColumns(text) {
@@ -209,10 +229,11 @@ export default class Changes extends View {
       if (c) this.selectCheckout(c.path, cx);
     });
     this.shown = false;
-    this.prBases = new Map(); this.prState = null; this.prOpenedAt = shared("workspaces.pr.opened")?.at ?? null;
+    this.defaults = new Set(); this.prBases = new Map(); this.prState = null; this.prOpenedAt = shared("workspaces.pr.opened")?.at ?? null;
+    this.syncs = new Map(); this.origins = new Map(); this.notes = new Map(); this.lookedAt = new Map(); this.syncing = null;
     if (!checking()) {
       this.refresh(cx);
-      cx.timer.every(500, (cx) => this.refreshIfDue(cx));
+      cx.timer.every(500, (cx) => { this.refreshIfDue(cx); this.fetchTick(cx); markHanded(); });
       cx.timer.every(400, (cx) => this.tick(cx));
     }
   }
@@ -227,6 +248,10 @@ export default class Changes extends View {
   async close() {
     if (this.mgd) this.mgd.cleanup();
     if (this.prd) await this.prd.cleanup();
+    for (const [k, owner] of FETCHING) if (owner === this) FETCHING.delete(k);
+    // Herdr answers a closed view's exec no more, so nothing would say when its git ends (git runs on, and its own
+    // locks keep a second one out).
+    for (const [k, r] of RUNNING) if (r.view === this) RUNNING.delete(k);
   }
 
   place() {
@@ -516,7 +541,7 @@ export default class Changes extends View {
   // a fresh status.
   refresh(cx, { force = false, due = false } = {}) {
     if (!this.seen()) return; // hidden: no git, no watch
-    if (force) this.prForce = true; // Refresh asks GitHub again too
+    if (force) this.prForce = this.fetchForce = true; // Refresh asks GitHub again and fetches origin too
     const loc = this.where(), { cwd, on } = loc, next = placeKey(loc);
     const visitChanged = next !== this.context?.key;
     if (visitChanged) {
@@ -713,6 +738,7 @@ export default class Changes extends View {
       if (this.rowMenu && !files.some((f) => f.path === this.rowMenu.path)) this.rowMenu = null; // its file left the list
       this.watch(root, cx);
       cx.spawn(async (cx) => this.prLook(root, on, context, cx));
+      cx.spawn(async (cx) => this.syncLook(root, on, context, cx));
       if (this.open && !files.some((f) => f.path === this.open)) { this.open = null; this.setLines([]); }
       // The first file's diff shows until you pick another.
       if (!this.open && !this.closed && files.length) this.open = files[0].path;
@@ -782,7 +808,7 @@ export default class Changes extends View {
   // One lit row, which Enter runs; the pointer takes it only once it moves from the press.
   openRowMenu(e, f, cx) {
     cx.stop_propagation();
-    if (this.busy || this.discarding) return;
+    if (this.locked()) return;
     const zoom = Number(settings().zoom) > 0 ? Number(settings().zoom) : 1;
     const at = e.local_position ?? { x: 24 * zoom, y: 14 * zoom };
     this.rowMenu = { path: f.path, x: at.x / zoom, y: at.y / zoom, at: 0, askAt: 0 };
@@ -847,7 +873,7 @@ export default class Changes extends View {
   }
 
   confirmDiscard(f, plan, cx) {
-    if (this.busy || this.discarding) return; // never beside a commit's git add -A
+    if (this.locked()) return; // never beside a commit's git add -A
     const d = Date.now() - (this.rowMenu?.askAt ?? 0);
     if (!this.rowMenu?.askAt || (d >= 0 && d < ASK_WAIT)) return; // a double-click only asks
     this.closeRowMenu();
@@ -941,6 +967,7 @@ export default class Changes extends View {
   pick(path, cx, keep = false) {
     this.open = this.open === path && !keep ? null : path; this.setLines([]); this.note = null; this.noteTone = null;
     this.closed = !this.open;
+    if (!this.notes.get(this.whereKey())?.hand) this.notes.delete(this.whereKey());
     const context = this.context, seq = this.loadSeq;
     if (this.open) cx.spawn(async (cx) => {
       try { await this.load(path, context, seq); }
@@ -964,9 +991,9 @@ export default class Changes extends View {
     let used = false;
     try {
       const git = (args) => exec("git", [...READ, ...args], { cwd: root, on }).catch(() => ({ code: 1, stdout: "" }));
-      const rev = await git(["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]);
+      const rev = await git(["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]);
       if (!this.current(context) || this.root !== root) return;
-      const [head = null, branch = null] = rev.code === 0 ? rev.stdout.trim().split(/\r?\n/) : [];
+      const [head = null, ref0 = null] = rev.code === 0 ? rev.stdout.trim().split(/\r?\n/) : [], branch = ref0 && ref0.replace(/^refs\/heads\//, "");
       const where = `${on ?? ""}|${root}`;
       let b = this.prBases.get(where);
       if (!b || force) {
@@ -1017,13 +1044,140 @@ export default class Changes extends View {
 
   // The Open a pull request dialog (prdialog.js): this mod as a dialog, kept until closed (modal).
   openPrDialog(cx) {
-    if (!this.prReady() || this.busy) return;
+    if (!this.prReady() || this.locked()) return;
     const s = this.prState, entry = this.flat.find((c) => c.path === s.root);
-    this.prTipGone = true;
+    this.tipGone = "push-pr";
     openOverlay({
       mod: "ws-changes", kind: "dialog", width: 640, height: 620, modal: true,
       props: { dialog: "pr", root: s.root, on: s.on, branch: s.branch, base: s.base, baseRef: s.baseRef, ahead: s.ahead,
         dirty: this.files.length, workspace: workspaceOf(s.root), repo: entry?.repoName ?? baseName(s.root) },
+    });
+    cx.notify();
+  }
+
+  // A checkout, as the maps above key it, and its repository.
+  whereKey(root = this.root, on = this.on) { return `${on ?? ""}|${root}`; }
+  repoKey() { return `${this.on ?? ""}|${this.flat.find((c) => c.path === this.root)?.repoId ?? this.root}`; }
+
+  // The counts of the checkout shown, or null.
+  syncShown() { return this.root ? this.syncs.get(this.whereKey()) ?? null : null; }
+
+  // Something here that Commit, Push, Pull and a discard mustn't run beside: one of them, in this copy (whatever checkout it
+  // runs in) or in another copy in the checkout shown.
+  locked() { return Boolean(this.busy || this.discarding || this.syncing || (this.root && runningAt(this.whereKey()))); }
+
+  // ↑N ↓N's and Push's facts for the checkout shown (sync.js readSync), with each load and after a fetch. A look that
+  // couldn't ask keeps the last ones; an older look never lands on a newer one's.
+  async syncLook(root, on, context, cx) {
+    const key = this.whereKey(root, on), mark = this.syncMark = (this.syncMark ?? 0) + 1, where = { root, on: on ?? undefined };
+    this.lookedAt.set(key, Date.now());
+    if (!this.origins.has(key) || this.fetchForce) this.origins.set(key, await hasOrigin(exec, where));
+    if (!this.origins.get(key)) this.fetchForce = false; // nothing to fetch from
+    const s = await readSync(exec, where, this.origins.get(key));
+    if (!s || !this.current(context) || this.root !== root || mark < (this.syncDone ?? 0)) return;
+    this.syncDone = mark;
+    this.syncs.set(key, s);
+    if (noteOver(this.notes.get(key), s, this.limited ? null : this.files.map((f) => f.path))) this.notes.delete(key);
+    cx.notify();
+  }
+
+  // git fetch origin for the checkout shown, when due (syncfacts.js fetchDue), while Changes is in sight and the window
+  // on screen. A failed one says nothing and isn't tried again before its time. The counts are read again after a fetch,
+  // a push or a pull of any copy (REFS_AT), the window behind or not.
+  fetchTick(cx) {
+    const run = this.root ? runningAt(this.whereKey()) : null;
+    if (run !== this.runSeen) { this.runSeen = run; cx.notify(); } // another copy's push, pull or commit here began or ended
+    if (!this.shown || !this.root || window()?.visible === false || this.context?.key !== this.key()) return;
+    const root = this.root, on = this.on, context = this.context, key = this.whereKey(), repo = this.repoKey();
+    if ((REFS_AT.get(repo) ?? 0) > (this.lookedAt.get(key) ?? 0)) cx.spawn(async (cx) => this.syncLook(root, on, context, cx));
+    if (!this.origins.get(key) || this.syncing || run || FETCHING.has(repo)) return;
+    if (!fetchDue({ force: this.fetchForce, last: FETCHED.get(repo), now: Date.now() })) return;
+    this.fetchForce = false;
+    FETCHED.set(repo, Date.now());
+    FETCHING.set(repo, this);
+    cx.spawn(async () => {
+      try { if ((await runFetch(exec, { root, on: on ?? undefined })).ok) REFS_AT.set(repo, Date.now()); }
+      finally { FETCHING.delete(repo); }
+    });
+  }
+
+  // Push & PR… and Push never show together.
+  pushShown() {
+    const pr = this.prState, s = this.syncShown();
+    return !this.prReady() && pushOffered(s && { ...s, isDefault: this.asksFirst(s) }, pr && pr.root === this.root && pr.on === (this.on ?? null) ? pr : null);
+  }
+
+  // A press on Push or Pull counts: nothing runs, what's shown is where Changes looks now, and the buttons have stood a moment.
+  syncReady() { return Boolean(this.root && !this.locked() && !this.loading && this.context?.key === this.key() && !tooSoon(this.movedAt, Date.now())); }
+
+  // The default branch, as known here or as origin named it at a press (startSync).
+  asksFirst(s) { return s.isDefault || this.defaults.has(this.pushKey(s)); }
+
+  pushKey(s) { return `${this.whereKey()}|${s?.branch}`; }
+
+  // "Push to main?" for ASK_MS.
+  askPush(key, cx) {
+    const ask = this.pushAsk = { key, at: Date.now() };
+    cx.spawn(async (cx) => {
+      await cx.sleep(ASK_MS + 20);
+      if (this.pushAsk === ask) { this.pushAsk = null; cx.notify(); }
+    });
+    cx.notify();
+  }
+
+  push(cx) {
+    if (!this.syncReady() || !this.pushShown()) return;
+    const s = this.syncShown(), key = this.pushKey(s), isDefault = this.asksFirst(s);
+    const press = pushPress({ isDefault }, this.pushAsk, key, Date.now());
+    if (press === "ignore") return;
+    this.tipGone = "push";
+    if (press === "ask") return this.askPush(key, cx);
+    this.pushAsk = null;
+    this.startSync("push", s.branch, (where) => runPush(exec, where, s.branch, isDefault), cx);
+  }
+
+  pull(cx) {
+    if (!this.syncReady() || !pullOffered(this.syncShown())) return;
+    const { branch } = this.syncShown();
+    this.tipGone = "pull";
+    this.startSync("pull", branch, (where) => runPull(exec, where, branch), cx);
+  }
+
+  // Hand to agent on a refused Pull's note, which stays until an agent has it.
+  hand(cx) {
+    const note = this.notes.get(this.whereKey());
+    if (!note?.hand || !this.syncReady()) return;
+    const key = this.whereKey(), checkouts = this.flat.map((c) => c.path), root = this.root, on = this.on ?? null;
+    this.startSync("hand", note.branch, () => handPull({ root, on }, note, key, checkouts), cx);
+    this.notes.set(key, { ...note, fail: null });
+  }
+
+  // One push, pull or hand-over, run in the checkout shown now. Another checkout may be shown by the time it ends: its note is kept for the
+  // one it ran in (notes), and only that one's counts and files are read again. A fetch under way in the repository ends
+  // first (two at once can refuse each other's refs).
+  startSync(kind, branch, run, cx) {
+    const root = this.root, on = this.on, context = this.context, key = this.whereKey(), repo = this.repoKey();
+    this.syncing = { kind, key, branch, repo: this.flat.find((c) => c.path === root)?.repoName ?? baseName(root) };
+    const held = { view: this, kind, branch };
+    RUNNING.set(key, held);
+    this.notes.delete(key); this.note = null; this.noteTone = null;
+    cx.spawn(async (cx) => {
+      let note = null;
+      try {
+        for (let since = Date.now(); FETCHING.has(repo) && Date.now() - since < FETCH_TIMEOUT + 5000;) await cx.sleep(100);
+        note = await run({ root, on: on ?? undefined });
+      } catch (e) { note = { kind: `${kind}-failed`, text: String(e?.message ?? e).split("\n")[0], tone: null, head: null }; }
+      const here = () => this.current(context) && this.root === root;
+      // The counts first, so ↑N and the button go as the note comes.
+      REFS_AT.set(repo, Date.now());
+      if (here()) await this.syncLook(root, on, context, cx).catch(() => {});
+      letGo(key, held);
+      this.syncing = null; this.movedAt = Date.now();
+      this.notes.set(key, note);
+      // origin calls this branch its default, which nothing here knew: asked now, as on any default branch.
+      if (note.kind === "push-ask") { this.defaults.add(`${key}|${branch}`); if (here()) this.askPush(`${key}|${branch}`, cx); }
+      cx.notify();
+      if (here()) await this.loadCheckout(root, context, cx);
     });
     cx.notify();
   }
@@ -1034,10 +1188,12 @@ export default class Changes extends View {
   // add -A ran out (nothing committed, what's staged unknown), or the commit did, which HEAD read
   // before and after tells apart (a slow post-commit hook: the commit was made).
   commit(cx) {
-    if (!this.message.trim() || !this.root || !this.files.length || this.busy || this.loading || this.discarding || this.context?.key !== this.key()) return;
-    const root = this.root, on = this.on, context = this.context, message = this.message.trim();
+    if (!this.message.trim() || !this.root || !this.files.length || this.locked() || this.loading || this.context?.key !== this.key()) return;
+    const root = this.root, on = this.on, running = this.whereKey(), context = this.context, message = this.message.trim();
     const what = `Committed ${this.countWords()}${this.branch ? ` to ${this.branch}` : ""}`;
     this.busy = true; this.note = null; this.noteTone = null;
+    const held = { view: this, kind: "commit", branch: this.branch ?? "" };
+    RUNNING.set(running, held); this.notes.delete(running);
     const head = async () => {
       const r = await exec("git", [...READ, "rev-parse", "--verify", "-q", "HEAD"], { cwd: root, on }).catch(() => null);
       return r ? (r.code === 0 ? r.stdout.trim() : "") : null; // "" no commit yet, null couldn't ask
@@ -1080,7 +1236,8 @@ export default class Changes extends View {
         }
         if (this.current(context)) { this.note = note; this.noteTone = tone; }
       } finally {
-        this.busy = false;
+        letGo(running, held);
+        this.busy = false; this.movedAt = Date.now();
         if (this.current(context)) await this.loadCheckout(this.selectedPath ?? root, context, cx);
         cx.notify();
       }
@@ -1295,15 +1452,26 @@ export default class Changes extends View {
           .on_click((_e, cx) => this.unpin(cx))
           .child(svg("mods/ws-files/undo.svg").size(12))
       : null;
+    const counts = this.countsView(t);
+    // One repository and no worktrees: no rail and no picker, where Refresh is otherwise.
+    const refreshBtn = this.root && this.flat.length <= 1
+      ? div().id("changes-refresh").size(24).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+          .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Refresh")
+          .on_click((_e, cx) => this.refresh(cx, { force: true }))
+          .child(svg("mods/ws-files/refresh.svg").size(12))
+      : null;
 
     if (!p.screen && !p.beside) {
       return h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().font_semibold().child("Changes"))
         .when(showSwitcher, (e) => e.child(this.repoSwitcher(t, loc, activeEntry, true)))
         .when(!showSwitcher, (e) => e.child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(this.countWords())))
+        .when(!showSwitcher && Boolean(this.root && this.branch), (e) => e.child(div().min_w(0).flex_shrink(1).truncate().text_size(11.5).text_color(t.dim).child(activeEntry?.branchLabel ?? this.branch)))
+        .when(Boolean(counts), (e) => e.child(counts))
         .when(Boolean(returnBtn), (e) => e.child(returnBtn))
         .when(Boolean(pinBtn), (e) => e.child(pinBtn))
-        .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`));
+        .child(div().flex_1()).child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${del}`))
+        .when(Boolean(refreshBtn), (e) => e.child(refreshBtn));
     }
     const paneBranch = loc.pane ? panes().find((x) => x.pane === loc.pane)?.branch : null;
     const branch = activeEntry?.branchLabel ?? this.branch ?? (this.root ? paneBranch : null);
@@ -1319,18 +1487,78 @@ export default class Changes extends View {
         .child(div().flex_none().font_semibold().child("Changes"))
         .when(showSwitcher, (e) => e.child(this.repoSwitcher(t, loc, activeEntry, false)))
         .when(!showSwitcher, (e) => e.child(div().min_w(0).flex_shrink(1).truncate().text_size(12).text_color(t.dim).child(where)))
+        .when(Boolean(counts), (e) => e.child(counts))
         .when(Boolean(returnBtn), (e) => e.child(returnBtn))
         .when(Boolean(pinBtn), (e) => e.child(pinBtn))
         .child(div().flex_1())
-        .child(h_flex().flex_none().gap(6).text_size(12).children(totals));
+        .child(h_flex().flex_none().gap(6).text_size(12).children(totals))
+        .when(Boolean(refreshBtn), (e) => e.child(refreshBtn));
     }
     return h_flex().h(32).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border).text_size(11.5)
       .when(showSwitcher, (e) => e.child(this.repoSwitcher(t, loc, activeEntry, true)))
       .when(!showSwitcher, (e) => e.child(div().min_w(0).flex_shrink(1).truncate().text_color(t.dim).child(where)))
+      .when(Boolean(counts), (e) => e.child(counts))
       .when(Boolean(returnBtn), (e) => e.child(returnBtn))
       .when(Boolean(pinBtn), (e) => e.child(pinBtn))
       .child(div().flex_1())
-      .child(h_flex().flex_none().gap(6).children(totals));
+      .child(h_flex().flex_none().gap(6).children(totals))
+      .when(Boolean(refreshBtn), (e) => e.child(refreshBtn));
+  }
+
+  // ↑2 ↓1 beside the branch, in the Projects rows' colors; null with nothing to say.
+  countsView(t) {
+    const s = this.syncShown(), counts = countsOf(s);
+    if (!counts.length) return null;
+    return h_flex().id("changes-counts").flex_none().gap(5).text_size(11.5).tooltip(countsTip(s))
+      .children(counts.map((c) => div().flex_none().text_color(c.dir === "up" ? t.ansi2 : t.ansi1).child(c.text)));
+  }
+
+  // Under the diff: what the last commit, push or pull came to (with Hand to agent where git refused the pull), else
+  // that one runs in a checkout not shown, or another copy of Changes runs one here (the buttons wait for it).
+  noteLine(t) {
+    const away = this.syncing && this.syncing.key !== this.whereKey() ? this.syncing : null;
+    const other = this.root && !this.busy && !this.syncing ? runningAt(this.whereKey()) : null;
+    const n = other ? { text: `${{ push: "Pushing", pull: "Pulling", hand: "Handing over", commit: "Committing to" }[other.kind]} ${other.branch || "this checkout"}…`, tone: "quiet" } : this.note ? { text: this.note, tone: this.noteTone } : (this.root && this.notes.get(this.whereKey()))
+      || (away ? { text: `${{ push: "Pushing", pull: "Pulling", hand: "Handing over" }[away.kind]} ${away.branch} in ${away.repo}…`, tone: "quiet" } : null);
+    if (!n) return null;
+    const line = div().text_size(11).text_color(n.tone === "wait" ? t.blocked : n.tone === "quiet" ? t.muted : t.ansi1);
+    if (!n.hand) return line.flex_none().px(10).pb(8).child(n.text);
+    const handing = this.syncing?.kind === "hand" && !away, off = this.locked();
+    return h_flex().flex_none().px(10).pb(8).gap(8).items_center()
+      .child(line.id("sync-note").flex_1().min_w(0).when(n.files?.length > 5, (el) => el.tooltip(n.files.slice(0, 30).join("\n"))).child(div().child(n.text)).when(Boolean(n.fail), (el) => el.child(div().child(n.fail))))
+      .child(div().id("hand-pull").h(24).px(8).flex().flex_none().items_center().rounded(6).border_1().border_color(t.input).text_size(11.5).text_color(t.muted)
+        .when(!off, (b) => b.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))).when(off, (b) => b.opacity(0.5))
+        .on_hover((on, cx) => { if (!on && this.tipGone === "hand") { this.tipGone = null; cx.notify(); } })
+        .when(this.tipGone !== "hand", (b) => b.tooltip(`Ask an agent in this checkout to merge ${n.upstream} into ${n.branch}`))
+        .on_click((_e, cx) => { this.tipGone = "hand"; this.hand(cx); }).child(handing ? "Handing over…" : "Hand to agent"));
+  }
+
+  // A quiet button beside Commit. off: greyed. Its tooltip goes once it's pressed (it would sit over what the press
+  // brought) and is back when the pointer leaves.
+  quietButton(t, id, label, tip, off, action) {
+    return div().id(id).h(32).px(12).flex().flex_none().items_center().rounded(8).border_1().border_color(t.input)
+      .text_size(12).text_color(t.muted).when(!off, (b) => b.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))).when(off, (b) => b.opacity(0.5))
+      .on_hover((on, cx) => { if (!on && this.tipGone === id) { this.tipGone = null; cx.notify(); } })
+      .when(this.tipGone !== id, (b) => b.tooltip(tip))
+      .on_click((_e, cx) => { if (!off) action(cx); }).child(label);
+  }
+
+  // The message box, then Pull, Push or Push & PR…, and Commit; in a narrow pane with Pull or Push, the buttons go
+  // under the box.
+  footer(t, enabled, width) {
+    const s = this.syncShown(), pr = this.prState, off = this.locked(), mine = this.syncing?.key === this.whereKey() ? this.syncing.kind : null;
+    const asks = s && askStands(this.pushAsk, this.pushKey(s), Date.now());
+    const push = mine === "push" ? this.quietButton(t, "push", "Pushing…", `Pushing ${this.syncing.branch} to origin`, true, () => {})
+      : this.pushShown() ? this.quietButton(t, "push", asks ? `Push to ${s.branch}?` : "Push", pushTip(s), off, (cx) => this.push(cx)) : null;
+    const pull = mine === "pull" ? this.quietButton(t, "pull", "Pulling…", `Pulling ${this.syncing.branch}`, true, () => {})
+      : pullOffered(s) ? this.quietButton(t, "pull", "Pull", pullTip(s), off, (cx) => this.pull(cx)) : null;
+    const pushPr = this.prReady() ? this.quietButton(t, "push-pr", "Push & PR…", `Push ${pr.branch} and open a pull request into ${pr.base} (${pr.ahead} commit${pr.ahead === 1 ? "" : "s"})`, off, (cx) => this.openPrDialog(cx)) : null;
+    const commit = div().id("commit").h(32).px(14).flex().flex_none().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12).when(enabled, (el) => el.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : this.commitLabel());
+    const buttons = [pull, push, pushPr, commit].filter(Boolean);
+    const box = div().id("commit-message").min_w(0).h(32).px(10).flex().items_center().rounded(8).border_1().border_color(this.typing ? t.accent : t.border).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(12).text_color(t.foreground));
+    const bar = (el) => el.flex_none().p(10).gap(8).border_t(1).border_color(t.border);
+    if ((pull || push) && width > 0 && width < STACK) return bar(v_flex()).child(box.w_full().flex_none()).child(h_flex().flex_none().gap(8).justify_end().children(buttons));
+    return bar(h_flex()).child(box.flex_1()).children(buttons);
   }
 
   emptyNoRepos(t, loc) {
@@ -1347,10 +1575,11 @@ export default class Changes extends View {
   // The files' window as last paged, for the checkout it was paged in (another one starts at its first files).
   pagedHere() { return this.paged && this.paged.root === this.root ? this.paged : null; }
 
-  viewer(t, size, add, del, loc, showSwitcher, enabled) {
+  viewer(t, size, add, del, loc, showSwitcher, enabled, width) {
     // At most CHANGES_CEILING files (changelistfacts.js), the open one always.
     const drawnFiles = filesDraw(this.files, { paged: this.pagedHere(), pin: this.open })[0];
     const filesEarlier = earlierLine(drawnFiles.w), filesMore = moreLine(drawnFiles.w);
+    const note = this.noteLine(t);
     return v_flex().size_full().min_h(0).min_w(0).bg(t.background)
       .child(this.head(t, add, del, loc, showSwitcher))
       .when(this.noRepos, (e) => e.child(this.emptyNoRepos(t, loc)))
@@ -1388,16 +1617,8 @@ export default class Changes extends View {
               (range) => this.rows.slice(range.start, range.end).map((row) => this.diffRow(row, t, size))).size_full())))
           .child(Scrollbar.vertical("changes-diff").viewport_from_layout().absolute().inset_0())
           .when(!this.open && this.files.length > 0, (el) => el.child(div().absolute().top(6).px(12).text_size(11).text_color(t.dim).child("Select a file to view its changes"))))
-        .when(Boolean(this.note), (el) => el.child(div().px(10).pb(8).text_size(11).text_color(this.noteTone === "wait" ? t.blocked : this.noteTone === "quiet" ? t.muted : t.ansi1).child(this.note)))
-        .child(h_flex().flex_none().p(10).gap(8).border_t(1).border_color(t.border)
-          .child(div().id("commit-message").flex_1().min_w(0).h(32).px(10).flex().items_center().rounded(8).border_1().border_color(this.typing ? t.accent : t.border).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(12).text_color(t.foreground)))
-          // A tooltip is off once pressed (it would sit over the dialog it opened), back when the pointer leaves.
-          .when(this.prReady(), (el) => el.child(div().id("push-pr").h(32).px(12).flex().flex_none().items_center().rounded(8).border_1().border_color(t.input)
-            .text_size(12).text_color(t.muted).when(!this.busy, (b) => b.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))).when(Boolean(this.busy), (b) => b.opacity(0.5))
-            .on_hover((on, cx) => { if (!on && this.prTipGone) { this.prTipGone = false; cx.notify(); } })
-            .when(!this.prTipGone, (b) => b.tooltip(`Push ${this.prState.branch} and open a pull request into ${this.prState.base} (${this.prState.ahead} commit${this.prState.ahead === 1 ? "" : "s"})`))
-            .on_click((_e, cx) => this.openPrDialog(cx)).child("Push & PR…")))
-          .child(div().id("commit").h(32).px(14).flex().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12).when(enabled, (el) => el.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : this.commitLabel()))));
+        .when(Boolean(note), (el) => el.child(note))
+        .child(this.footer(t, enabled, width)));
   }
 
   render(cx) {
@@ -1408,7 +1629,7 @@ export default class Changes extends View {
     const t = theme(), cfg = settings(), size = cfg.font_size;
     const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     // Not while what's shown is a place behind (the timer hasn't read the new one yet): it would do nothing.
-    const enabled = Boolean(this.message.trim() && this.root && this.files.length && !this.busy && !this.loading && this.context?.key === this.key());
+    const enabled = Boolean(this.message.trim() && this.root && this.files.length && !this.locked() && !this.loading && this.context?.key === this.key());
     // A card of its own only where nothing frames it (Herdr's panel); a pane's frame or the view's area is the card.
     const card = !p.screen && !p.beside;
     const width = this.size?.width ?? 0;
@@ -1418,7 +1639,7 @@ export default class Changes extends View {
     const multi = this.flat.length > 1;
     const showRail = multi && !narrow;
     const showSwitcher = multi && narrow;
-    const content = this.viewer(t, size, add, del, loc, showSwitcher, enabled);
+    const content = this.viewer(t, size, add, del, loc, showSwitcher, enabled, logicalW);
     const body = showRail
       ? h_resizable("ws-changes-main").size_full()
           .child(resizable_panel().size(RAIL).size_range(180, 380).child(this.railView(t, loc, p)))
