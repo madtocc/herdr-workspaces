@@ -216,7 +216,7 @@ async function main() {
     post: (n) => exec(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "herdr-ws-notify"),
       ["--group", `always-${n.action.name.split("/").slice(2, 4).join("-")}`, "--do", n.action.name, "{}", n.title, n.body], { timeout: 15000 }) });
   // The agents of the assistant's tasks (../assistwork.js), followed here while the runner is on; a press starts one in a window.
-  work = new AssistWork({ home, exec, files: always.files, agents, terminals, defs: () => shared("workspaces.defs") ?? [], presetsFor, log: (m) => log(m), accountLook: (p, id) => always.accountLook(p, id),
+  work = new AssistWork({ home, exec, files: always.files, agents, terminals, defs: () => shared("workspaces.defs") ?? [], presetsFor, log: (m) => log(m), always: () => always, accountLook: (p, id) => always.accountLook(p, id),
     conversation: (t, app) => runner.conversation(t, app), shell: () => process.env.SHELL || null, platform: () => (process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux") });
   dirty = true;
   // Beside the watches, a look at the automation and workspace files once a minute (poll.js): a watch can

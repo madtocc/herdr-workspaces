@@ -7,8 +7,9 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
 import { shared, setShared, home, readTextFile, writeTextFile, terminals, exec, window } from "herdr";
-import { tasksPath, parseTasks, bodyPath, parseBody, handPath, rowsOf, stateWords, nextOf, aboutOf, dotOf, agoWords, agentFor, startText, againView, againText, wantsAgain, presetMark, isOpen, branchOf, CLOSING, CARD_CLOSING, START_MAX, REPLY_TEXT_MAX, canAnswer } from "./assistfacts.js";
+import { tasksPath, parseTasks, bodyPath, parseBody, handPath, rowsOf, stateWords, nextOf, aboutOf, dotOf, agoWords, agentFor, startText, againView, againText, wantsAgain, presetMark, isOpen, branchOf, CLOSING, CARD_CLOSING, START_MAX, REPLY_TEXT_MAX, canAnswer, offersReply, isWriting } from "./assistfacts.js";
 import { cleanPicks } from "./usesfacts.js";
+import { ReplyCard } from "./replycard.js";
 import { lookOf } from "./assistlook.js";
 import { tasksDraw, tasksShown, listDraw, TASKS_OPEN } from "./alwayslistfacts.js";
 
@@ -28,8 +29,9 @@ const lines = (text) => { const l = String(text ?? "").split("\n"); return { sho
 const linkName = (u) => { const pr = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:pull|issues)\/(\d+)/.exec(u); const s = pr ? `${pr[1]} #${pr[2]}` : u.replace(/^https:\/\/(www\.)?/, "").replace(/\/$/, ""); return s.length > 60 ? `${s.slice(0, 59)}…` : s; };
 
 export class TaskPage {
-  constructor(host) { this.host = host; this.start = null; this.reply = null; this.gits = new Map(); this.prsAt = 0; this.clear(); }
+  constructor(host) { this.host = host; this.mine = new ReplyCard(this); this.start = null; this.reply = null; this.gits = new Map(); this.prsAt = 0; this.clear(); }
   clear() {
+    this.mine.clear();
     this.start?.box.release();
     this.reply?.box.release();
     Object.assign(this, { reply: null, key: null, rev: null, file: null, damaged: null, reading: false, groups: null, today: 0, wordsAt: 0, openId: null, body: null, bodyOf: null, start: null, wants: null, kept: new Map(), err: null, pressed: null, opened: null, doneOpen: false, prs: {}, ticked: null });
@@ -42,6 +44,7 @@ export class TaskPage {
     const s = this.host.asst, key = this.host.isAssistant(a) ? `${a.ws}/${a.id}/${a.gen}` : null;
     if (key !== this.key) { const wanted = this.wanted; this.clear(); this.key = key; this.wanted = wanted; }
     this.a = a;
+    this.mine.tick();
     if (key) this.lookGit(cx);
     if (!key || this.reading) return;
     if (this.rev !== s.rev || (s.damaged ?? null) !== this.damaged) this.read(cx, a);
@@ -108,10 +111,11 @@ export class TaskPage {
   // The open task as it is now, against what its card was made for.
   settle(r) {
     this.settleReply(r);
+    this.mine.settle(this.a, r, this.body);
     const st = this.start, can = r.state === "suggested" || r.state === "needs";
     if (st && (!can || (st.rev !== r.rev && r.why === "failed" && r.run?.n !== st.n))) { this.keep(); this.drop(); }
     else if (st) st.rev = r.rev;
-    if (can && !this.start && this.body && (this.wants === r.id || (r.state === "suggested" && r.why !== "which"))) this.makeStart(r);
+    if (can && !this.start && this.body && (this.wants === r.id || (r.state === "suggested" && r.why !== "which" && !offersReply(r) && !this.mine.box))) this.makeStart(r);
     if (this.wants === r.id) this.wants = null;
   }
   // The box an answer is written in: there while its agent waits. On a question at once; on an answer that doesn't say how it
@@ -168,7 +172,7 @@ export class TaskPage {
   // What was typed stays for the next time the card opens here.
   keep() { if (this.start && this.start.box.value() !== this.start.first) this.kept.set(this.start.id, this.start.box.value()); }
   drop() { this.start?.box.release(); this.start = null; this.gits.clear(); }
-  close() { this.ticked = null; this.keep(); this.drop(); this.dropReply(); this.openId = null; this.body = null; this.bodyOf = null; this.said = null; this.shown = null; this.wants = null; this.allSpaces = false; }
+  close() { this.mine.clear(); this.ticked = null; this.keep(); this.drop(); this.dropReply(); this.openId = null; this.body = null; this.bodyOf = null; this.said = null; this.shown = null; this.wants = null; this.allSpaces = false; }
   // Escape: the picker in the card first, then the card.
   escape() { if (this.start?.menu) this.start.menu = null; else this.close(); }
 
@@ -217,6 +221,13 @@ export class TaskPage {
     this.sent = { id: r.id, text };
     this.hand(this.a, r, "task-answer", { text, question: this.body?.question?.text ?? null }, ANSWER_MS, cx);
   }
+  // The message a copied reply goes to.
+  openAt(a, r, ref, cx) {
+    if (this.host.pending) return;
+    this.err = null;
+    this.pressed = r.id;
+    this.host.send({ action: "open-ref", ws: a.ws, agent: a.id, ...(ref.url ? { url: ref.url } : { source: ref.source, path: ref.path, line: ref.line }) }, "task-copy", cx);
+  }
   // A press whose words go in a private file named by its id.
   hand(a, r, action, what, wait, cx) {
     if (this.host.pending || this.handing) return;
@@ -234,7 +245,8 @@ export class TaskPage {
     const id = this.pressed;
     this.rev = null;
     if (what === "task-answer") this.answerSent(id, x.ok);
-    if (!x.ok) { this.ticked = null; this.err = { id, text: x.error || "That didn't work" }; if (this.start?.id === id) this.pickAgent(this.start.preset); }
+    if (what === "task-reply" && x.ok && this.mine.box?.id === id) this.mine.box.took = true;
+    if (!x.ok) { this.ticked = null; this.err = { id, text: what === "task-copy" ? `It's copied, but its message didn't open. ${x.error || ""}`.trim() : x.error || "That didn't work" }; if (this.start?.id === id) this.pickAgent(this.start.preset); }
     else if (["task-start", "task-done", "task-back", "task-stop"].includes(what)) { if (this.openId === id) this.close(); if (what === "task-start") this.kept.delete(id); }
     this.lay();
     cx.notify();
@@ -313,8 +325,8 @@ export class TaskPage {
 
   line(t, a, x, ui, first) {
     const r = x.r, id = `task-${r.id}`, err = this.error(t, r.id), open = (start) => (cx) => { this.open(r.id, a, { start }); cx.notify(); };
-    const does = { pick: open(false), start: open(true), again: open(true), open: open(false), stop: (cx) => this.send(a, r, "task-stop", cx), back: (cx) => this.send(a, r, "task-back", cx) }[x.next?.act];
-    const busy = ui.busy && ["stop", "back"].includes(x.next?.act);
+    const does = { pick: open(false), start: open(true), again: open(true), open: open(false), write: (cx) => this.send(a, r, "task-write", cx), stop: (cx) => this.send(a, r, "task-stop", cx), back: (cx) => this.send(a, r, "task-back", cx) }[x.next?.act];
+    const busy = ui.busy && ["stop", "back", "write"].includes(x.next?.act);
     // One element a line where there's no error to say: sixty of them are drawn at once.
     let row = h_flex().gap(11).items_start().child(h_flex().id(`${id}-open`).flex_1().min_w(0).gap(11).items_start().cursor_pointer().on_click((_e, cx) => open(false)(cx)).child(this.dot(t, x.dot)).child(this.words(t, x)));
     if (does) row = row.child(ui.main(`${id}-go`, x.next.label, first, does, { off: busy }));
@@ -422,6 +434,13 @@ export class TaskPage {
       ...(long ? [div().id("task-reply-long").mt(6).text_size(12.5).text_color(t.muted).child(`That's ${text.trim().length} of ${REPLY_TEXT_MAX} characters: shorten it.`)] : [])];
   }
 
+  // No reply yet: one is being written, or a press writes it.
+  writePart(t, a, r, ui, start, done) {
+    const why = this.body.unwritten && !isWriting(r) ? `No reply was written. ${this.body.unwritten}.`.replace(/\.\.$/, ".") : null;
+    return v_flex().when(Boolean(why), (el) => el.child(div().id("task-unwritten").text_size(12.5).text_color(t.blocked).child(why)))
+      .child(isWriting(r) ? this.foot(this.note(t, "Writing a reply. It'll be here in a moment."), start, done) : this.foot(ui.main("task-write", "Write a reply", true, (cx) => this.send(a, r, "task-write", cx), { off: ui.busy }), start, done));
+  }
+
   // Everything that isn't about to start: what's asked, then its question, its answer or what went wrong, and what's next.
   lookPart(t, a, r, ui) {
     const b = this.body, c = r.run?.card && r.why !== "gone" ? r.run.card : null, off = { off: ui.busy }, said = this.said, went = r.state === "needs" && !["reply", "decide"].includes(r.why);
@@ -430,6 +449,7 @@ export class TaskPage {
     const tab = (first) => (r.run?.terminal && r.why !== "closed" && r.state !== "done" ? ui.main("task-tab", "Open its tab", first, (cx) => this.openTab(r, cx)) : null);
     const out = [];
     if (r.state === "done" && r.doneBy === "check") out.push(this.label(t, "task-settled", b.settled ? `Settled: ${b.settled}` : "Settled by a later message"));
+    if (this.mine.box?.id === r.id) { out.push(...this.mine.draw(t, a, r, ui, done(false))); return out; }
     if (b.ask && !b.result && !b.question) out.push(div().id("task-ask").mb(4).child(b.ask));
     if (went && !["review", "ask"].includes(r.why)) out.push(this.label(t, "task-went", r.why === "result" ? stateWords(r, b) : { failed: "It failed", stopped: "You stopped it", closed: "Its tab was closed before it answered", gone: "Start again makes a new card" }[r.why] ?? stateWords(r, b)));
     if ((b.result?.text || b.question?.text) && said) {
@@ -451,7 +471,8 @@ export class TaskPage {
           : r.why === "ask" ? this.foot(ui.main("task-tab", "Open its terminal", true, (cx) => this.openTab(r, cx)), done(false), this.note(t, "It shows choices: pick one there, and it goes on."))
             : r.why === "result" || r.why === "found" ? this.foot(done(true), answer, start("Start again", false), c ? card(false) : tab(false))
               : went ? this.foot(start("Start again", true), done(false), c ? card(false) : tab(false))
-                : this.foot(done(true), start("Start an agent on it", false)));
+                : offersReply(r) ? this.writePart(t, a, r, ui, start("Start an agent on it", false), done(false))
+                  : this.foot(done(true), start("Start an agent on it", false)));
     return out;
   }
 }

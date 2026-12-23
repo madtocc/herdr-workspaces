@@ -940,7 +940,7 @@ export default class Workspaces extends View {
     // The agents of the assistant's tasks (assistwork.js): started here by this window's presses, whoever runs the checks;
     // followed here only while this copy does.
     this.replying = new Set(); // the agents an answer is on its way to, from here
-    this.assistWork = new AssistWork({ home, sending: this.replying, exec, files: this.always.files, agents, terminals, defs: () => shared("workspaces.defs") ?? [], presetsFor, spaceFor, log: (m) => console.log(m), appHome,
+    this.assistWork = new AssistWork({ home, sending: this.replying, exec, files: this.always.files, agents, terminals, defs: () => shared("workspaces.defs") ?? [], presetsFor, spaceFor, log: (m) => console.log(m), appHome, always: () => this.alwaysRun,
       launcher: () => shared("workspaces.launcher") === true, boardOn: () => this.features.on("board"),
       accountLook: (p, id) => this.alwaysRun.accountLook(p, id), conversation: (t, app) => this.runner.conversation(t, app), shell: () => userShell, platform: () => window()?.platform ?? "macos" });
     // The bell's log (notiflog.js): read once, then kept from the timers below. With other windows open,

@@ -2,7 +2,7 @@
 // person does with a task. assistfacts.js has the rules, assistfiles.js the files and their locks (these asks take their
 // own, so the store takes none for them). Only the person makes one: no script can (always.js PERSON_ONLY).
 //
-//   assistant-make { ws, agent, dailyTurns, rev }   the one agent that is the assistant, instead of any other
+//   assistant-make { ws, agent, dailyTurns, replies, rev }   the one agent that is the assistant, instead of any other
 //   assistant-stop { rev }                          none is; its tasks are its report's findings again
 //                                                   rev: shared workspaces.always.assistant.set; null when none was shown
 //   task-start { ws, agent, task, rev }             an agent on it, as shown: the rest is in a private file named by the
@@ -17,6 +17,11 @@
 //   task-again { ws, agent, task }                  Start opened: whether its first message was edited or deleted since. It's
 //                                                   answered at once and read beside everything else; what's found goes in the
 //                                                   task's texts, and like a look it changes no task's rev
+//   task-write { ws, agent, task, rev }             a reply to its message, written now also with Write replies off or the day's
+//                                                   limit reached. Answered once it's begun; the reply comes on the task
+//   task-reply { ws, agent, task }                  the reply in its box, saved as it's typed, in a private file: { key, text, was };
+//                                                   or of two replies the later one, { take: key }, or your own, { keep: key, text }.
+//                                                   Like a look it changes no task's rev
 //   task-try { ws, agent, task, n, mark, checked }  item n of its card's To try list, ticked in the card's file; mark: the item's
 //                                                   text as shown (presetMark). Its card says it back, so no task's rev changes
 //   assistant-space { ws, agent, space }            what it's told of a workspace: its line, or its switch. In a private file as
@@ -25,20 +30,25 @@
 //                                                   preset's agent runs on (none named: the assistant's own). Answered at once,
 //                                                   { claude, account }, and read beside everything else when it's old. tools: the
 //                                                   tools of those that can only be read with, too
+//   assistant-by { ws, agent }                      what it does by itself, in a private file: { replies, was }
+//   assistant-how { ws, agent }                     how you write, in a private file: { text, was }, { add: [paths] } or { drop: path }
 //   assistant-uses { ws, agent }                    a connector's switch in Setup. In a private file: { use, on, was }
 //
 // Each answers { task, rev } (the task's new one), or { ok: false, stale: true, error } when the task, or who the assistant
 // is, changed since the screen drew it: of two windows pressing at once, one does it.
 import { plainId, DAILY_TURNS, agentsPath, parseAgentsFile, serializeAgentsFile, updateAgent, statePath, stateFor, parseState, serializeState, belongsTo, pendingEvents, markDelivered } from "./alwaysfacts.js";
 import { MAKE_TURNS, START_MAX, QUESTION_MAX, REPLY_TEXT_MAX, ANSWER_MS, canAnswer, long, assistantPath, assistantAside, emptyAssistant, tasksPath, emptyTasks, emptyBody, handPath, pressed, move, moveBack, change,
-  place, putRow, putAway, undoAway, logged, fromFindings, toFindings, finishPage, runName, isAssistant, offSpaces, leaveSpaces, LINE_MAX, line, refKey, wantsAgain, AGAIN_RUN_MS, MESSAGE_MAX, presetMark } from "./assistfacts.js";
+  place, putRow, putAway, undoAway, logged, fromFindings, toFindings, finishPage, runName, isAssistant, offSpaces, leaveSpaces, LINE_MAX, line, presetMark, HOW_MAX, HOW_FILES, withMine, takeNewer, keepMine } from "./assistfacts.js";
 
 import { cleanPicks, isOn, withUse, connectorsOf } from "./usesfacts.js";
 import { ASKS_NEW, WENT_ON } from "./askfacts.js";
 import { toTryOf, withToTry } from "./inboxfacts.js";
+import { readHowFile } from "./assisthow.js";
+import { runAgain, readFirst } from "./assistagain.js";
 
-export const ASSISTANT_ASKS = ["assistant-make", "assistant-stop", "task-start", "task-answer", "task-stop", "task-place", "task-done", "task-back", "task-away", "task-undo", "task-seen", "task-again", "task-try", "assistant-space", "assistant-connectors", "assistant-uses"];
+export const ASSISTANT_ASKS = ["assistant-make", "assistant-stop", "task-start", "task-answer", "task-stop", "task-place", "task-done", "task-back", "task-away", "task-undo", "task-seen", "task-again", "task-write", "task-reply", "task-try", "assistant-space", "assistant-by", "assistant-how", "assistant-connectors", "assistant-uses"];
 const STALE = { ok: false, stale: true, error: "Already done in another window" };
+const CHANGED = { ...STALE, error: "Changed in another window: here it is as it is now" };
 const GONE = "That task isn't there any more";
 
 export class Assistant {
@@ -62,6 +72,13 @@ export class Assistant {
     if (ask.action === "task-stop") return this.stopWork(a, ask);
     if (ask.action === "task-seen") return this.seen(a, ask);
     if (ask.action === "task-again") { this.again(a, String(ask.task ?? "")).catch((e) => console.log(`assistant: ${String(e?.message ?? e)}`)); return { task: ask.task }; }
+    if (ask.action === "task-write") {
+      const work = this.work();
+      if (!work) throw new Error("No reply can be written from here");
+      return work.replies.press(a, ask);
+    }
+    if (ask.action === "task-reply") return this.reply(a, ask);
+    if (ask.action === "assistant-by" || ask.action === "assistant-how") return this.setting(a, ask);
     if (ask.action === "task-try") return this.tryItem(a, ask);
     if (ask.action === "assistant-space") return this.space(a, ask);
     if (ask.action === "assistant-connectors") return this.connectors(a, ask);
@@ -105,35 +122,23 @@ export class Assistant {
     return { task: ask.task };
   }
 
-  // Its first message read again (assistant/again.mjs), with no lock held while it's read. The mark in the task's texts keeps
-  // every window from reading it twice; what was found before stays until something better is.
-  async again(a, id) {
-    const note = (fn) => this.files.editTasks(a, async (file) => {
-      const r = Object.hasOwn(file.tasks, id) ? file.tasks[id] : null, body = r ? (await this.files.bodies(a, [r]))[id] : null, next = body ? fn(r, body) : null;
-      // Not a change of the task: the Start card that asked stays good.
-      return next ? { file: putRow(file, { ...r, body: r.body + 1 }), bodies: { [id]: { ...body, again: next } } } : null;
+  // Its first message read again (assistagain.js), with no lock held while it's read.
+  again(a, id) { return readFirst(this.files, a, id, () => this.readAgain(a, id)); }
+  readAgain(a, id) { return runAgain((...x) => this.store.exec(...x), this.store.modsRoot(), a, id); }
+
+  // The person's own words in a reply's box, whatever state the task is in by now.
+  async reply(a, ask) {
+    const asked = await this.store.handed(handPath(this.store.home(), a, plainId(ask.id) ? ask.id : "none")), id = String(ask.task ?? "");
+    if (typeof asked.text === "string" && asked.text.length > REPLY_TEXT_MAX) throw new Error(`A reply is ${REPLY_TEXT_MAX} characters at most: shorten it`);
+    const out = await this.files.editTasks(a, async (file) => {
+      const r = Object.hasOwn(file.tasks, id) ? file.tasks[id] : null, body = r ? (await this.files.bodies(a, [r]))[id] : null;
+      if (!r) return { gone: true };
+      if (!body?.reply) throw new Error("Its reply isn't there any more");
+      const next = asked.take ? takeNewer(body.reply, asked.take) : asked.keep ? keepMine(body.reply, asked.keep, asked.text) : withMine(body.reply, asked);
+      return next ? { file: putRow(file, { ...r, body: r.body + 1 }), bodies: { [id]: { ...body, reply: next } } } : { stale: true };
     });
-    let mark = null;
-    await note((r, body) => {
-      const now = Date.now(), key = r.refs?.[0] ? refKey(r.refs[0]) : null, src = (a.sources ?? []).find((s) => s.id === r.refs?.[0]?.source);
-      if (!wantsAgain(r, body, src, now)) return null;
-      return (mark = { state: null, text: "", at: null, ...(body.again?.key === key ? body.again : {}), key, reading: now });
-    });
-    if (!mark) return;
-    const got = await this.readAgain(a, id);
-    // Kept as long as the task has that message, also when Start was pressed meanwhile: what the agent was told isn't touched.
-    await note((r, body) => {
-      if (body.again?.reading !== mark.reading || refKey(r.refs[0]) !== mark.key) return null;
-      const good = got?.key === mark.key && ["same", "edited", "gone"].includes(got.state), known = ["edited", "gone"].includes(mark.state);
-      return { key: mark.key, state: good ? got.state : known ? mark.state : "unknown", text: good ? long(got.text, MESSAGE_MAX) : mark.text, at: Date.now(), reading: null };
-    });
-  }
-  async readAgain(a, id) {
-    const script = `${this.store.modsRoot()}/ws-switcher/assistant/again.mjs`;
-    try {
-      const r = await this.store.exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", script, a.ws, a.id, id], { timeout: AGAIN_RUN_MS - 30e3 });
-      return JSON.parse(String(r.stdout ?? "").trim().split("\n").pop());
-    } catch { return null; }
+    if (out.gone) throw new Error(GONE);
+    return out.stale ? { ...STALE, error: "It was changed in another window too" } : { task: id };
   }
 
   async tryItem(a, ask) {
@@ -158,10 +163,38 @@ export class Assistant {
       const { file, text } = await this.files.assistant();
       if (!isAssistant(file, a)) throw new Error("It isn't your assistant any more");
       const old = file.spaces[id] ?? { line: "", off: false };
-      if (old[key] !== asked.was) return { ...STALE, error: "Changed in another window: here it is as it is now" };
+      if (old[key] !== asked.was) return { ...CHANGED };
       const next = { ...file, rev: file.rev + 1, spaces: { ...file.spaces, [id]: { ...old, [key]: key === "off" ? asked.off : line(asked.line, LINE_MAX) } } };
       await this.files.saveAssistant(next, text);
       if (key === "off" && asked.off) await this.files.editTasks(a, async (f) => { const g = leaveSpaces(f, offSpaces(next)); return g === f ? null : { file: g }; });
+      return { set: next.rev };
+    });
+  }
+
+  // What it does by itself, and how the person writes. A file is looked at before it's added, with no lock held.
+  async setting(a, ask) {
+    const asked = await this.store.handed(handPath(this.store.home(), a, plainId(ask.id) ? ask.id : "none")), add = Array.isArray(asked.add) ? [...new Set(asked.add)] : null;
+    if (ask.action === "assistant-by" && typeof asked.replies !== "boolean") throw new Error("Nothing to change");
+    if (typeof asked.text === "string" && asked.text.length > HOW_MAX) throw new Error(`How you write is ${HOW_MAX} characters at most: shorten it`);
+    if (add?.length > HOW_FILES) throw new Error(`${HOW_FILES} files at most`);
+    for (const p of add ?? []) {
+      if (typeof p !== "string" || !p.startsWith("/") || p.length > 600 || /[\u0000-\u001f]/.test(p)) throw new Error("That file can't be added");
+      const f = await readHowFile({ exec: (...x) => this.store.exec(...x), readTextFile: this.files.readTextFile }, p, this.store.home());
+      if (f.wrong) throw new Error(`${f.name} ${f.wrong}`);
+    }
+    return this.files.lockedAssistant(async () => {
+      const { file, text } = await this.files.assistant(), { by, how } = file;
+      if (!isAssistant(file, a)) throw new Error("It isn't your assistant any more");
+      let patch;
+      if (ask.action === "assistant-by") { if (by.replies !== asked.was) return { ...CHANGED }; patch = { by: { ...by, replies: asked.replies } }; }
+      else if (typeof asked.text === "string") { const next = long(asked.text, HOW_MAX); if (how.text !== asked.was && how.text !== next) return { ...CHANGED }; patch = { how: { ...how, text: next } }; }
+      else {
+        const files = add ? [...new Set([...how.files, ...add])] : how.files.filter((p) => p !== asked.drop);
+        if (files.length > HOW_FILES) throw new Error(`${HOW_FILES} files at most: take one out first`);
+        patch = { how: { ...how, files } };
+      }
+      const next = { ...file, rev: file.rev + 1, ...patch };
+      await this.files.saveAssistant(next, text);
       return { set: next.rev };
     });
   }
@@ -185,7 +218,7 @@ export class Assistant {
     return this.files.lockedAssistant(async () => {
       const { file, text } = await this.files.assistant();
       if (!isAssistant(file, a)) throw new Error("It isn't your assistant any more");
-      if (isOn(id, file.uses) !== asked.was) return { ...STALE, error: "Changed in another window: here it is as it is now" };
+      if (isOn(id, file.uses) !== asked.was) return { ...CHANGED };
       const next = { ...file, rev: file.rev + 1, uses: withUse(file.uses, id, on, [...new Set(rules)]) };
       await this.files.saveAssistant(next, text);
       return { set: next.rev };
@@ -341,6 +374,7 @@ export class Assistant {
       let before = text;
       if (file.corrupt && text != null) { await this.aside(assistantPath(this.store.home())); before = null; }
       const next = { ...(file.corrupt ? emptyAssistant() : file), rev: (file.rev || 0) + 1, ws: a.ws, agent: a.id, gen: a.gen, since: Date.now(), was: { dailyTurns: turnsOf(a) },
+        by: { ...file.by, ...(typeof ask.replies === "boolean" ? { replies: ask.replies } : {}) },
         todo: [...this.putBack(file, old), { ws: a.ws, agent: a.id, gen: a.gen, dailyTurns: turns }] };
       await this.files.saveAssistant(next, before);
       await this.settle(await this.files.assistant());

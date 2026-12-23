@@ -590,6 +590,7 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
     demo: demo ? (demo.corrupt ? { damaged: demo.corrupt } : demoOk ? { step: demo.replay, at: stepAt, steps: SAMPLE.steps.length } : { other: true }) : null,
     dailyTurns: Number(a.dailyTurns) || DAILY_TURNS,
     turnsUsed: live && belongsTo(a, live) ? turnsToday(live, now) : 0,
+    turnsNormal: live && belongsTo(a, live) ? normalTurns(live, now) : null,
     sources: arr(a.sources).map((s) => {
       const c = live && belongsTo(a, live) ? live.checks?.[s.id] ?? {} : {};
       const w = arr(a.watches).find((x) => arr(x.sources).includes(s.id));
@@ -1275,7 +1276,17 @@ export function resolveUntil(text, now = Date.now()) {
 // --- turns: automatic model work per agent per local day ---
 
 export const turnsToday = (st, now = Date.now()) => (st?.turns?.day === dayKey(now) ? Number(st.turns.used) || 0 : 0);
-export const useTurns = (st, n, now = Date.now()) => ({ ...st, turns: { day: dayKey(now), used: turnsToday(st, now) + n } });
+export const useTurns = (st, n, now = Date.now()) => { const days = daysBefore(st, now); return { ...st, turns: { day: dayKey(now), used: turnsToday(st, now) + n, ...(Object.keys(days).length ? { days } : {}) } }; };
+// What the last seven days it did something used: { [day]: turns }, today left out.
+function daysBefore(st, now) {
+  const t = obj(st?.turns) ?? {}, all = { ...(obj(t.days) ?? {}), ...(t.day && Number(t.used) > 0 ? { [t.day]: Number(t.used) } : {}) };
+  return Object.fromEntries(Object.entries(all).filter(([d, n]) => d !== dayKey(now) && Number(n) > 0).sort(([x], [y]) => (x < y ? 1 : -1)).slice(0, 7));
+}
+// What a normal day uses: the middle one of those days, or null while there's none.
+export function normalTurns(st, now = Date.now()) {
+  const l = Object.values(daysBefore(st, now)).map(Number).sort((x, y) => x - y);
+  return l.length ? l[Math.floor(l.length / 2)] : null;
+}
 export const turnsLeft = (a, st, now = Date.now()) => Math.max(0, (Number(a?.dailyTurns) || DAILY_TURNS) - turnsToday(st, now));
 
 // --- a check's outcome on a source, the cursor untouched unless it was saved with a result ---

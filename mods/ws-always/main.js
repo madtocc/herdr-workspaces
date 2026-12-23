@@ -29,6 +29,8 @@ import { TaskPage } from "./taskpage.js";
 import { isAssistant, whoName as who } from "./assistfacts.js";
 import { AssistantDialog, SpacesPart } from "./assistsetup.js";
 import { UsesPart } from "./assistuses.js";
+import { WritePart } from "./assistwrite.js";
+import { Typed } from "./typed.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
 import { foundRows, isOn, press, pressWho, takeOut, lookTicket, takeLook, saidNow, pickedRows, asksWho, whyNot, picked, tellApart, linkIn, restOf, linkTyped, linkLook, linkSays, linkAdd, nameWhy } from "./slackpick.js";
@@ -158,8 +160,10 @@ export default class Agent extends View {
     this.modelIn.on("submit", (_e, cx) => { const m = String(this.modelIn.value() ?? "").trim(); const e = this.engNow(); if (m && e) { e.model = m; this.modelIn.set_value(""); cx.notify(); } });
     this.modelIn.on("change", (_e, cx) => cx.notify());
     this.page = new SetupPage(this);
+    this.typing = new Typed(this);   // what's typed in a reply and in How you write, until it's saved
     this.tasks = new TaskPage(this); // the assistant's, in the report's place
     this.spaces = new SpacesPart(this); // Setup's Your workspaces, the assistant's too
+    this.write = new WritePart(this); // Setup's By itself and How you write
     this.uses = new UsesPart(this);  // what its agents can use: Setup's switches, and the Start card's
     this.asst = null;                // who the assistant is (assistfacts projection), read once a tick and once a render
     if (checking()) return;
@@ -318,8 +322,9 @@ export default class Agent extends View {
       }
     }
     this.page.tick(cx);
-    if (this.showing()) { this.tasks.tick(cx, this.agentOf(o)); this.spaces.tick(cx, this.agentOf(o)); this.uses.tick(cx, this.agentOf(o)); }
-    else if (this.spaces.key) this.spaces.tick(cx, null); // another screen: a line still in its box is saved
+    if (this.showing()) { this.tasks.tick(cx, this.agentOf(o)); this.spaces.tick(cx, this.agentOf(o)); this.write.tick(cx, this.agentOf(o)); this.uses.tick(cx, this.agentOf(o)); }
+    else { if (this.spaces.key) this.spaces.tick(cx, null); this.write.tick(cx, null); } // another screen: what's still in a box is saved
+    this.typing.tick(cx);
   }
 
   // wait: how long its answer may take, when that's longer than most.

@@ -16,6 +16,7 @@ export class AssistantDialog {
   constructor(p, host, cx) {
     Object.assign(this, { p, host, pending: null, error: null, open: null });
     this.handle = cx.focus_handle();
+    this.replies = true;             // Write replies by itself: as it was set last, until it's switched here
     this.turns = InputState.new({ value: String(MAKE_TURNS), placeholder: String(MAKE_TURNS) });
     this.turns.on("change", (_e, cx) => { this.error = null; cx.notify(); });
     this.turns.on("submit", (_e, cx) => this.go(cx));
@@ -25,6 +26,8 @@ export class AssistantDialog {
     if (!p.stop) cx.spawn(async (cx) => {
       const text = await readTextFile(statePath(home(), { ws: p.ws, id: p.agent })).catch(() => null), st = text == null ? null : parseState(text);
       this.open = st && !st.corrupt && this.a && belongsTo(this.a, st) ? openFindings(st) : 0;
+      const who = parseAssistant(await readTextFile(assistantPath(home())).catch(() => null));
+      if (!this.switched) this.replies = who.by.replies;
       cx.notify();
     });
     cx.timer.every(200, (cx) => this.tick(cx));
@@ -41,7 +44,7 @@ export class AssistantDialog {
     if (this.pending) return;
     const { ws, agent, stop } = this.p, dailyTurns = this.number();
     this.error = !stop && dailyTurns === null ? "Checks a day is a number from 0 to 500" : !this.host.switcherHere() ? "Show the sidebar to do this" : null;
-    if (!this.error) this.pending = this.host.ask(stop ? { action: "assistant-stop", ws, agent, rev: this.set } : { action: "assistant-make", ws, agent, dailyTurns, rev: this.set });
+    if (!this.error) this.pending = this.host.ask(stop ? { action: "assistant-stop", ws, agent, rev: this.set } : { action: "assistant-make", ws, agent, dailyTurns, replies: this.replies, rev: this.set });
     cx.notify();
   }
   tick(cx) {
@@ -74,6 +77,9 @@ export class AssistantDialog {
       .when(!stop, (el) => el.child(h_flex().id("assistant-turns").mt(14).py(11).gap(14).items_center()
         .child(v_flex().flex_1().min_w(0).child(div().text_size(13.5).font_medium().child("Checks a day")).child(div().text_size(12.5).text_color(t.muted).child(`${Number.isInteger(was) ? `It was ${was}. ` : ""}A busy day needs about 40.`)))
         .child(h_flex().w(56).h(30).px(10).flex_none().items_center().rounded(7).border_1().border_color(this.error ? t.blocked : t.input).bg(t.background).child(Input.new(this.turns).w_full().text_size(13).text_color(t.foreground)))))
+      .when(!stop, (el) => el.child(h_flex().id("assistant-replies").py(11).gap(14).items_center().border_t(1).border_color(t.border)
+        .child(v_flex().flex_1().min_w(0).child(div().text_size(13.5).font_medium().child("Write replies by itself")).child(div().text_size(12.5).text_color(t.muted).child("To messages that wait for your answer. You copy and send them.")))
+        .child(switchOf(t, "assistant-replies-on", this.replies, busy, this.replies ? "Switch it off" : "Switch it on", (cx) => { this.switched = true; this.replies = !this.replies; cx.notify(); }))))
       .when(Boolean(this.error), (el) => el.child(div().id("assistant-error").mt(6).text_size(12.5).text_color(t.blocked).child(this.error)))
       .child(h_flex().mt(18).gap(9).justify_end().child(btn("assistant-cancel", "Cancel", false, () => closeOverlay(props().overlay))).child(btn("assistant-go", stop ? "Stop being the assistant" : "Make it my assistant", true, (cx) => this.go(cx))));
   }
