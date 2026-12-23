@@ -25,9 +25,10 @@ needs you elsewhere is in the tab bar's bell (below), not on the switcher.
   quiet ✓ once a fetch confirms it. A click opens Files full size on that folder
   (Changes, when that's what's shown) without switching spaces, even with no
   space open; ⌥-click opens it beside the terminal. The folder button in the
-  header opens the workspace's root the same way, and the `+` beside it starts
-  an agent in the root. Hover a project for its `+`, which starts an agent in
-  that folder (the Agents header has no `+` here).
+  header opens the workspace's root the same way, and the chevron at its end
+  folds the list to that header, so Agents gets the room. Hover a project for
+  its `+`, which starts an agent in that folder; the Agents header's `+` starts
+  one in the workspace's root.
   Hide from Projects (right-click) only hides the row, and the
   workspace menu, Agents and Specs keep the folder. Remove from workspace…
   (right-click) asks, then takes a folder out. They edit `workspace.jsonc` with
@@ -302,18 +303,20 @@ The bell keeps its own two groups and its count as they were.
 ![An always-on agent: the conversation on the left, and on the right its setup with a change waiting for Save](previews/always.png)
 
 A named agent that watches what you choose all day and tells you only what needs you. **New always-on agent** in
-the Agents list opens a chat. Say it the way you would to a person ("Watch what Avery asks me in #launch, and reviews
+the Agents list opens a chat. Say it the way you would to a person ("Watch my DM with Avery and #launch, and reviews
 waiting for me in acme/store. Tell me right away when Avery needs something, keep the rest for a 17:30 recap"), and
 the setup fills in beside it: what it does, its instructions, what it reads. Everything there can be edited by hand
 too. **Try built-in demo** shows how one works on made-up messages, one check at a time.
 
-- **It asks what it can't know.** Two channels that match, or two Slack accounts, come back as a question with the
-  names to press; it never picks for you. With no account to read a service through, it says why and offers the fix.
-- **One press approves and starts it.** Approve and start trial approves exactly what the page shows: which channels,
-  repositories, calendars, labels or files, through whose account, and (under Details) the command that runs, pinned to
-  its contents. Nothing is read before it. It only reads, and the chat can't approve, start or save anything.
+- **It asks what it can't know.** Two people called Sam, two channels that match, or two Slack accounts, come back as a
+  question with the names to press; it never picks for you. With no account to read a service through, it says why and
+  offers the fix.
+- **One press approves and starts it.** Approve and start trial approves exactly what the page shows: which
+  conversations, repositories, calendars, labels or files, through whose account, and (under Details) the command that
+  runs, pinned to its contents. Nothing is read before it. It only reads, and the chat can't approve, start or save anything.
 - **Slack, GitHub, Google Calendar and Gmail** are read through the workspace's connected accounts (Workspace settings >
-  Connectors); Slack also with a token of your own from Secrets. A markdown file's tasks, a read-only command of your
+  Connectors); Slack also with a token of your own from Secrets. On Slack you pick any mix of your DMs, group DMs and
+  channels, a group DM by pasting a link to a message in it. A markdown file's tasks, a read-only command of your
   own (`examples/always-on/` has two with fictional data) or a script an agent writes for you are under **Add something
   to read**.
 - **Your instructions decide what interrupts you**, in short lines under Watch for, Tell me right away, Save for the
@@ -541,6 +544,12 @@ each new pull request against the decisions.
   per criterion and per failure case; the last slice's done waits until every
   failure case has an answer. A quoted line that's no longer in its document is a bell Update and
   **Recheck with an agent**.
+- **Withdraw… and Delete…**: an accepted spec you no longer want is taken off the
+  table: agents can't build it, its card stays with a note (or goes to the Trash),
+  the agent building it is closed, and a decision only it uses goes with it.
+  Where code may already follow that decision, an agent reads the code first and
+  you answer. Code, branches and pull requests stay, and **Put it back** undoes
+  it. A declined spec has **Delete…**, which moves it to the Trash.
 - **Docs, the tab**: the documents specs quote (**+ Add** copies files into the
   workspace's documents folder), which spec quotes what, and whether each quote
   is still there.
@@ -1400,7 +1409,8 @@ the workspace's own folder, and runs git (`rev-parse`, `worktree list`, `diff`,
 --pr` (the pull request's branch). It writes a decision file
 for `herdr-ws-spec new` (an agent's proposal), and otherwise only for Accept, Decline
 and Reopen (the status, and who and when; accepting a replacement also marks the one
-it retires as replaced), `.herdr.json`
+it retires as replaced) and for a spec's Withdraw…, Put it back, Keep it and Take out (the
+status of the decisions it brought, and of the one that comes back in force), `.herdr.json`
 beside the decisions (paths and who accepted), `workspace.jsonc` for Turn on (only
 the `decisions` block added) and for the gear's Keep new decisions, Who accepts and Build style in
 Specs (`herdr-ws-spec set`, `"buildStyle"` for the last: only that key of the block, comments kept; Same as every workspace takes it out),
@@ -1439,6 +1449,14 @@ beside its decisions folder unless the block says), and writes spec files (`spec
 workspace's `tasks/` (`spec cards`: its `spec:` line and its `## Slices` table), `decisions/.specs.json`, `told.jsonl` and
 `reviews.jsonl` in the workspace's folder, with `add`/`commit` only on a `spec/…`
 branch; it reads `~/.herdr/runner/prs.json` for the slices' pull requests.
+Your Withdraw… (`spec withdraw`, `put-back`, `settle`) writes the spec's status and day, its
+decisions' statuses and a dated line on its card; it asks `hc` who builds the spec and closes the
+agents you saw, with their helpers (`hc kill`); with the box ticked it moves the card to the Trash.
+To read the code for a decision, Specs starts the `decision` preset in a tab. Your Delete…
+(`spec delete`) moves the spec's folder to the Trash with `trash` or `gio trash` (else into
+`~/.herdr/trash`), adds a closing line to `reviews.jsonl` and `told.jsonl`, takes the spec out of
+`.specs.json` and `.seen.json`, removes its diagrams' rendered pages, turns its card's `spec:` into
+`deleted_spec:` and closes an agent still reading for it. None of them changes code, a branch or a pull request.
 `agent-block` also reads `~/.agents/skills/spec/SKILL.md` or
 `~/.claude/skills/spec/SKILL.md`, the `specify` key in `workspace.jsonc`, and the
 vault's `meta.json` (names only, never a value) to know whether the Specify secret is

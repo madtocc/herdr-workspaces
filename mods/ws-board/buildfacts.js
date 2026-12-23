@@ -1,6 +1,6 @@
 // buildfacts.js: Build slices… on a parent card, as rules `node` can test (main.js reads the cards and
-// draws the button and the start dialog). It imports only parentfacts.js, idfacts.js, startfacts.js, knobs.js and
-// pickfacts.js, which have no imports themselves, and runonfacts.js, which imports knobs.js.
+// draws the button and the start dialog). It imports only parentfacts.js, idfacts.js, startfacts.js, nobuildfacts.js, knobs.js
+// and pickfacts.js, which have no imports themselves, and runonfacts.js, which imports knobs.js.
 //
 // - buildPlan() is the one rule both the card's button ("Build 2 slices…") and the dialog's lists read,
 //   so the count on the button is the number of rows the dialog shows under "Builds, in this order".
@@ -40,6 +40,7 @@
 
 import { isSliceCard } from "./parentfacts.js";
 import { startChoices } from "./startfacts.js";
+import { cantBuild } from "./nobuildfacts.js";
 import * as K from "./knobs.js";
 import { presetOwn, effectivePick, nextPick } from "./pickfacts.js";
 import { RUN_KEYS, RUN_NAMES, NO_RUN, hasRun, agentKey, readRun, runWords } from "./runonfacts.js";
@@ -47,8 +48,6 @@ export { NO_RUN, hasRun, runWords } from "./runonfacts.js";
 export { nextIdFrom } from "./idfacts.js";
 
 export const BUILD_KINDS = ["slices", "group", "loose", "picked"];
-// How many helpers the builder may run at once (the spec settles it: a number, not a setting).
-export const MAX_HELPERS = 3;
 
 const low = (s) => String(s ?? "").trim().toLowerCase();
 // A column's name as the board writes it ("todo" → "Todo", "in-progress" → "In progress").
@@ -347,6 +346,9 @@ function cardsPlan({ kind, parent, cards: given = [], picked = [], columns = [],
     const no = (code, reason, why, extra = {}) => out.push({ ...base, ...extra, code, reason, why });
     let replaces = null; // a loose card's parent: naming a card that isn't on the board
     if (c.gone) return no("gone", "Its card is gone", "its card is gone");
+    // The card of a spec that was withdrawn, declined or deleted, or isn't there (c.specInfo: the spec as last read).
+    const never = cantBuild(c.specInfo, c);
+    if (never) return no("nospec", `${never.short}: it can't be built`, never.said);
     if (loose) {
       const up = String(c.parent ?? "").trim();
       const upCard = up && low(up) !== low(id) ? ids.get(low(up)) : null;
@@ -794,7 +796,6 @@ export function buildMessage(plan, { finish = "Review", workspace = "", home = "
     `- Start a slice only once the slices it waits for are built and reviewed. Slices in different repos that don't wait for each other run side by side.`,
     `- ${review}`,
     ...reviewChecks(plan, { id, withSpec }),
-    `- No more than ${["zero", "one", "two", "three", "four", "five"][MAX_HELPERS] ?? MAX_HELPERS} helpers at once.`,
     `- If a slice can't be finished, don't start the slices that wait for it, carry on with the others, and say which and why in ${p.id}'s notes.`,
     `- Commit locally and stop with ${plan.rows ? "the rows" : "the cards"} in ${finish}. For pushing and pull requests, follow ${workspace ? `${workspace}'s` : "the workspace's"} own instructions.`);
   return lines.join("\n");
@@ -886,7 +887,7 @@ export function buildSays(plan, { who = null, finish = "Review", specsOn = true,
     return [
       { text: `Tells ${who || "the builder"} the group card and each card's file, and how to work: ` },
       { text: "each card its own worktree, branch and pull request", bold: true },
-      { text: `, side by side, at most ${MAX_HELPERS} helpers, each reviewed against its own Done when, stop in ${finish}; ${pushes}` },
+      { text: `, side by side, each reviewed against its own Done when, stop in ${finish}; ${pushes}` },
     ];
   }
   const withSpec = specsOn && plan?.fromSpec;
@@ -905,19 +906,19 @@ export function buildSays(plan, { who = null, finish = "Review", specsOn = true,
     return [
       { text: `Tells ${who || "the builder"} ${parts.join(", ")}, and how to work: ` },
       { text: "one slice at a time, a commit and a reviewer for each", bold: true },
-      { text: `, at most ${MAX_HELPERS} helpers, stop in ${finish}; ${pushes}` },
+      { text: `, stop in ${finish}; ${pushes}` },
     ];
   }
   return [
     { text: `Tells ${who || "the builder"} ${parts.join(", ")}, and how to work: ` },
     { text: "one branch per repo, a commit per slice", bold: true },
-    { text: `, a reviewer on each slice, at most ${MAX_HELPERS} helpers, stop in ${finish}; pushing follows ${workspace ? `${workspace}'s` : "the workspace's"} instructions.` },
+    { text: `, a reviewer on each slice, stop in ${finish}; pushing follows ${workspace ? `${workspace}'s` : "the workspace's"} instructions.` },
   ];
 }
 
 // The first message for cards built together (criterion 10): the group card's file, each card's file,
 // repo and branch, the left-outs, then how to work: each card its own worktree, branch and pull request,
-// side by side, at most three helpers, each reviewed against its own Done when. worktrees: where Start
+// side by side, each reviewed against its own Done when. worktrees: where Start
 // in worktree puts worktrees (~/.herdr/worktrees by default).
 export function groupMessage(plan, { finish = "Review", workspace = "", home = "", worktrees = "" } = {}) {
   const p = plan.parent;
@@ -934,7 +935,7 @@ export function groupMessage(plan, { finish = "Review", workspace = "", home = "
   const trees = tildeOf(worktrees, home) || "~/.herdr/worktrees";
   lines.push("", "How:",
     `- Each card gets its own worktree, branch and pull request, cut as the board's Start in worktree cuts them: the branch named above, made from the repo's HEAD, in a worktree at ${trees}/<repo>/<the branch with / as ->. If the card has a worktree: line already, use that one. Write branch: on the card.`,
-    `- Build the cards side by side, no more than ${["zero", "one", "two", "three", "four", "five"][MAX_HELPERS] ?? MAX_HELPERS} helpers at once.`,
+    `- Build the cards side by side.`,
     `- Have a reviewer check each card against its own Done when (what its text asks for) before its card moves to ${finish}.`,
     `- If a card can't be finished, say which and why in ${p.id}'s notes; it doesn't stop the others.`,
     `- Commit locally and stop with the cards in ${finish}. For pushing and pull requests, follow ${workspace ? `${workspace}'s` : "the workspace's"} own instructions.`);

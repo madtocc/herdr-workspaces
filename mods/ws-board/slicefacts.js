@@ -56,7 +56,7 @@ export function sliceView(tasks, columns, finish = null) {
   // Spec cards first: their rows, as stand-ins the line and the rows read ({ row: true, id: the slice's, … }).
   for (const t of list) {
     if (!isSpecCard(t) || parents.has(low(t.id))) continue;
-    const kids = t.rows.map((r) => ({ row: true, id: r.slice, slice: r.slice, spec: String(t.spec).trim(), title: r.title || r.slice,
+    const kids = t.rows.map((r) => ({ row: true, id: r.slice, slice: r.slice, spec: String(t.spec || t.deletedSpec).trim(), title: r.title || r.slice,
       status: rowColumn(r, columns), repo: r.repo || null, terminal: r.terminal || null, started: r.started || null, branch: r.branch || null }));
     parents.set(low(t.id), { kids, line: slicesLine(kids, columns, finish), group: false, rows: true, id: String(t.id), title: String(t.title ?? "") });
   }
@@ -107,8 +107,9 @@ export function boardCards(shown, all, view) {
   return (all ?? []).filter((t) => keep.has(String(t.file ?? "")));
 }
 
-// A spec card: `spec:` and a Slices table with rows (a card with a table and no spec: is drawn as any other).
-export const isSpecCard = (t) => Array.isArray(t?.rows) && t.rows.length > 0 && Boolean(String(t?.spec ?? "").trim());
+// A spec card: `spec:` and a Slices table with rows (a card with a table and no spec: is drawn as any other). One whose
+// spec was deleted (deleted_spec:) keeps its rows.
+export const isSpecCard = (t) => Array.isArray(t?.rows) && t.rows.length > 0 && Boolean(String(t?.spec ?? "").trim() || String(t?.deletedSpec ?? "").trim());
 
 // The parent's entry for a card, or null when it has no slices on the board.
 export const slicesFor = (view, task) => view?.parents?.get(low(task?.id)) ?? null;

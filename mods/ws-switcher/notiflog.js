@@ -45,6 +45,7 @@ import {
   newUsage, usageEvent, appendUsage, markRestored, RESTORES_KEY, HANDS_KEY,
 } from "./notif.js";
 import { parseUsage, usageNote } from "./vaultfacts.js";
+import { liveLines } from "./withdrawfacts.js";
 import {
   REVIEWS_MS, ALERT_KEY, OPEN_KEY, CHANGED_KEY, parseLines, againstOf, differsOf, alertOf, sameAlert, syncSpecsEvents,
   QUOTE_LOOK_MS, FULL_MS, QUOTES_KEY, fingerprint, underHome, cksumMark, watchedSpecs, goneQuotesOf, watchFilesOf, syncQuoteEvents, quotesShared,
@@ -206,7 +207,7 @@ export class NotifLog {
         const t = Date.now();
         const byWs = {}, bell = {};
         for (const [ws, text] of Object.entries(texts)) {
-          const lines = parseLines(text);
+          const lines = liveLines(parseLines(text)); // a deleted spec's answers left with it
           byWs[ws] = againstOf(lines);
           bell[ws] = [...byWs[ws], ...differsOf(lines)]; // a criterion's differs: the bell only, never the dot
         }

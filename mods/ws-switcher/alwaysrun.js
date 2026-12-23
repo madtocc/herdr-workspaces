@@ -19,8 +19,8 @@
 import {
   ROOT, plainId, parseAgentsFile, agentsPath, parseState, serializeState, stateFor, statePath, belongsTo, LOCK_SH, lockPath,
   validatePage, freshItems, observation, validateReview, applyReview, raiseDue, PAGE_MAX_BYTES, PAGES_MAX, REVIEW_MAX,
-  SOURCE_TIMEOUT_MS, REVIEW_TIMEOUT_MS, isApproved, watchState, inHours, isDue,
-  turnsLeft, useTurns, recordAttempt, recordFailure, recordWaiting, recordOk, reviewPrompt, blockerOf, DUE_WITHIN_MIN,
+  SOURCE_TIMEOUT_MS, REVIEW_TIMEOUT_MS, isApproved, approvalChange, watchState, inHours, isDue,
+  turnsLeft, useTurns, recordAttempt, recordFailure, recordWaiting, recordBehind, recordSkipped, recordOk, reviewPrompt, blockerOf, DUE_WITHIN_MIN,
   pinSource, checkLockPath, CHECK_STALE_S, utf8Length, runsChecks, showsDemo,
   chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer,
   chatPrompt, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, noticeOf, summaryDue, summaryWhen, daySummary, noteSummary, dayEvidence, dayKey,
@@ -45,9 +45,13 @@ const CONNECTOR_EXIT = {
   15: "Its reads are waiting on a plan or rate limit. Nothing was read",
   16: "The program it's read through isn't installed (Claude Code, or gh for GitHub), so nothing can be read",
   17: "The connector's tools differ from Herdr's read list (a read tool Herdr names isn't offered: renamed or removed), so nothing was read until Herdr's list is updated",
+  19: "Its connector took too long to answer, even for a few minutes of messages",
 };
 // A connector source's read run (a Claude start and one short run) gets this long, not a plain source's minute.
 const CONNECTOR_TIMEOUT_MS = 200e3;
+// A reader that had more to read than its time holds, and asks for less next time (exit 18): asked again at once ("again" in its
+// input), this often in one check.
+const CONNECTOR_SHORT = 18, SHORTS_MAX = 2;
 const CONNECTION_MOVED = "The connected account was disconnected, reconnected or changed while it was read: that page was dropped and the position kept";
 const secretWords = (cli, ws, pairs, timeoutMs) => (pairs?.length
   ? [cli, "run", "--workspace", ws, "--timeout", String(Math.max(1, Math.ceil(timeoutMs / 1000))), ...pairs.flatMap((p) => ["--env", `${p.env}=${p.name}`]), "--"] : []);
@@ -133,6 +137,8 @@ export class AlwaysRunner {
     this.lastScan = 0;
   }
   root() { return `${this.home()}/${ROOT}`; }
+  // The folder of Herdr's own readers, beside the secrets command it was given.
+  readers() { return String(this.secretCli?.() ?? "").replace(/\/bin\/[^/]+$/, "/always/"); }
   // Settings > Accounts as preflight reads it, for Claude or Codex (Pi keeps no accounts there: always go). For Codex
   // a cache that says signed out is looked at again in its home (an auth.json, or a login kept in the keyring), as
   // the automations' runner does, since its cache can say so when its app-server only didn't answer. A Codex turn
@@ -317,7 +323,7 @@ export class AlwaysRunner {
     if (!cur) {
       const pin = await pinSource(this.exec, src0);
       if (!isApproved(src0, pin)) {
-        const why = pin.startsWith("unpinnable") ? "Its command can't be pinned: change it to name its script" : pin.startsWith("missing") ? "Its program or script isn't there any more" : "Its command, folder, script or scope changed since it was approved: approve it again";
+        const why = pin.startsWith("unpinnable") ? "Its command can't be pinned: change it to name its script" : pin.startsWith("missing") ? "Its program or script isn't there any more" : approvalChange(src0, pin, this.readers()) === "reader" ? "Herdr's own reader for it has changed since it was approved: approve it again" : "Its command, folder, script or scope changed since it was approved: approve it again";
         await this.editState(a0, (st) => recordFailure(st, sid, { error: why, kind: "approval", now }));
         return { ok: false, error: "not approved" };
       }
@@ -339,7 +345,7 @@ export class AlwaysRunner {
     const fresh = (st) => (owner && (st.owners?.[sid] ?? null) !== owner
       ? { ...st, cursors: { ...st.cursors, [sid]: null }, seen: { ...st.seen, [sid]: {} }, baseline: { ...(st.baseline ?? {}), [sid]: true }, owners: { ...(st.owners ?? {}), [sid]: owner } } : st);
     await this.editState(cur.a, (st) => ({ ...recordAttempt(st, sid, now), checks: { ...st.checks, [sid]: { ...(st.checks?.[sid] ?? {}), lastAttempt: now, checking: now } } }));
-    let turns = 0, saved = 0, pages = 0, out = { ok: true };
+    let turns = 0, saved = 0, pages = 0, shorts = 0, behind = false, out = { ok: true };
     const gapsNow = [];
     const dropped = { ok: false, error: "the agent, its watch or the source changed while it ran: its result was dropped" };
     try {
@@ -350,7 +356,8 @@ export class AlwaysRunner {
         if (stRead.corrupt || !belongsTo(cur.a, stRead)) return { ok: false, error: "damaged" };
         const st0 = fresh(stRead);
         const cursor = st0.cursors?.[sid] ?? null;
-        const got = await this.fetchPage(cur.a, cur.src, cursor, now);
+        const got = await this.fetchPage(cur.a, cur.src, cursor, now, shorts > 0);
+        if (got.short) { behind = true; if (++shorts < SHORTS_MAX) continue; break; }
         if (!got.ok) { await this.editState(cur.a, (st) => recordFailure(st, sid, { error: got.error, kind: got.kind ?? "failed", now })); return { ok: false, error: got.error }; }
         const page = got.page;
         // Looked at again before anything of the page goes further (a review included): the agent, its watch, the
@@ -401,7 +408,7 @@ export class AlwaysRunner {
           if (!again) { lost = true; return stLocked; }
           const st = fresh(stLocked);
           const mode = again.a.mode === "live" ? "live" : "trial";
-          let s2 = applyReview(st, { source: sid, page: { ...page, items: keep, next }, ops, now, mode });
+          let s2 = recordSkipped(applyReview(st, { source: sid, page: { ...page, items: keep, next }, ops, now, mode }), sid, next === page.next ? page.skipped : [], now);
           if (freshNow.length) s2 = useTurns(s2, 1, now);
           // What it couldn't read (coverage gaps): kept with when each began, the selection as it was; cleared once a
           // whole pass reads everything.
@@ -430,8 +437,10 @@ export class AlwaysRunner {
           return dropped;
         }
         saved++;
+        behind = more;
         if (!more) break;
       }
+      if (behind) await this.editState(cur.a, (st) => recordBehind(st, sid, now));
     } catch (e) {
       // Herdr's own error (not the source's output): the warning says so, and the position is kept.
       out = { ok: false, error: String(e?.message ?? e) };
@@ -443,10 +452,10 @@ export class AlwaysRunner {
   }
 
   // The source's command, its input from a private file. { ok, page } or { ok: false, error, kind }.
-  async fetchPage(a, src, cursor, now) {
+  async fetchPage(a, src, cursor, now, again = false) {
     const dir = `${this.root()}/${a.ws}/${a.id}`;
     const input = `${dir}/.input-${src.id}.json`;
-    const text = JSON.stringify({ version: 1, source: src.id, cursor, now: new Date(now).toISOString(), limit: src.limit, preview: false });
+    const text = JSON.stringify({ version: 1, source: src.id, cursor, now: new Date(now).toISOString(), limit: src.limit, preview: false, ...(again ? { again } : {}) });
     try {
       await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
       const old = await this.read(input);
@@ -460,6 +469,7 @@ export class AlwaysRunner {
       // Never what it printed on stderr: only its exit, and herdr-ws-secret's refusal by its kind, in fixed words.
       const refusal = r.code === 125 ? /^herdr-ws-secret: (not_found|expired|refused|denied|broker_down|failed): /m.exec(String(r.stderr ?? ""))?.[1] : null;
       if (refusal) return { ok: false, error: SECRET_WORDS[refusal] ?? SECRET_WORDS.failed, kind: "access" };
+      if (src.meta?.connection && r.code === CONNECTOR_SHORT) return { ok: false, short: true };
       if (r.code !== 0) {
         // A connected account's reader says why in fixed words (connector-slack-read.mjs's exit codes), never its stderr.
         let said = src.meta?.connection ? CONNECTOR_EXIT[r.code] ?? null : null;
@@ -469,7 +479,7 @@ export class AlwaysRunner {
           const why = f?.connections.find((x) => x.id === src.meta.connection)?.why;
           if (why) said = `${why}. Nothing was read`;
         }
-        return { ok: false, error: said ? `${said}: the last position is kept` : `The check ended with exit ${r.code}: the last position is kept`, kind: said && r.code !== 6 && r.code !== 8 ? "access" : "failed" };
+        return { ok: false, error: said ? `${said}: the last position is kept` : `The check ended with exit ${r.code}: the last position is kept`, kind: said && ![6, 8, 19].includes(r.code) ? "access" : "failed" };
       }
       const bytes = utf8Length(r.stdout);
       if (bytes > PAGE_MAX_BYTES) return { ok: false, error: `The check printed ${Math.round(bytes / 1024)} KiB, over 64 KiB: refused`, kind: "invalid" };

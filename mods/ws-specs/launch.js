@@ -31,6 +31,7 @@ import { buildSourceFrom } from "./buildfacts.js";
 import { presetsOf } from "./startfacts.js";
 import { parsePreset, usableRepo, stepBranchPlan, okId, launchPlan, herdrKey, takenBranches, defaultBranch, freeBranch, branchProblem, recordTask, findTask, coversTask, treeSlug,
   specTask, recheckTask, carryOnTask, recheckBranch, freeDocName, okDocName, addedToast, mkdirCommand, copyCommand, pickSource, pickKey } from "./pickfacts.js";
+import { checkTask } from "./checkfacts.js";
 import { makeMapPlan, updateMapPlan, makeMapTask, updateMapTask, mapBranch, mapTabName, mapStem, visualTask, visualBranch, visualTabName } from "./mapviewfacts.js";
 
 export const PICK_KEY = "decision";
@@ -258,7 +259,7 @@ function spaceAt(workspace, folder) {
 // worktree (as the board's Worktree starts a card); else a new tab in the workspace's space for
 // `folder`, or a new space there.
 // preset: the preset to start instead of presetName's (Make a map: the spec preset's command without its instructions).
-async function runPreset({ workspace, folder, name, task, pick, inTree = false, presetName = "decision", status = null, preset = null }) {
+async function runPreset({ workspace, folder, name, task, pick, inTree = false, presetName = "decision", status = null, preset = null, quiet = false }) {
   preset = preset ?? await presetNamed(presetName, workspace);
   // No pick handed over (an untouched picker, Recheck, Carry on): what this workspace starts with, read now
   // (the caller's status when a fresh one can't be read; refused in words with neither).
@@ -270,7 +271,8 @@ async function runPreset({ workspace, folder, name, task, pick, inTree = false, 
   }
   const plan = launchPlan({ preset, pick, run, launcher: shared("workspaces.launcher") === true, task, windows: window()?.platform === "windows" }, K);
   if (!plan) throw new Error(`The ${presetName} preset (${tilde(preset.file)}) has no command.`);
-  const extra = plan.task ? { task: plan.task } : {};
+  // quiet: its tab opens behind what the person looks at.
+  const extra = { ...(plan.task ? { task: plan.task } : {}), ...(quiet ? { focus: false } : {}) };
   const space = inTree ? null : spaceAt(workspace, folder);
   const made = space
     ? await herdr("tab.new", { space: space.id, name, folder, argv: plan.argv, ...extra })
@@ -349,6 +351,45 @@ async function startStep(step, { workspace, pick = null, status = null }) {
     for (const t of added.reverse()) await undoTree(t).catch(() => {});
     throw e;
   }
+}
+
+// Where a slice's branch stands, in words, for the agent that reads its code.
+async function branchWords(repo, branch, base) {
+  if (!branch) return "no branch noted";
+  const ref = (await sha(repo.path, `refs/heads/${branch}`)) ? `refs/heads/${branch}` : (await sha(repo.path, `refs/remotes/origin/${branch}`)) ? `refs/remotes/origin/${branch}` : null;
+  if (!ref) return `branch ${branch}, which isn't there any more (merged and deleted, or never pushed)`;
+  const name = ref.replace(/^refs\/(heads|remotes)\//, "");
+  if (base && (await sha(repo.path, ref)) === (await sha(repo.path, base))) return `branch ${name}, the same as ${base}`;
+  return `branch ${name}, ${base && await mergedInto(repo.path, ref, base) ? `merged into ${base}` : `not merged${base ? ` into ${base}` : ""}`}`;
+}
+
+// A withdrawn spec's decisions whose build was started: one agent reads the code for all of them (Specs' Withdraw…, and
+// Check again). The workspace's own agent for decisions, started as Record's is, with nothing of the preset's instructions
+// (they are about writing decisions): the task says everything (checkfacts.js checkTask). herdr-ws-spec keeps which
+// terminal it runs in; only that one's answers count. One that can't be started is written down as that, and thrown.
+export async function startCheck({ workspace, spec: id, status = null }) {
+  wsCheck(workspace);
+  if (!okId(id)) throw new Error("No spec to check.");
+  const ask = (...a) => spec(["spec", "code-check", id, ...a, "--me", "--workspace", workspace]);
+  const p = await ask("--begin");
+  let made = null;
+  try {
+    const st = status ?? await specStatus(workspace), wsName = st.name || workspace;
+    if (!st.root) throw new Error(`${wsName} has no root folder to start the agent in`);
+    const repos = await Promise.all((st.repos ?? []).filter((r) => usableRepo(r) && r.path).map(async (r) => ({ name: r.name, path: r.path, base: (await repoInfo(r.path).catch(() => null))?.start?.name ?? null })));
+    const slices = await Promise.all(p.slices.map(async (s) => {
+      const repo = repos.find((r) => r.name === s.repo) ?? (repos.length === 1 ? repos[0] : null);
+      return { ...s, where: [repo ? await branchWords(repo, s.branch, repo.base) : s.branch ? `branch ${s.branch}` : "", s.pr ? `pull request ${s.pr}` : ""].filter(Boolean).join(", ") };
+    }));
+    const task = checkTask({ workspace, wsName, p, slices, repos: repos.map((r) => ({ ...r, path: tilde(r.path) })) });
+    made = await runPreset({ workspace, status: st, folder: st.root, name: p.decisions.length === 1 ? "Check decision" : "Check decisions", task, preset: { ...(await decisionPreset(workspace)), body: "", name: "check" }, quiet: true });
+    if (!made.terminal) throw new Error("Herdr didn't say which terminal the agent is in");
+  } catch (e) {
+    await ask("--failed", p.run, "--why", message(e)).catch(() => {});
+    throw e;
+  }
+  await ask("--started", p.run, "--terminal", String(made.terminal));
+  return { decisions: p.decisions, ...made };
 }
 
 // Find the decisions already made (state 6) and Work out what each covers (state 19).
