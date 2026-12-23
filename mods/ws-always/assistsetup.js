@@ -7,20 +7,20 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { shared, setShared, theme, home, readTextFile, writeTextFile, closeOverlay, props, run } from "herdr";
 import { STORE_KEY, ANSWER_KEY, statePath, parseState, belongsTo } from "./alwaysfacts.js";
-import { MAKE_TURNS, openFindings, becomeWords, assistantPath, parseAssistant, handPath, LINE_MAX, PER_DAY_MAX } from "./assistfacts.js";
+import { MAKE_TURNS, openFindings, becomeWords, morningAt, assistantPath, parseAssistant, handPath, LINE_MAX, PER_DAY_MAX } from "./assistfacts.js";
 
 const WAIT_MS = 20e3;
 export const RESEARCH_WORDS = "On the web with only its question, or in one project's files. Never both.";
 // A whole number from 0 to max as it's typed, or null; and the small box it's typed in.
 export const numberIn = (text, max) => { const v = String(text ?? "").trim(), n = Number(v); return /^\d{1,3}$/.test(v) && n <= max ? n : null; };
-export const numberBox = (t, state, wrong) => h_flex().w(56).h(30).px(10).flex_none().items_center().rounded(7).border_1().border_color(wrong ? t.blocked : t.input).bg(t.background).child(Input.new(state).w_full().text_size(13).text_color(t.foreground));
+export const numberBox = (t, state, wrong, w = 56) => h_flex().w(w).h(30).px(10).flex_none().items_center().rounded(7).border_1().border_color(wrong ? t.blocked : t.input).bg(t.background).child(Input.new(state).w_full().text_size(13).text_color(t.foreground));
 export const assistantDialog = (a, stop) => ({ mod: "ws-always", kind: "dialog", modal: true, width: 520, props: { assistant: { ws: a.ws, agent: a.id, name: a.name, stop } } });
 
 export class AssistantDialog {
   constructor(p, host, cx) {
     Object.assign(this, { p, host, pending: null, error: null, open: null });
     this.handle = cx.focus_handle();
-    this.by = { replies: true, research: true }; // what it does by itself: as it was set last, until it's switched here
+    this.by = { replies: true, research: true, morning: true }; // what it does by itself: as it was set last, until it's switched here
     this.switched = {};
     this.turns = InputState.new({ value: String(MAKE_TURNS), placeholder: String(MAKE_TURNS) });
     this.turns.on("change", (_e, cx) => { this.error = null; cx.notify(); });
@@ -29,13 +29,17 @@ export class AssistantDialog {
     this.perDay.on("change", (_e, cx) => { this.error = null; this.switched.perDay = this.perDay.value() !== this.first; cx.notify(); });
     this.perDay.on("submit", (_e, cx) => this.go(cx));
     this.look();
+    // Its morning message's time: the one it has, else when its hours begin.
+    this.morning = InputState.new({ value: morningAt(this.a) ?? "", placeholder: "09:00" });
+    this.morning.on("change", (_e, cx) => { this.error = null; cx.notify(); });
+    this.morning.on("submit", (_e, cx) => this.go(cx));
     // Who the assistant was as this was drawn: another window's press since then refuses this one.
     this.set = this.asst?.set ?? null;
     if (!p.stop) cx.spawn(async (cx) => {
       const text = await readTextFile(statePath(home(), { ws: p.ws, id: p.agent })).catch(() => null), st = text == null ? null : parseState(text);
       this.open = st && !st.corrupt && this.a && belongsTo(this.a, st) ? openFindings(st) : 0;
       const who = parseAssistant(await readTextFile(assistantPath(home())).catch(() => null));
-      for (const k of ["replies", "research"]) if (!this.switched[k]) this.by[k] = who.by[k];
+      for (const k of ["replies", "research", "morning"]) if (!this.switched[k]) this.by[k] = who.by[k];
       if (!this.switched.perDay) { this.first = String(who.by.perDay); this.perDay.set_value(this.first); }
       cx.notify();
     });
@@ -50,9 +54,9 @@ export class AssistantDialog {
   }
   go(cx) {
     if (this.pending) return;
-    const { ws, agent, stop } = this.p, dailyTurns = numberIn(this.turns.value(), 500), perDay = numberIn(this.perDay.value(), PER_DAY_MAX);
-    this.error = !stop && dailyTurns === null ? "Checks a day is a number from 0 to 500" : !stop && perDay === null ? `Research a day is a number from 0 to ${PER_DAY_MAX}` : !this.host.switcherHere() ? "Show the sidebar to do this" : null;
-    if (!this.error) this.pending = this.host.ask(stop ? { action: "assistant-stop", ws, agent, rev: this.set } : { action: "assistant-make", ws, agent, dailyTurns, ...this.by, perDay, rev: this.set });
+    const { ws, agent, stop } = this.p, dailyTurns = numberIn(this.turns.value(), 500), perDay = numberIn(this.perDay.value(), PER_DAY_MAX), at = this.morning.value().trim();
+    this.error = !stop && dailyTurns === null ? "Checks a day is a number from 0 to 500" : !stop && perDay === null ? `Research a day is a number from 0 to ${PER_DAY_MAX}` : !stop && this.by.morning && at && !/^([01]\d|2[0-3]):[0-5]\d$/.test(at) ? "The morning message is a time, such as 09:00" : !this.host.switcherHere() ? "Show the sidebar to do this" : null;
+    if (!this.error) this.pending = this.host.ask(stop ? { action: "assistant-stop", ws, agent, rev: this.set } : { action: "assistant-make", ws, agent, dailyTurns, ...this.by, perDay, ...(this.by.morning && at ? { morningAt: at } : {}), rev: this.set });
     cx.notify();
   }
   tick(cx) {
@@ -89,7 +93,8 @@ export class AssistantDialog {
         .child(v_flex().flex_1().min_w(0).child(div().text_size(13.5).font_medium().child("Checks a day")).child(div().text_size(12.5).text_color(t.muted).child(`${Number.isInteger(was) ? `It was ${was}. ` : ""}A busy day needs about 40.`)))
         .child(numberBox(t, this.turns, /^Checks/.test(this.error ?? "")))))
       .when(!stop, (el) => el.child(row("replies", "Write replies by itself", "To messages that wait for your answer. You copy and send them."))
-        .child(row("research", "Do research by itself", RESEARCH_WORDS, h_flex().flex_none().gap(9).items_center().child(numberBox(t, this.perDay, /^Research/.test(this.error ?? ""))).child(div().text_size(12.5).text_color(t.muted).child("a day")))))
+        .child(row("research", "Do research by itself", RESEARCH_WORDS, h_flex().flex_none().gap(9).items_center().child(numberBox(t, this.perDay, /^Research/.test(this.error ?? ""))).child(div().text_size(12.5).text_color(t.muted).child("a day"))))
+        .child(row("morning", "Morning message", "In its chat: what needs you, and what it did by itself.", numberBox(t, this.morning, /^The morning/.test(this.error ?? ""), 68))))
       .when(Boolean(this.error), (el) => el.child(div().id("assistant-error").mt(6).text_size(12.5).text_color(t.blocked).child(this.error)))
       .child(h_flex().mt(18).gap(9).justify_end().child(btn("assistant-cancel", "Cancel", false, () => closeOverlay(props().overlay))).child(btn("assistant-go", stop ? "Stop being the assistant" : "Make it my assistant", true, (cx) => this.go(cx))));
   }

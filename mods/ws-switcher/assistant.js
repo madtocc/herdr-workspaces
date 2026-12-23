@@ -2,7 +2,7 @@
 // person does with a task. assistfacts.js has the rules, assistfiles.js the files and their locks (these asks take their
 // own, so the store takes none for them). Only the person makes one: no script can (always.js PERSON_ONLY).
 //
-//   assistant-make { ws, agent, dailyTurns, replies, research, perDay, rev }   the one agent that is the assistant, instead of any other
+//   assistant-make { ws, agent, dailyTurns, replies, research, perDay, morning, morningAt, rev }   the one agent that is the assistant, instead of any other
 //   assistant-stop { rev }                          none is; its tasks are its report's findings again
 //                                                   rev: shared workspaces.always.assistant.set; null when none was shown
 //   task-start { ws, agent, task, rev }             an agent on it, as shown: the rest is in a private file named by the
@@ -12,6 +12,12 @@
 //   task-answer { ws, agent, task, rev }            what you write to the agent that waits on it, in a private file as task-start's:
 //                                                   { text }. Not delivered, it stays on the task (its question's draft and why)
 //   task-stop, task-done, task-back, task-away, task-undo { ws, agent, task, rev }
+//                                                   task-away answers at once, with a line of its own offered for the
+//                                                   instructions; a better one is written beside it (assistlearn.js)
+//   task-learn { ws, agent, task, rev }             Save the line, after task-away. In a private file: { line }, as it stands
+//                                                   in its box
+//   assistant-learned { ws, agent }                 a line of What it learned, in a private file: { line: its id, was, text } or
+//                                                   { line, was, drop: true }
 //   task-place { ws, agent, task, rev, workspace, project }
 //   task-seen { ws, agent, task }                   looked at; it changes no task's rev
 //   task-again { ws, agent, task }                  Start opened: whether its first message was edited or deleted since. It's
@@ -30,28 +36,41 @@
 //                                                   preset's agent runs on (none named: the assistant's own). Answered at once,
 //                                                   { claude, account }, and read beside everything else when it's old. tools: the
 //                                                   tools of those that can only be read with, too
-//   assistant-by { ws, agent }                      what it does by itself, in a private file: { replies | research | perDay, was }
+//   assistant-by { ws, agent }                      what it does by itself, in a private file: { replies | research | perDay | morning, was }
 //   assistant-how { ws, agent }                     how you write, in a private file: { text, was }, { add: [paths] } or { drop: path }
 //   assistant-uses { ws, agent }                    a connector's switch in Setup. In a private file: { use, on, was }
 //
 // Each answers { task, rev } (the task's new one), or { ok: false, stale: true, error } when the task, or who the assistant
 // is, changed since the screen drew it: of two windows pressing at once, one does it.
-import { plainId, DAILY_TURNS, agentsPath, parseAgentsFile, serializeAgentsFile, updateAgent, statePath, stateFor, parseState, serializeState, belongsTo, pendingEvents, markDelivered } from "./alwaysfacts.js";
+import { plainId, DAILY_TURNS, agentsPath, parseAgentsFile, serializeAgentsFile, updateAgent, statePath, stateFor, parseState, serializeState, belongsTo, pendingEvents, markDelivered, summaryFits } from "./alwaysfacts.js";
 import { MAKE_TURNS, START_MAX, QUESTION_MAX, REPLY_TEXT_MAX, ANSWER_MS, canAnswer, long, assistantPath, assistantAside, emptyAssistant, tasksPath, emptyTasks, emptyBody, handPath, pressed, move, moveBack, change,
-  place, putRow, putAway, undoAway, logged, lookLease, lookStopped, fromFindings, toFindings, finishPage, runName, isAssistant, offSpaces, leaveSpaces, LINE_MAX, PER_DAY_MAX, line, presetMark, HOW_MAX, HOW_FILES, withMine, takeNewer, keepMine } from "./assistfacts.js";
+  place, putRow, putAway, undoAway, logged, lookLease, lookStopped, fromFindings, toFindings, finishPage, runName, isAssistant, offSpaces, leaveSpaces, LINE_MAX, PER_DAY_MAX, line, presetMark, HOW_MAX, HOW_FILES, withMine, takeNewer, keepMine, morningAt } from "./assistfacts.js";
 
 import { cleanPicks, isOn, withUse, connectorsOf } from "./usesfacts.js";
 import { ASKS_NEW, WENT_ON } from "./askfacts.js";
 import { toTryOf, withToTry } from "./inboxfacts.js";
 import { readHowFile } from "./assisthow.js";
+import { away, learn, learned } from "./assistlearn.js";
 import { runAgain, readFirst } from "./assistagain.js";
 
-export const ASSISTANT_ASKS = ["assistant-make", "assistant-stop", "task-start", "task-answer", "task-stop", "task-place", "task-done", "task-back", "task-away", "task-undo", "task-seen", "task-again", "task-write", "task-reply", "task-try", "assistant-space", "assistant-by", "assistant-how", "assistant-connectors", "assistant-uses"];
+export const ASSISTANT_ASKS = ["assistant-make", "assistant-stop", "task-start", "task-answer", "task-stop", "task-place", "task-done", "task-back", "task-away", "task-undo", "task-seen", "task-again", "task-write", "task-reply", "task-try", "assistant-space", "assistant-by", "assistant-how", "assistant-connectors", "assistant-uses", "task-learn", "assistant-learned"];
 const STALE = { ok: false, stale: true, error: "Already done in another window" };
 const CHANGED = { ...STALE, error: "Changed in another window: here it is as it is now" };
 const GONE = "That task isn't there any more";
 // What Setup's By itself and the Make dialog can set, one at a time or together, and what each takes.
-const onOff = (v) => typeof v === "boolean", BY = { replies: onOff, research: onOff, perDay: (v) => Number.isInteger(v) && v >= 0 && v <= PER_DAY_MAX };
+const onOff = (v) => typeof v === "boolean", BY = { replies: onOff, research: onOff, morning: onOff, perDay: (v) => Number.isInteger(v) && v >= 0 && v <= PER_DAY_MAX };
+
+// What a press does to its task and the chat does too, when it's asked there (assistchat.js).
+export const TASK_DOES = {
+  "task-done": (file, row, now) => {
+    if (!["suggested", "needs"].includes(row.state)) throw new Error("It's being worked on: stop it first");
+    return putRow(file, move(row, "done", null, { now }));
+  },
+  "task-away": (file, row, now) => {
+    if (!["suggested", "needs"].includes(row.state)) throw new Error("It's being worked on: stop it first");
+    return putAway(file, row, now);
+  },
+};
 
 export class Assistant {
   // store: the AlwaysStore (agentOf, handed, shared). files: its AssistFiles.
@@ -85,19 +104,18 @@ export class Assistant {
     if (ask.action === "assistant-space") return this.space(a, ask);
     if (ask.action === "assistant-connectors") return this.connectors(a, ask);
     if (ask.action === "assistant-uses") return this.use(a, ask);
+    if (ask.action === "task-away") return away(this, a, ask);
+    if (ask.action === "task-learn") return learn(this, a, ask);
+    if (ask.action === "assistant-learned") return learned(this, a, ask);
     const now = Date.now(), to = ask.action === "task-place" ? await this.placeOf(ask) : null;
     const does = {
       "task-place": (file, row) => putRow(file, place(row, to, now)),
-      "task-done": (file, row) => {
-        if (!["suggested", "needs"].includes(row.state)) throw new Error("It's being worked on: stop it first");
-        return putRow(file, move(row, "done", null, { now }));
-      },
+      ...TASK_DOES,
       "task-back": (file, row) => { if (row.state !== "done") throw new Error("It isn't done"); return putRow(file, moveBack(row, now)); },
-      "task-away": (file, row) => putAway(file, row, now),
       "task-undo": (file, row) => { if (row.state !== "away") throw new Error("It's back already"); return undoAway(file, row, now); },
     }[ask.action];
     if (!does) throw new Error(`Unknown ask ${ask.action}`);
-    return this.press(a, ask, (file, row) => ({ file: does(file, row) }));
+    return this.press(a, ask, (file, row) => ({ file: does(file, row, now) }));
   }
 
   // A task changed as the person pressed: fn(file, row) on the task they saw, else stale.
@@ -376,6 +394,9 @@ export class Assistant {
     return this.changing(ask, ws, async ({ file, text, old }) => {
       const a = await this.find(ws, ask.agent);
       if (!a) throw new Error("That agent isn't there any more");
+      // Its morning message's time, when the person set another than it would come at anyway.
+      const morning = ask.morningAt && ask.morningAt !== morningAt(a) ? ask.morningAt : null;
+      if (morning && !(a.watches ?? []).some((w) => summaryFits(w.hours, morning))) throw new Error("The morning message is a time in its hours, such as 09:00");
       if (old && old.ws === a.ws && old.id === a.id) return { ...STALE };
       // Whatever can refuse comes before the first write.
       const back = old ? await this.asFindings(old) : null;
@@ -383,9 +404,9 @@ export class Assistant {
       if (back) await back();
       let before = text;
       if (file.corrupt && text != null) { await this.aside(assistantPath(this.store.home())); before = null; }
-      const next = { ...(file.corrupt ? emptyAssistant() : file), rev: (file.rev || 0) + 1, ws: a.ws, agent: a.id, gen: a.gen, since: Date.now(), was: { dailyTurns: turnsOf(a) },
+      const next = { ...(file.corrupt ? emptyAssistant() : file), rev: (file.rev || 0) + 1, ws: a.ws, agent: a.id, gen: a.gen, since: Date.now(), was: { dailyTurns: turnsOf(a), ...(morning ? { morning: a.summaries?.morning ?? null } : {}) },
         by: { ...file.by, ...Object.fromEntries(Object.keys(BY).filter((k) => BY[k](ask[k])).map((k) => [k, ask[k]])) },
-        todo: [...this.putBack(file, old), { ws: a.ws, agent: a.id, gen: a.gen, dailyTurns: turns }] };
+        todo: [...this.putBack(file, old), { ws: a.ws, agent: a.id, gen: a.gen, dailyTurns: turns, ...(morning ? { morning } : {}) }] };
       await this.files.saveAssistant(next, before);
       await this.settle(await this.files.assistant());
       return { agent: a.id, set: next.rev };
@@ -418,7 +439,7 @@ export class Assistant {
       await this.files.saveAssistant(this.nobody(file, [...file.todo, ...this.putBack(file, { ws, id: file.agent, gen: file.gen })].slice(-4)), text);
     });
   }
-  putBack(file, old) { return old && Number.isInteger(file.was?.dailyTurns) ? [{ ws: old.ws, agent: old.id, gen: old.gen, dailyTurns: file.was.dailyTurns }] : []; }
+  putBack(file, old) { return old && Number.isInteger(file.was?.dailyTurns) ? [{ ws: old.ws, agent: old.id, gen: old.gen, dailyTurns: file.was.dailyTurns, ...(file.was.morning !== undefined ? { morning: file.was.morning } : {}) }] : []; }
 
   // Its open findings as tasks. Nobody sees them before assistant.json names it, and doing it again changes nothing.
   async takeOver(a) {
@@ -446,7 +467,7 @@ export class Assistant {
     const r = await this.files.exec("mv", ["-n", path, assistantAside(path)]).catch(() => ({ code: 1 }));
     if (r.code !== 0) throw new Error("Couldn't keep the damaged file aside; nothing was changed");
   }
-  // The daily limits assistant.json still has to put into agents.json. Under the locks. An agent that's gone is left out; one whose
+  // The daily limits (and morning messages' times) assistant.json still has to put into agents.json. Under the locks. An agent that's gone is left out; one whose
   // file is damaged keeps its line for later.
   async settle({ file, text }) {
     if (file.corrupt || !file.todo.length) return { file, text };
@@ -454,8 +475,8 @@ export class Assistant {
     for (const t of file.todo) {
       const path = agentsPath(this.store.home(), t.ws), was = await this.files.read(path), f = parseAgentsFile(was);
       if (f.corrupt) { left.push(t); continue; }
-      if (!f.agents.some((x) => x.id === t.agent && x.gen === t.gen && x.dailyTurns !== t.dailyTurns)) continue;
-      await this.files.writeTextFile(path, serializeAgentsFile(updateAgent(f, t.agent, (x) => ({ ...x, dailyTurns: t.dailyTurns }))), was);
+      if (!f.agents.some((x) => x.id === t.agent && x.gen === t.gen && (x.dailyTurns !== t.dailyTurns || (t.morning !== undefined && (x.summaries?.morning ?? null) !== t.morning)))) continue;
+      await this.files.writeTextFile(path, serializeAgentsFile(updateAgent(f, t.agent, (x) => ({ ...x, dailyTurns: t.dailyTurns, ...(t.morning !== undefined ? { summaries: { morning: t.morning, evening: x.summaries?.evening ?? null } } : {}) }))), was);
     }
     if (left.length === file.todo.length) return { file, text };
     await this.files.saveAssistant({ ...file, todo: left }, text);

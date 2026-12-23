@@ -5,11 +5,11 @@
 //    lookGate then says in code whether it may be asked; if not, the task waits for the person's Start with why.
 // 2. The run: assistant/look.mjs, a program of its own that holds Claude to the web, or to a copy of one project's files. It's
 //    told the question and nothing else (webAsk), and the project's folder, from the workspace's own list. It counts as one of
-//    the day's research, given back only when nothing was sent. The task is `looking` meanwhile, and Stop ends it (end).
+//    the day's research, given back only when nothing was sent. One the person asked for in the chat (askedLook) counts in its cost alone. The task is `looking` meanwhile, and Stop ends it (end).
 // What it answers is other people's text too: checkClaims keeps what has a page or a file that was really read.
 import { statePath, turnsLeft, dayKey, parseEngineOutput, blockerOf } from "./alwaysfacts.js";
 import { LEASE_MS, REPLY_KEEP, MESSAGE_MAX, QUESTION_LEN, refKey, putRow, change, move, logged, emptyBody, line, long, isCut, liveRun, replyTo, talkOf, lookKey, lookLease, lookReady, lookTries, wantsLook, looksDue, looksLost,
-  looksLeft, lookWaits, lookBack, lookReturns, lookEnds, lookProjects, lookFolder, lookSchema, lookPrompt, readQuestion, lookGate, peopleIn, webAsk, checkClaims, offSpaces } from "./assistfacts.js";
+  looksLeft, askedLook, lookWaits, lookBack, lookReturns, lookEnds, lookProjects, lookFolder, lookSchema, lookPrompt, readQuestion, lookGate, peopleIn, webAsk, checkClaims, offSpaces } from "./assistfacts.js";
 import { OwnWork, PAUSE, TRIES, without, liveRuns, count } from "./assistown.js";
 
 const RUN_MS = LEASE_MS - 20e3; // look.mjs ends by itself at 4 minutes
@@ -17,19 +17,26 @@ const MODEL = "sonnet";         // when the assistant itself doesn't run on Clau
 // look.mjs's reasons: those from before anything was sent, and those after which a second try would only do the same.
 const UNSENT = ["request", "missing", "old", "norepo", "nocommit", "empty", "big", "partial", "git"], ONCE = [...UNSENT, "given", "stray"];
 
+// Why a question may not be asked, by the names, links and workspaces there are at this moment (lookGate); null: it may.
+export function gateFor(a, defs, q, row, body) {
+  const texts = [...Object.values(body.texts), body.again?.text ?? "", ...row.refs.map((r) => r.url ?? "")];
+  return lookGate(q, { people: [...peopleIn(row, texts), ...(a.sources ?? []).map((s) => s.meta?.meName).filter(Boolean)], spaces: (defs ?? []).flatMap((d) => [d?.name, d?.id].filter(Boolean)), texts });
+}
+
 export class LookWork extends OwnWork {
   waiting(file, now, by) {
     const lost = looksLost(file, now);
-    if (lost.length || (by.research && looksLeft(file, by, now) > 0)) return [...lost, ...looksDue(file, now)];
+    if (lost.length || (by.research && looksLeft(file, by, now) > 0) || looksDue(file, now).some(askedLook)) return [...lost, ...looksDue(file, now)];
     return lookWaits(file, by, Infinity, now) === file ? [] : looksDue(file, now);
   }
   async one({ a, who, file, st, now }) {
     const left = turnsLeft(a, st, now), changed = lookWaits(file, who.by, left, now);
     if (changed !== file) { await this.files.editTasks(a, async (f) => ({ file: lookWaits(f, who.by, left, now) })); return true; }
-    if (!who.by.research || looksLeft(file, who.by, now) < 1 || this.held(a, file, now)) return false;
+    const mayBy = who.by.research && looksLeft(file, who.by, now) > 0;
+    if (this.held(a, file, now)) return false;
     // The gate knows the workspaces' names from here: before they're read, nothing goes out.
     if (!(this.work.defs() ?? []).some((d) => d?.id === a.ws)) return false;
-    const row = looksDue(file, now).find((r) => left > REPLY_KEEP || lookReady(r));
+    const row = looksDue(file, now).find((r) => (askedLook(r) || mayBy) && (left > REPLY_KEEP || lookReady(r)));
     if (!row) return false;
     let done;
     if (lookReady(row)) {
@@ -60,7 +67,7 @@ export class LookWork extends OwnWork {
     }
     return lost.length > 0;
   }
-  async may(file, now) { const { by } = (await this.files.assistant()).file; return by.research && looksLeft(file, by, now) > 0 && !liveRun(file, now); }
+  async may(file, now, r) { const { by } = (await this.files.assistant()).file; return (askedLook(r) || (by.research && looksLeft(file, by, now) > 0)) && !liveRun(file, now); }
   async bodyOf(a, r) { return (await this.files.bodies(a, [r]))[r.id] ?? emptyBody(); }
 
   // --- the question ---
@@ -69,7 +76,7 @@ export class LookWork extends OwnWork {
     const now = this.work.clock();
     return this.files.editTasks(a, async (file) => {
       const r0 = Object.hasOwn(file.tasks, id) ? file.tasks[id] : null;
-      if (!r0 || !wantsLook(r0) || lookReady(r0) || !(await this.may(file, now))) return {};
+      if (!r0 || !wantsLook(r0) || lookReady(r0) || !(await this.may(file, now, r0))) return {};
       const n = lookTries(r0, "ask") + 1, key = lookKey(r0);
       if (n > TRIES) return { file: putRow(file, lookEnds(r0, { to: "over", why: "unasked" }, null, now)) };
       if (!(await this.turn(a, 1, now, now))) return {};
@@ -100,11 +107,7 @@ export class LookWork extends OwnWork {
   }
   // The projects of its workspace; none of one that's switched off.
   async projects(row) { return row.ws && !offSpaces((await this.files.assistant()).file).includes(row.ws) ? lookProjects(this.work.defs(), row.ws) : {}; }
-  // Why it may not be asked, by the names, links and workspaces there are at this moment.
-  gate(a, q, row, body) {
-    const texts = [...Object.values(body.texts), body.again?.text ?? "", ...row.refs.map((r) => r.url ?? "")];
-    return lookGate(q, { people: [...peopleIn(row, texts), ...(a.sources ?? []).map((s) => s.meta?.meName).filter(Boolean)], spaces: (this.work.defs() ?? []).flatMap((d) => [d?.name, d?.id].filter(Boolean)), texts });
-  }
+  gate(a, q, row, body) { return gateFor(a, this.work.defs(), q, row, body); }
   // What came of the question's turn, on the task: whether it was one.
   async settle(a, { lease, row }, got) {
     const k = lookLease(row.id), log = [];
@@ -140,15 +143,15 @@ export class LookWork extends OwnWork {
     const now = this.work.clock();
     return this.files.editTasks(a, async (file) => {
       const r = Object.hasOwn(file.tasks, id) ? file.tasks[id] : null;
-      if (!r || !wantsLook(r) || !lookReady(r) || !(await this.may(file, now))) return {};
+      if (!r || !wantsLook(r) || !lookReady(r) || !(await this.may(file, now, r))) return {};
       const body = await this.bodyOf(a, r), q = body.look, n = lookTries(r) + 1, k = lookLease(id), to = r.look.to;
       if (q?.key !== r.look.key || q.needs !== to || !q.question) return { file: putRow(file, { ...r, look: null }) };
       // Looked at again: a workspace, a name or a project may be another one since the question was written.
       const folder = to === "files" && Object.keys(await this.projects(r)).length ? lookFolder(this.work.defs(), r.ws, q.project) : null;
       const waits = n > TRIES ? { why: "failed" } : this.gate(a, q, r, body) ?? (to === "files" && !folder ? { why: "project" } : null);
       if (waits) return { file: putRow(file, { ...lookEnds(r, { to: "wait", why: waits.why }, null, now), body: r.body + 1 }), bodies: { [id]: logged({ ...body, look: { ...q, waits } }, "Looking it up waits for your Start", now) } };
-      const row = move(r, "looking", null, { now, look: { ...r.look, n } }), lease = { task: id, kind: "look", for: r.look.key, rev: row.rev, at: now, until: now + LEASE_MS, n, back: lookBack(r) };
-      return { lease, row, q, folder, file: { ...putRow(file, row), days: count(file.days, dayKey(now), "research", 1), runs: { ...liveRuns(file, now), [k]: lease } } };
+      const row = move(r, "looking", null, { now, look: { ...r.look, n } }), lease = { task: id, kind: "look", for: r.look.key, rev: row.rev, at: now, until: now + LEASE_MS, n, back: lookBack(r), ...(askedLook(r) ? { asked: true } : {}) };
+      return { lease, row, q, folder, file: { ...putRow(file, row), days: lease.asked ? file.days : count(file.days, dayKey(now), "research", 1), runs: { ...liveRuns(file, now), [k]: lease } } };
     });
   }
   // The private file a run is asked in, which also names it for Stop.
@@ -188,7 +191,7 @@ export class LookWork extends OwnWork {
       const l = file.runs[k], now = this.work.clock();
       if (!l || l.at !== lease.at) { said = "its look was stopped"; return null; }
       const r = Object.hasOwn(file.tasks, row.id) ? file.tasks[row.id] : null, over = { ...file, runs: without(file.runs, k) }, cost = Number(got.usage?.costUSD) || 0;
-      if (got.unsent || UNSENT.includes(why)) over.days = count(over.days, dayKey(l.at), "research", -1);
+      if (!l.asked && (got.unsent || UNSENT.includes(why))) over.days = count(over.days, dayKey(l.at), "research", -1);
       if (cost) over.days = count(over.days, dayKey(l.at), "researchUSD", cost);
       const back = (n) => putRow(over, r.state === "looking" ? lookReturns(r, l.back, r.look && { ...r.look, n }, now) : r);
       if (r?.state !== "looking" || r.rev !== l.rev) { said = "its look was dropped: the task changed"; return { file: r ? back(l.n - 1) : over }; }

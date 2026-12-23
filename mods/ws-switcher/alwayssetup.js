@@ -323,6 +323,8 @@ export class AlwaysSetup {
 
   // One message answered (AlwaysRunner chatAnswer marked it as running). true: it asks about the day, and nothing is answered
   // or changed yet: the turn that has the report does that. report: whether there is one.
+  // The assistant's (assistchat.js): req.alone, its message goes in by itself, without the ones before it; req.say(conversation,
+  // turn) puts the answer in the conversation, with what else the message asked for.
   async answer(a, req, { report = false } = {}) {
     const run = this.store.runner(), key = `${a.ws}/${a.id}/${req.id}`;
     const off = new Promise((res) => this.offs.set(key, () => res(null)));
@@ -340,12 +342,12 @@ export class AlwaysSetup {
         if (!r.ok) return { setup: x, text: "That question changed meanwhile, so nothing was picked. Please answer the one that's open now." };
         return { setup: r.setup, text: ask.kind === "connect" ? `OK, it goes on without ${SF.readName(x.reads.find((y) => y.id === ask.read).service)}. You can add it later with Add something to read, in its setup.` : this.said(r.setup, ask.read, cs) };
       });
-      const chat = parseChat(await this.store.read(chatPath(this.store.home(), a)));
-      const said = SF.personSaid(chat.turns, req.id), base = s.draft.instruction;
+      const turns = req.alone ? [{ id: req.id, role: "me", kind: "setup", text: req.text }] : parseChat(await this.store.read(chatPath(this.store.home(), a))).turns;
+      const said = SF.personSaid(turns, req.id), base = s.draft.instruction;
       // One that runs answers on what it's saved with, as its checks do; a model picked for later waits with the rest.
       const running = runsChecks(a), pins = new Map();
       for (const x of running ? a.sources ?? [] : []) pins.set(x.id, isApproved(x, await this.store.scriptHash(x)));
-      const asked = run.model(running ? a : { ...a, ...s.draft.engine }, SF.setupPrompt({ setup: s, conns, turns: chat.turns, request: req, ask, now: this.now(), running, report }),
+      const asked = run.model(running ? a : { ...a, ...s.draft.engine }, SF.setupPrompt({ setup: s, conns, turns, request: req, ask, now: this.now(), running, report, alone: req.alone === true }),
         { kind: "setup", schema: SF.SETUP_SCHEMA, file: `.setup-${SF.hashOf(req.id)}.txt`, what: "reply" }).catch(() => ({ ok: false, error: "", kind: "failed" }));
       const r = await Promise.race([asked, off]);
       if (!r) return; // cancelled: whatever comes later changes nothing
@@ -353,7 +355,7 @@ export class AlwaysSetup {
       if (got.error) return await this.finish(a, req, null, got);
       const work = (x, cs, agent) => {
         this.sums.set(key, { a, req });
-        try { return SF.applyReply(SF.opened(x, agent), got.answer, { conns: cs, base, said, id: req.id, ask, a: agent, approved: (src) => pins.get(src?.id) !== false }); } finally { this.sums.delete(key); }
+        try { return SF.applyReply(SF.opened(x, agent), got.answer, { conns: cs, base, said, id: req.id, ask, a: agent, approved: (src) => pins.get(src?.id) !== false, alone: req.alone === true }); } finally { this.sums.delete(key); }
       };
       try { work(setup, conns, a); } catch { /* finish meets it too, and says it */ } // once before the locks: cut off here it holds none, and what it found out about the names is kept
       return await this.finish(a, req, (x, cs, agent) => { const next = work(x, cs, agent); return { ...next, day: report && next.day }; });
@@ -400,12 +402,12 @@ export class AlwaysSetup {
           await this.edit(a.ws, a.id, (s, agent) => {
             const r = fn(s, conns, agent);
             if ((day = r.day === true)) return s;
-            turn = { reply: r.text, note: r.note ?? null, link: r.link ?? null };
+            turn = { reply: r.text, note: r.note ?? null, link: r.link ?? null, ...(r.again ? { again: true } : {}) };
             return { ...SF.settled(r.setup, agent), applied: { id: req.id, turn } };
           });
         } catch (e) { turn = { error: `${String(e?.message ?? e).replace(/[.]$/, "")}.` }; }
       }
-      return day ? { ...c, turns: c.turns.map((t) => (t.id === req.id ? { ...t, kind: "ask" } : t)) } : giveAnswer(c, req.id, turn, this.now());
+      return day ? { ...c, turns: c.turns.map((t) => (t.id === req.id ? { ...t, kind: "ask" } : t)) } : req.say ? req.say(c, turn) : giveAnswer(c, req.id, turn, this.now());
     });
     if (day) return true;
     this.work(a).catch((e) => console.log(`always-on setup: ${String(e?.message ?? e)}`));

@@ -342,6 +342,40 @@ too. **Try built-in demo** shows how one works on made-up messages, one check at
 Everything an agent keeps is in `~/.herdr/always-on/` (yours alone): its setup, its report, its conversation and its
 sources' positions, never a source's raw pages.
 
+### Your assistant
+
+![The assistant's Tasks: a reply that is ready, a suggested task open on its Start card, and what its agents are working on, beside the chat](previews/assistant.png)
+
+Make one always-on agent your assistant (**Make it your assistant…** in its menu) and what it reads becomes a list of
+tasks, for all your workspaces: **Needs you**, **Suggested**, **Working on it**, **Done**.
+
+- **Start puts one of your own agents on a task**, in the workspace it belongs to. The card first shows where it runs,
+  which agent, what it can use and everything it's told, and you can change each. You stay where you are, and its answer, or its
+  question, comes back on the task.
+- **Code becomes a card** on that workspace's board, with its branch and worktree, ending in a draft pull request. The
+  task follows the card.
+- **Replies are written before you look**, the way you write, with a marked gap for what only you know. **Copy and open
+  Slack** copies the text and opens the message. Herdr sends nothing.
+- **It looks things up by itself**, on the web or in one project's files, never both, five times a day at first. Each
+  claim links to its page. A question that holds a name, an address, a link or a key waits for your Start.
+- **Ask it in the chat**: "add a task to write the launch notes in Globex", "make that reply shorter", "what needs me?".
+  A morning message says what needs you and what it did.
+- **Not for me** puts a task away and offers a line for its instructions, so the next one like it doesn't come. It's
+  added only when you save it.
+- **You pick what its agents can use**: a switch for each connector of your Claude account. Slack, Gmail and Google Calendar
+  begin off, and only read when they're on.
+- **One press away everywhere**: its row is under the workspace's name, with how many tasks need you. For a key, add
+  `"cmd-shift-a": "ws-tabs.assistant"` under `"global"` in `~/.config/herdr-app/keys.json` (Linux and Windows:
+  `"ctrl-alt-a"`); pressed again it goes back to what was open.
+
+Whatever a message says, it never sends, merges, approves or changes its own setup. Good to know before you switch it on:
+
+- Claude Code tells every run the email of its account, so a web search could carry it. Herdr ends a run whose search holds an
+  email address, but that search may already have gone out. **Do research** in Setup turns it off.
+- The connector switches hold for agents started from a task. One started again from the board has all its account's
+  connectors, and a project's own `.mcp.json` servers aren't in the list.
+- With Slack on, an agent can read conversations but not search messages.
+
 ### A task board
 
 ![The task board](previews/board.png)

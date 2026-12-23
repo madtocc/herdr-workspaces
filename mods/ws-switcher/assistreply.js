@@ -87,7 +87,7 @@ export class ReplyWork extends OwnWork {
       if (got.ok) {
         kept = true;
         const patch = { replied: l.for, tried: null, writing: null, body: r.body + 1 };
-        return { file: putRow(over, withReplied(r, patch, now)), bodies: { [r.id]: logged(withReply(body, { key: l.for, ...got.reply, at: now }), "Wrote a reply", now) } };
+        return { file: putRow(over, withReplied(r, patch, now)), bodies: { [r.id]: logged(withReply(body, { key: l.for, ...got.reply, at: now, ...(l.asked ? { pressed: true } : {}) }), "Wrote a reply", now) } };
       }
       const told = (b) => ({ [r.id]: logged({ ...b, unwritten: line(got.error, 300) }, "The reply wasn't written", now) });
       if (!l.asked && over.hold && over.hold !== file.hold) return { file: putRow(over, { ...r, writing: null }) }; // it waits for its account, and that's no try

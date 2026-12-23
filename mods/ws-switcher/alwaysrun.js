@@ -31,8 +31,10 @@ import {
   positionOwner, ownPosition,
 } from "./alwaysfacts.js";
 import { MESSAGE_SEEN, OPEN_MAX, numbered, notGone, whereOf, openForCheck, askedOf, openCount, taskSchema, taskPrompt, validateTasks, applyTasks, noteBatch, finishPage,
-  toFindings, newsLine, placesFor, folderOf, offSpaces, leaveSpaces, taskEvents } from "./assistfacts.js";
+  toFindings, placesFor, folderOf, offSpaces, leaveSpaces, taskEvents } from "./assistfacts.js";
 import { AssistFiles } from "./assistfiles.js";
+import { takes, answerChat, readInbox, withInbox } from "./assistchat.js";
+import { dayDue, withMorning, morningMessage, eveningMessage } from "./assistday.js";
 import { DIR as CONNECTORS_DIR, parseConnections, parseHolds, holdFor, holdWords } from "./connfacts.js";
 import { preflight } from "./pinfacts.js";
 import { envFor, accountDir, planLimit, resetOf } from "./accounts/facts.js";
@@ -658,16 +660,21 @@ export class AlwaysRunner {
   // One waiting request answered (the oldest), from the saved report and the conversation so far. Returns its id or null.
   // What the person types is answered from the setup alone first (onSetup: nothing a source returned gets there). Only when
   // that says it's a question about the day does the turn below answer it from the report, and it can change nothing.
+  // The assistant's messages are answered with its tasks instead (assistchat.js).
   async chatAnswer(a, now = this.clock()) {
     let req = null;
     await this.editChat(a, (c) => { req = nextRequest(c, now); if (req?.kind === "setup" && !this.onSetup) req = null; return req ? startAnswer(c, req.id, now) : c; });
     if (!req) return null;
     const live = !showsDemo(a);
     let st = parseState((await this.read(statePath(this.home(), a, { demo: !live }))) ?? "");
-    if (live) ({ st } = await this.report(a, st, { texts: true }));
+    let file = null;
+    if (live) ({ st, file } = await this.report(a, st, { texts: true }));
+    const mine = live && (await this.files.is(a));
+    if (mine && takes(req)) { await answerChat(this, a, req, { st, file }, now); return req.id; }
     if (req.kind === "setup") {
-      if (!(await this.onSetup(a, req, { report: live || (!st.corrupt && belongsTo(a, st)) }))) return req.id;
+      if (!(await this.onSetup(a, mine ? { ...req, alone: true } : req, { report: live || (!st.corrupt && belongsTo(a, st)) }))) return req.id;
       req = { ...req, kind: "ask" };
+      if (mine) { await answerChat(this, a, req, { st, file }, now); return req.id; }
     }
     const findings = !st.corrupt && belongsTo(a, st) ? st.findings : {};
     const findingsState = !st.corrupt && belongsTo(a, st) ? st : null;
@@ -709,11 +716,14 @@ export class AlwaysRunner {
   async deliver(a0, now = this.clock()) {
     const own = await this.files.is(a0), quiet = own && a0.mode === "trial", tells = (a) => own && (quiet || tasksNow(a, now));
     if ((a0.mode !== "live" && !quiet) || a0.paused) return null;
+    // Needs you, for a morning message that's due: read before any lock.
+    const who = own ? (await this.files.assistant()).file : null, morning = own && !quiet && dayDue(a0, parseState((await this.read(statePath(this.home(), a0))) ?? ""), who, now) === "morning";
+    const inbox = morning ? await readInbox(this, now, 200).catch(() => null) : null;
     const closing = (a) => ["morning", "evening"].some((k) => summaryWhen(a, k, now) === "closing");
     if (!(a0.sources ?? []).some((s) => liveNow(a0, s.id, now)) && !closing(a0) && !tells(a0)) return null;
     const held = await this.exec("sh", ["-c", LOCK_SH, "sh", checkLockPath(this.home(), a0), "1", String(CHECK_STALE_S)], { timeout: 10000 }).catch(() => ({ code: 1 }));
     if (held.code !== 0) return null; // a check of it is running: after it
-    let notice = null, summaryText = null, a = a0;
+    let notice = null, summaryText = null, summaryInbox = null, a = a0;
     try {
       await this.editState(a0, async (st) => {
         // Looked at again under the lock: the agent as it is now, live, not paused; only what belongs to a source whose
@@ -722,30 +732,35 @@ export class AlwaysRunner {
         if (!a || a.mode !== a0.mode || a.paused) return st;
         if (quiet) {
           const { file } = await this.files.tasks(a), l = file.corrupt ? [] : taskEvents(file, st.delivered);
-          return l.length ? markDelivered(st, l.map((e) => e.key), now) : st;
+          const next = l.length ? markDelivered(st, l.map((e) => e.key), now) : st;
+          // Its first message comes on the first morning after its trial.
+          return dayDue(a, st, who, now) === "morning" ? noteSummary(next, "morning", now) : next;
         }
         const ok = new Set((a.sources ?? []).filter((s) => liveNow(a, s.id, now)).map((s) => s.id));
         // The assistant: of its report only a source that can't be read is told here, and the summary reads its tasks.
         const { st: told, file } = await this.report(a, st);
         const events = pendingEvents(a, st, now).filter((e) => !(file && e.kind === "finding")).filter((e) => (e.kind === "gap" ? ok.has(e.id) : ok.has(st.findings[e.id]?.source)));
         if (file && tells(a)) events.push(...taskEvents(file, st.delivered));
-        let due = summaryDue(a, st, now);
-        if (due && !ok.size && summaryWhen(a, due, now) !== "closing") due = null;
-        const sum = due ? daySummary(a, told, due, now) : null;
-        const news = sum && file && due === "evening" ? newsLine(file, Number(st.summaries?.newsAt ?? 0)) : "";
-        if (news) Object.assign(sum, { text: `${sum.text}\n${news}`, changed: true });
+        let due = file ? dayDue(a, st, who, now) : summaryDue(a, st, now);
+        if (due && !ok.size && summaryWhen(file && due === "morning" ? withMorning(a, now) : a, due, now) !== "closing") due = null;
+        if (due === "morning" && file && !morning) due = null; // Needs you wasn't read for it: the next look does both
+        const since = Number(st.summaries?.toldAt ?? who?.since ?? 0);
+        const sum = !due ? null : !file ? daySummary(a, told, due, now) : due === "evening" ? eveningMessage(a, told, file, now)
+          : morningMessage(a, told, { file, who, inbox, now, bodies: await this.files.bodies(a, Object.values(file.tasks).filter((r) => (r.updated ?? 0) > since).slice(0, 200)) });
         if (!events.length && !due) return st;
         let next = markDelivered(st, events.map((e) => e.key), now);
         if (due) next = noteSummary(next, due, now);
-        if (file && due === "evening") next = { ...next, summaries: { ...next.summaries, newsAt: now } };
+        if (sum?.noted) next = { ...next, summaries: { ...next.summaries, ...sum.noted } };
         // No change since the last summary: noted quietly, no interruption.
         const summary = sum?.changed ? sum : null;
-        if (summary) summaryText = summary.text;
+        // The assistant says so in one line in its chat.
+        if (summary || (file && sum)) { summaryText = sum.text; summaryInbox = sum.inbox ?? null; }
         notice = a.alerts?.desktop === false ? null : noticeOf(a, events, { preview: a.alerts?.preview === true, summary });
         return next;
       });
     } finally { await this.exec("rm", ["-rf", checkLockPath(this.home(), a0)]).catch(() => {}); }
-    if (summaryText && a) await this.editChat(a, (c) => ({ ...c, turns: [...c.turns, { id: `sum-${now.toString(36)}`, role: "agent", kind: "summary", text: summaryText, at: now }] })).catch(() => {});
+    const id = `sum-${now.toString(36)}`, said = { id, role: "agent", kind: "summary", text: summaryText, at: now, ...(own ? { own: true } : {}) };
+    if (summaryText && a) await this.editChat(a, (c) => ({ ...c, turns: summaryInbox ? withInbox([...c.turns, said], id, summaryInbox) : [...c.turns, said] })).catch(() => {});
     if (notice && this.post) { try { await this.post(notice); } catch (e) { this.log(`always-on: notice failed: ${String(e?.message ?? e)}`); } }
     return notice;
   }

@@ -30,6 +30,7 @@ import { isAssistant, whoName as who, leaveWords } from "./assistfacts.js";
 import { AssistantDialog, SpacesPart } from "./assistsetup.js";
 import { UsesPart } from "./assistuses.js";
 import { WritePart } from "./assistwrite.js";
+import { LearnedPart } from "./learncard.js";
 import { Typed } from "./typed.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
@@ -164,6 +165,7 @@ export default class Agent extends View {
     this.tasks = new TaskPage(this); // the assistant's, in the report's place
     this.spaces = new SpacesPart(this); // Setup's Your workspaces, the assistant's too
     this.write = new WritePart(this); // Setup's By itself and How you write
+    this.learned = new LearnedPart(this); // Setup's What it learned
     this.uses = new UsesPart(this);  // what its agents can use: Setup's switches, and the Start card's
     this.asst = null;                // who the assistant is (assistfacts projection), read once a tick and once a render
     if (checking()) return;
@@ -325,8 +327,8 @@ export default class Agent extends View {
       }
     }
     this.page.tick(cx);
-    if (this.showing()) { this.tasks.tick(cx, this.agentOf(o)); this.spaces.tick(cx, this.agentOf(o)); this.write.tick(cx, this.agentOf(o)); this.uses.tick(cx, this.agentOf(o)); }
-    else { if (this.spaces.key) this.spaces.tick(cx, null); this.write.tick(cx, null); } // another screen: what's still in a box is saved
+    if (this.showing()) { this.tasks.tick(cx, this.agentOf(o)); this.spaces.tick(cx, this.agentOf(o)); this.write.tick(cx, this.agentOf(o)); this.learned.tick(cx, this.agentOf(o)); this.uses.tick(cx, this.agentOf(o)); }
+    else { if (this.spaces.key) this.spaces.tick(cx, null); this.write.tick(cx, null); this.learned.tick(cx, null); } // another screen: what's still in a box is saved
     this.typing.tick(cx);
   }
 

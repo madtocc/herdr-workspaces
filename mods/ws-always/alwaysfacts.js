@@ -1800,7 +1800,7 @@ export function summaryWhen(a, kind, now = Date.now()) {
 // The summary: what needs you, what's due today, what changed and resolved since the last one, and coverage (the sources
 // that couldn't be read, and what the others couldn't cover). changed: false when nothing moved since the last one (then
 // nothing interrupts: it's noted quietly); a gap in part of a conversation counts as a move only when it's new, since a
-// busy one always has some. What a long break passed over is said once.
+// busy one always has some. What a long break passed over is said once. cover: the lines about coverage; gap: whether one is new; dueLine: what's due today.
 export function daySummary(a, st, kind, now = Date.now()) {
   const since = Number(st?.summaries?.lastAt ?? 0);
   const all = Object.values(st?.findings ?? {});
@@ -1815,14 +1815,16 @@ export function daySummary(a, st, kind, now = Date.now()) {
   const newGap = failing.length > 0 || partly.some((s) => missingOf(checkOf(s)).some((g) => !g.part || Number(g.since ?? 0) > since));
   const watched = a?.paused ? [] : arr(a?.sources).filter((s) => sourceWatched(a, s.id, now)), behind = watched.filter((s) => isBehind(checkOf(s)));
   const passed = watched.flatMap((s) => skippedOf(s, checkOf(s), now).filter((x) => Number(x.at) > since).map((x) => `${x.text} (${s.title})`));
-  const lines = [`${kind === "morning" ? "Morning" : "Evening"} summary, ${today}:`,
-    open.length ? `Needs you: ${open.map((f) => f.title).join("; ")}.` : "Nothing needs you.",
-    dueToday.length ? `Due today: ${dueToday.map((f) => `${f.title} (${String(f.due).slice(11, 16)})`).join("; ")}.` : null,
-    resolved.length ? `Resolved: ${resolved.map((f) => f.title).join("; ")}.` : null,
-    gaps.length ? `Not covered: ${gaps.join("; ")} couldn't be read, so this says nothing about them.` : null,
+  const dueLine = dueToday.length ? `Due today: ${dueToday.map((f) => `${f.title} (${localIso(Date.parse(f.due)).slice(11, 16)})`).join("; ")}.` : null;
+  const cover = [gaps.length ? `Not covered: ${gaps.join("; ")} couldn't be read, so this says nothing about them.` : null,
     passed.length ? `Not read, after a long break: ${passed.join("; ")}.` : null,
     behind.length ? `Still catching up: ${behind.map((s) => s.title).join("; ")}. The newest messages come with the next checks.` : null].filter(Boolean);
-  return { kind, text: lines.join("\n"), changed: moved.length > 0 || newGap || passed.length > 0, label: `${kind === "morning" ? "Morning" : "Evening"} summary` };
+  const lines = [`${kind === "morning" ? "Morning" : "Evening"} summary, ${today}:`,
+    open.length ? `Needs you: ${open.map((f) => f.title).join("; ")}.` : "Nothing needs you.",
+    dueLine,
+    resolved.length ? `Resolved: ${resolved.map((f) => f.title).join("; ")}.` : null,
+    ...cover].filter(Boolean);
+  return { kind, dueLine, cover, gap: newGap || passed.length > 0, text: lines.join("\n"), changed: moved.length > 0 || newGap || passed.length > 0, label: `${kind === "morning" ? "Morning" : "Evening"} summary` };
 }
 export const noteSummary = (st, kind, now = Date.now()) => ({ ...st, summaries: { ...(obj(st.summaries) ?? {}), [kind]: dayKey(now), lastAt: now } });
 

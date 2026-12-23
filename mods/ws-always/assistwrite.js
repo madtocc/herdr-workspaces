@@ -6,7 +6,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, InputState } from "gpui-base";
 import { shared, setShared, home, exec, readTextFile, writeTextFile, pickFiles } from "herdr";
 import { ANSWER_KEY, PROVIDER_NAMES, dayKey } from "./alwaysfacts.js";
-import { handPath, HOW_MAX, HOW_FILES, PER_DAY_MAX } from "./assistfacts.js";
+import { handPath, HOW_MAX, HOW_FILES, PER_DAY_MAX, morningAt } from "./assistfacts.js";
 import { researchCost } from "./assistlook.js";
 import { readHowFile } from "./assisthow.js";
 import { switchOf, RESEARCH_WORDS, numberIn, numberBox } from "./assistsetup.js";
@@ -137,6 +137,8 @@ export class WritePart {
     const typing = this.host.typing.get(this.num?.k), wrong = this.err.perDay ?? typing?.err ?? null;
     row("research", "Do research", RESEARCH_WORDS, h_flex().id("by-perday").flex_none().gap(9).items_center().children(this.num ? [numberBox(t, this.num.state, Boolean(wrong))] : []).child(div().text_size(12.5).text_color(t.muted).child(`a day, ${today("research")} used`)));
     if (wrong) out.push(bad("by-perday-err", wrong));
+    const at = morningAt(a);
+    row("morning", "Morning message", at ? `In this chat at ${at}: what needs you, and what it did by itself. Its time is under Details.` : "In this chat, once it has hours.");
     const runs = this.host.programOf(a);
     out.push(div().id("by-cost").mt(8).text_size(12.5).text_color(t.muted).child(`${runs === "claude" ? "" : `It runs on ${PROVIDER_NAMES[runs] ?? runs}, so Claude looks things up for it, on your default Claude account. `}${researchCost(days, day)}`));
     const wrote = today("replies"), used = a.turnsUsed ?? 0;

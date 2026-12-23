@@ -145,7 +145,7 @@ export class UsesPart {
     const l = this.view();
     if (!l.length) return [...out, say("uses-none", "Its Claude account has no connectors.")];
     const { rows, nav } = this.host.part(t, "uses", l, ROWS, ui), wide = Math.min(this.host.page.rightW(), 728) >= TWO_COLUMNS;
-    const at = wide ? Math.max(Math.floor(rows.length / 2), rows.filter((c) => c.read).length) : rows.length;
+    const at = wide ? Math.max(1, Math.floor(rows.length / 2), rows.filter((c) => c.read).length) : rows.length;
     const col = (id, part) => v_flex().id(id).flex_1().min_w(0).children(part.map((c) => this.row(t, a, c)));
     return [...out, h_flex().id("uses").gap(28).items_start().child(col("uses-1", rows.slice(0, at))).when(rows.length > at, (el) => el.child(col("uses-2", rows.slice(at)))), ...nav,
       ...(x.failed ? [h_flex().mt(6).gap(10).items_center().flex_wrap().child(say("uses-old", `This list is from ${agoWords(x.at).replace(/^(at|on) /, "")}: it couldn't be read again.`)).child(again)] : [])];

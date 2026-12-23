@@ -118,8 +118,8 @@ export class ReplyCard {
     for (const [i, f] of (rep.left ?? []).entries()) out.push(say(`task-left-${i}`, `${f.name} ${f.wrong}: this was written without it.`));
     if (rep.part) out.push(say("task-part-read", "Herdr had only a part of a message when it wrote this. Open the message to read the whole."));
     if (b.newer) {
-      const last = answersTo(r, b.newer.key), who = this.host.who(last?.by) ?? "Somebody";
-      out.push(v_flex().id("task-newer").mt(14).pt(12).border_t(1).border_color(t.border).child(div().text_size(12.5).text_color(t.muted).child(`${who} wrote again ${agoWords(Date.parse(last?.at) || Date.now())}. A reply to that:`))
+      const last = answersTo(r, b.newer.key), chat = b.newer.chat, who = this.host.who(last?.by) ?? "Somebody";
+      out.push(v_flex().id("task-newer").mt(14).pt(12).border_t(1).border_color(t.border).child(div().text_size(12.5).text_color(t.muted).child(chat ? "There's a newer one, as you asked in the chat:" : `${who} wrote again ${agoWords(Date.parse(last?.at) || Date.now())}. A reply to that:`))
         .child(div().id("task-newer-text").mt(5).text_size(13).child(b.newer.text.replace(/\[\[([^[\]]*)\]\]/g, "[$1]"))).child(h_flex().mt(9).gap(9).child(ui.btn("task-newer-take", "Use it instead", false, (cx) => this.take(a, r, cx), { off })).child(ui.btn("task-newer-keep", "Keep mine", false, (cx) => this.keep(a, r, cx), { off }))));
     } else if (offersReply(r)) out.push(isWriting(r) ? say("task-writing", "There's a later message. Writing a reply to it…") : h_flex().mt(10).gap(10).items_center().child(ui.btn("task-write", "Write a reply to the later message", false, (cx) => this.page.send(a, r, "task-write", cx), { off })));
     return out;

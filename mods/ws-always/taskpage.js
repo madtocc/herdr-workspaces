@@ -10,6 +10,7 @@ import { shared, setShared, home, readTextFile, writeTextFile, terminals, exec, 
 import { tasksPath, parseTasks, bodyPath, parseBody, handPath, rowsOf, stateWords, nextOf, aboutOf, dotOf, agoWords, agentFor, startText, againView, againText, wantsAgain, presetMark, isOpen, branchOf, CLOSING, CARD_CLOSING, START_MAX, REPLY_TEXT_MAX, canAnswer, offersReply, isWriting, pressedElsewhere } from "./assistfacts.js";
 import { cleanPicks } from "./usesfacts.js";
 import { ReplyCard } from "./replycard.js";
+import { NoCard } from "./learncard.js";
 import { FoundCard, foundView } from "./foundcard.js";
 import { lookOf, holdOf } from "./assistlook.js";
 import { tasksDraw, tasksShown, listDraw, TASKS_OPEN } from "./alwayslistfacts.js";
@@ -30,7 +31,7 @@ const lines = (text) => { const l = String(text ?? "").split("\n"); return { sho
 const linkName = (u) => { const pr = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:pull|issues)\/(\d+)/.exec(u); const s = pr ? `${pr[1]} #${pr[2]}` : u.replace(/^https:\/\/(www\.)?/, "").replace(/\/$/, ""); return s.length > 60 ? `${s.slice(0, 59)}…` : s; };
 
 export class TaskPage {
-  constructor(host) { this.host = host; this.mine = new ReplyCard(this); this.found = new FoundCard(this); this.start = null; this.reply = null; this.gits = new Map(); this.prsAt = 0; this.clear(); }
+  constructor(host) { this.host = host; this.mine = new ReplyCard(this); this.found = new FoundCard(this); this.no = new NoCard(this); this.start = null; this.reply = null; this.gits = new Map(); this.prsAt = 0; this.away = null; this.notes = new WeakSet(); this.clear(); }
   // Another page is shown: what was typed on this one's tasks is there again when it's back, as after ⌘⇧A twice.
   leave() {
     if (!this.key) return this.clear();
@@ -41,6 +42,7 @@ export class TaskPage {
   }
   clear() {
     this.mine.clear();
+    this.no.clear();
     this.start?.box.release();
     this.reply?.box.release();
     Object.assign(this, { reply: null, key: null, rev: null, file: null, damaged: null, reading: false, groups: null, today: 0, wordsAt: 0, openId: null, body: null, bodyOf: null, start: null, wants: null, kept: new Map(), err: null, pressed: null, opened: null, doneOpen: false, prs: {}, ticked: null, moved: null, did: null });
@@ -113,7 +115,7 @@ export class TaskPage {
           const name = this.nameOfBody(), text = name === this.bodyOf ? null : await readTextFile(bodyPath(home(), a, r)).catch(() => null);
           if (this.key !== key) return;
           if (name !== this.bodyOf && this.openId === r.id) { this.body = parseBody(text); this.bodyOf = name; this.said = lines(this.body?.result?.text || this.body?.question?.text); }
-          if (this.openId === r.id) this.settle(r);
+          if (this.openId === r.id) this.settle(r, cx);
         }
         this.lay();
       } finally { this.reading = false; cx.notify(); }
@@ -129,7 +131,8 @@ export class TaskPage {
     if (st && r.ws && (st.ws ?? null) === (was.ws ?? null) && (st.project ?? null) === (was.project ?? null) && (r.ws !== was.ws || r.project !== was.project)) { Object.assign(st, { ws: r.ws, project: r.project, menu: null }); this.pickAgent(null); }
   }
   // The open task as it is now, against what its card was made for.
-  settle(r) {
+  settle(r, cx = null) {
+    this.no.settle(r, this.body, cx);
     this.settleReply(r);
     this.mine.settle(this.a, r, this.body);
     const st = this.start, can = r.state === "suggested" || r.state === "needs";
@@ -172,6 +175,7 @@ export class TaskPage {
     // An open task its group doesn't draw (further down, or opened from elsewhere) is drawn on top of it.
     const r = this.row(this.openId);
     this.shown = r ? words(r) : null;
+    if (r?.state === "away") this.shown.about = "Put away. It won't come back.";
     const said = this.start && r && this.body ? againView(r, this.body, now) : null, cut = (s) => (s?.length > MESSAGE_SHOWN ? `${s.slice(0, MESSAGE_SHOWN)}…` : s)?.replace(/\s*\n\s*/g, " ");
     this.again = said && { ...said, was: cut(said.was), now: cut(said.now), text: said.use ? againText(r, this.body) : null };
     this.wordsAt = now;
@@ -179,6 +183,7 @@ export class TaskPage {
 
   // --- what's open ---
 
+  canTeach(id) { const r = this.row(id); return r?.state === "away" && !r.learned; }
   open(id, a, { start = false } = {}) {
     if (this.openId !== id) this.close();
     this.openId = id;
@@ -192,7 +197,7 @@ export class TaskPage {
   // What was typed stays for the next time the card opens here.
   keep() { if (this.start && this.start.box.value() !== this.start.first) this.kept.set(this.start.id, this.start.box.value()); }
   drop() { this.start?.box.release(); this.start = null; this.gits.clear(); }
-  close() { this.mine.clear(); this.found.clear(); this.ticked = null; this.keep(); this.drop(); this.dropReply(); this.moved = null; this.openId = null; this.body = null; this.bodyOf = null; this.said = null; this.shown = null; this.wants = null; this.allSpaces = false; }
+  close() { this.mine.clear(); this.no.clear(); this.found.clear(); this.ticked = null; this.keep(); this.drop(); this.dropReply(); this.moved = null; this.openId = null; this.body = null; this.bodyOf = null; this.said = null; this.shown = null; this.wants = null; this.allSpaces = false; }
   // Escape: the picker in the card first, then the card.
   escape() { if (this.start?.menu) this.start.menu = null; else this.close(); }
 
@@ -308,10 +313,10 @@ export class TaskPage {
     if (look.fix) out.push(h_flex().id("tasks-fix").mt(12).child(ui.main("tasks-fix-go", look.fix.label, !n && !this.openId, (cx) => this.host.fix(a, look.fix, cx), { off: ui.busy })));
     const partly = this.host.partly(t, a);
     if (partly.length) out.push(v_flex().id("tasks-gaps").mt(8).children(partly));
-    const r = this.row(this.openId), drawn = Object.values(this.groups).some((g) => g.rows.some((x) => x.r.id === this.openId)), group = r && !drawn ? GROUPS.find(([k]) => k === (isOpen(r) ? this.groupOf(r) : "done"))?.[0] : null;
+    const r = this.row(this.openId), drawn = Object.values(this.groups).some((g) => g.rows.some((x) => x.r.id === this.openId)), group = r && !drawn ? GROUPS.find(([k]) => k === (isOpen(r) || r.state === "away" ? this.groupOf(r) : "done"))?.[0] : null;
     for (const [k, name] of GROUPS) {
       const g = this.groups[k];
-      if (!g.count) continue;
+      if (!g.count && group !== k) continue;
       const fold = k === "done", shut = fold && !this.doneOpen && group !== k && !g.rows.some((x) => x.r.id === this.openId);
       const label = fold ? (this.today ? `Done today · ${this.today}` : `Done · ${g.count}`) : g.more || g.earlier ? `${name} · ${g.count}` : name;
       out.push(h_flex().id(`tasks-${k}-head`).mt(20).pb(4).gap(6).items_center().text_size(12).text_color(t.muted).child(label)
@@ -327,10 +332,11 @@ export class TaskPage {
       });
       if (g.more) out.push(this.moreLine(t, k, `${g.more} more`, "more", ui));
     }
-    if (GROUPS.every(([k]) => !this.groups[k].count)) out.push(div().id("tasks-none").mt(18).text_size(12.5).text_color(t.muted).child("What it finds for you to do shows up here."));
+    if (!group && GROUPS.every(([k]) => !this.groups[k].count)) out.push(div().id("tasks-none").mt(18).text_size(12.5).text_color(t.muted).child("What it finds for you to do shows up here."));
     return out;
   }
-  groupOf(r) { return r.state === "needs" ? "needs" : r.state === "suggested" ? "suggested" : "working"; }
+  // One that's just put away stays where it was, until its card closes.
+  groupOf(r) { if (r.state === "away") return String(r.from ?? "").startsWith("needs") ? "needs" : "suggested"; return r.state === "needs" ? "needs" : r.state === "suggested" ? "suggested" : "working"; }
   moreLine(t, k, label, way, { link }) {
     return h_flex().id(`tasks-${k}-${way}`).py(9).child(link(`tasks-${k}-${way}-go`, label, (cx) => {
       const g = this.groups[k], end = way === "more" ? Math.min(g.count, (this.opened?.key === k ? g.count - g.more : 0) + TASKS_OPEN) : Math.max(TASKS_OPEN, g.earlier);
@@ -360,13 +366,20 @@ export class TaskPage {
   // The open task: what it is, then by where it stands: Which workspace, Start's card, or what there is to read.
   card(t, a, x, ui) {
     const r = x.r, st = this.start?.id === r.id ? this.start : null, err = this.error(t, r.id), f = this.body ? foundView(r, this.body) : null;
+    if (r.state === "away") return this.cardOf(t, r, x, this.body ? this.no.draw(t, a, r, ui) : [div().id("task-reading").text_size(12.5).text_color(t.muted).child("Reading…")], err);
+    // On every task that needs the person or is suggested: after the card's own buttons (foot).
+    this.away = ["needs", "suggested"].includes(r.state) ? ui.link("task-away", "Not for me", (cx) => { if (!ui.busy) this.send(a, r, "task-away", cx); }) : null;
     // Something found: the pages it read are named beside the buttons, else in the part itself.
     const foot = Boolean(f?.claims.length) && !st && !r.run && r.state === "needs";
     const inner = !this.body ? [div().id("task-reading").text_size(12.5).text_color(t.muted).child(this.bodyOf ? "Its messages couldn't be read." : "Reading…")] : st ? this.startPart(t, a, r, st, ui) : r.why === "which" ? this.wherePart(t, a, r, ui) : this.lookPart(t, a, r, ui, f, foot ? this.found.link(ui, f) : null);
+    if (this.away) inner.push(this.foot());
+    return this.cardOf(t, r, x, [...(this.body ? [...this.refs(t, a, r, ui, !st), ...this.found.draw(t, ui, f, foot)] : []), ...inner, ...(foot ? this.found.list(t, ui, f) : [])], err);
+  }
+  cardOf(t, r, x, parts, err) {
     return v_flex().id("task-card").flex_none().my(8).px(15).pt(13).pb(15).rounded(9).bg(t.raised)
       .child(h_flex().id("task-card-head").gap(11).items_start().cursor_pointer().on_click((_e, cx) => { this.close(); cx.notify(); }).child(this.dot(t, x.dot)).child(this.words(t, x)))
       .when(this.moved?.id === r.id, (el) => el.child(div().id("task-moved").pl(19).mt(6).text_size(12.5).text_color(t.working).child(this.moved?.text ?? "")))
-      .child(v_flex().pl(19).mt(8).children(this.body ? [...this.refs(t, a, r, ui, !st), ...this.found.draw(t, ui, f, foot)] : []).children(inner).children(foot ? this.found.list(t, ui, f) : []).when(Boolean(err), (el) => el.child(err)));
+      .child(v_flex().pl(19).mt(8).children(parts).when(Boolean(err), (el) => el.child(err)));
   }
   // The messages it comes from: a link to each, and their words unless Start's box holds them.
   refs(t, a, r, { link }, quoted) {
@@ -379,8 +392,12 @@ export class TaskPage {
         .when(Boolean(cut), (el) => el.child(div().child(`${name(e) ? `${name(e)}: ` : ""}${cut.replace(/\s*\n\s*/g, " ")}`))).child(h_flex().child(to(e, i)));
     });
   }
-  foot(...kids) { return h_flex().id("task-foot").mt(12).gap(9).items_center().flex_wrap().children(kids.filter(Boolean)); }
-  note(t, text) { return div().flex_1().min_w(180).text_size(12.5).text_color(t.muted).child(text); }
+  foot(...kids) {
+    const all = kids.filter(Boolean), at = all.findIndex((k) => this.notes.has(k)), no = this.away;
+    if (no) { all.splice(at < 0 ? all.length : at, 0, no); this.away = null; }
+    return h_flex().id("task-foot").mt(12).gap(9).items_center().flex_wrap().children(all);
+  }
+  note(t, text) { const el = div().flex_1().min_w(180).text_size(12.5).text_color(t.muted).child(text); this.notes.add(el); return el; }
   label(t, id, text) { return div().id(id).mb(5).text_size(12).text_color(t.muted).child(text); }
 
   wherePart(t, a, r, ui) {
