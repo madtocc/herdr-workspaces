@@ -46,11 +46,13 @@ export function byItself(file, bodies, since) {
 
 // A row of Needs you, as told apart from another day's: one to try stays the same while its boxes are ticked.
 const keyOf = (g, r) => `${g.key}|${r.url ?? r.target?.terminal ?? `${r.target?.ws ?? ""}${r.target?.name ?? ""}`}|${g.key === "review" ? "" : r.text}`.slice(0, 160);
-// The rows of view (assistchat inboxView, whole) that weren't there last time, without the assistant's own tasks: { view, keys }.
-export function newRows(view, seen, a) {
-  const mine = `ws-switcher.show/agent/${a.ws}/${a.id}`, had = new Set(arr(seen)), keys = [], groups = [];
+// The rows of view (assistchat inboxView, whole) that weren't there last time, without the assistant's own tasks, nor the agents and
+// the cards it started for them (tasks: its tasks), since the message names those itself: { view, keys }.
+export function newRows(view, seen, a, tasks = []) {
+  const runs = tasks.map((r) => r.run).filter(Boolean), agents = new Set(runs.map((r) => r.terminal).filter(Boolean)), cards = new Set(runs.filter((r) => r.card).map((r) => `ws-switcher.show/board/${r.card.ws}/${r.card.id}/reveal`));
+  const mine = `ws-switcher.show/agent/${a.ws}/${a.id}`, its = (x) => x?.name === mine || String(x?.name ?? "").startsWith(`${mine}/`) || (x?.kind === "agent" && agents.has(x.terminal)) || cards.has(x?.name), had = new Set(arr(seen)), keys = [], groups = [];
   for (const g of view.groups) {
-    const rows = g.rows.filter((r) => !(r.target?.name === mine || String(r.target?.name ?? "").startsWith(`${mine}/`))), fresh = rows.filter((r) => !had.has(keyOf(g, r)));
+    const rows = g.rows.filter((r) => !its(r.target)), fresh = rows.filter((r) => !had.has(keyOf(g, r)));
     keys.push(...rows.map((r) => keyOf(g, r)));
     if (fresh.length) groups.push({ ...g, n: fresh.length, rows: fresh.slice(0, INBOX_FIRST) });
   }
@@ -62,7 +64,7 @@ export function newRows(view, seen, a) {
 // null when it couldn't be read.
 export function morningMessage(a, st, { file, bodies, who, inbox, now }) {
   const was = st.summaries ?? {}, since = Number(was.toldAt ?? who.since ?? 0), first = !was.toldAt, day = daySummary(a, st, "morning", now);
-  const needs = rowsOf(file, { first: NAMED }).needs, did = byItself(file, bodies, since), n = needs.count, got = inbox ? newRows(inbox, was.inbox, a) : null;
+  const needs = rowsOf(file, { first: NAMED }).needs, did = byItself(file, bodies, since), n = needs.count, got = inbox ? newRows(inbox, was.inbox, a, Object.values(file.tasks)) : null;
   const some = (l, one, many) => (l.length ? [`${l.length === 1 ? one : many(l.length)} (${named(l)})`] : []);
   const things = [...some(did.replies, "wrote a reply", (k) => `wrote ${k} replies`), ...some(did.looks, "looked something up", (k) => `looked ${k} things up`), ...some(did.settled, "saw that one thing is settled", (k) => `saw that ${k} things are settled`)];
   const fresh = Object.values(file.tasks).some((r) => r.state === "needs" && (r.updated ?? 0) > since), noted = { toldAt: now, ...(got ? { inbox: got.keys } : {}) };

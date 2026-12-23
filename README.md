@@ -362,9 +362,9 @@ tasks, for all your workspaces: **Needs you**, **Suggested**, **Working on it**,
   A morning message says what needs you and what it did.
 - **Not for me** puts a task away and offers a line for its instructions, so the next one like it doesn't come. It's
   added only when you save it.
-- **You pick what its agents can use**: a switch for each connector of your Claude account. Every Slack, Gmail and Google
-  Calendar begins off, a second one too, and only reads when it's on. When the connectors can't be read, an agent starts
-  without any.
+- **You pick what its agents can use**: a switch for each connector of your Claude account, and on the Start card for the
+  project's own servers too. Every Slack, Gmail and Google Calendar begins off, a second one too, and only reads when it's
+  on. When the connectors can't be read, or Claude doesn't trust the folder yet, an agent starts without any.
 - **One press away everywhere**: its row is under the workspace's name, with how many tasks need you. For a key, add
   `"cmd-shift-a": "ws-tabs.assistant"` under `"global"` in `~/.config/herdr-app/keys.json` (Linux and Windows:
   `"ctrl-alt-a"`); pressed again it goes back to what was open.
@@ -374,7 +374,7 @@ Whatever a message says, it never sends, merges, approves or changes its own set
 - Claude Code tells every run the email of its account, so a web search could carry it. Herdr ends a run whose search holds an
   email address, but that search may already have gone out. **Do research** in Setup turns it off.
 - The connector switches hold for agents started from a task. One started again from the board has all its account's
-  connectors, and a project's own `.mcp.json` servers aren't in the list.
+  and its project's connectors.
 - With Slack on, an agent can read conversations but not search messages.
 
 ### A task board

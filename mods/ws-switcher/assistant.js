@@ -32,9 +32,10 @@
 //                                                   text as shown (presetMark). Its card says it back, so no task's rev changes
 //   assistant-space { ws, agent, space }            what it's told of a workspace: its line, or its switch. In a private file as
 //                                                   task-start's: { line, was } or { off, was }, was being what was shown
-//   assistant-connectors { ws, agent, workspace, preset, tools }   Setup or a Start card opened: what the account has that this
-//                                                   preset's agent runs on (none named: the assistant's own). Answered at once,
-//                                                   { claude, account }, and read beside everything else when it's old. tools: the
+//   assistant-connectors { ws, agent, workspace, project, preset, tools }   Setup or a Start card opened: what this preset's agent
+//                                                   has in the folder it would start in (none named: the assistant's own account).
+//                                                   Answered at once, { claude, account, key }, key being the list's in
+//                                                   connectors.json, and read beside everything else when it's old. tools: the
 //                                                   tools of those that can only be read with, too
 //   assistant-by { ws, agent }                      what it does by itself, in a private file: { replies | research | perDay | morning, was }
 //   assistant-how { ws, agent }                     how you write, in a private file: { text, was }, { add: [paths] } or { drop: path }
@@ -46,7 +47,7 @@ import { plainId, DAILY_TURNS, agentsPath, parseAgentsFile, serializeAgentsFile,
 import { MAKE_TURNS, START_MAX, QUESTION_MAX, REPLY_TEXT_MAX, ANSWER_MS, canAnswer, long, assistantPath, assistantAside, emptyAssistant, tasksPath, emptyTasks, emptyBody, handPath, pressed, move, moveBack, change,
   place, putRow, putAway, undoAway, logged, lookLease, lookStopped, fromFindings, toFindings, finishPage, runName, isAssistant, offSpaces, leaveSpaces, LINE_MAX, PER_DAY_MAX, line, presetMark, HOW_MAX, HOW_FILES, withMine, takeNewer, keepMine, morningAt } from "./assistfacts.js";
 
-import { cleanPicks, isOn, withUse, connectorsOf } from "./usesfacts.js";
+import { cleanPicks, isOn, withUse, connectorsOf, listKey } from "./usesfacts.js";
 import { ASKS_NEW, WENT_ON } from "./askfacts.js";
 import { toTryOf, withToTry } from "./inboxfacts.js";
 import { readHowFile } from "./assisthow.js";
@@ -229,8 +230,9 @@ export class Assistant {
     const preset = ask.preset ? work.presetsFor(String(ask.workspace ?? "")).find((p) => p.name === ask.preset) : null;
     if (ask.preset && !preset) throw new Error("That agent isn't there any more");
     const on = preset ? await work.engineOf(preset) : await work.ownAccount(a), claude = work.isClaude(on.program);
-    if (claude && on.account) for (const read of [work.conns.look(a, on.account), ...(ask.tools ? [work.conns.lookTools(a, on.account)] : [])]) read.catch((e) => console.log(`assistant: ${String(e?.message ?? e)}`));
-    return { claude, account: claude ? on.account : null };
+    const to = preset ? await this.placeOf(ask) : null, at = { account: on.account, folder: to ? work.folderOf(to.ws, to.project) : null };
+    if (claude && on.account) for (const read of [work.conns.look(a, at), ...(ask.tools ? [work.conns.lookTools(a, at)] : [])]) read.catch((e) => console.log(`assistant: ${String(e?.message ?? e)}`));
+    return { claude, account: claude ? on.account : null, key: claude && on.account ? listKey(at.account, at.folder) : null };
   }
   async use(a, ask) {
     const asked = await this.store.handed(handPath(this.store.home(), a, plainId(ask.id) ? ask.id : "none")), id = String(asked.use ?? ""), on = asked.on === true;

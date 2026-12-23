@@ -443,8 +443,9 @@ export class TaskPage {
   inMenu(t, s, def, pick) {
     const l = listDraw(this.spaces(s.maybe)), folders = (def?.folders ?? []).filter((f) => f !== def.root), f = listDraw(folders), names = folders.map(base);
     const label = (p) => (names.filter((n) => n === base(p)).length > 1 ? p.split("/").filter(Boolean).slice(-2).join("/") : base(p));
-    const to = (project) => pick(() => { s.project = project; s.menu = null; });
-    return [this.host.chips(t, l.rows.map((d) => ({ id: `task-in-${d.id}`, label: d.name ?? d.id, on: d.id === s.ws, go: pick(() => { if (d.id !== s.ws) { s.ws = d.id; s.project = null; this.pickAgent(null); } if (!(d.folders ?? []).some((x) => x !== d.root)) s.menu = null; }) }))),
+    // Another folder is another list of connectors: what was switched for the one before doesn't count there.
+    const to = (project) => pick(() => { if (project !== s.project && !(project && base(project) === s.project)) s.picks = {}; s.project = project; s.menu = null; });
+    return [this.host.chips(t, l.rows.map((d) => ({ id: `task-in-${d.id}`, label: d.name ?? d.id, on: d.id === s.ws, go: pick(() => { if (d.id !== s.ws) { s.ws = d.id; s.project = null; s.picks = {}; this.pickAgent(null); } if (!(d.folders ?? []).some((x) => x !== d.root)) s.menu = null; }) }))),
       ...(def && folders.length ? [this.host.chips(t, [...(def.root ? [{ id: "task-project-none", label: "No project", on: !s.project, go: to(null) }] : []),
         ...f.rows.map((p, i) => ({ id: `task-project-${i}`, label: label(p), on: s.project === p || s.project === base(p), go: to(p) }))])] : []),
       ...(l.more + f.more ? [div().id("task-in-more").text_size(11.5).text_color(t.muted).child(`${l.more + f.more} more not shown`)] : [])];

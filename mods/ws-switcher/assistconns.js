@@ -1,10 +1,11 @@
 // Reading what the assistant's Claude accounts have (assistant/conns.mjs), and keeping it beside its tasks (usesfacts.js says how).
+// at: whose list, { account, folder }: the account's own without a folder (Setup's), else what an agent started there has.
 // The presses that open Setup or a Start card ask for a look (assistant.js); a start asks for what's true now (assistwork.js).
 // Nothing is read while a lock is held or a page is drawn.
 import { connsPath } from "./assistfacts.js";
-import { LIST_RUN_MS, parseConns, connectorsOf, listStale, toolsStale, reading } from "./usesfacts.js";
+import { LIST_RUN_MS, TOOLS_RUN_MS, parseConns, listKey, listStale, toolsStale, reading } from "./usesfacts.js";
 
-const EMPTY = { at: null, servers: null, failed: null, reading: null, tools: null };
+const EMPTY = { at: null, servers: null, failed: null, why: null, reading: null, tools: null };
 
 export class Conns {
   // work: the AssistWork, for its host: home, exec, files (AssistFiles), appHome, clock.
@@ -13,9 +14,9 @@ export class Conns {
   script() { return `${this.w.appHome?.() || `${this.w.home()}/.config/herdr-app`}/mods/ws-switcher/assistant/conns.mjs`; }
 
   async file(a) { return parseConns(await this.w.files.read(this.path(a))); }
-  async account(a, id) { const f = await this.file(a); return Object.hasOwn(f.accounts, id) ? f.accounts[id] : null; }
-  // One account's entry changed by fn(entry), which hands back the new one, or null to leave it. Answers what it handed back.
-  edit(a, id, fn) {
+  // One entry changed by fn(entry), which hands back the new one, or null to leave it. Answers what it handed back.
+  edit(a, at, fn) {
+    const id = listKey(at.account, at.folder);
     return this.w.files.locked(a.ws, async () => {
       const path = this.path(a), text = await this.w.files.read(path), f = parseConns(text), next = fn(Object.hasOwn(f.accounts, id) ? f.accounts[id] : EMPTY);
       if (!next) return null;
@@ -27,39 +28,36 @@ export class Conns {
       return next;
     });
   }
-  async run(what, id, ...more) {
+  // What the script says: { servers, names? }, servers being null in a folder that Claude doesn't trust (why); null: nothing.
+  async run(what, at) {
     try {
-      const r = await this.w.exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", this.script(), what, id, ...more], { timeout: LIST_RUN_MS });
+      const r = await this.w.exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", this.script(), what, at.account, ...(at.folder ? [at.folder] : [])], { timeout: what === "tools" ? TOOLS_RUN_MS : LIST_RUN_MS });
       const j = r.code === 0 ? JSON.parse(String(r.stdout ?? "").trim().split("\n").pop()) : null;
-      return Array.isArray(j?.servers) ? j : null;
+      return Array.isArray(j?.servers) || j?.why === "trust" ? j : null;
     } catch { return null; }
   }
 
   // The list, read again when it's old: not twice at once, whichever window asks. The old one stays until there's a new one.
-  async look(a, id) {
-    if (!(await this.edit(a, id, (e) => (listStale(e, this.w.clock()) && !reading(e, this.w.clock()) ? { ...e, reading: this.w.clock() } : null)))) return;
-    await this.list(a, id);
+  async look(a, at) {
+    if (!(await this.edit(a, at, (e) => (listStale(e, this.w.clock()) && !reading(e, this.w.clock()) ? { ...e, reading: this.w.clock() } : null)))) return;
+    const got = await this.run("list", at);
+    await this.edit(a, at, (e) => this.with(e, got));
   }
-  async list(a, id) {
-    const got = await this.run("list", id), now = this.w.clock();
-    return this.edit(a, id, (e) => (got ? { ...e, at: now, servers: got.servers, failed: null, reading: null } : { ...e, failed: now, reading: null }));
+  with(e, got) {
+    const now = this.w.clock();
+    if (!got) return { ...e, failed: now, reading: null };
+    return got.servers ? { ...e, at: now, servers: got.servers, failed: null, why: null, reading: null } : { ...e, at: now, servers: null, failed: now, why: got.why, reading: null, tools: null };
   }
   // The tools of the three an agent can only read with, the same way.
-  async lookTools(a, id) {
-    const idle = (e) => toolsStale(e, this.w.clock()) && !reading(e.tools, this.w.clock());
-    if (await this.edit(a, id, (e) => (idle(e) ? { ...e, tools: { at: null, names: null, failed: null, ...e.tools, reading: this.w.clock() } } : null))) await this.tools(a, id);
+  async lookTools(a, at) {
+    const idle = (e) => toolsStale(e, this.w.clock()) && !reading(e.tools, this.w.clock(), TOOLS_RUN_MS);
+    if (await this.edit(a, at, (e) => (idle(e) ? { ...e, tools: { at: null, names: null, failed: null, ...e.tools, reading: this.w.clock() } } : null))) await this.tools(a, at);
   }
-  async tools(a, id) {
-    // A server known by its address alone is named here, since the run that lists the tools is told no address.
-    const known = connectorsOf((await this.account(a, id))?.servers).filter((c) => c.read).flatMap((c) => c.rules);
-    const got = await this.run("tools", id, known.join(",")), now = this.w.clock(), names = Array.isArray(got?.names) ? got.names : null;
-    await this.edit(a, id, (e) => ({ ...e, tools: names ? { at: now, names, failed: null, reading: null } : { at: null, names: null, failed: now, reading: null } }));
-    return got;
-  }
-
-  // For a start: the servers an account has, read again when the list is old. null: there is no list.
-  async servers(a, id) {
-    const e = await this.account(a, id);
-    return (listStale(e, this.w.clock()) ? await this.list(a, id) : e)?.servers ?? null;
+  // What there is at this moment, tools and all, for a start too: { servers, names }, or null. The list kept is this one then, so
+  // the card that said "Look again" shows it.
+  async tools(a, at) {
+    const got = await this.run("tools", at), now = this.w.clock(), names = Array.isArray(got?.names) ? got.names : null;
+    await this.edit(a, at, (e) => ({ ...(got ? this.with(e, got) : e), ...(got && !got.servers ? {} : { tools: names ? { at: now, names, failed: null, reading: null } : { at: null, names: null, failed: now, reading: null } }) }));
+    return got?.servers ? got : null;
   }
 }

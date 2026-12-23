@@ -1,20 +1,20 @@
 // What the assistant's agents can use, as the person switches it: in Setup for every task, on a Start card for that one. The
-// rules are usesfacts.js's; the list is the Claude account's, read by the switcher (assistconns.js) when one of the two opens and
-// kept in the assistant's own folder. Here it's only read from there, and never while drawing.
+// rules are usesfacts.js's; the list is read by the switcher (assistconns.js) when one of the two opens, the Claude account's own
+// for Setup and that of the folder the agent would start in for a card, and kept in the assistant's own folder. Here it's only read from there, and never while drawing.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { shared, setShared, home, readTextFile, writeTextFile } from "herdr";
 import { ANSWER_KEY } from "./alwaysfacts.js";
 import { assistantPath, parseAssistant, handPath, connsPath, agoWords } from "./assistfacts.js";
-import { LIST_RUN_MS, parseConns, connectorsOf, isOn, withPick, shownOf, blindOf, toolsStale, reading, usesWords, listed, nameOf } from "./usesfacts.js";
+import { LIST_RUN_MS, TOOLS_RUN_MS, parseConns, connectorsOf, isOn, withPick, shownOf, blindOf, toolsStale, reading, usesWords, listed, nameOf } from "./usesfacts.js";
 import { switchOf } from "./assistsetup.js";
 
 const WAIT_MS = 20e3;       // for the switcher's answer
 const ROWS = 24;            // connectors drawn at once in Setup
 const TWO_COLUMNS = 480;    // Setup's width from which there are two
-// Whose list a Start card needs: another agent picked is another one.
-const keyOf = (s) => `${s.id}/${s.ws}/${s.preset}/${s.mark}`;
-const NOTES = { auth: "Needs signing in", failed: "Doesn't answer now" };
+// Whose list a Start card needs: another agent, workspace or project picked is another one.
+const keyOf = (s) => `${s.id}/${s.ws}/${s.project ?? ""}/${s.preset}/${s.mark}`;
+const NOTES = { auth: "Needs signing in", failed: "Doesn't answer now", pending: "Claude asks you about it in the agent's tab" };
 
 export class UsesPart {
   constructor(host) { this.host = host; this.clear(); }
@@ -24,7 +24,7 @@ export class UsesPart {
   wants(a) {
     const s = this.host.tasks.start;
     if (this.host.page.view(a) === "setup") return { key: "setup" };
-    return s?.ws && s.preset ? { key: keyOf(s), workspace: s.ws, preset: s.preset } : null;
+    return s?.ws && s.preset ? { key: keyOf(s), workspace: s.ws, project: s.project ?? null, preset: s.preset } : null;
   }
   tick(cx, a) {
     const key = this.host.isAssistant(a) ? `${a.ws}/${a.id}/${a.gen}` : null;
@@ -40,7 +40,7 @@ export class UsesPart {
   }
   ask(a, want, tools = false) {
     this.at = Date.now();
-    this.asked = this.host.switcherHere() ? this.host.ask({ action: "assistant-connectors", ws: a.ws, agent: a.id, workspace: want.workspace ?? null, preset: want.preset ?? null, tools }).id : null;
+    this.asked = this.host.switcherHere() ? this.host.ask({ action: "assistant-connectors", ws: a.ws, agent: a.id, workspace: want.workspace ?? null, project: want.project ?? null, preset: want.preset ?? null, tools }).id : null;
   }
   read(cx, a, seen) {
     this.reading = true;
@@ -54,7 +54,7 @@ export class UsesPart {
       } finally { this.reading = false; cx.notify(); }
     });
   }
-  account() { const id = this.on?.account; return id && this.conns && Object.hasOwn(this.conns.accounts, id) ? this.conns.accounts[id] : null; }
+  account() { const id = this.on?.key; return id && this.conns && Object.hasOwn(this.conns.accounts, id) ? this.conns.accounts[id] : null; }
   lay() { const x = this.account(); this.items = x?.servers ? connectorsOf(x.servers) : null; }
   take(id) {
     const all = shared(ANSWER_KEY) ?? {}, x = all[id];
@@ -65,7 +65,7 @@ export class UsesPart {
     const x = this.asked ? this.take(this.asked) : null, late = Date.now() - this.at > WAIT_MS;
     if (x || (!this.on && (late || !this.asked))) {
       // No answer, or a refusal: nothing is known of its account, which is what the card then says.
-      if (x || !this.on) this.on = x?.ok ? { claude: x.claude, account: x.account } : this.on ?? { claude: true, account: null };
+      if (x || !this.on) this.on = x?.ok ? { claude: x.claude, account: x.account, key: x.key } : this.on ?? { claude: true, account: null, key: null };
       this.asked = null;
       this.lay();
       cx.notify();
@@ -88,13 +88,13 @@ export class UsesPart {
     return !this.on.account || (x?.failed && !reading(x)) || Date.now() - this.at > LIST_RUN_MS + WAIT_MS ? "blank" : "wait";
   }
   // Why the list isn't there, as a sentence.
-  blank() { return this.on?.account ? "Its connectors couldn't be read." : "Herdr can't tell which Claude account it runs on."; }
+  blank() { return this.account()?.why === "trust" ? "Claude doesn't trust this folder yet." : this.on?.account ? "Its connectors couldn't be read." : "Herdr can't tell which Claude account it runs on."; }
   // What a start does while there's no list to go by.
   without() { return this.blank().replace(/\.$/, ", so it starts without any."); }
   look() { this.for = null; }
   view(s = null) { return (this.items ?? []).map((c) => ({ ...c, on: isOn(c.id, this.uses, s?.picks) })); }
   // Those on that the agent wouldn't get, since their tools couldn't be read.
-  blind(items) { const x = this.account()?.tools; return x && !reading(x) && (x.names || x.failed) ? blindOf(items, x.names) : []; }
+  blind(items) { const x = this.account()?.tools; return x && !reading(x, Date.now(), TOOLS_RUN_MS) && (x.names || x.failed) ? blindOf(items, x.names) : []; }
 
   // --- the Start card ---
 
@@ -114,7 +114,7 @@ export class UsesPart {
   menu(t, s, pick) {
     const say = (text) => div().id("task-uses-say").text_size(12.5).text_color(t.muted).child(text), l = this.view(s);
     if (this.state(s) !== "list") return [say(this.without())];
-    if (!l.length) return [say("Its Claude account has no connectors.")];
+    if (!l.length) return [say("It has no connectors.")];
     const off = this.blind(l), old = this.account()?.failed ? ` This list is from ${agoWords(this.account().at).replace(/^(at|on) /, "")}: it couldn't be read again.` : "";
     return [h_flex().id("task-uses").gap(7).flex_wrap().children(l.map((c) => h_flex().id(`task-uses-${c.id}`).h(26).px(10).gap(6).flex_none().items_center().rounded(13).border_1().border_color(c.on ? t.accent : t.input).bg(c.on ? t.selected : t.background)
       .text_size(13).text_color(c.on ? t.foreground : t.muted).when(Boolean(NOTES[c.state]), (el) => el.tooltip(NOTES[c.state])).cursor_pointer().hover((x) => x.text_color(t.foreground))
@@ -141,7 +141,7 @@ export class UsesPart {
     const st = this.for === "setup" ? this.state() : "wait", x = this.account(), say = (id, text) => div().id(id).text_size(12.5).text_color(t.muted).child(text);
     const again = ui.link("uses-again", "Try again", (cx) => { this.for = null; cx.notify(); });
     const out = [div().id("uses-head").mt(22).text_size(13.5).font_medium().child("What its agents can use"),
-      div().mt(3).mb(6).text_size(12.5).text_color(t.muted).child("For the agents that Start puts on a task. You can change it there for one task.")];
+      div().mt(3).mb(6).text_size(12.5).text_color(t.muted).child("For the agents that Start puts on a task. You can change it there for one task. A project's own connectors show there.")];
     if (st === "wait") return [...out, say("uses-reading", "Reading…")];
     if (st !== "list") return [...out, h_flex().gap(10).items_center().flex_wrap().child(say("uses-blank", `${this.blank()} Its agents start without any until they can be.`)).child(again)];
     const l = this.view();

@@ -154,14 +154,16 @@ export async function authStatus(account, { bin = claudeBin() } = {}) {
   return s ? { signedIn: s.signedIn, email: s.email } : { signedIn: null };
 }
 
-// What Claude loads on an account, stopped at its init event: { servers: [{ name, status }], tools: [names] }.
-export async function probe(account, { bin = claudeBin(), timeout = 60000 } = {}) {
+// What Claude loads on an account, stopped at its init event: { servers: [{ name, status }], tools: [names] }. In an empty folder,
+// or in cwd, with that project's servers. Such a run asks about nothing: it starts a folder's .mcp.json servers whether they were
+// approved or not (measured with 2.1.354), so the ones that weren't are named in off, and cwd is one that Claude trusts.
+export async function probe(account, { bin = claudeBin(), timeout = 60000, cwd = null, off = [] } = {}) {
   if (!bin) throw new RunError("missing", "Claude Code isn't installed on this Mac (no claude on Herdr's PATH)");
-  const dir = runDir();
+  const dir = cwd ? null : runDir();
   let init = null;
-  const r = await run(bin, ["-p", "Reply with ok.", ...BASE_ARGS, "--settings", JSON.stringify(SETTINGS)], { env: envFor(account), cwd: dir, timeout,
+  const r = await run(bin, ["-p", "Reply with ok.", ...BASE_ARGS, "--settings", JSON.stringify(off.length ? { ...SETTINGS, disabledMcpjsonServers: off } : SETTINGS)], { env: envFor(account), cwd: cwd ?? dir, timeout,
     onLine: (e) => { if (e?.type === "system" && e.subtype === "init") { init = e; return false; } return true; } });
-  dropDir(dir);
+  if (dir) dropDir(dir);
   if (!init) {
     if (AF.saysSignedOut(`${r.stdout}\n${r.stderr}`)) throw new RunError("signed-out", "This Claude account is signed out: sign in again in Settings > Accounts");
     throw new RunError(r.timedOut ? "timeout" : "failed", r.timedOut ? "Claude took over a minute to start" : "Claude didn't start on this account");
@@ -171,11 +173,12 @@ export async function probe(account, { bin = claudeBin(), timeout = 60000 } = {}
   return { servers, tools };
 }
 // Claude's own list of an account's connectors and servers (`claude mcp list`), as it prints it: names and states, no model turn.
-// In an empty folder, so no project's servers are in it, and none that's a program is started.
-export async function mcpList(account, { bin = claudeBin(), timeout = 40000 } = {}) {
+// In an empty folder, so no project's servers are in it, and none that's a program is started; or in cwd, a folder that Claude
+// trusts, with that project's. A .mcp.json server that isn't approved is listed and not started.
+export async function mcpList(account, { bin = claudeBin(), timeout = 40000, cwd = null } = {}) {
   if (!bin) throw new RunError("missing", "Claude Code isn't installed on this Mac (no claude on Herdr's PATH)");
-  const dir = runDir(), r = await run(bin, ["mcp", "list"], { env: envFor(account), cwd: dir, timeout });
-  dropDir(dir);
+  const dir = cwd ? null : runDir(), r = await run(bin, ["mcp", "list"], { env: envFor(account), cwd: cwd ?? dir, timeout });
+  if (dir) dropDir(dir);
   if (r.code !== 0) throw new RunError(r.timedOut ? "timeout" : "failed", "Claude didn't list its connectors");
   return r.stdout;
 }

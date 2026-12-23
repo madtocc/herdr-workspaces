@@ -879,7 +879,7 @@ function namesHost(text, host) {
   return l.slice(0, -1).some((_, i) => { const h = l.slice(i).join("."); for (let at = text.indexOf(h); at >= 0; at = text.indexOf(h, at + 1)) if (!/[\p{L}\p{N}-]/u.test(text.slice(at - 1, at) + text.slice(at + h.length, at + h.length + 1))) return true; return false; });
 }
 // Seven digits or more that belong together, unless they're a date or two years.
-const isNumber = (s) => [...s.matchAll(/\p{Nd}(?:[\s().\/+-]{0,3}\p{Nd})+/gu)].some(([m]) => m.replace(/\P{Nd}/gu, "").length > 6 && !/^(\d{4}([-./])\d\d?\2\d\d?|\d\d?([-./])\d\d?\3\d{2,4}|(19|20)\d\d ?[-/] ?(19|20)\d\d)$/.test(m));
+const isNumber = (s) => [...s.matchAll(/\p{Nd}(?:[\s().\/+-]{0,3}\p{Nd})+/gu)].some(([m]) => m.replace(/\P{Nd}/gu, "").length > 6 && !/^(\d{4}([-./])\d\d?\2\d\d?|\d\d?([-./])\d\d?\3\d{2,4}|(19|20)\d\d(?: ?[-/] ?| )(19|20)\d\d)$/.test(m));
 const STREET = [
   /(?<![\p{L}\p{N}])\p{Nd}+\p{L}?,? (?:[\p{L}\p{N}.'’-]+ ){1,4}(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd|square|sq|court|ct|terrace|highway|hwy|close|crescent|way)(?!\p{L})/iu,
   /(?<!\p{L})(?:via|viale|vicolo|piazza|piazzale|corso|largo|strada|rua|avenida|av\.?|travessa|praça|praca|alameda|calle|plaza|paseo|carrer|rue|quai|impasse|chemin|avenue|boulevard|place) (?:[\p{L}.'’-]+,? ){1,5}(?:n[.º°]* ?)?\p{Nd}+/iu,
@@ -893,27 +893,40 @@ function isAddress(q) {
   return isNumber(q) || STREET.some((r) => r.test(q));
 }
 const isKey = (q) => redact(q) !== q || /\[secret removed\]/i.test(q) || splitKeys(q).some((w) => w.length > 19 && /\p{L}/u.test(w) && /\p{N}/u.test(w)) || isGrouped(q) || isPassword(q);
-// A key written in three groups or more of 4 to 6: joined by "-" with a digit, all capitals or all as long as each other; or
-// apart, each in capitals and digits with one digit among them, or each with both letters and digits.
+// Words with digits that are no secret: a year or a version, a size ("512GB", "1080p", "4-digit") and what a format, a chip or a
+// product is called ("SHA256", "uuid7", "GPIO18").
+const YEAR = /^(?:(?:19|20)\d\d|v?\d+(?:\.\d+)+.*)$/i, SIZE = /^\d+(?:[.,]\d+)?-?(?:[kmgt]i?b|[kmgt]bps|[kmg]?hz|p|k|fps|dpi|mah|k?w|v|[mckn]?m|k?g|mg|ml|bits?|bytes?|digits?|chars?|characters?|letters?|words?|days?|hours?|h|min|ms|pins?)$/i;
+const CALLED = /^(?:sha|md|pbkdf|argon|scrypt|bcrypt|aes|rsa|rs|es|hs|ps|ed|x|p|base|oauth|fido|totp|wpa|uuid|u?int|bigint|float|utf|erc|bep|web|gpio|gpt|ipv|tls|http|ios|esp|usb|pci|ddr|cl|f|m|d|a)-?v?\d{1,5}(?:[-/.]\d+)?$/i;
+const isPlain = (w) => YEAR.test(w) || SIZE.test(w) || CALLED.test(w) || /^1password$/i.test(w);
+const bareWord = (w) => w.replace(/^["'“‘«(\[]+|["'”’»)\],.;:!?]+$/g, "");
+// A key written in three groups or more of 4 to 6: joined by "-" with a digit, all capitals or all as long as each other. Or
+// apart, with letters and digits mixed in two of them: of three groups, not just letters and then a number, as products and
+// flights have ("CL30", "LH1234"). Or four in capitals and digits, all as long.
 function isGrouped(q) {
   if ([...q.matchAll(/(?<![\p{L}\p{N}-])[A-Za-z0-9]{4,6}(?:-[A-Za-z0-9]{4,6}){2,}(?![\p{L}\p{N}-])/gu)].some(([m]) => /\d/.test(m) || m === m.toUpperCase() || new Set(m.split("-").map((g) => g.length)).size === 1)) return true;
-  const words = q.split(/\s+/).map((w) => w.replace(/^["'(]+|[?.,;:!"')]+$/g, ""));
-  return [/^[A-Z0-9]{4,6}$/, /^(?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9]{4,6}$/].some((like) => {
-    let run = [];
-    return words.some((w) => { run = like.test(w) ? [...run, w] : []; return run.length > 2 && run.some((x) => /\d/.test(x)); });
-  });
+  const runs = [[]], mixed = (w) => /\d/.test(w) && /[A-Za-z]/.test(w);
+  for (const w of q.split(/\s+/).map(bareWord)) if (/^(?:[A-Z0-9]{4,6}|(?=.*\d)[A-Za-z0-9]{4,6})$/.test(w) && !YEAR.test(w) && !SIZE.test(w) && !/^[A-Za-z]+(?:19|20)\d\d$/.test(w)) runs.at(-1).push(w); else runs.push([]);
+  return runs.some((r) => (r.length > 2 && r.filter((w) => mixed(w) && !/^[A-Za-z]+\d+$/.test(w)).length > 1) || (r.length > 3 && (r.filter(mixed).length > 1 || (r.some((w) => /\d/.test(w)) && r.every((w) => w === w.toUpperCase() && w.length === r[0].length)))));
 }
-const SECRET_WORD = "(?<![\\p{L}\\p{N}_-])(?:password|passcode|pin|token|key)(?:\\s+(?:code|number))?(?![\\p{L}\\p{N}_-])";
-// Such a word with what reads as its value: after ":" or "=", "my … is", four groups of four (an app's password), or a word
-// right after it with a digit or a sign in it that's no year and no version.
+// The words for a secret, and what reads as its value, with four words between them at most: for a password anything with a digit or a
+// sign in it, for a PIN or a code a number, for a key or a token letters and digits, long unless a ":" or "=" comes first.
+const secretWord = (w) => `(?<![\\p{L}\\p{N}_-])(?:${w})(?![\\p{L}\\p{N}_-])`;
+const PASS = "password|passcode|passphrase|passwd|pwd|pass\\s?word|senha|contrase[nñ]a|passwort|kennwort|mot\\s+de\\s+passe", CODE = "pin|otp|code|codice|código|codigo", TOKEN = "(?:api|access|secret|auth|private|license|licence)[-_ ]?(?:key|token)|key|token|secret";
+const SECRETS = [[PASS, (v) => /[\p{Nd}!@#$%^&*]/u.test(v)], [CODE, (v) => /^\d{4,8}$/.test(v)], [TOKEN, (v) => v.length > 7 && /\p{L}/u.test(v) && /\p{Nd}/u.test(v)]].map(([w, like]) => [new RegExp(secretWord(w), "giu"), like]);
 const PASSWORD = [
-  new RegExp(`${SECRET_WORD}\\s*[:=]\\s*\\S{4,}`, "iu"),
-  new RegExp(`(?<![\\p{L}])(?:my|our)\\s+(?:\\p{L}+\\s+)?${SECRET_WORD}\\s+(?:is|was)\\s+\\S{4,}`, "iu"),
-  /(?<![\p{L}\p{N}_-])(?:password|passcode)\s+(?:is\s+)?(?:[a-z]{4}[ -]){3}[a-z]{4}(?![\p{L}\p{N}])/iu,
+  // After ":" or "=": whatever it is after a password, unless a question goes on there; after the others something with a digit.
+  new RegExp(`${secretWord(PASS)}\\s*[:=]\\s*(?!(?:what|how|why|which|when|where|who|is|are|do|does|can|should|value|string)(?!\\p{L}))\\S{4,}`, "iu"),
+  new RegExp(`${secretWord(`${CODE}|${TOKEN}`)}\\s*[:=]\\s*(?=\\S*\\p{Nd})\\S{4,}`, "iu"),
+  new RegExp(`(?<![\\p{L}])(?:my|our)\\s+(?:\\p{L}+\\s+)?${secretWord(`${PASS}|${CODE}|${TOKEN}`)}\\s+(?:is|was)\\s+\\S{4,}`, "iu"),
+  new RegExp(`${secretWord(PASS)}\\s+(?:is\\s+)?(?:[a-z]{4}[ -]){3}[a-z]{4}(?![\\p{L}\\p{N}])`, "iu"),
 ];
+// A code that's no secret: "error code 1603", "zip code 10115", "NAICS code 541511".
+const OPEN_CODE = /(?:(?<!\p{L})(?:error|status|exit|country|area|zip|postal|post|source|color|colour|reason|return|stop|response|model|dialing|dialling|bar|qr|product|tax|airport|stock)|(?<![\p{L}\p{N}])(?!(?:OTP|PIN|SMS|MFA|TAN)(?!\p{L}))[A-Z]{2,6})\s+$/u;
 function isPassword(q) {
-  return PASSWORD.some((r) => r.test(q)) || [...q.matchAll(new RegExp(`${SECRET_WORD}\\s+(?:(?:is|was)\\s+)?(\\S+)`, "giu"))]
-    .map((m) => m[1].replace(/^["'(]+|[?.,;:!"')]+$/g, "")).some((v) => v.length > 3 && /[\p{Nd}!@#$%^&*]/u.test(v) && !/^(?:(?:19|20)\d\d|v?\d+(?:\.\d+)+.*)$/i.test(v));
+  return PASSWORD.some((r) => r.test(q)) || SECRETS.some(([word, like]) => [...q.matchAll(word)].some((m) => {
+    if (/^c[oó]d/i.test(m[0]) && OPEN_CODE.test(q.slice(0, m.index))) return false;
+    return q.slice(m.index + m[0].length).split(/\s+/).map(bareWord).filter((w) => /[\p{L}\p{N}]/u.test(w)).slice(0, 5).some((v) => v.length > 3 && !isPlain(v) && like(v));
+  }));
 }
 const splitKeys = (q) => q.split(/[^\p{L}\p{N}_+/=.~-]+/u);
 const isMixed = (q) => splitWords(q.replace(/[µμ]/g, "u")).some((w) => /\p{Script=Latin}/u.test(w) && /[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}]/u.test(w));

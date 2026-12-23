@@ -20,7 +20,7 @@ import { LookWork } from "./assistlook.js";
 import { ASKS_NEW, WENT_ON, questionOf, sendReply } from "./askfacts.js";
 import { START_WAIT_MS, RESULT_MAX, QUESTION_MAX, CLOSING, long, move, putRow, logged, emptyBody, linksIn, follow as toState, presetMark, denyArgs, taskLabel } from "./assistfacts.js";
 import { Conns } from "./assistconns.js";
-import { grant, cleanShown, connectorsOf, readOnly, listed, nameOf } from "./usesfacts.js";
+import { grant, cleanShown, connectorsOf, listed, nameOf } from "./usesfacts.js";
 
 export const LOOK_MS = 2000;
 const HELD = 1500;           // a state counts once two looks in a row saw it
@@ -117,7 +117,7 @@ export class AssistWork {
   // Whether a program has Claude's connectors. One that isn't known may be Claude by another name.
   isClaude(program) { return !["codex", "pi", "agy", "grok", "opencode"].includes(program); }
   // The connectors and tools its agent mustn't have, by what Start showed (asked.uses: { shown, without, picks }), what Setup says
-  // and what its account has at this moment. Throws, in the words the page shows, when the agent would get more than was shown,
+  // and what there is at this moment in the folder it starts in (a new worktree has its project's). Throws, in the words the page shows, when the agent would get more than was shown,
   // or less without the card saying so.
   async denied(a, asked, preset) {
     const { program, account } = await this.engineOf(preset);
@@ -125,15 +125,10 @@ export class AssistWork {
     const { file } = await this.files.assistant(), shown = cleanShown(asked.uses?.shown), without = Array.isArray(asked.uses?.without) ? asked.uses.without : [];
     // The card couldn't name them: it said that the agent starts without any.
     if (!shown) return grant({}).deny;
-    let servers = account ? await this.conns.servers(a, account) : null, tools = null;
+    const now = account ? await this.conns.tools(a, { account, folder: this.folderOf(asked.ws, asked.project) }) : null, servers = now?.servers;
     if (!servers) throw new Error("Herdr can't tell any more what its account has. Look again.");
-    if (Object.keys(shown).some((id) => readOnly(id) && shown[id].on && !without.includes(id))) {
-      const now = await this.conns.tools(a, account);
-      tools = now?.names ?? null;
-      servers = [...servers, ...(now?.servers ?? [])];
-    }
-    const g = grant({ shown, uses: file.uses, servers, tools, without });
-    if (g.more.length) throw new Error(`Its account has ${listed(g.more)} now, which wasn't in the list. Look again.`);
+    const g = grant({ shown, uses: file.uses, servers, tools: now.names ?? null, without });
+    if (g.more.length) throw new Error(`It would have ${listed(g.more)} now, which wasn't in the list. Look again.`);
     const named = (id) => connectorsOf(servers).find((c) => c.id === id)?.name ?? nameOf(id);
     if (g.blind.length) throw new Error(`${listed(g.blind.map(named))} couldn't be read just now, so its agent would start without ${g.blind.length === 1 ? "it" : "them"}. Press Start again if that's fine.`);
     return g.deny;
