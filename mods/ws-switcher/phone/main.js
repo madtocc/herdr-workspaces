@@ -1,0 +1,104 @@
+// Runs the Mac's part for phones (worker.js) in the desktop login. launchd starts it through `serve`, from the copy in
+// ~/.herdr/phone/app, and starts it again after any end but a clean one: exit 0 means it was turned off, 3 that an
+// update is in place.
+//
+//   main.js              run
+//   main.js --selftest   whether these files load and work, touching nothing: "ok"
+
+import fs from "node:fs";
+import path from "node:path";
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { place, Updates, installedHash } from "./install.js";
+import { parseList } from "./book.js";
+import { edit, lineFor, settling } from "./keysfile.js";
+import { codeText, oneTimeKey, newId } from "./code.js";
+import { qr } from "./qr.js";
+import { Frames, message } from "./line.js";
+import { lookAround, Awake, EVERY } from "./around.js";
+import { ask, verdict } from "./ask.js";
+import { Worker } from "./worker.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+function selftest() {
+  const is = (x, what) => { if (!x) throw new Error(`selftest: ${what}`); };
+  const id = newId("p"), { key, seed } = oneTimeKey();
+  const line = lineFor({ id, key, kind: "live", dir: "/tmp/x" });
+  is(edit("a\n", new Map([[id, line]]), true) === `a\n${line}\n` && edit(`a\n${line}\n`, new Map([[id, null]])) === "a\n", "authorized_keys");
+  is(qr(codeText({ end: 1e12, port: 22, address: "100.64.0.1", seed, hostKey: key, user: "sam" })).length >= 41, "the code");
+  is(new Frames().feed(message({ call: "hello" })).length === 1, "frames");
+  is(parseList('{"v":1,"phones":[]}').length === 0 && verdict('{"can":true,"ok":true}').ok && !verdict("").ok, "the list");
+  is(typeof Worker === "function", "the worker");
+}
+
+const two = (n) => String(n).padStart(2, "0");
+const log = (...a) => { const d = new Date(); console.log(`${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`, ...a); };
+
+// launchd holds the log open, so it's cut in place: its last 200 KB once it's over 1 MB.
+function trimLog(file) {
+  try { if (fs.statSync(file).size > 1e6) { const b = fs.readFileSync(file).subarray(-200000); fs.writeFileSync(file, b.subarray(b.indexOf(10) + 1)); } } catch {}
+}
+
+// This Mac's own key, which the code carries so the phone knows it's this Mac. macOS makes it when someone first comes in
+// over Remote Login, so on a new Mac this asks its own Remote Login for it once.
+async function hostKey(port) {
+  try { return fs.readFileSync("/etc/ssh/ssh_host_ed25519_key.pub", "utf8"); } catch {}
+  const out = await new Promise((done) => execFile("/usr/bin/ssh-keyscan", ["-T", "5", "-t", "ed25519", "-p", String(port), "127.0.0.1"], { timeout: 8000 }, (_e, o) => done(String(o ?? ""))));
+  return out.split("\n").find((l) => l && !l.startsWith("#"))?.split(" ").slice(1).join(" ") ?? "";
+}
+
+// The package's own notification, from this copy. launchd's PATH is bare: terminal-notifier and herdr-app are looked for
+// where they're usually put, so a press on it opens the page.
+function notifier(home, env = {}) {
+  const PATH = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", `${home}/.local/bin`].filter(Boolean).join(":");
+  return (title, body, group) => execFile(path.join(here, "..", "bin", "herdr-ws-notify"), ["--group", group, "--do", "ws-switcher.settings/phone", "{}", title, body], { timeout: 15000, env: { ...process.env, PATH, HOME: home, ...env } }, () => {});
+}
+
+// One worker at a time, two would take each other's codes away. macOS holds this lock as long as the program lives, also
+// for one that was started in the same moment. Node has no name for these flags: O_EXLOCK, and O_NONBLOCK to not wait.
+let only = null;
+function alone(file) {
+  try { only = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_NONBLOCK | 0x20, 0o600); return true; }
+  catch (e) { if (e.code === "EAGAIN") return false; throw e; }
+}
+
+async function main() {
+  process.umask(0o077);
+  const p = place(), s = p.standin ?? null; // s: only in a home that isn't the account's own
+  trimLog(`${p.dir}/worker.log`);
+  for (let i = 0; !alone(`${p.dir}/one`); i++) { // the one before this may still be ending
+    if (i >= 20) { log("another one is running"); process.exit(3); }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  // The stand-in is read again at each look, so a test can switch Tailscale off in it.
+  const now = () => place().standin ?? {};
+  const w = new Worker({
+    dir: p.dir, keysFile: p.keysFile, settingsFile: p.settingsFile, user: p.user, build: installedHash(p.dir), log,
+    ...(s ? {
+      port: s.port ?? 22, ...(s.from ? { from: s.from } : {}), hostKey: async () => now().hostKey ?? "", tellText: true,
+      ask: async ({ signal }) => { const a = now().ask ?? { ok: false, why: "refused" }; for (let t = 0; t < (a.after ?? 0) && !signal.aborted; t += 50) await new Promise((r) => setTimeout(r, 50)); return signal.aborted ? { ok: false, why: "refused" } : a; },
+      around: async () => ({ tailscale: null, remoteLogin: null, plugged: null, ...now().around }),
+      notify: (title, body) => fs.appendFileSync(`${p.dir}/notified`, `${JSON.stringify({ at: Date.now(), title, body })}\n`),
+      awake: { set: (on) => { if (on !== w.wasAwake) { w.wasAwake = on; fs.writeFileSync(`${p.dir}/awake`, String(on)); } } },
+    } : { ask, hostKey: () => hostKey(22), around: () => lookAround(p.user), notify: notifier(p.home), awake: new Awake() }),
+  });
+  const updates = new Updates({ dir: p.dir, node: process.execPath, log });
+  const end = (code) => { w.stop(code === 0 ? "off" : null); setTimeout(() => process.exit(code), Math.max(150, settling())); }; // the last words go out
+  const ended = () => { if (w.quit !== null) { const c = w.quit; w.quit = null; end(c); } };
+  process.on("SIGTERM", () => end(w.book.on() ? 3 : 0));
+  process.on("SIGINT", () => end(w.book.on() ? 3 : 0));
+  process.on("unhandledRejection", (e) => log("unhandled:", String(e?.stack ?? e)));
+  if (!w.book.on()) { log("it's off"); w.stop("off"); process.exit(0); }
+  await w.start();
+  log(`running (pid ${process.pid}, ${w.d.build ?? "no copy"})`);
+  const busy = (fn) => { let on = false; return async () => { if (w.stopped) return ended(); if (on) return; on = true; try { await fn(); } catch (e) { log("a look failed:", String(e?.message ?? e)); } on = false; ended(); }; };
+  setInterval(busy(() => { w.look(); if (updates.due(w.idle())) end(3); }), 1000);
+  setInterval(busy(() => w.see()), s?.every ?? EVERY);
+  setInterval(busy(async () => { await updates.look(); w.trouble.update = updates.why; }), s?.updates ?? 60000);
+  ended();
+}
+
+if (process.argv[2] === "--selftest") {
+  try { selftest(); console.log("ok"); } catch (e) { console.error(String(e?.stack ?? e)); process.exit(1); }
+} else main().catch((e) => { log("couldn't start:", String(e?.stack ?? e)); process.exit(1); });

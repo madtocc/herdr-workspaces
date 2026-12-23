@@ -866,7 +866,7 @@ export default class Workspaces extends View {
     // "ws-tabs.view/<view>" does the same for all six, and is the one to bind: it works with the sidebar hidden);
     // "ws-switcher.show/<screen>/<workspace>" only shows it (a toast's action: Notes' Move to the board);
     // "ws-switcher.settings" opens or closes our Settings window (ws-settings) and
-    // "ws-switcher.settings/<section>" opens it on that section (features, agents, experimental, look, machines, …; extras is an alias for agents).
+    // "ws-switcher.settings/<section>" opens it on that section (features, agents, phone, experimental, look, machines, …; extras is an alias for agents).
     // "ws-switcher.show/board/<workspace>/<card>" also opens that card (a pull request's toast), and
     // "ws-switcher.show/board/<workspace>/<card>/reveal" shows it lit, with no dialog (Specs' Open on board).
     // "ws-switcher.history-at/<app>/<id>[/<workspace>]" opens History at a conversation (a put-back wipe).
@@ -1432,6 +1432,15 @@ export default class Workspaces extends View {
         const lead = this.win.leads();
         if (lead === null) return;
         if (!on || running) { b.tries = 0; b.failed = false; }
+        // Herdr on your phone (herdr-ws-phone, macOS): its own program runs from login on; if it's turned on and isn't
+        // there when Herdr opens, it's started, once. Settings > Phone says so when that didn't help.
+        if (lead && !b.phone && window()?.platform === "macos") {
+          b.phone = true;
+          if (((await readTextFile(`${home()}/.herdr/phone/switch`).catch(() => null)) ?? "").trim() === "on") {
+            exec("env", [`HOME=${home()}`, `${appHome()}/mods/ws-switcher/bin/herdr-ws-phone`, "--start"], { timeout: 60000 })
+              .then((r) => { if (r.code) console.log(`ws-switcher: herdr-ws-phone --start: ${String(r.stderr).trim()}`); }, () => {});
+          }
+        }
         // On but not running (the computer restarted, or it stopped): start it. After
         // three tries, this copy runs them while Herdr is open, and says so once.
         if (lead && on && !running && !b.failed && now - b.tried > 20000) {

@@ -1,8 +1,11 @@
-// Needs you: everything waiting on a person, in six sections, for herdr-ws-inbox (bin/herdr-ws-inbox)
+// Needs you: everything waiting on a person, in seven sections, for herdr-ws-inbox (bin/herdr-ws-inbox)
 // and the Needs you screen (ws-inbox). No imports, so `node` can test it. Copied, the same, in
 // ws-switcher and ws-inbox; scripts/sync-from-home.sh refuses copies that differ.
 //
 // The sections, in order:
+//   mac      This Mac: a phone that was added (Settings > Phone), until someone dismisses it or takes the phone out
+//            (macSection, from ~/.herdr/phone/phones.json). It belongs to no workspace, so every scope shows it, and
+//            its heading is only there with a row under it
 //   blocked  Blocked agents & failed runs: the bell's own Needs you rows (notif.js buildItems) that are
 //            an agent or a helper waiting on you, or an automation run that needs you, failed, timed
 //            out, needs a sign-in or whose check failed; and, while unread, the red updates of a run
@@ -24,6 +27,7 @@
 // leaves out (agents, specs and review), so the bell and Needs you never disagree about what needs you.
 
 export const SECTIONS = [
+  { key: "mac", title: "This Mac", bare: true },
   { key: "blocked", title: "Blocked agents & failed runs" },
   { key: "agents", title: "From always-on agents" },
   { key: "allow", title: "Checks & scripts to allow" },
@@ -39,7 +43,22 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export const emptySections = () => Object.fromEntries(SECTIONS.map((s) => [s.key, []]));
 export const totalOf = (sections) => SECTIONS.reduce((n, s) => n + arr(obj(sections)[s.key]).length, 0);
+// A section as it's listed: one marked bare only with something in it.
+export const headed = (s, n) => !s.bare || n > 0;
 export const countsOf = (sections) => Object.fromEntries(SECTIONS.map((s) => [s.key, arr(obj(sections)[s.key]).length]));
+
+// --- this Mac ---
+
+// phones: ~/.herdr/phone/phones.json's text. A phone is on the list once it came in with its own key (confirmed);
+// seen is its Dismiss here. A list that can't be read has no rows (Settings > Phone says so).
+export function macSection(text) {
+  let list = [];
+  try { list = JSON.parse(text ?? "null")?.phones; } catch {}
+  return arr(list).filter((p) => p && typeof p.id === "string" && p.confirmed && !p.removed && !p.seen).map((p) => {
+    const title = `A phone was added: ${p.name}`, reason = "It can open your sessions and answer specs. If it isn't yours, remove it.";
+    return { key: `phone:${p.id}`, workspace: null, global: true, kind: "phone", id: p.id, name: String(p.name ?? ""), at: p.added ?? null, title, reason, place: "Settings · Phone", text: `${title} — ${reason}` };
+  });
+}
 
 // --- the bell's rows ---
 
@@ -315,6 +334,7 @@ export function scoped(sections, ids, all = false) {
 // The JSON herdr-ws-inbox --json prints: { scope, workspaces, total, counts, sections }, each item its plain
 // fields (no bell row, no colours).
 const PUBLIC = {
+  mac: ["kind", "id", "name", "title", "reason"],
   blocked: ["workspace", "kind", "name", "status", "summary", "terminal", "runId", "global", "place", "detail"],
   agents: ["workspace", "agent", "agentName", "findingId", "title", "reason", "next", "due", "demo"],
   allow: ["workspace", "name", "part", "global", "detail"],
@@ -347,9 +367,10 @@ export function inboxText({ scope, workspaces, sections, names = {}, notes = [] 
     L.push(`Needs you ${where} (${plural(total, "item")})`);
     for (const s of SECTIONS) {
       const list = arr(obj(sections)[s.key]);
+      if (!headed(s, list.length)) continue;
       L.push("", `${s.title} (${list.length})`);
       for (const it of list) {
-        const label = it.workspace == null ? (it.global ? "[every workspace] " : scope === "all" ? "[no workspace] " : "") : scope === "all" ? `[${it.workspace}] ` : "";
+        const label = s.key === "mac" ? "" : it.workspace == null ? (it.global ? "[every workspace] " : scope === "all" ? "[no workspace] " : "") : scope === "all" ? `[${it.workspace}] ` : "";
         L.push(`  ${label}${it.text}`);
       }
     }

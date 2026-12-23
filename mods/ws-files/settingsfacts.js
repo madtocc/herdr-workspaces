@@ -38,6 +38,14 @@ export const EXPERIMENTS = [
     why: "It has been tried on one feature in one workspace with one agent. Keeping decisions in a repo through a pull request, and reviewing a pull request against a spec, haven't run against GitHub yet. Only an agent's own rules stop it accepting or checking in your name. Maps isn't built.",
     recipe: "Two switches",
   },
+  {
+    key: "phone",
+    title: "Phone",
+    what: "Adds the page Phone to this window. There you turn on Herdr on your phone. While this is off the page is gone and no phone gets in, and your phones stay on its list.",
+    why: "The app isn't public yet and can't be downloaded. Without it the page does nothing for you.",
+    recipe: "Settings > Phone",
+    only: "macos",
+  },
 ];
 
 // Whether Specs is on: the "specs" experiment (it was an add-on in Settings > Features before it was

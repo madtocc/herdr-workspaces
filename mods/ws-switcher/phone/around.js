@@ -1,0 +1,79 @@
+// What a phone needs around the worker, looked at every 10 seconds: Tailscale, Remote Login, whether this account may use
+// it, and power. It only reads. And what follows: one notification when something went off, and keeping the Mac awake.
+
+import fs from "node:fs";
+import { execFile, spawn } from "node:child_process";
+
+const run = (cmd, args, env) => new Promise((done) => {
+  execFile(cmd, args, { timeout: 5000, maxBuffer: 8e6, env: env ? { ...process.env, ...env } : process.env }, (e, out) => done({ code: e ? (typeof e.code === "number" ? e.code : 1) : 0, late: Boolean(e?.killed), out: String(out ?? "") }));
+});
+
+// Homebrew's, the installer's, or the app's own program, which answers as the command too.
+const TAILSCALE = ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"];
+
+// { state: "on" | "off" | "missing", ends: when this Mac's sign-in there ends (ms, null: never or unknown), address }
+export function readTailscale(out) {
+  let j = null;
+  try { j = JSON.parse(out); } catch {}
+  const address = j?.Self?.TailscaleIPs?.find((a) => /^100\.\d+\.\d+\.\d+$/.test(a)) ?? null;
+  const ends = Date.parse(j?.Self?.KeyExpiry ?? "");
+  return { state: j?.BackendState === "Running" && address ? "on" : "off", ends: Number.isFinite(ends) && ends > 0 ? ends : null, address };
+}
+export const readListening = (out, port = 22) => new RegExp(`^tcp\\S*\\s+\\d+\\s+\\d+\\s+(\\*|[\\d.:a-f]+)\\.${port}\\s+\\S+\\s+LISTEN`, "m").test(out);
+
+// A look that took too long says nothing: null, and the last answer stays.
+export async function lookAround(user) {
+  const cli = TAILSCALE.find((f) => fs.existsSync(f));
+  const [ts, net, may, power] = await Promise.all([
+    cli ? run(cli, ["status", "--json", "--peers=false"], { TAILSCALE_BE_CLI: "1" }) : null,
+    run("/usr/sbin/netstat", ["-an", "-p", "tcp"]),
+    // Without this group every account may use Remote Login: 64 is "no such group", 67 "not in it".
+    run("/usr/sbin/dseditgroup", ["-o", "checkmember", "-m", user, "com.apple.access_ssh"]),
+    run("/usr/bin/pmset", ["-g", "batt"]),
+  ]);
+  return {
+    tailscale: !cli ? { state: "missing", ends: null, address: null } : ts.late ? null : readTailscale(ts.out),
+    remoteLogin: net.late || may.late ? null : { on: readListening(net.out), allowed: may.code !== 67 },
+    plugged: power.late || !power.out ? null : /'AC Power'/.test(power.out),
+  };
+}
+
+export const EVERY = 10000;
+const SETTLE = 30000; // after waking up, and after the start: Tailscale takes a moment to come back
+const LOOKS = 3;
+
+// When to say that Tailscale or Remote Login went off: off in three looks in a row, once, and again only after it was on.
+// told: what was said before this worker started ({ tailscale, login }), so an update of ours doesn't say it twice.
+export class Outages {
+  constructor(now, told = {}) { this.told = { tailscale: told.tailscale === true, login: told.login === true }; this.count = { tailscale: 0, login: 0 }; this.at = now; this.from = now + SETTLE; }
+  // on: { tailscale, login } as this look found them; phones: whether anyone is on the list. Answers what to say now.
+  look(now, on, phones) {
+    if (now - this.at > 2 * EVERY + 5000) { this.from = now + SETTLE; this.count = { tailscale: 0, login: 0 }; } // it slept
+    this.at = now;
+    const say = [];
+    for (const k of ["tailscale", "login"]) {
+      if (on[k]) { this.count[k] = 0; this.told[k] = false; continue; }
+      if (now < this.from) continue;
+      this.count[k]++;
+      if (this.count[k] >= LOOKS && !this.told[k] && phones) { this.told[k] = true; say.push(k); }
+    }
+    return say;
+  }
+}
+
+// Keeps the Mac from falling asleep by itself while wanted. The screen still goes off, a closed lid still sleeps it, and
+// it ends with this process even when that's killed (-w).
+export class Awake {
+  constructor(start = () => spawn("/usr/bin/caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" })) { this.start = start; this.child = null; }
+  set(want) {
+    if (want && !this.child) {
+      const c = this.child = this.start(), gone = () => { if (this.child === c) this.child = null; };
+      c.on("exit", gone);
+      c.on("error", gone);
+    } else if (!want && this.child) {
+      const c = this.child;
+      this.child = null;
+      c.kill();
+    }
+  }
+}

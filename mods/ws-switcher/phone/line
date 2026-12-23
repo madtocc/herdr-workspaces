@@ -1,0 +1,9 @@
+#!/bin/sh
+# What sshd starts for a phone's key: joins the phone to the worker's socket for that key, and says why when it can't.
+# It starts nothing and needs no Node: /bin/sh and /usr/bin/nc come with macOS. $1 is an id the Mac made.
+case ${1:-} in '' | *[!a-z0-9-]*) exit 64 ;; esac
+run=${0%/*}/run
+/usr/bin/nc -U "$run/$1.sock" 2>/dev/null && exit 0
+why=$(/usr/bin/head -c 40 "$run/why" 2>/dev/null)
+case $why in *[!a-z-]*) why= ;; esac
+printf 'HRDRPH1 %s\n' "${why:-not-running}"
