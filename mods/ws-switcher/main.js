@@ -1218,7 +1218,8 @@ export default class Workspaces extends View {
     cx.spawn(async (cx) => {
       const gen = this.arrangeGen;
       const saved = await loadOrder();
-      const defs = await loadDefs(saved);
+      const noFile = [];
+      const defs = await loadDefs(saved, noFile);
       this.loaded = true;
       // A workspace.jsonc that read before and doesn't now (a save with a mistake): said once, not only in
       // the menu row's tooltip. Not at start: a file broken then is the row's dim name and tooltip.
@@ -1234,6 +1235,7 @@ export default class Workspaces extends View {
       // What's shown already has a drag or group change being written: only a read
       // that began after it was written may replace it.
       if (!this.arranging && gen === this.arrangeGen) {
+        this.noFile = new Set(noFile); // together with defs: sync() looks at both
         if (JSON.stringify(defs) !== JSON.stringify(shared("workspaces.defs") ?? [])) setShared("workspaces.defs", defs);
         if (JSON.stringify(saved) !== JSON.stringify(shared("workspaces.order") ?? null)) setShared("workspaces.order", saved);
       }
@@ -1618,10 +1620,12 @@ export default class Workspaces extends View {
     const sp = spaces(), ps = panes(), now = Date.now();
     const assigned = { ...(shared("workspaces.assigned") ?? {}) };
     let changed = false;
-    // A workspace that's gone (deleted here or by hand): its spaces are decided again.
+    // A workspace that's gone (deleted here or by hand): its spaces are decided again. Not one whose folder is
+    // still there without its workspace.jsonc (moved away for a moment): its spaces stay its own, or they'd be
+    // another's for good.
     if (this.loaded) {
       for (const [id, ws] of Object.entries(assigned)) {
-        if (ws !== false && !defs.some((d) => d.id === ws)) { delete assigned[id]; this.known.add(id); changed = true; }
+        if (ws !== false && !defs.some((d) => d.id === ws) && !this.noFile?.has(ws)) { delete assigned[id]; this.known.add(id); changed = true; }
       }
     }
     for (const s of sp) {

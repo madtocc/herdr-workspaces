@@ -16,7 +16,11 @@ import { write, read } from "./book.js";
 
 export const LABEL = "dev.herdr.ws-phone";
 // What the worker needs beside this folder's own files.
-const BESIDE = ["package.json", "settingsfacts.js", "bin/herdr-ws-notify"];
+const BESIDE = [
+  "package.json", "settingsfacts.js", "bin/herdr-ws-notify",
+  "arrange.js", "hiddenwsfacts.js", "windowfacts.js", "notif.js", "inboxfacts.js", // what a phone reads
+  "bin/herdr-ws-spec", "specfacts.js", "runonfacts.js", "autofacts.js", "knobs.js", "tellfacts.js", "withdrawfacts.js", "slicetable.js", "mapfacts.js", "maps/engine.js",
+];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // A file or folder by what it is and not by its name: macOS takes a path in small letters, and one
@@ -64,7 +68,7 @@ function onlyOurs(f, me = process.getuid()) {
 function trusted(mod, names) {
   const seen = new Set(); // each folder once
   // Where each one really is, and every folder above that: a link may lead into a folder that others can write in.
-  for (const n of [...names, "phone", "bin", "."]) {
+  for (const n of [...names, "phone", "bin", "maps", "."]) {
     for (let at = fs.realpathSync(`${mod}/${n}`); !seen.has(at); at = path.dirname(at)) { onlyOurs(at); seen.add(at); }
   }
 }

@@ -1,5 +1,5 @@
-// Settings > Phone: what the page says, from what ~/.herdr/phone and the page itself know. No imports, so node can test
-// it: phoneView(s) answers the page as plain data, and phone.js draws it. Every sentence of the page is here.
+// Settings > Phone: what the page says, from what ~/.herdr/phone and the page itself know. It imports only pure files, so
+// node can test it: phoneView(s) answers the page as plain data, and phone.js draws it. Every sentence of the page is here.
 //
 // s: { now, home, on, used, alive, noNode, busy, kr, krAsk, notices, state, phones, awake, error, ui }
 //   on         the switch; used: it was turned on before
@@ -9,7 +9,11 @@
 //   state      state.json (worker.js state()), or null
 //   phones     phones.json's list, or null when it can't be read
 //   busy       "on" | "off" | "start" while that runs; error: { what, text } of the last one that failed
+//   workspaces what workspacesView() makes of the switches, or null while the switcher's list isn't there
 //   ui         { code, just, ren, rem, menu, gone, taken, kept }: what's open on the page
+
+import { arrange } from "./arrange.js";
+import { cleanHidden } from "./hiddenwsfacts.js";
 
 export const FRESH = 30000; // state.json older than this: the worker isn't there
 export const ADMIN_URL = "https://login.tailscale.com/admin/machines";
@@ -115,6 +119,53 @@ function boxes(s) {
   return out;
 }
 
+// --- Workspaces on the phone ---
+
+export const UNREAD = "Which workspaces are on can't be read, so phones get none. Switch on the ones you want.";
+
+// options.json's `off` as the worker reads it (phone/book.js options()): the ids that are off, or null when that can't be
+// read, and then none is on. text: the file's, null when it isn't there, undefined when it can't be opened. written:
+// switched.json's text ("" when it's there and can't be opened), or null when it isn't there. While it's there, a missing
+// options.json can't be read either, nor one that lost its list, unless switched.json says that none was off.
+export function offOf(text, written = null) {
+  if (text === undefined) return null;
+  if (text === null) return written === null ? [] : null;
+  let j;
+  try { j = JSON.parse(text); } catch { return null; }
+  if (!j || typeof j !== "object" || Array.isArray(j)) return null;
+  if (j.off === undefined && written !== null && !noneOff(written)) return null;
+  const off = j.off === undefined ? [] : j.off;
+  return Array.isArray(off) && off.every((x) => typeof x === "string") ? off : null;
+}
+const noneOff = (written) => { try { const { off } = JSON.parse(written); return Array.isArray(off) && off.length === 0; } catch { return false; } };
+const fold = (id) => String(id).normalize("NFC").toLowerCase(); // as phone/book.js compares ids
+const names = (list) => (list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list.at(-1)} are` : `${list[0]} is`);
+
+// defs, order: the switcher's list and order. off: offOf(); asked: { id: on } while a switch is on its way. open: Hidden is
+// unfolded. The row's words, and the inner page: { line, bad, count, sections: [{ title, link, rows: [{ id, name, on }] }] }.
+export function workspacesView({ defs, order, off, asked = {}, open = false }) {
+  const list = (defs ?? []).filter((d) => d && d.id), n = list.length, dark = new Set((off ?? list.map((d) => d.id)).map(fold));
+  const row = (d) => ({ id: d.id, name: d.name || d.id, on: asked[d.id] ?? !dark.has(fold(d.id)) });
+  const away = new Set(cleanHidden(order?.hidden, list.map((d) => d.id), list.find((d) => d.scratch)?.id ?? null));
+  const groups = [], loose = [], hidden = [];
+  for (const it of arrange(list, order)) for (const d of it.group ? it.members : [it.ws]) {
+    if (away.has(d.id)) hidden.push(row(d));
+    else if (!it.group) loose.push(row(d));
+    else { if (groups.at(-1)?.title !== it.group) groups.push({ title: it.group, rows: [] }); groups.at(-1).rows.push(row(d)); }
+  }
+  const all = [...groups.flatMap((g) => g.rows), ...loose, ...hidden], out = all.filter((r) => !r.on), on = n - out.length, gone = hidden.filter((r) => !r.on).length;
+  return {
+    line: !out.length ? `All ${n}` : `${on} of ${n}${out.length < 4 && off ? `. ${names(out.map((r) => r.name))} off.` : ""}`, bad: off ? null : UNREAD, count: out.length ? `${on} of ${n}` : `${n}`,
+    sections: [
+      ...groups,
+      loose.length && { title: groups.length ? "No group" : null, rows: loose },
+      hidden.length && { title: `Hidden in the switcher, ${hidden.length}${!open && gone ? `, ${gone} off` : ""}`, link: open ? "Hide" : "Show", rows: open ? hidden : [] },
+    ].filter(Boolean),
+  };
+}
+export const WORKSPACES = "Workspaces on the phone";
+export const WORKSPACES_ABOUT = "Of one that's off, a phone gets nothing: not its name, its sessions, its specs or its decisions. A terminal in another workspace can still open its files.";
+
 export const REMOVE_WORDS = (name) => `Remove ${name}? It's cut off within seconds, and what it kept is wiped the next time it reaches this Mac. What it typed into a terminal stays. Other apps on that phone keep their own access.`;
 
 export function phoneView(s) {
@@ -132,7 +183,7 @@ export function phoneView(s) {
     boxes: boxes(s),
     main: { title: "Herdr on your phone", about: n ? "" : "See what waits, open your sessions and answer, from an iPhone or an Android phone.", line: failed ?? line, bad: Boolean(failed), on: s.busy === "on" || (s.on && s.busy !== "off"), off: Boolean(s.busy),
       caption: s.on && s.notices === false ? { text: "Desktop notifications are off, so none comes when a phone is added, or when Tailscale or Remote Login goes off.", link: { label: "Turn them on in Features", act: "open-features" } } : null },
-    needs: null, off: null, gone: null, phones: null, awake: null,
+    needs: null, off: null, gone: null, phones: null, awake: null, workspaces: null,
   };
   if (!s.used && !s.on && !n) {
     if (!s.busy) view.needs = [
@@ -177,6 +228,7 @@ export function phoneView(s) {
   };
   if (s.on && s.busy !== "on" && s.busy !== "off") view.awake = { title: "Keep this Mac awake", about: "While it's plugged in and its lid is open. The screen still goes off and locks.", on: s.awake === true,
     line: !s.awake ? "Off: when this Mac sleeps, it doesn't answer your phone." : live && st.plugged === false ? "On battery now, so it can fall asleep and stop answering." : "", amber: Boolean(s.awake) };
+  if (view.awake && s.workspaces) view.workspaces = s.workspaces;
 
   // One filled button: what the person is in the middle of comes first, then the topmost. A red Remove stands alone.
   const mine = rows.some((r) => r.button?.kind === "primary" || r.k === "name" || r.k === "rename");

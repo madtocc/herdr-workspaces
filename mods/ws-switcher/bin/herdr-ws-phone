@@ -12,6 +12,7 @@
 //   herdr-ws-phone seen ID           dismiss its row in Needs you
 //   herdr-ws-phone told ID           the page showed that its line was taken out
 //   herdr-ws-phone awake on|off      keep this Mac awake while it's plugged in
+//   herdr-ws-phone workspace ID on|off   whether phones get anything of a workspace. Each is on until you switch it off
 //   herdr-ws-phone --uninstall       off, out of launchd, and all its lines out of ~/.ssh/authorized_keys
 //
 // Its files are in ~/.herdr/phone. A phone comes in over Remote Login, with a key of its own that can only start
@@ -36,7 +37,7 @@ if (!args.length || args.includes("--help") || args.includes("-h")) {
 if (process.platform !== "darwin") fail("mac", "this part is for a Mac");
 
 const { place, install, installedHash, packageHash, setSource, Job } = await import("../phone/install.js");
-const { Book, onList, cleanName, freeName, write } = await import("../phone/book.js");
+const { Book, onList, cleanName, freeName, write, workspaceIds, folderIds } = await import("../phone/book.js");
 const { change, lineFor, ours } = await import("../phone/keysfile.js");
 
 const mod = path.dirname(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))));
@@ -59,6 +60,8 @@ function tell(o, ms = 5000) {
     s.on("close", () => { clearTimeout(t); try { done(JSON.parse(text)); } catch { done(null); } });
   });
 }
+const workspaces = () => workspaceIds(`${at.home}/.herdr/workspaces`);
+const folders = () => folderIds(`${at.home}/.herdr/workspaces`); // what a repair of options.json switches off
 const state = () => { try { return JSON.parse(fs.readFileSync(book.file("state.json"), "utf8")); } catch { return null; } };
 
 async function begin() {
@@ -70,7 +73,7 @@ async function begin() {
   else {
     // As launchd: again after any end but a clean one.
     const log = fs.openSync(book.file("worker.log"), "a", 0o600);
-    spawn("/bin/sh", ["-c", 'while :; do /bin/sh "$1"; [ $? = 0 ] && exit; sleep 1; done', "serve", book.file("serve")], { detached: true, stdio: ["ignore", log, log], cwd: at.home }).unref();
+    spawn("/bin/sh", ["-c", 'while [ -e "$1" ]; do /bin/sh "$1"; [ $? = 0 ] && exit; sleep 1; done', "serve", book.file("serve")], { detached: true, stdio: ["ignore", log, log], cwd: at.home }).unref();
   }
   for (let i = 0; i < 40; i++) { if (await tell({ op: "look" })) return; await wait(250); }
   throw new Error("it doesn't answer yet; ~/.herdr/phone/worker.log may say why");
@@ -122,7 +125,8 @@ try {
     const text = [book.on() ? (here ? "on, running" : "on, not running") : "off",
       ...(here ? [`Tailscale ${s.tailscale.state}, Remote Login ${s.remoteLogin.on ? "on" : "off"}${s.experiment ? "" : ", its experiment in Settings is off, so no phone gets in"}`] : []),
       ...list.filter((p) => !p.removed).map((p) => `${p.id}  ${p.name}  ${p.online ? "connected now" : p.last ? `last connected ${new Date(p.last).toLocaleString()}` : ""}`)].join("\n");
-    out({ ok: true, on: book.on(), running: here, state: s, awake: book.options().awake, phones: list }, text);
+    const { awake, off } = book.options();
+    out({ ok: true, on: book.on(), running: here, state: s, awake, off: off && [...off], phones: list }, text); // off: null when it can't be read, so none is on
   } else if (word[0] === "code" && word[1] === "--stop") {
     const r = await tell({ op: "stop", id: word[2] });
     out(r ?? { ok: false, why: "not-running" }, r?.stopped ? "ended" : "no such code");
@@ -153,8 +157,13 @@ try {
     book.edit(word[1], (p) => { if (p[word[0]]) return false; p[word[0]] = Date.now(); });
     out({ ok: true }, "done");
   } else if (word[0] === "awake" && ["on", "off"].includes(word[1])) {
-    book.setOptions({ awake: word[1] === "on" });
+    book.setOptions({ awake: word[1] === "on" }, folders);
     await tell({ op: "look" });
     out({ ok: true, awake: word[1] === "on" }, word[1] === "on" ? "this Mac stays awake while it's plugged in and its lid is open" : "this Mac may fall asleep");
+  } else if (word[0] === "workspace" && ["on", "off"].includes(word[2])) {
+    if (!workspaces().includes(word[1])) fail("workspace", "there's no workspace with that id");
+    book.setOptions({ ws: word[1], on: word[2] === "on" }, folders);
+    await tell({ op: "look" }); // so it counts at once
+    out({ ok: true, workspace: word[1], on: word[2] === "on" }, word[2] === "on" ? "phones get this workspace" : "phones get nothing of this workspace");
   } else fail("usage", `unknown command "${word.join(" ")}" (--help)`);
 } catch (e) { fail("failed", e.message); }

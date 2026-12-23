@@ -118,17 +118,3 @@ export class Line {
   close() { this.over = true; this.socket.destroy(); this.gone(); }
   quiet() { return this.now() - this.heard > this.silence; }
 }
-
-// What a phone may ask, by name: (phone, args, line) => the answer. A later part of the package adds its own with add().
-// `phone` is on the list, not removed, and everything is on: the worker checks that before each call.
-export class Calls {
-  constructor() { this.by = new Map(); }
-  add(name, fn) { this.by.set(name, fn); return this; }
-  names() { return [...this.by.keys()]; }
-  async run(phone, { call, id, ...args }, line) {
-    const fn = this.by.get(call);
-    if (!fn) return line.say({ re: id, error: "unknown_call" });
-    try { line.say({ re: id, ok: (await fn(phone, args, line)) ?? null }); }
-    catch (e) { line.say({ re: id, error: e?.word ?? "failed" }); }
-  }
-}

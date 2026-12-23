@@ -1,0 +1,96 @@
+// What waits for the person, in the workspaces that are on: agents that ask or stopped, specs and decisions to answer, and
+// by name only what's answered on the Mac (runs, checks to allow, pull requests, things to try). The rules are the bell's
+// (notif.js) and Needs you's (inboxfacts.js), so the phone and the Mac agree.
+
+import fs from "node:fs";
+import { buildItems, parseStore, NOTIF_FILE } from "../notif.js";
+import * as I from "../inboxfacts.js";
+import { parseJsonc } from "../specfacts.js";
+import { short } from "./homes.js";
+
+const ALIVE = 30000;  // the background runner's sign of life is older: what it last wrote may be old
+const MOST = 100;     // of each kind the phone only names
+const AGAIN = 60000;  // the cards are read again this often, whatever the watch said
+
+export class Needs {
+  constructor({ home, appHome, reads }) { Object.assign(this, { home, appHome, reads, files: new Map(), cards: new Map(), first: {} }); }
+  forget() { this.files.clear(); this.cards.clear(); this.first = {}; }
+
+  // A file through fn, kept until it changes. One that's gone, or doesn't parse: none.
+  file(f, fn, none = null) {
+    let stamp;
+    try { const s = fs.statSync(f, { bigint: true }); stamp = `${s.ino} ${s.mtimeNs} ${s.size}`; } catch { this.files.delete(f); return none; }
+    const had = this.files.get(f);
+    if (had?.stamp === stamp) return had.value;
+    let value = none;
+    try { value = fn(fs.readFileSync(f, "utf8")) ?? none; } catch {}
+    this.files.set(f, { stamp, value });
+    return value;
+  }
+
+  // The automations' runs and the cards' pull requests, from whoever wrote them last (as herdr-ws-inbox): the background
+  // runner while it lives, else the window, else what the runner remembers.
+  runner() {
+    const dir = `${this.home}/.herdr/runner`, json = (f, none) => this.file(f, JSON.parse, none), arr = (v) => (Array.isArray(v) ? v : []), obj = (v) => (v && typeof v === "object" ? v : {});
+    const alive = json(`${dir}/alive`)?.at, on = this.file(`${dir}/switch`, (t) => t.trim()) === "on";
+    if (on && Math.abs(Date.now() - alive) < ALIVE) { const s = json(`${dir}/state.json`); if (s) return { runs: arr(s.runs), automations: obj(s.automations), prs: obj(s.prs) }; }
+    const w = json(`${this.appHome}/shared.json`);
+    if (Array.isArray(w?.["workspaces.automation.runs"])) return { runs: w["workspaces.automation.runs"], automations: obj(w["workspaces.automations"]), prs: obj(w["workspaces.prs"]) };
+    return { runs: arr(json(`${dir}/automations.json`)?.runs), automations: {}, prs: obj(json(`${dir}/prs.json`)?.items) };
+  }
+  // How many cards wait in the board's finish column.
+  toTry(ws, now) {
+    const had = this.cards.get(ws.id);
+    if (had && this.reads.watcher && Math.abs(Date.now() - had.at) < AGAIN) return had.n;
+    const dir = `${ws.dir}/tasks`, finish = I.finishOf(ws.board);
+    let names = [], n = 0;
+    try { names = fs.readdirSync(dir).filter((x) => x.endsWith(".md")); } catch {}
+    for (const x of names) {
+      try { const at = fs.realpathSync(`${dir}/${x}`); if (this.reads.homes.mayRead(at, ws, now.all, now.isOff) && this.file(at, (t) => (I.reviewItem(ws.id, x, "", t, finish) ? "yes" : "no")) === "yes") n++; } catch {}
+    }
+    this.cards.set(ws.id, { at: Date.now(), n });
+    return n;
+  }
+
+  // on: the workspaces that are on, and nothing here looks at another one.
+  answer(on) {
+    const { sessions, papers, engine, gate } = this.reads, now = gate.look(), store = this.file(`${this.home}/${NOTIF_FILE}`, parseStore, { read: {}, dismissed: {}, events: [] });
+    const features = this.file(`${this.home}/.herdr/settings.jsonc`, (t) => parseJsonc(t)?.features, {}), gone = I.agentDismissals(store.dismissed);
+    // Closed in the bell since it began to wait: it stays away. (The bell forgets its marks itself, but only in a window.)
+    const closed = (s, ...keys) => keys.some((k) => gone[k] >= (s.since ?? 0));
+    const waits = [], finished = [], tries = {};
+    for (const w of on) {
+      for (const s of sessions.by.get(w.id) ?? []) {
+        if ((s.state === "asks" || s.state === "error") && !closed(s, `agent:${s.id}:null:blocked`, `sub:${s.id}:blocked`, `sub:${s.id}:error`)) waits.push({ kind: "agent", ws: w.id, id: s.id, made: s.made, title: s.name, ...(s.line ? { line: s.line } : {}), since: s.since });
+        else if (s.state === "finished" && !closed(s, `agent:${s.id}:null:done`)) finished.push({ ws: w.id, id: s.id, made: s.made, name: s.name, since: s.since });
+      }
+      const p = papers.of(w, now), row = (kind, r, more = {}) => waits.push({ kind, ws: w.id, id: r.id, title: r.title, since: r.since, ...more });
+      let hand = 0;
+      for (const { r, hand: byHand } of p.specs) {
+        if (r.group === "unreadable") continue;
+        if (r.status === "proposed") { if (!r.asked) row("spec", r); } else if (r.status === "shaping" && r.open) row("questions", r, { n: r.open }); else if (r.status === "accepted" && byHand) hand++;
+      }
+      for (const { r } of p.decisions) if (r.group !== "unreadable" && r.status === "proposed" && !r.asked) row("decision", r);
+      const n = hand + (features.board === false ? 0 : this.toTry(w, now));
+      if (n) tries[w.id] = n;
+    }
+    const ids = new Set(on.map((w) => w.id)), waiting = new Set(waits.map((w) => w.id)), late = (a, b) => (b.since ?? 0) - (a.since ?? 0);
+    const { runs, automations, prs } = this.runner(), mine = runs.filter((r) => r && ids.has(r.ws));
+    const agents = [...sessions.by].filter(([w]) => ids.has(w)).flatMap(([w, list]) => list.filter((s) => s.state).map((s) => ({ address: s.id, status: { asks: "blocked", works: "working", finished: "done" }[s.state] ?? "idle", tab: null, space: w, program: { name: s.name, key: s.app } })));
+    const tabless = mine.map((r) => ({ ...r, tab: null })), ours = Object.fromEntries(Object.entries(prs).filter(([f, e]) => ids.has(e?.ws ?? /\/workspaces\/([^/]+)\/tasks\/[^/]+$/.exec(f)?.[1])));
+    const defs = on.map((w) => ({ id: w.id, name: w.name, color: w.color, root: w.root })), items = buildItems({ agents, terminals: [], spaces: [], defs, assigned: Object.fromEntries(on.map((w) => [w.id, w.id])), runs: tabless, automations, prs: ours, store: { ...store, dismissed: gone, live: this.first }, features: { ...features, notifications: true } }), bell = I.bellSections(items, { runs: tabless, prs: ours });
+    // A pull request's row has no time of its own: it waits since it was first seen here.
+    this.first = Object.fromEntries(items.filter((x) => x.id.startsWith("prn:")).map((x) => [x.id, x.at]));
+    const named = (list, make) => list.filter((x) => ids.has(x.workspace)).map((x) => ({ ws: x.workspace, ...make(x), since: x.at ?? null })).sort(late).slice(0, MOST);
+    const ofRun = (x) => mine.find((r) => r.id === x.runId)?.terminal;
+    return {
+      herdr: engine.state ?? "not-running", read: on.every((w) => papers.isRead(w.id)), waits: waits.sort(late), finished: finished.sort(late),
+      rest: {
+        runs: named(bell.blocked.filter((x) => x.kind === "run" && !waiting.has(ofRun(x))), (x) => ({ title: short(x.text, 160) })),
+        allow: named(bell.allow, (x) => ({ title: short(x.bell.title, 160) })),
+        prs: named(bell.prs, (x) => ({ title: short(x.title || x.card, 160), number: Number.isInteger(x.number) ? x.number : null, url: /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(x.url ?? "") ? x.url : null, why: short(x.reason, 80) })),
+        try: { n: Object.values(tries).reduce((a, b) => a + b, 0), ws: tries },
+      },
+    };
+  }
+}

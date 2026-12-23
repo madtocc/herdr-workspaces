@@ -2,16 +2,28 @@
 // (bin/herdr-ws-phone) both write them, so every change is made under one lock, on what the file says at that moment.
 //
 //   phones.json   { v: 1, phones: [{ id, name, kind, lineKey, signKey, added, confirmed, last, removed, how, told, seen }] }
-//   options.json  { v: 1, awake }
+//   options.json  { v: 1, awake, off: [workspace id] }
+//   switched.json { off, marks }: there once a switch was written, so that options.json gone missing later isn't taken for
+//                 never having been written. off: what it last said, for repairing it. marks: of each one that's off, what
+//                 its workspace.jsonc last said of its folders, so that it stays off under another folder name.
 //   switch        on | off
 //
 // Times are milliseconds. confirmed: when it first came in with its own key; only then it's on the list. removed: it stays
 // here with both its keys. how: "page" (Remove), "line" (its line was taken out of authorized_keys by hand) or
 // "uninstall" (with all lines). told: when the page showed that its line was gone. seen: Needs you's Dismiss.
+//
+// off: the workspaces a phone gets nothing of. So one made later is on, and one that's deleted and made again under the
+// same id stays off. Ids count without capitals and in one accent form. While an off one's folder is gone (or says other
+// folders than before), a new one with its root or its name is off too, and is written down as such. One that lives in
+// its own folder goes by its name only.
 
 import fs from "node:fs";
+import path from "node:path";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { parseJsonc } from "../specfacts.js";
+
+export const fold = (id) => String(id).normalize("NFC").toLowerCase();
 
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 export const read = (file) => { try { return fs.readFileSync(file); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
@@ -50,24 +62,42 @@ function takeOver(lock, word) {
   finally { fs.rmSync(`${over}.gone`, { force: true }); fs.rmSync(over, { force: true }); }
 }
 
-// Runs fn while holding the lock. fn doesn't wait for anything, so a lock is held for milliseconds.
-export function locked(lock, fn) {
+// Runs fn while holding the lock. fn doesn't wait for anything, so a lock is held for milliseconds. most: how often to
+// wait 25 ms for one that another program holds.
+export function locked(lock, fn, most = 400) {
   const mine = `${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
   for (let i = 0; ; i++) {
     try { fs.writeFileSync(lock, mine, { flag: "wx", mode: 0o600 }); break; }
     catch (e) {
       if (e.code !== "EEXIST") throw e;
-      if (i > 400) throw new Error("another program holds the list of phones");
+      const held = () => new Error("another program holds the list of phones");
+      if (i > 400) throw held();
       let word = "", at = Date.now();
       try { word = read(lock)?.toString() ?? ""; at = fs.statSync(lock).mtimeMs; } catch {}
       const pid = Number(word.split("-")[0]);
       // Empty: being written right now, unless it stays so.
       if (pid ? dead(pid, at) : word === "" && Date.now() - at > 5000) takeOver(lock, word);
+      else if (i >= most) throw held();
       else pause(25);
     }
   }
   try { return fn(); } finally { if (read(lock)?.toString() === mine) fs.rmSync(lock, { force: true }); }
 }
+
+// One of the two switch files: null when nothing is there, else { text }, which is null when what's there can't be read
+// (a folder, a link to nowhere, no rights).
+function there(file) {
+  try { fs.lstatSync(file); } catch (e) { return e.code === "ENOENT" ? null : { text: null }; }
+  try { return { text: read(file)?.toString() ?? null }; } catch { return { text: null }; }
+}
+const texts = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
+const isMark = (m) => Boolean(m) && typeof m.mark === "string" && typeof m.name === "string" && typeof m.root === "string" && texts(m.listed) && texts(m.also) && (m.seen === undefined || texts(m.seen));
+// Whether two may be the same workspace under another folder name: the same root, or the same name. Either is enough, so
+// that one whose code moved along with the rename is still found. A root that's the workspace's own folder says
+// nothing: every one of that kind has it.
+const alike = (a, b) => Boolean(a && b) && ((a.root !== "" && a.mark !== "root ." && a.mark === b.mark) || fold(a.name) === fold(b.name));
+const stampOf = (file, stat) => { try { const s = stat(file, { bigint: true }); return `${s.ino} ${s.mtimeNs} ${s.ctimeNs} ${s.size}`; } catch (e) { return e.code; } };
+const isFolder = (file) => { try { return fs.lstatSync(file).isDirectory(); } catch { return false; } };
 
 const isPhone = (p) => p && typeof p === "object" && /^p[0-9a-f]{10}$/.test(p.id) && typeof p.name === "string" && typeof p.lineKey === "string" && typeof p.signKey === "string";
 
@@ -80,7 +110,7 @@ export function parseList(text) {
 }
 
 export class Book {
-  constructor(dir) { this.dir = dir; this.lock = `${dir}/lock`; this.seen = null; this.list = []; }
+  constructor(dir) { this.dir = dir; this.lock = `${dir}/lock`; this.seen = null; this.list = []; this.recs = new Map(); }
   file(name) { return `${this.dir}/${name}`; }
 
   // The list as the file has it now (read again only when the file changed). No file: no phones yet. Throws when it
@@ -113,14 +143,154 @@ export class Book {
   }
 
   on() { return (read(this.file("switch"))?.toString() ?? "").trim() === "on"; }
-  options() { try { const j = JSON.parse(read(this.file("options.json"))?.toString() ?? "{}"); return { awake: j?.awake === true }; } catch { return { awake: false }; } }
-  setOptions(next) {
-    locked(this.lock, () => {
-      let was = {};
-      try { was = JSON.parse(read(this.file("options.json"))?.toString() ?? "{}") ?? {}; } catch {}
-      write(this.file("options.json"), `${JSON.stringify({ ...was, v: 1, ...next })}\n`);
+  // { awake, off, was }: off is a Set of ids, or null when the files don't say which are off. Then none is on: a file that
+  // can't be read never opens a workspace. was: marks, as above. What it finds renamed or newer is written down here.
+  options() {
+    // Asked at every look of the gate, so it's worked out again only when a file it comes from changed.
+    const present = this.present(), of = (file) => stampOf(file, fs.lstatSync) + stampOf(file, fs.statSync);
+    const key = [of(this.file("options.json")), of(this.file("switched.json")), ...present.map((p) => `${p.k} ${p.stamp}`)].join("\n");
+    if (key !== this.worked?.key || this.worked.unwritten) this.worked = { key, ...this.work(present) };
+    const { awake, off, was } = this.worked;
+    return { awake, off: off && new Set(off), ...(was && { was }) };
+  }
+  work(present) {
+    const j = this.kept();
+    if (!j) return { awake: false, off: null, was: null };
+    let f = this.follow(j.off ?? [], present), unwritten = false;
+    // It counts all the same. A look doesn't wait for the lock: the next one tries again.
+    if (this.differs(f)) { try { f = locked(this.lock, () => this.writeDown(), 0) ?? f; } catch { unwritten = true; } }
+    return { awake: j.awake === true, off: [...f.off, ...f.unread], was: Object.keys(f.marks).length ? f.marks : null, unwritten };
+  }
+  // options.json as an object that says which are off, or null. One rule: what's there and can't be read counts as "some
+  // were off". So without the file, or without `off` in it, every workspace is on only while switched.json isn't there
+  // either or says that none was off.
+  kept() {
+    const o = there(this.file("options.json")), s = this.switchedNow();
+    if (!o) return s ? null : {};
+    let j;
+    try { j = JSON.parse(o.text); } catch { return null; }
+    if (!j || typeof j !== "object" || Array.isArray(j)) return null;
+    if (j.off !== undefined && !texts(j.off)) return null;
+    if (j.off === undefined && s && s.off?.length !== 0) return null;
+    return j;
+  }
+  // switched.json: null when it isn't there, else { off (null: it can't be read), marks }.
+  switchedNow() {
+    const s = there(this.file("switched.json"));
+    if (!s) return null;
+    try {
+      const j = JSON.parse(s.text);
+      if (!texts(j.off)) return { off: null, marks: {} };
+      return { off: j.off, marks: Object.fromEntries(Object.entries(j.marks ?? {}).filter(([, m]) => isMark(m))) };
+    } catch { return { off: null, marks: {} }; }
+  }
+  static switchedText(off, marks) { return `${JSON.stringify({ off, marks: Object.fromEntries(Object.entries(marks).sort()) })}\n`; }
+  // Whether the two files don't say what follow() found. Nothing is written where no switch ever was.
+  differs(f) {
+    if (!there(this.file("options.json"))) return false;
+    return f.added || there(this.file("switched.json"))?.text !== Book.switchedText(f.off, f.marks);
+  }
+  writeDown() { // under the lock, on what the files say now
+    const j = this.kept();
+    if (!j) return null;
+    const f = this.follow(j.off ?? []);
+    if (this.differs(f)) this.put(f, f.added ? j : null);
+    return f;
+  }
+  // switched.json, and with `j` options.json too. A folder in a file's place is moved aside, never deleted.
+  put({ off, marks }, j) {
+    const one = (name, text) => {
+      const file = this.file(name);
+      if (isFolder(file)) fs.renameSync(file, `${file}.was-a-folder-${crypto.randomBytes(3).toString("hex")}`);
+      write(file, text);
+    };
+    const options = () => j && one("options.json", `${JSON.stringify({ ...j, v: 1, off })}\n`);
+    // switched.json first, so there's no moment without both. A folder in its place is gone for a moment: then last.
+    const later = isFolder(this.file("switched.json"));
+    if (later) options();
+    one("switched.json", Book.switchedText(off, marks));
+    if (!later) options();
+  }
+
+  // Every workspace now: { id, k (its id as it's compared), stamp (of its file), rec: what says which one it is, or null while that can't be
+  // read }. A root in the workspace's own folder goes by where it is in there, so that a rename keeps it.
+  present() {
+    const home = path.resolve(this.dir, "../.."), root = `${home}/.herdr/workspaces`;
+    let ids = [];
+    try { ids = workspaceIds(root); } catch {}
+    const expand = (p) => { const s = String(p ?? "").trim(), full = s === "~" || s.startsWith("~/") ? home + s.slice(1) : s; return full.length > 1 ? full.replace(/\/+$/, "") : full; };
+    return ids.map((id) => {
+      const file = `${root}/${id}/workspace.jsonc`, k = fold(id), stamp = stampOf(file, fs.statSync);
+      const had = this.recs.get(file);
+      if (had?.stamp === stamp) return { id, k, stamp, rec: had.rec };
+      let rec = null;
+      try {
+        const c = parseJsonc(fs.readFileSync(file, "utf8"));
+        if (c && typeof c === "object" && !Array.isArray(c)) {
+          const at = expand(c.root), name = String(c.name || id), own = `${root}/${id}`;
+          const listed = (Array.isArray(c.folders) ? c.folders : []).map((f) => { const e = expand(f); return e.startsWith("/") ? e : e === "." ? at : `${at}/${e}`; });
+          const rel = at === own || at.startsWith(`${own}/`) ? `.${at.slice(own.length)}` : at;
+          rec = { mark: at ? `root ${fold(rel)}` : "no root", root: at, listed, name };
+        }
+      } catch {}
+      this.recs.set(file, { stamp, rec });
+      return { id, k, stamp, rec };
     });
   }
+  // What `off` means now. off: with the renamed ones; unread: off only for now, because their workspace.jsonc can't be
+  // read while one that's off is missing; marks: of each one in `off`; added: whether `off` grew.
+  follow(off, present = this.present()) {
+    const had = this.switchedNow()?.marks ?? {};
+    const out = [...off], dark = new Set(off.map(fold)), marks = {}, unread = [];
+    for (let i = 0; i < out.length; i++) {
+      const k = fold(out[i]), was = had[k], cur = present.find((p) => p.k === k);
+      if (was && cur?.rec?.mark !== was.mark) { // gone, renamed, or another one took its folder name
+        for (const p of present) {
+          if (dark.has(p.k) || was.also.includes(p.k)) continue;
+          if (alike(p.rec, was)) { dark.add(p.k); out.push(p.id); }
+          else if (!p.rec && !cur && !was.seen?.includes(p.k)) { dark.add(p.k); unread.push(p.id); }
+        }
+      }
+      // also: who was alike, or couldn't be read, while it was there. Those aren't it under another name. seen: everyone
+      // who was there then: one of them whose file breaks later isn't taken for it.
+      const others = present.filter((p) => p.k !== k), seen = others.map((p) => p.k).sort();
+      if (cur?.rec) marks[k] = { ...cur.rec, also: others.filter((p) => !p.rec || alike(p.rec, cur.rec)).map((p) => p.k).sort(), seen };
+      else if (was) marks[k] = cur ? { ...was, seen } : was;
+    }
+    return { off: out, unread, marks, added: out.length > off.length };
+  }
+  // next: { awake } or { ws, on } (one workspace's switch). all(): every workspace folder there is. A file that can't be
+  // read gets them all as off first, and what was off before, so no write switches one on that nobody pressed.
+  setOptions({ ws, on, ...next }, all = () => []) {
+    locked(this.lock, () => {
+      const s = this.switchedNow(), was = this.kept() ?? { off: [...all(), ...(s?.off ?? [])] };
+      let off = [...new Set(this.follow(was.off ?? []).off)];
+      if (ws !== undefined) {
+        const k = fold(ws);
+        off = off.filter((x) => fold(x) !== k);
+        if (!on) off.push(ws);
+        else {
+          // Switched on under its new name: the old one goes, or it would be off again at the next look.
+          const present = this.present(), me = present.find((p) => p.k === k);
+          off = off.filter((x) => { const m = s?.marks[fold(x)]; return !(alike(me?.rec, m) && !m.also.includes(k) && !present.some((p) => p.k === fold(x) && p.rec?.mark === m.mark)); });
+        }
+      }
+      const f = this.follow(off.sort());
+      this.put(f, { ...was, ...next });
+    });
+  }
+}
+
+// Every workspace's id, by its folder in ~/.herdr/workspaces: the ones the switcher lists (a link to a folder isn't one
+// there either). Throws when that folder is there and can't be read.
+export const isId = (id) => typeof id === "string" && /^[^./\p{Cc}][^/\p{Cc}]*$/u.test(id);
+export function workspaceIds(root) {
+  return entries(root).filter((d) => isId(d.name) && d.isDirectory() && fs.existsSync(`${root}/${d.name}/workspace.jsonc`)).map((d) => d.name).sort();
+}
+// Every folder there, a workspace or not at this moment: what a repair of options.json switches off.
+export const folderIds = (root) => entries(root).filter((d) => isId(d.name) && (d.isDirectory() || d.isSymbolicLink())).map((d) => d.name).sort();
+function entries(root) {
+  try { return fs.readdirSync(root, { withFileTypes: true }); } catch (e) { if (e.code !== "ENOENT") throw e; return []; }
 }
 
 // On the page: came in with its own key, and not removed.

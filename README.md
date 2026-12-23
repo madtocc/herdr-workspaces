@@ -820,9 +820,12 @@ ours at the end, after Privacy:
   nothing for you. Turned on, it adds a phone by a code that shows after Touch ID
   or your password, works once and ends after 5 minutes; lists your phones, to
   rename or remove; says when Tailscale or Remote Login is off; and can keep this
-  Mac awake while it's plugged in and its lid is open.
+  Mac awake while it's plugged in and its lid is open. A phone can read your
+  workspaces, their sessions, specs and decisions, also with Herdr's window
+  closed. **Workspaces on the phone** has a switch for each: of one that's off a
+  phone gets nothing, not even its name.
 
-  ![Settings, Phone: a code to scan, and what keeps the Mac awake](previews/phone.png)
+  ![Settings, Phone: a code to scan, what keeps the Mac awake, and which workspaces a phone gets](previews/phone.png)
 - **Experimental**: features that are new, or lean on things other programs don't
   promise to keep the same, each off until you turn it on and saying why it's
   experimental: wiping Antigravity conversations from the Agents list's menu,
@@ -1345,7 +1348,7 @@ Uninstall unloads it and removes the plist. `herdr-ws-secret run` makes a `0700`
 folder under `$TMPDIR` for `--file` secrets and removes it when the command ends.
 **Herdr on your phone** (Settings > Phone; macOS, off until you turn it on, and nothing
 below happens before) keeps `~/.herdr/phone/` (`0700`): the switch, `phones.json` (your phones'
-names and public keys, the removed ones too), `options.json`, `state.json`, `worker.log`, a
+names and public keys, the removed ones too), `options.json` (Keep this Mac awake, and which workspaces are off for phones), `switched.json` (that a switch was written, what was off, and the folders each of those had), `state.json`, `worker.log`, a
 note of keys it had to leave in the file below (`keys-kept.json`, until the page has said it), a copy
 of the program that answers phones (`app/`, `line`, `serve`), its sockets (`run/`), where that copy
 is updated from (`source`), the Node it last ran with (`node`), and two locks (`lock`, `one`). Turning it
@@ -1360,9 +1363,12 @@ deleting that file cuts the phones off after about 10 seconds. A removed phone's
 line stays and only says so. Your other lines are never touched, and a line you take out isn't put
 back. While on, every 10 seconds it runs `tailscale status`, `netstat`, `dseditgroup` (whether
 Remote Login lets your account in) and `pmset -g batt`, and it reads `~/.herdr/settings.jsonc`;
+while a phone is connected it reads the workspaces that are on for phones (their `BRIEF.md`, task
+cards, specs and decisions, also in their repos, with `herdr-ws-spec` and `git`), Herdr's own files
+about sessions, automations and what waits, and Herdr's core over its socket, which it never starts;
 adding a phone runs `osascript` for the Touch ID window and reads this Mac's public SSH key (or
 asks it with `ssh-keyscan` on 127.0.0.1); Keep this Mac awake runs `caffeinate`. Nothing is sent
-anywhere but to your phones. Turning it off unloads the job and removes the plist; `herdr-ws-phone
+anywhere but to your phones, and nothing at all of a workspace you switched off. Turning it off unloads the job and removes the plist; `herdr-ws-phone
 --uninstall`, which `install.sh --uninstall` runs, also takes all its lines out of
 `authorized_keys`. What's left is `~/.herdr/phone`. **Before you take the mods out by hand, run
 `herdr-ws-phone --uninstall`**: without it that program and the lines stay, and your phones go on

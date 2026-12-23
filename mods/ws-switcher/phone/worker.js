@@ -10,11 +10,14 @@
 
 import fs from "node:fs";
 import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { Book, write, onList, cleanName, freeName } from "./book.js";
 import { change, lineFor, ours, look as lookAt, FROM } from "./keysfile.js";
 import { newId, oneTimeKey, codeText, p256 } from "./code.js";
 import { qr } from "./qr.js";
-import { Line, Calls, CALL, callOf } from "./line.js";
+import { Line, CALL, callOf } from "./line.js";
+import { Reads } from "./reads.js";
 import { Outages } from "./around.js";
 import { parseSettings, experimentOn } from "../settingsfacts.js";
 
@@ -30,7 +33,7 @@ const said = (e) => e?.code ?? String(e?.message ?? e);
 
 export class Worker {
   // d: { dir, keysFile, settingsFile, user, port, hostKey(), ask({ signal }), around(), notify(title, body, group), awake,
-  //      now, log, build, from, confirm, silence, crash }
+  //      now, log, build, from, confirm, silence, crash } and what reads.js takes: { home, appHome, socket(), bin, node, linger }
   constructor(d) {
     this.d = { now: Date.now, log() {}, notify() {}, port: 22, from: FROM, confirm: CONFIRM, ...d };
     this.book = new Book(d.dir);
@@ -43,12 +46,13 @@ export class Worker {
     this.missed = new Map();  // phones whose line is missing: id -> { at, stamp }, since when and in which file
     this.emptySince = null;   // since when authorized_keys has been empty or gone, with a phone on the list
     this.emptied = false;     // it has been so for long enough: no phone is let in
-    this.trouble = { list: null, keys: null, update: null };
+    this.trouble = { list: null, keys: null, update: null, switches: null };
     this.experiment = false;
     this.unread = 0;
     this.things = { tailscale: { state: "off", ends: null, address: null }, remoteLogin: { on: false, allowed: true }, plugged: false };
     this.typing = { ok: true, why: null }; // a live session's part sets it
-    this.calls = new Calls().add("hello", (phone) => this.hello(phone));
+    this.reads = new Reads({ home: path.resolve(d.dir, "../.."), appHome: path.resolve(d.dir, "../../.config/herdr-app"), socket: () => null, node: process.execPath, bin: fileURLToPath(new URL("../bin/herdr-ws-spec", import.meta.url)), ...d, options: () => this.book.options(), log: this.d.log });
+    this.gate = this.reads.gate.add("hello", "none", (phone) => this.hello(phone)); // the only way to an answer
     this.quit = null;         // set once it has to end: the exit code
   }
 
@@ -73,6 +77,7 @@ export class Worker {
     this.stopped = true;
     this.closeAll(why ?? "not-running", why);
     this.closeSocket("control");
+    this.reads.stop();
     this.d.awake?.set(false);
   }
 
@@ -104,6 +109,8 @@ export class Worker {
       this.tidy(list);
     }
     this.noteLast();
+    this.trouble.switches = this.book.options().off ? null : "unread"; // then no workspace is on, and the page says so
+    this.reads.look();
     this.d.awake?.set(this.open() && this.things.plugged === true && this.book.options().awake);
     this.writeState();
   }
@@ -253,8 +260,11 @@ export class Worker {
       const word = this.refuse(id); // an SSH connection from before keeps the command it signed in with, so it's asked here too
       if (word) return line.end(word);
       if (o.call === "hello") line.hello = true;
-      this.calls.run(this.phone(id), o, line);
+      // Until its hello confirms it, a phone gets nothing else: it isn't on the list, and nobody was told of it.
+      else if (!this.phone(id)?.confirmed) return line.say({ re: o.id, error: "unconfirmed" });
+      this.gate.run(this.phone(id), o, line);
     });
+    this.reads.come(line);
   }
   phone(id) { return this.book.phones().find((p) => p.id === id) ?? null; }
   refuse(id) {
@@ -266,7 +276,7 @@ export class Worker {
     } catch { return "not-running"; }
   }
 
-  hello(phone) {
+  async hello(phone) {
     const now = this.d.now();
     if (!phone.confirmed) {
       const w = this.pending.get(phone.id);
@@ -278,7 +288,7 @@ export class Worker {
       this.d.notify("A phone was added", `“${phone.name}” can now use Herdr on this Mac. Not yours? Remove it in Settings, Phone.`, `phone-added-${phone.id}`);
     } else this.last.set(phone.id, now);
     setImmediate(() => this.writeState());
-    return { v: 1, phone: phone.id, name: phone.name, can: this.calls.names() };
+    return { v: 1, phone: phone.id, name: phone.name, can: this.gate.names(), herdr: await this.reads.engine.known() };
   }
   // When it last connected: kept in memory until the next look, one write for all.
   noteLast() {

@@ -7,7 +7,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { place, Updates, installedHash } from "./install.js";
 import { parseList } from "./book.js";
@@ -18,6 +18,7 @@ import { Frames, message } from "./line.js";
 import { lookAround, Awake, EVERY } from "./around.js";
 import { ask, verdict } from "./ask.js";
 import { Worker } from "./worker.js";
+import { socketOf } from "./engine.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -30,6 +31,8 @@ function selftest() {
   is(new Frames().feed(message({ call: "hello" })).length === 1, "frames");
   is(parseList('{"v":1,"phones":[]}').length === 0 && verdict('{"can":true,"ok":true}').ok && !verdict("").ok, "the list");
   is(typeof Worker === "function", "the worker");
+  const spec = fileURLToPath(new URL("../bin/herdr-ws-spec", import.meta.url));
+  is(/herdr-ws-spec/.test(execFileSync(process.execPath, [spec, "help"], { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] })), "herdr-ws-spec");
 }
 
 const two = (n) => String(n).padStart(2, "0");
@@ -75,6 +78,7 @@ async function main() {
   const now = () => place().standin ?? {};
   const w = new Worker({
     dir: p.dir, keysFile: p.keysFile, settingsFile: p.settingsFile, user: p.user, build: installedHash(p.dir), log,
+    home: p.home, appHome: `${p.home}/.config/herdr-app`, socket: () => socketOf({ ...p, standin: p.own ? null : now() }),
     ...(s ? {
       port: s.port ?? 22, ...(s.from ? { from: s.from } : {}), hostKey: async () => now().hostKey ?? "", tellText: true,
       ask: async ({ signal }) => { const a = now().ask ?? { ok: false, why: "refused" }; for (let t = 0; t < (a.after ?? 0) && !signal.aborted; t += 50) await new Promise((r) => setTimeout(r, 50)); return signal.aborted ? { ok: false, why: "refused" } : a; },
