@@ -183,6 +183,11 @@ viewclose.js ws-tabs ws-files ws-changes ws-board ws-notes ws-history ws-worktre
 
 # Always-on agents: the switcher's store, the agent's screen, its Agents row and Needs you read the same rules.
 alwaysfacts.js ws-switcher ws-agents ws-inbox ws-always
+# The assistant's tasks: their record, states and words, for the same four.
+assistfacts.js ws-switcher ws-agents ws-inbox ws-always
+
+# An agent's last reply from its conversation: the Agents menu's Copy last reply, and the answer the assistant's agent ends with.
+replyfacts.js ws-agents ws-switcher
 
 # Setting an always-on agent up by chat: the store changes the setup, its page shows it, by the same rules.
 setupfacts.js ws-switcher ws-always

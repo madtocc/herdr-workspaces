@@ -287,8 +287,8 @@ export function freshItems(st, source, page) {
   const seen = obj(st?.seen?.[source]) ?? {};
   return arr(page?.items).filter((it) => !(Number(seen[it.id] ?? 0) >= it.revision));
 }
-// A bounded, cleaned observation for a review (and for the evidence kept).
-export const observation = (source, it) => ({ source, id: it.id, thread: clip(it.thread, 128), revision: it.revision, at: it.at, author: clip(it.author, 80), text: clip(it.text), ref: refOf(it) });
+// A bounded, cleaned observation for a review (and for the evidence kept). max: of its text.
+export const observation = (source, it, max = TEXT_MAX) => ({ source, id: it.id, thread: clip(it.thread, 128), revision: it.revision, at: it.at, author: clip(it.author, 80), text: clip(it.text, max), ref: refOf(it) });
 
 // --- reviews ---
 
@@ -551,7 +551,8 @@ const shortFinding = (f, now) => {
     ref: pick?.ref ?? null, refAt: pick?.at ?? null, refBy: pick?.author ?? null, firstRef: first?.ref ?? null, firstAt: first?.at ?? null, firstBy: first?.author ?? null, updated: f.updated ?? null };
 };
 // setup: how its setup stands (setupfacts setupBrief): being drafted, or a running agent's change waiting for Save.
-export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.now(), hashes = {}, readers = null, setup = null } = {}) {
+// tasks: the assistant's, { items, count }: what needs the person comes from its tasks, not from the report's findings.
+export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.now(), hashes = {}, readers = null, setup = null, tasks = null } = {}) {
   // The demo is what it shows until the agent has a source of its own; then its live report.
   const demoOk = Boolean(demo && belongsTo(a, demo)) && showsDemo(a);
   const st = demoOk ? demo : live && belongsTo(a, live) ? live : null;
@@ -565,6 +566,7 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
     watch: arr(a.watches).some((w) => watchState(w, now) === "active") ? null : arr(a.watches).map((w) => watchState(w, now))[0] ?? null,
     // A failure counts only while it's a coverage gap (not paused, a watch on it active).
     look: arr(a.sources).some((s) => (live && belongsTo(a, live) && failingSources(a, live, now).includes(s)) || !isApproved(s, hashes[s.id] ?? "none")) || Boolean(live?.corrupt) };
+  if (tasks) Object.assign(row, { count: tasks.count, trialCount: 0, status: ["paused", "checking"].includes(row.status) ? row.status : tasks.count ? "attention" : "waiting" });
   const lc = live && belongsTo(a, live) ? live.checks ?? {} : {};
   const scheduled = !a.paused && runsChecks(a) && arr(a.sources).some((s) => {
     const w = arr(a.watches).find((x) => arr(x.sources).includes(s.id));
@@ -579,7 +581,7 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
     row,
     // A morning or evening summary no watch's hours hold any more: it would never come (the screen says so).
     stranded: strandedSummaries(a),
-    items: st ? [...needsYouItems(a, st, { demo: demoOk, now }), ...(demoOk ? [] : gapItems(a, st, now))].slice(0, PROJECT_MAX) : [],
+    items: st ? [...(tasks ? tasks.items : needsYouItems(a, st, { demo: demoOk, now })), ...(demoOk ? [] : gapItems(a, st, now))].slice(0, PROJECT_MAX) : [],
     away: st ? awayRecap(a, st, st.visitAt ?? null, { now }) : null,
     alerts: { desktop: a.alerts?.desktop !== false, preview: a.alerts?.preview === true },
     summaries: { morning: a.summaries?.morning ?? null, evening: a.summaries?.evening ?? null },
@@ -1148,6 +1150,9 @@ export function sourceIdentity(src, scriptHash = "none") {
 // a source edited onto another account (or another team or person) starts from its own baseline and never inherits
 // the previous one's position or seen items. null for every other source (its position is as it always was).
 export const positionOwner = (src) => (src?.meta?.connection ? `${src.meta.connection}/${src.meta.team ?? ""}/${src.meta.me ?? ""}` : null);
+// The state as that position's owner sees it: another account's cursor and seen items are left behind.
+export const ownPosition = (st, sid, owner) => (owner && (st.owners?.[sid] ?? null) !== owner
+  ? { ...st, cursors: { ...st.cursors, [sid]: null }, seen: { ...st.seen, [sid]: {} }, baseline: { ...(st.baseline ?? {}), [sid]: true }, owners: { ...(st.owners ?? {}), [sid]: owner } } : st);
 export const isApproved = (src, scriptHash = "none") => pinUsable(scriptHash) && Boolean(src?.approval?.identity) && src.approval.identity === sourceIdentity(src, scriptHash);
 export const approveSource = (src, scriptHash = "none", now = Date.now()) => ({ ...src, approval: { identity: sourceIdentity(src, scriptHash), at: now } });
 // Why a source approved before doesn't count as approved now: "reader" when all that changed since is one of Herdr's own

@@ -323,7 +323,7 @@ import * as fs from "fs/promises";
 import { Runner, runnerDir, globalDir, parseAutomation, exists } from "./automations.js";
 import { investigateTask, claudeTranscript, providerOf } from "./runfacts.js";
 import { PrWatcher } from "./prs.js";
-import { PrHands } from "./prhands.js";
+import { PrHands, spaceFor } from "./prhands.js";
 import { MergeRunner } from "./mergerun.js";
 import { GhWatcher } from "./ghboard.js";
 import { Scratch, isScratch, scratchDef, scratchLabel, scratchWhen, scratchDeleteButton, scratchRoot, keepPending, commandFailTitle } from "./scratch.js";
@@ -353,6 +353,7 @@ import { openFloating, openBrowser, guideStarter } from "./floatfile.js";
 import { AlwaysStore } from "./always.js";
 import { ConnectorStore } from "./connectors.js";
 import { AlwaysRunner } from "./alwaysrun.js";
+import { AssistWork } from "./assistwork.js";
 import { OPEN_KEY as ALWAYS_OPEN } from "./alwaysfacts.js";
 import { STATE_KEY as UPDATES_KEY, ASK_KEY as UPDATES_ASK, ASK_WAIT, LOOKUP_SH, parseVersion, parseLookup, readyOf, readyWhileLooking, autoOn, lookDue, lookedLately } from "./updatefacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
@@ -893,7 +894,7 @@ export default class Workspaces extends View {
     this.win.start(cx);
     // Always-on agents' store (always.js): read and published in every window, written for this window's asks.
     this.always = new AlwaysStore({ home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify,
-      openFile: (path, line) => openFloating(path, { line }), runner: () => this.alwaysRun ?? null, appHome,
+      openFile: (path, line) => openFloating(path, { line }), runner: () => this.alwaysRun ?? null, appHome, work: () => this.assistWork ?? null,
       // Build with an agent: the workspace's implementer preset (else its first, else Claude) as a tab in its shown
       // space, else a new space in its root; with neither, the task goes on the clipboard.
       openBuildTab: async ({ ws, prompt, name }) => {
@@ -935,6 +936,10 @@ export default class Workspaces extends View {
       featureOn: (k) => this.features.on(k), log: (m) => console.log(m), secretCli: () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-secret`,
       // One notice per agent and change: a toast here, which ws-toast puts on the desktop while Herdr isn't in front.
       post: (n) => notify({ title: n.title, body: n.body, level: "info", action: n.action }) });
+    // The agents of the assistant's tasks (assistwork.js): started here by this window's presses, whoever runs the checks;
+    // followed here only while this copy does.
+    this.assistWork = new AssistWork({ home, exec, files: this.always.files, agents, terminals, defs: () => shared("workspaces.defs") ?? [], presetsFor, spaceFor, log: (m) => console.log(m),
+      accountLook: (p, id) => this.alwaysRun.accountLook(p, id), conversation: (t, app) => this.runner.conversation(t, app), shell: () => userShell, platform: () => window()?.platform ?? "macos" });
     // The bell's log (notiflog.js): read once, then kept from the timers below. With other windows open,
     // only the leading one reads what's new into it; the others take what it wrote.
     this.notif = new NotifLog((target, cx) => this.openNotification(target, cx), (ask, cx) => this.bellAct(ask, cx),
@@ -1002,7 +1007,7 @@ export default class Workspaces extends View {
       cx.timer.every(5000, () => setShared("workspaces.switcher.alive", { at: Date.now() }));
       this.updateInit(cx);
     }
-    cx.timer.every(500, (cx) => { this.win.tick(cx); this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (!checking()) this.alwaysRun.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (!checking()) { this.always.tick(cx); this.connectors.tick(cx); } if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
+    cx.timer.every(500, (cx) => { this.win.tick(cx); this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (!checking()) { this.alwaysRun.tick(cx); this.assistWork.tick(cx); } if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (!checking()) { this.always.tick(cx); this.connectors.tick(cx); } if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
   }
 
   async close() {
@@ -1553,7 +1558,8 @@ export default class Workspaces extends View {
   // after the automation. Once each, so a name you change stays.
   adopt() {
     const runs = (shared("workspaces.automation.runs") ?? []).filter((r) => r.adopt && r.space && r.tab);
-    if (!runs.length) return;
+    const tasks = shared("workspaces.always")?.assistant?.adopt ?? [];
+    if (!runs.length && !tasks.length) return;
     const sp = spaces();
     let changed = false;
     // A space that's gone is forgotten: the runner makes it again under the same id
@@ -1573,6 +1579,17 @@ export default class Workspaces extends View {
       if (!tab) continue;
       this.adopted.add(r.id);
       changed = true;
+      if (tab.name !== r.name) run("tab.rename", { id: tab.id, name: r.name });
+    }
+    // The tabs of the assistant's agents, named after their tasks. A space made for one joins the task's workspace, and is
+    // named by its folder as any new one; one that was there stays as it is.
+    const holders = tasks.length ? holderTabIds(panes()) : null;
+    for (const r of tasks) {
+      const s = sp.find((x) => x.id === r.space), tab = (s?.tabs ?? []).find((t) => t.id === r.tab), key = `a:${r.tab}`;
+      if (!tab || this.adopted.has(key)) continue;
+      this.adopted.add(key);
+      changed = true;
+      if (realTabs(s, holders).every((t) => t.id === r.tab) && (shared("workspaces.assigned") ?? {})[s.id] !== r.ws) this.hooks.claim(s.id, r.ws);
       if (tab.name !== r.name) run("tab.rename", { id: tab.id, name: r.name });
     }
     if (changed) { try { localStorage.setItem("adopted", JSON.stringify([...this.adopted].slice(-300))); } catch {} }
@@ -1729,6 +1746,10 @@ export default class Workspaces extends View {
       const paneGone = t0 === t1 && Boolean(p0) && p0 !== p1 && !panes().some((x) => x.pane === p0);
       if (tabGone || paneGone) this.screenView = view;
     }
+    // Nor is an agent the assistant started where the workspace had no terminal yet: Herdr shows its new space by itself,
+    // then puts the keyboard in it, and Start leaves you where you are.
+    if (view !== this.screenView && (s0 === s1 ? t0 === t1 && !p0 : !spaces().some((x) => x.id === s0 && (shared("workspaces.assigned") ?? {})[s0] === active))
+      && terminals().some((x) => x.labels?.["ws.task"] && x.labels["herdr.tab"] === t1)) this.screenView = view;
     this.screenTabs = new Set((spaces().find((x) => x.id === s1)?.tabs ?? []).map((c) => c.id));
     // Its feature turned off (Settings > Features), or it has no view tab here (viewFits()): the tabs again.
     if (!screenOf(scr.screen) || !featureOn(scr.screen) || (scr.ws ?? null) !== active || !viewFits(scr.screen, active, true) || view !== this.screenView

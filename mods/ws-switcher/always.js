@@ -13,6 +13,7 @@
 //                          projection only (Herdr keeps shared keys in shared.json): no source text, cursor or seen list
 // Writes take the workspace's lock (alwaysfacts LOCK_SH, a folder only one process can make), so the switcher in
 // another window and the background runner never interleave a read and a write.
+//                          and, while there's an assistant, assistant: assistfacts projection (its tasks by title only)
 //   workspaces.always.ask  [{ id, at, action, ws, agent?, … }]:
 //     create { ws, name, preset?, provider?, model?, effort?, account?, instruction, until?, hours?, cadence?, dueWithin?,
 //              dailyTurns?, project?, summaries? }   a new agent, in setup, with the sample watch
@@ -54,6 +55,7 @@
 //     watch { ws, agent, watch, state: "active" | "paused" | "stopped" }
 //     edit-watch { ws, agent, watch, instruction, until?, hours?, cadence?, dueWithin? }   limit { ws, agent, dailyTurns }
 //     check-now { ws, agent }                         its sources checked at once by whoever runs the checks
+//     assistant-make, assistant-stop, task-…            the assistant and its tasks (assistant.js), under locks of their own
 //     removal { ws, agent }  -> { files }             what Remove would delete, for the confirmation
 //     remove { ws, agent, files }                     removed, only when files is still what it would delete
 import {
@@ -64,6 +66,9 @@ import {
 } from "./alwaysfacts.js";
 import { DIR as CONNECTORS_DIR, STORE_KEY as CONNECTORS_KEY, parseConnections, serviceOf as connService, accessOf } from "./connfacts.js";
 import { AlwaysSetup } from "./alwayssetup.js";
+import { isAssistant, projection, taskItems, rowsOf } from "./assistfacts.js";
+import { AssistFiles } from "./assistfiles.js";
+import { Assistant, ASSISTANT_ASKS } from "./assistant.js";
 import { KNOBS } from "./knobs.js";
 
 // The effort levels a provider takes (knobs.js), for checking an effort picked with it.
@@ -83,11 +88,11 @@ function sourceOf(x, home, id) {
 }
 
 const ANSWER_KEEP_MS = 60e3;
-// Asks that take no lock: they write nothing to agents.json (or only open a file or a tab).
-const NO_LOCK = new Set(["sample", "removal", "build-source"]);
+// Asks that take no lock here: they write nothing to agents.json (or only open a file or a tab), or take their own.
+const NO_LOCK = new Set(["sample", "removal", "build-source", ...ASSISTANT_ASKS]);
 // Asks only the person makes on the screen, never a script through always/ask: changing its setup, approving and saving it,
-// Go live, pausing, and creating or removing.
-const PERSON_ONLY = new Set(["mode", "pause", "watch", "create", "remove", "create-chat", "setup-edit", "commit"]);
+// Go live, pausing, creating or removing, and everything about the assistant and its tasks.
+const PERSON_ONLY = new Set(["mode", "pause", "watch", "create", "remove", "create-chat", "setup-edit", "commit", ...ASSISTANT_ASKS]);
 
 // What Build with an agent hands the agent it opens: the source contract, where the script goes and how to stage it
 // (never approved by it). Fictional placeholders only; the agent's own folder named with ~.
@@ -116,9 +121,12 @@ export function buildSourcePrompt({ ws, agent, idea }) {
 export class AlwaysStore {
   // appHome: Herdr's app folder (the built-in readers are in mods/ws-switcher/always/). openBuildTab({ ws, agent, prompt,
   // name }): an agent tab with that task (Build with an agent) -> { opened } or { copied } (the prompt on the clipboard).
-  constructor({ home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify, openFile, runner = () => null, appHome = () => null, openBuildTab = null }) {
+  // work(): what runs the agents of the assistant's tasks (assistant.js says what it's asked), or null.
+  constructor({ home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify, openFile, runner = () => null, appHome = () => null, openBuildTab = null, work = () => null }) {
     Object.assign(this, { home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify, openFile, runner, appHome, openBuildTab });
     this.setup = new AlwaysSetup(this);
+    this.files = new AssistFiles({ home, exec, readTextFile, writeTextFile });
+    this.assistant = new Assistant(this, this.files, work);
     this.chatting = new Set(); // agents whose conversation this window is answering now
     this.seen = drainAsks(shared(ASK_KEY), [], Date.now()).seen; // asks from before a reload aren't done again
     this.busy = false;
@@ -147,6 +155,9 @@ export class AlwaysStore {
   async load() {
     const defs = (this.shared("workspaces.defs") ?? []).filter((d) => d && !d.error && plainId(d.id));
     const ws = {}, now = Date.now();
+    let { file: who } = await this.files.assistant(), assistant = projection(who.corrupt ? who : null, null);
+    // A daily limit a stop of Herdr left to put in its place.
+    if (who.todo.length) { await this.assistant.finish().catch((e) => console.log(`assistant: ${String(e?.message ?? e)}`)); who = (await this.files.assistant()).file; }
     for (const d of defs) {
       const file = parseAgentsFile(await this.read(agentsPath(this.home(), d.id)));
       const agents = [], conns = file.agents.length ? await this.setup.conns(d.id) : [];
@@ -156,16 +167,20 @@ export class AlwaysStore {
         const hashes = {};
         for (const s of a.sources ?? []) hashes[s.id] = await this.scriptHash(s);
         const setup = await this.setup.brief(a, conns);
-        agents.push(projectAgent(a, { live: live == null ? null : parseState(live), demo: demo == null ? null : parseState(demo) }, { now, hashes, readers: `${this.modsRoot()}/ws-switcher/always/`, setup }));
+        const mine = isAssistant(who, a) ? (await this.files.tasks(a)).file : null;
+        const tasks = mine ? { items: taskItems(a, mine), count: a.mode === "live" && !mine.corrupt ? rowsOf(mine).needs.count : 0 } : null;
+        const p = projectAgent(a, { live: live == null ? null : parseState(live), demo: demo == null ? null : parseState(demo) }, { now, hashes, readers: `${this.modsRoot()}/ws-switcher/always/`, setup, tasks });
+        agents.push(p);
+        if (mine) assistant = projection(who, mine, { name: p.name, unread: p.sources.filter((s) => s.gap).map((s) => s.id) });
         this.chatSoon(a);
       }
       if (agents.length || file.corrupt) ws[d.id] = { agents, ...(file.corrupt ? { corrupt: file.corrupt } : {}) };
     }
     this.loadedAt = now;
-    const sig = JSON.stringify(ws);
+    const sig = JSON.stringify([ws, assistant]);
     if (sig === this.sig) return;
     this.sig = sig;
-    this.data = { at: now, ws };
+    this.data = { at: now, ws, ...(assistant ? { assistant } : {}) };
     this.setShared(STORE_KEY, this.data);
   }
 
@@ -318,6 +333,7 @@ export class AlwaysStore {
   }
 
   async act(ask) {
+    if (ASSISTANT_ASKS.includes(ask.action)) return this.assistant.act(ask);
     const ws = String(ask.ws ?? "");
     switch (ask.action) {
       case "create":

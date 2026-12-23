@@ -175,6 +175,7 @@ import { headWord, gitFolders, shownBranches, watchedFolders, headMoved, recheck
 import { sendElsewhere } from "./windowask.js";
 // Always-on agents (ws-switcher's always.js publishes them; alwaysfacts.js is a copy of its): a row each, kept while idle.
 import { STORE_KEY as ALWAYS_KEY, OPEN_KEY as ALWAYS_OPEN, ASK_KEY as ALWAYS_ASK, pushAsk } from "./alwaysfacts.js";
+import { isAssistant } from "./assistfacts.js";
 import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
 import { agentsDraw, lostIn, litIn } from "./agentlistfacts.js";
 import { modelsDraw } from "./modellistfacts.js";
@@ -2606,14 +2607,14 @@ export default class Agents extends View {
     const off = r.status === "paused" || r.watch;
     return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(off ? t.dim : t.idle ?? t.dim);
   }
-  // Its menu (⋯ or right-click): Open, Check now (when it can), Pause or Resume, Remove… (opens its confirmation).
+  // Its menu (⋯ or right-click): Open, Check now (when it can), Pause or Resume, Make it your assistant…, Remove… (opens its confirmation).
   alwaysMenuAt(ws, a, at, press) {
     const r = a.row ?? {};
     const active = (a.watchStates ?? []).some((w) => w.state === "active");
     const started = a.mode === "trial" || a.mode === "live";
     const canCheck = started && !a.paused && active && (a.sources ?? []).some((s) => s.view?.approved);
-    const f = { ws: ws.id, agent: a.id, name: a.name, paused: Boolean(a.paused), canCheck, label: r.label ?? "" };
-    openOverlay({ mod: "ws-agents", kind: "popup", width: 220, height: 4 * 31 + 40, ...(at ? { at } : {}), props: { alwaysMenu: f, pointer: press ?? null } });
+    const f = { ws: ws.id, agent: a.id, name: a.name, paused: Boolean(a.paused), canCheck, label: r.label ?? "", started, assistant: isAssistant(shared("workspaces.always")?.assistant, a) };
+    openOverlay({ mod: "ws-agents", kind: "popup", width: 220, height: 5 * 31 + 40, ...(at ? { at } : {}), props: { alwaysMenu: f, pointer: press ?? null } });
   }
   alwaysMenu(t) {
     const f = props().alwaysMenu;
@@ -2621,6 +2622,7 @@ export default class Agents extends View {
       { id: "open", label: "Open", icon: "mods/ws-agents/always-on.svg" },
       { id: "check", label: "Check now", icon: "mods/ws-agents/refresh.svg", disabled: !f.canCheck },
       { id: "pause", label: f.paused ? "Resume" : "Pause", icon: f.paused ? "mods/ws-agents/play.svg" : "mods/ws-agents/pause.svg" },
+      { id: "assistant", label: f.assistant ? "Stop being the assistant…" : "Make it your assistant…", icon: "mods/ws-agents/assistant.svg", disabled: !f.assistant && !f.started, why: "Only an agent you've started" },
       { id: "remove", label: "Remove…", icon: "mods/ws-agents/trash.svg", danger: true, sep: true },
     ];
     const act = (it) => {
@@ -2629,6 +2631,8 @@ export default class Agents extends View {
       if (it.id === "open") return run(`ws-switcher.show/agent/${f.ws}/${f.agent}`, {});
       if (it.id === "check") return alwaysAsk({ action: "check-now", ws: f.ws, agent: f.agent });
       if (it.id === "pause") return alwaysAsk({ action: "pause", ws: f.ws, agent: f.agent, paused: !f.paused });
+      // What changes is said there first (ws-always assistsetup.js).
+      if (it.id === "assistant") return openOverlay({ mod: "ws-always", kind: "dialog", modal: true, width: 520, props: { assistant: { ws: f.ws, agent: f.agent, name: f.name, stop: f.assistant } } });
       // Remove…: the agent's screen, on Setup with what it would delete, asking first.
       setShared(ALWAYS_INTENT, { ws: f.ws, agent: f.agent, tab: "setup", remove: true, at: Date.now() });
       run(`ws-switcher.show/agent/${f.ws}/${f.agent}`, {});
@@ -2662,7 +2666,7 @@ export default class Agents extends View {
           .when(i === this.at, (el) => el.bg(t.selected))
           .on_mouse_move((e, cx) => this.pointerRow(i, e, cx))
           .on_click(() => act(it))
-          .when(Boolean(it.disabled), (el) => el.tooltip("Only a started agent that isn't paused, with an approved source and an active watch"))
+          .when(Boolean(it.disabled), (el) => el.tooltip(it.why ?? "Only a started agent that isn't paused, with an approved source and an active watch"))
           .child(svg(it.icon).size(14).flex_none().text_color(it.danger ? t.blocked : it.disabled ? t.dim : t.muted))
           .child(div().flex_1().min_w(0).truncate().child(it.label)))));
   }
@@ -2701,6 +2705,8 @@ export default class Agents extends View {
     // Each row's branch where the workspace's agents on its repo differ (branchesFor()); the rail has no room.
     const ps = panes();
     const branches = collapsed ? new Map() : this.branchesFor(inWs, all, ps, cx);
+    // The agents the assistant started on its tasks (the switcher's always.js publishes their tabs): { [tab]: its name }.
+    const asst = collapsed ? null : shared("workspaces.always")?.assistant, startedBy = new Map((asst?.adopt ?? []).map((x) => [x.tab, asst.name]));
     // The Projects list's (ws-spaces, shared "workspaces.projects") for project names on rows and Grouped by project.
     const projShared = shared("workspaces.projects");
     const projList = projectsHere() && projShared?.ws === (ws?.id ?? null) && Array.isArray(projShared.rows) ? projShared.rows : [];
@@ -2850,8 +2856,10 @@ export default class Agents extends View {
       const full = byPriority || isPinned;
       const name = full ? a.space_name || label(a) : more ?? (number(a) ? a.program?.name || label(a) : label(a));
       const stat = numbersOn() ? this.stats[a.address] : null;
-      const branch = branches.get(a.address) ?? null;
-      const project = this.projectFor(a.address)?.label ?? null;
+      // One the assistant started says so in its project's place; its folder is on hover.
+      const by = startedBy.has(a.tab) ? `Started by ${startedBy.get(a.tab) || "your assistant"}` : null;
+      const branch = by ? null : branches.get(a.address) ?? null;
+      const project = by ?? this.projectFor(a.address)?.label ?? null;
       const two = Boolean(stat || branch || project);
       const fit = this.fit(a.address, stat, branch, project);
       const nameLine = h_flex().id(`name-${a.address}`).min_w(0).gap(5).items_center()

@@ -15,6 +15,9 @@
 //   4. the review's findings checked against the observations it was given, then saved with the cursor and the
 //      deadlines raised, in one compare-and-swap under the workspace's lock. A source removed or changed while it ran
 //      has its result dropped.
+// The assistant's checks (assistfacts.js) are the same but for 3 and 4: the turn sorts messages into tasks, which are saved
+// in its tasks.json with the page's position noted, then the state. A stop between the two is finished by the next check,
+// with no second turn, so a page makes its tasks once.
 // Nothing of a page is kept but the bounded evidence alwaysfacts keeps; the input and prompt files are removed.
 import {
   ROOT, plainId, parseAgentsFile, agentsPath, parseState, serializeState, stateFor, statePath, belongsTo, LOCK_SH, lockPath,
@@ -25,8 +28,11 @@ import {
   chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer,
   chatPrompt, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, noticeOf, summaryDue, summaryWhen, daySummary, noteSummary, dayEvidence, dayKey,
   localIso, SUPPORTED_PROVIDERS, ACCOUNT_PROVIDERS, PROVIDER_NAMES, engineArgv, engineSchema, engineNote, strictSchema, parseEngineOutput,
-  positionOwner,
+  positionOwner, ownPosition,
 } from "./alwaysfacts.js";
+import { MESSAGE_SEEN, OPEN_MAX, numbered, notGone, whereOf, openForCheck, askedOf, openCount, taskSchema, taskPrompt, validateTasks, applyTasks, noteBatch, finishPage,
+  toFindings, newsLine } from "./assistfacts.js";
+import { AssistFiles } from "./assistfiles.js";
 import { DIR as CONNECTORS_DIR, parseConnections, parseHolds, holdFor, holdWords } from "./connfacts.js";
 import { preflight } from "./pinfacts.js";
 import { envFor, accountDir, planLimit, resetOf } from "./accounts/facts.js";
@@ -131,6 +137,7 @@ export class AlwaysRunner {
     this.onSetup = null;  // (agent, request): answers a setup's message (alwayssetup.js); null: they wait
     this.onCancel = null; // (agent, message id): a message cancelled while it may be being answered
     this.offs = new Map(); // answer turns under way: how a Cancel lets go of one
+    this.files = new AssistFiles({ home, exec, readTextFile, writeTextFile });
     this.queues = {};  // per agent: { running, pending: [{ sid, now }] }
     this.clock = clock;
     this.busy = false;
@@ -222,6 +229,7 @@ export class AlwaysRunner {
               if ((await this.read(asked)) != null) await this.exec("rm", ["-f", asked]).catch(() => {});
               continue;
             }
+            if (await this.files.is(a)) await this.files.sweepBodies(a, now).catch(() => {});
             const st = parseState((await this.read(statePath(this.home(), a))) ?? "");
             const sources = new Set();
             // Check now (the agent's screen): every source of a watch that isn't paused, stopped or expired, out of hours too.
@@ -342,9 +350,10 @@ export class AlwaysRunner {
     const print = cur.src.meta?.connection ? await this.connPrint(ws, cur.src) : null;
     // Whose position this is (a connected account's identity): another one's cursor and seen items are never used.
     const owner = positionOwner(cur.src);
-    const fresh = (st) => (owner && (st.owners?.[sid] ?? null) !== owner
-      ? { ...st, cursors: { ...st.cursors, [sid]: null }, seen: { ...st.seen, [sid]: {} }, baseline: { ...(st.baseline ?? {}), [sid]: true }, owners: { ...(st.owners ?? {}), [sid]: owner } } : st);
+    const fresh = (st) => ownPosition(st, sid, owner);
     await this.editState(cur.a, (st) => ({ ...recordAttempt(st, sid, now), checks: { ...st.checks, [sid]: { ...(st.checks?.[sid] ?? {}), lastAttempt: now, checking: now } } }));
+    // The assistant's: a page whose tasks were saved before a stop gets its position first.
+    if (await this.files.is(cur.a)) await this.editState(cur.a, async (st) => { const { file } = await this.files.tasks(cur.a); return file.corrupt ? st : finishPage(st, file, cur.src, now); });
     let turns = 0, saved = 0, pages = 0, shorts = 0, behind = false, out = { ok: true };
     const gapsNow = [];
     const dropped = { ok: false, error: "the agent, its watch or the source changed while it ran: its result was dropped" };
@@ -356,6 +365,8 @@ export class AlwaysRunner {
         if (stRead.corrupt || !belongsTo(cur.a, stRead)) return { ok: false, error: "damaged" };
         const st0 = fresh(stRead);
         const cursor = st0.cursors?.[sid] ?? null;
+        const own = (await this.files.is(cur.a)) ? (await this.files.tasks(cur.a)).file : null;
+        if (own?.corrupt) { await this.editState(cur.a, (st) => recordFailure(st, sid, { error: `Its tasks file is damaged (${own.corrupt}): nothing was read`, kind: "failed", now })); return { ok: false, error: "damaged" }; }
         const got = await this.fetchPage(cur.a, cur.src, cursor, now, shorts > 0);
         if (got.short) { behind = true; if (++shorts < SHORTS_MAX) continue; break; }
         if (!got.ok) { await this.editState(cur.a, (st) => recordFailure(st, sid, { error: got.error, kind: got.kind ?? "failed", now })); return { ok: false, error: got.error }; }
@@ -378,38 +389,47 @@ export class AlwaysRunner {
         cur = after;
         for (const g of page.gaps ?? []) if (!gapsNow.some((x) => x.ref === g.ref)) gapsNow.push(g);
         const freshNow = freshItems(st0, sid, page);
-        let ops = [], keep = freshNow, next = page.next, more = page.more;
-        if (freshNow.length) {
+        // What a turn reads of them: all, but for the assistant's messages of a task that was put away.
+        const toRead = own ? notGone(own, sid, freshNow) : freshNow;
+        let ops = [], plan = null, keep = freshNow, next = page.next, more = page.more;
+        if (toRead.length) {
           if (turnsLeft(cur.a, st0, now) <= 0) {
             await this.editState(cur.a, (st) => recordWaiting(st, sid, { why: "Waiting: the daily limit on automatic turns is reached. New messages wait for tomorrow's turns.", now }));
             return { ok: true, waiting: true, turns, saved };
           }
-          const obs = freshNow.slice(0, REVIEW_MAX).map((it) => observation(sid, it));
-          const r = await this.review(cur.a, cur.watch, obs, st0.findings, now);
+          if (own && openCount(own) >= OPEN_MAX) {
+            await this.editState(cur.a, (st) => recordWaiting(st, sid, { why: `Waiting: ${OPEN_MAX} tasks are open. New messages wait until some are done or put away.`, now }));
+            return { ok: true, waiting: true, turns, saved };
+          }
+          const obs = toRead.slice(0, REVIEW_MAX).map((it) => (own ? { ...observation(sid, it, MESSAGE_SEEN), where: whereOf(cur.src, it.thread) } : observation(sid, it)));
+          const r = own ? await this.sort(cur.a, cur.watch, obs, own, now) : await this.review(cur.a, cur.watch, obs, st0.findings, now);
           if (r.used !== false) turns++;
           if (!r.ok) {
             await this.editState(cur.a, (st) => recordFailure(useTurns(st, r.used === false ? 0 : 1, now), sid, { error: r.error, kind: r.kind ?? "review", now }));
             return { ok: false, error: r.error, turns };
           }
-          const v = validateReview(r.review, obs, st0);
+          const v = own ? validateTasks(r.review, r.given) : validateReview(r.review, obs, st0);
           if (!v.ok) {
             await this.editState(cur.a, (st) => recordFailure(useTurns(st, 1, now), sid, { error: "The review's answer was refused: it cited what it wasn't given or broke the format", kind: "review", now }));
             return { ok: false, error: v.error, turns };
           }
-          ops = v.ops;
+          if (own) plan = v.plan; else ops = v.ops;
           // Only the reviewed part of a long page counts as seen: the position stays, so the rest comes again.
-          if (freshNow.length > obs.length) { const ids = new Set(obs.map((o) => o.id)); keep = freshNow.filter((it) => ids.has(it.id)); next = cursor; more = true; }
+          if (toRead.length > obs.length) { const ids = new Set(obs.map((o) => o.id)); keep = freshNow.filter((it) => ids.has(it.id)); next = cursor; more = true; }
         }
         // Saved only if everything is still as approved, looked at again under the lock.
         let lost = false;
         now = clock();
         await this.editState(cur.a, async (stLocked) => {
           const again = await this.current(ws, agentId, gen, sid, identity, now, print);
-          if (!again) { lost = true; return stLocked; }
+          // Made the assistant, or no longer it, meanwhile: this answer is of the other kind.
+          if (!again || (await this.files.is(again.a)) !== Boolean(own)) { lost = true; return stLocked; }
           const st = fresh(stLocked);
+          const batch = plan ? await this.saveSorted(again.a, sid, plan, { from: cursor, next, more, owner, seen: Object.fromEntries(keep.map((it) => [it.id, it.revision])), skipped: next === page.next ? page.skipped ?? [] : [] }, now) : null;
           const mode = again.a.mode === "live" ? "live" : "trial";
           let s2 = recordSkipped(applyReview(st, { source: sid, page: { ...page, items: keep, next }, ops, now, mode }), sid, next === page.next ? page.skipped : [], now);
-          if (freshNow.length) s2 = useTurns(s2, 1, now);
+          if (toRead.length) s2 = useTurns(s2, 1, now);
+          if (batch) s2 = { ...s2, batch: { ...(s2.batch ?? {}), [sid]: batch } };
           // What it couldn't read (coverage gaps): kept with when each began, the selection as it was; cleared once a
           // whole pass reads everything.
           const prev = st.checks?.[sid]?.missing ?? [];
@@ -417,7 +437,7 @@ export class AlwaysRunner {
           const c2 = { ...s2.checks[sid] };
           if (missing.length) c2.missing = missing; else if (!more) delete c2.missing;
           s2 = { ...s2, checks: { ...s2.checks, [sid]: c2 } };
-          const raised = raiseDue(s2, now, { dueWithin: again.watch?.alert?.dueWithin ?? DUE_WITHIN_MIN, until: again.watch?.until ?? null, mode });
+          const raised = own ? { state: s2, raised: [] } : raiseDue(s2, now, { dueWithin: again.watch?.alert?.dueWithin ?? DUE_WITHIN_MIN, until: again.watch?.until ?? null, mode });
           s2 = raised.state;
           // A new source's first read is a baseline: what it finds outstanding is in the report, with no burst of
           // retrospective notices (its events are marked passed, quietly). It lasts until its last page is saved, kept in
@@ -496,10 +516,42 @@ export class AlwaysRunner {
   // One review turn (reviewPrompt, REVIEW_SCHEMA). { ok, review } or { ok: false, error, kind, used? }.
   async review(a, watch, obs, findings, now) {
     const r = await this.model(a, reviewPrompt({ agent: a, watch, observations: obs, findings, now }), { kind: "review", file: ".review-prompt.txt", what: "review" });
+    return this.reviewed(r);
+  }
+  reviewed(r) {
     if (!r.ok) return r;
     const p = parseEngineOutput(r.provider, r.stdout, r.last);
     if (!p.ok) { const b = blockerOf(`${p.error} ${r.stderr ?? ""}`); return { ok: false, error: b ? `${b}: sign in to its account, then Check now` : "The review gave no usable answer: the page comes again on the next check", kind: b ? "access" : "review" }; }
     return p;
+  }
+
+  // The assistant's turn: a page's messages sorted into tasks, beside those open now. As review(), with given: what the
+  // answer is checked against.
+  async sort(a, watch, obs, file, now) {
+    const rows = openForCheck(file), given = { observations: numbered(obs), open: askedOf(rows, await this.files.bodies(a, rows)) };
+    const r = await this.model(a, taskPrompt({ agent: a, watch, ...given, now }), { kind: "review", schema: taskSchema(given.observations.map((o) => o.n), given.open.map((t) => t.n)), file: ".review-prompt.txt", what: "review" });
+    const out = this.reviewed(r);
+    return out.ok ? { ...out, given } : out;
+  }
+  // What it sorted, in the tasks as they are now, with the page's position noted. Under the workspace's lock, before the
+  // state is written. Returns the note's id, which the state keeps.
+  async saveSorted(a, sid, plan, page, now) {
+    const { file, text } = await this.files.tasks(a);
+    if (file.corrupt) throw new Error("its tasks file is damaged");
+    const rows = [...plan.attach, ...plan.settled].map((x) => file.tasks[x.id]).filter(Boolean);
+    const r = applyTasks(file, plan, { now, bodies: await this.files.bodies(a, rows) }), id = `${Math.floor(now).toString(36)}-${(file.rev + 1).toString(36)}`;
+    await this.files.saveTasks(a, text, noteBatch(r.file, sid, { ...page, id }), r.bodies);
+    return id;
+  }
+  // The report the chat and the summaries read: the assistant's tasks are its findings there. texts: the messages with them.
+  async report(a, st, { texts = false } = {}) {
+    if (st.corrupt || !belongsTo(a, st) || !(await this.files.is(a))) return { st, file: null };
+    const { file } = await this.files.tasks(a);
+    if (file.corrupt) return { st, file: null };
+    const rows = texts ? Object.values(file.tasks).sort((x, y) => (y.updated ?? 0) - (x.updated ?? 0)).slice(0, 60) : [];
+    const out = toFindings(file, st, { bodies: await this.files.bodies(a, rows) });
+    // A finding from its trial is a task like any other since it's the assistant.
+    return { st: { ...out, findings: Object.fromEntries(Object.entries(out.findings).map(([k, { trial: _, ...f }]) => [k, f])) }, file };
   }
 
   // One isolated, tool-free turn for an agent (engineArgv: Claude, Codex or Pi), on its account or not at all, its
@@ -604,7 +656,8 @@ export class AlwaysRunner {
     await this.editChat(a, (c) => { req = nextRequest(c, now); if (req?.kind === "setup" && !this.onSetup) req = null; return req ? startAnswer(c, req.id, now) : c; });
     if (!req) return null;
     const live = !showsDemo(a);
-    const st = parseState((await this.read(statePath(this.home(), a, { demo: !live }))) ?? "");
+    let st = parseState((await this.read(statePath(this.home(), a, { demo: !live }))) ?? "");
+    if (live) ({ st } = await this.report(a, st, { texts: true }));
     if (req.kind === "setup") {
       if (!(await this.onSetup(a, req, { report: live || (!st.corrupt && belongsTo(a, st)) }))) return req.id;
       req = { ...req, kind: "ask" };
@@ -658,13 +711,18 @@ export class AlwaysRunner {
         a = (await this.agents(a0.ws)).find((x) => x.id === a0.id && x.gen === a0.gen) ?? null;
         if (!a || a.mode !== "live" || a.paused) return st;
         const ok = new Set((a.sources ?? []).filter((s) => liveNow(a, s.id, now)).map((s) => s.id));
-        const events = pendingEvents(a, st, now).filter((e) => (e.kind === "gap" ? ok.has(e.id) : ok.has(st.findings[e.id]?.source)));
+        // The assistant: of its report only a source that can't be read is told here, and the summary reads its tasks.
+        const { st: told, file } = await this.report(a, st);
+        const events = pendingEvents(a, st, now).filter((e) => !(file && e.kind === "finding")).filter((e) => (e.kind === "gap" ? ok.has(e.id) : ok.has(st.findings[e.id]?.source)));
         let due = summaryDue(a, st, now);
         if (due && !ok.size && summaryWhen(a, due, now) !== "closing") due = null;
-        const sum = due ? daySummary(a, st, due, now) : null;
+        const sum = due ? daySummary(a, told, due, now) : null;
+        const news = sum && file && due === "evening" ? newsLine(file, Number(st.summaries?.newsAt ?? 0)) : "";
+        if (news) Object.assign(sum, { text: `${sum.text}\n${news}`, changed: true });
         if (!events.length && !due) return st;
         let next = markDelivered(st, events.map((e) => e.key), now);
         if (due) next = noteSummary(next, due, now);
+        if (file && due === "evening") next = { ...next, summaries: { ...next.summaries, newsAt: now } };
         // No change since the last summary: noted quietly, no interruption.
         const summary = sum?.changed ? sum : null;
         if (summary) summaryText = summary.text;

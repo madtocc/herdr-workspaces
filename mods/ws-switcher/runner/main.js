@@ -33,10 +33,12 @@ import * as nfs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, onShared, refresh, terminals, spaces, docAt, runnerDir, hex, windowOpen, setQuietHours,
+  home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, onShared, refresh, agents, terminals, spaces, docAt, runnerDir, hex, windowOpen, setQuietHours,
 } from "./herdr.js";
 import { Runner, globalDir } from "../automations.js";
 import { terminalOf } from "../runfacts.js";
+import { AssistWork } from "../assistwork.js";
+import { agentArgv as inShell } from "../agentargv.js";
 import { PrWatcher } from "../prs.js";
 import { GhWatcher } from "../ghboard.js";
 import { SpecsTell } from "../specstell.js";
@@ -60,12 +62,7 @@ const cx = {
 };
 
 // An agent with its first message, in a shell that stays when the agent exits: as Herdr starts one.
-function agentArgv(cmd) {
-  const sh = process.env.SHELL || "/bin/sh", name = path.basename(sh), login = process.platform === "darwin";
-  if (!["sh", "bash", "zsh", "dash", "ksh", "fish"].includes(name)) return ["/bin/sh", "-c", '"$@"; exec "$0" -i', sh, ...cmd];
-  const stay = login ? "-li" : "-i";
-  return [sh, login ? "-lic" : "-ic", name === "fish" ? `command $argv[2..]; exec $argv[1] ${stay}` : `"$@"; exec "$0" ${stay}`, sh, ...cmd];
-}
+const agentArgv = (cmd) => inShell(cmd, { shell: process.env.SHELL, login: process.platform === "darwin" });
 
 let runner = null;
 
@@ -193,7 +190,7 @@ async function alone() {
   try { process.kill(a.pid, 0); return false; } catch { return true; }
 }
 
-let prs = null, gh = null, tell = null, always = null;
+let prs = null, gh = null, tell = null, always = null, work = null;
 async function main() {
   await nfs.mkdir(runnerDir(), { recursive: true });
   await nfs.mkdir(`${dir()}/.inbox`, { recursive: true });
@@ -218,6 +215,9 @@ async function main() {
     // Herdr may be closed: the desktop notification itself (herdr-ws-notify), its click opens the agent.
     post: (n) => exec(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "herdr-ws-notify"),
       ["--group", `always-${n.action.name.split("/").slice(2, 4).join("-")}`, "--do", n.action.name, "{}", n.title, n.body], { timeout: 15000 }) });
+  // The agents of the assistant's tasks (../assistwork.js), followed here while the runner is on; a press starts one in a window.
+  work = new AssistWork({ home, exec, files: always.files, agents, terminals, defs: () => shared("workspaces.defs") ?? [], presetsFor, log: (m) => log(m), accountLook: (p, id) => always.accountLook(p, id),
+    conversation: (t, app) => runner.conversation(t, app), shell: () => process.env.SHELL || null, platform: () => (process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux") });
   dirty = true;
   // Beside the watches, a look at the automation and workspace files once a minute (poll.js): a watch can
   // miss a save. Every reload goes through it, so it knows what the last one read.
@@ -261,7 +261,7 @@ async function main() {
     if (busy) return;
     busy = true;
     try { await refresh(); } catch {} // herdr-core is away: the schedules still tick
-    try { runner.tick(cx); always?.tick(cx); if (features.on("board")) { prs.tick(cx); gh.tick(cx); } if (features.on("specs")) tell.tick(cx); } catch (e) { log("tick failed:", said(e)); }
+    try { runner.tick(cx); always?.tick(cx); work?.tick(cx); if (features.on("board")) { prs.tick(cx); gh.tick(cx); } if (features.on("specs")) tell.tick(cx); } catch (e) { log("tick failed:", said(e)); }
     busy = false;
     if (dirty || noted) beat().catch(() => {});
   }, 500);

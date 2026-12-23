@@ -10,11 +10,12 @@
 // A box the person is typing in keeps their text whatever is saved meanwhile; it's saved shortly after they stop.
 import { div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { shared, setShared, settings, home, readTextFile, writeTextFile } from "herdr";
+import { shared, setShared, settings, home, readTextFile, writeTextFile, openOverlay } from "herdr";
 import { STORE_KEY, ANSWER_KEY, OPEN_KEY, agentsPath, parseAgentsFile, chatInDir, chatBelongs, runsChecks, approvalView, usageEstimate, othersMonthly, CHAT_TEXT_MAX, INSTRUCTION_MAX, gapName } from "./alwaysfacts.js";
 import { STORE_KEY as CONNECTORS_KEY, ANSWER_KEY as CONNECTORS_ANSWER_KEY, CLAUDE_CONNECTORS_URL, GH_LOGIN_COMMAND, viaLabel, toolWords, PICKS } from "./connfacts.js";
 import { turnsDraw } from "./alwayslistfacts.js";
 import * as SF from "./setupfacts.js";
+import { assistantDialog } from "./assistsetup.js";
 
 const SAVE_AFTER_MS = 800, WAIT_MS = 30e3, LOOK_MS = 5 * 60e3;
 // The lines of the instructions drawn (the conversation's messages: alwayslistfacts.js turnsDraw).
@@ -513,6 +514,10 @@ export class SetupPage {
       .child(div().w(12).text_size(12).text_color(t.muted).child(this.details ? "▾" : "▸")).child(div().text_size(13).font_medium().child("Details"))
       .when(!this.details, (el) => el.child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).child("schedule, model and account, daily limit, notices, exactly what runs, plan usage"))));
     if (this.details) out.push(...this.detailsPart(t, a, ui));
+    // One of the agents that run can be the assistant: made and stopped here, or from its menu in Agents.
+    const mine = this.host.isAssistant(a);
+    if (mine || runsChecks(a)) out.push(h_flex().id("setup-assistant").mt(18).gap(10).items_center().flex_wrap().child(link("setup-assistant-go", mine ? "Stop being the assistant…" : "Make it your assistant…", () => openOverlay(assistantDialog(a, mine))))
+      .child(div().flex_1().min_w(180).text_size(12).text_color(t.muted).child(mine ? "It goes back to its report." : "It keeps your tasks, and starts one of your agents on one when you press Start.")));
     return out;
   }
   // Another window saved the same thing first: what's there now, and which one stays.
@@ -657,7 +662,7 @@ export class SetupPage {
       .child(h.renameIn ? h_flex().id("always-rename").w(this.narrow() ? 160 : 260).h(30).px(8).items_center().rounded(6).border_1().border_color(t.accent).bg(t.background).child(Input.new(h.renameIn).w_full().text_size(14).text_color(t.foreground))
         : div().id("setup-name").min_w(0).truncate().text_size(15).font_semibold().child(a ? name : "New always-on agent"))
       .when(Boolean(h.renameIn), (el) => el.child(btn("always-rename-save", "Save", false, (cx) => h.rename(a, cx), { off: busy })))
-      .when(Boolean(a) && !h.renameIn, (el) => el.child(div().id("setup-state").flex_none().text_size(12).text_color(t.muted).child(state)).child(link("always-rename-open", "Rename", (cx) => h.openRename({ ...a, name }, cx))))
+      .when(Boolean(a) && !h.renameIn, (el) => el.child(div().id("setup-state").flex_none().text_size(12).text_color(t.muted).child(h.isAssistant(a) ? [state === "Live" ? null : state, h.lookedWords(a).split(". ")[0].replace(/\.$/, "")].filter(Boolean).join(" · ") || state : state)).child(link("always-rename-open", "Rename", (cx) => h.openRename({ ...a, name }, cx))))
       .child(div().flex_1())
       .when(!a, (el) => el.child(btn("always-demo-agent", "Try built-in demo", false, (cx) => h.send({ action: "demo-agent", ws: def.id }, "demo-agent", cx), { off: busy || Boolean(this.sent) })))
       .when(runs, (el) => el.child(btn("always-check-now", "Check now", false, (cx) => send({ action: "check-now" }, cx), { off: busy || Boolean(noCheck), why: noCheck }))
@@ -671,7 +676,7 @@ export class SetupPage {
     const view = this.view(a), look = (this.waits(a)?.any ?? a.setup?.change) || (runsChecks(a) && ((a.sources ?? []).some((s) => !s.view.approved || (s.lastError && s.gap !== false)) || (a.stranded ?? []).length > 0 || (this.setup && SF.twice(this.setup).length > 0)));
     return h_flex().id("always-tabs").h(40).px(24).gap(20).flex_none().items_end().border_b(1).border_color(t.border).children(this.tabsOf(a).map((k) => h_flex().id(`always-tab-${k}`).h(40).gap(6).flex_none().items_center().cursor_pointer()
       .border_b(2).border_color(view === k ? t.foreground : t.canvas).text_size(12.8).font_medium().text_color(view === k ? t.foreground : t.muted).hover((s) => s.text_color(t.foreground))
-      .on_click((_e, cx) => { if (view !== k) { this.host.show(k); cx.notify(); } }).child({ chat: "Chat", report: "Report", setup: "Setup" }[k])
+      .on_click((_e, cx) => { if (view !== k) { this.host.show(k); cx.notify(); } }).child({ chat: "Chat", report: this.host.isAssistant(a) ? "Tasks" : "Report", setup: "Setup" }[k])
       .when(k === "setup" && Boolean(look), (el) => el.child(div().id("always-tab-dot").size(6).flex_none().rounded_full().bg(t.working)))));
   }
   render(t, def, a, shell, ui) {
