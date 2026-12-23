@@ -28,7 +28,7 @@ hc run --bg --keep --name <name> --cwd <folder> herdr-ws-agent --preset <preset>
 
 ## Slices in one repo
 
-Follow the build style named on the first line of the build message's How (`Build style: …`; default: one slice at a time). Keep at most three helpers running at once, use parallel branches only for independent repos/areas, and update shared docs/drawings once per branch at the end rather than in every slice.
+Follow the build style named on the first line of the build message's How (`Build style: …`; default: one slice at a time). Use parallel branches only for independent repos/areas, and update shared docs/drawings once per branch at the end rather than in every slice.
 
 ## Wait, steer and collect
 
