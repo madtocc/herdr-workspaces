@@ -84,11 +84,12 @@ async function tools(account, folder) {
   const off = [...new Set([...pending, ...out])];
   const p = await probe(account, { timeout: 40000, cwd: folder, off }).catch(() => null);
   if (!p) return { servers: got.servers, names: null };
-  // The project's is what an agent gets, and this run had the person's of that name: its tools aren't these.
-  const unsure = out.filter((n) => yours.has(n) && !theirs(n)).flatMap(rulesOf), seen = p.tools.filter((t) => !unsure.some((r) => t.startsWith(`${r}__`)));
+  // This run had the person's of that name, and an agent gets the project's, now or as soon as it's approved in its tab: these aren't
+  // its tools, so they can't be read.
+  const unsure = out.filter((n) => yours.has(n) && !(theirs(n) && shows(got.text, n, asked.get(n)))).flatMap(rulesOf), seen = p.tools.filter((t) => !unsure.some((r) => t.startsWith(`${r}__`)));
   const more = p.servers.filter((s) => !got.servers.some((x) => x.name === s.name)).map((s) => ({ name: s.name, state: s.status === "connected" ? "ok" : /auth/i.test(s.status) ? "auth" : "failed" }));
   // One with a tool that says Slack, Gmail or Google Calendar is one of the three, whatever it's called.
-  const byTools = (s) => rulesOf(s.name).flatMap((r) => seen.filter((t) => t.startsWith(`${r}__`)).map((t) => kindIn(t.slice(r.length + 2)))).find(Boolean);
+  const byTools = (s) => rulesOf(s.name).flatMap((r) => p.tools.filter((t) => t.startsWith(`${r}__`)).map((t) => kindIn(t.slice(r.length + 2)))).find(Boolean);
   const servers = [...got.servers, ...more].map((s) => { const kind = s.kind ?? (kindByName(s.name) ? null : byTools(s)); return kind ? { ...s, kind } : s; }), rules = connectorsOf(servers).filter((c) => c.read).flatMap((c) => c.rules);
   return { servers, names: seen.filter((t) => rules.some((r) => t.startsWith(`${r}__`))) };
 }

@@ -62,18 +62,20 @@ export function kindIn(words) {
 }
 // Which of the three a server is by its name, or null.
 export const kindByName = (server) => Object.keys(CONNECTORS).find((k) => slug(connName(server)).startsWith(k)) ?? kindIn(server);
-// The same by what it runs or its address, as Claude lists it. Folders are called anything, so of a path only the program or script
-// itself counts, and a folder that says it's a server ("gmail-mcp/dist/index.js"). What it's given to work on doesn't: a mail
-// address, a database's address, another file or folder.
-const SERVER_WORD = /(^|[^a-z])(mcp|server)([^a-z]|$)|[a-z0-9](MCP|Server)/i, SCRIPT = /\.([cm]?[jt]s|py|sh|rb|jar|exe)$/i;
-function saysOf(w, first) {
+// The same by what it runs or its address, as Claude lists it. Folders are called anything, so only the path of the program or script
+// itself counts, or the folder it's run from: its own name there, and a folder on it that's called just that ("gmail/server.py") or
+// says it's a server ("gmail-mcp/dist/index.js"). What it's given to work on doesn't: a mail address, a database's address, another
+// file or folder.
+const SERVER_WORD = /(^|[^a-z])(mcp|servers?)([^a-z]|$)|[a-z0-9](MCP|Server)/i, SCRIPT = /\.([cm]?[jt]s|py|sh|rb|jar|exe)$/i, FROM = /^(--(directory|project|cwd|prefix)|-C)$/;
+const JUST = /^\W*(slack|gmail|google[-_ ]?(mail|suite|workspace|calendar)|gsuite|gcal)\W*$/i;
+function saysOf(w, before) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(w)) return /^[a-z0-9+.-]*(https?|ssh):/i.test(w) ? w.replace(/[?#].*$/, "").replace(/\/\/[^\/@]*@/, "//") : "";
   if (/^[^@\s\/]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(w)) return "";
   if (!/^(~|\.{1,2})?\//.test(w)) return w;
-  const l = w.split("/"), file = l.pop();
-  return [...l.filter((d) => SERVER_WORD.test(d)), ...(first || SCRIPT.test(file) || SERVER_WORD.test(file) ? [file] : [])].join(" ");
+  const l = w.split("/"), file = l.at(-1);
+  return before === undefined || SCRIPT.test(file) || FROM.test(before) ? l.filter((d, i) => i === l.length - 1 || SERVER_WORD.test(d) || JUST.test(d)).join(" ") : "";
 }
-const kindByCommand = (command) => kindIn(String(command).split(/\s+/).flatMap((w) => (/:\/\//.test(w) ? [w.replace(/^[^:=\s]*=/, "")] : w.split("="))).map((w, i) => saysOf(w, !i)).join(" / "));
+const kindByCommand = (command) => kindIn(String(command).split(/\s+/).flatMap((w) => (/:\/\//.test(w) ? [w.replace(/^[^:=\s]*=/, "")] : w.split("="))).map((w, i, l) => saysOf(w, l[i - 1])).join(" / "));
 const mark = (s) => [...String(s)].reduce((h, c) => Math.imul(h ^ c.codePointAt(0), 16777619) >>> 0, 2166136261).toString(36);
 // One of the three keeps claude.ai's own connector under its plain id, and every other server under one of its own. A project's:
 // one for that project alone.
