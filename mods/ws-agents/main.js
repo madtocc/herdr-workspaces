@@ -38,8 +38,8 @@
 // the Trash), and agyPending() finishes a wipe left for when no Antigravity runs.
 // Also (Hide agent tabs, 2026-12-01): while the tab bar leaves out the shown tab (an agent's, tabfacts.js)
 // and no agent has the keyboard (a shell beside it has), that tab's agents' rows light (render(): this.lit),
-// and a sub-agent's row in the tree lights while its pane has the keyboard. The agents a folded group or
-// parent, or a long list's cut, leaves without a row go to shared "workspaces.agents.undrawn" (a 250 ms timer, when it changes),
+// and a sub-agent's row in the tree lights while its pane has the keyboard; folded away, the row
+// or heading it's under lights instead. The agents past a long list's cut go to shared "workspaces.agents.undrawn" (a 250 ms timer, when it changes),
 // so the bar keeps their tabs.
 // Also (UX fixes, 2026-11-26): Close session and Wipe on an agent with live helpers ask
 // first and say how many end with it (menuFacts() helpers, menufacts.js helpersLine());
@@ -176,7 +176,7 @@ import { sendElsewhere } from "./windowask.js";
 // Always-on agents (ws-switcher's always.js publishes them; alwaysfacts.js is a copy of its): a row each, kept while idle.
 import { STORE_KEY as ALWAYS_KEY, OPEN_KEY as ALWAYS_OPEN, ASK_KEY as ALWAYS_ASK, pushAsk } from "./alwaysfacts.js";
 import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
-import { agentsDraw, listedIn } from "./agentlistfacts.js";
+import { agentsDraw, lostIn, litIn } from "./agentlistfacts.js";
 import { modelsDraw } from "./modellistfacts.js";
 // What another screen asks the agent's screen to open on (ws-always reads it as it comes up): Remove… opens Setup with
 // its removal's confirmation, never deleting anything itself.
@@ -462,7 +462,7 @@ function failure(r) {
 // bell's fallback. Such a toast stays 10 minutes, or until it's closed or pressed.
 const UNDO_TIMEOUT = 600000;
 const RESTORES = "workspaces.agents.restores"; // { [backup folder name]: { state: running | done | failed, why, again, title, at } }
-const UNDRAWN = "workspaces.agents.undrawn"; // [address], the shown workspace's agents with no row drawn (a folded group or parent, or past a long list's drawn rows): their tabs stay in the bar
+const UNDRAWN = "workspaces.agents.undrawn"; // [address], the shown workspace's agents the list has no place for (past its drawn rows; not one folded away): their tabs stay in the bar
 const TITLES = "workspaces.agents.titles"; // { [address]: title }, this computer's Antigravity agents' conversation titles (stats.js), for the rows and the tab bar
 const STATS = "workspaces.agents.stats"; // { [address]: { app, name, effort, used, size, pct, compactions, detail } }, this computer's agents' numbers while Agent numbers is on (empty while off), for the pane headers (ws-pane)
 const ALIVE = "workspaces.agents.alive"; // { at }, every 5 s from the list copies: whether ws-agents.restore/… can run
@@ -555,7 +555,7 @@ export default class Agents extends View {
     // Put it back: whether the command can run (ws-toast and the bell read it first), and the command.
     setShared(ALIVE, { at: Date.now() });
     cx.timer.every(5000, () => setShared(ALIVE, { at: Date.now() }));
-    // Hide agent tabs: the agents with no row drawn now (render(): this.undrawn), for the tab bar, only
+    // Hide agent tabs: the agents with no place in the list now (render(): this.undrawn), for the tab bar, only
     // when it changed (never written from render()).
     cx.timer.every(250, () => {
       const now = JSON.stringify(this.undrawn ?? []);
@@ -2746,8 +2746,13 @@ export default class Agents extends View {
 
     // An agent and its helpers that show, as the list's rows ({ id, a, i, subs, s }: s is set on a helper's), drawn by
     // drawRow once agentsDraw has cut the list to its ceiling.
+    const under = new Map(); // an agent folded away: the address of the row, or the id of the heading, it's under
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address, [], [], kidSort);
+      for (const s of subs) {
+        const f = this.folded.has(a.address) ? a.address : s.up.find((u) => this.folded.has(u));
+        if (f) under.set(s.t.address, f);
+      }
       if (this.folded.has(a.address)) return [{ id: a.address, a, i, subs }];
       return [{ id: a.address, a, i, subs }, ...subs
         .filter((s) => !s.up.some((u) => this.folded.has(u)))
@@ -2908,6 +2913,7 @@ export default class Agents extends View {
         .text_size(11)
         .font_medium()
         .cursor_pointer()
+        .when(!open && Boolean(this.lit?.has(g.id)), (el) => el.mt(8).pt(0).h(22).rounded(6).bg(t.selected)) // the agent shown is folded in it; the space above stays out of the light
         .hover((s) => s.text_color(t.foreground))
         .on_click((_e, cx) => this.toggleFold(g.id, cx))
         .child(div().truncate().text_color(t[g.status] ?? t.dim).child(g.label))
@@ -2922,17 +2928,18 @@ export default class Agents extends View {
     const pagedFor = `${ws?.id ?? ""} ${sort.id} ${collapsed}`;
     const laid = agentsDraw(collapsed ? [{ id: "all", rows: list.flatMap(withKids) }]
       : groups.map((g) => ({ id: g.id, g, rows: this.folded.has(g.id) ? [] : g.members.flatMap(withKids), shut: this.folded.has(g.id) })), { paged: this.paged?.for === pagedFor ? this.paged : null, pin: shown ?? null });
-    // Hide agent tabs (tabfacts.js): which of the workspace's agents get no row now (a folded group or parent hides it,
-    // or it's past the drawn rows), so the tab bar keeps their tabs (shared "workspaces.agents.undrawn", published by
+    if (!collapsed) for (const g of groups) if (this.folded.has(g.id)) for (const a of g.members)
+      for (const x of [a.address, ...this.tree(all, a.address).map((s) => s.t.address)]) under.set(x, g.id);
+    // Hide agent tabs (tabfacts.js): which of the workspace's agents the list has no place for now (past the drawn rows;
+    // one folded away has its parent's row or its group's heading), so the tab bar keeps their tabs (shared "workspaces.agents.undrawn", published by
     // a timer when it changes, never from here). Then, while the shown tab is one the bar leaves out and
     // a shell beside its agent has the keyboard, that tab's agents' rows light (this.lit; a helper's row
-    // in the tree too), so something always says where you are. With every tab in the bar, rows light
+    // in the tree too; folded away, the row or heading it's under), so something always says where you are. With every tab in the bar, rows light
     // as they always have.
-    const drawn = listedIn(laid);
-    this.undrawn = inWs.map((a) => a.address).filter((x) => !drawn.has(x)).sort();
+    this.undrawn = lostIn(laid, inWs.map((a) => a.address), under).sort();
     const space = shared("workspaces.covered") ? null : spaces().find((s) => s.active);
     const hiddenTab = hiddenTabs([...this.agentsBy.values()], { mode: tabsMode(shared("workspaces.settings")), listShown: agentsListShown(layout()), undrawn: this.undrawn });
-    this.lit = hiddenTab.size ? litAgents([...this.agentsBy.values()], (space?.tabs ?? []).find((c) => c.active)?.id ?? null, hiddenTab) : new Set();
+    this.lit = hiddenTab.size ? litIn(laid, litAgents([...this.agentsBy.values()], (space?.tabs ?? []).find((c) => c.active)?.id ?? null, hiddenTab), under) : new Set();
     const page = (p, cx) => { this.paged = { ...p, for: pagedFor }; cx.notify(); };
     const cut = (d) => {
       const earlier = earlierLine(d.w), more = moreLine(d.w);
