@@ -726,7 +726,7 @@ export function applyReply(s, ans, { conns = [], base, said = [], id, ask = null
   }
   for (const x of reads) next = applyRead(next, x, { conns, said, answered: file, told, at: ask?.read });
   next = onAccounts(withChannels(next), conns);
-  const toldNow = toldIn(heard, ans.reply, next, ans.reads);
+  const toldNow = toldIn(heard, ans.reply, { before: s, after: next, reads: ans.reads });
   notes.push(...newReads(s, { last: heard, told: toldNow, beside: row?.service === "slack" && want && want.as !== "dm" ? [...answered, to?.name].filter(Boolean) : [], asked: ask?.as === "dm", to }), ...stillRead(s, ans.reads), ...leftOut(s, next, ans, { last: heard, words: told.words, did: answered, kind: ask?.as, told: toldNow }));
   const running = runsChecks(a), why = readyWhy(next, { conns, a });
   const asked = [...new Set([...ans.asked, ...askedOutright(last)])];
@@ -741,30 +741,42 @@ const TAKEN = { dm: "your DM with them", channel: "a channel", person: "somebody
 // What a reply itself says is read, so it needs no line of Herdr's: in a sentence that up to the name is all words for that ("I'll watch #launch and your DM
 // with Avery"), one of them for reading, with nothing right after the name that could take it back. Any other word leaves it open ("I'll keep your DM with
 // Avery private"), so no list of ways to say no has to be complete: a word it doesn't know costs a line that says it again.
-const READING = new Set("add adds added adding read reads reading watch watches watching include includes included including follow follows following monitor monitoring track tracking cover covering check checking look looks looking put list listed tell alert ping flag interrupt show adicionei adicionar adicionando coloquei colocar inclui incluir incluindo ler leio lendo olhar olho olha acompanhar acompanho acompanha vigia".split(" "));
-const SAYING = new Set("got it ok okay sure done yes thanks i ll ve m will have am meant the a an this that up down to now also too as well alongside just only both and plus your you slack dm dms direct message messages with from in on at of for what says say posts writes asks s set use taken changed name when either or someone somebody people everything new something requests question questions needs person whose count counts counting going by watcher channel channels certo vou passar ficar de o os sua suas com na nas nos e que chega tudo".split(" "));
-const ASKING = new Set("my our me s the a an and also too as well plus both just only please with between in on from of at for slack dm dms direct message messages channel channels now yes yeah yep ok okay sure thanks what says say posts writes asks ask people someone somebody everything new something question questions requests needs when minha minhas meu meus com o os de em na nas e fica".split(" "));
-// What's one thing in several words as one ("keep" and "away" alone say the opposite), "Slack" out from between ("Avery's Slack DMs"), and "no" as the
-// "in the" it is in Portuguese.
-const asOneWord = (text) => str(text).replace(/\bkeep(?:ing)? (?:an eye (?:out )?(?:on|for)|track of)\b/gi, "watch").replace(/\bright away\b/gi, "now").replace(/\bde olho\b/gi, "olho").replace(/\bslack (?=(?:dms?|direct messages?|channels?)\b)/gi, "").replace(/(?<!\p{L})((?:vou|ler|leio|lendo|que|olh\p{L}+|acompanh\p{L}+) .{0,80}?)(?<!\p{L})no(?!\p{L})/giu, "$1na");
-const GOES_ON = /^["”]?(?:['’]s?)?(?: (?:dms?|direct messages?|channels?)(?!\p{L}))?(?: ?$| ?[.,;:!)]| (?:and|&|plus|too|also|as|once|instead|alongside|starting|from|now|next|so|for|with|e|na|nas|nos|que|para|to (?:the|what|your|my|its|read|be read)|on (?:the|your|my|slack)|in (?:the|your|slack|place))(?!\p{L}))/iu;
-const PART = /(#?)([\p{L}\p{N}][\p{L}\p{N}_-]*(?:\.[\p{L}\p{N}_-]+)*)/gu, IS_DM = new Set(["dm", "dms", "message", "messages"]), DM_AND = new Set(["with", "from", "com", "and", "e", "a", "o", "the"]), IS_CHANNEL = new Set(["channel", "channels"]);
-// A reply's sentences, in words: { w, tag (a #), at, end }. known: whether a word may be in there (own: the words of every name there is).
-const sentencesOf = (reply) => asOneWord(reply).split(/(?<=[.;!?])\s+|\s*\n\s*/).filter(Boolean).map((text) => ({ text, words: [...text.matchAll(PART)].map((m) => ({ w: m[2].toLowerCase(), raw: m[2], tag: Boolean(m[1]), at: m.index, end: m.index + m[0].length })) }));
+const TELLING = "tell alert ping flag interrupt show".split(" "), READING = new Set("add adds added adding read reads reading watch watches watching include includes included including follow follows following monitor monitoring track tracking cover covering check checking look looks looking list listed adicionei adicionar adicionando coloquei colocar inclui incluir incluindo ler leio lendo olhar olho olha acompanhar acompanho acompanha vigia".split(" ").concat(TELLING));
+const SAYING = new Set("got it ok okay sure done yes thanks i ll ve m is will have am meant the a an this that up down to now also too as well alongside just only both and plus your you slack dm dms direct message messages with from in on at of for what says say posts writes asks s set use taken changed name when either or someone somebody people everything new something requests question questions needs person whose count counts counting going by watcher channel channels certo vou passar ficar de o os sua suas com na nas nos e que chega tudo".split(" "));
+// Words for asking to read something, in a message. None for telling or asking somebody: "ask me for my DM with Avery" isn't one.
+const ASKING = new Set("my our me s the a an and also too as well plus both just only please with between in on from of at slack dm dms direct message messages channel channels now yes yeah yep ok okay sure thanks what says say posts writes someone somebody minha minhas meu meus com o os de em na nas e fica".split(" "));
+// What's one thing in several words as one ("keep" and "away" alone say the opposite, only "put … on the list" reads, and "check with you", "your ok" and "you
+// read" wait for the person), "Slack" out from between ("Avery's Slack DMs"), and "no" as the "in the" it is in Portuguese.
+const ONE_WORD = [[/\bkeep(?:ing)? (?:an eye (?:out )?(?:on|for)|track of)\b/gi, "watch"], [/\bcheck(?:ing)? with\b|\b(?:your|say) (?:ok|okay|yes)\b|\b(?:ok|okay|yes) to\b|\byou (?:read|watch|check|follow|add|include|track|look at)\b/gi, "ask"], [/\bput down\b|\bput(?=[^.;!?]* (?:(?:on|in|to) (?:the|your|my) (?:list|reads?|watch)|down to (?:be )?read)\b)|^(?:got it|okay|ok|sure|done):/gi, "add"],
+  [/\bright away\b/gi, "now"], [/\bde olho\b/gi, "olho"], [/\bslack (?=(?:dms?|direct messages?|channels?)\b)/gi, ""], [/(?<!\p{L})((?:vou|ler|leio|lendo|que|coloquei|olh\p{L}+|acompanh\p{L}+) .{0,80}?)(?<!\p{L})no(?!\p{L})/giu, "$1na"]];
+const asOneWord = (text) => ONE_WORD.reduce((t, [re, as]) => t.replace(re, as), str(text));
+// After a name: the rest of its own ("'s DM", "channel"), the other names of its list, and then what may follow what's read. What the last clause could still
+// take it back with ("… and #leads aside") counts for each of the list.
+const OWN_END = /^["”]?(?:['’]s (?:dms?|direct messages?)(?!\p{L}))?(?: channels?(?!\p{L}))?/iu, MORE_NAMES = /^(?:(?:,|,? (?:and|plus|&|e)) (?:(?:your|the|my|a|o) )?(?:(?:DM|dm|direct message)s? (?:with|from|com) )?(?:#[\p{L}\p{N}_-]+|@?(?!(?:I|It|Herdr|DMs?)(?!\p{L}))\p{Lu}[\p{L}\p{N}_-]*(?:\.[\p{L}\p{N}_-]+)*)(?:['’]s (?:DMs?|direct messages?))?(?: channel)?(?!['’]s|[\p{L}\p{N}]))+/u;
+const GOES_ON = /^(?: ?$| ?[.!)]|[,;:]? (?:and|&|plus|too|also|once|instead|alongside|starting|from|now|next|so|e|na|nas|nos|que|both|your|the|looking|counting|meaning|added|I(?:['’]ll| will)|it(?:['’]ll| will)|herdr|as (?:well|something|an?|places?)|with (?:#|its|their|the)|(?:down )?to (?:what|read|be read|(?:the|your|my|its) (?:slack|list|reads?|watch|watcher|setup))|(?:on|in) (?:slack|(?:the|your|my) (?:slack|list|reads?|watch|schedule|setup))|in place of|for (?:the )?#[\p{L}\p{N}_-]+|for (?:only |just )?(?:what|whatever|requests|questions|things|anything|everything|messages|asks|news|updates|issues?|you(?= ?$|[.,;!])|\p{L}+['’]s (?:messages|posts|requests)))(?!\p{L}))/iu;
+const IS_READ = /^ (?:will (?:now |also )?be|(?:is|are)(?: now| also)?(?: set to be| being)?) (?:read|watched|added|included|on the list)(?!\p{L})/iu;
+const KEPT_OUT = /(?:n['’]t|(?<!\p{L})(?:not|never|no longer|skip\p{L}*|ignor\p{L}*|aside|hold|off|out|away|private|alone|unread|later|without|except|leav\p{L}*|until|unless|lado|fora))(?!\p{L})/iu, CLAUSE = /[.,;:!?]| (?:and|but|so|or) (?!#|@|your |the |\p{Lu})/u;
+const PART = /(#?)([\p{L}\p{N}][\p{L}\p{N}_-]*(?:\.[\p{L}\p{N}_-]+)*)/gu, DM_AND = new Set(["with", "from", "com", "and", "e", "a", "o", "the"]), IS_CHANNEL = new Set(["channel", "channels"]);
+// A reply's sentences, in words: { w, raw, tag (a #), dm (a word for a DM: "messages from Avery" isn't one), at, end }.
+const sentencesOf = (reply) => asOneWord(reply).split(/(?<=[.;!?])\s+|\s*\n\s*/).filter(Boolean).map((text) => ({ text, words: [...text.matchAll(PART)].map((m, i, all) => { const w = m[2].toLowerCase(); return { w, raw: m[2], tag: Boolean(m[1]), dm: w === "dm" || w === "dms" || (/^messages?$/.test(w) && all[i - 1]?.[2].toLowerCase() === "direct"), at: m.index, end: m.index + m[0].length }; }) }));
+// What follows a name, or its list: { ends: it can be what's read, reads: it says so itself ("… will be read") }.
+const afterName = (rest) => { const r = rest.replace(OWN_END, "").replace(MORE_NAMES, ""), kept = KEPT_OUT.test(r.split(CLAUSE)[0]); return { ends: !kept && GOES_ON.test(r), reads: !kept && IS_READ.test(r) }; };
 function readsIn(sentences, own) {
-  const l = sentences.filter((s) => !/\?["”)]*$/.test(s.text)).map((s) => ({ ...s, verb: s.words.findIndex((x) => READING.has(x.w)) })).filter((s) => s.verb >= 0).map((s) => {
+  const l = sentences.filter((s) => !/\?["”)]*$/.test(s.text)).map((s) => {
     const mine = s.words.map(({ w }) => own.has(w) || (/[^\p{L}\p{N}]/u.test(w) && wordsIn(w).every((x) => own.has(x)))), open = s.words.findIndex(({ w, tag }, i) => !tag && !mine[i] && !READING.has(w) && !SAYING.has(w));
-    return { ...s, mine, open: open < 0 ? s.words.length : open };
+    return { ...s, mine, open: open < 0 ? s.words.length : open, verb: s.words.findIndex((x) => READING.has(x.w)) };
   });
   // The name's words from i on, as what it's asked for (as): a DM by "DM with" before it, with only names between, or by "'s DM" after it.
   return (name, as) => {
     const n = [...str(name).toLowerCase().matchAll(PART)].map((m) => m[2]);
     return n.length > 0 && l.some(({ text, words, mine, open, verb }) => {
-      for (let i = verb + 1; i <= open && i + n.length <= words.length; i++) {
+      for (let i = 0; i <= open && i + n.length <= words.length; i++) {
         if (!n.every((x, k) => words[i + k].w === x)) continue;
-        const rest = text.slice(words[i + n.length - 1].end), dm = words.slice(0, i).findLastIndex((x) => IS_DM.has(x.w)), isDm = /^['’]s (?:dms?|direct messages?)(?!\p{L})/iu.test(rest) || (dm >= 0 && words.slice(dm + 1, i).every((x, k) => DM_AND.has(x.w) || mine[dm + 1 + k]) && words[dm + 1].w !== n[0]);
-        const isChannel = words[i].tag || IS_CHANNEL.has(words[i + 1]?.w) || IS_CHANNEL.has(words[i - 1].w) || (!isDm && words[i].raw === words[i].w);
-        if ((as === "dm" ? isDm && !words[i].tag : isChannel) && GOES_ON.test(rest) && !/ for (?:the )?$/.test(text.slice(0, words[i].at))) return true; // "for #launch": what it's about
+        const rest = text.slice(words[i + n.length - 1].end), dm = words.slice(0, i).findLastIndex((x) => x.dm), isDm = /^['’]s (?:dms?|direct messages?)(?!\p{L})/iu.test(rest) || (dm >= 0 && words.slice(dm + 1, i).every((x, k) => DM_AND.has(x.w) || mine[dm + 1 + k]) && words[dm + 1].w !== n[0]);
+        const isChannel = words[i].tag || IS_CHANNEL.has(words[i + 1]?.w) || IS_CHANNEL.has(words[i - 1]?.w) || (!isDm && words[i].raw === words[i].w);
+        if (!(as === "dm" ? isDm && !words[i].tag : isChannel) || / for (?:the )?$/.test(text.slice(0, words[i].at))) continue; // "for #launch": what it's about
+        const then = afterName(rest);
+        if (then.reads || (verb >= 0 && verb < i && then.ends)) return true;
       }
       return false;
     });
@@ -773,18 +785,22 @@ function readsIn(sentences, own) {
 const namesOn = (s, as) => s.reads.filter((r) => r.service === "slack").flatMap((r) => [...namesIn(r, as), ...r.wants.filter((w) => w.as === as).map((w) => w.label ?? w.name)]).map(bare);
 // The people whose DM a reply speaks of, as it writes them: "your DMs with Avery and Jo", "Avery's DM".
 const NAME = "\\p{Lu}[\\p{L}\\p{N}'’_-]*(?:\\.[\\p{L}\\p{N}'’_-]+)*", PERSON = `@?${NAME}(?: ${NAME}){0,2}`, DMS_WITH = new RegExp(`(?:DM(?:'?s)?|[Dd]irect messages?) (?:with|from|com) ((?:(?:a|o) )?${PERSON}(?:(?:, (?:and |e )?| and | & | e )(?:(?:a|o) )?${PERSON})*)`, "gu"), ONES_DM = new RegExp(`(${PERSON})['’]s (?:DMs?|direct messages?)(?!\\p{L})`, "gu");
-// What a reply speaks of that the message has too: the people by their DM, and the channels: one by its # or a word for it, or beside a channel that's there
-// in a list ("Watching launch and leads"). says: whether it says itself that a name is read (above).
-function toldIn(last, reply, after, reads) {
-  const inBoth = (n) => hasAll(wordSet(last), wordsIn(n)), l = sentencesOf(reply), on = Object.fromEntries(["dm", "channel", "person"].map((as) => [as, namesOn(after, as)])), there = new Set(on.channel.map(plainName));
-  const dms = [...new Set(l.flatMap(({ text }) => [...text.matchAll(DMS_WITH), ...text.matchAll(ONES_DM)]).flatMap((m) => m[1].split(/, (?:and |e )?| and | & | e /)).map((n) => n.replace(/^[ao] |^@|(?:['’]s?|[.'’]+)$/gu, "")))].filter(inBoth);
-  const besideOne = (text, x, y) => Boolean(x && y) && (there.has(x.w) || there.has(y.w)) && /^(?:,|,? and| &) #?$/.test(text.slice(x.end, y.at)), and = (x) => x?.w === "and";
-  const channels = [...new Set(l.flatMap(({ text, words }) => words.filter((x, i) => {
-    const was = words[i - 1], next = words[i + 1];
-    return !SAYING.has(x.w) && !READING.has(x.w) && (x.tag || IS_CHANNEL.has(next?.w) || IS_CHANNEL.has(was?.w) || besideOne(text, and(was) ? words[i - 2] : was, x) || besideOne(text, x, and(next) ? words[i + 2] : next)) && inBoth(x.w);
-  })).map((x) => x.w))];
-  const own = new Set([...new Set([...dms, ...channels, ...on.dm, ...on.channel, ...on.person, ...reads.flatMap((x) => [...x.dm, ...x.channel, ...x.person, ...x.others])])].flatMap(wordsIn));
-  return { dms, channels, on, own, says: readsIn(l, own), them: l.some(({ text }) => /(?:dms|messages) with them(?!\p{L})/iu.test(text)) };
+// A sentence that holds something back, offers it or asks for it, so what it names isn't what's read.
+const HOLDS_BACK = /\?["”)]*$|n['’]t|(?<!\p{L})(?:not|never|no longer|skip\p{L}*|ignor\p{L}*|aside|hold|off|out|away|private|alone|unread|later|without|except|leav\p{L}*|until|unless|instead|rather|if|can|cannot|could|would|should|may|might|want|need\p{L}*|ask|drop\p{L}*|stop\p{L}*|remov\p{L}*)(?!\p{L})/iu;
+const BEFORE_ONE = new Set(["and", "plus", "both", "also", "in", "from", "channel", "e", "em", "na"]);
+// What a reply speaks of that the message has too: the people by their DM, and the channels (one by a # in either, or by a word for it in the reply, and not
+// what the messages are about: "links to #launch"). says: whether it says itself that a name is read (above).
+function toldIn(last, reply, { before, after, reads }) {
+  const inBoth = (n) => hasAll(wordSet(last), wordsIn(n)), l = sentencesOf(reply), on = Object.fromEntries(["dm", "channel", "person"].map((as) => [as, namesOn(after, as)]));
+  const people = l.flatMap(({ text }) => [...text.matchAll(DMS_WITH), ...text.matchAll(ONES_DM)].flatMap((m) => m[1].split(/, (?:and |e )?| and | & | e /)).map((n) => ({ name: n.replace(/^[ao] |^@|(?:['’]s?|[.'’]+)$/gu, ""), held: HOLDS_BACK.test(text) }))).filter((x) => x.name && inBoth(x.name));
+  const tagged = new Set([...last.matchAll(/#([\p{L}\p{N}][\p{L}\p{N}_-]*)/gu)].map((m) => m[1].toLowerCase())), places = l.flatMap(({ text, words }) => { const held = HOLDS_BACK.test(text); return words.flatMap((x, i) => {
+    if (READING.has(x.w) || SAYING.has(x.w) || !(x.tag || tagged.has(x.w) || IS_CHANNEL.has(words[i + 1]?.w) || IS_CHANNEL.has(words[i - 1]?.w)) || !inBoth(x.w)) return [];
+    const b = words[i - 1]?.w === "the" ? words[i - 2] : words[i - 1], isOne = Boolean(b) && (READING.has(b.w) || BEFORE_ONE.has(b.w) || /, (?:the )?#?$/.test(text.slice(0, x.tag ? x.at + 1 : x.at))) && afterName(text.slice(x.end)).ends;
+    return [{ name: x.w, held: held || !isOne }];
+  }); });
+  const once1 = (list) => [...new Map(list.map((x) => [x.name, { name: x.name, held: list.every((y) => y.name !== x.name || y.held) }])).values()], dms = once1(people), channels = once1(places);
+  const own = new Set([...new Set([...dms.map((x) => x.name), ...channels.map((x) => x.name), ...on.dm, ...on.channel, ...on.person, ...KINDS.flatMap((as) => namesOn(before, as)), ...reads.flatMap((x) => [...x.dm, ...x.channel, ...x.person, ...x.others])])].flatMap(wordsIn));
+  return { dms, channels, on, own, says: readsIn(l, own), them: l.some(({ text }) => /(?:dms|direct messages) with them(?!\p{L})/iu.test(text)) };
 }
 // What Slack reads from this reply on is said under it, unless the reply says it itself, or the message is nothing but those names and words for reading them:
 // a DM is private, and there's always one more way to ask to stay out of it. For a DM the message has to call it one, or be the answer to whose DM (asked).
@@ -793,21 +809,23 @@ function toldIn(last, reply, after, reads) {
 function newReads(before, { last, told, beside, asked, to }) {
   const added = (as) => { const then = namesOn(before, as); return [...new Set(told.on[as])].filter((n) => !then.some(sameName(n)) && !(to?.as === as && sameName(to.name)(n))); };
   const dms = added("dm"), channels = added("channel"), { own } = told, first = (n) => (/\s/.test(n) ? [n, wordsIn(n)[0] ?? n] : [n]), they = dms.length === 1 ? ["her", "him", "them", "ela", "ele"] : told.them ? ["them"] : [];
-  const says = (n, as) => [...first(n), ...(as === "dm" ? they : [])].some((x) => told.says(x, as)), plain = when(() => wordsIn(asOneWord(last)).every((w) => own.has(w) || READING.has(w) || ASKING.has(w)));
+  const says = (n, as) => [...first(n), ...(as === "dm" ? they : [])].some((x) => told.says(x, as)), plain = when(() => wordsIn(asOneWord(last)).every((w) => own.has(w) || (READING.has(w) && !TELLING.includes(w)) || ASKING.has(w)));
   const isAsked = (n) => plain() && (first(n).some((x) => mentions(last, x).some((m) => m.as === "dm")) || (asked && !PLACED.test(spaced(last)) && onlyNames(last, [...own], { bare: true })));
   const mine = dms.filter((n) => !says(n, "dm") && !isAsked(n)), l = [...channels.filter((n) => !says(n, "channel") && !plain()).map((n) => READS.slack.as.channel.say(n)), ...(mine.length ? [`your ${mine.length > 1 ? "DMs" : "DM"} with ${andWords(mine)}`] : [])];
   return l.length ? [`I added ${andWords(l)}${mine.some((n) => beside.some(sameName(n))) ? " too" : ""}.`] : [];
 }
-// What a reply says it reads that no list has, and the row hasn't either: a model can forget to list one. Said as left out.
-function unlisted({ reads, told }) {
+// What a reply names as read that no list has, and the row hasn't either: a model can forget to list one. Said as left out, which is true however the reply puts
+// it, so here an unknown word doesn't hide it ("Great, I'll be watching …"): what the message asks for (by its DM, or as a channel) is enough.
+function unlisted(last, { reads, told }) {
   if (reads.some((x) => x.stop)) return [];
   const starts = (a, b) => a.length > 0 && a.every((x) => b.some((y) => y.startsWith(x))), on = (as, name) => told.on[as].some((n) => (as === "dm" ? starts(wordsIn(name), wordsIn(n)) || starts(wordsIn(n), wordsIn(name)) : sameName(n)(name)));
   const listed = (name) => reads.some((x) => [...x.dm, ...x.channel, ...x.others, ...x.takeOut].some((v) => sameName(slackName(v).name)(name)));
-  return [...told.dms.map((name) => ({ as: "dm", name })), ...told.channels.map((name) => ({ as: "channel", name }))].filter(({ as, name }) => !on(as, name) && !listed(name) && told.says(name, as));
+  const isAsked = (name, as, held) => { const m = mentions(last, name); return m.length > 0 && ((!held && m.some((x) => (as === "dm" ? x.as === "dm" : x.as === "channel" || !x.as))) || told.says(name, as)); };
+  return [...told.dms.map((x) => ({ as: "dm", ...x })), ...told.channels.map((x) => ({ as: "channel", ...x }))].filter(({ as, name, held }) => !on(as, name) && !listed(name) && isAsked(name, as, held)).map(({ as, name }) => ({ as, name }));
 }
 function leftOut(before, after, { reads, answer }, { last, words, did, kind, told }) {
   const rows = (s) => s.reads.filter((r) => r.service === "slack"), namesOf = (r, as) => [...namesIn(r, as), ...r.wants.filter((w) => w.as === as).map((w) => w.name)];
-  const items = reads.filter((x) => x.service === "slack").flatMap((x) => ["dm", "channel", "person", "others"].flatMap((list) => x[list].map((v) => { const { as, name } = slackName(v); return { as: as ?? list, name }; }))).filter((i) => i.name && (hasAll(words, wordsIn(i.name)) || rows(before).some((r) => KINDS.some((as) => namesOf(r, as).some(sameName(i.name)))))).concat(unlisted({ reads, told }));
+  const items = reads.filter((x) => x.service === "slack").flatMap((x) => ["dm", "channel", "person", "others"].flatMap((list) => x[list].map((v) => { const { as, name } = slackName(v); return { as: as ?? list, name }; }))).filter((i) => i.name && (hasAll(words, wordsIn(i.name)) || rows(before).some((r) => KINDS.some((as) => namesOf(r, as).some(sameName(i.name)))))).concat(unlisted(last, { reads, told }));
   if (!items.length) return [];
   const byKind = (s) => Object.fromEntries(KINDS.map((as) => [as, new Set(rows(s).flatMap((r) => namesOf(r, as)).flatMap((n) => [plainName(n), plainName(bare(n))]))])), then = byKind(before), now = byKind(after), has = (names, as, name) => (as === "others" ? KINDS : [as]).some((k) => names[k].has(plainName(name))), plain = onlyNames(last, items.map((i) => i.name), { watching: true });
   const listed = new Set(items.map((i) => `${i.as} ${plainName(i.name)}`)), isListed = (as, name) => listed.has(`${as} ${plainName(name)}`) || (as === kind && Boolean(answer) && saidBy([answer], name)), counted = now.channel.size > 0;
