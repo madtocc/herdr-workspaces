@@ -355,7 +355,7 @@ export class AlwaysSetup {
         this.sums.set(key, { a, req });
         try { return SF.applyReply(SF.opened(x, agent), got.answer, { conns: cs, base, said, id: req.id, ask, a: agent, approved: (src) => pins.get(src?.id) !== false }); } finally { this.sums.delete(key); }
       };
-      work(setup, conns, a); // once before the locks: cut off here it holds none, and what it found out about the names is kept
+      try { work(setup, conns, a); } catch { /* finish meets it too, and says it */ } // once before the locks: cut off here it holds none, and what it found out about the names is kept
       return await this.finish(a, req, (x, cs, agent) => { const next = work(x, cs, agent); return { ...next, day: report && next.day }; });
     } finally { this.offs.delete(key); }
   }
