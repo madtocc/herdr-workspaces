@@ -14,6 +14,24 @@ const ahead = (t, now) => (day(t) === day(now) ? `at ${hhmm(t)}` : day(t) === da
 // An error as the store keeps it, as a sentence, without where the position stands (nobody has to act on that).
 const sentence = (s) => { const x = String(s ?? "").replace(/: the last position is kept\.?$/, "").trim(); return !x ? "" : /[.!?…]$/.test(x) ? x : `${x}.`; };
 
+// Why nothing is written or looked up by itself for now, until when: its account is signed out or at its plan's limit (tasks.json's
+// hold). "" when nothing waits, or when what couldn't be read says it already. account: the one it's on now.
+export function holdOf(a, hold, account, now = Date.now()) {
+  if (!(hold?.until > now) || (hold.on ?? account) !== account || a?.paused || (a?.sources ?? []).some((s) => s.errorOwn)) return "";
+  const why = /plan's usage limit/i.test(hold.why) ? "Its account reached its plan's limit." : /sign/i.test(hold.why) ? "Its account is signed out." : sentence(hold.why);
+  return `${why} Replies and research go on ${ahead(hold.until, now)}${/signed out/.test(why) ? " if you signed in again by then" : ""}.`;
+}
+
+// What a day of research costs, in words, from tasks.json's days ({ research, researchUSD } each): the middle one of the days
+// before today that had any, at what one cost on the whole. Before there's one: what one cost when it was tried.
+export function researchCost(days, today) {
+  const l = Object.entries(days ?? {}).map(([day, d]) => ({ day, n: Number(d?.research) || 0, usd: Number(d?.researchUSD) || 0 })).filter((d) => d.n > 0);
+  const n = l.reduce((x, d) => x + d.n, 0), usd = l.reduce((x, d) => x + d.usd, 0), before = l.filter((d) => d.day < today).map((d) => d.n).sort((x, y) => x - y), normal = before[Math.floor(before.length / 2)];
+  const money = (x) => (x < 0.01 ? "less than $0.01" : `about $${x.toFixed(2)}`), one = usd > 0 ? usd / n : null, plan = "at list price. It counts toward the Claude plan and isn't billed apart.";
+  if (one === null) return `Looking one thing up costs $0.01 to $0.15, and $0.50 at most, ${plan}`;
+  return normal ? `A normal day looks up ${normal}, for ${money(one * normal)} ${plan}` : `Looking one thing up cost ${money(one)} so far, ${plan}`;
+}
+
 // a: its row. n: how many tasks need you. Returns { head, sub, tone, fix: { act, label, source } | null, covered }: sub is under
 // the heading ("" for none); covered: everything was read. act: "accounts" | "connectors" | "setup" | "check" | "resume".
 export function lookOf(a, n, now = Date.now()) {

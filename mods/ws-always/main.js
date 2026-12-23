@@ -233,6 +233,9 @@ export default class Agent extends View {
   defs() { return defsNow(); }
   presetsFor(ws) { return presetsFor(ws); }
   isAssistant(a) { return isAssistant(this.asst, a); }
+  // What it runs on, and the account that is on it, as the runner writes that one down (assistown.js accountOf).
+  programOf(a) { return resolved(a.ws, a).provider; }
+  accountOf(a) { const r = resolved(a.ws, a); return `${r.provider}/${r.account || ""}`; }
   switcherHere() { return switcherHere(); }
   openConnectors(ws, service = null) { openConnectors(ws, service); }
   openAccounts() { run(ACCOUNTS, {}); }

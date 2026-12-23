@@ -101,18 +101,20 @@ export class ReplyCard {
 
   // "Slack": where the button leads, by what the message's source is.
   nameOf(a, to) { const s = (a.sources ?? []).find((x) => x.id === to?.source); return NAMES[s?.meta?.kind] ?? (/^https:\/\/([^/]+\.)?slack\.com\//.test(to?.url ?? "") ? "Slack" : /^https:\/\/github\.com\//.test(to?.url ?? "") ? "GitHub" : to?.url ? s?.title ?? "its page" : "its file"); }
-  draw(t, a, r, ui, done) {
+  // side: what the card's note makes room for while there's nothing to say. used: "with it" or "without it", what was looked up.
+  draw(t, a, r, ui, { done, start = null, side = null, used = null }) {
     const b = this.box, rep = this.page.body.reply, text = b.state.value(), gaps = gapsOf(text).length, to = answersTo(r, b.key), goes = Boolean(to?.url || to?.path), name = this.nameOf(a, to), job = this.host.typing.get(b.k), off = ui.busy || this.page.handing;
     const wide = Math.max(30, Math.floor((Math.min(this.host.page.rightW(), 728) - 90) / 7.2)), tall = Math.min(320, Math.max(72, text.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / wide)), 0) * 20 + 24));
     const say = (id, words, color = t.muted) => div().id(id).mt(6).text_size(12.5).text_color(color).child(words);
     const mark = (c) => h_flex().h(c.line_height).px(5).items_center().rounded(4).border_1().border_color(t.working).when(c.selected, (el) => el.bg(t.selected)).text_color(t.working).child(c.token.label || "…");
-    const out = [div().id("task-mine").h(tall).child(Textarea.new(b.state).size_full().p(10).rounded(8).border_1().border_color(job?.err ? t.blocked : t.input).bg(t.background).text_size(13).text_color(t.foreground)
+    const whom = used && this.host.who(to?.by);
+    const out = [...(used ? [this.page.label(t, "task-mine-used", `A reply${whom ? ` to ${whom}` : ""} ${used}`)] : []), div().id("task-mine").h(tall).child(Textarea.new(b.state).size_full().p(10).rounded(8).border_1().border_color(job?.err ? t.blocked : t.input).bg(t.background).text_size(13).text_color(t.foreground)
       .token(mark).on_token_click((e) => { b.state.focus(); b.state.set_selected_range(e.range); }))];
     if (job?.err) out.push(say("task-mine-err", job.clash ? "It was changed in another window too. What's in this box isn't saved." : job.err, t.blocked));
     if (job?.clash) out.push(h_flex().mt(7).gap(9).child(ui.btn("task-mine-keep", "Keep this one", false, (cx) => { this.host.typing.mine(b.k, b.theirs); cx.notify(); })).child(ui.btn("task-mine-theirs", "Use the other one", false, (cx) => { this.host.typing.drop(b.k); b.saved = b.theirs; this.fill(b, b.theirs); cx.notify(); })));
     const again = gaps > 1 ? `There are ${gaps} gaps left` : "There's a gap left";
-    out.push(this.page.foot(ui.main("task-copy", b.armed && gaps ? again : goes ? `Copy and open ${name}` : "Copy", true, (cx) => this.copy(a, r, cx), { off: off || !text.trim() }), done,
-      this.page.note(t, b.armed && gaps ? "Fill it in, or press again to copy it as it is." : b.copied ? `Copied. Paste it ${goes && to.url ? `in ${name}` : "there"} and send it.` : "You send it. Herdr can't.")));
+    out.push(this.page.foot(ui.main("task-copy", b.armed && gaps ? again : goes ? `Copy and open ${name}` : "Copy", true, (cx) => this.copy(a, r, cx), { off: off || !text.trim() }), done, start,
+      side && !(b.armed && gaps) && !b.copied ? side : this.page.note(t, b.armed && gaps ? "Fill it in, or press again to copy it as it is." : b.copied ? `Copied. Paste it ${goes && to.url ? `in ${name}` : "there"} and send it.` : "You send it. Herdr can't.")));
     for (const [i, f] of (rep.left ?? []).entries()) out.push(say(`task-left-${i}`, `${f.name} ${f.wrong}: this was written without it.`));
     if (rep.part) out.push(say("task-part-read", "Herdr had only a part of a message when it wrote this. Open the message to read the whole."));
     if (b.newer) {

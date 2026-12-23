@@ -16,6 +16,7 @@ import { agentArgv, exitOf, beforeExit } from "./agentargv.js";
 import { lastReply, replyKinds } from "./replyfacts.js";
 import { CardWork } from "./assistcard.js";
 import { ReplyWork } from "./assistreply.js";
+import { LookWork } from "./assistlook.js";
 import { ASKS_NEW, WENT_ON, questionOf, sendReply } from "./askfacts.js";
 import { START_WAIT_MS, RESULT_MAX, QUESTION_MAX, CLOSING, long, move, putRow, logged, emptyBody, linksIn, follow as toState, presetMark, denyArgs, taskLabel } from "./assistfacts.js";
 import { Conns } from "./assistconns.js";
@@ -59,8 +60,8 @@ export function stepOf(row, { word, for: held, exit = null, age = Infinity, fini
 export class AssistWork {
   // files: AssistFiles. agents, terminals: Herdr's lists. defs, presetsFor: the workspaces and their presets.
   // accountLook: AlwaysRunner's. conversation(terminal,
-  // app): Runner's. sending: the agents an answer is on its way to (main.js shares it with the bell's Reply). launcher(): whether herdr-ws-agent is there. boardOn(): Settings > Features (a start's, as appHome). spaceFor(ws, folder): the space a start goes to (windows only). shell(): the person's. platform(): "macos", "linux" or "windows". always(): the AlwaysRunner, for the replies written by themselves (assistreply.js); null: none are.
-  constructor(h) { Object.assign(this, { log() {}, spaceFor: () => null, clock: Date.now, launcher: () => false, sending: new Set(), always: () => null, ...h }); this.cards = new CardWork(this); this.replies = new ReplyWork(this); this.conns = new Conns(this); this.seen = new Map(); this.last = 0; this.busy = false; this.parsed = null; }
+  // app): Runner's. sending: the agents an answer is on its way to (main.js shares it with the bell's Reply). launcher(): whether herdr-ws-agent is there. boardOn(): Settings > Features (a start's, as appHome). spaceFor(ws, folder): the space a start goes to (windows only). shell(): the person's. platform(): "macos", "linux" or "windows". always(): the AlwaysRunner, for the replies written and the questions looked up by themselves (assistreply.js, assistlook.js); null: none are.
+  constructor(h) { Object.assign(this, { log() {}, spaceFor: () => null, clock: Date.now, launcher: () => false, sending: new Set(), always: () => null, ...h }); this.cards = new CardWork(this); this.replies = new ReplyWork(this); this.looks = new LookWork(this); this.conns = new Conns(this); this.seen = new Map(); this.last = 0; this.busy = false; this.parsed = null; }
 
   // --- a start (assistant.js has the order) ---
 
@@ -215,9 +216,9 @@ export class AssistWork {
     if (this.busy || now - this.last < LOOK_MS) return;
     this.last = now;
     this.busy = true;
-    cx.spawn(async (cx) => { try { if (await this.look()) cx.spawn(() => this.replies.next()); } catch (e) { this.log(`the assistant's agents: ${String(e?.message ?? e)}`); } finally { this.busy = false; } });
+    cx.spawn(async (cx) => { try { const own = await this.look(); if (own) cx.spawn(() => own.next()); } catch (e) { this.log(`the assistant's agents: ${String(e?.message ?? e)}`); } finally { this.busy = false; } });
   }
-  // Whether a reply is due (assistreply.js): it takes minutes, so it's written beside this.
+  // What's due by itself, a question to look up before a reply: it takes minutes, so it's done beside this.
   async look() {
     const { file: who } = await this.files.assistant();
     if (who.corrupt || !who.agent) return;
@@ -234,7 +235,7 @@ export class AssistWork {
       try { if (row.state === "starting") await this.recover(a, row); else if (row.run.card) await this.followCard(a, row); else await this.follow(a, row); }
       catch (e) { this.log(`${row.run.id}: ${String(e?.message ?? e)}`); }
     }
-    return this.replies.due(who, file);
+    return [this.looks, this.replies].find((w) => w.due(who, file)) ?? null;
   }
   // The task changed by whoever follows it, unless it changed since it was looked at (the next look sees it as it is).
   change(a, row, fn) {

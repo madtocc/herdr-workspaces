@@ -1,5 +1,5 @@
 // The replies the assistant writes before the person looks, for whoever runs its checks (a window, or the background runner):
-// AssistWork (assistwork.js) looks whether one is due and hands it here. The rules, the prompt and what a reply is on its
+// AssistWork (assistwork.js) looks whether one is due and hands it here; assistown.js has what's the same for every run by itself. The rules, the prompt and what a reply is on its
 // task are in assistfacts.js, how the person writes in assisthow.js. Nothing is ever sent: a reply is text on a task.
 //
 // One run: AlwaysRunner.model(), the turn a check is (no tools, no MCP server, no connector, on the agent's own engine). It's
@@ -8,56 +8,29 @@
 // agent's state, and a lease in tasks.json's runs: { task, kind, for, rev, at, until, n, asked }); then the model; then the
 // reply is saved if the task is still as it was. A stop in between leaves the lease, and past it the run is booked once more;
 // a second one that gives nothing leaves the task to the person ("Write a reply", ask task-write), which counts as no turn.
-import { statePath, parseState, serializeState, stateFor, belongsTo, turnsLeft, turnsToday, useTurns, dayKey, runsChecks, parseEngineOutput, blockerOf } from "./alwaysfacts.js";
-import { REPLY_KEEP, LEASE_MS, AGAIN_RUN_MS, MESSAGE_MAX, refKey, putRow, change, move, logged, emptyBody, line, long, isCut, canReadAgain, wantsAgain, isWriting,
-  replyTo, talkOf, wantsReply, repliesDue, replyWaits, replySchema, replyPrompt, plainReply, withReply } from "./assistfacts.js";
+import { turnsLeft, dayKey, parseEngineOutput, blockerOf } from "./alwaysfacts.js";
+import { REPLY_KEEP, LEASE_MS, AGAIN_RUN_MS, MESSAGE_MAX, refKey, putRow, change, logged, emptyBody, line, long, isCut, isWriting, liveRun,
+  replyTo, talkOf, wantsReply, withReplied, repliesDue, replyWaits, looksFirst, replySchema, replyPrompt, plainReply, withReply } from "./assistfacts.js";
 import { readHow } from "./assisthow.js";
-import { runAgain, readFirst } from "./assistagain.js";
+import { OwnWork, PAUSE, TRIES, without, liveRuns, count } from "./assistown.js";
 
-const PAUSE = 60e3;          // after a try that gave nothing, and between looks while nothing can be written
-const HOLD = 15 * 60e3;      // its account can't be used: tried again after this, or at its plan's reset
-const TRIES = 2;
 const leaseOf = (id) => `reply-${id}`;
-const without = (runs, k) => Object.fromEntries(Object.entries(runs).filter(([x]) => x !== k));
 
-export class ReplyWork {
-  // work: the AssistWork. Its always() is the AlwaysRunner of the same copy; with none, no reply is written here.
-  constructor(work) { this.work = work; this.busy = false; this.quiet = { key: "", until: 0 }; this.rest = 0; this.asked = new Set(); }
-  get files() { return this.work.files; }
-
-  // Whether a look is worth it, from what the look at the agents read already. Nothing new since the last one: a minute's wait.
-  due(who, file, now = this.work.clock()) {
-    if (this.busy || now < this.rest || !this.work.always() || !repliesDue(file, now).length) return false;
-    const key = `${file.rev}/${who.rev}/${dayKey(now)}`;
-    return key !== this.quiet.key || now >= this.quiet.until;
-  }
-  // The next one written, or those that can't be moved to Suggested with why.
-  async next() {
-    if (this.busy) return;
-    this.busy = true;
-    const now = this.work.clock();
-    let key = "", soon = false;
-    try {
-      const always = this.work.always(), { file: who } = await this.files.assistant();
-      if (who.corrupt || !who.agent) return;
-      const a = (await always.agents(who.ws)).find((x) => x.id === who.agent && x.gen === who.gen), { file } = a ? await this.files.tasks(a) : {};
-      if (!a || file.corrupt) return;
-      key = `${file.rev}/${who.rev}/${dayKey(now)}`;
-      if (a.paused || !runsChecks(a) || !always.featureOn("automations")) return;
-      // Its checks go first, and one run by itself at a time.
-      if (always.queues[`${a.ws}/${a.id}`] || Object.values(file.runs).some((l) => l.until > now)) { soon = true; return; }
-      const rows = repliesDue(file, now);
-      if (!rows.length) return;
-      const st = parseState((await this.files.read(statePath(this.files.home(), a))) ?? "");
-      if (st.corrupt) return;
-      const wait = !who.by.replies ? "off" : turnsLeft(a, st, now) <= REPLY_KEEP ? "limit" : null;
-      if (wait) { if (replyWaits(file, wait, now) !== file) await this.files.editTasks(a, async (f) => ({ file: replyWaits(f, wait, now) })); return; }
-      if (file.hold?.until > now) return;
-      if (!(await this.whole(a, rows[0]))) { soon = true; return; }
-      const b = await this.book(a, rows[0].id, {});
-      if (b.lease) { soon = await this.write(a, b); if (!soon) this.rest = this.work.clock() + PAUSE; } else if (b.gaveUp) soon = true;
-    } catch (e) { this.work.log(`a reply: ${String(e?.message ?? e)}`); }
-    finally { this.busy = false; this.quiet = soon ? { key: "", until: 0 } : { key: key || this.quiet.key, until: this.work.clock() + PAUSE }; }
+export class ReplyWork extends OwnWork {
+  constructor(work) { super(work); this.asked = new Set(); }
+  waiting(file, now) { return repliesDue(file, now); }
+  // The next one written, or those that can't be moved to Suggested with why. What's looked up for one comes first.
+  async one({ a, who, file, st, now }) {
+    const left = turnsLeft(a, st, now), first = looksFirst(file, who.by, left, now), rows = repliesDue(file, now, first);
+    const wait = !who.by.replies ? "off" : left <= REPLY_KEEP ? "limit" : null;
+    if (wait) { if (replyWaits(file, wait, now, first) !== file) await this.files.editTasks(a, async (f) => ({ file: replyWaits(f, wait, now, first) })); return false; }
+    if (!rows.length || this.held(a, file, now)) return false;
+    if (!(await this.whole(a, rows[0]))) return true;
+    const b = await this.book(a, rows[0].id, {});
+    if (!b.lease) return Boolean(b.gaveUp);
+    const kept = await this.write(a, b);
+    if (!kept) this.rest = this.work.clock() + PAUSE;
+    return kept;
   }
   // "Write a reply" pressed: booked at once, so of two presses one counts, and written beside everything else.
   async press(a, ask) {
@@ -71,16 +44,6 @@ export class ReplyWork {
     return { task: b.row.id, rev: b.row.rev };
   }
 
-  // The start of its conversation, read whole when only a part was kept and its source can say the rest. false: that's being
-  // read for a Start card now, so this waits.
-  async whole(a, row) {
-    const first = row.refs[0], to = replyTo(row), body = (await this.files.bodies(a, [row]))[row.id], src = (a.sources ?? []).find((s) => s.id === first?.source);
-    if (!to || !body || !talkOf(row, to).includes(first) || !isCut(body.texts[refKey(first)]) || !canReadAgain(src)) return true;
-    const now = Date.now();
-    if (wantsAgain(row, body, src, now)) { await readFirst(this.files, a, row.id, () => runAgain((...x) => this.work.exec(...x), this.work.always().readers().replace(/\/ws-switcher\/always\/$/, ""), a, row.id)); return true; }
-    return !(body.again?.key === refKey(first) && now - (body.again.reading ?? 0) < AGAIN_RUN_MS);
-  }
-
   // rev: what the person saw, for a press. { lease, row }, or why there's none: { stale } | { gone } | { why } | { gaveUp }.
   book(a, id, { rev = null } = {}) {
     const asked = rev != null, now = this.work.clock(), k = leaseOf(id);
@@ -91,22 +54,14 @@ export class ReplyWork {
       const to = replyTo(r), key = to && refKey(to), had = file.runs[k]?.for === key ? file.runs[k] : null, n = had && !had.asked ? had.n + 1 : 1;
       if (!wantsReply(r)) return { why: to && r.replied === key ? "It has a reply already" : "Nothing in it waits for a reply" };
       if (isWriting(r, now) || had?.until > now) return { why: "A reply is being written already" };
-      if (!asked && (r.tried === key || Object.values(file.runs).some((l) => l.until > now) || !(await this.files.assistant()).file.by.replies)) return { why: "not now" };
+      if (!asked && (r.tried === key || liveRun(file, now) || !(await this.files.assistant()).file.by.replies)) return { why: "not now" };
       const bodies = async (fn) => ({ [id]: fn((await this.files.bodies(a, [r]))[id] ?? emptyBody()) });
       if (!asked && n > TRIES) return { gaveUp: true, ...this.leave(file, r, key, k, now), bodies: await bodies((b) => logged({ ...b, unwritten: "It stopped twice before it was ready" }, "The reply wasn't written", now)) };
       const day = dayKey(now), lease = { task: id, kind: "reply", for: key, rev: r.rev + (asked ? 1 : 0), at: now, until: now + LEASE_MS + (asked ? AGAIN_RUN_MS : 0), n, asked };
       if (!asked && !(await this.turn(a, 1, now, now))) return { why: "The day's limit is reached" };
-      const row = { ...r, rev: lease.rev, writing: lease.until }, days = asked ? file.days : count(file.days, day, 1);
-      return { lease, row, file: { ...putRow(file, row), days, runs: { ...Object.fromEntries(Object.entries(file.runs).filter(([, l]) => l.until > now)), [k]: lease } } };
+      const row = { ...r, rev: lease.rev, writing: lease.until }, days = asked ? file.days : count(file.days, day, "replies", 1);
+      return { lease, row, file: { ...putRow(file, row), days, runs: { ...liveRuns(file, now), [k]: lease } } };
     });
-  }
-  // A turn of the day booked (1) or given back (-1), in the agent's state. Under the workspace's lock, which the caller has.
-  async turn(a, n, at, now) {
-    const path = statePath(this.files.home(), a), text = await this.files.read(path), st = text == null ? stateFor(a) : parseState(text);
-    if (st.corrupt || !belongsTo(a, st)) return false;
-    if (n > 0 ? turnsLeft(a, st, now) <= REPLY_KEEP : dayKey(at) !== dayKey(now) || turnsToday(st, now) < 1) return false;
-    await this.files.writeTextFile(path, serializeState(useTurns(st, n, now)), text);
-    return true;
   }
   // Writing it gave nothing: it's the person's to start from here on. One that needs them stays there.
   leave(file, r, key, k, now) {
@@ -125,15 +80,14 @@ export class ReplyWork {
       const r = Object.hasOwn(file.tasks, row.id) ? file.tasks[row.id] : null, over = { ...file, runs: without(file.runs, k) };
       // Answered, started, put away, asked more or changed in any way since it began: what was written is about an earlier task.
       const same = r && r.rev === l.rev && wantsReply(r) && refKey(replyTo(r)) === l.for, unsent = got.used === false && !l.asked;
-      if (unsent) { await this.turn(a, -1, l.at, now); over.days = count(over.days, dayKey(l.at), -1); }
-      if (!got.ok && ["plan", "access"].includes(got.kind) || unsent) over.hold = { until: got.until > now ? got.until : now + HOLD, why: line(got.error, 200) };
+      if (unsent) { await this.turn(a, -1, l.at, now); over.days = count(over.days, dayKey(l.at), "replies", -1); }
+      if (!got.ok && ["plan", "access"].includes(got.kind) || unsent) over.hold = this.holdFor(a, got, now);
       if (!same) { kept = got.ok; return { file: r ? putRow(over, { ...r, writing: null }) : over }; }
       const body = (await this.files.bodies(a, [r]))[r.id] ?? emptyBody();
       if (got.ok) {
         kept = true;
         const patch = { replied: l.for, tried: null, writing: null, body: r.body + 1 };
-        const next = r.state === "suggested" ? move({ ...r, ...patch }, "needs", "reply", { now }) : change(r, patch, now);
-        return { file: putRow(over, next), bodies: { [r.id]: logged(withReply(body, { key: l.for, ...got.reply, at: now }), "Wrote a reply", now) } };
+        return { file: putRow(over, withReplied(r, patch, now)), bodies: { [r.id]: logged(withReply(body, { key: l.for, ...got.reply, at: now }), "Wrote a reply", now) } };
       }
       const told = (b) => ({ [r.id]: logged({ ...b, unwritten: line(got.error, 300) }, "The reply wasn't written", now) });
       if (!l.asked && over.hold && over.hold !== file.hold) return { file: putRow(over, { ...r, writing: null }) }; // it waits for its account, and that's no try
@@ -163,9 +117,4 @@ export class ReplyWork {
     if (!text) return { ok: false, kind: "review", error: "The answer held no reply" };
     return { ok: true, reply: { text, language: line(p.review.language, 40), left: how.files.filter((f) => f.wrong).map(({ name, wrong }) => ({ name, wrong })), part: messages.some((m) => isCut(m.text)) } };
   }
-}
-// The day's replies by itself, for Setup's "what today used".
-function count(days, day, n) {
-  const d = days[day] ?? {};
-  return { ...days, [day]: { ...d, replies: Math.max(0, (Number(d.replies) || 0) + n) } };
 }

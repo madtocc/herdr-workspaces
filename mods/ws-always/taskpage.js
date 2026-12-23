@@ -10,7 +10,8 @@ import { shared, setShared, home, readTextFile, writeTextFile, terminals, exec, 
 import { tasksPath, parseTasks, bodyPath, parseBody, handPath, rowsOf, stateWords, nextOf, aboutOf, dotOf, agoWords, agentFor, startText, againView, againText, wantsAgain, presetMark, isOpen, branchOf, CLOSING, CARD_CLOSING, START_MAX, REPLY_TEXT_MAX, canAnswer, offersReply, isWriting } from "./assistfacts.js";
 import { cleanPicks } from "./usesfacts.js";
 import { ReplyCard } from "./replycard.js";
-import { lookOf } from "./assistlook.js";
+import { FoundCard, foundView } from "./foundcard.js";
+import { lookOf, holdOf } from "./assistlook.js";
 import { tasksDraw, tasksShown, listDraw, TASKS_OPEN } from "./alwayslistfacts.js";
 
 const ACT_KEY = "workspaces.notifications.act"; // the switcher's asks from a click (notif.js), shared with Needs you
@@ -29,7 +30,7 @@ const lines = (text) => { const l = String(text ?? "").split("\n"); return { sho
 const linkName = (u) => { const pr = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:pull|issues)\/(\d+)/.exec(u); const s = pr ? `${pr[1]} #${pr[2]}` : u.replace(/^https:\/\/(www\.)?/, "").replace(/\/$/, ""); return s.length > 60 ? `${s.slice(0, 59)}…` : s; };
 
 export class TaskPage {
-  constructor(host) { this.host = host; this.mine = new ReplyCard(this); this.start = null; this.reply = null; this.gits = new Map(); this.prsAt = 0; this.clear(); }
+  constructor(host) { this.host = host; this.mine = new ReplyCard(this); this.found = new FoundCard(this); this.start = null; this.reply = null; this.gits = new Map(); this.prsAt = 0; this.clear(); }
   clear() {
     this.mine.clear();
     this.start?.box.release();
@@ -172,7 +173,7 @@ export class TaskPage {
   // What was typed stays for the next time the card opens here.
   keep() { if (this.start && this.start.box.value() !== this.start.first) this.kept.set(this.start.id, this.start.box.value()); }
   drop() { this.start?.box.release(); this.start = null; this.gits.clear(); }
-  close() { this.mine.clear(); this.ticked = null; this.keep(); this.drop(); this.dropReply(); this.openId = null; this.body = null; this.bodyOf = null; this.said = null; this.shown = null; this.wants = null; this.allSpaces = false; }
+  close() { this.mine.clear(); this.found.clear(); this.ticked = null; this.keep(); this.drop(); this.dropReply(); this.openId = null; this.body = null; this.bodyOf = null; this.said = null; this.shown = null; this.wants = null; this.allSpaces = false; }
   // Escape: the picker in the card first, then the card.
   escape() { if (this.start?.menu) this.start.menu = null; else this.close(); }
 
@@ -280,6 +281,9 @@ export class TaskPage {
     if (!this.groups) return [div().id("tasks-reading").text_size(12.5).text_color(t.muted).child("Reading its tasks…")];
     out.push(div().id("tasks-head").text_size(17).font_semibold().child(look.head));
     if (look.sub) out.push(div().id("tasks-looked").mt(3).text_size(13).text_color(look.tone === "bad" && n ? t.blocked : t.muted).child(look.sub));
+    // What it does by itself waits for its account, which a check may not have met yet.
+    const held = holdOf(a, this.file?.hold, this.host.accountOf(a));
+    if (held) out.push(div().id("tasks-hold").mt(3).text_size(13).text_color(t.muted).child(held));
     // One press helps, or none. It's the page's filled button only while no task has that place.
     if (look.fix) out.push(h_flex().id("tasks-fix").mt(12).child(ui.main("tasks-fix-go", look.fix.label, !n && !this.openId, (cx) => this.host.fix(a, look.fix, cx), { off: ui.busy })));
     const partly = this.host.partly(t, a);
@@ -335,11 +339,13 @@ export class TaskPage {
 
   // The open task: what it is, then by where it stands: Which workspace, Start's card, or what there is to read.
   card(t, a, x, ui) {
-    const r = x.r, st = this.start?.id === r.id ? this.start : null, err = this.error(t, r.id);
-    const inner = !this.body ? [div().id("task-reading").text_size(12.5).text_color(t.muted).child(this.bodyOf ? "Its messages couldn't be read." : "Reading…")] : st ? this.startPart(t, a, r, st, ui) : r.why === "which" ? this.wherePart(t, a, r, ui) : this.lookPart(t, a, r, ui);
+    const r = x.r, st = this.start?.id === r.id ? this.start : null, err = this.error(t, r.id), f = this.body ? foundView(r, this.body) : null;
+    // Something found: the pages it read are named beside the buttons, else in the part itself.
+    const foot = Boolean(f?.claims.length) && !st && !r.run && r.state === "needs";
+    const inner = !this.body ? [div().id("task-reading").text_size(12.5).text_color(t.muted).child(this.bodyOf ? "Its messages couldn't be read." : "Reading…")] : st ? this.startPart(t, a, r, st, ui) : r.why === "which" ? this.wherePart(t, a, r, ui) : this.lookPart(t, a, r, ui, f, foot ? this.found.link(ui, f) : null);
     return v_flex().id("task-card").flex_none().my(8).px(15).pt(13).pb(15).rounded(9).bg(t.raised)
       .child(h_flex().id("task-card-head").gap(11).items_start().cursor_pointer().on_click((_e, cx) => { this.close(); cx.notify(); }).child(this.dot(t, x.dot)).child(this.words(t, x)))
-      .child(v_flex().pl(19).mt(8).children(this.body ? this.refs(t, a, r, ui, !st) : []).children(inner).when(Boolean(err), (el) => el.child(err)));
+      .child(v_flex().pl(19).mt(8).children(this.body ? [...this.refs(t, a, r, ui, !st), ...this.found.draw(t, ui, f, foot)] : []).children(inner).children(foot ? this.found.list(t, ui, f) : []).when(Boolean(err), (el) => el.child(err)));
   }
   // The messages it comes from: a link to each, and their words unless Start's box holds them.
   refs(t, a, r, { link }, quoted) {
@@ -435,22 +441,28 @@ export class TaskPage {
   }
 
   // No reply yet: one is being written, or a press writes it.
-  writePart(t, a, r, ui, start, done) {
+  writePart(t, a, r, ui, ...more) {
     const why = this.body.unwritten && !isWriting(r) ? `No reply was written. ${this.body.unwritten}.`.replace(/\.\.$/, ".") : null;
     return v_flex().when(Boolean(why), (el) => el.child(div().id("task-unwritten").text_size(12.5).text_color(t.blocked).child(why)))
-      .child(isWriting(r) ? this.foot(this.note(t, "Writing a reply. It'll be here in a moment."), start, done) : this.foot(ui.main("task-write", "Write a reply", true, (cx) => this.send(a, r, "task-write", cx), { off: ui.busy }), start, done));
+      .child(isWriting(r) ? this.foot(this.note(t, "Writing a reply. It'll be here in a moment."), ...more) : this.foot(ui.main("task-write", "Write a reply", true, (cx) => this.send(a, r, "task-write", cx), { off: ui.busy }), ...more));
   }
 
   // Everything that isn't about to start: what's asked, then its question, its answer or what went wrong, and what's next.
-  lookPart(t, a, r, ui) {
-    const b = this.body, c = r.run?.card && r.why !== "gone" ? r.run.card : null, off = { off: ui.busy }, said = this.said, went = r.state === "needs" && !["reply", "decide"].includes(r.why);
+  // f: what was looked up for it (foundcard.js), which is drawn above this. side: the link to what it read.
+  lookPart(t, a, r, ui, f, side) {
+    const b = this.body, c = r.run?.card && r.why !== "gone" ? r.run.card : null, off = { off: ui.busy }, said = this.said, went = r.state === "needs" && !["reply", "decide", "found"].includes(r.why);
     const done = (first) => ui.main("task-done", "Done", first, (cx) => this.send(a, r, "task-done", cx), off);
     const start = (label, first) => ui.main("task-again", label, first, (cx) => { this.open(r.id, a, { start: true }); cx.notify(); });
     const tab = (first) => (r.run?.terminal && r.why !== "closed" && r.state !== "done" ? ui.main("task-tab", "Open its tab", first, (cx) => this.openTab(r, cx)) : null);
     const out = [];
     if (r.state === "done" && r.doneBy === "check") out.push(this.label(t, "task-settled", b.settled ? `Settled: ${b.settled}` : "Settled by a later message"));
-    if (this.mine.box?.id === r.id) { out.push(...this.mine.draw(t, a, r, ui, done(false))); return out; }
-    if (b.ask && !b.result && !b.question) out.push(div().id("task-ask").mb(4).child(b.ask));
+    if (this.mine.box?.id === r.id) {
+      const waits = Boolean(f?.why) && r.state === "suggested";
+      out.push(...this.mine.draw(t, a, r, ui, { done: done(false), start: waits ? start("Start an agent on it", false) : null, side, used: b.look?.claims?.length ? "with it" : f?.why ? "without it" : null }));
+      return out;
+    }
+    if (r.state === "looking") { out.push(this.foot(ui.main("task-stop", "Stop", true, (cx) => this.send(a, r, "task-stop", cx), off), this.note(t, "Looking it up. It takes a few minutes at most."))); return out; }
+    if (b.ask && !b.result && !b.question && !f?.question) out.push(div().id("task-ask").mb(4).child(b.ask));
     if (went && !["review", "ask"].includes(r.why)) out.push(this.label(t, "task-went", r.why === "result" ? stateWords(r, b) : { failed: "It failed", stopped: "You stopped it", closed: "Its tab was closed before it answered", gone: "Start again makes a new card" }[r.why] ?? stateWords(r, b)));
     if ((b.result?.text || b.question?.text) && said) {
       out.push(div().id("task-answer").child(said.shown));
@@ -469,10 +481,10 @@ export class TaskPage {
       : r.state === "working" ? this.foot(tab(true), ui.btn("task-stop", "Stop", false, (cx) => this.send(a, r, "task-stop", cx), off))
         : !["needs", "suggested"].includes(r.state) ? this.foot(this.note(t, stateWords(r)))
           : r.why === "ask" ? this.foot(ui.main("task-tab", "Open its terminal", true, (cx) => this.openTab(r, cx)), done(false), this.note(t, "It shows choices: pick one there, and it goes on."))
-            : r.why === "result" || r.why === "found" ? this.foot(done(true), answer, start("Start again", false), c ? card(false) : tab(false))
+            : r.why === "result" ? this.foot(done(true), answer, start("Start again", false), c ? card(false) : tab(false))
               : went ? this.foot(start("Start again", true), done(false), c ? card(false) : tab(false))
-                : offersReply(r) ? this.writePart(t, a, r, ui, start("Start an agent on it", false), done(false))
-                  : this.foot(done(true), start("Start an agent on it", false)));
+                : offersReply(r) ? this.writePart(t, a, r, ui, start("Start an agent on it", false), done(false), side)
+                  : this.foot(done(true), start("Start an agent on it", false), side));
     return out;
   }
 }

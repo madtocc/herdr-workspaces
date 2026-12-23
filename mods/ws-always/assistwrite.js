@@ -1,22 +1,23 @@
-// The assistant's By itself and How you write, in Setup. The switch and the files are saved at once, the lines as they're
-// typed (typed.js), each with what was shown, so another window's change isn't written over. They're read from the assistant's
+// The assistant's By itself and How you write, in Setup. The switches and the files are saved at once, the lines and the number as
+// they're typed (typed.js), each with what was shown, so another window's change isn't written over. They're read from the assistant's
 // own file, which Your workspaces (assistsetup.js) reads for both. What's wrong with a file is looked at here as it is
 // before a reply (assisthow.js), never while drawing.
 import { div } from "gpui-kit";
-import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
+import { v_flex, h_flex, TextareaState, Textarea, InputState } from "gpui-base";
 import { shared, setShared, home, exec, readTextFile, writeTextFile, pickFiles } from "herdr";
-import { ANSWER_KEY, dayKey } from "./alwaysfacts.js";
-import { handPath, HOW_MAX, HOW_FILES } from "./assistfacts.js";
+import { ANSWER_KEY, PROVIDER_NAMES, dayKey } from "./alwaysfacts.js";
+import { handPath, HOW_MAX, HOW_FILES, PER_DAY_MAX } from "./assistfacts.js";
+import { researchCost } from "./assistlook.js";
 import { readHowFile } from "./assisthow.js";
-import { switchOf } from "./assistsetup.js";
+import { switchOf, RESEARCH_WORDS, numberIn, numberBox } from "./assistsetup.js";
 
 const WAIT_MS = 20e3, LOOK_MS = 20e3;
 
 export class WritePart {
-  constructor(host) { Object.assign(this, { host, key: null, file: null, box: null, looked: [], lookedAt: 0, looking: false, jobs: [], picking: false, err: {} }); }
+  constructor(host) { Object.assign(this, { host, key: null, file: null, box: null, num: null, looked: [], lookedAt: 0, looking: false, jobs: [], picking: false, err: {} }); }
   clear() {
-    if (this.box) { this.host.typing.now(this.box.k); this.box.state.release(); }
-    Object.assign(this, { file: null, box: null, looked: [], lookedAt: 0, err: {} });
+    for (const b of [this.box, this.num]) if (b) { this.host.typing.now(b.k); b.state.release(); }
+    Object.assign(this, { file: null, box: null, num: null, looked: [], lookedAt: 0, err: {} });
   }
   tick(cx, a) {
     this.answers(cx);
@@ -26,6 +27,7 @@ export class WritePart {
     if (!file) return;
     const moved = file !== this.file;
     if (moved) { this.file = file; this.settle(a, file.how.text); cx.notify(); }
+    this.settleNumber(a, file.by.perDay, cx);
     if (!this.looking && (moved || Date.now() - this.lookedAt > LOOK_MS)) this.look(cx, file.how.files);
   }
   settle(a, cur) {
@@ -46,6 +48,29 @@ export class WritePart {
     b.saved = typed.text(b.k, cur);
     // Spaces and line breaks at its ends aren't kept: no reason to take them out of the box.
     if (!typed.get(b.k) && b.state.value().trim() !== b.saved.trim()) this.fill(b.saved);
+  }
+  // The number of pieces of research a day. Only one that can be is saved; one that another window changed meanwhile is shown.
+  settleNumber(a, cur, cx) {
+    const typed = this.host.typing;
+    if (!this.num) {
+      const k = `perday/${this.key}`, state = InputState.new({ value: typed.text(k, String(cur)), placeholder: "5" }), b = { k, state, last: state.value(), cur };
+      state.on("change", (_e, cx) => {
+        const text = state.value().trim(), n = numberIn(text, PER_DAY_MAX);
+        if (this.num !== b || text === b.last) return;
+        b.last = text;
+        delete this.err.perDay;
+        if (n === null) { typed.drop(k); this.err.perDay = `A number from 0 to ${PER_DAY_MAX}. It's still ${b.cur}.`; }
+        else typed.put(k, { a, action: "assistant-by", fields: {}, what: (text, was) => ({ perDay: Number(text), was: Number(was) }), max: 2, over: () => "That's too long" }, String(n), String(b.cur));
+        cx.notify();
+      });
+      this.num = b;
+    }
+    const b = this.num, job = typed.get(b.k);
+    b.cur = cur;
+    if (job?.clash) { typed.drop(b.k); this.err.perDay = "It was changed in another window: here it is as it is now."; this.host.spaces.set = null; }
+    else if (job) return;
+    const now = Number(typed.text(b.k, String(cur))), n = numberIn(b.state.value(), PER_DAY_MAX);
+    if ((job?.clash || n !== null) && n !== now) { b.last = String(now); b.state.set_value(b.last); cx.notify(); }
   }
   fill(text) { this.box.last = text; this.box.state.set_value(text); }
   look(cx, files) {
@@ -100,14 +125,22 @@ export class WritePart {
     const bad = (id, words) => div().id(id).mt(5).text_size(12).text_color(t.blocked).child(words), out = head("by-head", "By itself", "Before you press anything. What changes something always waits for Start.");
     const b = this.box, f = this.file;
     if (!f || !b) return [...out, div().id("by-reading").text_size(12.5).text_color(t.muted).child("Reading…")];
-    const flip = this.jobs.find((j) => j.slot === "replies"), on = flip ? flip.what.replies : f.by.replies;
-    out.push(h_flex().id("by-replies").py(8).gap(12).items_center().border_b(1).border_color(t.border)
-      .child(v_flex().flex_1().min_w(0).child(div().text_size(13).font_medium().child("Write replies")).child(div().text_size(12.5).text_color(t.muted).child("To messages that wait for your answer. You copy and send them.")))
-      .child(switchOf(t, "by-replies-on", on, Boolean(flip), on ? "Switch Write replies off" : "Switch Write replies on", (cx) => this.press(a, "replies", "assistant-by", { replies: !on, was: on }, cx))));
-    // Do research, with its number a day, goes here.
-    if (this.err.replies) out.push(bad("by-replies-err", this.err.replies));
-    const wrote = Number(this.host.tasks.file?.days?.[dayKey(Date.now())]?.replies) || 0, used = a.turnsUsed ?? 0;
-    out.push(div().id("by-used").mt(8).text_size(12.5).text_color(t.muted).child(`Today it used ${used} of its ${a.dailyTurns} checks${wrote ? `, ${wrote} of them to write replies` : ""}. ${a.turnsNormal ? `A normal day uses about ${a.turnsNormal}` : "A busy day uses about 40"}. A check that finds nothing new uses none.`));
+    const days = this.host.tasks.file?.days ?? {}, day = dayKey(Date.now()), today = (k) => Number(days[day]?.[k]) || 0;
+    const row = (k, name, words, more = null) => {
+      const flip = this.jobs.find((j) => j.slot === k), on = flip ? flip.what[k] : f.by[k];
+      out.push(h_flex().id(`by-${k}`).py(8).gap(12).items_center().border_b(1).border_color(t.border)
+        .child(v_flex().flex_1().min_w(0).child(div().text_size(13).font_medium().child(name)).child(div().text_size(12.5).text_color(t.muted).child(words))).when(Boolean(more), (el) => el.child(more))
+        .child(switchOf(t, `by-${k}-on`, on, Boolean(flip), `Switch ${name} ${on ? "off" : "on"}`, (cx) => this.press(a, k, "assistant-by", { [k]: !on, was: on }, cx))));
+      if (this.err[k]) out.push(bad(`by-${k}-err`, this.err[k]));
+    };
+    row("replies", "Write replies", "To messages that wait for your answer. You copy and send them.");
+    const typing = this.host.typing.get(this.num?.k), wrong = this.err.perDay ?? typing?.err ?? null;
+    row("research", "Do research", RESEARCH_WORDS, h_flex().id("by-perday").flex_none().gap(9).items_center().children(this.num ? [numberBox(t, this.num.state, Boolean(wrong))] : []).child(div().text_size(12.5).text_color(t.muted).child(`a day, ${today("research")} used`)));
+    if (wrong) out.push(bad("by-perday-err", wrong));
+    const runs = this.host.programOf(a);
+    out.push(div().id("by-cost").mt(8).text_size(12.5).text_color(t.muted).child(`${runs === "claude" ? "" : `It runs on ${PROVIDER_NAMES[runs] ?? runs}, so Claude looks things up for it, on your default Claude account. `}${researchCost(days, day)}`));
+    const wrote = today("replies"), used = a.turnsUsed ?? 0;
+    out.push(div().id("by-used").mt(8).text_size(12.5).text_color(t.muted).child(`Today it used ${used} of its ${a.dailyTurns} checks${wrote ? `, ${wrote} of them to write replies` : ""}. ${a.turnsNormal ? `A normal day uses about ${a.turnsNormal}` : "A busy day uses about 40"}. A check that finds nothing new uses none. A reply and a question to look up use one each.`));
     out.push(...head("how-head", "How you write", "Used for every reply."));
     const text = b.state.value(), job = this.host.typing.get(b.k), wide = Math.max(30, Math.floor((Math.min(this.host.page.rightW(), 728) - 40) / 7.2)), tall = Math.min(260, Math.max(64, text.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / wide)), 0) * 20 + 24));
     out.push(div().id("how-text").h(tall).child(Textarea.new(b.state).size_full().p(10).rounded(8).border_1().border_color(job?.err ? t.blocked : t.input).bg(t.background).text_size(13).text_color(t.foreground)));

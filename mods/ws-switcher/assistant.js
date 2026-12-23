@@ -2,7 +2,7 @@
 // person does with a task. assistfacts.js has the rules, assistfiles.js the files and their locks (these asks take their
 // own, so the store takes none for them). Only the person makes one: no script can (always.js PERSON_ONLY).
 //
-//   assistant-make { ws, agent, dailyTurns, replies, rev }   the one agent that is the assistant, instead of any other
+//   assistant-make { ws, agent, dailyTurns, replies, research, perDay, rev }   the one agent that is the assistant, instead of any other
 //   assistant-stop { rev }                          none is; its tasks are its report's findings again
 //                                                   rev: shared workspaces.always.assistant.set; null when none was shown
 //   task-start { ws, agent, task, rev }             an agent on it, as shown: the rest is in a private file named by the
@@ -30,7 +30,7 @@
 //                                                   preset's agent runs on (none named: the assistant's own). Answered at once,
 //                                                   { claude, account }, and read beside everything else when it's old. tools: the
 //                                                   tools of those that can only be read with, too
-//   assistant-by { ws, agent }                      what it does by itself, in a private file: { replies, was }
+//   assistant-by { ws, agent }                      what it does by itself, in a private file: { replies | research | perDay, was }
 //   assistant-how { ws, agent }                     how you write, in a private file: { text, was }, { add: [paths] } or { drop: path }
 //   assistant-uses { ws, agent }                    a connector's switch in Setup. In a private file: { use, on, was }
 //
@@ -38,7 +38,7 @@
 // is, changed since the screen drew it: of two windows pressing at once, one does it.
 import { plainId, DAILY_TURNS, agentsPath, parseAgentsFile, serializeAgentsFile, updateAgent, statePath, stateFor, parseState, serializeState, belongsTo, pendingEvents, markDelivered } from "./alwaysfacts.js";
 import { MAKE_TURNS, START_MAX, QUESTION_MAX, REPLY_TEXT_MAX, ANSWER_MS, canAnswer, long, assistantPath, assistantAside, emptyAssistant, tasksPath, emptyTasks, emptyBody, handPath, pressed, move, moveBack, change,
-  place, putRow, putAway, undoAway, logged, fromFindings, toFindings, finishPage, runName, isAssistant, offSpaces, leaveSpaces, LINE_MAX, line, presetMark, HOW_MAX, HOW_FILES, withMine, takeNewer, keepMine } from "./assistfacts.js";
+  place, putRow, putAway, undoAway, logged, lookLease, lookStopped, fromFindings, toFindings, finishPage, runName, isAssistant, offSpaces, leaveSpaces, LINE_MAX, PER_DAY_MAX, line, presetMark, HOW_MAX, HOW_FILES, withMine, takeNewer, keepMine } from "./assistfacts.js";
 
 import { cleanPicks, isOn, withUse, connectorsOf } from "./usesfacts.js";
 import { ASKS_NEW, WENT_ON } from "./askfacts.js";
@@ -50,6 +50,8 @@ export const ASSISTANT_ASKS = ["assistant-make", "assistant-stop", "task-start",
 const STALE = { ok: false, stale: true, error: "Already done in another window" };
 const CHANGED = { ...STALE, error: "Changed in another window: here it is as it is now" };
 const GONE = "That task isn't there any more";
+// What Setup's By itself and the Make dialog can set, one at a time or together, and what each takes.
+const onOff = (v) => typeof v === "boolean", BY = { replies: onOff, research: onOff, perDay: (v) => Number.isInteger(v) && v >= 0 && v <= PER_DAY_MAX };
 
 export class Assistant {
   // store: the AlwaysStore (agentOf, handed, shared). files: its AssistFiles.
@@ -174,7 +176,8 @@ export class Assistant {
   // What it does by itself, and how the person writes. A file is looked at before it's added, with no lock held.
   async setting(a, ask) {
     const asked = await this.store.handed(handPath(this.store.home(), a, plainId(ask.id) ? ask.id : "none")), add = Array.isArray(asked.add) ? [...new Set(asked.add)] : null;
-    if (ask.action === "assistant-by" && typeof asked.replies !== "boolean") throw new Error("Nothing to change");
+    const does = ask.action === "assistant-by" ? Object.keys(BY).find((k) => Object.hasOwn(asked, k)) : null;
+    if (ask.action === "assistant-by" && !(does && BY[does](asked[does]))) throw new Error(does === "perDay" ? `Pieces of research a day are 0 to ${PER_DAY_MAX}` : "Nothing to change");
     if (typeof asked.text === "string" && asked.text.length > HOW_MAX) throw new Error(`How you write is ${HOW_MAX} characters at most: shorten it`);
     if (add?.length > HOW_FILES) throw new Error(`${HOW_FILES} files at most`);
     for (const p of add ?? []) {
@@ -186,7 +189,7 @@ export class Assistant {
       const { file, text } = await this.files.assistant(), { by, how } = file;
       if (!isAssistant(file, a)) throw new Error("It isn't your assistant any more");
       let patch;
-      if (ask.action === "assistant-by") { if (by.replies !== asked.was) return { ...CHANGED }; patch = { by: { ...by, replies: asked.replies } }; }
+      if (ask.action === "assistant-by") { if (by[does] !== asked.was) return { ...CHANGED }; patch = { by: { ...by, [does]: asked[does] } }; }
       else if (typeof asked.text === "string") { const next = long(asked.text, HOW_MAX); if (how.text !== asked.was && how.text !== next) return { ...CHANGED }; patch = { how: { ...how, text: next } }; }
       else {
         const files = add ? [...new Set([...how.files, ...add])] : how.files.filter((p) => p !== asked.drop);
@@ -315,9 +318,13 @@ export class Assistant {
   }
   // Stopped: said first, so whoever follows it doesn't call it closed, then ended. When it can't be ended it's working still.
   async stopWork(a, ask) {
-    let was = null;
+    let was = null, began = null;
     const out = await this.press(a, ask, async (file, row) => {
-      if (row.state === "looking") { was = row; return { file: putRow(file, move(row, "suggested", row.ws || row.kind === "reply" ? null : "which")) }; }
+      if (row.state === "looking") {
+        const { [lookLease(row.id)]: lease, ...runs } = file.runs, body = (await this.files.bodies(a, [row]))[row.id] ?? emptyBody();
+        was = row; began = lease?.at ?? null;
+        return { file: { ...putRow(file, { ...lookStopped(row), body: row.body + 1 }), runs }, bodies: { [row.id]: logged(body, "You stopped looking it up", Date.now()) } };
+      }
       if (row.state !== "working") throw new Error(row.state === "starting" ? "It's starting: stop it in a moment" : "Nothing is working on it");
       was = row;
       const next = { ...move(row, "needs", "stopped"), body: row.body + 1 }, body = (await this.files.bodies(a, [row]))[row.id] ?? emptyBody();
@@ -327,7 +334,7 @@ export class Assistant {
     try {
       const work = this.work();
       if (!work) throw new Error("No agent can be stopped from here");
-      await work.end(a, was);
+      if (was.state === "looking") { if (began) await work.looks.end(a, was.id, began); } else await work.end(a, was);
     } catch (e) {
       if (was.state === "working") await this.files.editTasks(a, async (file) => {
         const r = file.tasks[was.id];
@@ -363,6 +370,7 @@ export class Assistant {
     const ws = String(ask.ws ?? ""), turns = ask.dailyTurns == null ? MAKE_TURNS : Number(ask.dailyTurns);
     if (!plainId(ws)) throw new Error("No such workspace");
     if (!Number.isInteger(turns) || turns < 0 || turns > 500) throw new Error("A daily limit is 0 to 500 turns");
+    if (ask.perDay != null && !BY.perDay(ask.perDay)) throw new Error(`Pieces of research a day are 0 to ${PER_DAY_MAX}`);
     return this.changing(ask, ws, async ({ file, text, old }) => {
       const a = await this.find(ws, ask.agent);
       if (!a) throw new Error("That agent isn't there any more");
@@ -374,7 +382,7 @@ export class Assistant {
       let before = text;
       if (file.corrupt && text != null) { await this.aside(assistantPath(this.store.home())); before = null; }
       const next = { ...(file.corrupt ? emptyAssistant() : file), rev: (file.rev || 0) + 1, ws: a.ws, agent: a.id, gen: a.gen, since: Date.now(), was: { dailyTurns: turnsOf(a) },
-        by: { ...file.by, ...(typeof ask.replies === "boolean" ? { replies: ask.replies } : {}) },
+        by: { ...file.by, ...Object.fromEntries(Object.keys(BY).filter((k) => BY[k](ask[k])).map((k) => [k, ask[k]])) },
         todo: [...this.putBack(file, old), { ws: a.ws, agent: a.id, gen: a.gen, dailyTurns: turns }] };
       await this.files.saveAssistant(next, before);
       await this.settle(await this.files.assistant());
