@@ -106,6 +106,7 @@ function run(bin, args, { env, cwd, timeout, onLine = null }) {
   return new Promise((resolve) => {
     let out = "", err = "", buf = "", done = false;
     const p = spawn(bin, args, { env, cwd, stdio: ["ignore", "pipe", "pipe"] });
+    for (const x of [p.stdout, p.stderr]) x.setEncoding("utf8"); // a letter split over two pieces of the answer stays whole
     const finish = (r) => { if (!done) { done = true; clearTimeout(t); resolve(r); } };
     const t = setTimeout(() => { try { p.kill("SIGKILL"); } catch { /* gone */ } finish({ code: null, timedOut: true, stdout: out, stderr: err }); }, timeout);
     p.stdout.on("data", (b) => {
