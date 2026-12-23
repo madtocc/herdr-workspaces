@@ -357,13 +357,14 @@ tasks, for all your workspaces: **Needs you**, **Suggested**, **Working on it**,
 - **Replies are written before you look**, the way you write, with a marked gap for what only you know. **Copy and open
   Slack** copies the text and opens the message. Herdr sends nothing.
 - **It looks things up by itself**, on the web or in one project's files, never both, five times a day at first. Each
-  claim links to its page. A question that holds a name, an address, a link or a key waits for your Start.
+  claim links to its page. A question that holds a name, an address, a link, a key or a password waits for your Start.
 - **Ask it in the chat**: "add a task to write the launch notes in Globex", "make that reply shorter", "what needs me?".
   A morning message says what needs you and what it did.
 - **Not for me** puts a task away and offers a line for its instructions, so the next one like it doesn't come. It's
   added only when you save it.
-- **You pick what its agents can use**: a switch for each connector of your Claude account. Slack, Gmail and Google Calendar
-  begin off, and only read when they're on.
+- **You pick what its agents can use**: a switch for each connector of your Claude account. Every Slack, Gmail and Google
+  Calendar begins off, a second one too, and only reads when it's on. When the connectors can't be read, an agent starts
+  without any.
 - **One press away everywhere**: its row is under the workspace's name, with how many tasks need you. For a key, add
   `"cmd-shift-a": "ws-tabs.assistant"` under `"global"` in `~/.config/herdr-app/keys.json` (Linux and Windows:
   `"ctrl-alt-a"`); pressed again it goes back to what was open.

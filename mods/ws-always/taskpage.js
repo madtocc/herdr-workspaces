@@ -431,7 +431,8 @@ export class TaskPage {
       .when(Boolean(g.use), (el) => el.child(h_flex().mt(7).child(used ? this.note(t, "The text below has it.") : ui.btn("task-use-new", g.use, false, (cx) => { s.box.set_value(g.text); this.err = null; cx.notify(); }))))] : []),
       h_flex().id("task-parts").mb(11).gap(7).flex_wrap().children(parts.map(chip)),
       ...(open ? [v_flex().id("task-menu").mb(11).gap(8).children(open.menu())] : []),
-      ...(use?.note ? [div().id("task-uses-note").mb(11).text_size(12.5).text_color(t.foreground).child(use.note)] : []),
+      ...(use?.note ? [h_flex().mb(11).gap(10).items_center().flex_wrap().child(div().id("task-uses-note").text_size(12.5).text_color(t.foreground).child(use.note))
+        .when(Boolean(use.again), (el) => el.child(ui.link("task-uses-again", "Look again", (cx) => { this.host.uses.look(); this.err = null; cx.notify(); })))] : []),
       this.label(t, "task-told", "What it's told. Change anything."),
       div().id("task-text").h(tall).child(Textarea.new(s.box).size_full().p(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(13).text_color(t.foreground)),
       div().id("task-closing").mt(6).text_size(11.5).text_color(t.dim).child(`Herdr adds: ${how.on ? CARD_CLOSING : CLOSING}`),

@@ -12,7 +12,6 @@ import { switchOf } from "./assistsetup.js";
 const WAIT_MS = 20e3;       // for the switcher's answer
 const ROWS = 24;            // connectors drawn at once in Setup
 const TWO_COLUMNS = 480;    // Setup's width from which there are two
-const THREE = "Slack, Gmail and Google Calendar stay off";
 // Whose list a Start card needs: another agent picked is another one.
 const keyOf = (s) => `${s.id}/${s.ws}/${s.preset}/${s.mark}`;
 const NOTES = { auth: "Needs signing in", failed: "Doesn't answer now" };
@@ -90,6 +89,9 @@ export class UsesPart {
   }
   // Why the list isn't there, as a sentence.
   blank() { return this.on?.account ? "Its connectors couldn't be read." : "Herdr can't tell which Claude account it runs on."; }
+  // What a start does while there's no list to go by.
+  without() { return this.blank().replace(/\.$/, ", so it starts without any."); }
+  look() { this.for = null; }
   view(s = null) { return (this.items ?? []).map((c) => ({ ...c, on: isOn(c.id, this.uses, s?.picks) })); }
   // Those on that the agent wouldn't get, since their tools couldn't be read.
   blind(items) { const x = this.account()?.tools; return x && !reading(x) && (x.names || x.failed) ? blindOf(items, x.names) : []; }
@@ -100,8 +102,8 @@ export class UsesPart {
     const st = this.state(s);
     if (st === "none") return null;
     if (st === "wait") return { value: "reading…", wait: true, note: null };
-    if (st === "blank") return { value: "its connectors", wait: false, note: null };
-    const l = this.view(s), off = this.blind(l), names = listed(off.map(nameOf));
+    if (st === "blank") return { value: "no connectors", wait: false, note: this.without(), again: true };
+    const l = this.view(s), off = this.blind(l), names = listed(off.map((id) => l.find((c) => c.id === id)?.name ?? nameOf(id)));
     return { value: usesWords(l.filter((c) => c.on && !off.includes(c.id)).length), wait: false, note: off.length ? `${names} couldn't be read, so this agent starts without ${off.length === 1 ? "it" : "them"}.` : null };
   }
   // What goes with Start: the connectors as the card shows them, null when it can't name them.
@@ -111,7 +113,7 @@ export class UsesPart {
   }
   menu(t, s, pick) {
     const say = (text) => div().id("task-uses-say").text_size(12.5).text_color(t.muted).child(text), l = this.view(s);
-    if (this.state(s) !== "list") return [say(`${this.blank()} ${THREE}, and so does what you switched off in Setup. It can use the rest.`)];
+    if (this.state(s) !== "list") return [say(this.without())];
     if (!l.length) return [say("Its Claude account has no connectors.")];
     const off = this.blind(l), old = this.account()?.failed ? ` This list is from ${agoWords(this.account().at).replace(/^(at|on) /, "")}: it couldn't be read again.` : "";
     return [h_flex().id("task-uses").gap(7).flex_wrap().children(l.map((c) => h_flex().id(`task-uses-${c.id}`).h(26).px(10).gap(6).flex_none().items_center().rounded(13).border_1().border_color(c.on ? t.accent : t.input).bg(c.on ? t.selected : t.background)
@@ -141,7 +143,7 @@ export class UsesPart {
     const out = [div().id("uses-head").mt(22).text_size(13.5).font_medium().child("What its agents can use"),
       div().mt(3).mb(6).text_size(12.5).text_color(t.muted).child("For the agents that Start puts on a task. You can change it there for one task.")];
     if (st === "wait") return [...out, say("uses-reading", "Reading…")];
-    if (st !== "list") return [...out, h_flex().gap(10).items_center().flex_wrap().child(say("uses-blank", `${this.blank()} ${THREE} until they can be.`)).child(again)];
+    if (st !== "list") return [...out, h_flex().gap(10).items_center().flex_wrap().child(say("uses-blank", `${this.blank()} Its agents start without any until they can be.`)).child(again)];
     const l = this.view();
     if (!l.length) return [...out, say("uses-none", "Its Claude account has no connectors.")];
     const { rows, nav } = this.host.part(t, "uses", l, ROWS, ui), wide = Math.min(this.host.page.rightW(), 728) >= TWO_COLUMNS;

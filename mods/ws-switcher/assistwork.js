@@ -20,7 +20,7 @@ import { LookWork } from "./assistlook.js";
 import { ASKS_NEW, WENT_ON, questionOf, sendReply } from "./askfacts.js";
 import { START_WAIT_MS, RESULT_MAX, QUESTION_MAX, CLOSING, long, move, putRow, logged, emptyBody, linksIn, follow as toState, presetMark, denyArgs, taskLabel } from "./assistfacts.js";
 import { Conns } from "./assistconns.js";
-import { grant, cleanShown, listed, nameOf } from "./usesfacts.js";
+import { grant, cleanShown, connectorsOf, readOnly, listed, nameOf } from "./usesfacts.js";
 
 export const LOOK_MS = 2000;
 const HELD = 1500;           // a state counts once two looks in a row saw it
@@ -123,17 +123,19 @@ export class AssistWork {
     const { program, account } = await this.engineOf(preset);
     if (!this.isClaude(program)) return [];
     const { file } = await this.files.assistant(), shown = cleanShown(asked.uses?.shown), without = Array.isArray(asked.uses?.without) ? asked.uses.without : [];
-    if (!shown) return grant({ uses: file.uses }).deny;
+    // The card couldn't name them: it said that the agent starts without any.
+    if (!shown) return grant({}).deny;
     let servers = account ? await this.conns.servers(a, account) : null, tools = null;
     if (!servers) throw new Error("Herdr can't tell any more what its account has. Look again.");
-    if (["slack", "gmail", "googlecalendar"].some((id) => Object.hasOwn(shown, id) && shown[id].on && !without.includes(id))) {
+    if (Object.keys(shown).some((id) => readOnly(id) && shown[id].on && !without.includes(id))) {
       const now = await this.conns.tools(a, account);
       tools = now?.names ?? null;
       servers = [...servers, ...(now?.servers ?? [])];
     }
     const g = grant({ shown, uses: file.uses, servers, tools, without });
     if (g.more.length) throw new Error(`Its account has ${listed(g.more)} now, which wasn't in the list. Look again.`);
-    if (g.blind.length) throw new Error(`${listed(g.blind.map(nameOf))} couldn't be read just now, so its agent would start without ${g.blind.length === 1 ? "it" : "them"}. Press Start again if that's fine.`);
+    const named = (id) => connectorsOf(servers).find((c) => c.id === id)?.name ?? nameOf(id);
+    if (g.blind.length) throw new Error(`${listed(g.blind.map(named))} couldn't be read just now, so its agent would start without ${g.blind.length === 1 ? "it" : "them"}. Press Start again if that's fine.`);
     return g.deny;
   }
   // A command without those, in the person's shell, as every agent of a task starts.
@@ -227,8 +229,8 @@ export class AssistWork {
     if (file.corrupt) return;
     const on = (r) => r.run.terminal && (r.state === "working" || (r.state === "needs" && ["ask", "result"].includes(r.why)));
     const all = Object.values(file.tasks).filter((r) => r.run?.tab), carded = (r) => r.run.card && r.state === "needs";
-    // A card can come back from Done too: the last ones its card took there.
-    const done = all.filter((r) => r.run.card && r.state === "done" && r.doneBy === "card").sort((x, y) => y.doneAt - x.doneAt).slice(0, DONE_LOOKED);
+    // A card can come back from Done too: the last ones its card, or a check, took there.
+    const done = all.filter((r) => r.run.card && r.state === "done" && ["card", "check"].includes(r.doneBy)).sort((x, y) => y.doneAt - x.doneAt).slice(0, DONE_LOOKED);
     const rows = [...all.filter((r) => r.state === "starting" || on(r) || carded(r)), ...done];
     for (const k of this.seen.keys()) if (!rows.some((r) => r.run.id === k)) this.seen.delete(k);
     for (const row of rows) {
@@ -269,7 +271,9 @@ export class AssistWork {
       return;
     }
     const { card, says, items } = seen, was = row.run.card, moved = card.col !== was.col, back = why === "gone", tried = presetMark({ name: JSON.stringify(items) });
-    const to = says === "done" ? (state !== "done" && (moved || state === "working" || back) ? ["done", null] : null)
+    // What a check took to Done stays there until its card moves.
+    const to = state === "done" && row.doneBy === "check" && !moved ? null
+      : says === "done" ? (state !== "done" && (moved || state === "working" || back) ? ["done", null] : null)
       : says === "review" ? (state === "working" || back || why === "result" || state === "done" || (moved && !["review", "ask"].includes(why)) ? ["needs", "review"] : null)
         : state === "done" || why === "review" || back ? ["working", null] : null;
     // Another agent on the card (handed over on the board, or started there again): it's that one from now on.

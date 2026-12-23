@@ -2,7 +2,7 @@
 // The presses that open Setup or a Start card ask for a look (assistant.js); a start asks for what's true now (assistwork.js).
 // Nothing is read while a lock is held or a page is drawn.
 import { connsPath } from "./assistfacts.js";
-import { LIST_RUN_MS, parseConns, listStale, toolsStale, reading } from "./usesfacts.js";
+import { LIST_RUN_MS, parseConns, connectorsOf, listStale, toolsStale, reading } from "./usesfacts.js";
 
 const EMPTY = { at: null, servers: null, failed: null, reading: null, tools: null };
 
@@ -27,9 +27,9 @@ export class Conns {
       return next;
     });
   }
-  async run(what, id) {
+  async run(what, id, ...more) {
     try {
-      const r = await this.w.exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", this.script(), what, id], { timeout: LIST_RUN_MS });
+      const r = await this.w.exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", this.script(), what, id, ...more], { timeout: LIST_RUN_MS });
       const j = r.code === 0 ? JSON.parse(String(r.stdout ?? "").trim().split("\n").pop()) : null;
       return Array.isArray(j?.servers) ? j : null;
     } catch { return null; }
@@ -50,7 +50,9 @@ export class Conns {
     if (await this.edit(a, id, (e) => (idle(e) ? { ...e, tools: { at: null, names: null, failed: null, ...e.tools, reading: this.w.clock() } } : null))) await this.tools(a, id);
   }
   async tools(a, id) {
-    const got = await this.run("tools", id), now = this.w.clock(), names = Array.isArray(got?.names) ? got.names : null;
+    // A server known by its address alone is named here, since the run that lists the tools is told no address.
+    const known = connectorsOf((await this.account(a, id))?.servers).filter((c) => c.read).flatMap((c) => c.rules);
+    const got = await this.run("tools", id, known.join(",")), now = this.w.clock(), names = Array.isArray(got?.names) ? got.names : null;
     await this.edit(a, id, (e) => ({ ...e, tools: names ? { at: now, names, failed: null, reading: null } : { at: null, names: null, failed: now, reading: null } }));
     return got;
   }

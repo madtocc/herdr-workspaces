@@ -3,12 +3,14 @@
 // connector's tool is called.
 //
 //   node conns.mjs list <account>    -> { "servers": [{ "name", "state" }] }, from `claude mcp list`
-//   node conns.mjs tools <account>   -> { "servers", "names" }: a run ended at its first line, before any turn. names: the tools of
-//                                       Slack, Gmail and Google Calendar, as Claude calls them
+//   node conns.mjs tools <account> [rules]
+//                                    -> { "servers", "names" }: a run ended at its first line, before any turn. names: the tools of
+//                                       Slack, Gmail and Google Calendar, as Claude calls them, and of the servers whose rules are
+//                                       given (comma-separated): those of the three known by their address
 import { mcpList, probe } from "../connectors/claude.js";
 import { parseList, connectorsOf } from "../usesfacts.js";
 
-const [what, account] = process.argv.slice(2);
+const [what, account, known = ""] = process.argv.slice(2);
 try {
   let out;
   if (what === "list") {
@@ -17,7 +19,7 @@ try {
     if (!servers.length && !/no mcp servers/i.test(text)) throw new Error("no list");
     out = { servers };
   } else if (what === "tools") {
-    const p = await probe(account, { timeout: 40000 }), rules = connectorsOf(p.servers).filter((c) => c.read).flatMap((c) => c.rules);
+    const p = await probe(account, { timeout: 40000 }), rules = [...connectorsOf(p.servers).filter((c) => c.read).flatMap((c) => c.rules), ...known.split(",").filter(Boolean)];
     out = { servers: p.servers.map((s) => ({ name: s.name, state: s.status === "connected" ? "ok" : /auth/i.test(s.status) ? "auth" : "failed" })), names: p.tools.filter((t) => rules.some((r) => t.startsWith(`${r}__`))) };
   } else throw new Error("usage: conns.mjs list|tools <account>");
   process.stdout.write(`${JSON.stringify(out)}\n`);
