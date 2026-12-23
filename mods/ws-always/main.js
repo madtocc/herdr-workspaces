@@ -20,15 +20,16 @@ import { shared, setShared, theme, checking, home, appHome, readTextFile, writeT
 import { listDraw } from "./alwayslistfacts.js";
 import {
   SAMPLE, STORE_KEY, ASK_KEY, ANSWER_KEY, OPEN_KEY, pushAsk,
-  chatPath, parseChat, chatBelongs, localIso, awayRecap, statePath, parseState, gapName,
+  chatPath, parseChat, chatBelongs, localIso, awayRecap, statePath, parseState, gapName, talkWords,
   SUPPORTED_PROVIDERS, PROVIDER_NAMES, ACCOUNT_PROVIDERS, DEFAULT_HOURS, DEFAULT_CADENCE,
-  usageEstimate, estimateLines, othersMonthly, GITHUB_REPOS_MAX, GMAIL_LABELS_MAX, CALENDARS_MAX, RANGE_DAYS, RANGE_DAYS_MAX, calendarRangeOf, calendarWindow, calendarRangeWords,
+  usageEstimate, estimateLines, othersMonthly, SLACK_STARTS, daysOf, GITHUB_REPOS_MAX, GMAIL_LABELS_MAX, CALENDARS_MAX, RANGE_DAYS, RANGE_DAYS_MAX, calendarRangeOf, calendarWindow, calendarRangeWords,
 } from "./alwaysfacts.js";
 import { SetupPage } from "./setuppage.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
-import { STORE_KEY as CONNECTORS_KEY, identityLabel, PICKS, accountStep, newAccounts, pickAccount, browseTicket, takeBrowse, pickerView, selectionWhy, unlisted,
-  addWay, ASK_KEY as CONNECTORS_ASK_KEY, CLAUDE_CONNECTORS_URL, GH_LOGIN_COMMAND, GH_REFRESH_COMMAND, FURTHER_COST } from "./connfacts.js";
+import { foundRows, isOn, press, pressWho, takeOut, lookTicket, takeLook, saidNow, pickedRows, asksWho, whyNot, picked, tellApart, linkIn, restOf, linkTyped, linkLook, linkSays, linkAdd, nameWhy } from "./slackpick.js";
+import { STORE_KEY as CONNECTORS_KEY, identityLabel, PICKS, pickable, accountStep, newAccounts, pickAccount, browseTicket, takeBrowse, pickerView, selectionWhy, unlisted,
+  addWay, ASK_KEY as CONNECTORS_ASK_KEY, CLAUDE_CONNECTORS_URL, GH_LOGIN_COMMAND, GH_REFRESH_COMMAND, FURTHER_COST, REGRANT } from "./connfacts.js";
 
 // Asks other screens leave for this one (the Agents row's menu: Remove…): { ws, agent, tab?: "report" | "setup", remove?, add?, approve?, at }.
 const INTENT_KEY = "workspaces.always.intent";
@@ -38,6 +39,8 @@ const ACCOUNTS = "ws-switcher.settings/accounts";
 const openConnectors = (ws, service = null) => openOverlay({ mod: "ws-spaces", kind: "dialog", modal: true, width: 640, height: 600, props: { settings: { ws, tab: "connectors", ...(service ? { connect: service } : {}) } } });
 // A form left for Add comes back on this agent's Setup for this long (an identity check waits 10 minutes to be saved).
 const PARK_MS = 30 * 60e3;
+// A link pasted into Slack's box is looked at this long after the last change to it.
+const LINK_PAUSE_MS = 350;
 // The usage estimate's lines (alwaysfacts estimateLines) under an id: provider calls, model turns, the shared project,
 // what isn't known, and a warning for each known allowance below it. Recomputed on every render from what's shown.
 // What one check used comes from the connectors projection (`measured`: each service's newest measured read runs).
@@ -88,7 +91,7 @@ function linkWords(url, by, source) {
   const pr = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:pull|issues)\/(\d+)/.exec(url);
   if (pr) return `${pr[1]} #${pr[2]}`;
   const id = /\/archives\/([A-Z0-9]+)/.exec(url)?.[1], channel = id ? source?.meta?.channels?.[id] : null;
-  if (channel && channel !== id) return /^DM\b/.test(channel) ? (/^DM: [UW][A-Z0-9]{6,}$/.test(channel) ? "Direct message" : channel) : `#${channel.replace(/^#+/, "")}`;
+  if (channel && channel !== id) return talkWords(source.meta, id);
   return who(by) ?? who(source?.title) ?? "Source";
 }
 const steady = (shown, other) => v_flex().items_center().child(div().child(shown)).child(div().h(0).overflow_hidden().invisible().child(other));
@@ -98,6 +101,8 @@ const ASK_WAIT_MS = 15000;
 const AWAY_ROWS = 10, ACTIVE_ROWS = 5, TRACKED_ROWS = 8, DONE_ROWS = 6;
 // How many threads a connected Slack source follows for later replies (connector-slack-read.mjs THREADS_MAX).
 const SLACK_THREADS = 20;
+// Rows of what a Slack read will read, drawn at once (Next has the rest).
+const PICK_ROWS = 12;
 const KIND_NAMES = { slack: "Slack", github: "GitHub", googlecalendar: "Google Calendar", gmail: "Gmail", markdown: "Markdown", custom: "Custom" };
 // herdr-ws-secret's refusals (exit 125), in the person's words; anything else is the reader's own { ok: false, error }.
 const SECRET_WHY = { not_found: "That secret isn't in Secrets any more: pick another, or add it", expired: "That secret has expired: put it again in Secrets",
@@ -253,7 +258,7 @@ export default class Agent extends View {
       // A form left for Connect: back on this agent's Setup as it was (its picks, boxes and what was listed).
       const pk = this.parked;
       if (pk && !this.form && a0 && pk.key === `${a0.ws}/${a0.id}`) {
-        if (Date.now() - pk.at < PARK_MS) { this.show("setup"); this.openForm(pk.form, pk.boxes); this.parked = pk; } else this.parked = null;
+        if (Date.now() - pk.at < PARK_MS) { this.show("setup"); this.openForm(pk.form, pk.boxes); this.parked = pk; this.slackBack(a0, cx); } else this.parked = null;
       }
       if (o && Date.now() - (this.accountsAt ?? 0) > 60e3) this.lookAccounts(cx);
       // While you were away: kept as it was when the screen came up, and the visit moves on (nothing is handled).
@@ -275,6 +280,7 @@ export default class Agent extends View {
       const unseen = (!shows ? [] : a.report?.active ?? []).filter((f) => !f.looked).map((f) => f.id).filter((id) => !(this.seenAsked ??= new Set()).has(`${o.ws}/${o.agent}/${id}`));
       if (unseen.length) { for (const id of unseen) this.seenAsked.add(`${o.ws}/${o.agent}/${id}`); ask({ action: "seen", ws: o.ws, agent: o.agent, findings: unseen }); }
     }
+    if (this.form?.kind === "slack" && this.onlySlack(this.agentOf(o))) cx.notify();
     if (this.pending) {
       const a = (shared(ANSWER_KEY) ?? {})[this.pending.id];
       if (a) {
@@ -408,14 +414,17 @@ export default class Agent extends View {
       this.drafts[m.id] = { key, box: TextareaState.new({ value: m.draft.text, rows: 4 }) };
     }
   }
-  // A form's boxes, made as it opens (a press): { key: [value, placeholder, rows] }.
+  // A form's boxes, made as it opens (a press): { key: [value, placeholder, rows, enter] } (enter: what Enter does in it).
   openForm(form, boxes = {}) {
     this.closeForm();
     this.boxSpec = boxes;
-    for (const [k, [value, placeholder, rows]] of Object.entries(boxes)) {
+    for (const [k, [value, placeholder, rows, enter, change]] of Object.entries(boxes)) {
       this.boxes[k] = rows ? TextareaState.new({ value, rows, placeholder }) : InputState.new({ value, placeholder });
-      this.boxes[k].on("change", (_e, cx) => cx.notify());
+      this.boxes[k].on("change", (_e, cx) => { change?.(cx); cx.notify(); });
+      if (enter) this.boxes[k].on("submit", (_e, cx) => enter(cx));
+      this.boxes[k].on("focus", () => { this.inBox = k; }); this.boxes[k].on("blur", () => { if (this.inBox === k) this.inBox = null; });
     }
+    this.inBox = null;
     this.form = form;
   }
 
@@ -537,9 +546,19 @@ export default class Agent extends View {
       .child(rows ? div().h(20 * rows + 16).child(Textarea.new(this.box(key)).size_full().p(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground))
         : h_flex().gap(8).items_center().child(h_flex().flex_1().min_w(0).h(30).px(8).items_center().rounded(6).border_1().border_color(t.input).bg(t.background).child(Input.new(this.box(key)).w_full().text_size(12.5).text_color(t.foreground))).when(Boolean(extra), (el) => el.child(extra)));
   }
+  // Every source form's last row: its button, Cancel, and while the button is off the reason in words beside it (never only
+  // on hover; it keeps its room, so on a narrow page the rest goes under it); side: another way, at the right. busy: another change of this agent is being saved.
+  formFoot(t, [id, label], closeId, go, why, { btn, busy, side = null }) {
+    const off = busy ? "One moment, saving the last change…" : why;
+    return h_flex().id(`${id}-foot`).mt(12).gap(8).flex_wrap().items_center()
+      .child(btn(id, label, true, go, { off: Boolean(off) }))
+      .child(btn(closeId, "Cancel", false, (cx) => this.closeForm(cx)))
+      .child(div().id(`${id}-why`).flex_1().min_w(off ? 180 : 0).text_size(11.5).text_color(t.muted).child(off ?? ""))
+      .when(Boolean(side), (el) => el.child(side));
+  }
   // The open source form, whichever kind it is (null for none).
   drawForm(t, a, { btn, link, busy }, send) {
-    const draw = { source: "sourceForm", slack: "slackForm", github: "githubForm", googlecalendar: "calendarForm", gmail: "gmailForm", markdown: "markdownForm", build: "buildForm" }[this.form?.kind];
+    const draw = { source: "sourceForm", slack: this.form?.token ? "slackTokenForm" : "slackForm", github: "githubForm", googlecalendar: "calendarForm", gmail: "gmailForm", markdown: "markdownForm", build: "buildForm" }[this.form?.kind];
     return draw ? this[draw](t, a, { btn, link, busy, field: this.fieldIn(t), send }) : null;
   }
 
@@ -564,7 +583,7 @@ export default class Agent extends View {
 
   // The form of a connected service's source: new (src null) or a source's Edit.
   openKind(a, kind, src, cx) {
-    if (kind === "slack") this.openSlackForm(a, src, cx);
+    if (kind === "slack") (src?.meta?.secret ? this.openSlackTokenForm(a, src, cx) : this.openSlackForm(a, src));
     else if (kind === "github") this.openGithubForm(a, src);
     else if (kind === "googlecalendar") this.openCalendarForm(a, src);
     else if (kind === "gmail") this.openGmailForm(a, src);
@@ -598,7 +617,7 @@ export default class Agent extends View {
     return v_flex()
       .child(v_flex().gap(4).children(st.conns.map((c) => h_flex().id(`${idp}-conn-${c.id}`).h(30).px(8).gap(8).items_center().rounded(6).cursor_pointer().border_1()
         .border_color(f.connection === c.id ? t.accent : t.border).when(f.connection === c.id, (el) => el.bg(t.selected)).hover((st2) => st2.bg(t.selected))
-        .on_click((_e, cx) => { pickAccount(f, c.id); cx.notify(); })
+        .on_click((_e, cx) => { pickAccount(f, c.id); f.choosing = false; if (f.kind === "slack") this.slackBack(a, cx); cx.notify(); })
         .child(div().w(14).flex_none().text_color(f.connection === c.id ? t.accent : t.dim).child(f.connection === c.id ? "✓" : "○"))
         .child(div().flex_none().text_size(12.5).font_medium().child(`${name} · ${c.name}`))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(identityLabel(c))))))
@@ -615,8 +634,10 @@ export default class Agent extends View {
     const f = this.form;
     if (!f) return;
     f.connectFrom = conns.map((c) => c.id);
-    this.parked = { key: `${a.ws}/${a.id}`, at: Date.now(), form: f, boxes: Object.fromEntries(Object.entries(this.boxSpec ?? {}).map(([k, [, ph, rows]]) => [k, [String(this.boxes?.[k]?.value() ?? ""), ph, rows]])) };
+    this.parked = { key: `${a.ws}/${a.id}`, at: Date.now(), form: f, boxes: this.typed() };
   }
+  // The open form's boxes as they stand, to open it with again.
+  typed() { return Object.fromEntries(Object.entries(this.boxSpec ?? {}).map(([k, [, ...rest]]) => [k, [String(this.boxes?.[k]?.value() ?? ""), ...rest]])); }
   // Add from a form: parked, and Connectors opens on adding that service's account (service null: on the list, to check one).
   connectHere(a, service, conns) {
     this.park(a, conns);
@@ -640,14 +661,17 @@ export default class Agent extends View {
 
   // Load, or list more of, what the picked account holds: the connectors' browse (names and ids, after checking it's
   // still the verified account), or for a Slack token the built-in reader's --browse (the token bound by
-  // herdr-ws-secret, never seen here). An answer for an account no longer picked, or for an older load, is dropped.
-  loadBrowse(a, cx, { more = false } = {}) {
+  // herdr-ws-secret, never seen here). An answer for an account no longer picked, or for an older load, is dropped; a form
+  // left for Connectors gets its answer too, so it isn't still loading when it comes back.
+  // box: the search box whose words a Slack account is searched for.
+  loadBrowse(a, cx, { more = false, box = "slchan" } = {}) {
     const f = this.form;
     if (!f || !PICKS[f.kind] || (!f.connection && !f.secret) || f.browse?.loading || f.browse?.loadingMore) return;
     if (more && !f.browse?.data?.next) return;
     // A Slack account read through its connector searches (it has no "list everything"): the words in the search box.
-    const query = f.kind === "slack" && f.connection && !more ? this.val("slchan") : null;
+    const query = f.kind === "slack" && f.connection && !more ? this.val(box) : null;
     if (f.kind === "slack" && f.connection && !more && !String(query ?? "").trim()) return;
+    if (f.kind === "slack" && !more) Object.assign(f, { from: box, said: null });
     const t = browseTicket(f, { more, query }), secret = t.secret;
     const app = appHome(), name = KIND_NAMES[f.kind];
     cx.notify();
@@ -656,7 +680,6 @@ export default class Agent extends View {
         ? await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${app}/mods/ws-switcher/connectors/cli.js`, "browse", "--ws", a.ws, "--connection", t.connection, ...(t.query ? ["--query", t.query] : []), ...(t.after ? ["--after", t.after] : [])], { timeout: 240000 }).catch(() => null)
         : await exec(`${app}/mods/ws-switcher/bin/herdr-ws-secret`, ["run", "--workspace", a.ws, "--timeout", "20", "--env", `SLACK_TOKEN=${secret}`, "--",
           "node", `${app}/mods/ws-switcher/always/slack-read.mjs`, "--browse"], { timeout: 30000 }).catch(() => null);
-      if (this.form !== f) return;
       let j = null;
       try { j = JSON.parse(String(r?.stdout ?? "").trim() || "null"); } catch { j = null; }
       if (!t.connection && !j?.ok) {
@@ -672,10 +695,30 @@ export default class Agent extends View {
       if (d && !t.after) {
         if (f.kind === "slack") {
           Object.assign(f, { team: d.team, teamName: d.teamName, origin: d.origin, me: d.me?.id ?? f.me, meName: d.me?.name ?? null });
-          if (!this.val("slname")) this.box("slname")?.set_value(`Slack · ${d.teamName}`);
+          if (this.form === f && this.box("slname") && !this.val("slname")) this.box("slname").set_value(`Slack · ${d.teamName}`);
         } else Object.assign(f, { me: d.me?.id ?? null, meName: d.me?.name ?? null });
       }
+      if (f.kind === "slack" && t.connection) { tellApart(f); if (this.form === f) return this.lookTalks(a, cx); }
       cx.notify();
+    });
+  }
+  // The DMs of the people picked in Slack's form, looked up (connectors' talks: which conversation each one is, never a
+  // message), with the handles of those who share a name; those picked meanwhile go next. A form left for Connectors gets its
+  // answer too.
+  lookTalks(a, cx, again = false) {
+    const f = this.form, t = lookTicket(f, { again });
+    cx.notify();
+    if (!t) return;
+    cx.spawn(async (cx) => {
+      const r = await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${appHome()}/mods/ws-switcher/connectors/cli.js`, "talks", "--ws", a.ws, "--connection", t.connection, ...(t.asks.length ? ["--ids", t.asks.join(",")] : []), ...(t.handles.length ? ["--handles", t.handles.join(",")] : []), ...(t.own ? ["--own"] : [])], { timeout: 240000 }).catch(() => null);
+      let j = null;
+      try { j = JSON.parse(String(r?.stdout ?? "").trim() || "null"); } catch { j = null; }
+      if (!takeLook(f, t, j ?? { ok: false, error: r ? "Slack couldn't be asked" : "Slack took too long to answer" })) return;
+      if (this.form !== f) return cx.notify();
+      // Its conversation is in the list, or needs a name first: on to that, from the box the link is in.
+      if (t.link && !f.link && linkIn(this.val("slchan"))) this.slackNext(a, cx);
+      if (t.link && f.link === t.link && f.link.state === "name") { this.box("sllink").set_value(""); if (this.inBox === "slchan") cx.timer.after(60, () => { if (this.form === f) this.box("sllink")?.focus(); }); }
+      this.lookTalks(a, cx);
     });
   }
   // A form's step 2: Load, then what the account lists as it stands (pickerView): searched (past the first page: Search
@@ -684,10 +727,7 @@ export default class Agent extends View {
   resourcePart(t, a, f, idp, { btn, link, note }, { searchKey, hint, on, toggle, label, side = null, account = "This account" }) {
     const p = PICKS[f.kind];
     const q = searchKey ? this.val(searchKey) : "";
-    // A connector's Slack account is searched by name (Slack's connector can't list everything), so its box is there
-    // before anything is listed and what's shown is what Slack found for the words searched.
-    const searches = f.kind === "slack" && Boolean(f.connection);
-    const v = pickerView(f, { query: q, account, searches }), hits = listDraw(v.hits);
+    const v = pickerView(f, { query: q, account }), hits = listDraw(v.hits);
     const b = f.browse ?? {}, d = b.data ?? null, loading = Boolean(b.loading), more = Boolean(b.loadingMore);
     const has = (x) => v.actions.includes(x);
     const gone = unlisted(f);
@@ -696,23 +736,20 @@ export default class Agent extends View {
       .when(has("claude-connectors"), (el) => el.child(link(`${idp}-regrant`, "Open claude.ai connectors", (cx) => cx.open_url(CLAUDE_CONNECTORS_URL))))
       .when(has("gh-refresh"), (el) => el.child(link(`${idp}-regrant`, this.copied === `${idp}-regrant` ? steady("Copied", `Copy ${GH_REFRESH_COMMAND}`) : steady(`Copy ${GH_REFRESH_COMMAND}`, "Copied"),(cx) => this.copy(`${idp}-regrant`, GH_REFRESH_COMMAND, cx))))
       .when(has("clear"), (el) => el.child(link(`${idp}-clear`, "Clear search", (cx) => { this.box(searchKey)?.set_value(""); cx.notify(); })))
-      .when(has("further"), (el) => el.child(btn(`${idp}-further`, steady(more ? "Listing more…" : q || searches ? "Search further" : `List more ${p.many}`, `List more ${p.many}`), v.state === "no_match", (cx) => this.loadBrowse(a, cx, { more: true }), { off: more, why: FURTHER_COST[f.kind] })));
-    const listedWords = !d ? "" : searches ? `Found for “${d.query}” in ${d.teamName ?? account}: ${v.list.length} ${v.list.length === 1 ? p.one : p.many}${d.next ? " so far (Slack has more: Search further reads the next page, " + FURTHER_COST.slack + ")" : ""}`
-      : `Listed for ${d.me?.name ? (f.kind === "github" ? `@${d.me.name}` : d.me.name) : d.teamName ?? account}: ${v.list.length} ${v.list.length === 1 ? p.one : p.many}${d.next ? ` so far (more exist: Search further reads the next page, ${FURTHER_COST[f.kind]})` : d.complete ? " (all of them)" : ""}`;
-    const searchBox = searchKey && this.box(searchKey) && (searches || (d && v.list.length > 0)) ? h_flex().id(`${idp}-search`).mt(6).h(28).px(8).items_center().rounded(6).border_1().border_color(t.input).bg(t.background)
+      .when(has("further"), (el) => el.child(btn(`${idp}-further`, steady(more ? "Listing more…" : q ? "Search further" : `List more ${p.many}`, `List more ${p.many}`), v.state === "no_match", (cx) => this.loadBrowse(a, cx, { more: true }), { off: more, why: FURTHER_COST[f.kind] })));
+    const listedWords = !d ? "" : `Listed for ${d.me?.name ? (f.kind === "github" ? `@${d.me.name}` : d.me.name) : d.teamName ?? account}: ${v.list.length} ${v.list.length === 1 ? p.one : p.many}${d.next ? ` so far (more exist: Search further reads the next page, ${FURTHER_COST[f.kind]})` : d.complete ? " (all of them)" : ""}`;
+    const searchBox = searchKey && this.box(searchKey) && d && v.list.length > 0 ? h_flex().id(`${idp}-search`).mt(6).h(28).px(8).items_center().rounded(6).border_1().border_color(t.input).bg(t.background)
       .child(Input.new(this.box(searchKey)).w_full().text_size(12.5).text_color(t.foreground)) : null;
     return v_flex()
-      .when(searches && Boolean(searchBox), (el) => el.child(searchBox))
-      .child(h_flex().mt(searches ? 6 : 0).gap(10).items_center()
-        .child(btn(`${idp}-load`, searches ? steady(loading ? "Searching…" : "Search", "Search") : steady(loading ? "Loading…" : d || b.error ? "Load again" : p.load, p.load), (!d && !b.error) || Boolean(v.stale), (cx) => this.loadBrowse(a, cx),
-          { off: (!f.connection && !f.secret) || loading || more || (searches && !q.trim()), why: searches && f.connection ? "Type part of a channel's or a person's name" : "Pick an account first" }))
+      .child(h_flex().gap(10).items_center()
+        .child(btn(`${idp}-load`, steady(loading ? "Loading…" : d || b.error ? "Load again" : p.load, p.load), !d && !b.error, (cx) => this.loadBrowse(a, cx),
+          { off: (!f.connection && !f.secret) || loading || more, why: "Pick an account first" }))
         .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.dim).child(hint)))
-      .when(Boolean(v.stale) && !loading, (el) => el.child(note(`${idp}-stale`, `Showing what “${d?.query ?? ""}” found. Press Search to look for “${q.trim()}” (${FURTHER_COST.slack.replace(/^one more/, "one")}).`, "muted")))
       .when(Boolean(v.text) && v.state !== "no_match", (el) => el.child(note(`${idp}-${v.state === "empty" ? "none" : v.state === "error" || v.state === "rate" || v.state === "plan" ? "error" : v.state}`, v.text, v.state === "empty" ? "muted" : "blocked")))
       .when(Boolean(d) && v.list.length > 0, (el) => el.child(note(`${idp}-listed`, `${listedWords}${side ? side(d) : ""}`, "foreground")))
       .when(Boolean(b.moreError), (el) => el.child(note(`${idp}-more-error`, `${b.moreError}: what's listed stays. Try again.`, "blocked")))
       .when(gone.length > 0, (el) => el.child(note(`${idp}-unlisted`, `${account} doesn't list ${gone.join(", ")} now. ${gone.length === 1 ? "It stays" : "They stay"} picked and nothing is read in ${gone.length === 1 ? "its" : "their"} place: the watch shows ${gone.length === 1 ? "it" : "them"} as not covered. Take ${gone.length === 1 ? "it" : "them"} out with × if that's for good.`, "blocked")))
-      .when(Boolean(searchBox) && !searches, (el) => el.child(searchBox))
+      .when(Boolean(searchBox), (el) => el.child(searchBox))
       .when(v.state === "list" || v.state === "no_match", (el) => el.child(v_flex().id(`${idp}-list`).mt(4).flex_none()
         .children(hits.rows.map((x, i) => h_flex().id(`${idp}-row-${i}`).h(26).px(8).gap(8).items_center().rounded(4).cursor_pointer()
           .when(on(x), (e2) => e2.bg(t.selected)).hover((s2) => s2.bg(t.selected)).text_size(12.2)
@@ -720,7 +757,7 @@ export default class Agent extends View {
           .child(div().w(14).flex_none().text_color(on(x) ? t.accent : t.dim).child(on(x) ? "✓" : "○"))
           .child(div().flex_1().min_w(0).truncate().child(label(x)))
           .when(Boolean(x.timeZone) || Boolean(x.system), (e2) => e2.child(div().flex_none().text_size(11).text_color(t.dim).child(x.timeZone ?? (x.system ? "built in" : ""))))))
-        .when(hits.more > 0, (e2) => e2.child(note(`${idp}-more`, searches ? `${hits.more} more — use more words, then Search` : `${hits.more} more — type to filter`)))
+        .when(hits.more > 0, (e2) => e2.child(note(`${idp}-more`, `${hits.more} more — type to filter`)))
         .when(v.state === "no_match", (e2) => e2.child(note(`${idp}-nomatch`, v.text, "muted")))))
       .when(v.actions.some((x) => ["connectors", "claude-connectors", "gh-refresh", "clear", "further"].includes(x)), (el) => el.child(ways));
   }
@@ -739,23 +776,172 @@ export default class Agent extends View {
       othersMonthly: othersMonthly(shared(STORE_KEY), `${a.ws}/${a.id}`) }));
   }
 
-  // + Slack (src null) or a Slack source's Edit: a connected account or a token from Secrets, then its channels and
-  // people picked from what Slack lists (read-only: names and ids, never a message), or typed as ids.
-  openSlackForm(a, src, cx) {
+  // + Slack (src null) or a Slack source's Edit, on a connected account: people and channels found by one search (names
+  // only, never a message) and picked in any mix, a person for your DM with them (slackpick.js has the rules).
+  openSlackForm(a, src) {
+    const m = src?.meta?.kind === "slack" ? src.meta : null, who = (cx) => this.loadBrowse(a, cx, { box: "slwho" });
+    const search = (cx) => (!linkIn(this.val("slchan")) ? this.loadBrowse(a, cx) : ["refused", "failed"].includes(this.form.link?.state) ? this.lookTalks(a, cx, true) : this.slackLink(a, cx, true)), name = (cx) => this.nameLink(a, cx);
+    // A name Herdr gave it ("Slack · Acme", "Slack · Acme 2") goes with its account; one somebody typed stays.
+    const own = Boolean(m?.connectionName) && String(src.title).replace(/ \d+$/, "") === `Slack · ${m.connectionName}`;
+    this.openForm({ kind: "slack", edit: src?.id ?? null, title: src?.title ?? null, named: own ? m.connection : null, secret: null, connection: m?.connection ?? null, browse: null, gen: 0, team: m?.team ?? null, teamName: m?.teamName ?? null,
+      origin: m?.origin ?? null, me: m?.me ?? null, meName: null, chans: { ...(m?.channels ?? {}) }, kinds: { ...(m?.kinds ?? {}) }, people: { ...(m?.people ?? {}) }, waits: [], looking: null, dms: { ...(m?.dms ?? {}) }, who: {}, handles: {}, link: null, said: null, from: null,
+      everyone: !Object.keys(m?.people ?? {}).length, adding: false, lookback: m?.lookbackDays ?? SLACK_STARTS[0], begun: Boolean(src?.lastOk) }, {
+      slchan: ["", "A person, a channel, or a pasted Slack link", 0, search, (cx) => this.slackLink(a, cx)], slwho: ["", "A person", 0, who], sllink: ["", "A name for it here", 0, name],
+    });
+    (this.parts ??= {})["slack-picks"] = 0;
+    this.onlySlack(a);
+  }
+  // The workspace's only connected Slack account is picked as it is; with several the person says which.
+  onlySlack(a) {
+    const f = this.form, own = a && f?.kind === "slack" && !f.token && !f.connection ? pickable(shared(CONNECTORS_KEY)?.ws?.[a.ws], "slack") : [];
+    return own.length === 1 && pickAccount(f, own[0].id);
+  }
+  slackForm(t, a, { btn, link, busy, send }) {
+    const f = this.form, editing = Boolean(f.edit), st = accountStep(shared(CONNECTORS_KEY)?.ws?.[a.ws], "slack", f.connection), c = st.state === "picked" ? st.connection : null;
+    const note = (id, text, tone = "dim") => div().id(id).mt(4).text_size(11.5).text_color(t[tone] ?? t.dim).child(text);
+    const head = (id, text) => div().id(id).mt(16).mb(6).text_size(11.5).text_color(t.muted).child(text);
+    const choosing = !c || Boolean(f.choosing), who = c?.identity, whose = !who ? "" : `${c.name}${who.teamName && who.teamName !== c.name ? ` (${who.teamName})` : ""}, as ${who.userName}`;
+    const rows = pickedRows(f), page = this.part(t, "slack-picks", rows, PICK_ROWS, { link }), said = saidNow(f), out = [];
+    const title = () => (f.title && (!f.named || f.named === f.connection) ? f.title : this.freeTitle(a, `Slack · ${c?.name ?? ""}`));
+    const go = (cx) => send({ source: { kind: "slack", id: f.edit ?? undefined, title: title(), connection: f.connection, team: who?.team ?? f.team, ...picked(f), lookbackDays: f.lookback } }, null, cx);
+    if (c && !choosing) out.push(...this.slackSearch(t, a, f, "slchan", c.name, { btn, link, note }));
+    if (rows.length) {
+      out.push(head("always-sl-picks-head", "It will read"), v_flex().id("always-sl-picks").children(page.rows.map((x, i) => h_flex().id(`always-sl-pick-${i}`).h(30).gap(10).items_center().border_b(1).border_color(t.border).text_size(12.5)
+        .child(div().flex_1().min_w(0).truncate().child(x.name)).child(div().flex_none().text_size(11.5).text_color(x.state === "failed" ? t.working : t.muted).child(x.kind))
+        .child(h_flex().id(`always-sl-out-${i}`).w(22).h(22).flex_none().items_center().justify_center().rounded(4).cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.selected).text_color(t.foreground)).tooltip("Take it out")
+          .on_click((_e, cx) => { takeOut(f, x.key); this.slackLink(a, cx, true); cx.notify(); }).child("×")))), ...page.nav);
+    }
+    if (said) out.push(h_flex().id("always-sl-said").mt(6).gap(10).items_start().child(div().flex_1().min_w(0).text_size(11.5).text_color(t.working).child(said.text))
+      .when(said.again, (el) => el.child(link("always-sl-again", "Try again", (cx) => this.lookTalks(a, cx, true)))));
+    if (asksWho(f)) out.push(...this.slackWho(t, a, f, c, { btn, link, note, head }));
+    // Where a conversation's first read starts: one read already goes on from where it was.
+    if (rows.length) out.push(head("always-sl-back-head", f.begun ? "Start what you add now with the last" : "Start with the last"), this.chips(t, SLACK_STARTS.map((d) => ({ id: `always-sl-back-${d}`, label: daysOf(d), on: f.lookback === d, go: () => { f.lookback = d; } }))));
+    return v_flex().id(editing ? "always-slack-edit" : "always-slack").mt(8).p(12).rounded(8).bg(t.raised)
+      .child(h_flex().id("always-sl-head").gap(8).items_center().child(div().flex_none().text_size(12.5).font_medium().child("Slack"))
+        .child(div().id("always-sl-whose").flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(whose))
+        .when(Boolean(c) && st.conns.length > 1 && !f.choosing, (el) => el.child(link("always-sl-other", "Change account", (cx) => { f.choosing = true; cx.notify(); }))))
+      .when(choosing, (el) => el.child(div().mt(8).child(this.accountPart(t, a, f, "always-sl", { btn, link, note }))))
+      .children(out)
+      .child(this.formFoot(t, editing ? ["always-sl-save", "Save Slack"] : ["always-sl-add", "Add Slack"], editing ? "always-sl-close-edit" : "always-sl-close", go, whyNot(f, this.slackOrigin(a, f)), { btn, busy,
+        side: editing ? null : link("always-sl-token", "Use a Slack token instead", (cx) => this.otherSlack(a, cx)) }));
+  }
+  // Between the two ways of reading Slack, a connected account and a token: the form left is there again, as it was, on the
+  // way back.
+  otherSlack(a, cx) {
+    const f = this.form, was = { form: f, boxes: this.typed() }, back = f.other ?? null;
+    f.other = null;
+    if (back) this.openForm(back.form, back.boxes); else if (f.token) this.openSlackForm(a, null); else this.openSlackTokenForm(a, null, cx);
+    this.form.other = was;
+    this.slackBack(a, cx);
+    cx.notify();
+  }
+  // Who the form's Slack account is, as Connectors verified it: { userName, origin, … }, or null.
+  slackIs(a, f) { return pickable(shared(CONNECTORS_KEY)?.ws?.[a.ws], "slack").find((c) => c.id === f.connection)?.identity ?? null; }
+  // Its workspace's address, or null while Slack hasn't shown it.
+  slackOrigin(a, f) { return this.slackIs(a, f)?.origin ?? f.origin ?? null; }
+  // A link pasted into Slack's box is looked at by itself after a short pause, or on Enter. What it is can be plain at once
+  // (one already in the list, or that goes to no conversation); else the next look-up asks Slack what it opens.
+  slackLink(a, cx, now = false, next = false) {
+    const f = this.form;
+    linkTyped(f, this.val("slchan"));
+    const l = f.link, go = (cx) => {
+      if (this.form !== f || f.link !== l || l.state !== "new" || !f.connection) return;
+      linkLook(f, this.slackOrigin(a, f), next);
+      if (!f.link) this.slackNext(a, cx);
+      this.lookTalks(a, cx);
+    };
+    if (l?.state === "new") { if (now) go(cx); else cx.timer.after(LINK_PAUSE_MS, go); }
+  }
+  // The link's conversation is in the list: the box goes on with the next link pasted with it, or is free again.
+  slackNext(a, cx) { this.box("slchan").set_value(restOf(this.val("slchan"))); this.slackLink(a, cx, true, true); }
+  // Slack's form is back as it was left, or on another account: a link added meanwhile leaves the box, and what still waits is
+  // looked up.
+  slackBack(a, cx) {
+    const f = this.form;
+    if (f?.kind !== "slack" || f.token) return;
+    if (!f.link && Object.hasOwn(f.chans, linkIn(this.val("slchan"))?.id ?? "")) this.slackNext(a, cx); else this.slackLink(a, cx, true);
+    this.lookTalks(a, cx);
+  }
+  nameLink(a, cx) { if (linkAdd(this.form, this.val("sllink"))) { this.box("sllink").set_value(""); this.slackNext(a, cx); this.box("slchan").focus(); } cx.notify(); }
+  // What stands under a link in the box: what Herdr makes of it, and a name's box when it needs one.
+  slackLinkPart(t, a, f, account, { btn, link, note }) {
+    const w = linkSays(f, account, this.slackIs(a, f)?.userName ?? "this account", this.slackOrigin(a, f)), ask = f.link?.state === "name", why = ask ? nameWhy(f, this.val("sllink")) : null;
+    return [note("always-sl-link", w.text, w.tone),
+      ask ? h_flex().id("always-sl-link-name").mt(8).gap(8).items_center()
+        .child(h_flex().flex_1().min_w(0).h(30).px(10).items_center().rounded(6).border_1().border_color(t.input).bg(t.background).child(Input.new(this.box("sllink")).w_full().text_size(12.5).text_color(t.foreground)))
+        .child(btn("always-sl-link-add", "Add it", false, (cx) => this.nameLink(a, cx), { off: Boolean(why) })) : null,
+      why ? note("always-sl-link-why", why, "muted") : null,
+      w.again || w.regrant ? h_flex().mt(6).gap(12).items_center().when(Boolean(w.again), (el) => el.child(link("always-sl-link-again", "Try again", (cx) => this.lookTalks(a, cx, true))))
+        .when(Boolean(w.regrant), (el) => el.child(link("always-sl-link-regrant", "Open claude.ai connectors", (cx) => cx.open_url(CLAUDE_CONNECTORS_URL)))) : null].filter(Boolean);
+  }
+  // The search box and what it found: people first (a person is your DM with them), then channels. only: people alone,
+  // for whose messages count. What's found stays under the box it was searched from, and goes when the box is emptied.
+  slackSearch(t, a, f, key, account, { btn, link, note }, only = null) {
+    const q = this.val(key), idp = only ? "always-sl-who" : "always-sl", go = (cx) => this.loadBrowse(a, cx, { box: key });
+    const mine = f.from === key, b = mine ? f.browse ?? {} : {}, d = b.data ?? null, loading = Boolean(f.browse?.loading), more = Boolean(b.loadingMore);
+    const v = pickerView(mine ? f : { kind: "slack" }, { query: q, account, searches: true }), all = foundRows(mine ? f : {}).filter((x) => !only || x.person), hits = listDraw(all);
+    const pasted = !only && Boolean(linkIn(q)), box = h_flex().mt(only ? 6 : 10).gap(8).items_center()
+      .child(h_flex().id(`${idp}-box`).flex_1().min_w(0).h(30).px(10).items_center().rounded(6).border_1().border_color(t.input).bg(t.background).child(Input.new(this.box(key)).w_full().text_size(12.5).text_color(t.foreground)))
+      .when(!pasted, (el) => el.child(btn(`${idp}-search`, steady(loading && mine ? "Searching…" : "Search", "Searching…"), false, go, { off: !q || loading || more })));
+    if (pasted) return [box, ...this.slackLinkPart(t, a, f, account, { btn, link, note })];
+    if (loading && mine) return [box, note(`${idp}-loading`, "About 10 seconds. It reads names, never messages.", "muted")];
+    const has = (x) => v.actions.includes(x), stop = Boolean(v.text) && v.state !== "no_match";
+    const missed = d && q && (!only || d.missed?.what === "people") ? d.missed ?? null : null, none = Boolean(d && q && !all.length) && !missed, told = !none ? "" : only ? `No one in ${account} matches “${d.query}”. Try part of their name.` : v.text ?? `Nothing in ${account} matches “${d.query}” so far.`;
+    return [box,
+      !only && (!q || (!d && !b.error)) ? note(`${idp}-hint`, `${pickedRows(f).length ? "" : "Any mix works: only DMs, only channels, or both. "}For a group DM, paste a link to a message in it.`, "muted") : null,
+      stop ? note(`${idp}-${["error", "rate", "plan"].includes(v.state) ? "error" : v.state}`, v.text, "blocked") : null,
+      none ? note(`${idp}-nomatch`, told, "working") : null,
+      missed ? note(`${idp}-missed`, `Slack ${missed.why === "no_permission" ? "doesn't let this account search" : "couldn't search"} ${missed.what}${missed.why === "no_permission" ? "" : " this time"}${all.length ? `, so only ${missed.what === "people" ? "channels" : "people"} are listed` : ""}. ${missed.why === "no_permission" ? `${REGRANT.slack}, then search again.` : "Press Search to try again."}`, "working") : null,
+      all.length > 0 && q ? v_flex().id(`${idp}-found`).mt(8).flex_none().rounded(6).border_1().border_color(t.border).children(hits.rows.map((x, i) => {
+        const on = only ? Object.hasOwn(f.people, x.id) : isOn(f, x);
+        return h_flex().id(`${idp}-row-${i}`).h(30).px(10).gap(10).items_center().cursor_pointer().when(i > 0, (el) => el.border_t(1).border_color(t.border)).when(on, (el) => el.bg(t.selected)).hover((s) => s.bg(t.selected)).text_size(12.5)
+          .on_click((_e, cx) => { if (only) only(x); else press(f, x); this.lookTalks(a, cx); })
+          .child(div().w(14).flex_none().text_color(on ? t.accent : t.dim).child(on ? "✓" : "○"))
+          .child(h_flex().flex_1().min_w(0).gap(8).items_center().child(div().min_w(0).truncate().child(x.name)).when(Boolean(x.more), (el) => el.child(div().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(x.more))))
+          .child(div().flex_none().text_size(11.5).text_color(t.muted).child(only ? "" : x.kind));
+      })) : null,
+      hits.more > 0 && q ? note(`${idp}-more`, `${hits.more} more. Use more words, then Search.`, "muted") : null,
+      v.stale && d && all.length > 0 ? note(`${idp}-stale`, `This is what “${d.query}” found. Press Search for “${q}”.`, "muted") : null,
+      b.moreError ? note(`${idp}-more-error`, `${b.moreError}: what's listed stays. Try again.`, "blocked") : null,
+      has("further") || has("connectors") || has("claude-connectors") ? h_flex().mt(6).gap(12).items_center()
+        .when(has("further") && Boolean(q), (el) => el.child(link(`${idp}-further`, steady(more ? "Searching…" : "Search further", "Search further"), (cx) => this.loadBrowse(a, cx, { more: true, box: key }))))
+        .when(has("connectors"), (el) => el.child(link(`${idp}-connectors`, "Open Connectors", () => openConnectors(a.ws))))
+        .when(has("claude-connectors"), (el) => el.child(link(`${idp}-regrant`, "Open claude.ai connectors", (cx) => cx.open_url(CLAUDE_CONNECTORS_URL)))) : null].filter(Boolean);
+  }
+  // Whose messages count in the picked channels: everyone's, or only some people's (and yours).
+  slackWho(t, a, f, c, { btn, link, note, head }) {
+    const names = Object.entries(f.people), adding = !f.everyone && Boolean(c) && (f.adding || !names.length);
+    const add = (x) => { pressWho(f, x); if (Object.hasOwn(f.people, x.id)) { f.adding = false; this.box("slwho")?.set_value(""); } };
+    return [head("always-sl-who-head", "In channels, count messages from"),
+      this.chips(t, [{ id: "always-sl-everyone", label: "Everyone", on: f.everyone, go: () => { f.everyone = true; } }, { id: "always-sl-some", label: "Only some people", on: !f.everyone, go: () => { f.everyone = false; } }]),
+      f.everyone || !(names.length || f.adding) ? null : h_flex().id("always-sl-people").mt(6).gap(8).flex_wrap().items_center().children(names.map(([id, n], i) => h_flex().id(`always-sl-person-${i}`).h(26).px(10).gap(6).flex_none().items_center().rounded(13).border_1().border_color(t.accent).bg(t.selected)
+        .text_size(12).cursor_pointer().tooltip("Take them out").on_click((_e, cx) => { delete f.people[id]; cx.notify(); }).child(n).child(div().text_color(t.muted).child("×"))))
+        .when(!adding && Boolean(c), (el) => el.child(link("always-sl-add-person", "Add a person", (cx) => { f.adding = true; cx.timer.after(60, () => this.box("slwho")?.focus()); cx.notify(); }))),
+      ...(adding ? this.slackSearch(t, a, f, "slwho", c.name, { btn, link, note }, add) : [])].filter(Boolean);
+  }
+  // A name no other read of this agent has: "Slack · Acme", then "Slack · Acme 2".
+  freeTitle(a, title) {
+    const had = new Set([...(a.sources ?? []).map((s) => s.title), ...(this.page.setup?.reads ?? []).map((r) => r.pick?.title)]);
+    let out = title;
+    for (let i = 2; had.has(out); i++) out = `${title} ${i}`;
+    return out;
+  }
+
+  // The same with a Slack token from Secrets: its channels, DMs and people are listed, or typed as ids.
+  openSlackTokenForm(a, src, cx) {
     const m = src?.meta?.kind === "slack" ? src.meta : null;
-    this.openForm({ kind: "slack", edit: src?.id ?? null, secret: m?.secret ?? null, connection: m?.connection ?? null, browse: null, gen: 0, team: m?.team ?? null, teamName: m?.teamName ?? null,
+    this.openForm({ kind: "slack", token: true, edit: src?.id ?? null, secret: m?.secret ?? null, connection: null, browse: null, gen: 0, team: m?.team ?? null, teamName: m?.teamName ?? null,
       origin: m?.origin ?? null, me: m?.me ?? null, meName: null, chans: { ...(m?.channels ?? {}) }, people: { ...(m?.people ?? {}) },
       everyone: m ? !Object.keys(m.people ?? {}).length : true, lookback: m?.lookbackDays ?? 7, manual: false }, {
-      slname: [src?.title ?? "", "Slack · your workspace"], slchan: ["", "Channel or person name, e.g. launch"], slpeople: ["", "Search people"],
+      slname: [src?.title ?? "", "Slack · your workspace"], slchan: ["", "Search channels, e.g. launch"], slpeople: ["", "Search people"],
       slteam: [m?.team ?? "", "T0123ABCD"], slorigin: [m?.origin ?? "", "https://acme.slack.com"], slchids: ["", "C0123ABCD=general, D0456EFGH=DM: Avery"],
       slpids: ["", "U0123ABCD=Avery, U0456EFGH=Sam"], slme: [m?.me ?? "", "U0789WXYZ"],
     });
     this.lookSecrets(a.ws, cx);
   }
-  slackForm(t, a, { btn, link, busy, field, send }) {
+  slackTokenForm(t, a, { btn, link, busy, field, send }) {
     const f = this.form, editing = Boolean(f.edit);
     const b = f.browse?.data ?? null;
-    const st = accountStep(shared(CONNECTORS_KEY)?.ws?.[a.ws], "slack", f.connection);
     const step = (id, text) => div().id(id).mt(14).mb(6).text_size(11.5).font_medium().text_color(t.muted).child(text);
     const note = (id, text, tone = "dim") => div().id(id).mt(4).text_size(11.5).text_color(t[tone] ?? t.dim).child(text);
     const chanLabel = (c) => (c.kind === "dm" ? c.name : c.kind === "private" ? `🔒 ${c.name}` : `#${c.name}`);
@@ -766,7 +952,6 @@ export default class Agent extends View {
     const fields = () => {
       const chs = { ...f.chans, ...(f.manual ? pairs(v("slchids"), /^[CGD][A-Z0-9]{6,}$/) : {}) };
       const ppl = { ...f.people, ...(f.manual ? pairs(v("slpids"), /^[UW][A-Z0-9]{6,}$/) : {}) };
-      if (f.connection) return { kind: "slack", id: f.edit ?? undefined, title: v("slname"), connection: f.connection, team: f.team, channels: chs, people: f.everyone ? {} : ppl, lookbackDays: f.lookback };
       return { kind: "slack", id: f.edit ?? undefined, title: v("slname"), secret: f.secret, team: (f.manual && v("slteam")) || f.team, teamName: f.teamName,
         origin: ((f.manual && v("slorigin")) || f.origin || "").replace(/\/+$/, "").toLowerCase(), channels: chs, people: f.everyone ? {} : ppl, me: (f.manual && v("slme")) || f.me || null, lookbackDays: f.lookback };
     };
@@ -775,25 +960,22 @@ export default class Agent extends View {
     const users = b?.users ?? [];
     const uhits = pq ? users.filter((x) => (x.key ?? `${x.name} ${x.displayName}`.toLowerCase()).includes(pq)) : users;
     const people = listDraw(uhits);
-    const why = !f.secret && !f.connection ? "Pick a connected account or a Slack token first" : f.connection && !f.team ? "Search the account's channels first" : !chans && !(f.manual && v("slchids")) ? "Pick at least one channel: none picked never means all of them"
-      : !f.everyone && !Object.keys(fields().people).length ? "Pick at least one person, or choose Everyone" : null;
+    const why = !f.secret ? "Pick a Slack token first." : !chans && !(f.manual && v("slchids")) ? "Pick at least one channel or DM first."
+      : !f.everyone && !Object.keys(fields().people).length ? "Pick at least one person, or choose Everyone." : null;
     return v_flex().id(editing ? "always-slack-edit" : "always-slack").mt(8).p(12).rounded(8).bg(t.raised)
-      .child(div().text_size(12.5).font_medium().child(editing ? "Edit Slack source" : "Slack source (read-only, approved before it runs)"))
-      .child(step("always-sl-account", "1 · Slack account"))
-      .child(this.accountPart(t, a, f, "always-sl", { btn, link, note }))
-      .child(div().mt(10).mb(4).text_size(11.5).text_color(t.dim).child("Or a Slack token from Secrets"))
+      .child(div().text_size(12.5).font_medium().child(editing ? "Edit Slack source" : "Slack source with a token (read-only, approved before it runs)"))
+      .child(step("always-sl-account", "1 · Slack token from Secrets"))
       .child(h_flex().gap(6).flex_wrap().items_center()
         .child(this.chips(t, this.secrets.map((n) => ({ id: `always-sl-secret-${n}`, label: n, on: f.secret === n, go: () => { pickAccount(f, null, { secret: n }); } }))))
         .child(link("always-sl-secrets", "Open Secrets", () => openOverlay({ mod: "ws-vault", kind: "dialog", modal: true, width: 940, height: 680, props: { workspace: a.ws } })))
         .child(link("always-sl-refresh", "Refresh", (cx) => this.lookSecrets(a.ws, cx))))
-      .when(!this.secrets.length && !f.connection, (el) => el.child(note("always-sl-nosecret", "No secrets yet: add your Slack token in Secrets (only its name is kept here), then Refresh.", "muted")))
+      .when(!this.secrets.length, (el) => el.child(note("always-sl-nosecret", "No secrets yet: add your Slack token in Secrets (only its name is kept here), then Refresh.", "muted")))
       .child(step("always-sl-load-step", "2 · Channels and people"))
-      .when(Boolean(b?.missingScopes?.length) && (b?.channels ?? []).length > 0, (el) => el.child(note("always-sl-scopes", `${f.connection ? "This account" : "This token"} can't list everything (it lacks ${b.missingScopes.join(", ")}): what it can list is below, or type ids below.`)))
+      .when(Boolean(b?.missingScopes?.length) && (b?.channels ?? []).length > 0, (el) => el.child(note("always-sl-scopes", `This token can't list everything (it lacks ${b.missingScopes.join(", ")}): what it can list is below, or type ids below.`)))
       .when(!b && Boolean(f.team), (el) => el.child(note("always-sl-team", `${f.teamName || f.team} (${f.origin ?? "no address yet"})`, "muted")))
       .child(div().mt(10).text_size(11.5).text_color(t.dim).child(`Channels to watch${chans ? ` · ${chans} picked` : ""}`))
       .when(chans > 0, (el) => el.child(this.pickedChips(t, "always-sl-ch", f.chans, fmtCh, note)))
-      .child(this.resourcePart(t, a, f, "always-sl-ch", { btn, link, note }, { searchKey: "slchan", hint: f.connection ? "Finds channels and people by name through the account's Slack connector (one short read run) — no message is read" : "Read-only workspace, channel and user list — no messages are read",
-        account: st.connection?.name ?? f.secret ?? "This account",
+      .child(this.resourcePart(t, a, f, "always-sl-ch", { btn, link, note }, { searchKey: "slchan", hint: "Read-only workspace, channel and user list — no messages are read", account: f.secret ?? "This token",
         on: (c) => Object.hasOwn(f.chans, c.id), toggle: (c) => { if (Object.hasOwn(f.chans, c.id)) delete f.chans[c.id]; else f.chans[c.id] = c.name; }, label: chanLabel,
         side: (d) => ` · ${d.teamName} (${d.origin})${d.me ? ` · You: @${d.me.name}` : ""}` }))
       .child(div().mt(12).mb(6).text_size(11.5).text_color(t.dim).child("People to watch"))
@@ -810,21 +992,18 @@ export default class Agent extends View {
           .when(!uhits.length, (e2) => e2.child(note("always-sl-pp-none", pq ? `No one matches “${v("slpeople")}”${b.next ? ": List more to look further" : ""}` : "None listed")))))
       .when(!f.everyone, (el) => el.child(note("always-sl-me", `Your own messages${f.meName ? ` (@${f.meName})` : ""} are always included so promises and replies are tracked.`)))
       .when(f.everyone, (el) => el.child(note("always-sl-all", "Every person's messages in the picked channels (never a bot's), and yours.")))
-      .when(Boolean(f.connection) && chans > 0, (el) => el.child(this.pickedEstimate(t, a, "always-sl-est", { kind: "slack", connection: f.connection, channels: f.chans }, "These conversations")))
       .child(div().mt(12).mb(6).text_size(11.5).text_color(t.dim).child("Look back"))
       .child(this.chips(t, [3, 7, 14].map((d) => ({ id: `always-sl-back-${d}`, label: `${d} days`, on: f.lookback === d, go: () => { f.lookback = d; } }))))
-      .when(Boolean(f.connection), (el) => el.child(note("always-sl-threads", `Replies are followed in the newest ${SLACK_THREADS} threads across the picked conversations. A thread dropped from that list shows as not covered.`)))
-      .when(!f.connection, (el) => el.child(h_flex().mt(12).child(link("always-sl-manual", f.manual ? "Hide the Slack ids" : "Or enter Slack IDs manually", (cx) => { f.manual = !f.manual; cx.notify(); }))))
-      .when(f.manual && !f.connection, (el) => el
+      .child(h_flex().mt(12).child(link("always-sl-manual", f.manual ? "Hide the Slack ids" : "Or enter Slack IDs manually", (cx) => { f.manual = !f.manual; cx.notify(); })))
+      .when(f.manual, (el) => el
         .child(field("slteam", "Team id (T…)", "", ""))
         .child(field("slorigin", "Workspace address (https://<name>.slack.com)", "", ""))
         .child(field("slchids", "Channel ids (C…, G… or D…), comma-separated, =label optional", "", ""))
         .child(field("slpids", "People ids (U…=Name), comma-separated (with Specific people)", "", ""))
         .child(field("slme", "Your user id (U…)", "", "")))
       .child(field("slname", "Name", "", ""))
-      .child(h_flex().mt(10).gap(8)
-        .child(btn(editing ? "always-sl-save" : "always-sl-add", editing ? "Save Slack source" : "Add Slack source", true, (cx) => send({ source: fields() }, null, cx), { off: busy || Boolean(why), why }))
-        .child(btn(editing ? "always-sl-close-edit" : "always-sl-close", "Cancel", false, (cx) => this.closeForm(cx))));
+      .child(this.formFoot(t, editing ? ["always-sl-save", "Save Slack source"] : ["always-sl-add", "Add Slack source"], editing ? "always-sl-close-edit" : "always-sl-close", (cx) => send({ source: fields() }, null, cx), why, { btn, busy,
+        side: editing ? null : link("always-sl-connected", "Use a connected account instead", (cx) => this.otherSlack(a, cx)) }));
   }
 
   // + GitHub (src null) or a GitHub source's Edit: a connected GitHub account (none picked for the person), then its
@@ -840,7 +1019,7 @@ export default class Agent extends View {
     const step = (id, text) => div().id(id).mt(14).mb(6).text_size(11.5).font_medium().text_color(t.muted).child(text);
     const note = (id, text, tone = "dim") => div().id(id).mt(4).text_size(11.5).text_color(t[tone] ?? t.dim).child(text);
     const n = Object.keys(f.repos).length;
-    const why = selectionWhy(f) ?? (!f.me ? "Load repositories from the account first" : n > GITHUB_REPOS_MAX ? `${GITHUB_REPOS_MAX} repositories at most: add another source for more` : null);
+    const why = selectionWhy(f) ?? (!f.me ? "Load repositories from the account first." : n > GITHUB_REPOS_MAX ? `${GITHUB_REPOS_MAX} repositories at most: add another source for more.` : null);
     const fields = () => ({ kind: "github", id: f.edit ?? undefined, title: this.val("ghname"), connection: f.connection, me: f.me, repos: { ...f.repos } });
     return v_flex().id(editing ? "always-github-edit" : "always-github").mt(8).p(12).rounded(8).bg(t.raised)
       .child(div().text_size(12.5).font_medium().child(editing ? "Edit GitHub source" : "GitHub source (read-only, approved before it runs)"))
@@ -855,9 +1034,7 @@ export default class Agent extends View {
       .child(note("always-gh-what", `Reports pull requests here that wait for ${f.meName ? `@${f.meName}` : "this account"}'s review, and when each request is removed, reviewed, closed or merged. A request to a team isn't counted.`))
       .when(Boolean(f.connection) && n > 0, (el) => el.child(this.pickedEstimate(t, a, "always-gh-est", { kind: "github", connection: f.connection, repos: f.repos }, "These repositories")))
       .child(field("ghname", "Name", "", ""))
-      .child(h_flex().mt(10).gap(8)
-        .child(btn(editing ? "always-gh-save" : "always-gh-add", editing ? "Save GitHub source" : "Add GitHub source", true, (cx) => send({ source: fields() }, null, cx), { off: busy || Boolean(why), why }))
-        .child(btn(editing ? "always-gh-close-edit" : "always-gh-close", "Cancel", false, (cx) => this.closeForm(cx))));
+      .child(this.formFoot(t, editing ? ["always-gh-save", "Save GitHub source"] : ["always-gh-add", "Add GitHub source"], editing ? "always-gh-close-edit" : "always-gh-close", (cx) => send({ source: fields() }, null, cx), why, { btn, busy }));
   }
 
   // + Google Calendar (src null) or a calendar source's Edit: a connected Google account (none picked for the person),
@@ -876,7 +1053,7 @@ export default class Agent extends View {
     const n = Object.keys(f.calendars).length;
     const range = f.rangeKind === "dates" ? calendarRangeOf({ from: this.val("gcfrom"), to: this.val("gcto") }) : /^\d{1,2}$/.test(this.val("gcdays")) && Number(this.val("gcdays")) >= 1 && Number(this.val("gcdays")) <= RANGE_DAYS_MAX ? { days: Number(this.val("gcdays")) } : null;
     const rangeWhy = !range ? (f.rangeKind === "dates" ? "The dates are YYYY-MM-DD, the first day then the last, 92 days at most" : `Days are 1 to ${RANGE_DAYS_MAX}`) : !calendarWindow(range) ? "Those dates are over: pick a range that hasn't ended" : null;
-    const why = selectionWhy(f) ?? (!f.me ? "Load calendars from the account first" : n > CALENDARS_MAX ? `${CALENDARS_MAX} calendars at most: add another source for more` : rangeWhy);
+    const why = selectionWhy(f) ?? (!f.me ? "Load calendars from the account first." : n > CALENDARS_MAX ? `${CALENDARS_MAX} calendars at most: add another source for more.` : rangeWhy && `${rangeWhy}.`);
     const fields = () => ({ kind: "googlecalendar", id: f.edit ?? undefined, title: this.val("gcname"), connection: f.connection, me: f.me, calendars: { ...f.calendars }, range });
     const chip = (id, label, kind) => h_flex().id(id).h(26).px(10).items_center().rounded(13).cursor_pointer().border_1().text_size(12)
       .border_color(f.rangeKind === kind ? t.accent : t.border).when(f.rangeKind === kind, (el) => el.bg(t.selected)).hover((s2) => s2.bg(t.selected))
@@ -901,9 +1078,7 @@ export default class Agent extends View {
       .child(note("always-gc-what", "Reports meetings added, moved or cancelled in these dates after the source starts (not the ones already there), each with its local time and time zone. Each occurrence of a repeating meeting is its own."))
       .when(Boolean(f.connection) && n > 0, (el) => el.child(this.pickedEstimate(t, a, "always-gc-est", { kind: "googlecalendar", connection: f.connection, calendars: f.calendars }, "These calendars")))
       .child(field("gcname", "Name", "", ""))
-      .child(h_flex().mt(10).gap(8)
-        .child(btn(editing ? "always-gc-save" : "always-gc-add", editing ? "Save Google Calendar source" : "Add Google Calendar source", true, (cx) => send({ source: fields() }, null, cx), { off: busy || Boolean(why), why }))
-        .child(btn(editing ? "always-gc-close-edit" : "always-gc-close", "Cancel", false, (cx) => this.closeForm(cx))));
+      .child(this.formFoot(t, editing ? ["always-gc-save", "Save Google Calendar source"] : ["always-gc-add", "Add Google Calendar source"], editing ? "always-gc-close-edit" : "always-gc-close", (cx) => send({ source: fields() }, null, cx), why, { btn, busy }));
   }
 
   // + Gmail (src null) or a Gmail source's Edit: a connected Gmail account (none picked for the person), its labels
@@ -919,7 +1094,7 @@ export default class Agent extends View {
     const step = (id, text) => div().id(id).mt(14).mb(6).text_size(11.5).font_medium().text_color(t.muted).child(text);
     const note = (id, text, tone = "dim") => div().id(id).mt(4).text_size(11.5).text_color(t[tone] ?? t.dim).child(text);
     const n = Object.keys(f.labels).length;
-    const why = selectionWhy(f) ?? (!f.me ? "Load labels from the account first" : n > GMAIL_LABELS_MAX ? `${GMAIL_LABELS_MAX} labels at most: add another source for more` : null);
+    const why = selectionWhy(f) ?? (!f.me ? "Load labels from the account first." : n > GMAIL_LABELS_MAX ? `${GMAIL_LABELS_MAX} labels at most: add another source for more.` : null);
     const fields = () => ({ kind: "gmail", id: f.edit ?? undefined, title: this.val("gmname"), connection: f.connection, me: f.me, labels: { ...f.labels } });
     return v_flex().id(editing ? "always-gmail-edit" : "always-gmail").mt(8).p(12).rounded(8).bg(t.raised)
       .child(div().text_size(12.5).font_medium().child(editing ? "Edit Gmail source" : "Gmail source (read-only, approved before it runs)"))
@@ -932,9 +1107,7 @@ export default class Agent extends View {
       .child(note("always-gm-what", "Reports each message that arrives under these labels after the source starts, once, with its sender, subject, time, a short excerpt and a link. A reply counts only when it has one of these labels itself. Attachments and the rest of a conversation stay out; nothing is marked read or relabeled."))
       .when(Boolean(f.connection) && n > 0, (el) => el.child(this.pickedEstimate(t, a, "always-gm-est", { kind: "gmail", connection: f.connection, labels: f.labels }, "These labels")))
       .child(field("gmname", "Name", "", ""))
-      .child(h_flex().mt(10).gap(8)
-        .child(btn(editing ? "always-gm-save" : "always-gm-add", editing ? "Save Gmail source" : "Add Gmail source", true, (cx) => send({ source: fields() }, null, cx), { off: busy || Boolean(why), why }))
-        .child(btn(editing ? "always-gm-close-edit" : "always-gm-close", "Cancel", false, (cx) => this.closeForm(cx))));
+      .child(this.formFoot(t, editing ? ["always-gm-save", "Save Gmail source"] : ["always-gm-add", "Add Gmail source"], editing ? "always-gm-close-edit" : "always-gm-close", (cx) => send({ source: fields() }, null, cx), why, { btn, busy }));
   }
 
   // + Markdown file (src null) or a markdown source's Edit: Pick file… (or a typed path) and a name from the file's.
@@ -963,11 +1136,8 @@ export default class Agent extends View {
       .child(field("mdfile", "File", "", "", 0, btn("always-md-pick", "Pick file…", !file, (cx) => this.pickMarkdown(cx))))
       .child(field("mdname", "Name", "", ""))
       .child(div().mt(8).text_size(11.5).text_color(t.dim).child("Reads - [ ] / - [x] items as a snapshot. Unchanged files cost zero turns, and links open at the exact line."))
-      .child(h_flex().mt(10).gap(8)
-        .child(btn(editing ? "always-md-save" : "always-md-add", editing ? "Save markdown source" : "Add markdown source", true,
-          (cx) => send({ source: { kind: "markdown", id: f.edit ?? undefined, title: this.val("mdname"), file } }, null, cx),
-          { off: busy || !file, why: "Pick the file first" }))
-        .child(btn(editing ? "always-md-close-edit" : "always-md-close", "Cancel", false, (cx) => this.closeForm(cx))));
+      .child(this.formFoot(t, editing ? ["always-md-save", "Save markdown source"] : ["always-md-add", "Add markdown source"], editing ? "always-md-close-edit" : "always-md-close",
+        (cx) => send({ source: { kind: "markdown", id: f.edit ?? undefined, title: this.val("mdname"), file } }, null, cx), file ? null : "Pick the file first.", { btn, busy }));
   }
 
   // Build with an agent: one line of what to watch, then an agent tab that writes a read-only source and stages it here.
@@ -977,9 +1147,7 @@ export default class Agent extends View {
       .child(div().text_size(12.5).font_medium().child("Build a source with an agent"))
       .child(field("bidea", "What do you want to watch? (e.g. Linear issues, GitHub PRs)", "", ""))
       .child(div().mt(6).text_size(11.5).text_color(t.dim).child("It opens an agent tab with the source contract. The agent writes a read-only script and stages it here; nothing runs until you approve it."))
-      .child(h_flex().mt(10).gap(8)
-        .child(btn("always-build-go", "Open agent tab", true, (cx) => send({ action: "build-source", idea }, "build", cx), { off: busy || !idea, why: "Say what it should watch first" }))
-        .child(btn("always-build-close", "Cancel", false, (cx) => this.closeForm(cx))));
+      .child(this.formFoot(t, ["always-build-go", "Open agent tab"], "always-build-close", (cx) => send({ action: "build-source", idea }, "build", cx), idea ? null : "Say what it should watch first.", { btn, busy }));
   }
 
   // Add source (src null) or Edit source (its fields filled in; saving it asks for a fresh approval).
@@ -1025,9 +1193,7 @@ export default class Agent extends View {
         .child(this.chips(t, this.secrets.map((n) => ({ id: `always-secret-${n}`, label: n, on: false, go: addSecret(n) }))))))
       .child(field("sorigins", "Link origins (https://host)", "", ""))
       .child(field("sfolders", "Link folders (relative to its folder)", "", "notes"))
-      .child(h_flex().mt(10).gap(8)
-        .child(btn(editing ? "always-edit-src-go" : "always-add-go", editing ? "Save source" : "Add source", true, (cx) => send({ source: fields() }, null, cx), { off: busy }))
-        .child(btn(editing ? "always-edit-src-close" : "always-add-close", "Cancel", false, (cx) => this.closeForm(cx))));
+      .child(this.formFoot(t, editing ? ["always-edit-src-go", "Save source"] : ["always-add-go", "Add source"], editing ? "always-edit-src-close" : "always-add-close", (cx) => send({ source: fields() }, null, cx), null, { btn, busy }));
   }
 
   // The report, one column: what needs you (reason, link, next step), what can wait, what's done.
@@ -1042,7 +1208,7 @@ export default class Agent extends View {
     // Coverage first: a source never checked, or failing, is a gap, and "nothing needs you" is said only when every
     // source has a good check behind it (a missing answer isn't an unavailable source).
     const srcs = a.sources ?? [];
-    const unchecked = srcs.filter((s) => !s.lastOk && !s.lastError);
+    const unchecked = srcs.filter((s) => !s.lastOk && !s.lastError && !s.behind);
     // A failure while the agent is paused or no watch on the source is active isn't a gap (nothing is being read),
     // but it isn't coverage either: said plainly, in muted.
     const failing = srcs.filter((s) => (s.lastError && s.gap !== false) || !s.view?.approved);
@@ -1058,10 +1224,12 @@ export default class Agent extends View {
     const unknown = (s) => { const l = s.missing.filter((g) => !g.part); return !l.length ? "" : ` Its selection is kept; nothing from ${l.length < s.missing.length ? l.map((g) => gapName(s, g)).join(", ") : l.length === 1 ? "it" : "them"} is known meanwhile.`; };
     partial.forEach((s, i) => out.push(div().id(`always-part-${i}`).mb(4).text_size(12.5).text_color(t.blocked)
       .child(`Not covered in ${s.title}: ${s.missing.map((g) => `${gapName(s, g)} (${g.why.replace(/_/g, " ")}${g.since ? ` since ${when(g.since)}` : ""})`).join(", ")}.${unknown(s)}`)));
-    if ([...failing, ...waits].some((s) => s.view?.approved && s.meta?.connection)) out.push(h_flex().id("always-gap-conn").mb(6).child(link("always-gap-connectors", "Open Connectors", () => openConnectors(a.ws))));
+    const passed = srcs.filter((s) => s.view?.approved && (s.skipped ?? []).length);
+    passed.forEach((s, i) => out.push(div().id(`always-passed-${i}`).mb(4).text_size(12.5).text_color(t.working).child(`Not read in ${s.title}: ${s.skipped.join("; ")}. After a long break it goes back 14 days at most.`)));
+    if ([...failing, ...waits].some((s) => s.view?.approved && s.meta?.connection && !s.behind)) out.push(h_flex().id("always-gap-conn").mb(6).child(link("always-gap-connectors", "Open Connectors", () => openConnectors(a.ws))));
     idle.forEach((s, i) => out.push(div().id(`always-idle-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(`${s.title}: its last read failed, and nothing is read ${a.paused ? "while the agent is paused" : "until a watch on it is active"}`)));
-    unchecked.filter((s) => s.view?.approved).forEach((s, i) => out.push(div().id(`always-unchecked-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(`${s.title}: not checked yet`)));
-    const covered = srcs.length === 0 || (!failing.length && !unchecked.length && !idle.length && !partial.length && !waits.length);
+    unchecked.filter((s) => s.view?.approved).forEach((s, i) => out.push(div().id(`always-unchecked-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(s.checking ? `${s.title}: reading it for the first time, this can take a few minutes` : `${s.title}: not checked yet`)));
+    const covered = srcs.length === 0 || (!failing.length && !unchecked.length && !idle.length && !partial.length && !passed.length && !waits.length);
     if (!rep.active.length && covered) out.push(div().id("always-none").text_size(12.5).text_color(t.muted).child("Nothing needs you right now."));
     if (!rep.active.length && !covered && srcs.length) out.push(div().id("always-none-partial").mt(4).text_size(12.5).text_color(t.muted).child("Nothing needs you from what could be read."));
     const lists = [["active", ACTIVE_ROWS, "Needs you"], ["tracked", TRACKED_ROWS, "Can wait"], ["resolved", DONE_ROWS, "Done"]];
@@ -1083,6 +1251,9 @@ export default class Agent extends View {
     }
     const more = ["active", "tracked", "resolved"].map((k) => (rep.counts?.[k] ?? 0) - rep[k].length).reduce((x, y) => x + y, 0);
     if (more > 0) out.push(div().id("always-more").mt(6).text_size(11.5).text_color(t.muted).child(`${more} more not shown`));
+    // A read's standing limit isn't a gap: once, quietly, under everything else.
+    srcs.filter((s) => s.view?.approved && s.limit).forEach((s, i) => out.push(div().id(`always-limit-${i}`).mt(i ? 4 : 16).text_size(11.5).text_color(t.muted)
+      .child(`In ${s.title}, replies are followed under the ${s.limit} newest messages only. A later reply to an older one won't show here.`)));
     return out;
   }
 

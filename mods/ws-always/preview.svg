@@ -128,7 +128,7 @@
   <rect x="730" y="259" width="526" height="244" rx="8" fill="#111215" stroke="#2f3137"/>
   <rect x="731" y="416" width="524" height="19" fill="#3fae6a" fill-opacity="0.15"/>
   <text x="742" y="276" fill="#e8e9eb" font-size="12.5">Watch for</text>
-  <text x="742" y="295.4" fill="#e8e9eb" font-size="12.5">- Avery's requests to me in #launch, and the replies to them</text>
+  <text x="742" y="295.4" fill="#e8e9eb" font-size="12.5">- Avery's requests to me, in our DM or in #launch, and the replies</text>
   <text x="742" y="314.79999999999995" fill="#e8e9eb" font-size="12.5">- Pull requests waiting for my review in acme/store</text>
   <text x="742" y="343.19999999999993" fill="#e8e9eb" font-size="12.5">Tell me right away</text>
   <text x="742" y="362.5999999999999" fill="#e8e9eb" font-size="12.5">- Avery asks me for something and nobody has answered</text>
@@ -143,8 +143,8 @@
   <text x="730" y="574" fill="#a5a8ae" font-size="12">What it reads</text>
   <text x="730" y="600" fill="#e8e9eb" font-size="12.8" font-weight="500">Slack · Acme</text>
   <text x="730" y="617" fill="#a5a8ae" font-size="11.5">Acme as @alex</text>
-  <text x="874" y="600" fill="#e8e9eb" font-size="12.8" font-weight="500">#launch</text>
-  <text x="874" y="617" fill="#a5a8ae" font-size="12">everyone's messages, and the replies, 7 days back</text>
+  <text x="874" y="600" fill="#e8e9eb" font-size="12.8" font-weight="500">DM with Avery and #launch</text>
+  <text x="874" y="617" fill="#a5a8ae" font-size="12">In channels, everyone's messages. Starts 1 day back.</text>
   <text x="1256" y="600" fill="#8fb3ff" font-size="12.5" text-decoration="underline" text-anchor="end">Change</text>
   <text x="1256" y="617" fill="#8fb3ff" font-size="12.5" text-decoration="underline" text-anchor="end">Take out</text>
   <rect x="730" y="628" width="526" height="1" fill="#25272b"/>

@@ -6,16 +6,16 @@
 //            turn on the agent's engine and account. It gets the person's own messages and the setup, nothing a source
 //            returned. The answer and the setup it changes are saved together, or neither (cancelled meanwhile, failed).
 //            A question about the day isn't answered here: it goes on to the turn that has the report (alwaysrun.js)
-//   work     beside the conversation: names looked up on their row's own account (connectors/cli.js browse; a Slack token by
-//            its reader's --browse; a file by whether it's there), and each
+//   work     beside the conversation: names looked up on their row's own account (connectors/cli.js browse, and talks for the
+//            DM with a person it found; a Slack token by its reader's --browse; a file by whether it's there), and each
 //            finished row built and pinned as it would run, so the screen shows exactly what a press approves
 //   change   an edit by hand, and Discard
 //   commit   the one press: every read built and pinned again and compared with what was shown; then the watch, the
 //            sources, their approvals and trial in one write of agents.json, or nothing and what changed. An agent that
 //            runs already goes on with its saved setup until this, and keeps its mode, its pause and every read nobody changed
 import { newAgent, newWatch, addAgent, takenIds, parseAgentsFile, agentsPath, DAILY_TURNS, chatInDir, chatPath, parseChat, chatBelongs, giveAnswer, parseEngineOutput, blockerOf, CHAT_TEXT_MAX,
-  pinSource, pinUsable, sourceIdentity, approveSource, isApproved, runsChecks, plainId, configName, withConfigVersion, freeSourceId, localIso } from "./alwaysfacts.js";
-import { DIR as CONNECTORS_DIR, parseConnections, PICKS } from "./connfacts.js";
+  pinSource, pinUsable, sourceIdentity, approveSource, toApprove, isApproved, runsChecks, plainId, configName, withConfigVersion, freeSourceId, localIso } from "./alwaysfacts.js";
+import { DIR as CONNECTORS_DIR, parseConnections, REGRANT } from "./connfacts.js";
 import * as SF from "./setupfacts.js";
 
 const RUN_STALE_MS = 270e3; // a lookup left running by a window that closed is asked again (cli.js browse ends in four minutes)
@@ -23,6 +23,8 @@ const LOOKUPS_AT_ONCE = 3;
 // A service that lists everything a page at a time is read on until the name is settled, this many pages or this long at most.
 const PAGES = { github: 50, googlecalendar: 4, gmail: 6 }, LIST_MS = 180e3;
 const TOO_LONG = "That's over 4,000 characters: say it shorter";
+// The DMs a Slack token lists, by the name and handle of who each is with.
+const tokenDms = (j) => (j.channels ?? []).filter((c) => c.kind === "dm").map((c) => { const u = (j.users ?? []).find((x) => x.id === c.user); return { id: c.id, name: u?.name ?? "", displayName: u?.displayName ?? String(c.name).replace(/^DM: /, "") }; });
 const clock = (t, now) => { const x = localIso(t), day = localIso(now).slice(0, 10); return x.slice(0, 10) === day ? x.slice(11, 16) : `${x.slice(0, 10)} ${x.slice(11, 16)}`; };
 
 export class AlwaysSetup {
@@ -33,6 +35,7 @@ export class AlwaysSetup {
     this.offs = new Map();    // messages being answered here: how a Cancel lets go of one
     this.working = new Map(); // agents whose rows are being worked on: whether to look once more after
     this.bad = new Map();     // rows that couldn't be built: tried again now and then
+    this.sums = new Map();    // replies being worked out: one still here at the next tick was cut off
   }
   attach(run) {
     if (run.onSetup) return;
@@ -192,7 +195,7 @@ export class AlwaysSetup {
       if (!source) return { bad: "It isn't there any more. Take it out, or pick it again." };
       const pin = await pinSource(store.exec, source);
       if (!pinUsable(pin)) return { bad: pin.startsWith("missing") ? "The program that reads it isn't on this Mac." : `Its command can't be approved. ${pin.replace(/^unpinnable: /, "")}` };
-      return { source, pin };
+      return { source: r.pick ? source : toApprove(source, pin), pin };
     } catch (e) { const m = String(e?.message ?? e); return { bad: `${m}${/[.!?]$/.test(m) ? "" : "."}` }; }
   }
   readyOf(b) { return { source: b.source, pin: b.pin, identity: sourceIdentity(b.source, b.pin) }; }
@@ -247,7 +250,9 @@ export class AlwaysSetup {
   // One name looked up on the row's account, and only there: what matchName makes of the answer, or why there's none.
   async lookup(ws, l) {
     if (l.as === "file") return this.fileAt(l.name);
-    const until = this.now() + LIST_MS, whole = Boolean(SF.READS[l.service].as[l.as].whole || l.secret), list = [];
+    if (l.who) return this.dmOf(ws, l);
+    const a = SF.READS[l.service].as[l.as], until = this.now() + LIST_MS, whole = Boolean(a.whole || l.secret), list = [];
+    const listOf = (j, as) => (l.secret && as === "dm" ? tokenDms(j) : j[SF.READS[l.service].as[as].list] ?? []), isDm = (found, as) => (found.state === "done" && as === "dm" && !l.secret ? { ...found, state: "who" } : found);
     for (let after = null, page = 1; ; page++) {
       const j = await (l.secret ? this.tokenNames(ws, l) : this.names(ws, l, after));
       const c = l.secret ? null : (await this.conns(ws)).find((x) => x.id === l.connection), held = Boolean(c) && c.status !== "connected";
@@ -255,17 +260,38 @@ export class AlwaysSetup {
       if (!l.secret && !c) return { state: "failed", why: "That account isn't in this workspace any more." };
       const same = l.secret ? !l.team || j.team === l.team : (l.service !== "slack" || j.team === c.identity.team) && j.me?.id === c.identity.user;
       if (!same) return { state: "failed", why: `${c?.name ?? l.secret} answered as another account, so nothing it listed is used.`, held };
-      list.push(...(j[l.as === "person" ? "users" : PICKS[l.service].list] ?? []));
-      const more = Boolean(j.more), found = SF.matchName(l, l.name, list, { more, whole });
+      // Slack may search people and not channels, or the other way round: not found then isn't "not there".
+      if (j.missed && (a.list === "users") === (j.missed.what === "people")) return { state: "failed", why: `Slack ${j.missed.why === "no_permission" ? "doesn't let this account search" : "couldn't search"} ${j.missed.what}${j.missed.why === "no_permission" ? `. ${REGRANT.slack}.` : " just now."}` };
+      list.push(...listOf(j, l.as));
+      // Slack answers people and channels at once, and says which of the two has more.
+      const more = Boolean(j.moreOf?.[a.list] ?? j.more), found = SF.matchName(l, l.name, list, { more, whole });
       after = j.next ?? null;
-      if (found.state === "done" || !more || !after || page >= (PAGES[l.service] ?? 1) || this.now() > until) return found;
+      // On a connected account the person comes first, and the DM with them is looked up next.
+      if (found.state === "done") return isDm(found, l.as);
+      // Nobody said which it is ("launch") and none of the first kind is called that: it's what the other kind has by that name. Somebody
+      // called nearly that is asked about first.
+      if (l.either && !found.exact && (l.as === "channel" || !found.options.some((o) => SF.plainName(o.name).includes(SF.plainName(l.name))))) {
+        const as = l.as === "dm" ? "channel" : "dm", other = SF.matchName({ ...l, as }, l.name, listOf(j, as), { more: Boolean(j.moreOf?.[SF.READS.slack.as[as].list]), whole });
+        if (other.state === "done" || other.exact) return { ...isDm(other, as), as };
+      }
+      if (!more || !after || page >= (PAGES[l.service] ?? 1) || this.now() > until) return found;
     }
   }
-  // The names a connected account lists (Slack's: those matching), one page: connectors/cli.js browse.
-  async names(ws, l, after) {
+  // The DM with a person found on the row's account: its own id, which Slack alone knows (no message is read).
+  async dmOf(ws, l) {
+    const j = await this.connector(ws, l, "talks", ["--ids", l.who]), c = (await this.conns(ws)).find((x) => x.id === l.connection), mine = (x) => x?.ask === l.who;
+    if (!j?.ok) return { state: "failed", why: j?.error ?? "The lookup failed.", held: Boolean(c) && c.status !== "connected" };
+    if (!c) return { state: "failed", why: "That account isn't in this workspace any more." };
+    const dm = (j.talks ?? []).find((x) => mine(x) && x.kind === "dm"), why = (j.missing ?? []).find(mine)?.why;
+    return dm ? { state: "done", id: dm.id, name: l.label, who: l.who } : why === "not_found" ? { state: "none" }
+      : { state: "failed", why: why === "no_permission" ? `Slack doesn't let this account open it. ${REGRANT.slack}.` : "Slack couldn't check it just now." };
+  }
+  // The names a connected account lists (Slack's: those matching), one page.
+  names(ws, l, after) { return this.connector(ws, l, "browse", [...(l.service === "slack" ? ["--query", SF.plainName(l.name)] : []), ...(after ? ["--after", after] : [])]); }
+  async connector(ws, l, op, args) {
     const store = this.store, cli = `${store.modsRoot()}/ws-switcher/connectors/cli.js`;
     try {
-      const r = await store.exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", cli, "browse", "--ws", ws, "--connection", l.connection, ...(l.service === "slack" ? ["--query", SF.plainName(l.name)] : []), ...(after ? ["--after", after] : [])], { timeout: 240000 });
+      const r = await store.exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", cli, op, "--ws", ws, "--connection", l.connection, ...args], { timeout: 240000 });
       return JSON.parse(String(r.stdout ?? "").trim().split("\n").pop());
     } catch (e) { return { ok: false, error: /took longer/.test(String(e?.message ?? e)) ? "It took over 4 minutes and was stopped." : "The lookup gave no answer." }; }
   }
@@ -325,18 +351,29 @@ export class AlwaysSetup {
       if (!r) return; // cancelled: whatever comes later changes nothing
       const got = this.readAnswer(r);
       if (got.error) return await this.finish(a, req, null, got);
-      return await this.finish(a, req, (x, cs, agent) => {
-        const next = SF.applyReply(SF.opened(x, agent), got.answer, { conns: cs, base, said, id: req.id, ask, a: agent, approved: (src) => pins.get(src?.id) !== false });
-        return { ...next, day: report && next.day };
-      });
+      const work = (x, cs, agent) => {
+        this.sums.set(key, { a, req });
+        try { return SF.applyReply(SF.opened(x, agent), got.answer, { conns: cs, base, said, id: req.id, ask, a: agent, approved: (src) => pins.get(src?.id) !== false }); } finally { this.sums.delete(key); }
+      };
+      try { work(setup, conns, a); } catch { /* finish meets it too, and says it */ } // once before the locks: cut off here it holds none, and what it found out about the names is kept
+      return await this.finish(a, req, (x, cs, agent) => { const next = work(x, cs, agent); return { ...next, day: report && next.day }; });
     } finally { this.offs.delete(key); }
+  }
+  // Herdr stops a call that takes over half a second (a long chat on a very busy computer), and nothing after it runs, not
+  // even a finally: the reply worked out then is still in sums at the next tick. Its message is answered with that, so the
+  // conversation doesn't wait on it for good.
+  cutOff() {
+    for (const [key, { a, req }] of this.sums) {
+      this.sums.delete(key); this.offs.delete(key); this.store.chatting?.delete(`${a.ws}/${a.id}`);
+      this.finish(a, req, null, { error: "Working the reply out took too long, so nothing was changed. Try again, or say it in fewer words." }).catch((e) => console.log(`always-on setup: ${String(e?.message ?? e)}`));
+    }
   }
   // What a press or a typed answer settled, in Herdr's words.
   said(s, readId, conns) {
     const r = s.reads.find((x) => x.id === readId);
     if (SF.openAsk(s, conns) || !this.complete(r, conns)) return "Got it.";
     const w = SF.rowWords(r, { conns });
-    return `Done. It reads ${w.main}: ${w.rest}.`;
+    return `Done. It reads ${w.say ?? `${w.main}: ${w.rest}.`}`;
   }
   // A turn's result: { answer }, or { error } in words that say what to do; nothing is changed by a failed one.
   readAnswer(r) {

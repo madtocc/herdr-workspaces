@@ -259,6 +259,12 @@ export function validatePage(page, { limit = PAGE_LIMIT, cursor = null, bytes = 
     if (!Array.isArray(p.gaps) || p.gaps.length > 50) return { ok: false, error: "gaps isn't a list of 50 at most" };
     for (const g of p.gaps) if (!obj(g) || !plainId(str(g.ref)) || str(g.name).length > 80 || !/^[a-z0-9_]{1,40}$/.test(str(g.why))) return { ok: false, error: "a gap isn't { ref, name, why }" };
   }
+  // Optional: the time a source passed over for good, after a long break: [{ from, to, refs }], each a time with an offset;
+  // refs: only in these conversations, none: in all of them.
+  if (p.skipped !== undefined) {
+    if (!Array.isArray(p.skipped) || p.skipped.length > 50) return { ok: false, error: "skipped isn't a list of 50 at most" };
+    for (const x of p.skipped) if (!obj(x) || ![x.from, x.to].every((t) => OFFSET_TIME.test(str(t)) && !Number.isNaN(Date.parse(t))) || !Array.isArray(x.refs) || x.refs.length > SLACK_MAX || !x.refs.every((r) => plainId(str(r)))) return { ok: false, error: "a skipped time isn't { from, to, refs }" };
+  }
   const ids = new Set();
   for (const [i, it] of p.items.entries()) {
     const at = `item ${i + 1}`;
@@ -545,7 +551,7 @@ const shortFinding = (f, now) => {
     ref: pick?.ref ?? null, refAt: pick?.at ?? null, refBy: pick?.author ?? null, firstRef: first?.ref ?? null, firstAt: first?.at ?? null, firstBy: first?.author ?? null, updated: f.updated ?? null };
 };
 // setup: how its setup stands (setupfacts setupBrief): being drafted, or a running agent's change waiting for Save.
-export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.now(), hashes = {}, setup = null } = {}) {
+export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.now(), hashes = {}, readers = null, setup = null } = {}) {
   // The demo is what it shows until the agent has a source of its own; then its live report.
   const demoOk = Boolean(demo && belongsTo(a, demo)) && showsDemo(a);
   const st = demoOk ? demo : live && belongsTo(a, live) ? live : null;
@@ -586,9 +592,9 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
       const c = live && belongsTo(a, live) ? live.checks?.[s.id] ?? {} : {};
       const w = arr(a.watches).find((x) => arr(x.sources).includes(s.id));
       const checking = c.checking && now - c.checking < SOURCE_TIMEOUT_MS * PAGES_MAX + REVIEW_TIMEOUT_MS * PAGES_MAX ? c.checking : null;
-      return { id: s.id, title: s.title, meta: sourceMeta(s.meta), view: approvalView(s, hashes[s.id] ?? "none"), lastOk: c.lastOk ?? null, lastAttempt: c.lastAttempt ?? null,
+      return { id: s.id, title: s.title, meta: sourceMeta(s.meta), view: approvalView(s, hashes[s.id] ?? "none", readers), lastOk: c.lastOk ?? null, lastAttempt: c.lastAttempt ?? null,
         lastError: c.lastError ?? null, errorKind: c.errorKind ?? null, waiting: c.waiting ?? null, checking,
-        missing: missingOf(c),
+        missing: missingOf(c), limit: limitOf(c), behind: isBehind(c), skipped: skippedOf(s, c, now).map((x) => x.text),
         gap: Boolean(c.lastError) && !a.paused && sourceWatched(a, s.id, now),
         next: a.paused || !runsChecks(a) || !w || !isApproved(s, hashes[s.id] ?? "none") ? null : nextAttempt(w, c, now) };
     }),
@@ -669,8 +675,10 @@ const SECRET_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 // A source as written by setup (or by hand in agents.json): its command runs with sh -c in folder; scope says what it
 // reads (shown, and handed to it as $HERDR_ALWAYS_SCOPE); secretEnv binds secrets by name to variables (herdr-ws-secret
-// holds the values); origins and folders are where its references may point.
-export function newSource({ id, title = "", command, folder, scope = "", secretEnv = [], origins = [], folders = [], limit = PAGE_LIMIT, meta = null } = {}) {
+// holds the values); origins and folders are where its references may point. scopeMax: more for a scope Herdr writes that
+// has to name everything it reads (a connected Slack account's).
+const SCOPE_MAX = 500;
+export function newSource({ id, title = "", command, folder, scope = "", scopeMax = SCOPE_MAX, secretEnv = [], origins = [], folders = [], limit = PAGE_LIMIT, meta = null } = {}) {
   if (!plainId(id)) throw new Error("a source needs a plain id");
   const cmd = String(command ?? "").trim();
   if (!cmd || cmd.length > 2000 || /[\u0000]/.test(cmd)) throw new Error("a source needs a command (2000 characters at most)");
@@ -686,14 +694,16 @@ export function newSource({ id, title = "", command, folder, scope = "", secretE
   const plan = pinPlan({ command: cmd, folder: dir });
   if (plan.error) throw new Error(plan.error);
   const m = sourceMeta(meta);
-  return { id, title: String(title).trim().slice(0, 80) || id, command: cmd, folder: dir.replace(/\/+$/, "") || "/", scope: String(scope ?? "").trim().slice(0, 500), secretEnv: pairs, origins: os, folders: fs, limit: lim, approval: null, ...(m ? { meta: m } : {}) };
+  return { id, title: String(title).trim().slice(0, 80) || id, command: cmd, folder: dir.replace(/\/+$/, "") || "/", scope: String(scope ?? "").trim().slice(0, scopeMax), secretEnv: pairs, origins: os, folders: fs, limit: lim, approval: null, ...(m ? { meta: m } : {}) };
 }
 
 // --- the built-in sources: Slack conversations and a markdown file (mods/ws-switcher/always/*.mjs) ---
 
 // What a source is, for the screen's forms (never a token, never message text): { kind: "slack", secret, team,
-// teamName, origin, channels { id: label }, people { id: name }, me, lookbackDays } | { kind: "github", connection,
-// connectionName, me (the numeric GitHub user id), meName (the login), repos { "<repository id>": "owner/name" } } |
+// teamName, origin, channels { id: label }, kinds { id: "dm" | "group" | "private" } (only for the conversations that
+// aren't plain channels, none when they all are), dms { "<person id>": "<their DM's id>" } (whose DMs they are, when picked by
+// name), people { id: name } (whose messages count in the channels; none: everyone's), me, lookbackDays } | { kind: "github",
+// connection, connectionName, me (the numeric GitHub user id), meName (the login), repos { "<repository id>": "owner/name" } } |
 // { kind: "googlecalendar", connection, connectionName, me (the Google account's address), calendars { "<calendar id>":
 // name }, range { days } | { from, to } } | { kind: "gmail", connection, connectionName, me (the address), labels
 // { "<label id>": name } } | { kind: "markdown", file } | { kind: "custom" }. Bounded: 200 channels and 200 people at
@@ -746,6 +756,57 @@ export function calendarRangeWords(range) {
   return r.from === r.to ? dayWords(dayOf(r.from)) : `${dayWords(dayOf(r.from))} to ${dayWords(dayOf(r.to))}`;
 }
 const labelOf = (v) => str(v).replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 80);
+
+// --- what a Slack source's conversations are, and their words ---
+
+// A picked conversation is a channel unless `kinds` says otherwise: "dm" (your DM with one person, its label the person's
+// name), "group" (a group DM, its label the name you gave it; Slack's id for one starts with C, as a channel's does) or
+// "private" (a private channel). A source saved before kinds were kept says a DM in its label ("DM: Avery").
+export const TALK_KINDS = ["dm", "group", "private"];
+export function talkKind(m, id) {
+  const k = obj(m?.kinds)?.[id];
+  return TALK_KINDS.includes(k) ? k : /^D/.test(id) || /^DM\b/.test(labelOf(obj(m?.channels)?.[id])) ? "dm" : "channel";
+}
+export const isChannel = (m, id) => ["channel", "private"].includes(talkKind(m, id));
+export const hasChannels = (m) => Object.keys(obj(m?.channels) ?? {}).some((id) => isChannel(m, id));
+// The kinds of the conversations picked, or null when they're all plain channels.
+export function kindsOf(kinds, channels) {
+  const l = Object.keys(obj(channels) ?? {}).filter((id) => TALK_KINDS.includes(obj(kinds)?.[id])).map((id) => [id, kinds[id]]);
+  return l.length ? Object.fromEntries(l) : null;
+}
+// The people whose DMs are picked, { "<person id>": "<their DM's id>" }, so they show as picked when the read is opened
+// again; or null.
+export function dmsOf(dms, channels) {
+  const l = Object.entries(obj(dms) ?? {}).filter(([who, id]) => SLACK_USER.test(who) && Object.hasOwn(obj(channels) ?? {}, id));
+  return l.length ? Object.fromEntries(l) : null;
+}
+// Who a picked DM is with, by name; null when only its id is known.
+export const dmWith = (m, id) => { const l = labelOf(obj(m?.channels)?.[id]), who = obj(m?.kinds)?.[id] ? l : l.replace(/^DM(?::| with\b)?\s*/, ""); return !who || who === id || SLACK_USER.test(who) ? null : who; };
+// One conversation in the words people use: "DM with Avery", "Group DM “Launch crew”", "#launch", "🔒 leads" (lock: false:
+// "#leads", for a model's input).
+export function talkWords(m, id, { lock = true } = {}) {
+  const k = talkKind(m, id), l = labelOf(obj(m?.channels)?.[id]) || id, name = l.replace(/^#+/, "") || id;
+  if (k === "dm") { const who = dmWith(m, id); return who ? `DM with ${who}` : "Direct message"; }
+  return k === "group" ? `Group DM “${l}”` : k === "private" && lock ? `🔒 ${name}` : `#${name}`;
+}
+// "Avery", "Avery and Sam", "Avery, Sam and Jo".
+export const andWords = (l) => (l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")}${l.slice(0, -1).some((x) => x.includes(" and ")) && l.length === 2 ? "," : ""} and ${l.at(-1)}`);
+// Every conversation picked in one line, none left out: "DMs with Avery and Sam, the group DM “Launch crew”, #launch and 🔒 leads"
+// (yours: as it goes on in a sentence, "your DMs with Avery and Sam, …").
+export function talksWords(m, { yours = false } = {}) {
+  const ids = Object.keys(obj(m?.channels) ?? {}), of = (k) => ids.filter((id) => talkKind(m, id) === k);
+  const who = of("dm").map((id) => dmWith(m, id)), named = who.filter(Boolean), bare = who.length - named.length;
+  const l = [...(named.length ? [`${yours ? "your " : ""}${named.length > 1 ? "DMs" : "DM"} with ${andWords(named)}`] : []), ...(bare ? [bare > 1 ? `${bare} direct messages` : "a direct message"] : []),
+    ...of("group").map((id) => `the group DM “${labelOf(m.channels[id]) || id}”`), ...ids.filter((id) => isChannel(m, id)).map((id) => talkWords(m, id))];
+  const s = andWords(l);
+  return yours ? s : s.charAt(0).toUpperCase() + s.slice(1);
+}
+// Whose messages count in the channels, or null with no channel picked (in a DM or a group DM everyone's do).
+export function whoWords(m) {
+  const l = Object.values(obj(m?.people) ?? {});
+  return !hasChannels(m) ? null : !l.length ? "everyone's messages" : l.length === 1 ? `only ${l[0]}'s messages and yours` : `only messages from ${andWords([...l, "you"])}`;
+}
+export const daysOf = (n) => `${n} ${n === 1 ? "day" : "days"}`, daysBack = (n) => `${daysOf(n)} back`;
 export const lookbackOf = (v) => Math.max(1, Math.min(14, Number.isInteger(Number(v)) && v !== "" && v != null ? Number(v) : 7));
 export function sourceMeta(m) {
   const x = obj(m);
@@ -756,8 +817,9 @@ export function sourceMeta(m) {
     // read through, never a secret. Its team is the workspace's name as Slack's connector gives it (lowercase).
     const conn = SLACK_CONNECTION.test(str(x.connection)) ? x.connection : null;
     const via = conn && obj(x.via)?.kind === "claude" && /^(main|[a-z0-9][a-z0-9_-]{0,31})$/.test(str(x.via.account)) ? { kind: "claude", account: x.via.account } : null;
+    const channels = pick(x.channels, SLACK_CHANNEL), kinds = kindsOf(x.kinds, channels), dms = dmsOf(x.dms, channels);
     return { kind: "slack", secret: !conn && SECRET_NAME.test(str(x.secret)) ? x.secret : null, team: conn ? labelOf(x.team).toLowerCase() || null : SLACK_TEAM.test(str(x.team)) ? x.team : null, teamName: labelOf(x.teamName) || null,
-      origin: SLACK_ORIGIN.test(str(x.origin)) ? x.origin : null, channels: pick(x.channels, SLACK_CHANNEL), people: pick(x.people, SLACK_USER),
+      origin: SLACK_ORIGIN.test(str(x.origin)) ? x.origin : null, channels, ...(kinds ? { kinds } : {}), ...(dms ? { dms } : {}), people: pick(x.people, SLACK_USER),
       me: SLACK_USER.test(str(x.me)) ? x.me : null, lookbackDays: lookbackOf(x.lookbackDays),
       ...(conn ? { connection: conn, connectionName: labelOf(x.connectionName) || null, meName: labelOf(x.meName) || null, via } : {}) };
   }
@@ -832,33 +894,35 @@ export function slackSource({ id, title, script, dir, ...fields }) {
 // A Slack source on a connected account (Workspace settings > Connectors): the connectors' reader
 // (connector-slack-read.mjs) on its config (./src-<id>.json, version 2: the workspace, agent, source, connection, the
 // Claude account it's read through, the verified team and person, and the model and read tools it's approved with;
-// never a token). No secret is bound: the reader runs one read run on that Claude account through its claude.ai Slack
+// never a token). Any mix of DMs, group DMs and channels; `people` are whose messages count in the channels only. No secret is bound: the reader runs one read run on that Claude account through its claude.ai Slack
 // connector, allowed only Slack's read tools. Approval pins node, the reader and the config, so another account,
 // another selection, another model or tool list or another reader needs approving again. ws, agent: where the source
 // lives (the reader checks it).
 export function connectorSlackConfig(input, { ws, agent, id }) {
   const x = obj(input) ?? {};
   if (!SLACK_CONNECTION.test(str(x.connection))) throw new Error("Pick a connected Slack account");
-  if (!labelOf(x.team) || !SLACK_USER.test(str(x.me))) throw new Error("Search the account's channels first");
-  if (!SLACK_ORIGIN.test(str(x.origin))) throw new Error("The account's Slack address isn't known yet: search for a channel, so Slack's answer shows it");
+  if (!labelOf(x.team) || !SLACK_USER.test(str(x.me))) throw new Error("Search for a person or a channel on the account first");
+  if (!SLACK_ORIGIN.test(str(x.origin))) throw new Error("The account's Slack address isn't known yet. Press Change on its row and search there for a channel, or for your own name, so Slack shows it");
   if (Object.keys(obj(x.channels) ?? {}).some((k) => !SLACK_CHANNEL.test(k))) throw new Error("A channel id is C, G or D followed by letters and digits");
   if (Object.keys(obj(x.people) ?? {}).some((k) => !SLACK_USER.test(k))) throw new Error("A person's id is U or W followed by letters and digits");
   if (Object.keys(obj(x.channels) ?? {}).length > SLACK_MAX || Object.keys(obj(x.people) ?? {}).length > SLACK_MAX) throw new Error(`${SLACK_MAX} channels and ${SLACK_MAX} people at most`);
-  const m = sourceMeta({ ...x, kind: "slack", secret: null });
+  const m = sourceMeta({ ...x, kind: "slack", secret: null, lookbackDays: x.lookbackDays ?? SLACK_STARTS[0] });
   if (!m.via) throw new Error("The account's Claude account isn't known: add it again in Workspace settings > Connectors");
-  if (!Object.keys(m.channels).length) throw new Error("Pick at least one channel to watch");
+  if (!Object.keys(m.channels).length) throw new Error("Pick at least one person or channel to read");
   // What it's approved to read with (the model and the exact read tools): another list or model stops it.
   const access = str(x.access).slice(0, 600) || null;
   return { meta: m, config: { version: 2, connector: { ws, agent, source: id, connection: m.connection, via: m.via, team: m.team, user: m.me, access }, origin: m.origin,
-    channels: m.channels, people: m.people, me: m.me, lookbackDays: m.lookbackDays } };
+    channels: m.channels, ...(m.kinds ? { kinds: m.kinds } : {}), people: m.people, me: m.me, lookbackDays: m.lookbackDays } };
 }
 // The read tools a Slack watch's read run may call (connfacts READ_TOOLS.slack.watch), in words.
 export const SLACK_READ_WORDS = "read user profile, read channel, read thread";
-// What approval shows for one: the account by its name and verified identity, what's read and how.
+// What approval shows for one: the account by its name and verified identity, every conversation it reads by name (never
+// "and 3 more"), whose messages count in the channels, how far back it starts, and how it's read.
+const CONNECTED_SCOPE_MAX = 40000; // 200 conversations and 200 people, 80 characters each, fit
 export function connectorSlackScope(m) {
-  const base = slackScope({ ...m, team: m.teamName || m.team });
-  const who = `${m.connectionName ? `${m.connectionName}: ` : ""}${m.teamName || m.team} as ${m.meName || m.me}`;
-  return `Connected account ${who} · ${base.replace(/^Slack [^:]*: /, "")} · read runs on Haiku through the Claude account's Slack connector, allowed only ${SLACK_READ_WORDS}; nothing that writes`.slice(0, 500);
+  const who = `${m.connectionName ? `${m.connectionName}: ` : ""}${m.teamName || m.team} as ${m.meName || m.me}`, count = whoWords(m);
+  return `Connected account ${who} · ${talksWords(m)} · ${count ? `in channels, ${count} (no bots)` : "everyone's messages in them (no bots)"} · starts ${daysBack(m.lookbackDays)}` +
+    ` · read runs on Haiku through the Claude account's Slack connector, allowed only ${SLACK_READ_WORDS}; nothing that writes`;
 }
 // A free id for a source from what its picker chose: its name's slug, else its service's, -2, -3… when taken.
 export function freeSourceId(x, taken = new Set()) {
@@ -875,7 +939,7 @@ export const withConfigVersion = (src, v) => ({ ...src, command: src.command.rep
 export function connectorSlackSource({ id, title, script, dir, ws, agent, ...fields }) {
   const { meta, config } = connectorSlackConfig(fields, { ws, agent, id });
   const src = newSource({ id, title: String(title ?? "").trim() || `Slack · ${meta.connectionName || meta.teamName || meta.team}`, command: `node ${shellQuote(script)} ./src-${id}.json`, folder: dir,
-    scope: connectorSlackScope(meta), secretEnv: [], origins: [meta.origin], folders: [], meta });
+    scope: connectorSlackScope(meta), scopeMax: CONNECTED_SCOPE_MAX, secretEnv: [], origins: [meta.origin], folders: [], meta });
   return { source: src, config };
 }
 // A GitHub source on a connected account: the connectors' GitHub reader (connector-github-read.mjs) on its config
@@ -1086,12 +1150,28 @@ export function sourceIdentity(src, scriptHash = "none") {
 export const positionOwner = (src) => (src?.meta?.connection ? `${src.meta.connection}/${src.meta.team ?? ""}/${src.meta.me ?? ""}` : null);
 export const isApproved = (src, scriptHash = "none") => pinUsable(scriptHash) && Boolean(src?.approval?.identity) && src.approval.identity === sourceIdentity(src, scriptHash);
 export const approveSource = (src, scriptHash = "none", now = Date.now()) => ({ ...src, approval: { identity: sourceIdentity(src, scriptHash), at: now } });
-// What the approval screen shows, word for word.
-export function approvalView(src, scriptHash = "none") {
-  const pin = String(scriptHash ?? "");
+// Why a source approved before doesn't count as approved now: "reader" when all that changed since is one of Herdr's own
+// readers (an update of Herdr brings them), a file right in `readers`, the folder they're installed in; "other" for anything
+// else, a script of the same name anywhere else included; null when it was never approved, still is, or its files can't be
+// pinned now.
+export function approvalChange(src, scriptHash = "none", readers = null) {
+  if (!src?.approval?.identity || !pinUsable(scriptHash) || isApproved(src, scriptHash)) return null;
+  let was; try { was = obj(JSON.parse(src.approval.identity)); } catch { was = null; }
+  if (!was || !pinUsable(was.script)) return "other";
+  const now = JSON.parse(sourceIdentity(src, scriptHash)), rest = (x) => JSON.stringify({ ...x, script: null });
+  const parts = (s) => new Map(s.split(";").map((x) => { const i = x.lastIndexOf("="); return [x.slice(0, i), x.slice(i + 1)]; }));
+  const a = parts(was.script), b = parts(now.script), changed = [...new Set([...a.keys(), ...b.keys()])].filter((k) => a.get(k) !== b.get(k));
+  return rest(was) === rest(now) && changed.length && changed.every((k) => a.has(k) && b.has(k) && Boolean(readers) && k.startsWith(readers) && /^[a-z-]+-read\.mjs$/.test(k.slice(readers.length))) ? "reader" : "other";
+}
+// A source as it would be approved now: a connected Slack read's words are made again from what it reads while it waits for
+// approval, so one saved when they ended "and 4 more" names every conversation before anybody approves it.
+export const toApprove = (src, scriptHash = "none") => (src?.meta?.kind === "slack" && src.meta.connection && !isApproved(src, scriptHash) ? { ...src, scope: connectorSlackScope(sourceMeta(src.meta)).slice(0, CONNECTED_SCOPE_MAX) } : src);
+// What the approval screen shows, word for word. readers: the folder of Herdr's own readers.
+export function approvalView(saved, scriptHash = "none", readers = null) {
+  const pin = String(scriptHash ?? ""), src = toApprove(saved, scriptHash);
   const script = pinUsable(pin) ? pin.split(";").map((x) => { const [k, v] = x.split("="); return k === "program" ? `runs ${v}` : `${k} · sha256 ${v.slice(0, 16)}…`; }).join(" · ") : pin || "not pinned yet";
   return { identity: sourceIdentity(src, scriptHash), pinned: pinUsable(pin), command: src.command, folder: src.folder, scope: src.scope || "(none given)", script,
-    secrets: arr(src.secretEnv).map((p) => `${p.name} as $${p.env}`), origins: arr(src.origins), folders: arr(src.folders), limit: src.limit, approved: isApproved(src, scriptHash) };
+    secrets: arr(src.secretEnv).map((p) => `${p.name} as $${p.env}`), origins: arr(src.origins), folders: arr(src.folders), limit: src.limit, approved: isApproved(src, scriptHash), changed: approvalChange(saved, scriptHash, readers) };
 }
 // A vault rename (ADR: renaming a secret renames what names it): every source in a workspace's agents file that binds
 // oldName gets newName, and an approval that was valid for the old binding stays valid. { file, changed: [agent/source] }.
@@ -1205,6 +1285,19 @@ export function recordFailure(st, source, { error, kind = "failed", now }) {
 export function recordWaiting(st, source, { why, now }) {
   const c = st.checks?.[source] ?? {};
   return { ...st, checks: { ...st.checks, [source]: { ...c, lastAttempt: now, waiting: clip(why, 160), waitingAt: now } } };
+}
+// A check that ended with more to read (its pages, or a read's time, used up): what it read is saved, and it isn't a failure. It's
+// the last good one when it saved a page (applyReview said so); one that saved nothing leaves the time as it was.
+export const CATCHING_UP = "Still catching up: there's more to read than one check takes. The rest comes with the next checks.";
+export function recordBehind(st, source, now) {
+  const good = recordOk(st, source, now), c = good.checks[source], had = st.checks?.[source]?.lastOk;
+  return { ...good, checks: { ...good.checks, [source]: { ...c, lastOk: had, waiting: CATCHING_UP, waitingAt: now } } };
+}
+// What a page says was passed over for good, kept with when it was said; the newest forty (a page has one for each position that
+// was that far back).
+export function recordSkipped(st, source, skipped, now) {
+  const c = st.checks?.[source] ?? {}, l = arr(skipped).map((x) => ({ from: Date.parse(x.from), to: Date.parse(x.to), refs: arr(x.refs).map(str), at: now }));
+  return !l.length ? st : { ...st, checks: { ...st.checks, [source]: { ...c, skipped: [...arr(c.skipped), ...l].slice(-40) } } };
 }
 // A good check: progress and the result together; its warning (if any) cleared.
 export function recordOk(st, source, now) {
@@ -1561,16 +1654,35 @@ export const gapKey = (sid, c) => ["g", sid, c.firstErrorAt ?? c.errorAt ?? ""].
 // The sources whose failure is a coverage gap now: failing, of an agent that isn't paused, with a watch on them that's
 // active (a paused, stopped or expired watch reads nothing, so it loses nothing).
 export const failingSources = (a, st, now = Date.now()) => (a?.paused ? [] : arr(a?.sources).filter((s) => st?.checks?.[s.id]?.lastError && sourceWatched(a, s.id, now)));
-// What a source that was read couldn't cover (a conversation it can't read, say), by its check: [{ name, why, since, part }],
-// 10 at most. part: only some of a conversation is missing (a thread's replies, one message), as its reader's ref says.
-const PART_REF = /^[CGD][A-Z0-9]{6,}-(?:threads|older|\d+)$/;
-const missingOf = (c) => arr(c?.missing).slice(0, 10).map((g) => ({ name: clip(g?.name, 80), why: clip(g?.why, 40), since: typeof g?.since === "number" ? g.since : null, part: PART_REF.test(str(g?.ref)) }));
-export const gapName = (s, g) => `${s?.meta?.kind === "slack" ? "#" : ""}${g.name}`;
+// What a source that was read couldn't cover (a conversation it can't read, say), by its check: [{ name, why, since, part, id }],
+// 10 at most. part: only some of a conversation is missing (a thread's replies, one message), as its reader's ref says; id:
+// that conversation, in Slack.
+const PART_REF = /^[CGD][A-Z0-9]{6,}-(?:threads|older|\d+)$/, TALK_REF = /^([CGD][A-Z0-9]{6,})(?:-|$)/;
+// A read's standing limit (replies are followed under the newest 20 messages) isn't one of them: a busy read is past it every day.
+// It's said once, quietly, at the report's foot, and the conversation is told. limitOf: that number, or null.
+const LIMIT = /^only_newest_(\d+)_followed$/, lacks = (c) => arr(c?.missing).filter((g) => !LIMIT.test(str(g?.why)));
+const limitOf = (c) => Number(arr(c?.missing).map((g) => LIMIT.exec(str(g?.why))?.[1]).find(Boolean)) || null;
+const missingOf = (c) => lacks(c).slice(0, 10).map((g) => ({ name: clip(g?.name, 80), why: clip(g?.why, 40), since: typeof g?.since === "number" ? g.since : null, part: PART_REF.test(str(g?.ref)), id: TALK_REF.exec(str(g?.ref))?.[1] ?? null }));
+// A gap's name: Slack's by the conversation's own words ("DM with Avery, replies in a thread"), else as its reader named it.
+const GAP_PART = /, (?:replies in a thread|later replies in older threads|a message at \d\d:\d\d)$/;
+export function gapName(s, g) {
+  if (s?.meta?.kind !== "slack") return g.name;
+  return g.id && obj(s.meta.channels)?.[g.id] != null ? `${talkWords(s.meta, g.id)}${g.part ? GAP_PART.exec(g.name)?.[0] ?? "" : ""}` : `#${g.name}`;
+}
 // Their names in one line (say: what follows each one's), with how many more there are.
 function missingWords(s, c, say = () => "") {
-  const l = missingOf(c), more = arr(c?.missing).length - l.length;
+  const l = missingOf(c), more = lacks(c).length - l.length;
   return [...l.map((g) => `${gapName(s, g)}${say(g)}`), ...(more > 0 ? [`${more} more`] : [])].join("; ");
 }
+// What a source passed over for good after a long break (recordSkipped), in words, for a week after it was found (all: as
+// long as it's kept), without the conversations it doesn't read any more: [{ text, at }].
+const SKIPPED_SHOWN_MS = 7 * 86400e3, clock = (t) => { const d = new Date(t); return `${d.getDate()} ${MONTHS[d.getMonth()]}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+const skippedOf = (s, c, now, all = false) => arr(c?.skipped).flatMap((x) => {
+  if (!Number.isFinite(x?.from) || !Number.isFinite(x.to) || (!all && now - Number(x.at ?? 0) >= SKIPPED_SHOWN_MS)) return [];
+  const read = obj(s?.meta?.channels), refs = read ? arr(x.refs) : [], still = refs.filter((r) => read[r] != null);
+  return refs.length && !still.length ? [] : [{ at: x.at, text: `${still.length ? `${andWords(still.map((r) => talkWords(s.meta, r)))} between` : "what came between"} ${clock(x.from)} and ${clock(x.to)}` }];
+});
+const isBehind = (c) => c?.waiting === CATCHING_UP && !c.lastError;
 const sentence = (t) => { const x = String(t ?? "").trim(); return !x || /[.!?…]$/.test(x) ? x : `${x}.`; };
 // A failing source's Needs you item: one per failure episode, its last good time and what to do.
 export function gapItems(a, st, now = Date.now()) {
@@ -1671,7 +1783,7 @@ export function summaryWhen(a, kind, now = Date.now()) {
 // The summary: what needs you, what's due today, what changed and resolved since the last one, and coverage (the sources
 // that couldn't be read, and what the others couldn't cover). changed: false when nothing moved since the last one (then
 // nothing interrupts: it's noted quietly); a gap in part of a conversation counts as a move only when it's new, since a
-// busy one always has some.
+// busy one always has some. What a long break passed over is said once.
 export function daySummary(a, st, kind, now = Date.now()) {
   const since = Number(st?.summaries?.lastAt ?? 0);
   const all = Object.values(st?.findings ?? {});
@@ -1684,12 +1796,16 @@ export function daySummary(a, st, kind, now = Date.now()) {
   const partly = a?.paused ? [] : arr(a?.sources).filter((s) => !failing.includes(s) && missingOf(checkOf(s)).length && sourceWatched(a, s.id, now));
   const gaps = [...failing.map((s) => s.title), ...partly.map((s) => `${missingWords(s, checkOf(s))} (${s.title})`)];
   const newGap = failing.length > 0 || partly.some((s) => missingOf(checkOf(s)).some((g) => !g.part || Number(g.since ?? 0) > since));
+  const watched = a?.paused ? [] : arr(a?.sources).filter((s) => sourceWatched(a, s.id, now)), behind = watched.filter((s) => isBehind(checkOf(s)));
+  const passed = watched.flatMap((s) => skippedOf(s, checkOf(s), now).filter((x) => Number(x.at) > since).map((x) => `${x.text} (${s.title})`));
   const lines = [`${kind === "morning" ? "Morning" : "Evening"} summary, ${today}:`,
     open.length ? `Needs you: ${open.map((f) => f.title).join("; ")}.` : "Nothing needs you.",
     dueToday.length ? `Due today: ${dueToday.map((f) => `${f.title} (${String(f.due).slice(11, 16)})`).join("; ")}.` : null,
     resolved.length ? `Resolved: ${resolved.map((f) => f.title).join("; ")}.` : null,
-    gaps.length ? `Not covered: ${gaps.join("; ")} couldn't be read, so this says nothing about them.` : null].filter(Boolean);
-  return { kind, text: lines.join("\n"), changed: moved.length > 0 || newGap, label: `${kind === "morning" ? "Morning" : "Evening"} summary` };
+    gaps.length ? `Not covered: ${gaps.join("; ")} couldn't be read, so this says nothing about them.` : null,
+    passed.length ? `Not read, after a long break: ${passed.join("; ")}.` : null,
+    behind.length ? `Still catching up: ${behind.map((s) => s.title).join("; ")}. The newest messages come with the next checks.` : null].filter(Boolean);
+  return { kind, text: lines.join("\n"), changed: moved.length > 0 || newGap || passed.length > 0, label: `${kind === "morning" ? "Morning" : "Evening"} summary` };
 }
 export const noteSummary = (st, kind, now = Date.now()) => ({ ...st, summaries: { ...(obj(st.summaries) ?? {}), [kind]: dayKey(now), lastAt: now } });
 
@@ -1714,22 +1830,24 @@ export function citedRefs(st, cites) {
   return out;
 }
 // Coverage, dated, worked out from the checks (never from a model): each source failing (since when, last good
-// read), never read, or read without some of what it holds (missing: a conversation it can't read, since when); all:
-// every source, with its last good read.
+// read), never read, still catching up, or read without some of what it holds (missing: a conversation it can't read, since
+// when; what a long break passed over); all: every source, with its last good read.
 export function coverageGaps(a, st, now = Date.now(), { all = false } = {}) {
   const out = [], minute = (t) => localIso(t).slice(0, 16).replace("T", " ");
   for (const s of arr(a?.sources)) {
     const c = st?.checks?.[s.id] ?? {};
-    const failing = Boolean(c.lastError), never = !c.lastOk;
+    const failing = Boolean(c.lastError), never = !c.lastOk, read = isBehind(c) ? "checked at" : "read until", limit = limitOf(c) ? `, with later replies only under its ${limitOf(c)} newest messages` : "";
+    for (const x of skippedOf(s, c, now, all)) out.push({ source: s.title, lastOk: c.lastOk ? localIso(c.lastOk) : null, failingSince: null, text: `${x.text} in ${s.title} (passed over after a long break)` });
+    if (isBehind(c) && !never) out.push({ source: s.title, lastOk: c.lastOk ? localIso(c.lastOk) : null, failingSince: null, text: `the newest in ${s.title}, which is still catching up` });
     if (!failing && !never && missingOf(c).length) {
       const lack = missingWords(s, c, (g) => ` (${g.why.replace(/_/g, " ")}${g.since ? ` since ${minute(g.since)}` : ""})`);
-      out.push({ source: s.title, lastOk: localIso(c.lastOk), failingSince: null, text: all ? `${s.title} read until ${minute(c.lastOk)}, except ${lack}` : `${lack} in ${s.title}` });
+      out.push({ source: s.title, lastOk: localIso(c.lastOk), failingSince: null, text: all ? `${s.title} ${read} ${minute(c.lastOk)}, except ${lack}${limit}` : `${lack} in ${s.title}` });
       continue;
     }
     if (!all && !failing && !never) continue;
     out.push({ source: s.title, lastOk: c.lastOk ? localIso(c.lastOk) : null, failingSince: failing ? localIso(c.firstErrorAt ?? c.errorAt ?? now) : null,
       text: failing ? `${s.title} not read since ${c.lastOk ? localIso(c.lastOk).slice(0, 16).replace("T", " ") : "it was added"} (failing since ${localIso(c.firstErrorAt ?? c.errorAt ?? now).slice(0, 16).replace("T", " ")})`
-        : never ? `${s.title} hasn't been read yet` : `${s.title} read until ${localIso(c.lastOk).slice(0, 16).replace("T", " ")}` });
+        : never ? `${s.title} hasn't been read yet` : `${s.title} ${read} ${localIso(c.lastOk).slice(0, 16).replace("T", " ")}${limit}` });
   }
   return out;
 }
@@ -1752,13 +1870,19 @@ export function checksPerDay(hours, cadence) {
   const h = { ...DEFAULT_HOURS, ...(obj(hours) ?? {}) }, from = hm(h.from) ?? 540, to = hm(h.to) ?? 1080, c = Number(cadence) > 0 ? Number(cadence) : DEFAULT_CADENCE;
   return to > from ? Math.ceil((to - from) / c) : 0;
 }
+// How far back a new Slack read on a connected account can start, in days: the first one, unless another is picked.
+export const SLACK_STARTS = [1, 3, 7, 14];
+// How many read runs a check of a connected Slack account shares its conversations out over, three at most: twenty each, or ten
+// when there may be a lot to read (much: a first read, or after a night or a break).
+export const slackRuns = (n, much = false) => Math.min(3, Math.max(1, Math.ceil(n / (much ? 10 : 20))));
 // What one check of a source asks at least: { via: "claude" | "gh" | "slack" | "local", runs, calls, basis }. runs: read
 // runs on a Claude account (model turns on its plan); calls: a provider's API calls (a direct token's, or gh's).
 export function callsPerCheck(src) {
   const m = sourceMeta(src?.meta);
   if (m?.kind === "slack") {
     const n = Object.keys(m.channels ?? {}).length;
-    if (m.connection) return { via: "claude", service: "slack", runs: 1, calls: null, basis: `1 read run on Haiku: the profile, then ${n} conversation${n === 1 ? "" : "s"} and their new replies; more when there's a lot new` };
+    const runs = slackRuns(n), some = (k) => (k === 1 ? "1 read run" : `${k} read runs at once`), most = slackRuns(n, true);
+    if (m.connection) return { via: "claude", service: "slack", runs, calls: null, basis: `${some(runs)} on Haiku: the profile, then ${n} conversation${n === 1 ? "" : "s"} and their new replies; ${most > runs ? `${most} at once on the first read and after a night, and ` : ""}more when there's a lot new` };
     return { via: "slack", runs: 0, calls: 1 + n, basis: `1 identity check + ${n} history read${n === 1 ? "" : "s"}, one per conversation` };
   }
   if (m?.kind === "github") {
@@ -1823,7 +1947,7 @@ export function estimateLines(e) {
       const runsMonth = e.sources.filter((s) => s.via === "claude" && (s.service ?? "slack") === sv).reduce((n, s) => n + s.runsMonth, 0);
       const base = q ?? d;
       const month = base.costUSD != null ? `. At that rate ${fmt(runsMonth)} read runs come to about $${(base.costUSD * runsMonth).toFixed(2)} a month at list price, counted against the plan, not billed` : "";
-      out.push({ key: `measured-${sv}`, tone: "muted", text: `One ${name} check, measured from its read run's own report: ${[q ? `nothing new ${runText(q)}` : null, d ? `with new data ${runText(d)}` : null].filter(Boolean).join("; ")}${month}` });
+      out.push({ key: `measured-${sv}`, tone: "muted", text: `One ${name} read run, by its own report: ${[q ? `nothing new ${runText(q)}` : null, d ? `with new data ${runText(d)}` : null].filter(Boolean).join("; ")}${month}` });
     }
   }
   out.push({ key: "turns", text: `Model turns for reviews: none on a quiet check; at most ${e.turnsDay} a day (${fmt(e.turnsMonth)} a month), counted apart from read runs`, tone: "muted" });

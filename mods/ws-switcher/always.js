@@ -156,7 +156,7 @@ export class AlwaysStore {
         const hashes = {};
         for (const s of a.sources ?? []) hashes[s.id] = await this.scriptHash(s);
         const setup = await this.setup.brief(a, conns);
-        agents.push(projectAgent(a, { live: live == null ? null : parseState(live), demo: demo == null ? null : parseState(demo) }, { now, hashes, setup }));
+        agents.push(projectAgent(a, { live: live == null ? null : parseState(live), demo: demo == null ? null : parseState(demo) }, { now, hashes, readers: `${this.modsRoot()}/ws-switcher/always/`, setup }));
         this.chatSoon(a);
       }
       if (agents.length || file.corrupt) ws[d.id] = { agents, ...(file.corrupt ? { corrupt: file.corrupt } : {}) };
@@ -242,6 +242,7 @@ export class AlwaysStore {
 
   // The screens' asks, one at a time (the 500 ms tick); the workspaces' list changed: read again.
   tick(cx) {
+    this.setup.cutOff();
     if (this.busy) return;
     // An account added, removed or connected again lets a setup that waits for it go on.
     const accounts = Object.values(this.shared(CONNECTORS_KEY)?.ws ?? {}).flatMap((w) => (w?.connections ?? []).map((c) => `${c.id}:${c.status}`));
@@ -599,11 +600,11 @@ export class AlwaysStore {
       // through and the team and person it was verified as, whatever the screen sent. A selection listed for another
       // account is refused. The model and read tools approved are Herdr's own list (connfacts accessOf).
       const c = await connectionFor("slack");
-      if (x.team && x.team !== c.identity.team) throw new Error(`The channels were listed for another account than ${c.name}: search them again`);
+      if (x.team && x.team !== c.identity.team) throw new Error(`These conversations were picked on another account than ${c.name}: pick them again`);
       const dir = this.agentDir(a);
       return connectorSlackSource({ id, title: x.title, script: script("connector-slack"), dir, ws, agent: a.id, connection: c.id, connectionName: c.name, via: c.via,
         team: c.identity.team, teamName: c.identity.teamName, origin: c.identity.origin, me: c.identity.user, meName: c.identity.userName, access: accessOf("slack"),
-        channels: x.channels, people: x.people ?? {}, lookbackDays: x.lookbackDays });
+        channels: x.channels, kinds: x.kinds ?? null, dms: x.dms ?? null, people: x.people ?? {}, lookbackDays: x.lookbackDays });
     }
     if (x.kind === "slack") {
       const dir = this.agentDir(a);

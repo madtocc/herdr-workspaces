@@ -375,11 +375,11 @@ export class SetupPage {
     return !r.pick && saved ? saved : null;
   }
   change(a, r, cx) {
-    const h = this.host, p = r.pick, src = this.sourceOf(r, a), whose = p?.connection ? this.conns(a.ws).find((c) => c.id === p.connection)?.identity ?? null : null;
-    const meta = p ? { ...(whose ? { team: whose.team, teamName: whose.teamName, origin: whose.origin, me: whose.user } : {}), ...(src?.meta ?? {}), ...p } : src?.meta ?? null;
+    const h = this.host, p = r.pick, src = this.sourceOf(r, a), conn = p?.connection ? this.conns(a.ws).find((c) => c.id === p.connection) ?? null : null, whose = conn?.identity;
+    const meta = p ? { ...(whose ? { team: whose.team, teamName: whose.teamName, origin: whose.origin, me: whose.user, connectionName: conn.name } : {}), ...(src?.meta ?? {}), ...p } : src?.meta ?? null;
     const words = (x) => String(x ?? "").split(/\s+/).filter(Boolean);
     const view = src?.view ?? (p && r.service === "custom" ? { command: p.command, folder: p.folder, scope: p.scope, secrets: words(p.secrets), origins: words(p.origins), folders: words(p.folders) } : null);
-    const as = { id: r.id, title: p?.title ?? src?.title ?? "", meta, view };
+    const as = { id: r.id, title: p?.title ?? src?.title ?? "", meta, view, lastOk: src?.lastOk ?? null };
     h.parked = null; this.adding = false; this.err.reads = null;
     if (PICKS[r.service]) h.openKind(a, r.service, as, cx); else if (r.service === "markdown") h.openMarkdownForm(a, as, cx); else h.openSourceForm(a, as, cx);
     cx.notify();
@@ -401,7 +401,7 @@ export class SetupPage {
     const h = this.host, last = s.lastOk ? `Last read ${h.when(s.lastOk)}` : "";
     if (!s.view.approved) return null;
     if (s.checking) return { text: "Checking…", tone: "muted" };
-    const bad = s.lastError ?? s.waiting, fix = !bad ? null : s.meta?.connection ? "connectors" : s.errorKind === "access" || h.signInTrouble(bad) ? "accounts" : null;
+    const bad = s.lastError ?? s.waiting, fix = !bad || s.behind ? null : s.meta?.connection ? (s.lastError && s.errorKind === "failed" ? null : "connectors") : s.errorKind === "access" || h.signInTrouble(bad) ? "accounts" : null;
     if (bad) return { text: [bad.replace(/[.]$/, ""), last].filter(Boolean).join(". ") + ".", tone: s.gap === false ? "muted" : s.lastError ? "blocked" : "working", fix };
     const part = (s.missing ?? []).map((g) => `${gapName(s, g)} can't be read (${g.why.replace(/_/g, " ")})`);
     return { text: [part.length ? `${part.join(", ")}.` : "", last ? `${last}${s.next ? `, next ${h.when(s.next)}` : ""}` : "Not read yet"].filter(Boolean).join(" "), tone: part.length ? "blocked" : "muted" };
@@ -428,18 +428,18 @@ export class SetupPage {
   }
   row(t, a, r, i, conns, accounts, q, { link }, ch) {
     const doubled = SF.twice(this.setup).includes(r.sid); // a change to one would change the other: only Take out
-    const id = `setup-read-${i}`, src = this.sourceOf(r, a), w = SF.rowWords(r, { conns, meta: src?.meta ?? (src ? { title: src.title, scope: src.view.scope } : null) }), why = SF.rowWhy(r, conns), d = SF.READS[r.service];
+    const id = `setup-read-${i}`, src = this.sourceOf(r, a), w = SF.rowWords(r, { conns, meta: src?.meta ?? (src ? { title: src.title, scope: src.view.scope } : null) }), why = SF.rowWhy(r, conns);
     const wants = r.wants ?? [], failed = wants.filter((x) => x.state === "failed" && !x.held), looks = SF.canLook(r, conns) ? wants.filter((x) => x.state === "look") : [], asks = wants.filter((x) => x.state === "ask");
-    const say = (x) => d.as[x.as].say(x.name), need = SF.accountNeed(r, conns, accounts), mine = q?.read === r.id;
+    const say = (x) => SF.wantWords(r, x), need = SF.accountNeed(r, conns, accounts), mine = q?.read === r.id;
     // What it waits for: no account to use, the open question, one that comes after it, or what keeps the button off.
     const said = need ? `${need.short}.${mine ? " Answer in the chat" : ""}`
-      : mine ? (q.options.length ? `${q.options.slice(0, 3).map((x) => x.label).join(" or ")}${q.options.length > 3 || q.more ? ", or another" : ""}? Answer in the chat` : "Answer in the chat what it should read")
+      : mine ? (q.short ? `${q.short}. Answer in the chat` : q.options.length ? `${q.options.slice(0, 3).map((x) => x.label).join(" or ")}${q.options.length > 3 || q.more ? ", or another" : ""}? Answer in the chat` : "Answer in the chat what it should read")
         : asks.length ? `Asks about ${asks.map(say).join(", ")} next` : looks.length || failed.length ? null : why;
     const waits = SF.canLook(r, conns) ? [] : wants.map(say); // named, and looked up once there's an account
     // On an agent that runs: what Save changes here, and how the read stands meanwhile.
     const as = ch?.reads[r.id] ?? null, saved = ch ? (a.sources ?? []).find((s) => s.id === r.sid) ?? null : null, now = saved ? this.stands(saved) : null;
     const was = as === "changed" && saved?.meta ? SF.rowWords({ service: r.service, pick: null }, { conns, meta: saved.meta }) : null;
-    const tag = as === "new" ? "New" : as === "approve" ? "Not approved, so it isn't read" : was ? `Changed. It was ${[was.title === w.title ? "" : was.title, was.main, was.rest].filter(Boolean).join(", ")}` : as ? "Changed" : null;
+    const tag = as === "new" ? "New" : as === "approve" ? (src?.view.changed === "reader" ? `Herdr's own ${SF.readName(r.service)} reader has changed since you approved this, so it needs your approval again. It isn't read until then.` : "Not approved, so it isn't read") : was ? `Changed. It was ${[was.title === w.title ? "" : was.title, was.main, was.rest].filter(Boolean).reduce((x, y) => `${x}${/^(In|Starts) /.test(y) ? "." : ","} ${y}`)}` : as ? "Changed" : null;
     return v_flex().id(id).py(10).border_b(1).border_color(t.border)
       .child(h_flex().gap(12).items_start()
         .child(v_flex().w(132).flex_none().child(div().id(`${id}-title`).text_size(12.8).font_medium().child(w.title)).when(Boolean(w.who), (el) => el.child(div().id(`${id}-who`).mt(2).text_size(11.5).text_color(t.muted).child(w.who))))
@@ -448,7 +448,7 @@ export class SetupPage {
           .when(Boolean(w.rest) && (Boolean(w.main) || r.service === "custom"), (el) => el.child(div().id(`${id}-rest`).text_size(12).text_color(t.muted).child(w.rest)))
           .when(waits.length > 0, (el) => el.child(div().id(`${id}-named`).text_size(12).text_color(t.muted).child(`You named ${waits.join(", ")}`)))
           .when(looks.length > 0, (el) => el.child(div().id(`${id}-look`).text_size(12).text_color(t.muted).child(`Looking up ${looks.map(say).join(", ")}…`)))
-          .children(failed.map((x, k) => h_flex().id(`${id}-failed-${k}`).gap(8).items_start().child(div().flex_1().min_w(0).text_size(12).text_color(t.blocked).child(`${say(x)} couldn't be looked up. ${x.why}`))
+          .children(failed.map((x, k) => h_flex().id(`${id}-failed-${k}`).gap(8).items_start().child(div().flex_1().min_w(0).text_size(12).text_color(t.blocked).child(`${SF.capital(say(x))} couldn't be looked up. ${x.why}`))
             .child(link(`${id}-again-${k}`, "Look again", (cx) => this.edit({ op: "again", read: r.id, want: x.id }, cx)))))
           .when(Boolean(tag), (el) => el.child(div().id(`${id}-tag`).text_size(12).text_color(as === "approve" ? t.working : green(t)).child(tag)))
           .when(Boolean(now), (el) => el.child(div().id(`${id}-now`).text_size(12).text_color(t[now.tone]).child(now.text)))
@@ -557,7 +557,7 @@ export class SetupPage {
       out.push(v_flex().id(id).mt(i ? 10 : 0).child(div().text_size(12.5).font_medium().child(src.title))
         .when(Boolean(m.via), (el) => el.child(mono(`${id}-tools`, "Read tools", `${toolWords(m.kind, "watch")}; nothing that writes`)).child(mono(`${id}-via`, "Read by", viaLabel(m.via, shared(CONNECTORS_KEY)?.accounts))))
         .child(mono(`${id}-page`, "Each check", `${v.limit} items, 64 KiB at most; stopped after ${m.connection ? "200 seconds" : "one minute"}`))
-        .when(m.kind === "slack", (el) => el.child(mono(`${id}-replies`, "Replies", `Followed in the newest ${this.host.slackThreads} threads across these conversations; a thread dropped from that list shows as not covered`)))
+        .when(m.kind === "slack", (el) => el.child(mono(`${id}-replies`, "Replies", `Followed for 7 days after a message, in the newest ${this.host.slackThreads} threads across these conversations; a later reply in an older one isn't picked up, and the report says so at its foot. To find them, the first read also goes through the 7 days before its start; it hands over nothing written then`)))
         .child(mono(`${id}-command`, "Command", v.command)).child(mono(`${id}-folder`, "Folder", v.folder)).child(mono(`${id}-scope`, "Reads", v.scope)).child(mono(`${id}-script`, "Pinned", v.script))
         .when(v.secrets.length > 0, (el) => el.child(mono(`${id}-secrets`, "Secrets", v.secrets.join(", "))))
         .child(mono(`${id}-links`, "Links to", [...v.origins, ...v.folders.map((x) => `${x}/…`)].join(", ") || "Nothing")));
@@ -570,7 +570,9 @@ export class SetupPage {
 
   // An agent that runs: nothing at its foot until a change waits. One press saves exactly what this render shows.
   saveFoot(t, a, { btn, link }) {
-    const ch = this.waits(a), busy = this.doing?.do === "commit" || this.queue.some((j) => j.do === "commit"), typing = Object.keys(this.dirty).length > 0;
+    const ch = this.waits(a);
+    if (!ch) return div(); // it runs since a moment ago: its files are read again on the next tick
+    const busy = this.doing?.do === "commit" || this.queue.some((j) => j.do === "commit"), typing = Object.keys(this.dirty).length > 0;
     const box = (...kids) => v_flex().id("setup-foot").flex_none().px(24).py(14).gap(8).border_t(1).border_color(t.border).children(kids.filter(Boolean));
     const bad = this.err.foot ? div().id("setup-foot-err").text_size(12).text_color(t.blocked).child(this.err.foot) : null;
     if (this.damaged) return box(div().id("setup-why").text_size(12).text_color(t.blocked).child(`Its setup file is damaged (${this.damaged}). It was left as it is, and checks go on as they're saved.`));
