@@ -82,7 +82,14 @@ const stat = (file) => { try { return fs.statSync(file); } catch { return null; 
 // What a file said the last time it was read, while it hasn't changed since.
 const cacheFile = path.join(HOME, ".herdr", "cache", "history", "index.json");
 let cache = {};
-try { const c = JSON.parse(fs.readFileSync(cacheFile, "utf8")); if (c.v === 8) cache = c.files ?? {}; } catch { cache = {}; }
+// Version 8 counted these before they had a rate, so without which calls were long or fast
+// (addCall()'s buckets): their transcripts are read again, the rest of it is kept.
+const UNPRICED_IN_8 = new Set(["claude-opus-5-6", "gpt-6.3-astra"]);
+try {
+  const c = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
+  if (c.v === 9) cache = c.files ?? {};
+  else if (c.v === 8) cache = Object.fromEntries(Object.entries(c.files ?? {}).filter(([, e]) => !Object.keys(e?.k?.t?.by ?? {}).some((b) => UNPRICED_IN_8.has(b.replace(/@.*$/, "").replace(/\[[^\]]*\]$/, "")))));
+} catch { cache = {}; }
 const kept = {};
 let dirty = false;
 // read(old) gets what was kept before; a `_k` it returns (compactions()) is kept beside the row.
@@ -594,7 +601,7 @@ const rows = [...picked.values()].sort((a, b) => b.updated - a.updated).map((s) 
 if (dirty || Object.keys(kept).length !== Object.keys(cache).length) {
   try {
     fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
-    fs.writeFileSync(`${cacheFile}.${process.pid}.tmp`, JSON.stringify({ v: 8, files: kept }));
+    fs.writeFileSync(`${cacheFile}.${process.pid}.tmp`, JSON.stringify({ v: 9, files: kept }));
     fs.renameSync(`${cacheFile}.${process.pid}.tmp`, cacheFile);
   } catch { /* the next read parses them again */ }
 }
@@ -626,7 +633,7 @@ function treeOf(root) {
       const t = s.totals;
       // A Claude sub-agent ran in its parent's process: a cost Claude Code reported for the parent holds its.
       const inParent = Boolean(s.readonly && s.provider === "claude" && parent?.provider === "claude" && parent.totals?.costKind === "reported");
-      conversations.push({ key: k, name, provider: s.provider, model: modelOf(s), in: t.in, cacheWrite: t.cacheWrite, cacheRead: t.cacheRead, out: t.out, calls: t.calls, cost: t.cost, costKind: t.costKind, workMs: t.workMs, ...(inParent ? { inParent } : {}) });
+      conversations.push({ key: k, name, provider: s.provider, model: modelOf(s), in: t.in, cacheWrite: t.cacheWrite, cacheRead: t.cacheRead, out: t.out, calls: t.calls, cost: t.cost, costKind: t.costKind, workMs: t.workMs, ...(t.standIns ? { standIns: t.standIns } : {}), ...(inParent ? { inParent } : {}) });
       entries.push({ key: k, totals: t, turns: turnsOf(s._t), ids: s._t.ids, inParent });
       if (t.cost == null && !inParent) {
         const missing = [...new Set(Object.keys(s._t.by).map((b) => b.split("@")[0]))].filter((m) => !rateOf(m));
