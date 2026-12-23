@@ -24,9 +24,9 @@ export function listDraw(hits) {
   const all = Array.isArray(hits) ? hits : [];
   return { rows: all.slice(0, LIST_CEILING), more: Math.max(0, all.length - LIST_CEILING) };
 }
-// The assistant's tasks: each group draws its first 10; "N more" opens one group, which then draws at most 30 of its own,
+// The assistant's tasks: each group draws its first 10; "N more" opens one group, which then draws at most 20 of its own,
 // further down with each press, and the others stay at 10. Timed at 200 tasks in Herdr's engine (TASKS_TIMED rows).
-export const TASKS_FIRST = 10, TASKS_OPEN = 30;
+export const TASKS_FIRST = 10, TASKS_OPEN = 20;
 export const TASKS_CEILING = 3 * TASKS_FIRST + TASKS_OPEN;
 export const TASKS_TIMED = 60;
 // groups: { [key]: { count, rows } }, rows at least tasksShown() of them; opened: { key, end } or null. Gives each group as

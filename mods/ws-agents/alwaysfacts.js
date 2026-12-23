@@ -595,7 +595,7 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
       const w = arr(a.watches).find((x) => arr(x.sources).includes(s.id));
       const checking = c.checking && now - c.checking < SOURCE_TIMEOUT_MS * PAGES_MAX + REVIEW_TIMEOUT_MS * PAGES_MAX ? c.checking : null;
       return { id: s.id, title: s.title, meta: sourceMeta(s.meta), view: approvalView(s, hashes[s.id] ?? "none", readers), lastOk: c.lastOk ?? null, lastAttempt: c.lastAttempt ?? null,
-        lastError: c.lastError ?? null, errorKind: c.errorKind ?? null, waiting: c.waiting ?? null, checking,
+        lastError: c.lastError ?? null, errorKind: c.errorKind ?? null, ...(c.errorOwn ? { errorOwn: true, errorUntil: c.errorUntil ?? null } : {}), waiting: c.waiting ?? null, checking,
         missing: missingOf(c), limit: limitOf(c), behind: isBehind(c), skipped: skippedOf(s, c, now).map((x) => x.text),
         gap: Boolean(c.lastError) && !a.paused && sourceWatched(a, s.id, now),
         next: a.paused || !runsChecks(a) || !w || !isApproved(s, hashes[s.id] ?? "none") ? null : nextAttempt(w, c, now) };
@@ -1283,8 +1283,9 @@ export const turnsLeft = (a, st, now = Date.now()) => Math.max(0, (Number(a?.dai
 export function recordAttempt(st, source, now) {
   return { ...st, checks: { ...st.checks, [source]: { ...(st.checks?.[source] ?? {}), lastAttempt: now } } };
 }
-export function recordFailure(st, source, { error, kind = "failed", now }) {
-  const c = st.checks?.[source] ?? {};
+// own: what failed is the agent's own turn (its account, its plan), not the source's reading; until: when its limit resets.
+export function recordFailure(st, source, { error, kind = "failed", now, own = false, until = null }) {
+  const { errorOwn: _o, errorUntil: _u, ...c0 } = st.checks?.[source] ?? {}, c = { ...c0, ...(own ? { errorOwn: true } : {}), ...(until ? { errorUntil: until } : {}) };
   return { ...st, checks: { ...st.checks, [source]: { ...c, lastAttempt: now, lastError: clip(error, 200), errorKind: kind, errorAt: now, firstErrorAt: c.firstErrorAt ?? now, failures: (Number(c.failures) || 0) + 1 } } };
 }
 export function recordWaiting(st, source, { why, now }) {
@@ -1307,7 +1308,7 @@ export function recordSkipped(st, source, skipped, now) {
 // A good check: progress and the result together; its warning (if any) cleared.
 export function recordOk(st, source, now) {
   const c = { ...(st.checks?.[source] ?? {}), lastAttempt: now, lastOk: now, failures: 0 };
-  delete c.lastError; delete c.errorKind; delete c.errorAt; delete c.firstErrorAt; delete c.waiting; delete c.waitingAt;
+  delete c.lastError; delete c.errorKind; delete c.errorAt; delete c.firstErrorAt; delete c.errorOwn; delete c.errorUntil; delete c.waiting; delete c.waitingAt;
   return { ...st, checks: { ...st.checks, [source]: c } };
 }
 

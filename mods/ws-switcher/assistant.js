@@ -11,14 +11,19 @@
 //   task-stop, task-done, task-back, task-away, task-undo { ws, agent, task, rev }
 //   task-place { ws, agent, task, rev, workspace, project }
 //   task-seen { ws, agent, task }                   looked at; it changes no task's rev
+//   task-again { ws, agent, task }                  Start opened: whether its first message was edited or deleted since. It's
+//                                                   answered at once and read beside everything else; what's found goes in the
+//                                                   task's texts, and like a look it changes no task's rev
+//   assistant-space { ws, agent, space }            what it's told of a workspace: its line, or its switch. In a private file as
+//                                                   task-start's: { line, was } or { off, was }, was being what was shown
 //
 // Each answers { task, rev } (the task's new one), or { ok: false, stale: true, error } when the task, or who the assistant
 // is, changed since the screen drew it: of two windows pressing at once, one does it.
 import { plainId, DAILY_TURNS, agentsPath, parseAgentsFile, serializeAgentsFile, updateAgent, statePath, stateFor, parseState, serializeState, belongsTo } from "./alwaysfacts.js";
 import { MAKE_TURNS, START_MAX, QUESTION_MAX, long, assistantPath, assistantAside, emptyAssistant, tasksPath, emptyTasks, emptyBody, handPath, pressed, move, moveBack, change,
-  place, putRow, putAway, undoAway, logged, fromFindings, toFindings, finishPage, runName } from "./assistfacts.js";
+  place, putRow, putAway, undoAway, logged, fromFindings, toFindings, finishPage, runName, isAssistant, offSpaces, leaveSpaces, LINE_MAX, line, refKey, wantsAgain, AGAIN_RUN_MS, MESSAGE_MAX } from "./assistfacts.js";
 
-export const ASSISTANT_ASKS = ["assistant-make", "assistant-stop", "task-start", "task-stop", "task-place", "task-done", "task-back", "task-away", "task-undo", "task-seen"];
+export const ASSISTANT_ASKS = ["assistant-make", "assistant-stop", "task-start", "task-stop", "task-place", "task-done", "task-back", "task-away", "task-undo", "task-seen", "task-again", "assistant-space"];
 const STALE = { ok: false, stale: true, error: "Already done in another window" };
 const GONE = "That task isn't there any more";
 
@@ -40,9 +45,11 @@ export class Assistant {
     if (ask.action === "task-start") return this.start(a, ask);
     if (ask.action === "task-stop") return this.stopWork(a, ask);
     if (ask.action === "task-seen") return this.seen(a, ask);
-    const now = Date.now();
+    if (ask.action === "task-again") { this.again(a, String(ask.task ?? "")).catch((e) => console.log(`assistant: ${String(e?.message ?? e)}`)); return { task: ask.task }; }
+    if (ask.action === "assistant-space") return this.space(a, ask);
+    const now = Date.now(), to = ask.action === "task-place" ? await this.placeOf(ask) : null;
     const does = {
-      "task-place": (file, row) => putRow(file, place(row, this.placeOf(ask), now)),
+      "task-place": (file, row) => putRow(file, place(row, to, now)),
       "task-done": (file, row) => {
         if (!["suggested", "needs"].includes(row.state)) throw new Error("It's being worked on: stop it first");
         return putRow(file, move(row, "done", null, { now }));
@@ -65,8 +72,9 @@ export class Assistant {
     if (out.gone) throw new Error(GONE);
     return out.stale ? { ...STALE } : { task: ask.task, rev: out.file.tasks[ask.task].rev };
   }
-  placeOf({ workspace, project = null }) {
+  async placeOf({ workspace, project = null }) {
     if (!plainId(workspace) || !(this.store.shared("workspaces.defs") ?? []).some((d) => d?.id === workspace && !d.error)) throw new Error("That workspace isn't there any more");
+    if (offSpaces((await this.files.assistant()).file).includes(workspace)) throw new Error("That workspace is switched off for your assistant: switch it on in Setup, or pick another");
     return { ws: workspace, project: typeof project === "string" && project && project.length <= 600 ? project : null };
   }
   // The first look at a task: the page's own mark, so it doesn't make another window's press stale.
@@ -78,6 +86,56 @@ export class Assistant {
     return { task: ask.task };
   }
 
+  // Its first message read again (assistant/again.mjs), with no lock held while it's read. The mark in the task's texts keeps
+  // every window from reading it twice; what was found before stays until something better is.
+  async again(a, id) {
+    const note = (fn) => this.files.editTasks(a, async (file) => {
+      const r = Object.hasOwn(file.tasks, id) ? file.tasks[id] : null, body = r ? (await this.files.bodies(a, [r]))[id] : null, next = body ? fn(r, body) : null;
+      // Not a change of the task: the Start card that asked stays good.
+      return next ? { file: putRow(file, { ...r, body: r.body + 1 }), bodies: { [id]: { ...body, again: next } } } : null;
+    });
+    let mark = null;
+    await note((r, body) => {
+      const now = Date.now(), key = r.refs?.[0] ? refKey(r.refs[0]) : null, src = (a.sources ?? []).find((s) => s.id === r.refs?.[0]?.source);
+      if (!wantsAgain(r, body, src, now)) return null;
+      return (mark = { state: null, text: "", at: null, ...(body.again?.key === key ? body.again : {}), key, reading: now });
+    });
+    if (!mark) return;
+    const got = await this.readAgain(a, id);
+    // Kept as long as the task has that message, also when Start was pressed meanwhile: what the agent was told isn't touched.
+    await note((r, body) => {
+      if (body.again?.reading !== mark.reading || refKey(r.refs[0]) !== mark.key) return null;
+      const good = got?.key === mark.key && ["same", "edited", "gone"].includes(got.state), known = ["edited", "gone"].includes(mark.state);
+      return { key: mark.key, state: good ? got.state : known ? mark.state : "unknown", text: good ? long(got.text, MESSAGE_MAX) : mark.text, at: Date.now(), reading: null };
+    });
+  }
+  async readAgain(a, id) {
+    const script = `${this.store.modsRoot()}/ws-switcher/assistant/again.mjs`;
+    try {
+      const r = await this.store.exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", script, a.ws, a.id, id], { timeout: AGAIN_RUN_MS - 30e3 });
+      return JSON.parse(String(r.stdout ?? "").trim().split("\n").pop());
+    } catch { return null; }
+  }
+
+  // What the assistant is told of a workspace. assistant.json counts; the tasks that lose their workspace come after it, and a
+  // stop in between leaves them to the next check, while none can start there meanwhile.
+  async space(a, ask) {
+    const asked = await this.store.handed(handPath(this.store.home(), a, plainId(ask.id) ? ask.id : "none")), id = String(ask.space ?? "");
+    if (!plainId(id) || !(this.store.shared("workspaces.defs") ?? []).some((d) => d?.id === id)) throw new Error("That workspace isn't there any more");
+    const key = typeof asked.off === "boolean" ? "off" : "line";
+    if (key === "line" && (typeof asked.line !== "string" || asked.line.trim().length > LINE_MAX)) throw new Error(`A line is ${LINE_MAX} characters at most`);
+    return this.files.lockedAssistant(async () => {
+      const { file, text } = await this.files.assistant();
+      if (!isAssistant(file, a)) throw new Error("It isn't your assistant any more");
+      const old = file.spaces[id] ?? { line: "", off: false };
+      if (old[key] !== asked.was) return { ...STALE, error: "Changed in another window: here it is as it is now" };
+      const next = { ...file, rev: file.rev + 1, spaces: { ...file.spaces, [id]: { ...old, [key]: key === "off" ? asked.off : line(asked.line, LINE_MAX) } } };
+      await this.files.saveAssistant(next, text);
+      if (key === "off" && asked.off) await this.files.editTasks(a, async (f) => { const g = leaveSpaces(f, offSpaces(next)); return g === f ? null : { file: g }; });
+      return { set: next.rev };
+    });
+  }
+
   // --- an agent on a task ---
 
   async start(a, ask) {
@@ -85,7 +143,7 @@ export class Assistant {
     const { file } = await this.files.tasks(a), at = pressed(file, ask.task, ask.rev);
     if (at.stale) { if (!at.row) throw new Error(GONE); return { ...STALE }; }
     if (!["suggested", "needs"].includes(at.row.state)) throw new Error("An agent is on it already");
-    const to = this.placeOf(asked), text = typeof asked.text === "string" ? asked.text.trim() : "";
+    const to = await this.placeOf(asked), text = typeof asked.text === "string" ? asked.text.trim() : "";
     if (!text) throw new Error("Say what the agent should do");
     if (text.length > START_MAX) throw new Error(`What the agent is told is over ${START_MAX} characters: shorten it`);
     const work = this.work();

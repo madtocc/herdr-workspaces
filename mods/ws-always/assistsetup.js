@@ -1,11 +1,13 @@
+// The assistant's parts of Setup: what it's told of your workspaces (SpacesPart, below), and the dialog that makes one.
+//
 // Make it your assistant…, and Stop being the assistant…: one small dialog, opened from an always-on agent's menu
 // (ws-agents) and from its Setup, as props { assistant: { ws, agent, name, stop } } of this mod, as tall as what it says. Only a press here makes or
 // stops one (the switcher's assistant.js does it), and it says first what changes.
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { shared, setShared, theme, home, readTextFile, closeOverlay, props, run } from "herdr";
+import { shared, setShared, theme, home, readTextFile, writeTextFile, closeOverlay, props, run } from "herdr";
 import { STORE_KEY, ANSWER_KEY, statePath, parseState, belongsTo } from "./alwaysfacts.js";
-import { MAKE_TURNS, openFindings, becomeWords } from "./assistfacts.js";
+import { MAKE_TURNS, openFindings, becomeWords, assistantPath, parseAssistant, handPath, LINE_MAX } from "./assistfacts.js";
 
 const WAIT_MS = 20e3;
 export const assistantDialog = (a, stop) => ({ mod: "ws-always", kind: "dialog", modal: true, width: 520, props: { assistant: { ws: a.ws, agent: a.id, name: a.name, stop } } });
@@ -74,5 +76,94 @@ export class AssistantDialog {
         .child(h_flex().w(56).h(30).px(10).flex_none().items_center().rounded(7).border_1().border_color(this.error ? t.blocked : t.input).bg(t.background).child(Input.new(this.turns).w_full().text_size(13).text_color(t.foreground)))))
       .when(Boolean(this.error), (el) => el.child(div().id("assistant-error").mt(6).text_size(12.5).text_color(t.blocked).child(this.error)))
       .child(h_flex().mt(18).gap(9).justify_end().child(btn("assistant-cancel", "Cancel", false, () => closeOverlay(props().overlay))).child(btn("assistant-go", stop ? "Stop being the assistant" : "Make it my assistant", true, (cx) => this.go(cx))));
+  }
+}
+
+const SPACES_ROWS = 20; // a page of workspaces; the rest are a press away
+
+// Your workspaces: each one's name, a line the person writes about it, and its switch. That, and its projects' names, is all
+// the assistant is told of it. A line is saved with Enter or when its box is left, a switch at once: each is an ask of its
+// own, with what was shown, so another window's change isn't written over. The lines are read from the assistant's own
+// file, never through shared state.
+export class SpacesPart {
+  constructor(host) { Object.assign(this, { host, key: null, set: null, file: null, reading: false, boxes: {}, asked: [], err: {} }); }
+  clear() { for (const b of Object.values(this.boxes)) b.box.release(); Object.assign(this, { key: null, set: null, file: null, boxes: {}, asked: [], err: {} }); }
+  told(id) { return this.file?.spaces[id] ?? { line: "", off: false }; }
+
+  tick(cx, a) {
+    const s = this.host.asst, key = this.host.isAssistant(a) && this.host.page.view(a) === "setup" ? `${a.ws}/${a.id}/${a.gen}` : null;
+    if (key !== this.key) { if (this.key) this.leave(cx); this.clear(); this.key = key; }
+    if (!key) return;
+    this.answers(cx);
+    if (!this.reading && (this.set !== s.set || this.host.defs().some((d) => !this.boxes[d.id]))) this.read(cx, a);
+  }
+  read(cx, a) {
+    this.reading = true;
+    const key = this.key, set = this.host.asst.set;
+    cx.spawn(async (cx) => {
+      try {
+        const file = parseAssistant(await readTextFile(assistantPath(home())).catch(() => null));
+        if (this.key !== key || file.corrupt) return;
+        const was = this.file;
+        this.file = file;
+        this.set = set;
+        for (const d of this.host.defs()) {
+          const now = this.told(d.id).line, b = this.boxes[d.id];
+          // What's being typed stays; a box nobody changed takes the line as it is now.
+          if (b) { if (was && b.box.value().trim() === (was.spaces[d.id]?.line ?? "") && b.box.value() !== now) b.box.set_value(now); continue; }
+          const box = InputState.new({ value: now, placeholder: "Write a line about it" });
+          box.on("change", (_e, cx) => { delete this.err[d.id]; cx.notify(); });
+          for (const e of ["submit", "blur"]) box.on(e, (_e, cx) => this.saveLine(a, d.id, cx));
+          this.boxes[d.id] = { box, a };
+        }
+      } finally { this.reading = false; cx.notify(); }
+    });
+  }
+  // Setup left with a line still in its box: saved, as leaving the box does.
+  leave(cx) { for (const [id, b] of Object.entries(this.boxes)) this.saveLine(b.a, id, cx); }
+  saveLine(a, id, cx) {
+    const line = this.boxes[id]?.box.value().trim() ?? "", was = this.told(id).line;
+    if (line === was || this.asked.some((x) => x.space === id && x.line === line)) return;
+    if (line.length > LINE_MAX) { this.err[id] = `That's ${line.length} of ${LINE_MAX} characters: shorten it`; cx.notify(); return; }
+    this.save(a, id, { line, was }, cx);
+  }
+  save(a, space, what, cx) {
+    if (!this.host.switcherHere()) { this.err[space] = "Show the sidebar to do this"; cx.notify(); return; }
+    const id = `${Date.now()}-as-${Math.random().toString(36).slice(2, 9)}`, at = Date.now(), job = { id, space, at, ...what };
+    delete this.err[space];
+    this.asked.push(job);
+    cx.spawn(async (cx) => {
+      try { await writeTextFile(handPath(home(), a, id), JSON.stringify(what), null); this.host.ask({ action: "assistant-space", ws: a.ws, agent: a.id, space, id }); }
+      catch { this.asked = this.asked.filter((x) => x !== job); this.err[space] = "It couldn't be saved: try again"; cx.notify(); }
+    });
+    cx.notify();
+  }
+  answers(cx) {
+    for (const job of [...this.asked]) {
+      const all = shared(ANSWER_KEY) ?? {}, x = all[job.id];
+      if (!x && Date.now() - job.at < WAIT_MS) continue;
+      if (x) { const left = { ...all }; delete left[job.id]; setShared(ANSWER_KEY, left); }
+      if (x?.ok) this.file = { ...this.file, spaces: { ...this.file?.spaces, [job.space]: { ...this.told(job.space), ...(job.off === undefined ? { line: job.line } : { off: job.off }) } } };
+      else { this.err[job.space] = x?.error ?? "No answer from the sidebar: try again"; this.set = null; }
+      this.asked = this.asked.filter((y) => y !== job);
+      cx.notify();
+    }
+  }
+
+  draw(t, a, ui) {
+    const head = [div().id("spaces-head").mt(22).text_size(13.5).font_medium().child("Your workspaces"),
+      div().mt(3).mb(6).text_size(12.5).text_color(t.muted).child("It knows these names, their projects' names and your line, and nothing else about them. One you switch off is never named to it and gets no task.")];
+    if (!this.file) return [...head, div().id("spaces-reading").text_size(12.5).text_color(t.muted).child("Reading…")];
+    const { rows, nav } = this.host.part(t, "spaces", this.host.defs(), SPACES_ROWS, ui);
+    return [...head, ...rows.map((d) => {
+      const asked = this.asked.find((x) => x.space === d.id && x.off !== undefined), on = !(asked ? asked.off : this.told(d.id).off), b = this.boxes[d.id], err = this.err[d.id], name = d.name ?? d.id;
+      return v_flex().id(`space-${d.id}`).flex_none().py(5).child(h_flex().gap(12).items_center()
+        .child(div().w(112).flex_none().truncate().text_size(13).font_medium().when(!on, (el) => el.text_color(t.muted)).child(name))
+        .child(h_flex().flex_1().min_w(0).h(30).px(10).items_center().rounded(7).border_1().border_color(err ? t.blocked : t.input).bg(t.background).when(Boolean(b), (el) => el.child(Input.new(b.box).w_full().text_size(13).text_color(on ? t.foreground : t.muted))))
+        .child(h_flex().id(`space-${d.id}-on`).w(36).h(30).flex_none().items_center().justify_center().tooltip(on ? `Switch ${name} off for your assistant` : `Switch ${name} on for your assistant`)
+          .when(Boolean(asked), (el) => el.opacity(0.6)).when(!asked, (el) => el.cursor_pointer().on_click((_e, cx) => this.save(a, d.id, { off: on, was: !on }, cx)))
+          .child(h_flex().w(28).h(16).px(2).items_center().rounded_full().bg(on ? t.ansi2 ?? "#3fae6a" : t.input).when(on, (el) => el.justify_end()).child(div().size(12).rounded_full().bg(on ? t.background : t.muted)))))
+        .when(Boolean(err), (el) => el.child(div().id(`space-${d.id}-err`).mt(3).pl(124).text_size(12).text_color(t.blocked).child(err)));
+    }), ...nav];
   }
 }

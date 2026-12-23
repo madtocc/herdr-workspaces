@@ -27,7 +27,7 @@ import {
 import { SetupPage } from "./setuppage.js";
 import { TaskPage } from "./taskpage.js";
 import { isAssistant } from "./assistfacts.js";
-import { AssistantDialog } from "./assistsetup.js";
+import { AssistantDialog, SpacesPart } from "./assistsetup.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
 import { foundRows, isOn, press, pressWho, takeOut, lookTicket, takeLook, saidNow, pickedRows, asksWho, whyNot, picked, tellApart, linkIn, restOf, linkTyped, linkLook, linkSays, linkAdd, nameWhy } from "./slackpick.js";
@@ -163,6 +163,7 @@ export default class Agent extends View {
     this.modelIn.on("change", (_e, cx) => cx.notify());
     this.page = new SetupPage(this);
     this.tasks = new TaskPage(this); // the assistant's, in the report's place
+    this.spaces = new SpacesPart(this); // Setup's Your workspaces, the assistant's too
     this.asst = null;                // who the assistant is (assistfacts projection), read once a tick and once a render
     if (checking()) return;
     this.lookAround(cx);
@@ -320,7 +321,8 @@ export default class Agent extends View {
       }
     }
     this.page.tick(cx);
-    if (this.showing()) this.tasks.tick(cx, this.agentOf(o));
+    if (this.showing()) { this.tasks.tick(cx, this.agentOf(o)); this.spaces.tick(cx, this.agentOf(o)); }
+    else if (this.spaces.key) this.spaces.tick(cx, null); // another screen: a line still in its box is saved
   }
 
   // wait: how long its answer may take, when that's longer than most.
@@ -1217,7 +1219,27 @@ export default class Agent extends View {
       .child(this.formFoot(t, editing ? ["always-edit-src-go", "Save source"] : ["always-add-go", "Add source"], editing ? "always-edit-src-close" : "always-add-close", (cx) => send({ source: fields() }, null, cx), null, { btn, busy }));
   }
 
-  // What the report, and the assistant's tasks, say first: { out, covered }, a line for each gap in what was read.
+  // Of a source that was read, what's missing: a conversation it can't read, or what a long break passed over.
+  partly(t, a) {
+    const out = [], srcs = a.sources ?? [];
+    const partial = srcs.filter((s) => s.view?.approved && (s.missing ?? []).length);
+    // Nothing is known of what wasn't read at all; where only a thread's replies or one message are missing, the rest is.
+    const unknown = (s) => { const l = s.missing.filter((g) => !g.part); return !l.length ? "" : ` Its selection is kept; nothing from ${l.length < s.missing.length ? l.map((g) => gapName(s, g)).join(", ") : l.length === 1 ? "it" : "them"} is known meanwhile.`; };
+    partial.forEach((s, i) => out.push(div().id(`always-part-${i}`).mb(4).text_size(12.5).text_color(t.blocked)
+      .child(`Not covered in ${s.title}: ${s.missing.map((g) => `${gapName(s, g)} (${g.why.replace(/_/g, " ")}${g.since ? ` since ${when(g.since)}` : ""})`).join(", ")}.${unknown(s)}`)));
+    const passed = srcs.filter((s) => s.view?.approved && (s.skipped ?? []).length);
+    passed.forEach((s, i) => out.push(div().id(`always-passed-${i}`).mb(4).text_size(12.5).text_color(t.working).child(`Not read in ${s.title}: ${s.skipped.join("; ")}. After a long break it goes back 14 days at most.`)));
+    return out;
+  }
+  // The one press of the assistant's heading (assistlook.js).
+  fix(a, { act }, cx) {
+    if (act === "accounts") this.openAccounts();
+    else if (act === "connectors") openConnectors(a.ws);
+    else if (act === "setup") { this.show("setup"); if ((a.sources ?? []).some((s) => !s.view?.approved)) this.page.details = true; cx.notify(); }
+    else if (act === "check") this.send({ action: "check-now", ws: a.ws, agent: a.id }, "run", cx);
+    else if (act === "resume") this.send({ action: "pause", ws: a.ws, agent: a.id, paused: false, watch: (a.watchStates ?? [])[0]?.id }, "run", cx);
+  }
+  // What the report says first: { out, covered }, a line for each gap in what was read. (The assistant's tasks: assistlook.js.)
   coverage(t, a, { link }) {
     const out = [];
     // Coverage first: a source never checked, or failing, is a gap, and "nothing needs you" is said only when every
@@ -1234,17 +1256,12 @@ export default class Agent extends View {
     // until when, the last good check, and where it's restored. Conversations it couldn't read: each one, kept.
     const waits = srcs.filter((s) => s.view?.approved && s.waiting && !s.lastError && s.meta?.connection);
     waits.forEach((s, i) => out.push(div().id(`always-wait-${i}`).mb(4).text_size(12.5).text_color(t.working).child(`${s.title}: ${s.waiting}${s.lastOk ? ` Last good check ${when(s.lastOk)}.` : ""}`)));
-    const partial = srcs.filter((s) => s.view?.approved && (s.missing ?? []).length);
-    // Nothing is known of what wasn't read at all; where only a thread's replies or one message are missing, the rest is.
-    const unknown = (s) => { const l = s.missing.filter((g) => !g.part); return !l.length ? "" : ` Its selection is kept; nothing from ${l.length < s.missing.length ? l.map((g) => gapName(s, g)).join(", ") : l.length === 1 ? "it" : "them"} is known meanwhile.`; };
-    partial.forEach((s, i) => out.push(div().id(`always-part-${i}`).mb(4).text_size(12.5).text_color(t.blocked)
-      .child(`Not covered in ${s.title}: ${s.missing.map((g) => `${gapName(s, g)} (${g.why.replace(/_/g, " ")}${g.since ? ` since ${when(g.since)}` : ""})`).join(", ")}.${unknown(s)}`)));
-    const passed = srcs.filter((s) => s.view?.approved && (s.skipped ?? []).length);
-    passed.forEach((s, i) => out.push(div().id(`always-passed-${i}`).mb(4).text_size(12.5).text_color(t.working).child(`Not read in ${s.title}: ${s.skipped.join("; ")}. After a long break it goes back 14 days at most.`)));
+    const partly = this.partly(t, a);
+    out.push(...partly);
     if ([...failing, ...waits].some((s) => s.view?.approved && s.meta?.connection && !s.behind)) out.push(h_flex().id("always-gap-conn").mb(6).child(link("always-gap-connectors", "Open Connectors", () => openConnectors(a.ws))));
     idle.forEach((s, i) => out.push(div().id(`always-idle-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(`${s.title}: its last read failed, and nothing is read ${a.paused ? "while the agent is paused" : "until a watch on it is active"}`)));
     unchecked.filter((s) => s.view?.approved).forEach((s, i) => out.push(div().id(`always-unchecked-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(s.checking ? `${s.title}: reading it for the first time, this can take a few minutes` : `${s.title}: not checked yet`)));
-    const covered = srcs.length === 0 || (!failing.length && !unchecked.length && !idle.length && !partial.length && !passed.length && !waits.length);
+    const covered = srcs.length === 0 || (!failing.length && !unchecked.length && !idle.length && !partly.length && !waits.length);
     return { out, covered };
   }
   // "Last looked at 09:02. Next at 09:32." ("" before the first check)

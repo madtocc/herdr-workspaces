@@ -12,7 +12,8 @@
 //
 // A row: { id, rev, state, why, from, kind, title, by, due, ws, project, maybe, refs, at, updated, seenAt, doneAt, doneBy,
 //          body, alert, finding, run, changed }. from: "<state>/<why>" that Put back or Undo returns to.
-// A body: { ask, texts: { "<source>/<id>": text }, start, result: { text, links, outcome }, question, reply, look, log }.
+// A body: { ask, texts: { "<source>/<id>": text }, start, result: { text, links, outcome }, question, reply, look, settled, log }.
+//          settled: why a check called it done. again: its first message read once more when Start opened (againView).
 //          ask: what's asked, in the check's own words. start: what the agent of the last Start was told.
 // The group a task is drawn in follows from its state (groupOf) and is never kept.
 import { ROOT, plainId, redact, statePath, isActive, dayKey, localIso, talkWords, REVIEW_RULES, corruptAside, positionOwner, ownPosition, applyReview, recordSkipped, useTurns } from "./alwaysfacts.js";
@@ -102,7 +103,7 @@ export function serializeTasks(file, now = Date.now()) {
   }
   return `${text}\n`;
 }
-export const emptyBody = () => ({ ask: "", texts: {}, start: null, result: null, question: null, reply: null, look: null, log: [] });
+export const emptyBody = () => ({ ask: "", texts: {}, start: null, result: null, question: null, reply: null, look: null, settled: null, log: [] });
 export function parseBody(text) {
   let j = null;
   try { j = JSON.parse(text ?? "null"); } catch { j = null; }
@@ -167,8 +168,22 @@ export function place(row, { ws, project = null }, now = Date.now()) {
   const next = { ...row, ws, project };
   return change(row, { ws, project, maybe: [], why: waitsFor(next) }, now);
 }
+// The workspaces switched off for the assistant: their open tasks ask again where they belong. One an agent is on goes on,
+// and keeps its workspace. The same file when there's nothing to change.
+export function leaveSpaces(file, off, now = Date.now()) {
+  const gone = new Set(off);
+  let f = file;
+  for (const r of gone.size ? Object.values(file.tasks) : []) {
+    if (!["suggested", "needs"].includes(r.state)) continue;
+    const maybe = arr(r.maybe).filter((id) => !gone.has(id)), out = gone.has(r.ws);
+    if (!out && maybe.length === arr(r.maybe).length) continue;
+    const next = { ...r, maybe, ...(out ? { ws: null, project: null } : {}) };
+    f = putRow(f, change(r, { ws: next.ws, project: next.project, maybe, why: waitsFor(next) }, now));
+  }
+  return f;
+}
 // Put away for good: its messages are remembered, so none comes back as a task. Undo forgets them.
-const refKey = (r) => `${r.source}/${r.id}`;
+export const refKey = (r) => `${r.source}/${r.id}`;
 export function putAway(file, row, now = Date.now()) {
   return { ...putRow(file, move(row, "away", null, { now })), gone: [...file.gone, ...arr(row.refs).map((r) => ({ k: refKey(r), at: now }))].slice(-GONE_MAX) };
 }
@@ -176,6 +191,24 @@ export function undoAway(file, row, now = Date.now()) {
   const keys = new Set(arr(row.refs).map(refKey));
   return { ...putRow(file, moveBack(row, now)), gone: file.gone.filter((g) => !keys.has(g.k)) };
 }
+
+// --- the workspaces it may name ---
+
+export const LINE_MAX = 200;
+export const offSpaces = (assistant) => Object.entries(assistant?.spaces ?? {}).filter(([, v]) => v.off).map(([id]) => id);
+const projectName = (p) => str(p).split("/").filter(Boolean).pop() ?? "";
+// A workspace's projects by name: { [name]: folder }. Two folders of one name can't be told apart by it, so neither is named.
+function projectsOf(def) {
+  const out = new Map();
+  for (const p of arr(def?.folders)) if (p !== def.root) { const n = line(projectName(p), 80); if (n) out.set(n, out.has(n) ? null : p); }
+  return new Map([...out].filter(([, p]) => p));
+}
+// All a check is told of the workspaces: [{ id, name, line, projects: [name] }], of those that are on and whose file reads.
+// Never a folder, a path or anything written in them. spaces: assistant.json's.
+export const placesFor = (defs, spaces = {}) => arr(defs).filter((d) => d && !d.error && plainId(d.id) && !spaces?.[d.id]?.off)
+  .map((d) => ({ id: d.id, name: line(d.name ?? d.id, 80), line: line(spaces?.[d.id]?.line, LINE_MAX), projects: [...projectsOf(d).keys()].slice(0, 40) }));
+// The folder of a project a check named, or null.
+export const folderOf = (defs, ws, name) => projectsOf(arr(defs).find((d) => d?.id === ws)).get(name) ?? null;
 
 // --- a check: what it's asked, and its answer checked and applied ---
 
@@ -228,7 +261,8 @@ export function taskPrompt({ agent, watch, observations, open = [], spaces = [],
     "title says what I have to do, starting with a verb. by is who asks. reason says in one or two sentences what is wanted, for somebody who hasn't read the message. needsAnswer: somebody waits for a message from me.",
     "deadline: an ISO time with its offset when one is stated, else null.",
     "alert: what their words want told right away, and a direct request to me they say nothing about, is alert; a promise with a deadline is track; the rest is recap.",
-    ...(spaces.length ? [`workspace: an id from these, or null when you can't tell. Never guess between two that both fit: null, and name both in maybe. ${JSON.stringify(spaces)}`] : []),
+    ...(spaces.length ? [`workspace: an id from these, or null when you can't tell. Never guess between two that both fit: null, and name both in maybe. Somebody who is in two of them doesn't tell you which: only what the message is about does. ${JSON.stringify(spaces)}`] : []),
+    ...(spaces.some((x) => x.projects.length) ? ["project: the name of one of that workspace's projects when the message is about it, else null."] : []),
     ...(open.length ? [`Open tasks: ${JSON.stringify(open.map((t) => ({ id: t.n, title: t.title, by: t.by, due: t.due, text: t.text })))}`] : []),
     `New messages: ${JSON.stringify(news)}`,
     ...TASK_RULES,
@@ -310,10 +344,15 @@ export function applyTasks(file, plan, { now = Date.now(), bodies = {} } = {}) {
     save(next, what ? logged({ ...body, texts }, what, now) : { ...body, texts });
   };
   for (const x of plan.attach) again(x.id, x.obs, null);
-  // A settled task says so and stays where it is. One that a message is older than the task's own last one can't settle.
+  // A settled task is done, unless an agent is on it: then it only says so. A message older than the task's own last one can't
+  // settle it, nor can one it holds already (put back, it stays back).
   for (const x of plan.settled) {
     const last = Math.max(0, ...arr(f.tasks[x.id]?.refs).map((r) => Date.parse(r.at) || 0));
-    if (Date.parse(x.obs.at) > last) again(x.id, [x.obs], "You seem to have answered this yourself");
+    if (Date.parse(x.obs.at) > last) {
+      again(x.id, [x.obs], "You seem to have answered this yourself");
+      const row = f.tasks[x.id];
+      if (["suggested", "needs"].includes(row?.state)) save(move(row, "done", null, { now, doneBy: "check" }), { ...out[x.id], settled: x.why || "The conversation shows it's done" });
+    }
     else news.push({ obs: x.obs, line: leftOut(x.obs) });
   }
   for (const n of [...plan.news, ...news]) if (n.line) f = { ...f, news: [...f.news, { source: n.obs.source, id: n.obs.id, line: n.line, at: now }] };
@@ -417,6 +456,37 @@ export function startText(row, body) {
   for (const max of [MESSAGE_MAX, 1500, 700]) { const t = say(max); if (t.length <= START_MAX) return t; }
   return say(300).slice(0, START_MAX);
 }
+// --- its first message, read again when Start opens (assistant/again.mjs) ---
+// Kept in the body as again: { key, state: same | edited | gone | unknown | null, text, at, reading }, reading being when a
+// read of it began. A read can cost a small Claude run, so one that was read isn't again for AGAIN_MS, and never while one runs.
+export const AGAIN_MS = 10 * 60e3, AGAIN_RUN_MS = 4 * 60e3;
+// The sources one message can be read from again.
+export const canReadAgain = (src) => src?.meta?.kind === "markdown" || (["slack", "github"].includes(src?.meta?.kind) && Boolean(src.meta.connection));
+export function wantsAgain(row, body, src, now = Date.now()) {
+  const ref = arr(row?.refs)[0], g = body?.again;
+  if (!ref || !["suggested", "needs"].includes(row.state) || !canReadAgain(src) || !body?.texts?.[refKey(ref)]) return false;
+  return g?.key !== refKey(ref) || (!(now - (g.reading ?? 0) < AGAIN_RUN_MS) && !(now - (g.at ?? 0) < AGAIN_MS));
+}
+// Whether a message reads as it did. One that was cut when it was kept is compared as far as it goes.
+export function sameMessage(was, now) {
+  const a = long(was, MESSAGE_MAX), b = long(now, MESSAGE_MAX * 2);
+  return a === b || (a.length > 270 && a.endsWith("…") && b.startsWith(a.slice(0, -1).trimEnd()));
+}
+// What the Start card says about it: { line, was, now, use }. was and now: both texts, when it was edited. use: the button that
+// puts the text as it is now in the box, or null.
+export function againView(row, body, now = Date.now()) {
+  const ref = arr(row?.refs)[0], kept = ref ? str(body?.texts?.[refKey(ref)]) : "";
+  if (!kept) return null;
+  const g = body.again?.key === refKey(ref) ? body.again : null, readAt = agoWords(row.at, now), at = agoWords(g?.at, now), it = row.refs.length > 1 ? "The first message" : "The message";
+  if (g?.state === "edited") return { line: `${it} was changed after Herdr read it. Your agent is told the text as it was, unless you use the new one.`, was: kept, now: g.text, use: "Use the new text" };
+  if (g?.state === "gone") return { line: `${it} was deleted after Herdr read it. Your agent is told the text as it was.`, was: null, now: null, use: null };
+  if (g && now - (g.reading ?? 0) < AGAIN_RUN_MS) return { line: `Read ${readAt}. Looking whether it changed since…`, was: null, now: null, use: null };
+  if (g?.state === "same") return g.text.length > kept.length ? { line: `Herdr kept only the start of it, and read the whole again ${at}.`, was: null, now: null, use: "Use the whole text" }
+    : { line: `Read ${readAt}, and the same ${at}.`, was: null, now: null, use: null };
+  return { line: `Read ${readAt}.${g?.state === "unknown" ? " It couldn't be read again just now." : ""}`, was: null, now: null, use: null };
+}
+// What the agent is told with that text in the place of the one kept.
+export const againText = (row, body) => startText(row, { ...body, texts: { ...body.texts, [body.again.key]: body.again.text } });
 // A short mark of an agent preset as Start showed it: another one now means its setup changed. Not a secret's hash.
 export function presetMark(p) {
   const s = JSON.stringify([p?.name ?? "", p?.scope ?? "", p?.command ?? "", p?.account ?? "", p?.body ?? ""]);
@@ -523,11 +593,11 @@ export const openFindings = (st) => Object.values(st?.findings ?? {}).filter((x)
 export const becomeWords = (n) => (n === 0 ? "" : n === 1 ? "The one thing it has open becomes a task." : `The ${NUMBERS[n] ?? n} things it has open become tasks.`);
 
 // What's published in shared state (kept in a file, for every window): who's asked what, by title only. Never a message, a
-// reply, a question or an answer. adopt: the tabs its starts made, for the switcher to claim and name.
+// reply, a question or an answer, nor the lines about the workspaces. off: the ids of those switched off. adopt: the tabs its starts made, for the switcher to claim and name.
 export function projection(assistant, file, { name = "", unread = [] } = {}) {
   if (!assistant || assistant.corrupt) return assistant?.corrupt ? { ws: null, agent: null, rev: 0, corrupt: assistant.corrupt } : null;
   if (!assistant.agent) return null;
-  const base = { ws: assistant.ws, agent: assistant.agent, gen: assistant.gen, name, set: assistant.rev };
+  const base = { ws: assistant.ws, agent: assistant.agent, gen: assistant.gen, name, set: assistant.rev, off: offSpaces(assistant) };
   if (file?.corrupt) return { ...base, rev: 0, damaged: file.corrupt, counts: { needs: 0, suggested: 0, working: 0, done: 0 }, unread, rows: {}, adopt: [] };
   const g = rowsOf(file), short = (r) => ({ id: r.id, rev: r.rev, title: r.title, by: r.by, ws: r.ws, due: r.due, state: r.state, why: r.why });
   const ran = Object.values(file.tasks).filter((r) => r.run?.tab && r.run.space && r.run.terminal && isOpen(r)).sort((x, y) => (y.run.started ?? 0) - (x.run.started ?? 0)).slice(0, 20);

@@ -31,7 +31,7 @@ import {
   positionOwner, ownPosition,
 } from "./alwaysfacts.js";
 import { MESSAGE_SEEN, OPEN_MAX, numbered, notGone, whereOf, openForCheck, askedOf, openCount, taskSchema, taskPrompt, validateTasks, applyTasks, noteBatch, finishPage,
-  toFindings, newsLine } from "./assistfacts.js";
+  toFindings, newsLine, placesFor, folderOf, offSpaces, leaveSpaces } from "./assistfacts.js";
 import { AssistFiles } from "./assistfiles.js";
 import { DIR as CONNECTORS_DIR, parseConnections, parseHolds, holdFor, holdWords } from "./connfacts.js";
 import { preflight } from "./pinfacts.js";
@@ -229,7 +229,7 @@ export class AlwaysRunner {
               if ((await this.read(asked)) != null) await this.exec("rm", ["-f", asked]).catch(() => {});
               continue;
             }
-            if (await this.files.is(a)) await this.files.sweepBodies(a, now).catch(() => {});
+            if (await this.files.is(a)) { await this.files.sweepDone(a, now).catch(() => {}); await this.files.sweepBodies(a, now).catch(() => {}); }
             const st = parseState((await this.read(statePath(this.home(), a))) ?? "");
             const sources = new Set();
             // Check now (the agent's screen): every source of a watch that isn't paused, stopped or expired, out of hours too.
@@ -405,7 +405,7 @@ export class AlwaysRunner {
           const r = own ? await this.sort(cur.a, cur.watch, obs, own, now) : await this.review(cur.a, cur.watch, obs, st0.findings, now);
           if (r.used !== false) turns++;
           if (!r.ok) {
-            await this.editState(cur.a, (st) => recordFailure(useTurns(st, r.used === false ? 0 : 1, now), sid, { error: r.error, kind: r.kind ?? "review", now }));
+            await this.editState(cur.a, (st) => recordFailure(useTurns(st, r.used === false ? 0 : 1, now), sid, { error: r.error, kind: r.kind ?? "review", now, own: true, until: r.until ?? null }));
             return { ok: false, error: r.error, turns };
           }
           const v = own ? validateTasks(r.review, r.given) : validateReview(r.review, obs, st0);
@@ -528,8 +528,10 @@ export class AlwaysRunner {
   // The assistant's turn: a page's messages sorted into tasks, beside those open now. As review(), with given: what the
   // answer is checked against.
   async sort(a, watch, obs, file, now) {
-    const rows = openForCheck(file), given = { observations: numbered(obs), open: askedOf(rows, await this.files.bodies(a, rows)) };
-    const r = await this.model(a, taskPrompt({ agent: a, watch, ...given, now }), { kind: "review", schema: taskSchema(given.observations.map((o) => o.n), given.open.map((t) => t.n)), file: ".review-prompt.txt", what: "review" });
+    const rows = openForCheck(file), spaces = placesFor(this.defs(), (await this.files.assistant()).file.spaces);
+    const given = { observations: numbered(obs), open: askedOf(rows, await this.files.bodies(a, rows)), spaces };
+    const schema = taskSchema(given.observations.map((o) => o.n), given.open.map((t) => t.n), spaces.map((x) => x.id), [...new Set(spaces.flatMap((x) => x.projects))]);
+    const r = await this.model(a, taskPrompt({ agent: a, watch, ...given, now }), { kind: "review", schema, file: ".review-prompt.txt", what: "review" });
     const out = this.reviewed(r);
     return out.ok ? { ...out, given } : out;
   }
@@ -539,8 +541,11 @@ export class AlwaysRunner {
     const { file, text } = await this.files.tasks(a);
     if (file.corrupt) throw new Error("its tasks file is damaged");
     const rows = [...plan.attach, ...plan.settled].map((x) => file.tasks[x.id]).filter(Boolean);
-    const r = applyTasks(file, plan, { now, bodies: await this.files.bodies(a, rows) }), id = `${Math.floor(now).toString(36)}-${(file.rev + 1).toString(36)}`;
-    await this.files.saveTasks(a, text, noteBatch(r.file, sid, { ...page, id }), r.bodies);
+    // A project by its folder from here on. A workspace switched off since the messages were sorted is taken back out.
+    const tasks = plan.tasks.map((t) => ({ ...t, project: t.project ? folderOf(this.defs(), t.ws, t.project) : null }));
+    const r = applyTasks(file, { ...plan, tasks }, { now, bodies: await this.files.bodies(a, rows) }), id = `${Math.floor(now).toString(36)}-${(file.rev + 1).toString(36)}`;
+    const kept = leaveSpaces(r.file, offSpaces((await this.files.assistant()).file), now);
+    await this.files.saveTasks(a, text, noteBatch(kept, sid, { ...page, id }), r.bodies);
     return id;
   }
   // The report the chat and the summaries read: the assistant's tasks are its findings there. texts: the messages with them.

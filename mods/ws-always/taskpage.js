@@ -7,7 +7,8 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
 import { shared, setShared, home, readTextFile, writeTextFile, terminals } from "herdr";
-import { tasksPath, parseTasks, bodyPath, parseBody, handPath, rowsOf, headingOf, stateWords, nextOf, aboutOf, dotOf, agoWords, agentFor, startText, presetMark, isOpen, CLOSING, START_MAX } from "./assistfacts.js";
+import { tasksPath, parseTasks, bodyPath, parseBody, handPath, rowsOf, stateWords, nextOf, aboutOf, dotOf, agoWords, agentFor, startText, againView, againText, wantsAgain, presetMark, isOpen, CLOSING, START_MAX } from "./assistfacts.js";
+import { lookOf } from "./assistlook.js";
 import { tasksDraw, tasksShown, listDraw, TASKS_OPEN } from "./alwayslistfacts.js";
 
 const ACT_KEY = "workspaces.notifications.act"; // the switcher's asks from a click (notif.js), shared with Needs you
@@ -18,7 +19,8 @@ const MESSAGE_SHOWN = 700; // characters of each message on a task; its link has
 const GROUPS = [["needs", "Needs you"], ["suggested", "Suggested"], ["working", "Working on it"], ["done", "Done"]];
 const base = (p) => String(p ?? "").split("/").filter(Boolean).pop() ?? "";
 const upper = (s) => s.slice(0, 1).toUpperCase() + s.slice(1);
-const lines = (text) => { const l = String(text ?? "").split("\n"); return { shown: l.slice(0, LINES_SHOWN), more: Math.max(0, l.length - LINES_SHOWN) }; };
+// Its lines stay one text: an element for each of 150 lines took a third of the whole page's draw.
+const lines = (text) => { const l = String(text ?? "").split("\n"); return { shown: l.slice(0, LINES_SHOWN).join("\n"), more: Math.max(0, l.length - LINES_SHOWN) }; };
 const linkName = (u) => { const pr = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:pull|issues)\/(\d+)/.exec(u); const s = pr ? `${pr[1]} #${pr[2]}` : u.replace(/^https:\/\/(www\.)?/, "").replace(/\/$/, ""); return s.length > 60 ? `${s.slice(0, 59)}…` : s; };
 
 export class TaskPage {
@@ -34,6 +36,7 @@ export class TaskPage {
   tick(cx, a) {
     const s = this.host.asst, key = this.host.isAssistant(a) ? `${a.ws}/${a.id}/${a.gen}` : null;
     if (key !== this.key) { const wanted = this.wanted; this.clear(); this.key = key; this.wanted = wanted; }
+    this.a = a;
     if (!key || this.reading) return;
     if (this.rev !== s.rev || (s.damaged ?? null) !== this.damaged) this.read(cx, a);
     else if (this.openId && this.bodyOf !== this.nameOfBody()) this.read(cx, a);
@@ -87,6 +90,8 @@ export class TaskPage {
     // An open task its group doesn't draw (further down, or opened from elsewhere) is drawn on top of it.
     const r = this.row(this.openId);
     this.shown = r ? words(r) : null;
+    const said = this.start && r && this.body ? againView(r, this.body, now) : null, cut = (s) => (s?.length > MESSAGE_SHOWN ? `${s.slice(0, MESSAGE_SHOWN)}…` : s)?.replace(/\s*\n\s*/g, " ");
+    this.again = said && { ...said, was: cut(said.was), now: cut(said.now), text: said.use ? againText(r, this.body) : null };
     this.wordsAt = now;
   }
 
@@ -105,17 +110,26 @@ export class TaskPage {
   // What was typed stays for the next time the card opens here.
   keep() { if (this.start && this.start.box.value() !== this.start.first) this.kept.set(this.start.id, this.start.box.value()); }
   drop() { this.start?.box.release(); this.start = null; }
-  close() { this.keep(); this.drop(); this.openId = null; this.body = null; this.bodyOf = null; this.said = null; this.shown = null; this.wants = null; }
+  close() { this.keep(); this.drop(); this.openId = null; this.body = null; this.bodyOf = null; this.said = null; this.shown = null; this.wants = null; this.allSpaces = false; }
   // Escape: the picker in the card first, then the card.
   escape() { if (this.start?.menu) this.start.menu = null; else this.close(); }
 
+  // The workspaces a task can go to: all but those switched off for the assistant, and first those a check found likely.
+  spaces(maybe = []) {
+    const off = new Set(this.host.asst?.off ?? []), l = this.host.defs().filter((d) => !off.has(d.id)), first = maybe.map((id) => l.find((d) => d.id === id)).filter(Boolean);
+    return [...first, ...l.filter((d) => !first.includes(d))];
+  }
   presets(ws) { return ws ? this.host.presetsFor(ws) : []; }
   makeStart(r) {
     const first = startText(r, this.body), told = r.run ? this.body.start : null, box = TextareaState.new({ value: this.kept.get(r.id) ?? told ?? first, rows: 6 });
     box.on("change", (_e, cx) => { this.err = null; cx.notify(); });
-    this.start = { id: r.id, rev: r.rev, n: r.run?.n ?? 0, ws: this.host.defs().some((d) => d.id === r.ws) ? r.ws : null, project: r.project, kind: r.kind, preset: null, mark: null, menu: null, box, first: told ?? first };
+    this.start = { id: r.id, rev: r.rev, n: r.run?.n ?? 0, ws: this.spaces().some((d) => d.id === r.ws) ? r.ws : null, project: r.project, maybe: r.maybe ?? [], kind: r.kind, preset: null, mark: null, menu: null, box, first: told ?? first };
     this.pickAgent(null);
-    if (!this.start.ws) this.start.menu = "in";
+    if (!this.start.ws) { this.start.project = null; this.start.menu = "in"; }
+    // Whether its message was edited or deleted since: asked beside the card, which is ready as it is. Not host.send, which
+    // takes one press at a time and would keep Start waiting.
+    const a = this.a, src = (a?.sources ?? []).find((s) => s.id === r.refs[0]?.source);
+    if (a && this.host.switcherHere() && wantsAgain(r, this.body, src)) this.host.ask({ action: "task-again", ws: a.ws, agent: a.id, task: r.id });
   }
   // The agent picked, as its setup is now: Start sends this mark, and one changed since is refused.
   pickAgent(name) {
@@ -163,12 +177,16 @@ export class TaskPage {
   // --- drawing ---
 
   draw(t, a, ui) {
-    const n = this.groups?.needs.count ?? 0, { covered, out: gaps } = this.host.coverage(t, a, ui), out = [];
+    const n = this.groups?.needs.count ?? 0, out = [];
     if (this.damaged) return [div().id("tasks-damaged").text_size(12.5).text_color(t.blocked).child(`Its tasks file is damaged (${this.damaged}). Nothing reads it or writes over it, and no message is checked. To go on with it set aside, press Stop being the assistant in Setup, then make it your assistant again.`)];
+    const look = lookOf(a, n);
     if (!this.groups) return [div().id("tasks-reading").text_size(12.5).text_color(t.muted).child("Reading its tasks…")];
-    out.push(div().id("tasks-head").text_size(17).font_semibold().child(n || covered ? headingOf(n) : "Nothing needs you from what could be read"));
-    if (gaps.length) out.push(v_flex().id("tasks-gaps").mt(6).children(gaps));
-    if (!n && covered) { const w = this.host.lookedWords(a); if (w) out.push(div().id("tasks-looked").mt(3).text_size(13).text_color(t.muted).child(w)); }
+    out.push(div().id("tasks-head").text_size(17).font_semibold().child(look.head));
+    if (look.sub) out.push(div().id("tasks-looked").mt(3).text_size(13).text_color(look.tone === "bad" && n ? t.blocked : t.muted).child(look.sub));
+    // One press helps, or none. It's the page's filled button only while no task has that place.
+    if (look.fix) out.push(h_flex().id("tasks-fix").mt(12).child(ui.main("tasks-fix-go", look.fix.label, !n && !this.openId, (cx) => this.host.fix(a, look.fix, cx), { off: ui.busy })));
+    const partly = this.host.partly(t, a);
+    if (partly.length) out.push(v_flex().id("tasks-gaps").mt(8).children(partly));
     const r = this.row(this.openId), drawn = Object.values(this.groups).some((g) => g.rows.some((x) => x.r.id === this.openId)), group = r && !drawn ? GROUPS.find(([k]) => k === (isOpen(r) ? this.groupOf(r) : "done"))?.[0] : null;
     for (const [k, name] of GROUPS) {
       const g = this.groups[k];
@@ -202,7 +220,8 @@ export class TaskPage {
   }
   dot(t, how) {
     const c = { ok: t.ansi2 ?? "#3fae6a", ask: t.working, bad: t.blocked, run: t.working, no: t.input }[how], ring = how === "run" || how === "no";
-    return div().size(8).mt(6).flex_none().rounded_full().when(ring, (el) => el.border(1.5).border_color(c)).when(!ring, (el) => el.bg(c));
+    const d = div().size(8).mt(6).flex_none().rounded_full();
+    return ring ? d.border(1.5).border_color(c) : d.bg(c);
   }
   words(t, x) { return v_flex().flex_1().min_w(0).child(div().text_size(13.5).font_medium().child(x.r.title)).child(div().text_size(12.5).text_color(t.muted).child(x.about)); }
   error(t, id) { return this.err?.id === id ? div().id("task-err").mt(8).text_size(12.5).text_color(t.blocked).child(this.err.text) : null; }
@@ -211,9 +230,10 @@ export class TaskPage {
     const r = x.r, id = `task-${r.id}`, err = this.error(t, r.id), open = (start) => (cx) => { this.open(r.id, a, { start }); cx.notify(); };
     const does = { pick: open(false), start: open(true), again: open(true), open: open(false), stop: (cx) => this.send(a, r, "task-stop", cx), back: (cx) => this.send(a, r, "task-back", cx) }[x.next?.act];
     const busy = ui.busy && ["stop", "back"].includes(x.next?.act);
-    return v_flex().id(id).flex_none().py(11).border_b(1).border_color(t.border).child(h_flex().gap(11).items_start()
-      .child(h_flex().id(`${id}-open`).flex_1().min_w(0).gap(11).items_start().cursor_pointer().on_click((_e, cx) => open(false)(cx)).child(this.dot(t, x.dot)).child(this.words(t, x)))
-      .when(Boolean(does), (el) => el.child(ui.main(`${id}-go`, x.next.label, first, does, { off: busy })))).when(Boolean(err), (el) => el.child(err));
+    // One element a line where there's no error to say: sixty of them are drawn at once.
+    let row = h_flex().gap(11).items_start().child(h_flex().id(`${id}-open`).flex_1().min_w(0).gap(11).items_start().cursor_pointer().on_click((_e, cx) => open(false)(cx)).child(this.dot(t, x.dot)).child(this.words(t, x)));
+    if (does) row = row.child(ui.main(`${id}-go`, x.next.label, first, does, { off: busy }));
+    return (err ? v_flex().child(row).child(err) : row).id(id).flex_none().py(11).border_b(1).border_color(t.border);
   }
 
   // The open task: what it is, then by where it stands: Which workspace, Start's card, or what there is to read.
@@ -240,8 +260,9 @@ export class TaskPage {
   label(t, id, text) { return div().id(id).mb(5).text_size(12).text_color(t.muted).child(text); }
 
   wherePart(t, a, r, ui) {
-    const defs = this.host.defs(), maybe = r.maybe.length && !this.allSpaces ? defs.filter((d) => r.maybe.includes(d.id)) : [], list = listDraw(maybe.length ? maybe : defs);
-    return [div().id("task-where").mb(11).child("Which workspace is this for?"),
+    const defs = this.spaces(r.maybe), likely = defs.filter((d) => (r.maybe ?? []).includes(d.id)), maybe = this.allSpaces ? [] : likely, list = listDraw(maybe.length ? maybe : defs);
+    if (!defs.length) return [div().id("task-where").child("Every workspace is switched off for your assistant. Switch one on in Setup.")];
+    return [div().id("task-where").mb(11).child(likely.length > 1 ? `It could be for ${likely.slice(0, -1).map((d) => d.name ?? d.id).join(", ")} or ${likely.at(-1).name ?? likely.at(-1).id}. Which one is it?` : "Which workspace is this for?"),
       h_flex().gap(7).flex_wrap().children(list.rows.map((d) => ui.btn(`task-in-${d.id}`, d.name ?? d.id, false, (cx) => this.send(a, r, "task-place", cx, { workspace: d.id, project: null }), { off: ui.busy })))
         .when(maybe.length > 0, (el) => el.child(ui.link("task-in-other", "Another…", (cx) => { this.allSpaces = true; cx.notify(); }))),
       ...(list.more ? [div().id("task-in-more").mt(6).text_size(11.5).text_color(t.muted).child(`${list.more} more not shown`)] : [])];
@@ -262,7 +283,10 @@ export class TaskPage {
     const open = parts.find((p) => p.id === s.menu && p.menu), wide = Math.max(30, Math.floor((Math.min(this.host.page.rightW(), 728) - 120) / 7.2));
     const tall = Math.min(300, Math.max(92, text.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / wide)), 0) * 20 + 24)), busy = ui.busy || this.handing;
     const why = !def ? "Pick a workspace first." : !presets.length ? `${def.name ?? def.id} has no agent to start. Add one in Agent presets.` : !text.trim() ? "Say what the agent should do." : text.length > START_MAX ? `That's ${text.length} of ${START_MAX} characters: shorten it.` : null;
-    return [h_flex().id("task-parts").mb(11).gap(7).flex_wrap().children(parts.map(chip)),
+    const g = this.again, used = g?.text != null && text === g.text, said = (label, words) => div().id(`task-${label}`).mt(6).text_size(13).child(div().text_size(12).text_color(t.muted).child(label === "was" ? "As it was" : "Now")).child(div().child(words));
+    return [...(g ? [v_flex().id("task-again-said").mb(11).child(div().text_size(12.5).text_color(g.was ? t.foreground : t.muted).child(g.line)).when(Boolean(g.was), (el) => el.child(said("was", g.was)).child(said("now", g.now)))
+      .when(Boolean(g.use), (el) => el.child(h_flex().mt(7).child(used ? this.note(t, "The text below has it.") : ui.btn("task-use-new", g.use, false, (cx) => { s.box.set_value(g.text); this.err = null; cx.notify(); }))))] : []),
+      h_flex().id("task-parts").mb(11).gap(7).flex_wrap().children(parts.map(chip)),
       ...(open ? [v_flex().id("task-menu").mb(11).gap(8).children(open.menu())] : []),
       this.label(t, "task-told", "What it's told. Change anything."),
       div().id("task-text").h(tall).child(Textarea.new(s.box).size_full().p(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(13).text_color(t.foreground)),
@@ -272,7 +296,7 @@ export class TaskPage {
         this.note(t, why ?? `In a tab in ${def.name ?? def.id}. You stay here, and its answer comes back on this task.`))];
   }
   inMenu(t, s, def, pick) {
-    const l = listDraw(this.host.defs()), folders = (def?.folders ?? []).filter((f) => f !== def.root), f = listDraw(folders), names = folders.map(base);
+    const l = listDraw(this.spaces(s.maybe)), folders = (def?.folders ?? []).filter((f) => f !== def.root), f = listDraw(folders), names = folders.map(base);
     const label = (p) => (names.filter((n) => n === base(p)).length > 1 ? p.split("/").filter(Boolean).slice(-2).join("/") : base(p));
     const to = (project) => pick(() => { s.project = project; s.menu = null; });
     return [this.host.chips(t, l.rows.map((d) => ({ id: `task-in-${d.id}`, label: d.name ?? d.id, on: d.id === s.ws, go: pick(() => { if (d.id !== s.ws) { s.ws = d.id; s.project = null; this.pickAgent(null); } if (!(d.folders ?? []).some((x) => x !== d.root)) s.menu = null; }) }))),
@@ -288,10 +312,11 @@ export class TaskPage {
     const start = (label, first) => ui.main("task-again", label, first, (cx) => { this.open(r.id, a, { start: true }); cx.notify(); });
     const tab = (first) => (r.run?.terminal && r.why !== "closed" && r.state !== "done" ? ui.main("task-tab", "Open its tab", first, (cx) => this.openTab(r, cx)) : null);
     const out = [];
+    if (r.state === "done" && r.doneBy === "check") out.push(this.label(t, "task-settled", b.settled ? `Settled: ${b.settled}` : "Settled by a later message"));
     if (b.ask && !b.result && !b.question) out.push(div().id("task-ask").mb(4).child(b.ask));
     if (went) out.push(this.label(t, "task-went", r.why === "result" ? stateWords(r, b) : { ask: "It asks", failed: "It failed", stopped: "You stopped it", closed: "Its tab was closed before it answered" }[r.why] ?? stateWords(r, b)));
     if ((b.result?.text || b.question) && said) {
-      out.push(v_flex().id("task-answer").children(said.shown.map((l) => div().child(l || " "))));
+      out.push(div().id("task-answer").child(said.shown));
       if (said.more) out.push(div().id("task-answer-more").mt(4).text_size(11.5).text_color(t.muted).child(`${said.more} more lines, in its tab`));
       if (b.result?.links?.length) out.push(h_flex().id("task-links").mt(8).gap(12).flex_wrap().children(b.result.links.map((u, i) => ui.link(`task-link-${i}`, linkName(u), (cx) => cx.open_url(u)))));
     }

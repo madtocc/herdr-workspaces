@@ -6,9 +6,9 @@
 // slow (a program, a model, git) runs while one is held.
 // The order of a change: a task's long texts under a new number, then tasks.json, whose row names that number. A stop in
 // between leaves the old texts in force and a file no row names, which sweepBodies removes an hour later.
-import { ROOT, LOCK_SH, lockPath, plainId } from "./alwaysfacts.js";
+import { ROOT, LOCK_SH, lockPath, plainId, dayKey } from "./alwaysfacts.js";
 import { assistantPath, assistantLock, parseAssistant, serializeAssistant, isAssistant, tasksPath, parseTasks, serializeTasks, emptyTasks, bodyDir, bodyName, bodyPath,
-  parseBody, serializeBody, handPath } from "./assistfacts.js";
+  parseBody, serializeBody, handPath, sweep } from "./assistfacts.js";
 
 const SWEEP_MS = 3600e3;
 
@@ -16,6 +16,7 @@ export class AssistFiles {
   constructor({ home, exec, readTextFile, writeTextFile }) {
     Object.assign(this, { home, exec, readTextFile, writeTextFile });
     this.swept = new Map(); // agent folder -> when its unnamed files were last removed
+    this.dayOf = new Map(); // agent -> the day its old tasks were last taken out
   }
   async read(path) { try { return await this.readTextFile(path); } catch { return null; } }
 
@@ -83,6 +84,17 @@ export class AssistFiles {
     });
   }
 
+  // Once a day: what's past its time leaves (done tasks after 14 days), also when nothing else changes the tasks.
+  async sweepDone(a, now = Date.now()) {
+    const key = `${a.ws}/${a.id}`, day = dayKey(now);
+    if (this.dayOf.get(key) === day) return false;
+    this.dayOf.set(key, day);
+    const past = (file) => { const s = sweep(file, now); return Object.keys(s.tasks).length < Object.keys(file.tasks).length ? s : null; };
+    const { file } = await this.tasks(a);
+    if (file.corrupt || !past(file)) return false;
+    await this.editTasks(a, async (f) => { const s = past(f); return s ? { file: s } : null; });
+    return true;
+  }
   // Once an hour: texts no row names, and what a press left behind, when they're older than an hour. A file a change is
   // about to name is newer than that, so this needs no lock; tasks.json is read first for the same reason.
   async sweepBodies(a, now = Date.now()) {
