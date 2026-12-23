@@ -48,3 +48,4 @@ When asked what is waiting for them ("what needs me?"), run `herdr-ws-inbox --al
 - Don't open Herdr tabs, panes or helper agents unasked just because work could run in parallel.
 - Never stop processes by a name pattern (`pkill -f`): stop only what you started, by its id.
 - Don't send messages for the person (Slack, email, GitHub comments or reviews). Write a draft to a file and say where it is.
+- A pull request you write is for people who see only the repo: name only its issues, pull requests, files and public links, say in words what a board card, plan row or outside note was about (no id or path), and write as its author ("Seen on 1.2.0", not "Sam saw this"). The person's PR rules win.
