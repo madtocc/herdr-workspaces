@@ -32,7 +32,8 @@
 // so it's followed too, and dropped first. notes: what's to know of some of them, "<what>.<their three characters each>" joined
 // by ",", or "<what>.*<those of the known it isn't about>". what: "<day base 36>", some later replies of theirs won't be found,
 // which matters until that day; "2<P>", they couldn't be read last time, and are read up to P; "0<P>", the same, but their first
-// read is still to come, from P on; "1<P>", so is that of these, which can be read. (Those two aren't among the known.) Earlier builds' read on:
+// read is still to come, from P on; "1<P>", so is that of these, which can be read. (Those two aren't among the known.) Two conversations with
+// the same three characters are never in the last three: they go in behind, by their ids. Earlier builds' read on:
 // "c3:<G>:<behind>[:<threads>]", "c2:<G>[:<threads>]" and "c1:<G>" (they don't say which conversations they're about: a DM or a
 // group DM couldn't be one).
 // A conversation the cursor isn't about (every one, with no cursor) is read from its start, lookbackDays before the source was
@@ -214,7 +215,7 @@ const followed = (m0?.threads ?? "").split(",").filter(Boolean).map((x) => { con
   .filter((x) => Object.hasOwn(channels, x.channel) && Number.isFinite(x.us) && followsAt(x));
 // The lowest position. One that couldn't be read doesn't count: it would have every thread asked for replies from days ago, each check.
 const lowest = (of) => Math.min(...live.map(([id, x]) => of(id, x)));
-const after = lowest((id, x) => x.P);
+const after = lowest((id, x) => x.P), wasAt = new Map([...at].map(([id, x]) => [id, x.P]));
 // A margin back, for replies too: what landed just before the last read finished, or while another of its runs was still
 // reading, is read again (seen ones aren't handed twice). Not where a first read starts, nor where one goes on after a break.
 const oldestOf = (id) => { const x = at.get(id); return x.first || x.was ? x.P : x.P - MARGIN_S * 1e6; };
@@ -398,13 +399,13 @@ for (const m of got.messages) {
   if (m.thread || m.replies > 0 || kept.has(m)) follow.set(key, { channel: m.channel, us: t, owed });
   else if (whole.has(m) && !follow.has(key)) follow.set(key, { channel: m.channel, us: t, owed, other: true });
 }
-// A thread left unread when the positions pass times its replies may have (they're all later than its message): a gap.
-const reached = lowest((id, x) => x.P);
+// A thread left unread when its conversation's position passes times its replies may have (they're all later than its message): a gap,
+// as what's older than that position isn't handed any more.
 for (const u of got.unopened) {
   const x = { channel: u.channel, us: us(u.ts), owed: true };
   if (x.us == null || !at.has(x.channel) || again(x)) continue;
   follow.set(`${x.channel}_${x.us}`, x);
-  if (reached > Math.max(after, x.us)) short.add(x.channel);
+  if (at.get(x.channel).P > Math.max(wasAt.get(x.channel), x.us)) short.add(x.channel);
 }
 const threads = [...follow.values()].filter(followsAt).map((x) => ({ ...x, rank: again(x) ? 2 : unread.has(x.channel) ? 1.8 : x.owed ? 0 : x.other ? 1.5 : 1 })).sort((a, b) => a.rank - b.rank || b.us - a.us);
 // Pushed out of the list: a gap too (one whose message comes again is judged then). Of a conversation that can't be read now it's
@@ -418,11 +419,12 @@ for (const id of dropped) if (!unread.has(id) && !until.has(id)) gaps.push({ ref
 const threadList = threads.slice(0, THREADS_MAX).map((x) => `${x.channel}_${x.us.toString(36)}${x.owed && x.rank < 2 ? "_o" : x.other ? "_x" : ""}`);
 // What's to know of some of them (the notes, above), those with the same together. Few positions apart (NOTES_MAX a kind): one more
 // goes by the next lower one, so some of it is read again and told apart as seen. tight: all of them may miss replies, until the last such day.
-const about = ids.filter((id) => !isDue(id)), marks = (l) => l.map(markOf).join("");
+// Two with the same three characters can't be told apart there: such a one goes by its id, with those behind.
+const about = ids.filter((id) => !isDue(id)), marks = (l) => l.map(markOf).join(""), twins = new Set(ids.filter((id, i) => ids.some((x, j) => j !== i && markOf(x) === markOf(id))));
 function notesOf(tight) {
   const by = new Map(), add = (what, id) => by.set(what, [...(by.get(what) ?? []), id]);
   for (const kind of ["0", "1", "2"]) {
-    const l = [...at].filter(([id]) => (isDue(id) ? (shut.has(id) ? "0" : "1") : shut.has(id) ? "2" : "") === kind), own = [...new Set(l.map(([, x]) => x.P))].sort((x, y) => x - y).slice(0, NOTES_MAX);
+    const l = [...at].filter(([id]) => !twins.has(id) && (isDue(id) ? (shut.has(id) ? "0" : "1") : shut.has(id) ? "2" : "") === kind), own = [...new Set(l.map(([, x]) => x.P))].sort((x, y) => x - y).slice(0, NOTES_MAX);
     for (const [id, x] of l) add(`${kind}${own.filter((p) => p <= x.P).at(-1).toString(36)}`, id);
   }
   if (tight) { if (until.size) by.set(Math.max(...until.values()).toString(36), about); } else for (const [id, day] of until) add(day.toString(36), id);
@@ -432,7 +434,7 @@ function notesOf(tight) {
 // with a part to finish); the front falls back to the first one that doesn't fit, whose messages then come again and are told apart
 // as seen. One that can't be read is in the notes.
 const first = ([id, x]) => (unread.has(id) ? 2 : x.E ? 1 : 0);
-const lag = [...at].filter(([id, x]) => (x.E || x.P !== front) && !isDue(id) && !shut.has(id)).sort((a, b) => first(b) - first(a) || a[1].P - b[1].P).map(([id, x]) => [`${id}_${x.P.toString(36)}${x.E ? `_${x.E.toString(36)}` : ""}`, x]);
+const lag = [...at].filter(([id, x]) => (twins.has(id) ? x.E || x.P !== front || isDue(id) : (x.E || x.P !== front) && !isDue(id) && !shut.has(id))).sort((a, b) => first(b) - first(a) || a[1].P - b[1].P).map(([id, x]) => [`${id}_${x.P.toString(36)}${x.E ? `_${x.E.toString(36)}` : ""}`, x]);
 const roomFor = (n) => CURSOR_MAX - 20 - 3 * about.length - threadList.join(",").length - n.length, fits = (n) => lag.map(([t]) => t).join(",").length <= roomFor(n);
 const noted = fits(notesOf(false)) ? notesOf(false) : notesOf(true), behind = [];
 for (const [t, x] of lag) if (behind.length < 40 && [...behind, t].join(",").length <= roomFor(noted)) behind.push(t); else front = Math.min(front, Math.max(x.P, reach));
