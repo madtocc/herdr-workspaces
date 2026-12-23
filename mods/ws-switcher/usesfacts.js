@@ -62,20 +62,28 @@ export function kindIn(words) {
 }
 // Which of the three a server is by its name, or null.
 export const kindByName = (server) => Object.keys(CONNECTORS).find((k) => slug(connName(server)).startsWith(k)) ?? kindIn(server);
-// The same by what it runs or its address, as Claude lists it. Folders are called anything, so only the path of the program or script
-// itself counts, or the folder it's run from: its own name there, and a folder on it that's called just that ("gmail/server.py") or
-// says it's a server ("gmail-mcp/dist/index.js"). What it's given to work on doesn't: a mail address, a database's address, another
-// file or folder.
-const SERVER_WORD = /(^|[^a-z])(mcp|servers?)([^a-z]|$)|[a-z0-9](MCP|Server)/i, SCRIPT = /\.([cm]?[jt]s|py|sh|rb|jar|exe)$/i, FROM = /^(--(directory|project|cwd|prefix)|-C)$/;
-const JUST = /^\W*(slack|gmail|google[-_ ]?(mail|suite|workspace|calendar)|gsuite|gcal)\W*$/i;
-function saysOf(w, before) {
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(w)) return /^[a-z0-9+.-]*(https?|ssh):/i.test(w) ? w.replace(/[?#].*$/, "").replace(/\/\/[^\/@]*@/, "//") : "";
-  if (/^[^@\s\/]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(w)) return "";
-  if (!/^(~|\.{1,2})?\//.test(w)) return w;
-  const l = w.split("/"), file = l.at(-1);
-  return before === undefined || SCRIPT.test(file) || FROM.test(before) ? l.filter((d, i) => i === l.length - 1 || SERVER_WORD.test(d) || JUST.test(d)).join(" ") : "";
+// The same by what it runs or its address, as Claude lists it. Folders are called anything, so of a path only its last name counts,
+// and a folder on it that's called just that ("gmail/server.py") or says it's a server ("gmail-mcp/dist/index.js"). What a server is
+// given to work on doesn't count: a mail address, a database's address, and a path after the program that's run, unless it's a script.
+const SERVER_WORD = /(^|[^a-z])(mcp|servers?)([^a-z]|$)|[a-z0-9](MCP|Server)/i, SCRIPT = /\.([cm]?[jt]s|py|sh|rb|php|pl|jar|dll|exe)$/i;
+const JUST = /^\W*(slack|gmail|google[-_ ]?(mail|suite|workspace|calendar)|gsuite|gcal)\W*$/i, PATH = /^(~|\.{1,2}|\$\{?\w+\}?)?\//;
+// Words that only run what comes after them; flags that say where it is; flags that have no value of their own.
+const RUNS = /^(node|nodejs|npx|npm|pnpm|pnpx|yarn|bun|bunx|deno|tsx|ts-node|nodemon|uv|uvx|pipx|python[\d.]*|py|poetry|ruby|php|perl|java|dotnet|cargo|go|docker|podman|env|sudo|sh|bash|zsh|cmd|powershell|pwsh|cd|exec|run|start|dlx|x|tool|--|&&|;)$/i;
+const FROM = /^(--(directory|project|cwd|prefix|dir|from|spec|package)|-C|-p)$/, ALONE = /^(-[yqitucm]|-it|-lc|--(yes|quiet|silent|rm|interactive|init))$/;
+function saysOf(l) {
+  let given = false;
+  return l.map((word, i) => {
+    const w = word.replace(/^["'(]+|["')]+$/g, ""), before = l[i - 1] ?? "", path = PATH.test(w), parts = w.replace(/\/+$/, "").split("/"), last = parts.at(-1), runs = RUNS.test(path ? last : w);
+    if (runs) given = false;
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(w)) return /^[a-z0-9+.-]*(https?|ssh):/i.test(w) ? w.replace(/[?#].*$/, "").replace(/\/\/[^\/@]*@/, "//") : "";
+    if (/^[^@\s\/]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(w)) return "";
+    const counts = !given || SCRIPT.test(last) || FROM.test(before);
+    // The program itself: the first word that isn't a flag, what a flag may be given, or one that runs the next.
+    if (!runs && !w.startsWith("-") && (!before.startsWith("-") || ALONE.test(before) || before === "--")) given = true;
+    return !path ? w : counts ? parts.filter((d, k) => k === parts.length - 1 || SERVER_WORD.test(d) || JUST.test(d)).join(" ") : "";
+  }).join(" / ");
 }
-const kindByCommand = (command) => kindIn(String(command).split(/\s+/).flatMap((w) => (/:\/\//.test(w) ? [w.replace(/^[^:=\s]*=/, "")] : w.split("="))).map((w, i, l) => saysOf(w, l[i - 1])).join(" / "));
+const kindByCommand = (command) => kindIn(saysOf(String(command).split(/\s+/).flatMap((w) => (/:\/\//.test(w) ? [w.replace(/^[^:=\s]*=/, "")] : w.split("="))).filter(Boolean)));
 const mark = (s) => [...String(s)].reduce((h, c) => Math.imul(h ^ c.codePointAt(0), 16777619) >>> 0, 2166136261).toString(36);
 // One of the three keeps claude.ai's own connector under its plain id, and every other server under one of its own. A project's:
 // one for that project alone.

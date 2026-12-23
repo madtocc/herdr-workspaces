@@ -42,6 +42,9 @@ function projectOf(account, folder) {
   for (const d of places) add(yours, all[d]?.mcpServers);
   return { trusted: places.some((d) => all[d]?.hasTrustDialogAccepted === true), own: new Set([...places.flatMap((d) => names(all[d]?.mcpServers)), ...asked.keys()]), asked, yours };
 }
+const endOf = (s) => String(s?.url ?? [s?.command ?? "", ...(Array.isArray(s?.args) ? s.args : [])].join(" ")).replace(/\s+/g, " ").trim();
+// One server, written twice: also alike in what isn't listed, since a tool is often switched on there.
+const same = (a, b) => JSON.stringify([endOf(a), a?.env ?? {}, a?.headers ?? {}]) === JSON.stringify([endOf(b), b?.env ?? {}, b?.headers ?? {}]);
 // Whether Claude's list shows this name with the command or address of one of these servers. A ${VAR} in one stands for anything.
 function shows(text, name, servers = []) {
   const flat = (s) => s.replace(/\s+/g, " ").trim();
@@ -54,7 +57,7 @@ function shows(text, name, servers = []) {
     return l.length - parts[last].length >= at && l.endsWith(parts[last]);
   };
   const lines = text.split("\n").filter((l) => l.startsWith(`${name}: `)).map((l) => flat(l.slice(name.length + 2).replace(/ - [^-]*$/, "").replace(/ \((HTTP|SSE|WS)\)$/i, "")));
-  return servers.some((s) => { const end = flat(String(s?.url ?? [s?.command ?? "", ...(Array.isArray(s?.args) ? s.args : [])].join(" "))); return Boolean(end) && lines.some((l) => like(l, end.split(/\$\{[^}]*\}/))); });
+  return servers.some((s) => { const end = endOf(s); return Boolean(end) && lines.some((l) => like(l, end.split(/\$\{[^}]*\}/))); });
 }
 const UNTRUSTED = { servers: null, why: "trust" };
 
@@ -86,7 +89,7 @@ async function tools(account, folder) {
   if (!p) return { servers: got.servers, names: null };
   // This run had the person's of that name, and an agent gets the project's, now or as soon as it's approved in its tab: these aren't
   // its tools, so they can't be read.
-  const unsure = out.filter((n) => yours.has(n) && !(theirs(n) && shows(got.text, n, asked.get(n)))).flatMap(rulesOf), seen = p.tools.filter((t) => !unsure.some((r) => t.startsWith(`${r}__`)));
+  const unsure = out.filter((n) => yours.has(n) && !(theirs(n) && asked.get(n).every((s) => yours.get(n).some((y) => same(s, y))))).flatMap(rulesOf), seen = p.tools.filter((t) => !unsure.some((r) => t.startsWith(`${r}__`)));
   const more = p.servers.filter((s) => !got.servers.some((x) => x.name === s.name)).map((s) => ({ name: s.name, state: s.status === "connected" ? "ok" : /auth/i.test(s.status) ? "auth" : "failed" }));
   // One with a tool that says Slack, Gmail or Google Calendar is one of the three, whatever it's called.
   const byTools = (s) => rulesOf(s.name).flatMap((r) => p.tools.filter((t) => t.startsWith(`${r}__`)).map((t) => kindIn(t.slice(r.length + 2)))).find(Boolean);
