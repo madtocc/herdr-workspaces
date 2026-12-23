@@ -46,7 +46,9 @@ export class Conns {
   with(e, got) {
     const now = this.w.clock();
     if (!got) return { ...e, failed: now, reading: null };
-    return got.servers ? { ...e, at: now, servers: got.servers, failed: null, why: null, reading: null } : { ...e, at: now, servers: null, failed: now, why: got.why, reading: null, tools: null };
+    // A list says no tools: what a start knew one by is kept.
+    const kind = (s) => s.kind ?? (e.servers ?? []).find((x) => x.name === s.name && x.project === s.project)?.kind;
+    return got.servers ? { ...e, at: now, servers: got.servers.map((s) => (kind(s) ? { ...s, kind: kind(s) } : s)), failed: null, why: null, reading: null } : { ...e, at: now, servers: null, failed: now, why: got.why, reading: null, tools: null };
   }
   // The tools of the three an agent can only read with, the same way.
   async lookTools(a, at) {

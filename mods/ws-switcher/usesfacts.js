@@ -8,7 +8,7 @@
 //       servers of its own, in Claude's settings for it or in its .mcp.json. project: a mark of that folder, on those alone.
 //       why: "trust" when Claude doesn't trust the folder yet: nothing is started there, so there's no list
 //       names: the tools of the three below, as Claude calls them. failed: when a read last failed, null once one didn't.
-//       kind: slack | gmail | googlecalendar, for one known by its address, which itself isn't kept
+//       kind: slack | gmail | googlecalendar, for one known by its address, its command or its tools, which aren't kept
 //   assistant.json's uses   only what the person changed in Setup: { [id]: { on, rules } }, rules being what turns it off, so
 //       that holds also while no list can be read
 //   a task's texts' uses    what the person changed on its Start card, for that task alone: { [id]: on }
@@ -17,8 +17,9 @@
 // an agent can only read with it: every tool that isn't in Herdr's own read list (connfacts.js) is denied by name, from the tools
 // it has just before the start. When those can't be read, or none of them is on that list, the whole connector is denied. All of
 // that goes for every server of those three, wherever it comes from (claude.ai, a plugin, added by hand, a project): known by its
-// address, else by a name that begins with one of theirs, and each with its own switch. A project's own is never the account's of
-// the same name: it begins off whatever Setup says. With no list to go by, an agent starts with no connector at all.
+// address, by a word of its name, its command or address, or, at a start, by its tools' names, and each with its own switch. A
+// project's own is never the account's of the same name: it begins off whatever Setup says. With no list to go by, an agent starts
+// with no connector at all.
 import { CONNECTORS, presetMark } from "./assistfacts.js";
 import { READ_TOOLS, WRITE_TOOLS } from "./connfacts.js";
 
@@ -53,8 +54,16 @@ const slug = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 // What one is kept by. The same for a connector and a server the person added for the same service: they have one switch.
 // Not so for the three (idOf).
 export const connId = (server) => { const s = slug(connName(server)).slice(0, 80); return ID.test(s) ? s : "other"; };
+// Which of the three some words speak of ("acme-slack", "@acme/server-gmail", "send_gmail_message"), or null. Not a calendar as
+// such: other services have one of their own.
+export function kindIn(words) {
+  const t = ` ${String(words ?? "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ")} `;
+  return / slack /.test(t) ? "slack" : / (gmail|google mail|google workspace|gsuite) /.test(t) ? "gmail" : / (gcal|google calendar|googlecalendar) /.test(t) ? "googlecalendar" : null;
+}
 // Which of the three a server is by its name, or null.
-const kindByName = (server) => Object.keys(CONNECTORS).find((k) => slug(connName(server)).startsWith(k)) ?? null;
+const kindByName = (server) => Object.keys(CONNECTORS).find((k) => slug(connName(server)).startsWith(k)) ?? kindIn(server);
+// The same by what it runs or its address, as Claude lists it: of a file only its own name, since folders are called anything.
+const kindByCommand = (command) => kindIn(String(command).split(/\s+/).map((w) => (/^[a-z]+:\/\//i.test(w) ? w.replace(/[?#].*$/, "").replace(/\/\/[^\/@]*@/, "//") : /^(~|\.{1,2})?\//.test(w) ? w.split("/").pop() : w)).join(" "));
 const mark = (s) => [...String(s)].reduce((h, c) => Math.imul(h ^ c.codePointAt(0), 16777619) >>> 0, 2166136261).toString(36);
 // One of the three keeps claude.ai's own connector under its plain id, and every other server under one of its own. A project's:
 // one for that project alone.
@@ -75,12 +84,12 @@ export const readOnly = (id) => Boolean(kindOf(id));
 export function parseList(text) {
   const out = [];
   for (const l of String(text ?? "").split("\n")) {
-    const m = /^(claude\.ai .+?): https?:\/\/.* - (.+)$/.exec(l) ?? /^(\S.*?): .* - (.+)$/.exec(l);
+    const m = /^(claude\.ai .+?): (https?:\/\/.*) - (.+)$/.exec(l) ?? /^(\S.*?): (.*) - (.+)$/.exec(l);
     if (!m || m[1].length > NAME_MAX) continue;
     // The address is looked at here and dropped: it may hold a key, and nothing further needs it.
     const hosts = [...l.slice(m[1].length).matchAll(/https?:\/\/(?:[^\/\s@?#]*@)?([A-Za-z0-9.-]+)/g)].map((x) => x[1].toLowerCase().replace(/\.+$/, ""));
-    const kind = hosts.map((h) => own(HOSTS, h)).find(Boolean);
-    out.push({ name: m[1], state: /pending approval/i.test(m[2]) ? "pending" : /connected/i.test(m[2]) && !/not connected/i.test(m[2]) ? "ok" : /auth/i.test(m[2]) ? "auth" : /fail|not connected|error/i.test(m[2]) ? "failed" : "", ...(kind ? { kind } : {}) });
+    const kind = hosts.map((h) => own(HOSTS, h)).find(Boolean) ?? kindByCommand(m[2]);
+    out.push({ name: m[1], state: /pending approval/i.test(m[3]) ? "pending" : /connected/i.test(m[3]) && !/not connected/i.test(m[3]) ? "ok" : /auth/i.test(m[3]) ? "auth" : /fail|not connected|error/i.test(m[3]) ? "failed" : "", ...(kind ? { kind } : {}) });
   }
   return out;
 }
@@ -168,11 +177,11 @@ export const cleanShown = (v) => (obj(v) ? cleanUses(v) : null);
 //   shown: what the card showed (null: it couldn't name them, and then the agent gets none)   uses: Setup's
 //   servers: what there is now, in the folder it starts in   tools: the three's tools now, null when they couldn't be read
 //   without: the ones the card said the agent wouldn't get
-// more: connectors it would get that the card didn't show. blind: ones shown on that it wouldn't get, unsaid. With either,
-// nothing should start.
+// more: connectors it would get that the card didn't show. blind: ones shown on that it wouldn't get, unsaid. turned: ones shown
+// on as any other that are one of the three by their tools. With any, nothing should start.
 export function grant({ shown = null, uses = {}, servers = [], tools = null, without = [] }) {
-  if (!shown) return { deny: [ALL_RULE], more: [], blind: [] };
-  const deny = new Set(), more = [], blind = [], all = (l) => l.forEach((r) => deny.add(r));
+  if (!shown) return { deny: [ALL_RULE], more: [], blind: [], turned: [] };
+  const deny = new Set(), more = [], blind = [], turned = [], all = (l) => l.forEach((r) => deny.add(r));
   const now = connectorsOf(servers), nowOf = (id) => now.find((c) => c.id === id);
   // What a server that's there now and shown on goes by: an old rule of another one by the same name mustn't take it away.
   const given = new Set(now.filter((c) => c.read && own(shown, c.id)?.on && !without.includes(c.id)).flatMap((c) => c.rules)), old = (l) => all(l.filter((r) => !given.has(r)));
@@ -190,12 +199,16 @@ export function grant({ shown = null, uses = {}, servers = [], tools = null, wit
   for (const [id, u] of Object.entries(uses)) if (!u.on && !own(shown, id)?.on) old(u.rules);
   for (const [id, s] of Object.entries(shown ?? {})) if (!s.on && !readOnly(id)) all(s.rules);
   for (const c of now) {
-    if (c.read) continue;
+    if (c.read) {
+      // Shown on as any other, and by its tools it's one of the three.
+      if (!own(shown, c.id) && Object.entries(shown).some(([id, s]) => s.on && !readOnly(id) && c.rules.some((r) => s.rules.includes(r)))) turned.push(c.name);
+      continue;
+    }
     const s = own(shown, c.id);
     if (s ? !s.on : !isOn(c.id, uses)) all(c.rules);
     else if (!c.rules.every((r) => s?.rules.includes(r))) more.push(c.name);
   }
-  return { deny: [...deny].sort(), more, blind };
+  return { deny: [...deny].sort(), more, blind, turned };
 }
 
 // --- words ---

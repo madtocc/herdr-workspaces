@@ -128,6 +128,7 @@ export class AssistWork {
     const now = account ? await this.conns.tools(a, { account, folder: this.folderOf(asked.ws, asked.project) }) : null, servers = now?.servers;
     if (!servers) throw new Error("Herdr can't tell any more what its account has. Look again.");
     const g = grant({ shown, uses: file.uses, servers, tools: now.names ?? null, without });
+    if (g.turned.length) throw new Error(`${listed(g.turned)} can write in Slack, Gmail or Google Calendar, so ${g.turned.length === 1 ? "it's" : "they're"} off now. Look again.`);
     if (g.more.length) throw new Error(`It would have ${listed(g.more)} now, which wasn't in the list. Look again.`);
     const named = (id) => connectorsOf(servers).find((c) => c.id === id)?.name ?? nameOf(id);
     if (g.blind.length) throw new Error(`${listed(g.blind.map(named))} couldn't be read just now, so its agent would start without ${g.blind.length === 1 ? "it" : "them"}. Press Start again if that's fine.`);

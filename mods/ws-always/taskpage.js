@@ -228,6 +228,7 @@ export class TaskPage {
 
   // --- presses ---
 
+  starting(ui) { return ui.busy && this.host.pending?.what === "task-start"; }
   send(a, r, action, cx, extra = {}, wait) {
     if (this.host.pending) return;
     this.err = null;
@@ -356,10 +357,10 @@ export class TaskPage {
   line(t, a, x, ui, first) {
     const r = x.r, id = `task-${r.id}`, err = this.error(t, r.id), open = (start) => (cx) => { this.open(r.id, a, { start }); cx.notify(); };
     const does = { pick: open(false), start: open(true), again: open(true), open: open(false), write: (cx) => this.send(a, r, "task-write", cx), stop: (cx) => this.send(a, r, "task-stop", cx), back: (cx) => this.send(a, r, "task-back", cx) }[x.next?.act];
-    const busy = ui.busy && ["stop", "back", "write"].includes(x.next?.act);
+    const starting = this.starting(ui) && this.pressed === r.id, busy = starting || (ui.busy && ["stop", "back", "write"].includes(x.next?.act));
     // One element a line where there's no error to say: sixty of them are drawn at once.
     let row = h_flex().gap(11).items_start().child(h_flex().id(`${id}-open`).flex_1().min_w(0).gap(11).items_start().cursor_pointer().on_click((_e, cx) => open(false)(cx)).child(this.dot(t, x.dot)).child(this.words(t, x)));
-    if (does) row = row.child(ui.main(`${id}-go`, x.next.label, first, does, { off: busy }));
+    if (does) row = row.child(ui.main(`${id}-go`, starting ? "Starting…" : x.next.label, first, does, { off: busy }));
     return (err ? v_flex().child(row).child(err) : row).id(id).flex_none().py(11).border_b(1).border_color(t.border);
   }
 
@@ -436,8 +437,8 @@ export class TaskPage {
       this.label(t, "task-told", "What it's told. Change anything."),
       div().id("task-text").h(tall).child(Textarea.new(s.box).size_full().p(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(13).text_color(t.foreground)),
       div().id("task-closing").mt(6).text_size(11.5).text_color(t.dim).child(`Herdr adds: ${how.on ? CARD_CLOSING : CLOSING}`),
-      this.foot(ui.main("task-start", ui.busy && this.host.pending?.what === "task-start" ? "Starting…" : "Start", true, (cx) => this.go(a, r, cx), { off: busy || Boolean(why) }),
-        ui.btn("task-not-now", "Not now", false, (cx) => { this.close(); cx.notify(); }),
+      this.foot(ui.main("task-start", this.starting(ui) ? "Starting…" : "Start", true, (cx) => this.go(a, r, cx), { off: busy || Boolean(why) }),
+        ui.btn("task-not-now", "Not now", false, (cx) => { this.close(); cx.notify(); }, { off: busy }), // it can't take a Start back
         this.note(t, why ?? (how.on ? `A card on ${whose(def.name ?? def.id)} board, ending in a draft pull request.` : how.why && s.kind === "code" ? how.why : `In a tab in ${def.name ?? def.id}. You stay here, and its answer comes back on this task.`)))];
   }
   inMenu(t, s, def, pick) {
