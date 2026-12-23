@@ -12,15 +12,18 @@
 // US dollars per million tokens: in, cw (cache write, 5-minute), cw1h (cache write,
 // 1-hour), cr (cache read), out. `long`: the price of a call whose prompt (in, cache
 // write and cache read together) is over `over` tokens. `fast`: what fast mode
-// multiplies the price by. A model that isn't here gets no estimate: no cost, never $0.
+// multiplies the price by. A model newer than every one of its line here is priced as the
+// newest of them until it has a line of its own (standIn(), which says so); any other model
+// that isn't here gets no estimate: no cost, never $0.
 //
 // Claude: Anthropic's prices from the claude-api skill (its model table, cached
 // 2026-11-03, and shared/prompt-caching.md: a 5-minute write is 1.25x input, a 1-hour
 // one 2x, a read 0.1x input except where it names another price; Opus 5.5's fast mode
 // is 2x), matching models.dev; checked 2026-12-09 against Claude Code's own reported
-// costs (an estimate from the transcript's tokens came to the same cent).
+// costs (an estimate from the transcript's tokens came to the same cent). Opus 5.6 and
+// Sonnet 5.6: Anthropic's pricing and fast mode pages, read 2026-12-23.
 // OpenAI and Google: models.dev (OpenCode's copy of it, ~/.cache/opencode/models.json,
-// as of 2026-11-28), read 2026-12-09; `long` is its context tier. Google has no
+// as of 2026-11-28), read 2026-12-09 (gpt-6.3-astra: 2026-12-23); `long` is its context tier. Google has no
 // cache-write price there; a write is priced as input where none is given.
 const CLAUDE = (inp, cr, out, more = {}) => ({ in: inp, cw: inp * 1.25, cw1h: inp * 2, cr, out, ...more });
 const OPENAI = (inp, cw, cr, out, long) => ({ in: inp, cw: cw ?? inp, cr, out, ...(long ? { long: { over: 272000, in: long[0], cw: long[1] ?? long[0], cr: long[2], out: long[3] } } : {}) });
@@ -31,16 +34,19 @@ export const RATES = {
   "claude-mythos-5-1": CLAUDE(10, 0.25, 50),
   "claude-fable-5": CLAUDE(10, 1, 50),
   "claude-mythos-5": CLAUDE(10, 1, 50),
+  "claude-opus-5-6": CLAUDE(4, 0.2, 20, { fast: 2 }),
   "claude-opus-5-5": CLAUDE(4, 0.2, 20, { fast: 2 }),
   "claude-opus-5": CLAUDE(5, 0.5, 25),
   "claude-opus-4-8": CLAUDE(5, 0.5, 25),
   "claude-opus-4-7": CLAUDE(5, 0.5, 25),
   "claude-opus-4-6": CLAUDE(5, 0.5, 25),
+  "claude-sonnet-5-6": CLAUDE(2, 0.1, 10),
   "claude-sonnet-5-5": CLAUDE(2, 0.1, 10),
   "claude-sonnet-5": CLAUDE(2, 0.2, 10),
   "claude-sonnet-4-6": CLAUDE(3, 0.3, 15),
   "claude-haiku-5-5": CLAUDE(0.1, 0.01, 0.5, { long: { over: 100000, ...CLAUDE(0.5, 0.05, 2.5) } }),
   "claude-haiku-4-5": CLAUDE(1, 0.1, 5),
+  "gpt-6.3-astra": OPENAI(8, 10, 0.4, 40, [16, 20, 0.8, 60]),
   "gpt-6.2-astra": OPENAI(8, 10, 0.4, 40, [16, 20, 0.8, 60]),
   "gpt-6.2-sol": OPENAI(2, 2.5, 0.1, 10, [4, 5, 0.2, 15]),
   "gpt-6.1-sol": OPENAI(2, 2.5, 0.1, 10, [4, 5, 0.2, 15]),
@@ -65,14 +71,46 @@ export const RATES = {
 
 // The table's entry for a model as an agent names it: Claude's dated ids
 // (claude-haiku-4-5-20251001), a context suffix ([1m]) and Antigravity's effort
-// (gemini-4-neon-high, claude-opus-5-5-high) are left off.
+// (gemini-4-neon-high, claude-opus-5-5-high) are left off. { model, rate }, with `as` (whose
+// rate it is) when the model is too new for the table; null when there's no rate to use.
 export function rateOf(model) {
   let m = String(model ?? "").trim().toLowerCase().replace(/\[[^\]]*\]$/, "");
   if (RATES[m]) return { model: m, rate: RATES[m] };
   m = m.replace(/-\d{8}$/, "");
   if (RATES[m]) return { model: m, rate: RATES[m] };
   m = m.replace(/-(minimal|low|medium|high|xhigh|max)$/, "");
-  return RATES[m] ? { model: m, rate: RATES[m] } : null;
+  if (RATES[m]) return { model: m, rate: RATES[m] };
+  const as = standIn(m);
+  return as ? { model: m, rate: RATES[as], as } : null;
+}
+
+// A model's line and its version in it: "claude-opus-5-6" is 5.6 of claude-opus,
+// "gpt-6.3-astra" 6.3 of gpt-astra. Null for an id of another shape.
+function lineOf(m) {
+  const x = /^(claude-[a-z]+)-(\d{1,2})(?:-(\d{1,2}))?$/.exec(m) ?? /^(gpt|gemini)-(\d{1,2})(?:\.(\d{1,2}))?((?:-[a-z]+)*)$/.exec(m);
+  return x ? { line: x[1] + (x[4] ?? ""), at: Number(x[2]) * 100 + Number(x[3] ?? 0) } : null;
+}
+// The model whose rate stands in for one that came out after the table was written: the
+// newest of its line, only when this one is newer still. An older or in-between model that
+// was left out gets none: its price isn't the newest one's.
+export function standIn(m) {
+  const own = lineOf(m);
+  if (!own) return null;
+  let best = null;
+  for (const k of Object.keys(RATES)) {
+    const l = lineOf(k);
+    if (l?.line === own.line && (!best || l.at > best.at)) best = { k, at: l.at };
+  }
+  return best && own.at > best.at ? best.k : null;
+}
+// The stand-ins a state's estimate used: { "<model>": "<whose rate>" }, or null for none.
+export function standInsOf(by) {
+  const out = {};
+  for (const [bucket, b] of Object.entries(by ?? {})) {
+    const r = b.slice(0, 5).some((x) => x > 0) ? rateOf(bucket.split("@")[0]) : null;
+    if (r?.as) out[r.model] = r.as;
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 // --- The running state of one transcript ---
@@ -269,6 +307,8 @@ const sums = (by) => {
 // - Pi: the costs Pi wrote; when it wrote none for calls with tokens (it doesn't
 //   know the model's price), the estimate.
 // - Otherwise the estimate from the rate table, or none when a model has no rate.
+// `standIns` is there only on an estimate that priced a model too new for the table
+// (standInsOf()), so whoever shows it can say whose rates those are.
 export function totalsOf(t, provider, { reported = null, sub = false } = {}) {
   const [inp, cw, cw1h, cr, out, calls] = sums(t?.by);
   const est = costOf(t?.by);
@@ -277,7 +317,8 @@ export function totalsOf(t, provider, { reported = null, sub = false } = {}) {
     const r = Math.max(t?.rc ?? -1, reported != null && Number.isFinite(Number(reported)) ? Number(reported) : -1);
     if (r >= 0 && (est.cost == null || r >= est.cost * 0.99 - 0.01)) { cost = r; costKind = "reported"; }
   } else if (provider === "pi" && t?.pc > 0) { cost = t.pc; costKind = "reported"; }
-  return { in: inp, cacheWrite: cw + cw1h, cacheRead: cr, out, calls, cost: round(cost), costKind, workMs: workOf(t ?? fresh()) };
+  const standIns = costKind === "estimated" ? standInsOf(t?.by) : null;
+  return { in: inp, cacheWrite: cw + cw1h, cacheRead: cr, out, calls, cost: round(cost), costKind, workMs: workOf(t ?? fresh()), ...(standIns ? { standIns } : {}) };
 }
 
 // A tree's totals: entries are its conversations, root first, each

@@ -15,6 +15,9 @@
 // or one is chosen). The launcher reads it from the preset's file, so it holds however the preset is
 // started; an automation's own account wins over it.
 //
+// A command that names one Claude version (claude-opus-5-5, not opus) is marked "pinned" in the list,
+// and the editor says so under Model, with Use latest beside it (latestfacts.js).
+//
 // The switcher loads presets into shared "workspaces.presets"; this writes the
 // files and updates that list at once, and the switcher's folder watch confirms
 // it. Start asks the switcher to run one (shared "workspaces.launch"), because a
@@ -33,6 +36,7 @@ import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.
 import { presetsDraw, presetKey } from "./presetlistfacts.js";
 import { modelsDraw } from "./modellistfacts.js";
 import { ACCOUNT_AGENTS, accountValue, accountChoices, showAccounts } from "./pinfacts.js";
+import { pinnedModel } from "./latestfacts.js";
 import { KNOBS, words, joinWords, programOf, flagValue, configValue, withFlag, withEffort, swapProgram, configModels, listable, keptModels, listModels, shownModels, SHORT_LIST, typeahead, markSegments } from "./knobs.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
@@ -607,7 +611,7 @@ export default class Presets extends View {
       const line = () => h_flex().flex_none().px(14).py(4).gap(4).items_center().text_size(12).text_color(t.dim);
       const link = (id, text, p) => div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8)).on_click((_e, cx) => { this.paged = p; cx.notify(); }).child(text);
       return [...(earlier ? [line().child(link(`p-earlier-${d.key}`, earlier, pressEarlier(d.w)))] : []),
-        ...d.rows.map((p) => item(p, d.key, p.error ? "error" : note(p))),
+        ...d.rows.map((p) => item(p, d.key, p.error ? "error" : [pinnedModel(p.command) ? "pinned" : "", note(p)].filter(Boolean).join(" · "))),
         ...(more ? [line().child(`${more.count} \u00b7`).child(link(`p-more-${d.key}`, more.action, pressMore(d.w)))] : [])];
     };
     const list = v_flex().w(250).flex_none().min_h(0).border_r(1).border_color(t.border).bg(t.chrome)
@@ -691,6 +695,7 @@ export default class Presets extends View {
     const model = knobs ? flagValue(cmdWords, knobs.model) : null;
     const effort = knobs?.effort ? (knobs.effort.flag ? flagValue(cmdWords, [knobs.effort.flag]) : configValue(cmdWords, knobs.effort.config)) : null;
     const models = this.modelList().models;
+    const pinned = pinnedModel(this.cmdIn.value());
     const { shown, more } = shownModels(models, this.modelIn.value(), model);
     // Account (pinfacts.js): through the launcher only, which is what starts an agent on an account.
     const acctAgent = launcher && ACCOUNT_AGENTS.includes(program) ? program : null;
@@ -751,6 +756,10 @@ export default class Presets extends View {
           .child(div().w(190).child(Input.new(this.modelIn).h(26).px(8).rounded(13).border_1().border_color(this.focusedIn === this.modelIn ? t.accent : t.input).bg(t.background).text_size(11.5).text_color(t.foreground)))))
         .when(models.length <= SHORT_LIST && more > 0, (el) => el.child(div().pt(6).text_size(11.5).text_color(t.dim)
           .child(this.modelIn.value().trim() ? `${more} more like that: type more of the name.` : `${current?.name ?? program} lists ${models.length} models: type part of a name to find one.`)))
+        .when(Boolean(pinned), (el) => el.child(h_flex().pt(6).gap(4).flex_wrap().text_size(11.5).text_color(t.muted)
+          .child(`Pinned to ${pinned.model.replace(/^claude-/, "")}: it won't move to a newer one.`)
+          .child(div().id("p-model-latest").cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8))
+            .on_click((_e, cx) => { this.setModel(pinned.latest); cx.notify(); }).child(`Use latest ${pinned.latest}`))))
         .when(Boolean(knobs.effort), (el) => el
           .child(label("Effort"))
           .child(h_flex().gap(6).flex_wrap()
