@@ -32,7 +32,7 @@ import { openFloating } from "./floatfile.js";
 import { FLOAT_STAMPS, STAMP_KEEP, stampsSeen, stampsStart } from "./floatfacts.js";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
-import { PR_DRAFTER_NAMES, PR_DRAFTER_ORDER, PR_DRAFT_MODEL, PR_DRAFT_TIMEOUT, PR_SCHEMA, SCHEMA_FILE_SH, schemaFileOk, promptBudget, drafterSetting, pickPrDrafters, buildPrPrompt, buildPrDraftCommand, decisionsKeptOut, parsePrDraftOutput, allFailed, diffArgs,
+import { PR_DRAFTER_NAMES, PR_DRAFTER_ORDER, PR_DRAFT_MODEL, PR_DRAFT_TIMEOUT, PR_SCHEMA, SCHEMA_FILE_SH, schemaFileOk, promptBudget, drafterSetting, pickPrDrafters, buildPrPrompt, buildPrDraftCommand, decisionsKeptOut, parsePrDraftOutput, allFailed, statArgs, diffArgs,
   parsePrSetting, withPrSetting, startFields, prGenerator, generatorSummary, okModel, TEMPLATE_PATHS, hasRuleText, rulesSummary, prRulesSpec, rulesToFiles, rulesPressOk } from "./prdrafter.js";
 import { writePreviewToggle, markdownPreview } from "./mdpreview.js";
 import { KNOBS, configModels, keptModels, listModels, shownModels } from "./knobs.js";
@@ -540,10 +540,9 @@ export class PrDialog {
       if (!ref) throw new Error(`There's no branch “${base}” to compare with, here or on origin.`);
     }
     if (!ref) throw new Error("There's no base branch to compare with.");
-    const range = `${ref}..HEAD`;
     const [log, stat, diff, rules] = await Promise.all([
-      ref === p.baseRef && this.commits ? Promise.resolve(null) : git(["log", "-n", "50", "--no-merges", "--format=%x1e%s%x1f%b", range]),
-      git(["diff", "--no-color", "--stat", range]),
+      ref === p.baseRef && this.commits ? Promise.resolve(null) : git(["log", "-n", "50", "--no-merges", "--format=%x1e%s%x1f%b", `${ref}..HEAD`]),
+      git(statArgs(ref)),
       git(diffArgs(ref), 60000),
       this.readRules(), // as they are now: a PR.md may have been edited since the dialog opened
     ]);
