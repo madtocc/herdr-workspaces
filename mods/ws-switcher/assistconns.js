@@ -59,7 +59,8 @@ export class Conns {
   // the card that said "Look again" shows it.
   async tools(a, at) {
     const got = await this.run("tools", at), now = this.w.clock(), names = Array.isArray(got?.names) ? got.names : null;
-    await this.edit(a, at, (e) => ({ ...(got ? this.with(e, got) : e), ...(got && !got.servers ? {} : { tools: names ? { at: now, names, failed: null, reading: null } : { at: null, names: null, failed: now, reading: null } }) }));
-    return got?.servers ? got : null;
+    const kept = await this.edit(a, at, (e) => ({ ...(got ? this.with(e, got) : e), ...(got && !got.servers ? {} : { tools: names ? { at: now, names, failed: null, reading: null } : { at: null, names: null, failed: now, reading: null } }) }));
+    // As kept: one that was known by its tools before and doesn't answer now is still that.
+    return got?.servers ? { ...got, servers: kept?.servers ?? got.servers } : null;
   }
 }
