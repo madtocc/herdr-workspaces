@@ -26,7 +26,7 @@ import {
 } from "./alwaysfacts.js";
 import { SetupPage } from "./setuppage.js";
 import { TaskPage } from "./taskpage.js";
-import { isAssistant } from "./assistfacts.js";
+import { isAssistant, whoName as who } from "./assistfacts.js";
 import { AssistantDialog, SpacesPart } from "./assistsetup.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
@@ -83,11 +83,6 @@ function resolved(ws, eng) {
     model: eng?.model || (same ? pk.model : null) || null, effort: eng?.effort || (same ? pk.effort : null) || null, account: eng?.account || (same ? pk.account : null) || null };
 }
 // A label at the width of the wider of it and its other text (a busy label never moves what's beside it).
-// A person as a link says them: never an address or an ID (null: nothing to say them by).
-const who = (v) => {
-  const x = String(v ?? "").replace(/<[^>]*>/g, "").replace(/["']/g, "").trim();
-  return x === "me" ? "You" : !x || x.includes("@") || /^[UWCDG](?=[A-Z0-9]*\d)[A-Z0-9]{6,}$/.test(x) ? null : x.slice(0, 40);
-};
 // A finding's link in words: the pull request, the channel by the name the source has for it, else who wrote it, else
 // the source.
 function linkWords(url, by, source) {
@@ -361,7 +356,7 @@ export default class Agent extends View {
       .when(off && Boolean(why), (el) => el.tooltip(why))
       .when(!off && Boolean(tip), (el) => el.tooltip(tip))
       .on_mouse_down("left", stop)
-      .on_click((_e, cx) => { cx.stop_propagation(); if (!off) go(cx); })
+      .on_click((e, cx) => { cx.stop_propagation(); if (!off) go(cx, e); })
       .child(label);
     const link = (id, label, go) => div().id(id).flex_none().text_size(12.5).text_color(t.accent).underline().cursor_pointer()
       .hover((s) => s.opacity(0.85)).on_click((_e, cx) => go(cx)).child(label);

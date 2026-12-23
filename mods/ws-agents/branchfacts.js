@@ -140,15 +140,16 @@ export function projectOf(folder, repo, projects) {
 // A row's second line at its measured width (`w`, null: not measured yet) with a project before the branch and
 // the numbers (`statW`, 0 for none): the branch gives way first, then the project, then the meter (lineFit()'s
 // rule with the project as one more piece). With no numbers the project keeps the line (cut, never dropped)
-// and the branch goes once it hasn't BRANCH_MIN left. Returns { project, branch, meter }: each piece's most px (0: not shown).
+// and the branch goes once it hasn't BRANCH_MIN left. keep: the project gives way last instead ("Started by …", whose
+// branch is still told by its start). Returns { project, branch, meter }: each piece's most px (0: not shown).
 export const PROJECT_MIN = 36;
-export function lineParts(w, statW, project, branch) {
+export function lineParts(w, statW, project, branch, keep = false) {
   if (!project) return { project: 0, ...lineFit(w, statW, branch) };
   const pw = branchWidth(project), bw = branchWidth(branch);
   if (w == null) return { project: pw, branch: bw, meter: true };
   const room = Math.floor(w - (statW ? statW + SEP_W : 0));
   if (branch && room - Math.min(pw, PROJECT_MIN) - SEP_W >= Math.min(BRANCH_MIN, bw)) {
-    const p = Math.min(pw, Math.max(PROJECT_MIN, room - SEP_W - bw));
+    const p = Math.min(pw, Math.max(PROJECT_MIN, room - SEP_W - (keep ? Math.min(BRANCH_MIN, bw) : bw)));
     return { project: p, branch: Math.min(bw, room - p - SEP_W), meter: true };
   }
   if (!statW) return { project: Math.max(0, Math.floor(w)), branch: 0, meter: false };

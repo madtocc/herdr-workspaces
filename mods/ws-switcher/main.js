@@ -346,7 +346,7 @@ import { Windows, heldElsewhere, askWindow, sendElsewhere, windowsOn, forgetWind
 import { mayClaim, goWorkspace } from "./windowfacts.js";
 import { OPEN_KEY as SPECS_OPEN_KEY } from "./tellfacts.js";
 import { SpecsTell } from "./specstell.js";
-import { ANSWERS_KEY, allowVerdict, screenLines, sameScreen, putAnswer, hcWhy, isMenuScreen, claimReply, MENU_NOTE, PLAIN_NAME, SCREEN_MAX, REPLY_MAX, TEXT_MAX } from "./notif.js";
+import { ANSWERS_KEY, allowVerdict, sameScreen, putAnswer, PLAIN_NAME, SCREEN_MAX, TEXT_MAX } from "./notif.js";
 import { rulePath, wsFilePath, appendRule, ruleText, instructionsStarter, briefStarter, fileRows, ruleTargets, ruleWhere, ruleToast, fileCommand } from "./rulesfacts.js";
 import { openFloating, openBrowser, guideStarter } from "./floatfile.js";
 // Always-on agents (always.js, alwaysfacts.js): this sidebar copy reads and writes ~/.herdr/always-on.
@@ -354,6 +354,7 @@ import { AlwaysStore } from "./always.js";
 import { ConnectorStore } from "./connectors.js";
 import { AlwaysRunner } from "./alwaysrun.js";
 import { AssistWork } from "./assistwork.js";
+import { sendReply } from "./askfacts.js";
 import { OPEN_KEY as ALWAYS_OPEN } from "./alwaysfacts.js";
 import { STATE_KEY as UPDATES_KEY, ASK_KEY as UPDATES_ASK, ASK_WAIT, LOOKUP_SH, parseVersion, parseLookup, readyOf, readyWhileLooking, autoOn, lookDue, lookedLately } from "./updatefacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
@@ -938,7 +939,9 @@ export default class Workspaces extends View {
       post: (n) => notify({ title: n.title, body: n.body, level: "info", action: n.action }) });
     // The agents of the assistant's tasks (assistwork.js): started here by this window's presses, whoever runs the checks;
     // followed here only while this copy does.
-    this.assistWork = new AssistWork({ home, exec, files: this.always.files, agents, terminals, defs: () => shared("workspaces.defs") ?? [], presetsFor, spaceFor, log: (m) => console.log(m),
+    this.replying = new Set(); // the agents an answer is on its way to, from here
+    this.assistWork = new AssistWork({ home, sending: this.replying, exec, files: this.always.files, agents, terminals, defs: () => shared("workspaces.defs") ?? [], presetsFor, spaceFor, log: (m) => console.log(m), appHome,
+      launcher: () => shared("workspaces.launcher") === true, boardOn: () => this.features.on("board"),
       accountLook: (p, id) => this.alwaysRun.accountLook(p, id), conversation: (t, app) => this.runner.conversation(t, app), shell: () => userShell, platform: () => window()?.platform ?? "macos" });
     // The bell's log (notiflog.js): read once, then kept from the timers below. With other windows open,
     // only the leading one reads what's new into it; the others take what it wrote.
@@ -1193,30 +1196,11 @@ export default class Workspaces extends View {
     return { state: "done", why: null };
   }
 
-  // Reply from the bell: its whole screen is read again (hc read --lines 0: the screen alone), and only while it
-  // is still the screen the row showed, and isn't a menu, is the text typed in (hc send --force: a waiting agent
-  // is blocked, and hc only types into one when told to, once its screen has been read). A menu takes hc's Enter
-  // as a pick of its lit option ("Yes") whatever was pasted, so it's refused (notif.js isMenuScreen). One reply
-  // in flight per agent: hc send can wait up to a minute for a person's draft, and a second press meanwhile
-  // would type twice. "--" first, so a reply that starts with "-" isn't an option.
+  // Reply from the bell: typed in while its screen is still the one the row showed (askfacts.js sendReply, which refuses a
+  // menu and a second one at a time; the assistant's tasks answer their agents through it too).
   async bellReply(ask) {
-    const address = String(ask.address ?? "").trim();
-    const text = String(ask.text ?? "").trim();
-    if (!address || address.startsWith("-") || !text || text.length > REPLY_MAX || !Array.isArray(ask.screen) || ask.screen.length > SCREEN_MAX) return { state: "failed", why: "That can't be sent from here." };
-    this.replying ??= new Set();
-    if (!claimReply(this.replying, address)) return { state: "failed", why: "Still sending the last reply." };
-    try {
-      const read = await hc(["read", "--lines", "0", "--", address]);
-      if (read.code !== 0) return { state: "failed", why: `Couldn't read its screen: ${hcWhy(read)}` };
-      const screen = screenLines(read.stdout);
-      if (isMenuScreen(screen)) return { state: "failed", why: MENU_NOTE, screen };
-      if (!sameScreen(screen, ask.screen)) return { state: "failed", why: "Its screen changed since you read it. Read it again, then send.", screen };
-      const sent = await hc(["send", "--force", "--", address, text]);
-      if (sent.code !== 0) return { state: "failed", why: `Couldn't send it: ${hcWhy(sent)}` };
-      return { state: "done", why: null };
-    } finally {
-      this.replying.delete(address);
-    }
+    if (!Array.isArray(ask.screen) || ask.screen.length > SCREEN_MAX) return { state: "failed", why: "That can't be sent from here." };
+    return sendReply({ hc, sending: this.replying, address: ask.address, text: ask.text, same: (screen) => sameScreen(screen, ask.screen) });
   }
 
   reload(cx) {
@@ -1692,6 +1676,9 @@ export default class Workspaces extends View {
     if (settled && shown && (shown !== this.shown || madeTab) && this.known.has(shown) && !handed) {
       const owner = ownerOf(shown), before = this.shown;
       this.shown = shown;
+      // Nor for the first terminal there is, when it's an agent the assistant started: Herdr shows it since it shows
+      // nothing else, and Start leaves you where you are (screen() keeps what's drawn over it).
+      const byTask = !sp.some((s) => s.id === before) && now - (this.born[shown] ?? 0) < 15000 && terminals().some((x) => x.labels?.["ws.task"] && x.labels["herdr.tab"] === tabNow);
       // A space of a workspace another window shows (windows.js): that window comes forward on it, and this
       // one goes back to the space it showed, still what it was (none left: its workspace's empty block
       // covers this one).
@@ -1700,7 +1687,7 @@ export default class Workspaces extends View {
         askWindow("raise", owner, { kind: "space", space: shown, ...(tabNow ? { tab: tabNow } : {}), ...(fp?.pane ? { pane: fp.pane } : {}) });
         this.handed = { space: shown, at: Date.now() };
         if (before && sp.some((s) => s.id === before)) { this.shown = before; run("space.select", { id: before }); return; }
-      } else if (owner !== active) { active = owner; setShared("workspaces.active", active); }
+      } else if (owner !== active && !byTask) { active = owner; setShared("workspaces.active", active); }
     }
     if (active && shown && assigned[shown] === active) {
       const last = shared("workspaces.last") ?? {};

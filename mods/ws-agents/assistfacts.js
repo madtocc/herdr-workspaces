@@ -13,6 +13,8 @@
 // A row: { id, rev, state, why, from, kind, title, by, due, ws, project, maybe, refs, at, updated, seenAt, doneAt, doneBy,
 //          body, alert, finding, run, changed }. from: "<state>/<why>" that Put back or Undo returns to.
 // A body: { ask, texts: { "<source>/<id>": text }, start, result: { text, links, outcome }, question, reply, look, settled, log }.
+//          question: { text, menu, draft?, why? }: what its agent asks; menu: only its terminal can answer; draft, why: an answer
+//          that couldn't be delivered, and the reason.
 //          settled: why a check called it done. again: its first message read once more when Start opened (againView).
 //          ask: what's asked, in the check's own words. start: what the agent of the last Start was told.
 // The group a task is drawn in follows from its state (groupOf) and is never kept.
@@ -24,6 +26,7 @@ export const GROUP_FIRST = 10;        // the tasks a group shows at first
 export const MESSAGE_SEEN = 500;      // of a message, what a check reads
 export const MAKE_TURNS = 60;         // checks a day when an agent is made the assistant
 export const START_MAX = 8000, RESULT_MAX = 8000, QUESTION_MAX = 2000, REPLY_TEXT_MAX = 4000, MESSAGE_MAX = 4000;
+export const ANSWER_MS = 100e3;       // an answer is on its way for this long at most
 export const START_WAIT_MS = 60e3;    // a start with no agent after this is looked for again
 const AWAY_KEEP_MS = 3600e3;          // a task put away can be undone this long
 const FILE_MAX = 900000;              // characters of tasks.json (Herdr writes 1 MiB at most)
@@ -143,9 +146,37 @@ export const openCount = (file) => Object.values(file?.tasks ?? {}).filter(isOpe
 export function move(row, to, why = null, { now = Date.now(), ...patch } = {}) {
   if (!MOVES[row?.state]?.includes(to)) throw new Error(`a task can't go from ${row?.state} to ${to}`);
   if (!WHYS[to].includes(why)) throw new Error(`a task can't be ${to} because of ${why}`);
-  const left = to === "done" || to === "away";
+  const left = to === "done" || to === "away", run = patch.run ?? row.run;
+  // Each time a run comes back to the person is one more turn: what noticeKey tells apart.
+  if (to === "needs" && run) patch = { ...patch, run: { ...run, turn: (run.turn ?? 0) + 1 } };
   return { ...row, ...patch, state: to, why, rev: row.rev + 1, updated: now, from: left ? `${row.state}/${row.why ?? ""}` : null, doneAt: to === "done" ? now : null, doneBy: to === "done" ? patch.doneBy ?? "you" : null };
 }
+// The state its card or its agent puts it in, for whoever follows them: from needs you to another why of it too, and back from
+// Done when its card came back. One change of the task, whatever steps it took.
+export function follow(row, to, why = null, { now = Date.now(), ...patch } = {}) {
+  let r = row.state === "done" ? moveBack(row, now) : row;
+  if (r.state === "needs" && to === "needs") r = move(r, "working", null, { now });
+  if (r.state !== to || r.why !== why) r = move(r, to, why, { now, ...patch }); else r = { ...r, ...patch };
+  return { ...r, rev: row.rev + 1, updated: now };
+}
+// Whether what the person writes can go to its agent: it asks something, or ended its turn without saying how it went.
+export const canAnswer = (row, body = null) => Boolean(row?.state === "needs" && row.run?.terminal && (row.why === "ask" || (row.why === "result" && body?.result && !body.result.outcome)));
+
+// --- notices ---
+
+// What a task's notice is about, or null when it raises none: a new one that the alert rules let through, a question, or the
+// end of something the person started. Each turn of each attempt counts once. None for a stop (they pressed it), nor for
+// what was a finding before the agent was the assistant (told then).
+export function noticeKey(row) {
+  if (row?.state !== "needs") return null;
+  if (!row.run) return row.alert === "alert" && !row.finding && ["reply", "decide"].includes(row.why) ? `t|${row.id}|new` : null;
+  return ["ask", "result", "failed", "closed", "review"].includes(row.why) ? `t|${row.id}|${row.why}|${row.run.n ?? 1}|${row.run.turn ?? 0}` : null;
+}
+// The tasks to tell about now, in the shape of an agent's other events (alwaysfacts pendingEvents). told: the keys told already.
+export function taskEvents(file, told = {}) {
+  return Object.values(file?.tasks ?? {}).map((r) => ({ key: noticeKey(r), kind: "finding", id: r.id, title: r.title, at: r.updated })).filter((e) => e.key && !told?.[e.key]).sort((x, y) => (y.at ?? 0) - (x.at ?? 0));
+}
+
 // Put back (from Done) and Undo (after Not for me): the state it had.
 export function moveBack(row, now = Date.now()) {
   if (row?.state !== "done" && row?.state !== "away") throw new Error("only a done task, or one put away, goes back");
@@ -442,6 +473,34 @@ export function newsLine(file, since = 0) {
 
 // Herdr's own line under what an agent is told, the one automations end with (automations.js OUTCOME_ASK).
 export const CLOSING = "When you're done, end your last message with a line of its own saying how it went: `Outcome: done`, `Outcome: failed` or `Outcome: nothing to do`. Herdr shows that message on the task. If you need an answer from the person before you can finish, ask, and leave that line out.";
+// The end of a card's notes, and what the Start card says Herdr adds to a task that runs as a card.
+export const DRAFT = "When it works, push the branch and open a draft pull request. Leave it a draft. Under a \"## To try\" heading at the end of this card, list as \"- [ ]\" lines what only a person can check.";
+export const CARD_CLOSING = `${DRAFT} It's also told where its card's file is, to move it to Review and to note its pull request there.`;
+// Whether Start begins on a branch of its own, as a card, and why it can't be one: { on, can, why }. board: whether the workspace
+// has one. git: its folder's, null while that's looked up. picked: the person's choice, or null.
+export function branchOf({ kind, board, git, picked = null, name = "", place = "" }) {
+  const why = !board ? `There's no board in ${name || "this workspace"}, so it starts in the project's folder, without a card.` : git === false ? `${place || "The project"} isn't in git, so it starts in the project's folder, without a card.` : null;
+  const can = Boolean(board && git);
+  return { can, why, on: can && (picked ?? (kind === "code")) };
+}
+// Its card's field that says whose it is, for attempt n: how a card is found again.
+export const cardOf = (a, id, n) => `${taskLabel(a, id)}#${n}`;
+export const capital = (c) => { const s = str(c); return s.slice(0, 1).toUpperCase() + s.slice(1).replace(/[-_]+/g, " "); };
+// A pull request in words, from what the switcher last read of it (prfacts.js chip), or its link alone.
+export function prWords(pr, url = "") {
+  const n = pr?.number ?? /\/pull\/(\d+)/.exec(str(url))?.[1];
+  if (!n) return "";
+  const how = { "Checks failing": "checks fail", "Checks running": "checks are running", "Ready to merge": "ready to merge", "Changes requested": "changes requested", Conflicts: "it conflicts", Merged: "merged", Closed: "closed", "Needs a review": "needs a review" }[pr?.label]
+    ?? (/(^|\n)\d+ passed(\n|$)/.test(str(pr?.tip)) ? "checks pass" : "");
+  return [`${pr?.draft ? "draft " : ""}pull request #${n}`, how].filter(Boolean).join(" · ");
+}
+// Where its card stands: "ACM-12 in Review on Acme's board · draft pull request #42 · checks pass · 2 to try".
+export function cardWords(card, { name = "", pr = null } = {}) {
+  if (!card?.id) return "";
+  const left = card.try?.[0] ?? 0, of = name ? ` on ${name}${/s$/i.test(name) ? "'" : "'s"} board` : "";
+  return [`${card.id}${card.col ? ` in ${capital(card.col)}` : ""}${of}`, prWords(pr, card.pr), left ? `${left} to try` : ""].filter(Boolean).join(" · ");
+}
+
 // What the agent is told when nobody changes it: the task, what's wanted, and the task's own messages marked as somebody
 // else's words. A quote in a message can't end that mark. No other message, source, account or setting is in it.
 export function startText(row, body) {
@@ -520,6 +579,12 @@ export const linksIn = (text) => [...new Set((String(text ?? "").match(/https:\/
 
 // --- what the page draws ---
 
+// A person as a line says them: never an address or an ID (null: nothing to say them by).
+export const whoName = (v) => {
+  const x = String(v ?? "").replace(/<[^>]*>/g, "").replace(/["']/g, "").trim();
+  return x === "me" ? "You" : !x || x.includes("@") || /^[UWCDG](?=[A-Z0-9]*\d)[A-Z0-9]{6,}$/.test(x) ? null : x.slice(0, 40);
+};
+
 const WORDS = {
   suggested: { which: "Which workspace?", off: "By itself is off", limit: "Today's limit is reached", gate: "Waits for your Start" },
   needs: { reply: "Waits for your answer", ask: "Asks you something", result: "Has an answer", failed: "It failed", stopped: "You stopped it", closed: "Its tab was closed", review: "Ready to look at", gone: "Its card is gone", found: "Found something" },
@@ -530,13 +595,14 @@ export function stateWords(row, body = null) {
   if (row.state === "looking") return "Looking it up";
   if (row.state === "done") return row.doneBy === "check" ? "Settled" : "Done";
   if (row.state === "needs" && row.why === "decide") return row.kind === "decide" ? "Needs your decision" : "Yours to do";
+  if (row.state === "needs" && row.why === "result" && row.run?.card && body && !body.result?.outcome) return "It stopped before its card was in Review";
   if (row.state === "needs" && row.why === "result" && body) return { done: "Done, here's its answer", failed: "It says it failed", "nothing to do": "It says there was nothing to do" }[body.result?.outcome] ?? "It didn't say whether it's done";
   return WORDS[row.state]?.[row.why] ?? "";
 }
 // The one button of a row: { act, label } or null. "open" shows the task.
 export function nextOf(row) {
   if (row.state === "suggested") return row.why === "which" ? { act: "pick", label: "Pick" } : { act: "start", label: "Start" };
-  if (row.state === "needs") return ["failed", "stopped", "closed", "gone"].includes(row.why) ? { act: "again", label: "Start again" } : row.why === "result" || row.why === "found" ? { act: "open", label: "Read it" } : { act: "open", label: "Look at it" };
+  if (row.state === "needs") return ["failed", "stopped", "closed", "gone"].includes(row.why) ? { act: "again", label: "Start again" } : row.why === "result" || row.why === "found" ? { act: "open", label: "Read it" } : row.why === "ask" ? { act: "open", label: "Answer" } : { act: "open", label: "Look at it" };
   if (row.state === "working") return { act: "stop", label: "Stop" };
   return row.state === "done" ? { act: "back", label: "Put back" } : null;
 }
@@ -576,38 +642,46 @@ export function dueWords(due, now = Date.now()) {
 const spanWords = (ms) => { const m = Math.floor(ms / 60e3), h = Math.floor(m / 60); return m < 1 ? "" : m < 60 ? ` for ${m} minute${m === 1 ? "" : "s"}` : ` for ${h} hour${h === 1 ? "" : "s"}`; };
 // The line under a task's title: where it stands, who asked, its deadline, where it belongs. nameOf(ws): a workspace's name;
 // who(name): a person's as people say it, or null for an address or an ID.
-export function aboutOf(row, { now = Date.now(), nameOf = (id) => id, who = (x) => x } = {}) {
+export function aboutOf(row, { now = Date.now(), nameOf = (id) => id, who = (x) => x, prOf = () => null } = {}) {
   const place = row.ws ? [nameOf(row.ws), row.project ? String(row.project).split("/").filter(Boolean).pop() : null].filter(Boolean).join(", ") : "";
   const by = str(row.by).trim(), me = /^(me|you)$/i.test(by), name = me ? null : who(by), ref = arr(row.refs)[0], ago = agoWords(Date.parse(ref?.at ?? "") || row.at, now);
   const from = me ? `You ${row.kind === "work" ? "promised" : "said"} it ${ago}` : name ? `${name} asked ${ago}` : ref?.where ? `From ${ref.where}, ${ago}` : "";
   const due = row.state === "done" ? "" : dueWords(row.due, now), g = groupOf(row);
   if (g === "done") return [`${stateWords(row)} ${agoWords(row.doneAt, now)}`, place].filter(Boolean).join(" · ");
+  const card = row.run?.card, at = card && row.why !== "gone" && row.state !== "starting" ? cardWords(card, { name: nameOf(card.ws), pr: prOf(card) }) : "";
+  if (row.why === "ask") return [`Working${row.ws && !at ? ` in ${nameOf(row.ws)}` : ""}${spanWords(now - (row.run?.started ?? now))}, now waiting for you`, at, due].filter(Boolean).join(" · ");
+  if (at && row.why === "review") return [at, due].filter(Boolean).join(" · ");
+  if (at && (g === "working" || g === "needs")) return [g === "working" ? `Working${spanWords(now - (row.run.started ?? now))}` : stateWords(row), at, due].filter(Boolean).join(" · ");
   if (g === "working") return [row.state === "working" ? `Working${row.ws ? ` in ${nameOf(row.ws)}` : ""}${spanWords(now - (row.run?.started ?? now))}` : stateWords(row), from, due].filter(Boolean).join(" · ");
   if (row.why === "which") return [from, due, from || due ? "which workspace?" : "Which workspace?"].filter(Boolean).join(" · ");
   return [stateWords(row), from, due, place].filter(Boolean).join(" · ");
 }
-// The agent Start offers first, of a workspace's presets by name: one made for the kind of task, else its first.
-export const agentFor = (kind, names) => ({ lookup: ["researcher", "implementer"] }[kind] ?? ["implementer"]).find((n) => names.includes(n)) ?? names[0] ?? null;
+// The agent Start offers first, of a workspace's presets by name: the board's own for a card (board), else one made for the
+// kind of task, else its first.
+export const agentFor = (kind, names, board = null) => (board && names.includes(board) ? board : null) ?? ({ lookup: ["researcher", "implementer"] }[kind] ?? ["implementer"]).find((n) => names.includes(n)) ?? names[0] ?? null;
 // How many of a report's findings become tasks at Make, and that as the dialog says it.
 export const openFindings = (st) => Object.values(st?.findings ?? {}).filter((x) => x.status === "open" && !x.handled).length;
 export const becomeWords = (n) => (n === 0 ? "" : n === 1 ? "The one thing it has open becomes a task." : `The ${NUMBERS[n] ?? n} things it has open become tasks.`);
 
 // What's published in shared state (kept in a file, for every window): who's asked what, by title only. Never a message, a
-// reply, a question or an answer, nor the lines about the workspaces. off: the ids of those switched off. adopt: the tabs its starts made, for the switcher to claim and name.
-export function projection(assistant, file, { name = "", unread = [] } = {}) {
+// reply, a question or an answer, nor the lines about the workspaces. off: the ids of those switched off. adopt: the tabs its starts made, for the switcher to claim and name; needs:
+// its task is listed as one that needs you. live: not in Trial, so its tasks are in Needs you.
+export function projection(assistant, file, { name = "", unread = [], live = false } = {}) {
   if (!assistant || assistant.corrupt) return assistant?.corrupt ? { ws: null, agent: null, rev: 0, corrupt: assistant.corrupt } : null;
   if (!assistant.agent) return null;
-  const base = { ws: assistant.ws, agent: assistant.agent, gen: assistant.gen, name, set: assistant.rev, off: offSpaces(assistant) };
+  const base = { ws: assistant.ws, agent: assistant.agent, gen: assistant.gen, name, live, set: assistant.rev, off: offSpaces(assistant) };
   if (file?.corrupt) return { ...base, rev: 0, damaged: file.corrupt, counts: { needs: 0, suggested: 0, working: 0, done: 0 }, unread, rows: {}, adopt: [] };
   const g = rowsOf(file), short = (r) => ({ id: r.id, rev: r.rev, title: r.title, by: r.by, ws: r.ws, due: r.due, state: r.state, why: r.why });
   const ran = Object.values(file.tasks).filter((r) => r.run?.tab && r.run.space && r.run.terminal && isOpen(r)).sort((x, y) => (y.run.started ?? 0) - (x.run.started ?? 0)).slice(0, 20);
   return { ...base, rev: file.rev, counts: Object.fromEntries(Object.entries(g).map(([k, v]) => [k, v.count])), unread: arr(unread).slice(0, 20),
     rows: Object.fromEntries(Object.entries(g).map(([k, v]) => [k, v.rows.map(short)])),
-    adopt: ran.map((r) => ({ space: r.run.space, tab: r.run.tab, terminal: r.run.terminal, ws: r.run.ws, name: line(r.title, 60), task: r.id })) };
+    adopt: ran.map((r) => ({ space: r.run.space, tab: r.run.tab, terminal: r.run.terminal, ws: r.run.ws, name: r.run.card?.id ?? line(r.title, 60), task: r.id, ...(r.state === "needs" ? { needs: true } : {}), ...(r.run.card?.branch ? { branch: r.run.card.branch } : {}) })) };
 }
-// Needs you's rows for the assistant, from its tasks (alwaysfacts needsYouItems' shape). In Trial there are none.
+// Needs you's rows for the assistant, from its tasks (alwaysfacts needsYouItems' shape). In Trial there are none. ws: where
+// the assistant is kept, which a click opens; of: the workspace the task is for. A new turn is a new row (its key), so one
+// dismissed in the bell is there again when its agent asks the next thing.
 export function taskItems(a, file, { max = 20 } = {}) {
   if (a?.mode !== "live" || !file || file.corrupt) return [];
-  return rowsOf(file, { first: max }).needs.rows.map((r) => ({ key: `aoa:${a.ws}/${a.id}/${r.id}`, kind: "always-on", ws: a.ws, agent: a.id, gen: a.gen, agentName: a.name, findingId: r.id, task: r.id,
+  return rowsOf(file, { first: max }).needs.rows.map((r) => ({ key: `aoa:${a.ws}/${a.id}/${r.id}${r.run ? `/${r.run.n}.${r.run.turn ?? 0}` : ""}`, kind: "always-on", ws: a.ws, of: r.ws ?? a.ws, by: whoName(r.by) === "You" ? null : whoName(r.by), agent: a.id, gen: a.gen, agentName: a.name, findingId: r.id, task: r.id,
     title: r.title, reason: stateWords(r), next: "", at: r.updated, ref: null, due: r.due, text: `${a.name} — ${r.title}` }));
 }

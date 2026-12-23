@@ -581,7 +581,7 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
     row,
     // A morning or evening summary no watch's hours hold any more: it would never come (the screen says so).
     stranded: strandedSummaries(a),
-    items: st ? [...(tasks ? tasks.items : needsYouItems(a, st, { demo: demoOk, now })), ...(demoOk ? [] : gapItems(a, st, now))].slice(0, PROJECT_MAX) : [],
+    items: st || tasks ? [...(tasks ? tasks.items : needsYouItems(a, st, { demo: demoOk, now })), ...(demoOk ? [] : gapItems(a, st, now))].slice(0, PROJECT_MAX) : [],
     away: st ? awayRecap(a, st, st.visitAt ?? null, { now }) : null,
     alerts: { desktop: a.alerts?.desktop !== false, preview: a.alerts?.preview === true },
     summaries: { morning: a.summaries?.morning ?? null, evening: a.summaries?.evening ?? null },

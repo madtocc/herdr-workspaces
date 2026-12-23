@@ -33,6 +33,10 @@
 //   The hover tints that layer, over `raised`. Copy and Copy link are outlined (1px `input`, `hover` fill)
 //   since `raised` is now the card's own fill. The × sits at top 24, centred inside the edge.
 //
+// - The agent of one of the assistant's tasks (shared "workspaces.always" assistant.adopt) is told by the assistant, once, as
+//   its task. So Herdr's own "<agent> needs you" and "finished" for its terminal close at once, and go neither to the desktop
+//   nor to the bell.
+//
 // How notifications look. Anything can post one with notify({ title, body,
 // level, icon, action }); replace this mod to restyle them all. Click to
 // run its action (e.g. go to the agent) and dismiss it.
@@ -59,6 +63,8 @@ function toBell(p) {
   setShared(PUSH, [...list, { id: `${now}-${++pushed}-${Math.random().toString(36).slice(2, 7)}`, title: String(p.title), body: String(p.body ?? ""), level: p.level ?? null, action, ...(undo ? { undo } : {}), at: now }].slice(-PUSH_KEEP));
 }
 
+const ofTask = (p) => p.action?.name === "agent.focus" && (shared("workspaces.always")?.assistant?.adopt ?? []).some((x) => x?.terminal && x.terminal === p.action.args?.terminal);
+
 // Put it back: ws-agents files an undo's outcome here by its key, and says it's there to take a press.
 const RESTORES = "workspaces.agents.restores";
 const agentsHere = () => Date.now() - Number(shared("workspaces.agents.alive")?.at ?? 0) <= 15000;
@@ -80,6 +86,7 @@ export default class Toast extends View {
     if (checking()) return;
     const p = props() ?? {};
     if (!p.title) return;
+    if (ofTask(p)) { this.closed = true; closeOverlay(p.overlay); return; }
     toBell(p);
     const args = ["--unless-front"];
     // One per place: an agent's later news replaces its earlier one.

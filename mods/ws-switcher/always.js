@@ -171,7 +171,7 @@ export class AlwaysStore {
         const tasks = mine ? { items: taskItems(a, mine), count: a.mode === "live" && !mine.corrupt ? rowsOf(mine).needs.count : 0 } : null;
         const p = projectAgent(a, { live: live == null ? null : parseState(live), demo: demo == null ? null : parseState(demo) }, { now, hashes, readers: `${this.modsRoot()}/ws-switcher/always/`, setup, tasks });
         agents.push(p);
-        if (mine) assistant = projection(who, mine, { name: p.name, unread: p.sources.filter((s) => s.gap).map((s) => s.id) });
+        if (mine) assistant = projection(who, mine, { name: p.name, unread: p.sources.filter((s) => s.gap).map((s) => s.id), live: a.mode === "live" });
         this.chatSoon(a);
       }
       if (agents.length || file.corrupt) ws[d.id] = { agents, ...(file.corrupt ? { corrupt: file.corrupt } : {}) };

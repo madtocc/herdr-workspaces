@@ -6,20 +6,25 @@
 // An agent runs in a terminal of its own, named after the attempt ("as-<task>-<n>": herdr-core refuses a second live one of
 // a name) and labelled with the task (ws.task) and its tab. The tab is in the task before the terminal is made, so whoever
 // follows finds it after a stop. An address can be another terminal's after a restart: nothing is read or ended at one
-// whose tab isn't the task's.
+// whose tab isn't the task's. A task on a branch of its own runs as a card on the workspace's board, and follows it
+// (assistcard.js); its agent is the card's, also one the board started on it later.
 import { terminalOf } from "./runfacts.js";
 import { outcomeOf } from "./notif.js";
 import { presetLaunch, withTask } from "./defs.js";
 import { presetEngine } from "./alwaysrun.js";
 import { agentArgv, exitOf, beforeExit } from "./agentargv.js";
 import { lastReply, replyKinds } from "./replyfacts.js";
-import { START_WAIT_MS, RESULT_MAX, QUESTION_MAX, CLOSING, long, move, putRow, logged, emptyBody, linksIn, presetMark, deniedConnectors, denyArgs, taskLabel } from "./assistfacts.js";
+import { CardWork } from "./assistcard.js";
+import { ASKS_NEW, WENT_ON, questionOf, sendReply } from "./askfacts.js";
+import { START_WAIT_MS, RESULT_MAX, QUESTION_MAX, CLOSING, long, move, putRow, logged, emptyBody, linksIn, follow as toState, presetMark, deniedConnectors, denyArgs, taskLabel } from "./assistfacts.js";
 
 export const LOOK_MS = 2000;
 const HELD = 1500;           // a state counts once two looks in a row saw it
 const GONE = 5000;           // a terminal not listed this long is gone (one just made takes a moment)
 const NEVER = 20000;         // an agent that is idle and was never seen working has ended its turn after this
 const QUIET = 60000;         // an agent that says nothing this long asks something first, or has left its shell
+const ANSWER_WAIT = 8000;    // an agent just answered may look as it did before for this long
+const DONE_LOOKED = 20;      // tasks done by their card that are still looked at
 const SLOW_LOOK = 10000;     // how often the screen of one that says nothing is read after that
 
 const hex = (n) => Array.from({ length: n }, () => Math.floor(Math.random() * 16).toString(16)).join("");
@@ -51,8 +56,8 @@ export function stepOf(row, { word, for: held, exit = null, age = Infinity, fini
 export class AssistWork {
   // files: AssistFiles. agents, terminals: Herdr's lists. defs, presetsFor: the workspaces and their presets.
   // accountLook: AlwaysRunner's. conversation(terminal,
-  // app): Runner's. spaceFor(ws, folder): the space a start goes to (windows only). shell(): the person's. platform(): "macos", "linux" or "windows".
-  constructor(h) { Object.assign(this, { log() {}, spaceFor: () => null, clock: Date.now, ...h }); this.seen = new Map(); this.last = 0; this.busy = false; this.parsed = null; }
+  // app): Runner's. sending: the agents an answer is on its way to (main.js shares it with the bell's Reply). launcher(): whether herdr-ws-agent is there. boardOn(): Settings > Features (a start's, as appHome). spaceFor(ws, folder): the space a start goes to (windows only). shell(): the person's. platform(): "macos", "linux" or "windows".
+  constructor(h) { Object.assign(this, { log() {}, spaceFor: () => null, clock: Date.now, launcher: () => false, sending: new Set(), ...h }); this.cards = new CardWork(this); this.seen = new Map(); this.last = 0; this.busy = false; this.parsed = null; }
 
   // --- a start (assistant.js has the order) ---
 
@@ -71,7 +76,6 @@ export class AssistWork {
   }
   async has(test, ...args) { return (await this.exec("sh", ["-c", test, "sh", ...args]).catch(() => ({ code: 1 }))).code === 0; }
   async check(a, row, asked) {
-    if (asked.branch) throw new Error("A branch of its own isn't there yet: start it in the project's folder");
     const folder = this.folderOf(asked.ws, asked.project), preset = this.presetOf(asked);
     // Its real path too: a space's folder is what its shell says, with links followed.
     const at = await this.exec("sh", ["-c", 'cd "$1" 2>/dev/null && pwd -P', "sh", folder]).catch(() => ({ code: 1 }));
@@ -81,6 +85,9 @@ export class AssistWork {
     for (const w of words) if (!w || !(await this.has('command -v -- "$1" >/dev/null 2>&1', w) || (await this.inShell(w)))) throw new Error(`${w || "Its program"} isn't installed on this computer`);
     const before = this.agentAt(row);
     if (before && ["working", "blocked"].includes(before.status) && row.why !== "ask") throw new Error("Its earlier agent is still at work in its tab");
+    const card = asked.branch === true ? await this.cards.check(a, row, asked, folder) : null;
+    // A branch has a space of its own, as the board gives one.
+    if (asked.branch === true) return { space: `sp${hex(32)}`, tab: `tb${hex(32)}`, up: false, card };
     return { space: (this.spaceFor(asked.ws, folder) ?? this.spaceFor(asked.ws, String(at.stdout).trim()))?.id ?? `sp${hex(32)}`, tab: `tb${hex(32)}`, up: false };
   }
   // The person's own shell may know programs that Herdr's environment doesn't, and that's where the agent starts.
@@ -97,18 +104,25 @@ export class AssistWork {
     const look = await this.accountLook("claude", e.account || e.launcherAccount || "").catch(() => null);
     return { program: "claude", account: look?.go ? look.id || look.account || "main" : null };
   }
-  // Exactly what runs: the preset's command, without the connectors its sources read through, told the text Start showed
-  // and Herdr's closing line. Nothing of the assistant's own (a source, an account, a setting, another message) is in it.
+  // A command without the connectors its sources read through, in the person's shell, as every agent of a task starts.
+  async shellArgv(a, preset, argv) {
+    const { file } = await this.files.assistant(), at = programAt(argv) + 1, deny = denyArgs(deniedConnectors(await this.engineOf(preset), a.sources ?? [], {}, file.uses));
+    return agentArgv([...argv.slice(0, at), ...deny, ...argv.slice(at)], { shell: this.shell(), login: this.platform() === "macos", exit: true });
+  }
+  // Exactly what runs: the preset's command, told the text Start showed and Herdr's closing line. Nothing of the assistant's
+  // own (a source, an account, a setting, another message) is in it.
   async argvOf(a, asked) {
-    const preset = this.presetOf(asked), { file } = await this.files.assistant();
-    const deny = denyArgs(deniedConnectors(await this.engineOf(preset), a.sources ?? [], {}, file.uses));
-    const l = presetLaunch(preset, `${asked.text}\n\n${CLOSING}`), at = programAt(l.argv) + 1;
-    const { argv, task } = withTask([...l.argv.slice(0, at), ...deny, ...l.argv.slice(at)], l.task);
-    return agentArgv([...argv, ...(task?.trim() ? [task.trim()] : [])], { shell: this.shell(), login: this.platform() === "macos", exit: true });
+    const preset = this.presetOf(asked), l = presetLaunch(preset, `${asked.text}\n\n${CLOSING}`), { argv, task } = withTask(l.argv, l.task);
+    return this.shellArgv(a, preset, [...argv, ...(task?.trim() ? [task.trim()] : [])]);
   }
   async launch(a, row, asked) {
-    const folder = this.folderOf(asked.ws, asked.project), argv = await this.argvOf(a, asked), { space, tab, name, n } = row.run;
-    if (n > 1) await this.endOthers(a, row);
+    const folder = this.folderOf(asked.ws, asked.project), preset = this.presetOf(asked);
+    if (row.run.n > 1) await this.endOthers(a, row);
+    if (asked.branch === true) return this.cards.launch(a, row, asked, folder, async (at, argv) => (await this.run(a, row, at, await this.shellArgv(a, preset, argv))).terminal);
+    return this.run(a, row, folder, await this.argvOf(a, asked));
+  }
+  async run(a, row, folder, argv) {
+    const { space, tab, name } = row.run;
     const r = await this.exec("hc", ["run", "--json", "--bg", "--keep", "--no-parent", "--cwd", folder, "--name", name,
       "--label", `herdr.space=${space}`, "--label", `herdr.tab=${tab}`, "--label", "herdr.seen=0", "--label", `ws.task=${taskLabel(a, row.id)}`, "--", ...argv], { timeout: 60000 });
     let out = null;
@@ -135,11 +149,28 @@ export class AssistWork {
       if (r.code !== 0) throw new Error(`Its agent couldn't be ended: ${said(r, "herdr-core refused")}`);
     }
   }
-  async end(a, row) { if (row.run?.tab) await this.kill(await this.listed(a, row.id, [`herdr.tab=${row.run.tab}`])); }
+  async end(a, row) {
+    if (row.run?.handed) throw new Error("Its agent was started from the board: stop it in its tab");
+    if (row.run?.tab) await this.kill(await this.listed(a, row.id, [`herdr.tab=${row.run.tab}`]));
+  }
   // The agents of the attempts before this one: a task has one at a time.
   async endOthers(a, row) {
     const own = new Set((await this.listed(a, row.id, [`herdr.tab=${row.run.tab}`])).map((t) => t.address));
     await this.kill((await this.listed(a, row.id)).filter((t) => !own.has(t.address)));
+  }
+
+  // An answer typed into its waiting agent (askfacts.js sendReply): only while it asks what the task shows. { state, why,
+  // question? }: question, what it asks now, when that's why it wasn't sent.
+  async answer(row, question, text) {
+    const no = (why) => ({ state: "failed", why });
+    if (terminalOf({ terminal: row.run.terminal, tab: row.run.tab }, this.terminals() ?? [])?.state !== "live") return no("Its tab was closed, so there's no one to answer");
+    if (this.agentAt(row)?.status === "working") return no(WENT_ON);
+    const flat = (s) => String(s ?? "").replace(/\s+/g, " ").trim(), at = (screen) => asks(screen.join("\n"));
+    const r = await sendReply({ hc: (args) => this.exec("hc", args, { timeout: 90000 }), sending: this.sending, address: row.run.terminal, text,
+      menu: (screen) => at(screen).menu, same: (screen) => row.why !== "ask" || flat(at(screen).text) === flat(question?.text) });
+    if (!r.screen) return r;
+    const now = at(r.screen);
+    return { state: "failed", why: now.menu ? "It shows choices, and only its terminal can pick one. Your answer wasn't sent." : ASKS_NEW, ...(row.why === "ask" ? { question: now } : {}) };
   }
 
   // --- following ---
@@ -158,10 +189,14 @@ export class AssistWork {
     const a = { ws: who.ws, id: who.agent, gen: who.gen };
     const { file } = await this.files.tasks(a);
     if (file.corrupt) return;
-    const rows = Object.values(file.tasks).filter((r) => r.run?.tab && (r.state === "starting" || (r.run.terminal && (r.state === "working" || (r.state === "needs" && ["ask", "result"].includes(r.why))))));
+    const on = (r) => r.run.terminal && (r.state === "working" || (r.state === "needs" && ["ask", "result"].includes(r.why)));
+    const all = Object.values(file.tasks).filter((r) => r.run?.tab), carded = (r) => r.run.card && r.state === "needs";
+    // A card can come back from Done too: the last ones its card took there.
+    const done = all.filter((r) => r.run.card && r.state === "done" && r.doneBy === "card").sort((x, y) => y.doneAt - x.doneAt).slice(0, DONE_LOOKED);
+    const rows = [...all.filter((r) => r.state === "starting" || on(r) || carded(r)), ...done];
     for (const k of this.seen.keys()) if (!rows.some((r) => r.run.id === k)) this.seen.delete(k);
     for (const row of rows) {
-      try { if (row.state === "starting") await this.recover(a, row); else await this.follow(a, row); }
+      try { if (row.state === "starting") await this.recover(a, row); else if (row.run.card) await this.followCard(a, row); else await this.follow(a, row); }
       catch (e) { this.log(`${row.run.id}: ${String(e?.message ?? e)}`); }
     }
   }
@@ -170,7 +205,8 @@ export class AssistWork {
     return this.files.editTasks(a, async (file) => {
       const r = file.tasks[row.id];
       if (!r || r.rev !== row.rev || r.run?.n !== row.run.n) return null;
-      const old = (await this.files.bodies(a, [r]))[r.id] ?? emptyBody(), { row: next, body } = fn(r, old);
+      const old = (await this.files.bodies(a, [r]))[r.id] ?? emptyBody(), out = fn(r, old), { row: next, body } = out ?? {};
+      if (!out) return null;
       return body ? { file: putRow(file, { ...next, body: r.body + 1 }), bodies: { [r.id]: body } } : { file: putRow(file, next) };
     });
   }
@@ -178,11 +214,44 @@ export class AssistWork {
   // started here.
   async recover(a, row) {
     const now = this.clock();
-    if (now - (row.run.started ?? 0) < START_WAIT_MS) return;
-    const terminal = await this.find(a, row);
+    if (now - Math.max(row.run.started ?? 0, row.run.beat ?? 0) < START_WAIT_MS) return;
+    const terminal = await this.find(a, row), carded = Boolean(row.run.step || row.run.card || row.run.branch), card = terminal && carded ? await this.cards.finish(a, row, terminal) : null;
+    const stays = !terminal && carded ? await this.cards.takeBack(a, row, null) : "", text = stays ? `It didn't start. ${stays}` : "It didn't start";
     await this.change(a, row, (r, body) => (terminal
-      ? { row: move(r, "working", null, { now, run: { ...r.run, terminal } }) }
-      : { row: move(r, "needs", "failed", { now }), body: logged({ ...body, result: { text: "It didn't start", links: [], outcome: "failed" } }, "It didn't start", now) }));
+      ? { row: move(r, "working", null, { now, run: { ...r.run, terminal, ...(card ? { card } : {}), step: null } }) }
+      : { row: move(r, "needs", "failed", { now }), body: logged({ ...body, result: { text, links: [], outcome: "failed" } }, "It didn't start", now) }));
+  }
+  // A task that runs as a card: first what the card says, then its agent. The column counts when it changed, or when the task
+  // waited for it: what the person did to the task itself (Done, Put back) stands until the card moves again.
+  async followCard(a, row) {
+    const seen = await this.cards.look(a, row, GONE), now = this.clock();
+    if (!seen) return;
+    const { state, why } = row;
+    if (seen.gone) {
+      if (state !== "done" && why !== "gone") await this.change(a, row, (r, body) => ({ row: toState(r, "needs", "gone", { now }), body: logged(body, "Its card is gone", now) }));
+      return;
+    }
+    const { card, says, items } = seen, was = row.run.card, moved = card.col !== was.col, back = why === "gone", tried = presetMark({ name: JSON.stringify(items) });
+    const to = says === "done" ? (state !== "done" && (moved || state === "working" || back) ? ["done", null] : null)
+      : says === "review" ? (state === "working" || back || why === "result" || state === "done" || (moved && !["review", "ask"].includes(why)) ? ["needs", "review"] : null)
+        : state === "done" || why === "review" || back ? ["working", null] : null;
+    // Another agent on the card (handed over on the board, or started there again): it's that one from now on.
+    const other = seen.terminal && seen.terminal !== row.run.terminal ? { terminal: seen.terminal, tab: seen.tab ?? row.run.tab, space: null, handed: true, up: false, app: null, said: false, idle: false } : {};
+    const run = { ...row.run, ...other, card: { ...card, tried }, ...(to?.[0] === "working" ? { idle: true } : {}) }, facts = JSON.stringify(run) !== JSON.stringify(row.run);
+    if (to || facts) {
+      await this.change(a, row, (r, body) => {
+        const next = to ? toState(r, to[0], to[1], { now, run, ...(to[0] === "done" ? { doneBy: "card" } : {}) }) : { ...r, run };
+        // Put back from there, it waits for the person, whatever it was before: its card is done.
+        if (to?.[0] === "done") next.from = "needs/review";
+        const words = to && { done: "Its card is done", needs: "Its card is in Review", working: "Its card was moved back" }[to[0]];
+        // Only its texts when those changed: a pull request's link doesn't make a press on the task stale.
+        return to || tried !== was.tried ? { row: next, body: { ...(words ? logged(body, words, now) : body), card: { items }, ...(to?.[1] === "review" ? { question: null } : {}) } } : { row: next };
+      });
+      return;
+    }
+    // Stopped, closed or failed stays so until another agent is on the card.
+    if (state === "done" || !row.run.terminal || back || (["stopped", "closed", "failed"].includes(why) && !row.run.handed)) return;
+    await this.follow(a, row);
   }
   async follow(a, row) {
     const terms = this.terminals() ?? [], now = this.clock();
@@ -192,23 +261,39 @@ export class AssistWork {
     const word = !live ? "gone" : !ag ? "quiet" : ag.status === "working" ? "working" : ag.status === "blocked" ? "blocked" : "ended";
     const was = this.seen.get(row.run.id), s = was?.word === word ? was : { word, since: now, read: 0 };
     this.seen.set(row.run.id, s);
-    const held = now - s.since, open = row.state === "working" || row.why === "ask";
+    // Just answered, it may still show what it asked: that counts again only after a while.
+    const told = row.run.answered ?? 0, held = now - (s.since < told ? Math.max(s.since, told + ANSWER_WAIT - HELD) : s.since), open = row.state === "working" || row.why === "ask";
     let screen = null, exit = null;
     if (word === "quiet" && open && now - s.read >= (held > QUIET ? SLOW_LOOK : LOOK_MS) - 100) { s.read = now; screen = await this.screen(row); exit = exitOf(screen); }
+    if (row.why === "review" && word !== "blocked") {
+      // In Review its agent's last message is what there is to read, also one that came after the card moved.
+      if (word === "working" && row.run.said) await this.change(a, row, (r) => ({ row: { ...r, run: { ...r.run, said: false } } }));
+      if (word === "ended" && held >= HELD && !row.run.said) { const result = await this.answerOf(row, ag); await this.change(a, row, (r, body) => ({ row: { ...r, run: { ...r.run, said: true, app: ag.app ?? null } }, body: { ...body, result } })); }
+      return;
+    }
     const step = stepOf(row, { word, for: held, exit, age: now - (row.run.started ?? 0), finished: ag?.status === "done" });
-    if (!step) return;
+    if (!step && row.why === "ask") { await this.askAgain(a, row, s, screen, now); return; }
+    if (!step || (step.to === "result" && row.run.idle)) return;
     // Working for the first time: kept, so a restart still knows. Nobody's view of the task changed, so its rev doesn't.
-    if (step.up) { await this.change(a, row, (r) => ({ row: { ...r, run: { ...r.run, up: true, app: ag.app ?? null } } })); return; }
+    if (step.up) { await this.change(a, row, (r) => ({ row: { ...r, run: { ...r.run, up: true, idle: false, app: ag.app ?? null } } })); return; }
     if (step.to === "working") {
-      await this.change(a, row, (r, body) => ({ row: move(r, "working", null, { now, run: { ...r.run, up: true, app: ag.app ?? null } }), body: logged({ ...body, question: null, result: null }, "It went on", now) }));
+      await this.change(a, row, (r, body) => ({ row: move(r, "working", null, { now, run: { ...r.run, up: true, idle: false, app: ag.app ?? null } }), body: logged({ ...body, question: null, result: null }, "It went on", now) }));
       return;
     }
     const got = await this.whatItSaid(row, step, ag, screen);
     await this.change(a, row, (r, body) => {
       const from = r.state === "needs" ? { ...move(r, "working", null, { now }), rev: r.rev } : r;
-      return { row: move(from, "needs", step.to, { now, run: { ...r.run, ...(ag ? { up: true } : {}) } }), body: logged({ ...body, ...got.body }, got.log, now) };
+      return { row: move(from, "needs", step.to, { now, run: { ...r.run, ...(ag ? { up: true } : {}), ...(r.run.card && step.to === "result" ? { said: true } : {}) } }), body: logged({ ...body, ...got.body }, got.log, now) };
     });
     this.log(`${row.run.id}: ${step.to}`);
+  }
+  // What it asks can change while it waits (its tab was used): read again now and then, and the task shows that one.
+  async askAgain(a, row, s, screen, now) {
+    if (screen == null) { if (s.word !== "blocked" || now - s.read < SLOW_LOOK - 100) return; s.read = now; screen = await this.screen(row); }
+    const q = screen == null ? null : asks(screen), key = q && JSON.stringify(q);
+    if (!q?.text || s.asks === key) return;
+    await this.change(a, row, (r, body) => (body.question?.text === q.text && body.question.menu === q.menu ? null : { row: { ...r, rev: r.rev + 1 }, body: { ...body, question: { ...q, ...(body.question?.draft ? { draft: body.question.draft } : {}) } } }));
+    s.asks = key;
   }
   // Older lines only where a shell is in front: a full-screen program scrolls in the person's view to show them.
   async screen(row, lines = 0) {
@@ -217,7 +302,7 @@ export class AssistWork {
   }
   async whatItSaid(row, step, ag, screen) {
     if (step.to === "closed") return { body: { question: null }, log: "Its tab was closed" };
-    if (step.to === "ask") return { body: { question: questionOf(screen ?? (await this.screen(row)) ?? "") }, log: "It asks something" };
+    if (step.to === "ask") return { body: { question: asks(screen ?? (await this.screen(row)) ?? "") }, log: "It asks something" };
     const answer = await this.answerOf(row, ag);
     if (step.to === "result") return { body: { question: null, result: answer }, log: "It answered" };
     const why = step.exit == null ? "Its agent isn't running any more." : `It ended with exit code ${step.exit}.`;
@@ -249,13 +334,8 @@ export class AssistWork {
     return String(r?.stdout ?? "").trim() || null;
   }
 }
-// The end of a waiting agent's screen, without frames and empty rows.
-export function questionOf(screen) {
-  const rows = String(screen).replace(/\r/g, "").split("\n").map((l) => l.replace(/[\u2500-\u257f\u2580-\u259f]+/g, " ").trimEnd()).filter((l) => l.trim());
-  let out = "";
-  for (const l of rows.reverse()) { if (out.length + l.length >= QUESTION_MAX - 1) break; out = out ? `${l}\n${out}` : l; }
-  return long(out, QUESTION_MAX);
-}
+// What a screen asks, as a task keeps it: { text, menu }.
+const asks = (screen) => { const q = questionOf(screen, QUESTION_MAX); return { text: long(q.text, QUESTION_MAX), menu: q.menu }; };
 // A message without the line that said how it went: the task's state says it.
 export function withoutOutcome(text) {
   const rows = String(text).split("\n"), at = rows.findLastIndex((l) => outcomeOf(l).outcome);

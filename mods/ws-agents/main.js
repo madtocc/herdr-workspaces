@@ -2321,8 +2321,8 @@ export default class Agents extends View {
 
   // What a row's second line holds at its width (branchfacts.js lineFit()): the branch's most px (0: it
   // went) and whether the meter stays. The branch gives way first, then the meter.
-  fit(id, s, branch, project = null) {
-    return lineParts(this.widths.get(id) ?? null, s ? statWidth(s) : 0, project, branch);
+  fit(id, s, branch, project = null, keep = false) {
+    return lineParts(this.widths.get(id) ?? null, s ? statWidth(s) : 0, project, branch, keep);
   }
 
   // The project an agent's row names (branchfacts.js projectOf(): its folder's, or its worktree's repo's), from
@@ -2706,7 +2706,7 @@ export default class Agents extends View {
     const ps = panes();
     const branches = collapsed ? new Map() : this.branchesFor(inWs, all, ps, cx);
     // The agents the assistant started on its tasks (the switcher's always.js publishes their tabs): { [tab]: its name }.
-    const asst = collapsed ? null : shared("workspaces.always")?.assistant, startedBy = new Map((asst?.adopt ?? []).map((x) => [x.tab, asst.name]));
+    const asst = collapsed ? null : shared("workspaces.always")?.assistant, startedBy = new Map((asst?.adopt ?? []).map((x) => [x.tab, { name: asst.name, branch: x.branch ?? null }]));
     // The Projects list's (ws-spaces, shared "workspaces.projects") for project names on rows and Grouped by project.
     const projShared = shared("workspaces.projects");
     const projList = projectsHere() && projShared?.ws === (ws?.id ?? null) && Array.isArray(projShared.rows) ? projShared.rows : [];
@@ -2856,12 +2856,12 @@ export default class Agents extends View {
       const full = byPriority || isPinned;
       const name = full ? a.space_name || label(a) : more ?? (number(a) ? a.program?.name || label(a) : label(a));
       const stat = numbersOn() ? this.stats[a.address] : null;
-      // One the assistant started says so in its project's place; its folder is on hover.
-      const by = startedBy.has(a.tab) ? `Started by ${startedBy.get(a.tab) || "your assistant"}` : null;
-      const branch = by ? null : branches.get(a.address) ?? null;
+      // One the assistant started says so in its project's place, with its card's branch when it has one; its folder is on hover.
+      const mine = startedBy.get(a.tab) ?? null, by = mine ? `Started by ${mine.name || "your assistant"}` : null;
+      const branch = mine ? mine.branch : branches.get(a.address) ?? null;
       const project = by ?? this.projectFor(a.address)?.label ?? null;
       const two = Boolean(stat || branch || project);
-      const fit = this.fit(a.address, stat, branch, project);
+      const fit = this.fit(a.address, stat, branch, project, Boolean(mine));
       const nameLine = h_flex().id(`name-${a.address}`).min_w(0).gap(5).items_center()
         .when(!quiet, (el) => el.tooltip(full && more ? `${name} · ${more}` : String(name || a.address)))
         .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))

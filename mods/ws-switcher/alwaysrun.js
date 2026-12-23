@@ -31,7 +31,7 @@ import {
   positionOwner, ownPosition,
 } from "./alwaysfacts.js";
 import { MESSAGE_SEEN, OPEN_MAX, numbered, notGone, whereOf, openForCheck, askedOf, openCount, taskSchema, taskPrompt, validateTasks, applyTasks, noteBatch, finishPage,
-  toFindings, newsLine, placesFor, folderOf, offSpaces, leaveSpaces } from "./assistfacts.js";
+  toFindings, newsLine, placesFor, folderOf, offSpaces, leaveSpaces, taskEvents } from "./assistfacts.js";
 import { AssistFiles } from "./assistfiles.js";
 import { DIR as CONNECTORS_DIR, parseConnections, parseHolds, holdFor, holdWords } from "./connfacts.js";
 import { preflight } from "./pinfacts.js";
@@ -114,6 +114,8 @@ export function mergedWatch(a, sid, now) {
     until: untils.some((u) => !u) ? null : untils.sort().at(-1), hours: ws[0].hours, ids: ws.map((w) => w.id) };
 }
 // Whether a source has an active watch in its hours now (each watch's own hours).
+// Whether the assistant's tasks may be told now.
+const tasksNow = (a, now) => { const l = a.watches ?? [], on = l.filter((w) => watchState(w, now) === "active"), of = on.length ? on : l; return !of.length || of.some((w) => inHours(w.hours, now)); };
 const liveNow = (a, sid, now) => (a.watches ?? []).some((w) => (w.sources ?? []).includes(sid) && watchState(w, now) === "active" && inHours(w.hours, now));
 
 // What a failed turn's program said itself: its error result, or what it printed when that isn't JSON. Never the model's
@@ -702,10 +704,13 @@ export class AlwaysRunner {
   // The agent's pending events (and a summary due now) as one notice, inside its watch's active hours. Marked first,
   // under the lock, then posted: a crash after marking loses a notice, never doubles one (the report keeps it).
   // The one exception to the hours: a summary set right at their end (the closing summary) comes after they end, alone.
+  // The assistant's tasks are told with them, in the hours of any of its watches (its last ones' when none is on). In its trial
+  // they're only marked, so going live tells of none of them.
   async deliver(a0, now = this.clock()) {
-    if (a0.mode !== "live" || a0.paused) return null;
+    const own = await this.files.is(a0), quiet = own && a0.mode === "trial", tells = (a) => own && (quiet || tasksNow(a, now));
+    if ((a0.mode !== "live" && !quiet) || a0.paused) return null;
     const closing = (a) => ["morning", "evening"].some((k) => summaryWhen(a, k, now) === "closing");
-    if (!(a0.sources ?? []).some((s) => liveNow(a0, s.id, now)) && !closing(a0)) return null;
+    if (!(a0.sources ?? []).some((s) => liveNow(a0, s.id, now)) && !closing(a0) && !tells(a0)) return null;
     const held = await this.exec("sh", ["-c", LOCK_SH, "sh", checkLockPath(this.home(), a0), "1", String(CHECK_STALE_S)], { timeout: 10000 }).catch(() => ({ code: 1 }));
     if (held.code !== 0) return null; // a check of it is running: after it
     let notice = null, summaryText = null, a = a0;
@@ -714,11 +719,16 @@ export class AlwaysRunner {
         // Looked at again under the lock: the agent as it is now, live, not paused; only what belongs to a source whose
         // watch is active (not paused, stopped or expired) and in its hours is noticed (F7), summaries included.
         a = (await this.agents(a0.ws)).find((x) => x.id === a0.id && x.gen === a0.gen) ?? null;
-        if (!a || a.mode !== "live" || a.paused) return st;
+        if (!a || a.mode !== a0.mode || a.paused) return st;
+        if (quiet) {
+          const { file } = await this.files.tasks(a), l = file.corrupt ? [] : taskEvents(file, st.delivered);
+          return l.length ? markDelivered(st, l.map((e) => e.key), now) : st;
+        }
         const ok = new Set((a.sources ?? []).filter((s) => liveNow(a, s.id, now)).map((s) => s.id));
         // The assistant: of its report only a source that can't be read is told here, and the summary reads its tasks.
         const { st: told, file } = await this.report(a, st);
         const events = pendingEvents(a, st, now).filter((e) => !(file && e.kind === "finding")).filter((e) => (e.kind === "gap" ? ok.has(e.id) : ok.has(st.findings[e.id]?.source)));
+        if (file && tells(a)) events.push(...taskEvents(file, st.delivered));
         let due = summaryDue(a, st, now);
         if (due && !ok.size && summaryWhen(a, due, now) !== "closing") due = null;
         const sum = due ? daySummary(a, told, due, now) : null;

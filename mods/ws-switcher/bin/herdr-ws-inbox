@@ -18,7 +18,7 @@
 //     missing: none)
 //   cards in Review: each workspace's tasks/*.md in the board's finish column, with ## To try
 //   always-on agents: ~/.herdr/always-on/<workspace>/agents.json and each agent's state.json and demo.json (a damaged
-//     file shows nothing and says so in a note)
+//     file shows nothing and says so in a note); the assistant's tasks from its tasks.json
 // A row dismissed in the bell (~/.herdr/notifications.json) is left out, as the bell leaves it out; a run's red
 // update (failed, no outcome, didn't start, didn't run) counts while it's unread there.
 // Settings > Features: Automations off leaves runs out, Board off cards and pull requests. Notifications
@@ -27,7 +27,8 @@
 import * as I from "../inboxfacts.js";
 import { buildItems, parseStore, NOTIF_FILE } from "../notif.js";
 import { parseJsonc } from "../specfacts.js";
-import { parseAgentsFile, parseState, agentsPath, statePath, needsYouItems, belongsTo } from "../alwaysfacts.js";
+import { parseAgentsFile, parseState, agentsPath, statePath, needsYouItems, gapItems, belongsTo } from "../alwaysfacts.js";
+import { assistantPath, parseAssistant, isAssistant, tasksPath, parseTasks, taskItems, projection } from "../assistfacts.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -245,9 +246,12 @@ function main() {
   // keyed by its tab, which hc doesn't know: it counts for the agent whatever its tab.
   const parsed = parseStore(read(`${HOME}/${NOTIF_FILE}`));
   const store = { ...parsed, dismissed: I.agentDismissals(parsed.dismissed) };
-  const items = buildItems({ agents, terminals, spaces: [], defs, assigned, runs: st.runs, automations: st.automations, prs: st.prs, store, features: f });
+  const mine = assistantNow(notes);
+  const items = buildItems({ always: { assistant: mine?.shown }, agents, terminals, spaces: [], defs, assigned, runs: st.runs, automations: st.automations, prs: st.prs, store, features: f });
   const sections = { ...I.emptySections(), ...I.bellSections(items, { runs: st.runs, prs: st.prs }) };
   const names = Object.fromEntries(defs.map((d) => [d.id, d.name]));
+  // The assistant's tasks go by the workspace each is for, wherever it's kept.
+  sections.agents.push(...I.alwaysSection(mine?.items ?? [], { names }));
   for (const id of ids) {
     const w = defsAll.find((x) => x.id === id);
     if (!w) continue;
@@ -255,7 +259,7 @@ function main() {
     const sp = dec && dec.on !== false ? specJson(id, ["spec", "list"]) : null;
     sections.specs.push(...I.specItems(id, dec, sp, { wsName: w.name }));
     if (f.board !== false) sections.review.push(...reviewCards(w));
-    sections.agents.push(...I.alwaysSection(alwaysItems(id, notes), { names }));
+    sections.agents.push(...I.alwaysSection(alwaysItems(id, notes, mine), { names }));
   }
   const kept = I.scoped(sections, ids, o.all);
   const scope = o.all ? "all" : "workspace";
@@ -264,17 +268,29 @@ function main() {
 }
 
 // A workspace's always-on agents' active findings, live and sample demo (alwaysfacts.js); damaged files only a note.
-function alwaysItems(ws, notes) {
+// The assistant: its tasks that need you, and which agents they are of (tasks.json). null while there's none.
+function assistantNow(notes) {
+  const who = parseAssistant(read(assistantPath(HOME)));
+  if (who.corrupt || !who.agent) return null;
+  const a = parseAgentsFile(read(agentsPath(HOME, who.ws))).agents.find((x) => isAssistant(who, x));
+  if (!a) return null;
+  const file = parseTasks(read(tasksPath(HOME, a)));
+  if (file.corrupt) notes.push(`${a.name}'s tasks file is damaged (${file.corrupt}): left out.`);
+  return { a, items: taskItems(a, file), shown: projection(who, file, { live: a.mode === "live" }) };
+}
+
+function alwaysItems(ws, notes, mine) {
   const file = parseAgentsFile(read(agentsPath(HOME, ws)));
   if (file.corrupt) { notes.push(`${ws}'s always-on agents file is damaged (${file.corrupt}): left out.`); return []; }
   const out = [];
   for (const a of file.agents) {
+    const own = Boolean(mine) && mine.a.ws === ws && mine.a.id === a.id;
     for (const demo of [false, true]) {
       const text = read(statePath(HOME, a, { demo }));
       if (text == null) continue;
       const st = parseState(text);
       if (st.corrupt) { notes.push(`${a.name}'s ${demo ? "demo" : "saved"} report is damaged (${st.corrupt}): left out.`); continue; }
-      if (belongsTo(a, st)) out.push(...needsYouItems(a, st, { demo }));
+      if (belongsTo(a, st)) out.push(...(own ? [] : needsYouItems(a, st, { demo })), ...(demo ? [] : gapItems(a, st)));
     }
   }
   return out;

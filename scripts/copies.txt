@@ -183,6 +183,14 @@ viewclose.js ws-tabs ws-files ws-changes ws-board ws-notes ws-history ws-worktre
 
 # Always-on agents: the switcher's store, the agent's screen, its Agents row and Needs you read the same rules.
 alwaysfacts.js ws-switcher ws-agents ws-inbox ws-always
+# Starting an agent on a card, the board's way, for the assistant's code tasks (the switcher's assistwork.js), with what it reads.
+startcard.js ws-board ws-switcher
+boardplan.js ws-board ws-switcher
+buildfacts.js ws-board ws-switcher
+pickfacts.js ws-board ws-switcher
+shapefacts.js ws-board ws-switcher
+startfacts.js ws-board ws-switcher
+
 # The assistant's tasks: their record, states and words, for the same four.
 assistfacts.js ws-switcher ws-agents ws-inbox ws-always
 
