@@ -73,6 +73,35 @@ export function readSpecShow({ code = 1, stdout = "" } = {}) {
   return { state: "unknown" };
 }
 
+// The answer of herdr-ws-spec spec info <id>... --json, read: { <id asked>: as readSpecShow gives one }, an entry for
+// every id asked. No answer at all (or an id the command left out) is "unknown", never "gone".
+export function readSpecInfos({ code = 1, stdout = "" } = {}, ids = []) {
+  let j = null;
+  try { j = JSON.parse(String(stdout ?? "").trim() || "null"); } catch {}
+  const by = new Map((code === 0 && Array.isArray(j?.specs) ? j.specs : []).filter((x) => x && typeof x === "object").map((x) => [String(x.asked), x]));
+  const off = Boolean(j && j.on === false);
+  return Object.fromEntries(ids.map((id) => {
+    const x = by.get(String(id));
+    return [id, off ? { state: "off" } : readSpecShow({ code: x && !x.error ? 0 : 1, stdout: JSON.stringify(x ?? null) })];
+  }));
+}
+
+// read(workspace, ids), never twice at once for a workspace: what is asked while one runs waits for it and shares the
+// next one, which reads all the ids asked meanwhile. So a burst of changed files is two reads, and nobody who asks after
+// a change gets an answer from before it.
+export function oneReadAtATime(read) {
+  const turns = new Map();
+  const go = (t, ws, ids) => { const p = Promise.resolve(read(ws, ids)).finally(() => { if (t.running === p) t.running = null; }); t.running = p; return p; };
+  return (ws, ids) => {
+    if (!turns.has(ws)) turns.set(ws, { running: null, next: null, ids: [] });
+    const t = turns.get(ws);
+    if (!t.running && !t.next) return go(t, ws, ids);
+    t.ids = [...new Set([...t.ids, ...ids])];
+    t.next ??= t.running.catch(() => {}).then(() => { const all = t.ids; t.ids = []; t.next = null; return go(t, ws, all); });
+    return t.next;
+  };
+}
+
 const tilde = (p, home) => (home && p && String(p).startsWith(home + "/") ? `~${String(p).slice(home.length)}` : p);
 const one = (s, max = 400) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t; };
 const andList = (xs) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);

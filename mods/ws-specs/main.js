@@ -1908,7 +1908,8 @@ export default class Specs extends View {
     // Whatever the last status said: an off screen mustn't stay up as if it had just been read.
     if (this.loadError) return shell.items_center().justify_center().gap(10).px(24)
       .child(div().text_size(14).font_medium().child("Specs can't be read"))
-      .child(div().max_w(560).text_center().text_size(12.5).text_color(t.muted).child(`herdr-ws-spec answered: ${this.loadError}. It needs Node 20 or newer on the PATH.`))
+      .child(div().max_w(560).text_center().text_size(12.5).text_color(t.muted).child(/too many open files/i.test(this.loadError) ? "Herdr has too many files open just now to start herdr-ws-spec. Try again in a moment."
+        : `herdr-ws-spec answered: ${this.loadError}. It needs Node 20 or newer on the PATH.`))
       .child(this.button(t, "specs-retry", "Try again", (cx) => { this.loadError = null; this.offCount = null; this.load(cx, { scan: true }); cx.notify(); }));
     if (!st) return shell.items_center().justify_center().text_color(t.dim).child("Reading…");
     if (!st.on) return shell.child(this.offScreen(t, def)).child(this.statusBar(t));

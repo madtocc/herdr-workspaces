@@ -99,7 +99,7 @@ import * as fs from "fs/promises";
 import { setUp } from "./treescripts.js";
 import { withKnobs } from "./knobs.js";
 import { programOf, startChoices, firstPick, overOf, whoStarts, firstMessage, columnWidth, WIDE_COLUMN, agentChips, folderChips, presetsOf } from "./startfacts.js";
-import { normShape, SHAPE_CHIPS, shapeNote, specGate, skillOk, readSpecShow, specLines, sliceRow, cardEndLine } from "./shapefacts.js";
+import { normShape, SHAPE_CHIPS, shapeNote, specGate, skillOk, readSpecShow, readSpecInfos, oneReadAtATime, specLines, sliceRow, cardEndLine } from "./shapefacts.js";
 // boardplan.js: the board's card reading, columns, agents and plan; ws-specs has a byte copy (one rule for its count).
 import {
   boardOf, split, field, cardFromText, sortCards, expandPath, folderPath as folderPathOf, folderChoices, realOf, agentOf, rowAgentOf, planOf as planOfRule, specInfoFrom, offersBuild, putBackWords,
@@ -268,7 +268,8 @@ function withFields(text, fields, body) {
 // The specs a list of cards names, being read (loadTasks): done when each card has its specInfo.
 const SPECS_READ = new WeakMap();
 const specsRead = (tasks) => SPECS_READ.get(tasks) ?? Promise.resolve();
-async function loadTasks(id) {
+// readSpecs: how the cards' specs are read (specInfos; a board on screen gives its own, one at a time).
+async function loadTasks(id, readSpecs = specInfos) {
   const dir = tasksDir(id);
   let names = [];
   try { names = (await fs.readdir(dir)).filter((n) => n.endsWith(".md") && !n.startsWith(".")); }
@@ -286,7 +287,7 @@ async function loadTasks(id) {
     for (const t of tasks) t.specsOn = g.on;
     if (!g.on) { for (const t of tasks) t.specInfo = null; return; }
     const ids = [...new Set(tasks.map((t) => t.spec).filter(Boolean))];
-    const infos = Object.fromEntries(await Promise.all(ids.map(async (s) => [s, await specInfo(id, s)])));
+    const infos = ids.length ? await readSpecs(id, ids) : {};
     for (const t of tasks) if (t.spec) t.specInfo = infos[t.spec];
   }, () => {});
   // The decisions cards name (adrs:), with their titles, for brief(). Not waited for: the cards draw
@@ -568,6 +569,15 @@ async function specInfo(workspace, id) {
   return readSpecShow(r ?? {});
 }
 
+// The specs a workspace's cards name, all in one command (herdr-ws-spec spec info): one process each was as many at once
+// as there are cards with a spec, past the 256 files Herdr may have open. { <id>: as specInfo gives it }.
+async function specInfos(workspace, ids) {
+  const plain = ids.filter((s) => !String(s).startsWith("-")); // a card's odd spec: isn't a flag
+  if (!plain.length) return readSpecInfos({}, ids);
+  const r = await exec(specBin(), ["spec", "info", ...plain, "--workspace", workspace, "--json"], { timeout: 30000 }).catch(() => null);
+  return readSpecInfos(r ?? {}, ids);
+}
+
 // The agent's first message: the task, then what Specs adds (its slice and criteria, or its
 // shape:), then the decisions it builds on, then how to report back.
 function brief(task, b) {
@@ -668,6 +678,7 @@ export default class Board extends View {
     this.workspace = (this.follow ? null : props()?.workspace) ?? shared("workspaces.active") ?? null;
     this.taskSearch = InputState.new({ value: "", placeholder: "Search tasks…" });
     this.taskSearch.on("change", (_e, cx) => cx.notify());
+    this.readSpecs = oneReadAtATime(specInfos); // every change in the folder loads the cards again: their specs once at a time
     this.putGate = putBackGate(); // the cards whose Put back runs now (cardmenufacts.js): once at a time each
     this.reset();
     this.initGithub(cx);
@@ -1137,7 +1148,7 @@ export default class Board extends View {
   load(cx) {
     cx.spawn(async (cx) => {
       const ws = this.workspace;
-      const tasks = ws ? await loadTasks(ws) : [];
+      const tasks = ws ? await loadTasks(ws, this.readSpecs) : [];
       if (ws !== this.workspace) return;
       if (this.loaded) {
         const was = new Map(this.tasks.map((x) => [x.id, x.status]));

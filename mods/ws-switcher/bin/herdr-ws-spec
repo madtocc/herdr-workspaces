@@ -16,7 +16,7 @@
 //   (the person's, from Specs' gear: --me)
 //   herdr-ws-spec off   (the person's: --me)
 //   herdr-ws-spec spec review <id> <n>|F<n> … | --batch   (a criterion's answer, or failure case n's)
-//   herdr-ws-spec spec list|show|check|new|propose|answer|cards|review|start|done …   (specs: see help; a spec is one board
+//   herdr-ws-spec spec list|show|info|check|new|propose|answer|cards|review|start|done …   (specs: see help; a spec is one board
 //   card, its slices rows of its ## Slices table: slicetable.js)
 //   herdr-ws-spec spec withdraw <id> [--plan] | put-back <id> | settle <id> <decision> keep|out | code-check   (the person's: --me; an
 //   accepted spec taken off the table with the decisions nothing else rests on, and undone: ../withdrawfacts.js)
@@ -2368,6 +2368,33 @@ function missingSpec(all, id) {
   const gone = [...deletedSpecs(w)].filter(([k]) => k === want || (at < 0 && k.endsWith(`/${want}`))).map(([, v]) => v).pop();
   if (gone !== undefined) return { ok: false, error: "gone", id, deleted_at: gone, message: `${id} was deleted: the person doesn't want it built. Stop here; don't build it from its card either.` };
   return { ok: false, error: "gone", id, message: `no spec ${id} in this workspace (herdr-ws-spec spec list shows them). Don't build a card that names it: stop and say so.` };
+}
+
+// spec info <id>...: what the board keeps of each spec its cards name (ws-board boardplan.js specInfoFrom), all of them
+// from one read of the workspace. The board asked spec show once per spec, and each of those reads every spec: 45 cards
+// started 45 processes at once, more open files than Herdr may have. One entry per id asked, in the order asked:
+// { asked, id, title, … } or spec show's own refusal for it (missingSpec: "gone", "unread"), never a failure of the lot.
+function cmdSpecInfo(all, ids) {
+  if (!ids.length) fail("which specs? Give their ids (acme/gift-subscriptions)", 2);
+  const L = [];
+  const specs = ids.map((asked) => {
+    const want = String(asked).trim().toLowerCase();
+    let hit = all.specs.filter((s) => s.sp.id.toLowerCase() === want);
+    if (!hit.length && !want.includes("/")) hit = all.specs.filter((s) => s.sp.slug === want);
+    if (hit.length !== 1) {
+      const no = hit.length ? { ok: false, error: "ambiguous", id: asked, message: `${asked} is more than one spec: ${hit.map((s) => s.sp.file).join(", ")}` } : missingSpec(all, String(asked));
+      L.push(no.message);
+      return { asked, ...no };
+    }
+    const { sp, parsed: p, slices } = hit[0];
+    L.push(`${sp.id}: ${sp.title} (${sp.error ? `can't be read: ${sp.error}` : SPEC_WORD[sp.status]})`);
+    return {
+      asked, id: sp.id, title: sp.title, file: sp.file, status: sp.status, withdrawn_at: sp.withdrawn_at ?? null,
+      criteria: p.criteria.map((c) => ({ n: c.n, text: c.text })), failures: (p.failures ?? []).map((f) => ({ n: f.n, text: f.text })),
+      slices: slices.map((s) => ({ id: s.id, what: s.what, criteria: s.criteria, repo: s.repo, after: s.after, card: s.card })),
+    };
+  });
+  out({ specs }, L.join("\n"));
 }
 
 // The problems `spec check` and `spec propose` find in one spec.
@@ -4825,11 +4852,12 @@ function cmdMap(w, pos, flags) {
 function cmdSpec(w, pos, flags) {
   const sub = pos.shift();
   if (!flags.help) tooMany(`spec ${sub}`, pos, sub === "review" && flags.batch !== undefined ? { "spec review": flags.batch === true ? 2 : 1 } : SPEC_TAKES);
-  if (!sub) fail("spec what? list, show, check, new, propose, accept, decline, ask, answer, cards, review, start, done, unstart, sync, withdraw, put-back, delete, settle, code-check or found", 2);
+  if (!sub) fail("spec what? list, show, info, check, new, propose, accept, decline, ask, answer, cards, review, start, done, unstart, sync, withdraw, put-back, delete, settle, code-check or found", 2);
   // spec list and spec show print the build state, so they alone ask hc whether a card's agent runs.
   const all = collectSpecs(w, sub === "list" || sub === "show" ? { live: agentLive, gone: agentGone } : { allTrees: sub === "withdraw" });
   if (sub === "list") { noteSpecsSeen(w, all); return cmdSpecList(w, all); }
   if (sub === "show") return cmdSpecShow(w, all, pos[0], flags);
+  if (sub === "info") return cmdSpecInfo(all, pos);
   if (sub === "check") return cmdSpecCheck(w, all, pos[0], flags);
   if (sub === "new") return cmdSpecNew(w, all, pos, flags);
   if (sub === "propose") return cmdSpecPropose(w, all, pos[0], flags);
@@ -4913,6 +4941,8 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                again), off switches it off and keeps it (--me)
 
   spec list | show <id> | check [<id>]   the workspace's specs, one in full, what keeps one from being proposed
+  spec info <id>...            several specs from one read, short: status, file, criteria, failure cases and
+                               slices of each; one that isn't there says so in its place (the board's read)
   spec show <id> [--slice S[,S]...]... [--brief]
                                --slice (any case, repeatable): the header, decisions and open questions with only
                                those slices' rows and criteria, and the body without Clarifications or Acceptance
