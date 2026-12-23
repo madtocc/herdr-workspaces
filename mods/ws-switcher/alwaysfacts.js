@@ -594,7 +594,7 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
       const checking = c.checking && now - c.checking < SOURCE_TIMEOUT_MS * PAGES_MAX + REVIEW_TIMEOUT_MS * PAGES_MAX ? c.checking : null;
       return { id: s.id, title: s.title, meta: sourceMeta(s.meta), view: approvalView(s, hashes[s.id] ?? "none", readers), lastOk: c.lastOk ?? null, lastAttempt: c.lastAttempt ?? null,
         lastError: c.lastError ?? null, errorKind: c.errorKind ?? null, waiting: c.waiting ?? null, checking,
-        missing: missingOf(c), behind: isBehind(c), skipped: skippedOf(s, c, now).map((x) => x.text),
+        missing: missingOf(c), limit: limitOf(c), behind: isBehind(c), skipped: skippedOf(s, c, now).map((x) => x.text),
         gap: Boolean(c.lastError) && !a.paused && sourceWatched(a, s.id, now),
         next: a.paused || !runsChecks(a) || !w || !isApproved(s, hashes[s.id] ?? "none") ? null : nextAttempt(w, c, now) };
     }),
@@ -1658,7 +1658,11 @@ export const failingSources = (a, st, now = Date.now()) => (a?.paused ? [] : arr
 // 10 at most. part: only some of a conversation is missing (a thread's replies, one message), as its reader's ref says; id:
 // that conversation, in Slack.
 const PART_REF = /^[CGD][A-Z0-9]{6,}-(?:threads|older|\d+)$/, TALK_REF = /^([CGD][A-Z0-9]{6,})(?:-|$)/;
-const missingOf = (c) => arr(c?.missing).slice(0, 10).map((g) => ({ name: clip(g?.name, 80), why: clip(g?.why, 40), since: typeof g?.since === "number" ? g.since : null, part: PART_REF.test(str(g?.ref)), id: TALK_REF.exec(str(g?.ref))?.[1] ?? null }));
+// A read's standing limit (replies are followed under the newest 20 messages) isn't one of them: a busy read is past it every day.
+// It's said once, quietly, at the report's foot, and the conversation is told. limitOf: that number, or null.
+const LIMIT = /^only_newest_(\d+)_followed$/, lacks = (c) => arr(c?.missing).filter((g) => !LIMIT.test(str(g?.why)));
+const limitOf = (c) => Number(arr(c?.missing).map((g) => LIMIT.exec(str(g?.why))?.[1]).find(Boolean)) || null;
+const missingOf = (c) => lacks(c).slice(0, 10).map((g) => ({ name: clip(g?.name, 80), why: clip(g?.why, 40), since: typeof g?.since === "number" ? g.since : null, part: PART_REF.test(str(g?.ref)), id: TALK_REF.exec(str(g?.ref))?.[1] ?? null }));
 // A gap's name: Slack's by the conversation's own words ("DM with Avery, replies in a thread"), else as its reader named it.
 const GAP_PART = /, (?:replies in a thread|later replies in older threads|a message at \d\d:\d\d)$/;
 export function gapName(s, g) {
@@ -1667,7 +1671,7 @@ export function gapName(s, g) {
 }
 // Their names in one line (say: what follows each one's), with how many more there are.
 function missingWords(s, c, say = () => "") {
-  const l = missingOf(c), more = arr(c?.missing).length - l.length;
+  const l = missingOf(c), more = lacks(c).length - l.length;
   return [...l.map((g) => `${gapName(s, g)}${say(g)}`), ...(more > 0 ? [`${more} more`] : [])].join("; ");
 }
 // What a source passed over for good after a long break (recordSkipped), in words, for a week after it was found (all: as
@@ -1832,18 +1836,18 @@ export function coverageGaps(a, st, now = Date.now(), { all = false } = {}) {
   const out = [], minute = (t) => localIso(t).slice(0, 16).replace("T", " ");
   for (const s of arr(a?.sources)) {
     const c = st?.checks?.[s.id] ?? {};
-    const failing = Boolean(c.lastError), never = !c.lastOk, read = isBehind(c) ? "checked at" : "read until";
+    const failing = Boolean(c.lastError), never = !c.lastOk, read = isBehind(c) ? "checked at" : "read until", limit = limitOf(c) ? `, with later replies only under its ${limitOf(c)} newest messages` : "";
     for (const x of skippedOf(s, c, now, all)) out.push({ source: s.title, lastOk: c.lastOk ? localIso(c.lastOk) : null, failingSince: null, text: `${x.text} in ${s.title} (passed over after a long break)` });
     if (isBehind(c) && !never) out.push({ source: s.title, lastOk: c.lastOk ? localIso(c.lastOk) : null, failingSince: null, text: `the newest in ${s.title}, which is still catching up` });
     if (!failing && !never && missingOf(c).length) {
       const lack = missingWords(s, c, (g) => ` (${g.why.replace(/_/g, " ")}${g.since ? ` since ${minute(g.since)}` : ""})`);
-      out.push({ source: s.title, lastOk: localIso(c.lastOk), failingSince: null, text: all ? `${s.title} ${read} ${minute(c.lastOk)}, except ${lack}` : `${lack} in ${s.title}` });
+      out.push({ source: s.title, lastOk: localIso(c.lastOk), failingSince: null, text: all ? `${s.title} ${read} ${minute(c.lastOk)}, except ${lack}${limit}` : `${lack} in ${s.title}` });
       continue;
     }
     if (!all && !failing && !never) continue;
     out.push({ source: s.title, lastOk: c.lastOk ? localIso(c.lastOk) : null, failingSince: failing ? localIso(c.firstErrorAt ?? c.errorAt ?? now) : null,
       text: failing ? `${s.title} not read since ${c.lastOk ? localIso(c.lastOk).slice(0, 16).replace("T", " ") : "it was added"} (failing since ${localIso(c.firstErrorAt ?? c.errorAt ?? now).slice(0, 16).replace("T", " ")})`
-        : never ? `${s.title} hasn't been read yet` : `${s.title} ${read} ${localIso(c.lastOk).slice(0, 16).replace("T", " ")}` });
+        : never ? `${s.title} hasn't been read yet` : `${s.title} ${read} ${localIso(c.lastOk).slice(0, 16).replace("T", " ")}${limit}` });
   }
   return out;
 }

@@ -1228,7 +1228,7 @@ export default class Agent extends View {
     passed.forEach((s, i) => out.push(div().id(`always-passed-${i}`).mb(4).text_size(12.5).text_color(t.working).child(`Not read in ${s.title}: ${s.skipped.join("; ")}. After a long break it goes back 14 days at most.`)));
     if ([...failing, ...waits].some((s) => s.view?.approved && s.meta?.connection && !s.behind)) out.push(h_flex().id("always-gap-conn").mb(6).child(link("always-gap-connectors", "Open Connectors", () => openConnectors(a.ws))));
     idle.forEach((s, i) => out.push(div().id(`always-idle-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(`${s.title}: its last read failed, and nothing is read ${a.paused ? "while the agent is paused" : "until a watch on it is active"}`)));
-    unchecked.filter((s) => s.view?.approved).forEach((s, i) => out.push(div().id(`always-unchecked-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(`${s.title}: not checked yet`)));
+    unchecked.filter((s) => s.view?.approved).forEach((s, i) => out.push(div().id(`always-unchecked-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(s.checking ? `${s.title}: reading it for the first time, this can take a few minutes` : `${s.title}: not checked yet`)));
     const covered = srcs.length === 0 || (!failing.length && !unchecked.length && !idle.length && !partial.length && !passed.length && !waits.length);
     if (!rep.active.length && covered) out.push(div().id("always-none").text_size(12.5).text_color(t.muted).child("Nothing needs you right now."));
     if (!rep.active.length && !covered && srcs.length) out.push(div().id("always-none-partial").mt(4).text_size(12.5).text_color(t.muted).child("Nothing needs you from what could be read."));
@@ -1251,6 +1251,9 @@ export default class Agent extends View {
     }
     const more = ["active", "tracked", "resolved"].map((k) => (rep.counts?.[k] ?? 0) - rep[k].length).reduce((x, y) => x + y, 0);
     if (more > 0) out.push(div().id("always-more").mt(6).text_size(11.5).text_color(t.muted).child(`${more} more not shown`));
+    // A read's standing limit isn't a gap: once, quietly, under everything else.
+    srcs.filter((s) => s.view?.approved && s.limit).forEach((s, i) => out.push(div().id(`always-limit-${i}`).mt(i ? 4 : 16).text_size(11.5).text_color(t.muted)
+      .child(`In ${s.title}, replies are followed under the ${s.limit} newest messages only. A later reply to an older one won't show here.`)));
     return out;
   }
 
