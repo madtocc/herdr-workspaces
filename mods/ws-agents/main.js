@@ -175,7 +175,7 @@ import { headWord, gitFolders, shownBranches, watchedFolders, headMoved, recheck
 import { sendElsewhere } from "./windowask.js";
 // Always-on agents (ws-switcher's always.js publishes them; alwaysfacts.js is a copy of its): a row each, kept while idle.
 import { STORE_KEY as ALWAYS_KEY, OPEN_KEY as ALWAYS_OPEN, ASK_KEY as ALWAYS_ASK, pushAsk } from "./alwaysfacts.js";
-import { isAssistant } from "./assistfacts.js";
+import { isAssistant, menuOf } from "./assistfacts.js";
 import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
 import { agentsDraw, lostIn, litIn } from "./agentlistfacts.js";
 import { modelsDraw } from "./modellistfacts.js";
@@ -2548,7 +2548,8 @@ export default class Agents extends View {
   // With none (and its file readable) nothing at all is drawn here: New always-on agent is the header's icon.
   alwaysRows(t, ws) {
     const entry = shared(ALWAYS_KEY)?.ws?.[ws.id];
-    const list = entry?.agents ?? [];
+    // The assistant has its own row, under the workspace's name (ws-switcher; an older layout has no room for it there).
+    const store = shared(ALWAYS_KEY), list = (entry?.agents ?? []).filter((a) => !(shared("workspaces.assistant.row") && isAssistant(store?.assistant, { ...a, ws: ws.id })));
     if (!list.length && !entry?.corrupt) return null;
     const open = shared(ALWAYS_OPEN);
     const lit = (id) => shared("workspaces.screen")?.screen === "agent" && open?.ws === ws.id && open?.agent === id;
@@ -2609,11 +2610,7 @@ export default class Agents extends View {
   }
   // Its menu (⋯ or right-click): Open, Check now (when it can), Pause or Resume, Make it your assistant…, Remove… (opens its confirmation).
   alwaysMenuAt(ws, a, at, press) {
-    const r = a.row ?? {};
-    const active = (a.watchStates ?? []).some((w) => w.state === "active");
-    const started = a.mode === "trial" || a.mode === "live";
-    const canCheck = started && !a.paused && active && (a.sources ?? []).some((s) => s.view?.approved);
-    const f = { ws: ws.id, agent: a.id, name: a.name, paused: Boolean(a.paused), canCheck, label: r.label ?? "", started, assistant: isAssistant(shared("workspaces.always")?.assistant, a) };
+    const f = menuOf(ws.id, a, shared("workspaces.always")?.assistant);
     openOverlay({ mod: "ws-agents", kind: "popup", width: 220, height: 5 * 31 + 40, ...(at ? { at } : {}), props: { alwaysMenu: f, pointer: press ?? null } });
   }
   alwaysMenu(t) {

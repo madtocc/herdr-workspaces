@@ -272,7 +272,7 @@ export class AlwaysStore {
     cx.spawn(async (cx) => {
       for (const ask of run) {
         let answer;
-        try { answer = { ok: true, ...(await (NO_LOCK.has(ask.action) ? this.act(ask) : this.locked(String(ask.ws ?? ""), () => this.act(ask)))) }; }
+        try { answer = { ok: true, ...(await this.run(ask, String(ask.ws ?? ""))) }; }
         catch (e) { answer = { ok: false, error: String(e?.message ?? e) }; }
         this.answer(ask.id, answer);
         this.forget(ask.id);
@@ -310,8 +310,15 @@ export class AlwaysStore {
       : action === "ask" ? (() => { let j; try { j = JSON.parse(dec(y)); } catch { throw new Error("always/ask takes url-encoded JSON"); } if (!j || typeof j !== "object" || Array.isArray(j) || PERSON_ONLY.has(String(j.action))) throw new Error("Not an ask a script makes: only the person does that, on the Always-on screen"); return { ...j, ws, agent: x }; })()
       : null;
     if (!ask) throw new Error(`Unknown always-on command ${action}`);
-    try { return await (NO_LOCK.has(ask.action) ? this.act(ask) : this.locked(ws, () => this.act(ask))); }
+    try { return await this.run(ask, ws); }
     finally { await this.load(); }
+  }
+
+  // An ask with the locks it needs. Remove may take the assistant away: its lock comes before a workspace's.
+  run(ask, ws) {
+    if (NO_LOCK.has(ask.action)) return this.act(ask);
+    const go = () => this.locked(ws, () => this.act(ask));
+    return ask.action === "remove" ? this.files.lockedAssistant(go) : go();
   }
 
   // agents.json changed by fn, compare-and-swap, once more if another window wrote it meanwhile.
@@ -544,6 +551,7 @@ export class AlwaysStore {
         const a = await this.agentOf(ws, ask.agent);
         const files = await this.removal(a);
         if (JSON.stringify(files) !== JSON.stringify(ask.files ?? null)) throw new Error("What it would delete changed since it was shown: look again");
+        await this.assistant.leaving(a);
         await this.editAgents(ws, (file) => ({ next: removeAgent(file, a.id), out: {} }));
         if (!plainId(a.id) || RESERVED_IDS.has(a.id)) throw new Error("Not an agent's folder");
         await this.exec("rm", ["-rf", this.agentDir(a)]);

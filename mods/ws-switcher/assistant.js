@@ -360,7 +360,9 @@ export class Assistant {
       const seen = await this.files.assistant();
       return this.files.locked([ws, seen.file.ws, ...seen.file.todo.map((t) => t.ws)].filter(Boolean), async () => {
         const { file, text } = await this.settle(seen);
-        const old = file.agent ? await this.find(file.ws, file.agent, file.gen) : null;
+        // Kept in a workspace whose folder is gone, nobody sees it, and it holds nobody up.
+        const defs = this.store.shared("workspaces.defs") ?? [], gone = defs.length > 0 && !defs.some((d) => d?.id === file.ws);
+        const old = file.agent && !gone ? await this.find(file.ws, file.agent, file.gen) : null;
         if (ask.rev == null ? old : ask.rev !== file.rev) return { ...STALE };
         return fn({ file, text, old });
       });
@@ -394,10 +396,26 @@ export class Assistant {
       if (file.corrupt) throw new Error("The assistant's file is damaged: make an agent your assistant to set it aside");
       if (!file.agent) return { ...STALE };
       if (old) await (await this.asFindings(old))();
-      const next = { ...file, rev: file.rev + 1, ws: null, agent: null, gen: null, since: null, was: null, todo: this.putBack(file, old) };
+      const next = this.nobody(file, this.putBack(file, old));
       await this.files.saveAssistant(next, text);
       await this.settle(await this.files.assistant());
       return { agent: old?.id ?? null, set: next.rev };
+    });
+  }
+  nobody(file, todo = file.todo) { return { ...file, rev: file.rev + 1, ws: null, agent: null, gen: null, since: null, was: null, todo }; }
+  // Its agent is about to be removed (the store's Remove, which holds both locks): nobody is the assistant from here on, before
+  // the agent goes. Another agent, or an earlier one of that name, changes nothing. The person's settings stay for the next one.
+  async leaving(a) {
+    const { file, text } = await this.files.assistant();
+    if (isAssistant(file, a)) await this.files.saveAssistant(this.nobody(file), text);
+  }
+  // Its workspace was deleted: the same, with its lock. Its files stay, and its daily limit is
+  // the one it had before once somebody reads them (settle).
+  leave(ws) {
+    return this.files.lockedAssistant(async () => {
+      const { file, text } = await this.files.assistant();
+      if (file.corrupt || !file.agent || file.ws !== ws) return;
+      await this.files.saveAssistant(this.nobody(file, [...file.todo, ...this.putBack(file, { ws, id: file.agent, gen: file.gen })].slice(-4)), text);
     });
   }
   putBack(file, old) { return old && Number.isInteger(file.was?.dailyTurns) ? [{ ws: old.ws, agent: old.id, gen: old.gen, dailyTurns: file.was.dailyTurns }] : []; }

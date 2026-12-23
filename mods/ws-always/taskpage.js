@@ -7,7 +7,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
 import { shared, setShared, home, readTextFile, writeTextFile, terminals, exec, window } from "herdr";
-import { tasksPath, parseTasks, bodyPath, parseBody, handPath, rowsOf, stateWords, nextOf, aboutOf, dotOf, agoWords, agentFor, startText, againView, againText, wantsAgain, presetMark, isOpen, branchOf, CLOSING, CARD_CLOSING, START_MAX, REPLY_TEXT_MAX, canAnswer, offersReply, isWriting } from "./assistfacts.js";
+import { tasksPath, parseTasks, bodyPath, parseBody, handPath, rowsOf, stateWords, nextOf, aboutOf, dotOf, agoWords, agentFor, startText, againView, againText, wantsAgain, presetMark, isOpen, branchOf, CLOSING, CARD_CLOSING, START_MAX, REPLY_TEXT_MAX, canAnswer, offersReply, isWriting, pressedElsewhere } from "./assistfacts.js";
 import { cleanPicks } from "./usesfacts.js";
 import { ReplyCard } from "./replycard.js";
 import { FoundCard, foundView } from "./foundcard.js";
@@ -31,11 +31,19 @@ const linkName = (u) => { const pr = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?
 
 export class TaskPage {
   constructor(host) { this.host = host; this.mine = new ReplyCard(this); this.found = new FoundCard(this); this.start = null; this.reply = null; this.gits = new Map(); this.prsAt = 0; this.clear(); }
+  // Another page is shown: what was typed on this one's tasks is there again when it's back, as after ⌘⇧A twice.
+  leave() {
+    if (!this.key) return this.clear();
+    const { key, kept } = this;
+    this.close();
+    this.clear();
+    this.left = { key, kept };
+  }
   clear() {
     this.mine.clear();
     this.start?.box.release();
     this.reply?.box.release();
-    Object.assign(this, { reply: null, key: null, rev: null, file: null, damaged: null, reading: false, groups: null, today: 0, wordsAt: 0, openId: null, body: null, bodyOf: null, start: null, wants: null, kept: new Map(), err: null, pressed: null, opened: null, doneOpen: false, prs: {}, ticked: null });
+    Object.assign(this, { reply: null, key: null, rev: null, file: null, damaged: null, reading: false, groups: null, today: 0, wordsAt: 0, openId: null, body: null, bodyOf: null, start: null, wants: null, kept: new Map(), err: null, pressed: null, opened: null, doneOpen: false, prs: {}, ticked: null, moved: null, did: null });
   }
   row(id) { return id && this.file && Object.hasOwn(this.file.tasks, id) ? this.file.tasks[id] : null; }
 
@@ -43,7 +51,7 @@ export class TaskPage {
 
   tick(cx, a) {
     const s = this.host.asst, key = this.host.isAssistant(a) ? `${a.ws}/${a.id}/${a.gen}` : null;
-    if (key !== this.key) { const wanted = this.wanted; this.clear(); this.key = key; this.wanted = wanted; }
+    if (key !== this.key) { const wanted = this.wanted; this.clear(); this.key = key; this.wanted = wanted; if (key && this.left?.key === key) this.kept = this.left.kept; }
     this.a = a;
     this.mine.tick();
     if (key) this.lookGit(cx);
@@ -93,7 +101,9 @@ export class TaskPage {
           const file = parseTasks(text);
           this.damaged = damaged;
           this.rev = rev;
+          const was = this.row(this.openId);
           if (!file.corrupt) this.file = file;
+          this.lookMoved(was, this.row(this.openId));
         }
         // Opened from Needs you, a notice or a link: that task, by its own id or its finding's.
         if (this.wanted && this.file) { const id = [this.wanted, `f-${this.wanted}`].find((x) => this.row(x)); this.wanted = null; if (id) this.open(id, a); }
@@ -108,6 +118,15 @@ export class TaskPage {
         this.lay();
       } finally { this.reading = false; cx.notify(); }
     });
+  }
+  // The open task changed, and not by a press here: said on it, when that was a press in another window or something is being
+  // typed. A Start card still on the workspace the task had goes along to the new one.
+  lookMoved(was, r) {
+    if (!was || !r || was.id !== r.id || was.rev === r.rev || (this.did?.id === r.id && this.did.rev === r.rev) || (this.host.pending && this.pressed === r.id)) return;
+    const st = this.start?.id === r.id ? this.start : null, typed = (st && st.box.value() !== st.first) || (this.reply?.id === r.id && this.reply.box.value().trim());
+    const there = pressedElsewhere(was, r);
+    if (there || typed) this.moved = { id: r.id, text: there ? "This changed in another window" : "This changed while you were writing" };
+    if (st && r.ws && (st.ws ?? null) === (was.ws ?? null) && (st.project ?? null) === (was.project ?? null) && (r.ws !== was.ws || r.project !== was.project)) { Object.assign(st, { ws: r.ws, project: r.project, menu: null }); this.pickAgent(null); }
   }
   // The open task as it is now, against what its card was made for.
   settle(r) {
@@ -173,7 +192,7 @@ export class TaskPage {
   // What was typed stays for the next time the card opens here.
   keep() { if (this.start && this.start.box.value() !== this.start.first) this.kept.set(this.start.id, this.start.box.value()); }
   drop() { this.start?.box.release(); this.start = null; this.gits.clear(); }
-  close() { this.mine.clear(); this.found.clear(); this.ticked = null; this.keep(); this.drop(); this.dropReply(); this.openId = null; this.body = null; this.bodyOf = null; this.said = null; this.shown = null; this.wants = null; this.allSpaces = false; }
+  close() { this.mine.clear(); this.found.clear(); this.ticked = null; this.keep(); this.drop(); this.dropReply(); this.moved = null; this.openId = null; this.body = null; this.bodyOf = null; this.said = null; this.shown = null; this.wants = null; this.allSpaces = false; }
   // Escape: the picker in the card first, then the card.
   escape() { if (this.start?.menu) this.start.menu = null; else this.close(); }
 
@@ -245,6 +264,7 @@ export class TaskPage {
   answered(what, x, cx) {
     const id = this.pressed;
     this.rev = null;
+    if (x.ok) { this.did = { id, rev: x.rev }; if (what !== "task-reply") this.moved = null; }
     if (what === "task-answer") this.answerSent(id, x.ok);
     if (what === "task-reply" && x.ok && this.mine.box?.id === id) this.mine.box.took = true;
     if (!x.ok) { this.ticked = null; this.err = { id, text: what === "task-copy" ? `It's copied, but its message didn't open. ${x.error || ""}`.trim() : x.error || "That didn't work" }; if (this.start?.id === id) this.pickAgent(this.start.preset); }
@@ -345,6 +365,7 @@ export class TaskPage {
     const inner = !this.body ? [div().id("task-reading").text_size(12.5).text_color(t.muted).child(this.bodyOf ? "Its messages couldn't be read." : "Reading…")] : st ? this.startPart(t, a, r, st, ui) : r.why === "which" ? this.wherePart(t, a, r, ui) : this.lookPart(t, a, r, ui, f, foot ? this.found.link(ui, f) : null);
     return v_flex().id("task-card").flex_none().my(8).px(15).pt(13).pb(15).rounded(9).bg(t.raised)
       .child(h_flex().id("task-card-head").gap(11).items_start().cursor_pointer().on_click((_e, cx) => { this.close(); cx.notify(); }).child(this.dot(t, x.dot)).child(this.words(t, x)))
+      .when(this.moved?.id === r.id, (el) => el.child(div().id("task-moved").pl(19).mt(6).text_size(12.5).text_color(t.working).child(this.moved?.text ?? "")))
       .child(v_flex().pl(19).mt(8).children(this.body ? [...this.refs(t, a, r, ui, !st), ...this.found.draw(t, ui, f, foot)] : []).children(inner).children(foot ? this.found.list(t, ui, f) : []).when(Boolean(err), (el) => el.child(err)));
   }
   // The messages it comes from: a link to each, and their words unless Start's box holds them.

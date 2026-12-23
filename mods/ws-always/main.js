@@ -26,7 +26,7 @@ import {
 } from "./alwaysfacts.js";
 import { SetupPage } from "./setuppage.js";
 import { TaskPage } from "./taskpage.js";
-import { isAssistant, whoName as who } from "./assistfacts.js";
+import { isAssistant, whoName as who, leaveWords } from "./assistfacts.js";
 import { AssistantDialog, SpacesPart } from "./assistsetup.js";
 import { UsesPart } from "./assistuses.js";
 import { WritePart } from "./assistwrite.js";
@@ -259,7 +259,7 @@ export default class Agent extends View {
       this.drafts = {}; this.snoozing = null; this.parts = {};
       const a0 = this.agentOf(o);
       // A task opened from elsewhere; the tasks begin with none open. Its page isn't a conversation about a finding.
-      this.tasks.clear();
+      this.tasks.leave();
       if (this.isAssistant(a0)) { this.tasks.wanted = this.about; this.about = null; }
       // Which tab: Report when it has one, else the setup (its conversation, on a narrow page); an intent (Remove…) wins.
       this.show("setup");
@@ -370,7 +370,10 @@ export default class Agent extends View {
       .child(label);
     const link = (id, label, go) => div().id(id).flex_none().text_size(12.5).text_color(t.accent).underline().cursor_pointer()
       .hover((s) => s.opacity(0.85)).on_click((_e, cx) => go(cx)).child(label);
-    const noteEl = this.note ? div().id("always-note").flex_none().px(20).py(8).border_b(1).border_color(t.border).text_size(12).text_color(this.note.tone === "blocked" ? t.blocked : t.muted).child(this.note.text) : null;
+    // The file that says who the assistant is doesn't read: there's no row for it anywhere, so an agent's page says so.
+    const lost = this.asst?.corrupt && o.agent !== "new" ? { text: `The file that says who your assistant is is damaged (${this.asst.corrupt}). It's left as it is. To go on, make an agent your assistant again: the damaged file is set aside.`, tone: "blocked" } : null;
+    const said = this.note ?? lost;
+    const noteEl = said ? div().id("always-note").flex_none().px(20).py(8).border_b(1).border_color(t.border).text_size(12).text_color(said.tone === "blocked" ? t.blocked : t.muted).child(said.text) : null;
     const busy = Boolean(this.pending);
     const ui = { btn, link, busy, noteEl };
 
@@ -600,6 +603,7 @@ export default class Agent extends View {
       out.push(v_flex().id("always-remove").p(12).rounded(8).bg(t.raised)
         .child(div().text_size(12.5).font_medium().child(`Remove ${a.name}?`))
         .child(line("always-remove-what", files == null ? "Reading what it would delete…" : files.length ? `It deletes its local history: ${files.length} file${files.length === 1 ? "" : "s"} (${files.slice(0, 6).join(", ")}${files.length > 6 ? ", …" : ""}). Its name can be used again; nothing of this one comes back.` : "It has no local history yet. Its name can be used again."))
+        .when(this.isAssistant(a), (el) => el.child(div().id("always-remove-assistant").mt(6).text_size(12.5).text_color(t.foreground).child(leaveWords(this.asst))))
         .child(h_flex().mt(10).gap(8)
           .child(btn("always-remove-go", "Remove agent", true, (cx) => send({ action: "remove", files }, "remove", cx), { off: busy || files == null }))
           .child(btn("always-remove-close", "Cancel", false, (cx) => this.closeForm(cx)))));

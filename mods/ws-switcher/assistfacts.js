@@ -210,6 +210,10 @@ export function moveBack(row, now = Date.now()) {
 export const change = (row, patch, now = Date.now()) => ({ ...row, ...patch, rev: row.rev + 1, updated: now });
 export const putRow = (file, row) => ({ ...file, tasks: { ...file.tasks, [row.id]: row } });
 // The task a press is about: { row }, or { stale: true } when it changed since the page drew it.
+// Whether a task that's open here was changed by a press in another window: moved, started, stopped, done or put away. What the
+// assistant or an agent does by itself isn't one.
+export const pressedElsewhere = (was, now) => Boolean(was && now && was.id === now.id && was.rev !== now.rev && ((now.ws && (was.ws !== now.ws || was.project !== now.project)) || (now.run?.n ?? 0) !== (was.run?.n ?? 0)
+  || (now.state !== was.state && ["starting", "away"].includes(now.state)) || (now.state === "done" && was.state !== "done" && now.doneBy === "you") || (was.state === "done" && now.state !== "done") || (now.why === "stopped" && was.why !== "stopped")));
 export function pressed(file, id, rev) {
   const row = Object.hasOwn(file?.tasks ?? {}, String(id)) ? file.tasks[id] : null;
   return row && row.rev === rev ? { row } : { row, stale: true };
@@ -998,6 +1002,18 @@ export const agentFor = (kind, names, board = null) => (board && names.includes(
 export const openFindings = (st) => Object.values(st?.findings ?? {}).filter((x) => x.status === "open" && !x.handled).length;
 export const becomeWords = (n) => (n === 0 ? "" : n === 1 ? "The one thing it has open becomes a task." : `The ${NUMBERS[n] ?? n} things it has open become tasks.`);
 
+// Its agent removed, or the workspace it's kept in deleted (kept): what that means, said before it's confirmed. who: shared
+// state's copy of who it is.
+export function leaveWords(who, kept = false) {
+  const c = who.counts ?? {}, n = (c.needs ?? 0) + (c.suggested ?? 0) + (c.working ?? 0);
+  const open = who.damaged ? "Its tasks file is damaged, so how many are open isn't known." : n === 0 ? "None of its tasks is open." : n === 1 ? "One task is open and leaves with it." : `${upper(NUMBERS[n] ?? String(n))} tasks are open and leave with it.`;
+  return `${kept ? "Your assistant is kept here" : "It's your assistant"}: its row leaves every workspace. ${open} Agents and cards it started go on.`;
+}
+// What an always-on agent's menu is opened with (ws-agents draws it: from its row there, and from the assistant's).
+export function menuOf(ws, a, who) {
+  const started = a.mode === "trial" || a.mode === "live", active = (a.watchStates ?? []).some((w) => w.state === "active");
+  return { ws, agent: a.id, name: a.name, paused: Boolean(a.paused), canCheck: started && !a.paused && active && (a.sources ?? []).some((s) => s.view?.approved), label: a.row?.label ?? "", started, assistant: isAssistant(who, { ...a, ws }) };
+}
 // What's published in shared state (kept in a file, for every window): who's asked what, by title only. Never a message, a
 // reply, a question or an answer, nor the lines about the workspaces. conns: the number of its connectors' file, which moves when that does. off: the ids of those switched off. adopt: the tabs its starts made, for the switcher to claim and name; needs:
 // its task is listed as one that needs you. live: not in Trial, so its tasks are in Needs you.
