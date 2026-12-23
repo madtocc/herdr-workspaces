@@ -28,5 +28,19 @@ export function listedIn(d) {
   return new Set((d ?? []).flatMap((s) => (s.shut ? [] : s.items.slice(s.w.from, s.w.to).map((r) => r?.id))));
 }
 
+// The agents the list has no place for now, so the tab bar keeps their tabs (Hide agent tabs): past the drawn rows. One
+// folded away has a place, the row or heading it's under (`under`: Map of address to that row's address or group's id,
+// the outermost fold), while that one is drawn: folding a parent must not bring its helpers' tabs into the bar.
+export function lostIn(d, addresses, under = new Map()) {
+  const placed = new Set([...listedIn(d), ...(d ?? []).map((s) => s.id)]); // a group's heading is always drawn
+  return (addresses ?? []).filter((x) => !placed.has(x) && !placed.has(under.get(x)));
+}
+
+// The rows to light for these agents: its own, or the row or heading it's folded under.
+export function litIn(d, addresses, under = new Map()) {
+  const drawn = listedIn(d);
+  return new Set([...(addresses ?? [])].map((x) => (drawn.has(x) ? x : under.get(x) ?? x)));
+}
+
 // How many rows an agentsDraw() result draws (the check's count).
 export const drawnRows = (d) => (d ?? []).reduce((a, s) => a + s.rows.length, 0);

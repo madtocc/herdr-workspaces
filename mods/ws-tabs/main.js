@@ -97,8 +97,8 @@
 //   is lit (its Agents row is), the shown-tab scroll and the drop lines count only the tabs drawn (a
 //   drop on an empty strip makes a tab at the end; a tab dropped beside itself past a hidden one stays),
 //   the wheel over the bar steps through the tabs drawn (stepTab()), and the tab keys still go through
-//   every tab. An agent a folded group or parent leaves without a row (shared
-//   "workspaces.agents.undrawn", ws-agents') keeps its tab. With the sidebar or the Agents list hidden,
+//   every tab. An agent past a long Agents list's drawn rows (shared "workspaces.agents.undrawn",
+//   ws-agents') keeps its tab; one folded away doesn't. With the sidebar or the Agents list hidden,
 //   every tab is drawn.
 // - an Antigravity tab nobody named shows its conversation's title (Antigravity sets no terminal title,
 //   so the tab read "Antigravity"): ws-agents publishes the titles (shared "workspaces.agents.titles",

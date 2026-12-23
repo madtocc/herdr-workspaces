@@ -320,6 +320,8 @@ function agentsCases(m) {
       const d = m.agentsDraw([grp("sp-1", N), { ...grp("sp-2", N), shut: true }], { pin: "sp-1/a150" }), on = m.listedIn(d), bad = [];
       if (on.size !== d[0].w.to - d[0].w.from) bad.push(`listedIn gives ${on.size} agents for ${d[0].w.to - d[0].w.from} rows`);
       for (const id of ["sp-1/a199", "sp-2/a0", "sp-1/a150"]) if (on.has(id)) bad.push(`${id} is past the drawn rows (or folded, or drawn only as the pin) and counts as listed: the tab bar would drop its tab`);
+      const under = new Map([["sp-2/a0", "sp-2"], ["k", "sp-1/a0"], ["k2", "sp-1/a199"]]), lost = m.lostIn(d, ["sp-1/a0", "sp-1/a199", "sp-1/a150", "sp-2/a0", "k", "k2"], under).join(" ");
+      if (lost !== "sp-1/a199 sp-1/a150 k2") bad.push(`lostIn gives "${lost}": the agents past the drawn rows keep their tab (and a helper folded under one), and one folded under a drawn row or a heading does not`);
       return bad;
     })];
 }
@@ -497,9 +499,9 @@ const SCREENS = [
   { screen: "Secrets (ws-vault)", mod: "ws-vault", file: "vaultlistfacts.js", uses: ["vaultDraw", "childAt"], cases: vaultCases,
     guards: guardsOf([[/this\.drawGroups\(groups\)\.flatMap\(/, "the groups aren't drawn through this.drawGroups (vaultDraw)"], [/vaultDraw\(groups, \{[^}]*searching:[^}]*pin: this\.sel/, "drawGroups doesn't give vaultDraw the search and the open secret (pin: this.sel)"], [/\.\.\.g\.rows\.map\(rowEl\)/, "a group's secrets aren't drawn from vaultDraw's rows (...g.rows.map(rowEl))"]],
       [[/groups\.flatMap\(\(g\) => \[div\(\)[^\n]*g\.rows\.map\(rowEl\)\]/, "the groups are drawn whole (g.rows.map(rowEl) over the shown groups)"], [/items\.map\(rowEl\)/, "a group's secrets are drawn whole (g.items.map(rowEl))"]]) },
-  { screen: "the Agents list (ws-agents)", mod: "ws-agents", file: "agentlistfacts.js", uses: ["agentsDraw", "listedIn"], cases: agentsCases,
+  { screen: "the Agents list (ws-agents)", mod: "ws-agents", file: "agentlistfacts.js", uses: ["agentsDraw", "lostIn"], cases: agentsCases,
     guards: both(times(/\bdrawRow\b/g, 3, "drawRow (its comment, its definition and the one list drawn by it)"), times(/\bwithKids\b/g, 3, "withKids (its definition, the rail's and the groups' lists given to agentsDraw)"), times(/children\((list|inWs|rest|pinned|groups)\b/g, 0, "a list of agents drawn as it is"), guardsOf([[/agentsDraw\(collapsed \?/, "the list isn't laid out by agentsDraw (both the full list and the narrow rail)"], [/pin: shown \?\? null/, "the agent shown isn't agentsDraw's pin"], [/\.\.\.d\.rows\.map\(drawRow\)/, "the rows aren't drawn from agentsDraw's rows (d.rows.map(drawRow))"],
-      [/const drawn = listedIn\(laid\);\n\s*this\.undrawn = /, "the agents past the drawn rows aren't in this.undrawn (listedIn(laid)): the tab bar would drop their tabs"]],
+      [/this\.undrawn = lostIn\(laid, inWs\.map\(/, "the agents past the drawn rows aren't in this.undrawn (lostIn(laid, …)): the tab bar would drop their tabs"]],
       [[/members\.flatMap\(withKids\)\)\]\)/, "a group's agents are drawn whole (g.members.flatMap(withKids))"], [/list\.flatMap\(withKids\)\s*:/, "the narrow rail's agents are drawn whole"]])) },
   { screen: "History (ws-history)", mod: "ws-history", own: true, file: "histlistfacts.js", uses: ["HIST_PAGE", "HIST_CEILING", "convWindow", "runsWindow", "pageMore", "pageNewer", "pageAt", "pageAtKid"], cases: historyCases,
     guards: guardsOf([[/const win = this\.convsPage\(shown\);/, "the Conversations page isn't this.convsPage(shown)"], [/convsPage\([^\n]*\n\s*return convWindow\(shown, \{ skip, max, pin: this\.asked \?/, "convsPage doesn't lay the conversations out by convWindow, the row asked for as its pin"],
