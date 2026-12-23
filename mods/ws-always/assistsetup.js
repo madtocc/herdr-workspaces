@@ -79,6 +79,11 @@ export class AssistantDialog {
   }
 }
 
+// A switch, 28 by 16 in a box that's easier to press. busy: its change is on its way.
+export const switchOf = (t, id, on, busy, tip, go) => h_flex().id(id).w(36).h(30).flex_none().items_center().justify_center().tooltip(tip)
+  .when(busy, (el) => el.opacity(0.6)).when(!busy, (el) => el.cursor_pointer().on_click((_e, cx) => go(cx)))
+  .child(h_flex().w(28).h(16).px(2).items_center().rounded_full().bg(on ? t.ansi2 ?? "#3fae6a" : t.input).when(on, (el) => el.justify_end()).child(div().size(12).rounded_full().bg(on ? t.background : t.muted)));
+
 const SPACES_ROWS = 20; // a page of workspaces; the rest are a press away
 
 // Your workspaces: each one's name, a line the person writes about it, and its switch. That, and its projects' names, is all
@@ -160,9 +165,7 @@ export class SpacesPart {
       return v_flex().id(`space-${d.id}`).flex_none().py(5).child(h_flex().gap(12).items_center()
         .child(div().w(112).flex_none().truncate().text_size(13).font_medium().when(!on, (el) => el.text_color(t.muted)).child(name))
         .child(h_flex().flex_1().min_w(0).h(30).px(10).items_center().rounded(7).border_1().border_color(err ? t.blocked : t.input).bg(t.background).when(Boolean(b), (el) => el.child(Input.new(b.box).w_full().text_size(13).text_color(on ? t.foreground : t.muted))))
-        .child(h_flex().id(`space-${d.id}-on`).w(36).h(30).flex_none().items_center().justify_center().tooltip(on ? `Switch ${name} off for your assistant` : `Switch ${name} on for your assistant`)
-          .when(Boolean(asked), (el) => el.opacity(0.6)).when(!asked, (el) => el.cursor_pointer().on_click((_e, cx) => this.save(a, d.id, { off: on, was: !on }, cx)))
-          .child(h_flex().w(28).h(16).px(2).items_center().rounded_full().bg(on ? t.ansi2 ?? "#3fae6a" : t.input).when(on, (el) => el.justify_end()).child(div().size(12).rounded_full().bg(on ? t.background : t.muted)))))
+        .child(switchOf(t, `space-${d.id}-on`, on, Boolean(asked), on ? `Switch ${name} off for your assistant` : `Switch ${name} on for your assistant`, (cx) => this.save(a, d.id, { off: on, was: !on }, cx))))
         .when(Boolean(err), (el) => el.child(div().id(`space-${d.id}-err`).mt(3).pl(124).text_size(12).text_color(t.blocked).child(err)));
     }), ...nav];
   }

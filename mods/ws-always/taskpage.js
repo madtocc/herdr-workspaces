@@ -8,6 +8,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
 import { shared, setShared, home, readTextFile, writeTextFile, terminals, exec, window } from "herdr";
 import { tasksPath, parseTasks, bodyPath, parseBody, handPath, rowsOf, stateWords, nextOf, aboutOf, dotOf, agoWords, agentFor, startText, againView, againText, wantsAgain, presetMark, isOpen, branchOf, CLOSING, CARD_CLOSING, START_MAX, REPLY_TEXT_MAX, canAnswer } from "./assistfacts.js";
+import { cleanPicks } from "./usesfacts.js";
 import { lookOf } from "./assistlook.js";
 import { tasksDraw, tasksShown, listDraw, TASKS_OPEN } from "./alwayslistfacts.js";
 
@@ -180,7 +181,7 @@ export class TaskPage {
   makeStart(r) {
     const first = startText(r, this.body), told = r.run ? this.body.start : null, box = TextareaState.new({ value: this.kept.get(r.id) ?? told ?? first, rows: 6 });
     box.on("change", (_e, cx) => { this.err = null; cx.notify(); });
-    this.start = { id: r.id, rev: r.rev, n: r.run?.n ?? 0, ws: this.spaces().some((d) => d.id === r.ws) ? r.ws : null, project: r.project, maybe: r.maybe ?? [], kind: r.kind, branch: null, preset: null, mark: null, menu: null, box, first: told ?? first };
+    this.start = { id: r.id, rev: r.rev, n: r.run?.n ?? 0, ws: this.spaces().some((d) => d.id === r.ws) ? r.ws : null, project: r.project, maybe: r.maybe ?? [], kind: r.kind, branch: null, preset: null, mark: null, menu: null, picks: cleanPicks(this.body.uses), box, first: told ?? first };
     this.pickAgent(null);
     if (!this.start.ws) { this.start.project = null; this.start.menu = "in"; }
     // Whether its message was edited or deleted since: asked beside the card, which is ready as it is. Not host.send, which
@@ -206,7 +207,7 @@ export class TaskPage {
   }
   go(a, r, cx) {
     const s = this.start, text = s.box.value().trim();
-    const what = { workspace: s.ws, project: s.project, branch: this.branch(s).on, preset: s.preset, mark: s.mark, text };
+    const what = { workspace: s.ws, project: s.project, branch: this.branch(s).on, preset: s.preset, mark: s.mark, text, uses: this.host.uses.handed(s) };
     this.hand(a, { id: r.id, rev: s.rev }, "task-start", what, START_MS, cx);
   }
   // The answer typed, or one of the quick ones.
@@ -361,17 +362,20 @@ export class TaskPage {
       { id: "on", label: "On", value: how.on ? "a new branch" : "the project's folder", menu: how.can ? () => [this.host.chips(t, [[true, "a new branch", "A card on the board, with a branch and a worktree of its own"], [false, "the project's folder", "A tab in the project's folder, without a card"]].map(([on, label, why]) => ({ id: `task-on-${on ? "branch" : "folder"}`, label, why, on: how.on === on, go: pick(() => { s.branch = on; s.menu = null; }) })))] : null },
       { id: "with", label: "With", value: s.preset ? upper(s.preset) : "pick an agent", menu: () => { const l = listDraw(presets); return [this.host.chips(t, l.rows.map((p) => ({ id: `task-with-${p.name}`, label: upper(p.name), why: p.description || null, on: p.name === s.preset, go: pick(() => { this.pickAgent(p.name); s.menu = null; }) })))]; } },
     ];
+    const use = def && s.preset ? this.host.uses.chip(s) : null;
+    if (use) parts.push({ id: "uses", label: "Uses", value: use.value, menu: use.wait ? null : () => this.host.uses.menu(t, s, pick) });
     const chip = (p) => h_flex().id(`task-part-${p.id}`).h(28).px(11).gap(6).flex_none().items_center().rounded(14).border_1().border_color(s.menu === p.id ? t.accent : t.input).text_size(13)
       .when(Boolean(p.menu), (el) => el.cursor_pointer().hover((x) => x.bg(t.selected)).on_click((_e, cx) => { s.menu = s.menu === p.id ? null : p.id; cx.notify(); }))
       .child(div().text_color(t.muted).child(p.label)).child(div().child(p.value)).when(Boolean(p.menu), (el) => el.child(div().text_size(10).child("▾")));
     const open = parts.find((p) => p.id === s.menu && p.menu), wide = Math.max(30, Math.floor((Math.min(this.host.page.rightW(), 728) - 120) / 7.2));
     const tall = Math.min(300, Math.max(92, text.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / wide)), 0) * 20 + 24)), busy = ui.busy || this.handing;
-    const why = !def ? "Pick a workspace first." : !presets.length ? `${def.name ?? def.id} has no agent to start. Add one in Agent presets.` : !text.trim() ? "Say what the agent should do." : how.wait ? "Looking whether the project is in git…" : text.length > START_MAX ? `That's ${text.length} of ${START_MAX} characters: shorten it.` : null;
+    const why = !def ? "Pick a workspace first." : !presets.length ? `${def.name ?? def.id} has no agent to start. Add one in Agent presets.` : !text.trim() ? "Say what the agent should do." : how.wait ? "Looking whether the project is in git…" : use?.wait ? "Looking at what its agent can use…" : text.length > START_MAX ? `That's ${text.length} of ${START_MAX} characters: shorten it.` : null;
     const g = this.again, used = g?.text != null && text === g.text, said = (label, words) => div().id(`task-${label}`).mt(6).text_size(13).child(div().text_size(12).text_color(t.muted).child(label === "was" ? "As it was" : "Now")).child(div().child(words));
     return [...(g ? [v_flex().id("task-again-said").mb(11).child(div().text_size(12.5).text_color(g.was ? t.foreground : t.muted).child(g.line)).when(Boolean(g.was), (el) => el.child(said("was", g.was)).child(said("now", g.now)))
       .when(Boolean(g.use), (el) => el.child(h_flex().mt(7).child(used ? this.note(t, "The text below has it.") : ui.btn("task-use-new", g.use, false, (cx) => { s.box.set_value(g.text); this.err = null; cx.notify(); }))))] : []),
       h_flex().id("task-parts").mb(11).gap(7).flex_wrap().children(parts.map(chip)),
       ...(open ? [v_flex().id("task-menu").mb(11).gap(8).children(open.menu())] : []),
+      ...(use?.note ? [div().id("task-uses-note").mb(11).text_size(12.5).text_color(t.foreground).child(use.note)] : []),
       this.label(t, "task-told", "What it's told. Change anything."),
       div().id("task-text").h(tall).child(Textarea.new(s.box).size_full().p(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(13).text_color(t.foreground)),
       div().id("task-closing").mt(6).text_size(11.5).text_color(t.dim).child(`Herdr adds: ${how.on ? CARD_CLOSING : CLOSING}`),

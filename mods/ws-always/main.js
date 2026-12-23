@@ -28,6 +28,7 @@ import { SetupPage } from "./setuppage.js";
 import { TaskPage } from "./taskpage.js";
 import { isAssistant, whoName as who } from "./assistfacts.js";
 import { AssistantDialog, SpacesPart } from "./assistsetup.js";
+import { UsesPart } from "./assistuses.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
 import { foundRows, isOn, press, pressWho, takeOut, lookTicket, takeLook, saidNow, pickedRows, asksWho, whyNot, picked, tellApart, linkIn, restOf, linkTyped, linkLook, linkSays, linkAdd, nameWhy } from "./slackpick.js";
@@ -159,6 +160,7 @@ export default class Agent extends View {
     this.page = new SetupPage(this);
     this.tasks = new TaskPage(this); // the assistant's, in the report's place
     this.spaces = new SpacesPart(this); // Setup's Your workspaces, the assistant's too
+    this.uses = new UsesPart(this);  // what its agents can use: Setup's switches, and the Start card's
     this.asst = null;                // who the assistant is (assistfacts projection), read once a tick and once a render
     if (checking()) return;
     this.lookAround(cx);
@@ -316,7 +318,7 @@ export default class Agent extends View {
       }
     }
     this.page.tick(cx);
-    if (this.showing()) { this.tasks.tick(cx, this.agentOf(o)); this.spaces.tick(cx, this.agentOf(o)); }
+    if (this.showing()) { this.tasks.tick(cx, this.agentOf(o)); this.spaces.tick(cx, this.agentOf(o)); this.uses.tick(cx, this.agentOf(o)); }
     else if (this.spaces.key) this.spaces.tick(cx, null); // another screen: a line still in its box is saved
   }
 

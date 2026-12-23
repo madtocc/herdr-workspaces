@@ -11,12 +11,14 @@
 import { terminalOf } from "./runfacts.js";
 import { outcomeOf } from "./notif.js";
 import { presetLaunch, withTask } from "./defs.js";
-import { presetEngine } from "./alwaysrun.js";
+import { presetEngine, engineOf } from "./alwaysrun.js";
 import { agentArgv, exitOf, beforeExit } from "./agentargv.js";
 import { lastReply, replyKinds } from "./replyfacts.js";
 import { CardWork } from "./assistcard.js";
 import { ASKS_NEW, WENT_ON, questionOf, sendReply } from "./askfacts.js";
-import { START_WAIT_MS, RESULT_MAX, QUESTION_MAX, CLOSING, long, move, putRow, logged, emptyBody, linksIn, follow as toState, presetMark, deniedConnectors, denyArgs, taskLabel } from "./assistfacts.js";
+import { START_WAIT_MS, RESULT_MAX, QUESTION_MAX, CLOSING, long, move, putRow, logged, emptyBody, linksIn, follow as toState, presetMark, denyArgs, taskLabel } from "./assistfacts.js";
+import { Conns } from "./assistconns.js";
+import { grant, cleanShown, listed, nameOf } from "./usesfacts.js";
 
 export const LOOK_MS = 2000;
 const HELD = 1500;           // a state counts once two looks in a row saw it
@@ -57,7 +59,7 @@ export class AssistWork {
   // files: AssistFiles. agents, terminals: Herdr's lists. defs, presetsFor: the workspaces and their presets.
   // accountLook: AlwaysRunner's. conversation(terminal,
   // app): Runner's. sending: the agents an answer is on its way to (main.js shares it with the bell's Reply). launcher(): whether herdr-ws-agent is there. boardOn(): Settings > Features (a start's, as appHome). spaceFor(ws, folder): the space a start goes to (windows only). shell(): the person's. platform(): "macos", "linux" or "windows".
-  constructor(h) { Object.assign(this, { log() {}, spaceFor: () => null, clock: Date.now, launcher: () => false, sending: new Set(), ...h }); this.cards = new CardWork(this); this.seen = new Map(); this.last = 0; this.busy = false; this.parsed = null; }
+  constructor(h) { Object.assign(this, { log() {}, spaceFor: () => null, clock: Date.now, launcher: () => false, sending: new Set(), ...h }); this.cards = new CardWork(this); this.conns = new Conns(this); this.seen = new Map(); this.last = 0; this.busy = false; this.parsed = null; }
 
   // --- a start (assistant.js has the order) ---
 
@@ -86,6 +88,7 @@ export class AssistWork {
     const before = this.agentAt(row);
     if (before && ["working", "blocked"].includes(before.status) && row.why !== "ask") throw new Error("Its earlier agent is still at work in its tab");
     const card = asked.branch === true ? await this.cards.check(a, row, asked, folder) : null;
+    asked.deny = await this.denied(a, asked, preset);
     // A branch has a space of its own, as the board gives one.
     if (asked.branch === true) return { space: `sp${hex(32)}`, tab: `tb${hex(32)}`, up: false, card };
     return { space: (this.spaceFor(asked.ws, folder) ?? this.spaceFor(asked.ws, String(at.stdout).trim()))?.id ?? `sp${hex(32)}`, tab: `tb${hex(32)}`, up: false };
@@ -96,7 +99,7 @@ export class AssistWork {
     if (!sh) return false;
     return (await this.exec(sh, ["-lic", fish ? "command -v $argv[1] >/dev/null 2>&1" : 'command -v -- "$1" >/dev/null 2>&1', ...(fish ? [] : ["sh"]), w], { timeout: 15000 }).catch(() => ({ code: 1 }))).code === 0;
   }
-  // The Claude account a preset's agent runs on; null when it can't be told (then every source's connector is denied).
+  // The Claude account a preset's agent runs on; null when it can't be told.
   async engineOf(preset) {
     const e = presetEngine(preset);
     if (e.program !== "claude") return { program: e.program, account: null };
@@ -104,21 +107,51 @@ export class AssistWork {
     const look = await this.accountLook("claude", e.account || e.launcherAccount || "").catch(() => null);
     return { program: "claude", account: look?.go ? look.id || look.account || "main" : null };
   }
-  // A command without the connectors its sources read through, in the person's shell, as every agent of a task starts.
-  async shellArgv(a, preset, argv) {
-    const { file } = await this.files.assistant(), at = programAt(argv) + 1, deny = denyArgs(deniedConnectors(await this.engineOf(preset), a.sources ?? [], {}, file.uses));
-    return agentArgv([...argv.slice(0, at), ...deny, ...argv.slice(at)], { shell: this.shell(), login: this.platform() === "macos", exit: true });
+  // The Claude account the assistant itself is on, for Setup's list. One that runs on another program: Claude's own default.
+  async ownAccount(a) {
+    const e = engineOf(a, this.presetsFor(a.ws) ?? []), look = await this.accountLook("claude", (e.provider === "claude" && e.account) || "").catch(() => null);
+    return { program: "claude", account: look?.go ? look.id || look.account || "main" : null };
+  }
+  // Whether a program has Claude's connectors. One that isn't known may be Claude by another name.
+  isClaude(program) { return !["codex", "pi", "agy", "grok", "opencode"].includes(program); }
+  // The connectors and tools its agent mustn't have, by what Start showed (asked.uses: { shown, without, picks }), what Setup says
+  // and what its account has at this moment. Throws, in the words the page shows, when the agent would get more than was shown,
+  // or less without the card saying so.
+  async denied(a, asked, preset) {
+    const { program, account } = await this.engineOf(preset);
+    if (!this.isClaude(program)) return [];
+    const { file } = await this.files.assistant(), shown = cleanShown(asked.uses?.shown), without = Array.isArray(asked.uses?.without) ? asked.uses.without : [];
+    if (!shown) return grant({ uses: file.uses }).deny;
+    let servers = account ? await this.conns.servers(a, account) : null, tools = null;
+    if (!servers) throw new Error("Herdr can't tell any more what its account has. Look again.");
+    if (["slack", "gmail", "googlecalendar"].some((id) => Object.hasOwn(shown, id) && shown[id].on && !without.includes(id))) {
+      const now = await this.conns.tools(a, account);
+      tools = now?.names ?? null;
+      servers = [...servers, ...(now?.servers ?? [])];
+    }
+    const g = grant({ shown, uses: file.uses, servers, tools, without });
+    if (g.more.length) throw new Error(`Its account has ${listed(g.more)} now, which wasn't in the list. Look again.`);
+    if (g.blind.length) throw new Error(`${listed(g.blind.map(nameOf))} couldn't be read just now, so its agent would start without ${g.blind.length === 1 ? "it" : "them"}. Press Start again if that's fine.`);
+    return g.deny;
+  }
+  // A command without those, in the person's shell, as every agent of a task starts.
+  shellArgv(argv, deny) {
+    const at = programAt(argv) + 1;
+    return agentArgv([...argv.slice(0, at), ...denyArgs(deny), ...argv.slice(at)], { shell: this.shell(), login: this.platform() === "macos", exit: true });
   }
   // Exactly what runs: the preset's command, told the text Start showed and Herdr's closing line. Nothing of the assistant's
-  // own (a source, an account, a setting, another message) is in it.
+  // own (a source, an account, a setting, another message) is in it. asked.deny: from check(), a moment ago.
   async argvOf(a, asked) {
     const preset = this.presetOf(asked), l = presetLaunch(preset, `${asked.text}\n\n${CLOSING}`), { argv, task } = withTask(l.argv, l.task);
-    return this.shellArgv(a, preset, [...argv, ...(task?.trim() ? [task.trim()] : [])]);
+    return this.shellArgv([...argv, ...(task?.trim() ? [task.trim()] : [])], asked.deny ?? await this.denied(a, asked, preset));
   }
   async launch(a, row, asked) {
-    const folder = this.folderOf(asked.ws, asked.project), preset = this.presetOf(asked);
+    const folder = this.folderOf(asked.ws, asked.project);
     if (row.run.n > 1) await this.endOthers(a, row);
-    if (asked.branch === true) return this.cards.launch(a, row, asked, folder, async (at, argv) => (await this.run(a, row, at, await this.shellArgv(a, preset, argv))).terminal);
+    if (asked.branch === true) {
+      const deny = asked.deny ?? await this.denied(a, asked, this.presetOf(asked));
+      return this.cards.launch(a, row, asked, folder, async (at, argv) => (await this.run(a, row, at, this.shellArgv(argv, deny))).terminal);
+    }
     return this.run(a, row, folder, await this.argvOf(a, asked));
   }
   async run(a, row, folder, argv) {

@@ -7,7 +7,8 @@
 //                                                   rev: shared workspaces.always.assistant.set; null when none was shown
 //   task-start { ws, agent, task, rev }             an agent on it, as shown: the rest is in a private file named by the
 //                                                   ask's id (assistfacts handPath): { workspace, project, branch (a card and a branch of its own), preset,
-//                                                   mark, text }
+//                                                   mark, text, uses: { shown, without, picks } }: the connectors as the
+//                                                   card showed them (usesfacts.js), and those switched for this task alone
 //   task-answer { ws, agent, task, rev }            what you write to the agent that waits on it, in a private file as task-start's:
 //                                                   { text }. Not delivered, it stays on the task (its question's draft and why)
 //   task-stop, task-done, task-back, task-away, task-undo { ws, agent, task, rev }
@@ -20,6 +21,11 @@
 //                                                   text as shown (presetMark). Its card says it back, so no task's rev changes
 //   assistant-space { ws, agent, space }            what it's told of a workspace: its line, or its switch. In a private file as
 //                                                   task-start's: { line, was } or { off, was }, was being what was shown
+//   assistant-connectors { ws, agent, workspace, preset, tools }   Setup or a Start card opened: what the account has that this
+//                                                   preset's agent runs on (none named: the assistant's own). Answered at once,
+//                                                   { claude, account }, and read beside everything else when it's old. tools: the
+//                                                   tools of those that can only be read with, too
+//   assistant-uses { ws, agent }                    a connector's switch in Setup. In a private file: { use, on, was }
 //
 // Each answers { task, rev } (the task's new one), or { ok: false, stale: true, error } when the task, or who the assistant
 // is, changed since the screen drew it: of two windows pressing at once, one does it.
@@ -27,10 +33,11 @@ import { plainId, DAILY_TURNS, agentsPath, parseAgentsFile, serializeAgentsFile,
 import { MAKE_TURNS, START_MAX, QUESTION_MAX, REPLY_TEXT_MAX, ANSWER_MS, canAnswer, long, assistantPath, assistantAside, emptyAssistant, tasksPath, emptyTasks, emptyBody, handPath, pressed, move, moveBack, change,
   place, putRow, putAway, undoAway, logged, fromFindings, toFindings, finishPage, runName, isAssistant, offSpaces, leaveSpaces, LINE_MAX, line, refKey, wantsAgain, AGAIN_RUN_MS, MESSAGE_MAX, presetMark } from "./assistfacts.js";
 
+import { cleanPicks, isOn, withUse, connectorsOf } from "./usesfacts.js";
 import { ASKS_NEW, WENT_ON } from "./askfacts.js";
 import { toTryOf, withToTry } from "./inboxfacts.js";
 
-export const ASSISTANT_ASKS = ["assistant-make", "assistant-stop", "task-start", "task-answer", "task-stop", "task-place", "task-done", "task-back", "task-away", "task-undo", "task-seen", "task-again", "task-try", "assistant-space"];
+export const ASSISTANT_ASKS = ["assistant-make", "assistant-stop", "task-start", "task-answer", "task-stop", "task-place", "task-done", "task-back", "task-away", "task-undo", "task-seen", "task-again", "task-try", "assistant-space", "assistant-connectors", "assistant-uses"];
 const STALE = { ok: false, stale: true, error: "Already done in another window" };
 const GONE = "That task isn't there any more";
 
@@ -57,6 +64,8 @@ export class Assistant {
     if (ask.action === "task-again") { this.again(a, String(ask.task ?? "")).catch((e) => console.log(`assistant: ${String(e?.message ?? e)}`)); return { task: ask.task }; }
     if (ask.action === "task-try") return this.tryItem(a, ask);
     if (ask.action === "assistant-space") return this.space(a, ask);
+    if (ask.action === "assistant-connectors") return this.connectors(a, ask);
+    if (ask.action === "assistant-uses") return this.use(a, ask);
     const now = Date.now(), to = ask.action === "task-place" ? await this.placeOf(ask) : null;
     const does = {
       "task-place": (file, row) => putRow(file, place(row, to, now)),
@@ -157,6 +166,32 @@ export class Assistant {
     });
   }
 
+  // --- what its agents can use ---
+
+  async connectors(a, ask) {
+    const work = this.work();
+    if (!work) throw new Error("Nothing can be read from here");
+    if (!(await this.files.is(a))) throw new Error("It isn't your assistant any more");
+    const preset = ask.preset ? work.presetsFor(String(ask.workspace ?? "")).find((p) => p.name === ask.preset) : null;
+    if (ask.preset && !preset) throw new Error("That agent isn't there any more");
+    const on = preset ? await work.engineOf(preset) : await work.ownAccount(a), claude = work.isClaude(on.program);
+    if (claude && on.account) for (const read of [work.conns.look(a, on.account), ...(ask.tools ? [work.conns.lookTools(a, on.account)] : [])]) read.catch((e) => console.log(`assistant: ${String(e?.message ?? e)}`));
+    return { claude, account: claude ? on.account : null };
+  }
+  async use(a, ask) {
+    const asked = await this.store.handed(handPath(this.store.home(), a, plainId(ask.id) ? ask.id : "none")), id = String(asked.use ?? ""), on = asked.on === true;
+    const accounts = Object.values((await this.work()?.conns.file(a))?.accounts ?? {}), rules = accounts.flatMap((x) => connectorsOf(x.servers).filter((c) => c.id === id).flatMap((c) => c.rules));
+    if (!rules.length) throw new Error("That connector isn't in its list any more");
+    return this.files.lockedAssistant(async () => {
+      const { file, text } = await this.files.assistant();
+      if (!isAssistant(file, a)) throw new Error("It isn't your assistant any more");
+      if (isOn(id, file.uses) !== asked.was) return { ...STALE, error: "Changed in another window: here it is as it is now" };
+      const next = { ...file, rev: file.rev + 1, uses: withUse(file.uses, id, on, [...new Set(rules)]) };
+      await this.files.saveAssistant(next, text);
+      return { set: next.rev };
+    });
+  }
+
   // --- an agent on a task ---
 
   async start(a, ask) {
@@ -176,7 +211,7 @@ export class Assistant {
       row = move(r, "starting", null, { now, ...to, maybe: [], body: r.body + 1, run: { terminal: null, space: null, tab: null, card: null, ...about, n, id: `${r.id}#${n}`, name: runName(r.id, n), started: now, ws: to.ws, branch: asked.branch === true } });
       const body = (await this.files.bodies(a, [r]))[r.id] ?? emptyBody();
       // The new attempt's: an answer or a question of the one before isn't this one's.
-      return { file: putRow(f, row), bodies: { [r.id]: logged({ ...body, start: text, result: null, question: null }, n > 1 ? `Started again (${n})` : "Started", now) } };
+      return { file: putRow(f, row), bodies: { [r.id]: logged({ ...body, start: text, uses: cleanPicks(asked.uses?.picks), result: null, question: null }, n > 1 ? `Started again (${n})` : "Started", now) } };
     });
     if (out.stale) return out;
     let ran;

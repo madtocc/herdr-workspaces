@@ -203,3 +203,6 @@ setupfacts.js ws-switcher ws-always
 # Workspace connectors: the switcher's store and its Node operations, Workspace settings > Connectors and an always-on
 # agent's Slack account picker read the same files and projection.
 connfacts.js ws-switcher ws-spaces ws-always
+
+# What the assistant's agents can use: the switcher starts them by it, Setup and the Start card show it.
+usesfacts.js ws-switcher ws-always

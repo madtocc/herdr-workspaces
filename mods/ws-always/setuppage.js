@@ -510,7 +510,7 @@ export class SetupPage {
     if (!form) out.push(this.adding ? h_flex().id("setup-add-kinds").mt(10).gap(8).flex_wrap().items_center().children([["slack", "Slack"], ["github", "GitHub"], ["googlecalendar", "Google Calendar"], ["gmail", "Gmail"], ["markdown", "Markdown file"], ["custom", "Custom command"], ["build", "Build with an agent"]]
       .map(([k, label]) => btn(`setup-add-${k}`, label, false, (cx) => this.add(a, k, cx))))
       : h_flex().mt(10).child(link("setup-add", "Add something to read", (cx) => { this.adding = true; cx.notify(); })));
-    if (this.host.isAssistant(a)) out.push(...this.host.spaces.draw(t, a, ui));
+    if (this.host.isAssistant(a)) out.push(...this.host.uses.draw(t, a, ui), ...this.host.spaces.draw(t, a, ui));
     out.push(h_flex().id("setup-details").mt(18).gap(8).items_center().cursor_pointer().on_click((_e, cx) => { this.details = !this.details; cx.notify(); })
       .child(div().w(12).text_size(12).text_color(t.muted).child(this.details ? "▾" : "▸")).child(div().text_size(13).font_medium().child("Details"))
       .when(!this.details, (el) => el.child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).child("schedule, model and account, daily limit, notices, exactly what runs, plan usage"))));

@@ -16,6 +16,7 @@
 //          question: { text, menu, draft?, why? }: what its agent asks; menu: only its terminal can answer; draft, why: an answer
 //          that couldn't be delivered, and the reason.
 //          settled: why a check called it done. again: its first message read once more when Start opened (againView).
+//          uses: the connectors switched for this task alone, on its Start card: { [id]: on } (usesfacts.js).
 //          ask: what's asked, in the check's own words. start: what the agent of the last Start was told.
 // The group a task is drawn in follows from its state (groupOf) and is never kept.
 import { ROOT, plainId, redact, statePath, isActive, dayKey, localIso, talkWords, REVIEW_RULES, corruptAside, positionOwner, ownPosition, applyReview, recordSkipped, useTurns } from "./alwaysfacts.js";
@@ -41,7 +42,8 @@ const cut = (t, n) => (t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t);
 export const line = (s, n) => cut(redact(s).replace(/[\u0000-\u001f\u007f\s]+/g, " ").trim(), n);
 export const long = (s, n) => cut(redact(s).replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ").trim(), n);
 
-// The claude.ai connectors a source can read through, by its kind: the server's name in a tool rule.
+// The claude.ai connectors a source can read through, by its kind: the server's name in a tool rule. For the assistant's agents
+// they begin off (usesfacts.js).
 export const CONNECTORS = { slack: "mcp__claude_ai_Slack", gmail: "mcp__claude_ai_Gmail", googlecalendar: "mcp__claude_ai_Google_Calendar" };
 
 // --- who the assistant is ---
@@ -60,7 +62,7 @@ export function parseAssistant(text) {
   return { ...e, rev: Number(j.rev) || 0, ws: j.ws ?? null, agent: j.agent, gen: j.gen ?? null, since: j.since ?? null, was: obj(j.was),
     by: { replies: by.replies !== false, research: by.research !== false, perDay: Number.isInteger(by.perDay) ? Math.max(0, Math.min(50, by.perDay)) : 5 },
     how: { text: long(how.text, 2000), files: arr(how.files).filter((f) => typeof f === "string").slice(0, 5) },
-    uses: Object.fromEntries(Object.entries(obj(j.uses) ?? {}).filter(([k, v]) => Object.hasOwn(CONNECTORS, k) && typeof v === "boolean")),
+    uses: Object.fromEntries(Object.entries(obj(j.uses) ?? {}).filter(([k, v]) => /^[\p{L}\p{N}]{1,80}$/u.test(k) && typeof obj(v)?.on === "boolean").slice(0, 200).map(([k, v]) => [k, { on: v.on, rules: arr(v.rules).filter((r) => /^mcp__[\w-]{1,150}$/.test(r)).slice(0, 10) }])),
     spaces: Object.fromEntries(Object.entries(obj(j.spaces) ?? {}).filter(([k, v]) => plainId(k) && obj(v)).map(([k, v]) => [k, { line: line(v.line, 200), off: v.off === true }])),
     learned: arr(j.learned).filter((l) => obj(l) && plainId(l.id)).slice(0, 50).map((l) => ({ id: l.id, text: line(l.text, 200), at: l.at ?? null })),
     todo: arr(j.todo).filter((t) => obj(t) && plainId(t.ws) && plainId(t.agent) && str(t.gen) && Number.isInteger(t.dailyTurns)).slice(0, 4) };
@@ -77,6 +79,8 @@ export const assistantAside = corruptAside;
 
 const agentDir = (home, a) => statePath(home, a).replace(/\/state\.json$/, "");
 export const tasksPath = (home, a) => `${agentDir(home, a)}/tasks.json`;
+// What the assistant's Claude accounts have (usesfacts.js).
+export const connsPath = (home, a) => `${agentDir(home, a)}/connectors.json`;
 export const bodyDir = (home, a) => `${agentDir(home, a)}/task`;
 export const bodyName = (id, n) => `${id}.${n}.json`;
 export const bodyPath = (home, a, row) => `${bodyDir(home, a)}/${bodyName(row.id, row.body)}`;
@@ -106,7 +110,7 @@ export function serializeTasks(file, now = Date.now()) {
   }
   return `${text}\n`;
 }
-export const emptyBody = () => ({ ask: "", texts: {}, start: null, result: null, question: null, reply: null, look: null, settled: null, log: [] });
+export const emptyBody = () => ({ ask: "", texts: {}, start: null, result: null, question: null, reply: null, look: null, settled: null, uses: {}, log: [] });
 export function parseBody(text) {
   let j = null;
   try { j = JSON.parse(text ?? "null"); } catch { j = null; }
@@ -561,17 +565,7 @@ export function runName(id, n) {
   const s = String(id).toLowerCase().replace(/[^a-z0-9._-]/g, "-"), room = 32 - 4 - String(n).length;
   return `as-${s.length > room ? `${s.slice(0, room - 7)}${presetMark({ name: String(id) }).slice(-7).padStart(7, "0")}` : s}-${n}`;
 }
-// The connectors an agent the assistant starts doesn't get: those of the services a source reads through the same Claude
-// account, so what the assistant reads stays with it. Its other connectors stay, as any agent's do. preset: what its command
-// runs ({ program, account }, account null when it can't be told, and then they're denied); accounts: { [source id]: the
-// Claude account it's read through }, else the source's own; uses: { slack: true } lets a service through (assistant.json).
-// Returns server names, for denyArgs. Another program than Claude has none of them.
-export function deniedConnectors(preset, sources, accounts = {}, uses = {}) {
-  if (["codex", "pi", "agy", "grok", "opencode"].includes(preset?.program)) return [];
-  const via = (s) => accounts?.[s.id] ?? (s.meta?.via?.kind === "claude" ? s.meta.via.account : null);
-  return [...new Set(arr(sources).filter((s) => Object.hasOwn(CONNECTORS, s?.meta?.kind) && uses?.[s.meta.kind] !== true && via(s) && (preset?.account == null || preset.account === via(s))).map((s) => CONNECTORS[s.meta.kind]))].sort();
-}
-// The same as Claude's argument: one word, since a flag with its values apart takes the prompt after it as one more. A
+// The connectors and tools an agent mustn't have (usesfacts.js grant), as Claude's argument: one word, since a flag with its values apart takes the prompt after it as one more. A
 // preset's own --disallowedTools holds beside it.
 export const denyArgs = (names) => (names.length ? [`--disallowedTools=${names.join(",")}`] : []);
 export const taskLabel = (a, id) => `${a.ws}/${a.id}/${id}`;
@@ -664,12 +658,12 @@ export const openFindings = (st) => Object.values(st?.findings ?? {}).filter((x)
 export const becomeWords = (n) => (n === 0 ? "" : n === 1 ? "The one thing it has open becomes a task." : `The ${NUMBERS[n] ?? n} things it has open become tasks.`);
 
 // What's published in shared state (kept in a file, for every window): who's asked what, by title only. Never a message, a
-// reply, a question or an answer, nor the lines about the workspaces. off: the ids of those switched off. adopt: the tabs its starts made, for the switcher to claim and name; needs:
+// reply, a question or an answer, nor the lines about the workspaces. conns: the number of its connectors' file, which moves when that does. off: the ids of those switched off. adopt: the tabs its starts made, for the switcher to claim and name; needs:
 // its task is listed as one that needs you. live: not in Trial, so its tasks are in Needs you.
-export function projection(assistant, file, { name = "", unread = [], live = false } = {}) {
+export function projection(assistant, file, { name = "", unread = [], live = false, conns = 0 } = {}) {
   if (!assistant || assistant.corrupt) return assistant?.corrupt ? { ws: null, agent: null, rev: 0, corrupt: assistant.corrupt } : null;
   if (!assistant.agent) return null;
-  const base = { ws: assistant.ws, agent: assistant.agent, gen: assistant.gen, name, live, set: assistant.rev, off: offSpaces(assistant) };
+  const base = { ws: assistant.ws, agent: assistant.agent, gen: assistant.gen, name, live, set: assistant.rev, conns, off: offSpaces(assistant) };
   if (file?.corrupt) return { ...base, rev: 0, damaged: file.corrupt, counts: { needs: 0, suggested: 0, working: 0, done: 0 }, unread, rows: {}, adopt: [] };
   const g = rowsOf(file), short = (r) => ({ id: r.id, rev: r.rev, title: r.title, by: r.by, ws: r.ws, due: r.due, state: r.state, why: r.why });
   const ran = Object.values(file.tasks).filter((r) => r.run?.tab && r.run.space && r.run.terminal && isOpen(r)).sort((x, y) => (y.run.started ?? 0) - (x.run.started ?? 0)).slice(0, 20);

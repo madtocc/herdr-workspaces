@@ -66,7 +66,8 @@ import {
 } from "./alwaysfacts.js";
 import { DIR as CONNECTORS_DIR, STORE_KEY as CONNECTORS_KEY, parseConnections, serviceOf as connService, accessOf } from "./connfacts.js";
 import { AlwaysSetup } from "./alwayssetup.js";
-import { isAssistant, projection, taskItems, rowsOf } from "./assistfacts.js";
+import { isAssistant, projection, taskItems, rowsOf, connsPath } from "./assistfacts.js";
+import { parseConns } from "./usesfacts.js";
 import { AssistFiles } from "./assistfiles.js";
 import { Assistant, ASSISTANT_ASKS } from "./assistant.js";
 import { KNOBS } from "./knobs.js";
@@ -171,7 +172,7 @@ export class AlwaysStore {
         const tasks = mine ? { items: taskItems(a, mine), count: a.mode === "live" && !mine.corrupt ? rowsOf(mine).needs.count : 0 } : null;
         const p = projectAgent(a, { live: live == null ? null : parseState(live), demo: demo == null ? null : parseState(demo) }, { now, hashes, readers: `${this.modsRoot()}/ws-switcher/always/`, setup, tasks });
         agents.push(p);
-        if (mine) assistant = projection(who, mine, { name: p.name, unread: p.sources.filter((s) => s.gap).map((s) => s.id), live: a.mode === "live" });
+        if (mine) assistant = projection(who, mine, { conns: parseConns(await this.read(connsPath(this.home(), a))).rev, name: p.name, unread: p.sources.filter((s) => s.gap).map((s) => s.id), live: a.mode === "live" });
         this.chatSoon(a);
       }
       if (agents.length || file.corrupt) ws[d.id] = { agents, ...(file.corrupt ? { corrupt: file.corrupt } : {}) };

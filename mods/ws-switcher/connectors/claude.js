@@ -10,6 +10,7 @@
 // probe(account): Claude started with nothing to do and stopped at its init event, before any model turn. Started with
 //   MCP_CONNECTION_NONBLOCKING=false, so the init event waits for the connectors and lists each with its state
 //   (connected, needs-auth, …) and every tool they offer. No usage on the plan.
+// mcpList(account): what `claude mcp list` prints on that account.
 // readRun({ account, service, op, task, schema }): one short run, the probe first. The run gets:
 //   --model haiku, --tools "" (no built-in tool: no shell, file or web tool), --permission-mode dontAsk (a tool that
 //   isn't allowed is refused, never asked about), --allowedTools the operation's read tools by exact name (connfacts
@@ -168,6 +169,15 @@ export async function probe(account, { bin = claudeBin(), timeout = 60000 } = {}
   const servers = (Array.isArray(init.mcp_servers) ? init.mcp_servers : []).filter((s) => s && typeof s.name === "string").map((s) => ({ name: s.name.slice(0, 120), status: String(s.status ?? "") }));
   const tools = (Array.isArray(init.tools) ? init.tools : []).filter((x) => typeof x === "string").map((x) => x.slice(0, 200));
   return { servers, tools };
+}
+// Claude's own list of an account's connectors and servers (`claude mcp list`), as it prints it: names and states, no model turn.
+// In an empty folder, so no project's servers are in it, and none that's a program is started.
+export async function mcpList(account, { bin = claudeBin(), timeout = 40000 } = {}) {
+  if (!bin) throw new RunError("missing", "Claude Code isn't installed on this Mac (no claude on Herdr's PATH)");
+  const dir = runDir(), r = await run(bin, ["mcp", "list"], { env: envFor(account), cwd: dir, timeout });
+  dropDir(dir);
+  if (r.code !== 0) throw new RunError(r.timedOut ? "timeout" : "failed", "Claude didn't list its connectors");
+  return r.stdout;
 }
 // A connector's state from a probe: connected | needs-auth | absent | failed.
 export function connectorState(p, service) {
