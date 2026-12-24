@@ -175,7 +175,7 @@ export async function press(live, n, mark, bytes) {
   if (now?.q) live.all.went(live.key, now.text, turns);
   const then = await live.wire.get(live.session);
   if (!then.live || then.pid !== live.pid || T.over) return live.leave("finished");
-  live.typed(n);
+  live.typed(n, TURNS.test(textOf(bytes) ?? ""));
   if (now?.q === null && ENTER.test(said)) await drawn();
 }
 

@@ -311,7 +311,8 @@ class Live {
     this.T = await this.opening;
     return this.T;
   }
-  typed(n) { this.out(TYPED, u32(n)); this.all.tell(this.phone, "typed", this); }
+  // turns: only the wheel was turned. That goes in like a key, but nobody typed (did.js).
+  typed(n, turns = false) { this.out(TYPED, u32(n)); if (!turns) this.all.tell(this.phone, "typed", this); }
   refuse(n, why) { this.refused = n; this.out(REFUSED, Buffer.concat([u32(n), Buffer.from([why])])); }
   // `ps` saw an agent in what the engine calls a plain terminal.
   began(agent) { this.changed = true; this.say({ event: "program", app: agent }); }
