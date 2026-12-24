@@ -19,7 +19,7 @@ const SET_ASIDE = `umask 077; cp "$1" "$2" && printf %s "$3" >"$1.new" && mv "$1
 const TAKE = `[ -d "\${1%/*}" ] || exit 3\n${LOCK_SH}`;
 // The log's lines of one agent's reads from a time on, that one included: thousands of lines are kept, and few are new.
 const ROWS = `[ -f "$1" ] || exit 0
-awk -v a="\\"agent\\":\\"$2\\"" -v from="$3" 'index($0, "\\"kind\\":\\"scheduled\\"") && index($0, a) && match($0, /"t":[0-9]+[}]$/) { if (substr($0, RSTART + 4, RLENGTH - 5) + 0 >= from + 0) print }' "$1"`;
+awk -v a="\\"agent\\":\\"$2\\"" -v from="$3" '(index($0, "\\"kind\\":\\"scheduled\\"") || index($0, "\\"kind\\":\\"setup\\"")) && index($0, a) && match($0, /"t":[0-9]+[}]$/) { if (substr($0, RSTART + 4, RLENGTH - 5) + 0 >= from + 0) print }' "$1"`;
 
 export class Costs {
   // note(a, fn): the agent's state.json changed by fn, under its own lock (AlwaysRunner.editState).

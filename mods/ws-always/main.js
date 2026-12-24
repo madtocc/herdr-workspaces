@@ -715,9 +715,11 @@ export default class Agent extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       const r = t.connection
-        ? await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${app}/mods/ws-switcher/connectors/cli.js`, "browse", "--ws", a.ws, "--connection", t.connection, ...(t.query ? ["--query", t.query] : []), ...(t.after ? ["--after", t.after] : [])], { timeout: 240000 }).catch(() => null)
+        ? await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${app}/mods/ws-switcher/connectors/cli.js`, "browse", "--ws", a.ws, "--agent", a.id, "--connection", t.connection, ...(t.query ? ["--query", t.query] : []), ...(t.after ? ["--after", t.after] : [])], { timeout: 240000 }).catch(() => null)
         : await exec(`${app}/mods/ws-switcher/bin/herdr-ws-secret`, ["run", "--workspace", a.ws, "--timeout", "20", "--env", `SLACK_TOKEN=${secret}`, "--",
           "node", `${app}/mods/ws-switcher/always/slack-read.mjs`, "--browse"], { timeout: 30000 }).catch(() => null);
+      // What a connector's search cost counts for this agent: the switcher reads it from the log now.
+      if (t.connection) ask({ action: "searched", ws: a.ws, agent: a.id });
       let j = null;
       try { j = JSON.parse(String(r?.stdout ?? "").trim() || "null"); } catch { j = null; }
       if (!t.connection && !j?.ok) {
@@ -748,7 +750,8 @@ export default class Agent extends View {
     cx.notify();
     if (!t) return;
     cx.spawn(async (cx) => {
-      const r = await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${appHome()}/mods/ws-switcher/connectors/cli.js`, "talks", "--ws", a.ws, "--connection", t.connection, ...(t.asks.length ? ["--ids", t.asks.join(",")] : []), ...(t.handles.length ? ["--handles", t.handles.join(",")] : []), ...(t.own ? ["--own"] : [])], { timeout: 240000 }).catch(() => null);
+      const r = await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${appHome()}/mods/ws-switcher/connectors/cli.js`, "talks", "--ws", a.ws, "--agent", a.id, "--connection", t.connection, ...(t.asks.length ? ["--ids", t.asks.join(",")] : []), ...(t.handles.length ? ["--handles", t.handles.join(",")] : []), ...(t.own ? ["--own"] : [])], { timeout: 240000 }).catch(() => null);
+      ask({ action: "searched", ws: a.ws, agent: a.id });
       let j = null;
       try { j = JSON.parse(String(r?.stdout ?? "").trim() || "null"); } catch { j = null; }
       if (!takeLook(f, t, j ?? { ok: false, error: r ? "Slack couldn't be asked" : "Slack took too long to answer" })) return;

@@ -858,6 +858,8 @@ export const END_WORDS = {
 //               run? (what the content runs used, as Claude reported it: runUseOf), results, more?, why? }
 //   scheduled { v: 1, kind: "scheduled", at, ws, agent, source, connection, service, runs, run?, calls, results, outcome: ok | quiet | stopped, code }
 //               again: true on the assistant's one message read again when Start opens (assistant/again.mjs), not a check
+//   setup     { v: 1, kind: "setup", id, ws, agent, source: null, runs, run } a search made in an always-on agent's setup
+//               (cli.js --agent). Only its cost counts (costfacts.js): no `at`, so it isn't listed or summed here.
 // How much of usage.jsonl is kept and read back. Every scheduled check writes a line and a lookup three to five: a month of
 // the spec's own cadence (a check every 10 minutes, 09:00 to 18:00 on 22 weekdays is 1,188 a source) is a few thousand lines
 // for a few sources, so "This month" must see all that the file holds. Past USAGE_BYTES the file drops its oldest lines down

@@ -92,7 +92,9 @@ function putStart(file, { id, at, terminal = null, tab = null, conv = null }) {
 }
 // This month and the one before it: what's kept of the agents started.
 export function monthsKept(now) { const d = new Date(now); return [monthOf(now), monthOf(new Date(d.getFullYear(), d.getMonth(), 0, 12).getTime())]; }
-const readKey = (r) => `${r.source}/${r.at}`;
+// The log's lines that are Reading: a source's scheduled read, and a search made in its setup (connectors/cli.js --agent).
+const READ_KINDS = ["scheduled", "setup"];
+const readKey = (r) => (r.kind === "setup" ? `setup/${r.id}` : `${r.source}/${r.at}`);
 const GONE_MS = 864e5; // a stopped read's line that comes at all comes soon
 
 // The file with these runs in it, and what the log of reads has that isn't counted yet. runs: [{ work, model, usd, at }], or
@@ -102,7 +104,7 @@ const GONE_MS = 864e5; // a stopped read's line that comes at all comes soon
 export function counted(was, a, { runs = [], rows = null, now = Date.now() }) {
   const file = JSON.parse(JSON.stringify(was)), { t, keys } = file.reads, today = dayKey(file.since), kept = monthsKept(now);
   file.started = Object.fromEntries(Object.entries(file.started ?? {}).filter(([m]) => kept.includes(m)));
-  const own = (rows ?? []).filter((r) => r?.kind === "scheduled" && r.agent === a.id && num(r.t) !== null && r.t >= (Number(a.created) || 0));
+  const own = (rows ?? []).filter((r) => READ_KINDS.includes(r?.kind) && r.agent === a.id && num(r.t) !== null && r.t >= (Number(a.created) || 0));
   for (const r of own.filter((r) => r.t > t || (r.t === t && !keys.includes(readKey(r)))).sort((x, y) => x.t - y.t)) {
     if (r.t > file.reads.t) { file.reads.t = r.t; file.reads.keys = []; }
     file.reads.keys.push(readKey(r));

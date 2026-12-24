@@ -224,7 +224,7 @@ export class AlwaysSetup {
         }, { person: false });
         if (jobs.length) {
           await Promise.all(jobs.map(async (l) => {
-            const found = await this.lookup(a.ws, l);
+            const found = await this.lookup(a.ws, l, a.id);
             await this.edit(a.ws, a.id, (s) => SF.takeLookup(s, l, this.me, found).setup, { person: false });
           }));
           continue;
@@ -250,13 +250,13 @@ export class AlwaysSetup {
   }
 
   // One name looked up on the row's account, and only there: what matchName makes of the answer, or why there's none.
-  async lookup(ws, l) {
+  async lookup(ws, l, agent = null) {
     if (l.as === "file") return this.fileAt(l.name);
-    if (l.who) return this.dmOf(ws, l);
+    if (l.who) return this.dmOf(ws, l, agent);
     const a = SF.READS[l.service].as[l.as], until = this.now() + LIST_MS, whole = Boolean(a.whole || l.secret), list = [];
     const listOf = (j, as) => (l.secret && as === "dm" ? tokenDms(j) : j[SF.READS[l.service].as[as].list] ?? []), isDm = (found, as) => (found.state === "done" && as === "dm" && !l.secret ? { ...found, state: "who" } : found);
     for (let after = null, page = 1; ; page++) {
-      const j = await (l.secret ? this.tokenNames(ws, l) : this.names(ws, l, after));
+      const j = await (l.secret ? this.tokenNames(ws, l) : this.names(ws, l, after, agent));
       const c = l.secret ? null : (await this.conns(ws)).find((x) => x.id === l.connection), held = Boolean(c) && c.status !== "connected";
       if (!j?.ok) return { state: "failed", why: j?.error ?? "The lookup failed.", held };
       if (!l.secret && !c) return { state: "failed", why: "That account isn't in this workspace any more." };
@@ -280,8 +280,8 @@ export class AlwaysSetup {
     }
   }
   // The DM with a person found on the row's account: its own id, which Slack alone knows (no message is read).
-  async dmOf(ws, l) {
-    const j = await this.connector(ws, l, "talks", ["--ids", l.who]), c = (await this.conns(ws)).find((x) => x.id === l.connection), mine = (x) => x?.ask === l.who;
+  async dmOf(ws, l, agent = null) {
+    const j = await this.connector(ws, l, "talks", ["--ids", l.who], agent), c = (await this.conns(ws)).find((x) => x.id === l.connection), mine = (x) => x?.ask === l.who;
     if (!j?.ok) return { state: "failed", why: j?.error ?? "The lookup failed.", held: Boolean(c) && c.status !== "connected" };
     if (!c) return { state: "failed", why: "That account isn't in this workspace any more." };
     const dm = (j.talks ?? []).find((x) => mine(x) && x.kind === "dm"), why = (j.missing ?? []).find(mine)?.why;
@@ -289,13 +289,15 @@ export class AlwaysSetup {
       : { state: "failed", why: why === "no_permission" ? `Slack doesn't let this account open it. ${REGRANT.slack}.` : "Slack couldn't check it just now." };
   }
   // The names a connected account lists (Slack's: those matching), one page.
-  names(ws, l, after) { return this.connector(ws, l, "browse", [...(l.service === "slack" ? ["--query", SF.plainName(l.name)] : []), ...(after ? ["--after", after] : [])]); }
-  async connector(ws, l, op, args) {
+  names(ws, l, after, agent = null) { return this.connector(ws, l, "browse", [...(l.service === "slack" ? ["--query", SF.plainName(l.name)] : []), ...(after ? ["--after", after] : [])], agent); }
+  // agent: the id of the one whose setup searches, so that what it used counts for it, and at once.
+  async connector(ws, l, op, args, agent = null) {
     const store = this.store, cli = `${store.modsRoot()}/ws-switcher/connectors/cli.js`;
     try {
-      const r = await store.exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", cli, op, "--ws", ws, "--connection", l.connection, ...args], { timeout: 240000 });
+      const r = await store.exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", cli, op, "--ws", ws, "--connection", l.connection, ...args, ...(agent ? ["--agent", agent] : [])], { timeout: 240000 });
       return JSON.parse(String(r.stdout ?? "").trim().split("\n").pop());
     } catch (e) { return { ok: false, error: /took longer/.test(String(e?.message ?? e)) ? "It took over 4 minutes and was stopped." : "The lookup gave no answer." }; }
+    finally { if (agent) await store.searched(ws, agent); }
   }
   // The same for a Slack token from Secrets: its reader's own list, the token handed over by herdr-ws-secret and never seen here.
   async tokenNames(ws, l) {

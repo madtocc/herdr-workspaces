@@ -94,7 +94,7 @@ function sourceOf(x, home, id) {
 
 const ANSWER_KEEP_MS = 60e3;
 // Asks that take no lock here: they write nothing to agents.json (or only open a file or a tab), or take their own.
-const NO_LOCK = new Set(["removal", "build-source", ...ASSISTANT_ASKS]);
+const NO_LOCK = new Set(["removal", "build-source", "searched", ...ASSISTANT_ASKS]);
 // Asks only the person makes on the screen, never a script through always/ask: changing its setup, approving and saving it,
 // Go live, pausing, creating or removing, what a kind of work runs on, and everything about the assistant and its tasks.
 const PERSON_ONLY = new Set(["mode", "pause", "watch", "create", "remove", "create-chat", "setup-edit", "commit", "work-model", ...ASSISTANT_ASKS]);
@@ -203,6 +203,14 @@ export class AlwaysStore {
     return costView(this.costs.get(path)?.got ?? null, a, { now, unsaved: told ?? run?.costs?.unsaved(a) ?? null, runs: Object.fromEntries(WORKS.filter((w) => w !== "reading").map((w) => [w, { ...engine(w, on), def: engine(w, { ...on, work: null }) }])) });
   }
   engine(a, work) { return this.runner()?.engine?.(a, work) ?? engineOf(a, [], work); }
+  // A search in an agent's setup ended (its chat's here, the page's pickers ask): what it cost is read from the log now.
+  async searched(ws, id) {
+    const a = await this.agentOf(ws, id).catch(() => null);
+    if (!a) return;
+    // One nothing was saved for yet has no folder, and its costs are kept in it.
+    await this.exec("mkdir", ["-p", "-m", "700", this.agentDir(a)]).catch(() => {});
+    this.runner()?.costs?.reads(a);
+  }
   // The agent as what it runs on is told: one that doesn't run yet has Details' pick in its setup until Start, and its
   // setup's chat runs on that (alwayssetup answer).
   async asRun(a) {
@@ -407,6 +415,7 @@ export class AlwaysStore {
       case "create-chat": return this.setup.create(ws, ask);
       case "setup-edit": return this.setup.change(ws, ask);
       case "commit": return this.setup.commit(ws, ask);
+      case "searched": await this.searched(ws, String(ask.agent ?? "")); return { agent: ask.agent };
       case "build-source": {
         const a = await this.agentOf(ws, ask.agent);
         const idea = String(ask.idea ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 500);

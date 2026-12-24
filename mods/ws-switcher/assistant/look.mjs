@@ -65,12 +65,15 @@ const END = "Answer in the question's language. If you found nothing that answer
 export const lookSchema = (kind) => ({ type: "object", additionalProperties: false, required: ["found", "claims"], properties: { found: { type: "boolean" },
   claims: { type: "array", maxItems: 12, items: { type: "object", additionalProperties: false, required: ["text", KINDS[kind].list], properties: { text: { type: "string", maxLength: 400 }, [KINDS[kind].list]: { type: "array", maxItems: 4, items: { type: "string" } } } } } } });
 
+// The most one look-up may cost, by Claude's count at list price. It's there to stop a run that went wrong, not to keep a
+// good one short: research on a dear model or a high effort passes $0.50, and was then cut off with the money spent.
+const LOOK_BUDGET_USD = "5";
 // dir: the run's private folder, which pages.mjs reads and writes in.
 export function lookArgs(kind, { model, effort = null, dir }) {
   const k = KINDS[kind], servers = kind === "web" ? { pages: { command: process.execPath, args: [path.join(HERE, "pages.mjs"), dir] } } : {};
   return ["-p", "--restricted", "--permission-mode", "dontAsk", "--tools", k.tools.join(","), ...(k.allowed.length ? ["--allowedTools", k.allowed.join(",")] : []),
     "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: servers }), "--setting-sources", "", "--settings", JSON.stringify({ ...ISOLATED_SETTINGS, remoteControlAtStartup: false }),
-    "--disable-slash-commands", "--no-chrome", "--no-session-persistence", "--system-prompt", [...k.system, END].join("\n"), "--model", model, ...(effort ? ["--effort", effort] : []), "--max-turns", String(k.turns), "--max-budget-usd", "0.50",
+    "--disable-slash-commands", "--no-chrome", "--no-session-persistence", "--system-prompt", [...k.system, END].join("\n"), "--model", model, ...(effort ? ["--effort", effort] : []), "--max-turns", String(k.turns), "--max-budget-usd", LOOK_BUDGET_USD,
     "--output-format", "stream-json", "--verbose", "--json-schema", JSON.stringify(lookSchema(kind))];
 }
 // Of the caller's variables only these, so none can change what Claude or pages.mjs does (a proxy is Claude's own way out).

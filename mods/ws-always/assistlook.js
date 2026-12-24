@@ -41,7 +41,7 @@ export function researchCost(days, today) {
   const l = Object.entries(days ?? {}).map(([day, d]) => ({ day, n: Number(d?.research) || 0, usd: Number(d?.researchUSD) || 0 })).filter((d) => d.n > 0);
   const n = l.reduce((x, d) => x + d.n, 0), usd = l.reduce((x, d) => x + d.usd, 0), before = l.filter((d) => d.day < today).map((d) => d.n).sort((x, y) => x - y), normal = before[Math.floor(before.length / 2)];
   const money = (x) => (x < 0.01 ? "less than $0.01" : `about $${x.toFixed(2)}`), one = usd > 0 ? usd / n : null, plan = "at list price. It counts toward the Claude plan and isn't billed apart.";
-  if (one === null) return `Looking one thing up costs $0.01 to $0.15, and $0.50 at most, ${plan}`;
+  if (one === null) return `Looking one thing up costs $0.01 to $0.15, and $5 at most, ${plan}`;
   return normal ? `A normal day looks up ${normal}, for ${money(one * normal)} ${plan}` : `Looking one thing up cost ${money(one)} so far, ${plan}`;
 }
 
